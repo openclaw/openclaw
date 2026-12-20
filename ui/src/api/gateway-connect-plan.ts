@@ -59,7 +59,7 @@ export type GatewayHelloOk = Omit<HelloOk, "server" | "features" | "snapshot" | 
 
 export type GatewayBrowserClientOptions = GatewayBrowserConnectOptions & {
   offlineRecoveryScope?: string;
-  onHello?: (hello: GatewayHelloOk) => void;
+  onHello?: (hello: GatewayHelloOk, earlyCatalog?: ConnectParams["modelCatalog"]) => void;
   onEvent?: (evt: EventFrame) => void;
   onClose?: (info: GatewayBrowserCloseInfo) => void;
   onConnecting?: () => void;
@@ -88,6 +88,7 @@ type GatewayBrowserConnectOptions = {
   instanceId?: string;
   scopes?: string[];
   modelCatalog?: ConnectParams["modelCatalog"];
+  knownModelCatalogRevision?: string;
 };
 
 export const CONTROL_UI_OPERATOR_ROLE = "operator";
@@ -285,6 +286,9 @@ export async function buildBrowserGatewayConnectPlan({
       ...resolveModelCatalogConnect({
         get modelCatalog() {
           return opts.modelCatalog;
+        },
+        get knownModelCatalogRevision() {
+          return opts.knownModelCatalogRevision;
         },
         serverCapabilities,
         caps: [

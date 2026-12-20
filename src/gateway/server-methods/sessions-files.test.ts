@@ -1,5 +1,6 @@
 import "./sessions-files.mocks.test-support.js";
 import { createHash } from "node:crypto";
+import { channel } from "node:diagnostics_channel";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -35,6 +36,7 @@ import {
   removeWorkspaceFixture,
   writeWorkspaceFile,
 } from "./sessions-files.test-support.js";
+import * as workspaceFiles from "./workspace-files.js";
 import * as workspaceFs from "./workspace-fs.js";
 
 const { sessionFilesMocks } = await import("./sessions-files.mocks.test-support.js");
@@ -529,6 +531,43 @@ describe("sessions.files RPC handlers", () => {
     } finally {
       stat.mockRestore();
     }
+  });
+
+  it("reports where a slow file listing spends its time", async () => {
+    mockVisibleMessages([]);
+    const events: Array<{ operation: string; phaseDurationsMs: Record<string, number> }> = [];
+    const listener = (event: unknown) => events.push(event as (typeof events)[number]);
+    const stages = channel("openclaw.gateway.request.stages");
+    const list = workspaceFiles.listSessionWorkspaceFiles;
+    const slowList = vi
+      .spyOn(workspaceFiles, "listSessionWorkspaceFiles")
+      .mockImplementation(async (...args) => {
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 60);
+        });
+        return await list(...args);
+      });
+    const logGateway = { warn: vi.fn(), isEnabled: () => true };
+    stages.subscribe(listener);
+    try {
+      expectOkPayload(await invoke("sessions.files.list", { sessionKey }, { logGateway }));
+    } finally {
+      stages.unsubscribe(listener);
+      slowList.mockRestore();
+    }
+    expect(events).toHaveLength(1);
+    const [event] = events;
+    expect(event?.operation).toBe("sessions.files.list");
+    expect(Object.keys(event?.phaseDurationsMs ?? {}).toSorted()).toEqual([
+      "load",
+      "read",
+      "root",
+      "scopedRead",
+      "send",
+    ]);
+    const slowest = Object.entries(event!.phaseDurationsMs).toSorted(([, a], [, b]) => b - a)[0];
+    expect(slowest?.[0]).toBe("read");
+    expect(slowest?.[1]).toBeGreaterThanOrEqual(50);
   });
 
   it.each([

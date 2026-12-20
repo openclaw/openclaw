@@ -87,6 +87,28 @@ function readObjectDeclaration(name: string, schema: unknown): ObjectDeclaration
   return { name, properties, required };
 }
 
+function sharedObjectType(base: ObjectDeclaration, object: ObjectDeclaration): string | undefined {
+  const fields = Object.entries(base.properties);
+  const omitted: string[] = [];
+  for (const [key, value] of fields) {
+    if (!Object.hasOwn(object.properties, key)) {
+      if (base.required.has(key)) {
+        return undefined;
+      }
+      omitted.push(JSON.stringify(key));
+    } else if (
+      base.required.has(key) !== object.required.has(key) ||
+      !isDeepStrictEqual(value, object.properties[key])
+    ) {
+      return undefined;
+    }
+  }
+  if (omitted.length === fields.length) {
+    return undefined;
+  }
+  return omitted.length ? `Omit<${base.name}, ${omitted.join(" | ")}>` : base.name;
+}
+
 function factorObjectDeclaration(
   object: ObjectDeclaration,
   objects: ObjectDeclaration[],
@@ -95,14 +117,8 @@ function factorObjectDeclaration(
 ): string {
   let output = initialOutput;
   for (const base of objects) {
-    if (
-      !Object.entries(base.properties).every(
-        ([key, value]) =>
-          Object.hasOwn(object.properties, key) &&
-          base.required.has(key) === object.required.has(key) &&
-          isDeepStrictEqual(value, object.properties[key]),
-      )
-    ) {
+    const shared = sharedObjectType(base, object);
+    if (!shared) {
       continue;
     }
     const properties = Object.fromEntries(
@@ -119,8 +135,7 @@ function factorObjectDeclaration(
         },
       ],
     });
-    const factored =
-      Object.keys(properties).length === 0 ? base.name : `${base.name} & ${extension}`;
+    const factored = Object.keys(properties).length === 0 ? shared : `${shared} & ${extension}`;
     if (extension !== "unknown" && factored.length < output.length) {
       output = factored;
     }

@@ -428,20 +428,44 @@ async function loadGitHubDetailWithIdentity(
       const discussionCount = includeDiscussion ? requiredCount(value, "comments") : 0;
       const reviewCount =
         includeDiscussion && parsed.kind === "pull" ? requiredCount(value, "review_comments") : 0;
-      const [discussion, review] = includeDiscussion
-        ? await Promise.all([
-            fetchComments(
-              repositoryUrl + "/issues/" + parsed.number + "/comments",
-              "discussion",
-              discussionCount,
-              readPage,
-              host,
-            ),
-            parsed.kind === "pull"
-              ? fetchComments(itemUrl + "/comments", "review", reviewCount, readPage, host)
-              : undefined,
-          ])
-        : [];
+      const filesTotal = parsed.kind === "pull" ? requiredCount(value, "changed_files") : 0;
+      const head = isRecord(value.head) ? value.head : {};
+      const base = isRecord(value.base) ? value.base : {};
+      const readFiles = async () => {
+        try {
+          const page = await readPage(`${itemUrl}/files?per_page=${FILE_LIMIT}`);
+          const files = parseFiles(page.value);
+          return { files, filesTruncated: page.hasNextPage || filesTotal > files.length };
+        } catch (error) {
+          if (
+            error instanceof GitHubDetailAccessError ||
+            error instanceof SessionGitHubAccessError
+          ) {
+            throw error;
+          }
+          return { files: [], filesTruncated: true };
+        }
+      };
+      const [[discussion, review], { files, filesTruncated }, checks] = await Promise.all([
+        includeDiscussion
+          ? Promise.all([
+              fetchComments(
+                repositoryUrl + "/issues/" + parsed.number + "/comments",
+                "discussion",
+                discussionCount,
+                readPage,
+                host,
+              ),
+              parsed.kind === "pull"
+                ? fetchComments(itemUrl + "/comments", "review", reviewCount, readPage, host)
+                : undefined,
+            ])
+          : [],
+        includeFiles && filesTotal > 0 ? readFiles() : { files: [], filesTruncated: false },
+        parsed.kind === "pull" && includeChecks
+          ? fetchPullChecks(repositoryUrl, head.sha, url + "/checks", readPage)
+          : undefined,
+      ]);
       const comments = (discussion?.comments ?? [])
         .concat(review?.comments ?? [])
         .toSorted(
@@ -452,30 +476,6 @@ async function loadGitHubDetailWithIdentity(
       const commentsTotal = (discussion?.commentsTotal ?? 0) + (review?.commentsTotal ?? 0);
       const commentsTruncated =
         discussion?.commentsTruncated === true || review?.commentsTruncated === true;
-      let files: GitHubFile[] = [];
-      let filesTruncated = false;
-      const filesTotal = parsed.kind === "pull" ? requiredCount(value, "changed_files") : 0;
-      if (includeFiles && filesTotal > 0) {
-        try {
-          const page = await readPage(`${itemUrl}/files?per_page=${FILE_LIMIT}`);
-          files = parseFiles(page.value);
-          filesTruncated = page.hasNextPage || filesTotal > files.length;
-        } catch (error) {
-          if (
-            error instanceof GitHubDetailAccessError ||
-            error instanceof SessionGitHubAccessError
-          ) {
-            throw error;
-          }
-          filesTruncated = true;
-        }
-      }
-      const head = isRecord(value.head) ? value.head : {};
-      const base = isRecord(value.base) ? value.base : {};
-      const checks =
-        parsed.kind === "pull" && includeChecks
-          ? await fetchPullChecks(repositoryUrl, head.sha, url + "/checks", readPage)
-          : undefined;
       const avatarDataUrl = await avatar;
       const view = githubPreviewView(avatarDataUrl ? { ...preview, avatarDataUrl } : preview, host);
       const metadata = githubChangeMetadata(preview.additions, preview.deletions);

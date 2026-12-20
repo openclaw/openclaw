@@ -520,11 +520,9 @@ export function createHookRunner(
         assertActive();
         const budget = current.pluginId === "knowledge" ? policy.projectMemoryBudget : undefined;
         if (budget?.exhausted && current.registrationId !== KNOWLEDGE_INDEX_REGISTRATION_ID) {
-          handleHookError({
-            hookName,
-            pluginId: current.pluginId,
-            error: `project memory budget exhausted (${PROJECT_MEMORY_BUDGET_MS}ms); skipped`,
-          });
+          logger?.debug?.(
+            `[hooks] ${hookName} handler from ${current.pluginId} skipped: project memory budget exhausted (${PROJECT_MEMORY_BUDGET_MS}ms)`,
+          );
           assertActive();
           continue;
         }

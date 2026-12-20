@@ -405,7 +405,7 @@ it("reports a config warning once and retries only recovery cleanup on the next 
       return { ...result, warnings: [...(result.warnings ?? []), "Fixture migration advisory."] };
     });
     const warn = vi.fn();
-    const obsolete = state.statePath("state", "openclaw.sqlite.pre-obsolete");
+    const obsolete = state.statePath("state", "openclaw.sqlite.pre-2026.12.10");
     fs.writeFileSync(obsolete, "obsolete recovery image");
     const deferRecoveryCleanup = vi.fn((_cleanup: StateUpgradeRecoveryCleanup) => true);
     for (let boot = 0; boot < 2; boot++) {
@@ -991,7 +991,7 @@ describe("canonical in-place migration", () => {
         const imageIdentity = fs.statSync(preimage);
         const configImageIdentity = fs.statSync(configPreimage);
         const settledAgent = fs.statSync(agentPath, { bigint: true });
-        const obsolete = `${agentPath}.pre-obsolete`;
+        const obsolete = `${agentPath}.pre-2026.12.10`;
         fs.writeFileSync(obsolete, "obsolete recovery image");
         const cleanup: Array<(signal: AbortSignal) => Promise<void>> = [];
         info.mockClear();

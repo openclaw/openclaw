@@ -237,7 +237,7 @@ it("reuses the file list for assistant outputs without exposing attachments or r
     expect(filtered.value.artifacts).toHaveLength(2);
   }));
 
-it("shares the summary byte budget across keys and skips oversized results", () =>
+it("shares the summary byte budget across keys and keeps large lists cached within it", () =>
   withOpenClawTestState({ scenario: "minimal", label: "artifact-summary-bytes" }, async (state) => {
     const scope = {
       agentId: "main",
@@ -269,7 +269,21 @@ it("shares the summary byte budget across keys and skips oversized results", () 
 
     await appendTranscriptMessage(scope, { eventId: "second", parentId: "first", message });
     await waitForSessionTranscriptProjection(scope);
-    const oversized = read();
-    expect(oversized.value.artifacts).toHaveLength(2);
+    const large = read();
+    expect(large.value.artifacts).toHaveLength(2);
+    expect(large.eventRows).toBeGreaterThan(0);
+    const repeat = read();
+    expect(repeat.eventRows).toBe(0);
+    expect(repeat.value).toBe(large.value);
+
+    let parentId = "second";
+    for (let i = 0; i < 17; i++) {
+      const eventId = `over-${i}`;
+      await appendTranscriptMessage(scope, { eventId, parentId, message });
+      parentId = eventId;
+    }
+    await waitForSessionTranscriptProjection(scope);
+    const overBudget = read();
+    expect(overBudget.value.artifacts).toHaveLength(19);
     expect(read().eventRows).toBeGreaterThan(0);
   }));

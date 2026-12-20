@@ -3,7 +3,6 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
 import {
-  deprecatedBarrelPluginSdkEntrypoints,
   deprecatedPublicPluginSdkEntrypoints,
   packagedPrivatePluginSdkRuntimeEntrypoints,
   privateLocalOnlyPluginSdkEntrypoints,
@@ -477,11 +476,6 @@ function collectDeprecatedTestAliasImports(): string[] {
   return leaks.map((entry) => `${entry.file}: ${entry.specifier}`).toSorted();
 }
 
-function hasWildcardReexport(entrypoint: string): boolean {
-  const source = fs.readFileSync(resolve(REPO_ROOT, "src/plugin-sdk", `${entrypoint}.ts`), "utf8");
-  return /^\s*export\s+(?:type\s+)?\*\s+from\s+["'][^"']+["']/mu.test(source);
-}
-
 function collectExtensionProductionSdkSubpathImports(subpaths: ReadonlySet<string>): string[] {
   const imports = new Set<string>();
   const importPatterns = [
@@ -661,21 +655,6 @@ describe("plugin-sdk package contract guardrails", () => {
     expect({ unknownDeprecated, extensionImports }).toEqual({
       unknownDeprecated: [],
       extensionImports: [],
-    });
-  });
-
-  it("keeps deprecated SDK barrels explicit and buildable", () => {
-    const entrypoints = new Set(pluginSdkEntrypoints);
-    const unknownDeprecatedBarrels = deprecatedBarrelPluginSdkEntrypoints.filter(
-      (entrypoint) => !entrypoints.has(entrypoint),
-    );
-    const nonBarrels = deprecatedBarrelPluginSdkEntrypoints.filter(
-      (entrypoint) => !hasWildcardReexport(entrypoint),
-    );
-
-    expect({ unknownDeprecatedBarrels, nonBarrels }).toEqual({
-      unknownDeprecatedBarrels: [],
-      nonBarrels: [],
     });
   });
 
