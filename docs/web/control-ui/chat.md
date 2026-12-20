@@ -205,7 +205,7 @@ To ask another question while OpenClaw works, choose **Run in background** next 
 
 The whole request continues, including later steps. For example, if you asked OpenClaw to run tests and fix failures, it still works through the fixes. Your unsent draft stays with you.
 
-- Select the running task to see its progress or **Review** to open an approval. Choose **Stop** beside one task to cancel it. Stopping cannot undo completed changes.
+- Select a task to see its progress or **Review** to open an approval. **Stop** cancels that task. If OpenClaw is waiting for a command and **Stop** is missing, choose **View progress** and open **Processes** to stop the command. Stopping cannot undo completed changes.
 - For a shell command you started directly, select the running command to see its output. Open **Processes** for recent results. Moving a command to the background doesn’t keep it running through a [restart](/gateway/background-process#lost-background-commands).
 - The task stays where you moved it in the conversation. Choose **View result** to read its answer or **View details** to see why it stopped. **Back to chat** returns you to your other messages.
 - To return later, search **Sessions** for the chat title. Search messages for words from the original request or answer to open that exchange directly.

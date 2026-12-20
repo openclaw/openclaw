@@ -398,13 +398,11 @@ describe("chat pane header", () => {
       presence: { staticUsers: [], personActivity: undefined },
     });
     const crumbs = query(container, ".chat-pane__crumbs");
-    await waitForSolid(() =>
-      expect(text(container, ".chat-pane__placement-chip")).toBe("Cloud device"),
-    );
     const placement = query(container, ".chat-pane__placement-control");
     expect(crumbs.parentElement).toBe(placement.parentElement);
     expect(crumbs.compareDocumentPosition(placement)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     expect(query(container, ".chat-pane__header-trailing .chat-pane__presence")).not.toBeNull();
+    expect(text(container, ".chat-pane__placement-chip")).toBe("Cloud device");
     const menu = container.querySelector(".chat-pane__placement-menu")!;
     await openNativeMenu(menu);
     await selectNativeMenu(menu, "move");
@@ -421,7 +419,7 @@ describe("chat pane header", () => {
     expect(nextMove).toHaveBeenCalledOnce();
   });
 
-  it("shows durable move progress in the placement chip", async () => {
+  it("shows durable move progress in the placement chip", () => {
     const session = row({
       placement: { ...activePlacementSession().placement!, state: "draining" },
       placementMove: {
@@ -434,9 +432,7 @@ describe("chat pane header", () => {
       placementControl: { session },
     });
 
-    await waitForSolid(() =>
-      expect(text(container, ".chat-pane__placement-chip")).toBe("Moving to Gateway…"),
-    );
+    expect(text(container, ".chat-pane__placement-chip")).toBe("Moving to Gateway…");
   });
 
   it("keeps the public indicator visible in the mobile header", () => {

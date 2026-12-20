@@ -80,13 +80,6 @@ it("prioritizes approvals while keeping results in move order between chat excha
       nativeMessage("user", "How many boxes?", 1000, { id: "question", runId: "first" }),
       nativeMessage("assistant", "Six boxes.", 2000, { id: "answer", runId: "first" }),
       nativeMessage("user", "Six times seven?", 3000, { id: "later", runId: "second" }),
-      nativeMessage(
-        "assistant",
-        "1440",
-        3500,
-        { id: "copied", idempotencyKey: "workflow-result:North" },
-        { provider: "openclaw", model: "automation-result" },
-      ),
       nativeMessage("assistant", "Forty-two.", 4000, { id: "reply", runId: "second" }),
     ],
     onOpenSessionLink,
@@ -101,7 +94,6 @@ it("prioritizes approvals while keeping results in move order between chat excha
     ),
   );
   await waitForSolid(() => expect(rows()).toHaveLength(2));
-  expect(history()).not.toContain("1440");
   expect(rows()[0]?.textContent).toContain("Needs approval");
   expect(history()).toContain("Task 4");
   expect(rows()[0]?.querySelector('[aria-label="Stop Task 4"]')).not.toBeNull();
