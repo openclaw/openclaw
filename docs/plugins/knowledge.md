@@ -78,9 +78,10 @@ newer settings. Original files and any facts already imported stay in place.
 Retry the switch to pick up unfinished work. If automatic restoration cannot be
 confirmed after an interrupted switch, open **Settings → Memory → Settings** and
 choose **OpenClaw Memory** under **Memory engine**. The imports run on the
-Gateway, so closing the page or restarting the Gateway doesn't stop them.
-Return to **Settings → Memory** to finish the switch. It picks up where it left
-off without repeating imports.
+Gateway, so closing the page doesn't stop them, and a Gateway restart picks
+them up again. Return to **Settings → Memory** to finish the switch. It picks up
+where it left off without repeating imports. If an import can't continue, the
+switch restores your previous memory engine.
 
 To switch without importing, select Knowledge for the memory slot in your configuration:
 

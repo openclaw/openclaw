@@ -394,6 +394,40 @@ it.each(["completed", "failed"] as const)(
   },
 );
 
+it("drops a pending switch on reopen when its save never reached the Gateway", async () => {
+  let intent: { id: string; agentId: string; baseHash: string; restore: null } | null = {
+    id: "switch-unsaved",
+    agentId: "ember",
+    baseHash: "before",
+    restore: null,
+  };
+  const methods: string[] = [];
+  const page = buildPage({
+    configObject: {},
+    routeData: memoryTabRoute("overview"),
+    agents: [{ id: "ember" }],
+    selectedAgentId: "ember",
+    catalog: [engine("memory-core", true), { ...engine("knowledge", false), origin: "bundled" }],
+    settingsRequest: async (method, params) => {
+      methods.push(method);
+      if (method === "memory.knowledgeImport.state") {
+        if ((params as { operation?: string }).operation === "finish") {
+          intent = null;
+        }
+        return { intent };
+      }
+      throw new Error(method);
+    },
+  });
+  Object.assign(page.context.runtimeConfig, { canPatch: true });
+  page.context.runtimeConfig.state.configSnapshot = configSnapshot({}, "before");
+  onTestFinished(() => page.element.remove());
+  mountMemoryPage(page.element);
+  await waitForSolid(() => expect(intent).toBeNull());
+  expect(methods).not.toContain("config.patch");
+  await waitText(page.element, "Switch to Knowledge");
+});
+
 it("defaults to the disabled slot owner and offers Enable even when another engine is enabled", async () => {
   const setEnabled = vi.fn(() => Promise.resolve({}));
   const { element } = createPage({

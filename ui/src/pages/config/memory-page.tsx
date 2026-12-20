@@ -727,6 +727,10 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
           ) {
             return { applied: true, rollback: intent.rollback };
           }
+          if (resume) {
+            await finish();
+            return null;
+          }
           let saved: Awaited<ReturnType<typeof patchSettings>>;
           try {
             saved = await patchSettings(intent.baseHash, "knowledge");
