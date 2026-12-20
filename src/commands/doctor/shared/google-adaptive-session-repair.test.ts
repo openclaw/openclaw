@@ -665,4 +665,98 @@ describe("google adaptive session and persisted config migration", () => {
       await cleanupSessionStateForTest({ stateDir: state.stateDir, rootPath: state.root });
     }
   });
+
+  it("preserves shared per-model adaptive entries for agents with different Google routes even outside their primary/fallback chain", async () => {
+    const state = await createOpenClawTestState({
+      layout: "home",
+      prefix: "google-adaptive-shared-map-",
+    });
+    states.push(state);
+    state.applyEnv();
+
+    const configPath = path.join(state.stateDir, "openclaw.json");
+    const legacyConfig: OpenClawConfig = {
+      models: {
+        providers: {
+          google: {
+            baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+            api: "google-generative-ai",
+            models: [],
+          },
+        },
+      },
+      agents: {
+        defaults: {
+          systemAgent: { agentId: "sub-agent" },
+          model: { primary: "anthropic/claude-opus-4-7" },
+          models: {
+            "google/gemini-3.5-flash-lite": { params: { thinking: "adaptive" } },
+          },
+        },
+        entries: {
+          "sub-agent": {
+            model: "anthropic/claude-opus-4-7",
+          },
+          "api-worker": {
+            model: "anthropic/claude-opus-4-7",
+          },
+        },
+      },
+    };
+    await fs.mkdir(path.dirname(configPath), { recursive: true });
+    await fs.writeFile(configPath, `${JSON.stringify(legacyConfig, null, 2)}\n`, "utf8");
+
+    await upsertAuthProfileAsync({
+      profileId: "google:sub",
+      credential: {
+        type: "oauth",
+        provider: "google",
+        access: "sub-access",
+        refresh: "sub-refresh",
+        expires: Date.now() + 3_600_000,
+      },
+      agentDir: resolveAgentDir(legacyConfig, "sub-agent", state.env),
+    });
+    await upsertAuthProfileAsync({
+      profileId: "google:api",
+      credential: {
+        type: "api_key",
+        provider: "google",
+        key: "test-api-key",
+      },
+      agentDir: resolveAgentDir(legacyConfig, "api-worker", state.env),
+    });
+
+    const before = await createConfigIO({
+      configPath,
+      env: state.env,
+      observe: false,
+    }).readConfigFileSnapshot();
+    const plan = await planAutomaticConfigRepair(before, undefined, state.env);
+    expect(plan).not.toBeNull();
+    await commitAutomaticConfigRepair(plan!, before);
+
+    const after = await createConfigIO({
+      configPath,
+      env: state.env,
+      observe: false,
+    }).readConfigFileSnapshot();
+    expect(
+      after.config.agents?.defaults?.models?.["google/gemini-3.5-flash-lite"]?.params?.thinking,
+    ).toBe("high");
+    expect(after.config.agents?.entries?.["sub-agent"]?.models).toBeUndefined();
+    expect(
+      after.config.agents?.entries?.["api-worker"]?.models?.["google/gemini-3.5-flash-lite"]?.params
+        ?.thinking,
+    ).toBe("minimal");
+    expect(
+      resolveConfiguredThinkingDefaultCore({
+        cfg: after.config,
+        provider: "google",
+        model: "gemini-3.5-flash-lite",
+        agentId: "api-worker",
+      }),
+    ).toBe("minimal");
+    expect(await planAutomaticConfigRepair(after, undefined, state.env)).toBeNull();
+  });
 });

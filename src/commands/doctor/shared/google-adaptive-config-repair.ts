@@ -328,6 +328,7 @@ function pinRemovedGoogleRefsInModelsMap(params: {
   targetModels: Record<string, unknown> | null | undefined;
   skipModels?: Record<string, unknown> | null | undefined;
   aliases: ReadonlyMap<string, string>;
+  configuredPins?: ReadonlyMap<string, string>;
   scopeLabel: string;
   reason: string;
   agentId?: string;
@@ -340,6 +341,7 @@ function pinRemovedGoogleRefsInModelsMap(params: {
     const resolved = resolveReplacementForRef({
       rawRef,
       aliases: params.aliases,
+      configuredPins: params.configuredPins,
       agentId: params.agentId,
       resolveRoute: params.resolveRoute,
     });
@@ -398,6 +400,13 @@ export function migrateGoogleAdaptiveConfig(params: {
   let defaultsChanged = false;
 
   const defaultsModels = asObjectRecord(defaults?.models);
+  const inheritedAdaptiveDefaultModelKeys = defaultsModels
+    ? Object.entries(defaultsModels)
+        .filter(([, entryVal]) =>
+          isAdaptiveValue(asObjectRecord(asObjectRecord(entryVal)?.params)?.thinking),
+        )
+        .map(([key]) => key)
+    : [];
   const defaultConfiguredPins = buildConfiguredProfilePinMap(
     defaultModelRefs,
     buildAliasMap(defaultsModels),
@@ -575,10 +584,12 @@ export function migrateGoogleAdaptiveConfig(params: {
     } else if (entry.thinkingDefault === undefined) {
       const agentSpecificRefs: string[] = [];
       const sharedRefs: string[] = [];
-      for (const rawRef of effectiveRefs) {
+      const candidateRefs = [...effectiveRefs, ...inheritedAdaptiveDefaultModelKeys];
+      for (const rawRef of candidateRefs) {
         const agentResolved = resolveReplacementForRef({
           rawRef,
           aliases,
+          configuredPins: entryConfiguredPins,
           agentId: effectiveAgentId,
           resolveRoute,
         });
@@ -641,6 +652,7 @@ export function migrateGoogleAdaptiveConfig(params: {
           rawRefs: agentSpecificRefs,
           targetModels: currentEntryModels,
           aliases,
+          configuredPins: entryConfiguredPins,
           scopeLabel: `${scopePrefix}.models`,
           reason: 'to preserve prior "adaptive" behavior for this agent route',
           agentId: effectiveAgentId,
