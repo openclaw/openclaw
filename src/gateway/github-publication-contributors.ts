@@ -33,17 +33,18 @@ export async function findGitHubPullRequestContributor(params: {
   number: number;
   headCommit: string;
   accountIds: readonly number[];
+  onUnavailable?: () => void;
 }): Promise<number | undefined> {
   const [owner, name] = params.repository.split("/");
+  const noteUnavailable = params.onUnavailable;
   const linked = (value: z.infer<typeof contributor> | null) => {
     const id = value?.user?.databaseId;
     return typeof id === "number" && params.accountIds.includes(id) ? id : undefined;
   };
   let after: string | null = null;
   do {
-    const parsed = pullRequestResponse.safeParse(
-      await params.read("graphql", {
-        query: `query($owner: String!, $name: String!, $number: Int!, $after: String, $authorCursor: String) {
+    const answer = await params.read("graphql", {
+      query: `query($owner: String!, $name: String!, $number: Int!, $after: String, $authorCursor: String) {
         repository(owner: $owner, name: $name) {
           pullRequest(number: $number) {
             headRefOid
@@ -54,10 +55,18 @@ export async function findGitHubPullRequestContributor(params: {
           }
         }
       }`,
-        variables: { owner, name, number: params.number, after, authorCursor: null },
-      }),
-    );
+      variables: { owner, name, number: params.number, after, authorCursor: null },
+      ...(noteUnavailable ? { noteUnavailable } : {}),
+    });
+    // The reader reports an unanswered transport itself and returns undefined for an answered
+    // rejection, so only a defined body that fails schema validation (for example a GraphQL error
+    // payload) is this helper's own "no answer" to report.
+    if (answer === undefined) {
+      return undefined;
+    }
+    const parsed = pullRequestResponse.safeParse(answer);
     if (!parsed.success) {
+      noteUnavailable?.();
       return undefined;
     }
     const pr = parsed.data.data.repository.pullRequest;
@@ -83,15 +92,19 @@ export async function findGitHubPullRequestContributor(params: {
           break;
         }
         authorCursor = next;
-        const more = authorsResponse.safeParse(
-          await params.read("graphql", {
-            query: `query($id: ID!, $authorCursor: String) {
+        const moreAnswer = await params.read("graphql", {
+          query: `query($id: ID!, $authorCursor: String) {
             node(id: $id) { ... on Commit { ${authorsSelection} } }
           }`,
-            variables: { id: commit.id, authorCursor },
-          }),
-        );
+          variables: { id: commit.id, authorCursor },
+          ...(noteUnavailable ? { noteUnavailable } : {}),
+        });
+        if (moreAnswer === undefined) {
+          return undefined;
+        }
+        const more = authorsResponse.safeParse(moreAnswer);
         if (!more.success) {
+          noteUnavailable?.();
           return undefined;
         }
         page = more.data.data.node.authors;
