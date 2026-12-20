@@ -23,7 +23,10 @@ import { settleRequesterBatchMemberDelivery } from "../completion/subagent-compl
 import { revokeRequesterCronAuthorityBatch } from "../requester-cron-authority.js";
 import { revokeRequesterFinalAttachment } from "../requester-final-attachment.js";
 import { matchesSubagentChildSessionOwner } from "./subagent-child-owner-match.js";
-import { retireSubagentControllerInputs } from "./subagent-controller-inputs.js";
+import {
+  hasSubagentControllerInput,
+  retireSubagentControllerInputs,
+} from "./subagent-controller-inputs.js";
 import {
   cancelLateExecCompletion,
   hasConsumedRequesterInput,
@@ -125,7 +128,12 @@ export async function retireSubagentObligationsInContext(
     !detach &&
     !entry.requesterSettleWake &&
     !pendingLateExecRunId(entry) &&
-    !(options.retirePendingDelivery && requesterNotified && hasPendingRequesterDelivery(entry))
+    !(
+      options.retirePendingDelivery &&
+      requesterNotified &&
+      hasPendingRequesterDelivery(entry) &&
+      !hasSubagentControllerInput(entry)
+    )
   ) {
     return false;
   }
@@ -149,7 +157,8 @@ export async function retireSubagentObligationsInContext(
         options.retirePendingDelivery === true &&
         requesterNotified &&
         !wake &&
-        hasPendingRequesterDelivery(current);
+        hasPendingRequesterDelivery(current) &&
+        !hasSubagentControllerInput(current);
       if (!wake && !detach && !pendingDelivery) {
         return {
           value: cancelled

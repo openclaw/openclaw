@@ -30,6 +30,8 @@ import {
 import {
   reserveSessionControllerSource,
   retireSessionControllerInput,
+  releaseSessionControllerClaim,
+  tryClaimSessionControllerTask,
 } from "../../../sessions/session-controller.mailbox.js";
 import { loadAgentRuntimePluginRegistryHandle } from "../../runtime-plugins.js";
 import {
@@ -365,6 +367,61 @@ describe("killSubagentRunAdmin", () => {
       } finally {
         retireSessionControllerInput(notice);
         await notice.settlement.promise;
+      }
+    },
+  );
+
+  it.each([false, true])(
+    "respects the requester claim before reporting retirement (%s)",
+    async (claimed) => {
+      const endedAt = Date.now() - 1_000;
+      const { run, storePath, childSessionKey } = await storedRun("requester-claimed-completion", {
+        ...adminOwner,
+        endedAt,
+        endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+        outcome: { status: "ok" },
+        expectsCompletionMessage: true,
+        completion: { required: true, resultText: "completed", capturedAt: endedAt },
+        delivery: { status: "pending" },
+      });
+      const input = reserveSessionControllerSource(run.requesterSessionKey, {
+        sourceTurnId: subagentCompletionSourceId(run),
+        policy: { mode: "followup" },
+        target: captureSessionTarget({
+          storeScope: run.requesterStorePath ?? storePath,
+          physicalStorePath: run.requesterStorePath,
+          sessionKey: run.requesterSessionKey,
+          agentId: run.requesterAgentId ?? "main",
+          incarnation: "requester-claim",
+        }),
+      });
+      const claim = claimed ? tryClaimSessionControllerTask(input) : undefined;
+      try {
+        if (claimed) {
+          expect(claim).toBeDefined();
+          expect(subagentRuns.get(run.runId)?.delivery?.requesterDelivery).toBeUndefined();
+        }
+        expect(hasSubagentControllerInput(run)).toBe(true);
+        const result = await adminKill(childSessionKey, storePath, { suppressTaskDelivery: true });
+        expect(result).not.toHaveProperty("error");
+        if (claimed) {
+          expect(result).not.toHaveProperty("continuationRetired");
+          expect(input.claim).toBe(claim);
+          expect(subagentRuns.get(run.runId)?.delivery?.requesterDelivery).toBeUndefined();
+        } else {
+          expect(result).toMatchObject({ continuationRetired: true });
+        }
+        expect(input.abortSignal.aborted).toBe(!claimed);
+        expect(subagentRuns.get(run.runId)?.delivery?.status).toBe(
+          claimed ? "pending" : "not_required",
+        );
+      } finally {
+        if (claim) {
+          releaseSessionControllerClaim(claim);
+          await claim.settlement.promise;
+        }
+        retireSessionControllerInput(input);
+        await input.settlement.promise;
       }
     },
   );
