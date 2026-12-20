@@ -391,36 +391,43 @@ describe("RealtimeCallHandler path routing", () => {
     );
   });
 
-  it("speaks a create-time opening once and forwards the microphone over continuous output", async () => {
-    const greeting = "The lab is open.";
-    const call = makeCallRecord("CA-continuous", {
-      direction: "outbound",
-      metadata: { initialMessage: greeting },
-    });
-    const sendAudio = vi.fn();
-    const triggerGreeting = vi.fn();
-    const { start } = makeCallHarness(
-      { sendAudio, triggerGreeting, outputAudioMode: "continuous" },
-      {
-        call,
-        deps: {
-          capabilities: {
-            ...PROVIDER_BARGE_IN_CAPABILITIES,
-            supportsPromptedSpeech: false,
-            initialGreetingMode: "session-instructions",
+  it.each([undefined, "human", "unknown"])(
+    "schedules the opening and keeps the microphone live after an eligible %s verdict",
+    async (answeredBy) => {
+      const greeting = "The lab is open.";
+      const call = makeCallRecord("CA-continuous", {
+        direction: "outbound",
+        metadata: {
+          initialMessage: greeting,
+          answeredBy,
+          voicemailManagedByHost: answeredBy !== undefined,
+        },
+      });
+      const sendAudio = vi.fn();
+      const triggerGreeting = vi.fn();
+      const { start } = makeCallHarness(
+        { sendAudio, triggerGreeting, outputAudioMode: "continuous" },
+        {
+          call,
+          deps: {
+            capabilities: {
+              ...PROVIDER_BARGE_IN_CAPABILITIES,
+              supportsPromptedSpeech: false,
+              initialGreetingMode: "session-instructions",
+            },
           },
         },
-      },
-    );
-    const { ws, callbacks } = await start();
-    expect(callbacks.instructions).toContain(greeting);
-    callbacks.onReady?.();
-    callbacks.onAudio(Buffer.alloc(1600, 0xff));
-    const mic = Buffer.alloc(160, 0x89);
-    sendMedia(ws, mic);
-    await waitFor(() => expect(sendAudio).toHaveBeenCalledWith(mic));
-    expect(triggerGreeting).not.toHaveBeenCalled();
-  });
+      );
+      const { ws, callbacks } = await start();
+      expect(callbacks.instructions).toContain(greeting);
+      callbacks.onReady?.();
+      callbacks.onAudio(Buffer.alloc(1600, 0xff));
+      const mic = Buffer.alloc(160, 0x89);
+      sendMedia(ws, mic);
+      await waitFor(() => expect(sendAudio).toHaveBeenCalledWith(mic));
+      expect(triggerGreeting).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["unresolved AMD", "forced consult"] as const)(
     "rejects %s before consuming a create-time greeting",

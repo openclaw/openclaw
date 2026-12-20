@@ -45,6 +45,7 @@ import type { CallRecord, EndReason, NormalizedEvent, ToolHandlerContext } from 
 import type { WebhookResponsePayload } from "../webhook.types.js";
 import { createRealtimeCallPlayback } from "./realtime-call-playback.js";
 import {
+  amdReleasesOpening,
   buildForcedConsultSpeechPrompt,
   buildGreetingInstructions,
   buildVerbatimGreetingInstructions,
@@ -688,7 +689,7 @@ export class RealtimeCallHandler {
     const needsDeferredGreeting =
       callRecord.direction === "outbound" &&
       (callRecord.metadata?.voicemailManagedByHost || callRecord.metadata?.pendingNotifyAmd) &&
-      callRecord.metadata?.answeredBy !== "human" &&
+      !amdReleasesOpening(callRecord.metadata?.answeredBy) &&
       Boolean(normalizeOptionalString(callRecord.metadata?.initialMessage));
     const message =
       registration.capabilities?.supportsPromptedSpeech === false &&
