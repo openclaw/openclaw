@@ -75,13 +75,13 @@ function readCheckpoint(data: Record<string, unknown>, historyId: string | null)
         !Number.isSafeInteger(data.boundaryCount) ||
         data.boundaryCount < 0))
   ) {
-    return;
+    return undefined;
   }
   let route: unknown;
   try {
     route = JSON.parse(data.routeKey);
   } catch {
-    return;
+    return undefined;
   }
   if (
     !Array.isArray(route) ||
@@ -92,7 +92,7 @@ function readCheckpoint(data: Record<string, unknown>, historyId: string | null)
     route[6] !== "openclaw" ||
     (route[7] !== "direct" && route[7] !== "code-mode")
   ) {
-    return;
+    return undefined;
   }
   return {
     prefix: data.prefix,
