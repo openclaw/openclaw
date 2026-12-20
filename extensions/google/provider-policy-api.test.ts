@@ -107,7 +107,7 @@ describe("google provider policy public artifact", () => {
         reasoning: true,
         thinkingLevelMap: row?.thinkingLevelMap,
       })?.levels.map(({ id }) => id),
-    ).toEqual(["off", "minimal", "low", "medium", "adaptive", "high", "xhigh"]);
+    ).toEqual(["off", "minimal", "low", "medium", "high", "xhigh"]);
     expect(
       resolveThinkingProfile({
         provider: "google",
@@ -126,14 +126,7 @@ describe("google provider policy public artifact", () => {
         reasoning: false,
       }),
     ).toEqual({
-      levels: [
-        { id: "off" },
-        { id: "minimal" },
-        { id: "low" },
-        { id: "medium" },
-        { id: "adaptive" },
-        { id: "high" },
-      ],
+      levels: [{ id: "off" }, { id: "minimal" }, { id: "low" }, { id: "medium" }, { id: "high" }],
       preserveWhenCatalogReasoningFalse: true,
     });
   });
@@ -146,17 +139,52 @@ describe("google provider policy public artifact", () => {
         reasoning: false,
       }),
     ).toMatchObject({
-      levels: expect.arrayContaining([{ id: "low" }, { id: "medium" }, { id: "adaptive" }]),
+      levels: expect.arrayContaining([{ id: "low" }, { id: "medium" }, { id: "high" }]),
       preserveWhenCatalogReasoningFalse: true,
     });
   });
 
   it("preserves normalized Gemini 3 aliases when catalog reasoning metadata is stale", () => {
     expect(thinking("google/gemini-3-pro")).toEqual({
-      levels: [{ id: "off" }, { id: "low" }, { id: "medium" }, { id: "adaptive" }, { id: "high" }],
+      levels: [{ id: "off" }, { id: "low" }, { id: "medium" }, { id: "high" }],
       preserveWhenCatalogReasoningFalse: true,
     });
   });
+
+  it.each([
+    ["gemini-2.5-pro", true],
+    ["gemini-2.5-flash", true],
+    ["gemini-2.5-flash-lite", true],
+    ["google/gemini-2.5-flash", true],
+    ["models/gemini-2.5-pro", true],
+    ["gemini-3-flash-preview", false],
+    ["gemini-3.1-pro-preview", false],
+    ["gemini-3.1-flash-lite", false],
+    ["gemini-3.5-flash", false],
+    ["gemini-3.5-flash-lite", false],
+    ["gemini-3.6-flash", false],
+    ["gemini-3.7-flash", false],
+    ["gemini-3.8-flash", false],
+    ["gemini-flash-latest", false],
+    ["gemini-flash-lite-latest", false],
+    ["gemini-pro-latest", false],
+    ["gemini-4-carbon", false],
+    ["gemini-4-neon", false],
+    ["gemini-4-hydrogen", false],
+    ["gemini-4-argon", false],
+    ["gemini-helium", false],
+    ["gemma-4-26b-a4b-it", false],
+  ] as const)(
+    "advertises adaptive thinking for %s only when supported (%s)",
+    (modelId, expectedAdaptive) => {
+      const levels = resolveThinkingProfile({
+        provider: "google",
+        modelId,
+        reasoning: true,
+      })?.levels.map(({ id }) => id);
+      expect(levels?.includes("adaptive")).toBe(expectedAdaptive);
+    },
+  );
 
   it.each([
     "gemini-4-argon",

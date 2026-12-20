@@ -49,7 +49,14 @@ const cases = [
     id: "gemini-3.8-flash",
     reasoning: "adaptive",
     maxOutputTokens: 64,
-    thinkingConfig: { includeThoughts: true },
+    thinkingConfig: { includeThoughts: true, thinkingLevel: "MEDIUM" },
+    interactions: { thinking_level: "medium", thinking_summaries: "auto" },
+  },
+  {
+    id: "gemini-2.5-flash",
+    reasoning: "adaptive",
+    maxOutputTokens: 64,
+    thinkingConfig: { includeThoughts: true, thinkingBudget: -1 },
     interactions: { thinking_summaries: "auto" },
   },
 ] as const;
