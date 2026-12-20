@@ -520,7 +520,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     );
   }
 
-  reconciledSidebarZone(rows?: SidebarRecentSession[]) {
+  reconciledSidebarZone(rows?: SidebarRecentSession[], keys?: ReadonlySet<string>) {
     if (this.sidebarSnapshot) {
       return this.readSnapshotNavigation(this.sidebarSnapshot).zone;
     }
@@ -532,6 +532,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
         ? (this.rosterSessionSource?.result ?? null)
         : undefined,
       this.referenceMemos,
+      keys,
     );
   }
 
@@ -546,7 +547,11 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   visibleSessionRowsInOrder = (): SidebarRecentSession[] => {
     const rows = this.selectedAgentSessionRows(this.getSessionNavigationState());
     const { visibleRows } = this.zonedVisibleSections(rows);
-    return sidebarVisibleRowsInOrder(this.reconciledSidebarZone(rows), visibleRows, this);
+    const keys = this.sidebarSnapshot ? undefined : savedSessionReferences(this.sidebarEntries);
+    if (keys?.size === 0) {
+      return visibleRows.slice();
+    }
+    return sidebarVisibleRowsInOrder(this.reconciledSidebarZone(rows, keys), visibleRows, this);
   };
 
   protected visibleSessionTreeInOrder(): SidebarRecentSession[] {
@@ -743,7 +748,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
         };
         visible.forEach(collect);
         if (!this.sessionsShowSystem) {
-          for (const key of savedSessionReferences(this.sidebarEntries).keys()) {
+          for (const key of savedSessionReferences(this.sidebarEntries)) {
             const held = source.get(key);
             if (held && isSystemCreatedSessionRow(held) && canReuseMember(held)) {
               eligible.add(key);
