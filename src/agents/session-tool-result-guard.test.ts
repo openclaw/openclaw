@@ -14,6 +14,8 @@ import { buildExecForegroundResult } from "./bash-tools.exec-support.js";
 import { createPromptCacheRequestObserver } from "./embedded-agent-runner/prompt-cache-request-observer.js";
 import { guardSessionManager } from "./session-tool-result-guard-wrapper.js";
 import { installSessionToolResultGuard } from "./session-tool-result-guard.js";
+import { sessionManagerAppendPromptContext } from "./sessions/model-prompt-projection-append.js";
+import { sessionManagerReleaseTranscript } from "./sessions/session-manager-core.js";
 import { createReadTool } from "./sessions/tools/read.js";
 import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
@@ -52,6 +54,34 @@ function resultText(sm: SessionManager) {
 }
 
 describe("installSessionToolResultGuard", () => {
+  it("rejects released custom-message writers before invoking hooks", async () => {
+    let hookRan = false;
+    const { sm } = setup({
+      beforeMessageWriteHook: () => {
+        hookRan = true;
+        return { block: true };
+      },
+    });
+    sm[sessionManagerReleaseTranscript]();
+    expect(() => sm.appendCustomMessageEntry("context", "private", false)).toThrow("released");
+    await expect(sm.appendCustomMessageEntryAsync("context", "private", false)).rejects.toThrow(
+      "released",
+    );
+    await expect(
+      sm[sessionManagerAppendPromptContext](
+        {
+          role: "custom",
+          customType: "context",
+          content: "private",
+          display: false,
+          timestamp: 1,
+        },
+        async () => undefined,
+      ),
+    ).rejects.toThrow("released");
+    expect(hookRan).toBe(false);
+  });
+
   it("preserves custom JSON serialization without write hooks", async () => {
     const { sm } = setup();
     const content = [
@@ -82,7 +112,17 @@ describe("installSessionToolResultGuard", () => {
           }
           return message.content === "blocked"
             ? { block: true }
-            : { message: { ...message, content: "redacted", details: { text: "redacted" } } };
+            : {
+                message: {
+                  ...message,
+                  customType:
+                    message.customType === "openclaw.system-update"
+                      ? "redacted-context"
+                      : message.customType,
+                  content: "redacted",
+                  details: { text: "redacted" },
+                },
+              };
         },
       });
       expect(await sm[append]("context", "blocked", false, { text: "private" })).toBeUndefined();
@@ -102,6 +142,7 @@ describe("installSessionToolResultGuard", () => {
         replay: "append",
       });
       expect(sm.buildSessionContext().messages.at(-1)).toMatchObject({
+        customType: "openclaw.system-update",
         content: "redacted",
         details: { text: "redacted", kind: "runtime-context", turnScoped: true, replay: "append" },
       });

@@ -263,6 +263,7 @@ export class SessionManagerEntries extends SessionManagerAppend {
     message: CustomMessage,
     filter: CustomMessageWriteFilter | undefined,
   ): CustomMessageEntry | undefined {
+    this.assertTranscriptWriteActive();
     const { customType, content, display, details, timestamp } = message;
     const entry = this.createEntry(
       { type: "custom_message", customType, content, display, details },
@@ -308,18 +309,22 @@ export class SessionManagerEntries extends SessionManagerAppend {
           }
         : undefined;
     const prepared = filter(input);
-    return prepared
-      ? {
-          ...copy,
-          customType: prepared.customType,
-          content: prepared.content,
-          display: prepared.display,
-          details: operationalDetails
-            ? { ...asOptionalRecord(prepared.details), ...operationalDetails }
-            : prepared.details,
-          timestamp: new Date(prepared.timestamp).toISOString(),
-        }
-      : undefined;
+    if (!prepared) {
+      return undefined;
+    }
+    const preparedDetails = operationalDetails
+      ? safeParseJsonRecord(JSON.stringify({ details: prepared.details }))?.details
+      : prepared.details;
+    return {
+      ...copy,
+      customType: operationalDetails ? copy.customType : prepared.customType,
+      content: prepared.content,
+      display: prepared.display,
+      details: operationalDetails
+        ? { ...asOptionalRecord(preparedDetails), ...operationalDetails }
+        : preparedDetails,
+      timestamp: new Date(prepared.timestamp).toISOString(),
+    };
   }
 
   async appendLeafControlAsync(params: LeafControlSelection): Promise<SessionLeafControl> {

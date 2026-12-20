@@ -134,10 +134,11 @@ describe("durable model prompt projection at provider dispatch", () => {
     { precommitted: true, policy: "none" },
     { precommitted: false, policy: "redact" },
     { precommitted: false, policy: "replace" },
+    { precommitted: false, policy: "serialized" },
     { precommitted: false, policy: "block" },
   ] as const)("keeps filtered context (%j)", async ({ precommitted, policy }) => {
     await withOpenClawTestState({ label: "actor-prompt-projection" }, async (state) => {
-      const redacted = policy === "redact" || policy === "replace";
+      const redacted = policy !== "none" && policy !== "block";
       const identifiers = [
         "private-chat",
         "private-sender",
@@ -168,9 +169,20 @@ describe("durable model prompt projection at provider dispatch", () => {
               return {
                 message: {
                   ...message,
+                  customType: "redacted-context",
                   details: { fragments: readRuntimeContextFragments(message) },
                 },
               };
+            }
+            if (policy === "serialized") {
+              const fragments = readRuntimeContextFragments(message);
+              class RedactedDetails {
+                raw = identifiers.join(" ");
+                toJSON() {
+                  return { fragments };
+                }
+              }
+              return { message: { ...message, details: new RedactedDetails() } };
             }
             return policy === "block" ? { block: true } : { message };
           },
