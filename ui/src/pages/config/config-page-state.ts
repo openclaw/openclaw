@@ -6,6 +6,7 @@ import { titleForRoute } from "../../app-navigation.ts";
 import { pathForRoute, sameRouteLocation } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context-types.ts";
 import {
+  claimControlUiAppOpen,
   claimControlUiSettingsOpen,
   classifyControlUiErrorOutcome,
 } from "../../app/interaction-timing.ts";
@@ -349,14 +350,16 @@ export function createConfigPage(
     const config = runtimeConfig.state;
     const displayReady = hasConfigPageDisplay(runtimeConfig, pageId, selection.activeSection);
     if (displayReady || config.configSnapshot !== null) {
-      claimControlUiSettingsOpen()?.finish("ok");
+      (claimControlUiSettingsOpen() ?? claimControlUiAppOpen())?.finish("ok");
     }
     if (
       (!displayReady || appearanceDataRequested || appearanceImportRequested) &&
       (sourceChanged ||
         (!config.configSnapshot && !config.configLoading && !currentConfigRead(config)))
     ) {
-      const settingsTiming = claimControlUiSettingsOpen();
+      const settingsTiming =
+        claimControlUiSettingsOpen() ??
+        (context.gateway.snapshot.phase === "connected" ? claimControlUiAppOpen() : null);
       const expectedPageId = pageId;
       void runtimeConfig
         .ensureLoaded()

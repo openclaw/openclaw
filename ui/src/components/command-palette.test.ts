@@ -4,6 +4,10 @@ import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { ApplicationContext } from "../app/context.ts";
 import {
+  CONTROL_UI_INTERACTIONS_METHOD,
+  startControlUiInteractionTiming,
+} from "../app/interaction-timing.ts";
+import {
   compactCronJobFixture,
   createCronJob,
   cronJobsListResponse,
@@ -661,5 +665,101 @@ describe("CommandPalette search", () => {
     expect(listener).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ detail: { open: true } }),
     );
+  });
+
+  it("finishes search_session timing at the first visible title result even when selected before transcript search settles", async () => {
+    let activeTranscript = createDeferred<unknown>();
+    const list = vi.fn(async () => createSessionResult("agent:main:observatory", "Observatory"));
+    const recorded: Array<{ interaction?: string; outcome?: string; durationMs?: number }> = [];
+    const { palette, gateway } = await mountSearch(
+      {
+        methods: ["sessions.search", CONTROL_UI_INTERACTIONS_METHOD],
+        request: async (method: string, params?: unknown) => {
+          if (method === "sessions.search") {
+            return await activeTranscript.promise;
+          }
+          if (method === CONTROL_UI_INTERACTIONS_METHOD && params && typeof params === "object") {
+            const samples = (params as { samples?: Array<Record<string, unknown>> }).samples;
+            if (Array.isArray(samples)) {
+              recorded.push(...(samples as typeof recorded));
+            }
+            return { accepted: samples?.length ?? 0 };
+          }
+          return undefined;
+        },
+      },
+      list,
+    );
+    const timingGateway = {
+      get snapshot() {
+        return {
+          ...gateway.snapshot,
+          hello: {
+            features: { methods: ["sessions.search", CONTROL_UI_INTERACTIONS_METHOD] },
+            auth: { role: "operator", scopes: ["operator.write"] },
+          },
+        };
+      },
+      get connectionRevision() {
+        return gateway.connectionRevision;
+      },
+      subscribe: (listener: () => void) => gateway.subscribe(listener),
+    } as unknown as Parameters<typeof startControlUiInteractionTiming>[0];
+    const stopTiming = startControlUiInteractionTiming(
+      timingGateway,
+      {
+        getState: () => ({ location: { pathname: "/overview" } }),
+        subscribe: () => () => {},
+      },
+      "",
+      () => true,
+    );
+    try {
+      await openPalette(palette);
+      await enterQuery(palette, "observatory");
+      await vi.advanceTimersByTimeAsync(200);
+      await palette.updateComplete;
+      const option = findPaletteOption(palette, "Observatory");
+      expect(option).toBeDefined();
+
+      // Selecting the visible title result closes the palette while transcript search is still pending.
+      option!.click();
+      await palette.updateComplete;
+      expect(palette.isOpen).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(
+        recorded.filter((s) => s.interaction === "search_session" && s.outcome === "ok"),
+      ).toHaveLength(1);
+
+      // Under the Messages filter, chat titles are hidden so closing while transcript search is pending must cancel instead of finishing early.
+      activeTranscript.resolve({ results: [], sessions: [] });
+      activeTranscript = createDeferred<unknown>();
+      await openPalette(palette);
+      await enterQuery(palette, "o");
+      await vi.advanceTimersByTimeAsync(200);
+      await palette.updateComplete;
+      const messagesTab = [
+        ...document.querySelectorAll<HTMLButtonElement>(".cmd-palette__filter"),
+      ].find((btn) => btn.textContent?.includes("Messages"));
+      expect(messagesTab).toBeDefined();
+      messagesTab!.click();
+      await palette.updateComplete;
+      setInputValue(paletteInput(palette), "observatory", true);
+      await palette.updateComplete;
+      await vi.advanceTimersByTimeAsync(200);
+      await palette.updateComplete;
+      expect(findPaletteOption(palette, "Observatory")).toBeUndefined();
+      pressKey(paletteInput(palette), "Escape");
+      await palette.updateComplete;
+      expect(palette.isOpen).toBe(false);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(
+        recorded.filter((s) => s.interaction === "search_session" && s.outcome === "ok"),
+      ).toHaveLength(1);
+    } finally {
+      activeTranscript.resolve({ results: [], sessions: [] });
+      stopTiming();
+    }
   });
 });
