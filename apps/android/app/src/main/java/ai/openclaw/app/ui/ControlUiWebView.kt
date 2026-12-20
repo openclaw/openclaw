@@ -46,9 +46,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.net.toUri
@@ -74,34 +76,55 @@ internal fun ControlUiScreenFrame(
   onBack: () -> Unit,
   modifier: Modifier = Modifier,
   headerActions: @Composable () -> Unit = {},
+  compact: Boolean = false,
   content: @Composable BoxScope.() -> Unit,
 ) {
   ClawScaffold(
-    contentPadding = PaddingValues(start = ClawTheme.spacing.lg, top = 14.dp, end = ClawTheme.spacing.lg, bottom = 6.dp),
+    contentPadding = PaddingValues(start = ClawTheme.spacing.lg, top = if (compact) 4.dp else 14.dp, end = ClawTheme.spacing.lg, bottom = if (compact) 4.dp else 6.dp),
   ) {
-    Column(modifier = Modifier.fillMaxSize().then(modifier), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(9.dp),
-      ) {
-        ClawPlainIconButton(
-          icon = Icons.AutoMirrored.Filled.ArrowBack,
-          contentDescription = nativeString("Back"),
-          onClick = onBack,
-        )
-        Text(
-          text = title,
-          style = ClawTheme.type.title,
-          color = ClawTheme.colors.text,
-          modifier = Modifier.weight(1f),
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-        headerActions()
-        Icon(imageVector = icon, contentDescription = null, tint = ClawTheme.colors.textMuted)
+    val touchTarget = ClawTheme.spacing.touchTarget
+    // Keep the content at one composition site when the header moves beside it.
+    Layout(
+      modifier = Modifier.fillMaxSize().then(modifier),
+      content = {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(9.dp),
+        ) {
+          ClawPlainIconButton(
+            icon = Icons.AutoMirrored.Filled.ArrowBack,
+            contentDescription = nativeString("Back"),
+            onClick = onBack,
+          )
+          if (!compact) {
+            Text(
+              text = title,
+              style = ClawTheme.type.title,
+              color = ClawTheme.colors.text,
+              modifier = Modifier.weight(1f),
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+            headerActions()
+            Icon(imageVector = icon, contentDescription = null, tint = ClawTheme.colors.textMuted)
+          }
+        }
+        Box(content = content)
+      },
+    ) { measurables, constraints ->
+      val width = constraints.maxWidth
+      val height = constraints.maxHeight
+      val gap = (if (compact) 8.dp else 10.dp).roundToPx()
+      val headerWidth = if (compact) touchTarget.roundToPx().coerceAtMost(width) else width
+      val header = measurables[0].measure(Constraints(minWidth = headerWidth, maxWidth = headerWidth, maxHeight = height))
+      val contentWidth = if (compact) (width - header.width - gap).coerceAtLeast(0) else width
+      val contentHeight = if (compact) height else (height - header.height - gap).coerceAtLeast(0)
+      val body = measurables[1].measure(Constraints.fixed(contentWidth, contentHeight))
+      layout(width, height) {
+        header.placeRelative(0, 0)
+        body.placeRelative(if (compact) header.width + gap else 0, if (compact) 0 else header.height + gap)
       }
-      Box(modifier = Modifier.fillMaxWidth().weight(1f), content = content)
     }
   }
 }

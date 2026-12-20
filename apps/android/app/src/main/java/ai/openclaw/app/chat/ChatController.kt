@@ -3435,7 +3435,7 @@ class ChatController internal constructor(
       !_messagesFromCache.value
   }
 
-  private fun normalizeRequestedSessionKey(sessionKey: String): String {
+  internal fun normalizeRequestedSessionKey(sessionKey: String): String {
     val key = sessionKey.trim()
     if (key.isEmpty()) return appliedMainSessionKey
     if (key == "main" && appliedMainSessionKey != "main") return appliedMainSessionKey
