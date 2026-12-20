@@ -277,7 +277,7 @@ it("offers the page from the surviving startup catalog when recovery resolves la
   );
 });
 
-it.each(["missing", "failed", "disposed", "saved", "native"])(
+it.each(["missing", "failed", "disposed", "saved", "native", "late-empty"])(
   "offers only a live initial plugin landing (%s)",
   async (mode) => {
     let revision = "initial";
@@ -291,7 +291,14 @@ it.each(["missing", "failed", "disposed", "saved", "native"])(
       }),
     );
     Object.assign(context, { basePath: "", replace: vi.fn() });
-    Object.assign(context.gateway.snapshot.client!, { recoveryScopeReady: true });
+    const client = Object.assign(context.gateway.snapshot.client!, {
+      recoveryScopeReady: mode !== "late-empty",
+    });
+    let sync = () => {};
+    context.gateway.subscribe = (listener) => {
+      sync = () => listener(context.gateway.snapshot);
+      return () => {};
+    };
     if (mode === "native") {
       Object.assign(context.gateway.snapshot.hello!, {
         controlUiTabs: [{ pluginId: "review", id: "page", placement: "route:workboard" }],
@@ -302,6 +309,9 @@ it.each(["missing", "failed", "disposed", "saved", "native"])(
     runtimes.push(runtime);
     initializeWith((host) => {
       const dispose = host.ui.registerPage(view("page"));
+      if (mode === "late-empty" && revision === "initial") {
+        return;
+      }
       host.navigation.openPage({ id: mode === "missing" ? "unknown" : "page" }, { replace: true });
       if (mode === "failed") {
         throw new Error("Unable to activate");
@@ -319,6 +329,10 @@ it.each(["missing", "failed", "disposed", "saved", "native"])(
       expect(offer).toHaveBeenCalledWith(
         expect.objectContaining({ route: "workboard", pathname: "/workboard" }),
       );
+    }
+    if (mode === "late-empty") {
+      Object.assign(client, { recoveryScopeReady: true });
+      sync();
     }
     revision = "reload";
     await runtime.refresh();

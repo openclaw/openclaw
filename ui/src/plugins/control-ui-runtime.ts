@@ -317,12 +317,18 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
           }
         });
       } else {
-        void this.refresh(reuseBootstrap);
+        void this.loadCatalog(reuseBootstrap);
       }
     }
   }
 
-  async refresh(reuseBootstrap = false): Promise<void> {
+  refresh(reuseBootstrap = false): Promise<void> {
+    this.pendingLanding = undefined;
+    this.offerLanding = undefined;
+    return this.loadCatalog(reuseBootstrap);
+  }
+
+  private async loadCatalog(reuseBootstrap: boolean): Promise<void> {
     const client = this.client;
     if (!client || this.disposed) {
       return;
@@ -457,6 +463,8 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       }
     } catch (error) {
       if (current()) {
+        this.offerLanding = undefined;
+        this.pendingLanding = undefined;
         if (this.loadingCatalog === "pending") {
           this.catalogStatus = "failed";
         }
