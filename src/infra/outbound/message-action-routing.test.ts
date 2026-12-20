@@ -100,7 +100,15 @@ describe("runMessageAction plugin dispatch", () => {
     const other = "100000000000000003";
     const cfg: OpenClawConfig = {
       agents: { entries: { alpha: {} } },
-      channels: { discord: { accounts: { shared: {}, team: {}, topic: {} } } },
+      channels: {
+        discord: {
+          accounts: {
+            shared: {},
+            team: { token: "team-fixture" },
+            topic: { token: "topic-fixture" },
+          },
+        },
+      },
       bindings: [
         { agentId: "alpha", match: { channel: "discord", accountId: "shared" } },
         {
@@ -294,8 +302,14 @@ describe("runMessageAction plugin dispatch", () => {
             groups: { "-1001": {}, "-1002": {} },
             accounts: {
               parent: { botToken: "123456:parent-fixture" },
-              builds: { botToken: "123457:builds-fixture" },
-              releases: { botToken: "123458:releases-fixture" },
+              builds: {
+                botToken: "123457:builds-fixture",
+                actions: { manageForumTopics: true, deleteForumTopic: true },
+              },
+              releases: {
+                botToken: "123458:releases-fixture",
+                actions: { manageForumTopics: true },
+              },
             },
           },
         },
@@ -327,7 +341,7 @@ describe("runMessageAction plugin dispatch", () => {
         ids?: number | Record<string, string | number | boolean | null | undefined>,
         accountId?: string,
         currentThreadTs?: string,
-        scheduled = false,
+        source?: "direct-operator" | "scheduled",
       ) => {
         const route = await prepareMessageRoute({
           input: {
@@ -335,9 +349,13 @@ describe("runMessageAction plugin dispatch", () => {
             action,
             params: {},
             dryRun: true,
-            messageActionAuthorization: scheduled
-              ? { scheduled: { policy: { version: 1, mode: "trusted" }, assertCurrent: () => {} } }
-              : undefined,
+            conversationReadOrigin: source === "direct-operator" ? source : undefined,
+            messageActionAuthorization:
+              source === "scheduled"
+                ? {
+                    scheduled: { policy: { version: 1, mode: "trusted" }, assertCurrent: () => {} },
+                  }
+                : undefined,
             toolContext: currentThreadTs
               ? {
                   currentChannelProvider: "telegram",
@@ -360,13 +378,13 @@ describe("runMessageAction plugin dispatch", () => {
       for (const action of ["send", "poll", "sticker"] as const) {
         for (const target of ["-1001", "channel:-1001"]) {
           expect
-            .soft(await select(action, target, undefined, undefined, "77", true))
+            .soft(await select(action, target, undefined, undefined, "77", "scheduled"))
             .toBe("builds");
           expect
-            .soft(await select(action, target, { topLevel: true }, undefined, "77", true))
+            .soft(await select(action, target, { topLevel: true }, undefined, "77", "scheduled"))
             .toBe("parent");
           expect
-            .soft(await select(action, target, undefined, "releases", "77", true))
+            .soft(await select(action, target, undefined, "releases", "77", "scheduled"))
             .toBe("releases");
         }
         expect.soft(await select(action, "-1001", undefined, undefined, "77")).toBe("builds");
@@ -410,7 +428,7 @@ describe("runMessageAction plugin dispatch", () => {
               { messageThreadId: 88, threadId: 77 },
               undefined,
               undefined,
-              true,
+              "scheduled",
             ),
           )
           .resolves.toBe("releases");
@@ -523,7 +541,14 @@ describe("runMessageAction plugin dispatch", () => {
       expect.soft(await select("send", "telegram:-1001:topic:88")).toBe("releases");
       expect.soft(await select("thread-close", "-1001", { messageThreadId: 88 })).toBe("releases");
       expect.soft(await select("thread-reopen", "-1001", { message_thread_id: 77 })).toBe("builds");
-      expect.soft(await select("thread-delete", "-1001", { message_thread_id: 77 })).toBe("builds");
+      const native = { message_thread_id: 77 };
+      await expect(select("thread-delete", "-1001", native)).rejects.toThrow(/unavailable/);
+      await expect(select("thread-close", "-1001", 88, "parent")).rejects.toThrow(/unavailable/);
+      expect
+        .soft(
+          await select("thread-delete", "-1001", native, undefined, undefined, "direct-operator"),
+        )
+        .toBe("builds");
       expect.soft(await select("topic-edit", "-1001", { messageThreadId: 88 })).toBe("releases");
       expect.soft(await select("topic-create", "-1001", { chatId: -1002 })).toBe("builds");
       for (const nativeChat of [{ chatId: "-1002" }, { chat_id: -1002 }]) {
@@ -545,6 +570,58 @@ describe("runMessageAction plugin dispatch", () => {
       await expect(
         select("thread-close", "-1001", { messageThreadId: 88, threadId: 77 }),
       ).rejects.toThrow("Select one Telegram forum topic");
+    },
+  );
+
+  it.each(["send", "topic-create"] as const)(
+    "checks the effective Telegram preview account before %s",
+    async (action) => {
+      const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+        pluginId: "telegram",
+        artifactBasename: "channel-plugin-api.ts",
+      });
+      setTestPlugin(telegramPlugin, "telegram", "bundled");
+      const account = (botToken: string, enabled: boolean) => ({
+        botToken,
+        actions: { sendMessage: enabled, createForumTopic: enabled },
+      });
+      const { prepareMessageRoute } = await import("./message-action-routing.js");
+      const preview = (accountId?: string) =>
+        prepareMessageRoute({
+          input: {
+            cfg: {
+              channels: {
+                telegram: {
+                  defaultAccount: "home",
+                  accounts: {
+                    home: account("432165:home-fixture", false),
+                    work: account("432166:work-fixture", true),
+                  },
+                },
+              },
+            },
+            action,
+            params: {},
+            dryRun: true,
+            conversationReadOrigin: "direct-operator",
+            cliThreadAction: action === "send" ? "thread-reply" : "thread-create",
+            gateway: { clientName: GATEWAY_CLIENT_NAMES.CLI, mode: GATEWAY_CLIENT_MODES.CLI },
+          },
+          agentId: "main",
+          actionParams: {
+            channel: "telegram",
+            target: action === "send" ? "-1001:topic:23" : "-1001",
+            accountId,
+          },
+        });
+      try {
+        await expect(preview()).rejects.toThrow("unavailable");
+        await expect(preview("home")).rejects.toThrow("unavailable");
+        await expect(preview("work")).resolves.toMatchObject({ accountId: "work", dryRun: true });
+        expect(mocks.callGatewayLeastPrivilege).not.toHaveBeenCalled();
+      } finally {
+        setActivePluginRegistry(createTestRegistry([]));
+      }
     },
   );
 
@@ -1349,6 +1426,51 @@ describe("runMessageAction plugin dispatch", () => {
         expect(rpc).toMatchObject({ agentId: "agent-b", action: "thread-close" });
       }
       expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledTimes(2);
+      expect(handleAction).not.toHaveBeenCalled();
+    });
+
+    it("checks the selected outbound-only account before a thread reply preview", async () => {
+      setGatewayAccountPlugin({
+        actions: undefined,
+        config: {
+          ...accountPlugin.config,
+          resolveAccount: (_cfg, id) => ({
+            configured: id !== "default",
+            enabled: id !== "disabled",
+          }),
+          isConfigured: async (account) => requireRecord(account).configured === true,
+        },
+        outbound: { deliveryMode: "gateway" },
+        threading: {
+          operations: {
+            reply: {
+              action: "send",
+              resolveTarget: ({ target, threadId }) => ({ target, threadId }),
+            },
+          },
+        },
+      });
+      const { prepareMessageRoute } = await import("./message-action-routing.js");
+      const preview = (accountId: string) =>
+        prepareMessageRoute({
+          input: {
+            cfg: {},
+            action: "send",
+            params: {},
+            dryRun: true,
+            cliThreadAction: "thread-reply",
+          },
+          actionParams: {
+            channel: "accountchat",
+            target: "channel:123",
+            threadId: "42",
+            accountId,
+          },
+        });
+      await expect(preview("default")).rejects.toThrow(/unavailable/);
+      await expect(preview("disabled")).rejects.toThrow(/disabled|unavailable/);
+      await expect(preview("ops")).resolves.toMatchObject({ accountId: "ops", dryRun: true });
+      expect(mocks.callGatewayLeastPrivilege).not.toHaveBeenCalled();
       expect(handleAction).not.toHaveBeenCalled();
     });
 

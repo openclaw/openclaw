@@ -4,12 +4,8 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
-import { resolveChannelAccount } from "../../channels/account-resolution.js";
 import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
-import {
-  createMessageActionDiscoveryContext,
-  resolveMessageActionDiscoveryForPluginAsync,
-} from "../../channels/plugins/message-action-discovery.js";
+import { resolveAccountMessageActions } from "../../channels/plugins/message-action-discovery.js";
 import { listReadOnlyChannelPluginsForConfigAsync } from "../../channels/plugins/read-only.js";
 import { resolveThreadActions } from "../../channels/plugins/thread-actions.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
@@ -18,6 +14,7 @@ import type {
   ChannelCapabilitiesDiagnostics,
   ChannelCapabilitiesDisplayLine,
   ChannelThreadActions,
+  ChannelThreadingAdapter,
 } from "../../channels/plugins/types.public.js";
 import { resolveCommandConfigWithSecrets } from "../../cli/command-config-resolution.js";
 import { formatCliCommand } from "../../cli/command-format.js";
@@ -229,6 +226,8 @@ export async function channelsCapabilitiesCommand(
     support?: ChannelCapabilities;
     actions: string[];
     threadActions: ChannelThreadActions;
+    threadDiscovery?: ChannelThreadingAdapter["discovery"];
+    threadAddressing?: ChannelThreadingAdapter["threadAddressing"];
     probe?: unknown;
     diagnostics?: ChannelCapabilitiesDiagnostics;
   }[] = [];
@@ -245,13 +244,12 @@ export async function channelsCapabilitiesCommand(
         })();
 
     for (const accountId of accountIds) {
-      const resolvedAccount = await resolveChannelAccount({ plugin, cfg, accountId });
-      const configured = plugin.config.isConfigured
-        ? await plugin.config.isConfigured(resolvedAccount, cfg)
-        : Boolean(resolvedAccount);
-      const enabled = plugin.config.isEnabled
-        ? plugin.config.isEnabled(resolvedAccount, cfg)
-        : (resolvedAccount as { enabled?: boolean }).enabled !== false;
+      const {
+        account: resolvedAccount,
+        configured,
+        enabled,
+        actions: available,
+      } = await resolveAccountMessageActions(plugin, { cfg, accountId }, true);
       let probe: unknown;
       const status = configured && enabled ? plugin.status : undefined;
       const probeAccount = status?.probeAccount;
@@ -298,21 +296,10 @@ export async function channelsCapabilitiesCommand(
               }),
           })
         : undefined;
-      const discoveredActions = (
-        await resolveMessageActionDiscoveryForPluginAsync({
-          pluginId: plugin.id,
-          actions: plugin.actions,
-          context: createMessageActionDiscoveryContext({
-            cfg,
-            accountId,
-          }),
-          includeActions: true,
-        })
-      ).actions;
-      const available = [
-        ...discoveredActions,
-        ...(plugin.actions?.describeOperatorThreadActions?.({ cfg, accountId }) ?? []),
-      ];
+      const threadActions: ChannelThreadActions = resolveThreadActions(
+        available,
+        plugin.threading?.operations,
+      );
       const actions = Array.from(new Set<string>(["send", "broadcast", ...available]));
 
       reports.push({
@@ -328,10 +315,9 @@ export async function channelsCapabilitiesCommand(
         support: plugin.capabilities,
         probe,
         actions,
-        threadActions:
-          configured && enabled
-            ? resolveThreadActions(available, plugin.actions?.threadActions)
-            : {},
+        threadActions,
+        threadDiscovery: threadActions.list ? plugin.threading?.discovery : undefined,
+        threadAddressing: threadActions.reply ? plugin.threading?.threadAddressing : undefined,
         diagnostics,
       });
     }

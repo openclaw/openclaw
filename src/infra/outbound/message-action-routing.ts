@@ -5,6 +5,7 @@ import {
 import { readToolStringParam } from "../../agents/tools/common.js";
 import { normalizeConversationReadInvocationOrigin } from "../../channels/plugins/conversation-read-origin.js";
 import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
+import { resolveAccountMessageActions } from "../../channels/plugins/message-action-discovery.js";
 import {
   isFencedProviderReadAction,
   isScheduledMessageWriteAction,
@@ -12,6 +13,7 @@ import {
   shouldDeferExternalMessageActionTargetResolution,
 } from "../../channels/plugins/message-action-dispatch.js";
 import { isBoundThreadControl } from "../../channels/plugins/message-action-names.js";
+import { isCliThreadAction } from "../../channels/plugins/thread-actions.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type {
   ChannelId,
@@ -293,11 +295,15 @@ export async function prepareMessageRoute(params: {
   if (input.threadImport && !normalizeOptionalString(actionParams.to)) {
     throw new Error("Select a parent chat before importing threads.");
   }
+  const directOperator =
+    input.conversationReadOrigin === "direct-operator" &&
+    !input.toolContext &&
+    !input.messageActionAuthorization;
   // A scoped operator read belongs to the Gateway directory. Native action
   // support still governs guild queries and delegated reads.
   const threadDirectoryGateway =
     action === "thread-list" &&
-    input.conversationReadOrigin === "direct-operator" &&
+    directOperator &&
     normalizeOptionalString(actionParams.to) &&
     channelPlugin.directory?.prepareThreadListing
       ? input.gateway
@@ -338,7 +344,7 @@ export async function prepareMessageRoute(params: {
   const gatewaySelectsAccount =
     delegatesActionToGateway &&
     !dryRun &&
-    input.conversationReadOrigin === "direct-operator" &&
+    directOperator &&
     (action === "send" || isBoundThreadControl(action));
   const postingRestrictions =
     channel === "telegram" && (action === "send" || action === "poll" || action === "sticker")
@@ -391,6 +397,40 @@ export async function prepareMessageRoute(params: {
           telegramPostingRestrictions,
         },
         preparedThreadTarget,
+      );
+    }
+  }
+  if (
+    dryRun &&
+    (isCliThreadAction(input.cliThreadAction ?? action) ||
+      action === "topic-create" ||
+      (action === "reply" && channelPlugin.threading?.operations?.reply?.action === "reply"))
+  ) {
+    if (action !== "send" && !channelPlugin.actions?.handleAction) {
+      throw new Error(`Message action ${action} not supported for channel ${channel}.`);
+    }
+    accountId ??= resolveChannelDefaultAccountId({ plugin: channelPlugin, cfg });
+    const { actions: available } = await resolveAccountMessageActions(
+      channelPlugin,
+      {
+        cfg,
+        accountId,
+        channel,
+        agentId,
+        currentChannelId: input.toolContext?.currentChannelId,
+        currentThreadTs: input.toolContext?.currentThreadTs,
+        chatType: input.toolContext?.currentChatType,
+        currentMessageId: input.toolContext?.currentMessageId,
+        sessionKey: input.sessionKey,
+        sessionId: input.sessionId,
+        requesterSenderId: input.requesterSenderId,
+        senderIsOwner: input.senderIsOwner,
+      },
+      directOperator,
+    );
+    if (!available.includes(action)) {
+      throw new Error(
+        `Message action ${action} is unavailable on this ${channel} account. Check channels capabilities.`,
       );
     }
   }

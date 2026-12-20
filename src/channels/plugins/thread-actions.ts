@@ -1,28 +1,17 @@
-import type { ChannelMessageActionName } from "./message-action-names.js";
+import {
+  CHANNEL_THREAD_COMMANDS,
+  type ChannelMessageActionName,
+  type ChannelThreadActions,
+} from "./message-action-names.js";
+import type { ChannelThreadOperations } from "./types.core.js";
+import type { ChannelPlugin } from "./types.plugin.js";
 
-const threadCommands = {
-  create: "thread-create",
-  list: "thread-list",
-  reply: "thread-reply",
-  edit: "topic-edit",
-  close: "thread-close",
-  reopen: "thread-reopen",
-  hide: "thread-hide",
-  unhide: "thread-unhide",
-  delete: "thread-delete",
-} as const satisfies Record<string, ChannelMessageActionName>;
+type ThreadOperation = keyof typeof CHANNEL_THREAD_COMMANDS;
+export type CliThreadAction = (typeof CHANNEL_THREAD_COMMANDS)[ThreadOperation];
 
-type ThreadOperation = keyof typeof threadCommands;
-export type CliThreadAction = (typeof threadCommands)[ThreadOperation];
-export type ChannelThreadActions = {
-  [K in ThreadOperation]?:
-    | (typeof threadCommands)[K]
-    | (K extends "create" ? "topic-create" : K extends "reply" ? "send" : never);
-};
-
-// SAFETY: this private literal has only the own string keys captured by ThreadOperation.
-const operations = Object.keys(threadCommands) as ThreadOperation[];
-const commandNames = new Set<string>(Object.values(threadCommands));
+// SAFETY: the frozen command map has exactly the own string keys in ThreadOperation.
+const operationNames = Object.keys(CHANNEL_THREAD_COMMANDS) as ThreadOperation[];
+const commandNames = new Set<string>(Object.values(CHANNEL_THREAD_COMMANDS));
 
 export function isCliThreadAction(action: string): action is CliThreadAction {
   return commandNames.has(action);
@@ -30,12 +19,55 @@ export function isCliThreadAction(action: string): action is CliThreadAction {
 
 export function resolveThreadActions(
   available: readonly ChannelMessageActionName[],
-  declared: ChannelThreadActions = {},
+  declared: ChannelThreadOperations = {},
 ): ChannelThreadActions {
+  const { reply, ...native } = declared;
+  const routes: ChannelThreadActions = { ...native, reply: reply?.action };
   return Object.fromEntries(
-    operations.flatMap((operation) => {
-      const action = declared[operation] ?? threadCommands[operation];
+    operationNames.flatMap((operation) => {
+      const action = routes[operation] ?? CHANNEL_THREAD_COMMANDS[operation];
       return available.includes(action) ? [[operation, action]] : [];
     }),
   );
+}
+
+export function resolveCliThreadAction(
+  plugin: Pick<ChannelPlugin, "actions" | "threading"> | undefined,
+  action: CliThreadAction,
+  args: Record<string, unknown>,
+): { action: ChannelMessageActionName; args: Record<string, unknown> } {
+  const operations = plugin?.threading?.operations;
+  if (action === "thread-reply") {
+    const { target, threadId, ...rest } = args;
+    if (operations?.reply) {
+      if (
+        typeof target !== "string" ||
+        !target.trim() ||
+        (threadId !== undefined && (typeof threadId !== "string" || !threadId.trim()))
+      ) {
+        throw new Error("Provide a thread destination and a nonempty --thread-id when needed.");
+      }
+      const resolved = operations.reply.resolveTarget({
+        target: target.trim(),
+        threadId: threadId?.trim(),
+        replyTo: typeof args.replyTo === "string" ? args.replyTo.trim() || undefined : undefined,
+      });
+      if (
+        !resolved.target.trim() ||
+        resolved.threadId?.trim() === "" ||
+        resolved.messageId?.trim() === "" ||
+        (operations.reply.action === "reply" && !resolved.messageId)
+      ) {
+        throw new Error("The channel could not resolve a thread destination.");
+      }
+      return { action: operations.reply.action, args: { ...rest, ...resolved } };
+    }
+    if (threadId !== undefined) {
+      throw new Error("This channel does not accept a separate --thread-id for thread replies.");
+    }
+  }
+  const request = plugin?.actions?.resolveCliActionRequest?.({ action, args }) ?? { action, args };
+  return action === "thread-create" && operations?.create
+    ? { action: operations.create, args: request.args }
+    : request;
 }

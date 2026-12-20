@@ -83,12 +83,54 @@ fallback/retention, cleanup, and receipt behavior cannot drift silently.
 `channels capabilities` recognizes the account's advertised `thread-create`,
 `thread-list`, `thread-reply`, `topic-edit`, `thread-close`, `thread-reopen`,
 `thread-hide` and `thread-unhide` actions. If your adapter uses a
-different action for an operation, declare the mapping in `actions.threadActions`
-on the SDK's `ChannelMessageActionAdapter`.
-For example, use `{ reply: "send" }` only when a send can target a thread.
-Share that mapping with `resolveCliActionRequest` and validate the destination
-before mapping a thread reply to a send. Discovery filters these declarations
-through the account's available actions. They grant no permissions.
+different action for an operation, declare it in `threading.operations`.
+Discovery checks each operation against the account's enabled actions.
+A reply mode, a binding or a channel's ordinary send action alone cannot
+advertise thread support.
+
+Choose `threading.threadAddressing` by how a normal reply affects placement.
+
+- Use `"address"` (the default) when the destination already identifies the
+  thread. This includes a parent plus a separate thread ID and a native
+  channel that represents the thread. A quoted message alone does not move
+  delivery into its own thread.
+- Use `"message"` when replying to a message enters its thread. The provider
+  can supply the root ID during message lookup.
+
+Keep IDs opaque in core. Validate them using the platform's rules in
+`resolveTarget`. Return a complete target when the platform embeds the ID
+in the address. For a separate thread field, a plugin can declare the
+following route.
+
+```ts
+import type { ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
+
+const threading = {
+  threadAddressing: "address",
+  operations: {
+    reply: {
+      action: "send",
+      resolveTarget({ target, threadId }) {
+        if (!threadId) {
+          throw new Error("Provide the root message ID with --thread-id.");
+        }
+        return { target, threadId };
+      },
+    },
+  },
+} satisfies NonNullable<ChannelPlugin["threading"]>;
+```
+
+Use `action: "thread-reply"` when the plugin has a dedicated reply action.
+When the provider implements a thread as a native message reply, declare
+`action: "reply"` and return an explicit `messageId`. A reply action alone
+does not advertise threading. Keep the
+quoted message in `replyTo` separate unless the endpoint uses it as the
+thread anchor. Reject conflicting IDs and incomplete
+addresses before dispatch. The existing `resolveCliActionRequest` hook still
+handles plugin options and channels without a reply declaration. For
+creation, `operations.create` selects the advertised action after the hook
+has translated the options.
 
 Use `actions.describeOperatorThreadActions` to report enabled administrator operations separately. The Gateway requires `operator.admin` for `thread-delete`. The message tool never exposes that action to agents. A plugin must also verify the operator's confirmation, the complete destination, and the platform's deletion permissions before acting.
 

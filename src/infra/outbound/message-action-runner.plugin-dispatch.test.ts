@@ -429,6 +429,86 @@ describe("runMessageAction plugin dispatch", () => {
     expect(prepareThreadListing).not.toHaveBeenCalled();
   });
 
+  it("checks thread availability on the selected account before reporting a dry run", async () => {
+    const channel = "threadchat";
+    const handleAction = vi.fn(async () => jsonResult({ ok: true }));
+    const plugin = createActionPlugin(channel, {
+      actions: ["thread-create", "thread-close", "thread-delete", "reply"],
+      threading: {
+        operations: {
+          reply: {
+            action: "reply",
+            resolveTarget: ({ target, threadId }) => ({ target, messageId: threadId }),
+          },
+        },
+      },
+      messaging: { targetResolver: { looksLikeId: () => true } },
+      handleAction,
+    });
+    const describeActions = vi.fn<NonNullable<typeof plugin.actions.describeMessageToolAsync>>(
+      async ({ accountId }) => ({
+        actions: accountId === "default" ? ["thread-create"] : [],
+      }),
+    );
+    plugin.actions.describeMessageToolAsync = describeActions;
+    plugin.actions.describeOperatorThreadActions = () => ["thread-delete"];
+    setTestPlugin(plugin, channel);
+    const run = (
+      action: ActionInput["action"],
+      origin: ActionInput["conversationReadOrigin"] = "direct-operator",
+    ) =>
+      runMessageAction({
+        cfg: createEnabledMessageActionConfig(channel),
+        action,
+        params: { channel, target: "chat", name: "Build" },
+        defaultAccountId: "default",
+        dryRun: true,
+        conversationReadOrigin: origin,
+      });
+    await expect(run("thread-create")).resolves.toMatchObject({ dryRun: true });
+    expect(describeActions).toHaveBeenCalledWith(expect.objectContaining({ accountId: "default" }));
+    await expect(run("thread-close")).rejects.toThrow(/unavailable/);
+    await expect(run("reply")).rejects.toThrow(/unavailable/);
+    await expect(run("thread-delete", "delegated")).rejects.toThrow(/unavailable/);
+    await expect(run("thread-delete")).resolves.toMatchObject({ dryRun: true });
+    setTestPlugin({ ...plugin, actions: undefined }, channel);
+    await expect(run("thread-create")).rejects.toThrow(/not supported/);
+    expect(handleAction).not.toHaveBeenCalled();
+    expect(mocks.callGatewayLeastPrivilege).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [true, /Omit both --apply and --dry-run to preview/],
+    [false, /supported thread directory/],
+  ] as const)(
+    "rejects imports on channels without a thread directory (dryRun=%s)",
+    async (dryRun, error) => {
+      const channel = "threadchat";
+      const handleAction = vi.fn(async () => jsonResult({ ok: true }));
+      setTestPlugin(
+        createActionPlugin(channel, {
+          actions: ["thread-list"],
+          messaging: { targetResolver: { looksLikeId: () => true } },
+          handleAction,
+        }),
+        channel,
+      );
+      await expect(
+        runMessageAction({
+          cfg: createEnabledMessageActionConfig(channel),
+          action: "thread-list",
+          params: { channel, target: "chat" },
+          dryRun,
+          gateway: { clientName: "cli", mode: "cli" },
+          conversationReadOrigin: "direct-operator",
+          threadImport: { apply: false, entries: [{ id: "12" }] },
+        }),
+      ).rejects.toThrow(error);
+      expect(handleAction).not.toHaveBeenCalled();
+      expect(mocks.callGatewayLeastPrivilege).not.toHaveBeenCalled();
+    },
+  );
+
   it("keeps an explicitly selected account during directory-based inheritance", async () => {
     const channel = "threadchat";
     const resolveAutoThreadId = vi.fn(() => "77");

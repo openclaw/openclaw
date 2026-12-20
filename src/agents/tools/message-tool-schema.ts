@@ -330,13 +330,6 @@ const MESSAGE_SCHEMA_GROUPS: ReadonlyArray<{
         "Target read/react/edit/delete/pin/unpin id; reactions default current inbound.",
       ),
       message_id: optionalStringSchema("snake_case alias of messageId; same defaults."),
-      emoji: optionalStringSchema("Unicode emoji; channels may also support custom emoji."),
-      remove: optionalBooleanSchema(),
-      trackToolCalls: optionalBooleanSchema(
-        "Use the reacted message for this turn's status reaction lifecycle.",
-      ),
-      track_tool_calls: optionalBooleanSchema("snake_case alias of trackToolCalls."),
-      groupId: optionalStringSchema(),
     }),
     actions: [
       "react",
@@ -349,7 +342,20 @@ const MESSAGE_SCHEMA_GROUPS: ReadonlyArray<{
       "unpin",
       "reply",
       "thread-create",
+      "thread-reply",
     ],
+  },
+  {
+    build: () => ({
+      emoji: optionalStringSchema("Unicode emoji; channels may also support custom emoji."),
+      remove: optionalBooleanSchema(),
+      trackToolCalls: optionalBooleanSchema(
+        "Use the reacted message for this turn's status reaction lifecycle.",
+      ),
+      track_tool_calls: optionalBooleanSchema("snake_case alias of trackToolCalls."),
+      groupId: optionalStringSchema(),
+    }),
+    actions: ["react", "reactions", "read", "edit", "delete", "unsend", "pin", "unpin", "reply"],
   },
   {
     build: () => ({
@@ -413,7 +419,11 @@ const MESSAGE_SCHEMA_GROUPS: ReadonlyArray<{
       kind: optionalStringSchema(),
     }),
     actions: CONVERSATION_ID_ACTIONS.filter(
-      (action) => action !== "topic-create" && action !== "topic-edit" && action !== "emoji-list",
+      (action) =>
+        !action.startsWith("thread-") &&
+        action !== "topic-create" &&
+        action !== "topic-edit" &&
+        action !== "emoji-list",
     ),
   },
   {
@@ -436,7 +446,7 @@ const MESSAGE_SCHEMA_GROUPS: ReadonlyArray<{
       autoArchiveMin: optionalPositiveIntegerSchema(),
       appliedTags: Type.Optional(Type.Array(Type.String())),
     }),
-    actions: ["thread-create", "thread-list", "thread-reply"],
+    actions: ["thread-create"],
   },
   {
     build: () => ({

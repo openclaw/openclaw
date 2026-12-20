@@ -33,6 +33,7 @@ import { resolveLocalMediaPath } from "../../media/local-media-path.js";
 import { stageOutboundAttachmentFromUrl } from "../../media/outbound-attachment.js";
 import { resolveAgentScopedOutboundMediaAccess } from "../../media/read-capability.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
+import { parseThreadSessionSuffix } from "../../sessions/session-key-utils.js";
 import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
 import { readClawHubRecommendations } from "../../shared/clawhub-recommendations.js";
 import { dedupeByKey } from "../../shared/dedupe-by-key.js";
@@ -74,6 +75,7 @@ import {
 import {
   resolveAndApplyOutboundReplyToId,
   resolveActionDeliveryThread,
+  suppressesImplicitThreading,
 } from "./message-action-threading.js";
 import { resolveThreadContextTarget } from "./outbound-policy.js";
 import {
@@ -453,7 +455,9 @@ export async function executeMessageSend(
           agentId,
           accountId,
           target: to,
-          currentSessionKey: input.sourceReplySessionKey,
+          currentSessionKey: suppressesImplicitThreading(params)
+            ? parseThreadSessionSuffix(input.sourceReplySessionKey).baseSessionKey
+            : input.sourceReplySessionKey,
           resolvedTarget,
           replyToId: readToolStringParam(params, "replyTo"),
           threadId: resolvedThreadId,

@@ -148,6 +148,24 @@ export const CHANNEL_MESSAGE_ACTION_NAMES: Readonly<
 
 export type ChannelMessageActionName = (typeof CHANNEL_MESSAGE_ACTION_NAMES)[number];
 
+export const CHANNEL_THREAD_COMMANDS = Object.freeze({
+  create: "thread-create",
+  list: "thread-list",
+  reply: "thread-reply",
+  edit: "topic-edit",
+  close: "thread-close",
+  reopen: "thread-reopen",
+  hide: "thread-hide",
+  unhide: "thread-unhide",
+  delete: "thread-delete",
+} as const satisfies Record<string, ChannelMessageActionName>);
+
+export type ChannelThreadActions = {
+  [K in keyof typeof CHANNEL_THREAD_COMMANDS]?:
+    | (typeof CHANNEL_THREAD_COMMANDS)[K]
+    | (K extends "create" ? "topic-create" : K extends "reply" ? "send" | "reply" : never);
+};
+
 const CHANNEL_MESSAGE_ACTION_FACTS = new Map<string, ChannelMessageActionFacts>(
   CHANNEL_MESSAGE_ACTION_DEFINITIONS.map((action) => [action.name, action]),
 );

@@ -9,6 +9,12 @@ import {
 } from "../../plugins/prepared-message-tool-catalog.js";
 import { defaultRuntime } from "../../runtime.js";
 import { isAccountEnabled } from "../../shared/account-enabled.js";
+import {
+  readChannelAccountConfigured,
+  resolveChannelAccountEnabled,
+} from "../account-configuration.js";
+import { resolveChannelAccount } from "../account-resolution.js";
+import { hasChannelMessageSender } from "../message/adapter.js";
 import { normalizeAnyChannelId } from "../registry.js";
 import { getChannelPlugin, getLoadedChannelPlugin, listChannelPlugins } from "./index.js";
 import type { ChannelMessageCapability } from "./message-capabilities.js";
@@ -17,6 +23,7 @@ import {
   type ChannelMessageToolDiscoveryAdapter,
 } from "./message-tool-api.js";
 import { createConfiguredMessageToolDiscoveryAdapter } from "./outbound-message-tool-discovery.js";
+import type { AnyChannelPlugin } from "./types.plugin.js";
 import type {
   ChannelMessageActionDiscoveryContext,
   ChannelMessageActionName,
@@ -264,6 +271,43 @@ export async function resolveMessageActionDiscoveryForPluginAsync(
   params: MessageActionDiscoveryRequest,
 ): Promise<ResolvedChannelMessageActionDiscovery> {
   return projectMessageActionDiscovery(params, await describeMessageToolAsync(params));
+}
+
+export async function resolveAccountMessageActions(
+  plugin: AnyChannelPlugin,
+  params: ChannelMessageActionDiscoveryParams & { accountId: string },
+  directOperator: boolean,
+): Promise<{
+  account: unknown;
+  configured: boolean;
+  enabled: boolean;
+  actions: ChannelMessageActionName[];
+}> {
+  const { cfg, accountId } = params;
+  const account = await resolveChannelAccount({ plugin, cfg, accountId });
+  const enabled =
+    isAccountEnabled(cfg.channels?.[plugin.id]) &&
+    resolveChannelAccountEnabled({ plugin, account, cfg });
+  const configured =
+    account != null && (await readChannelAccountConfigured({ plugin, account, cfg }));
+  const status = { account, enabled, configured };
+  if (!enabled || !configured) {
+    return { ...status, actions: [] };
+  }
+  const context = createMessageActionDiscoveryContext(params);
+  const { actions } = await resolveMessageActionDiscoveryForPluginAsync({
+    pluginId: plugin.id,
+    actions: plugin.actions,
+    context,
+    includeActions: true,
+  });
+  if (!plugin.actions && hasChannelMessageSender(plugin)) {
+    actions.push("send");
+  }
+  if (directOperator) {
+    actions.push(...(plugin.actions?.describeOperatorThreadActions?.(context) ?? []));
+  }
+  return { ...status, actions };
 }
 
 async function describeMessageToolAsync(
