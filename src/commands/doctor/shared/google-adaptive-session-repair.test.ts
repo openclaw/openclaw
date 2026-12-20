@@ -152,6 +152,44 @@ describe("google adaptive session and persisted config migration", () => {
       },
       {
         entry: {
+          sessionId: "child-ignores-parent-active-auto-fallback",
+          updatedAt: 1,
+          parentSessionKey: "agent:main:parent-fallback",
+          thinkingLevel: "adaptive",
+        },
+        sessionKey: "agent:main:child-fallback",
+        defaultModel: { provider: "anthropic", model: "claude-opus-4-7" },
+        loadSessionEntry: (key) =>
+          key === "agent:main:parent-fallback"
+            ? {
+                sessionId: "parent-fb",
+                updatedAt: 1,
+                providerOverride: "google-vertex",
+                modelOverride: "gemini-3.5-flash-lite",
+                modelOverrideSource: "auto",
+                modelOverrideFallbackOriginProvider: "anthropic",
+                modelOverrideFallbackOriginModel: "claude-opus-4-7",
+              }
+            : undefined,
+        expectedChanged: false,
+        expectedLevel: "adaptive",
+      },
+      {
+        entry: {
+          sessionId: "child-default-reset-stops-parent-inheritance",
+          updatedAt: 1,
+          parentSessionKey: "agent:main:parent",
+          modelOverrideSource: "default",
+          thinkingLevel: "adaptive",
+        },
+        sessionKey: "agent:main:child-reset",
+        defaultModel: { provider: "anthropic", model: "claude-opus-4-7" },
+        loadSessionEntry: (key) => (key === "agent:main:parent" ? parentEntry : undefined),
+        expectedChanged: false,
+        expectedLevel: "adaptive",
+      },
+      {
+        entry: {
           sessionId: "gemini25",
           updatedAt: 1,
           providerOverride: "google",
@@ -296,7 +334,7 @@ describe("google adaptive session and persisted config migration", () => {
           models: {
             "google/gemini-4-carbon": { params: { thinking: "adaptive" } },
             "google-vertex/gemini-4-carbon": { params: { thinking: "adaptive" } },
-            "google/gemini-2.5-flash": { params: { thinking: "adaptive" } },
+            "google/gemini-2.5-flash": { params: { thinking: "low" } },
             "anthropic/claude-opus-4-7": { params: { thinking: "adaptive" } },
           },
         },
@@ -305,6 +343,9 @@ describe("google adaptive session and persisted config migration", () => {
           lite: {
             model: "google-vertex/gemini-3.5-flash-lite",
             thinkingDefault: "adaptive",
+            models: {
+              "anthropic/claude-opus-4-7": { params: { thinking: "low" } },
+            },
           },
           claude: {
             model: "anthropic/claude-opus-4-7",
@@ -349,7 +390,15 @@ describe("google adaptive session and persisted config migration", () => {
     ).toBe("medium");
     expect(
       after.config.agents?.defaults?.models?.["google/gemini-2.5-flash"]?.params?.thinking,
-    ).toBe("adaptive");
+    ).toBe("low");
+    expect(
+      resolveConfiguredThinkingDefaultCore({
+        cfg: after.config,
+        provider: "google",
+        model: "gemini-2.5-flash",
+        agentId: "main",
+      }),
+    ).toBe("low");
     expect(
       after.config.agents?.defaults?.models?.["anthropic/claude-opus-4-7"]?.params?.thinking,
     ).toBe("adaptive");

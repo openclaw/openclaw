@@ -501,23 +501,57 @@ export function normalizeCompatibilityConfig({ cfg }: { cfg: OpenClawConfig }): 
           Boolean(resolveReplacementForRef(cfg, rawRef, aliases)),
         );
         if (hasRemovedRef) {
+          const nextEntryModels: Record<string, unknown> = { ...currentEntryModels };
+          const allKnownKeys = new Set<string>([
+            ...Object.keys(currentDefaultModels ?? {}),
+            ...Object.keys(currentEntryModels ?? {}),
+          ]);
+          for (const key of allKnownKeys) {
+            const existingAgentEntry = asObjectRecord(nextEntryModels[key]);
+            const existingAgentParams = asObjectRecord(existingAgentEntry?.params);
+            const existingDefaultEntry = asObjectRecord(currentDefaultModels?.[key]);
+            const existingDefaultParams = asObjectRecord(existingDefaultEntry?.params);
+            const priorModelThinking =
+              existingAgentParams?.thinking !== undefined
+                ? existingAgentParams.thinking
+                : existingDefaultParams?.thinking;
+            if (priorModelThinking === undefined) {
+              continue;
+            }
+            const resolved = resolveReplacementForRef(cfg, key, aliases);
+            const targetThinking = resolved ? resolved.level : "adaptive";
+            if (
+              existingAgentParams?.thinking === targetThinking ||
+              (targetThinking === "adaptive" && isAdaptiveValue(priorModelThinking))
+            ) {
+              continue;
+            }
+            nextEntryModels[key] = {
+              ...existingAgentEntry,
+              params: {
+                ...existingAgentParams,
+                thinking: targetThinking,
+              },
+            };
+            changes.push(
+              `Pinned ${scopePrefix}.models.${key}.params.thinking to "${targetThinking}" to preserve prior effective agent thinkingDefault="adaptive" precedence.`,
+            );
+          }
           delete nextEntry.thinkingDefault;
           changes.push(
-            `Removed redundant ${scopePrefix}.thinkingDefault="adaptive" so per-model pins apply while unaffected models continue inheriting agents.defaults.thinkingDefault="adaptive".`,
+            `Replaced ${scopePrefix}.thinkingDefault="adaptive" with per-model pins so unaffected models preserve prior effective "adaptive" behavior.`,
           );
           const pinned = pinRemovedGoogleRefsInModelsMap({
             cfg,
             rawRefs: effectiveRefs,
-            targetModels: currentEntryModels,
+            targetModels: nextEntryModels,
             aliases,
             scopeLabel: `${scopePrefix}.models`,
             reason:
               'to preserve prior "adaptive" behavior without affecting other models in this agent',
             changes,
           });
-          if (pinned) {
-            nextEntry.models = pinned;
-          }
+          nextEntry.models = pinned ?? nextEntryModels;
           changed = true;
         }
       } else {

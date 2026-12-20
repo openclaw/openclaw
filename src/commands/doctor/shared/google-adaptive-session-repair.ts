@@ -3,10 +3,9 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { splitTrailingAuthProfile } from "../../../agents/model-ref-profile.js";
 import { parseModelRef } from "../../../agents/model-selection-normalize.js";
 import { normalizeThinkLevel } from "../../../auto-reply/thinking.shared.js";
-import { resolveSessionParentSessionKey } from "../../../channels/plugins/session-conversation.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
-import { resolveDirectStoredModelOverride } from "../../../sessions/stored-model-overrides.js";
+import { resolveStoredModelOverrideCore } from "../../../sessions/stored-model-overrides.js";
 
 export type GoogleAdaptiveSessionDefaultModel =
   | string
@@ -68,39 +67,19 @@ function resolveSelectedSessionModel(params: {
   loadSessionEntry?: (sessionKey: string) => SessionEntry | undefined;
 }): { provider?: string; model?: string } {
   const fallback = normalizeDefaultModel(params.defaultModelRef);
-  const direct = resolveDirectStoredModelOverride({
+  const selectedOverride = resolveStoredModelOverrideCore({
     sessionEntry: params.entry,
+    sessionKey: params.sessionKey,
+    parentSessionKey: params.entry.parentSessionKey,
     defaultProvider: fallback.provider,
+    loadSessionEntry: params.loadSessionEntry,
   });
-  if (direct) {
-    const provider = direct.provider ?? fallback.provider;
+  if (selectedOverride) {
+    const provider = selectedOverride.provider ?? fallback.provider;
     return {
       provider: provider ? normalizeProviderId(provider) : undefined,
-      model: direct.model,
+      model: selectedOverride.model,
     };
-  }
-  const explicitParent =
-    typeof params.entry.parentSessionKey === "string" &&
-    params.entry.parentSessionKey.trim() &&
-    params.entry.parentSessionKey.trim() !== params.sessionKey
-      ? params.entry.parentSessionKey.trim()
-      : undefined;
-  const parentKey = explicitParent ?? resolveSessionParentSessionKey(params.sessionKey);
-  if (parentKey && params.loadSessionEntry) {
-    const parentEntry = params.loadSessionEntry(parentKey);
-    const inherited = parentEntry
-      ? resolveDirectStoredModelOverride({
-          sessionEntry: parentEntry,
-          defaultProvider: fallback.provider,
-        })
-      : null;
-    if (inherited) {
-      const provider = inherited.provider ?? fallback.provider;
-      return {
-        provider: provider ? normalizeProviderId(provider) : undefined,
-        model: inherited.model,
-      };
-    }
   }
   return fallback;
 }
