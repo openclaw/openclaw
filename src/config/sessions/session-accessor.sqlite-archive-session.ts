@@ -22,7 +22,6 @@ import {
   registerOpenClawStateDatabaseAsyncResource,
 } from "../../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
-import { resolveStateDir } from "../paths.js";
 import { hasPendingSqliteArchiveWork } from "./session-accessor.sqlite-archive-queue.js";
 import type {
   SqliteArchiveOperation,
@@ -42,6 +41,7 @@ import type {
   SessionColdWorkerData,
   SqliteArchiveMutationRequest,
 } from "./session-cold-storage-worker.js";
+import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
 
 type ArchiveConnection = {
   worker: Worker;
@@ -127,7 +127,7 @@ export function runScopedSqliteArchiveMutation<T>(
 }
 
 class ArchiveSession {
-  private readonly options: { agentId: string; path: string; env: { OPENCLAW_STATE_DIR: string } };
+  private readonly options;
   private readonly state;
   private readonly unregisterAgent: () => void;
   private readonly unregisterState: () => void;
@@ -137,11 +137,10 @@ class ArchiveSession {
   private released = false;
 
   constructor(options: OpenClawAgentDatabaseOptions) {
-    const env = { ...(options.env ?? process.env) };
-    env.OPENCLAW_STATE_DIR = resolveStateDir(env);
+    const env = captureSessionTranscriptStorageEnvironment(options.env ?? process.env);
     this.options = {
       agentId: normalizeAgentId(options.agentId),
-      env: { OPENCLAW_STATE_DIR: env.OPENCLAW_STATE_DIR },
+      env,
       path: resolveOpenClawAgentSqlitePath({ ...options, env }),
     };
     this.state = captureOpenClawStateDatabaseReadAdmission(

@@ -10,6 +10,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { withOpenClawAgentDatabaseWrite } from "../../state/openclaw-agent-db-write.js";
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
 import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
+import { claimOpenClawStateOwnership } from "../../state/openclaw-state-ownership-operations.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { loadSqliteTrajectoryRuntimeEvents } from "../../trajectory/runtime-store.sqlite.js";
 import {
@@ -35,6 +36,26 @@ import {
 import { waitForSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
 
 afterEach(() => vi.restoreAllMocks());
+
+it("archives and restores transcripts under external shared-state supervision", async () =>
+  withOpenClawTestState(
+    { scenario: "minimal", env: { OPENCLAW_SUPERVISOR_MODE: "external" } },
+    async (state) => {
+      claimOpenClawStateOwnership("test-supervisor", { env: state.env });
+      const fixture = await createSessionColdStorageFixture(
+        path.join(state.agentDir(), "openclaw-agent.sqlite"),
+      );
+      const expected = fixture.snapshot();
+      expect(await runSessionColdStorageMaintenance({ config: {} })).toEqual({
+        archivedTranscripts: 1,
+        externalizedTranscripts: 0,
+      });
+      expect(readSessionColdTranscript(fixture.database(), historicalId)).toBeDefined();
+      await restoreSessionColdTranscript(fixture.scope);
+      expect(readSessionColdTranscript(fixture.database(), historicalId)).toBeUndefined();
+      expect(fixture.snapshot()).toEqual(expected);
+    },
+  ));
 
 it.each(["cold-batch", "cold-sweep", "cold-maintain"])(
   "lets a foreground write pass a queued %s on the same store",
