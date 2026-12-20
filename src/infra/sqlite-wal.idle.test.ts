@@ -598,27 +598,44 @@ describe("idle WAL checkpoint ticks", () => {
     let cost = 400;
     const statements = observeCheckpoints(writer, () => setElapsed(cost));
 
+    writer.exec("PRAGMA auto_vacuum = INCREMENTAL; VACUUM;");
     writer.exec("INSERT INTO events VALUES ('first')");
     writer.exec("INSERT INTO events VALUES (zeroblob(65536)); DELETE FROM events");
     expect(Number(writer.prepare("PRAGMA freelist_count").get()?.freelist_count)).toBeGreaterThan(
       0,
     );
-    const first = maintenance.maintainPeriodic?.({ ...tick, maxPages: 512, scheduled: true });
+    const first = maintenance.maintainPeriodic?.({
+      ...tick,
+      maxPages: 512,
+      continuation: true,
+      scheduled: true,
+    });
     expect(first?.reclaimedPages).toBe(0);
     expect(first?.deferred).toBe(true);
     expect(statements.counts.checkpoint).toBe(1);
 
     writer.exec("INSERT INTO events VALUES ('during-backoff')");
-    expect(peer.maintainPeriodic?.({ ...tick, maxPages: 512, scheduled: true })?.deferred).toBe(
-      true,
-    );
+    expect(
+      peer.maintainPeriodic?.({ ...tick, maxPages: 512, continuation: true, scheduled: true })
+        ?.deferred,
+    ).toBe(true);
     const skipped = maintenance.maintainPeriodic?.({ ...tick, scheduled: true });
     expect(skipped?.deferred).toBe(true);
     expect(statements.counts.checkpoint).toBe(1);
 
     const peerCheckpoints = countCheckpoints(sibling);
-    peer.maintainPeriodic?.({ ...tick, maxPages: 512, scheduled: true, emergency: true });
+    const initialPeriodic = peer.maintainPeriodic?.({ ...tick, maxPages: 512, scheduled: true });
     expect(peerCheckpoints.counts.checkpoint).toBeGreaterThan(0);
+    expect(initialPeriodic?.reclaimedPages).toBeGreaterThan(0);
+
+    peer.maintainPeriodic?.({
+      ...tick,
+      maxPages: 512,
+      continuation: true,
+      scheduled: true,
+      emergency: true,
+    });
+    expect(peerCheckpoints.counts.checkpoint).toBeGreaterThan(1);
     writer.exec("INSERT INTO events VALUES ('after-emergency')");
     cost = 0;
     setElapsed(0);

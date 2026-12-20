@@ -1,4 +1,5 @@
 import os from "node:os";
+import v8 from "node:v8";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as hostMemory from "../../infra/host-memory.js";
 import type { SessionActorStoredState } from "./session-actor-hydration.types.js";
@@ -127,10 +128,17 @@ describe("session actor residency budget and byte estimator", () => {
     vi.restoreAllMocks();
   });
 
-  it("scales residency byte budget across host and cgroup memory tiers", () => {
+  it("scales residency byte budget across host, cgroup, and worker heap limits", () => {
     const totalSpy = vi.spyOn(os, "totalmem");
     const limitSpy = vi.spyOn(hostMemory, "readProcessMemoryLimitBytes");
+    const baseHeap = v8.getHeapStatistics();
+    const heapSpy = vi.spyOn(v8, "getHeapStatistics");
+    const heapStats = (heapSizeLimit: number): v8.HeapInfo => ({
+      ...baseHeap,
+      heap_size_limit: heapSizeLimit,
+    });
 
+    heapSpy.mockReturnValue(heapStats(4 * GIB));
     totalSpy.mockReturnValue(4 * GIB);
     limitSpy.mockReturnValue(0);
     expect(resolveSessionActorResidencyBudgetBytes()).toBe(8 * MIB);
@@ -143,6 +151,12 @@ describe("session actor residency budget and byte estimator", () => {
     limitSpy.mockReturnValue(0);
     expect(resolveSessionActorResidencyBudgetBytes()).toBe(64 * MIB);
 
+    heapSpy.mockReturnValue(heapStats(512 * MIB));
+    totalSpy.mockReturnValue(128 * GIB);
+    limitSpy.mockReturnValue(0);
+    expect(resolveSessionActorResidencyBudgetBytes()).toBe(32 * MIB);
+
+    heapSpy.mockReturnValue(heapStats(4 * GIB));
     totalSpy.mockReturnValue(128 * GIB);
     limitSpy.mockReturnValue(4 * GIB);
     expect(resolveSessionActorResidencyBudgetBytes()).toBe(8 * MIB);
@@ -214,5 +228,24 @@ describe("session actor residency budget and byte estimator", () => {
     expect(residency.get("agent:main:oversized")).toBe(oversized);
     expect(residency.get("agent:main:first")).toBeUndefined();
     expect(residency.get("agent:main:second")).toBe(second);
+  });
+
+  it("bounds deeply nested metadata without misclassifying small actors as oversized", () => {
+    let nested: Record<string, unknown> = { leaf: "ok" };
+    for (let depth = 0; depth < 30; depth++) {
+      nested = { child: nested };
+    }
+    const deepA = makeActorState("agent:main:deep-a");
+    const deepB = makeActorState("agent:main:deep-b");
+    Object.assign(deepA.hot.entry!, { metadata: nested });
+    Object.assign(deepB.hot.entry!, { metadata: structuredClone(nested) });
+
+    expect(estimateSessionActorStoredStateBytes(deepA)).toBeLessThan(MIB);
+
+    const residency = createSessionActorResidency({ maxResidentBytes: MIB });
+    residency.remember(deepA);
+    residency.remember(deepB);
+    expect(residency.get("agent:main:deep-a")).toBe(deepA);
+    expect(residency.get("agent:main:deep-b")).toBe(deepB);
   });
 });

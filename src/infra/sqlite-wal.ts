@@ -478,14 +478,18 @@ function configureSqliteWalMaintenanceInternal(
     }
     // Recheck inside worker admission. The timer may have queued this tick
     // before a sibling finished checkpointing the same database.
+    const isEmergency =
+      request.emergency === true ||
+      (checkpointOwner.health?.walBytes ?? 0) >= EMERGENCY_SQLITE_WAL_BYTES;
     const scheduledState = isScheduled ? sharedState : undefined;
-    if (scheduledPassive && !request.emergency) {
+    if (scheduledPassive && !isEmergency && (checkpointOnly || request.continuation === true)) {
       if (deadline(scheduledState) > performance.now()) {
         return { reclaimedPages: 0, deferred: true };
       }
       // A passive checkpoint can still block this worker on I/O during a sibling commit.
       // Retry at the next tick unless a checkpoint completed and new work arrived.
       if (
+        checkpointOnly &&
         scheduledState &&
         writeRevision !== undefined &&
         yielded?.revision !== writeRevision &&
@@ -523,7 +527,10 @@ function configureSqliteWalMaintenanceInternal(
         const reclaimed = reclaimSqliteWalFreePages(db, runTickCheckpoint, {
           checkpointMode: request.checkpointMode,
           maxPages: request.maxPages,
-          yieldAfterCheckpointMs: scheduledPassive ? SLOW_SQLITE_WAL_CHECKPOINT_MS : undefined,
+          yieldAfterCheckpointMs:
+            scheduledPassive && !isEmergency && request.continuation === true
+              ? SLOW_SQLITE_WAL_CHECKPOINT_MS
+              : undefined,
           beforeMutation: () => admitMaintenance("transaction"),
           onCommit: () => admitMaintenance("commit"),
         });
@@ -550,7 +557,7 @@ function configureSqliteWalMaintenanceInternal(
       ) {
         if (
           isScheduled &&
-          !request.emergency &&
+          !isEmergency &&
           slowBeforeTruncate &&
           walBytes < EMERGENCY_SQLITE_WAL_BYTES
         ) {

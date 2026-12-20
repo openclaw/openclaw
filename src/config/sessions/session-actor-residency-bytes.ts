@@ -1,4 +1,5 @@
 import os from "node:os";
+import v8 from "node:v8";
 import { readProcessMemoryLimitBytes } from "../../infra/host-memory.js";
 import type { SessionActorStoredState } from "./session-actor-hydration.types.js";
 
@@ -9,7 +10,9 @@ const MEDIUM_RESIDENCY_BYTES = 32 * MIB;
 const LARGE_RESIDENCY_BYTES = 64 * MIB;
 const MEDIUM_HOST_MEMORY_BYTES = 8 * GIB;
 const LARGE_HOST_MEMORY_BYTES = 64 * GIB;
-const MAX_ESTIMATE_DEPTH = 16;
+const MAX_WORKER_HEAP_FRACTION = 16;
+const MAX_ESTIMATE_DEPTH = 24;
+const DEPTH_CAP_BYTES = 1024;
 
 const cachedRowBytes = new WeakMap<object, number>();
 
@@ -17,13 +20,21 @@ export function resolveSessionActorResidencyBudgetBytes(): number {
   const total = os.totalmem();
   const constrained = readProcessMemoryLimitBytes();
   const effectiveBytes = constrained > 0 ? Math.min(total, constrained) : total;
+  let hostTierBytes = SMALL_RESIDENCY_BYTES;
   if (effectiveBytes >= LARGE_HOST_MEMORY_BYTES) {
-    return LARGE_RESIDENCY_BYTES;
+    hostTierBytes = LARGE_RESIDENCY_BYTES;
+  } else if (effectiveBytes >= MEDIUM_HOST_MEMORY_BYTES) {
+    hostTierBytes = MEDIUM_RESIDENCY_BYTES;
   }
-  if (effectiveBytes >= MEDIUM_HOST_MEMORY_BYTES) {
-    return MEDIUM_RESIDENCY_BYTES;
+  const heapLimitBytes = v8.getHeapStatistics().heap_size_limit;
+  if (heapLimitBytes > 0) {
+    const heapCapBytes = Math.max(
+      SMALL_RESIDENCY_BYTES,
+      Math.floor(heapLimitBytes / MAX_WORKER_HEAP_FRACTION),
+    );
+    return Math.min(hostTierBytes, heapCapBytes);
   }
-  return SMALL_RESIDENCY_BYTES;
+  return hostTierBytes;
 }
 
 function estimateValueBytes(value: unknown, depth: number, seen?: Set<object>): number {
@@ -31,7 +42,7 @@ function estimateValueBytes(value: unknown, depth: number, seen?: Set<object>): 
     return 8;
   }
   if (typeof value === "string") {
-    return 32 + (value.length < 64 ? value.length * 2 : Buffer.byteLength(value, "utf8"));
+    return 32 + value.length * (/[\u0100-\u{10ffff}]/u.test(value) ? 2 : 1);
   }
   const kind = typeof value;
   if (kind === "number" || kind === "boolean" || kind === "bigint" || kind === "symbol") {
@@ -41,7 +52,7 @@ function estimateValueBytes(value: unknown, depth: number, seen?: Set<object>): 
     return 64;
   }
   if (depth >= MAX_ESTIMATE_DEPTH) {
-    return LARGE_RESIDENCY_BYTES + 1;
+    return DEPTH_CAP_BYTES;
   }
   if (seen) {
     if (seen.has(value)) {
@@ -75,7 +86,7 @@ function estimateValueBytes(value: unknown, depth: number, seen?: Set<object>): 
   if (value instanceof Set) {
     let total = 96;
     for (const entryValue of value) {
-      total += 16 + estimateValueBytes(entryValue, depth + 1, seen);
+      total += estimateValueBytes(entryValue, depth + 1, seen);
     }
     return total;
   }
