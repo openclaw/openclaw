@@ -2539,6 +2539,7 @@
     "jszip": "3.10.2",
     "kysely": "0.29.9",
     "linkedom": "0.18.15",
+    "markdown-it-emoji": "3.1.0",
     "minimatch": "10.2.6",
     "music-metadata": "12.8.5",
     "node-edge-tts": "1.2.12",
