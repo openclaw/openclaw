@@ -61,7 +61,7 @@ export function createPluginsPage(options: {
   let active = true;
   const targets = createPluginPageTargets();
   let routeData: PluginsRouteData | undefined;
-  let surface: "discovery" | "settings" = "settings";
+  let surface = options.surface();
   const [revision, setRevision] = createSignal(0, { ownedWrite: true });
   const [renderedIconRevision, setRenderedIconRevision] = createSignal(0);
   const [settingsTab, setSettingsTab] = createSignal<PluginSettingsTab>("installed");
