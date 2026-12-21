@@ -7,7 +7,10 @@ import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { connectGatewayClient } from "../../../src/gateway/test-helpers.e2e.ts";
 import { reserveTestPortListener } from "../../../src/test-utils/port-claims.ts";
-import { writeOpenAiResponsesSse } from "../../../test/helpers/openai-responses-sse.ts";
+import {
+  writeOpenAiResponsesSse,
+  writeOpenAiResponsesText,
+} from "../../../test/helpers/openai-responses-sse.ts";
 import {
   createOpenClawTestInstance,
   type OpenClawTestInstance,
@@ -55,6 +58,7 @@ function readCall(id: string, args: object) {
 }
 
 async function startProvider() {
+  let requests = 0;
   const reserved = await reserveTestPortListener({
     offsets: [0],
     createListener: () =>
@@ -69,7 +73,16 @@ async function startProvider() {
           await new Promise<void>((resolve) => {
             request.once("end", resolve);
           });
-          writeOpenAiResponsesSse(response, readCall("read", { path: "README.md" }));
+          requests += 1;
+          if (requests === 1) {
+            writeOpenAiResponsesSse(response, readCall("read", { path: "README.md" }));
+            return;
+          }
+          writeOpenAiResponsesText(response, {
+            text: "Done.",
+            messageId: `msg_${requests}`,
+            responseId: `resp_${requests}`,
+          });
         })().catch(() => response.destroy());
       }),
   });
@@ -87,9 +100,14 @@ async function startProvider() {
 }
 
 async function waitForRun(client: Awaited<ReturnType<typeof connectGatewayClient>>, runId: string) {
-  await expect(
-    client.request("agent.wait", { runId, timeoutMs: 30_000 }, { timeoutMs: 40_000 }),
-  ).resolves.toMatchObject({ status: "ok" });
+  const result = await client.request(
+    "agent.wait",
+    { runId, timeoutMs: 30_000 },
+    { timeoutMs: 40_000 },
+  );
+  if (result.status !== "ok") {
+    throw new Error(`Agent run failed: ${JSON.stringify(result)}`);
+  }
 }
 
 async function readChildFile(
@@ -217,9 +235,16 @@ suite.define(() => {
       await suite.withPage(
         { viewport: { width: 1280, height: 900 }, locale: "en-US", serviceWorkers: "block" },
         async ({ page }) => {
+          await expect
+            .poll(async () => {
+              const result = await instance.cli(["dashboard", "--json"]);
+              return `${result.code}: ${result.stderr}`;
+            })
+            .toBe("0: ");
           await pairFixture(page, instance);
           await page.goto(controlUiSessionUrl(suite.server.baseUrl, parent.key));
           await waitForControlUiGatewayReady(page);
+          await page.locator('.sidebar-session-group-toggle[aria-expanded="false"]').click();
           const { action } = await openNestedSessionMenu(page, parent.key);
           await action.click();
           const children = async () =>
@@ -233,11 +258,11 @@ suite.define(() => {
           await page.locator(`[data-session-key="${child.key}"]`).waitFor({ state: "visible" });
           expect(await readChildFile(client, child.key)).toBe("selected-project-repository\n");
           const childEntry = await client.request<{
-            entry: { spawnedCwd?: string; worktree?: { id: string }; projectId?: string };
+            session: { spawnedCwd?: string; worktree?: { id: string }; projectId?: string };
           }>("sessions.describe", { key: child.key });
-          expect(childEntry.entry).toMatchObject({ projectId: project.id });
-          expect(childEntry.entry.spawnedCwd).not.toBe(parentCwd);
-          expect(childEntry.entry.spawnedCwd).not.toBe(defaultWorkspace);
+          expect(childEntry.session).toMatchObject({ projectId: project.id });
+          expect(childEntry.session.spawnedCwd).not.toBe(parentCwd);
+          expect(childEntry.session.spawnedCwd).not.toBe(defaultWorkspace);
           await sendAndWait(client, child.key, "Read the inherited project file.");
           expect(await readChildFile(client, child.key)).toBe("selected-project-repository\n");
           await page.goto(controlUiSessionUrl(suite.server.baseUrl, parent.key));
@@ -247,11 +272,11 @@ suite.define(() => {
           const fork = (await children()).find((row) => row.key !== child.key)!;
           expect(await readChildFile(client, fork.key)).toBe("selected-project-repository\n");
           const forkEntry = await client.request<{
-            entry: { spawnedCwd?: string; worktree?: { id: string }; projectId?: string };
+            session: { spawnedCwd?: string; worktree?: { id: string }; projectId?: string };
           }>("sessions.describe", { key: fork.key });
-          expect(forkEntry.entry).toMatchObject({ projectId: project.id });
-          expect(forkEntry.entry.spawnedCwd).not.toBe(parentCwd);
-          expect(forkEntry.entry.worktree?.id).not.toBe(parent.entry.worktree?.id);
+          expect(forkEntry.session).toMatchObject({ projectId: project.id });
+          expect(forkEntry.session.spawnedCwd).not.toBe(parentCwd);
+          expect(forkEntry.session.worktree?.id).not.toBe(parent.entry.worktree?.id);
           const folderChild = await client.request<{
             entry: { spawnedCwd?: string; projectId?: string; worktree?: unknown };
           }>("sessions.create", {
@@ -269,7 +294,7 @@ suite.define(() => {
             scopes: ["operator.read", "operator.write"],
           });
           try {
-            const ordinary = await writeClient.request<{ key: string; sessionId: string }>(
+            const ordinary = await client.request<{ key: string; sessionId: string }>(
               "sessions.create",
               {
                 key: "agent:main:ordinary-external-parent",
