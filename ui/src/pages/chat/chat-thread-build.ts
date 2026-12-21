@@ -87,6 +87,7 @@ import {
   type TurnInsertionBounds,
 } from "./chat-thread-items.ts";
 import {
+  activeReplyBounds,
   applyPersistedToolInvocationBounds,
   findCurrentTurnBounds,
   createRunTurnLookup,
@@ -641,7 +642,7 @@ export function buildChatItems(
     attachCanvasToTurn(items, projection.item, source, canvasBounds, searchFiltering);
   }
   const projections: ChatProjection[] = [];
-  const keyedSegments = segments.filter(streamSegmentHasItemId);
+  const keyedSegments = segments.filter((part) => !part.persisted && streamSegmentHasItemId(part));
   const indexedSegments = segments.filter((segment) => !streamSegmentHasItemId(segment));
   let projectionRunBounds: typeof canvasRunBounds | undefined;
   const resolveProjectionBounds = (runId: unknown, afterUserSendId?: string) =>
@@ -854,7 +855,13 @@ export function buildChatItems(
   const activeTurnBounds =
     showStream || showWorkingIndicator || subagentWait
       ? boundToPendingInputs(
-          (currentRunId ? createExecutionLookup()(currentRunId) : null) ?? activeInputBounds,
+          activeReplyBounds(
+            items,
+            (currentRunId ? createExecutionLookup()(currentRunId) : null) ?? activeInputBounds,
+            currentRunId,
+            segments,
+            toolItems,
+          ),
         )
       : undefined;
   if (showStream) {

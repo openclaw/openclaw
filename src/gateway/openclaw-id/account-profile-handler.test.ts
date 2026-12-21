@@ -155,7 +155,9 @@ setupTest(
       getGatewayServer: () => undefined,
       log: { warn: vi.fn(), info: vi.fn() },
     });
-    const context = createContext([], () => ({ gateway: { openclawId: settings } }));
+    const context = createContext([], () => ({
+      gateway: { openclawId: { ...settings, protocol: "v1" } },
+    }));
     const local = new AbortController();
     const call = async (
       params: Record<string, unknown>,
@@ -206,6 +208,10 @@ setupTest(
         true,
         { accountId: "acct-owner", hostname: start.hostname },
       ]);
+      const cancel = { action: "setup_cancel" };
+      expect((await call(cancel, new AbortController().signal))[0]).toBe(false);
+      expect(await call(cancel)).toEqual([true, { cancelled: true }]);
+      expect((await call(cancel))[0]).toBe(false);
       local.abort();
       expect((await call(start))[0]).toBe(false);
     } finally {

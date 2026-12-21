@@ -1,7 +1,32 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { nextcloudTalkPlugin } from "./channel.js";
 import { NextcloudTalkChannelConfigSchema } from "./config-schema.js";
 import type { CoreConfig } from "./types.js";
+
+const resolveRoomKind = vi.hoisted(() => vi.fn());
+vi.mock("./room-info.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./room-info.js")>()),
+  resolveNextcloudTalkRoomKind: resolveRoomKind,
+}));
+afterEach(() => resolveRoomKind.mockReset());
+
+const exactRouteConfig = {
+  channels: {
+    "nextcloud-talk": {
+      accounts: { work: { baseUrl: "https://cloud.example.test", botSecret: "test-secret" } },
+    },
+  },
+} satisfies CoreConfig;
+
+function resolveExactRoute(cfg: CoreConfig = exactRouteConfig, target = "nextcloud-talk:room1234") {
+  return nextcloudTalkPlugin.messaging!.resolveOutboundSessionRoute!({
+    cfg,
+    agentId: "main",
+    accountId: "work",
+    target,
+    requireExactSession: true,
+  });
+}
 
 const secretRef = (id: string) => ({ source: "env", provider: "default", id });
 
@@ -26,6 +51,73 @@ describe("nextcloud talk channel core", () => {
       from: "nextcloud-talk:room:room-123",
       to: "nextcloud-talk:room-123",
     });
+  });
+
+  it("marks an explicitly verified group route exact only when requested", async () => {
+    resolveRoomKind.mockResolvedValue("group");
+    expect(resolveSessionRoute("nextcloud-talk:room1234")).toMatchObject({
+      recipientSessionExact: false,
+    });
+    expect(resolveRoomKind).not.toHaveBeenCalled();
+    await expect(resolveExactRoute()).resolves.toMatchObject({
+      sessionKey: "agent:main:nextcloud-talk:group:room1234",
+      recipientSessionExact: true,
+    });
+    expect(resolveRoomKind).toHaveBeenCalledWith({
+      account: expect.objectContaining({ accountId: "work" }),
+      roomToken: "room1234",
+      verifyGroupRoom: true,
+    });
+  });
+
+  it.each(["direct", undefined])("leaves an unverified room inexact (%s)", async (kind) => {
+    resolveRoomKind.mockResolvedValue(kind);
+    await expect(resolveExactRoute()).resolves.toMatchObject({ recipientSessionExact: false });
+  });
+
+  it("leaves a failed room lookup inexact", async () => {
+    resolveRoomKind.mockRejectedValue(new Error("lookup failed"));
+    await expect(resolveExactRoute()).resolves.toMatchObject({ recipientSessionExact: false });
+  });
+
+  it("does not look up a shared group scope or a target that is not a room token", async () => {
+    const sharedScope = { ...exactRouteConfig, session: { groupScope: "main" as const } };
+    await expect(resolveExactRoute(sharedScope)).resolves.toMatchObject({
+      recipientSessionExact: false,
+    });
+    await expect(resolveExactRoute(exactRouteConfig, "nextcloud-talk:a/b")).resolves.toMatchObject({
+      recipientSessionExact: false,
+    });
+    expect(resolveRoomKind).not.toHaveBeenCalled();
+  });
+
+  it("requires that no other enabled account shares the group session", async () => {
+    const multipleAccounts = {
+      channels: {
+        "nextcloud-talk": {
+          accounts: {
+            ...exactRouteConfig.channels["nextcloud-talk"].accounts,
+            other: { baseUrl: "https://other.example.test", botSecret: "test-secret" },
+          },
+        },
+      },
+    } satisfies CoreConfig;
+    await expect(resolveExactRoute(multipleAccounts)).resolves.toMatchObject({
+      recipientSessionExact: false,
+    });
+    expect(resolveRoomKind).not.toHaveBeenCalled();
+
+    resolveRoomKind.mockResolvedValue("group");
+    await expect(
+      resolveExactRoute({
+        ...multipleAccounts,
+        agents: { list: [{ id: "main" }, { id: "other" }] },
+        bindings: [
+          { agentId: "main", match: { channel: "nextcloud-talk", accountId: "work" } },
+          { agentId: "other", match: { channel: "nextcloud-talk", accountId: "other" } },
+        ],
+      }),
+    ).resolves.toMatchObject({ recipientSessionExact: true });
   });
 
   it("returns null when the target cannot be normalized to a room id", () => {

@@ -813,6 +813,10 @@ function configureSqliteWalMaintenanceInternal(
   };
 }
 
+export function setSqliteSynchronous(db: DatabaseSync, mode: "NORMAL"): void {
+  db.exec(`PRAGMA synchronous = ${mode};`);
+}
+
 export function configureSqliteConnectionPragmas(
   db: DatabaseSync,
   options: SqliteConnectionPragmaOptions = {},
@@ -824,7 +828,7 @@ export function configureSqliteConnectionPragmas(
   });
   try {
     if (synchronous) {
-      db.exec(`PRAGMA synchronous = ${synchronous};`);
+      setSqliteSynchronous(db, synchronous);
     }
     if (foreignKeys) {
       db.exec("PRAGMA foreign_keys = ON;");

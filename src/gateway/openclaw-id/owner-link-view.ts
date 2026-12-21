@@ -10,6 +10,7 @@ import { listInviteViews } from "./invites-view.js";
 import { listMemberBrowserRequests } from "./member-browser-requests.js";
 import { describeMemberDevices } from "./membership-views.js";
 import { listNodeInviteViews } from "./node-invites.js";
+import { deferOwnerAttention } from "./owner-attention.js";
 import type { createPublicationRetry } from "./publication-retry.js";
 import type { PublishOutcome } from "./publisher.js";
 import type { OpenClawIdEffects } from "./service.js";
@@ -67,6 +68,7 @@ export async function readOwnerLinkStatus(params: {
   }
   const record = await (await getAuthority()).load();
   const state = record?.authority;
+  const defer = deferOwnerAttention(record);
   const { describeOwnerDevices } = await import("./owner-devices-view.js");
 
   const members = state ? await describeMembers(state.members, record?.member_approved_at) : [];
@@ -138,10 +140,14 @@ export async function readOwnerLinkStatus(params: {
       : undefined,
     ownerDevices: state ? describeOwnerDevices(state, Math.floor(Date.now() / 1000)) : [],
     members: members.map((member) => Object.assign(member, { roleDefined: defined(member.role) })),
-    browserRequests: listMemberBrowserRequests(record, members, Math.floor(Date.now() / 1000)),
-    recoveryUses: record?.member_recovery_uses ?? [],
+    browserRequests: defer
+      ? []
+      : listMemberBrowserRequests(record, members, Math.floor(Date.now() / 1000)),
+    recoveryUses: defer ? [] : (record?.member_recovery_uses ?? []),
     existingProfiles: await (await getAuthority()).inviteProfiles(),
-    invites: listInviteViews(record, Math.floor(Date.now() / 1000)),
+    invites: listInviteViews(record, Math.floor(Date.now() / 1000)).filter(
+      (i) => !defer || i.status !== "pending",
+    ),
     nodes: Object.entries(state?.nodes ?? {})
       .filter(
         ([key]) =>
@@ -158,7 +164,9 @@ export async function readOwnerLinkStatus(params: {
         inviteId: node.invite_id,
         ownerDevice: node.owner_device,
       })),
-    nodeInvites: await listNodeInviteViews(record, Math.floor(Date.now() / 1000)),
+    nodeInvites: (await listNodeInviteViews(record, Math.floor(Date.now() / 1000))).filter(
+      (i) => !defer || i.status !== "pending",
+    ),
     publication:
       (lastPublish?.state === "failed"
         ? { ...lastPublish, retryAt: publicationRetry.nextRetryAt() }
