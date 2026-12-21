@@ -292,8 +292,8 @@ const repositoryScriptEntries = [
   "scripts/check-plugin-sdk-exports.mts!",
   // Declaration preparation and boundary checks launch this compiler worker by path.
   "scripts/compile-extension-boundary.mts!",
-  "scripts/lib/qa-performance-tooling.mts!",
-  "scripts/lib/qa-performance-gateway.ts!",
+  "scripts/qa-performance.mts!",
+  "scripts/qa-performance-producer.mts!",
   // Cloudflare deployment template: wrangler bundles the Worker from this entry.
   "scripts/cloudflare/src/index.ts!",
   // Invoked by the documented Gateway and macOS Computer Use live-proof commands.
