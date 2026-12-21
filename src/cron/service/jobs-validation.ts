@@ -292,7 +292,7 @@ export function assertDeliverySupport(
   if (job.delivery.mode === "webhook") {
     const target = normalizeHttpWebhookUrl(job.delivery.to);
     if (!target) {
-      throw new Error("cron webhook delivery requires delivery.to to be a valid http(s) URL");
+      throw new Error("cron webhook delivery requires delivery.to be a valid http(s) URL");
     }
     job.delivery.to = target;
   }
@@ -305,7 +305,7 @@ export function assertDeliverySupport(
     const target = normalizeHttpWebhookUrl(job.delivery.completionDestination.to);
     if (!target) {
       throw new Error(
-        "cron completion destination webhook requires delivery.completionDestination.to to be a valid http(s) URL",
+        "cron completion destination webhook requires delivery.completionDestination.to be a valid http(s) URL",
       );
     }
     job.delivery.completionDestination.to = target;
@@ -412,7 +412,7 @@ export function assertFailureDestinationSupport(
     const target = normalizeHttpWebhookUrl(failureDestination.to);
     if (!target) {
       throw new Error(
-        "cron failure destination webhook requires delivery.failureDestination.to to be a valid http(s) URL",
+        "cron failure destination webhook requires delivery.failureDestination.to be a valid http(s) URL",
       );
     }
     failureDestination.to = target;
