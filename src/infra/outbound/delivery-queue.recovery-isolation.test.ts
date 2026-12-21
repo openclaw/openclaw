@@ -21,7 +21,7 @@ import {
 
 // mock-isolation: Exercise real queue custody with a fixed external send callback, not plugin I/O.
 vi.mock("./channel-resolution.js", () => ({
-  resolveOutboundChannelMessageAdapter: async () => undefined,
+  resolveOutboundDeliveryChannel: async () => ({}),
 }));
 const sleepMock = vi.hoisted(() => vi.fn<(ms: number) => Promise<void>>());
 // mock-isolation: Pacing has separate clock coverage; this worker-backed test has no timer waits.

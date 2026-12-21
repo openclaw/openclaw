@@ -20,7 +20,7 @@ import {
   type DeliveryRecoverySummary,
 } from "../delivery-recovery.shared.js";
 import { formatErrorMessage } from "../errors.js";
-import { resolveOutboundChannelMessageAdapter } from "./channel-resolution.js";
+import { resolveOutboundDeliveryChannel } from "./channel-resolution.js";
 import { prepareDeferredDeliveryAdmission } from "./deferred-delivery-admission.js";
 import type { DeliverOutboundPayloadsParams } from "./deliver-contracts.js";
 import { OUTBOUND_DELIVERY_LOG_SCOPE } from "./deliver-log.js";
@@ -92,7 +92,10 @@ import {
   type QueuedDelivery,
 } from "./delivery-queue-storage.js";
 import { commitRecoveredVisibleMessages } from "./delivery-queue-transcript.js";
-import type { DeliveryFailureSettlement } from "./delivery-queue-types.js";
+import {
+  FINAL_TEXT_RECOVERY_MAX_ATTEMPTS,
+  type DeliveryFailureSettlement,
+} from "./delivery-queue-types.js";
 import { createOutboundMessageSentEmitter, type MessageSentEvent } from "./message-sent-hook.js";
 import {
   completedOutboundAuditTerminals,
@@ -269,20 +272,32 @@ async function settleQueuedFailure(
     claimedAttemptId?: string;
     rejectionError?: string;
     events?: readonly IndexedMessageSentEvent[];
-    terminals?: ReturnType<typeof failedOutboundAuditTerminals>;
+    failedTerminals?: () => ReturnType<typeof failedOutboundAuditTerminals>;
   },
   stateContext: DeliveryQueueStateContext,
 ): Promise<"moved-to-failed" | "failed" | "already-gone"> {
   let terminalized = false;
   try {
-    const unknownSend = needsUnknownSendReconciliation(params.entry);
+    const activeSend = needsUnknownSendReconciliation(params.entry);
+    // Before the replay marker, only opted-in text at the blind retry cap
+    // could have lost an earlier send. A pre-connect failure also counts.
+    const priorUnknown =
+      params.entry.priorSendUnconfirmed ??
+      (params.entry.retryAmbiguousFinalText === true &&
+        params.entry.maxRetries === FINAL_TEXT_RECOVERY_MAX_ATTEMPTS &&
+        resolveDeliveryQueueAttemptCount(params.entry) > (activeSend ? 1 : 0));
     const settlement: DeliveryFailureSettlement = params.entry.settlement ?? {
       error: params.error,
-      ...(params.terminals ? { terminals: params.terminals } : {}),
-      ...(unknownSend ? { unknownSendCleanup: true as const } : {}),
-      ...(params.rejectionError !== undefined
-        ? { outcome: "failed" as const, rejectionError: params.rejectionError }
-        : { outcome: unknownSend ? ("unknown" as const) : ("failed" as const) }),
+      ...(activeSend || priorUnknown ? { unknownSendCleanup: true as const } : {}),
+      ...(priorUnknown || (activeSend && params.rejectionError === undefined)
+        ? { outcome: "unknown" as const }
+        : {
+            outcome: "failed" as const,
+            ...(params.rejectionError !== undefined
+              ? { rejectionError: params.rejectionError }
+              : {}),
+            ...(params.failedTerminals ? { terminals: params.failedTerminals() } : {}),
+          }),
     };
     const entry = await stageDeliveryFailureSettlement(
       params.entry,
@@ -325,7 +340,9 @@ async function settleQueuedFailure(
       emitRecoveredTerminalEvents(entry, { error: settlement.error, collected: params.events });
       emitQueuedAuditTerminals(
         entry,
-        settlement.terminals ??
+        // A staged row from an older build may still contain the failed
+        // retry's terminals even though the original send is unconfirmed.
+        (settlement.outcome === "failed" ? settlement.terminals : undefined) ??
           (() =>
             uniformOutboundAuditTerminals(entry.preparedBatch.sourcePayloadCount, {
               outcome: settlement.outcome,
@@ -334,14 +351,14 @@ async function settleQueuedFailure(
       );
       if (settlement.unknownSendCleanup) {
         const cleanup = (
-          await resolveOutboundChannelMessageAdapter({
+          await resolveOutboundDeliveryChannel({
             channel: entry.channel,
             cfg: params.cfg,
             agentId: entry.session?.agentId,
             allowBootstrap: true,
             assertCurrent: () => stateContext.workerContext.admission.assertCurrent(),
           })
-        )?.durableFinal?.afterUnknownSendTerminal;
+        ).adapter?.durableFinal?.afterUnknownSendTerminal;
         try {
           await cleanup?.(
             buildUnknownSendContext({
@@ -378,7 +395,7 @@ async function runReconciledSentCommitHooks(params: {
   if (params.entry.legacyPreparedContentUnavailable) {
     return;
   }
-  const adapter = await resolveOutboundChannelMessageAdapter({
+  const { adapter } = await resolveOutboundDeliveryChannel({
     channel: params.entry.channel,
     cfg: params.cfg,
     agentId: params.entry.session?.agentId,
@@ -527,6 +544,7 @@ async function drainQueuedEntry(
   opts: EntryRecoveryOptions & { owner: QueuedDeliveryOwner },
   stateContext: DeliveryQueueStateContext,
   internalDeliver?: InternalRecoveryDeliver,
+  replayIssue?: string,
 ): Promise<"recovered" | "failed" | "moved-to-failed" | "already-gone" | "stopped"> {
   const { entry, owner } = opts;
   const deliver: DeliverFn = internalDeliver
@@ -626,15 +644,14 @@ async function drainQueuedEntry(
         : settleQueuedFailure({ ...opts, error }, stateContext);
     }
     replay = decision.mode;
-    opts.log.info(
-      replay === "blind"
-        ? `Delivery entry ${entry.id} retrying an unconfirmed final text reply`
-        : `Delivery entry ${entry.id} reconciled ${entry.recoveryState} as not sent; replaying`,
-    );
   }
   // Recheck after the wait and any reconciliation. Only an actual replay
   // may move a prepared or ambiguous owner back to queued.
-  const ownerState = await resolveCompletedOwnerBeforeRecovery(opts, stateContext, "replay");
+  const ownerState = await resolveCompletedOwnerBeforeRecovery(
+    opts,
+    stateContext,
+    replayIssue ? "denied" : "replay",
+  );
   if (typeof ownerState === "object") {
     opts.onFailed?.(entry, ownerState.lookupError);
     return replay ? "failed" : recordRecoveryFailure(owner, ownerState.lookupError);
@@ -644,6 +661,24 @@ async function drainQueuedEntry(
   }
   if (opts.shouldContinue?.() === false) {
     return "stopped";
+  }
+  if (replayIssue) {
+    opts.onFailed?.(entry, replayIssue);
+    return settleQueuedFailure(
+      {
+        ...opts,
+        error: replayIssue,
+        ...(replay === "proven" ? { rejectionError: replayIssue } : {}),
+      },
+      stateContext,
+    );
+  }
+  if (replay) {
+    opts.log.info(
+      replay === "blind"
+        ? `Delivery entry ${entry.id} retrying an unconfirmed final text reply`
+        : `Delivery entry ${entry.id} reconciled ${entry.recoveryState} as not sent; replaying`,
+    );
   }
   const payloadOutcomes: OutboundPayloadDeliveryOutcome[] = [];
   const messageSentEvents: IndexedMessageSentEvent[] = [];
@@ -972,16 +1007,17 @@ async function drainQueuedEntry(
           ...opts,
           error: errMsg,
           claimedAttemptId: producerClaimId,
-          ...(permanentPlatformRejection
+          ...(permanentPlatformRejection && replay !== "blind"
             ? { rejectionError: permanentPlatformRejection.message }
             : {}),
           events: messageSentEvents,
-          terminals: failedOutboundAuditTerminals({
-            payloadCount: entry.preparedBatch.sourcePayloadCount,
-            results: deliveredResults,
-            payloadOutcomes,
-            failureStage: "queue",
-          }),
+          failedTerminals: () =>
+            failedOutboundAuditTerminals({
+              payloadCount: entry.preparedBatch.sourcePayloadCount,
+              results: deliveredResults,
+              payloadOutcomes,
+              failureStage: "queue",
+            }),
         },
         stateContext,
       );
@@ -1090,7 +1126,8 @@ async function processQueuedRecovery(
   if (opts.shouldContinue?.() === false) {
     return "stop";
   }
-  const admission = resolveAdmission();
+  const needsReconciliation = needsUnknownSendReconciliation(entry);
+  const admission = resolveAdmission({ reconcile: needsReconciliation });
   const decision =
     admission.status === "allowed" && context.kind === "drain"
       ? context.selectEntry(entry, Date.now())
@@ -1101,9 +1138,9 @@ async function processQueuedRecovery(
   }
   const maxRetries = resolveMaxRetries(entry);
   const attemptCount = resolveDeliveryQueueAttemptCount(entry);
-  const needsReconciliation = needsUnknownSendReconciliation(entry);
   const exhausted = attemptCount >= maxRetries && !needsReconciliation;
-  const replayDenied = admission.status !== "allowed" || exhausted;
+  const replayDenied =
+    admission.status !== "allowed" || admission.replayIssue !== undefined || exhausted;
   // Admission controls another platform attempt. A completed owner still
   // needs its original outcome acknowledged, even when replay is forbidden.
   const owner = createQueuedDeliveryOwner(
@@ -1163,7 +1200,14 @@ async function processQueuedRecovery(
     }
   }
   if (admission.status !== "allowed") {
-    const settled = await settleQueuedFailure({ ...opts, error: admission.reason }, stateContext);
+    const settled = await settleQueuedFailure(
+      {
+        ...opts,
+        error: admission.reason,
+        ...(!needsReconciliation ? { rejectionError: admission.reason } : {}),
+      },
+      stateContext,
+    );
     const logLabel = context.kind === "startup" ? "Recovery" : context.logLabel;
     if (settled === "already-gone") {
       log.info(
@@ -1218,7 +1262,12 @@ async function processQueuedRecovery(
   if (opts.shouldContinue?.() === false) {
     return "stop";
   }
-  const result = await drainQueuedEntry(recovery, stateContext, internalDeliver);
+  const result = await drainQueuedEntry(
+    recovery,
+    stateContext,
+    internalDeliver,
+    admission.replayIssue,
+  );
   return result === "stopped" ? "stop" : "continue";
 }
 

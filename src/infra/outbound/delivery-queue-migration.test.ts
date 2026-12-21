@@ -45,6 +45,7 @@ const hookMocks = vi.hoisted(() => ({
 }));
 const channelMocks = vi.hoisted(() => ({
   resolveOutboundChannelMessageAdapter: vi.fn(),
+  resolveDeliveryPlugin: vi.fn(),
 }));
 const completionMocks = vi.hoisted(() => ({
   settleUnknownDelivery: vi.fn(),
@@ -53,8 +54,12 @@ const completionMocks = vi.hoisted(() => ({
 vi.mock("../../plugins/hook-runner-global.js", () => ({
   getGlobalHookRunner: () => hookMocks,
 }));
+// mock-isolation: Migration must resolve only the test adapter, without bootstrapping installed channels.
 vi.mock("./channel-resolution.js", () => ({
-  resolveOutboundChannelMessageAdapter: channelMocks.resolveOutboundChannelMessageAdapter,
+  resolveOutboundDeliveryChannel: async (...args: unknown[]) => ({
+    plugin: channelMocks.resolveDeliveryPlugin(),
+    adapter: await channelMocks.resolveOutboundChannelMessageAdapter(...args),
+  }),
 }));
 vi.mock("./delivery-completion.js", async (importOriginal) => {
   const original = await importOriginal<typeof import("./delivery-completion.js")>();
@@ -119,6 +124,7 @@ describe("outbound prepared queue migration", () => {
       content: `${event.content}-prepared`,
     }));
     hookMocks.runMessageSent.mockClear();
+    channelMocks.resolveDeliveryPlugin.mockReset();
     channelMocks.resolveOutboundChannelMessageAdapter.mockReset();
     channelMocks.resolveOutboundChannelMessageAdapter.mockReturnValue(undefined);
     completionMocks.settleUnknownDelivery.mockClear();
@@ -461,14 +467,17 @@ describe("outbound prepared queue migration", () => {
 
   it("settles a reconciled-sent legacy row without rerunning modifiers or provider I/O", async () => {
     const id = "legacy-already-sent";
+    const source = {
+      ...legacyEntry(id, "pre-policy"),
+      accountId: "work",
+      threadId: "007",
+      recoveryState: "unknown_after_send",
+      platformSendAttemptId: "attempt-sent",
+      platformSendStartedAt: 200,
+    } satisfies LegacyQueuedDelivery;
     seedDeliveryQueueEntry({
       queueName: LEGACY_OUTBOUND_DELIVERY_QUEUE_NAME,
-      entry: {
-        ...legacyEntry(id, "pre-policy"),
-        recoveryState: "unknown_after_send",
-        platformSendAttemptId: "attempt-sent",
-        platformSendStartedAt: 200,
-      },
+      entry: source,
       stateDir: tmpDir(),
     });
     const receipt = createMessageReceiptFromOutboundResults({
@@ -494,19 +503,30 @@ describe("outbound prepared queue migration", () => {
       tmpDir(),
     ) as QueuedDelivery;
     expect(migrated.preparedBatch).toMatchObject({ sourcePayloadCount: 1, entries: [] });
+    expect(migrated).toMatchObject({
+      accountId: "work",
+      threadId: "007",
+      legacyUnknownSendReconciliation: { status: "sent", messageId: "mx-existing" },
+    });
+    channelMocks.resolveDeliveryPlugin.mockReturnValue({
+      id: "matrix",
+      capabilities: { threads: true },
+      threading: { acceptsThreadId: false },
+    });
     expect(readQueueEntryJson(OUTBOUND_DELIVERY_QUEUE_NAME, id, tmpDir())).not.toContain(
       "pre-policy",
     );
 
     const sendMatrix = vi.fn();
-    await recover(
+    const result = await recover(
       async (deliveryParams) =>
         await deliverOutboundPayloadsInternal({
           ...deliveryParams,
           deps: { matrix: sendMatrix },
         }),
     );
-
+    expect(result).toMatchObject({ recovered: 1, failed: 0 });
+    expect(await recover(sendMatrix)).toMatchObject({ recovered: 0, failed: 0 });
     expect(reconcileUnknownSend).toHaveBeenCalledOnce();
     expect(hookMocks.runMessageSending).not.toHaveBeenCalled();
     expect(sendMatrix).not.toHaveBeenCalled();

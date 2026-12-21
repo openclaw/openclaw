@@ -154,7 +154,10 @@ export function claimDeliveryQueueEntryPlatformSendInDatabase(
         platformSendStartedAt: undefined,
         recoveryState: "producer_claimed",
         ...(reconciledForReplay && params.allowUnknownSendReplay === true
-          ? { maxRetries: Math.min(entry.maxRetries ?? Infinity, FINAL_TEXT_RECOVERY_MAX_ATTEMPTS) }
+          ? {
+              priorSendUnconfirmed: true,
+              maxRetries: Math.min(entry.maxRetries ?? Infinity, FINAL_TEXT_RECOVERY_MAX_ATTEMPTS),
+            }
           : {}),
       };
     },

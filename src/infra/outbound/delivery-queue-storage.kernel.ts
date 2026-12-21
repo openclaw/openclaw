@@ -49,6 +49,7 @@ export function restoreDeliveryAttemptBeforeDispatchInDatabase(
       const restoredEntry: QueuedDelivery = {
         ...current,
         attemptCount: entry.attemptCount,
+        priorSendUnconfirmed: entry.priorSendUnconfirmed,
         availableAt: entry.availableAt,
         producerClaimId: entry.producerClaimId,
         platformSendAttemptId: entry.platformSendAttemptId,

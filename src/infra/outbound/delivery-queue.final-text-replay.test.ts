@@ -17,7 +17,9 @@ import {
 const resolveAdapter = vi.hoisted(() => vi.fn());
 vi.mock("./channel-resolution.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./channel-resolution.js")>()),
-  resolveOutboundChannelMessageAdapter: resolveAdapter,
+  resolveOutboundDeliveryChannel: async (...args: unknown[]) => ({
+    adapter: await resolveAdapter(...args),
+  }),
 }));
 
 describe("final text replay after a crash mid-send", () => {
@@ -80,6 +82,7 @@ describe("final text replay after a crash mid-send", () => {
     if (refused) {
       const [entry] = await loadPendingDeliveries(tmpDir());
       expect(entry?.recoveryState).toBeUndefined();
+      expect(entry?.priorSendUnconfirmed).toBe(expectedSends !== 2);
       expect(entry?.maxRetries).toBe(expectedSends === 2 ? undefined : 2);
       setQueuedEntryState(tmpDir(), id, { retryCount: 1, lastAttemptAt: Date.now() - 3_600_000 });
       await recoverPendingDeliveries({ deliver, log, cfg: {}, stateDir: tmpDir() });

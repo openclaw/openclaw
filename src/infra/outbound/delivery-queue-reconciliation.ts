@@ -5,7 +5,7 @@ import type {
 } from "../../channels/message/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../errors.js";
-import { resolveOutboundChannelMessageAdapter } from "./channel-resolution.js";
+import { resolveOutboundDeliveryChannel } from "./channel-resolution.js";
 import type { OutboundDeliveryResult } from "./deliver-types.js";
 import { isPermanentDeliveryError } from "./delivery-queue-recovery-policy.js";
 import type { QueuedDelivery } from "./delivery-queue-types.js";
@@ -84,7 +84,7 @@ export async function reconcileUnknownQueuedDelivery(params: {
   warn: (message: string) => void;
   assertCurrent?: () => void;
 }): Promise<ChannelMessageUnknownSendReconciliationResult | null> {
-  const adapter = await resolveOutboundChannelMessageAdapter({
+  const { adapter } = await resolveOutboundDeliveryChannel({
     channel: params.entry.channel,
     cfg: params.cfg,
     agentId: params.entry.session?.agentId,

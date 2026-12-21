@@ -15,7 +15,7 @@ import { formatErrorMessage } from "../errors.js";
 import { runWithQuestionChannelDeliveries } from "../question-channel-runtime.js";
 import { throwIfAborted } from "./abort.js";
 import {
-  resolveOutboundChannelMessageAdapter,
+  resolveOutboundDeliveryChannel,
   resolveOutboundChannelPluginAsync,
 } from "./channel-resolution.js";
 import { prepareDeferredDeliveryAdmission } from "./deferred-delivery-admission.js";
@@ -36,7 +36,11 @@ import {
 } from "./deliver-queue-admission.js";
 import { deliverOutboundPayloadsWithQueueCleanup } from "./deliver-queue-execute.js";
 import { createQueuedDeliveryOwner } from "./deliver-queue-state.js";
-import type { OutboundDeliveryResult, OutboundPayloadDeliveryOutcome } from "./deliver-types.js";
+import {
+  PlatformMessageNotDispatchedError,
+  type OutboundDeliveryResult,
+  type OutboundPayloadDeliveryOutcome,
+} from "./deliver-types.js";
 import { markDurableDeliveryQueued } from "./delivery-completion.js";
 import { startDeliveryProducerLease } from "./delivery-queue-lease.js";
 import {
@@ -333,7 +337,10 @@ async function runOutboundDeliveryWithQueue(
     }
     if (admission.status === "permanent_rejection") {
       emitPreQueueFailure();
-      throw new Error(admission.reason);
+      throw new PlatformMessageNotDispatchedError(admission.reason, {
+        cause: new Error(admission.reason),
+        retryable: false,
+      });
     }
   }
   if (!params.skipQueue && params.accountId === undefined) {
@@ -435,12 +442,12 @@ async function runOutboundDeliveryWithQueue(
   const isTextOnlyChannelData =
     params.retryAmbiguousFinalText === true
       ? (
-          await resolveOutboundChannelMessageAdapter({
+          await resolveOutboundDeliveryChannel({
             cfg: params.cfg,
             agentId: params.session?.agentId,
             channel,
           })
-        )?.durableFinal?.isTextOnlyChannelData
+        ).adapter?.durableFinal?.isTextOnlyChannelData
       : undefined;
   const deliveryParams: InternalDeliverOutboundPayloadsParams = {
     ...params,

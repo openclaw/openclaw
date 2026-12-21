@@ -205,7 +205,7 @@ export async function rejectQueuedDelivery(
     deliveryQueueStateContext?: DeliveryQueueStateContext;
     conversationDeliveryTarget?: ConversationDeliveryTarget;
   },
-  terminals: DeliveryFailureSettlement["terminals"],
+  terminals: Extract<DeliveryFailureSettlement, { outcome: "failed" }>["terminals"],
 ): Promise<boolean> {
   try {
     owner.signal?.throwIfAborted();

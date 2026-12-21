@@ -136,8 +136,14 @@ export type LegacyQueuedDeliveryPreparation = LegacyQueuedDelivery & {
 export type DeliveryFailureSettlement = {
   error: string;
   unknownSendCleanup?: true;
-  terminals?: readonly IndexedOutboundAuditTerminal[];
-} & ({ outcome: "unknown" } | { outcome: "failed"; rejectionError?: string });
+} & (
+  | { outcome: "unknown" }
+  | {
+      outcome: "failed";
+      rejectionError?: string;
+      terminals?: readonly IndexedOutboundAuditTerminal[];
+    }
+);
 
 export type QueuedDelivery = Omit<QueuedDeliveryPayload, "preparedBatch" | "payloads"> &
   Omit<DeliveryQueueEntryState, "attemptCount" | "recoveryState" | "acknowledgedAt"> & {

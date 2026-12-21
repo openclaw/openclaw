@@ -38,8 +38,11 @@ const migrateLegacyPendingOutboundDeliveriesMock = vi.hoisted(() =>
   vi.fn(async () => ({ moved: 0, skipped: 0, remaining: 0 })),
 );
 vi.mock("../../utils/sleep.js", () => ({ sleep: sleepMock }));
+// mock-isolation: Keep reconnect drains independent of channels loaded in the process registry.
 vi.mock("./channel-resolution.js", () => ({
-  resolveOutboundChannelMessageAdapter: resolveOutboundChannelMessageAdapterMock,
+  resolveOutboundDeliveryChannel: async (...args: unknown[]) => ({
+    adapter: await resolveOutboundChannelMessageAdapterMock(...args),
+  }),
 }));
 vi.mock("./delivery-queue-migration.js", () => ({
   migrateLegacyPendingOutboundDeliveries: migrateLegacyPendingOutboundDeliveriesMock,

@@ -17,10 +17,15 @@ import {
 import { createPendingFinalFixture } from "../../infra/outbound/delivery-queue.test-helpers.js";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
 import { peekSystemEvents, resetSystemEventsForTest } from "../../infra/system-events.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
 } from "../../state/openclaw-agent-db.js";
+import {
+  createChannelTestPluginBase,
+  createTestRegistry,
+} from "../../test-utils/channel-plugins.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { dispatchRoutedChannelTurn } from "./lifecycle.js";
 import type { ChannelTurnDeliveryAdapter } from "./types.js";
@@ -236,6 +241,57 @@ describe("final delivery custody end to end", () => {
 
     await freshTurn();
     expectNoExtraMessage();
+  });
+
+  it("settles a live thread refusal from queue admission before any transport send", async () => {
+    const reason = "This thread is closed.";
+    const admitDeferredDelivery = vi.fn(() => ({ status: "permanent_rejection" as const, reason }));
+    const sendText = vi.fn();
+    const deliver = vi.fn(visible);
+    const onError = vi.fn();
+    setActivePluginRegistry(
+      createTestRegistry([
+        {
+          pluginId: route.channel,
+          source: "test",
+          plugin: {
+            ...createChannelTestPluginBase({
+              id: route.channel,
+              capabilities: { chatTypes: ["direct"], threads: true },
+            }),
+            message: {
+              id: route.channel,
+              durableFinal: { capabilities: { text: true }, admitDeferredDelivery },
+              send: { text: sendText },
+            },
+          },
+        },
+      ]),
+    );
+    try {
+      resolveDurableSupport.mockResolvedValueOnce({ ok: true });
+      queueFinal(false);
+      await dispatch({ deliver, durable: { threadId: "007" }, onError });
+      expect(admitDeferredDelivery).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ phase: "live", to: context.to, threadId: "007" }),
+      );
+      expect(entry()?.pendingFinalDelivery?.deliveries).toEqual([
+        { id: completion.deliveryId, state: "suppressed" },
+      ]);
+      expect(onError).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ message: reason, retryable: false }),
+        { kind: "final" },
+      );
+      expect(sendText).not.toHaveBeenCalled();
+      expect(deliver).not.toHaveBeenCalled();
+      expect(peekSystemEvents(sessionKey)).toEqual([
+        "Your previous reply was not delivered: " + reason,
+      ]);
+      await freshTurn();
+      expectNoExtraMessage();
+    } finally {
+      resetPluginRuntimeStateForTest();
+    }
   });
 
   it("keeps an ambiguous final unknown without a warning on later turns", async () => {

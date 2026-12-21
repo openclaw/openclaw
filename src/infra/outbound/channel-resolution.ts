@@ -191,10 +191,10 @@ export async function resolveOutboundChannelPluginAsync(
   return step.value;
 }
 
-export async function resolveOutboundChannelMessageAdapter(
+export async function resolveOutboundDeliveryChannel(
   params: OutboundChannelResolutionParams & { assertCurrent?: () => void },
-): Promise<ChannelMessageAdapterShape | undefined> {
+) {
   const plugin = await resolveOutboundChannelPluginAsync(params);
   params.assertCurrent?.();
-  return resolveSendCapableMessageAdapter(plugin);
+  return { plugin, adapter: resolveSendCapableMessageAdapter(plugin) };
 }

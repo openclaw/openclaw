@@ -19,6 +19,7 @@ import {
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { resolveDeliveryQueueStateEnv } from "../delivery-queue-state-context.js";
 import { computeBackoffMs } from "../delivery-recovery.shared.js";
+import { drainSystemEvents } from "../system-events.js";
 import {
   OutboundDeliveryError,
   PlatformMessageNotDispatchedError,
@@ -63,9 +64,14 @@ const COMPLETION_RETENTION = {
   maxEntries: 2_000,
 } as const;
 const resolveOutboundChannelMessageAdapterMock = vi.hoisted(() => vi.fn());
+const resolveDeliveryPluginMock = vi.hoisted(() => vi.fn());
 const sleepMock = vi.hoisted(() => vi.fn<(ms: number) => Promise<void>>());
+// mock-isolation: Recovery tests control both plugin admission and replay without bootstrapping channels.
 vi.mock("./channel-resolution.js", () => ({
-  resolveOutboundChannelMessageAdapter: resolveOutboundChannelMessageAdapterMock,
+  resolveOutboundDeliveryChannel: async (...args: unknown[]) => ({
+    plugin: resolveDeliveryPluginMock(),
+    adapter: await resolveOutboundChannelMessageAdapterMock(...args),
+  }),
 }));
 vi.mock("../../utils/sleep.js", () => ({ sleep: sleepMock }));
 function mockCallRecord(mock: { mock: { calls: unknown[][] } }) {
@@ -275,6 +281,7 @@ describe("delivery-queue recovery", () => {
   beforeEach(() => {
     deliver = vi.fn().mockResolvedValue([]);
     resolveOutboundChannelMessageAdapterMock.mockReset();
+    resolveDeliveryPluginMock.mockReset();
     sleepMock.mockReset();
     sleepMock.mockResolvedValue(undefined);
   });
@@ -347,7 +354,18 @@ describe("delivery-queue recovery", () => {
     await enqueueOnce(operationId, delivery);
     return scope;
   }
-  async function pendingFinal(deliveryId: string, withWriterAuthority = false) {
+  async function pendingFinal(
+    deliveryId: string,
+    {
+      withWriterAuthority,
+      ...queue
+    }: {
+      withWriterAuthority?: boolean;
+      threadId?: string;
+      maxRetries?: number;
+      retryAmbiguousFinalText?: true;
+    } = {},
+  ) {
     const sessionKey = "agent:main:demo-channel-a:direct:pending-final";
     const storePath = path.join(tmpDir(), "pending-final-sessions.json");
     const lifecycleRevision = "pending-final-recovery-revision";
@@ -358,7 +376,7 @@ describe("delivery-queue recovery", () => {
       deliveryId,
       sessionKey,
       {
-        context: { channel: "demo-channel-a", to: "+1" },
+        context: { channel: "demo-channel-a", to: "+1", threadId: queue.threadId },
         text,
         now: Date.now(),
       },
@@ -387,6 +405,7 @@ describe("delivery-queue recovery", () => {
     );
     await enqueueOnce(deliveryId, {
       maxRetries: 1,
+      ...queue,
       payloads: [{ text }],
       deliveryCompletion: completion,
     });
@@ -500,7 +519,7 @@ describe("delivery-queue recovery", () => {
     "rejects a recovered pending final with a stale writer at %s",
     async (transportBoundary) => {
       const deliveryId = `pending-final-stale-recovery-${transportBoundary}`;
-      const { completion } = await pendingFinal(deliveryId, true);
+      const { completion } = await pendingFinal(deliveryId, { withWriterAuthority: true });
       const platformSend = vi.fn();
       deliver = vi.fn(async (params: SendParams) => {
         if (transportBoundary === "afterHandoff") {
@@ -547,7 +566,7 @@ describe("delivery-queue recovery", () => {
   }
   it("leaves a prepared pending final untouched until replay", async () => {
     const id = "pending-final-prepared";
-    const { completion } = await pendingFinal(id, true);
+    const { completion } = await pendingFinal(id, { withWriterAuthority: true });
     const scope = finalSessionScope(completion);
     const saved = loadSessionEntry(scope);
     const deadline = Date.now() + computeBackoffMs(1);
@@ -579,7 +598,7 @@ describe("delivery-queue recovery", () => {
     "acks a %s pending final during backoff without replay",
     async (state) => {
       const id = `pending-final-${state}`;
-      const { completion } = await pendingFinal(id, true);
+      const { completion } = await pendingFinal(id, { withWriterAuthority: true });
       await expect(
         deliveryCompletion.settlePendingFinalDelivery(completion, state, ["prepared"], {
           stateDir: tmpDir(),
@@ -737,6 +756,188 @@ describe("delivery-queue recovery", () => {
       expect(auditEvents).toHaveLength(1);
     },
   );
+  it.each([
+    ["ineligible", undefined, 2, "suppressed"],
+    ["uncapped", true, 5, "suppressed"],
+    ["capped", true, 2, "unknown"],
+  ] as const)(
+    "uses the stored retry policy for a legacy thread final (%s)",
+    async (_policy, retryAmbiguousFinalText, maxRetries, state) => {
+      const id = "legacy-thread-final";
+      const { completion } = await pendingFinal(id, {
+        threadId: "007",
+        maxRetries,
+        retryAmbiguousFinalText,
+      });
+      setQueuedEntryState(tmpDir(), id, { retryCount: 1, withoutReplayMarker: true });
+      expect(readQueuedEntry(tmpDir(), id)).not.toHaveProperty("priorSendUnconfirmed");
+      resolveDeliveryPluginMock.mockReturnValue({
+        id: "demo-channel-a",
+        capabilities: { threads: true },
+        threading: { acceptsThreadId: false },
+      });
+      await closeStateDatabaseForTest();
+      const { auditEvents, unsubscribe } = captureAuditEvents();
+      expect((await recover({ deliver })).result).toEqual(RECOVERY_SUMMARY.failed);
+      await closeConversationAgentDatabases();
+      await closeStateDatabaseForTest();
+      expect((await recover({ deliver })).result).toEqual(RECOVERY_SUMMARY.empty);
+      unsubscribe();
+      expect(deliver).not.toHaveBeenCalled();
+      expect(
+        loadSessionEntry(finalSessionScope(completion))?.pendingFinalDelivery?.deliveries,
+      ).toEqual([{ id, state }]);
+      expect(drainSystemEvents(completion.sessionKey)).toEqual(
+        state === "unknown"
+          ? []
+          : [expect.stringContaining("Channel demo-channel-a does not support thread delivery")],
+      );
+      const outcome = state === "unknown" ? "unknown" : "failed";
+      expectPayloadAudits(
+        auditEvents.filter((event) => event.action === "message.outbound.finished"),
+        id,
+        [{ outcome, status: outcome, failureStage: "queue" }],
+      );
+    },
+  );
+  it.each([
+    "queued",
+    "first claim",
+    "first reservation",
+    "blind retry",
+    "refused blind retry",
+    "reconciled retry",
+  ])("reports a blocked thread final only when no send could have started (%s)", async (phase) => {
+    const id = "pending-final-thread";
+    const { completion } = await pendingFinal(id, {
+      threadId: "007",
+      maxRetries: 2,
+      retryAmbiguousFinalText: true,
+    });
+    if (phase !== "queued") {
+      const claim = await claimDeliveryPlatformSendAttempt(id, tmpDir());
+      assert(claim);
+      const replaying = phase.endsWith("retry");
+      if (replaying || phase === "first reservation") {
+        await reserveDeliveryAttempt(id, 2, tmpDir(), claim);
+      }
+      if (replaying) {
+        await markDeliveryPlatformSendAttemptStarted(id, tmpDir(), undefined, claim);
+        const started = readQueuedEntry(tmpDir(), id);
+        assert(typeof started.platformSendStartedAt === "number");
+        const replay = await claimDeliveryPlatformSendAttempt(
+          id,
+          tmpDir(),
+          started.platformSendStartedAt,
+          claim,
+          undefined,
+          phase === "reconciled retry" ? undefined : true,
+        );
+        assert(replay);
+        if (phase === "refused blind retry") {
+          await reserveDeliveryAttempt(id, 2, tmpDir(), replay);
+          await deliveryQueueStorage.failDeliveryBeforePlatformSend(
+            id,
+            "offline",
+            tmpDir(),
+            replay,
+          );
+        }
+      }
+      if (phase !== "refused blind retry") {
+        setQueuedEntryState(tmpDir(), id, { retryCount: 0, availableAt: Date.now() - 1 });
+        await expectPending({
+          recoveryState: "producer_claimed",
+          attemptCount: phase === "first claim" ? 0 : 1,
+        });
+      } else {
+        await expectPending({ recoveryState: undefined, attemptCount: 2 });
+      }
+    }
+    resolveDeliveryPluginMock.mockReturnValue({
+      id: "demo-channel-a",
+      capabilities: { threads: true },
+      threading: { acceptsThreadId: false },
+    });
+    await closeStateDatabaseForTest();
+    expect((await recover({ deliver })).result).toEqual(RECOVERY_SUMMARY.failed);
+    await closeConversationAgentDatabases();
+    await closeStateDatabaseForTest();
+    expect((await recover({ deliver })).result).toEqual(RECOVERY_SUMMARY.empty);
+    expect(deliver).not.toHaveBeenCalled();
+    const ambiguous = phase.endsWith("blind retry");
+    expect(
+      loadSessionEntry(finalSessionScope(completion))?.pendingFinalDelivery?.deliveries,
+    ).toEqual([{ id, state: ambiguous ? "unknown" : "suppressed" }]);
+    expect(drainSystemEvents(completion.sessionKey)).toEqual(
+      ambiguous
+        ? []
+        : [expect.stringContaining("Channel demo-channel-a does not support thread delivery")],
+    );
+  });
+  it.each([false, true])(
+    "settles a blocked conversation operation using its send evidence (started=%s)",
+    async (started) => {
+      const id = "operation-admission-refused";
+      const scope = await conversation(id);
+      if (started) {
+        await markDeliveryPlatformSendAttemptStarted(id, tmpDir());
+      }
+      const reason = "route no longer available";
+      resolveOutboundChannelMessageAdapterMock.mockReturnValue({
+        durableFinal: { admitDeferredDelivery: () => ({ status: "permanent_rejection", reason }) },
+      });
+      expect((await recover({ deliver })).result).toEqual(RECOVERY_SUMMARY.failed);
+      await closeConversationAgentDatabases();
+      expect(await getConversationDeliveryOperation(scope, id)).toMatchObject(
+        started ? { status: "unknown" } : { status: "rejected", rejectionError: reason },
+      );
+      expect(deliver).not.toHaveBeenCalled();
+    },
+  );
+  it.each([true, false])(
+    "uses the persisted thread during recovery with current support=%s",
+    async (threads) => {
+      const id = await enqueue({
+        channel: "demo-channel-a",
+        to: "channel:room",
+        accountId: "work",
+        threadId: "007",
+      });
+      const admitDeferredDelivery = vi.fn(() => ({ status: "allowed" }));
+      resolveDeliveryPluginMock.mockReturnValue({
+        id: "demo-channel-a",
+        capabilities: { threads },
+      });
+      resolveOutboundChannelMessageAdapterMock.mockReturnValue({
+        durableFinal: { admitDeferredDelivery },
+      });
+      deliver = vi.fn(async (params: SendParams) => {
+        await startSend(id, params, true);
+        return [{ channel: "demo-channel-a", messageId: "thread-reply" }];
+      });
+      const { result } = await recover({ deliver });
+      if (threads) {
+        expect(result).toMatchObject({ recovered: 1 });
+        const route = {
+          channel: "demo-channel-a",
+          to: "channel:room",
+          accountId: "work",
+          threadId: "007",
+        };
+        expect(admitDeferredDelivery).toHaveBeenCalledWith(
+          expect.objectContaining({ ...route, phase: "recovery" }),
+        );
+        expect(mockCallRecord(deliver)).toMatchObject(route);
+      } else {
+        expect(result).toEqual(RECOVERY_SUMMARY.failed);
+        expect(deliver).not.toHaveBeenCalled();
+        expect(admitDeferredDelivery).not.toHaveBeenCalled();
+      }
+      expect(readOutboundQueueStatus(tmpDir(), id)).toBeUndefined();
+    },
+  );
+
   it("rejects blocked rows before backoff or reconciliation", async () => {
     const { auditEvents } = captureAuditEvents();
     const id = await enqueue({
@@ -751,14 +952,11 @@ describe("delivery-queue recovery", () => {
       platformSendStartedAt: Date.now(),
     });
     const reconcileUnknownSend = vi.fn();
-    resolveOutboundChannelMessageAdapterMock.mockReturnValue({
-      durableFinal: {
-        admitDeferredDelivery: () => ({
-          status: "permanent_rejection",
-          reason: "unsupported_enterprise_slack_delivery",
-        }),
-        reconcileUnknownSend,
-      },
+    installReconciler(reconcileUnknownSend, {
+      admitDeferredDelivery: () => ({
+        status: "permanent_rejection",
+        reason: "unsupported_enterprise_slack_delivery",
+      }),
     });
     deliver = vi.fn();
     expect((await recover({ deliver })).result).toEqual(RECOVERY_SUMMARY.failed);
@@ -865,6 +1063,77 @@ describe("delivery-queue recovery", () => {
     cause: new Error("provider rejected before dispatch"),
     retryable: false,
   });
+  it.each(["unresolved", "not_sent", "staged"] as const)(
+    "audits a permanent refusal against the original thread send after restart (%s)",
+    async (status) => {
+      const id = "pending-final-replay-audit";
+      const { completion } = await pendingFinal(id, {
+        threadId: "007",
+        maxRetries: 2,
+        retryAmbiguousFinalText: true,
+      });
+      const reconcile = status === "staged" ? undefined : reconcileAs({ status });
+      if (status === "staged") {
+        const [entry] = await loadPendingDeliveries(tmpDir());
+        assert(entry);
+        // Reopen an older settlement with conflicting audit evidence.
+        const settlement = {
+          error: permanentRejection.message,
+          outcome: "unknown" as const,
+          unknownSendCleanup: true as const,
+          terminals: [
+            {
+              payloadIndex: 0,
+              terminal: { outcome: "failed" as const, failureStage: "platform_send" as const },
+            },
+          ],
+        };
+        expect(
+          await deliveryQueueStorage.stageDeliveryFailureSettlement(entry, settlement, tmpDir()),
+        ).toBeDefined();
+      } else {
+        const claim = await claimDeliveryPlatformSendAttempt(id, tmpDir());
+        assert(claim);
+        await reserveDeliveryAttempt(id, 2, tmpDir(), claim);
+        await markDeliveryPlatformSendAttemptStarted(id, tmpDir(), undefined, claim);
+      }
+      resolveDeliveryPluginMock.mockReturnValue({
+        id: "demo-channel-a",
+        capabilities: { threads: true },
+      });
+      await closeStateDatabaseForTest();
+      const { auditEvents, unsubscribe } = captureAuditEvents();
+      deliver = vi.fn().mockRejectedValue(deliveryFailure("reply failed", permanentRejection));
+      const { result } = await recover({ deliver });
+      expect(result).toEqual(
+        status === "staged" ? RECOVERY_SUMMARY.empty : RECOVERY_SUMMARY.failed,
+      );
+      expect(await loadPendingDeliveries(tmpDir())).toHaveLength(0);
+      expect(readOutboundQueueStatus(tmpDir(), id)).toBe("failed");
+      expect(readQueuedEntry(tmpDir(), id)).not.toHaveProperty("settlement");
+      await closeConversationAgentDatabases();
+      await closeStateDatabaseForTest();
+      expect((await recover({ deliver })).result).toEqual(RECOVERY_SUMMARY.empty);
+      unsubscribe();
+      expect(deliver).toHaveBeenCalledTimes(status === "staged" ? 0 : 1);
+      if (reconcile) {
+        expect(reconcile).toHaveBeenCalledOnce();
+      }
+      const confirmed = status === "not_sent";
+      expect(
+        loadSessionEntry(finalSessionScope(completion))?.pendingFinalDelivery?.deliveries,
+      ).toEqual([{ id, state: confirmed ? "suppressed" : "unknown" }]);
+      expect(drainSystemEvents(completion.sessionKey)).toEqual(
+        confirmed ? [expect.stringContaining(permanentRejection.message)] : [],
+      );
+      const outcome = confirmed ? "failed" : "unknown";
+      expectPayloadAudits(
+        auditEvents.filter((event) => event.action === "message.outbound.finished"),
+        id,
+        [{ outcome, status: outcome, failureStage: confirmed ? "platform_send" : "queue" }],
+      );
+    },
+  );
   const ambiguousRead = Object.assign(new Error("read ECONNRESET"), {
     code: "ECONNRESET",
     syscall: "read",
@@ -1080,66 +1349,110 @@ describe("delivery-queue recovery", () => {
     });
     expect(readOutboundQueueStatus(tmpDir(), id)).toBe("completed");
   });
-  it("acks unknown-after-send entries reconciled as already sent before commit hooks", async () => {
-    const { auditEvents, unsubscribe } = captureAuditEvents();
-    const id = await enqueue({
-      accountId: "acct-1",
-      payloads: [{ text: "maybe sent" }],
-      reply: { source: "implicit", replyToId: "root-message", mode: "all" },
-      threadId: "thread-1",
-      silent: true,
-      maxRetries: 1,
-    });
-    await reserveDeliveryAttempt(id, 1, tmpDir());
-    await markDeliveryPlatformSendAttemptStarted(id, tmpDir(), {
-      replyToId: "hooked-root-message",
-    });
-    await markDeliveryPlatformOutcomeUnknown(id, tmpDir());
-    const order: string[] = [];
-    const afterCommit = vi.fn(() => {
-      order.push("afterCommit");
-    });
-    const reconcileUnknownSend = vi.fn().mockResolvedValue(reconciledSent("platform-1", 1));
-    installReconciler(
-      reconcileUnknownSend,
-      {},
-      {
-        send: {
-          lifecycle: {
-            afterCommit,
+  it.each([true, false])(
+    "acks unknown-after-send entries reconciled as already sent before commit hooks with thread support=%s",
+    async (threads) => {
+      const { auditEvents, unsubscribe } = captureAuditEvents();
+      const id = await enqueue({
+        accountId: "acct-1",
+        payloads: [{ text: "maybe sent" }],
+        reply: { source: "implicit", replyToId: "root-message", mode: "all" },
+        threadId: "thread-1",
+        silent: true,
+        maxRetries: 1,
+      });
+      await reserveDeliveryAttempt(id, 1, tmpDir());
+      await markDeliveryPlatformSendAttemptStarted(id, tmpDir(), {
+        replyToId: "hooked-root-message",
+      });
+      await markDeliveryPlatformOutcomeUnknown(id, tmpDir());
+      const order: string[] = [];
+      const afterCommit = vi.fn(() => {
+        order.push("afterCommit");
+      });
+      const reconcileUnknownSend = vi.fn().mockResolvedValue(reconciledSent("platform-1", 1));
+      installReconciler(
+        reconcileUnknownSend,
+        {},
+        {
+          send: {
+            lifecycle: {
+              afterCommit,
+            },
           },
         },
-      },
-    );
-    const { result } = await recover({ deliver });
-    unsubscribe();
-    expect(deliver).not.toHaveBeenCalled();
-    expect(result).toEqual(RECOVERY_SUMMARY.recovered);
-    const reconcileInput = mockCallRecord(reconcileUnknownSend);
-    expect(reconcileInput.cfg).toBe(baseCfg);
-    expect(reconcileInput.payloads).toEqual([{ text: "maybe sent" }]);
-    const route = { to: "+1", accountId: "acct-1", threadId: "thread-1", silent: true };
-    expect(reconcileInput).toMatchObject({
-      ...route,
-      queueId: id,
-      channel: "demo-channel-a",
-      replyToId: "root-message",
-      effectiveReplyToId: "hooked-root-message",
-      retryCount: 0,
-    });
-    expect(mockCallRecord(afterCommit)).toMatchObject({
-      ...route,
-      deliveryQueueId: id,
-      kind: "text",
-      replyToId: "hooked-root-message",
-      result: { messageId: "platform-1" },
-    });
-    expect(order).toEqual(["afterCommit"]);
-    expect(await loadPendingDeliveries(tmpDir())).toHaveLength(0);
-    expectPayloadAudits(auditEvents, id, [
-      { status: "succeeded", outcome: "sent", messageId: "platform-1", resultCount: 1 },
-    ]);
-  });
+      );
+      if (!threads) {
+        resolveDeliveryPluginMock.mockReturnValue({
+          id: "demo-channel-a",
+          capabilities: { threads: true },
+          threading: { acceptsThreadId: false },
+        });
+      }
+      const { result } = await recover({ deliver });
+      expect((await recover({ deliver })).result).toEqual(RECOVERY_SUMMARY.empty);
+      expect(reconcileUnknownSend).toHaveBeenCalledOnce();
+      unsubscribe();
+      expect(deliver).not.toHaveBeenCalled();
+      expect(result).toEqual(RECOVERY_SUMMARY.recovered);
+      const reconcileInput = mockCallRecord(reconcileUnknownSend);
+      expect(reconcileInput.cfg).toBe(baseCfg);
+      expect(reconcileInput.payloads).toEqual([{ text: "maybe sent" }]);
+      const route = { to: "+1", accountId: "acct-1", threadId: "thread-1", silent: true };
+      expect(reconcileInput).toMatchObject({
+        ...route,
+        queueId: id,
+        channel: "demo-channel-a",
+        replyToId: "root-message",
+        effectiveReplyToId: "hooked-root-message",
+        retryCount: 0,
+      });
+      expect(mockCallRecord(afterCommit)).toMatchObject({
+        ...route,
+        deliveryQueueId: id,
+        kind: "text",
+        replyToId: "hooked-root-message",
+        result: { messageId: "platform-1" },
+      });
+      expect(order).toEqual(["afterCommit"]);
+      expect(await loadPendingDeliveries(tmpDir())).toHaveLength(0);
+      expectPayloadAudits(auditEvents, id, [
+        { status: "succeeded", outcome: "sent", messageId: "platform-1", resultCount: 1 },
+      ]);
+    },
+  );
+  it.each([
+    ["not_sent", "failed"],
+    ["unresolved", "unknown"],
+  ] as const)(
+    "blocks replay after %s when the channel stops supporting threads",
+    async (status, outcome) => {
+      const { auditEvents, unsubscribe } = captureAuditEvents();
+      const id = await enqueue({
+        payloads: [{ text: "final" }],
+        accountId: "work",
+        threadId: "007",
+        retryAmbiguousFinalText: true,
+      });
+      await markDeliveryPlatformSendAttemptStarted(id, tmpDir());
+      resolveDeliveryPluginMock.mockReturnValue({
+        id: "demo-channel-a",
+        capabilities: { threads: true },
+        threading: { acceptsThreadId: false },
+      });
+      const reconcile = reconcileAs({ status });
+      const { result } = await recover({ deliver });
+      expect(result).toEqual(RECOVERY_SUMMARY.failed);
+      await expectRemoved(id);
+      expect((await recover({ deliver })).result).toEqual(RECOVERY_SUMMARY.empty);
+      unsubscribe();
+      expect(reconcile).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ threadId: "007", accountId: "work" }),
+      );
+      expect(deliver).not.toHaveBeenCalled();
+      expectPayloadAudits(auditEvents, id, [{ outcome, failureStage: "queue" }]);
+    },
+  );
   it("moves unknown-after-send entries to failed when adapter reports not sent", async () => {
     const id = await enqueueUnknown({ text: "not sent" });
     reconcileAs({ status: "not_sent" });

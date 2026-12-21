@@ -2521,13 +2521,48 @@ describe("deliverOutboundPayloads", () => {
     expect(sendMatrix).not.toHaveBeenCalled();
   });
 
+  it.each(["queue admission", "direct transport handoff"])(
+    "rejects unsupported threads before %s",
+    async (stage) => {
+      const sendText = vi.fn();
+      setTestPlugin({
+        id: "matrix",
+        capabilities: { chatTypes: ["group"], threads: false },
+        outbound: createTestOutbound({ sendText }),
+      });
+      const payloads = [{ text: "hello" }];
+      const delivery = {
+        cfg: {},
+        channel: "matrix" as const,
+        to: "!room",
+        payloads,
+        // Preparation also checks the handler. Start with a prepared batch so it
+        // cannot hide a missing check at queue admission or transport handoff.
+        preparedBatch: createUnmodifiedPreparedOutboundBatch(payloads),
+        threadId: "child",
+        conversationReadOrigin: "direct-operator" as const,
+      };
+      const result =
+        stage === "queue admission"
+          ? deliverOutboundPayloads(delivery)
+          : deliverOutboundPayloadsCore(delivery);
+      await expect(result).rejects.toBeInstanceOf(PlatformMessageNotDispatchedError);
+      await expect(result).rejects.toMatchObject({
+        message: expect.stringContaining("does not support thread delivery"),
+        retryable: false,
+      });
+      expect(queueMocks.enqueueDelivery).not.toHaveBeenCalled();
+      expect(sendText).not.toHaveBeenCalled();
+    },
+  );
+
   it("emits one terminal failure without queueing when preparation metadata is rejected", async () => {
     hookMocks.runner.hasHooks.mockImplementation((name?: string) => name === "message_sent");
     const sendMatrix = vi.fn().mockResolvedValue({ messageId: "m1", roomId: "!room:example" });
     const abortController = new AbortController();
     const errorMessage = "metadata unavailable";
     const resolutionSpy = vi
-      .spyOn(channelResolution, "resolveOutboundChannelMessageAdapter")
+      .spyOn(channelResolution, "resolveOutboundDeliveryChannel")
       .mockRejectedValueOnce(new Error(errorMessage));
     const cfg: OpenClawConfig = {};
     const events: TrustedMessageAuditEvent[] = [];
