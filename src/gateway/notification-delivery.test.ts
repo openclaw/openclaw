@@ -524,7 +524,7 @@ describe("detailed notification content", () => {
 
     const long = question(`Which of these should I do first? ${"context ".repeat(40)}`);
     expect(long.summarySource).toMatchObject({ kind: "agent-question" });
-    expect(long.detail?.endsWith("…")).toBe(true);
+    expect(renderNotificationCopy(long, "detailed", labels)).toEqual({ title: "Launch", body });
     expect(renderNotificationCopy(long, "detailed", labels, "Choose the rollout order.").body).toBe(
       "Choose the rollout order.",
     );
