@@ -3,19 +3,17 @@ import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/i
 import type { Ed25519PublicKey } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { isEd25519PublicKey } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { isOpenClawIdEnabled } from "../../shared/openclaw-id-policy.js";
-// OpenClaw ID remote access methods. The root ceremony (the link ceremony "Make
-// reachable") runs for the direct-loopback operator or an admin with a verified personal
-// identity (openclaw-id-remote-access.ts); relayed clients never run it. They can read
-// status and send owner-signed membership changes, which the authority verifies itself.
-// Status is the same small summary for every client; people, devices and activity come only
-// from openclawId.people, for an owner.
 import { VERSION } from "../../version.js";
 import {
   createOpenClawIdSignIn,
   type OpenClawIdSignIn,
   type OpenClawIdSignInRefusal,
 } from "../openclaw-id/account-sign-in.js";
-import type { AuthorityRefusal } from "../openclaw-id/authority-result.js";
+import {
+  OpenClawIdSetupError,
+  OpenClawIdSetupRefusal,
+  type AuthorityRefusal,
+} from "../openclaw-id/authority-result.js";
 import {
   resolveOpenClawIdClientChannel,
   resolveOpenClawIdClientPeerKey,
@@ -25,7 +23,12 @@ import type { OpenClawIdAccount } from "../openclaw-id/claw-store.js";
 import { decodeInviteProfile, decodeInviteProofKey } from "../openclaw-id/invites-view.js";
 import { resolveOpenClawIdOwnerAccount } from "../openclaw-id/owner-account.js";
 import type { OpenClawIdService } from "../openclaw-id/service.js";
-import { hasCurrentPersonalGatewaySource } from "./gateway-personal-caller.js";
+import { browserChannelGuard } from "../openclaw-id/tunnel-principal.js";
+import {
+  hasCurrentPersonalGatewaySource,
+  resolveAuthenticatedPersonalGatewayProfileId,
+} from "./gateway-personal-caller.js";
+import { resolveVerifiedProfileLink } from "./openclaw-id-profile-link.js";
 import {
   auditRemoteAccessSetup,
   prepareRemoteAccessSetup,
@@ -33,9 +36,9 @@ import {
   type RemoteAccessSetup,
 } from "./openclaw-id-remote-access.js";
 import { preparePersonalProfileAction } from "./personal-profile-authorization.js";
+import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 
-// Responds with the service, or an unavailable error when this Gateway has none.
 function requireService(opts: GatewayRequestHandlerOptions) {
   const service = opts.context.openclawIdService;
   if (!service) {
@@ -48,7 +51,6 @@ function requireService(opts: GatewayRequestHandlerOptions) {
   return service;
 }
 
-// Maps an authority refusal to an RPC error with a stable code in details.
 function refuse(opts: GatewayRequestHandlerOptions, result: { code: string; detail: string }) {
   opts.respond(
     false,
@@ -61,7 +63,6 @@ function optionalCode(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
-// Whether the calling client is an owner (see OpenClawIdService.isOwnerClient).
 async function isOwnerCaller(service: OpenClawIdService, opts: GatewayRequestHandlerOptions) {
   return await service.isOwnerClient(
     resolveOpenClawIdClientChannel(opts.client),
@@ -69,17 +70,14 @@ async function isOwnerCaller(service: OpenClawIdService, opts: GatewayRequestHan
   );
 }
 
-// Link state after a write: the owner view for an owner, otherwise the summary.
 async function linkAfterWrite(service: OpenClawIdService, opts: GatewayRequestHandlerOptions) {
   return (await isOwnerCaller(service, opts))
     ? await service.linkStatus()
     : await service.linkSummary();
 }
 
-// Pending Control UI sign-ins live only in this process, for ten minutes each.
 const accountSignIn = createOpenClawIdSignIn();
 
-// Responds with a sign-in step's result, or maps its refusal to an RPC error.
 function respondSignIn(
   opts: GatewayRequestHandlerOptions,
   result: Awaited<
@@ -95,7 +93,6 @@ function respondSignIn(
   opts.respond(true, result);
 }
 
-// Whether a ceremony caller's authority is still live.
 function isCurrent(setup: RemoteAccessSetup): boolean {
   try {
     setup.assertCurrent();
@@ -105,7 +102,6 @@ function isCurrent(setup: RemoteAccessSetup): boolean {
   }
 }
 
-// Runs a guarded ceremony write; a write the caller's lost authority stopped becomes a refusal.
 async function guarded<T>(
   setup: RemoteAccessSetup,
   run: () => Promise<T>,
@@ -129,8 +125,6 @@ function refuseChanged(
   refuse(opts, { code: "not_admin", detail: "this connection changed" });
 }
 
-// Admits a step of Turn on remote access (check_name, prepare, commit), or refuses and
-// records the refusal.
 async function admitCeremony(
   opts: GatewayRequestHandlerOptions,
   action: string,
@@ -144,8 +138,6 @@ async function admitCeremony(
   return setup;
 }
 
-// A Discovery link code for the browser's signed-in account, so Turn on remote access and
-// Publish new keys need no pasted code. Only for a caller that may run the ceremony.
 async function handleLinkCode(
   opts: GatewayRequestHandlerOptions,
   discoveryUrl: string | undefined,
@@ -182,11 +174,6 @@ async function handleLinkCode(
   }
 }
 
-// After a personal admin's commit: links the OpenClaw ID this browser signed in with (a
-// sign-in this Gateway redeemed for the same profile, verifyHeldOpenClawIdSignIn from OCF-530)
-// to the admin's profile, so their owner devices arrive as them, and keeps its display claims
-// for the claw. Both sides are proven on this one connection, so there is no picker. The claw
-// stays linked whatever this returns: "linked", or why the profile was not linked.
 async function linkRunnerProfile(
   opts: GatewayRequestHandlerOptions,
   service: OpenClawIdService,
@@ -203,25 +190,12 @@ async function linkRunnerProfile(
   try {
     setup.assertCurrent();
     await service.recordVerifiedAccount(held.account);
-    const { linkCanonicalOpenClawIdUserProfile } =
-      await import("../../state/user-profile-openclaw-id.js");
-    const linked = await linkCanonicalOpenClawIdUserProfile(
-      { profileId: held.owner, accountId: held.account.sub, email: held.account.email },
-      { assertCurrent: setup.assertCurrent },
-    );
-    return linked.ok ? "linked" : linked.code;
+    return await resolveVerifiedProfileLink(opts, held.owner, held.account, setup.assertCurrent);
   } catch {
     return "not_admin";
   }
 }
 
-// The Control UI's OpenClaw ID account on the direct-loopback operator, by action:
-// - account_begin: PKCE authorization URL for the sign-in popup (redirectUri
-//   ends with /openclaw-id/callback on the Control UI origin);
-// - account_complete: redeems the popup's code once; returns the account and ID token;
-// - account_link_code: a Discovery link code for the signed-in account, so Make
-//   reachable needs no pasted code. Also for a personal admin (handleLinkCode).
-// Personal connections sign in through openclawId.account instead (handleDeviceAccount).
 async function handleAccount(opts: GatewayRequestHandlerOptions, action: string) {
   const config = opts.context.getRuntimeConfig().gateway?.openclawId;
   if (config?.enabled !== true) {
@@ -267,7 +241,17 @@ async function handleAccount(opts: GatewayRequestHandlerOptions, action: string)
         await accountSignIn.complete({
           state: params.state,
           code: params.code,
-          onVerifiedAccount: (account) => service.recordVerifiedAccount(account),
+          onVerifiedAccount: async (account) => {
+            const setup = await service.localSetup();
+            if (!setup) {
+              return service.recordVerifiedAccount(account);
+            }
+            const connection = opts.client?.connectionSignal;
+            if (connection) {
+              readGatewayRequestMutationAuthority(opts).assertCurrent();
+              setup.signedIn(connection, account);
+            }
+          },
         }),
       );
       return;
@@ -282,8 +266,6 @@ async function handleAccount(opts: GatewayRequestHandlerOptions, action: string)
   }
 }
 
-// Whether `opts.client` is still the live personal connection of profile `owner`, with
-// OpenClaw ID on: checked again right before an account leaves the Gateway.
 function isCurrentDeviceSignIn(opts: GatewayRequestHandlerOptions, owner: string): boolean {
   return (
     opts.context.getRuntimeConfig().gateway?.openclawId?.enabled === true &&
@@ -293,9 +275,6 @@ function isCurrentDeviceSignIn(opts: GatewayRequestHandlerOptions, owner: string
   );
 }
 
-// Captures the caller's live authority over its own profile for a link change: the current
-// personal source and profile, the device route and the Labs switch. Refuses and returns
-// undefined when any is already gone.
 async function prepareProfileLink(
   opts: GatewayRequestHandlerOptions,
   owner: string,
@@ -325,13 +304,6 @@ async function prepareProfileLink(
   }
 }
 
-/**
- * The OpenClaw ID account a personal connection's browser still holds from a device sign-in
- * this Gateway redeemed for the same profile, so a follow-on step needs no second device code.
- * Refuses unless OpenClaw ID is on and configured and `opts.client` is the live personal
- * connection of that profile; `sign_in_not_held` (unknown, expired or another profile's token)
- * means sign in again with the device flow.
- */
 export function verifyHeldOpenClawIdSignIn(
   opts: GatewayRequestHandlerOptions,
   idToken: unknown,
@@ -357,10 +329,7 @@ export function verifyHeldOpenClawIdSignIn(
   return "account" in held ? { owner, account: held.account } : held;
 }
 
-// Links a verified `account` to `owner`'s profile on this connection, keeping the live
-// personal source, profile and Labs switch current through the write's commit. Returns the
-// write's outcome, or undefined after refusing because the connection changed.
-async function linkVerifiedAccount(
+async function confirmVerifiedAccountLink(
   opts: GatewayRequestHandlerOptions,
   owner: string,
   account: OpenClawIdAccount,
@@ -369,34 +338,14 @@ async function linkVerifiedAccount(
   if (!assertCurrent) {
     return undefined;
   }
-  const { linkCanonicalOpenClawIdUserProfile } =
-    await import("../../state/user-profile-openclaw-id.js");
-  const linked = await linkCanonicalOpenClawIdUserProfile(
-    { profileId: owner, accountId: account.sub, email: account.email },
-    { assertCurrent },
-  );
-  // The write awaited the state worker; its result leaves only to the same connection.
+  const link = await resolveVerifiedProfileLink(opts, owner, account, assertCurrent);
   if (!isCurrentDeviceSignIn(opts, owner)) {
     refuse(opts, { code: "not_personal_connection", detail: "this connection changed" });
     return undefined;
   }
-  return linked.ok ? "linked" : linked.code;
+  return link;
 }
 
-// Sign in with OpenClaw ID on a connection with a verified personal profile (see
-// resolveOpenClawIdSignInRoute), by action. It needs only read scope: the account proves
-// which OpenClaw ID this browser holds, is never recorded in the claw record, and grants
-// nothing.
-// - device_begin: a device sign-in's user code and verification page;
-// - device_poll: polls it once; returns pending, or the account and ID token. With
-//   `link: true`, the verified account is also linked to this connection's profile
-//   (OCF-510): both sides are proven on this one connection, so there is no picker.
-//   Owner devices of a linked account then arrive as this profile;
-// - link_held: links the same way with the ID token this browser still holds from such a
-//   sign-in (OCF-530), so Link after sign-in needs no second code. `sign_in_not_held` tells
-//   the browser to fall back to device_begin with `link`;
-// - link_status: the OpenClaw ID accounts linked to this connection's profile;
-// - unlink: removes them; owner devices return to the shared owner.
 async function handleDeviceAccount(opts: GatewayRequestHandlerOptions) {
   const config = opts.context.getRuntimeConfig().gateway?.openclawId;
   if (config?.enabled !== true) {
@@ -404,8 +353,9 @@ async function handleDeviceAccount(opts: GatewayRequestHandlerOptions) {
     return;
   }
   const params = isRecord(opts.params) ? opts.params : {};
-  const owner = opts.client?.authenticatedUserProfile?.profileId;
-  if (resolveOpenClawIdSignInRoute(opts.client) !== "device" || !owner) {
+  const owner = resolveAuthenticatedPersonalGatewayProfileId(opts.client);
+  const route = resolveOpenClawIdSignInRoute(opts.client);
+  if (!owner || (params.action !== "link_status" && route !== "device")) {
     refuse(opts, {
       code: "not_personal_connection",
       detail: "Sign in with OpenClaw ID through a personal sign-in such as Tailscale",
@@ -430,8 +380,6 @@ async function handleDeviceAccount(opts: GatewayRequestHandlerOptions) {
     }
     if (params.action === "device_poll") {
       const result = await accountSignIn.pollDevice({ state: params.state, owner });
-      // The poll awaited the issuer: release the ID token only to the same live personal
-      // connection, profile and Labs switch that started it. Otherwise it is discarded.
       if ("account" in result && !isCurrentDeviceSignIn(opts, owner)) {
         refuse(opts, { code: "not_personal_connection", detail: "this connection changed" });
         return;
@@ -440,7 +388,7 @@ async function handleDeviceAccount(opts: GatewayRequestHandlerOptions) {
         respondSignIn(opts, result);
         return;
       }
-      const link = await linkVerifiedAccount(opts, owner, result.account);
+      const link = await confirmVerifiedAccountLink(opts, owner, result.account);
       if (link) {
         opts.respond(true, { ...result, link });
       }
@@ -452,22 +400,21 @@ async function handleDeviceAccount(opts: GatewayRequestHandlerOptions) {
         refuse(opts, held);
         return;
       }
-      const link = await linkVerifiedAccount(opts, owner, held.account);
+      const link = await confirmVerifiedAccountLink(opts, owner, held.account);
       if (link) {
         opts.respond(true, { account: held.account, link });
       }
       return;
     }
     if (params.action === "link_status") {
+      const action = await preparePersonalProfileAction(opts);
       const { readOpenClawIdLinksOfProfile } =
         await import("../../state/user-profile-openclaw-id.js");
+      const links = await readOpenClawIdLinksOfProfile(action.owner);
+      action.assertCurrent();
       const ownerAccount = resolveOpenClawIdOwnerAccount();
-      // Account IDs stay on the Gateway; the row shows each email and the claw role.
       opts.respond(true, {
-        linked: (await readOpenClawIdLinksOfProfile(owner)).map((link) => ({
-          email: link.email,
-          owner: link.accountId === ownerAccount,
-        })),
+        linked: links.map(({ email, accountId }) => ({ email, owner: accountId === ownerAccount })),
       });
       return;
     }
@@ -494,26 +441,188 @@ async function handleDeviceAccount(opts: GatewayRequestHandlerOptions) {
   }
 }
 
+async function handleDeviceEnrollment(opts: GatewayRequestHandlerOptions) {
+  const service = requireService(opts);
+  if (!service) {
+    return;
+  }
+  const channel = resolveOpenClawIdClientChannel(opts.client);
+  const principal = opts.client?.internal?.openclawIdPrincipal;
+  const enrolled =
+    channel === "tunnel" &&
+    (principal?.kind === "owner" || principal?.kind === "member") &&
+    principal.peerKey === resolveOpenClawIdClientPeerKey(opts.client)
+      ? browserChannelGuard(principal)
+      : undefined;
+  const local =
+    channel === "local_operator" &&
+    !principal &&
+    !opts.client?.internal?.remoteIngressPrincipal &&
+    opts.client?.connect?.scopes?.includes("operator.admin") === true;
+  if (!local && !enrolled?.()) {
+    refuse(opts, {
+      code: "not_owner",
+      detail: "Use this claw’s computer or an enrolled owner device",
+    });
+    return;
+  }
+  const member =
+    principal?.kind === "member"
+      ? { accountId: principal.accountId, peerKey: principal.peerKey }
+      : undefined;
+  if (!member && !opts.client?.connect?.scopes?.includes("operator.admin")) {
+    refuse(opts, { code: "not_owner", detail: "Administrator access required." });
+    return;
+  }
+  const live =
+    isOpenClawIdEnabled(opts.context.getRuntimeConfig().gateway?.openclawId) &&
+    (await service.liveAuthority());
+  if (!live || !live.reset.available()) {
+    refuse(opts, {
+      code: "not_available",
+      detail: "Device approval requires OpenClaw ID v2 with Discovery",
+    });
+    return;
+  }
+  const authority = readGatewayRequestMutationAuthority(opts);
+  let signedCurrent: (() => void) | undefined;
+  const assertCurrent = () => {
+    signedCurrent?.();
+    authority.assertCurrent();
+    if (enrolled && !enrolled()) {
+      throw new Error("Owner device disconnected");
+    }
+  };
+  assertCurrent();
+  const actor = member
+    ? { kind: "member" as const, ...member }
+    : { kind: "owner" as const, peerKey: principal?.peerKey };
+  const { authorization, ...params } = opts.params;
+  const membership = opts.req.method === "openclawId.membership";
+  try {
+    if (membership && params.action === "prepare") {
+      const statement = local ? null : live.approvals.prepare(actor, params);
+      opts.respond(true, { statement });
+      return;
+    }
+    if (
+      !local &&
+      ((membership && params.action !== "list") ||
+        opts.req.method === "openclawId.enrollment.approve")
+    ) {
+      signedCurrent = await live.approvals.consume(actor, opts.req.method, params, authorization);
+      assertCurrent();
+    }
+  } catch {
+    refuse(opts, {
+      code: "approval_required",
+      detail: "Review and sign this change on your enrolled device.",
+    });
+    return;
+  }
+  if (membership) {
+    try {
+      if (opts.params.action === "list" && Object.keys(opts.params).length === 1) {
+        const roles =
+          actor.kind === "owner"
+            ? (await service.linkStatus({ includeRoleReadiness: true })).roles
+            : undefined;
+        const inventory = await live.membership.list(
+          actor,
+          assertCurrent,
+          service.describeMemberActivity,
+        );
+        assertCurrent();
+        opts.respond(true, { ...inventory, roles });
+      } else {
+        const result = await live.membership.mutate(actor, params, assertCurrent);
+        opts.respond(
+          true,
+          params.action === "inviteNode"
+            ? {
+                ...result,
+                version: VERSION,
+                discoveryUrl:
+                  opts.context.getRuntimeConfig().gateway?.openclawId?.discoveryUrl ?? null,
+              }
+            : result,
+        );
+      }
+    } catch (error) {
+      refuse(opts, {
+        code: "membership_changed",
+        detail: error instanceof Error ? error.message : "Refresh membership and try again.",
+      });
+    }
+    return;
+  }
+  if (opts.req.method === "openclawId.enrollment.pending") {
+    opts.respond(true, { pending: live.enrollment.pending(member?.accountId) });
+    return;
+  }
+  const { operationId, code, deny } = params;
+  if (
+    typeof operationId !== "string" ||
+    typeof code !== "string" ||
+    (deny !== undefined && deny !== true) ||
+    Object.keys(params).length !== (deny === true ? 3 : 2)
+  ) {
+    refuse(opts, { code: "malformed", detail: "Confirm the matching device code" });
+    return;
+  }
+  opts.respond(true, {
+    ok:
+      deny === true
+        ? await live.enrollment.deny(operationId, code, assertCurrent, member?.accountId)
+        : await live.enrollment.approve(operationId, code, assertCurrent, opts.signal, actor),
+  });
+}
+
 export const openclawIdHandlers: GatewayRequestHandlers = {
   "openclawId.account": handleDeviceAccount,
+  "openclawId.membership": handleDeviceEnrollment,
+  "openclawId.enrollment.pending": handleDeviceEnrollment,
+  "openclawId.enrollment.approve": handleDeviceEnrollment,
+  "openclawId.reset": async (opts) => {
+    const { handleOpenClawIdReset } = await import("./openclaw-id-reset.js");
+    await handleOpenClawIdReset(opts);
+  },
   "openclawId.status": async (opts) => {
     const service = requireService(opts);
     if (!service) {
       return;
     }
     const config = opts.context.getRuntimeConfig().gateway?.openclawId;
-    const ownerCheck = await service.prepareOwnerClientCheck(
-      resolveOpenClawIdClientChannel(opts.client),
-      resolveOpenClawIdClientPeerKey(opts.client),
-    );
+    const channel = resolveOpenClawIdClientChannel(opts.client);
+    const services = {
+      issuerUrl: config?.issuerUrl ?? null,
+      discoveryUrl: config?.discoveryUrl ?? null,
+      loaderDomain: config?.loaderDomain ?? null,
+      clientId: config?.clientId ?? null,
+    };
+    const unavailable = await service.unavailableV2Status();
+    if (unavailable) {
+      const { protocol, upgrade } = await service.protocolStatus();
+      opts.respond(true, {
+        protocol,
+        upgrade: channel === "local_operator" ? upgrade : null,
+        pendingSetup: null,
+        status: unavailable,
+        link: { version: 2, linked: false },
+        channel: channel ?? null,
+        remoteAccessSetup: null,
+        accountSignIn: null,
+        owner: false,
+        connection: { kind: "none" },
+        services,
+      });
+      return;
+    }
+    const peerKey = resolveOpenClawIdClientPeerKey(opts.client);
+    const ownerCheck = await service.prepareOwnerClientCheck(channel, peerKey);
     const ownerDeviceCount = ownerCheck() ? await service.ownerDeviceCount() : undefined;
-    const connection = await service.connectionIdentity(
-      resolveOpenClawIdClientChannel(opts.client),
-      resolveOpenClawIdClientPeerKey(opts.client),
-    );
-    const link = await service.linkSummary();
-    // Who may turn on remote access here; a personal admin who is not an owner also sees the
-    // publication, for Publish new keys.
+    const connection = await service.connectionIdentity(channel, peerKey);
+    const link = await service.linkSummary(channel);
     const remoteAccessSetup = resolveRemoteAccessSetupRoute(opts.client);
     const setup =
       remoteAccessSetup === "personal_admin" && link.linked && !ownerCheck()
@@ -521,33 +630,66 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
         : undefined;
     const publication =
       setup && !("ok" in setup) ? (await service.linkStatus()).publication : undefined;
-    const owner = ownerCheck();
+    const principal = opts.client?.internal?.openclawIdPrincipal;
+    const owner =
+      ownerCheck() || (principal?.kind === "owner" && browserChannelGuard(principal)?.() === true);
+    const localAdmin =
+      ownerCheck() &&
+      channel === "local_operator" &&
+      !principal &&
+      !opts.client?.internal?.remoteIngressPrincipal &&
+      opts.client?.connect?.scopes?.includes("operator.admin") === true;
+    const { protocol, upgrade } = await service.protocolStatus(localAdmin, owner);
     opts.respond(true, {
       remoteAccessSetup,
       ...(publication && setup && !("ok" in setup) && isCurrent(setup) ? { publication } : {}),
+      protocol,
+      upgrade: owner ? upgrade : null,
+      pendingSetup: !link.linked && localAdmin ? service.pendingSetup() : null,
       status: service.status(),
       link,
-      channel: resolveOpenClawIdClientChannel(opts.client) ?? null,
-      // How this connection signs in with OpenClaw ID: popup (loopback), device or not at all.
+      channel: channel ?? null,
       accountSignIn: resolveOpenClawIdSignInRoute(opts.client),
-      // Whether openclawId.people will answer this client.
       owner,
       ...(owner ? { ownerDeviceCount: ownerDeviceCount ?? 0 } : {}),
-      // Who this connection is (the account menu): loopback, owner device or member.
       connection,
-      services: {
-        issuerUrl: config?.issuerUrl ?? null,
-        discoveryUrl: config?.discoveryUrl ?? null,
-        loaderDomain: config?.loaderDomain ?? null,
-        clientId: config?.clientId ?? null,
-      },
+      services,
     });
   },
 
-  // Owner-only link state: active owner devices, members with their activity,
-  // invites and the publication. Answers the direct-loopback operator and a tunnel
-  // client whose device key is an active owner device right now; members and any
-  // other client are refused even with the method's scope.
+  "openclawId.formerPeople": async (opts) => {
+    const service = requireService(opts);
+    if (!service) {
+      return;
+    }
+    const channel = resolveOpenClawIdClientChannel(opts.client);
+    if (channel !== "local_operator") {
+      refuse(opts, { code: "not_local_operator", detail: "Reconnect people on this computer" });
+      return;
+    }
+    const params = opts.params;
+    if (
+      !isRecord(params) ||
+      Object.keys(params).some((key) => key !== "dismiss") ||
+      (params.dismiss !== undefined && typeof params.dismiss !== "boolean")
+    ) {
+      refuse(opts, { code: "malformed", detail: "Expected an optional boolean dismiss flag" });
+      return;
+    }
+    const ownerCheck = await service.prepareOwnerClientCheck(channel, undefined);
+    if (!ownerCheck()) {
+      refuse(opts, { code: "not_owner", detail: "Only a local owner can reconnect people" });
+      return;
+    }
+    const { assertCurrent } = readGatewayRequestMutationAuthority(opts);
+    const snapshot = await service.formerPeople(params.dismiss === true, assertCurrent);
+    if (!ownerCheck()) {
+      refuse(opts, { code: "not_owner", detail: "Only a local owner can reconnect people" });
+      return;
+    }
+    opts.respond(true, snapshot);
+  },
+
   "openclawId.people": async (opts) => {
     const service = requireService(opts);
     if (!service) {
@@ -561,7 +703,7 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
       refuse(opts, { code: "not_owner", detail: "only an owner device of this claw sees people" });
       return;
     }
-    const link = await service.linkStatus({ includeSandboxReadiness: true });
+    const link = await service.linkStatus({ includeRoleReadiness: true });
     if (!ownerCheck()) {
       refuse(opts, { code: "not_owner", detail: "only an owner device of this claw sees people" });
       return;
@@ -569,26 +711,6 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
     opts.respond(true, { link });
   },
 
-  // Writes to the membership authority, by action:
-  // - check_name / prepare / commit: the link ceremony ("Turn on remote access"), for the
-  //   direct-loopback operator or an admin with a verified personal identity, never over
-  //   the tunnel (openclaw-id-remote-access.ts). check_name and prepare take the owner's
-  //   link code and claw name; Discovery assigns the address "<name>-<account tag>.<domain>".
-  //   A personal admin's commit also takes `idToken` and links that OpenClaw ID to their
-  //   profile. Every step is audit-logged with who ran it and over which identity;
-  // - publish: (re)publish to Discovery, optionally with an enrollment code, for an owner
-  //   or a caller who may turn on remote access;
-  // - submit: an owner-signed statement (MembershipChange, Revocation, root
-  //   re-certification of a known device) sent directly over the tunnel or loopback.
-  //   The authority verifies signature, capability and seq; the mailbox never
-  //   reaches here. Approving (`add` with invite_id) or denying (`deny_invite`) a
-  //   pending redemption is a submit too. A claw's root never changes: there is no
-  //   owner reset in this version (OCF-319);
-  // - register_invite: an owner-signed InviteCap and its base64url proof key;
-  // - register_node_invite: an owner-signed NodeInviteCap and its base64url proof key;
-  // - rebind_* and unlink*: Move to new keys and Unlink from OpenClaw ID, on this machine only
-  //   (openclaw-id-machine.ts);
-  // - account_*: the Control UI's OpenClaw ID sign-in (see handleAccount).
   "openclawId.authority": async (opts) => {
     if (!isOpenClawIdEnabled(opts.context.getRuntimeConfig().gateway?.openclawId)) {
       opts.respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, "OpenClaw ID is off"));
@@ -601,6 +723,60 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
     const params = isRecord(opts.params) ? opts.params : {};
     if (typeof params.action === "string" && params.action.startsWith("account_")) {
       await handleAccount(opts, params.action);
+      return;
+    }
+    if (typeof params.action === "string" && params.action.startsWith("setup_")) {
+      const connection = opts.client?.connectionSignal;
+      if (!connection || resolveOpenClawIdClientChannel(opts.client) !== "local_operator") {
+        refuse(opts, { code: "not_local_operator", detail: "Set up OpenClaw ID on this computer" });
+        return;
+      }
+      try {
+        const setup = await service.localSetup();
+        const result = await setup?.run(
+          connection,
+          params,
+          readGatewayRequestMutationAuthority(opts).assertCurrent,
+        );
+        if (result) {
+          opts.respond(true, result);
+          return;
+        }
+      } catch (error) {
+        if (error instanceof OpenClawIdSetupRefusal) {
+          const { step, httpStatus, discoveryCode } = error;
+          opts.context.logGateway.warn(`openclaw-id: setup refused at ${error.diagnostic}`);
+          opts.respond(
+            false,
+            undefined,
+            errorShape(ErrorCodes.INVALID_REQUEST, error.message, {
+              details: { code: "setup_refused", step, httpStatus, discoveryCode },
+            }),
+          );
+          return;
+        }
+        const failure = error instanceof OpenClawIdSetupError ? error : null;
+        opts.context.logGateway.warn(
+          `openclaw-id: setup failed (${failure?.code ?? "setup_unavailable"})`,
+        );
+        if (failure) {
+          refuse(opts, { code: failure.code, detail: failure.message });
+          return;
+        }
+        opts.respond(
+          false,
+          undefined,
+          errorShape(
+            ErrorCodes.UNAVAILABLE,
+            "OpenClaw ID setup could not finish. Check Discovery and the local sign-in.",
+          ),
+        );
+        return;
+      }
+      refuse(opts, {
+        code: "setup_refused",
+        detail: "Sign in locally and approve the current OpenClaw ID setup",
+      });
       return;
     }
     if (params.action === "device_mail") {
@@ -646,8 +822,6 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
       return;
     }
     if (params.action === "publish") {
-      // Publication results name the owner account: a current owner, or someone who may turn
-      // on remote access (publishing new keys with a link code is part of that ceremony).
       const ownerCheck = await service.prepareOwnerClientCheck(
         channel,
         resolveOpenClawIdClientPeerKey(opts.client),
@@ -691,7 +865,6 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
       }
       opts.respond(true, {
         status: result.status,
-        // What a removal cut (connections closed, runs stopped); absent otherwise.
         removal: result.removal ?? null,
         link: await linkAfterWrite(service, opts),
       });
@@ -704,7 +877,9 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
         refuse(opts, { code: "malformed", detail: "cap and a 32-byte proofKey are required" });
         return;
       }
-      const profile = decodeInviteProfile(isMemberInvite ? params.existingProfileId : undefined);
+      const profile = isMemberInvite
+        ? decodeInviteProfile(params.existingProfileId, params.placeholder)
+        : {};
       if ("ok" in profile) {
         return refuse(opts, profile);
       }
@@ -718,6 +893,7 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
       opts.respond(true, {
         status: result.status,
         link: await linkAfterWrite(service, opts),
+        ...("profileId" in result && result.profileId ? { profileId: result.profileId } : {}),
         ...(!isMemberInvite
           ? {
               discoveryUrl:

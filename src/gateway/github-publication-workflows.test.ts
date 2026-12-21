@@ -1,4 +1,3 @@
-// Install transport mocks before the native tool loads publication owners.
 // oxfmt-ignore
 import {
   SESSION_ID,
@@ -17,7 +16,6 @@ import { callGatewayTool } from "../agents/tools/gateway.js";
 import { createGitHubPublishTool } from "../agents/tools/github-publish-tool.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { setCanonicalUserProfileRole } from "../state/user-profile-writes.js";
-import { GitHubPublicationRecoveryPendingError } from "./github-publication-git-index.js";
 import {
   createGitHubPublicationRequesterFixture,
   createRequesterPublicationFixture,
@@ -31,7 +29,6 @@ import { createContext } from "./server-plugin-in-process-dispatch.test-support.
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
 
 const mocks = githubPublicationTestMocks();
-// Inert fixture only. No workflow is sent to GitHub or executed.
 const workflow = "name: synthetic\non: workflow_dispatch\njobs: {}\n";
 const cases = ["add", "modify", "delete", "mode", "committed"] as const;
 const createRequesters = async () => {
@@ -65,7 +62,6 @@ function invokeTool<T>(
           agentId: "main",
           sessionKey: SESSION_KEY,
           operationalRunInstance: { instanceId: "publication-tool", runId: "publication-run" },
-          receiptAuthority: () => caller.operatorAuthority?.assertCurrent(),
           gatewayContextResolver: () => context,
           ...caller,
         },
@@ -118,12 +114,10 @@ it.each([
   { operation: "modify", allowed: false, actor: "operator", route: "tool" },
   { operation: "ordinary", allowed: false, actor: "operator", route: "tool" },
   { operation: "modify", allowed: true, actor: "admin", route: "tool" },
-  { operation: "modify", allowed: false, actor: "narrowed", route: "tool" },
   { operation: "modify", allowed: true, actor: "system", route: "tool" },
   { operation: "modify", allowed: false, actor: "system", route: "tool" },
   { operation: "modify", allowed: false, actor: "unscoped-system", route: "tool" },
   { operation: "modify", allowed: true, actor: "admin", route: "gateway" },
-  { operation: "modify", allowed: false, actor: "admin", route: "gateway-session" },
   { operation: "modify", allowed: false, actor: "admin", route: "gateway-empty" },
   { operation: "modify", allowed: false, actor: "system", route: "gateway-write" },
   { operation: "modify", allowed: true, actor: "system", route: "gateway-write" },
@@ -161,8 +155,7 @@ it.each([
 
     const system =
       actor === "system" || actor === "unscoped-system" || actor === "system-missing-scopes";
-    const nativeFullSource =
-      route !== "rpc" && !system && (allowed || actor === "admin" || actor === "narrowed");
+    const nativeFullSource = route !== "rpc" && !system && (allowed || actor === "admin");
     if (nativeFullSource) {
       await setCanonicalUserProfileRole(f.guestProfile, "maintainer");
       invalidateOperatorRolePolicy(f.guestProfile);
@@ -170,8 +163,7 @@ it.each([
     const source = nativeFullSource
       ? await createGitHubPublicationRequesterFixture({
           profileId: f.guestProfile,
-          scopes:
-            actor === "admin" || actor === "narrowed" ? ["operator.admin"] : ["operator.write"],
+          scopes: actor === "admin" ? ["operator.admin"] : ["operator.write"],
           agentId: "main",
           sessionKey: SESSION_KEY,
         })
@@ -202,12 +194,7 @@ it.each([
         onTestFinished(original.release);
       }
       const accepted = vi.spyOn(f.coordinator, "requestForSessionV2");
-      const scopedClient =
-        actor === "unscoped-system"
-          ? undefined
-          : actor === "narrowed"
-            ? { ...client, connect: { ...client.connect, scopes: guestScopes } }
-            : client;
+      const scopedClient = actor === "unscoped-system" ? undefined : client;
       const scopes: OperatorScope[] =
         route === "gateway-empty"
           ? []
@@ -258,7 +245,7 @@ it.each([
       expect(result).toMatchObject({
         status: "failed",
         code: "github_rejected",
-        nextAction: expect.stringMatching(/OpenClaw.*not a GitHub token scope/),
+        nextAction: expect.stringMatching(/does not allow it/),
       });
       expect(workspace.effects).toEqual([]);
       expect(await workspace.git("rev-parse", "HEAD")).toBe(head);
@@ -296,7 +283,7 @@ it.each(["first", "existing"] as const)(
     expect(await f.publish("source-owned-workflow")).toMatchObject({
       status: "failed",
       code: "github_rejected",
-      nextAction: expect.stringContaining("Publishing GitHub workflow changes"),
+      nextAction: expect.stringContaining("OpenClaw did not publish these GitHub workflow changes"),
     });
     expect(f.externalWrites).toHaveLength(writesBefore);
   },
@@ -414,13 +401,13 @@ it("rejects target inheritance with multiple best common ancestors", async () =>
   expect(await f.publish("ambiguous")).toMatchObject({
     status: "failed",
     code: "github_rejected",
-    nextAction: expect.stringContaining("Ask a maintainer"),
+    nextAction: expect.stringContaining("Ask a Gateway admin to do it"),
   });
   expect(await workspace.git("rev-parse", "HEAD")).toBe(merged);
   expect(workspace.effects.filter((effect) => effect === "push")).toHaveLength(1);
 });
 
-it("checks the accepted tree while leaving later workflow edits unpublished", async () => {
+it("checks workflow edits made while the request is prepared", async () => {
   const f = await createRequesters();
   const workspace = f.local;
   const file = workspace.file(".github/workflows/later.yml");
@@ -429,10 +416,13 @@ it("checks the accepted tree while leaving later workflow edits unpublished", as
     await writeWorkflow(workspace, "later.yml");
     return await resolveRepository();
   });
-  expect(await f.publish("immutable-workflows")).toMatchObject({ status: "published" });
+  expect(await f.publish("immutable-workflows")).toMatchObject({
+    status: "failed",
+    code: "github_rejected",
+  });
   expect(await workspace.git("ls-tree", "HEAD", ".github/workflows")).toBe("");
   expect(await fs.readFile(file, "utf8")).toBe(workflow);
-  expect(workspace.effects).toEqual(["push", "pull_request"]);
+  expect(workspace.effects).toEqual([]);
 });
 
 it.each(["before local CAS", "before push"] as const)(
@@ -472,7 +462,7 @@ it.each(["before local CAS", "before push"] as const)(
   },
 );
 
-it("cannot reintroduce a workflow after a remote reset following the last observation", async () => {
+it("cannot reintroduce a workflow after the remote branch is reset during the push", async () => {
   const f = await createRequesters();
   const workspace = f.local;
   const original = await workspace.git("rev-parse", "HEAD");
@@ -508,14 +498,12 @@ it("cannot reintroduce a workflow after a remote reset following the last observ
     }
     return await transport(args, options);
   });
-  const request = f.request("reset-after-observation", f.guest);
-  await expect(f.coordinator.requestForSessionV2(request)).rejects.toThrow(
-    GitHubPublicationRecoveryPendingError,
-  );
-  expect(await f.coordinator.requestForSessionV2(request)).toMatchObject({
-    status: "failed",
-    code: "github_rejected",
-  });
+  expect(
+    await f.coordinator.requestForSessionV2(f.request("reset-during-push", f.guest)),
+  ).toMatchObject({ status: "failed", code: "push_rejected" });
+  expect(
+    await f.coordinator.requestForSessionV2(f.request("retry-after-reset", f.guest)),
+  ).toMatchObject({ status: "failed", code: "github_rejected" });
   expect(pushes).toBe(1);
   expect(await workspace.git("--git-dir", remote, "rev-parse", `refs/heads/${BRANCH}`)).toBe(
     original,

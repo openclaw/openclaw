@@ -3,6 +3,7 @@ package ai.openclaw.releasevalidation
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Instrumentation
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.graphics.RectF
@@ -105,29 +106,68 @@ internal class ReleaseValidationUi(
     device.waitForIdle(500)
   }
 
+  private val watch = context.packageManager.hasSystemFeature(PackageManager.FEATURE_WATCH)
+  private var lastReplyMarker: String? = null
+
   fun reveal(
     selector: BySelector,
     label: String,
     attempts: Int = 36,
+    reacquire: Boolean = false,
+    restoringWearHistory: Boolean = false,
   ): UiObject2 {
-    repeat(attempts) { index ->
+    fun visibleTarget(): UiObject2? =
       try {
-        device.findObject(selector)?.let { node ->
-          if (node.visibleBounds.height() > 8 && node.visibleCenter.y in device.displayHeight / 8..device.displayHeight * 7 / 8) return node
+        device.findObject(selector)?.takeIf { node ->
+          node.visibleBounds.height() > 8 && node.visibleCenter.y in device.displayHeight / 8..device.displayHeight * 7 / 8
         }
       } catch (_: StaleObjectException) {
         // Read-only viewport observations can disappear during Compose layout.
+        null
       }
-      // Follow the product's latest-message control before searching the viewport.
-      val latest = device.findObject(By.pkg(candidatePackage).desc("Jump to latest")) ?: device.findObject(By.pkg(candidatePackage).text("New ↓"))
-      if (latest != null && index == 0) {
-        latest.click()
+
+    val reacquireMillis = if (reacquire || restoringWearHistory) 2_000L else 0L
+    if (reacquireMillis > 0) {
+      device.wait(Condition<UiDevice, UiObject2?> { visibleTarget() }, reacquireMillis)?.let { return it }
+    }
+    val finalForwardStart = 22
+    var jumped = false
+    var remainingLookupMillis = 5_000L - reacquireMillis
+    repeat(attempts) { index ->
+      visibleTarget()?.let { return it }
+      val retryLatest = restoringWearHistory && !jumped && index == finalForwardStart
+      if (retryLatest) remainingLookupMillis -= latestLookupMillis
+      if ((index == 0 || retryLatest) && jumpToLatestIfAvailable()) {
+        jumped = true
         device.waitForIdle(500)
       } else {
-        swipe(forward = index < 6 || index >= 22)
+        swipe(forward = index < 6 || index >= finalForwardStart)
       }
     }
-    return requireObject(selector, label, 5_000)
+    return requireObject(selector, label, remainingLookupMillis)
+  }
+
+  private val latestLookupMillis = 1_500L
+
+  private fun jumpToLatestIfAvailable(): Boolean {
+    val description = By.pkg(candidatePackage).desc("Jump to latest").enabled(true)
+    val text = By.pkg(candidatePackage).text("New ↓").enabled(true)
+    var clicked = false
+    device.wait(
+      Condition<UiDevice, Boolean> {
+        try {
+          val latest = device.findObject(description) ?: device.findObject(text) ?: return@Condition true
+          if (latest.visibleBounds.isEmpty) return@Condition false
+          latest.click()
+          clicked = true
+          true
+        } catch (_: StaleObjectException) {
+          false
+        }
+      },
+      latestLookupMillis,
+    )
+    return clicked
   }
 
   fun clickRevealed(
@@ -138,7 +178,13 @@ internal class ReleaseValidationUi(
     assertTrue("$label: native click was rejected", nativeClick(selector, label))
   }
 
-  fun reply(marker: String): UiObject2 = reveal(By.pkg(candidatePackage).text(marker), "Candidate assistant reply was not visible: $marker")
+  fun reply(marker: String): UiObject2 =
+    reveal(
+      By.pkg(candidatePackage).text(marker),
+      "Candidate assistant reply was not visible: $marker",
+      reacquire = watch && lastReplyMarker == marker,
+      restoringWearHistory = watch && lastReplyMarker == null,
+    ).also { lastReplyMarker = marker }
 
   fun capture(name: String) {
     val directory = File(checkNotNull(context.getExternalFilesDir(null)), "release-validation").apply { mkdirs() }
@@ -239,21 +285,10 @@ internal class ReleaseValidationUi(
     expected: String,
     forward: Boolean,
   ) {
-    repeat(6) {
-      // Headers scroll with their pages; Voice also has its own nested horizontal pager.
-      for (scroll in 0..12) {
-        val header =
-          listOf("CHAT", "CONTROLS", "PULSE").firstOrNull { label ->
-            device.hasObject(By.pkg(candidatePackage).text(label))
-          }
-        if (header != null) {
-          if (header == expected) return
-          break
-        }
-        if (!device.hasObject(By.pkg(candidatePackage).scrollable(true))) break
-        swipe(forward = false)
-      }
-      horizontalSwipe(forward)
+    if (device.hasObject(By.pkg(candidatePackage).text(expected))) return
+    repeat(3) {
+      pageWear(forward)
+      if (device.hasObject(By.pkg(candidatePackage).text(expected))) return
     }
     error("Native Wear $expected page was not reachable")
   }
@@ -471,12 +506,54 @@ internal class ReleaseValidationUi(
     return true
   }
 
-  private fun horizontalSwipe(forward: Boolean) {
-    val left = device.displayWidth * 18 / 100
-    val right = device.displayWidth * 82 / 100
-    val y = device.displayHeight / 2
-    assertTrue(device.swipe(if (forward) right else left, y, if (forward) left else right, y, 20))
-    device.waitForIdle(500)
+  private fun pageWear(forward: Boolean) {
+    val action = if (forward) AccessibilityNodeInfo.AccessibilityAction.ACTION_PAGE_RIGHT else AccessibilityNodeInfo.AccessibilityAction.ACTION_PAGE_LEFT
+
+    fun outerPager(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+      if (node.packageName?.toString() == candidatePackage && node.isVisibleToUser && node.isEnabled && action in node.actionList) return node
+      repeat(node.childCount) { index ->
+        node.getChild(index)?.let { child -> outerPager(child)?.let { return it } }
+      }
+      return null
+    }
+
+    fun currentPager(): AccessibilityNodeInfo? {
+      // Refreshing individual Compose nodes can leave their parent/children cached at
+      // different layout generations. Observe each transition from one fresh tree.
+      if (Build.VERSION.SDK_INT >= 34) automation.clearCache()
+      return automation.rootInActiveWindow?.let(::outerPager)
+    }
+
+    val pager = checkNotNull(currentPager()) { "Native Wear home pager was not exposed" }
+    val viewport = Rect().also(pager::getBoundsInScreen)
+    val previousPage =
+      checkNotNull(
+        (0 until pager.childCount)
+          .asSequence()
+          .mapNotNull(pager::getChild)
+          .firstOrNull { it.packageName?.toString() == candidatePackage && it.isVisibleToUser },
+      ) { "Native Wear home page was not exposed" }
+    assertTrue("Native Wear home paging was rejected", pager.performAction(action.id))
+    assertTrue(
+      "Native Wear home page did not settle",
+      device.wait(
+        Condition<UiDevice, Boolean> {
+          val pages =
+            currentPager()
+              ?.let { node ->
+                (0 until node.childCount)
+                  .mapNotNull(node::getChild)
+                  .filter { it.packageName?.toString() == candidatePackage && it.isVisibleToUser }
+              }.orEmpty()
+          pages.none { it == previousPage } &&
+            pages.any { page ->
+              val bounds = Rect().also(page::getBoundsInScreen)
+              bounds.left == viewport.left && bounds.right == viewport.right && page.childCount > 0
+            }
+        },
+        30_000,
+      ),
+    )
   }
 
   private fun imeBounds(): Rect? =

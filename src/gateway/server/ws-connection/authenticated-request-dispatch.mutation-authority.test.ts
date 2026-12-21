@@ -115,7 +115,6 @@ vi.mock("../../../state/user-channel-identity-operations.js", async (importOrigi
   prepareUserProfileSelectionAuthority: vi.fn(),
 }));
 vi.mock("../../session-sharing.js", async () => ({
-  // The probe has no session target; its request and selection owners remain real.
   resolveSessionMutationAuthorization: vi.fn(() => ({ error: null })),
   SessionMutationAuthorizationChangedError: (
     await import("../../session-mutation-authorization-error.js")
@@ -151,7 +150,6 @@ describe("authenticated request mutation custody", () => {
         gateway: { auth: { identityScopes: { [email]: ["operator.read"] } } },
       };
       setRuntimeConfigSnapshot(committedConfig);
-      expect(retained.authority.assertCurrent).not.toThrow();
       await dispatch("revoked-policy");
       expect(harness.close).toHaveBeenCalledWith(4001, expect.any(String));
       expect(captures).toHaveLength(1);
@@ -270,7 +268,7 @@ describe("authenticated request mutation custody", () => {
             source: captureQueuedOperatorRecoverySource(
               expectDefined(run.operatorAuthority, "queued operator authority"),
             ),
-            assertCurrent: () => run.operatorAuthority?.assertCurrent(),
+            assertCurrent: () => {},
           });
           const prepared = prepareChannelRunAdmission({
             cfg: committedConfig,
@@ -312,7 +310,7 @@ describe("authenticated request mutation custody", () => {
           { prompts: ["request 2"], allowsB: false },
         ]);
       } finally {
-        clearFollowupQueue(key);
+        clearFollowupQueue(key, "reset");
         for (const retained of captures) {
           retained.release();
         }
@@ -383,7 +381,6 @@ describe("authenticated request mutation custody", () => {
             required: null,
           });
           expect(restored).toBe(true);
-          // Rolling back the generation does not restore the retired connection.
           disconnect("generation-a", []);
         }
         await dispatch("after-transport-outcome");

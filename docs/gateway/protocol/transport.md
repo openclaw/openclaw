@@ -114,9 +114,19 @@ authentication policy violations use their explicit policy close codes and reaso
 A failed hello transport write closes with `1011` and reason
 `gateway hello delivery failed`.
 
-Live text uses append deltas after an initial recipient snapshot. The
-`chat.history` field `inFlightRun.text` restores only the current run's unpersisted
-assistant tail. Silent-reply suppression uses the full available source; the tail keeps existing directive and media normalization without being classified as a silent reply again. If the cap evicts source context, retained tail text stays visible conservatively. Cumulative snapshots or replacements that restore text evicted by the live buffer cap may redisplay committed text when ownership is unknown, preserving unsaved output.
+For diagnostic `chat.send_timing` events, opt in with `chat-send-timing` in
+`connect.params.caps`. This grants no additional access.
+
+Live text starts with a recipient snapshot. Unsent appends can combine, and
+newer replacements supersede buffered text before event numbering.
+`chat.history.inFlightRun.text` contains only the current run's unpersisted
+assistant tail. After transcript handoff, `textThroughEventSeq` identifies
+which WebSocket events it covers. Replace text through that sequence; keep
+later frames even if the run ID, internal sequence or words repeat. The Gateway
+flushes queued run frames to that connection before capturing the sequence.
+If that would exceed the buffer budget, history omits the sequence and queued
+text waits for normal delivery.
+Silent-reply suppression uses the full available source; the tail keeps existing directive and media normalization without being classified as a silent reply again. If the cap evicts source context, retained tail text stays visible conservatively. Cumulative snapshots or replacements that restore text evicted by the live buffer cap may redisplay committed text when ownership is unknown, preserving unsaved output.
 When durable history or a keyed
 commentary item takes ownership of live text, the Gateway sends an existing
 `replace: true` frame before subsequent append deltas. Terminal result snapshots
@@ -241,6 +251,26 @@ For `chat.send`, reconnect retries preserve the original submission key;
 recorded user messages and input receipts prevent duplicate dispatch even after
 cache expiry or restart. See [chat submission idempotency](/gateway/protocol/rpc-session-control).
 
+### Long-operation receipts
+
+If a client offers `long-operation-receipts-v1` and `hello-ok.features.capabilities`
+echoes it, the Gateway sends a matching `{status: "accepted"}` when the handler
+starts. This is not completion or approval. Wait for the final response or error.
+Without opt-in, these operations return only their final response:
+
+- `agents.avatar.generate`, `ollama.pull.start`, `worktrees.restore`, `projects.add`
+  with `gitUrl`, `/download` or `POST /dashboard` on `browser.request` or `browser.dashboard.request`.
+- `openclaw.chat`, `sessions.companion.ask`, `sessions.dispatch`, `sessions.move`,
+  `sessions.reclaim`, `sessions.compact` without `maxLines`.
+- `plugins.install`, `skills.install`, `talk.session.close` without discard or disposition.
+- `wizard.next`, `web.login.wait`, `openclaw.setup.activate`, `openclaw.setup.auto`,
+  `openclaw.setup.verify`, `openclaw.setup.welcome.start`, `update.report` with
+  `action: "submit"`.
+- `terminal.upload`, `device.scopes.waitUpgrade`, `exec.approval.waitDecision`,
+  `plugin.approval.waitDecision`, `agent.wait` and `question.waitAnswer` for
+  waits of at least 60 seconds. The default agent poll is short; an unbounded
+  question wait qualifies.
+
 ### Profile binding
 
 Use profile binding only when `hello-ok.features.capabilities` includes
@@ -292,9 +322,21 @@ separate from [scheduled agent heartbeats](/gateway/heartbeat); disabling agent
 heartbeats does not disable connection monitoring.
 
 A ping queued behind outgoing data is governed by transport inactivity, including
-partial write progress and incoming traffic. Once its write completes, the peer
-gets a full 25-second pong window; unrelated incoming messages do not extend that
-window. The periodic check closes expired connections and releases their owners.
+partial write progress and incoming traffic. Once the write completes, the
+Gateway allows authenticated Control UI browser operators 90 seconds for a
+pong. Other authenticated clients still get 25 seconds, with expiry checked
+periodically. Unrelated application messages do not extend the pong deadline.
+
+For a Control UI connection, a pong that echoes the outstanding ping satisfies
+the check. The Gateway also accepts an empty pong so that a proxy can answer on
+the browser's behalf. That confirms the connection to the proxy, not that the
+browser beyond it is reachable. A nonempty pong with different data counts as
+inbound traffic for diagnostics but neither satisfies the check nor extends its
+deadline.
+
+The Control UI also runs its own browser watchdog. It can replace an
+unresponsive connection before the Gateway's pong deadline expires.
+
 Transport inactivity is not an independent write-only deadline: a peer sending
 traffic can keep a queued write alive. Existing slow-consumer buffer limits still
 apply. Streaming transports retain their stream-owner lifecycle policy.

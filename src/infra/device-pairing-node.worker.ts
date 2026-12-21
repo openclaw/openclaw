@@ -1,4 +1,4 @@
-import type { NodeHostStats } from "../shared/node-host-stats.js";
+import { persistedNodeHostStats, type NodeHostStats } from "../shared/node-host-stats.js";
 import { resolveMissingRequestedScope } from "../shared/operator-scope-compat.js";
 import type { OpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import type { WorkerOperationHandlers } from "../state/worker-operation-registry.js";
@@ -86,8 +86,6 @@ export const nodePairingOperations = {
           throw new Error("node pairing requires a paired device");
         }
         requestDevicePairingMutationAdmission({ kind: "node-surface", nodeId });
-        // A connect snapshot can become stale before this transaction: upgrades
-        // remain interactive even when that connect thought this was the first surface.
         const request = { ...req, nodeId, silent: req.silent && !device.nodeSurface };
         const existing = device.pendingNodeSurface;
         const created = !existing || !samePendingApprovalSurface(existing, request);
@@ -151,7 +149,6 @@ export const nodePairingOperations = {
           (entry) => entry.pendingNodeSurface?.requestId === requestId,
         );
         const pending = device?.pendingNodeSurface;
-        // Initial auto-approval cannot widen a surface approved by a concurrent connect.
         if (!device || !pending || (input.initialOnly && device.nodeSurface)) {
           return { value: null, persist: false };
         }
@@ -316,7 +313,7 @@ export const nodePairingOperations = {
         input,
         (surface) => ({
           ...surface,
-          ...(input.hostStats ? { lastHostStats: input.hostStats } : {}),
+          ...(input.hostStats ? { lastHostStats: persistedNodeHostStats(input.hostStats) } : {}),
           lastDisconnectedAtMs: Math.max(
             surface.lastDisconnectedAtMs ?? input.disconnectedAtMs,
             input.disconnectedAtMs,
@@ -330,7 +327,10 @@ export const nodePairingOperations = {
   ),
   "node.recordHostStats": devicePairingMutation(
     (input: GenerationInput & { hostStats: NodeHostStats }) =>
-      updateNodeSurface(input, (surface) => ({ ...surface, lastHostStats: input.hostStats })),
+      updateNodeSurface(input, (surface) => ({
+        ...surface,
+        lastHostStats: persistedNodeHostStats(input.hostStats),
+      })),
     { pairedDeviceId: (input) => input.nodeId },
   ),
   "node.updateBins": devicePairingMutation(

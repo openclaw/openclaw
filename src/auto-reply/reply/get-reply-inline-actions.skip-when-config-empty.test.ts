@@ -3,6 +3,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionEntry } from "../../config/sessions.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { SkillCommandSpec } from "../../skills/types.js";
+import { expectCallCount, expectNoCalls } from "../../test-utils/mock-call-assertions.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
 import { markCommandSessionMetadataChanged } from "./command-session-metadata.js";
@@ -92,7 +93,6 @@ vi.mock("../../channels/plugins/index.js", () => ({
 
 const renderedSlackMentionPattern = "<@BOT> \\(Bek \\(Ops\\)\\)";
 
-// Model the plugin-owned exact substitution fact at the loaded-plugin seam.
 vi.mock("../../channels/plugins/registry-loaded.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../channels/plugins/registry-loaded.js")>()),
   getLoadedChannelPluginById: (id: string) =>
@@ -142,7 +142,7 @@ async function routeSender(ctx: ReturnType<typeof buildTestCtx>, isGroup: boolea
 
 function toolFixture<T = { content: string }>(
   name: "spawn_subagent" | "set_profile" | "send_status" | "list_sessions",
-  execute?: () => Promise<T>,
+  execute: () => Promise<T>,
   extra: Partial<
     Pick<
       Parameters<typeof createInlineToolDispatchFixture>[0],
@@ -166,7 +166,7 @@ function toolFixture<T = { content: string }>(
   return createInlineToolDispatchFixture<T | { content: string }>({
     body: `/${name} ${args}`,
     toolName,
-    execute: execute ?? (async () => ({ content: "sent" })),
+    execute,
     skill,
     sourceFilePath: `/tmp/plugin/commands/${name.replaceAll("_", "-")}.md`,
     ...extra,
@@ -314,8 +314,7 @@ describe("handleInlineActions", () => {
       directives: clearInlineDirectives("<@123> what's next?"),
       abortedLastRun: false,
     });
-    expect(buildStatusReplyMock).toHaveBeenCalledTimes(1);
-    expect(handleCommandsMock).toHaveBeenCalledTimes(1);
+    expectCallCount(1, buildStatusReplyMock, handleCommandsMock);
   });
 
   it.each(["stale queued message", "empty channel config"])(
@@ -352,8 +351,7 @@ describe("handleInlineActions", () => {
       });
       expect(result).toEqual({ kind: "reply", reply: undefined });
       expect(typing.cleanup).toHaveBeenCalledOnce();
-      expect(handleCommandsMock).not.toHaveBeenCalled();
-      expect(prepareSkillCommandsForWorkspaceMock).not.toHaveBeenCalled();
+      expectNoCalls(handleCommandsMock, prepareSkillCommandsForWorkspaceMock);
       expect(createOpenClawToolsMock).not.toHaveBeenCalled();
       expect(toolExecute).not.toHaveBeenCalled();
     },
@@ -675,8 +673,6 @@ describe("handleInlineActions", () => {
       throw new Error("expected reply");
     }
     expect(result.reply).toEqual({ text: "⚙️ Compacted (76k → 934 tokens)" });
-    // Source suppression keeps the existing message-tool contract; command
-    // provenance permits final delivery beside an active session operation.
     expect(getReplyPayloadMetadata(result.reply as object)).toMatchObject({
       commandReply: true,
       deliverDespiteSourceReplySuppression: true,
@@ -703,8 +699,7 @@ describe("handleInlineActions", () => {
     const { result, routing, onBlockReply } = await routeSender(ctx, false);
     expect(result.kind).toBe("continue");
     expect(routing.cleanedBody).toBe(agentText);
-    expect(onBlockReply).not.toHaveBeenCalled();
-    expect(handleCommandsMock).not.toHaveBeenCalled();
+    expectNoCalls(onBlockReply, handleCommandsMock);
   });
   it.each([
     {
@@ -744,7 +739,6 @@ describe("handleInlineActions", () => {
       text: "Sender help output",
       isStatusNotice: true,
     });
-    // The ordinary command pass still sees the full sender body; only one call selects /help.
     expect(
       handleCommandsMock.mock.calls
         .map(([commandParams]) => commandParams.command.commandBodyNormalized)
@@ -960,8 +954,7 @@ describe("sender command dispatch ownership", () => {
         expect(result.kind).toBe("continue");
         expect(sessionCtx.agentText).toBe(commandText);
         expect(dispatched).toEqual([]);
-        expect(onBlockReply).not.toHaveBeenCalled();
-        expect(buildStatusReplyMock).not.toHaveBeenCalled();
+        expectNoCalls(onBlockReply, buildStatusReplyMock);
       } else if (shape === "skill") {
         const expected = expandedOfficeHoursRequest(commandText);
         expect(result.kind).toBe("continue");

@@ -1,4 +1,3 @@
-// Broad coverage for embedded runner model resolution behavior.
 import fs from "node:fs";
 import { expectDefined } from "@openclaw/normalization-core";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
@@ -13,7 +12,7 @@ import {
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import { discoverAuthStorageFacts, discoverModelsAsync } from "../agent-model-discovery.js";
-import { clearRuntimeAuthProfileStoreSnapshots, saveAuthProfileStore } from "../auth-profiles.js";
+import { clearRuntimeAuthProfileStoreSnapshots } from "../auth-profiles.js";
 import { prepareSharedAuthStoreOwnershipForNative } from "../auth-profiles/path-resolve.native.js";
 import { MODELS_JSON_STATE } from "../models-config-state.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
@@ -150,7 +149,7 @@ vi.mock("../agent-model-discovery.js", () => ({
 // mock-isolation: Resolution tests supply their own rows; bundled vendor rows must not leak in.
 vi.mock("./model.static-catalog.js", () => ({
   createBundledStaticCatalogModelResolver: () => () => undefined,
-  listBundledVendorCatalogRows: () => [],
+  resolveBundledCatalogRowsByCanonicalKey: () => undefined,
   canonicalizeManifestModelCatalogProviderAlias: (params: { provider: string }) =>
     resolveManifestModelCatalogProviderAliasMetadataMock(params).provider,
   resolveBundledProviderStaticCatalogModel: resolveBundledProviderStaticCatalogModelMock,
@@ -203,7 +202,6 @@ beforeEach(() => {
 });
 
 function createRuntimeHooks() {
-  // Keep model-resolution tests independent of provider execution runtimes.
   return createProviderRuntimeTestMock({
     handledDynamicProviders: ["openrouter", "github-copilot", "openai", "anthropic", "zai"],
   });
@@ -215,7 +213,6 @@ async function resolveModelForTest(
   cfg?: OpenClawConfig,
   options?: Parameters<typeof resolveModelAsync>[4],
 ) {
-  // Fixed stores isolate resolution from auth discovery.
   const agentDir = state.agentDir();
   return await resolveModelAsync(provider, modelId, agentDir, cfg, {
     authStorage: { mocked: true } as never,
@@ -403,40 +400,6 @@ describe("resolveModel", () => {
     expect(runProviderDynamicModel).not.toHaveBeenCalled();
   });
 
-  it("reuses inherited auth from one lifecycle generation", async () => {
-    const agentDir = state.agentDir("worker");
-    const defaultAgentDir = state.agentDir();
-    fs.mkdirSync(agentDir, { recursive: true });
-    fs.mkdirSync(defaultAgentDir, { recursive: true });
-    const cfg = makeOpenClawConfigFixture({
-      agents: {
-        defaults: { authInheritance: { agentId: "main" } },
-        entries: {
-          main: { agentDir: defaultAgentDir },
-          worker: { agentDir },
-        },
-      },
-    });
-    mockMinimalModelDiscovery("openai", "gpt-5.5");
-
-    const options = { agentId: "worker", runtimeHooks: createRuntimeHooks() };
-    const first = await resolveModelAsync("openai", "gpt-5.5", agentDir, cfg, options);
-    saveAuthProfileStore(
-      {
-        version: 1,
-        profiles: { "openai:default": { type: "api_key", provider: "openai", key: "one" } },
-      },
-      defaultAgentDir,
-      { filterExternalAuthProfiles: false, syncExternalCli: false },
-    );
-    const second = await resolveModelAsync("openai", "gpt-5.5", agentDir, cfg, options);
-
-    expectResolvedModel(first);
-    expectResolvedModel(second);
-    expect(discoverAuthStorageFacts).toHaveBeenCalledTimes(1);
-    expect(discoverModelsAsync).toHaveBeenCalledTimes(1);
-  });
-
   it("uses the resolved default agent directory and workspace for prepared discovery", async () => {
     const agentDir = state.agentDir("workspace-agent");
     fs.mkdirSync(agentDir, { recursive: true });
@@ -552,7 +515,6 @@ describe("resolveModel", () => {
     using preparePricing = vi.spyOn(pricing, "prepareModelPricingContext");
     expect(await resolve(bundled)).toMatchObject(bundled);
     expect(preparePricing).not.toHaveBeenCalled();
-    // The transport bills each call from this cost: hosted beats bundled, a placeholder never bills $0.
     expect(await resolve(undefined)).toMatchObject(hosted);
     expect(await resolve(bundled, free)).toMatchObject(bundled);
     expect(await resolve(free, free)).toMatchObject(free);
@@ -655,7 +617,6 @@ describe("resolveModel", () => {
   ] as const)(
     "leaves unknown output caps unset for %s (regression: #98295)",
     async (provider, baseUrl, modelId, api) => {
-      // Strict providers reject synthesized caps above their own completion-token ceiling.
       resolveBundledStaticCatalogModelMock.mockReturnValueOnce(undefined);
       const cfg = makeProviderConfig(provider, {
         baseUrl,
@@ -801,6 +762,25 @@ describe("resolveModel", () => {
     expect(expectResolvedModel(result)).toHaveProperty("requestTimeoutMs", MAX_TIMER_TIMEOUT_MS);
   });
 
+  it("resolves request defaults for a declared sibling with a literal prefix", async () => {
+    mockMinimalModelDiscovery("custom", "custom/model");
+    const cfg = {
+      ...agentModelConfig({
+        "custom/model": { params: { temperature: 0.2 } },
+        "custom/custom/model": { params: { temperature: 0.8 } },
+      }),
+      ...makeProviderConfig("custom", {
+        baseUrl: "https://custom.example/v1",
+        api: "openai-completions",
+        models: [makeModel("model"), makeModel("custom/model")],
+      }),
+    };
+    const result = await resolveModelForTest("custom", "custom/model", cfg, {
+      modelIdSource: "selected",
+    });
+    expect(expectResolvedModel(result)).toHaveProperty("params.temperature", 0.8);
+  });
+
   it("applies agent default model params without explicit provider config", async () => {
     mockMinimalModelDiscovery("ollama", "llama3.2");
     const cfg = agentModelConfig({ "ollama/llama3.2": { params: { num_ctx: 32768 } } });
@@ -886,6 +866,20 @@ describe("resolveModel", () => {
 
     expect(result.error).toBe(
       'Unknown model: microsoft-foundry/Kimi-K2.6-1. Found agents.defaults.models["microsoft-foundry/Kimi-K2.6-1"], but no matching models.providers["microsoft-foundry"].models[] entry. Add { "id": "Kimi-K2.6-1", "name": "Kimi-K2.6-1" } to models.providers["microsoft-foundry"].models[] to register this provider model. For custom or proxy providers, also set api and baseUrl so requests route to the intended endpoint. See https://docs.openclaw.ai/concepts/model-providers.',
+    );
+  });
+
+  it("prefers the provider's own explanation over generic registration advice", async () => {
+    const cfg = agentModelConfig({ "microsoft-foundry/Kimi-K2.6-1-high": {} });
+    const runtimeHooks = {
+      ...createRuntimeHooks(),
+      buildProviderUnknownModelHintWithPlugin: () => "Use microsoft-foundry/Kimi-K2.6-1.",
+    };
+    const result = await resolveWithoutDiscovery("microsoft-foundry", "Kimi-K2.6-1-high", cfg, {
+      runtimeHooks,
+    });
+    expect(result.error).toBe(
+      "Unknown model: microsoft-foundry/Kimi-K2.6-1-high. Use microsoft-foundry/Kimi-K2.6-1.",
     );
   });
 

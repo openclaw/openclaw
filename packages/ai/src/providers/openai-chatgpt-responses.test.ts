@@ -229,6 +229,244 @@ describe("streamOpenAICodexResponses transport", () => {
     });
   });
 
+  it.each([
+    { id: "gpt-6-astra", baseUrl: "https://chatgpt.com/backend-api/codex", expected: 0.072 },
+    { id: "gpt-6.1-sol", baseUrl: "https://chatgpt.com/backend-api/codex", expected: 0.072 },
+    { id: "gpt-6.1-sol", baseUrl: " \t ", expected: 0.072 },
+    { id: "gpt-6-astra", baseUrl: "https://proxy.example/backend-api/codex", expected: 0.012 },
+    { id: "gpt-6.1-sol", baseUrl: "https://proxy.example/backend-api/codex", expected: 0.012 },
+  ])("prices $id Ultrafast on $baseUrl", async ({ id, baseUrl, expected }) => {
+    const event = completion();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        sseResponse({
+          ...event,
+          response: {
+            ...event.response,
+            service_tier: "ultrafast",
+            usage: { input_tokens: 1_000, output_tokens: 1_000, total_tokens: 2_000 },
+          },
+        }),
+      ),
+    );
+    const result = await run({ transport: "sse" }, context, {
+      ...model,
+      id,
+      baseUrl,
+      cost: { input: 2, output: 10, cacheRead: 0, cacheWrite: 0 },
+    });
+    expect(result.stopReason).toBe("stop");
+    expect(result.usage.cost.total).toBeCloseTo(expected, 10);
+  });
+
+  it.each([
+    { transport: "sse", configured: "default", dispatched: "ultrafast", expected: 0.072 },
+    { transport: "websocket", configured: "default", dispatched: "ultrafast", expected: 0.072 },
+    { transport: "sse", configured: "ultrafast", dispatched: undefined, expected: 0.012 },
+    { transport: "websocket", configured: "ultrafast", dispatched: undefined, expected: 0.012 },
+    { transport: "sse", configured: "fast", dispatched: "fast", expected: 0.024 },
+    { transport: "websocket", configured: "fast", dispatched: "fast", expected: 0.024 },
+    {
+      transport: "sse",
+      configured: "default",
+      dispatched: "priority",
+      served: "default",
+      expected: 0.012,
+    },
+    {
+      transport: "websocket",
+      configured: "default",
+      dispatched: "priority",
+      served: "default",
+      expected: 0.012,
+    },
+    {
+      transport: "sse",
+      configured: "priority",
+      dispatched: "priority",
+      served: "default",
+      expected: 0.024,
+    },
+    {
+      transport: "websocket",
+      configured: "priority",
+      dispatched: "priority",
+      served: "default",
+      expected: 0.024,
+    },
+    {
+      transport: "sse",
+      configured: "priority",
+      dispatched: "fast",
+      served: "default",
+      expected: 0.024,
+    },
+    {
+      transport: "websocket",
+      configured: "priority",
+      dispatched: "fast",
+      served: "default",
+      expected: 0.024,
+    },
+    {
+      transport: "sse",
+      configured: "priority",
+      dispatched: "default",
+      served: "default",
+      expected: 0.012,
+    },
+    {
+      transport: "websocket",
+      configured: "priority",
+      dispatched: "default",
+      served: "default",
+      expected: 0.012,
+    },
+    {
+      transport: "sse",
+      configured: "priority",
+      dispatched: undefined,
+      served: "default",
+      expected: 0.012,
+    },
+    {
+      transport: "websocket",
+      configured: "priority",
+      dispatched: undefined,
+      served: "default",
+      expected: 0.012,
+    },
+    {
+      transport: "sse",
+      configured: "fast",
+      dispatched: "fast",
+      expected: 0.024,
+      baseUrl: "https://proxy.example/backend-api/codex",
+    },
+    {
+      transport: "websocket",
+      configured: "fast",
+      dispatched: "fast",
+      expected: 0.024,
+      baseUrl: "https://proxy.example/backend-api/codex",
+    },
+    {
+      transport: "sse",
+      configured: "default",
+      dispatched: "fast",
+      expected: 0.012,
+      baseUrl: "https://proxy.example/backend-api/codex",
+    },
+    {
+      transport: "websocket",
+      configured: "default",
+      dispatched: "fast",
+      expected: 0.012,
+      baseUrl: "https://proxy.example/backend-api/codex",
+    },
+    {
+      transport: "sse",
+      configured: "fast",
+      dispatched: undefined,
+      expected: 0.024,
+      baseUrl: "https://proxy.example/backend-api/codex",
+    },
+    {
+      transport: "websocket",
+      configured: "fast",
+      dispatched: undefined,
+      expected: 0.024,
+      baseUrl: "https://proxy.example/backend-api/codex",
+    },
+    {
+      transport: "sse",
+      configured: "default",
+      dispatched: "ultrafast",
+      serializeWithoutTier: true,
+      expected: 0.012,
+    },
+    {
+      transport: "websocket",
+      configured: "default",
+      dispatched: "ultrafast",
+      serializeWithoutTier: true,
+      expected: 0.012,
+    },
+  ] as const)(
+    "prices the dispatched tier $dispatched over $configured on $transport",
+    async (scenario) => {
+      const { transport, configured, dispatched, expected } = scenario;
+      const serializeWithoutTier =
+        "serializeWithoutTier" in scenario && scenario.serializeWithoutTier;
+      const event = completion();
+      if ("served" in scenario) {
+        Object.assign(event.response, { service_tier: scenario.served });
+      }
+      event.response.usage = { input_tokens: 1_000, output_tokens: 1_000, total_tokens: 2_000 };
+      let request: Record<string, unknown> | undefined;
+      if (transport === "websocket") {
+        installWebSocket((socket, body) => {
+          request = JSON.parse(body);
+          message(socket, event);
+        });
+      } else {
+        vi.stubGlobal(
+          "fetch",
+          vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+            const sent = new Request(input, init);
+            const body = Buffer.from(await sent.arrayBuffer());
+            request = JSON.parse(
+              (sent.headers.get("content-encoding") === "zstd"
+                ? zstdDecompressSync(body)
+                : body
+              ).toString("utf8"),
+            );
+            return sseResponse(event);
+          }),
+        );
+      }
+      const result = await run(
+        {
+          transport,
+          serviceTier: configured,
+          onPayload: (payload: unknown) => {
+            const body = { ...(payload as Record<string, unknown>) };
+            if (dispatched === undefined) {
+              delete body.service_tier;
+            } else {
+              body.service_tier = dispatched;
+            }
+            if (serializeWithoutTier) {
+              return {
+                ...body,
+                toJSON(this: Record<string, unknown>) {
+                  const encoded = { ...this };
+                  delete encoded.toJSON;
+                  delete encoded.service_tier;
+                  return encoded;
+                },
+              };
+            }
+            return body;
+          },
+        },
+        context,
+        {
+          ...model,
+          id: "gpt-6.1-sol",
+          baseUrl:
+            ("baseUrl" in scenario ? scenario.baseUrl : undefined) ??
+            "https://chatgpt.com/backend-api/codex",
+          cost: { input: 2, output: 10, cacheRead: 0, cacheWrite: 0 },
+        },
+      );
+      expect(request?.service_tier).toBe(serializeWithoutTier ? undefined : dispatched);
+      expect(result.stopReason).toBe("stop");
+      expect(result.usage.cost.total).toBeCloseTo(expected, 10);
+    },
+  );
+
   it("preserves max reasoning without catalog metadata", async () => {
     expect(
       await simplePayload({ reasoning: "max" }, { ...model, id: "gpt-5.6-sol" }),
@@ -629,6 +867,145 @@ describe("streamOpenAICodexResponses transport", () => {
     expect(
       await capturePayload(context, { reasoningEffort: "medium", reasoningSummary: null }),
     ).toMatchObject({ reasoning: { effort: "medium", summary: null } });
+  });
+
+  it("sends system prompt in input and omits instructions when cachesInstructions is false", async () => {
+    const payload = await capturePayload(
+      {
+        systemPrompt: "You are an autonomous agent.",
+        messages: [{ role: "user", content: "hello", timestamp: 1 }],
+      },
+      {},
+      {
+        ...model,
+        id: "gpt-6.2-sol",
+        reasoning: true,
+        compat: { ...model.compat, cachesInstructions: false },
+      },
+    );
+    expect(payload).not.toHaveProperty("instructions");
+    expect(payload.input).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: "message",
+          role: "developer",
+          content: [{ type: "input_text", text: "You are an autonomous agent." }],
+        }),
+      ]),
+    );
+  });
+
+  it("keeps system prompt in instructions when cachesInstructions is not false", async () => {
+    const payload = await capturePayload(
+      {
+        systemPrompt: "You are an autonomous agent.",
+        messages: [{ role: "user", content: "hello", timestamp: 1 }],
+      },
+      {},
+      {
+        ...model,
+        id: "gpt-6.1-sol",
+        reasoning: true,
+      },
+    );
+    expect(payload.instructions).toBe("You are an autonomous agent.");
+    expect(payload.input).not.toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: "message",
+          role: "developer",
+        }),
+      ]),
+    );
+  });
+
+  it("reuses websocket continuation across turns when cachesInstructions is false", async () => {
+    const payloads: Array<Record<string, unknown>> = [];
+    installWebSocket((socket, rawPayload) => {
+      payloads.push(JSON.parse(rawPayload) as Record<string, unknown>);
+      message(socket, completion(`resp_${payloads.length}`));
+    });
+
+    const customModel = {
+      ...model,
+      id: "gpt-6.2-sol",
+      reasoning: true,
+      compat: { ...model.compat, cachesInstructions: false },
+    };
+    const sessionId = "session-cached-instructions";
+    const options = {
+      transport: "websocket-cached" as const,
+      sessionId,
+      [PROVIDER_STATE_SCOPE]: claimConversationProviderState(sessionId),
+    };
+
+    const res1 = await run(
+      options,
+      {
+        systemPrompt: "System Prompt 1",
+        messages: [{ role: "user", content: "turn 1", timestamp: 1 }],
+      },
+      customModel,
+    );
+    expect(res1.stopReason).toBe("stop");
+    expect(payloads[0]).not.toHaveProperty("instructions");
+    expect(payloads[0]).not.toHaveProperty("previous_response_id");
+    expect(payloads[0]?.input).toEqual([
+      expect.objectContaining({
+        type: "message",
+        role: "developer",
+        content: [{ type: "input_text", text: "System Prompt 1" }],
+      }),
+      expect.objectContaining({
+        type: "message",
+        role: "user",
+      }),
+    ]);
+
+    const res2 = await run(
+      options,
+      {
+        systemPrompt: "System Prompt 1",
+        messages: [
+          { role: "user", content: "turn 1", timestamp: 1 },
+          res1,
+          { role: "user", content: "turn 2", timestamp: 2 },
+        ],
+      },
+      customModel,
+    );
+    expect(res2.stopReason).toBe("stop");
+    expect(payloads[1]?.previous_response_id).toBe("resp_1");
+    expect(payloads[1]).not.toHaveProperty("instructions");
+    expect(payloads[1]?.input).toEqual([
+      expect.objectContaining({
+        type: "message",
+        role: "user",
+      }),
+    ]);
+
+    const res3 = await run(
+      options,
+      {
+        systemPrompt: "System Prompt 2 (Changed)",
+        messages: [
+          { role: "user", content: "turn 1", timestamp: 1 },
+          res1,
+          { role: "user", content: "turn 2", timestamp: 2 },
+          res2,
+          { role: "user", content: "turn 3", timestamp: 3 },
+        ],
+      },
+      customModel,
+    );
+    expect(res3.stopReason).toBe("stop");
+    expect(payloads[2]).not.toHaveProperty("previous_response_id");
+    expect(payloads[2]).not.toHaveProperty("instructions");
+    expect((payloads[2]?.input as Array<Record<string, unknown>>)?.[0]).toMatchObject({
+      type: "message",
+      role: "developer",
+      content: [{ type: "input_text", text: "System Prompt 2 (Changed)" }],
+    });
   });
 
   it("keeps tool controls when a tool schema is usable", async () => {

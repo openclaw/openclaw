@@ -25,7 +25,6 @@ import {
 } from "./registry-lifecycle.js";
 import type { PluginRegistry } from "./registry-types.js";
 
-/** Retains owned registrations while external hosts keep their own custody. */
 export async function acquirePluginCapabilityProviders<
   K extends Parameters<typeof preparePluginCapabilityProviderResolution>[0]["key"],
 >(
@@ -47,7 +46,6 @@ export async function acquirePluginCapabilityProviders<
     }
   };
   const dispose = () => {
-    // Close executable views before releasing the physical claims awaiting their consumers.
     for (const invocations of retained.values()) {
       invocations?.forEach((invocation) => invocation.release());
     }
@@ -99,7 +97,6 @@ export async function acquirePluginCapabilityProviders<
     (releaseCompletion ??= Promise.resolve().then(async () => {
       work.beginClose();
       try {
-        // Getters and provider callbacks may admit work beyond their direct return value.
         await work.runWhenIdle(dispose);
       } finally {
         await work.drain();
@@ -215,7 +212,6 @@ export async function finishCapabilityOperation<T>(
   return outcome.value;
 }
 
-/** Keeps callback-shaped operations on the same acquisition and actual-work owner. */
 export async function withAcquiredPluginCapabilityProviders<
   K extends Parameters<typeof preparePluginCapabilityProviderResolution>[0]["key"],
   T,

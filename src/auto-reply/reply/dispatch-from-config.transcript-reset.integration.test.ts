@@ -1,11 +1,8 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import {
   loadSessionEntry,
   loadTranscriptEvents,
@@ -46,9 +43,9 @@ describe("accepted dispatch reply transcript custody", () => {
       lifecycleRevision: "before-reset",
       activeWriterRunId: "proof-run",
     });
-    const accepted = createDeferred();
+    const accepted = createTestCheckpoint();
     const releaseReceipt = createDeferred();
-    const mutationPrepared = createDeferred();
+    const mutationPrepared = createTestCheckpoint();
     const requests: string[] = [];
     const order: string[] = [];
     const dispatcher = createReplyDispatcher({
@@ -99,14 +96,7 @@ describe("accepted dispatch reply transcript custody", () => {
     });
     let mutation: Promise<unknown> | undefined;
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          accepted.promise,
-          dispatch,
-          "Dispatch completed before transport acceptance",
-        ),
-        signal,
-      );
+      await accepted.waitBefore(dispatch, "Dispatch completed before transport acceptance", signal);
       if (reset) {
         mutation = runSessionMutation({
           scope: storePath,
@@ -115,7 +105,7 @@ describe("accepted dispatch reply transcript custody", () => {
           kind: "reset",
           policy: "preempt",
           signal,
-          preempt: { activeRun: "abort", waitingInputs: "cancel" },
+          preempt: { cause: "reset", activeRun: "abort", waitingInputs: "cancel" },
           prepare: async () => {
             mutationPrepared.resolve();
           },
@@ -135,14 +125,7 @@ describe("accepted dispatch reply transcript custody", () => {
             order.push("reset-committed");
           },
         });
-        await withinTest(
-          awaitGateBeforeSettlement(
-            mutationPrepared.promise,
-            mutation,
-            "Reset completed before preparation",
-          ),
-          signal,
-        );
+        await mutationPrepared.waitBefore(mutation, "Reset completed before preparation", signal);
       }
       releaseReceipt.resolve();
       await dispatch;

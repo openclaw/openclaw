@@ -5,7 +5,6 @@ import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/pr
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { closeSkillsWatchers, prepareSandboxFsContext } from "../skills/runtime/refresh.js";
 import type { SkillSnapshot } from "../skills/types.js";
-import type { AdmittedRunOperatorAuthority } from "./admitted-run-context.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { resolveSandboxSkillRuntimeInputs } from "./embedded-agent-runner/sandbox-skills.js";
 import { preparePluginToolExecutionCapabilities } from "./plugin-tool-execution.js";
@@ -86,8 +85,7 @@ function sandboxFixture(source = "openclaw-managed") {
 
 function modelExecution(
   models: string[],
-  options: Pick<AdmittedRunOperatorAuthority, "onModelPolicyChanged"> & {
-    allows?: () => boolean;
+  options: {
     allow?: string[];
   } = {},
 ) {
@@ -101,12 +99,9 @@ function modelExecution(
     authority: createTestOperatorAuthority({
       profileId: "caller",
       scopes: [],
-      assertCurrent() {},
-      onModelPolicyChanged: options.onModelPolicyChanged,
       modelPolicy: {
         models: models.map((model) => ({ provider: "fixture", model })),
-        allows: (ref) =>
-          ref.provider === "fixture" && models.includes(ref.model) && (options.allows?.() ?? true),
+        allows: (ref) => ref.provider === "fixture" && models.includes(ref.model),
       },
     }),
   })(() => {}).modelExecution!;
@@ -292,18 +287,114 @@ it("releases managed workspace admission while the helper waits for exchange com
   expect(retained).toBe(0);
 });
 
-it("selects the permitted default before execution and holds its current authority", async () => {
-  let allowed = true;
-  let changed: (() => void) | undefined;
-  const execution = modelExecution(["default"], {
-    allows: () => allowed,
-    onModelPolicyChanged: (callback) => {
-      changed = callback;
-      return () => {
-        changed = undefined;
-      };
-    },
+function streamingRemoteProcess(
+  script: (emit: (stream: "stdout" | "stderr", chunk: string) => void) => void,
+) {
+  const listeners = {
+    stdout: [] as ((chunk: string) => void)[],
+    stderr: [] as ((chunk: string) => void)[],
+  };
+  let finish: (exit: { code: number | null; signal: NodeJS.Signals | null }) => void = () => {};
+  const exit = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
+    finish = resolve;
   });
+  const written: string[] = [];
+  const kill = vi.fn((signal?: NodeJS.Signals) => finish({ code: null, signal: signal ?? null }));
+  const dispose = vi.fn();
+  const adapter = {
+    supportsRawOutput: false,
+    stdin: {
+      write: (data: string | Buffer, cb?: (error?: Error | null) => void) => {
+        written.push(data.toString());
+        cb?.();
+      },
+      end: () => {
+        script((stream, chunk) => {
+          for (const listener of listeners[stream]) {
+            listener(chunk);
+          }
+        });
+      },
+    },
+    onStdout: (listener: (chunk: string) => void) => {
+      listeners.stdout.push(listener);
+    },
+    onStderr: (listener: (chunk: string) => void) => {
+      listeners.stderr.push(listener);
+    },
+    wait: () => exit,
+    kill,
+    dispose,
+  };
+  return {
+    adapter,
+    written,
+    kill,
+    dispose,
+    finish: (code: number) => finish({ code, signal: null }),
+  };
+}
+
+it("streams plugin commands through the backend process on a backend without a local process", async () => {
+  const fixture = sandboxFixture();
+  const backend = fixture.sandbox.backend!;
+  const remote = streamingRemoteProcess((emit) => {
+    emit("stdout", "remote-out");
+    emit("stderr", "remote-err");
+    remote.finish(4);
+  });
+  const buildExecSpec = vi.fn<typeof backend.buildExecSpec>(async () => ({
+    argv: [],
+    env: {},
+    stdinMode: "pipe-open",
+    launch: async () => remote.adapter,
+  }));
+  backend.buildExecSpec = buildExecSpec;
+  const runShell = vi.fn<typeof backend.runShellCommand>();
+  backend.runShellCommand = runShell;
+  const capability = preparePluginToolExecutionCapabilities({ sandbox: fixture.sandbox })(() => {});
+
+  await expect(
+    capability.sandbox!.run({ argv: ["helper", "literal; argument"], input: "request" }),
+  ).resolves.toEqual({ stdout: "remote-out", stderr: "remote-err", code: 4 });
+  expect(buildExecSpec).toHaveBeenCalledWith(
+    expect.objectContaining({ command: "'helper' 'literal; argument'", stdin: true }),
+  );
+  expect(remote.written).toEqual(["request"]);
+  expect(remote.dispose).toHaveBeenCalledOnce();
+  expect(runShell).not.toHaveBeenCalled();
+  expect(run).not.toHaveBeenCalled();
+  expect(fixture.terminate).not.toHaveBeenCalled();
+  expect(fixture.finalize).toHaveBeenCalledWith(
+    expect.objectContaining({ status: "completed", exitCode: 4 }),
+  );
+});
+
+it("stops a backend process as soon as its output crosses the plugin limit", async () => {
+  const fixture = sandboxFixture();
+  const backend = fixture.sandbox.backend!;
+  const remote = streamingRemoteProcess((emit) => {
+    emit("stdout", "12345");
+    emit("stdout", "678901");
+  });
+  backend.buildExecSpec = async () => ({
+    argv: [],
+    env: {},
+    stdinMode: "pipe-open",
+    launch: async () => remote.adapter,
+  });
+  const capability = preparePluginToolExecutionCapabilities({ sandbox: fixture.sandbox })(() => {});
+
+  await expect(capability.sandbox!.run({ argv: ["noisy"], maxOutputBytes: 10 })).rejects.toThrow(
+    "Sandbox command did not complete (output-limit).",
+  );
+  expect(remote.kill).toHaveBeenCalledWith("SIGKILL");
+  expect(fixture.terminate).toHaveBeenCalledOnce();
+  expect(fixture.finalize).toHaveBeenCalledWith(expect.objectContaining({ status: "failed" }));
+});
+
+it("selects the permitted default before execution", async () => {
+  const execution = modelExecution(["default"]);
   expect(execution.cliEntryPath).toBe(path.resolve(import.meta.dirname, "../../openclaw.mjs"));
   const action = vi.fn(async ({ model, agentId }: { model: string; agentId: string }) => ({
     model,
@@ -317,17 +408,6 @@ it("selects the permitted default before execution and holds its current authori
     model: "fixture/default",
     agentId: "caller",
   });
-  await expect(
-    execution.run({ model: null, explicit: false }, async ({ signal, model }) => {
-      expect(model).toBe("fixture/default");
-      allowed = false;
-      changed?.();
-      expect(signal.aborted).toBe(true);
-      return "discarded";
-    }),
-  ).rejects.toThrow("cannot use this model");
-  expect(changed).toBeUndefined();
-  await expect(execution.run(preferred, action)).rejects.toThrow("cannot use this model");
 });
 
 it("keeps an allowed canonical model and refuses an empty permitted selection", async () => {

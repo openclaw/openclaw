@@ -11,10 +11,10 @@ import {
   installDurableServiceCli,
   resolveDurableServiceCli,
 } from "./durable-service-entrypoint.js";
+import { resolveGatewayProgramArguments, resolveNodeProgramArguments } from "./program-args.js";
 import { withGatewayServiceInstallationRecovery } from "./service-update-authority.js";
 
 const { runGlobalPackageUpdateSteps, installedCopyErrors, packageLock } = vi.hoisted(() => ({
-  // Validates, then reaches the activation gate the way the package updater does, then finishes.
   runGlobalPackageUpdateSteps: vi.fn(
     async (params: {
       env?: NodeJS.ProcessEnv;
@@ -34,7 +34,6 @@ const { runGlobalPackageUpdateSteps, installedCopyErrors, packageLock } = vi.hoi
   packageLock: { onAttempt: () => {} },
 }));
 
-// The real install env builder runs; package-manager steps and probes are recorded only.
 // mock-isolation: record the npm install steps instead of running npm on the test host.
 vi.mock("../infra/package-update-steps.js", () => ({ runGlobalPackageUpdateSteps }));
 // mock-isolation: the fixture copy has no packed dist inventory to verify.
@@ -48,7 +47,6 @@ vi.mock("../process/exec.js", () => ({ runCommandWithTimeout: vi.fn() }));
 // mock-isolation: keep npm prefix and installed-copy probes off the test host.
 vi.mock("../infra/update-global.js", async () => ({
   createGlobalInstallEnv: (await import("../infra/update-global-env.js")).createGlobalInstallEnv,
-  // No durable copy yet, and no npm probe on the test host.
   collectInstalledGlobalPackageErrors: installedCopyErrors,
   resolveGlobalInstallTarget: async () => ({ manager: "npm", command: "npm" }),
 }));
@@ -111,16 +109,52 @@ describe("resolveDurableServiceCli", () => {
     expect(runGlobalPackageUpdateSteps).not.toHaveBeenCalled();
   });
 
-  it("reuses a copy that matches this version and passes the integrity checks", async () => {
-    const entrypoint = npxEntrypoint();
-    const durable = durableCopy();
-    installedCopyErrors.mockResolvedValueOnce([]);
+  it.each(["gateway", "node"] as const)(
+    "reuses the same checked %s service plan without overriding its resident owner",
+    async (service) => {
+      const entrypoint = npxEntrypoint();
+      const durable = durableCopy();
+      fs.mkdirSync(path.join(path.dirname(durable), "dist"));
+      fs.writeFileSync(path.join(path.dirname(durable), "dist", "index.js"), "");
+      installedCopyErrors.mockResolvedValueOnce([]);
+      const env = stateEnv();
+      const reused = await resolveDurableServiceCli(env, { install: false, service }, entrypoint);
+      const installed = await resolveDurableServiceCli(env, { install: true, service }, entrypoint);
+      const args = (
+        cliEntrypoint: Parameters<typeof resolveGatewayProgramArguments>[0]["cliEntrypoint"],
+      ) => {
+        const inputs = {
+          env,
+          runtime: "node" as const,
+          runtimePath: process.execPath,
+          cliEntrypoint,
+        };
+        return service === "gateway"
+          ? resolveGatewayProgramArguments({ ...inputs, port: 18789 })
+          : resolveNodeProgramArguments({ ...inputs, host: "127.0.0.1", port: 18789 });
+      };
+      const unowned = (await args(reused?.entrypoint)).programArguments;
+      expect(unowned).toEqual((await args(installed?.entrypoint)).programArguments);
+      expect(unowned).toContain(
+        service === "gateway" ? path.join(path.dirname(durable), "dist", "index.js") : durable,
+      );
 
-    await expect(
-      resolveDurableServiceCli(stateEnv(), { install: false, service: "gateway" }, entrypoint),
-    ).resolves.toEqual({ entrypoint: durable });
-    expect(runGlobalPackageUpdateSteps).not.toHaveBeenCalled();
-  });
+      const prefix = path.join(env.OPENCLAW_STATE_DIR, "git-install");
+      const release = path.join(prefix, "releases", "active", "openclaw");
+      const launcher = path.join(prefix, "openclaw-launcher.mjs");
+      fs.mkdirSync(release, { recursive: true });
+      fs.symlinkSync(release, path.join(prefix, "openclaw"), "junction");
+      fs.writeFileSync(launcher, "");
+      const owned = (await args(reused?.entrypoint)).programArguments;
+      if (service === "gateway") {
+        expect(owned.at(-4)).toBe(launcher);
+        expect(owned).toEqual((await args(installed?.entrypoint)).programArguments);
+      } else {
+        expect(owned).toEqual(unowned);
+      }
+      expect(runGlobalPackageUpdateSteps).not.toHaveBeenCalled();
+    },
+  );
 
   it("runs npm lifecycle scripts with this Node, not an older one first on PATH", async () => {
     const env = { ...stateEnv(), PATH: path.resolve("/run/current-system/sw/bin") };
@@ -147,8 +181,6 @@ describe("resolveDurableServiceCli", () => {
     ]);
   });
 
-  // A live durable copy at 1.0.0: the package check reads its version, the fake updater swaps
-  // it at the activation gate, and restore puts back what that swap displaced.
   const liveCopy = () => {
     const packageRoot = path.dirname(durableCopy());
     const manifest = path.join(packageRoot, "package.json");
@@ -189,8 +221,6 @@ describe("resolveDurableServiceCli", () => {
     (await resolveDurableServiceCli(stateEnv(), { install: true, service }, npxEntrypoint(version)))
       ?.replacement;
 
-  // The Gateway install swaps in 2.0.0 and then fails, while a node install for `nodeVersion`
-  // arrives; the node install is planned only after the Gateway's swap is live.
   async function raceFailedGatewayInstall(nodeVersion: string) {
     const gatewaySwapped = createDeferredCore();
     const gatewayFails = createDeferredCore();
@@ -198,7 +228,6 @@ describe("resolveDurableServiceCli", () => {
     const gateway = installDurableServiceCli({
       env: stateEnv(),
       replacement: await plan("2.0.0", "gateway"),
-      // Native recovery settles: it stops the replacement and calls the hook before restarting.
       install: async (beforeMutation, beforeRecovery) => {
         await beforeMutation?.();
         gatewaySwapped.resolve();
@@ -218,7 +247,6 @@ describe("resolveDurableServiceCli", () => {
       verify: async () => true,
       warn: vi.fn(),
     });
-    // Without the package lock the node install finishes here, before the Gateway fails.
     await Promise.race([nodeAskedForLock.promise, node]);
     gatewayFails.resolve();
     try {
@@ -259,8 +287,6 @@ describe("resolveDurableServiceCli", () => {
         env: stateEnv(),
         replacement: await plan("2.0.0", "gateway"),
         install: async (beforeMutation, beforeRecovery) => {
-          // The real recovery wrapper; its restore stands in for a platform recovery that stops
-          // the replacement, calls the hook, then restarts the previous service.
           await withGatewayServiceInstallationRecovery(
             async () => {
               await beforeMutation?.();
@@ -277,7 +303,6 @@ describe("resolveDurableServiceCli", () => {
               return true;
             },
           );
-          // The service's definition readback or runtime-pin commit after a native install.
           throw new Error("SQLITE_FULL: database or disk is full");
         },
         verify: async () => true,

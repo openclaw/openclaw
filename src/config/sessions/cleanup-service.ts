@@ -1,9 +1,13 @@
 import fs from "node:fs";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
+import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { formatErrorMessageWithCode } from "../../infra/errors.js";
 import { getLogger } from "../../logging/logger.js";
-import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
+import { peerKindMatches } from "../../routing/peer-kind-match.js";
+import { resolveAgentRoute } from "../../routing/resolve-route.js";
+import { normalizeAccountId, normalizeAgentId } from "../../routing/session-key.js";
 import type { createAgentDeletionDatabaseCleanup } from "../../state/agent-deletion-cleanup.js";
+import { listRouteBindings } from "../bindings.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 import {
   createSessionsCleanupFailure,
@@ -12,6 +16,7 @@ import {
   type SessionsCleanupFailure,
 } from "./cleanup-result.js";
 import { withSessionCleanupStore } from "./cleanup-service-read.js";
+import { parseCleanupDirectSessionKey } from "./cleanup-service-read.policy.js";
 import type { SessionCleanupReadResult } from "./cleanup-service-read.types.js";
 import {
   pruneUnreferencedSessionArtifacts,
@@ -84,24 +89,79 @@ function isMainScopeStaleDirectSessionKey(params: {
   if (params.activeKey && params.key === params.activeKey) {
     return false;
   }
-  const parsed = parseAgentSessionKey(params.key);
-  if (!parsed || normalizeAgentId(parsed.agentId) !== normalizeAgentId(params.targetAgentId)) {
+  const direct = parseCleanupDirectSessionKey(params.key, params.targetAgentId);
+  if (!direct) {
     return false;
   }
-  const parts = parsed.rest.split(":");
-  // A nested agent wrapper is opaque plugin identity, never a stale DM route.
-  if (parts[0] === "agent") {
-    return false;
-  }
-  return (
-    (parts.length === 2 && parts[0] === "direct" && Boolean(parts[1])) ||
-    (parts.length === 3 && Boolean(parts[0]) && parts[1] === "direct" && Boolean(parts[2])) ||
-    (parts.length === 4 &&
-      Boolean(parts[0]) &&
-      Boolean(parts[1]) &&
-      parts[2] === "direct" &&
-      Boolean(parts[3]))
+  const { parts, dmScope } = direct;
+
+  const bindings = listRouteBindings(params.cfg);
+  const accountIds = new Set(
+    bindings.map((binding) => normalizeAccountId(binding.match.accountId)),
   );
+  let wildcardAccount = "openclaw-cleanup-route";
+  while (accountIds.has(wildcardAccount)) {
+    wildcardAccount += "-next";
+  }
+  const keyPeerId = parts.at(-1)!;
+  return !bindings.some((binding) => {
+    if (
+      binding.session?.dmScope !== dmScope ||
+      normalizeAgentId(binding.agentId) !== normalizeAgentId(params.targetAgentId)
+    ) {
+      return false;
+    }
+    const channel = normalizeLowercaseStringOrEmpty(binding.match.channel);
+    if (dmScope !== "per-peer" && channel !== parts[0]) {
+      return false;
+    }
+    const accountId =
+      dmScope === "per-account-channel-peer"
+        ? parts[1]
+        : binding.match.accountId?.trim() === "*"
+          ? wildcardAccount
+          : binding.match.accountId;
+    const peers = new Set([keyPeerId]);
+    if (binding.match.peer?.id) {
+      peers.add(binding.match.peer.id);
+    }
+    for (const [canonical, aliases] of Object.entries(params.cfg.session?.identityLinks ?? {})) {
+      if (normalizeLowercaseStringOrEmpty(canonical) !== keyPeerId) {
+        continue;
+      }
+      for (const alias of aliases) {
+        peers.add(
+          normalizeLowercaseStringOrEmpty(alias).startsWith(`${channel}:`)
+            ? alias.trim().slice(channel.length + 1)
+            : alias,
+        );
+      }
+    }
+    const roleWitnesses = binding.match.roles?.length
+      ? binding.match.roles.map((role) => [role])
+      : [[]];
+    return [...peers].some((id) =>
+      roleWitnesses.some(
+        (memberRoleIds) =>
+          resolveAgentRoute({
+            cfg: params.cfg,
+            channel,
+            accountId,
+            defaultAgentId: params.targetAgentId,
+            peer: { kind: "direct", id },
+            parentPeer:
+              channel === "matrix" &&
+              binding.match.peer &&
+              peerKindMatches(binding.match.peer.kind, "channel")
+                ? { kind: "channel", id: binding.match.peer.id }
+                : undefined,
+            guildId: binding.match.guildId,
+            teamId: binding.match.teamId,
+            memberRoleIds,
+          }).sessionKey === params.key,
+      ),
+    );
+  });
 }
 
 function retireMainScopeDirectSessionEntries(params: {
@@ -113,7 +173,6 @@ function retireMainScopeDirectSessionEntries(params: {
 }): number {
   let retired = 0;
   for (const [key, entry] of Object.entries(params.store)) {
-    // Scope repair cannot retire a user-shelved archive; deletion stays explicit.
     if (entry.archivedAt !== undefined) {
       continue;
     }
@@ -165,7 +224,6 @@ async function previewStoreCleanup(params: {
   snapshot: SessionCleanupReadResult;
 }) {
   const beforeStore = params.snapshot.store;
-  // Preview always mutates a clone so dry-run output can report exact counts without touching disk.
   const previewStore = structuredClone(beforeStore);
   const staleKeys = new Set<string>();
   const cappedKeys = new Set<string>();
@@ -206,7 +264,6 @@ async function previewStoreCleanup(params: {
   } = planSessionEntryMaintenance({
     maintenance: params.maintenance,
     initialUnarchivedCount: countUnarchivedSessionEntries(previewStore),
-    // Cleanup previews apply the same immediate cap as the apply path.
     forceMaintenance: true,
     readPreserveKeys: () => protection.keys,
     deferArchiving: protection.deferArchiving,
@@ -302,7 +359,6 @@ async function previewStoreCleanup(params: {
   };
 }
 
-/** Runs session cleanup preview/apply for the selected store targets. */
 export async function runSessionsCleanup(params: {
   cfg: OpenClawConfig;
   opts: SessionsCleanupOptions;
@@ -359,7 +415,9 @@ export async function runSessionsCleanup(params: {
             let missingRemovals: SessionEntryLifecycleRemoval[] = [];
             const dmScopeRetiredRemovals: SessionEntryLifecycleRemoval[] = [];
             if (opts.fixMissing || opts.fixDmScope) {
-              const snapshot = await owner.read(Boolean(opts.fixMissing));
+              const snapshot = await owner.read(Boolean(opts.fixMissing), {
+                fixDmScope: opts.fixDmScope === true && (cfg.session?.dmScope ?? "main") === "main",
+              });
               const applyStore = snapshot.store;
               if (opts.fixMissing) {
                 missingRemovals = snapshot.missing;
@@ -387,7 +445,6 @@ export async function runSessionsCleanup(params: {
               ...missingRemovals,
               ...dmScopeRetiredRemovals,
             ];
-            // Let queued I/O run between preview/repair work and the lifecycle commit.
             await yieldToEventLoop();
             owner.assertCurrent();
             const lifecycleResult = await applySessionEntryLifecycleMutation(
@@ -479,8 +536,6 @@ export async function runSessionsCleanup(params: {
                 unreferencedArtifacts.removedFiles > 0 ||
                 (appliedDiskBudget?.removedEntries ?? 0) > 0 ||
                 (appliedDiskBudget?.removedFiles ?? 0) > 0 ||
-                // Checkpoint/incremental-vacuum reclamation mutates the store
-                // even when no session or archive was removed.
                 (appliedDiskBudget != null &&
                   appliedDiskBudget.totalBytesAfter < appliedDiskBudget.totalBytesBefore),
               applied: true,
@@ -493,8 +548,6 @@ export async function runSessionsCleanup(params: {
       }
     }
   } catch (cause) {
-    // A first-store failure preserves the existing rejection contract. Once a
-    // store commits, the owner must return its summary with the later failure.
     if (!failingTarget) {
       throw cause;
     }
@@ -517,7 +570,6 @@ export async function runSessionsCleanup(params: {
   return { mode, previewResults, appliedSummaries };
 }
 
-/** Purge session store entries for a deleted agent (#65524). Best-effort. */
 export async function purgeAgentSessionStoreEntries(
   cfg: OpenClawConfig,
   agentId: string,

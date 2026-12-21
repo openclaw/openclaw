@@ -24,10 +24,8 @@ import type {
   CodexSessionCatalogPageParams,
 } from "./session-catalog-types.js";
 
-// Codex returns full previews. Keep wire pages small before the display projection.
 const NATIVE_PAGE_SIZE = 16;
 
-/** Background walks share bounded native pages; the index decides when a prefix is current. */
 export async function* readCodexCatalogHydrationPages<
   T extends { rows: readonly unknown[]; nextCursor?: string },
 >(
@@ -63,7 +61,6 @@ export async function* readCodexCatalogHydrationPages<
   } while (cursor);
 }
 
-/** The resident limit bounds storage, never authoritative discovery. */
 export class CodexCatalogNativePages {
   constructor(
     private readonly settings: CodexCatalogSettingsIndex,
@@ -100,8 +97,6 @@ export class CodexCatalogNativePages {
     });
     while (request.hasPages) {
       options.assertCurrent();
-      // Native backwards cursors reverse sortDirection. A transition inside a page
-      // instead refetches that descending page and locates its frozen thread identity.
       const filterCwdLocally = Boolean(cwd && this.settings.hasLiveCwd());
       const ascending = position.backwards && !position.anchorThreadId;
       const pageLimit = position.anchorThreadId ? NATIVE_PAGE_SIZE : limit;

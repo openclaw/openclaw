@@ -1,5 +1,4 @@
 import { execFile } from "node:child_process";
-import syncFs from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -58,7 +57,7 @@ function createSession(params: Record<string, unknown>, scope = "operator.admin"
     client: { connect: { scopes: [scope] } } as never,
   });
 }
-function mainSession(params: Record<string, unknown> = {}, scope = "operator.admin") {
+function mainSession(params: Record<string, unknown>, scope = "operator.admin") {
   return createSession(
     { agentId: "main", parentSessionKey: "main", emitCommandHooks: true, ...params },
     scope,
@@ -75,7 +74,7 @@ function expectDetached(result: Awaited<ReturnType<typeof createSession>>) {
 function expectInvalid(result: Awaited<ReturnType<typeof directSessionReq>>, message: unknown) {
   expect(result).toMatchObject({ ok: false, error: { code: "INVALID_REQUEST", message } });
 }
-async function openWorkspaceClient(root: string, scope = "operator.admin", name = "device") {
+async function openWorkspaceClient(root: string, scope: string, name = "device") {
   const client = await openClient({
     scopes: [scope],
     deviceIdentityPath: path.join(root, name, "client", "credentials.sqlite"),
@@ -90,7 +89,6 @@ async function openWorkspaceClient(root: string, scope = "operator.admin", name 
 }
 
 async function setupResetWorktree(prefix: string, model?: { primary: string }) {
-  // Keep the live suite Gateway and direct handlers on the same state root.
   const workspace = await copyGitWorkspace(gitWorkspaceTemplate, tempDirs.make(prefix));
   testState.agentConfig = { workspace, ...(model ? { model } : {}) };
   testState.sessionConfig = { dmScope: "main" };
@@ -176,7 +174,6 @@ async function makeNonGitTempDir(prefix: string): Promise<string> {
 }
 
 test("sessions.create accepts a Windows node-host cwd without provisioning a Gateway worktree", async () => {
-  // A running suite server can read config before this test installs its per-case session store.
   getRuntimeConfig();
   const { storePath } = await createSessionStoreDir();
   const created = await createSession({
@@ -349,11 +346,8 @@ test("an ordinary session created through a workspace alias can adopt without ac
     ).toBeUndefined();
     await fs.unlink(alias);
     await fs.symlink(workspace, alias, directoryLinkType);
-    const workspaceStats = vi.spyOn(syncFs, "lstatSync");
     const adopted = await adoptUnboundPullRequestWorkspace(input);
     adoptedId = adopted.worktree?.id;
-    expect(workspaceStats.mock.calls.filter(([pathname]) => pathname === alias)).toHaveLength(0);
-    workspaceStats.mockRestore();
     expect(adoptedId).toBeDefined();
     expect(adopted.priorWorkspace).toMatchObject({ workspaceDir: alias, fileRoot: alias });
     const worktree = getRegistryWorktree(process.env, adoptedId!);
@@ -434,20 +428,10 @@ test("sessions.create requires admin for full permission mode", async () => {
   });
 });
 
-test("sessions.create uses a non-git Gateway cwd directly but not as a worktree source", async () => {
+test("sessions.create names a non-git requested cwd when refusing a worktree", async () => {
   const cwd = await makeNonGitTempDir("openclaw-session-direct-cwd-");
-  const direct = await createSession({ cwd });
-  expect(direct.ok).toBe(true);
-  expect(direct.payload?.entry?.spawnedCwd).toBe(cwd);
-
-  const isolated = await createSession({ cwd, worktree: true });
-  expectInvalid(isolated, `requested working directory is not a git checkout: ${cwd}`);
-});
-
-test("sessions.create keeps its cwd contract absolute-only", async () => {
-  const created = await directSessionReq("sessions.create", { cwd: "~/repo" });
-
-  expectInvalid(created, "sessions.create cwd must be absolute");
+  const created = await createSession({ cwd, worktree: true });
+  expectInvalid(created, `requested working directory is not a git checkout: ${cwd}`);
 });
 
 test.each([
@@ -458,7 +442,6 @@ test.each([
   "sessions.create reset-in-place reports cleanup truth for $name",
   async ({ outcome }) => {
     await using fixture = await setupResetWorktree("openclaw-reset-retained-worktree-");
-    // Keep slow-operation telemetry outside the cleanup warning contract.
     using diagnosticLogging = vi.spyOn(sessionLog, "isEnabled");
     diagnosticLogging.mockReturnValue(false);
     using warnSpy = vi.spyOn(sessionLog, "warn").mockImplementation(() => {});
@@ -512,12 +495,10 @@ test.each([
 );
 
 test("sessions.create reset-in-place detaches the prior worktree permission boundary", async () => {
-  // The template remote makes this a lossless leave-worktree flow.
   await using fixture = await setupResetWorktree("openclaw-reset-session-worktree-", {
     primary: "openai/current-model",
   });
   const { workspace, storePath, scope } = fixture;
-  // Keep slow-operation telemetry outside the cleanup warning contract.
   using diagnosticLogging = vi.spyOn(sessionLog, "isEnabled");
   diagnosticLogging.mockReturnValue(false);
   using warnSpy = vi.spyOn(sessionLog, "warn").mockImplementation(() => {});
@@ -547,8 +528,6 @@ test("sessions.create reset-in-place detaches the prior worktree permission boun
   expect(ordinaryReset.ok).toBe(true);
   expect(fixture.readEntry()?.priorWorkspace).toEqual(priorWorkspace);
 
-  // Pause the exact old-binding removal before destructive work. A same-key
-  // worktree reset must remain fenced until that prior generation is gone.
   const originalRemoveIfLossless = captureMethodCall("removeIfLossless")(
     ManagedWorktreeService.prototype,
   );

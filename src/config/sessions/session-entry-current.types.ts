@@ -1,7 +1,6 @@
 import type { CapturedSessionEntryReadSource } from "./session-entry-read-source.types.js";
 import type { SessionStoreReadCustody } from "./session-store-read-candidates.js";
 import type { SessionEntry } from "./types.js";
-/** Identity is parser-validated; optional owner values retain their exact stored semantics. */
 export type SessionEntryCurrentFacts = {
   sessionId: string;
   clientCapabilities?: string[];
@@ -37,12 +36,14 @@ export type SessionEntryCurrentFacts = {
   lastRunId?: unknown;
   activeWriterRunId?: unknown;
   spawnedBy?: unknown;
+  forkSource?: unknown;
   spawnDepth?: unknown;
   completionOwnerSessionKey?: unknown;
   subagentRole?: unknown;
   subagentControlScope?: unknown;
   inheritedToolPolicyVersion?: unknown;
   inheritedToolPolicySource?: unknown;
+  delegatedOperatorSource?: unknown;
   inheritedToolAllow?: unknown;
   inheritedToolDeny?: unknown;
   delegatedToolPolicy?: unknown;
@@ -59,13 +60,11 @@ export type SessionEntryCurrentSource = CapturedSessionEntryReadSource &
     readCustody?: SessionStoreReadCustody;
   }>;
 
-/** A current-row restriction; the caller's existing admission still supplies authority. */
 export type SessionEntryCurrentCheck = Readonly<{
   source: SessionEntryCurrentSource;
   assertCurrent(facts: SessionEntryCurrentFacts | undefined): void;
 }>;
 
-/** One predicate can depend on several source-bound rows, including absent exact-key probes. */
 export type SessionEntriesCurrentCheck = Readonly<{
   sources: readonly SessionEntryCurrentSource[];
   assertCurrent(entries: readonly (SessionEntryCurrentFacts | undefined)[]): void;

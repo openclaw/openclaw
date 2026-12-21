@@ -1,6 +1,10 @@
 import path from "node:path";
 import { assertNoWindowsNetworkPath, safeFileURLToPath } from "@openclaw/fs-safe/advanced";
-import { MAX_VIDEO_BYTES } from "@openclaw/media-core/constants";
+import {
+  MAX_AUDIO_BYTES,
+  MAX_VIDEO_BYTES,
+  isNativeAudioMime,
+} from "@openclaw/media-core/constants";
 import { normalizeMimeType } from "@openclaw/media-core/mime";
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
@@ -9,8 +13,11 @@ import type {
   ProviderContext,
 } from "../../../../packages/ai/src/provider-types.js";
 import type { Context, ImageContent, TextContent } from "../../../llm/types.js";
+import { DEFAULT_MEDIA_TOTAL_TIMEOUT_MS } from "../../../media/fetch.js";
+import { parseInboundMediaUri } from "../../../media/inbound-media-uri.js";
 import {
   applyRunHydrationSuppression,
+  isRecordedAudioFact,
   isImageMediaFact,
   isVideoMediaFact,
   normalizeMediaFacts,
@@ -21,20 +28,33 @@ import {
 import { resolveMediaReferenceLocalPath } from "../../../media/media-reference.js";
 import type { PromptImageOrderEntry } from "../../../media/prompt-image-order.js";
 import { finalizeRuntimePromptImages } from "../../../media/runtime-prompt-image-provenance.js";
+import {
+  readInboundImageDerivative,
+  writeInboundImageDerivative,
+} from "../../../media/store.image-derivatives.js";
 import { getMediaDir } from "../../../media/store.js";
 import { loadWebMediaRaw, type WebMediaResult } from "../../../media/web-media.js";
 import type { UserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.types.js";
 import { resolveUserPath } from "../../../utils.js";
+import {
+  DEFAULT_IMAGE_MAX_BYTES,
+  DEFAULT_IMAGE_MAX_DIMENSION_PX,
+} from "../../image-sanitization.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import {
   createSandboxBridgeReadFile,
   resolveSandboxedBridgeMediaPath,
 } from "../../sandbox-media-paths.js";
 import type { SandboxFsBridge } from "../../sandbox/fs-bridge.js";
-import { MAX_IMAGE_INPUT_BYTES, sanitizeImageBlocks } from "../../tool-images.js";
+import {
+  type ImageOmissionReason,
+  MAX_IMAGE_INPUT_BYTES,
+  sanitizeImageBlocks,
+} from "../../tool-images.js";
 import { getAgentWorkspaceAccess } from "../../workspace-access.js";
 import { log } from "../logger.js";
 import {
+  audioUploadText,
   mediaFactToImageRef,
   isOpenClawCliImageCachePath,
   resolveMediaFactLocalRef,
@@ -74,9 +94,18 @@ function normalizeRefForDedupe(raw: string): string {
 type PromptImageEntry = {
   image: ImageContent;
   factIndex: ImageFactIndex;
+  derivative?: true;
+  managedId?: string;
 };
 
-/** Detects explicit local image paths and file URLs in user prompt text. */
+function managedInboundMediaId(source: string): string | undefined {
+  try {
+    return parseInboundMediaUri(source)?.id;
+  } catch {
+    return undefined;
+  }
+}
+
 export function detectImageReferences(prompt: string): MediaFileRef[] {
   const refs: MediaFileRef[] = [];
   const seen = new Set<string>();
@@ -86,11 +115,9 @@ export function detectImageReferences(prompt: string): MediaFileRef[] {
 
   const addPathRef = (raw: string, fileUrl: boolean) => {
     const trimmed = raw.trim();
-    const dedupeKey = normalizeRefForDedupe(trimmed);
-    if (!trimmed || seen.has(dedupeKey)) {
+    if (!trimmed) {
       return;
     }
-    // An extension-only basename is a dotfile even though the regex accepts it.
     if (!fileUrl && !path.extname(trimmed)) {
       return;
     }
@@ -107,7 +134,8 @@ export function detectImageReferences(prompt: string): MediaFileRef[] {
     if (!fileUrl && trimmed.startsWith("~")) {
       resolved = resolveUserPath(trimmed);
     }
-    if (isOpenClawCliImageCachePath(resolved)) {
+    const dedupeKey = normalizeRefForDedupe(resolved);
+    if (seen.has(dedupeKey) || isOpenClawCliImageCachePath(resolved)) {
       return;
     }
     seen.add(dedupeKey);
@@ -169,6 +197,22 @@ function rawAliasDedupeKey(alias: string): string | undefined {
     : undefined;
 }
 
+const MEDIA_LOAD_REASON_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
+
+function describeMediaLoadFailure(error: unknown): string {
+  let current: unknown = error;
+  for (let depth = 0; current instanceof Error && depth < 4; depth++) {
+    const code = "code" in current ? current.code : undefined;
+    if (typeof code === "string" && MEDIA_LOAD_REASON_PATTERN.test(code)) {
+      return code;
+    }
+    current = current.cause;
+  }
+  return error instanceof Error && MEDIA_LOAD_REASON_PATTERN.test(error.name)
+    ? error.name
+    : "unknown";
+}
+
 async function loadMediaFromRef(
   ref: MediaFileRef & { workspaceDir?: string },
   options: PromptMediaOptions,
@@ -176,7 +220,6 @@ async function loadMediaFromRef(
   attachment = false,
 ): Promise<WebMediaResult | null> {
   options.signal?.throwIfAborted();
-  // Admitted managed originals belong to Gateway; staged and discovered paths stay sandboxed.
   const gatewayAttachment =
     attachment &&
     Boolean(
@@ -224,7 +267,6 @@ async function loadMediaFromRef(
       targetPath = path.resolve(ref.workspaceDir ?? options.workspaceDir, targetPath);
     }
 
-    // Sandbox reads own their boundary; only host reads need the host allowlist.
     const localRoots = sandbox
       ? undefined
       : gatewayAttachment
@@ -239,17 +281,27 @@ async function loadMediaFromRef(
         })
       : await loadWebMediaRaw(
           targetPath,
-          localRoots ? { maxBytes: options.maxBytes, localRoots } : options.maxBytes,
+          localRoots
+            ? {
+                maxBytes: options.maxBytes,
+                localRoots,
+                bodyTimeoutMs: DEFAULT_MEDIA_TOTAL_TIMEOUT_MS,
+              }
+            : { maxBytes: options.maxBytes, bodyTimeoutMs: DEFAULT_MEDIA_TOTAL_TIMEOUT_MS },
         );
 
     options.signal?.throwIfAborted();
     return media;
-  } catch {
+  } catch (error) {
     options.signal?.throwIfAborted();
-    log.warn(`${label}: failed to load`);
+    log.warn(
+      `${label}: failed to load (reason=${describeMediaLoadFailure(error)}, ref=${ref.type})`,
+    );
     return null;
   }
 }
+
+type PromptImageFailureReason = ImageOmissionReason | "no image available from source";
 
 export async function detectAndLoadPromptImages(
   params: Omit<PromptMediaOptions, "provider" | "signal" | "onCurrentTurnImageFailure"> & {
@@ -261,14 +313,17 @@ export async function detectAndLoadPromptImages(
     imageOrder?: PromptImageOrderEntry[];
     mediaImageLayout?: MediaImageLayout;
   },
+  signal?: AbortSignal,
 ): Promise<{
   images: ImageContent[];
   imageFactIndexes: ImageFactIndex[];
   detectedRefs: MediaFileRef[];
   failedMediaCount: number;
+  failedMediaReasons?: PromptImageFailureReason[];
   loadedCount: number;
   skippedCount: number;
 }> {
+  signal?.throwIfAborted();
   const counts = { failedMediaCount: 0, loadedCount: 0, skippedCount: 0 };
   if (!params.model.input?.includes("image")) {
     return {
@@ -278,9 +333,6 @@ export async function detectAndLoadPromptImages(
       ...counts,
     };
   }
-  // Deferred transcript preparation can carry fresher facts than the recorder's
-  // initial message. Resolve without persisting before choosing image ownership.
-  // Sandbox staging is newer than that snapshot and is the only copy the bridge can read.
   const message = await params.userTurnTranscriptRecorder?.resolveMessage();
   const recordedMedia = message ? readPersistedMediaFacts(message) : undefined;
   const media = applySandboxStagedImagePaths(
@@ -388,8 +440,7 @@ export async function detectAndLoadPromptImages(
   const loadRef = async (ref: MediaFileRef & { workspaceDir?: string }, attachment = false) => {
     const loadedMedia = await loadMediaFromRef(
       ref,
-      // Agent sanitization owns resizing for inline and replayed images alike.
-      { ...params, maxBytes: MAX_IMAGE_INPUT_BYTES, signal: undefined },
+      { ...params, maxBytes: MAX_IMAGE_INPUT_BYTES, signal },
       "Native image",
       attachment,
     );
@@ -405,22 +456,38 @@ export async function detectAndLoadPromptImages(
     counts.loadedCount++;
     return image;
   };
+  const derivativeVariant = `${params.maxDimensionPx ?? DEFAULT_IMAGE_MAX_DIMENSION_PX}x${params.maxBytes ?? DEFAULT_IMAGE_MAX_BYTES}`;
   const promptImages: PromptImageEntry[] = [];
+  const failedMediaReasons = new Set<PromptImageFailureReason>();
   for (const slot of slots) {
+    signal?.throwIfAborted();
+    const ref = slot.factIndex === undefined ? undefined : refsByFact.get(slot.factIndex);
+    const managedId =
+      ref?.hydrate && ref.type === "media-uri" ? managedInboundMediaId(ref.resolved) : undefined;
+    const derivative = managedId
+      ? await readInboundImageDerivative(managedId, derivativeVariant).catch(() => undefined)
+      : undefined;
     const existing = takeExisting(slot.factIndex, slot.kind === "inline");
+    if (derivative && ref) {
+      promptImages.push({
+        image: { type: "image", data: derivative.toString("base64"), mimeType: "image/jpeg" },
+        factIndex: ref.factIndex,
+        derivative: true,
+      });
+      counts.loadedCount++;
+      continue;
+    }
     if (existing) {
       promptImages.push(existing);
       continue;
     }
-    // Gateway-owned transcripts retain managed facts, not necessarily inline bytes.
-    // A missing inline block must hydrate its exact fact on replay, just like an offloaded slot.
-    const ref = slot.factIndex === undefined ? undefined : refsByFact.get(slot.factIndex);
     const image = ref?.hydrate ? await loadRef(ref, true) : null;
     if ((ref?.hydrate || slot.kind === "inline") && !image) {
       counts.failedMediaCount++;
+      failedMediaReasons.add("no image available from source");
     }
     if (image) {
-      promptImages.push({ image, factIndex: ref?.factIndex ?? null });
+      promptImages.push({ image, factIndex: ref?.factIndex ?? null, managedId });
     }
   }
   promptImages.push(...unusedExisting);
@@ -435,17 +502,38 @@ export async function detectAndLoadPromptImages(
     maxDimensionPx: params.maxDimensionPx,
     verifyDecodability: true,
   };
+  const structuredImageSanitization = {
+    ...imageSanitization,
+    onOmission: (reason: ImageOmissionReason) => failedMediaReasons.add(reason),
+  };
   const sanitized: PromptImageEntry[] = [];
   let dropped = 0;
   for (const entry of promptImages) {
-    const result = await sanitizeImageBlocks([entry.image], "prompt:images", imageSanitization);
+    signal?.throwIfAborted();
+    if (entry.derivative) {
+      sanitized.push({ image: entry.image, factIndex: entry.factIndex });
+      continue;
+    }
+    const result = await sanitizeImageBlocks(
+      [entry.image],
+      "prompt:images",
+      entry.factIndex === null ? imageSanitization : structuredImageSanitization,
+    );
     const image = result.images[0];
     if (image) {
-      // Attachment display metadata never belongs in the provider's image block.
       sanitized.push({
         image: { type: "image", data: image.data, mimeType: image.mimeType },
         factIndex: entry.factIndex,
       });
+      if (entry.managedId && image.mimeType === "image/jpeg" && image.data !== entry.image.data) {
+        await writeInboundImageDerivative(
+          entry.managedId,
+          derivativeVariant,
+          Buffer.from(image.data, "base64"),
+        ).catch((error: unknown) => {
+          log.warn(`Native image: could not store a resized copy: ${String(error)}`);
+        });
+      }
     }
     dropped += result.dropped;
     if (result.dropped > 0 && entry.factIndex !== null) {
@@ -458,14 +546,22 @@ export async function detectAndLoadPromptImages(
 
   return {
     ...finalizeRuntimePromptImages(sanitized),
+    ...(failedMediaReasons.size ? { failedMediaReasons: [...failedMediaReasons] } : {}),
     detectedRefs,
     ...counts,
   };
 }
 
+export function formatPromptImageHydrationError(
+  result: { failedMediaCount: number; failedMediaReasons?: PromptImageFailureReason[] },
+  input: "plugin harness" | "CLI",
+): string {
+  const reasons = result.failedMediaReasons?.join(", ");
+  return `failed to hydrate ${result.failedMediaCount} structured image attachment(s) for ${input} input${reasons ? ` (${reasons})` : ""}`;
+}
+
 type PromptMediaOptions = {
   workspaceDir: string;
-  /** Registered agent workspace, when sandbox execution uses a different directory. */
   agentWorkspaceDir?: string;
   model: { input?: string[] };
   maxBytes?: number;
@@ -474,6 +570,8 @@ type PromptMediaOptions = {
   localRoots?: readonly string[] | (() => readonly string[]);
   sandbox?: { root: string; bridge: SandboxFsBridge };
   provider?: boolean;
+  supportsNativeAudio?: boolean;
+  supportsNativeVideo?: boolean;
   signal?: AbortSignal;
   onCurrentTurnImageFailure?: (count: number) => void;
   imageSessionKey?: string;
@@ -489,6 +587,65 @@ const VIDEO_OMISSION = {
   invalid: "(video omitted: invalid video MIME type)",
   limit: "(video omitted: native video byte limit exceeded)",
 } as const;
+
+const unsupportedAudio = Object.freeze({
+  type: "text",
+  text: "(audio omitted: model does not support audio input)",
+} as const);
+const unsupportedVideo = Object.freeze({ type: "text", text: VIDEO_OMISSION.unsupported } as const);
+
+async function materializeAudioFact(
+  fact: MediaFact,
+  options: PromptMediaOptions,
+  budget: { remaining: number },
+  current: boolean,
+): Promise<ModelInputContent> {
+  if (!options.supportsNativeAudio) {
+    const upload = audioUploadText(fact);
+    if (upload) {
+      return { type: "text", text: upload };
+    }
+    if (current) {
+      throw new Error("Choose a model that accepts audio input to send this recording.");
+    }
+    return unsupportedAudio;
+  }
+  if (budget.remaining === 0 || (fact.sizeBytes ?? 0) > budget.remaining) {
+    if (current) {
+      throw new Error(
+        "The recordings exceed the audio input limit. Send fewer recordings together.",
+      );
+    }
+    return { type: "text", text: "(audio omitted: recording history limit reached)" };
+  }
+  const ref = resolveMediaFactLocalRef(fact);
+  const loaded =
+    ref &&
+    (await loadMediaFromRef(
+      { ...ref, workspaceDir: fact.workspaceDir },
+      { ...options, maxBytes: budget.remaining },
+      "Native audio",
+      true,
+    ));
+  options.signal?.throwIfAborted();
+  const mimeType = normalizeMimeType(loaded?.contentType);
+  if (
+    loaded?.kind !== "audio" ||
+    loaded.buffer.length > budget.remaining ||
+    !isNativeAudioMime(mimeType)
+  ) {
+    if (current) {
+      throw new Error(
+        fact.audioUpload
+          ? "This upload is unavailable. Attach the original audio file again."
+          : "Unable to load the recording. Choose Record audio to record a new clip, then send it again.",
+      );
+    }
+    return { type: "text", text: "(audio omitted: recording unavailable)" };
+  }
+  budget.remaining -= loaded.buffer.length;
+  return { type: "audio", data: loaded.buffer.toString("base64"), mimeType };
+}
 
 async function materializeVideoFact(
   fact: MediaFact,
@@ -521,16 +678,25 @@ async function materializeVideoFact(
   return { type: "video", data: loaded.buffer.toString("base64"), mimeType };
 }
 
-/** Hydrates exact-message media facts for canonical replay or one provider call. */
 async function materializePromptMediaMessages(
   messages: AgentMessage[],
   options: PromptMediaOptions,
 ): Promise<AgentMessage[]> {
   let hydrated: AgentMessage[] | undefined;
   const videoBudget = { remaining: MAX_VIDEO_BYTES };
-  const activeUserIndex = messages.findLastIndex((message) => message.role === "user");
-  for (const [index, message] of messages.entries()) {
-    if (message.role !== "user") {
+  const audioBudget = { remaining: MAX_AUDIO_BYTES };
+  const activeUserIndex = messages.findLastIndex(
+    (message) =>
+      message.role === "user" &&
+      !message.runtimeContextCarrier &&
+      !message.runtimeContext &&
+      !message.operatorMessage,
+  );
+  const newestFirst = options.provider && options.supportsNativeAudio;
+  for (let offset = 0; offset < messages.length; offset++) {
+    const index = newestFirst ? messages.length - 1 - offset : offset;
+    const message = messages[index];
+    if (message?.role !== "user") {
       continue;
     }
     const runtimeMedia = readRuntimePromptMediaFacts(message);
@@ -568,12 +734,19 @@ async function materializePromptMediaMessages(
         : await load(resolvedMedia, existingImages);
     const { images, imageFactIndexes } = result;
     const projectedContent = await (async (): Promise<ModelInputContent[]> => {
-      const generatedMarkers = new Set<string>(Object.values(VIDEO_OMISSION));
+      const nativeAudio = resolvedMedia.some((fact) => fact.nativeAudio);
       const projected: ModelInputContent[] = content.filter(
-        (block): block is TextContent => block.type === "text" && !generatedMarkers.has(block.text),
+        (block): block is TextContent =>
+          block.type === "text" && block !== unsupportedAudio && block !== unsupportedVideo,
       );
-      // Hydration already resolved image order, including inline blocks with no managed fact.
-      if (!resolvedMedia.some(isVideoMediaFact)) {
+      if (
+        !options.provider &&
+        !options.supportsNativeAudio &&
+        resolvedMedia.some(isRecordedAudioFact)
+      ) {
+        projected.push(unsupportedAudio);
+      }
+      if (!nativeAudio && !resolvedMedia.some(isVideoMediaFact)) {
         return [...projected, ...images];
       }
       const imagesByFact = new Map<number, ImageContent[]>();
@@ -586,19 +759,34 @@ async function materializePromptMediaMessages(
           imagesByFact.set(factIndex, [...(imagesByFact.get(factIndex) ?? []), image]);
         }
       });
+      const recordings: ModelInputContent[] = [];
+      if (options.provider && nativeAudio) {
+        for (let i = resolvedMedia.length - 1; i >= 0; i--) {
+          const fact = resolvedMedia[i];
+          if (fact?.nativeAudio) {
+            recordings.push(
+              await materializeAudioFact(fact, options, audioBudget, index === activeUserIndex),
+            );
+          }
+        }
+      }
       for (const [factIndex, fact] of resolvedMedia.entries()) {
         if (isImageMediaFact(fact)) {
           projected.push(...(imagesByFact.get(factIndex) ?? []));
+        } else if (options.provider && fact.nativeAudio) {
+          projected.push(recordings.pop()!);
         } else if (isVideoMediaFact(fact)) {
           projected.push(
-            options.provider
+            options.provider && options.supportsNativeVideo !== false
               ? await materializeVideoFact(fact, videoBudget, options)
-              : { type: "text", text: VIDEO_OMISSION.unsupported },
+              : unsupportedVideo,
           );
         }
       }
       projected.push(...factlessImages);
-      return projected;
+      return nativeAudio
+        ? projected.filter((part) => part.type !== "text" || part.text.trim())
+        : projected;
     })();
     if ((options.provider || options.onCurrentTurnImageFailure) && result.failedMediaCount > 0) {
       if (index === activeUserIndex) {
@@ -650,7 +838,6 @@ async function materializePromptMediaMessages(
   return hydrated ?? messages;
 }
 
-/** Hydrates runtime facts carried by queued user turns before canonical replay. */
 export async function hydratePromptMediaMessages(
   messages: AgentMessage[],
   options: Omit<PromptMediaOptions, "provider">,
@@ -658,9 +845,8 @@ export async function hydratePromptMediaMessages(
   return await materializePromptMediaMessages(messages, options);
 }
 
-/** Materializes one transient provider context from exact-message media facts. */
 export async function materializeProviderContext(
-  params: Omit<PromptMediaOptions, "provider" | "model" | "maxBytes" | "maxDimensionPx"> & {
+  params: Omit<PromptMediaOptions, "provider" | "model" | "maxBytes"> & {
     context: Context;
   },
 ): Promise<ProviderContext> {

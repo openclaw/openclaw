@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { modelDefinition } from "../agents/model-auth.fixtures.test-support.js";
 import { registerModelsCli } from "../cli/models-cli.js";
 import type {
   ConfigFileSnapshot,
@@ -54,6 +55,12 @@ function mockConfigSnapshot(config: Record<string, unknown> = {}) {
 }
 
 const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
+
+const ollamaProvider = {
+  api: "ollama",
+  baseUrl: "http://127.0.0.1:18741",
+  models: [modelDefinition("qwen3:8b")],
+} satisfies NonNullable<NonNullable<OpenClawConfig["models"]>["providers"]>[string];
 
 function getWrittenConfig(): OpenClawConfig {
   if (!mocks.writtenConfig) {
@@ -137,6 +144,69 @@ describe("models set + fallbacks", () => {
     );
     expect(runtime.error).not.toHaveBeenCalledWith(expect.stringContaining("verify the model ID"));
     expect(getWrittenConfig().agents?.defaults?.models).toHaveProperty("ollama/site-local-model");
+  });
+
+  it.each([
+    { args: ["set"], defaults: { model: { primary: "ollama/qwen3:8b" } } },
+    { args: ["set-image"], defaults: { imageModel: { primary: "ollama/qwen3:8b" } } },
+    { args: ["fallbacks", "add"], defaults: { model: { fallbacks: ["ollama/qwen3:8b"] } } },
+    {
+      args: ["image-fallbacks", "add"],
+      defaults: { imageModel: { fallbacks: ["ollama/qwen3:8b"] } },
+    },
+    { args: ["aliases", "add", "local"], defaults: {} },
+  ])("infers the unique configured provider for models $args", async ({ args, defaults }) => {
+    mockConfigSnapshot({ models: { providers: { ollama: ollamaProvider } } });
+    const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+
+    await runRegisteredCli({
+      register: registerModelsCli,
+      argv: ["models", ...args, "qwen3:8b"],
+    });
+
+    expectDefaults({
+      ...defaults,
+      models: { "ollama/qwen3:8b": args[0] === "aliases" ? { alias: "local" } : {} },
+    });
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { model: "qwen3:8b", ambiguous: true },
+    { model: "unlisted-model", ambiguous: false },
+  ])(
+    "keeps the default provider for $model (ambiguous: $ambiguous)",
+    async ({ model, ambiguous }) => {
+      mockConfigSnapshot({
+        models: {
+          providers: {
+            ollama: ollamaProvider,
+            ...(ambiguous ? { other: ollamaProvider } : {}),
+          },
+        },
+      });
+
+      await modelsSetCommand(model, runtime);
+
+      expectWrittenPrimaryModel(`openai/${model}`);
+      expect(runtime.error).toHaveBeenCalledWith(
+        expect.stringContaining(`Model "openai/${model}" is not in the local model catalog`),
+      );
+    },
+  );
+
+  it("prefers an alias named like a configured model id", async () => {
+    mockConfigSnapshot({
+      models: { providers: { ollama: ollamaProvider } },
+      agents: { defaults: { models: { "openai/gpt-5.6-sol": { alias: "qwen3:8b" } } } },
+    });
+
+    await modelsSetCommand("qwen3:8b", runtime);
+
+    expectDefaults({
+      model: { primary: "openai/gpt-5.6-sol" },
+      models: { "openai/gpt-5.6-sol": { alias: "qwen3:8b" } },
+    });
   });
 
   it("normalizes z-ai provider in models fallbacks add", async () => {

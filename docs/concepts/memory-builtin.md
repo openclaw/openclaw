@@ -89,13 +89,9 @@ To set a provider explicitly:
 
 Without an embedding provider, only keyword search is available.
 
-To force local GGUF embeddings, install and configure the official
+To force local GGUF embeddings, configure the bundled
 [llama.cpp provider](/plugins/llama-cpp), then point `local.modelPath` at a
 GGUF file:
-
-```bash
-openclaw plugins install @openclaw/llama-cpp-provider
-```
 
 ```json5
 {
@@ -104,28 +100,48 @@ openclaw plugins install @openclaw/llama-cpp-provider
       provider: "local",
       fallback: "none",
       local: {
-        modelPath: "~/.openclaw/models/llama.cpp/hf_ggml-org_embeddinggemma-300m-qat-Q8_0.gguf",
+        modelPath: "hf:ggml-org/embeddinggemma-2-GGUF/embeddinggemma-2-Q8_0.gguf",
       },
     },
   },
 }
 ```
 
+This selects EmbeddingGemma 2 explicitly. Existing managed local-memory routers
+retain their previous embedding model through Doctor; see
+[upgrading local embeddings](/plugins/llama-cpp#upgrading-local-embeddings) before
+changing the model of an existing index.
+
 ## Supported embedding providers
 
-| Provider          | ID                  | Notes                               |
-| ----------------- | ------------------- | ----------------------------------- |
-| Bedrock           | `bedrock`           | Uses the AWS credential chain       |
-| DeepInfra         | `deepinfra`         | Default: `BAAI/bge-m3`              |
-| Gemini            | `gemini`            | Supports multimodal (image + audio) |
-| GitHub Copilot    | `github-copilot`    | Uses your Copilot subscription      |
-| LM Studio         | `lmstudio`          | Local/self-hosted                   |
-| Local             | `local`             | OpenClaw-managed llama.cpp server   |
-| Mistral           | `mistral`           |                                     |
-| Ollama            | `ollama`            | Local/self-hosted                   |
-| OpenAI            | `openai`            | Default: `text-embedding-3-small`   |
-| OpenAI-compatible | `openai-compatible` | Generic `/v1/embeddings` endpoint   |
-| Voyage            | `voyage`            |                                     |
+<!-- openclaw-plugin-inventory:embedding-start -->
+
+<!-- Generated from plugin manifests. Run `pnpm plugins:inventory:gen` to rebuild. -->
+
+These repository plugins serve memory embeddings, and availability on your host depends on installation, configuration, and credentials.
+Run `openclaw infer embedding providers` to see providers on this host.
+
+| Provider id      | Plugin                                              | Availability                                                         |
+| ---------------- | --------------------------------------------------- | -------------------------------------------------------------------- |
+| `bedrock`        | [amazon-bedrock](/plugins/reference/amazon-bedrock) | [Install separately](/plugins/reference/amazon-bedrock#distribution) |
+| `clawrouter`     | [clawrouter](/plugins/reference/clawrouter)         | Included in OpenClaw                                                 |
+| `deepinfra`      | [deepinfra](/plugins/reference/deepinfra)           | [Install separately](/plugins/reference/deepinfra#distribution)      |
+| `gemini`         | [google](/plugins/reference/google)                 | Included in OpenClaw                                                 |
+| `github-copilot` | [github-copilot](/plugins/reference/github-copilot) | Included in OpenClaw                                                 |
+| `google`         | [google](/plugins/reference/google)                 | Included in OpenClaw                                                 |
+| `lmstudio`       | [lmstudio](/plugins/reference/lmstudio)             | Included in OpenClaw                                                 |
+| `local`          | [llama-cpp](/plugins/llama-cpp)                     | Included in OpenClaw                                                 |
+| `mistral`        | [mistral](/plugins/reference/mistral)               | [Install separately](/plugins/reference/mistral#distribution)        |
+| `ollama`         | [ollama](/plugins/reference/ollama)                 | Included in OpenClaw                                                 |
+| `omlx`           | [omlx](/plugins/reference/omlx)                     | Included in OpenClaw                                                 |
+| `openai`         | [openai](/plugins/reference/openai)                 | Included in OpenClaw                                                 |
+| `qianfan`        | [qianfan](/plugins/reference/qianfan)               | [Install separately](/plugins/reference/qianfan#distribution)        |
+| `voyage`         | [voyage](/plugins/reference/voyage)                 | [Install separately](/plugins/reference/voyage#distribution)         |
+
+<!-- openclaw-plugin-inventory:embedding-end -->
+
+Configured OpenAI-compatible `/v1/embeddings` endpoints are also supported
+through `openai-compatible`, which isn't a plugin manifest contract.
 
 Set `memory.search.provider` to switch away from OpenAI.
 
@@ -177,9 +193,13 @@ service around publication, so its managers use the current embedding providers,
 including providers loaded on demand, without waiting for a search or turn. If
 reload fails after draining managers, recovery restarts their previous services
 and schedules their index activation before reporting the previous runtime restored.
-Service stop joins pending activation before closing its managers. Memory Core running only as
-another memory plugin's consolidation sidecar does not start these indexes automatically, and it
-does not register `memory_search` or `memory_get`; the selected memory plugin owns recall.
+When the service stops, it waits for pending activation, then starts closing
+all agents' managers together. A slow embedding provider can delay shutdown,
+but other agents stop accepting new index work while it drains.
+
+When Memory Core runs only as another memory plugin's consolidation sidecar,
+it does not start these indexes automatically or register `memory_search` or
+`memory_get`. The selected memory plugin owns recall.
 
 When the index identity reports an OpenClaw chunking-implementation change,
 a normal or CLI search rebuilds it before returning results. The rebuild uses

@@ -259,7 +259,6 @@ suite.define(() => {
           "plugins.controlUi.report": { ok: true },
         },
       });
-      // Load actual browser plugins through the production activation/registration path.
       for (const panel of registryPanels) {
         await page.route(`**/plugins/control-ui/${panel.id}/registry/index.js`, (route) =>
           route.fulfill({

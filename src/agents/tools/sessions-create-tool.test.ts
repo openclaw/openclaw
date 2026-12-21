@@ -19,11 +19,10 @@ function issueAuthority(
   scopes: readonly string[] = ["operator.sessions.write"],
   profileId = "create-requester",
 ) {
-  const authority = createTestOperatorAuthority({ profileId, scopes, assertCurrent: () => {} });
+  const authority = createTestOperatorAuthority({ profileId, scopes });
   return { authority };
 }
 
-// A channel turn: a live agent caller with no admitted operator authority.
 const channelKey = "agent:main:discord:channel:release";
 const config = { agents: { defaults: { model: "mock-provider/primary" }, entries: { main: {} } } };
 
@@ -69,10 +68,10 @@ describe("sessions_create", () => {
     });
     const [method, params, creation] = hoisted.inProcessCreationMock.mock.calls[0] ?? [];
     expect(method).toBe("sessions.create");
-    // The brief arrives verbatim, without supervised-child framing.
     expect(params).toMatchObject({ task: "draft the notes", parentSessionKey: channelKey });
     expect(creation).toMatchObject({
       via: "spawn",
+      createdIndependently: true,
       actor: { type: "agent", id: "main" },
       requesterSessionKey: channelKey,
     });
@@ -121,6 +120,11 @@ describe("sessions_create", () => {
   });
 
   it("never creates a session less contained than the creating turn", async () => {
+    expect(createSessionsCreateTool({ config }).parameters).not.toHaveProperty("properties.asUser");
+    const denied = await createFromChannel({ asUser: true, agentId: "main" });
+    expect(denied.details).toMatchObject({ status: "forbidden" });
+    expect(hoisted.inProcessCreationMock).not.toHaveBeenCalled();
+
     await createFromChannel(
       {},
       {

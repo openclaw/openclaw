@@ -20,7 +20,6 @@ const workers = [
   },
 ];
 
-// Prepare the real workers before test deadlines instead of loading their source graph per task.
 export function resolveBackupNativeWorkerTestOptions<Output>(
   options: WorkerTaskPoolOptions<Output>,
 ): WorkerTaskPoolOptions<Output> {
@@ -33,7 +32,6 @@ export function resolveBackupNativeWorkerTestOptions<Output>(
     workerUrl: resolveRuntimeWorkerUrl(worker.entrypoint),
     workerOptions: {
       ...options.workerOptions,
-      // Prepared core workers still load plugin public APIs from this source host.
       execArgv:
         options.workerOptions?.execArgv ?? resolveRuntimeWorkerThreadExecArgv(options.workerUrl),
     },

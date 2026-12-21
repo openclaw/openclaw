@@ -1,7 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 
-/** Just what a confirmed card can display or compare-and-swap. Never transport payload,
- * command, paths, trigger options, credentials, or a creator's write permission. */
 export type AutomationSavedDefinition = {
   id: string;
   name: string;
@@ -34,7 +32,6 @@ function scheduleSummary(raw: unknown): AutomationSavedDefinition["schedule"] {
   }
   return undefined;
 }
-/** Bind the snapshot to the confirmed scheduler ID. Missing/old metadata falls back to cron.get. */
 export function readAutomationSavedDefinition(
   value: unknown,
   jobId: string,

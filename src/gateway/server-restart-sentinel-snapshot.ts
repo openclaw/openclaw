@@ -77,8 +77,6 @@ export async function readRestartSentinelStartupSnapshot(params: {
     updateRun &&
     updateRun.status !== "running"
   ) {
-    // The helper can publish its terminal marker and ledger while the pending
-    // snapshot is in flight. Reconcile before deriving revision-keyed work.
     const current = await readRestartSentinel(env);
     if (params.shouldRun?.() === false) {
       return null;

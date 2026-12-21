@@ -48,6 +48,16 @@ struct ChatMermaidRequest: Hashable, Sendable {
     }
 }
 
+struct ChatMermaidRenderSelection {
+    private var lastRequest: ChatMermaidRequest?
+
+    mutating func update(_ request: ChatMermaidRequest?, retry: Bool = false) -> Bool {
+        guard request != self.lastRequest || (retry && request != nil) else { return false }
+        self.lastRequest = request
+        return true
+    }
+}
+
 enum ChatMermaidFailure: Error, Equatable {
     case invalidRequest
     case busy

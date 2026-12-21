@@ -9,6 +9,7 @@ import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { createSkillsMutationPresentation } from "./mutation-presentation.ts";
 import { mountSkills, personalLibrary, remoteSkill } from "./skills-page.test-support.tsx";
+import { requestFor } from "./skills.test-support.ts";
 import { createProps, createReport, createSkill } from "./view.test-support.ts";
 
 afterEach(() => {
@@ -21,14 +22,9 @@ describe("Skills mutation presentation", () => {
   it("settles an admitted toggle when its caller retires before the first presentation settle", async () => {
     const pending = deferred<unknown>();
     const report = createReport([createSkill({ disabled: true })]);
-    const request = vi.fn(async (method: string) => {
-      if (method === "skills.update") {
-        return pending.promise;
-      }
-      if (method === "skills.status") {
-        return report;
-      }
-      throw new Error(`Unexpected method: ${method}`);
+    const request = requestFor({
+      "skills.update": () => pending.promise,
+      "skills.status": () => report,
     });
     const client = { request } as unknown as GatewayBrowserClient;
     const { state } = createProps();
@@ -77,25 +73,17 @@ describe("Skills mutation presentation", () => {
       const pending = deferred<unknown>();
       const original = createReport([createSkill({ name: "Original inventory" })]);
       const replacement = createReport([createSkill({ name: "Replacement inventory" })]);
-      const request = vi.fn(async (method: string) => {
-        if (method === "skills.update") {
-          return pending.promise;
-        }
-        if (method === "skills.status") {
-          return replacement;
-        }
-        if (method === "skills.library.list") {
-          return { ...personalLibrary, defaultTarget: "workspace" };
-        }
-        if (method === "skills.search") {
-          return { results: [] };
-        }
-        throw new Error(`Unexpected method: ${method}`);
+      const request = requestFor({
+        "skills.update": () => pending.promise,
+        "skills.status": () => replacement,
+        "skills.library.list": () => ({ ...personalLibrary, defaultTarget: "workspace" }),
+        "skills.search": () => ({ results: [] }),
       });
       const mounted = mountSkills(request, "settings");
       mounted.publishRouteData({ report: original });
       await waitForFast(() => expect(mounted.page.textContent).toContain("Original inventory"));
       mounted.page.querySelector<HTMLButtonElement>(".plugins-item__detail-button")!.click();
+      await vi.dynamicImportSettled();
       await waitForFast(() =>
         expect(mounted.page.querySelector('input[role="switch"]')).not.toBeNull(),
       );
@@ -125,7 +113,6 @@ describe("Skills mutation presentation", () => {
       }
 
       if (change === "agent") {
-        // One owner serializes inventory reads behind the admitted workspace write.
         expect(request.mock.calls.filter(([method]) => method === "skills.status")).toHaveLength(0);
         pending.resolve({});
       }
@@ -173,20 +160,11 @@ describe("Skills mutation presentation", () => {
         pending.resolve({});
         refreshed.resolve(report);
       });
-      const request = vi.fn(async (method: string) => {
-        if (method === "skills.update") {
-          return pending.promise;
-        }
-        if (method === "skills.status") {
-          return refreshed.promise.then(() => report);
-        }
-        if (method === "skills.library.list") {
-          return { ...personalLibrary, defaultTarget: "workspace" };
-        }
-        if (method === "skills.search") {
-          return { results: [] };
-        }
-        throw new Error(`Unexpected method: ${method}`);
+      const request = requestFor({
+        "skills.update": () => pending.promise,
+        "skills.status": () => refreshed.promise.then(() => report),
+        "skills.library.list": () => ({ ...personalLibrary, defaultTarget: "workspace" }),
+        "skills.search": () => ({ results: [] }),
       });
       const { page, publishRouteData, connection } = mountSkills(request, "settings");
       publishRouteData({ report });
@@ -261,20 +239,12 @@ describe("Skills mutation presentation", () => {
         ],
       });
       const report = createReport([skill]);
-      const request = vi.fn(async (method: string) => {
-        if (method === "skills.update" || method === "skills.install") {
-          return mutation.promise;
-        }
-        if (method === "skills.status") {
-          return refreshed.promise;
-        }
-        if (method === "skills.library.list") {
-          return { ...personalLibrary, defaultTarget: "workspace" };
-        }
-        if (method === "skills.search") {
-          return { results: [remoteSkill] };
-        }
-        throw new Error(`Unexpected method: ${method}`);
+      const request = requestFor({
+        "skills.update": () => mutation.promise,
+        "skills.install": () => mutation.promise,
+        "skills.status": () => refreshed.promise,
+        "skills.library.list": () => ({ ...personalLibrary, defaultTarget: "workspace" }),
+        "skills.search": () => ({ results: [remoteSkill] }),
       });
       const { page, publishRouteData } = mountSkills(
         request,
@@ -339,8 +309,8 @@ describe("Installed skill page", () => {
       }),
     ]);
     let cardReads = 0;
-    const request = vi.fn(async (method: string) => {
-      if (method === "skills.skillCard") {
+    const request = requestFor({
+      "skills.skillCard": () => {
         cardReads++;
         return {
           schema: "openclaw.skills.skill-card.v1",
@@ -349,14 +319,9 @@ describe("Installed skill page", () => {
           sizeBytes: cardReads === 1 ? 12 : 24,
           content: cardReads === 1 ? "# Card\n\nOpened with the page." : "# Updated skill card",
         };
-      }
-      if (method === "skills.status") {
-        return report;
-      }
-      if (method === "skills.library.list") {
-        return { ...personalLibrary, defaultTarget: "workspace" };
-      }
-      throw new Error(`Unexpected method: ${method}`);
+      },
+      "skills.status": () => report,
+      "skills.library.list": () => ({ ...personalLibrary, defaultTarget: "workspace" }),
     });
     const { page, publishRouteData } = mountSkills(request, "settings");
     publishRouteData({ report });

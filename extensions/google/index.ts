@@ -13,7 +13,10 @@ import {
   createGoogleVideoGenerationProviderMetadata,
 } from "./generation-provider-metadata.js";
 import { geminiMemoryEmbeddingProviderAdapter } from "./memory-embedding-adapter.js";
+import { registerGooglePlanChatPaste } from "./plan-chat-paste.js";
+import { registerGooglePlanNodeRelay } from "./plan-node-relay.js";
 import { buildGoogleProvider } from "./provider-registration.js";
+import { buildGoogleRealtimeTranscriptionProvider } from "./realtime-transcription-provider-factory.js";
 import { createLazyGoogleRealtimeVoiceProvider } from "./realtime-voice-lazy.js";
 import { buildGoogleSpeechProvider } from "./speech-provider.js";
 import { createGeminiWebSearchProvider } from "./src/gemini-web-search-provider.js";
@@ -45,6 +48,8 @@ export default definePluginEntry({
   name: "Google Plugin",
   description: "Bundled Google plugin",
   register(api) {
+    registerGooglePlanNodeRelay(api);
+    registerGooglePlanChatPaste(api);
     api.registerGatewayMethod(
       "google.research.v1",
       async (options) => (await loadResearch()).handleGoogleResearch(api, options),
@@ -74,6 +79,7 @@ export default definePluginEntry({
       ...createGoogleMusicGenerationProviderMetadata(),
       generateMusic: async (req) => (await loadGoogleMusicGenerationProvider()).generateMusic(req),
     });
+    api.registerRealtimeTranscriptionProvider(buildGoogleRealtimeTranscriptionProvider);
     api.registerRealtimeVoiceProvider(createLazyGoogleRealtimeVoiceProvider());
     api.registerSpeechProvider(buildGoogleSpeechProvider());
     api.registerVideoGenerationProvider({

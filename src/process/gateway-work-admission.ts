@@ -32,7 +32,6 @@ export class GatewayDrainingError extends Error {
 
 const admissionLog = createSubsystemLogger("gateway/admission");
 
-/** This root awaits the same reload transaction; retain admission while excluding its wait. */
 export function runWithGatewayReloadWaitingRoot<T>(run: () => T): T {
   const current = currentRootWork.getStore();
   return current
@@ -66,7 +65,6 @@ type GatewayRootWorkAdmissionLease = {
 export type GatewayRootWorkAdmissionContinuationScope = {
   release: () => void;
   run: <T>(run: () => Promise<T>) => Promise<T>;
-  /** Synchronous producers transfer accepted work to its own drain before returning. */
   runSync: <T>(run: () => T) => T;
 };
 
@@ -75,11 +73,9 @@ export type GatewayRestartSignalAdmissionLease = {
 };
 
 const GATEWAY_ROOT_WORK_ORIGIN_MAX_CHARS = 80;
+const GATEWAY_SHUTDOWN_CLEANUP_ORIGIN = "shutdown-cleanup";
 
-function createGatewayRootWorkAdmission(
-  origin: string,
-  detachedWork = false,
-): GatewayRootWorkAdmissionLease {
+function allocateGatewayRootWork(origin: string): GatewayRootWorkAdmission {
   const normalizedOrigin = origin
     .trim()
     .replaceAll(/\s+/g, " ")
@@ -91,6 +87,14 @@ function createGatewayRootWorkAdmission(
     ...(subscriptionRootWork.getStore() ? { subscription: true as const } : {}),
   };
   GATEWAY_WORK_ADMISSION_STATE.activeRootWork.add(admission);
+  return admission;
+}
+
+function createGatewayRootWorkAdmission(
+  origin: string,
+  detachedWork = false,
+): GatewayRootWorkAdmissionLease {
+  const admission = allocateGatewayRootWork(origin);
   const release = createGatewayRootWorkRelease(admission);
   return {
     ownsRoot: true,
@@ -130,9 +134,39 @@ function notifyGatewayRootWorkRelease(
       admissionLog.warn(`root work release observer failed: ${String(error)}`);
     });
   }
+  notifyListeners(
+    [...GATEWAY_WORK_ADMISSION_STATE.rootWorkReleaseListeners],
+    undefined,
+    (error) => {
+      admissionLog.warn(`root work release listener failed: ${String(error)}`);
+    },
+  );
 }
 
-/** Observes the exact root's final release without extending its lifetime. */
+export async function waitForGatewayRootWorkIdle(params: {
+  signal?: AbortSignal;
+  onWaiting?: (count: number) => void;
+}): Promise<void> {
+  let count = getActiveGatewayRootWorkCount({ excludeCurrent: true });
+  if (count === 0 || params.signal?.aborted) {
+    return;
+  }
+  params.onWaiting?.(count);
+  while (count > 0 && !params.signal?.aborted) {
+    const released = createDeferredCore();
+    const unregister = registerListener(
+      GATEWAY_WORK_ADMISSION_STATE.rootWorkReleaseListeners,
+      released.resolve,
+    );
+    try {
+      await racePromiseWithAbortSignal(released.promise, params.signal).catch(() => undefined);
+    } finally {
+      unregister();
+    }
+    count = getActiveGatewayRootWorkCount({ excludeCurrent: true });
+  }
+}
+
 export function captureGatewayRootWorkReleaseObserver():
   | ((listener: (reason: "settled" | "reset") => void) => () => void)
   | null {
@@ -153,8 +187,6 @@ async function runWithDetachedAsyncWork<T>(
   admission: GatewayRootWorkAdmission,
   run: () => Promise<T>,
 ): Promise<T> {
-  // Timers can inherit a completed request's scope. Retain cleanup under this
-  // detached root without delaying its caller's existing result boundary.
   admission.references += 1;
   const releaseWork = createGatewayRootWorkRelease(admission);
   const result = createDeferredCore<T>();
@@ -186,7 +218,6 @@ function invalidateSuspendAdmission(): void {
   GATEWAY_WORK_ADMISSION_STATE.suspendPhase = "accepting";
   GATEWAY_WORK_ADMISSION_STATE.suspendGeneration += 1;
   resolveSuspendOpenWaiters();
-  // Restart drain supersedes suspension without reopening process admission.
   if (GATEWAY_WORK_ADMISSION_STATE.restartDrainReason === undefined) {
     admissionLog.info(
       `admission reopened: suspend phase ${GATEWAY_WORK_ADMISSION_STATE.suspendAttribution} exit=invalidated`,
@@ -201,7 +232,6 @@ function invalidateSuspendAdmission(): void {
   notifyGatewaySuspendAdmission();
 }
 
-/** Reopens a reversible restart-signal fence; one-way restart drain retains admission. */
 export function rollbackGatewayRestartSignalFence(): boolean {
   if (
     GATEWAY_WORK_ADMISSION_STATE.restartDrainReason !== undefined ||
@@ -228,21 +258,16 @@ function resolveSuspendOpenWaiters(): void {
   }
 }
 
-/** True while restart signal/drain or host suspension rejects new process work. */
 export function isGatewayWorkAdmissionClosed(): boolean {
   return isGatewayRestartDraining() || GATEWAY_WORK_ADMISSION_STATE.suspendPhase !== "accepting";
 }
 
-/** Existing admitted roots may finish spawning subordinate command/session work.
- * New async chains still see the global fence, preserving refuse-only suspension. */
 export function isGatewaySubordinateWorkAdmissionClosed(): boolean {
   if (isGatewayRestartDraining()) {
     return true;
   }
   const current = currentRootWork.getStore();
   if (current) {
-    // Reset/release retires inherited ALS descendants. They must explicitly
-    // re-enter admission instead of spawning untracked subordinate work.
     return current.released;
   }
   return GATEWAY_WORK_ADMISSION_STATE.suspendPhase !== "accepting";
@@ -259,9 +284,7 @@ export function onGatewaySuspendAdmissionChange(
 }
 
 function notifyGatewaySuspendAdmission(): void {
-  // Presentation observers must never interrupt admission, rollback, or reopening.
   const phase = getGatewaySuspendAdmissionPhase();
-  // Snapshot the listeners because observers can subscribe or unsubscribe while notified.
   const listeners = Array.from(GATEWAY_WORK_ADMISSION_STATE.suspendListeners);
   notifyListeners(listeners, phase, (error) => {
     admissionLog.warn(`suspension observer failed: ${String(error)}`);
@@ -275,7 +298,6 @@ export function isGatewayRestartDraining(): boolean {
   );
 }
 
-/** Resolves when one-way drain commits or the reversible signal fence clears. */
 export async function waitForGatewayRestartFenceSettlement(): Promise<void> {
   if (!GATEWAY_WORK_ADMISSION_STATE.restartSignalPending) {
     return;
@@ -290,7 +312,6 @@ export function getGatewayRestartDrainSignal(): AbortSignal {
   return GATEWAY_WORK_ADMISSION_STATE.restartDrainController.signal;
 }
 
-/** Grace has settled; release idle retention without revoking accepted cleanup work. */
 export function getGatewayShutdownCleanupSignal(): AbortSignal {
   return GATEWAY_WORK_ADMISSION_STATE.shutdownCleanupController.signal;
 }
@@ -312,18 +333,13 @@ export function isGatewayRestartDrainError(error: unknown): error is GatewayDrai
   }
 }
 
-/** Restart drain is one-way until the in-process restart resets runtime state. */
 export function markGatewayRestartDraining(reason: GatewayDrainReason = "restart"): void {
   if (GATEWAY_WORK_ADMISSION_STATE.restartDrainReason !== undefined) {
-    // An accepted stop can supersede a queued restart. Keep admission closed
-    // and the original abort receipt intact; only new refusals use the stop reason.
     if (reason.startsWith("stop (")) {
       GATEWAY_WORK_ADMISSION_STATE.restartDrainReason = reason;
     }
     return;
   }
-  // Drain supersedes the reversible signal fence; do not reopen before the
-  // one-way close, or waiters could briefly admit work into a dying process.
   GATEWAY_WORK_ADMISSION_STATE.restartSignalPending = false;
   GATEWAY_WORK_ADMISSION_STATE.restartSignalGeneration += 1;
   GATEWAY_WORK_ADMISSION_STATE.restartDrainReason = reason;
@@ -331,18 +347,10 @@ export function markGatewayRestartDraining(reason: GatewayDrainReason = "restart
   resolveSuspendOpenWaiters();
   admissionLog.info(`admission closed: ${reason}`);
   if (GATEWAY_WORK_ADMISSION_STATE.suspendPhase !== "accepting") {
-    // A restart supersedes a reversible suspension. The coordinator callback
-    // drops its timer/token without reopening the scheduler being shut down.
     invalidateSuspendAdmission();
   }
 }
 
-/**
- * Blocks suspension across signal emission until the run loop starts restart drain.
- * Returns null when another owner already holds the fence or one-way drain is active.
- * Callers must not invent a stand-in lease: a dead rollback handle is how the fence
- * can stay closed after the real owner is lost.
- */
 export function beginGatewayRestartSignalAdmission(): GatewayRestartSignalAdmissionLease | null {
   if (isGatewayRestartDraining()) {
     return null;
@@ -363,7 +371,6 @@ export function beginGatewayRestartSignalAdmission(): GatewayRestartSignalAdmiss
   };
 }
 
-/** Root RPC/timer admission. Nested work in the same async chain counts once. */
 export function tryBeginGatewayRootWorkAdmission(
   origin = "gateway",
 ): GatewayRootWorkAdmissionLease | null {
@@ -375,15 +382,9 @@ export function tryBeginGatewayRootWorkAdmission(
       run: async <T>(run: () => Promise<T>) => await run(),
     };
   }
-  // Existing request chains use the ALS path above; new roots stop for either
-  // restart drain or host suspension.
   return tryBeginGatewayIndependentRootWorkAdmission(origin);
 }
 
-/**
- * Tracks a host-selected restart-startup recovery handshake without reopening admission.
- * The caller still owns frame/auth validation; this lease grants no method authority.
- */
 export function tryBeginGatewayRestartStartupRootWorkAdmission(): GatewayRootWorkAdmissionLease | null {
   if (!isGatewayRestartDraining() || GATEWAY_WORK_ADMISSION_STATE.suspendPhase !== "accepting") {
     return null;
@@ -391,10 +392,6 @@ export function tryBeginGatewayRestartStartupRootWorkAdmission(): GatewayRootWor
   return createGatewayRootWorkAdmission("restart-startup");
 }
 
-/**
- * Admits only the exact predecessor-bound restart selected by the RPC router.
- * The held root preserves signal-to-drain ordering without reopening suspension.
- */
 export function tryBeginGatewayPreparedRestartRootWorkAdmission(): GatewayRootWorkAdmissionLease | null {
   if (
     isGatewayRestartDraining() ||
@@ -406,7 +403,6 @@ export function tryBeginGatewayPreparedRestartRootWorkAdmission(): GatewayRootWo
   return createGatewayRootWorkAdmission("restart-prepared");
 }
 
-/** Independent roots count separately even when launched by an admitted parent. */
 export function tryBeginGatewayIndependentRootWorkAdmission(
   origin = "independent",
   options: { detachedWork?: boolean } = {},
@@ -417,17 +413,31 @@ export function tryBeginGatewayIndependentRootWorkAdmission(
   return createGatewayRootWorkAdmission(origin, options.detachedWork === true);
 }
 
-async function waitForGatewayWorkAdmissionChange(signal?: AbortSignal): Promise<void> {
+export async function waitForGatewayWorkAdmissionChange(
+  signal?: AbortSignal,
+  settled?: AbortSignal,
+): Promise<void> {
   const wake = createDeferredCore();
-  GATEWAY_WORK_ADMISSION_STATE.suspendOpenWaiters.add(wake.resolve);
+  const notify = () => wake.resolve();
+  const waiters = GATEWAY_WORK_ADMISSION_STATE.suspendOpenWaiters;
+  if (
+    settled?.aborted ||
+    !isGatewayWorkAdmissionClosed() ||
+    GATEWAY_WORK_ADMISSION_STATE.restartDrainReason !== undefined
+  ) {
+    notify();
+  } else {
+    waiters.add(notify);
+    settled?.addEventListener("abort", notify, { once: true });
+  }
   try {
     await racePromiseWithAbortSignal(wake.promise, signal);
   } finally {
-    GATEWAY_WORK_ADMISSION_STATE.suspendOpenWaiters.delete(wake.resolve);
+    waiters.delete(notify);
+    settled?.removeEventListener("abort", notify);
   }
 }
 
-/** Waits through a prepared lease, then joins the root-work set atomically. */
 export async function beginGatewayRootWorkAdmissionWhenOpen(
   origin = "gateway",
   signal?: AbortSignal,
@@ -445,7 +455,6 @@ export async function beginGatewayRootWorkAdmissionWhenOpen(
   }
 }
 
-/** Keeps the caller's async-resource owner, including server shutdown cancellation. */
 export function runWithGatewayIndependentRootWorkAdmission<T>(
   run: () => Promise<T>,
   origin?: string,
@@ -454,7 +463,6 @@ export function runWithGatewayIndependentRootWorkAdmission<T>(
   return runWithGatewayNewRootWorkAdmission(run, origin, signal, false);
 }
 
-/** Delayed producers outlive their triggering request and own their async cleanup. */
 export function runWithGatewayDetachedWorkAdmission<T>(
   run: () => Promise<T>,
   origin?: string,
@@ -470,7 +478,6 @@ async function runWithGatewayNewRootWorkAdmission<T>(
   detachedWork: boolean,
 ): Promise<T> {
   while (true) {
-    // Cancellation retires admission only; an admitted operation still owns its full completion.
     signal?.throwIfAborted();
     if (GATEWAY_WORK_ADMISSION_STATE.restartDrainReason !== undefined) {
       throw new GatewayDrainingError();
@@ -489,18 +496,26 @@ async function runWithGatewayNewRootWorkAdmission<T>(
   }
 }
 
-/** Re-admits preserved work whose inherited root was retired before it could run. */
 export const runWithGatewayRootWorkReadmission = <T>(run: () => Promise<T>): Promise<T> =>
   currentRootWork.getStore()?.retiredByReset
     ? runWithGatewayIndependentRootWorkAdmission(run, "runtime:readmission")
     : run();
 
-/**
- * Detaches required follow-up from the current admitted transaction.
- * A live parent synchronously reserves a tracked root even after restart or
- * suspension closes admission. The detached root keeps its caller origin
- * because it can outlive the parent; otherwise the normal fence applies.
- */
+export function runWithGatewayShutdownCleanupAdmission<T>(
+  run: () => Promise<T>,
+  origin = GATEWAY_SHUTDOWN_CLEANUP_ORIGIN,
+): Promise<T> {
+  const admission = createGatewayRootWorkAdmission(origin);
+  return admission.run(run).finally(admission.release);
+}
+
+export function isInsideGatewayShutdownCleanupChain(): boolean {
+  const current = currentRootWork.getStore();
+  return (
+    current !== undefined && !current.released && current.origin === GATEWAY_SHUTDOWN_CLEANUP_ORIGIN
+  );
+}
+
 export function runWithGatewayIndependentRootWorkContinuation<T>(
   run: () => Promise<T>,
   origin = "independent",
@@ -508,13 +523,6 @@ export function runWithGatewayIndependentRootWorkContinuation<T>(
   return runWithGatewayRootWorkContinuation(run, origin, false);
 }
 
-/**
- * Detached continuations own their async lifetime: like the independent
- * continuation, a live parent synchronously reserves a tracked root even
- * across closed admission fences, but the callback runs inside a fresh
- * detached async work scope so deferred work survives the caller's scope
- * closing instead of inheriting it.
- */
 export function runWithGatewayDetachedWorkContinuation<T>(
   run: () => Promise<T>,
   origin = "independent",
@@ -549,7 +557,26 @@ function createGatewayRootWorkAdmissionContinuationScope(
   if (retainRoot) {
     current.references += 1;
   }
-  const releaseAdmission = retainRoot ? createGatewayRootWorkRelease(current) : undefined;
+  return wrapGatewayRootWork(
+    current,
+    retainRoot ? createGatewayRootWorkRelease(current) : undefined,
+  );
+}
+
+export function tryBeginGatewayIndependentRootWorkContinuationScope(
+  origin: string,
+): GatewayRootWorkAdmissionContinuationScope | null {
+  if (isGatewayWorkAdmissionClosed()) {
+    return null;
+  }
+  const root = allocateGatewayRootWork(origin);
+  return wrapGatewayRootWork(root, createGatewayRootWorkRelease(root));
+}
+
+function wrapGatewayRootWork(
+  current: GatewayRootWorkAdmission,
+  releaseAdmission?: () => void,
+): GatewayRootWorkAdmissionContinuationScope {
   let released = false;
   const enter = () => {
     if (released || current.released || !GATEWAY_WORK_ADMISSION_STATE.activeRootWork.has(current)) {
@@ -564,8 +591,6 @@ function createGatewayRootWorkAdmissionContinuationScope(
       releaseAdmission?.();
     },
     run: async <T>(run: () => Promise<T>) => {
-      // Completion owners can settle and release their retained handle inside
-      // this callback; keep the root live until that entire callback finishes.
       const releaseRun = enter();
       try {
         return await runWithAsyncStore(currentRootWork, current, run);
@@ -584,22 +609,18 @@ function createGatewayRootWorkAdmissionContinuationScope(
   };
 }
 
-/** Borrows exact root ownership without extending the creating request's lifetime. */
 export function captureGatewayRootWorkAdmissionContinuationScope(): GatewayRootWorkAdmissionContinuationScope | null {
   return createGatewayRootWorkAdmissionContinuationScope(false);
 }
 
-/** Retains exact root ownership for work that intentionally outlives its handler. */
 export function retainGatewayRootWorkAdmissionContinuationScope(): GatewayRootWorkAdmissionContinuationScope | null {
   return createGatewayRootWorkAdmissionContinuationScope(true);
 }
 
-/** Transfers an admitted request root to work that intentionally outlives its handler. */
 export function retainGatewayRootWorkAdmissionContinuation(): (() => void) | null {
   return retainGatewayRootWorkAdmissionContinuationScope()?.release ?? null;
 }
 
-/** Retains an existing root for started effects without admitting or parking unrooted work. */
 export async function runWithRetainedGatewayRootWork<T>(run: () => T | Promise<T>): Promise<T> {
   const release = retainGatewayRootWorkAdmissionContinuation();
   try {
@@ -609,20 +630,14 @@ export async function runWithRetainedGatewayRootWork<T>(run: () => T | Promise<T
   }
 }
 
-/**
- * Opens a long-lived subscription whose roots do not defer restart or suspension.
- * The caller must retire it on the restart drain signal; drain then waits for its close.
- */
 export function runAsGatewaySubscription<T>(run: () => T): T {
   return subscriptionRootWork.run(true, run);
 }
 
-/** Starts process-lifetime work without inheriting the request root that created it. */
 export function runOutsideGatewayRootWorkAdmission<T>(run: () => T): T {
   return currentRootWork.getStore() === undefined ? run() : currentRootWork.exit(run);
 }
 
-/** Atomically closes new suspension admission before synchronous inspection. */
 export function tryBeginGatewaySuspendAdmission(
   onInvalidated: () => void,
   attribution?: { owner: string; leaseId: string; caller: string; reason: string },
@@ -681,10 +696,7 @@ export function tryBeginGatewaySuspendAdmission(
   };
 }
 
-/** Clears restart/suspend admission during SIGUSR2 and isolated tests. */
 export function resetGatewayWorkAdmission(): void {
-  // SIGUSR2 can abandon old async chains before their finally blocks run.
-  // Retire their ALS records so surviving chains must re-enter admission.
   GATEWAY_WORK_ADMISSION_STATE.restartDrainController.abort(
     new GatewayDrainingError("gateway runtime reset"),
   );

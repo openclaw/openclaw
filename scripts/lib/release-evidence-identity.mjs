@@ -1,4 +1,3 @@
-// Producer and verifier identities are independent of release result projection.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -90,9 +89,31 @@ export function normalizeWorkflowPathRef(ref) {
   return `refs/heads/${ref}`;
 }
 
-// This projects an eligible retained producer context. Only the strict FRV
-// verifier authenticates both admissions and the unchanged artifact descriptors.
+export function releaseEvidenceProducerTuple(manifest) {
+  return manifest.recovery?.producer ?? manifest;
+}
+
 export function retainedPublicationArtifactSource(manifest) {
+  const selected = manifest?.publicationArtifactSource;
+  if (selected !== undefined) {
+    const current = manifest.sourceAdmission;
+    const selector = JSON.parse(current?.coverage?.publication_artifact_source_json ?? "null");
+    if (
+      !selector ||
+      String(selected.runId) !== selector.runId ||
+      selected.candidateSha !== manifest.targetSha ||
+      current?.candidateSha !== manifest.targetSha ||
+      String(current?.runId) !== String(manifest.runId ?? manifest.parentRunId) ||
+      current?.workflow?.sha !== manifest.workflowSha ||
+      !current?.qualificationAdmission ||
+      !selected.qualificationAdmission ||
+      !/^[a-f0-9]{40}$/u.test(selected.workflow?.sha ?? "")
+    ) {
+      throw new Error("Selected publication artifact source differs from its immutable admission");
+    }
+    return selected;
+  }
+
   const recovery = manifest?.receiptRecovery;
   if (
     recovery?.schema === "openclaw.full-release-receipt-recovery/v1" &&
@@ -105,8 +126,6 @@ export function retainedPublicationArtifactSource(manifest) {
       runId: recovery.originalParent.runId,
       candidateSha: manifest.targetSha,
       workflow: {
-        // A reused normal-CI child can retain a different transport. The npm
-        // artifact owner records the original qualification transport itself.
         ref: manifest.publicationArtifacts?.npmPreflight?.producer?.workflowRef?.split("@")[1],
         sha: recovery.candidateBinding.request.toolingSha,
       },
@@ -167,9 +186,6 @@ export function resolveVerifierIdentity(
         "git",
         ["-C", repositoryRoot, "show", `${normalizedSourceSha}:${RELEASE_EVIDENCE_SCRIPT}`],
         {
-          // Evidence verification must stay local-deterministic: in a partial
-          // clone a missing blob would otherwise trigger a promisor network
-          // fetch (hang/minutes) inside this security check.
           env: { ...process.env, GIT_NO_LAZY_FETCH: "1" },
           maxBuffer: 16 * 1024 * 1024,
           stdio: ["ignore", "pipe", "pipe"],

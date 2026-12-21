@@ -37,8 +37,12 @@ import { resolveThinkingProfile, resolveZaiReasoningEffort } from "./provider-po
 import { buildZaiVideoGenerationProvider } from "./video-generation-provider.js";
 
 const PROVIDER_ID = "zai";
+const PROVIDER_ALIASES = Object.entries(manifest.modelCatalog.aliases)
+  .filter(([, target]) => target.provider === PROVIDER_ID)
+  .map(([alias]) => alias);
 const GLM5_TEMPLATE_MODEL_ID = "glm-4.7";
 const PROFILE_ID = "zai:default";
+
 function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext) {
   const streamFn = createToolStreamWrapper(ctx.streamFn, ctx.extraParams?.tool_stream !== false);
   const preserveThinking =
@@ -72,14 +76,49 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext) {
   });
 }
 
+type SimpleReasoningLevel = NonNullable<NonNullable<Parameters<StreamFn>[2]>["reasoning"]>;
+
+function readRowDefaultReasoning(compat: unknown): SimpleReasoningLevel | undefined {
+  if (typeof compat !== "object" || compat === null || !("defaultThinkingLevel" in compat)) {
+    return undefined;
+  }
+  switch (compat.defaultThinkingLevel) {
+    case "off":
+    case "minimal":
+    case "low":
+    case "medium":
+    case "high":
+    case "xhigh":
+    case "max":
+      return compat.defaultThinkingLevel;
+    default:
+      return undefined;
+  }
+}
+
 function wrapZaiSimpleCompletionStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
-  // Direct completion wrappers are prepared once and reused across requests.
   return (model, context, options) => {
+    const selectedReasoning =
+      options?.reasoning ?? ctx.thinkingLevel ?? readRowDefaultReasoning(model.compat);
     const thinkingLevel =
-      options?.reasoning ??
-      ctx.thinkingLevel ??
+      selectedReasoning ??
       resolveThinkingProfile({ provider: ctx.provider, modelId: model.id }).defaultLevel;
-    return wrapZaiStreamFn({ ...ctx, modelId: model.id, thinkingLevel })(model, context, options);
+    // The direct transport treats missing reasoning as disabled. A binary on default needs
+    // the same option as explicit on. Scalar levels are encoded by the wrapper instead.
+    const forwarded =
+      selectedReasoning ??
+      (thinkingLevel === "low" && !resolveZaiReasoningEffort(model.id, thinkingLevel)
+        ? thinkingLevel
+        : undefined);
+    const nextOptions =
+      options?.reasoning === undefined && forwarded && forwarded !== "adaptive"
+        ? { ...options, reasoning: forwarded }
+        : options;
+    return wrapZaiStreamFn({ ...ctx, modelId: model.id, thinkingLevel })(
+      model,
+      context,
+      nextOptions,
+    );
   };
 }
 
@@ -218,14 +257,14 @@ export default defineSingleProviderPluginEntry({
   manifest,
   provider: {
     label: "Z.AI",
-    aliases: ["z-ai", "z.ai"],
+    aliases: PROVIDER_ALIASES,
     docsPath: "/providers/models",
     envVars: ["ZAI_API_KEY", "Z_AI_API_KEY"],
     auth: [],
     extraAuth: manifest.providerAuthChoices.map(buildZaiApiKeyMethod),
     catalog: { allowExplicitBaseUrl: true, liveModelDiscovery: true, discoveryMode: "strict" },
-    resolveDynamicModel: (ctx) => {
-      const model = resolveFamilyForwardCompatModel({
+    resolveDynamicModel: (ctx) =>
+      resolveFamilyForwardCompatModel({
         providerId: PROVIDER_ID,
         ctx,
         cases: [
@@ -236,7 +275,6 @@ export default defineSingleProviderPluginEntry({
               const def = buildZaiModelDefinition({ id: modelId });
               return {
                 name: def.name,
-                // Native models must never fall through to the OpenAI SDK's default host.
                 baseUrl: ctx.providerConfig?.baseUrl ?? template?.baseUrl ?? resolveZaiBaseUrl(),
                 api: "openai-completions",
                 provider: PROVIDER_ID,
@@ -251,21 +289,25 @@ export default defineSingleProviderPluginEntry({
         ],
         preserveExisting: true,
         synthesize: true,
-      });
-      // A retained general-API row cannot lend native Coding Plan route support.
-      // Keep its metadata, but bind the fallback to the connection selected during setup.
-      const baseUrl = ctx.providerConfig?.baseUrl;
-      return model && baseUrl && model.baseUrl !== baseUrl ? { ...model, baseUrl } : model;
+      }),
+    matchesPrimaryResponseContextOverflow: (code) => code === "1261",
+    matchesContextOverflowError: ({ code, status, errorMessage, provider }) => {
+      const route = normalizeLowercaseStringOrEmpty(provider);
+      return (
+        (code === "1261" &&
+          (route === PROVIDER_ID || PROVIDER_ALIASES.includes(route)) &&
+          (status === undefined || status === 400)) ||
+        /\b(?:tokens? in request more than max tokens? allowed|prompt exceeds max(?:imum)? length)\b/i.test(
+          errorMessage,
+        )
+      );
     },
-    matchesContextOverflowError: ({ errorMessage }) =>
-      /\b(?:tokens? in request more than max tokens? allowed|prompt exceeds max(?:imum)? length)\b/i.test(
-        errorMessage,
-      ),
     ...buildProviderReplayFamilyHooks({
       family: "openai-compatible",
       dropReasoningFromHistory: false,
     }),
     prepareExtraParams: (ctx) => defaultToolStreamExtraParams(ctx.extraParams),
+    resolveRequestOutputTokens: (_model, _options, transportLimit) => transportLimit,
     wrapStreamFn: wrapZaiStreamFn,
     wrapSimpleCompletionStreamFn: wrapZaiSimpleCompletionStreamFn,
     resolveThinkingProfile,

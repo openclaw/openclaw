@@ -52,6 +52,28 @@ Keep source compact: `widget_code` is limited to 262,144 characters, pinned HTML
 to 256 KiB after wrapping, and Discord source to 48 KiB. Aggregate large datasets
 and load a suitable library instead of embedding its distribution in the call.
 
+## Verify and deliver
+
+Fix reported inline-script syntax errors and call the tool again. Script errors
+thrown after an inline widget renders in the Control UI are reported back to this
+session. Agent browser tools normally run a separate profile without the viewer's
+Control UI session, so opening the chat there reaches sign-in, not the widget; do
+not use them to inspect inline widgets. When a browser or device tool can load the
+rendered surface itself, verify libraries and fonts loaded, important controls
+work, and content fits the intended width and theme. For live dashboards, exercise
+the data read in the actual pinned frame.
+Strict embed mode disables scripts. Report any concrete visual or platform
+verification gap; successful hosting alone proves neither rendering nor data access.
+
+Follow `result.presentation` when present. A `status: "pinned"` result means the
+widget is on the session dashboard. Use the available dashboard tool to focus its
+tab in the current session. Do not navigate to widget hosting URLs in the Browser
+panel as a substitute for presentation.
+
+Keep the final prose focused on the useful conclusion or remaining limitation,
+without repeating the entire visual. Do not promise PNG exports preserve externally
+loaded styles or fonts without checking the exported image.
+
 ## Libraries and fonts
 
 Scripts, ES modules, stylesheets, and fonts can load from these HTTPS origins:
@@ -64,9 +86,7 @@ Scripts, ES modules, stylesheets, and fonts can load from these HTTPS origins:
 - `https://fonts.gstatic.com`
 - `https://fonts.bunny.net`
 
-Use version-pinned library URLs. For example, load D3 with
-`<script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js" crossorigin="anonymous"></script>`
-before the inline script that uses `d3`. Use a module script for ESM imports.
+Pin versions, load dependencies before use and use module scripts for ESM.
 Transitive imports, font files, and redirects must also stay on allowed origins.
 No library, icon set, or font is preloaded. Choose native SVG/CSS for simple
 visuals; load a library when its scales, layout, or interaction justify it.
@@ -82,10 +102,8 @@ visuals. Use dashboard capabilities for refreshable data, as described below.
 
 ## Composition and theme
 
-For code explanations, emphasize the relationship being discussed: aligned lanes
-for concurrent work, labeled edges for ownership and data flow, or shared scales
-for performance comparisons. Keep source details that support the conclusion;
-avoid decorative metrics or diagrams of unrelated modules.
+Show concurrency with aligned lanes, ownership and data flow with labeled
+edges, and performance with shared scales. Omit unrelated details.
 
 For dashboards, make each widget useful on its own and keep related measures
 comparable. Show data freshness, units, loading, empty, and error states where
@@ -139,25 +157,3 @@ Use normal dashboard links with `target="_blank" rel="noopener noreferrer"`.
 `window.open` and nested external iframes do not work. For Control UI links,
 read `openclaw.host.controlUiBaseUrl` at click time; it is null before dashboard
 initialization and outside that host.
-
-## Verify and deliver
-
-Fix reported inline-script syntax errors and call the tool again. Script errors
-thrown after an inline widget renders in the Control UI are reported back to this
-session. Agent browser tools normally run a separate profile without the viewer's
-Control UI session, so opening the chat there reaches sign-in, not the widget; do
-not use them to inspect inline widgets. When a browser or device tool can load the
-rendered surface itself, verify libraries and fonts loaded, important controls
-work, and content fits the intended width and theme. For live dashboards, exercise
-the data read in the actual pinned frame.
-Strict embed mode disables scripts. Report any concrete visual or platform
-verification gap; successful hosting alone proves neither rendering nor data access.
-
-Follow `result.presentation` when present. A `status: "pinned"` result means the
-widget is on the session dashboard. Use the available dashboard tool to focus its
-tab in the current session. Do not navigate to widget hosting URLs in the Browser
-panel as a substitute for presentation.
-
-Keep the final prose focused on the useful conclusion or remaining limitation,
-without repeating the entire visual. Do not promise PNG exports preserve externally
-loaded styles or fonts without checking the exported image.

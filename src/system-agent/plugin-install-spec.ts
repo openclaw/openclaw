@@ -1,5 +1,5 @@
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
-import { parseGitPluginSpec } from "../plugins/git-install.js";
+import { parseGitPluginSpec } from "../plugins/git-source-spec.js";
 import {
   pluginInstallRequiresLocalHost,
   resolvePluginInstallSourcePlan,
@@ -26,7 +26,6 @@ export function validateSystemAgentPluginInstallSpec(spec: string): string | nul
   return null;
 }
 
-/** Keep operational credentials private while preserving the reviewed Git host/ref. */
 export function redactSystemAgentPluginInstallSpec(spec: string): string {
   const git = parseGitPluginSpec(spec);
   if (!git) {

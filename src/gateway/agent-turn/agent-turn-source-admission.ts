@@ -2,8 +2,10 @@ import { createOperationalRunInstanceRef } from "../../agents/admitted-run-conte
 import { captureRequesterCronAuthorityAdmissionAssertion } from "../../agents/subagents/requester-cron-authority.js";
 import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
 import { resolveAgentIdFromSessionKey } from "../../config/sessions.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
+import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { isSubagentCoordinationInputProvenance } from "../../sessions/input-provenance.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import {
@@ -11,13 +13,12 @@ import {
   type SessionControllerInput,
 } from "../../sessions/session-controller.mailbox.js";
 import { recordGatewaySessionRunFailure } from "../../sessions/session-run-error.js";
-import { AGENT_SESSION_RESET_COMMAND_RE } from "../agent-command-policy.js";
+import { matchAgentSessionResetCommand } from "../agent-command-policy.js";
 import { registerChatAbortController } from "../chat-abort.js";
 import { authorizeGatewaySessionCreation } from "../operator-role-policy.js";
 import { retainGatewayOperatorRun } from "../operator-run-cancellation.js";
 import { resolveAuthenticatedPersonalGatewayProfileId } from "../server-methods/gateway-personal-caller.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
-import { readSessionSendDeliveryAdmission } from "../session-send-delivery.js";
 import { resolveSessionMutationAuthorizationAsync } from "../session-sharing-authorization-async.js";
 import { authorizeResolvedSessionMutationAsync } from "../session-sharing.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
@@ -36,48 +37,64 @@ export function captureAgentTurnRequesterAuthority(params: PrepareAgentRunDispat
   return assertCurrent;
 }
 
-/** Authorize a principal to create or mutate the canonical session an agent turn targets. */
 export async function authorizeAgentTurnSession({
   cfg,
   principal,
   agentId,
   sessionKey,
+  entry,
 }: {
   cfg: OpenClawConfig;
   principal: AgentTurnPrincipal | null;
   agentId: string;
   sessionKey: string;
+  entry?: SessionEntry;
 }) {
+  if (
+    entry?.delegatedOperatorSource ||
+    principal?.internal?.operatorRunAuthority?.participationCeiling
+  ) {
+    const scope = getPluginRuntimeGatewayRequestScope();
+    const context = scope?.resolveGatewayContext?.() ?? scope?.context;
+    if (!context) {
+      throw new Error("Participant source Gateway is unavailable.");
+    }
+    const access = await resolveSessionMutationAuthorizationAsync({
+      context,
+      client: principal,
+      method: "agent",
+      requestParams: { sessionKey, agentId },
+    });
+    try {
+      access.authorization?.assertCurrent();
+      return access.error ?? undefined;
+    } finally {
+      access.authorization?.release?.();
+    }
+  }
   return (
     authorizeGatewaySessionCreation({ cfg, client: principal, agentId }) ??
     (await authorizeResolvedSessionMutationAsync({ cfg, client: principal, sessionKey, agentId }))
   );
 }
 
-/** Transfer live session sharing into the retained caller, releasing any failed handoff. */
 export async function retainAgentTurnOperatorRun({
   assertInputCurrent,
-  cfg,
-  sessionEntry,
   resolvedSessionKey,
   activeSessionAgentId,
   getAdmittedSessionId,
   lifecycleStorePath,
   privateCompletion,
-  inputProvenance,
   ...operator
 }: Parameters<typeof retainGatewayOperatorRun>[0] &
   Pick<
     PrepareAgentRunDispatchParams,
     | "context"
-    | "cfg"
-    | "sessionEntry"
     | "resolvedSessionKey"
     | "activeSessionAgentId"
     | "getAdmittedSessionId"
     | "lifecycleStorePath"
     | "privateCompletion"
-    | "inputProvenance"
   > & { assertInputCurrent: () => void }) {
   let invocationAuthority: Parameters<typeof retainGatewayOperatorRun>[0]["invocationAuthority"];
   if (
@@ -118,6 +135,7 @@ export async function retainAgentTurnOperatorRun({
     } else {
       invocationAuthority = {
         assertCurrent: authorization.assertAdmittedInputCurrent ?? authorization.assertCurrent,
+        assertFenceCurrent: authorization.assertAdmittedInputCurrent,
         release: authorization.release,
       };
     }
@@ -125,36 +143,15 @@ export async function retainAgentTurnOperatorRun({
   let retained: Awaited<ReturnType<typeof retainGatewayOperatorRun>> | undefined;
   try {
     assertInputCurrent();
-    // A returned result starts another turn; only host-held receipts identify peer returns.
-    const returnedResult =
-      privateCompletion ||
-      (inputProvenance?.kind === "inter_session" &&
-        readSessionSendDeliveryAdmission({
-          runId: operator.runId,
-          sessionKey: resolvedSessionKey,
-          sessionId: getAdmittedSessionId(),
-          agentId: activeSessionAgentId,
-        })?.delivery.returnedResult);
     try {
       retained = await retainGatewayOperatorRun({
         ...operator,
         agentId: activeSessionAgentId,
         invocationAuthority,
-        abortSession:
-          operator.abortSession ??
-          (resolvedSessionKey
-            ? {
-                cfg,
-                storePath: lifecycleStorePath,
-                entry: sessionEntry,
-                canonicalKey: resolvedSessionKey,
-                agentId: activeSessionAgentId,
-              }
-            : undefined),
       });
     } catch (error) {
       if (
-        returnedResult &&
+        privateCompletion &&
         resolvedSessionKey &&
         lifecycleStorePath &&
         !isOperatorAuthorityUnavailable(error)
@@ -199,7 +196,6 @@ type AgentTurnRunAbortSource = {
   controllerInput?: SessionControllerInput;
 };
 
-/** Register the turn's abortable source on its physical session target and announce its owner. */
 export function registerAgentTurnRunAbort(
   source: AgentTurnRunAbortSource & {
     onRegistered: (registration: ReturnType<typeof registerChatAbortController>) => void;
@@ -254,7 +250,6 @@ export function registerAgentTurnRunAbort(
   }
 }
 
-/** Bind preparation custody to the authorized physical target before attachment work yields. */
 export async function registerAgentTurnSourceAdmission({
   sessionKey,
   agentId: targetAgentId,
@@ -268,8 +263,10 @@ export async function registerAgentTurnSourceAdmission({
   assertRequestCurrent: () => void;
   onRegistered: (registration: ReturnType<typeof registerChatAbortController>) => void;
 }) {
-  // Reset mutation selects the successor incarnation before its turn is reserved.
-  if (!sessionKey || AGENT_SESSION_RESET_COMMAND_RE.test(source.preflight.request.message ?? "")) {
+  if (
+    !sessionKey ||
+    matchAgentSessionResetCommand(source.preflight.request.message ?? "", principal)
+  ) {
     return undefined;
   }
   const loaded = await loadGatewaySessionEntryReadOnlyInWorker({
@@ -285,6 +282,7 @@ export async function registerAgentTurnSourceAdmission({
     principal,
     sessionKey: loaded.canonicalKey,
     agentId: sourceAgentId,
+    entry: loaded.entry,
   });
   if (authorizationError) {
     source.io.emitAcceptance([false, undefined, authorizationError]);

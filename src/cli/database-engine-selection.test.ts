@@ -45,6 +45,7 @@ const recoveryOwnerCommands = commands(
   "|onboard --reset|onboard --reset --reset-scope config --agent-name main",
   "onboard --reset --non-interactive --accept-risk|setup --wizard --reset",
   "setup --wizard --reset --reset-scope config|agent --agent main --message hello",
+  "tui|tui --url ws://127.0.0.1:18789 --token tok",
   "gateway restart|daemon restart|node restart|gateway stop --force|daemon stop --force",
   "gateway uninstall|daemon uninstall|node stop|node uninstall|node status",
   "cron status|automations list|devices list|nodes status|nodes camera snap|secrets reload",
@@ -56,37 +57,40 @@ const recoveryOwnerCommands = commands(
 );
 
 describe("one-shot CLI engine selection", () => {
-  it.each([["models", "list"], ["onboard"], ["setup", "--wizard"], ["crestodian"]])(
-    "selects the config-directed target for %j without opening a database",
-    async (...args) => {
-      await withState(
-        async (state) => {
-          const target = state.path("selected.json");
-          await fs.writeFile(target, JSON.stringify({ database, plugins: { enabled: false } }));
-          await state.writeConfig({
-            env: { vars: { OPENCLAW_CONFIG_PATH: target } },
-            plugins: { enabled: false },
-          });
-          delete process.env.OPENCLAW_CONFIG_PATH;
-          await prepare(...args);
-          expect(process.env.OPENCLAW_CONFIG_PATH).toBe(target);
-          expect(getDatabaseEngineSelection()).toMatchObject({
-            effectiveEngines: { state: "postgres", agent: "postgres" },
-            postgres: {
-              connection: "postgresql://127.0.0.1:1/test",
-              schemaPrefix: "cli_selection",
-            },
-          });
-          await expect(
-            fs.access(state.statePath("state", "openclaw.sqlite")),
-          ).rejects.toMatchObject({
-            code: "ENOENT",
-          });
-        },
-        { OPENCLAW_TEST_CLI_DSN: "postgresql://127.0.0.1:1/test" },
-      );
-    },
-  );
+  it.each([
+    ["models", "list"],
+    ["onboard"],
+    ["setup", "--wizard"],
+    ["crestodian"],
+    ["tui", "--local"],
+    ["chat"],
+    ["terminal"],
+  ])("selects the config-directed target for %j without opening a database", async (...args) => {
+    await withState(
+      async (state) => {
+        const target = state.path("selected.json");
+        await fs.writeFile(target, JSON.stringify({ database, plugins: { enabled: false } }));
+        await state.writeConfig({
+          env: { vars: { OPENCLAW_CONFIG_PATH: target } },
+          plugins: { enabled: false },
+        });
+        delete process.env.OPENCLAW_CONFIG_PATH;
+        await prepare(...args);
+        expect(process.env.OPENCLAW_CONFIG_PATH).toBe(target);
+        expect(getDatabaseEngineSelection()).toMatchObject({
+          effectiveEngines: { state: "postgres", agent: "postgres" },
+          postgres: {
+            connection: "postgresql://127.0.0.1:1/test",
+            schemaPrefix: "cli_selection",
+          },
+        });
+        await expect(fs.access(state.statePath("state", "openclaw.sqlite"))).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+      },
+      { OPENCLAW_TEST_CLI_DSN: "postgresql://127.0.0.1:1/test" },
+    );
+  });
 
   it.each<[string, string[]?, string?, string?]>([
     ["root"],
@@ -132,6 +136,7 @@ describe("one-shot CLI engine selection", () => {
         "config patch --stdin|config unset database|gateway run|gateway --dev --reset",
         "doctor --session-sqlite inspect --session-sqlite-store /selected/store",
         "doctor --post-upgrade|doctor --client-credentials --repair --non-interactive",
+        "doctor --client-credentials=macos-identity --repair --non-interactive",
         "update admit --context /selected/context|update migrate|update restore|update finish",
         "update recover|update adopt-immutable|update --channel -- cleanup",
       ),
@@ -205,6 +210,40 @@ describe("one-shot CLI engine selection", () => {
     },
   );
 
+  it.each([
+    { args: ["--non-interactive"], offersFix: true },
+    { args: ["--fix", "--non-interactive"], offersFix: false },
+  ])("tells Doctor $args how to leave an unparseable config", async ({ args, offersFix }) => {
+    await withState(async (state) => {
+      const raw = '{\n  "gateway": { "port": 18789 }\n';
+      await fs.writeFile(state.configPath, raw);
+      const writes: string[] = [];
+      vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+        writes.push(String(chunk));
+        return true;
+      });
+      try {
+        expect(
+          await withEnvAsync({ TMPDIR: state.root, TMP: state.root, TEMP: state.root }, () =>
+            prepare("doctor", ...args),
+          ),
+        ).toBe(true);
+      } finally {
+        process.exitCode = undefined;
+      }
+      const output = writes
+        .join("")
+        .replaceAll(/[│◇├└┌╮╯─]/gu, " ")
+        .replaceAll(/\s+/gu, " ");
+      expect(output.includes("doctor --fix")).toBe(offersFix);
+      if (!offersFix) {
+        expect(output).toContain("Doctor cannot repair this file automatically");
+        expect(output).toContain("openclaw onboard");
+      }
+      expect(await fs.readFile(state.configPath, "utf8")).toBe(raw);
+    });
+  });
+
   it("keeps updater-owned Doctor selection with its result receipt", async () => {
     await withState(
       async (state) => {
@@ -237,7 +276,6 @@ describe("one-shot CLI engine selection", () => {
       const sqliteOpen = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase");
       const postgresOpen = vi.spyOn(databaseEngineAdapters.postgres, "openConnection");
       expect(
-        // Handoff lock journals are temp-scoped; do not borrow another test's ledger.
         await withEnvAsync({ TMPDIR: state.root, TMP: state.root, TEMP: state.root }, () =>
           prepare("doctor", "--fix", "--non-interactive"),
         ),

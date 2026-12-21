@@ -4,7 +4,6 @@ import type { reconcileAbandonedUpdateRunsAsync } from "./update-run-reconciliat
 import { readUpdateRunReconciliationCandidates } from "./update-run-reconciliation.read.js";
 import { reconcileUpdateRunCandidatesInWorker } from "./update-run-reconciliation.worker.js";
 
-/** Native-kernel policy coverage shares the fixture clock and PID observations; worker transport is tested separately. */
 export function reconcileUpdateRunsInNativeKernelForTest(
   input: Parameters<typeof reconcileAbandonedUpdateRunsAsync>[0] = {},
   options: Parameters<typeof reconcileAbandonedUpdateRunsAsync>[1] = {},

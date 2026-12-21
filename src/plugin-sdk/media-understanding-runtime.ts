@@ -14,7 +14,6 @@ const loadAudioPreflightRuntime = createLazyRuntimeModule(
   () => import("../media-understanding/audio-preflight.js"),
 );
 
-/** Creates shared preflight transcription and deferred-echo behavior for a channel. */
 export function createChannelPreflightAudio<TAudio>(params: {
   channel: string;
   isAudio: (value: TAudio) => boolean;
@@ -48,7 +47,6 @@ export function createChannelPreflightAudio<TAudio>(params: {
   };
 
   const format = (transcript: string, formatTemplate: string): string => {
-    // Function replacement preserves literal `$` sequences in provider output.
     return formatTemplate.replace("{transcript}", () => transcript);
   };
 
@@ -111,7 +109,10 @@ export function createChannelPreflightAudio<TAudio>(params: {
   };
 }
 
+export type { RunMediaUnderstandingFileResult } from "../../packages/media-understanding-common/src/types.js";
+
 export {
+  createAudioInputBudgetReader,
   describeImageFile,
   describeImageFileWithModel,
   describeVideoFile,
@@ -120,5 +121,4 @@ export {
   transcribeAudioFile,
   type ExtractStructuredWithModelParams,
   type RunMediaUnderstandingFileParams,
-  type RunMediaUnderstandingFileResult,
 } from "../media-understanding/runtime.js";

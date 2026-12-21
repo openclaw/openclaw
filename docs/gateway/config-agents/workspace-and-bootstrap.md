@@ -26,16 +26,15 @@ An explicit `agents.defaults.workspace` value takes precedence over `OPENCLAW_WO
 Optional octal string: `"0600"`, `"0620"`, `"0640"`, or `"0660"`. Per-agent override:
 `agents.entries.<agentId>.workspaceFileMode`.
 
-Controls newly created memory-core `DREAMS.md`, `MEMORY.md`, and
-`memory/dreaming/` reports. Existing file modes are preserved. Unset means exact
-mode `0600`; an explicit value is restricted by the writing host's umask
-(`"0660"` with umask `022` becomes `0640`), including remote execution hosts.
-Daily memory, the `memory/.dreams/` session corpus, credentials, configuration,
-logs, and other state remain private.
+The bundled Dreaming writer is removed after stable `2026.12.15` and beta
+`2026.12.18-beta.1`. Those versions and earlier releases still include it. After
+the removal, this setting is retained for compatibility. See
+[Dreaming release applicability and guides](/concepts/memory#existing-dreaming-data).
 
-Operators must provision directory traversal and default ACLs separately; this
-option does not repair directory access. See [Sharing generated memory
-files](/concepts/agent-workspace#sharing-generated-memory-files).
+Plugins can still read this setting and the per-agent override. After the removal,
+bundled memory ignores both. New files under `memory/session-backfill/` are private (`0600`), even if
+this setting is `"0660"`. Doctor reports the change without removing the setting
+or changing permissions on existing files.
 
 ## `agents.defaults.cwd`
 
@@ -98,6 +97,8 @@ Optional default skill allowlist for agents that do not set
 
 Disables automatic creation of workspace bootstrap files (`AGENTS.md`, `SOUL.md`, `IDENTITY.md`, `USER.md`, `BOOTSTRAP.md`), not injection of existing files. For the embedded runtime, use `contextInjection: "never"` to disable injection, unless overridden per agent.
 
+One-shot runs (`openclaw agent --local` and `openclaw agent exec`) do not create these files in the agent workspace, even when this setting is off, because the bootstrap conversation needs a later turn. The first Gateway or chat run creates them. A sandbox with `workspaceAccess: "none"` still seeds its own private copy unless `skipBootstrap` is set.
+
 ```json5
 {
   agents: { defaults: { skipBootstrap: true } },
@@ -123,7 +124,7 @@ Skips creation of selected optional workspace files while still writing required
 Controls workspace bootstrap-file injection in the embedded runtime. Default: `"always"`. These modes do not control CLI-backed prompt preparation or prevent an agent from reading files with tools.
 
 - `"always"`: use normal workspace bootstrap injection, subject to the run's context mode and file filters.
-- `"continuation-skip"`: eligible continuation turns after a successful turn that delivered workspace context skip bootstrap re-injection, including workspaces whose setup is already complete. Failed, aborted, lightweight, cron, and heartbeat turns do not record completion; unreadable files are retried on the next turn. Pending full-bootstrap setup and post-compaction retries still use normal context resolution.
+- `"continuation-skip"`: after a successful turn delivers workspace context, eligible continuation turns trust that completion record. They skip re-checking workspace setup against the files' contents and do not record completion again. Failed, aborted, lightweight, cron, and heartbeat turns do not record completion; unreadable files are retried on the next turn. Pending full-bootstrap setup and post-compaction retries still use normal context resolution. Unchanged files keep the same bytes and the cached prefix. An edited, added, or deleted file takes effect on the next turn as a prompt update in history, while the pinned system prompt stays unchanged (see [prompt caching](/reference/prompt-caching)).
 - `"never"`: disable workspace bootstrap and context-file injection on every turn, including heartbeat and compaction-recovery turns. Use this for embedded agents with specialized bootstrap-free workflows.
 
 ```json5
@@ -162,6 +163,25 @@ Max total characters injected across all workspace bootstrap files. Default: `60
 
 Per-agent override: `agents.entries.*.bootstrapTotalMaxChars`. Omitted values
 inherit `agents.defaults.bootstrapTotalMaxChars`.
+
+## `agents.entries.*.sharedUserDir`
+
+Directory holding a `USER.md` that several agents share. When set, the agent
+loads that file in place of its workspace `USER.md`. Agents without it keep
+their workspace file. The workspace path guard is unchanged: the directory is
+read only for bootstrap and is not exposed to workspace file tools. See
+[One USER.md for several agents](/concepts/user-model#one-user-md-for-several-agents).
+
+```json5
+{
+  agents: {
+    entries: {
+      work: { sharedUserDir: "~/openclaw-user" },
+      home: { sharedUserDir: "~/openclaw-user" },
+    },
+  },
+}
+```
 
 ## Per-agent bootstrap profile overrides
 
@@ -251,7 +271,6 @@ Shared defaults for bounded runtime context surfaces.
     defaults: {
       contextLimits: {
         memoryGetMaxChars: 12000,
-        postCompactionMaxChars: 1800,
       },
     },
   },
@@ -264,8 +283,6 @@ Shared defaults for bounded runtime context surfaces.
   then applies `memoryGetMaxChars`.
 - Live tool results use a model-context auto cap: `16000` chars below 100K
   tokens, `32000` chars at 100K+ tokens, and `64000` chars at 200K+ tokens.
-- `postCompactionMaxChars`: AGENTS.md excerpt cap used during post-compaction
-  refresh injection.
 
 ### `agents.entries.*.contextLimits`
 

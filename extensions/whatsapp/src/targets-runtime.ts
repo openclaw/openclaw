@@ -71,11 +71,6 @@ export function toWhatsappJid(number: string): string {
   return `${digits}@s.whatsapp.net`;
 }
 
-// LID-aware outbound JID resolver. When a forward mapping file
-// `lid-mapping-{phone-digits}.json` is present in any candidate dir, prefer
-// the `{lid}@lid` JID over `{phone-digits}@s.whatsapp.net`. This avoids the
-// ghost-chat failure mode where messages route to a sender-only thread that
-// never reaches recipients whose contact is internally LID-based (#67378).
 export function toWhatsappJidWithLid(number: string, opts?: JidToE164Options): string {
   const stripped = number.replace(/^whatsapp:/i, "").trim();
   if (stripped.includes("@")) {
@@ -209,9 +204,7 @@ function readLidMapping(
       if (normalized !== null) {
         return normalized;
       }
-    } catch {
-      // next location
-    }
+    } catch {}
   }
   return null;
 }
@@ -285,8 +278,6 @@ export function markdownToWhatsAppChunks(
   if (!text.trim()) {
     return chunkMarkdownTextWithMode(text, limit, chunkMode);
   }
-  // Some outbound callers preserve leading indentation as presentation, while
-  // CommonMark consumes it as block indentation. Guard only the parse.
   const guardedIndent = /^[\t ]/u.test(text);
   const placeholders: string[] = [];
   for (const [start, end] of [
@@ -355,6 +346,9 @@ export function markdownToWhatsAppChunks(
       return [ir];
     }
     const chunkTexts = chunkMarkdownTextWithMode(ir.text, limit, chunkMode);
+    const codeSpans = ir.styles.filter(
+      (span) => span.style === "code" || span.style === "code_block",
+    );
     const chunks: MarkdownIR[] = [];
     let cursor = 0;
     for (const chunkText of chunkTexts) {
@@ -363,7 +357,9 @@ export function markdownToWhatsAppChunks(
         return [ir];
       }
       const end = start + chunkText.length;
-      chunks.push(sliceMarkdownIR(ir, start, end));
+      const keepSeparator =
+        start > cursor && codeSpans.some((span) => span.start <= cursor && start <= span.end);
+      chunks.push(sliceMarkdownIR(ir, keepSeparator ? cursor : start, end));
       cursor = end;
     }
     return chunks;

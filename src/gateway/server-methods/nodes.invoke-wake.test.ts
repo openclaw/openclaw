@@ -18,6 +18,7 @@ import {
   getNodeWakeStateSnapshot,
   resetNodeWakeStateForTest,
 } from "../node-wake-state.test-support.js";
+import { memberAddition } from "../openclaw-id/member-addition.test-support.js";
 import { linkedClaw } from "../openclaw-id/openclaw-id.test-support.js";
 import { setOpenClawIdTunnelPrincipalLookup } from "../openclaw-id/tunnel-principal.js";
 import { expectRecordFields, requireGatewayRecord } from "../test-helpers.assertions.js";
@@ -442,7 +443,7 @@ describe("plugin surface refresh", () => {
     };
   }
 
-  function currentClient(expiresAtMs = 1_100) {
+  function currentClient(expiresAtMs: number) {
     return {
       ...surfaceClient(),
       pluginNodeCapabilities: { canvas: { capability: "current-token", expiresAtMs } },
@@ -660,7 +661,6 @@ describe("node.invoke APNs wake path", () => {
         expect(requests).toHaveLength(1);
         expect(requests[0]?.timeoutMs).toBe(1);
 
-        // The response arrives at the original deadline before a timer callback runs.
         now = 1_100;
         const request = expectDefined(requests[0], "expected node transport request");
         expect(
@@ -1719,13 +1719,7 @@ describe("node.invoke APNs wake path", () => {
       const peerKey = `iroh:${"a".repeat(64)}` as const;
       expect(
         await claw.authority.submit(
-          await claw.sign({
-            op: "add",
-            account_id: "member",
-            role: "operator",
-            peer_keys: [peerKey],
-            invite_id: null,
-          }),
+          await claw.sign(memberAddition("member", "operator", [peerKey], null)),
           "tunnel",
         ),
       ).toMatchObject({ ok: true });
@@ -1743,11 +1737,9 @@ describe("node.invoke APNs wake path", () => {
         "queued",
       ).queuedActionId;
       expect(typeof revokedId).toBe("string");
-      // A transport close alone must not retire accepted work.
       connection.abort();
       const socketOnly = await pendingPayload(nodeId);
       expectQueuedAction(socketOnly, { id: revokedId });
-      // Even the same key from a local caller must not adopt the member's action.
       const local = await invokeForeground(nodeId, {
         requestParams: { idempotencyKey: sameKey ? `pending:${nodeId}` : "independent" },
       });
@@ -1766,16 +1758,9 @@ describe("node.invoke APNs wake path", () => {
         });
       }
       expectQueuedAction(await pendingPayload(nodeId), { id: localId });
-      // A later approval of the same peer cannot revive the discarded action.
       expect(
         await claw.authority.submit(
-          await claw.sign({
-            op: "add",
-            account_id: "member",
-            role: "operator",
-            peer_keys: [peerKey],
-            invite_id: null,
-          }),
+          await claw.sign(memberAddition("member", "operator", [peerKey], null)),
           "tunnel",
         ),
       ).toMatchObject({ ok: true });
@@ -1828,7 +1813,6 @@ describe("node.invoke APNs wake path", () => {
                     operatorRunAuthority: createTestOperatorAuthority({
                       profileId: "operator",
                       scopes: ["operator.write"],
-                      assertCurrent() {},
                     }),
                   },
                 },
@@ -1905,4 +1889,3 @@ describe("node.invoke APNs wake path", () => {
     expect((await pendingPayload(nodeId)).actions).toHaveLength(1);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

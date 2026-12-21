@@ -10,7 +10,6 @@ import {
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.js";
 import type { RespondFn } from "./types.js";
 
-// Keep the transport message useful but bounded; the complete issue list remains in details.issues.
 const MAX_CONFIG_ISSUES_IN_ERROR_SUMMARY = 3;
 
 export function summarizeConfigValidationIssues(
