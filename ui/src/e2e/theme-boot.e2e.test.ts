@@ -280,22 +280,24 @@ suite.define(() => {
         methodResponses: { "config.get": configResponse({ ui: { prefs } }, "indigo") },
       });
       await page.addInitScript(
-        ({ gatewayUrl, prefs }) => {
-          const key = `openclaw.control.settings.v1:${gatewayUrl}`;
-          localStorage.setItem(key, JSON.stringify({ gatewayUrl, ...prefs }));
+        (settings) => {
+          const key = `openclaw.control.settings.v1:${settings.gatewayUrl}`;
+          localStorage.setItem(key, JSON.stringify(settings));
           localStorage.setItem(
             key + ":palette",
             JSON.stringify({
-              theme: prefs.theme,
+              theme: settings.theme,
               dark: { bg: "#261247", text: "white" },
               light: { bg: "#d3bef0", text: "black" },
             }),
           );
         },
-        { gatewayUrl, prefs },
+        { gatewayUrl, ...prefs },
       );
       await page.goto(suite.server.baseUrl + "settings/appearance");
       await gateway.waitForRequest("themes.list");
+      const claw = page.locator('button[data-theme-id="claw"]');
+      expect(await claw.getAttribute("aria-pressed")).toBe("false");
       await gateway.setOnline(false);
       const background = () =>
         page.locator("html").evaluate((root) => getComputedStyle(root).backgroundColor);

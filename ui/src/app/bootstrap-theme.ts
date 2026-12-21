@@ -2,7 +2,6 @@ import {
   builtinThemeBrandingOverrides,
   resolveThemeBranding,
 } from "../../../packages/gateway-protocol/src/theme-builtin-branding.ts";
-import { normalizeThemeMode } from "../../../packages/gateway-protocol/src/theme-ids.ts";
 import { createChangeListeners } from "../../../src/shared/listeners.js";
 import { formatUiError } from "../lib/format-error.ts";
 import { listen } from "../lib/reactive/listener.ts";
@@ -47,8 +46,11 @@ function applyThemePresentation(
       : undefined;
   const pending = boot && boot.bootScope === settingsKeyForGateway(settings.gatewayUrl);
   const effectiveTheme = dynamic && !catalogTheme && !pending ? "claw" : settings.theme;
+  const fixedMode = pending && boot.fixedMode;
   const mode =
-    (pending ? normalizeThemeMode(boot.fixedMode) : catalogTheme?.mode) ?? settings.themeMode;
+    fixedMode === "light" || fixedMode === "dark"
+      ? fixedMode
+      : (catalogTheme?.mode ?? settings.themeMode);
   const resolvedTheme = resolveTheme(effectiveTheme, mode);
   const resolvedMode = resolvedTheme.endsWith("light") ? "light" : "dark";
   if (!root) {
@@ -68,7 +70,11 @@ function applyThemePresentation(
   root.dataset.themeResolved = root.dataset.themeMode;
   root.style.colorScheme = root.dataset.themeMode;
   root.style.setProperty("--control-ui-text-scale", `${(settings.textScale ?? 100) / 100}`);
-  const typefaces = resolveTypefaces(effectiveTheme, settings.fontUi, settings.fontChat);
+  const typefaces = resolveTypefaces(
+    pending ? "claw" : effectiveTheme,
+    settings.fontUi,
+    settings.fontChat,
+  );
   syncTypefaceStylesheets(typefaces);
   applyTypefaceOverrides(settings.fontUi, settings.fontChat);
   if (!pending) {

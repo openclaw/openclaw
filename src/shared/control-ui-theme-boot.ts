@@ -17,7 +17,7 @@ export const CONTROL_UI_THEME_BOOT = `(() => {
     const key = script.themeKey || "openclaw.control.settings.v1:" +
       location.origin.replace("http", "ws") + script.dataset.base;
     const saved = script.settings || JSON.parse(localStorage.getItem(key));
-    if (!saved || window.__OPENCLAW_NATIVE_EMBED__?.platform === "ios") return;
+    if (!saved) return;
     let palette = saved.customTheme;
     if (saved.theme !== "custom") {
       if (!saved.theme?.includes("/")) return;

@@ -37,7 +37,7 @@ export async function startControlUi(
     }
     bootStyles.media = "all";
   }
-  const palette = document.querySelector('script[src*="/theme-boot"]');
+  const palette = document.getElementById("openclaw-boot-theme");
   if (palette) {
     await waitForAsset(palette);
   }
