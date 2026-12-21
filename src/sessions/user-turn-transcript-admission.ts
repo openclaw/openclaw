@@ -108,6 +108,22 @@ export function getUserTurnTranscriptAdmissionOwner(
   return admissionOwners.get(recorder);
 }
 
+export function readUnsentRecording(recorder: UserTurnTranscriptRecorder | undefined) {
+  if (!recorder) {
+    return undefined;
+  }
+  const message =
+    recorder.getPersistedMessage?.() ?? recorder.getPendingInputMessage?.() ?? recorder.message;
+  const revision = message?.["__openclaw"]?.chatSendRuntime?.recordingRevision;
+  if (!revision || message?.excludeFromContext) {
+    return undefined;
+  }
+  const owner = admissionOwners.get(recorder);
+  return owner?.sentToProvider()
+    ? undefined
+    : { recorder, revision, queuedTarget: owner?.queuedRecordingTarget };
+}
+
 export function isDispatchedUserTurnFallback(attempt: {
   fallbackActive?: boolean;
   userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;

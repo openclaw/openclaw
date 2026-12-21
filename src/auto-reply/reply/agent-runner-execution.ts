@@ -42,6 +42,7 @@ import {
   internalTurnRunProjection,
 } from "../../sessions/input-provenance.js";
 import { markReplyOperationExecutionStarted } from "../../sessions/session-controller.js";
+import { readUnsentRecording } from "../../sessions/user-turn-transcript-admission.js";
 import {
   ERROR_DETAILS_SEPARATOR,
   isProviderErrorDetailsEnabled,
@@ -491,6 +492,18 @@ async function executeAgentTurnInternalLoop(
     }
     if (cycle.kind === "aborted") {
       return { ...cycle, sessionWriter: fallbackCycleState.sessionWriter };
+    }
+    if (cycle.kind === "final" || cycle.terminalRunFailed) {
+      const recording = readUnsentRecording(
+        params.followupRun.userTurnTranscriptRecorder ?? params.opts?.userTurnTranscriptRecorder,
+      );
+      if (recording) {
+        const { excludeUnsentRecording } =
+          await import("../../sessions/user-turn-transcript-updates.js");
+        await excludeUnsentRecording(recording.recorder, recording.revision, () =>
+          preparedRunAdmission.assertSourceCurrent(),
+        );
+      }
     }
     if (cycle.kind === "final") {
       return {

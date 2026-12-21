@@ -8,6 +8,9 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createProviderModelCatalogIdNormalizer } from "../plugins/provider-model-routes.js";
 import { resolveDirectBundledProviderPolicySurface } from "../plugins/provider-policy-surface.js";
 import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
+import type { readUnsentRecording } from "../sessions/user-turn-transcript-admission.js";
+import { OPENCLAW_AGENT_RUNTIME_ID } from "./agent-runtime-id.js";
+import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
 import { modelTransportRoutesPhysicallyMatch } from "./model-compat-catalog.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 
@@ -58,6 +61,34 @@ export function recordingDestinationRevision(
   return createHash("sha256")
     .update(JSON.stringify([agentId, provider, model, runtime, profileId, api, baseUrl]))
     .digest("base64url");
+}
+
+export function recordingMatchesAttempt(
+  recording: NonNullable<ReturnType<typeof readUnsentRecording>>,
+  attempt: EmbeddedRunAttemptParams,
+  agentId: string,
+) {
+  const { provider, modelId, authProfileId, model } = attempt;
+  const queued = recording.queuedTarget;
+  if (queued) {
+    return (
+      queued.provider === provider &&
+      queued.model === modelId &&
+      (!queued.profileId || queued.profileId === authProfileId)
+    );
+  }
+  return (
+    recording.revision ===
+    recordingDestinationRevision({
+      agentId,
+      provider,
+      model: modelId,
+      runtime: OPENCLAW_AGENT_RUNTIME_ID,
+      profileId: authProfileId,
+      api: model.api,
+      baseUrl: model.baseUrl,
+    })
+  );
 }
 
 export function supportsRecordingInput(

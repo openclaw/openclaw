@@ -11,12 +11,11 @@ import { formatErrorMessage } from "../../../infra/errors.js";
 import { withGuardedFetchBeforeRequest } from "../../../infra/net/fetch-request-authority.js";
 import { createOpenAIServiceTierObservationWrapper } from "../../../llm/providers/stream-wrappers/openai-service-tier-observation.js";
 import { createCodexNativeWebSearchWrapper } from "../../../llm/providers/stream-wrappers/openai.js";
-import { isRecordedAudioFact } from "../../../media/media-facts.js";
 import { promptAudioInput } from "../../../media/prompt-image-input.js";
 import { sessionMediaLocalRoots } from "../../../media/session-media-local-roots.js";
 import type { ProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
 import { resolveProviderTextTransforms } from "../../../plugins/provider-runtime.js";
-import { getUserTurnTranscriptAdmissionOwner } from "../../../sessions/user-turn-transcript-admission.js";
+import { readUnsentRecording } from "../../../sessions/user-turn-transcript-admission.js";
 import {
   toolGrantNames,
   readToolGrant,
@@ -34,7 +33,7 @@ import { resolveSelectedModelCredential } from "../../model-auth-selected-creden
 import { applyAccountModelServiceTiers } from "../../model-catalog-service-tiers.js";
 import { recordModelFallbackStop } from "../../model-fallback-stop.js";
 import { resolveUltrafastFallback } from "../../model-fast-mode.js";
-import { recordingDestinationRevision, resolveAttemptProviderInput } from "../../model-input.js";
+import { recordingMatchesAttempt, resolveAttemptProviderInput } from "../../model-input.js";
 import { wrapStreamFnTextTransforms } from "../../plugin-text-transforms.js";
 import { registerProviderStreamForModel } from "../../provider-stream.js";
 import { resolveModelCallUrgency } from "../../run-trigger.js";
@@ -499,39 +498,16 @@ export async function prepareEmbeddedAttemptTransport(input: {
     input.assertCronRootCurrent?.();
     assertAccessCurrent?.();
   };
-  const recorder = attempt.userTurnTranscriptRecorder;
-  if (recorder && attempt.media?.some(isRecordedAudioFact)) {
-    const owner = getUserTurnTranscriptAdmissionOwner(recorder);
-    const submitted =
-      recorder.getPersistedMessage?.() ?? recorder.getPendingInputMessage?.() ?? recorder.message;
-    const revision = submitted?.["__openclaw"]?.chatSendRuntime?.recordingRevision;
-    if (revision && !owner?.sentToProvider()) {
-      const queued = owner?.queuedRecordingTarget;
-      const matches = queued
-        ? queued.provider === attempt.provider &&
-          queued.model === attempt.modelId &&
-          (!queued.profileId || queued.profileId === profileId)
-        : revision ===
-          recordingDestinationRevision({
-            agentId: input.sessionAgentId,
-            provider: attempt.provider,
-            model: attempt.modelId,
-            runtime: OPENCLAW_AGENT_RUNTIME_ID,
-            profileId,
-            api: attempt.model.api,
-            baseUrl: attempt.model.baseUrl,
-          });
-      if (!matches) {
-        const { excludeUnsentRecording } =
-          await import("../../../sessions/user-turn-transcript-updates.js");
-        await excludeUnsentRecording(recorder, revision, assertRunCurrent);
-        const message =
-          "The recording destination changed. Your clip was not sent. Restore the original selection or record again.";
-        const error = new AgentHarnessPreflightError(message, { userMessage: message });
-        recordModelFallbackStop(error);
-        throw error;
-      }
-    }
+  const recording = readUnsentRecording(attempt.userTurnTranscriptRecorder);
+  if (recording && !recordingMatchesAttempt(recording, attempt, input.sessionAgentId)) {
+    const { excludeUnsentRecording } =
+      await import("../../../sessions/user-turn-transcript-updates.js");
+    await excludeUnsentRecording(recording.recorder, recording.revision, assertRunCurrent);
+    const message =
+      "The recording destination changed. Your clip was not sent. Restore the original selection or record again.";
+    const error = new AgentHarnessPreflightError(message, { userMessage: message });
+    recordModelFallbackStop(error);
+    throw error;
   }
   const providerStreamFn = registerProviderStreamForModel({
     model: attempt.model,
@@ -566,9 +542,10 @@ export async function prepareEmbeddedAttemptTransport(input: {
   });
   const providerInput = resolveAttemptProviderInput(attempt.model, attempt.config);
   const supportsNativeAudio = providerInput?.includes("audio") ?? false;
-  const audio = supportsNativeAudio ? undefined : promptAudioInput({ media: attempt.media });
+  const audio = supportsNativeAudio ? undefined : promptAudioInput(attempt);
   if (audio === "recording") {
-    throw new Error("Choose a model that accepts audio input to send this recording.");
+    const message = "Choose a model that accepts audio input to send this recording.";
+    throw new AgentHarnessPreflightError(message, { userMessage: message });
   }
   const audioUploadTranscripts = audio
     ? await transcribeAudioUploads(audio, {
