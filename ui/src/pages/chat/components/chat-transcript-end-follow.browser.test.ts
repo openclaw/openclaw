@@ -622,6 +622,56 @@ it.each([
   },
 );
 
+it("keeps the working indicator steady while a tool row appears above it", async () => {
+  const { host, row, distance } = await mountFollowingFixture();
+  host.streaming = true;
+  host.requestRender();
+  await host.updateComplete;
+  const body = row.querySelector<HTMLElement>(":scope > div")!;
+  body.className = "chat chat-group assistant";
+  body.style.height = "auto";
+  const messages = document.createElement("div");
+  messages.className = "chat-group-messages";
+  const run = document.createElement("div");
+  run.className = "chat-agent-run-body";
+  run.style.display = "contents";
+  const text = document.createElement("div");
+  text.className = "chat-bubble";
+  text.textContent = "Checking reports";
+  const indicator = document.createElement("div");
+  indicator.className = "chat-working-indicator chat-working-indicator--continued";
+  indicator.textContent = "Working";
+  run.append(text, indicator);
+  messages.append(run);
+  body.replaceChildren(messages);
+  await settleFrames();
+  await expect.poll(distance).toBe(0);
+  const top = () => indicator.getBoundingClientRect().top;
+  const initial = top();
+  const height = row.offsetHeight;
+  const activity = document.createElement("div");
+  activity.className = "chat-activity-group";
+  const label = document.createElement("button");
+  label.className = "chat-inline-disclosure chat-activity-group__summary";
+  label.textContent = "Read file";
+  activity.append(label);
+  activity.hidden = true;
+  indicator.before(activity);
+  expect.soft(row.offsetHeight).toBe(height);
+  const resized = new Promise<number>((resolve) => {
+    const observer = new ResizeObserver(() => {
+      observer.disconnect();
+      resolve(top());
+    });
+    observer.observe(row);
+    onTestFinished(() => observer.disconnect());
+  });
+  activity.hidden = false;
+  expect(await resized).toBeCloseTo(initial, 0);
+  expect(row.offsetHeight).toBeGreaterThan(height);
+  expect(distance()).toBe(0);
+});
+
 it.each([false, true])(
   "keeps the end aligned without transforming the history on first resize (streaming: %s)",
   async (streaming) => {

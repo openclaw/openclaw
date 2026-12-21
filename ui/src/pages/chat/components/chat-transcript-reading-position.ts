@@ -274,8 +274,9 @@ export class TranscriptReadingPosition {
         ? Number.parseFloat(getComputedStyle(column).top) || 0
         : 0;
     this.growth?.cancel();
+    const offset = Math.min(120, remaining + delta * 0.85);
     this.growth = column.animate(
-      [{ top: `${Math.min(120, remaining + delta * 0.85)}px` }, { top: "0px" }],
+      { "--chat-follow-offset": [`${offset}px`, "0px"] },
       { duration: 116, easing: "cubic-bezier(0.24, 0.48, 0.36, 1)" },
     );
   }
