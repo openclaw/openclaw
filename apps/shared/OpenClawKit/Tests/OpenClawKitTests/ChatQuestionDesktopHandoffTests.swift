@@ -79,6 +79,26 @@ struct ChatQuestionDesktopHandoffTests {
         #expect(OpenClawQuestionDesktopHandoff(record: record, question: record.questions[0]) == nil)
     }
 
+    @Test(arguments: [true, false])
+    func `only a confirmed retained desktop can reopen after reconnect`(listed: Bool) async throws {
+        let record = try self.record()
+        let transport = TestChatTransport(
+            historyResponses: [],
+            listQuestionsHook: { listed ? [record] : [] },
+            getQuestionHook: { _ in throw URLError(.networkConnectionLost) })
+        let model = OpenClawChatViewModel(sessionKey: "agent:main:main", transport: transport)
+        defer { model.detachTransport() }
+        model.upsertQuestion(record)
+        let card = try #require(model.visibleQuestionCards.first)
+        card.toggleOption(questionID: "required_action", value: "Ready to recheck")
+        model.suspendDesktopHandoffs()
+        #expect(model.activeDesktopHandoffs.isEmpty)
+        await model.refreshQuestions()
+        #expect(model.pendingDesktopHandoffs.map(\.sourceID) == (listed ? ["cbx_owned"] : []))
+        #expect(model.visibleQuestionCards.first === card)
+        #expect(card.canSubmit)
+    }
+
     @Test func `a child question cannot open in its parent conversation and retirement clears its target`() throws {
         let viewModel = OpenClawChatViewModel(
             sessionKey: "agent:main:parent", transport: TestChatTransport(historyResponses: []))

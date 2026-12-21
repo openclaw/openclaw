@@ -748,7 +748,7 @@ final class NodeAppModel {
     @ObservationIgnored private var talkPermissionUpgradeReconnectTask: Task<Void, Never>?
     private var talkPermissionUpgradeReconnectGeneration: UInt64 = 0
     private var lastTalkPermissionReconnectAttemptAt: Date?
-    private var voiceWakeSyncTask: Task<Void, Never>?
+    private var operatorEventTask: Task<Void, Never>?
     private let gatewayHealthMonitor = GatewayHealthMonitor()
     private var gatewayHealthMonitorDisabled = false
     private let notificationCenter: NotificationCentering
@@ -2327,20 +2327,15 @@ final class NodeAppModel {
         }
     }
 
-    private func startVoiceWakeSync(shouldContinue: @escaping @MainActor @Sendable () -> Bool = { true }) async {
-        guard shouldContinue() else { return }
-        self.voiceWakeSyncTask?.cancel()
-        self.voiceWakeSyncTask = Task { [weak self] in
-            guard let self else { return }
-
-            if !self.gatewayHealthMonitorDisabled {
-                await self.refreshWakeWordsFromGateway(shouldApply: shouldContinue)
-            }
-            guard shouldContinue() else { return }
-
-            guard let operatorRoute = await self.operatorGateway.currentRoute(), shouldContinue() else { return }
-            let subscription = await Self.makeOperatorEventSubscription(gateway: self.operatorGateway)
+    private func startOperatorEventSync(
+        subscription: GatewayServerEventSubscription,
+        operatorRoute: GatewayNodeSessionRoute,
+        shouldContinue: @escaping @MainActor @Sendable () -> Bool)
+    {
+        self.operatorEventTask?.cancel()
+        self.operatorEventTask = Task { [weak self] in
             defer { subscription.cancel() }
+            guard let self, shouldContinue() else { return }
             self.schedulePendingApprovalInboxRefresh(
                 expectedOperatorRoute: operatorRoute,
                 shouldContinue: shouldContinue)
@@ -4265,8 +4260,8 @@ extension NodeAppModel {
         // Publish teardown through the shared barrier before returning. A replacement connect
         // must await old loop cleanup instead of racing this synchronous UI action.
         _ = self.beginGatewaySessionReset(chainingAfterExisting: true)
-        self.voiceWakeSyncTask?.cancel()
-        self.voiceWakeSyncTask = nil
+        self.operatorEventTask?.cancel()
+        self.operatorEventTask = nil
         LiveActivityManager.shared.endActivity(reason: "manual_disconnect")
         self.gatewayHealthMonitor.stop()
         self.setGatewayConnectionProgress(nil)
@@ -4332,8 +4327,8 @@ extension NodeAppModel {
         self.gatewayHealthMonitor.stop()
         self.connectedGatewayID = stableID
         self.talkMode.updateGatewayConnected(false)
-        self.voiceWakeSyncTask?.cancel()
-        self.voiceWakeSyncTask = nil
+        self.operatorEventTask?.cancel()
+        self.operatorEventTask = nil
         LiveActivityManager.shared.endActivity(reason: "new_gateway_connect")
         self.mainSessionBaseKey = "main"
         self.gatewaySessionScope = nil
@@ -4862,11 +4857,15 @@ extension NodeAppModel {
             .iosAgentFinished, ifCurrentRoute: route) == true
         // Control UI pages build their URL when they appear after connect; admit the mount first.
         await self.refreshControlUiBasePath(stableID: stableID, routeGeneration: routeGeneration)
+        let subscription = await Self.makeOperatorEventSubscription(gateway: self.operatorGateway)
         guard await self.operatorGateway.currentRoute() == route,
               !self.isLocalGatewayFixtureEnabled,
               self.isCurrentGatewayRoute(generation: routeGeneration, stableID: stableID),
               self.activeGatewayConnectConfig?.ingressAuthorization?.isCurrent() ?? true
-        else { return }
+        else {
+            subscription.cancel()
+            return
+        }
         self.operatorTalkConnectionGeneration &+= 1
         let talkConnectionGeneration = self.operatorTalkConnectionGeneration
         self.operatorTalkHydrationGeneration = talkConnectionGeneration
@@ -4875,6 +4874,15 @@ extension NodeAppModel {
                 self.operatorTalkHydrationGeneration = nil
             }
         }
+        let shouldContinue: @MainActor @Sendable () -> Bool = { [weak self] in
+            guard let self else { return false }
+            return self.operatorTalkConnectionGeneration == talkConnectionGeneration &&
+                self.isCurrentGatewayRoute(generation: routeGeneration, stableID: stableID)
+        }
+        self.startOperatorEventSync(
+            subscription: subscription,
+            operatorRoute: route,
+            shouldContinue: shouldContinue)
         self.apply(
             .connected(GatewaySessionInfo(
                 supportsAgentFinished: supportsAgentFinished,
@@ -4890,11 +4898,6 @@ extension NodeAppModel {
         GatewayDiagnostics.log(
             "operator gateway connected host=\(url.host ?? "?") scheme=\(url.scheme ?? "?")")
 
-        let shouldContinue: @MainActor @Sendable () -> Bool = { [weak self] in
-            guard let self else { return false }
-            return self.operatorTalkConnectionGeneration == talkConnectionGeneration &&
-                self.isCurrentGatewayRoute(generation: routeGeneration, stableID: stableID)
-        }
         // Resolve an untouched address once, without delaying chat or reconnect hydration.
         if GatewaySettingsStore.loadGatewayRegistry().entries.contains(where: {
             GatewayStableIdentifier.matches($0.stableID, stableID) && $0.hasAutomaticAddressName
@@ -4941,8 +4944,9 @@ extension NodeAppModel {
         guard shouldContinue() else { return }
         await registerAPNsTokenIfNeeded(shouldContinue: shouldContinue)
         guard shouldContinue() else { return }
-        await self.startVoiceWakeSync(shouldContinue: shouldContinue)
-        guard shouldContinue() else { return }
+        Task { [weak self] in
+            await self?.refreshWakeWordsFromGateway(shouldApply: shouldContinue)
+        }
         self.startGatewayHealthMonitor()
         await self.prepareShareGatewayDeviceAuth(stableID: stableID, shouldContinue: shouldContinue)
     }
@@ -5698,6 +5702,7 @@ extension NodeAppModel {
         let connected = current != nil
         guard connected != (previous != nil) else { return }
         guard connected else {
+            self.chatPresentation.viewModel?.suspendDesktopHandoffs()
             self.isDesktopObserveAvailable = false
             Task { [weak self] in
                 await self?.syncWatchAppSnapshot(reason: "operator_offline")
@@ -5758,8 +5763,8 @@ extension NodeAppModel {
         self.nodeGatewayTask = nil
         self.operatorGatewayTask?.cancel()
         self.operatorGatewayTask = nil
-        self.voiceWakeSyncTask?.cancel()
-        self.voiceWakeSyncTask = nil
+        self.operatorEventTask?.cancel()
+        self.operatorEventTask = nil
         self.gatewayHealthMonitor.stop()
         LiveActivityManager.shared.endActivity(
             reason: screenshot ? "screenshot_fixture" : "apple_review_demo")
@@ -10324,6 +10329,7 @@ extension NodeAppModel {
     private func refreshWakeWordsFromGateway(
         shouldApply: @escaping @MainActor @Sendable () -> Bool = { true }) async
     {
+        guard shouldApply(), !self.gatewayHealthMonitorDisabled else { return }
         do {
             let data = try await operatorGateway.request(
                 method: "voicewake.get",
