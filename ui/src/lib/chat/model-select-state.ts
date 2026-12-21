@@ -179,12 +179,7 @@ export function resolveChatModelTarget(params: {
   entry?: (value: string) => ModelCatalogEntry | undefined;
   catalog: ModelCatalogEntry[];
 }) {
-  const lookup =
-    params.entry ??
-    ((value: string) => {
-      const key = chatModelKey(value);
-      return key ? params.catalog.find((row) => chatModelKey(row) === key) : undefined;
-    });
+  const lookup = params.entry ?? ((value: string) => resolveChatModelEntry(value, params.catalog));
   const current = lookup(params.current);
   const denied =
     current?.manualSelectionAllowed === false && !params.locked && params.source !== "auto";
@@ -201,6 +196,39 @@ export function resolveChatModelTarget(params: {
   return { currentOverride, selectedEntry, selectedAgentRuntime };
 }
 
+export function resolveChatModelEntry(
+  value: string,
+  catalog: ModelCatalogEntry[],
+  agentRuntime?: string,
+): ModelCatalogEntry | undefined {
+  const key = chatModelKey(value);
+  if (!key) {
+    return undefined;
+  }
+  let unavailable: ModelCatalogEntry | undefined;
+  for (const row of catalog) {
+    const entry =
+      chatModelKey(row) === key ? resolveModelRuntimeEntry(row, agentRuntime) : undefined;
+    if (!entry) {
+      continue;
+    }
+    if (entry.available !== false) {
+      return entry;
+    }
+    const previous = unavailable?.unavailableReason;
+    if (
+      !unavailable ||
+      !entry.unavailableReason ||
+      (previous && entry.unavailableReason === "cooldown")
+    ) {
+      unavailable = entry;
+    } else if (previous && previous !== "cooldown" && entry.unavailableReason === "auth-failed") {
+      unavailable = entry;
+    }
+  }
+  return unavailable;
+}
+
 export function resolveChatModelUnavailableReason(
   model: string | null | undefined,
   provider: string | null | undefined,
@@ -208,26 +236,8 @@ export function resolveChatModelUnavailableReason(
   agentRuntime?: string,
 ): ModelCatalogEntry["unavailableReason"] {
   const value = resolvePreferredServerChatModelValue(model, provider, catalog);
-  const key = chatModelKey(value);
-  let reason: ModelCatalogEntry["unavailableReason"];
-  for (const catalogEntry of catalog) {
-    const entry =
-      chatModelKey(catalogEntry) === key
-        ? resolveModelRuntimeEntry(catalogEntry, agentRuntime)
-        : undefined;
-    if (!entry) {
-      continue;
-    }
-    if (entry.available !== false || !entry.unavailableReason) {
-      return undefined;
-    }
-    if (!reason || entry.unavailableReason === "cooldown") {
-      reason = entry.unavailableReason;
-    } else if (reason !== "cooldown" && entry.unavailableReason === "auth-failed") {
-      reason = "auth-failed";
-    }
-  }
-  return reason;
+  const entry = resolveChatModelEntry(value, catalog, agentRuntime);
+  return entry?.available === false ? entry.unavailableReason : undefined;
 }
 
 function hasConfiguredChatModelRoute(

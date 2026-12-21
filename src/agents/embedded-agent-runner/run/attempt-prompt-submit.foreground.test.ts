@@ -397,34 +397,32 @@ it("rechecks authority after awaiting persistence, before dispatch", async () =>
   }
 });
 
-it.each(["none", "http", "stream"])(
+it.each(["none", "http", "stream", "omitted"])(
   "keeps a recording bound until the foreground provider responds (%s)",
   async (response) => {
-    const responded = response !== "none";
+    const confirmed = response === "http" || response === "stream";
     await withOpenClawTestState({ label: "recording-dispatch" }, async ({ workspaceDir }) => {
       const target = createSqliteTranscriptTarget({ dir: workspaceDir, sessionId });
-      const recorder = createUserTurnTranscriptRecorder({
-        target,
-        message: {
-          role: "user",
-          content: "transcript prompt",
-          timestamp: 1,
-          idempotencyKey: "recording:user",
-          __openclaw: {
-            media: [{ url: "media://inbound/clip.wav", nativeAudio: true }],
-            chatSendRuntime: { recordingRevision: "selected" },
-          },
+      const message: PersistedUserTurnMessage = {
+        role: "user",
+        content: "transcript prompt",
+        timestamp: 1,
+        idempotencyKey: "recording:user",
+        __openclaw: {
+          media: [{ url: "media://inbound/clip.wav", nativeAudio: true }],
+          chatSendRuntime: { recordingRevision: "selected" },
         },
-      });
+      };
+      const recorder = createUserTurnTranscriptRecorder({ target, message });
       await recorder.persistApproved();
       const { activeSession } = createSession();
       const onResponse = vi.fn();
       const onAcceptance = vi.fn();
-      const failure = new Error(responded ? "Rate limited" : "connect ECONNREFUSED");
+      const failure = new Error(response !== "none" ? "Rate limited" : "connect ECONNREFUSED");
       activeSession.agent.streamFn = async (model, _context, options) => {
         if (response === "stream") {
           await notifyProviderStreamOpened({ options, cancelStream: vi.fn() });
-        } else if (response === "http") {
+        } else if (response !== "none") {
           await options?.onResponse?.({ status: 429, headers: {} }, model);
         }
         throw failure;
@@ -438,21 +436,23 @@ it.each(["none", "http", "stream"])(
             options?.preflightResult?.(true);
             await activeSession.agent.streamFn(
               testModel,
-              { messages: [] },
+              { messages: response === "omitted" ? [] : [message] },
               withProviderAcceptanceObserver({ onResponse }, onAcceptance),
             );
           },
         }),
       ).rejects.toBe(failure);
-      expect(onResponse).toHaveBeenCalledTimes(response === "http" ? 1 : 0);
+      expect(onResponse).toHaveBeenCalledTimes(
+        response === "http" || response === "omitted" ? 1 : 0,
+      );
       expect(onAcceptance).toHaveBeenCalledTimes(response === "stream" ? 1 : 0);
       const recording = readUnsentRecording(recorder);
-      expect(recording?.revision).toBe(responded ? undefined : "selected");
+      expect(recording?.revision).toBe(confirmed ? undefined : "selected");
       if (recording) {
         await excludeUnsentRecording(recorder, recording.revision, () => {});
       }
       const [saved] = await readTranscriptMessages(target);
-      expect(saved?.excludeFromContext).toBe(responded ? undefined : true);
+      expect(saved?.excludeFromContext).toBe(confirmed ? undefined : true);
     });
   },
 );

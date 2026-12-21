@@ -521,6 +521,37 @@ describe("configured defaults", () => {
   });
 
   it.each([false, true])(
+    "uses a ready default alias without overriding a pinned runtime (reversed: %s)",
+    async (reversed) => {
+      const aliases = [
+        testModel("codex", "default-model", {
+          available: false,
+          unavailableReason: "missing-auth",
+          agentRuntime: { id: "codex", source: "provider" },
+        }),
+        testModel("openai", "default-model", {
+          available: true,
+          agentRuntime: { id: "openclaw", source: "provider" },
+        }),
+      ];
+      const orderedAliases = reversed ? aliases.toReversed() : aliases;
+      const { control, context } = setup(orderedAliases, [], agent);
+      control.load(context, "main", true, { agent });
+      await control.metadataRead;
+      expect(control.modelSelectionBlockedReason(agent)).toBeUndefined();
+      const target = (runtime: string) =>
+        modelTarget.resolveDraftModelTarget(
+          "openai/default-model",
+          undefined,
+          orderedAliases,
+          runtime,
+        )?.entry;
+      expect(target("codex")?.unavailableReason).toBe("missing-auth");
+      expect(target("openclaw")?.available).toBe(true);
+    },
+  );
+
+  it.each([false, true])(
     "checks the linked model's account before Send (reversed: %s)",
     async (reversed) => {
       const rows = [

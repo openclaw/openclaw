@@ -6,6 +6,7 @@ import {
   type SessionSourceAssertion,
 } from "../../../config/sessions/session-source-authority.js";
 import type { ImageContent, UserMessage } from "../../../llm/types.js";
+import { isRecordedAudioFact, readPersistedMediaFacts } from "../../../media/media-facts.js";
 import { readUnsentTurnRecordings } from "../../../sessions/reply-operation-steered-input.js";
 import { readModelPromptProjection } from "../../../sessions/user-turn-transcript.message.js";
 import type { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
@@ -290,9 +291,6 @@ export async function submitEmbeddedAttemptPrompt(input: {
               projectionRecorder?.markSentToProvider?.();
             }
             const submitted = recordings.filter(({ recorder }) => {
-              if (recorder === projectionRecorder) {
-                return true;
-              }
               const key = persistedUserTurnKey(recorder);
               return (
                 key &&
@@ -300,7 +298,8 @@ export async function submitEmbeddedAttemptPrompt(input: {
                   (message) =>
                     message.role === "user" &&
                     "idempotencyKey" in message &&
-                    message.idempotencyKey === key,
+                    message.idempotencyKey === key &&
+                    readPersistedMediaFacts(message)?.some(isRecordedAudioFact),
                 )
               );
             });

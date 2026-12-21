@@ -19,6 +19,7 @@ import {
 import {
   chatModelUnavailableMessage,
   isChatFastModeProviderSupported,
+  resolveChatModelEntry,
 } from "../../lib/chat/model-select-state.ts";
 import {
   normalizeThinkingOptionValue,
@@ -26,7 +27,6 @@ import {
   type ChatThinkingTarget,
 } from "../../lib/chat/thinking.ts";
 import type { ChatModelCatalogState } from "../../lib/model-catalog-store.ts";
-import { resolveModelRuntimeEntry } from "../../lib/model-runtime-choice.ts";
 import { draftCloudProfileSupportsExecutionMode, type DraftCloudProfile } from "./discovery.ts";
 
 registerNewSessionSetupEnglish();
@@ -198,15 +198,9 @@ export function resolveDraftModelTarget(
     separator > 0 ? value.slice(0, separator) : (provider ?? ""),
   );
   const qualified = providerId ? `${providerId}/${modelId}` : modelId;
-  const entry = catalog.find(
-    (candidate) =>
-      buildQualifiedChatModelValue(
-        candidate.id,
-        normalizeChatModelProviderId(candidate.provider),
-      ) === qualified,
-  );
+  const entry = resolveChatModelEntry(qualified, catalog, agentRuntime);
   return {
-    entry: resolveModelRuntimeEntry(entry, agentRuntime),
+    entry,
     model: entry?.id ?? modelId,
     provider: providerId || null,
   };
