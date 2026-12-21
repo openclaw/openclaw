@@ -213,6 +213,8 @@ const scanQueries: Array<{ name: string; opts: SessionsListParams }> = [
     opts: { search: "zz-no-match", searchTitlesOnly: true, archived: true },
   },
   { name: "literal-model", opts: { search: "openai/gpt-4.1" } },
+  { name: "agent-key", opts: { search: "agent:main:dashboard:00000001" } },
+  { name: "missing-agent-key", opts: { search: "agent:missing:unlisted" } },
   {
     name: "scoped-facets",
     opts: {

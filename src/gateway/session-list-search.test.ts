@@ -379,8 +379,8 @@ test("native models and prepared runtime labels outside the catalog retain their
   params.projectActiveRun = () => ({ active: true });
   expect(assertSearch("running", 0)).toBe(true);
   acp.backend = "agent:fixture-runtime";
-  params.opts = { search: acp.backend };
-  expect(searchKeys(params)).toEqual([key]);
+  expect(assertSearch("agent:missing:unlisted", 0)).toBe(false);
+  expect(assertSearch(acp.backend, 1)).toBe(true);
   expect(policies).not.toHaveBeenCalled();
 });
 
