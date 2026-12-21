@@ -592,7 +592,7 @@ extensions/qa-lab/src/live-transports/shared/live-approval-result.ts	2
 extensions/qa-lab/src/live-transports/shared/live-gateway-config.runtime.ts	3
 extensions/qa-lab/src/live-transports/shared/live-gateway.runtime.ts	1
 extensions/qa-lab/src/live-transports/shared/live-transport-rtt.ts	1
-extensions/qa-lab/src/live-transports/slack/adapter.runtime.ts	3
+extensions/qa-lab/src/live-transports/slack/adapter.runtime.ts	2
 extensions/qa-lab/src/live-transports/slack/scenario-environment.ts	4
 extensions/qa-lab/src/live-transports/slack/slack-live.approval-checkpoint.ts	2
 extensions/qa-lab/src/live-transports/slack/slack-live.capture.ts	1
