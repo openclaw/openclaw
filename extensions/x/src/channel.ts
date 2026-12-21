@@ -146,6 +146,7 @@ export const xPlugin: ChannelPlugin<ResolvedXAccount> = {
     handleAction: async ({
       action,
       params,
+      reply: resolvedReply,
       cfg,
       accountId,
       sessionKey,
@@ -165,14 +166,15 @@ export const xPlugin: ChannelPlugin<ResolvedXAccount> = {
         cfg,
         accountId,
         to: readStringParam(params, "to", { required: true }),
-        threadId:
-          params.threadId == null
-            ? undefined
-            : readStringParam(params, "threadId", { required: true }),
+        threadId: readStringParam(params, "threadId", {
+          required:
+            (Object.hasOwn(params, "threadId") ? params.threadId : params.thread_id) != null,
+        }),
         replyToId:
-          params.replyTo == null
-            ? undefined
-            : readStringParam(params, "replyTo", { required: true }),
+          resolvedReply?.replyToId ??
+          readStringParam(params, "replyTo", {
+            required: (Object.hasOwn(params, "replyTo") ? params.replyTo : params.reply_to) != null,
+          }),
         text: reply.text,
         mediaUrl: readStringParam(params, "media"),
         mediaUrls: readStringArrayParam(params, "mediaUrls"),

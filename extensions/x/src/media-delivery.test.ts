@@ -145,6 +145,49 @@ it.each([
   }
 });
 
+it.each([
+  {
+    label: "resolved parent",
+    params: {},
+    reply: { source: "explicit" as const, replyToId: "502" },
+    reason: /one X reply target/,
+  },
+  { label: "parent alias", params: { reply_to: "502" }, reason: /one X reply target/ },
+  { label: "conversation alias", params: { thread_id: "600" }, reason: /reply target/ },
+  { label: "numeric parent alias", params: { reply_to: 502 }, reason: /replyTo required/ },
+  { label: "numeric conversation alias", params: { thread_id: 600 }, reason: /threadId required/ },
+])("checks the X $label before posting", async ({ params, reply, reason }) => {
+  const test = await mediaFixture();
+  await expect(
+    xPlugin.actions!.handleAction!({
+      channel: "x",
+      action: "send",
+      cfg: config,
+      reply,
+      params: { to: test.context.to, message: "answer", ...params },
+    }),
+  ).rejects.toThrow(reason);
+  expect(test.requests).toEqual([]);
+});
+
+it("keeps the canonical X parent when aliases conflict", async () => {
+  const test = await mediaFixture();
+  await xPlugin.actions!.handleAction!({
+    channel: "x",
+    action: "send",
+    cfg: config,
+    params: {
+      to: test.context.to,
+      message: "answer",
+      threadId: "500",
+      thread_id: "600",
+      replyTo: "501",
+      reply_to: "502",
+    },
+  });
+  expect(test.posts()).toEqual([{ text: "answer", reply: { in_reply_to_tweet_id: "501" } }]);
+});
+
 it.each([undefined, "500"])(
   "pairs the last X post with its own parent and preserves the source for thread %s",
   async (threadId) => {

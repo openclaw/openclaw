@@ -20,12 +20,11 @@ not the original post. Later mentions keep that title or any name you set.
 Replies can include native images, GIFs, and MP4 videos.
 DMs, original posts, likes, and follows are not supported.
 
-Use `openclaw message thread reply --channel x --target x:501 --thread-id 500 --message "Thanks"`
-to reply publicly to post `501` in conversation `500`. Replace both IDs with the actual post and
-its conversation. The optional `--thread-id` checks the conversation before posting.
-The target must still be an eligible mention or quote. Work sessions still need approval.
-Pass IDs as strings (up to 19 digits). Split replies report the final post and
-parent. Receipts retain the target, conversation ID and each parent.
+Use `openclaw message thread reply --channel x --target x:501 --thread-id 500 --message "Thanks" --json`
+to reply publicly to an eligible mention or quote. Replace the IDs with strings of up to 19 digits.
+The optional `--thread-id` checks the conversation. Work sessions require approval.
+For split replies, `messageId` identifies the final post, `payload.replyToId` its parent, and
+`payload.receipt.replyToId` the original target.
 
 ## Setup
 
