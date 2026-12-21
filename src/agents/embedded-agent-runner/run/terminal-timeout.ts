@@ -24,7 +24,7 @@ import type { EmbeddedRunAttemptResult } from "./types.js";
 
 export function resolveEmbeddedRunTerminalTimeout(input: {
   terminalPrepared: ReturnType<typeof prepareEmbeddedRunTerminal>;
-  runParams: { timeoutMs: number };
+  runParams: { timeoutMs: number; oneShotCliRun?: boolean };
   attempt: EmbeddedRunAttemptResult;
   terminalState: EmbeddedRunTerminalState;
   resolveReplayInvalid: (incompleteTurnText?: string | null) => boolean;
@@ -52,7 +52,7 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
         metadata?.precedingInputAnswer !== true
       );
     }) &&
-    !hasRunContinuationEvidence(input.attempt);
+    (!hasRunContinuationEvidence(input.attempt) || input.runParams.oneShotCliRun === true);
   if (
     (!timeoutFinal && !input.terminalPrepared.timedOutDuringPrompt && !unfinishedWorkTimeout) ||
     (!unfinishedWorkTimeout &&
