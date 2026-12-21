@@ -273,6 +273,90 @@ it("retires a leaf that is populated at command close and becomes idle later", a
   );
 });
 
+function markIdle(directory: string): void {
+  fixture.files[`${directory}/cgroup.events`] = "populated 0\n";
+  fixture.files[`${directory}/cgroup.procs`] = "";
+  fixture.files[`${directory}/memory.current`] = "0";
+}
+
+function watcherFor(directory: string): CgroupWatcher {
+  return expectDefined(watchers.get(`${directory}/cgroup.events`), "session watcher");
+}
+
+async function watchPopulatedLeaf(scope: string): Promise<string> {
+  const directory = getAgentExecCgroup(scope)!;
+  fixture.files[`${directory}/cgroup.events`] = "populated 1\n";
+  fixture.files[`${directory}/memory.current`] = "0";
+  await reclaimAgentExecCgroup(directory);
+  return directory;
+}
+
+it("keeps a recreated cgroup and retires the other idle leaf in the same watcher batch", async () => {
+  vi.useFakeTimers();
+  await initializeGatewayExecCgroup("/state");
+  const retired = getAgentExecCgroup("retiring")!;
+  const live = await watchPopulatedLeaf("other");
+  markIdle(retired);
+  vi.spyOn(fs.promises, "rmdir").mockImplementationOnce(async () => {
+    // Queue both events behind the completion that is removing the first leaf.
+    markIdle(live);
+    for (const directory of [retired, live]) {
+      watcherFor(directory).emit("change", "change", "cgroup.events");
+    }
+    await vi.runAllTimersAsync();
+    fixture.remove(retired);
+    // The next exec prepared a new leaf and has not joined it yet.
+    markIdle(retired);
+  });
+  await reclaimAgentExecCgroup(retired);
+  await vi.runAllTimersAsync();
+
+  expect(fixture.remove.mock.calls).toEqual([[retired], [live]]);
+  expect(fixture.files[`${retired}/cgroup.events`]).toBe("populated 0\n");
+});
+
+it("skips a watcher retired while an earlier leaf in its batch is being removed", async () => {
+  vi.useFakeTimers();
+  await initializeGatewayExecCgroup("/state");
+  const first = await watchPopulatedLeaf("first");
+  const retired = await watchPopulatedLeaf("retiring");
+  vi.spyOn(fs.promises, "rmdir").mockImplementationOnce(async () => {
+    fixture.remove(first);
+    watcherFor(retired).emit("error", Object.assign(new Error("removed"), { code: "ENOENT" }));
+  });
+  for (const directory of [first, retired]) {
+    markIdle(directory);
+    watcherFor(directory).emit("change", "change", "cgroup.events");
+  }
+  await vi.runAllTimersAsync();
+
+  expect(fixture.remove.mock.calls).toEqual([[first]]);
+  expect(watcherFor(retired).close).toHaveBeenCalledOnce();
+});
+
+it("leaves the cgroup alone when its watcher retires during the idle check", async () => {
+  vi.useFakeTimers();
+  await initializeGatewayExecCgroup("/state");
+  const directory = await watchPopulatedLeaf("retiring");
+  markIdle(directory);
+  fixture.files[`${directory}/memory.current`] = String(2 * MiB);
+  fixture.write.mockClear();
+  const watcher = watcherFor(directory);
+  Object.defineProperty(fixture.files, `${directory}/cgroup.procs`, {
+    configurable: true,
+    get() {
+      watcher.emit("error", Object.assign(new Error("removed"), { code: "ENOENT" }));
+      return "";
+    },
+  });
+  watcher.emit("change", "change", "cgroup.events");
+  await vi.runAllTimersAsync();
+
+  expect(watcher.close).toHaveBeenCalledOnce();
+  expect(fixture.write).not.toHaveBeenCalled();
+  expect(fixture.remove).not.toHaveBeenCalled();
+});
+
 it("sweeps orphaned session leaves without touching live or shared cgroups", async () => {
   vi.useFakeTimers();
   await initializeGatewayExecCgroup("/state");
