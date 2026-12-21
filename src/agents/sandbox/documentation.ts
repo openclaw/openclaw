@@ -104,6 +104,7 @@ async function collectPackageDocumentation(
     }
   };
   await visit("");
+  files.set(".gitignore", Buffer.from("*\n"));
   return files.has("docs.json") ? files : new Map();
 }
 
