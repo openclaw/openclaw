@@ -507,6 +507,55 @@ it("shares one replacement for compatible reads after pressure retires every rea
   }
 });
 
+it("takes a released slot instead of waiting for a compatible reader still closing", async () => {
+  using pressure = vi.spyOn(hostMemory, "isMemoryPressureHigh");
+  pressure.mockReturnValue(false);
+  const sessions: Array<ReturnType<typeof createScopedSqliteReadOnlyWorker>> = [];
+  const pool = createSqliteReadOnlyWorkerPool((launch) => {
+    const session = createScopedSqliteReadOnlyWorker(launch);
+    sessions.push(session);
+    return session;
+  });
+  const launch = captureSqliteReadOnlyWorkerLaunch(env, "canonical");
+  const readFromPool = () =>
+    pool.run(source, { ...readOptions(), mode: "operation", command: readCommand() }, launch);
+  const expected = { operation: "agentRetirement.sessionStoreBlocker", value: blocker };
+  let releaseClose = () => {};
+  try {
+    await expect(Promise.all([readFromPool(), readFromPool()])).resolves.toEqual([
+      expected,
+      expected,
+    ]);
+    expect(sessions).toHaveLength(2);
+    const close = sessions[0]!.close.bind(sessions[0]);
+    const held = new Promise<void>((resolve) => {
+      releaseClose = resolve;
+    });
+    using closing = vi.spyOn(sessions[0]!, "close").mockImplementation(async () => {
+      const closed = close();
+      await held;
+      await closed;
+    });
+    const secondClosed = vi.spyOn(sessions[1]!, "close");
+    channel("openclaw.memory.critical").publish(true);
+    await expect.poll(() => closing.mock.calls.length).toBe(1);
+    expect(sessions[0]!.isRetired()).toBe(true);
+    await expect.poll(() => secondClosed.mock.calls.length).toBe(1);
+    await secondClosed.mock.results[0]!.value;
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+    const blocked = new Promise<"blocked">((resolve) => {
+      setTimeout(resolve, 5_000, "blocked").unref();
+    });
+    await expect(Promise.race([readFromPool(), blocked])).resolves.toEqual(expected);
+    expect(sessions).toHaveLength(3);
+  } finally {
+    releaseClose();
+    await Promise.all(sessions.map((session) => session.close()));
+  }
+});
+
 it("bounds concurrent incompatible launches to four live reader processes", async () => {
   await cleanupSnapshotOperations();
   const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
