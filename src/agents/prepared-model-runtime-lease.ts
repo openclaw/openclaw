@@ -17,8 +17,12 @@ import {
   capturePreparedModelRuntimeCatalog,
   withPreparedModelRuntimePolicyConfig,
 } from "./prepared-model-runtime.capture.js";
-import { isPreparedModelRuntimeMissingOwnerError } from "./prepared-model-runtime.errors.js";
 import {
+  isPreparedModelRuntimeMissingOwnerError,
+  PreparedModelRuntimeCatalogSupersededError,
+} from "./prepared-model-runtime.errors.js";
+import {
+  PreparedModelRuntimeCatalogSupersededError,
   PreparedModelRuntimeOwnerNotPublishedError,
   PreparedModelRuntimePublicationSupersededError,
   ownerKey,
@@ -168,11 +172,11 @@ export async function acquirePreparedModelRuntimeLeaseFromOwners(
             runOutsidePluginRuntimeGenerationScope(() => acquire(unpinnedOptions)),
           ));
     } catch (error) {
-      // A selected generation was captured before execution, so no model or tool work is
-      // pinned to it yet. Admitted generations (explicit or inherited scope) never leave.
       if (
         !(error instanceof PreparedModelRuntimePublicationSupersededError) ||
-        provenance !== "run" ||
+        (provenance === "ephemeral" &&
+          (selectedPluginGeneration ||
+            !(error instanceof PreparedModelRuntimeCatalogSupersededError))) ||
         (!selectedPluginGeneration &&
           (options.pluginGeneration || getPreparedModelRuntimePluginGeneration()))
       ) {
@@ -181,6 +185,9 @@ export async function acquirePreparedModelRuntimeLeaseFromOwners(
       assertAdmission();
       // Discarding a stale selection does not use up the fresh admission's own retry.
       if (attempt === (selectedPluginGeneration ? 2 : 1)) {
+        if (provenance === "ephemeral") {
+          throw error;
+        }
         throw new PreparedModelRuntimePublicationSupersededError(
           "Model runtime changed during both preparation attempts; retry the request",
           { cause: error },
