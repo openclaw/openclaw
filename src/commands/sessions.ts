@@ -15,7 +15,7 @@ import { colorize, isRich, theme } from "../../packages/terminal-core/src/theme.
 import { readAcpSessionMetaForEntries } from "../acp/runtime/session-meta-readonly.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
-import { createModelCatalogView } from "../agents/model-catalog-view.js";
+import { createModelCatalogRuntimeIndex } from "../agents/model-catalog-view.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
 import { resolveModelContextWindowProfile } from "../agents/model-context-window.js";
 import { resolveEffectiveAgentRuntime } from "../agents/thinking-runtime.js";
@@ -285,7 +285,7 @@ export async function sessionsCommand(
       return undefined;
     }
     const { entries, routeVariants } = snapshot;
-    return { entries, view: createModelCatalogView({ cfg, catalog: entries, routeVariants }) };
+    return { entries, view: createModelCatalogRuntimeIndex(routeVariants) };
   };
   const catalogs = new Map<string, Promise<ReturnType<typeof prepareCatalog>>>();
   const limitSavedCatalog = pLimit(1);

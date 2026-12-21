@@ -84,6 +84,20 @@ function selectRuntimeEntry(
   };
 }
 
+export function createModelCatalogRuntimeIndex(
+  routeVariants: readonly ModelCatalogEntry[],
+  keyOf = createModelCatalogIdentityKeyResolver(),
+) {
+  const variantsByKey = groupRecords(routeVariants, keyOf);
+  const variantsOf = (entry: Pick<ModelCatalogEntry, "provider" | "id">, key = keyOf(entry)) =>
+    variantsByKey.get(key);
+  return {
+    variantsOf,
+    selectRuntimeEntry: (selection: Parameters<typeof selectRuntimeEntry>[0]) =>
+      selectRuntimeEntry(selection, variantsOf(selection.entry) ?? []),
+  };
+}
+
 export function createModelCatalogView(params: {
   cfg: OpenClawConfig;
   catalog: ModelCatalogEntry[];
@@ -92,13 +106,14 @@ export function createModelCatalogView(params: {
   keyOf?: ReturnType<typeof createModelCatalogIdentityKeyResolver>;
 }) {
   const keyOf = params.keyOf ?? createModelCatalogIdentityKeyResolver();
-  const variantsByKey = groupRecords(params.routeVariants ?? params.catalog, keyOf);
+  const { variantsOf, selectRuntimeEntry: selectEntry } = createModelCatalogRuntimeIndex(
+    params.routeVariants ?? params.catalog,
+    keyOf,
+  );
   const harnesses = indexFirstByKey(
     params.pluginRegistry?.agentHarnesses ?? [],
     ({ harness }) => harness.id,
   );
-  const variantsOf = (entry: Pick<ModelCatalogEntry, "provider" | "id">, key = keyOf(entry)) =>
-    variantsByKey.get(key);
   const isExplicitOnlyForProvider = (runtimeId: string, provider: string) => {
     const registration = harnesses.get(runtimeId);
     return (
@@ -129,9 +144,7 @@ export function createModelCatalogView(params: {
   return {
     logicalEntries: dedupeByKey(params.catalog, keyOf),
     variantsOf,
-    selectRuntimeEntry(selection: Parameters<typeof selectRuntimeEntry>[0]) {
-      return selectRuntimeEntry(selection, variantsOf(selection.entry) ?? []);
-    },
+    selectRuntimeEntry: selectEntry,
     readProjection(
       entry: ModelCatalogEntry,
       projection: ModelCatalogRouteProjection,

@@ -548,17 +548,18 @@ describe("sessionsCommand", () => {
     const small = { provider: "llama-cpp", id: "small", name: "Small" };
     const large = { provider: "llama-cpp", id: "large", name: "Large" };
     let unrelatedReads = 0;
+    const unrelated = {
+      get provider() {
+        unrelatedReads++;
+        return "llama-cpp";
+      },
+      id: "unused",
+      name: "Unused",
+    };
     catalogState.catalog = {
-      entries: [small, large],
+      entries: [small, large, unrelated],
       routeVariants: [
-        {
-          get provider() {
-            unrelatedReads++;
-            return "llama-cpp";
-          },
-          id: "unused",
-          name: "Unused",
-        },
+        unrelated,
         { ...large, contextTokens: 65_536 },
         { ...small, contextTokens: 32_768 },
       ],
