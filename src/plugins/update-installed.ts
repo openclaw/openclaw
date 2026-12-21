@@ -24,17 +24,14 @@ import {
   NpmChannelResolutionError,
   resolveNpmInstallSpecsForUpdateChannel,
 } from "./install-channel-specs.js";
-import { resolveDefaultPluginExtensionsDir } from "./install-paths.js";
+import { resolveDefaultPluginExtensionsDir, resolvePluginInstallDir } from "./install-paths.js";
 import {
   copyPluginInstallTransactionRequest,
   retainPluginInstallTransaction,
   withPluginInstallTransactions,
 } from "./install-transaction.js";
-import {
-  installPluginFromNpmSpec,
-  PLUGIN_INSTALL_ERROR_CODE,
-  resolvePluginInstallDir,
-} from "./install.js";
+import { PLUGIN_INSTALL_ERROR_CODE } from "./install-types.js";
+import type { installPluginFromNpmSpec } from "./install.js";
 import { buildNpmResolutionInstallFields, artifactKey, recordPluginInstall } from "./installs.js";
 import { resolveRetainedManagedNpmInstallPackageInfo } from "./managed-npm-retention.js";
 import { ManagedPluginLifecycleError } from "./management-lifecycle-error.js";

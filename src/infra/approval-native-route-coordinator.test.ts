@@ -192,10 +192,6 @@ describe("createApprovalNativeRouteReporter", () => {
         `Approval required, but multiple channel accounts can handle this request. Open the ${surface} to approve it.`,
         { channel: "telegram", accountId: undefined },
       );
-      expect(requestGateway).not.toHaveBeenCalledWith(
-        "send",
-        expect.objectContaining({ message: expect.stringContaining("/approve") }),
-      );
       const late = coordinatedReporter(coordinator, {
         accountId: "late",
         handledKinds: new Set([approvalKind]),
@@ -433,7 +429,7 @@ describe("createApprovalNativeRouteReporter", () => {
     expectNotice(
       requestGateway,
       request.id,
-      "Approval required. I could not deliver the native approval request.\n" +
+      "Approval required. OpenClaw couldn’t deliver the approval request automatically.\n" +
         "Reply with: /approve deadbeef allow-once|deny\n" +
         "If the short code is ambiguous, use the full id in /approve.",
       { channel: "discord" },

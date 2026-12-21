@@ -5,17 +5,22 @@ type ManagedProviderLocalServicesStop = (
   options?: ManagedProviderLocalServicesStopOptions,
 ) => Promise<void>;
 
+let hasServiceOrigin: ((origin: string) => boolean) | undefined;
 let managedProviderLocalServicesStop: ManagedProviderLocalServicesStop | undefined;
 let providerTransportDispatcherPoolActive = false;
 
 export function setManagedProviderLocalServicesStop(
   stop: ManagedProviderLocalServicesStop | undefined,
+  hasOrigin?: (origin: string) => boolean,
 ): void {
+  hasServiceOrigin = hasOrigin;
   managedProviderLocalServicesStop = stop;
 }
 
-export function hasManagedProviderLocalServices(): boolean {
-  return managedProviderLocalServicesStop !== undefined;
+export function hasManagedProviderLocalServices(origin?: string): boolean {
+  return origin === undefined
+    ? managedProviderLocalServicesStop !== undefined
+    : hasServiceOrigin?.(origin) === true;
 }
 
 export async function stopActiveManagedProviderLocalServices(

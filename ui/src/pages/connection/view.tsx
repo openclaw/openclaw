@@ -41,7 +41,7 @@ registerEnglishCatalog(registerSettingsEnglish);
 
 type GatewayAuthMode = NonNullable<NonNullable<GatewayHelloOk["snapshot"]>["authMode"]>;
 
-export type ConnectionProps = ReturnType<ConnectionDraft["viewProps"]> & {
+type ConnectionProps = ReturnType<ConnectionDraft["viewProps"]> & {
   systemInfoReady: Accessor<boolean | null>;
 };
 
@@ -275,7 +275,6 @@ function BrowserSection(props: ConnectionProps) {
       <SettingsRow
         setting="local.sessionKey"
         title={t("connection.access.sessionKey")}
-        description={t("connection.access.sessionKeyHint")}
         control={
           <div class="connection-session-field">
             <input

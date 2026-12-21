@@ -35,10 +35,14 @@ const ConfiguredProviderIcon = lazy(() => import("./configured-provider-icon.tsx
 export function ProviderBrandIcon(props: {
   provider: string;
   presentation?: ProviderPresentation;
+  /** The displayed model's maker (see modelMakerIconHint); its icon stands in when the provider has none. */
+  family?: string;
   class?: JSX.ClassValue;
 }) {
   const defaultIcon = () => {
-    const icon = resolveProviderIconName(props.provider);
+    const family = props.family;
+    const icon =
+      resolveProviderIconName(props.provider) ?? (family ? resolveProviderIconName(family) : null);
     return icon ? (
       <ProviderAsset
         icon={icon}

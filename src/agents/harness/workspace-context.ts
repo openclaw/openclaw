@@ -1,5 +1,6 @@
 import path from "node:path";
 import { prepareMemorySystemPromptAddition } from "../../context-engine/delegate.js";
+import { buildWorkspaceMemoryPromptSection } from "../../plugins/memory-state.js";
 import { resolveBootstrapFilesForRun } from "../bootstrap-files.js";
 import { buildBootstrapContextForFiles } from "../embedded-agent-helpers/bootstrap.js";
 import type { EmbeddedContextFile } from "../embedded-agent-helpers/context-file.js";
@@ -119,22 +120,32 @@ export async function prepareAgentWorkspaceContext(
   const memoryReferenceFiles = memoryToolRoutedBootstrapFiles.map((file) =>
     projectContextFile(toContextFile(file), params.projectPath),
   );
-  const memoryRecallInstructions = params.memoryTools
-    ? await prepareMemorySystemPromptAddition({
-        availableTools: new Set(params.memoryTools.toolNames),
-        citationsMode: params.memoryTools.citationsMode,
-        agentId: params.agentId,
-        agentSessionKey: params.sessionKey,
-        sandboxed: params.memoryTools.sandboxed,
-      }).catch((error: unknown) => {
-        if (params.onMemoryPreparationError) {
-          params.onMemoryPreparationError(error);
-        } else {
-          params.warn?.(`failed to prepare workspace memory recall instructions: ${String(error)}`);
-        }
-        return undefined;
-      })
-    : undefined;
+  let memoryRecallInstructions: string | undefined;
+  if (params.memoryTools) {
+    const context = {
+      availableTools: new Set(params.memoryTools.toolNames),
+      citationsMode: params.memoryTools.citationsMode,
+      agentId: params.agentId,
+      agentSessionKey: params.sessionKey,
+      sandboxed: params.memoryTools.sandboxed,
+    };
+    const warn = (error: unknown) => {
+      if (params.onMemoryPreparationError) {
+        params.onMemoryPreparationError(error);
+      } else {
+        params.warn?.(`failed to prepare workspace memory instructions: ${String(error)}`);
+      }
+      return undefined;
+    };
+    const recall = await prepareMemorySystemPromptAddition(context).catch(warn);
+    try {
+      const workspace = buildWorkspaceMemoryPromptSection(context);
+      memoryRecallInstructions = [recall, ...workspace].join("\n").trim() || undefined;
+    } catch (error) {
+      warn(error);
+      memoryRecallInstructions = recall;
+    }
+  }
   return {
     bootstrapFiles,
     contextFiles,

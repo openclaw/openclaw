@@ -8,6 +8,7 @@ import {
   type PreparedMessageToolCatalog,
 } from "../../plugins/prepared-message-tool-catalog.js";
 import { defaultRuntime } from "../../runtime.js";
+import { isAccountEnabled } from "../../shared/account-enabled.js";
 import { normalizeAnyChannelId } from "../registry.js";
 import { getChannelPlugin, getLoadedChannelPlugin, listChannelPlugins } from "./index.js";
 import type { ChannelMessageCapability } from "./message-capabilities.js";
@@ -49,7 +50,7 @@ type ChannelMessageToolMediaSourceParamKeyInput = ChannelMessageActionDiscoveryP
 
 const loggedMessageActionErrors = new Set<string>();
 
-export function resolveMessageActionDiscoveryChannelId(raw?: string | null): string | undefined {
+function resolveMessageActionDiscoveryChannelId(raw?: string | null): string | undefined {
   return normalizeAnyChannelId(raw) ?? normalizeOptionalString(raw);
 }
 
@@ -133,12 +134,13 @@ function normalizeMessageToolMediaSourceParams(
 export function resolveCurrentChannelMessageToolDiscoveryAdapter(
   channel?: string | null,
   preparedMessageToolCatalog?: PreparedMessageToolCatalog,
+  cfg?: OpenClawConfig,
 ): {
   pluginId: string;
   actions: ChannelMessageToolDiscoveryAdapter;
 } | null {
   const channelId = resolveMessageActionDiscoveryChannelId(channel);
-  if (!channelId) {
+  if (!channelId || !isAccountEnabled(cfg?.channels?.[channelId])) {
     return null;
   }
   const catalog = preparedMessageToolCatalog ?? getPreparedMessageToolCatalog();
@@ -403,7 +405,7 @@ export function* resolveChannelMessageToolSchemaPropertiesSteps(
   const channels =
     params.channels ?? listMessageActionDiscoveryChannels(params.preparedMessageToolCatalog);
   for (const plugin of channels) {
-    if (!plugin.actions) {
+    if (!isAccountEnabled(params.cfg.channels?.[plugin.id]) || !plugin.actions) {
       continue;
     }
     seenPluginIds.add(plugin.id);
@@ -413,6 +415,7 @@ export function* resolveChannelMessageToolSchemaPropertiesSteps(
     const currentActions = resolveCurrentChannelMessageToolDiscoveryAdapter(
       currentChannel,
       params.preparedMessageToolCatalog,
+      params.cfg,
     );
     if (currentActions?.actions) {
       yield* mergePluginSchema(currentActions.pluginId, currentActions.actions);
@@ -433,6 +436,7 @@ export function* resolveCurrentMessageActionDiscoverySteps(
   const pluginActions = resolveCurrentChannelMessageToolDiscoveryAdapter(
     params.channel,
     params.preparedMessageToolCatalog,
+    params.cfg,
   );
   return pluginActions
     ? yield {

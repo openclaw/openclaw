@@ -522,7 +522,7 @@ describe("preloadShownChatModel with the app's Local AI", () => {
       const server = await router();
       const cfg = appConfig(server.port);
       Object.assign(app(cfg), fields);
-      cfg.models!.localModels = { unloadAfterMs: { pluggedIn: MINUTE } };
+      cfg.models!.localModels = { unloadAfterMs: { pluggedIn: MINUTE, onBattery: MINUTE } };
       setRuntimeConfigSnapshot(cfg);
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], shouldAdvanceTime: true });
       (await sendTo(server.port))?.release();

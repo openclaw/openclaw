@@ -6,6 +6,7 @@
     <string name="controls" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"ส่วนควบคุม"</string>
     <string name="talk" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"สนทนาด้วยเสียง"</string>
     <string name="real_time_audio_failed" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"ระบบเสียงบนนาฬิกาทำงานล้มเหลว"</string>
+    <string name="live_interrupted" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"แอปอื่นเข้ามาใช้งานแทน แตะสดเพื่อลองอีกครั้ง"</string>
     <string name="microphone_permission_required" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"จำเป็นต้องได้รับสิทธิ์เข้าถึงไมโครโฟน"</string>
     <string name="open_settings" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"เปิดการตั้งค่า"</string>
     <string name="dictate" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"ป้อนข้อความด้วยเสียง"</string>

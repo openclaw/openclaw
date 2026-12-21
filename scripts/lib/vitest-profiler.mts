@@ -37,8 +37,11 @@ export default async function setupVitestProfiles(root: TestProject) {
     `import { installVitestWorkerProfile } from ${JSON.stringify(profiler)}; await installVitestWorkerProfile(${JSON.stringify(outputDir)});`,
   )}`;
   for (const project of root.vitest.projects) {
-    if (project.isBrowserEnabled() || !["forks", "threads"].includes(project.config.pool)) {
-      throw new Error("Runner profiling supports the forks and threads pools only.");
+    if (
+      project.isBrowserEnabled() ||
+      !["forks", "openclaw-forks", "threads"].includes(project.config.pool)
+    ) {
+      throw new Error("Runner profiling supports fork and thread pools only.");
     }
     if (project.config.execArgv.some((arg) => /^--(?:cpu|heap)-prof/.test(arg))) {
       throw new Error("Use the profiler output directory instead of native CPU/heap flags.");

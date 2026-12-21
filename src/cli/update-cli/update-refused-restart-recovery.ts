@@ -26,12 +26,12 @@ function recoveryCommands(env: NodeJS.ProcessEnv) {
   ] as const;
 }
 
-export function formatRefusedRestartRecovery(env: NodeJS.ProcessEnv = process.env): string {
+function formatRefusedRestartRecovery(env: NodeJS.ProcessEnv = process.env): string {
   const [install, restart] = recoveryCommands(env);
   return `Run \`${install}\`, then \`${restart}\`.`;
 }
 
-export function formatRefusedRestartNotice(env: NodeJS.ProcessEnv = process.env): string {
+function formatRefusedRestartNotice(env: NodeJS.ProcessEnv = process.env): string {
   const [install, restart] = recoveryCommands(env);
   return `If this updater leaves the Gateway stopped, run \`${install}\` and then \`${restart}\`.`;
 }
@@ -104,7 +104,7 @@ async function inspectRefusedRestartService(
       : pnpm;
 }
 
-export async function inspectShippedRestartGate(params: {
+async function inspectShippedRestartGate(params: {
   root: string;
   env: NodeJS.ProcessEnv;
   isDriverAncestor: (driver: UpdateRunDriver) => boolean;

@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import path from "node:path";
@@ -16,7 +15,7 @@ import type {
 } from "../../src/config/sessions/session-actor-contract.js";
 import { createSessionActorMemoryState } from "../../src/config/sessions/session-actor-memory-state.js";
 import { createSessionActorCommittedOutcome } from "../../src/config/sessions/session-actor-receipt.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -177,9 +176,7 @@ async function workload(phased: boolean, count: number, measure: boolean) {
   let sampledBytes: number | undefined;
   if (measure && values.allocation) {
     const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-      node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-    sampledBytes = sum(profile.head);
+    sampledBytes = sumSampledHeapBytes(profile.head);
     inspector.disconnect();
   }
   await setImmediate();

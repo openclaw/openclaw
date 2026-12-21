@@ -199,7 +199,7 @@ it.each(["typed", "model"])(
     const replaced = await engine.handle(replacement);
 
     expect(replaced.question?.question).toBe(
-      "Apply this operation: set config agents.defaults.userTimezone to Europe/Rome?",
+      'Apply this operation: set config agents.defaults.userTimezone to "Europe/Rome"?',
     );
     expect(engine.getPendingOperatorProposal()?.operation).toMatchObject({
       kind: "config-set",
@@ -249,7 +249,8 @@ it.each(["yes", "no"] as const)(
       optionalWelcome: false,
       action: "none",
       question: {
-        question: "Apply this operation: set config agents.defaults.userTimezone to Europe/Vienna?",
+        question:
+          'Apply this operation: set config agents.defaults.userTimezone to "Europe/Vienna"?',
         options: [
           { label: "Yes", reply: "yes" },
           { label: "No", reply: "no" },
@@ -280,7 +281,7 @@ it.each(["yes", "no"])(
   async (decision) => {
     const config: OpenClawConfig = { agents: { defaults: { model: "openai/gpt-5.5" } } };
     const value = `${"A".repeat(17_000)}<details>TAIL`;
-    const description = `set config messages.responsePrefix to ${value}`;
+    const description = `set config messages.responsePrefix to ${JSON.stringify(value)}`;
     const runConfigSet = operationMocks.runConfigSet.mockResolvedValue(undefined);
     let turns = 0;
     vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockImplementation(async (params) => {

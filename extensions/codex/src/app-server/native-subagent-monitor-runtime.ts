@@ -49,6 +49,7 @@ type NativeMonitor = {
     request: NativeModelSourceRequest,
   ): Promise<NativeModelSourceCapture | undefined>;
   resolveModelThreadId(turnId: string): string | undefined;
+  prepareChildApproval(threadId: string, turnId: string): Promise<(() => boolean) | undefined>;
   prepareModelInput(request: NativeModelToolInputRequest): Promise<void>;
   releasePendingModelInputs(threadId: string): void;
 };
@@ -149,9 +150,10 @@ export function createCodexNativeSubagentMonitorRuntime<T extends NativeMonitorC
           void interruptCodexTurnAndWaitBestEffort(client, { threadId, turnId });
         },
         retainParentThread,
-        hasObservationBacking: (parentThreadId, childThreadId) =>
+        hasObservationBacking: (parentThreadId, childThreadId, excludeOwnClaim) =>
           hasCodexAppServerLiveThread(client, parentThreadId) ||
-          hasCodexAppServerLiveThread(client, childThreadId),
+          ((!excludeOwnClaim || !childThreadOwnership.has(childThreadId)) &&
+            hasCodexAppServerLiveThread(client, childThreadId)),
         claimChildThread: (threadId) =>
           childThreadTransitions.enqueue(threadId, async () => {
             const existing = childThreadOwnership.get(threadId);
@@ -277,6 +279,8 @@ export function createCodexNativeSubagentMonitorRuntime<T extends NativeMonitorC
       monitors.get(client)?.captureModelSource(request) ?? Promise.resolve(undefined),
     resolveModelThreadId: ({ client, turnId }: { client: CodexAppServerClient; turnId: string }) =>
       monitors.get(client)?.resolveModelThreadId(turnId),
+    prepareChildApproval: (client: CodexAppServerClient, threadId: string, turnId: string) =>
+      monitors.get(client)?.prepareChildApproval(threadId, turnId),
     prepareModelInput: ({
       client,
       ...request

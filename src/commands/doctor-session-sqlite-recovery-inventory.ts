@@ -33,6 +33,7 @@ import {
   getActiveOpenClawStateDatabaseReadSnapshotAsync,
   withCurrentOpenClawStateReadScope,
 } from "../state/openclaw-state-db-readonly.js";
+import { readTrial, resolvePrefix } from "../update/store.js";
 import { classifyDoctorMigrationBackupPath } from "./doctor-migration-backup-names.js";
 import type { RecoveryInventoryScan } from "./recovery-inventory-scan.js";
 import {
@@ -70,12 +71,31 @@ export function resolveRecoveryArtifact(
   );
 }
 
+export function isSettledInterruptedDisposal(move: SessionSqliteMigrationMove): boolean {
+  const disposal = move.artifact?.disposal;
+  return (
+    disposal?.state === "pending-disposal" &&
+    !statMigrationPath(move.archivePath) &&
+    !statMigrationPath(disposal.claimPath)
+  );
+}
+
+export function isRecoveryDestinationReplaced(
+  { target, move }: Pick<RecoveryArtifactReference, "target" | "move">,
+  live = statMigrationPath(target.sqlitePath, { bigint: true }),
+): boolean {
+  const recorded = target.databaseIdentity;
+  const replaced = recorded && live?.isFile() && String(live.ino) !== recorded.ino;
+  return Boolean(replaced) && !isSettledInterruptedDisposal(move);
+}
+
 export function collectRecoveryInventory(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
   scan?: RecoveryInventoryScan;
   readHistory?: boolean;
   updateReceipts?: boolean;
+  committedTrialAt?: number;
 }) {
   const entries = (directory: string) =>
     params.scan?.directory(directory) ?? fs.readdirSync(directory, { withFileTypes: true });
@@ -193,6 +213,7 @@ export function collectRecoveryInventory(params: {
     supersededBefore = Math.max(
       history?.latestCompletedStartedAt ?? 0,
       history?.latestVerifiedFinishedAt ?? 0,
+      params.committedTrialAt ?? 0,
     );
     ownership = createUpdateRunArtifactOwnership(
       history,
@@ -353,6 +374,8 @@ export function collectRecoveryInventory(params: {
       )
     ) {
       classify("blocked", "unexpectedly-missing-artifact");
+    } else if (!runOutcome && refs.some((ref) => isRecoveryDestinationReplaced(ref))) {
+      classify("protected", "destination-replaced");
     } else if (refs.some(({ move }) => move.artifact?.disposal.state === "pending-disposal")) {
       item.reason = "resume-pending-disposal";
     }
@@ -573,6 +596,7 @@ function readUpdateCleanupInventory(params: {
   env: NodeJS.ProcessEnv;
   scan?: RecoveryInventoryScan;
   readHistory?: boolean;
+  committedTrialAt?: number;
 }) {
   const stateDir = path.dirname(
     canonicalMigrationFilePath(path.join(resolveStateDir(params.env), "anchor")),
@@ -626,12 +650,17 @@ export async function collectUpdateCleanupInventoryAsync(
   if (params.readHistory === false) {
     return readUpdateCleanupInventory(params);
   }
+  const prefix = resolvePrefix(params.env);
+  const admitted = params.scan?.metadata(path.join(prefix, "releases", ".trial")) ?? true;
+  const trial = admitted ? await readTrial(prefix).catch(() => null) : null;
+  const committed = trial?.phase === "committed" && trial.outcome?.status === "succeeded";
+  const committedTrialAt = committed && Number.isFinite(trial.createdAt) ? trial.createdAt : 0;
   const read = () =>
     withArtifactPreservingStateReads(() =>
       withOpenClawStateDatabaseReadSnapshot(
         async () => {
           await getActiveOpenClawStateDatabaseReadSnapshotAsync({ env: params.env });
-          return readUpdateCleanupInventory(params);
+          return readUpdateCleanupInventory({ ...params, committedTrialAt });
         },
         { env: params.env },
       ),

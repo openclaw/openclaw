@@ -108,6 +108,7 @@ type ModelWithProviderLocalService = {
 };
 
 type ManagedLocalService = {
+  origin?: string;
   process?: ManagedLocalServiceProcess;
   processStop?: Promise<void>;
   stopping?: { promise?: Promise<void> };
@@ -140,6 +141,13 @@ const runHolds = new Map<string, number>();
 let exitHandlerInstalled = false;
 let idlePolicyWatchInstalled = false;
 let stopWatchingPowerSource: (() => void) | undefined;
+
+function syncServiceLifecycle() {
+  setManagedProviderLocalServicesStop(
+    services.size ? stopManagedProviderLocalServices : undefined,
+    (origin) => [...services.values()].some((service) => service.origin === origin),
+  );
+}
 
 export function createConfiguredProviderLocalServiceAcquirer(
   getConfig: () => OpenClawConfig,
@@ -240,11 +248,14 @@ async function leaseLocalAiModel(
   throwIfAborted(signal);
   installIdlePolicyWatch();
   const counted = services.get(key);
-  const managed: ManagedLocalService = counted ?? { active: 0 };
+  const managed: ManagedLocalService = counted ?? {
+    active: 0,
+    origin: URL.parse(model.baseUrl)?.origin,
+  };
   services.set(key, managed);
   const firstUse = counted ? undefined : {};
   managed.firstUse = firstUse;
-  setManagedProviderLocalServicesStop(stopManagedProviderLocalServices);
+  syncServiceLifecycle();
   managed.localAi = model;
   managed.localAiRoute = resolvePublishedLocalAiRoute(readIdlePolicyConfig(), model);
   managed.unloadFailed = undefined;
@@ -395,9 +406,9 @@ async function acquireProviderLocalService(
     throwIfAborted(signal);
     current = services.get(key);
   }
-  const managed = current ?? { active: 0 };
+  const managed = current ?? { active: 0, origin: URL.parse(target.baseUrl)?.origin };
   services.set(key, managed);
-  setManagedProviderLocalServicesStop(stopManagedProviderLocalServices);
+  syncServiceLifecycle();
   clearIdleTimer(managed);
   managed.active += 1;
 
@@ -809,9 +820,7 @@ function scheduleIdleStop(
   if (!managed.process && !managed.localAi) {
     if (!managed.starting) {
       services.delete(key);
-      setManagedProviderLocalServicesStop(
-        services.size > 0 ? stopManagedProviderLocalServices : undefined,
-      );
+      syncServiceLifecycle();
     }
     return;
   }
@@ -918,9 +927,7 @@ function retireUnpublishedLocalAi(
 function forgetLocalAiModel(key: string, managed: ManagedLocalService) {
   clearIdleTimer(managed);
   services.delete(key);
-  setManagedProviderLocalServicesStop(
-    services.size > 0 ? stopManagedProviderLocalServices : undefined,
-  );
+  syncServiceLifecycle();
 }
 
 function rearmIdleServices() {
@@ -1017,9 +1024,7 @@ function stopManagedService(
       if (services.get(key) === managed) {
         services.delete(key);
       }
-      setManagedProviderLocalServicesStop(
-        services.size > 0 ? stopManagedProviderLocalServices : undefined,
-      );
+      syncServiceLifecycle();
     })
     .catch((error: unknown) => {
       stopping.promise = undefined;

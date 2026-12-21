@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { resolveBunGlobalInstallOwner } from "./detect-package-manager.js";
 import { ignoreMissingPath } from "./errno.js";
 import {
   GIT_RELEASE_LAUNCHER,
@@ -9,6 +10,8 @@ import {
 import { readPackageReleaseSlotSync } from "./package-release-slot-path.js";
 import { realpathOrResolve } from "./path-existence.js";
 import type { CommandRunner } from "./update-global-command-runner.js";
+import type { GlobalInstallManager } from "./update-global-env.js";
+import { listActivePnpmIsolatedGlobalPackages, resolveGlobalRoot } from "./update-global.js";
 import { probeNpmGlobalPrefix } from "./update-npm-prefix.js";
 
 export function readPackageForwardingLauncher(root: string) {
@@ -18,22 +21,40 @@ export function readPackageForwardingLauncher(root: string) {
     .catch(ignoreMissingPath);
 }
 
-export async function resolveServingNpmFrontend(
+// The npm, Bun or pnpm global package that forwards to the serving managed release.
+export async function resolveServingPackageFrontend(
   root: string,
   timeoutMs: number,
   runCommand: CommandRunner,
-) {
+): Promise<{ manager: GlobalInstallManager; frontend: string } | undefined> {
   const slot = readPackageReleaseSlotSync(servingGitReleaseSlot(resolveGitReleasePrefix()));
   if (!slot || slot.releaseRoot !== (await realpathOrResolve(root))) {
     return undefined;
   }
-  const layout = await probeNpmGlobalPrefix(runCommand, timeoutMs);
-  if (!layout) {
+  const launcher = path.join(slot.prefix, GIT_RELEASE_LAUNCHER);
+  const npmLayout = await probeNpmGlobalPrefix(runCommand, timeoutMs);
+  if (npmLayout) {
+    const npmFrontend = path.join(npmLayout.globalRoot, "openclaw");
+    if ((await readPackageForwardingLauncher(npmFrontend)) === launcher) {
+      return { manager: "npm", frontend: npmFrontend };
+    }
+  }
+  const bunFrontend = path.join(resolveBunGlobalInstallOwner().globalRoot, "openclaw");
+  if ((await readPackageForwardingLauncher(bunFrontend)) === launcher) {
+    return { manager: "bun", frontend: bunFrontend };
+  }
+  const pnpm = { manager: "pnpm", command: "pnpm" } as const;
+  const globalRoot = await resolveGlobalRoot(pnpm, runCommand, timeoutMs);
+  if (!globalRoot || !path.isAbsolute(globalRoot)) {
     return undefined;
   }
-  const frontend = path.join(layout.globalRoot, "openclaw");
-  return (await readPackageForwardingLauncher(frontend)) ===
-    path.join(slot.prefix, GIT_RELEASE_LAUNCHER)
-    ? frontend
-    : undefined;
+  for (const frontend of [
+    ...(await listActivePnpmIsolatedGlobalPackages({ globalRoot })).map((p) => p.packageRoot),
+    path.join(globalRoot, "openclaw"),
+  ]) {
+    if ((await readPackageForwardingLauncher(frontend)) === launcher) {
+      return { manager: "pnpm", frontend };
+    }
+  }
+  return undefined;
 }

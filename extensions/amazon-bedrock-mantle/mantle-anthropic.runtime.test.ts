@@ -226,4 +226,66 @@ describe("createMantleAnthropicStreamFn", () => {
     expect(options).not.toHaveProperty("thinkingBudgetTokens");
     expect(options.temperature).toBeUndefined();
   });
+
+  it("applies transport effort only on omission for the admitted Claude families", async () => {
+    vi.resetModules();
+    vi.doMock("./model-profiles/claude-effort.generated.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("./model-profiles/claude-effort.generated.js")>()),
+      MANTLE_CLAUDE_DEFAULT_THINKING_LEVEL: "medium",
+    }));
+    try {
+      const { createMantleAnthropicStreamFn: create } =
+        await import("./mantle-anthropic.runtime.js");
+      const send = create();
+      async function capture(id: string, reasoning?: SimpleStreamOptions["reasoning"]) {
+        let payload: unknown;
+        const events = await send(
+          createReasoningModel(id, id),
+          { messages: [{ role: "user", content: "Hello", timestamp: 0 }] },
+          {
+            apiKey: "synthetic-test-key",
+            maxTokens: 1000,
+            temperature: 0.2,
+            reasoning,
+            onPayload: (request) => {
+              payload = request;
+              throw new Error("payload captured before network");
+            },
+          },
+        );
+        await events.result();
+        return requireRecord(payload, "Mantle payload");
+      }
+      for (const id of [
+        "claude-opus-5",
+        "claude-sonnet-5",
+        "claude-mythos-5",
+        "claude-mythos-preview",
+      ]) {
+        const request = await capture(id);
+        expect(request).toMatchObject({
+          model: `anthropic.${id}`,
+          max_tokens: 1000,
+          thinking: { type: "adaptive" },
+          output_config: { effort: "medium" },
+        });
+        expect(request).not.toHaveProperty("temperature");
+        expect((await capture(id, "high")).output_config).toMatchObject({ effort: "high" });
+        expect((await capture(id, "minimal")).output_config).toMatchObject({ effort: "low" });
+      }
+      for (const id of ["claude-sonnet-5", "claude-mythos-5", "claude-mythos-preview"]) {
+        expect((await capture(id, "off")).output_config).toMatchObject({ effort: "low" });
+      }
+      for (const level of ["max", "xhigh"] as const) {
+        expect((await capture("claude-mythos-preview", level)).output_config).toMatchObject({
+          effort: "high",
+        });
+      }
+      expect(await capture("claude-opus-5", "off")).not.toHaveProperty("output_config");
+      expect(await capture("claude-opus-4-7")).not.toHaveProperty("output_config");
+    } finally {
+      vi.doUnmock("./model-profiles/claude-effort.generated.js");
+      vi.resetModules();
+    }
+  });
 });

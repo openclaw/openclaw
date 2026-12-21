@@ -402,7 +402,7 @@ with the saved destination; do not repeat the upload.
 
 The `release` path also runs every Monday at 11:00 AM Pacific, with native
 qualification and the same store environment. Weekly runs send Discord results;
-manual operations do not. See [weekly mobile releases](https://docs.openclaw.ai/ci/scheduled-workflows#weekly-mobile-store-releases)
+manual operations do not. See [weekly mobile releases](https://github.com/openclaw/openclaw/blob/main/contributing/ci/scheduled-workflows.md#weekly-mobile-store-releases)
 for webhook setup and scheduling behavior.
 
 Create `ios-testflight` as a GitHub environment restricted to `main` with no

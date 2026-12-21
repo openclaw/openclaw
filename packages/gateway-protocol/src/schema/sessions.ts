@@ -141,10 +141,6 @@ export const SessionsCompanionAskParamsSchema = closedObject({
   ),
   attachments: Type.Optional(ChatAttachmentsSchema),
   model: Type.Optional(NonEmptyString),
-  thinkingLevel: Type.Optional(NonEmptyString),
-  fastMode: Type.Optional(
-    Type.Union([Type.Boolean(), Type.Literal("auto"), Type.Literal("ultrafast")]),
-  ),
 });
 
 export const SessionsCompanionAskResultSchema = closedObject({
@@ -487,6 +483,7 @@ export const SessionsRewindParamsSchema = closedObject({
 export const SessionsForkParamsSchema = closedObject(SessionsRewindParamsSchema.properties);
 
 const SessionEditorAttachmentSchema = closedObject({
+  type: Type.Optional(Type.Literal("native-audio")),
   mimeType: Type.String(),
   data: Type.String(),
   fileName: Type.Optional(Type.String()),

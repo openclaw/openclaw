@@ -122,12 +122,16 @@ export function resolveChromeMcpSnapshotRef(
   return resolved;
 }
 
+type RoutedCallOptions = ChromeMcpCallOptions & { preserveSessionOnTimeout?: true };
+
+export class ChromeMcpInspectionTimeout extends Error {}
+
 async function callTool(
   profileName: string,
   profileOptions: NormalizedChromeMcpProfileOptions,
   name: string,
   args: Record<string, unknown>,
-  options: ChromeMcpCallOptions,
+  options: RoutedCallOptions,
   lease: ChromeMcpSessionLease,
 ): Promise<ChromeMcpToolResult> {
   const timeoutMs = options.timeoutMs;
@@ -147,13 +151,27 @@ async function callTool(
   try {
     result = await rawCall;
   } catch (err) {
+    const timedOut = err instanceof SdkError && err.code === MCP_REQUEST_TIMEOUT_CODE;
+    if (
+      timedOut &&
+      options.preserveSessionOnTimeout &&
+      !signal?.aborted &&
+      lease.session.transport.pid !== null
+    ) {
+      throw new ChromeMcpInspectionTimeout(
+        "Browser document inspection timed out. Retry the request.",
+        {
+          cause: err,
+        },
+      );
+    }
     if (!lease.temporary && lease.owner.isCurrent(lease.session)) {
       await lease.owner.close(lease.session);
     }
     if (signal?.aborted) {
       throw toErrorObject(signal.reason ?? err, "Non-Error abort reason");
     }
-    if (timeoutMs && err instanceof SdkError && err.code === MCP_REQUEST_TIMEOUT_CODE) {
+    if (timedOut && timeoutMs) {
       throw new Error(
         `Chrome MCP "${name}" timed out after ${timeoutMs}ms. Session reset for reconnect.`,
         { cause: err },
@@ -198,7 +216,7 @@ type ChromeMcpOperation = {
   callTool: (
     name: string,
     args: Record<string, unknown>,
-    options?: ChromeMcpCallOptions,
+    options?: RoutedCallOptions,
   ) => Promise<ChromeMcpToolResult>;
   listTargets: (
     options?: ChromeMcpCallOptions,
@@ -208,7 +226,7 @@ type ChromeMcpOperation = {
 export type ChromeMcpPinnedTarget = ChromeMcpOperation & {
   pageId: number;
   capturedDocument?: { uid: string; url?: unknown };
-  assertDocumentAllowed?: (uid?: string, url?: unknown) => Promise<string>;
+  assertDocumentAllowed?: (uid?: string, url?: unknown, deadline?: number) => Promise<string>;
 };
 
 export async function withChromeMcpLease<T>(
@@ -325,18 +343,35 @@ export async function withChromeMcpTarget<T>(
         throw new BrowserTabNotFoundError({ input: params.targetId });
       }
       const assertUrlAllowed = params.assertCurrentUrlAllowed;
-      const readUrl = async (uid?: string, observedUrl?: unknown): Promise<string> => {
+      const readUrl = async (
+        uid?: string,
+        observedUrl?: unknown,
+        deadline?: number,
+      ): Promise<string> => {
+        const remaining =
+          deadline === undefined ? undefined : Math.ceil(deadline - performance.now());
+        if (remaining !== undefined && remaining <= 0) {
+          throw new Error("Browser field inspection timed out. Retry the snapshot.");
+        }
         const url =
           observedUrl === undefined
             ? extractJsonMessage(
-                await sessionOperation.callTool("evaluate_script", {
-                  pageId,
-                  function: uid
-                    ? "(root) => (root?.nodeType === 9 ? root : root?.ownerDocument) === document ? location.href : null"
-                    : "() => location.href",
-                  ...(uid ? { args: [uid] } : {}),
-                  waitForStableDom: false,
-                }),
+                await sessionOperation.callTool(
+                  "evaluate_script",
+                  {
+                    pageId,
+                    function: uid
+                      ? "(root) => (root?.nodeType === 9 ? root : root?.ownerDocument) === document ? location.href : null"
+                      : "() => location.href",
+                    ...(uid ? { args: [uid] } : {}),
+                    waitForStableDom: false,
+                  },
+                  {
+                    signal: params.signal,
+                    timeoutMs: remaining ?? params.timeoutMs,
+                    preserveSessionOnTimeout: true,
+                  },
+                ),
               )
             : observedUrl;
         if (typeof url !== "string" || !url.trim()) {
@@ -349,11 +384,12 @@ export async function withChromeMcpTarget<T>(
       const assertDocumentAllowed = async (
         uid?: string,
         observedUrl?: unknown,
+        deadline?: number,
       ): Promise<string> => {
-        const url = await readUrl(uid, observedUrl);
+        const url = await readUrl(uid, observedUrl, deadline);
         await assertUrlAllowed?.(url, params.signal);
         params.signal?.throwIfAborted();
-        if ((await readUrl(uid)) !== url) {
+        if ((await readUrl(uid, undefined, deadline)) !== url) {
           throw new ChromeMcpDocumentUnavailableError(
             "Document changed during URL policy check. Try again.",
           );

@@ -296,7 +296,6 @@ async function pushLineMessages(
         conversationId: chatId,
         meta: { messageCount: messages.length },
       })),
-      ...(chatId ? { threadId: chatId } : {}),
       kind: resolveLineReceiptKind(messages),
     }),
   };

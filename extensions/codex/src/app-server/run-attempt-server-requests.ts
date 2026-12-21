@@ -160,6 +160,7 @@ export function createCodexAttemptServerRequestController(
             paramsForRun: params,
             threadId: resourceState.thread.threadId,
             turnId,
+            defaultCwd: resourceState.codexExecutionCwd,
             nativeHookRelay: resourceState.nativeHookRelay,
             autoApprove,
             signal,

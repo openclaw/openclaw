@@ -19,6 +19,7 @@ const CLI_STARTUP_BENCH_FIXTURE_PATH = "test/fixtures/cli-startup-bench.json";
 const finiteNumberSchema = z.number().finite();
 const metricSchema = z.object({ avg: finiteNumberSchema, max: finiteNumberSchema }).partial();
 const startupSampleSchema = z.object({
+  firstOutputMs: finiteNumberSchema.nullable().optional(),
   exitCode: finiteNumberSchema.nullable(),
   maxRssMb: finiteNumberSchema.nullable(),
   signal: z.string().nullable(),
@@ -307,6 +308,49 @@ for (const [name, suite] of [
     console.error(`[test-cli-startup-bench-budget] ${failure}`);
     failed = true;
   }
+  if (opts.skipResponseBudgets) {
+    continue;
+  }
+  for (const currentCase of suite.cases) {
+    const contract = currentCase.contract;
+    if (!contract) {
+      continue;
+    }
+    const label = `${name} ${currentCase.name}`;
+    const firstOutputBudgetMs = contract.firstOutputBudgetMs;
+    const firstOutputMax = currentCase.summary?.firstOutputMs?.max;
+    if (firstOutputBudgetMs != null) {
+      // Summaries omit silent runs; completeness belongs to the measured samples.
+      const missingOutputSample = currentCase.samples.findIndex(
+        (sample) => sample.firstOutputMs == null,
+      );
+      if (missingOutputSample >= 0 || firstOutputMax === undefined) {
+        const sample = missingOutputSample >= 0 ? ` sample ${missingOutputSample + 1}` : "";
+        console.error(
+          `[test-cli-startup-bench-budget] ${label}${sample} produced no stdout/stderr before exit; response contract requires first output within ${formatMs(
+            firstOutputBudgetMs,
+          )}.`,
+        );
+        failed = true;
+      } else if (firstOutputMax > firstOutputBudgetMs) {
+        limitViolations.push(
+          `[test-cli-startup-bench-budget] ${label} first output ${formatMs(
+            firstOutputMax,
+          )} exceeded contract ${formatMs(firstOutputBudgetMs)}.`,
+        );
+      }
+    }
+
+    const exitBudgetMs = contract.exitBudgetMs;
+    const durationMax = currentCase.summary?.durationMs?.max;
+    if (exitBudgetMs != null && durationMax !== undefined && durationMax > exitBudgetMs) {
+      limitViolations.push(
+        `[test-cli-startup-bench-budget] ${label} exit ${formatMs(
+          durationMax,
+        )} exceeded contract ${formatMs(exitBudgetMs)}.`,
+      );
+    }
+  }
 }
 
 if (!opts.skipBaseline) {
@@ -356,44 +400,6 @@ if (!opts.skipBaseline) {
         currentRss !== undefined ? formatMb(currentRss) : "n/a"
       } baselineRss=${baselineRss !== undefined ? formatMb(baselineRss) : "n/a"}`,
     );
-  }
-}
-
-for (const currentCase of currentCases.values()) {
-  const contract = currentCase.contract;
-  if (!contract) {
-    continue;
-  }
-
-  if (!opts.skipResponseBudgets) {
-    const firstOutputBudgetMs = contract.firstOutputBudgetMs;
-    const firstOutputMax = currentCase.summary?.firstOutputMs?.max;
-    if (firstOutputBudgetMs != null) {
-      if (firstOutputMax === undefined) {
-        console.error(
-          `[test-cli-startup-bench-budget] ${currentCase.name} produced no stdout/stderr before exit; response contract requires first output within ${formatMs(
-            firstOutputBudgetMs,
-          )}.`,
-        );
-        failed = true;
-      } else if (firstOutputMax > firstOutputBudgetMs) {
-        limitViolations.push(
-          `[test-cli-startup-bench-budget] ${currentCase.name} first output ${formatMs(
-            firstOutputMax,
-          )} exceeded contract ${formatMs(firstOutputBudgetMs)}.`,
-        );
-      }
-    }
-
-    const exitBudgetMs = contract.exitBudgetMs;
-    const durationMax = currentCase.summary?.durationMs?.max;
-    if (exitBudgetMs != null && durationMax !== undefined && durationMax > exitBudgetMs) {
-      limitViolations.push(
-        `[test-cli-startup-bench-budget] ${currentCase.name} exit ${formatMs(
-          durationMax,
-        )} exceeded contract ${formatMs(exitBudgetMs)}.`,
-      );
-    }
   }
 }
 

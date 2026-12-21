@@ -380,6 +380,22 @@ afterEach(() => {
 });
 
 describe("callGateway url resolution", () => {
+  it("rejects an in-process session target before opening a socket", async () => {
+    await expect(
+      callGateway({
+        method: "sessions.delete",
+        expectedSessionMutationTarget: {
+          agentId: "main",
+          sessionKey: "agent:main:subagent:bound",
+          sessionId: "bound-session",
+          storePath: "/state/agent.sqlite",
+        },
+      }),
+    ).rejects.toThrow("bound session mutation target requires in-process Gateway dispatch");
+    expect(lastClientOptions).toBeNull();
+    expect(lastRequestOptions).toBeNull();
+  });
+
   it("binds an observed local endpoint without replacing its authentication", async () => {
     setGatewayNetworkDefaults();
     const expected = "ws://127.0.0.1:18789";
@@ -461,7 +477,12 @@ describe("callGateway url resolution", () => {
     expect(lastClientOptions?.edgeAuthHeaders).toBeUndefined();
   });
 
-  it("reconnects with admin only after sessions.create cwd returns structured escalation", async () => {
+  it.each([
+    { method: "sessions.create", params: { cwd: "/outside/configured/workspaces" } },
+    { method: "cron.run" },
+    { method: "cron.update" },
+    { method: "cron.remove" },
+  ])("retries $method on missing admin scope", async ({ method, params }) => {
     const scopeAttempts: Array<readonly string[] | undefined> = [];
     gatewayClientRequest = async () => {
       scopeAttempts.push(lastClientOptions?.scopes);
@@ -481,12 +502,9 @@ describe("callGateway url resolution", () => {
     };
     setLocalLoopbackGatewayConfig();
 
-    await expect(
-      callGatewayCli({
-        method: "sessions.create",
-        params: { cwd: "/outside/configured/workspaces" },
-      }),
-    ).resolves.toEqual({ key: "agent:main:dashboard:created" });
+    await expect(callGatewayCli({ method, params })).resolves.toEqual({
+      key: "agent:main:dashboard:created",
+    });
 
     expect(scopeAttempts).toEqual([["operator.write"], ["operator.admin"]]);
   });
@@ -1091,7 +1109,8 @@ describe("callGateway error details", () => {
               },
             )
           : Object.assign(new Error(`connect ${code} 127.0.0.1:18789`), { code });
-      const request = callGateway({ method: "health" });
+      const onDispatch = vi.fn();
+      const request = callGateway({ method: "health", onDispatch });
       await waitForFast(() => expect(lastClientOptions).not.toBeNull());
       lastClientOptions?.onClose?.(1006, "", {
         phase: "pre-hello",
@@ -1101,11 +1120,12 @@ describe("callGateway error details", () => {
         connectError: cause,
       });
       const error = await request.catch((caught: unknown) => caught);
+      expect(onDispatch).not.toHaveBeenCalled();
       if (failure === "upgrade rejection") {
         expect(error).toBe(cause);
       } else {
         expect(isGatewayTransportError(error)).toBe(true);
-        expect(error).toMatchObject({ kind: "closed" });
+        expect(error).toMatchObject({ kind: "closed", requestDispatched: false });
         expect(error).not.toHaveProperty("code");
         const message = (error as Error).message;
         expect(message).toContain(`Gateway not reachable at ws://127.0.0.1:18789 (${code}).`);

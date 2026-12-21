@@ -69,7 +69,7 @@ export function createNativeNotificationsCapability() {
     test: null,
   };
   let render: ((snapshot: NativeNotificationsSnapshot) => void) | undefined;
-  let testCompletion: PromiseWithResolvers<NativeNotificationTestOutcome | undefined> | undefined;
+  let testCompletion: PromiseWithResolvers<NativeNotificationsSnapshot | undefined> | undefined;
   let testAcknowledged = false;
 
   const publish = (next: NativeNotificationsSnapshot) => {
@@ -86,7 +86,7 @@ export function createNativeNotificationsCapability() {
         const completion = testCompletion;
         testCompletion = undefined;
         testAcknowledged = false;
-        completion?.resolve(next.test);
+        completion?.resolve(next);
       }
     }
   };

@@ -6,7 +6,7 @@ import {
   createResponsesLoopbackServer,
   responsesLoopbackModel,
 } from "../transports/openai-responses-loopback.test-support.js";
-import type { Context, Tool } from "../types.js";
+import type { Context, Model, Tool } from "../types.js";
 import { registerBuiltInApiProviders } from "./register-builtins.js";
 
 const options = { apiKey: "synthetic-key", cacheRetention: "none" as const };
@@ -54,27 +54,40 @@ function completedResponseEvents() {
   ];
 }
 
-it.each(
-  (["provider", "transport"] as const).flatMap((entrypoint) =>
+it.each([
+  ...(["provider", "transport"] as const).flatMap((entrypoint) =>
     [
-      { endpointClass: "custom", supportsStrictMode: undefined, strict: undefined },
+      { endpointClass: "custom", supportsStrictMode: undefined, strict: false },
+      { endpointClass: "local", supportsStrictMode: undefined, strict: false },
       { endpointClass: "custom", supportsStrictMode: false, strict: undefined },
       { endpointClass: "custom", supportsStrictMode: true, strict: false },
       { endpointClass: "openai-public", supportsStrictMode: undefined, strict: false },
-    ].map((settings) => Object.assign({ entrypoint }, settings)),
+      { endpointClass: "xai-native", supportsStrictMode: undefined, strict: undefined },
+    ].map((settings) => Object.assign({ entrypoint, api: "openai-responses" }, settings)),
   ),
-)(
-  "serializes $entrypoint Responses tools for $endpointClass with strict=$strict",
+  {
+    entrypoint: "transport",
+    api: "openclaw-openai-chatgpt-responses-transport",
+    endpointClass: "custom",
+    supportsStrictMode: undefined,
+    strict: undefined,
+  },
+])(
+  "serializes $entrypoint Responses tools for $endpointClass with api=$api and strict=$strict",
   async (scenario) => {
     const { entrypoint, endpointClass, supportsStrictMode, strict } = scenario;
     const capabilities = getAiTransportHost().resolveProviderRequestCapabilities({});
     configureAiTransportHost({
       resolveProviderRequestCapabilities: () => ({ ...capabilities, endpointClass }),
     });
-    const model = { ...responsesLoopbackModel, compat: { supportsStrictMode } };
+    const model: Model = {
+      ...responsesLoopbackModel,
+      api: scenario.api,
+      compat: { supportsStrictMode },
+    };
     const parameters = Object.freeze({
       ...schema(Object.freeze({ prompt: string, note: string })),
-      required: Object.freeze(["prompt", "note"]),
+      required: Object.freeze(["prompt"]),
     });
     let descriptionReads = 0;
     const tools: Tool[] = [
@@ -126,3 +139,33 @@ it.each(
     expect(tools.every((tool) => tool.parameters === parameters)).toBe(true);
   },
 );
+
+it("sends the declared schema profile without changing the shared Responses tool", async () => {
+  const title = { type: "string", pattern: "\\S", minLength: 1, maxLength: 120 };
+  const parameters = schema({ title });
+  const context = contextFor([{ name: "task", description: "Start a task", parameters }]);
+  const run = async (toolSchemaProfile?: string) => {
+    const model = {
+      ...responsesLoopbackModel,
+      compat: { supportsStrictMode: false, toolSchemaProfile },
+    };
+    const stream = await transport(model, context, { ...options, transport: "sse" });
+    expect(await stream.result()).toMatchObject({ stopReason: "stop" });
+  };
+  await run("llamacpp");
+  await run();
+  await run("llamacpp");
+  const projected = wireTool(
+    "task",
+    schema({ title: { type: "string", minLength: 1, maxLength: 120 } }),
+    undefined,
+    "Start a task",
+  );
+  const original = wireTool("task", parameters, undefined, "Start a task");
+  expect(server.requests.map((request) => request.tools)).toEqual([
+    [projected],
+    [original],
+    [projected],
+  ]);
+  expect(title.pattern).toBe("\\S");
+});

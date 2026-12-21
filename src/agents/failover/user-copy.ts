@@ -74,8 +74,12 @@ export const renderFailoverCodeUserCopy = (code: unknown, reason?: FailoverReaso
               : CLI_LIVE_SESSION_REFUSAL_TEXT.get(code);
 const MODEL_CAPACITY_ERROR_USER_MESSAGE =
   "⚠️ Selected model is at capacity. Try a different model, or wait and retry.";
-const OVERLOADED_ERROR_USER_MESSAGE =
-  "The AI service is temporarily overloaded. Please try again in a moment.";
+export function renderOverloadCause(modelRef?: string): string {
+  return modelRef
+    ? `The provider reported that ${modelRef} was too busy to respond.`
+    : "The AI service is temporarily overloaded.";
+}
+const OVERLOADED_ERROR_USER_MESSAGE = `${renderOverloadCause()} Please try again in a moment.`;
 const MODEL_CAPACITY_ERROR_RE = /\b(?:selected\s+)?model\s+(?:is\s+)?at capacity\b/i;
 const RATE_LIMIT_SPECIFIC_HINT_RE =
   /\bmin(ute)?s?\b|\bhours?\b|\bseconds?\b|\btry again (?:in|at)\b|\bresets?\b|\bplan\b|\bquota\b|重置|分钟|小时|秒后|额度|配额/i;
@@ -689,7 +693,7 @@ const AUTH_PROFILE_COOLDOWN_COPY = {
   auth_permanent: (provider: string) => `${provider} isn't accepting your saved login anymore.`,
   format: authProfileUnavailableCopy,
   rate_limit: (provider: string) =>
-    `${provider} is asking us to slow down. Please wait a moment before trying again.`,
+    `${provider} is limiting requests. Wait a moment and try again.`,
   overloaded: (provider: string) =>
     `${provider} is overloaded right now. Please wait a moment before trying again.`,
   billing: (provider: string) =>

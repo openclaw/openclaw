@@ -129,7 +129,7 @@ export function UpdateRunView(props: {
     container: () => details,
     content: () => props.run,
     identity,
-    enabled: () => true,
+    enabled: () => props.run?.status === "running",
   });
   const stepsFollow = useStreamAutoFollow({
     container: () => steps,
@@ -208,7 +208,16 @@ export function UpdateRunView(props: {
             <details
               class="update-run-view__diagnostics"
               open={!current().terminal}
-              onToggle={(event) => event.currentTarget.open && logFollow.schedule(true)}
+              onToggle={(event) => {
+                if (!event.currentTarget.open) {
+                  return;
+                }
+                if (current().terminal && details) {
+                  details.scrollTop = 0;
+                } else {
+                  logFollow.schedule(true);
+                }
+              }}
             >
               <summary>
                 {t("updates.run.details")}{" "}
@@ -258,12 +267,31 @@ export function UpdateRunView(props: {
               </ul>
             </Show>
             <Show when={current().terminal}>
-              <section class="update-run-view__report" aria-label={t("updates.run.report")}>
+              <section
+                class={[
+                  "update-run-view__report",
+                  { "update-run-view__report--rollback": current().report.startupRollback },
+                ]}
+                aria-label={t("updates.run.report")}
+              >
                 <h4>
                   <ReportHeadline headline={current().report.headline} />
                 </h4>
                 <div class="update-run-view__report-body" tabindex={0}>
                   <For each={current().report.lines}>{(line) => <p>{line}</p>}</For>
+                  <For each={current().report.advisories}>
+                    {(advisory) => (
+                      <aside class="update-run-view__advisory" aria-label={advisory.title}>
+                        <h4>
+                          <span class="update-run-view__headline-mark" aria-hidden="true">
+                            ⚠️
+                          </span>
+                          {advisory.title}
+                        </h4>
+                        <p>{advisory.message}</p>
+                      </aside>
+                    )}
+                  </For>
                 </div>
               </section>
             </Show>
