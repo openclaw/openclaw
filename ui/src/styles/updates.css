@@ -131,6 +131,11 @@
   padding-top: 3px;
 }
 
+.updates-event__actions,
+.updates-event__body > .updates-actions > button {
+  margin-inline-start: auto;
+}
+
 .updates-event__title {
   margin: 0;
   color: var(--text-strong);

@@ -32,6 +32,7 @@ import {
 } from "../app/update-schedule-projection.ts";
 import { registerSidebarAttentionEnglish } from "../i18n/locales/en-sidebar-attention.ts";
 import { registerUpdateActionsEnglish } from "../i18n/locales/en-update-actions.ts";
+import { useOptionalApplication } from "../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { createInterval } from "../lib/reactive/timers.ts";
@@ -81,6 +82,7 @@ export function SidebarUpdateCard(
   },
 ) {
   let host!: HTMLElement;
+  const context = useOptionalApplication();
   const [holdingCampaignId, setHoldingCampaignId] = createOptimistic<string | null>(null);
   const [nativeUpdateAvailable, setNativeUpdateAvailable] = createSignal(hasNativeUpdateBridge());
   const refreshScope = createMemo(() => ({ required: props.refreshRequired }), {
@@ -237,6 +239,7 @@ export function SidebarUpdateCard(
     }
     const onUpdate = props.onUpdate ?? (() => undefined);
     void confirmAndStartUpdate({
+      context,
       isCurrentTarget,
       existingRun,
       prepareRetry: viaNativeApp ? undefined : props.prepareRetry,

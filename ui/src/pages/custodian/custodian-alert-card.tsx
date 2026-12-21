@@ -10,6 +10,7 @@ import { Icon } from "../../components/solid/icon.tsx";
 import { registerUpdateActionsEnglish } from "../../i18n/locales/en-update-actions.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { projectGateway } from "../../lib/reactive/application.ts";
+import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 
 registerEnglishCatalog(registerUpdateActionsEnglish);
@@ -20,6 +21,7 @@ export function CustodianAlertCard(props: {
   onDismiss: () => void;
 }) {
   const gateway = createMemo(() => projectGateway(props.context.gateway));
+  const app = useOptionalApplication();
   const canUpdate = () =>
     canCallGatewayMethod(gateway().read().snapshot, "update.run", "operator.admin");
   const updateDisabled = () => props.alert.action?.target.kind === "update" && !canUpdate();
@@ -53,6 +55,7 @@ export function CustodianAlertCard(props: {
                 context.navigate(target.routeId);
               } else if (canUpdate()) {
                 void confirmAndStartUpdate({
+                  context: app,
                   isCurrentTarget: context.overlays.captureUpdateTarget(),
                   canStartNativeUpdate: () =>
                     canCallGatewayMethod(context.gateway.snapshot, "update.run", "operator.admin"),
