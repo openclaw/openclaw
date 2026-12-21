@@ -134,7 +134,8 @@ struct TalkCameraControls<Avatar: View>: View {
                     identifier: "talk-camera-toggle",
                     active: self.manager.isCameraSharing)
                 { Task { await self.manager.toggleCameraSharing() } }
-                    .disabled(self.manager.isCameraChanging || !self.manager.canShareCamera)
+                    .disabled(!self.manager
+                        .isCameraSharing && (self.manager.isCameraChanging || !self.manager.canShareCamera))
             }
             if let error = self.manager.cameraError {
                 Text(verbatim: error)
@@ -210,7 +211,7 @@ struct TalkCameraControls<Avatar: View>: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(String(localized: "Switch camera"))
                 .accessibilityIdentifier("talk-camera-switch")
-                .disabled(self.manager.isCameraChanging)
+                .disabled(self.manager.isCameraChanging || !self.manager.canShareCamera)
                 .padding(8)
             }
         }

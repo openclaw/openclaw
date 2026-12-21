@@ -147,16 +147,16 @@ final class TalkModeManager {
     }
 
     func toggleCameraSharing() async {
-        if self.isCameraSharing { self.stopCameraSharing()
+        if self.isCameraSharing {
+            self.stopCameraSharing()
             return
         }
-        await self.startCameraSharing()
+        await self.startCameraSharing(front: self.isFrontCamera)
     }
 
     func switchCamera() async {
         guard self.isCameraSharing, !self.isCameraChanging else { return }
-        self.isFrontCamera.toggle()
-        await self.startCameraSharing()
+        await self.startCameraSharing(front: !self.isFrontCamera)
     }
 
     func stopCameraSharing() {
@@ -167,7 +167,7 @@ final class TalkModeManager {
         self.isCameraChanging = false
     }
 
-    private func startCameraSharing() async {
+    private func startCameraSharing(front: Bool) async {
         guard self.canShareCamera, !self.isCameraChanging, let original = self.realtimeSession else { return }
         self.cameraRequestGeneration += 1
         let generation = self.cameraRequestGeneration
@@ -195,12 +195,13 @@ final class TalkModeManager {
             guard let session = self.realtimeSession,
                   self.cameraRequestGeneration == generation, self.isEnabled, self.foregroundPushToTalkAllowed
             else { return }
-            try await session.startCamera(front: self.isFrontCamera) { [weak self, weak session] in
+            try await session.startCamera(front: front) { [weak self, weak session] in
                 guard let self, let session else { return false }
                 return self.cameraRequestGeneration == generation && self.isEnabled && self.foregroundPushToTalkAllowed
                     && self.realtimeSession === session
             }
             guard self.cameraRequestGeneration == generation, self.realtimeSession === session else { return }
+            self.isFrontCamera = front
             self.cameraVideoTrack = session.cameraVideoTrack
             self.isCameraSharing = true
         } catch {
