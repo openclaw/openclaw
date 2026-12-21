@@ -31,6 +31,7 @@ import { isChatBubbleMode } from "./chat-bubble-mode.ts";
 import { bindChatGoalActions, chatGoalPending, submitChatGoalDraft } from "./chat-goals.ts";
 import { chatHistoryOlderSelector } from "./chat-history-request.ts";
 import {
+  chatHistoryRequests,
   getAcceptedChatHistorySession,
   isInitialChatHistoryUnavailable,
 } from "./chat-history-state.ts";
@@ -405,7 +406,18 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       applicationContext: this.context,
       registerBrowserAnnotationFocus: this.registerBrowserAnnotationFocus,
       transcript: this.transcript,
-      restoring: Boolean(cachedSession),
+      // Cached rows awaiting their first history commit are a restored frame: paint them now.
+      // A new session's own first turn is not restored; it keeps its arrival motion.
+      restoring:
+        Boolean(cachedSession) ||
+        (!catalogKey &&
+          !state.chatSubmissions?.readInitial(
+            state.sessionKey,
+            state.client,
+            state.currentSessionId,
+          ) &&
+          state.chatMessages.length > 0 &&
+          !chatHistoryRequests(state).acceptedHistory),
       onTranscriptAnnouncementRef: this.registerTranscriptAnnouncement,
       onComposerShellRef: this.registerComposerShell,
       onComposerFloatRef: this.registerComposerFloat,

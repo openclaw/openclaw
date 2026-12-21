@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/mattermost",
-  "version": "2026.12.16",
+  "version": "2026.12.17",
   "description": "OpenClaw Mattermost channel plugin",
   "repository": {
     "type": "git",
@@ -15,7 +15,7 @@
     "openclaw": "workspace:*"
   },
   "peerDependencies": {
-    "openclaw": ">=2026.12.16"
+    "openclaw": ">=2026.12.17"
   },
   "peerDependenciesMeta": {
     "openclaw": {
@@ -97,10 +97,10 @@
       "allowInvalidConfigRecovery": true
     },
     "compat": {
-      "pluginApi": ">=2026.12.16"
+      "pluginApi": ">=2026.12.17"
     },
     "build": {
-      "openclawVersion": "2026.12.16",
+      "openclawVersion": "2026.12.17",
       "bundledDist": false
     },
     "release": {

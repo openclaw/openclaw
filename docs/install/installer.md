@@ -533,11 +533,11 @@ install unless Git already ignores them.
     installer leaves the service alone.
   </Step>
   <Step title="Show PATH setup">
-    If `<prefix>/bin` was not on `PATH` when the installer started, prints a
-    shell-specific command that adds it for the current shell and, unless the
-    installer starts onboarding itself, the full-path `openclaw onboard` command.
-    The installer does not add it to shell startup files, and `--json` output is
-    unchanged.
+    If `PATH` lacks `<prefix>/bin`, run the printed command. For future shells,
+    add `export PATH="$HOME/.openclaw/bin:$PATH"` (adjust for custom prefixes)
+    to `${ZDOTDIR:-$HOME}/.zshrc` (zsh, normally `~/.zshrc`) or `~/.bashrc`
+    (interactive non-login Bash). If you skip onboarding, the installer also prints
+    the full `openclaw onboard` path. `--json` omits these instructions.
   </Step>
 </Steps>
 
