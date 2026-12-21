@@ -61,7 +61,12 @@ export function ModelSearch(props: {
         <Show when={state().phase === "error"}>
           <div class="model-pull-search__note muted" role="alert">
             <span>{state().message}</span>
-            <button type="button" class="btn btn--sm" onClick={() => search.retry()}>
+            <button
+              type="button"
+              class="btn btn--sm"
+              disabled={props.disabled}
+              onClick={() => search.retry()}
+            >
               {t("modelProviders.pull.searchRetry")}
             </button>
           </div>

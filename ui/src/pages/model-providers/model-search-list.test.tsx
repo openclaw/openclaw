@@ -211,6 +211,39 @@ it("shows the Gateway's message with a Retry that sends the current query once",
   ]);
 });
 
+it("disables Retry with the search box while a pull runs", async () => {
+  const pull = createDeferred<unknown>();
+  const request = vi.fn<GatewayRequestHandler>(async (method) => {
+    if (method === SEARCH) {
+      throw new Error("llmman is not running");
+    }
+    return pull.promise;
+  });
+  const view = mount(request);
+  type(view, "qwen");
+  await elapse(300);
+  const retry = await waitForSolid(
+    () => view.getByRole("button", { name: "Retry search" }) as HTMLButtonElement,
+  );
+  expect(retry.disabled).toBe(false);
+
+  fireEvent.input(view.getByRole("textbox", { name: "Model" }), {
+    target: { value: "gemma4:e4b" },
+  });
+  const pullButton = view.getByRole("button", { name: "Pull" }) as HTMLButtonElement;
+  await waitForSolid(() => expect(pullButton.disabled).toBe(false));
+  fireEvent.click(pullButton);
+
+  await waitForSolid(() => expect(retry.disabled).toBe(true));
+  expect((searchBox(view) as HTMLInputElement).disabled).toBe(true);
+  fireEvent.click(retry);
+  await elapse(1000);
+  expect(searches(request)).toHaveLength(1);
+
+  pull.resolve({ outcome: "succeeded" });
+  await waitForSolid(() => expect(retry.disabled).toBe(false));
+});
+
 it("has no search box for Ollama and drops the search when switching servers", async () => {
   const request = vi.fn<GatewayRequestHandler>(async () => ({ models: [{ name: "kept?" }] }));
   const view = mount(request);
