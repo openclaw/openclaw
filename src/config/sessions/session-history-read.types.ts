@@ -64,6 +64,7 @@ export type SessionModelContextForkFacts = {
 export type SessionModelContextTokenPressure = {
   tokens: number;
   nonToolMessages: number;
+  nonToolTokens: number;
 };
 
 export type SessionTranscriptReadSnapshot = {

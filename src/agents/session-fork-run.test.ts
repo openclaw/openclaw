@@ -633,7 +633,9 @@ describe("fork history bound", () => {
     contextWindow: number;
     resultChars: number;
     userChars?: number;
+    currentContext?: boolean;
   }) {
+    const reads = vi.spyOn(contextReader, "readSessionTranscriptModelContextInWorker");
     let history: string[] = [];
     let call: Parameters<typeof embeddedAgent.runEmbeddedAgent>[0] | undefined;
     await withSessionState(`bounded-${params.resultChars}`, async ({ scope, state: fixture }) => {
@@ -695,6 +697,7 @@ describe("fork history bound", () => {
         {
           config: modelConfig("openai", "gpt-test", { contextWindow: params.contextWindow }),
           source: anchor!,
+          currentContext: params.currentContext,
           prompt: "review",
           tools: [],
           runId: `test-bounded-${params.resultChars}`,
@@ -710,11 +713,15 @@ describe("fork history bound", () => {
       }
       expect(spy).toHaveBeenCalledOnce();
     });
-    return { history, pin: call?.sessionForkRequest?.pin };
+    return { history, pin: call?.sessionForkRequest?.pin, reads: reads.mock.calls.length };
   }
 
   it("omits tool-result bodies from a source history the fork model cannot fit", async () => {
-    const { history, pin } = await forkHistory({ contextWindow: 20_000, resultChars: 1_500_000 });
+    const { history, pin, reads } = await forkHistory({
+      contextWindow: 20_000,
+      resultChars: 1_500_000,
+    });
+    expect(reads).toBe(2);
     expect(pin?.prefix).toBe("Pinned system prompt");
     const bytes = history.reduce((total, message) => total + message.length, 0);
     expect(bytes).toBeLessThan(20_000 * 4);
@@ -725,18 +732,31 @@ describe("fork history bound", () => {
   });
 
   it("reads a history that fits unchanged", async () => {
-    const { history } = await forkHistory({ contextWindow: 20_000, resultChars: 10_000 });
+    const { history, reads } = await forkHistory({ contextWindow: 20_000, resultChars: 10_000 });
+    expect(reads).toBe(1);
     expect(history.join("\n")).toContain("x".repeat(10_000));
     expect(history.join("\n")).not.toContain("Tool result body omitted");
   });
 
   it("keeps every turn when omitting tool-result bodies alone cannot fit", async () => {
-    const { history } = await forkHistory({
+    const { history, reads, pin } = await forkHistory({
       contextWindow: 20_000,
       resultChars: 1_500_000,
       userChars: 200_000,
     });
+    expect(reads).toBe(1);
+    expect(pin?.prefix).toBe("Pinned system prompt");
     expect(history.join("\n")).toContain("x".repeat(1_500_000));
     expect(history.join("\n")).toContain("y".repeat(200_000));
+  });
+
+  it("rechecks a moving history even when the first read cannot fit", async () => {
+    const { reads } = await forkHistory({
+      contextWindow: 20_000,
+      resultChars: 10_000,
+      userChars: 200_000,
+      currentContext: true,
+    });
+    expect(reads).toBe(2);
   });
 });
