@@ -410,10 +410,15 @@ describe("Slack platform-authoritative automatic room history", () => {
     );
   });
 
-  it("uses the edited thread root on the next mention with room history disabled", async () => {
+  it("refreshes edited and deleted thread roots with room history disabled", async () => {
     const f = fixture(0);
     f.ctx.cfg.messages = { ackReactionScope: "off" };
     const root = { ts: "15.001", text: "original root", user: "U1" };
+    const now = Date.now();
+    await f.seed(
+      { sessionId: "warm-thread", updatedAt: now, lastInteractionAt: now },
+      `agent:main:slack:channel:c1:thread:${root.ts}`,
+    );
     const requests: string[] = [];
     await withServer(
       (request, response) => {
@@ -432,10 +437,12 @@ describe("Slack platform-authoritative automatic room history", () => {
         });
         const ctx = f.createContext(app);
         const starters: Array<string | undefined> = [];
+        let queued: Awaited<ReturnType<typeof prepareSlackMessage>> | undefined;
         registerSlackMessageEvents({
           ctx,
           handleSlackMessage: async (message, opts) => {
-            starters.push((await f.prepare(message, opts, ctx))?.ThreadStarterBody);
+            queued = await prepareSlackMessage({ ctx, account: f.account, message, opts });
+            starters.push(queued?.ctxPayload.ThreadStarterBody);
             return false;
           },
         });
@@ -463,6 +470,19 @@ describe("Slack platform-authoritative automatic room history", () => {
         await mention("22.001");
         await mention("23.001");
         expect(starters).toEqual(["original root", "edited root", "edited root"]);
+        const read = queued?.readQueuedThreadStarter;
+        assert(read);
+        await deliver({
+          type: "message",
+          subtype: "message_deleted",
+          deleted_ts: root.ts,
+          previous_message: root,
+          event_ts: "24.001",
+        });
+        expect(await read(new AbortController().signal)).toEqual({
+          body: null,
+          label: "Slack thread #room",
+        });
         expect(requests).toEqual(["/api/conversations.replies", "/api/conversations.replies"]);
       },
     );

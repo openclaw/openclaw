@@ -1302,6 +1302,9 @@ export async function prepareSlackMessage(params: {
       ctxPayload.ThreadStarterBody && threadStarter && !shouldSeedInitialThreadContext
         ? async (signal) => {
             const latest = await readThreadStarter(false, signal);
+            if (latest?.deleted) {
+              return { body: null, label: formatSlackThreadLabel(roomLabel, "") };
+            }
             if (
               !latest ||
               latest.text === threadStarter.text ||
