@@ -2,6 +2,7 @@
 import { flush } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createGatewayHarness } from "../../app/overlays-access.test-support.ts";
+import * as chunks from "../../app/stale-chunk-reload.ts";
 import * as clipboard from "../../lib/clipboard.ts";
 import * as downloads from "../../lib/download.ts";
 import * as account from "../../lib/openclaw-id/account.ts";
@@ -9,10 +10,14 @@ import { startOpenClawIdFeatureLifetime } from "../../lib/openclaw-id/feature-li
 import * as setup from "../../lib/openclaw-id/remote-setup.ts";
 import type { OpenClawIdStatusResult } from "../../lib/openclaw-id/types.ts";
 import * as toast from "../../lib/toast.ts";
+import { createContext, createSessions } from "../../test-helpers/app-sidebar.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
-import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
+import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
+import { createSolidApplicationContextProvider } from "../../test-helpers/solid-application-context.tsx";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import * as confirm from "../confirm-dialog.ts";
+import { OpenClawIdNotifications } from "./notifications.tsx";
+import { remoteSetupAction } from "./remote-setup-banner.tsx";
 import { showRemoteSetupDialog } from "./remote-setup-dialog.tsx";
 let finish: () => void;
 const hostname = "studio.example.test";
@@ -75,6 +80,35 @@ afterEach(() => {
   finish();
   cleanupSolid();
   vi.restoreAllMocks();
+});
+it.each(["unmount", "reconnect"])("retires a held dialog import on %s", async (change) => {
+  const request = vi.fn(async () => upgrade("available"));
+  const h = createGatewayHarness(createTestGatewayClient(request));
+  const context = createContext(h.gateway, createSessions("main", []));
+  const view = mountSolid(() => <OpenClawIdNotifications />, {
+    wrapper: createSolidApplicationContextProvider(context).wrapper,
+  });
+  await waitForSolid(() => expect(remoteSetupAction(h.gateway)).toBeTruthy());
+  const held = Promise.withResolvers<{ showRemoteSetupDialog: typeof showRemoteSetupDialog }>();
+  vi.spyOn(chunks, "retryControlUiImport").mockReturnValueOnce(held.promise);
+  const pending = remoteSetupAction(h.gateway)!.open();
+  if (change === "unmount") {
+    view.unmount();
+  } else {
+    h.update({ phase: "reconnecting" });
+    flush();
+  }
+  expect(remoteSetupAction(h.gateway)).toBeUndefined();
+  if (change === "reconnect") {
+    h.update({ phase: "connected" });
+    await waitForSolid(() => expect(remoteSetupAction(h.gateway)).toBeTruthy());
+  }
+  const show = vi.fn<typeof showRemoteSetupDialog>().mockResolvedValue(false);
+  request.mockClear();
+  held.resolve({ showRemoteSetupDialog: show });
+  await pending;
+  expect(show).not.toHaveBeenCalled();
+  expect(request).not.toHaveBeenCalled();
 });
 const shows = (text: string) =>
   waitForSolid(() => expect(document.body.textContent).toContain(text));

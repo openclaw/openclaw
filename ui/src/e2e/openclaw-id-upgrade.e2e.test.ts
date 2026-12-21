@@ -16,9 +16,11 @@ import {
   installMockGateway,
 } from "../test-helpers/control-ui-e2e.ts";
 import { requireRecord } from "./chat-flow.test-support.ts";
+import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
 import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
+  holdModuleResponse,
 } from "./control-ui-e2e-suite.test-support.ts";
 const suite = createControlUiE2eSuite({ name: "OpenClaw ID upgrade" });
 const hostname = "studio.example.test";
@@ -55,6 +57,41 @@ const status = {
   },
 };
 suite.define(() => {
+  it.each(["preparing", "available"])(
+    "opens with the latest status when %s changes during dialog import",
+    async (state) => {
+      await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+        const withState = (value: string) => ({
+          ...status,
+          upgrade: { ...status.upgrade, state: value },
+        });
+        const gateway = await installMockGateway(page, {
+          openclawIdEnabled: true,
+          featureMethods: [...defaultControlUiFeatureMethods, "openclawId.status", authority],
+          methodResponses: { "openclawId.status": withState(state) },
+        });
+        const held = await holdModuleResponse(
+          page,
+          controlUiE2eBuiltModuleRequest("ui/src/components/openclaw-id/remote-setup-dialog.tsx"),
+        );
+        await page.goto(new URL("new", suite.server.baseUrl).href);
+        if (state === "available") {
+          await page.getByTestId("remote-access-banner").click({ timeout: 5000 });
+        }
+        await held.request;
+        await gateway.setMethodResponse("openclawId.status", withState("switching"));
+        await gateway.emitGatewayEvent("openclawId.people.changed", {});
+        held.release();
+        const dialog = page.locator("[data-remote-step]");
+        await dialog.waitFor({ timeout: 5000 });
+        await expect.poll(() => dialog.textContent()).toContain("Switching remote access…");
+        expect(await dialog.getByRole("button", { name: /Sign in/ }).count()).toBe(0);
+        expect(await gateway.getRequests(authority)).toHaveLength(0);
+      });
+    },
+    45000,
+  );
+
   it("blocks HTTP Discovery before sign-in or kit creation", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const scenario = {

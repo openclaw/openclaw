@@ -19,12 +19,7 @@ const labels = {
   resume: "openclawId.remoteResume",
   people: "openclawId.remotePeople",
 } as const;
-type Offer = {
-  mode: keyof typeof labels;
-  status: OpenClawIdStatusResult;
-  client: GatewayBrowserClient;
-  revision: number;
-};
+type Mode = keyof typeof labels;
 const menus = new WeakMap<
   ApplicationGateway,
   () => { label: string; open: () => Promise<void> } | null
@@ -70,65 +65,77 @@ function interrupted(hostname: string | undefined, value?: boolean) {
     return false;
   }
 }
-export function RemoteSetupBanner() {
+export function RemoteSetupBanner(props: {
+  owner: { client: GatewayBrowserClient; revision: number };
+}) {
   const { gateway, basePath, navigate } = useApplication();
-  const [offer, setOffer] = createSignal<Offer | null>(null);
+  const [offer, setOffer] = createSignal<Mode | null>(null);
   let generation = 0;
-  let opened: number | undefined;
-  let revision: number | undefined;
-  const current = (owner: Pick<Offer, "client" | "revision">) =>
-    revision === owner.revision &&
+  let opened = false;
+  let disposed = false;
+  const current = () =>
+    !disposed &&
     gateway.snapshot.phase === "connected" &&
-    gateway.snapshot.client === owner.client &&
-    gateway.connectionRevision === owner.revision &&
+    gateway.snapshot.client === props.owner.client &&
+    gateway.connectionRevision === props.owner.revision &&
     readGatewayOperatorAccess(gateway.snapshot).canAdmin;
-  const open = async (owner: Offer) => {
-    if (!current(owner) || opened === owner.revision) {
+  const open = async () => {
+    if (!current() || opened) {
       return;
     }
-    opened = owner.revision;
-    const resumeNotices =
-      owner.mode === "upgrade" ? pauseOwnerApprovalNotifications(gateway) : undefined;
+    opened = true;
+    let resumeNotices: (() => void) | undefined;
     try {
       const { showRemoteSetupDialog } = await retryControlUiImport(
         () => import("./remote-setup-dialog.tsx"),
       );
-      if (!current(owner)) {
+      if (!current()) {
         return;
       }
-      const hostname = owner.status.upgrade?.hostname ?? owner.status.link.hostname;
+      let status: OpenClawIdStatusResult;
+      let read: number;
+      do {
+        read = ++generation;
+        status = await props.owner.client.request<OpenClawIdStatusResult>("openclawId.status", {});
+        if (!current()) {
+          return;
+        }
+      } while (read !== generation);
+      const mode = remoteSetupMode(status);
+      if (!mode) {
+        return;
+      }
+      if (mode === "upgrade") {
+        resumeNotices = pauseOwnerApprovalNotifications(gateway);
+      }
+      const hostname = status.upgrade?.hostname ?? status.link.hostname;
       const result = await showRemoteSetupDialog({
-        ...owner,
+        ...props.owner,
+        status,
         gateway,
         basePath,
         interrupted: interrupted(hostname),
         attempt: (value) => interrupted(hostname, value),
       });
-      if (typeof result === "object" && current(owner)) {
+      if (typeof result === "object" && current()) {
         navigate("access", result);
       }
     } catch {
-      if (current(owner)) {
+      if (current()) {
         showToast({ severity: "error", message: t("openclawId.error_setup") });
       }
     } finally {
       resumeNotices?.();
-      if (opened === owner.revision) {
-        opened = undefined;
-        if (current(owner)) {
-          void load(false);
-        }
+      opened = false;
+      if (current()) {
+        void load(false);
       }
     }
   };
   const load = async (resume: boolean) => {
     const id = ++generation;
-    const client = gateway.snapshot.client;
-    if (!client || revision === undefined) {
-      return;
-    }
-    const owner = { client, revision };
-    const valid = () => id === generation && current(owner);
+    const { client } = props.owner;
+    const valid = () => id === generation && current();
     const status = await client
       .request<OpenClawIdStatusResult>("openclawId.status", {})
       .catch(() => null);
@@ -153,8 +160,7 @@ export function RemoteSetupBanner() {
         return;
       }
     }
-    const next: Offer = { ...owner, status, mode };
-    setOffer(next);
+    setOffer(mode);
     if (
       resume &&
       (mode === "resume" ||
@@ -162,65 +168,46 @@ export function RemoteSetupBanner() {
         (mode === "upgrade" &&
           (status.upgrade?.state !== "available" || interrupted(status.upgrade.hostname))))
     ) {
-      void open(next);
+      void open();
     }
   };
   const menuAction = () => {
-    const initialOffer = offer();
-    return initialOffer
-      ? { label: t(labels[initialOffer.mode]), open: () => open(initialOffer) }
-      : null;
+    const mode = offer();
+    return mode ? { label: t(labels[mode]), open } : null;
   };
   onSettled(() => {
-    const synchronize = () => {
-      const snapshot = gateway.snapshot;
-      const next =
-        snapshot.phase === "connected" &&
-        snapshot.client &&
-        readGatewayOperatorAccess(snapshot).canAdmin
-          ? gateway.connectionRevision
-          : undefined;
-      if (next === revision) {
-        return;
-      }
-      revision = next;
-      setOffer(null);
-      opened = undefined;
-      void load(true);
-    };
     const onEvent: GatewayEventListener = ({ event, payload }) => {
       if (asNullableRecord(payload)?.activityOnly === true) {
         return;
       }
-      if (event === "openclawId.people.changed" && opened === undefined) {
-        void load(false);
+      if (event === "openclawId.people.changed") {
+        if (opened) {
+          generation++;
+        } else {
+          void load(false);
+        }
       }
     };
-    const stop = gateway.subscribe(synchronize);
     const stopEvents = gateway.subscribeEvents(onEvent);
     menus.set(gateway, menuAction);
-    synchronize();
+    void load(true);
     return () => {
-      generation++;
-      revision = undefined;
+      disposed = true;
       menus.delete(gateway);
       stopEvents();
-      stop();
     };
   });
   return (
-    <Show when={offer()}>
-      {(entry) => (
-        <Show when={entry().mode !== "people"}>
-          <button
-            type="button"
-            class="btn primary"
-            data-testid="remote-access-banner"
-            onClick={() => void open(entry())}
-          >
-            {t(labels[entry().mode])}
-          </button>
-        </Show>
+    <Show when={offer() !== "people" && offer()}>
+      {(mode) => (
+        <button
+          type="button"
+          class="btn primary"
+          data-testid="remote-access-banner"
+          onClick={() => void open()}
+        >
+          {t(labels[mode()])}
+        </button>
       )}
     </Show>
   );
