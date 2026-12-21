@@ -27,6 +27,8 @@ export type InternalRealtimeVoiceProviderCapabilities = RealtimeVoiceProviderCap
   supportsPromptedSpeech?: false;
   handlesAgentConsult?: boolean;
   supportsGatewayControl?: boolean;
+  /** A native WebRTC sender, distinct from the snapshot capability exposed in talk.catalog. */
+  supportsWebRTCVideo?: boolean;
 };
 
 export function resolveRealtimeVoiceProviderBrain(
