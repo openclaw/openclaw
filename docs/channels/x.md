@@ -24,7 +24,8 @@ Use `openclaw message thread reply --channel x --target x:501 --thread-id 500 --
 to reply publicly to post `501` in conversation `500`. Replace both IDs with the actual post and
 its conversation. The optional `--thread-id` checks the conversation before posting.
 The target must still be an eligible mention or quote. Work sessions still need approval.
-Receipts include the conversation ID and the post each part replied to.
+Pass IDs as strings (up to 19 digits). Split replies report the final post and
+parent. Receipts retain the target, conversation ID and each parent.
 
 ## Setup
 

@@ -5,6 +5,7 @@ import { uploadXMedia, type XMediaUploadParams } from "./media-api.js";
 import { createXOAuthAccess, type XOAuthOptions } from "./oauth.js";
 import { X_POST_READ_MICRO_USD, X_USER_READ_MICRO_USD, xReadCost, xReplyCost } from "./pricing.js";
 import { XBudgetExceededError, type XSpend } from "./spend.js";
+import { isXPostId } from "./target.js";
 
 export type { XTokenState } from "./oauth.js";
 
@@ -73,13 +74,11 @@ export function parseXPost(input: unknown) {
   const row = record(input);
   if (
     !row ||
-    typeof row.id !== "string" ||
-    !/^\d+$/.test(row.id) ||
+    !isXPostId(row.id) ||
     typeof row.text !== "string" ||
     typeof row.author_id !== "string" ||
     !/^\d+$/.test(row.author_id) ||
-    typeof row.conversation_id !== "string" ||
-    !/^\d+$/.test(row.conversation_id)
+    !isXPostId(row.conversation_id)
   ) {
     return undefined;
   }
@@ -88,8 +87,7 @@ export function parseXPost(input: unknown) {
     const reference = record(value);
     if (
       reference &&
-      typeof reference.id === "string" &&
-      /^\d+$/.test(reference.id) &&
+      isXPostId(reference.id) &&
       (reference.type === "replied_to" ||
         reference.type === "quoted" ||
         reference.type === "retweeted")
@@ -530,7 +528,7 @@ export function createXApiClient(options: XOAuthOptions & { spend: XSpend; beare
             actual: (value) => (record(record(value)?.data)?.id ? xReplyCost(params.text) : 0),
             parse: (value) => {
               const id = record(record(value)?.data)?.id;
-              if (typeof id !== "string" || !/^\d+$/.test(id)) {
+              if (!isXPostId(id)) {
                 throw new Error("X API returned no reply id; delivery outcome is unknown");
               }
               return id;

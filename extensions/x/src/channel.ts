@@ -1,12 +1,9 @@
-import {
-  jsonResult,
-  readStringParam,
-  readStringArrayParam,
-} from "openclaw/plugin-sdk/channel-actions";
+import { readStringParam, readStringArrayParam } from "openclaw/plugin-sdk/channel-actions";
 import { buildChannelConfigSchema, type ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
 import { defineChannelMessageAdapter } from "openclaw/plugin-sdk/channel-outbound";
 import { buildOpenGroupPolicyWarning } from "openclaw/plugin-sdk/channel-policy";
 import { createStaticReplyToModeResolver } from "openclaw/plugin-sdk/conversation-runtime";
+import { textResult } from "openclaw/plugin-sdk/tool-results";
 import { extractToolSend } from "openclaw/plugin-sdk/tool-send";
 import {
   listXAccountIds,
@@ -21,7 +18,7 @@ import { readXReplyOutcome, xReplyOutcomeGuidance } from "./outcome.js";
 import { getXRuntime } from "./runtime.js";
 import { channelSecrets } from "./secret-contract.js";
 import type { sendXDelivery } from "./send.js";
-import { normalizeXReplyTarget, resolveXThreadReply } from "./target.js";
+import { normalizeXReplyTarget, resolveXConversationId, resolveXThreadReply } from "./target.js";
 
 const send = async (params: Parameters<typeof sendXDelivery>[0]) =>
   (await import("./send.js")).sendXDelivery(params);
@@ -131,6 +128,9 @@ export const xPlugin: ChannelPlugin<ResolvedXAccount> = {
   threading: {
     threadAddressing: "address",
     operations: { reply: { action: "send", resolveTarget: resolveXThreadReply } },
+    // A conversation ID can constrain the reply, but only X can confirm the
+    // post belongs to it. Keep the post itself as the recipient for binding.
+    deliveryThreadIds: { send: ({ threadId }) => resolveXConversationId(threadId) },
     resolveReplyToMode: createStaticReplyToModeResolver("all"),
   },
   actions: {
@@ -182,12 +182,13 @@ export const xPlugin: ChannelPlugin<ResolvedXAccount> = {
         assertDirectAdapterHandoff,
         sessionKey,
       });
-      return jsonResult({
+      const summary = {
         ok: true,
         messageId: result.messageId,
         threadId: result.receipt.threadId,
-        replyToId: result.receipt.replyToId,
-      });
+        replyToId: result.receipt.parts.at(-1)?.replyToId,
+      };
+      return textResult(JSON.stringify(summary), { ...summary, receipt: result.receipt });
     },
   },
   message,

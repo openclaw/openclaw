@@ -21,7 +21,7 @@ import { readXReplyOutcome } from "./outcome.js";
 import { resolveXRecipient } from "./recipient.js";
 import { getXRuntime } from "./runtime.js";
 import { XBudgetExceededError } from "./spend.js";
-import { resolveXThreadReply } from "./target.js";
+import { isXPostId, resolveXThreadReply } from "./target.js";
 import { findXUrls } from "./urls.js";
 import { resolveXWorkOrigin } from "./work-origin.js";
 
@@ -162,7 +162,7 @@ function xReceipt(postIds: string[], mention: XPost, hasMedia = false) {
     results: postIds.map((messageId) => ({
       channel: "x",
       messageId,
-      conversationId: mention.conversation_id,
+      target: { kind: "conversation" as const, id: mention.id },
     })),
     kind: "text",
     threadId: mention.conversation_id,
@@ -259,7 +259,11 @@ export async function sendXDelivery(
       );
     }
     mention = resolvedMention;
-    if (mention.id !== replyToId || (threadId && threadId !== mention.conversation_id)) {
+    if (
+      mention.id !== replyToId ||
+      !isXPostId(mention.conversation_id) ||
+      (threadId && threadId !== mention.conversation_id)
+    ) {
       throw new PlatformMessageNotDispatchedError(
         "The X post does not match the reply target and conversation. Check the post URL and thread ID.",
         { cause: undefined, retryable: false },

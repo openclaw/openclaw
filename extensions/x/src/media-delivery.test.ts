@@ -145,6 +145,45 @@ it.each([
   }
 });
 
+it.each([undefined, "500"])(
+  "pairs the last X post with its own parent and preserves the source for thread %s",
+  async (threadId) => {
+    const test = await mediaFixture();
+    const result = await xPlugin.actions!.handleAction!({
+      channel: "x",
+      action: "send",
+      cfg: config,
+      params: { to: test.context.to, message: "a".repeat(300), ...(threadId ? { threadId } : {}) },
+    });
+    expect(test.posts()).toEqual([
+      { text: "a".repeat(280), reply: { in_reply_to_tweet_id: "501" } },
+      { text: "a".repeat(20), reply: { in_reply_to_tweet_id: "901" } },
+    ]);
+    const summary = { ok: true, messageId: "902", threadId: "500", replyToId: "901" };
+    expect(result.details).toMatchObject({
+      ...summary,
+      receipt: {
+        threadId: "500",
+        replyToId: "501",
+        platformMessageIds: ["901", "902"],
+        parts: [
+          {
+            platformMessageId: "901",
+            replyToId: "501",
+            raw: { target: { kind: "conversation", id: "501" } },
+          },
+          {
+            platformMessageId: "902",
+            replyToId: "901",
+            raw: { target: { kind: "conversation", id: "501" } },
+          },
+        ],
+      },
+    });
+    expect(result.content).toEqual([{ type: "text", text: JSON.stringify(summary) }]);
+  },
+);
+
 it("uploads a gallery once and attaches it only to the first caption chunk", async () => {
   const test = await mediaFixture();
   const second = await test.write("second.png", test.bytes);
