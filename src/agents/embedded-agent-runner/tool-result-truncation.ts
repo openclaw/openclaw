@@ -352,52 +352,52 @@ export function pruneExpiredCacheTtlToolResults(params: {
     return unchanged;
   }
   const cacheIsWarm =
-    settings.ttlConfigured &&
-    params.lastCacheTouchAt !== undefined &&
-    params.now - params.lastCacheTouchAt < settings.ttlMs;
+    params.lastCacheTouchAt !== undefined && params.now - params.lastCacheTouchAt < settings.ttlMs;
   if (cacheIsWarm) {
-    if (
-      !settings.hardClear ||
-      !params.cacheWriteToReadRatio ||
-      !Number.isFinite(params.cacheWriteToReadRatio) ||
-      params.cacheWriteToReadRatio <= 1
-    ) {
-      return unchanged;
-    }
+    const canEvictWarm =
+      settings.hardClear &&
+      params.cacheWriteToReadRatio !== undefined &&
+      Number.isFinite(params.cacheWriteToReadRatio) &&
+      params.cacheWriteToReadRatio > 1;
     const estimate = params.dropThinkingBlocksForEstimate ? dropThinkingBlocks(messages) : messages;
     const messageChars = estimate.map(cacheTtlMessageChars);
-    const evictIndices = selectWarmCacheBustCandidates({
-      messages,
-      rawMessages: params.messages,
-      messageChars,
-      settings,
-      projectionState,
-      projectionKeys: projection.keys,
-      cacheWriteToReadRatio: params.cacheWriteToReadRatio,
-    });
+    const evictIndices = canEvictWarm
+      ? selectWarmCacheBustCandidates({
+          messages,
+          rawMessages: params.messages,
+          messageChars,
+          settings,
+          projectionState,
+          projectionKeys: projection.keys,
+          cacheWriteToReadRatio: params.cacheWriteToReadRatio,
+        })
+      : undefined;
     if (!evictIndices || evictIndices.length === 0) {
-      return unchanged;
-    }
-    for (const index of evictIndices) {
-      const message = (next ?? messages)[index];
-      if (message?.role !== "toolResult") {
-        continue;
+      if (settings.ttlConfigured) {
+        return unchanged;
       }
-      const cleared = {
-        ...message,
-        content: freezeTrustedJsonSnapshot([
-          {
-            type: "text" as const,
-            text: formatHardClearCacheTtlText(settings.placeholder, params.messages[index]),
-          },
-        ]),
-      };
-      recordProjection(index, cleared, "hard");
+    } else {
+      for (const index of evictIndices) {
+        const message = (next ?? messages)[index];
+        if (message?.role !== "toolResult") {
+          continue;
+        }
+        const cleared = {
+          ...message,
+          content: freezeTrustedJsonSnapshot([
+            {
+              type: "text" as const,
+              text: formatHardClearCacheTtlText(settings.placeholder, params.messages[index]),
+            },
+          ]),
+        };
+        recordProjection(index, cleared, "hard");
+      }
+      if (next) {
+        params.onPruned?.();
+      }
+      return next ?? unchanged;
     }
-    if (next) {
-      params.onPruned?.();
-    }
-    return next ?? unchanged;
   }
   const cutoff =
     messages.flatMap((message, index) => (message.role === "assistant" ? [index] : [])).at(-3) ??

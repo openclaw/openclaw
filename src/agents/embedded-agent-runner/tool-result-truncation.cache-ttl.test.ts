@@ -713,6 +713,7 @@ describe("warm cache-busting tool-result eviction", () => {
     const kept20x = project(messages, {
       lastCacheTouchAt: NOW - 10_000,
       now: NOW,
+      settings: settings({ mode: "cache-ttl", ttl: "5m" }),
       cacheWriteToReadRatio: 20,
       onPruned: onPruned20x,
     });
@@ -724,6 +725,7 @@ describe("warm cache-busting tool-result eviction", () => {
     const evicted10x = project(messages, {
       lastCacheTouchAt: NOW - 10_000,
       now: NOW,
+      settings: settings({ mode: "cache-ttl", ttl: "5m" }),
       cacheWriteToReadRatio: 10,
       onPruned: onPruned10x,
     });
@@ -774,13 +776,17 @@ describe("warm cache-busting tool-result eviction", () => {
       tool({ id: "r3", text: "3".repeat(300) }),
     ];
 
-    const noRatio = project(messages, { lastCacheTouchAt: NOW - 10_000, now: NOW });
+    const noRatio = project(messages, {
+      lastCacheTouchAt: NOW - 10_000,
+      now: NOW,
+      settings: settings({ mode: "cache-ttl", ttl: "5m" }),
+    });
     expect(toolText(noRatio, "old-big")).toBe("x".repeat(60_000));
 
     const hardClearOff = project(messages, {
       lastCacheTouchAt: NOW - 10_000,
       now: NOW,
-      settings: settings({ mode: "cache-ttl", hardClear: { enabled: false } }),
+      settings: settings({ mode: "cache-ttl", ttl: "5m", hardClear: { enabled: false } }),
       cacheWriteToReadRatio: 10,
     });
     expect(toolText(hardClearOff, "old-big")).toBe("x".repeat(60_000));
@@ -788,7 +794,7 @@ describe("warm cache-busting tool-result eviction", () => {
     const denied = project(messages, {
       lastCacheTouchAt: NOW - 10_000,
       now: NOW,
-      settings: settings({ mode: "cache-ttl", tools: { deny: ["read"] } }),
+      settings: settings({ mode: "cache-ttl", ttl: "5m", tools: { deny: ["read"] } }),
       cacheWriteToReadRatio: 10,
     });
     expect(toolText(denied, "old-big")).toBe("x".repeat(60_000));
