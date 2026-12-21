@@ -139,6 +139,7 @@ export async function resolveMcpOAuthAccessToken(
             { storeKey, lease, context },
             {
               kind: "authorizationChallenge",
+              serverUrl: params.identity.serverUrl,
               resourceMetadataUrl,
               scope,
               ...(params.interactiveAuthorizationRequired === true
@@ -247,6 +248,7 @@ export async function recordMcpOAuthAuthorizationRequired(params: {
         { storeKey, lease, context },
         {
           kind: "authorizationChallenge",
+          serverUrl: params.identity.serverUrl,
           rejectedAccessToken: params.rejectedAccessToken,
           resourceMetadataUrl: params.resourceMetadataUrl?.toString(),
           scope: normalizeOptionalString(params.scope),

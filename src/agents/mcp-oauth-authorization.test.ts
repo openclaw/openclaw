@@ -99,6 +99,7 @@ it("binds legacy requester grants, preserves refresh, and never revives logout o
     await expect(
       mutate({
         kind: "authorizationChallenge",
+        serverUrl: identity.serverUrl,
         rejectedAccessToken: tokens.access_token,
         requiresAuthorization: true,
       }),

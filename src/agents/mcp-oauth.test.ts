@@ -340,6 +340,52 @@ describe("MCP OAuth provider", () => {
     }
   });
 
+  it.each([
+    { hint: "the path metadata URL", path: "/.well-known/oauth-protected-resource/mcp", ok: true },
+    { hint: "the root metadata URL", path: "/.well-known/oauth-protected-resource", ok: true },
+    { hint: "a different metadata URL", path: "/.well-known/oauth-protected-resource/other" },
+  ])("completes a pending sign-in after a 401 advertises $hint: $ok", async ({ path, ok }) => {
+    await withTempHome(async () => {
+      const { auth: realAuth } = await vi.importActual<
+        typeof import("@modelcontextprotocol/client")
+      >("@modelcontextprotocol/client");
+      authMock.mockImplementation(realAuth);
+      const fixture = await startAuthorizationServer();
+      try {
+        const url = `${fixture.issuer}/mcp`;
+        const identity = operatorMcpOAuthIdentity("docs", url);
+        const cfg: OpenClawConfig = {
+          gateway: { port: 18790 },
+          mcp: { servers: { docs: { url, auth: "oauth" } } },
+        };
+        const link = await startOperatorMcpOAuthLink({ cfg, serverName: "docs" });
+        assert(link.status === "redirect", "expected a sign-in link");
+        await expect(
+          resolveToken({
+            identity,
+            authorizationChallenge: true,
+            resourceMetadataUrl: new URL(path, fixture.issuer),
+          }),
+        ).rejects.toThrow();
+
+        const authorizationUrl = new URL(link.authorizationUrl);
+        const callbackUrl = new URL(link.redirectUrl);
+        callbackUrl.searchParams.set("state", authorizationUrl.searchParams.get("state")!);
+        callbackUrl.searchParams.set("code", authorizationCode(link.authorizationUrl));
+        const completed = completeOperatorMcpOAuthLink({
+          cfg,
+          serverName: "docs",
+          callbackUrl: callbackUrl.href,
+        });
+        await (ok
+          ? expect(completed).resolves.toBe("authorized")
+          : expect(completed).rejects.toThrow());
+      } finally {
+        await fixture.close();
+      }
+    }, "openclaw-mcp-oauth-");
+  });
+
   itWithHome("registers with OpenClaw's logo and homepage", async () => {
     const { auth: realAuth } = await vi.importActual<typeof import("@modelcontextprotocol/client")>(
       "@modelcontextprotocol/client",
