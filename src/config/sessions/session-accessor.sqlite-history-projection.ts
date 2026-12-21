@@ -286,41 +286,6 @@ function readActiveEdges(
   };
 }
 
-type ActivePositionReader = (params: {
-  sessionId: string;
-  rawSeq: number;
-}) => { active_position: number } | undefined;
-
-const activePositionReaders = createSqliteQueryCache((): { read?: ActivePositionReader } => ({}));
-
-function readActivePositionOfEvent(
-  database: CurrentTranscriptProjection["database"],
-  sessionId: string,
-  rawSeq: number,
-): number | undefined {
-  const holder = activePositionReaders(database.db);
-  holder.read ??= prepareSqliteQueryTakeFirstSync<
-    { sessionId: string; rawSeq: number },
-    { active_position: number }
-  >(database.db, (parameter) =>
-    getActiveTranscriptKysely(database)
-      .selectFrom("session_transcript_active_events")
-      .select("active_position")
-      .where(
-        "session_id",
-        "=",
-        parameter((params) => params.sessionId),
-      )
-      .where(
-        "event_seq",
-        "=",
-        parameter((params) => params.rawSeq),
-      )
-      .limit(1),
-  );
-  return holder.read({ sessionId, rawSeq })?.active_position;
-}
-
 function countVisibleBoundaries(
   projection: CurrentTranscriptProjection,
   shape: HistoryBoundaryQueryShape,
@@ -442,11 +407,9 @@ export function resolveVisibleHistoryMessageSequenceAt(
   if (logicalPosition === undefined) {
     return undefined;
   }
-  const activePosition = readActivePositionOfEvent(
-    projection.database,
-    projection.resolved.sessionId,
-    entry.rawSeq,
-  );
+  const activePosition = readActiveTranscriptCoordinate(projection, {
+    eventSeq: entry.rawSeq,
+  })?.active_position;
   if (activePosition === undefined) {
     return undefined;
   }
@@ -697,18 +660,46 @@ export function resolveHistoryReadWindowChange(
     : { anchorSeq: seq };
 }
 
+type ActiveTranscriptCoordinate = {
+  event_seq: number;
+  message_position: number | null;
+  active_position: number;
+};
+type ActiveTranscriptCoordinateReader = (params: {
+  sessionId: string;
+  value: number;
+}) => ActiveTranscriptCoordinate | undefined;
+const activeCoordinateReaders = createSqliteQueryCache(
+  (): Partial<Record<"event_seq" | "active_position", ActiveTranscriptCoordinateReader>> => ({}),
+);
+
 export function readActiveTranscriptCoordinate(
   projection: CurrentTranscriptProjection,
   selection: { eventSeq: number } | { activePosition: number },
-) {
-  const query = getActiveTranscriptKysely(projection.database)
-    .selectFrom("session_transcript_active_events")
-    .select(["event_seq", "message_position", "active_position"])
-    .where("session_id", "=", projection.resolved.sessionId);
-  return executeSqliteQueryTakeFirstSync(
-    projection.database.db,
+): ActiveTranscriptCoordinate | undefined {
+  const [column, value] =
     "eventSeq" in selection
-      ? query.where("event_seq", "=", selection.eventSeq)
-      : query.where("active_position", "=", selection.activePosition),
-  );
+      ? (["event_seq", selection.eventSeq] as const)
+      : (["active_position", selection.activePosition] as const);
+  const holder = activeCoordinateReaders(projection.database.db);
+  const read = (holder[column] ??= prepareSqliteQueryTakeFirstSync<
+    { sessionId: string; value: number },
+    ActiveTranscriptCoordinate
+  >(projection.database.db, (parameter) =>
+    getActiveTranscriptKysely(projection.database)
+      .selectFrom("session_transcript_active_events")
+      .select(["event_seq", "message_position", "active_position"])
+      .where(
+        "session_id",
+        "=",
+        parameter((params) => params.sessionId),
+      )
+      .where(
+        column,
+        "=",
+        parameter((params) => params.value),
+      )
+      .limit(1),
+  ));
+  return read({ sessionId: projection.resolved.sessionId, value });
 }

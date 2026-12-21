@@ -55,10 +55,9 @@ export function createSessionActorMemoryEvents(options: {
     const displaySeqs = navigation.hasInvalidLeafControl
       ? undefined
       : new Map(
-          createSessionActorMemoryHistoryNavigation(state).visibleHistory.map((row, index) => [
-            row.rawSeq,
-            index + 1,
-          ]),
+          createSessionActorMemoryHistoryNavigation(state, navigation).visibleHistory.map(
+            (row, index) => [row.rawSeq, index + 1],
+          ),
         );
     const generation = state.hot.transcript.version.generation;
     state.hot.transcript.anchorsState = "resident";

@@ -55,7 +55,7 @@ test("invalidates selected-session history when a transcript publication rejects
   expect(history.payload?.messages).toMatchObject([message]);
 });
 
-test.for(["anchor", "count"] as const)(
+test.for(["anchor", "by-id", "count"] as const)(
   "delivers selected-session %s updates after worker overload",
   async (read, { signal }) => {
     const { storePath } = await createSessionStoreDir();
@@ -109,7 +109,14 @@ test.for(["anchor", "count"] as const)(
       });
       return;
     }
-    const update = { target, message: transcriptMessage };
+    const update = {
+      target,
+      message: {
+        ...transcriptMessage,
+        ...(read === "by-id" ? { content: [{ type: "text", text: "stale queued prompt" }] } : {}),
+      },
+      ...(read === "by-id" ? { messageId: "msg-selected" } : {}),
+    };
     {
       using _ = vi
         .spyOn(historyWorker, "readSessionHistoryPageInWorker")
@@ -133,6 +140,18 @@ test.for(["anchor", "count"] as const)(
       messageSeq: 1,
       message: transcriptMessage,
     });
+    if (read === "by-id") {
+      expect(messageEvent.payload).toMatchObject({
+        messageId: "msg-selected",
+        message: {
+          __openclaw: {
+            id: "msg-selected",
+            seq: 1,
+            transcriptPosition: { source: expect.any(String), rawSeq: expect.any(Number) },
+          },
+        },
+      });
+    }
   },
 );
 
