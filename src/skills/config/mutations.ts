@@ -3,7 +3,6 @@ import { REDACTED_SENTINEL } from "../../config/redact-snapshot.js";
 import { parseSecretRef } from "../../config/types.secrets.js";
 import { normalizeSecretInput } from "../../utils/normalize-secret-input.js";
 
-/** A plaintext key would silently replace a SecretRef or `${VAR}` in openclaw.json. */
 export class SkillApiKeyReferenceError extends Error {
   constructor(skillKey: string) {
     super(
@@ -27,19 +26,16 @@ export async function updateSkillConfigEntry(params: {
       if (params.enabled !== undefined) {
         current.enabled = params.enabled;
       }
-      if (params.apiKey !== undefined) {
-        const trimmed = normalizeSecretInput(params.apiKey);
-        if (trimmed === REDACTED_SENTINEL) {
-          // Keep the stored secret when a client round-trips a redacted response value.
-        } else if (trimmed) {
-          // The draft has ${VAR} already substituted; the authored config still names it.
+      const apiKey = params.apiKey === undefined ? undefined : normalizeSecretInput(params.apiKey);
+      if (apiKey !== undefined && apiKey !== REDACTED_SENTINEL) {
+        if (apiKey) {
           const authored = (snapshot.authoredConfig ?? snapshot.sourceConfig).skills?.entries?.[
             params.skillKey
           ]?.apiKey;
-          if (parseSecretRef(authored) && !parseSecretRef(trimmed)) {
+          if (parseSecretRef(authored) && !parseSecretRef(apiKey)) {
             throw new SkillApiKeyReferenceError(params.skillKey);
           }
-          current.apiKey = trimmed;
+          current.apiKey = apiKey;
         } else {
           delete current.apiKey;
         }

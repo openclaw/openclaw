@@ -74,7 +74,6 @@ it("preserves shared ancestor references across staggered roster reads and first
       JSON.parse(peer.send.mock.lastCall![0]) as EventFrame;
     try {
       publish();
-      // The socket admits this row before a roster listener or its first list exists.
       for (const peer of peers) {
         peer.decoder.dispatch(frameFor(peer));
       }
@@ -156,7 +155,6 @@ it.each(["direct", "lifecycle", "agent", "summary"])("shares %s envelopes", asyn
       cfg,
     });
     const detach = connection.attachSessionRowProjection(projection);
-    // Matching recipients are separated by different histories, capabilities, and authority.
     const peers = [0, 1].flatMap((copy) =>
       ["current", "stale"].flatMap((baseline) =>
         ["delta", "refs", "legacy"].flatMap((capability) =>
@@ -257,7 +255,6 @@ it.each(["direct", "lifecycle", "agent", "summary"])("shares %s envelopes", asyn
     };
     const prime = async (selected: typeof peers, label: string) => {
       const previousSends = selected.map((peer) => peer.send.mock.calls.length);
-      // Separate publications leave equal wire baselines with distinct history tokens.
       for (const copy of [0, 1]) {
         const ids = selected.filter((peer) => peer.copy === copy).map((peer) => peer.client.connId);
         await publish(ids);
@@ -282,7 +279,6 @@ it.each(["direct", "lifecycle", "agent", "summary"])("shares %s envelopes", asyn
         peers.filter((peer) => peer.capability !== "legacy" && peer.baseline === "current"),
         "After",
       );
-      // Every delta socket has version 1, but the stale sockets contain a different label.
       for (const peer of peers.filter((value) => value.capability !== "legacy")) {
         expect(JSON.parse(peer.send.mock.lastCall![0]).payload.session.version).toBe(1);
       }
@@ -389,6 +385,8 @@ it.each(["direct", "lifecycle", "agent", "summary"])("shares %s envelopes", asyn
         adding.mockRestore();
         copying.mockRestore();
       }
+      const frames = peers.map((peer) => peer.send.mock.lastCall![0]);
+      expect(new Set(frames).size).toBe(new Set(frames.map(String)).size);
       const decodedPayloads: unknown[] = [];
       for (const [index, peer] of peers.entries()) {
         expect(peer.send).toHaveBeenCalledTimes(previousSends[index]! + 1);
@@ -424,6 +422,18 @@ it.each(["direct", "lifecycle", "agent", "summary"])("shares %s envelopes", asyn
           (candidate) => candidate.profile === peer.profile && candidate.capability === "legacy",
         );
         expect(decodedPayloads[index]).toEqual(decodedPayloads[legacy]);
+        const equivalent = peers.find(
+          (candidate) =>
+            candidate !== peer &&
+            candidate.profile === peer.profile &&
+            candidate.capability === peer.capability &&
+            (peer.capability === "legacy" || candidate.baseline === peer.baseline),
+        );
+        if (equivalent) {
+          expect(JSON.parse(peer.send.mock.lastCall![0]).payload).toEqual(
+            JSON.parse(equivalent.send.mock.lastCall![0]).payload,
+          );
+        }
       }
       const beforeRevocation = peers.map((peer) => peer.send.mock.calls.length);
       peers[0]!.send.mockImplementationOnce(() => {
@@ -443,24 +453,15 @@ it.each(["direct", "lifecycle", "agent", "summary"])("shares %s envelopes", asyn
           });
         }
       }
-      // Field order needs only names, never a temporary tuple for every row value.
       expect([...fieldEnumerations.values()]).toEqual([]);
-      // Referenced fields must not allocate entry tuples just to discard them.
       expect(envelopeEnumerations).toBe(0);
-      // Interleaved histories and audiences share only synchronous copy scratch space.
       expect(envelopeTuples.size).toBe(envelopeMaxFields);
-      // A producer-owned envelope is filtered once per authority, even with divergent baselines.
       expect(filteredEnvelopes).toBe(2);
-      // Field names are indexed once per audience, not inserted into a Set per history.
       expect(fieldNameInsertions).toBe(0);
-      // Index construction must not stage a tuple for every field before inserting it.
       expect(stagedFieldIndexTuples).toBe(0);
-      // Row changes retain connection keys; only four unprimed legacy sockets need encoding.
       expect(sharingKeyEncodings).toBe(4);
       expect(rowEncodings).toBeLessThanOrEqual(16);
-      // Two wire capabilities per group, plus one legacy envelope per authority.
-      expect(envelopeEncodings).toBeLessThanOrEqual(10);
-      // Two authorities, each with stale/current deltas and one legacy representation.
+      expect(envelopeEncodings).toBe(0);
       expect(sessionEncodings).toHaveLength(6);
       expect(ancestorFieldEncodings).toBe(0);
     } finally {
@@ -561,7 +562,6 @@ it("shares model presentation and full-row encodings across audience delivery hi
         }
         expect.soft(modelPreparations).toHaveBeenCalledTimes(Math.min(count, 2));
         expect.soft(nestedKeyEncodings).toBe(0);
-        // History-specific wrappers must reuse the immutable row encoding.
         expect.soft(fullRowTraversals).toBe(0);
         for (const [i, peer] of peers.entries()) {
           expect(peer.send).toHaveBeenCalledOnce();

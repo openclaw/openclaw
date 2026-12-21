@@ -12,12 +12,13 @@ export type ChatSendPreAdmissionParams = {
   context: GatewayRequestHandlerOptions["context"];
   client: GatewayRequestHandlerOptions["client"];
   assertCurrent?: () => void;
+  sessionMutationAuthorization?: SessionMutationAuthorization;
 };
 
 export type ChatSendAdmissionParams = ChatSendPreAdmissionParams & {
+  sessionCreate?: boolean;
   diagnostics?: ChatSendDiagnostics;
   session: PreparedChatSendSession;
-  sessionMutationAuthorization?: SessionMutationAuthorization;
   withPreparedCurrent?: SessionMutationAuthorization["withPreparedCurrent"];
   followRegistration?: SessionMutationAuthorization["followRegistration"];
   hasCurrentClientAuthority?: GatewayRequestHandlerOptions["hasCurrentClientAuthority"];

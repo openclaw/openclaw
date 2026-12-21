@@ -112,7 +112,6 @@ suite.define(() => {
           message: "Complete the fixture.",
           idempotencyKey: runId,
         });
-        // Let the requested server wait finish before the client deadline expires.
         expect(
           await gateway.request("agent.wait", { runId, timeoutMs: 30_000 }, { timeoutMs: 40_000 }),
         ).toMatchObject({
@@ -141,11 +140,10 @@ suite.define(() => {
         const freshContext = await suite.newBrowserContext(createControlUiE2eContextOptions());
         for (const browserContext of [context, freshContext]) {
           await browserContext.addInitScript(() => {
-            localStorage.setItem("openclaw:control-ui:community-invite:v2", "dismissed");
+            localStorage.setItem("openclaw:control-ui:community-invite:v3", "dismissed");
           });
         }
         const chat = await context.newPage();
-        // Keep this handoff only for the explicit replay rejection below.
         for (const url of [browserUrl, controlUiSessionUrl(suite.server.baseUrl, sessionKey)]) {
           await chat.goto(url);
           await waitForControlUiGatewayReady(chat);
@@ -156,7 +154,6 @@ suite.define(() => {
         await composer.fill(draft);
         const chatUrl = chat.url();
 
-        // Explicit replay must fail even when this context already has a paired device.
         const replay = await context.newPage();
         const rejectionDetails: unknown[] = [];
         replay.on("websocket", (socket) => {

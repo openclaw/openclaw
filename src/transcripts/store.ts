@@ -63,7 +63,6 @@ export { safeTranscriptPathSegment, transcriptSessionExportKey, transcriptSessio
 
 type TranscriptSessionMatchEntry = StoreTypes.TranscriptsSessionEntry & { inputRevision: string };
 
-// Retain only the latest bounded page across the short-lived RPC store instances.
 let transcriptListCache:
   | {
       key: string;
@@ -72,7 +71,12 @@ let transcriptListCache:
     }
   | undefined;
 
-/** Canonical meeting-capture transcript store. Files are explicit exports only. */
+export function createTranscriptsStore(stateDir: string): TranscriptsStore {
+  return new TranscriptsStore(path.join(stateDir, "transcripts"), {
+    env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+  });
+}
+
 export class TranscriptsStore {
   constructor(
     private readonly exportRootDir: string,
@@ -241,7 +245,7 @@ export class TranscriptsStore {
   }
 
   async readLibraryEntry(params: Parameters<typeof read.readTranscriptLibraryEntry>[1]) {
-    return this.readWorker("transcripts.libraryEntry", { params });
+    return createTranscriptStoreOperation(this.databaseOptions).libraryEntry(params);
   }
 
   async streamExport(
@@ -299,11 +303,13 @@ export class TranscriptsStore {
   async readSummarySnapshot(
     session: TranscriptSessionDescriptor,
     maxUtterances: number,
+    minimumNextSequence?: number,
   ): Promise<StoreTypes.TranscriptSummarySnapshot | undefined> {
     return this.readWorker("transcripts.summarySnapshot", {
       params: {
         session: { sessionId: session.sessionId, startedAt: session.startedAt },
         maxUtterances,
+        minimumNextSequence,
       },
     });
   }
@@ -341,9 +347,10 @@ export class TranscriptsStore {
     ) {
       return structuredClone(transcriptListCache.page);
     }
-    const page = await operation.read("transcripts.readEntries", { params: options });
+    const page = writeToken
+      ? await operation.readEntries(options)
+      : await operation.read("transcripts.readEntries", { params: options });
     if (writeToken) {
-      // A write during the read invalidates this pre-read token on the next lookup.
       transcriptListCache = { key, writeToken, page: structuredClone(page) };
     }
     return page;
@@ -376,7 +383,6 @@ export class TranscriptsStore {
       stopped_at: session.stoppedAt ?? null,
       metadata_json: session.metadata ? JSON.stringify(session.metadata) : null,
     };
-    // Classify the existing constraint before export checks, then recheck under write admission.
     const owner = await operation.read("transcripts.canonicalSessionRow", { params: { selector } });
     if (
       owner &&
@@ -467,8 +473,6 @@ export class TranscriptsStore {
     return entry;
   }
 
-  // Return bounded evidence, not a selection policy: operators prefer qualified
-  // matches, while legacy tool handles must also account for raw-ID collisions.
   async matchSessionEntries(value: string): Promise<{
     qualified: TranscriptSessionMatchEntry[];
     unqualified: TranscriptSessionMatchEntry[];
@@ -504,8 +508,12 @@ export class TranscriptsStore {
       now,
       readOnly: this.databaseOptions.readOnly,
     };
-    const append = (assertOwner?: () => void) =>
-      operation.write("transcripts.append", input, assertOwner);
+    const append = async (assertOwner?: () => void) => {
+      const reply = await operation.write("transcripts.append", input, assertOwner);
+      if (reply === "busy") {
+        await operation.write("transcripts.append", { ...input, retry: true }, assertOwner);
+      }
+    };
     await (schedule ? schedule(append) : append());
   }
 
@@ -627,10 +635,15 @@ export class TranscriptsStore {
           }),
         });
         await this.assertExportDestinationOwned(session, sessionDir, operation, lease);
+        const summaryFiles = includeSummary
+          ? (["summary.json", "summary.md"] as const).filter(
+              (name) => name === "summary.md" || !storedSummary.unreadableSummaryJson,
+            )
+          : [];
         const pendingFiles = [
           "metadata.json",
           ...(includeTranscript ? ["transcript.jsonl"] : []),
-          ...(includeSummary ? ["summary.json", "summary.md"] : []),
+          ...summaryFiles,
         ];
         await operation.writeExport(
           "transcripts.markPendingExports",
@@ -648,8 +661,6 @@ export class TranscriptsStore {
         if (!ensured.ok) {
           throw ensured.error;
         }
-        // Every export starts with identity metadata, so even an interrupted partial
-        // materialization remains inspectable by Doctor without guessing its owner.
         assertOwner();
         exportedHashes["metadata.json"] = await writeTranscriptArtifact(
           sessionDir,
@@ -677,7 +688,8 @@ export class TranscriptsStore {
                 ? undefined
                 : normalizeExportText(storedSummary.markdown),
           };
-          for (const [fileName, content] of Object.entries(summaries)) {
+          for (const fileName of summaryFiles) {
+            const content = summaries[fileName];
             assertOwner();
             if (content === undefined) {
               await removeTranscriptArtifact(sessionDir, fileName, authority);
@@ -699,6 +711,7 @@ export class TranscriptsStore {
           transcriptPath: path.join(sessionDir, "transcript.jsonl"),
           summaryPath: path.join(sessionDir, "summary.md"),
           hasSummary: storedSummary.summary !== undefined || storedSummary.markdown !== undefined,
+          unreadableSummaryJson: storedSummary.unreadableSummaryJson,
         };
       },
     );

@@ -11,11 +11,11 @@ import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-cont
 import type { SqliteWorkerOperationAdmission } from "../../../infra/sqlite-worker-operation-admission.js";
 import * as workerAdmission from "../../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../../infra/sqlite-worker-owner-probe.test-support.js";
-import { createDeferredCore } from "../../../shared/deferred.js";
 import { closeOpenClawStateDatabaseAsync } from "../../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
 import { forbidMainThreadSql } from "../../../test-utils/main-thread-sql-spies.test-support.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import {
@@ -27,6 +27,7 @@ import { readSubagentRun } from "../registry/subagent-registry.store.sqlite.js";
 import {
   admitSubagentCompletionDelivery,
   settleSubagentCompletionDelivery,
+  settleSubagentCompletionInHistory,
 } from "./subagent-completion-admission.store.js";
 import {
   seedSubagentCompletionDelivery,
@@ -167,9 +168,8 @@ describe("native subagent completion worker admission", () => {
         }
         expect(await pending()).toEqual([]);
         expect(owner()?.delivery).toMatchObject({
-          status: receipt === "failed" ? "suspended" : "delivered",
-          disposition: receipt === "failed" ? "permanent_failure" : "delivered",
-          ...(receipt === "failed" ? { suspendedReason: "permanent_failure" } : {}),
+          status: "delivered",
+          disposition: "delivered",
         });
       });
     },
@@ -196,6 +196,25 @@ describe("native subagent completion worker admission", () => {
       ).rejects.toThrow("lost its produced delivery or native owner");
       expect(owner()).toEqual(before);
       expect(await pending()).toEqual([queued]);
+    });
+  });
+
+  it("reconciles an already-consumed pending history result", async () => {
+    await withAdmissionState(async ({ runId, owner, context }) => {
+      await updateCompletionOwner(runId, (current) => ({
+        ...current,
+        delivery: {
+          ...current.delivery!,
+          requesterDelivery: { state: "consumed", runId: "consumed-requester", at: Date.now() },
+        },
+      }));
+      expect(
+        await settleSubagentCompletionInHistory({
+          subagent: expectDefined(subagentRuns.get(runId), "consumed owner"),
+          context,
+        }),
+      ).toBe(true);
+      expect(owner()?.delivery?.status).toBe("delivered");
     });
   });
 
@@ -436,15 +455,13 @@ it("settles a requester cohort after concurrently admitted children complete", a
       armRequesterWake(input, ids);
       seedSubagentCompletionOwner({ subagent: input.subagent, databaseOptions: { database } });
     }
-    const acknowledged = createDeferredCore();
-    const release = createDeferredCore();
+    const acknowledgedGate = createEnteredGate();
     let held = false;
     using _ = probe.command(stateWorker, async (command, executeOptions, scope) => {
       const receipt = await scope.execute(command, executeOptions);
       if (command.type === "subagents.persistChanges" && !held) {
         held = true;
-        acknowledged.resolve();
-        await release.promise;
+        await acknowledgedGate.hold();
       }
       return receipt;
     });
@@ -470,9 +487,9 @@ it("settles a requester cohort after concurrently admitted children complete", a
       assertCurrent: () => {},
     });
     try {
-      await Promise.race([acknowledged.promise, Promise.all(completions)]);
+      await Promise.race([acknowledgedGate.entered, Promise.all(completions)]);
       expect(currentCompletionRun(inputs[0]!).execution.status).toBe("running");
-      release.resolve();
+      acknowledgedGate.release();
       await Promise.all(completions);
       await expect(settled).resolves.toEqual({ applied: true, publication: "published" });
       await updateCompletionOwner(ids[0]!, (current) => ({
@@ -496,13 +513,13 @@ it("settles a requester cohort after concurrently admitted children complete", a
         expect(stored.get(input.subagent.runId)?.requesterSettleWake).toBeUndefined();
       }
     } finally {
-      release.resolve();
+      acknowledgedGate.release();
       await Promise.allSettled([...completions, settled]);
     }
   });
 });
 
-it("retains a failed completion without creating another parent input after publication fails", async () => {
+it("retains a committed settlement without another parent input after publication fails", async () => {
   await withSubagentCompletionWorkerState(async (database) => {
     const { subagent } = armRequesterWake(requesterRecords());
     seedSubagentCompletionOwner({ subagent, databaseOptions: { database } });
@@ -511,7 +528,6 @@ it("retains a failed completion without creating another parent input after publ
       settleRequesterCompletionBatch({
         entries: [subagent],
         outcome: { delivered: false, path: "none", error: "Requester unavailable" },
-        databaseOptions: { database },
         committed,
         onCommitted: (receipt) => {
           committed = receipt;
@@ -525,8 +541,8 @@ it("retains a failed completion without creating another parent input after publ
     ).rejects.toMatchObject({ outcome: "committed", publication: "published" });
     expect(readCompletionSystemEvents(database)).toEqual([]);
     expect(subagentRuns.get(subagent.runId)?.delivery).toMatchObject({
-      status: "failed",
-      lastError: "Requester unavailable",
+      status: "delivered",
+      disposition: "delivered",
     });
     database.db.exec(
       "CREATE TRIGGER reject_replay BEFORE UPDATE ON subagent_runs BEGIN SELECT RAISE(ABORT, 'outcome replayed'); END",

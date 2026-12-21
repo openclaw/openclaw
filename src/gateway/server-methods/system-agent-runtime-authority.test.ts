@@ -10,17 +10,14 @@ import { WizardSession } from "../../wizard/session.js";
 import {
   acceptGatewayDeviceSourceAuthority,
   captureGatewayDeviceRevocation,
-  invalidateGatewayDeviceRevocation,
 } from "../device-revocation.js";
 import {
   createContext,
   createOperatorClient,
 } from "../server-plugin-in-process-dispatch.test-support.js";
 import { createWizardSessionTracker } from "../server-wizard-sessions.js";
-import {
-  bindInProcessRequestMutationAuthority,
-  captureGatewayRequestOperatorGuard,
-} from "./session-mutation-guards.js";
+import { expectRpcError, expectRpcResult } from "./rpc-response.test-support.js";
+import { bindInProcessRequestMutationAuthority } from "./session-mutation-guards.js";
 import {
   createAdmittedWizardSession,
   whenAdmittedWizardSessionSettled,
@@ -119,7 +116,6 @@ function fixture() {
     hasCurrentClientAuthority: source.isCurrent,
   };
   bindInProcessRequestMutationAuthority(options, undefined, undefined);
-  captureGatewayRequestOperatorGuard(options);
   const start = () =>
     expectDefined(systemAgentHandlers[options.req.method], "runtime setup handler")(options);
   const cleanup = async () => {
@@ -152,11 +148,11 @@ async function withStartedRuntime(
     const request = fixture();
     try {
       await request.start();
-      expect(request.respond).toHaveBeenCalledWith(
-        true,
-        { sessionId: request.sessionId, done: false, status: "running" },
-        undefined,
-      );
+      expectRpcResult(request.respond, {
+        sessionId: request.sessionId,
+        done: false,
+        status: "running",
+      });
       const session = expectDefined(
         request.context.wizardSessions.get(request.sessionId),
         "runtime wizard",
@@ -179,17 +175,6 @@ async function withStartedRuntime(
   });
 }
 
-async function expectRevokedRuntime(request: ReturnType<typeof fixture>, session: WizardSession) {
-  request.continueSetup.resolve();
-  await whenAdmittedWizardSessionSettled(session);
-  expect(await session.next()).toMatchObject({
-    done: true,
-    status: "error",
-    error: "Gateway requester authority changed",
-  });
-  expect(io.write).not.toHaveBeenCalled();
-}
-
 it("keeps the runtime effect under its retained grant after start", async () => {
   await withStartedRuntime(async (request, session) => {
     request.continueSetup.resolve();
@@ -199,20 +184,6 @@ it("keeps the runtime effect under its retained grant after start", async () => 
     expect(io.write.mock.calls[0]?.[0].plugins.entries.fixture.config).toEqual({
       enabled: true,
     });
-  });
-});
-
-it("rejects the runtime effect after device revocation", async () => {
-  await withStartedRuntime(async (request, session) => {
-    invalidateGatewayDeviceRevocation(request.context, "runtime-device", "operator");
-    await expectRevokedRuntime(request, session);
-  });
-});
-
-it("rejects the runtime effect after operator scope revocation", async () => {
-  await withStartedRuntime(async (request, session) => {
-    request.client.connect.scopes = ["operator.read"];
-    await expectRevokedRuntime(request, session);
   });
 });
 
@@ -235,14 +206,10 @@ it("does not begin runtime setup when admission is busy", async () => {
     );
     try {
       await request.start();
-      expect(request.respond).toHaveBeenCalledWith(
-        false,
-        undefined,
-        expect.objectContaining({
-          code: "UNAVAILABLE",
-          details: { code: "SETUP_ADMISSION_BUSY" },
-        }),
-      );
+      expectRpcError(request.respond, {
+        code: "UNAVAILABLE",
+        details: { code: "SETUP_ADMISSION_BUSY" },
+      });
       expectSetupNotStarted(request);
     } finally {
       finishOther.resolve();

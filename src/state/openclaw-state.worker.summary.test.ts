@@ -1,7 +1,8 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { isMainThread } from "node:worker_threads";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import * as gatewayLockPayload from "../infra/gateway-lock-payload.js";
 import {
   acquireStateDatabaseSchemaLease,
   assertStateDatabaseAccessAllowed,
@@ -85,7 +86,6 @@ async function runSummary(scenario: SummaryScenario, signal: AbortSignal) {
     );
     expect(result).toEqual({ completed: scenario, isMainThread: false });
   } finally {
-    // The worker settles native handles before releasing its host admission and fixture.
     try {
       await pool.close();
     } finally {
@@ -107,3 +107,16 @@ it.for(["config.health.patch", "diagnostic.register"] as const)(
     await runSummary({ kind: "existing", operation }, signal);
   },
 );
+
+it("creates and reopens worker state when the host cannot read its PID namespace", async ({
+  signal,
+}) => {
+  const namespace = vi
+    .spyOn(gatewayLockPayload, "readGatewayLockProcessNamespace")
+    .mockReturnValue(null);
+  try {
+    await runSummary({ kind: "promotion", firstToClose: "kv" }, signal);
+  } finally {
+    namespace.mockRestore();
+  }
+});

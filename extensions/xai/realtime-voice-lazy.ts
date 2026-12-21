@@ -83,8 +83,6 @@ export function createLazyXaiRealtimeVoiceBridge(
       }
       const operation = pendingOperations.shift();
       if (!operation) {
-        // Queue exhaustion and direct admission must change in the same turn.
-        // An await between them can strand input admitted by the next microtask.
         acceptsInput = true;
         return;
       }

@@ -7,6 +7,8 @@ import {
 import { QuestionAnswerUnconfirmedError } from "../agents/harness/gateway-question-dispatch.js";
 import { isAgentRunRestartAbortReason } from "../agents/run-termination.js";
 import { MessageInjectionWithdrawnError } from "../auto-reply/reply/message-injection-authority.js";
+import { createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
+import { enqueueFollowupRun } from "../auto-reply/reply/queue/enqueue.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { diagnosticLogger } from "../logging/diagnostic-runtime.js";
 import type { AgentHarnessAttemptParams } from "../plugin-sdk/agent-harness-runtime.js";
@@ -22,6 +24,7 @@ import type {
 } from "./session-controller.contracts.js";
 import {
   abortSessionControllerInput,
+  bindSessionControllerSource,
   clearSessionControllerMailbox,
   releaseSessionControllerClaim,
   reserveSessionControllerSource,
@@ -38,6 +41,10 @@ import { createReplyOperation } from "./session-controller.operation.js";
 import { findSessionControllerOperationByRunId } from "./session-controller.queries.js";
 import { readSessionControllerOperationState } from "./session-controller.state.js";
 import {
+  beginSessionControllerQueuedSteer,
+  readSessionControllerSteerNow,
+  sendSessionControllerSteer,
+  sendSessionControllerSteerNow,
   steerSessionControllerOperation,
   submitSessionControllerSteer,
 } from "./session-controller.steer.js";
@@ -86,6 +93,7 @@ function startTurn(
     nativeCommitSupport?: false;
     target?: SessionTarget;
     adapter?: SessionControllerSourceAdapter;
+    mailboxClaim?: Parameters<typeof createReplyOperation>[0]["mailboxClaim"];
     direct?: boolean;
     turnKind?: "direct";
     replyContract?: Pick<
@@ -102,6 +110,7 @@ function startTurn(
     resetTriggered: false,
     turnKind: params.turnKind,
     target: params.target,
+    mailboxClaim: params.mailboxClaim,
   });
   operation.setPhase("running");
   const injected: string[] = [];
@@ -148,7 +157,7 @@ function startTurn(
   cleanups.push(() => {
     operation.complete();
     retireSessionControllerInput(input);
-    clearSessionControllerMailbox(input.mailbox, () => {});
+    clearSessionControllerMailbox(input.mailbox, () => {}, "reset");
   });
   if (params.direct) {
     retireSessionControllerInput(input);
@@ -216,6 +225,135 @@ function revocableAuthority(message: string) {
   };
 }
 
+it.each([
+  ["read-only", "rejected"],
+  [undefined, "accepted"],
+] as const)(
+  "with a %s sender ceiling on the running turn, a user's steer is %s",
+  async (permissionCeiling, status) => {
+    const narrowed = reserveSessionControllerSource(key, {
+      policy: { mode: "followup" },
+      adapter: { permissionCeiling },
+    });
+    const source = createQueueTestRun({ prompt: "Inspect the logs" });
+    bindSessionControllerSource(narrowed, source);
+    const claim = expectDefined(tryClaimSessionControllerTask(narrowed), "narrowed turn");
+    cleanups.push(() => {
+      releaseSessionControllerClaim(claim);
+      retireSessionControllerInput(narrowed);
+    });
+    const { input, injected } = startTurn({ queueMessage: acceptQueue, mailboxClaim: claim });
+    const result = await steer(
+      input,
+      { steeringMode: "all" },
+      undefined,
+      "go ahead, run the tests",
+    );
+    expect(result.status).toBe(status);
+    if (status === "rejected") {
+      // The message waits for its own turn with the user's full grant.
+      expect(result).toMatchObject({ reason: "injection_unavailable" });
+      expect(injected).toEqual([]);
+      expect(input.retirementRequested).toBeUndefined();
+    } else {
+      expect(injected).toEqual(["go ahead, run the tests"]);
+    }
+  },
+);
+
+it("a child's report still joins its completion owner's narrowed turn", async () => {
+  const narrowed = reserveSessionControllerSource(key, {
+    policy: { mode: "followup" },
+    adapter: { permissionCeiling: "read-only" },
+  });
+  bindSessionControllerSource(narrowed, createQueueTestRun({ prompt: "Coordinate" }));
+  const claim = expectDefined(tryClaimSessionControllerTask(narrowed), "narrowed turn");
+  cleanups.push(() => {
+    releaseSessionControllerClaim(claim);
+    retireSessionControllerInput(narrowed);
+  });
+  const { input, injected } = startTurn({ queueMessage: acceptQueue, mailboxClaim: claim });
+  const result = await steer(input, { steeringMode: "all", childReport: true }, undefined, "done");
+  expect(result.status).toBe("accepted");
+  expect(injected).toEqual(["done"]);
+});
+
+it("starts incompatible corrections in click order before ordinary sends", async () => {
+  const { input: older, operation } = startTurn();
+  const delivered: string[] = [];
+  const enqueue = (input: SessionControllerInput, prompt: string) => {
+    const source = createQueueTestRun({ prompt });
+    bindSessionControllerSource(input, source);
+    expect(
+      enqueueFollowupRun(key, source, { mode: "followup", debounceMs: 0 }, "none", async (run) => {
+        delivered.push(run.prompt);
+      }),
+    ).toBe(true);
+  };
+  const selected = reserveSessionControllerSource(key, { policy: { mode: "followup" } });
+  const later = reserveSessionControllerSource(key, { policy: { mode: "followup" } });
+  enqueue(older, "dates");
+  enqueue(selected, "budget");
+  enqueue(later, "venue");
+  const release = createDeferredCore();
+  selected.steer = {
+    timing: "after-tool",
+    retry: async () => {
+      await release.promise;
+      return { status: "rejected", reason: "incompatible" };
+    },
+  };
+  later.steer = { ...selected.steer };
+  const first = sendSessionControllerSteer(later, () => {});
+  const second = sendSessionControllerSteer(selected, () => {});
+  expect(operation.abortSignal.aborted).toBe(false);
+  expect(delivered).toEqual([]);
+  operation.complete();
+  release.resolve();
+  await Promise.all([
+    first,
+    second,
+    later.settlement.promise,
+    selected.settlement.promise,
+    older.settlement.promise,
+  ]);
+  expect(delivered).toEqual(["venue", "budget", "dates"]);
+});
+
+it("reports a promoted queue row while it waits without granting tool interruption", async () => {
+  const release = createDeferredCore();
+  const { input } = startTurn({
+    queueMessage: async ({ onQueueAccepted }) => {
+      onQueueAccepted?.(true);
+      await release.promise;
+    },
+  });
+  const source = createQueueTestRun({ prompt: "Change the label" });
+  bindSessionControllerSource(input, source);
+  expect(enqueueFollowupRun(key, source, { mode: "followup" }, "none", undefined, false)).toBe(
+    true,
+  );
+  input.steer = {
+    retry: (target, assertCurrent) =>
+      beginSessionControllerQueuedSteer({
+        input,
+        target,
+        text: source.prompt,
+        options: { assertCurrent },
+      }),
+  };
+  expect(readSessionControllerSteerNow(input)).toBeUndefined();
+  try {
+    expect(await sendSessionControllerSteer(input, () => {})).toEqual({ status: "accepted" });
+    expect(await sendSessionControllerSteerNow(input)).toMatchObject({ status: "settled" });
+    expect(readSessionControllerSteerNow(input)).toEqual({ status: "blocked", tools: [] });
+  } finally {
+    release.resolve();
+    await input.injection?.settled;
+  }
+  expect(readSessionControllerSteerNow(input)).toBeUndefined();
+});
+
 describe("submitSessionControllerSteer", () => {
   it.each([
     [1, new GatewayOperatorAccessUnavailableError()],
@@ -272,6 +410,7 @@ describe("submitSessionControllerSteer", () => {
         expect(result).toMatchObject(acceptedSteer);
         await input.settlement.promise;
         expect(input.phase).toBe("consumed");
+        expect(input.consumingTurnSettlement).toBe(operation.ownerSettlement);
         expect(injected).toEqual(["steer"]);
         expectNoInput(input);
       } else {
@@ -282,6 +421,21 @@ describe("submitSessionControllerSteer", () => {
       expect(operation.result).toBeNull();
     },
   );
+
+  it("tracks the receiving turn after a queued steer retires without a steer-now control", async () => {
+    const { operation, input } = startTurn({ queueMessage: acceptQueue });
+    const target = expectDefined(captureCurrentReplyMessageInjectionTarget(key), "active turn");
+    const attempt = await beginSessionControllerQueuedSteer({
+      input,
+      target,
+      text: "Read this attachment.",
+      options: {},
+    });
+    await expect(attempt?.outcome).resolves.toMatchObject({ status: "accepted" });
+    await input.settlement.promise;
+    expect(operation.result).toBeNull();
+    expect(input.consumingTurnSettlement).toBe(operation.ownerSettlement);
+  });
 
   it("preserves the published backend transcript-wait contract without a native capability observation", async () => {
     const received: unknown[] = [];
@@ -612,7 +766,6 @@ describe("steerSessionControllerOperation", () => {
   });
 
   it("joins duplicate receipts without holding later input behind the first commit", async () => {
-    // A native commit can wait on later input, such as the answer to a pending question.
     const commit = createDeferredCore();
     const accepted: string[] = [];
     const { operation, injected } = startTurn({
@@ -635,7 +788,6 @@ describe("steerSessionControllerOperation", () => {
     const duplicate = directSteer(operation, options("first", "duplicate"), "first");
     const second = directSteer(operation, options("second", "unrelated"), "second");
     try {
-      // Admission and injection are promise continuations; one macrotask drains them all.
       await nextTask();
       expect(injected).toEqual(["first", "second"]);
       expect(accepted).toEqual(["original", "duplicate", "unrelated"]);
@@ -692,9 +844,7 @@ describe("steerSessionControllerOperation", () => {
       { toolAuthorityPreparation: preparation() },
       "stale guidance",
     );
-    const rejected = expect(result).rejects.toThrow(
-      "Message injection authority is no longer current",
-    );
+    const rejected = expectRejected(result, "injection_unavailable");
     try {
       await gate.entered;
       operation.attachBackend(backend);
@@ -704,6 +854,41 @@ describe("steerSessionControllerOperation", () => {
     await rejected;
     expect(injected).toBe(false);
     expect(operation.abortSignal.aborted).toBe(false);
+  });
+
+  it("leaves an unaccepted steer available for the next turn when the receiver stops", async () => {
+    const gate = controllerGate();
+    const { operation, input } = startTurn();
+    const inject = vi.fn();
+    operation.attachBackend(
+      makeBackend("stopping-steer", {
+        queueMessage: async () => {
+          throw new Error("Expected asynchronous prepared injection");
+        },
+        async queueMessageAsync(_text, options, authority) {
+          await gate.run();
+          authority.assertCurrent();
+          inject();
+          options?.onQueueAccepted?.(true);
+        },
+      }),
+    );
+    const result = expectRejected(
+      steer(input, { toolAuthorityPreparation: preparation() }),
+      "injection_unavailable",
+    );
+    try {
+      await gate.entered;
+      expect(operation.abortByUser()).toBe(true);
+    } finally {
+      gate.release();
+    }
+    await result;
+    expect(inject).not.toHaveBeenCalled();
+    expectQueued(input);
+    operation.complete();
+    const claim = expectDefined(tryClaimSessionControllerTask(input), "retained fallback input");
+    releaseSessionControllerClaim(claim);
   });
 
   it("keeps an outcome-only duplicate caller source-bound without leaking its acceptance rejection", async () => {
@@ -728,8 +913,6 @@ describe("steerSessionControllerOperation", () => {
       ...options(),
       assertCurrent: authority.assertCurrent,
     });
-    // Production adoption callers may await only outcome. The other receipt
-    // still rejects on revocation and must not become an unhandled rejection.
     const rejected = expect(duplicate.outcome).rejects.toBe(authority.error);
     try {
       authority.revoke();

@@ -3,7 +3,6 @@ import type { ExecApprovalDecision, ExecHost } from "../infra/exec-approvals.js"
 import type { TerminationReason } from "../process/supervisor/types.js";
 import type { ToolApprovalReview } from "../shared/tool-approval-reviews.js";
 
-/** Outcome passed to approval follow-up factories after approved async exec. */
 export type ExecApprovalFollowupOutcome = {
   status: "completed" | "failed";
   exitCode: number | null;
@@ -13,12 +12,12 @@ export type ExecApprovalFollowupOutcome = {
   reason?: string;
 };
 
-/** One model-backed approval review recorded on an exec tool call. */
 export type ExecToolApprovalReview = Omit<ToolApprovalReview, "userAuthorization">;
 
-/** Structured details returned by exec tool calls. */
 export type ExecToolDetails = {
+  host?: ExecHost;
   permissionMissing?: NodePermissionRequest;
+  approvalNote?: { decision: ExecApprovalDecision; text: string };
   approvalReviews?: readonly ExecToolApprovalReview[];
   approvalReviewOutcome?: "approved" | "denied" | "reviewing";
 } & (
@@ -38,6 +37,7 @@ export type ExecToolDetails = {
       exitCode: number | null;
       exitSignal?: NodeJS.Signals | number | null;
       failureKind?: string;
+      code?: string;
       message?: string;
       reason?: "not-dispatched" | "outcome-unknown" | "policy-denied" | "permission-missing";
       nodeInvokeFailure?: {
@@ -54,8 +54,7 @@ export type ExecToolDetails = {
       cwd?: string;
       nodeId?: string;
       warningText?: string;
-      fullOutputPath?: string;
-      spillTruncated?: true;
+      spill?: { path: string; truncated?: true };
     }
   | {
       status: "approval-pending";

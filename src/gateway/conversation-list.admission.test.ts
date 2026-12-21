@@ -36,9 +36,11 @@ afterEach(async () => {
   tempDirs.cleanup();
 });
 
-async function createDirectory(
-  params: { agentId?: string; physicalAgentId?: string; peerIds?: string[] } = {},
-) {
+async function createDirectory(params: {
+  agentId?: string;
+  physicalAgentId?: string;
+  peerIds?: string[];
+}) {
   const agentId = params.agentId ?? "main";
   const stateDir = tempDirs.make("conversation-directory-admission-");
   vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
@@ -71,7 +73,7 @@ async function createDirectory(
   const route = vi
     .spyOn(outboundSession, "resolveOutboundSessionRoute")
     .mockImplementation(resolveRoute);
-  const list = (overrides: Partial<Parameters<typeof runGatewayConversationList>[0]> = {}) =>
+  const list = (overrides: Partial<Parameters<typeof runGatewayConversationList>[0]>) =>
     runGatewayConversationList({ config, agentId, channel: "reef", limit: 10, ...overrides });
   const expectStored = async (count: number) => {
     expect(await listConversations(scope)).toHaveLength(count);

@@ -5,13 +5,16 @@ import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient, GatewayHelloOk } from "../../api/gateway.ts";
 import type { SessionsListResult } from "../../api/types.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { formatUiError } from "../format-error.ts";
 import { sessionsResult } from "./session-capability.test-support.ts";
 import type { SessionListScope } from "./session-capability.ts";
 import { createSessionDeletionHarness as createDeletionHarness } from "./session-deletion.test-support.ts";
+import * as sessionKeys from "./session-key.ts";
+import { sessionChanged } from "./session-rpc.test-support.ts";
 
-function createSessionDeletionHarness(...args: Parameters<typeof createDeletionHarness>) {
-  const h = createDeletionHarness(...args);
+function createSessionDeletionHarness() {
+  const h = createDeletionHarness();
   onTestFinished(() => {
     h.responses.forEach((response) => response.resolve({ deleted: false }));
     h.sessions.dispose();
@@ -38,6 +41,89 @@ async function loadedHarness() {
 }
 
 describe("optimistic session deletion", () => {
+  it("reuses unrelated row identities while applying a session event", async () => {
+    const h = await loadedHarness();
+    const scopes = [2, 3].map((limit) => ({ agentId: "main", limit }));
+    for (const scope of scopes) {
+      h.hold(scope);
+      await h.sessions.refreshList(scope);
+    }
+    const beta = h.rows()!.find((row) => row.key === h.beta.key);
+    const identify = vi.spyOn(sessionKeys, "resolveUiConversationIdentity");
+    try {
+      h.emitEvent(
+        sessionChanged({
+          sessionKey: h.alpha.key,
+          agentId: "main",
+          sessionId: h.alpha.sessionId,
+          reason: "patch",
+          updatedAt: 2,
+          label: "Updated alpha",
+        }),
+      );
+      expect(h.rows()?.find((row) => row.key === h.alpha.key)?.label).toBe("Updated alpha");
+      expect(h.rows()?.find((row) => row.key === h.beta.key)).toBe(beta);
+      for (const scope of scopes) {
+        expect(
+          h.sessions.listSnapshot(scope).result?.sessions.find((row) => row.key === h.alpha.key)
+            ?.label,
+        ).toBe("Updated alpha");
+        expect(
+          h.sessions.listSnapshot(scope).result?.sessions.find((row) => row.key === h.beta.key)
+            ?.sessionId,
+        ).toBe(h.beta.sessionId);
+      }
+      expect(identify.mock.calls.filter(([, key]) => key === h.beta.key)).toHaveLength(0);
+    } finally {
+      identify.mockRestore();
+    }
+  });
+
+  it("refreshes cached row identities when Home routing becomes global", async () => {
+    const h = createSessionDeletionHarness();
+    const alias = { ...h.alpha, key: "main", agentId: "work", sessionId: "work-home" };
+    h.gateway.snapshot.hello = {
+      snapshot: {
+        sessionDefaults: {
+          defaultAgentId: "work",
+          mainKey: "main",
+          mainSessionKey: "agent:work:main",
+        },
+      },
+    } as GatewayHelloOk;
+    h.gateway.snapshot.assistantAgentId = "work";
+    h.setRows([alias]);
+    await h.sessions.refresh({ agentId: "work", force: true });
+    expect(h.rows()).toEqual([alias]);
+    h.gateway.snapshot.hello = {
+      snapshot: {
+        sessionDefaults: { defaultAgentId: "work", mainKey: "main", mainSessionKey: "global" },
+      },
+    } as GatewayHelloOk;
+    const operation = h.sessions.delete("global", {
+      agentId: "work",
+      expectedSessionId: alias.sessionId,
+    });
+    expect(h.rows()).toEqual([]);
+    const response = await h.waitForDeleteRequest("global");
+    response.resolve({ deleted: false });
+    await operation;
+    expect(h.rows()).toEqual([alias]);
+  });
+
+  it("does not resolve deletion identities for a loaded roster without deletion claims", async () => {
+    const h = await loadedHarness();
+    const identify = vi.spyOn(sessionKeys, "resolveUiConversationIdentity");
+    try {
+      for (const row of h.rows() ?? []) {
+        expect(h.sessions.deletionState(row.key)).toBeUndefined();
+      }
+      expect(identify).not.toHaveBeenCalled();
+    } finally {
+      identify.mockRestore();
+    }
+  });
+
   it.each(["single", "batch"] as const)(
     "preserves the recovery error and target through a %s deletion",
     async (mode) => {
@@ -176,15 +262,13 @@ describe("optimistic session deletion", () => {
     await h.sessions.refresh({ force: true });
     const deletion = h.sessions.delete(h.alpha.key);
     const response = await h.waitForDeleteRequest(h.alpha.key);
-    h.emitEvent({
-      type: "event",
-      event: "sessions.changed",
-      payload: {
+    h.emitEvent(
+      sessionChanged({
         sessionKey: h.alpha.key,
         agentId: "main",
         reason: "delete",
-      },
-    });
+      }),
+    );
     expect(h.sessions.deletionState(h.alpha.key)).toBe("pending");
     expect(facts).toEqual([]);
     response.resolve({ deleted: true });
@@ -503,21 +587,15 @@ describe("optimistic session deletion", () => {
       assertRemoved();
       await h.waitForDeleteRequest(h.alpha.key);
       for (const target of targets) {
-        h.emitEvent({
-          type: "event",
-          event: "sessions.changed",
-          payload: { sessionKey: target.key, reason: "send", ...target },
-        });
-        h.emitEvent({
-          type: "event",
-          event: "session.message",
-          payload: {
+        h.emitEvent(sessionChanged({ sessionKey: target.key, reason: "send", ...target }));
+        h.emitEvent(
+          gatewayEventFrame("session.message", {
             sessionKey: target.key,
             reason: "message",
             session: target,
             hasActiveRun: false,
-          },
-        });
+          }),
+        );
       }
       staleList.resolve(sessionsResult([h.alpha, h.beta, h.sibling], 1));
       h.setListResponse();

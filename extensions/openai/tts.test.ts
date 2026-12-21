@@ -1,4 +1,3 @@
-// Openai tests cover tts plugin behavior.
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import {
   createDebugProxyCaptureReaderAsync,
@@ -65,8 +64,6 @@ describe("openai tts", () => {
     await openClawState.cleanup();
   });
 
-  // Install after local teardown so the proxy snapshot is restored before the
-  // state helper removes its directory and restores the outer environment.
   const proxyReset = installDebugProxyTestResetHooks();
 
   describe("speech provider diagnostics", () => {

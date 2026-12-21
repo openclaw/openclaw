@@ -28,13 +28,9 @@ with the plugin and need no separate install.
 | `knowledge-source-ingest`  | Canonical source identity, retained coverage snapshots, and manifest diffing                                                |
 
 The skills are adapted from gbrain's ingestion, enrichment, and correction
-workflows, using Knowledge tools in place of gbrain commands. Each `SKILL.md` is
-a short router: a rules card that holds for the whole task, then the reference
-to read for each step. Agents read a reference when its step needs it, such as
-only the page layout for the type being written, rather than the full
-conventions and publication references up front. They are agent
-procedures, not an autonomous ingestion engine, connector, or scheduler.
-Remembering and extraction are best effort; read back what was saved.
+workflows. They are agent procedures, not an autonomous ingestion engine,
+connector, or scheduler. Remembering and extraction are best effort; read back
+what was saved.
 
 ### Workflow rules
 
@@ -53,14 +49,11 @@ Remembering and extraction are best effort; read back what was saved.
 - **Source notes, not Timeline prose.** What a source says about an entity is
   the body of one relationship between them: `attended` (participant to meeting)
   or `discusses` (source to entity). Entity Timelines are derived from these
-  notes and the source's claims; pages have no Timeline section, and agents
-  retire older written ones when they edit the page.
+  notes and the source's claims; pages have no Timeline section.
 - **Pages stay current explanations.** Every path that writes a subject page
-  (ingestion, meetings, capture, entity updates, corrections) follows the
-  sections for its type (project, person, company, concept), routes each fact to
-  the most specific existing page, rewrites State in place instead of appending
-  dated or per-source sections, writes no Timeline entries, keeps every
-  citation, and leaves an already-current page alone apart from the new facts.
+  follows the sections for its type, routes each fact to the most specific
+  existing page, rewrites State in place instead of appending dated sections,
+  and keeps every citation.
 - **Typed edges need support.** Co-mention is not evidence of employment,
   ownership, or attendance. `attended` runs from participant to meeting.
 - **Reconcile across sources.** Reuse duplicate imports, add evidence, link
@@ -78,9 +71,9 @@ Remembering and extraction are best effort; read back what was saved.
 ### Scheduled ingestion
 
 `knowledge-automation` sets up recurring ingestion through OpenClaw
-[automations](/automation) that run in a retained owner-delegated session.
-Scheduling alone does not confer owner identity, so the skill verifies the worker
-and a complete scheduled run. Content processing stays in the ingestion skills.
+[automations](/automation) that run in a retained owner-delegated session, and
+verifies a complete scheduled run. For built-in sources, use
+[scribes](/plugins/knowledge/scribes).
 
 ### Enumerable sources
 
@@ -92,12 +85,8 @@ stable item IDs and hashes against the previous manifest. A read-only Discrawl
 adapter is included. Complete snapshots can support deletion observations
 within their range; partial snapshots cannot.
 
-The bundled chat-transcript exporter includes UTF-8 file headers in its
-`--max-bytes` limit. A single indivisible message can still exceed that limit.
-It orders UTC timestamps chronologically across fractional-second precisions,
-preserving the original timestamp strings and using message IDs to break ties.
-Cross-day reply quotes keep the existing 80 UTF-16 code-unit limit without
-splitting surrogate pairs.
+The bundled chat-transcript exporter's `--max-bytes` limit includes file
+headers; a single message can still exceed it.
 
 ## Batch publication
 
@@ -149,6 +138,10 @@ mutation:
 - Reference another item with `@key`; link to it in a body with `[[@key|label]]`.
 - Creates get server-assigned IDs. Edits supply the existing ID, revision, and
   hash.
+- Each item's `input` is the `knowledge_save_page`, `knowledge_create_claim`, or
+  `knowledge_create_relationship` input for its `kind`, without `requestId`,
+  `expectedVaultId`, `expectedOntologyFingerprint`, or `source`. An invalid item
+  is rejected with its path, such as `/items/0/input/evidence`.
 - Upload originals first; batches take no inline source text.
 - Duplicate keys or targets and missing references reject before anything is
   saved. Required fields and evidence stay required.
@@ -157,11 +150,9 @@ mutation:
   its items, claims included; resubmit the claims alone or with
   `knowledge_remember`.
 
-All items are validated together against one authorized snapshot and accepted
-into one journal entry. Retry with the same UUID and payload after an uncertain
-result; `knowledge_resume` handles all items. Item receipts share one state; no
-per-item success is implied while the batch is accepted or conflicted. Files
-install sequentially, but no partial catalog is ever exposed.
+All items are validated and accepted together. Retry with the same UUID and
+payload after an uncertain result; `knowledge_resume` handles all items. Item
+receipts share one state, and no partial batch is ever exposed.
 
 ### Source-change checks
 

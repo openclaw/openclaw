@@ -192,9 +192,7 @@ async function switchLoginSessionProfile(params: {
       return "updated";
     }
     return "unchanged";
-  } catch {
-    // Credential persistence already succeeded, so report partial success.
-  }
+  } catch {}
   return "failed";
 }
 
@@ -210,6 +208,7 @@ async function runChannelProviderLogin(
     };
   }
 
+  await commandParams.opts?.turnAdoptionLifecycle?.onAdopted();
   const reservation = reserveProviderLoginFlow({
     flows: activeProviderLoginFlows,
     flowKey,
@@ -250,7 +249,9 @@ async function runChannelProviderLogin(
       choice,
       loginResult.authRefresh,
       switchResult === "failed",
-      nextProfileId ? { model: commandParams.model, profileId: nextProfileId } : undefined,
+      nextProfileId && commandParams.model
+        ? { model: commandParams.model, profileId: nextProfileId }
+        : undefined,
     );
     return {
       text: [terminalMessage, loginResult.modelAccess?.message].filter(Boolean).join(" "),

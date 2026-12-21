@@ -11,8 +11,6 @@ import {
 
 const { startMockServer } = createMockServerTestHarness();
 
-// The `ios-ux` profile's surface: shell `exec` plus `progress_card` reachable only through the
-// catalog dispatcher.
 const tools = [
   {
     type: "function",
@@ -32,10 +30,7 @@ const tools = [
     })),
   },
 ];
-const cardSaved = JSON.stringify({
-  tool: { id: "openclaw:progress_card", name: "progress_card", source: "openclaw" },
-  result: { content: [{ type: "text", text: '{"ok":true}' }], details: { ok: true } },
-});
+const cardSaved = '{"ok":true}';
 
 async function startTurn() {
   const server = await startMockServer();

@@ -53,7 +53,6 @@ function section<T>(descriptor: {
   load: (context: Context, signal: AbortSignal) => Promise<T>;
   render: (props: { value: T; history: readonly DebugOverlayStatusSample[] }) => SolidJSX.Element;
 }): DebugOverlaySectionDescriptor {
-  // Each descriptor keeps its loader paired with its renderer.
   return {
     ...descriptor,
     render: (props) =>

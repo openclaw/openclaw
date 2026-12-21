@@ -76,8 +76,6 @@ function mergeGoogleChatAccountConfig(
     serviceAccountFile: _ignoredServiceAccountFile,
     ...defaultAccountShared
   } = defaultAccountConfig;
-  // In multi-account setups, allow accounts.default to provide shared defaults
-  // (for example webhook/audience fields) while preserving top-level and account overrides.
   const botLoopProtection = mergePairLoopGuardConfig(
     defaultAccountShared.botLoopProtection,
     base.botLoopProtection,

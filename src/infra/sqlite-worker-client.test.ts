@@ -75,7 +75,6 @@ it("attributes queued commands without changing wire bytes or exposing private c
     ["session.entries.replace", "session.entries.replace"],
     ["session.archivePruning.pruneRetention", "session.archivePruning.pruneRetention"],
     ["session.lifecycle.delete", "session.lifecycle.delete"],
-    // Other families keep their established dashboard labels.
     ["session.transcript.watermark.read", "transcripts"],
     ["cron.schedulerTick", "cron"],
     ["pluginState.executeOperation", "plugin_state"],
@@ -100,6 +99,7 @@ it("attributes queued commands without changing wire bytes or exposing private c
   const js = `${projectionModule}.js`;
   const domainCases = [
     ["publish", js, "preflight", "transcript-projection.preflight"],
+    ["publish", js, "listPendingSessions", "transcript-projection.preflight"],
     ["publish", `${projectionModule}.ts`, "sweep", "transcript-projection.sweep"],
     ["publish", js, "private-customer-123", "domain_execute"],
     ["publish", "file:///synthetic-private-root/another.worker.js", "claim", "claim"],

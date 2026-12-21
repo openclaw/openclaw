@@ -20,7 +20,12 @@ const suite = createChatFlowE2eSuite();
 
 suite.define(() => {
   it.each([
-    { command: "steer", mode: "steer", requested: "Steering…", completed: "Steered." },
+    {
+      command: "steer",
+      mode: "steer",
+      requested: "Steering…",
+      completed: "Steered.",
+    },
     {
       command: "redirect",
       mode: "interrupt",
@@ -33,13 +38,14 @@ suite.define(() => {
       const { page } = await newChatPage(suite);
       const runId = "original-run";
       const sessionKey = "agent:main:main";
-      const gateway = await installMockGateway(page, {
+      const history = {
         historyMessages: [
           persistedText("user", "Compare these release notes.", { id: "original-user", seq: 1 }),
         ],
         inFlightRun: { runId, text: "Reviewing the release notes." },
         sessionInfo: { key: sessionKey, activeRunIds: [runId], hasActiveRun: true },
-      });
+      };
+      const gateway = await installMockGateway(page, history);
       await page.goto(`${suite.server.baseUrl}chat`);
       const stop = page.getByRole("button", { name: "Stop", exact: true });
       await stop.waitFor();
@@ -56,9 +62,58 @@ suite.define(() => {
         "command request identity",
       );
       await gateway.resolveDeferred("chat.send", { runId: requestRunId, status: "started" });
-      const notice = page
-        .getByText(requested, { exact: true })
-        .or(page.getByText(completed, { exact: true }));
+      if (command === "steer") {
+        const correction = page.getByText(message, { exact: true });
+        await correction.waitFor();
+        const status = page.locator(".chat-group.user", { has: correction }).getByRole("status");
+        expect(await status.count()).toBe(0);
+        const second = "Keep the examples short.";
+        await gateway.deferNext("chat.send");
+        await composer.fill("/steer " + second);
+        await composer.press("Control+Enter");
+        const followup = await gateway.waitForRequest("chat.send", { after: 1 });
+        const secondRunId = requireString(
+          requireRecord(followup.params).idempotencyKey,
+          "second correction",
+        );
+        await gateway.resolveDeferred("chat.send", { runId: secondRunId, status: "started" });
+        await page.getByText(second, { exact: true }).waitFor();
+        const replies = page
+          .locator(".chat-group.user")
+          .getByRole("button", { name: "Reply to message" });
+        await expect.poll(() => replies.count()).toBe(3);
+        await gateway.setMethodResponse("chat.history", {
+          ...history,
+          messages: history.historyMessages,
+          sessionId: "session:" + sessionKey,
+          pendingInputs: {
+            items: [requestRunId, secondRunId].map((id, index) => ({
+              id,
+              runId: id,
+              acceptedAt: Date.now() + index,
+              state: "queued",
+              message: persistedText("user", index === 0 ? message : second, {
+                id: "pending:" + id,
+              }),
+              steerNow: { status: "blocked", tools: [] },
+            })),
+            total: 2,
+          },
+        });
+        await gateway.emitGatewayEvent("sessions.changed", {
+          ...history.sessionInfo,
+          sessionKey,
+          reason: "agent.input.steering",
+          updatedAt: Date.now(),
+        });
+        await expect.poll(() => replies.count()).toBe(1);
+        expect(await correction.count()).toBe(1);
+        expect(await page.getByText(second, { exact: true }).count()).toBe(1);
+        await expect
+          .poll(() => page.locator(".chat-steer-now [role=status]").allTextContents())
+          .toEqual([requested, requested]);
+      }
+      const notice = page.getByText(requested ?? message, { exact: true }).first();
       await notice.waitFor();
       await stop.waitFor();
       const root = process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR?.trim();
@@ -72,9 +127,9 @@ suite.define(() => {
         );
         await fs.writeFile(path.join(directory, "acknowledged.png"), frame.png);
       }
-      expect(await notice.textContent()).toBe(requested);
+      expect(await page.getByText(completed, { exact: true }).count()).toBe(0);
       expect(await composer.inputValue()).toBe("");
-      expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+      expect(await gateway.getRequests("chat.send")).toHaveLength(command === "steer" ? 2 : 1);
       expect(await gateway.getRequests("sessions.abort")).toHaveLength(0);
     },
   );

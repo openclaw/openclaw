@@ -46,7 +46,9 @@ import { createWorkerSessionPlacementStore } from "./worker-environments/placeme
 const { createSessionStoreDir, createArchiveWorktreeFixture, initializeRemoteBackedGitWorkspace } =
   setupGatewaySessionsWorktreeTestHarness();
 type Worktree = { id: string; path: string; branch: string };
-const defaultAdminClient = { connect: { scopes: ["operator.admin"] } } as never;
+const defaultAdminClient = {
+  connect: { scopes: ["operator.admin"], client: { id: "test" } },
+} as never;
 const createWorktree = (params: Partial<SessionsCreateParams>, client = defaultAdminClient) =>
   directSessionReq<{ key: string; sessionId: string; worktree: Worktree }>(
     "sessions.create",
@@ -192,7 +194,6 @@ test.each(["removed", "placement-changed"] as const)(
       admission = coordinator.ensureDispatchReplyOperation("pre_dispatch");
       void admission.catch(() => {});
       if (failure === "placement-changed") {
-        // Advance placement only after the explicitly restored session waits behind a writer.
         await Promise.race([writer.entered, admission]);
         expect(heldWriter).toBeDefined();
         await vi.waitFor(() => {
@@ -200,7 +201,6 @@ test.each(["removed", "placement-changed"] as const)(
         });
         expect(isSessionMutationActive(storePath, [key, sessionId])).toBe(true);
         await placements!.startDispatch({ sessionId, sessionKey: key, agentId: "main" });
-        // A stopped replacement is eligible, but cannot reuse preparation owned by the prior placement.
         await placements!.fail({
           sessionId,
           expectedGeneration: 1,
@@ -278,10 +278,9 @@ test("archived deletion replies before snapshotting while fencing same-key succe
   await using fixture = await createDeletionFixture();
   const { workspace, storePath } = fixture;
   const key = "agent:main:dashboard:delete-worktree-successor";
-  // Creation revalidates admitted profile authority before allocating the worktree.
   const creatorProfileId = ensureProfileForEmail("delete-worktree-successor@example.test").id;
   const adminClient = {
-    connect: { scopes: ["operator.admin"] },
+    connect: { scopes: ["operator.admin"], client: { id: "test" } },
     authenticatedUserProfile: gatewayProfile(creatorProfileId, "Delete Worktree Test"),
   } as never;
   attachGatewayLocalUserIngress(

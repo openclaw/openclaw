@@ -131,3 +131,19 @@ it("merges legacy entries and removes the old path", () => {
     dm: {},
   });
 });
+
+it("edits the Telegram sender list on the account whose group policy is enforced", async () => {
+  const adapter = sdk.buildDmGroupAccountAllowlistAdapter({
+    ...options,
+    channelId: "telegram",
+    resolveGroupAllowFrom: (account) => account.groupAllowFrom,
+    resolveDmPolicy: (account) => account.dmPolicy,
+  });
+  const scoped = { groupAllowFrom: ["member-1"], groups: { room: { tools: { deny: ["exec"] } } } };
+  const config = { channels: { telegram: { accounts: { "Ops.Team": scoped } } } };
+  expect(await edit(adapter, config, "add", "member-2", "ops-team", "group")).toMatchObject({
+    pathLabel: 'channels.telegram.accounts["Ops.Team"].groupAllowFrom',
+  });
+  expect(Object.keys(config.channels.telegram.accounts)).toEqual(["Ops.Team"]);
+  expect(scoped.groupAllowFrom).toEqual(["member-1", "member-2"]);
+});

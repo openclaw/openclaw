@@ -1,7 +1,6 @@
 import Foundation
 import SQLite3
 
-/// Keeps Apple's read-only main database connection compatible with a checkpointed WAL database.
 enum OpenClawNativeStateReadOnlyVFS {
     private static let vfsName = "openclaw-native-readonly-wal"
     private static let registration: Result<Registration, Error> = Result { try Registration() }
@@ -11,8 +10,6 @@ enum OpenClawNativeStateReadOnlyVFS {
         return self.vfsName
     }
 
-    /// SQLite retains these C pointers for the process lifetime. Registration is initialized once;
-    /// its storage and delegated callbacks remain unchanged after publication to SQLite.
     private final class Registration: @unchecked Sendable {
         let original: UnsafeMutablePointer<sqlite3_vfs>
         let registered: UnsafeMutablePointer<sqlite3_vfs>
@@ -34,9 +31,6 @@ enum OpenClawNativeStateReadOnlyVFS {
                 else { return SQLITE_CANTOPEN }
                 var flags = flags
                 if flags & SQLITE_OPEN_WAL != 0 {
-                    // Apple opens WAL files read-only without CREATE, so a normally checkpointed
-                    // database fails with CANTOPEN after its last writer removes the sidecars.
-                    // Match upstream sqlite3WalOpen; the main database remains read-only.
                     flags = (flags & ~SQLITE_OPEN_READONLY) | SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE
                 }
                 return open(registration.original, path, file, flags, outputFlags)

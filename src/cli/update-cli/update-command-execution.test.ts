@@ -1,4 +1,3 @@
-// Install the fixture mocks before loading the execution owner and its dependencies.
 import "./update-command-execution.test-support.js";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -251,7 +250,6 @@ describe("mutable update execution", () => {
     "admits activation only when Doctor can migrate (migrating=$migrating, live owner=$owner, retained=$retained, owned service=$owned)",
     async ({ migrating, owner, retained, owned }) => {
       await withTestDir({ prefix: "migration-owner-" }, async (state) => {
-        // #202700: a Gateway this update does not stop keeps Doctor out of maintenance.
         vi.stubEnv("OPENCLAW_STATE_DIR", state);
         const external = path.join(state, "..", "archive-data", "openclaw-agent.sqlite");
         const read = vi
@@ -298,7 +296,7 @@ describe("mutable update execution", () => {
             result: { status: "error", reason: "database-migration-owner-live" },
           });
           expect(JSON.stringify(execution?.result)).toContain(
-            `${external} (schema 18 -> 19), which needs exclusive access to the state, but a Gateway (PID 4242)`,
+            `A Gateway (PID 4242) owns the state`,
           );
         } else {
           expect(execution).toMatchObject({ mutationStarted: true, result: { status: "ok" } });
@@ -306,6 +304,51 @@ describe("mutable update execution", () => {
         expect(read).toHaveBeenCalledWith(
           expect.objectContaining({ includeRetainedAgentPaths: true }),
         );
+      });
+    },
+  );
+
+  it.each([
+    { node: "running", nodeState: "same" },
+    { node: "running", nodeState: "alias" },
+    { node: "running", nodeState: "other" },
+    { node: "running", nodeState: "default" },
+    { node: "stopped", nodeState: "same" },
+  ] as const)(
+    "refuses before the Gateway stops while a node service keeps the state open (node=$node, node state=$nodeState)",
+    async ({ node, nodeState }) => {
+      await withTestDir({ prefix: "update-node-" }, async (state) => {
+        vi.stubEnv("OPENCLAW_STATE_DIR", state);
+        const alias = path.join(path.dirname(state), `${path.basename(state)}-alias`);
+        await fs.symlink(state, alias);
+        const nodeStateDir = { same: state, alias, other: path.join(state, "other") };
+        mocks.nodeServiceCommand.mockResolvedValue({
+          programArguments: ["node", "openclaw.mjs", "node", "run"],
+          environment: {
+            OPENCLAW_SERVICE_KIND: "node",
+            ...(nodeState === "default" ? {} : { OPENCLAW_STATE_DIR: nodeStateDir[nodeState] }),
+          },
+        });
+        mocks.nodeServiceRuntime.mockResolvedValue({ status: node, pid: 5151 });
+        mocks.runPackageUpdate.mockImplementation(packageCandidate(state));
+        const params = executionParams("package");
+        params.opts.restart = params.shouldRestart = false;
+
+        const execution = await execute(params);
+
+        const refused = node === "running" && (nodeState === "same" || nodeState === "alias");
+        if (refused) {
+          expect(execution).toMatchObject({
+            mutationStarted: false,
+            result: { status: "error", reason: "database-migration-owner-live" },
+          });
+          expect(JSON.stringify(execution?.result)).toContain(
+            `Node host (PID 5151) keeps the state open`,
+          );
+        } else {
+          expect(execution).toMatchObject({ mutationStarted: true, result: { status: "ok" } });
+        }
+        expect(mocks.serviceStopped).toBe(!refused);
       });
     },
   );
@@ -396,7 +439,6 @@ describe("mutable update execution", () => {
           }
           return serviceState(root, phase);
         });
-        // The predecessor-readiness suite owns real HTTP probes; this case owns activation order.
         vi.spyOn(readiness, "verifyPreviousGatewayForUpdate").mockImplementation(
           async ({ assertCurrent }) => {
             assertCurrent?.();
@@ -430,7 +472,6 @@ describe("mutable update execution", () => {
           },
         );
 
-        // A Git release activates beside the serving Gateway: it neither verifies nor stops it.
         expect(events).toEqual([
           "mutable-prepare",
           "git",
@@ -471,7 +512,6 @@ describe("mutable update execution", () => {
             postgres: { connection: "postgresql://synthetic.invalid/update-capture" },
           },
         });
-        // Only the stopped control lets the updater release the simulated Gateway owner.
         mocks.maybeStopService.mockImplementation(async ({ phase }) => ({
           ...inspectOrStopService(scenario === "postgres-free" ? phase : "inspect"),
           running: false,
@@ -508,7 +548,6 @@ describe("mutable update execution", () => {
           },
         );
 
-        // A Git release never stops the serving Gateway: it keeps its own release.
         expect(mocks.serviceStopped).toBe(scenario === "postgres-free" && kind === "package");
         expect(events).toEqual(refused ? [] : ["install-replaced"]);
         expect(execution, JSON.stringify(execution?.failure)).toMatchObject({
@@ -540,7 +579,6 @@ describe("mutable update execution", () => {
             postgres: { connection: "postgresql://synthetic.invalid/update-capture" },
           },
         });
-        // An absent service or --no-restart cannot release the held owner.
         mocks.maybeStopService.mockImplementation(async () => ({
           ...inspectOrStopService("inspect"),
           running: verdict !== "absent",
@@ -564,7 +602,6 @@ describe("mutable update execution", () => {
             return { ...successfulUpdate, mode: "git" };
           },
         );
-        // The package runner reports a thrown validation error as its own failed step.
         mocks.runPackageUpdate.mockImplementation(async (options: PackageInstallUpdateParams) => {
           try {
             await options.validateCandidate(root);

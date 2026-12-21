@@ -22,18 +22,15 @@ export type AgentContextPruningConfig = NonNullable<SchemaAgentDefaultsConfig["c
 
 export type AgentContextLimitsConfig = NonNullable<SchemaAgentDefaultsConfig["contextLimits"]>;
 
+export type AgentContextHandoffConfig = NonNullable<SchemaAgentDefaultsConfig["contextHandoff"]>;
+
 export type AgentDefaultsConfig = Omit<SchemaAgentDefaultsConfig, "sandbox"> & {
   /** @deprecated Doctor input only; proactive checks are ordinary automation jobs. */
   heartbeat?: LegacyHeartbeatConfig;
   sandbox?: AgentSandboxConfig;
 };
-export type AgentCompactionMode = NonNullable<AgentCompactionConfig["mode"]>;
-export type AgentCompactionIdentifierPolicy = NonNullable<
-  AgentCompactionConfig["identifierPolicy"]
->;
 export type AgentCompactionConfig = NonNullable<SchemaAgentDefaultsConfig["compaction"]>;
 
-/** July 2026+ input for the one-way Heartbeat to Automations Doctor migration. */
 export type LegacyHeartbeatConfig = {
   agentId?: string;
   every?: string;

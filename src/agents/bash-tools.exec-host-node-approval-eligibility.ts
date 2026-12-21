@@ -48,8 +48,6 @@ export function resolveNodeAutoApprovalEligibility(params: {
       mode: "enforced",
       segmentSatisfiedBy: params.segmentSatisfiedBy,
     }).ok;
-  // The canonical node shell carries an already-absolute direct command. Its
-  // payload still must exclude expansions and user-controlled dispatch wrappers.
   return pinnedDirectCommand || pinnedTransportCommand
     ? { eligible: true as const }
     : resolveUnpinnedAutoApprovalEligibility({

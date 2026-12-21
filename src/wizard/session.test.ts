@@ -2,7 +2,11 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { ProviderAuthFailure } from "../plugins/provider-auth-failure.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { DEVICE_CODE_PHISHING_WARNING, type WizardPrompter } from "./prompts.js";
+import {
+  DEVICE_CODE_PHISHING_WARNING,
+  WizardCancelledError,
+  type WizardPrompter,
+} from "./prompts.js";
 import { WizardSession, wizardStepAwaitsInput, type WizardStep } from "./session.js";
 
 async function nextStep(session: WizardSession, expected: Partial<WizardStep> = {}) {
@@ -33,13 +37,52 @@ async function expectTerminal(session: WizardSession, status = "done") {
   expect(await session.next()).toMatchObject({ done: true, status });
 }
 
-function textSession(options: Parameters<WizardPrompter["text"]>[0] = { message: "Name" }) {
+function textSession(options: Parameters<WizardPrompter["text"]>[0]) {
   return new WizardSession(async (prompter) => {
     await prompter.text(options);
   });
 }
 
 describe("WizardSession", () => {
+  test.each(["cancel", "close"] as const)(
+    "%s dismisses optional text without cancelling a completed operation",
+    async (action) => {
+      let skipped = false;
+      const session = new WizardSession(async (prompter, signal, runner) => {
+        runner.lockCancellationForPreparation();
+        const ask = expectDefined(prompter.optionalText, "optional wizard text input");
+        await expect(
+          ask({ message: "Name the account", initialValue: "Example" }),
+        ).rejects.toBeInstanceOf(WizardCancelledError);
+        expect(signal.aborted).toBe(false);
+        skipped = true;
+      });
+      cleanupSession(session);
+      await nextStep(session, { type: "text", initialValue: "Example" });
+      if (action === "cancel") {
+        session.cancel();
+      } else {
+        session.close(new Error("Terminal input unavailable"));
+      }
+      await expectTerminal(session);
+      expect(skipped).toBe(true);
+    },
+  );
+
+  test("dismissing an optional plain note does not cancel a completed operation", async () => {
+    const session = new WizardSession(async (prompter, signal) => {
+      const plain = expectDefined(prompter.plain, "plain wizard note");
+      await expect(plain("Account connected.", { optional: true })).rejects.toBeInstanceOf(
+        WizardCancelledError,
+      );
+      expect(signal.aborted).toBe(false);
+    });
+    cleanupSession(session);
+    await nextStep(session, { type: "note", format: "plain" });
+    session.cancel();
+    await expectTerminal(session);
+  });
+
   test.each([true, "false"])("only literal true confirms a wire answer (%j)", async (answer) => {
     let confirmed: boolean | undefined;
     const session = new WizardSession(async (prompter) => {
@@ -264,6 +307,45 @@ describe("WizardSession", () => {
     await expectTerminal(session);
   });
 
+  test("retires the device code once the approved sign-in starts saving", async () => {
+    const approved = createDeferredCore();
+    const locked = createDeferredCore();
+    const saving = createDeferredCore();
+    const session = new WizardSession(async (prompter, _signal, owner) => {
+      await prompter.openUrl?.("https://provider.example/device");
+      await prompter.deviceCode?.({ title: "Provider sign-in", code: "ABCD-1234" });
+      const waiting = prompter.progress("Waiting for approval");
+      await approved.promise;
+      waiting.stop("Sign-in complete");
+      owner.lockCancellationForPreparation();
+      locked.resolve();
+      await saving.promise;
+      owner.finishPreparation();
+      prompter.progress("Testing your AI connection…");
+    });
+    cleanupSession(session, () => {
+      approved.resolve();
+      saving.resolve();
+    });
+    const device = {
+      externalUrl: "https://provider.example/device",
+      deviceCode: { code: "ABCD-1234" },
+    };
+    await nextStep(session, device);
+    await nextStep(session, { ...device, progressMessage: "Waiting for approval" });
+    approved.resolve();
+    await locked.promise;
+    await nextStep(session, { ...device, progressMessage: "Sign-in complete" });
+    for (const message of ["Signed in. Finishing setup…", "Testing your AI connection…"]) {
+      const step = await nextProgress(session, message);
+      expect(step).not.toHaveProperty("deviceCode");
+      expect(step).not.toHaveProperty("externalUrl");
+      saving.resolve();
+    }
+    await session.whenSettled();
+    await expectTerminal(session);
+  });
+
   test.each([
     ["banana", "18789", "Enter the expected port"],
     [["token"], "token", "wizard: text answer must be a scalar value"],
@@ -443,7 +525,6 @@ describe("WizardSession", () => {
     const prompt = await nextStep(session, { type: "text" });
     const failure = new ProviderAuthFailure("consent_denied");
     progress.update(failure.message, failure.reason);
-    // Same step id: an answer to the prompt still settles it.
     const annotated = await nextStep(session, {
       id: prompt.id,
       type: "text",

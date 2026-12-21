@@ -36,7 +36,6 @@ suite.define(() => {
         ...session(`nested-${index}`, `Nested follow-up ${index + 1}`, 2),
         parentSessionKey: "agent:main:child-0-catalog",
       }));
-      // Gateway involvement can include participation beyond the bounded avatar preview.
       const children = Array.from({ length: 6 }, (_, index) => ({
         ...session(`child-${index}`, `Shared follow-up ${index + 1}`, 2),
         parentSessionKey: "agent:main:involved-catalog",
@@ -126,7 +125,6 @@ suite.define(() => {
       await selectAllSidebarSessions(page);
       await chooseSidebarMenuOption(page, "Status", "All");
       await closeSidebarMenu(page);
-      // Open the source so filter assertions inspect actual rows.
       const coding = page.getByRole("button", { name: "Coding", exact: true });
       if (await coding.count()) {
         await coding.click();
@@ -204,7 +202,6 @@ suite.define(() => {
       await expectBrowser(text(grandchildren[5]!.label)).toBeVisible();
       await nestedToggle.click();
       await expectBrowser(text(grandchildren[0]!.label)).toHaveCount(0);
-      // Repeat with the child window loaded so no list result can trigger repaint.
       await nestedToggle.click();
       await expectBrowser(text(grandchildren[0]!.label)).toBeVisible();
       await nestedToggle.click();
@@ -236,7 +233,6 @@ suite.define(() => {
         .toBe(children[0]!.key);
       await expectBrowser(disclosure).toHaveAttribute("aria-expanded", "true");
       await expectBrowser(catalog.getByText(children[0]!.label, { exact: true })).toBeVisible();
-      // A reveal is once per navigation, not a permanent veto of manual choices.
       await catalog.locator("[data-session-catalog-project]").click();
       await expectBrowser(parent).toBeHidden();
       await catalog.locator("[data-session-catalog-project]").click();

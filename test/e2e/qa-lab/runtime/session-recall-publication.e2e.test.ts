@@ -26,7 +26,6 @@ import {
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../../helpers/tls-fixture.js";
 import { isolatedGatewayEnv } from "./gateway-recovery.test-support.js";
 
-// Real Gateway authentication/RPC and native transcript/sharing writes; only pause the completed worker read.
 it(
   "withholds a recall hit on the wire when membership ends during its worker read",
   { timeout: 120_000 },
@@ -117,7 +116,6 @@ it(
                 visibility: "all",
               },
             });
-          // Index preparation is asynchronous; establish the authorized disclosure before the race.
           await vi.waitFor(
             async () => {
               expect((await search()).results).toEqual([

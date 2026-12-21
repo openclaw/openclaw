@@ -5,6 +5,7 @@ import type {
   BrowserInspectedNode,
   BrowserOperatorInput,
   BrowserRequestClient,
+  BrowserSelectMenu,
 } from "./browser-client.ts";
 import {
   clickBrowserCoords,
@@ -34,7 +35,6 @@ registerBrowserEnglish();
 const INSPECT_THROTTLE_MS = 120;
 const STREAM_WHEEL_INTERVAL_MS = 50;
 const SNAPSHOT_WHEEL_INTERVAL_MS = 150;
-// Matches the browser route's per-request input bound.
 const MAX_INPUT_BURST = 100;
 
 type QueuedInput = { input: BrowserOperatorInput; targetId: string };
@@ -50,11 +50,13 @@ interface BrowserPanelInputHost extends BrowserPanelStateWriter<
   | "evaluateUnavailable"
   | "errorText"
   | "noticeText"
+  | "passkeyPending"
+  | "selectMenu"
 > {
   readonly stream: Pick<BrowserPanelStream, "ownsView">;
   readonly operations: Pick<
     BrowserPanelOperations,
-    "beginInspection" | "captureClient" | "epoch" | "isLive"
+    "beginInspection" | "beginSnapshot" | "captureClient" | "epoch" | "isLive"
   >;
   readonly pendingInput: Pick<
     BrowserPanelPendingInput,
@@ -64,6 +66,11 @@ interface BrowserPanelInputHost extends BrowserPanelStateWriter<
     action: (client: BrowserRequestClient) => Promise<void>,
     refreshView?: boolean,
   ): Promise<boolean>;
+  followOpenedTab(
+    targetId: string,
+    client: BrowserRequestClient,
+    current: () => boolean,
+  ): Promise<void>;
   reportError(error: unknown): void;
   exitCaptureModes(): void;
 }
@@ -74,7 +81,6 @@ type BrowserPanelDrawingGesture = {
   stroke: AnnotationStroke;
 };
 
-/** Owns pointer, keyboard, annotation, and inspection input for the browser surface. */
 export class BrowserPanelInputOwner {
   elements: {
     stage?: HTMLElement;
@@ -82,19 +88,14 @@ export class BrowserPanelInputOwner {
     input?: HTMLTextAreaElement;
     overlay?: HTMLCanvasElement;
   } = {};
-  // An annotation stroke belongs to one pointer until that owner or the panel lifecycle ends.
   private drawingGesture: BrowserPanelDrawingGesture | null = null;
   private suppressStageClick = false;
   private inspectionError: string | null = null;
   private clickSequence = 0;
   private inputGeneration = 0;
-  // Clicks, keys and text leave in input order. While one burst is in flight the
-  // next inputs queue, so a typing burst shares one navigation guard on the Gateway.
   private queuedInputs: QueuedInput[] = [];
   private inputFlight: Promise<void> | null = null;
-  // The browser route bound to this client answered that it has no operator input.
   private operatorInputUnsupportedClient: BrowserRequestClient | null = null;
-  // After a failed click the previous field may still be focused; text waits for a new click.
   private focusUncertain = false;
   private compositionCurrent: (() => boolean) | null = null;
   private scrollPoint: { x: number; y: number } | null = null;
@@ -110,6 +111,7 @@ export class BrowserPanelInputOwner {
   constructor(private readonly host: BrowserPanelInputHost) {}
 
   resetCaptureState(): void {
+    this.host.selectMenu?.dismiss();
     this.host.pendingInput.clearInput();
     this.cancelOverlayPointerGesture();
     this.queuedInputs = [];
@@ -134,18 +136,39 @@ export class BrowserPanelInputOwner {
     return browserPanelInspectHighlightRegion(this.host.view, this.host.inspected);
   }
 
+  dismissPasskey(): void {
+    const targetId = this.host.activeTargetId;
+    if (targetId && this.host.passkeyPending) {
+      void this.host.runAction(async (client) => {
+        await sendBrowserOperatorInput(client, { targetId, inputs: [{ kind: "dismissPasskey" }] });
+      }, false);
+    }
+  }
+
+  finishSelect(index: number | null): void {
+    const menu = this.host.selectMenu;
+    if (!menu) {
+      return;
+    }
+    this.host.setState("selectMenu", null);
+    this.elements.input?.focus({ preventScroll: true });
+    this.queueInput({ kind: "selectOption", menuId: menu.id, index });
+  }
+
   handleStageClick(event: MouseEvent): void {
     if (this.suppressStageClick) {
-      // Inspect capture and touch scrolling must not also click the remote page.
       this.suppressStageClick = false;
       return;
     }
     if (this.host.mode !== "interact") {
       return;
     }
-    // The empty input gives WebKit native Paste commands for the remote page.
-    this.elements.input?.focus({ preventScroll: true });
     const point = this.remotePoint(event);
+    this.elements.input?.focus({ preventScroll: true });
+    if (this.host.passkeyPending) {
+      this.dismissPasskey();
+      return;
+    }
     if (!point) {
       return;
     }
@@ -154,6 +177,9 @@ export class BrowserPanelInputOwner {
   }
 
   handleWheel(event: WheelEvent): void {
+    if (this.host.selectMenu) {
+      return;
+    }
     if (this.queueScroll(event.deltaX, event.deltaY, this.remotePoint(event))) {
       event.preventDefault();
     }
@@ -172,10 +198,8 @@ export class BrowserPanelInputOwner {
     if (!client || !targetId || this.host.view.targetId !== targetId) {
       return false;
     }
-    // Coalesced deltas scroll whatever sits under the pointer when they flush.
     this.scrollPoint = point;
     const epoch = this.host.operations.epoch;
-    // Match the live stream's frame cadence; screenshot fallback keeps its lower request rate.
     const interval = this.host.stream.ownsView(targetId)
       ? STREAM_WHEEL_INTERVAL_MS
       : SNAPSHOT_WHEEL_INTERVAL_MS;
@@ -191,7 +215,6 @@ export class BrowserPanelInputOwner {
       const scrollPoint = this.scrollPoint;
       void this.host.runAction(async (actionClient) => {
         if (this.host.evaluateUnavailable) {
-          // No page JS allowed: fall back to a coarse keyboard scroll.
           await pressBrowserKey(actionClient, {
             targetId,
             key: deltaY >= 0 ? "PageDown" : "PageUp",
@@ -233,7 +256,6 @@ export class BrowserPanelInputOwner {
       return;
     }
     this.suppressStageClick = false;
-    // Pen contact drags scroll like fingers; mouse drags stay clicks and wheel scrolls.
     if (
       (event.pointerType !== "touch" && event.pointerType !== "pen") ||
       this.host.mode !== "interact"
@@ -298,7 +320,6 @@ export class BrowserPanelInputOwner {
   }
 
   handleTextInput(event: InputEvent): void {
-    // Let the IME own its local composition; only its final text goes to the remote field.
     if (event.isComposing || this.compositionCurrent) {
       return;
     }
@@ -310,7 +331,6 @@ export class BrowserPanelInputOwner {
     const input = event.currentTarget;
     const text = event.data ?? (input instanceof HTMLTextAreaElement ? input.value : "");
     if (event.inputType === "insertReplacementText") {
-      // The empty proxy cannot identify the remote range a local correction would replace.
       this.host.setState("noticeText", t("browser.manualTextCorrection"));
     } else if (["insertText", "insertFromPaste"].includes(event.inputType) && text) {
       this.queueInput({ kind: "insertText", text });
@@ -327,7 +347,6 @@ export class BrowserPanelInputOwner {
         this.queueInput({ kind: "press", key });
       }
     }
-    // insertFromComposition follows compositionend on WebKit; the end event already sent it.
     if (input instanceof HTMLTextAreaElement) {
       input.value = "";
     }
@@ -352,11 +371,15 @@ export class BrowserPanelInputOwner {
       return;
     }
     event.preventDefault();
+    if (key === "Escape" && this.host.passkeyPending) {
+      event.stopPropagation();
+      this.dismissPasskey();
+      return;
+    }
     this.queueInput({ kind: "press", key });
   }
 
   handleViewportPaste(event: ClipboardEvent): void {
-    // Clipboard bytes belong to the remote field, never the local textarea or chat.
     event.preventDefault();
     event.stopPropagation();
     if (!event.clipboardData?.types.includes("text/plain")) {
@@ -403,31 +426,56 @@ export class BrowserPanelInputOwner {
         this.queuedInputs = [];
         return;
       }
-      // Input aimed at another tab never follows the selection to this one.
       this.queuedInputs = this.queuedInputs.filter((entry) => entry.targetId === targetId);
       const inputs = this.queuedInputs.splice(0, MAX_INPUT_BURST).map((entry) => entry.input);
       if (inputs.length === 0) {
         return;
       }
-      const epoch = this.host.operations.epoch;
+      const invocation = this.host.operations.beginSnapshot(client);
+      const epoch = invocation.epoch;
       const current = () =>
         this.inputGeneration === generation &&
-        this.host.operations.isLive(epoch, client) &&
+        invocation.isCurrent() &&
         this.host.activeTargetId === targetId &&
         this.host.mode === "interact";
-      let outcome = { navigated: false, blockedByDialog: false, unsent: 0 };
+      let outcome: {
+        openedTargetId?: string;
+        navigated: boolean;
+        blockedByDialog: boolean;
+        unsent: number;
+        selectMenu?: BrowserSelectMenu;
+      } = { navigated: false, blockedByDialog: false, unsent: 0 };
       const delivered = await this.host.runAction(async (actionClient) => {
         outcome = await this.sendInputs(actionClient, targetId, inputs, current);
       });
-      if (this.inputGeneration !== generation || !this.host.operations.isLive(epoch, client)) {
-        return;
-      }
+      const opened = outcome.selectMenu;
+      const dismiss = () => {
+        if (!opened) {
+          return;
+        }
+        if (this.host.selectMenu?.id === opened.id) {
+          this.host.setState("selectMenu", null);
+        }
+        void sendBrowserOperatorInput(client, {
+          targetId,
+          inputs: [{ kind: "selectOption", menuId: opened.id, index: null }],
+        }).catch((error: unknown) => {
+          if (this.host.operations.isLive(epoch, client)) {
+            this.host.reportError(error);
+          }
+        });
+      };
       const isClick = (input: BrowserOperatorInput) => input.kind === "clickCoords";
       const sentCount = inputs.length - outcome.unsent;
       const clicked = inputs.slice(0, sentCount).some(isClick);
+      if (!current()) {
+        dismiss();
+        if (outcome.openedTargetId) {
+          await this.host.followOpenedTab(outcome.openedTargetId, client, current);
+        }
+        return;
+      }
       if (outcome.blockedByDialog) {
-        // A page dialog stopped the burst. Input it withheld or that queued behind it
-        // was typed for a page the dialog now blocks; a dropped click never moved focus.
         const droppedClick =
           inputs.slice(sentCount).some(isClick) ||
           this.queuedInputs.some((entry) => isClick(entry.input));
@@ -438,20 +486,31 @@ export class BrowserPanelInputOwner {
           this.focusUncertain = false;
         }
         this.host.setState("noticeText", t("browser.inputBlockedByDialog"));
-      } else if (outcome.navigated) {
-        // Input withheld from this burst or queued meanwhile was aimed at the document
-        // the user saw before it changed.
+      } else if (outcome.navigated || outcome.openedTargetId) {
         if (outcome.unsent > 0 || this.queuedInputs.length > 0) {
           this.queuedInputs = [];
           this.host.setState("noticeText", t("browser.inputDroppedAfterNavigation"));
         }
+        if (outcome.openedTargetId) {
+          await this.host.followOpenedTab(outcome.openedTargetId, client, current);
+        }
+      } else if (opened) {
+        const click = inputs[sentCount - 1];
+        const view = this.host.view;
+        if (click?.kind === "clickCoords" && view) {
+          this.queuedInputs = [];
+          this.host.setState("selectMenu", {
+            ...opened,
+            dismiss,
+            x: click.x / (view.metrics?.cssWidth ?? view.image.naturalWidth),
+            y: click.y / (view.metrics?.cssHeight ?? view.image.naturalHeight),
+          });
+        }
       } else if (delivered) {
-        // A click that reached the page retargets focus after an earlier failed click.
         if (clicked) {
           this.focusUncertain = false;
         }
       } else {
-        // A failed click can leave the previous field focused; only a new click retargets.
         const nextClick = this.queuedInputs.findIndex(
           (entry) => entry.input.kind === "clickCoords",
         );
@@ -463,20 +522,27 @@ export class BrowserPanelInputOwner {
     }
   }
 
-  /** Reports whether a navigation withheld input from the next document, and how much. */
   private async sendInputs(
     client: BrowserRequestClient,
     targetId: string,
     inputs: BrowserOperatorInput[],
     current: () => boolean,
-  ): Promise<{ navigated: boolean; blockedByDialog: boolean; unsent: number }> {
+  ): Promise<{
+    openedTargetId?: string;
+    navigated: boolean;
+    blockedByDialog: boolean;
+    unsent: number;
+    selectMenu?: BrowserSelectMenu;
+  }> {
     if (this.operatorInputUnsupportedClient !== client) {
       try {
         const result = await sendBrowserOperatorInput(client, { targetId, inputs });
         return {
+          openedTargetId: result.openedTargetId,
           navigated: result.navigated,
           blockedByDialog: result.blockedByDialog,
           unsent: inputs.length - result.sent,
+          selectMenu: result.selectMenu,
         };
       } catch (error) {
         if (!isBrowserOperatorInputUnsupportedError(error)) {
@@ -485,8 +551,6 @@ export class BrowserPanelInputOwner {
         this.operatorInputUnsupportedClient = client;
       }
     }
-    // Profiles without operator input: one guarded act per input, each
-    // only while the panel still owns this input.
     for (const input of inputs) {
       if (!current()) {
         break;
@@ -495,7 +559,7 @@ export class BrowserPanelInputOwner {
         await clickBrowserCoords(client, { targetId, x: input.x, y: input.y });
       } else if (input.kind === "press") {
         await pressBrowserKey(client, { targetId, key: input.key });
-      } else {
+      } else if (input.kind === "insertText") {
         await insertBrowserText(client, { targetId, text: input.text });
       }
     }
@@ -527,9 +591,7 @@ export class BrowserPanelInputOwner {
     event.preventDefault();
     try {
       captureTarget.setPointerCapture(event.pointerId);
-    } catch {
-      // Detached and synthetic targets can reject capture; owner filtering still applies.
-    }
+    } catch {}
     const gesture = {
       pointerId: event.pointerId,
       captureTarget,
@@ -616,9 +678,7 @@ export class BrowserPanelInputOwner {
       if (gesture.captureTarget.hasPointerCapture(gesture.pointerId)) {
         gesture.captureTarget.releasePointerCapture(gesture.pointerId);
       }
-    } catch {
-      // Capture may already be gone because its canvas was detached.
-    }
+    } catch {}
   }
 
   undoStroke(): void {
@@ -668,7 +728,6 @@ export class BrowserPanelInputOwner {
     this.host.exitCaptureModes();
   }
 
-  /** Repaints the live stroke/highlight overlay; cheap, runs after render. */
   paintOverlay(): void {
     paintBrowserPanelOverlay(
       this.elements.overlay ?? null,

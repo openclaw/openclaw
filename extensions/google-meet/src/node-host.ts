@@ -1,4 +1,3 @@
-// Google Meet injects device/URL labels into the shared node-side browser audio host.
 import { MeetingPlatformAdapter } from "openclaw/plugin-sdk/meeting-runtime";
 import {
   DEFAULT_GOOGLE_MEET_AUDIO_INPUT_COMMAND,
@@ -15,7 +14,7 @@ function normalizeMeetKey(value?: string): string | undefined {
   if (url?.hostname.toLowerCase() !== "meet.google.com") {
     return value;
   }
-  const match = /^\/([a-z]{3}-[a-z]{4}-[a-z]{3})(?:$|[/?#])/i.exec(url.pathname);
+  const match = /^\/(?:meet\/)?([a-z]{3}-[a-z]{4}-[a-z]{3})(?:$|[/?#])/i.exec(url.pathname);
   return match?.[1]?.toLowerCase() ?? value;
 }
 

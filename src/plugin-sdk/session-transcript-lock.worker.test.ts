@@ -708,7 +708,6 @@ it.each(["worker", "released sync callback"] as const)(
         await expect(
           withTranscriptWriteLock(scope, async (locked) => {
             await locked.readEvents();
-            // Preserve every watermark and parsed value; only the stored source bytes change.
             external
               .prepare(
                 "UPDATE transcript_events SET event_json = event_json || ' ' WHERE session_id = ? AND json_extract(event_json, '$.id') = ?",
@@ -721,7 +720,7 @@ it.each(["worker", "released sync callback"] as const)(
             });
             await locked.replaceEvents(loadTranscriptEventsSync(scope));
           }),
-        ).rejects.toThrow("SQLite transcript changed while preparing rewrite");
+        ).rejects.toThrow("Transcript changed while preparing rewrite");
         const row = external
           .prepare(
             "SELECT event_json FROM transcript_events WHERE session_id = ? AND json_extract(event_json, '$.id') = ?",
@@ -786,7 +785,6 @@ it.for(["worker", "native"] as const)(
         expect(database.db.isOpen).toBe(true);
         checkedAfterAbort ||= kernel.scheduler.signal.aborted;
       };
-      // Opaque released SDK authority retains the native adapter; prepared authority uses the worker.
       const authority =
         kind === "native"
           ? assertCurrent

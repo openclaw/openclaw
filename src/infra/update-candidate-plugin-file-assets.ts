@@ -7,8 +7,6 @@ import type {
 import { createRuntimePathLookup } from "./update-runtime-path-index.js";
 import { resolveRuntimeFileRelocator } from "./update-runtime-relocation.js";
 
-// Path suffixes and mode bound this projection, not file contents. Recognized
-// code/native suffixes and relocation-owned files retain their representation.
 const dataExtensions = new Set([
   ".txt",
   ".json",
@@ -26,7 +24,6 @@ export function selectUpdateCandidatePluginFileAssets(
   const files = new Map(
     plan.entries.filter((entry) => entry.kind === "file").map((entry) => [entry.path, entry]),
   );
-  // Only regular inventoried manifests establish scope; symlink manifests do not.
   const packages = createRuntimePathLookup(
     [...files.keys()]
       .filter((file) => path.basename(file) === "package.json")
@@ -52,7 +49,6 @@ export function selectUpdateCandidatePluginFileAssets(
     ) {
       continue;
     }
-    // package.json establishes resolver scope and must never become an incidental asset.
     if (
       path.basename(entry.path) === "package.json" ||
       path.basename(target.path) === "package.json"

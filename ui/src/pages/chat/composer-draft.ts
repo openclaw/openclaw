@@ -1,11 +1,17 @@
 import type {
   ChatAttachment,
   ChatGoalDraftMode,
+  ChatInputDraft,
   ChatReplyTarget,
   HumanMention,
 } from "../../lib/chat/chat-types.ts";
+import type { ChatInputRecall } from "./input-history.ts";
 
-/** Preserve meaningful spacing while treating an all-whitespace draft as empty. */
+export const goalEditDrafts = new WeakMap<
+  ChatGoalDraftMode,
+  ChatInputDraft & { chatInputRecall?: ChatInputRecall; chatAttachments: ChatAttachment[] }
+>();
+
 export function normalizeChatComposerDraft(value: string): string {
   return value.trim().length === 0 ? "" : value;
 }
@@ -17,8 +23,6 @@ export function chatAttachmentDraftSignature(
   mentions?: readonly HumanMention[],
   replyTarget?: ChatReplyTarget | null,
 ): string {
-  // Admission and recovery mint a new ID for each payload. Preview URLs and
-  // moving the same bytes between Blob/data-URL storage do not change that owner.
   return JSON.stringify([
     text,
     goalMode ?? null,
@@ -35,6 +39,7 @@ export function chatAttachmentDraftSignature(
       attachment.id,
       attachment.mimeType,
       attachment.origin ?? null,
+      attachment.recordedAudio ?? false,
       attachment.fileName ?? "",
       attachment.sizeBytes ?? -1,
       attachment.browserAnnotation ?? null,

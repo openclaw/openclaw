@@ -6,9 +6,7 @@ import type { ProviderInstallCatalogEntry } from "../plugins/provider-install-ca
 
 type SetupInferenceOptionPresentation = {
   modelTarget?: "utility";
-  /** Provider-auth choice id sent back to the selected setup operation. */
   id: string;
-  /** Canonical provider identity for clients with bundled brand artwork. */
   brandId?: string;
   label: string;
   hint?: string;
@@ -17,11 +15,11 @@ type SetupInferenceOptionPresentation = {
 };
 
 export type SetupInferenceManualProvider = SetupInferenceOptionPresentation & {
-  /** Provider family shown above the specific credential method. */
   groupLabel?: string;
 };
 
 export type SetupInferenceAuthOption = SetupInferenceOptionPresentation & {
+  actionLabel?: string;
   kind: "oauth" | "device-code" | "install" | "custom";
   featured: boolean;
   groupLabel?: string;
@@ -178,6 +176,9 @@ export function listSetupInferenceAuthOptions(
     project: (choice, id) => ({
       ...projectChoicePresentation(choice, id),
       ...(choice.groupLabel?.trim() ? { groupLabel: choice.groupLabel.trim() } : {}),
+      ...(choice.appGuidedAuth && choice.appGuidedActionLabel
+        ? { actionLabel: choice.appGuidedActionLabel }
+        : {}),
       kind: choice.appGuidedAuth ?? "install",
       featured: choice.onboardingFeatured === true,
     }),
@@ -211,9 +212,7 @@ export function listSetupInferencePrepareOptions(
     include: (choice) => choice.appGuidedDiscovery === true,
     project: (choice, id) => ({
       ...projectChoicePresentation(choice, id),
-      ...(choice.appGuidedActionLabel?.trim()
-        ? { actionLabel: choice.appGuidedActionLabel.trim() }
-        : {}),
+      actionLabel: choice.appGuidedActionLabel?.trim() || choice.choiceLabel,
     }),
   });
 }

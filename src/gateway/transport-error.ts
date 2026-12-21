@@ -10,6 +10,7 @@ export class GatewayTransportError extends Error {
   readonly connectionDetails: GatewayConnectionDetails;
   readonly code?: number;
   readonly reason?: string;
+  readonly socketCode?: string;
   readonly timeoutMs?: number;
   readonly requestDispatched?: boolean;
 
@@ -19,6 +20,7 @@ export class GatewayTransportError extends Error {
     connectionDetails: GatewayConnectionDetails;
     code?: number;
     reason?: string;
+    socketCode?: string;
     timeoutMs?: number;
     requestDispatched?: boolean;
   }) {
@@ -31,6 +33,9 @@ export class GatewayTransportError extends Error {
     }
     if (params.reason !== undefined) {
       this.reason = params.reason;
+    }
+    if (params.socketCode !== undefined) {
+      this.socketCode = params.socketCode;
     }
     if (params.timeoutMs !== undefined) {
       this.timeoutMs = params.timeoutMs;
@@ -76,7 +81,6 @@ export function createGatewayCloseTransportError(params: {
   const suffix = hint ? ` ${hint}` : "";
   let message = `gateway closed (${code}${suffix}): ${reason}\n${connectionDetails.message}`;
   if (code === 1006) {
-    // A completed handshake cannot explain a close after request dispatch.
     const connectionHints = requestDispatched
       ? "- Connection dropped without a close frame (check network and gateway load)"
       : "- Connection dropped without a close frame (retry; check network and gateway load)" +
@@ -113,29 +117,31 @@ export function createGatewayTimeoutTransportError(params: {
   });
 }
 
-/** Transport uncertainty permits read recovery or an exclusively ownership-locked mutation. */
+export function isGatewayTransportTimeoutError(error: unknown): boolean {
+  return isGatewayTransportError(error)
+    ? error.kind === "timeout"
+    : error instanceof Error &&
+        error.name === "Error" &&
+        /^gateway timeout after \d+ms(?:\n[\s\S]*)?$/u.test(error.message);
+}
+
 export function isGatewayRpcUnavailableError(error: unknown): boolean {
-  if (isGatewayTransportError(error)) {
-    return error.kind === "timeout" || [undefined, 1006, 1012].includes(error.code);
+  if (isGatewayTransportTimeoutError(error)) {
+    return true;
   }
-  // Pending protocol requests still surface these exact transport failures as plain Errors.
-  return (
-    error instanceof Error &&
-    error.name === "Error" &&
-    (/^gateway closed \((?:1006|1012)\): [^\r\n]*$/u.test(error.message) ||
-      /^gateway timeout after \d+ms(?:\n[\s\S]*)?$/u.test(error.message))
-  );
+  return isGatewayTransportError(error)
+    ? [undefined, 1006, 1012].includes(error.code)
+    : error instanceof Error &&
+        error.name === "Error" &&
+        /^gateway closed \((?:1006|1012)\): [^\r\n]*$/u.test(error.message);
 }
 
 export function firstGatewayErrorLine(message: string): string {
   return message.split("\n", 1)[0]?.trim() || message;
 }
 
-// Connection-establishment failures where "start the gateway" is the actionable
-// next step; protocol/auth failures keep their own richer messages.
 const GATEWAY_UNREACHABLE_SOCKET_CODES = new Set([
   "ECONNREFUSED",
-  // RST during connect/handshake: the port is not serving a working gateway.
   "ECONNRESET",
   "EHOSTUNREACH",
   "ENETUNREACH",
@@ -148,16 +154,18 @@ export function isGatewayUnreachableSocketError(error: Error): boolean {
   return code !== undefined && GATEWAY_UNREACHABLE_SOCKET_CODES.has(code);
 }
 
-/** Wrap raw socket-level connect failures (ECONNREFUSED etc.) into one actionable message. */
 export function createGatewayUnreachableTransportError(params: {
   cause: Error;
   connectionDetails: GatewayConnectionDetails;
+  requestDispatched?: boolean;
 }): GatewayTransportError {
   const code = extractErrorCodeOrErrno(params.cause);
   return new GatewayTransportError({
     kind: "closed",
     reason: firstGatewayErrorLine(params.cause.message),
+    socketCode: code,
     connectionDetails: params.connectionDetails,
+    requestDispatched: params.requestDispatched,
     message: [
       `Gateway not reachable at ${projectGatewayUrlForDiagnostics(params.connectionDetails.url)}${code ? ` (${code})` : ""}.`,
       "Start it with `openclaw gateway run` or check `openclaw gateway status`.",

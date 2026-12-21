@@ -72,7 +72,6 @@ export function resolveRuntimeScriptEntrypointUrl(
   return pathToFileURL(path.join(directory, runtimeProcessScriptEntrypoints[name].fileName));
 }
 
-/** Standalone images use declared child entries; ordinary runtimes need a physical script. */
 export function prepareRuntimeProcessScriptInvocation(
   name: Parameters<typeof createRuntimeProcessScriptFile>[0],
   execPath: string,

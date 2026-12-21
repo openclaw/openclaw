@@ -1,6 +1,12 @@
-import { isGoogleGemini3ThinkingLevelModel } from "@openclaw/ai/internal/google-model-family";
-import { googleFlashSupportsMinimalThinking } from "@openclaw/ai/transports";
-import type { ModelThinkingLevel } from "@openclaw/llm-core/types";
+import {
+  isGoogleGemini25ThinkingBudgetModel,
+  isGoogleThinkingLevelModel,
+} from "@openclaw/ai/internal/google-model-family";
+import {
+  googleModelSupportsMinimalThinking,
+  googleSupportsXHighThinking,
+} from "@openclaw/ai/transports";
+import type { ModelThinkingLevel, ThinkingLevelMap } from "@openclaw/llm-core/types";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 
 /** @deprecated Google provider-owned stream helper; do not use from third-party plugins. */
@@ -8,17 +14,12 @@ export type GoogleThinkingLevel = "MINIMAL" | "LOW" | "MEDIUM" | "HIGH";
 /** @deprecated Google provider-owned stream helper; do not use from third-party plugins. */
 export type GoogleThinkingInputLevel = ModelThinkingLevel | "adaptive";
 
-// Gemini 2.5 Pro only works in thinking mode and rejects thinkingBudget=0 with
-// "Budget 0 is invalid. This model only works in thinking mode."
 /** @deprecated Google provider-owned stream helper; do not use from third-party plugins. */
 export function isGoogleThinkingRequiredModel(modelId: string): boolean {
   return normalizeLowercaseStringOrEmpty(modelId).includes("gemini-2.5-pro");
 }
 
-/** @deprecated Google provider-owned stream helper; do not use from third-party plugins. */
-export function isGoogleGemini25ThinkingBudgetModel(modelId: string): boolean {
-  return /(?:^|\/)gemini-2\.5-/.test(normalizeLowercaseStringOrEmpty(modelId));
-}
+export { isGoogleGemini25ThinkingBudgetModel };
 
 /**
  * Maps legacy numeric/semantic thinking input onto Gemini 3 and 4's provider enum.
@@ -28,14 +29,22 @@ export function resolveGoogleGemini3ThinkingLevel(params: {
   modelId?: string;
   thinkingLevel?: GoogleThinkingInputLevel;
   thinkingBudget?: number;
+  thinkingLevelMap?: Partial<Record<string, string | null>> | null;
 }): GoogleThinkingLevel | undefined {
   if (typeof params.modelId !== "string") {
     return undefined;
   }
-  if (!isGoogleGemini3ThinkingLevelModel(params.modelId)) {
+  if (
+    !isGoogleThinkingLevelModel({ id: params.modelId, thinkingLevelMap: params.thinkingLevelMap })
+  ) {
     return undefined;
   }
-  const minimalLevel = googleFlashSupportsMinimalThinking(params.modelId) ? "MINIMAL" : "LOW";
+  const minimalLevel = googleModelSupportsMinimalThinking({
+    id: params.modelId,
+    thinkingLevelMap: params.thinkingLevelMap,
+  })
+    ? "MINIMAL"
+    : "LOW";
   switch (params.thinkingLevel) {
     case "off":
     case "minimal":
@@ -43,13 +52,12 @@ export function resolveGoogleGemini3ThinkingLevel(params: {
     case "low":
       return "LOW";
     case "medium":
+    case "adaptive":
       return "MEDIUM";
     case "high":
     case "max":
     case "xhigh":
       return "HIGH";
-    case "adaptive":
-      return undefined;
     case undefined:
       break;
   }
@@ -131,6 +139,8 @@ export function sanitizeGoogleThinkingPayload(params: {
   payload: unknown;
   modelId?: string;
   thinkingLevel?: GoogleThinkingInputLevel;
+  /** Catalog row map; `xhigh: "xhigh"` keeps xhigh/max at Google's XHIGH. */
+  thinkingLevelMap?: ThinkingLevelMap | null;
 }): void {
   if (!params.payload || typeof params.payload !== "object") {
     return;
@@ -154,8 +164,6 @@ export function sanitizeGoogleThinkingPayload(params: {
       typeof modelId === "string" &&
       normalizeLowercaseStringOrEmpty(modelId).startsWith("gemma-4")
     ) {
-      // Gemma 4 accepts thinkingLevel but not thinkingBudget; map legacy budget
-      // inputs before deleting the unsupported numeric field.
       const normalizedThinkingLevel = normalizeGemma4ThinkingLevel(thinkingConfigObj.thinkingLevel);
       const explicitMappedLevel = mapThinkLevelToGemma4ThinkingLevel(thinkingLevel);
       const disabledViaBudget =
@@ -198,20 +206,23 @@ export function sanitizeGoogleThinkingPayload(params: {
       continue;
     }
 
-    if (typeof modelId === "string" && isGoogleGemini3ThinkingLevelModel(modelId)) {
+    if (
+      typeof modelId === "string" &&
+      isGoogleThinkingLevelModel({ id: modelId, thinkingLevelMap: params.thinkingLevelMap })
+    ) {
       delete thinkingConfigObj.thinkingBudget;
-      if (thinkingLevel === "adaptive") {
-        // Gemini 3 and 4 adaptive mode omits both controls so the provider chooses.
-        delete thinkingConfigObj.thinkingLevel;
-      } else {
-        const mappedLevel = resolveGoogleGemini3ThinkingLevel({
-          modelId,
-          thinkingLevel,
-          thinkingBudget: typeof thinkingBudget === "number" ? thinkingBudget : undefined,
-        });
-        if (mappedLevel) {
-          thinkingConfigObj.thinkingLevel = mappedLevel;
-        }
+      const mappedLevel =
+        (thinkingLevel === "xhigh" || thinkingLevel === "max") &&
+        googleSupportsXHighThinking(params)
+          ? "XHIGH"
+          : resolveGoogleGemini3ThinkingLevel({
+              modelId,
+              thinkingLevel,
+              thinkingBudget: typeof thinkingBudget === "number" ? thinkingBudget : undefined,
+              thinkingLevelMap: params.thinkingLevelMap,
+            });
+      if (mappedLevel) {
+        thinkingConfigObj.thinkingLevel = mappedLevel;
       }
     } else if (
       !stripInvalidGoogleThinkingBudget({
@@ -222,7 +233,6 @@ export function sanitizeGoogleThinkingPayload(params: {
       if (typeof thinkingBudget !== "number" || thinkingBudget >= 0) {
         continue;
       }
-      // Negative budgets from the shared runtime are invalid on Google-compatible backends.
       delete thinkingConfigObj.thinkingBudget;
     }
     if (Object.keys(thinkingConfigObj).length === 0) {

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   ProtocolErrorCode,
   ProtocolError,
@@ -7,6 +8,7 @@ import {
   type jsonSchemaValidator,
 } from "@modelcontextprotocol/client";
 import {
+  getPublishedRuntimeToolInputSchema,
   publishRuntimeToolInputSchema,
   wasToolSchemaTruncated,
 } from "@openclaw/ai/internal/tool-schema";
@@ -17,13 +19,39 @@ type McpToolCatalogDisposition = "include" | "denied" | "exclude";
 
 export type McpToolCatalogMetadata = {
   validatorForCall(toolName: string): McpToolResultValidator | undefined;
+  inputSchemaForCall(toolName: string): Tool["inputSchema"] | undefined;
+  rejectInputSchema(definition: Pick<Tool, "name" | "inputSchema">): void;
 };
 
-/** Canonicalizes one server catalog before policy, publication, and call metadata diverge. */
+function createResultValidator(
+  toolName: string,
+  validator: JsonSchemaValidator<unknown>,
+): McpToolResultValidator {
+  return (result) => {
+    if (result.isError === true) {
+      return;
+    }
+    if (result.structuredContent === undefined) {
+      throw new ProtocolError(
+        ProtocolErrorCode.InvalidRequest,
+        `Tool ${toolName} has an output schema but did not return structured content`,
+      );
+    }
+    const validation = validator(result.structuredContent);
+    if (!validation.valid) {
+      throw new ProtocolError(
+        ProtocolErrorCode.InvalidParams,
+        `Structured content does not match the tool's output schema: ${validation.errorMessage}`,
+      );
+    }
+  };
+}
+
 export function normalizeMcpToolCatalog(
   tools: readonly Tool[],
   schemaValidator: jsonSchemaValidator,
   classify: (toolName: string) => McpToolCatalogDisposition = () => "include",
+  previousInputSchemas?: ReadonlyMap<string, unknown>,
 ): {
   tools: Tool[];
   deniedTools: Tool[];
@@ -41,11 +69,21 @@ export function normalizeMcpToolCatalog(
   const included: Tool[] = [];
   const deniedTools: Tool[] = [];
   const excludedTools: Tool[] = [];
+  const outputSchemas = new Map<string, NonNullable<Tool["outputSchema"]>>();
+  const inputSchemas = new Map<string, Tool["inputSchema"] | null>();
   const resultValidators = new Map<string, McpToolResultValidator>();
+  const validatorForCall = (toolName: string): McpToolResultValidator | undefined => {
+    const cached = resultValidators.get(toolName);
+    const outputSchema = outputSchemas.get(toolName);
+    if (cached || !outputSchema) {
+      return cached;
+    }
+    const validator = createResultValidator(toolName, schemaValidator.getValidator(outputSchema));
+    resultValidators.set(toolName, validator);
+    return validator;
+  };
   for (const [index, sourceTool] of tools.entries()) {
     const toolName = canonicalNames[index] ?? "";
-    // One wire name is one operation. Ambiguous aliases are safer omitted than
-    // published under multiple model names with conflicting metadata.
     if (!toolName) {
       continue;
     }
@@ -59,7 +97,21 @@ export function normalizeMcpToolCatalog(
       excludedTools.push(tool);
       continue;
     }
-    const input = publishRuntimeToolInputSchema(tool.inputSchema, "inputSchema");
+    const previous = getPublishedRuntimeToolInputSchema(previousInputSchemas?.get(toolName));
+    let input;
+    if (previous) {
+      try {
+        let finite = true;
+        const json = JSON.stringify(tool.inputSchema, (_key, value: unknown) => {
+          finite &&= typeof value !== "number" || Number.isFinite(value);
+          return value;
+        });
+        if (finite && json === previous.json) {
+          input = previous.projection;
+        }
+      } catch {}
+    }
+    input ??= publishRuntimeToolInputSchema(tool.inputSchema, "inputSchema");
     if (input.violations.length === 0 && !wasToolSchemaTruncated(input.schema)) {
       // SAFETY: the publisher preserves the admitted MCP object-schema contract.
       tool.inputSchema = input.schema as Tool["inputSchema"];
@@ -73,28 +125,12 @@ export function normalizeMcpToolCatalog(
     }
     if (disposition === "include") {
       included.push(tool);
+      inputSchemas.set(toolName, sourceTool.inputSchema);
       if (tool.outputSchema) {
-        const validator: JsonSchemaValidator<unknown> = schemaValidator.getValidator(
-          tool.outputSchema,
-        );
-        resultValidators.set(toolName, (result) => {
-          if (result.isError === true) {
-            return;
-          }
-          if (result.structuredContent === undefined) {
-            throw new ProtocolError(
-              ProtocolErrorCode.InvalidRequest,
-              `Tool ${toolName} has an output schema but did not return structured content`,
-            );
-          }
-          const validation = validator(result.structuredContent);
-          if (!validation.valid) {
-            throw new ProtocolError(
-              ProtocolErrorCode.InvalidParams,
-              `Structured content does not match the tool's output schema: ${validation.errorMessage}`,
-            );
-          }
-        });
+        outputSchemas.set(toolName, tool.outputSchema);
+        if (JSON.stringify(tool.outputSchema).includes('"$id"')) {
+          validatorForCall(toolName);
+        }
       }
     } else {
       deniedTools.push(tool);
@@ -105,8 +141,24 @@ export function normalizeMcpToolCatalog(
     tools: included,
     excludedTools,
     metadata: {
-      validatorForCall(toolName) {
-        return resultValidators.get(toolName);
+      validatorForCall,
+      inputSchemaForCall(name) {
+        const schema = inputSchemas.get(name);
+        if (schema === null) {
+          throw new Error(`MCP tool "${name}" is waiting for its updated input schema`);
+        }
+        return schema;
+      },
+      rejectInputSchema({ name, inputSchema }) {
+        const current = inputSchemas.get(name);
+        if (!current) {
+          return;
+        }
+        try {
+          if (isDeepStrictEqual(current, inputSchema)) {
+            inputSchemas.set(name, null);
+          }
+        } catch {}
       },
     },
     deniedTools,

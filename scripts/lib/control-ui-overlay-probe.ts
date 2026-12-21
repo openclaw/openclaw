@@ -1,7 +1,6 @@
 import path from "node:path";
 import type { Page } from "playwright";
 
-/** Capture the idle transcript before interaction, then measure first-open content admission. */
 export async function probeColdLoadOverlays(
   page: Page,
   artifactDir: string,
@@ -66,7 +65,6 @@ export async function probeColdLoadOverlays(
         if (!document.querySelector<HTMLElement>(contentSelector)?.checkVisibility()) {
           throw new Error(`Overlay content is not visible: ${contentSelector}`);
         }
-        // A task posted after the ready rAF bounds rendering opportunity, not compositor presentation.
         await new Promise<void>((resolve) => {
           const channel = new MessageChannel();
           channel.port1.addEventListener(
@@ -97,7 +95,6 @@ export async function probeColdLoadOverlays(
       });
     }
     await page.keyboard.press("Escape");
-    // Keep the next first-open sample separate from this overlay's finite exit.
     await page.waitForFunction(() => !document.querySelector('.oc-overlay[data-phase="closing"]'));
   }
   return { cold, firstOpen };

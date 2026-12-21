@@ -20,7 +20,6 @@ export function DebugOverlayFrame(props: {
   let element!: HTMLElement;
   let layout: ReturnType<typeof createDebugOverlayLayout> | undefined;
   let disposed = false;
-  // Capture the previous box before Solid applies the new mode's class.
   const mode = createMemo(() => {
     layout?.update(props.mode);
     return props.mode;
@@ -37,7 +36,6 @@ export function DebugOverlayFrame(props: {
       .catch((error: unknown) =>
         console.error("System busyness position controls could not load. Reload to retry.", error),
       );
-    // The layout's ResizeObserver follows body changes after its initial placement.
     return () => {
       disposed = true;
       layout?.disconnect();

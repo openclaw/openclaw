@@ -5,7 +5,6 @@ import "./custodian.css";
 import "./device-pair-setup.css";
 import "./panel-loading-skeleton.css";
 import "./sidebar-agent-roster.css";
-import "./wizard-sign-in.css";
 import "./wizard-step-controls.css";
 import "../pages/chat/components/chat-activity-pills.css";
 import "../pages/chat/components/chat-details-processes.css";
@@ -14,8 +13,6 @@ import "../pages/chat/components/session-worker-stop-dialog.css";
 
 const hasBrowserLayout = !navigator.userAgent.toLowerCase().includes("jsdom");
 
-// Spinners sit in the flex or grid parents they render in; bare inline spans draw no box.
-// data-art names the mask token each spinner drew before its mask moved to a static child.
 const fixture = `
   <span class="session-glyph"><span id="ring" data-art="--spinner-mask-avatar" class="session-glyph__ring"></span></span>
   <span class="session-glyph session-glyph--bare"><span id="bare-ring" data-art="--spinner-mask" class="session-glyph__ring"></span></span>
@@ -61,14 +58,12 @@ function tokenMask(token: string) {
   return mask;
 }
 
-// One string per box, so a failure prints the full computed value.
 function paint(target: HTMLElement, pseudo = "") {
   const style = getComputedStyle(target, pseudo);
   return `${target.id}${pseudo}: ${style.animationName} | ${style.maskImage} | ${style.backgroundColor} | ${style.width} ${style.height}`;
 }
 
 describe.skipIf(!hasBrowserLayout)("spinner art", () => {
-  // A mask that turns with its element makes WebKit redraw it every frame while idle.
   it("rotates unmasked hosts around their static masked art", () => {
     document.body.innerHTML = fixture;
     const spinners = [...document.querySelectorAll<HTMLElement>("[data-art]")];

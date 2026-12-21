@@ -1,6 +1,5 @@
 /* @vitest-environment jsdom */
 
-// Keep the server sanitizer in the Node lane; the browser never imports this owner.
 import { expect, it, vi } from "vitest";
 import { sanitizeChatHistoryMessages } from "../../../../../src/gateway/chat-display-projection.sanitize.js";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
@@ -50,13 +49,14 @@ it.each([
     contextUsage: { state: "available", promptTokens: 0, totalTokens: 0 },
     expected: null,
   },
-  { name: "legacy usage", contextUsage: undefined, expected: "75% ctx" },
+  { name: "usage without a context snapshot", contextUsage: undefined, expected: null },
 ])("renders sanitized $name independently from billing", ({ contextUsage, expected }) => {
   const container = renderHistory([
     historyMessage({
       input: 75_000,
       output: 100,
       cacheRead: 75_000,
+      cacheWrite: 25_000,
       cost: { total: 0.25 },
       contextUsage,
     }),
@@ -76,7 +76,7 @@ it.each([
   { reversed: false, unavailable: true },
   { reversed: true, unavailable: true },
 ])(
-  "prefers context snapshots over legacy billing (reversed: $reversed, unavailable: $unavailable)",
+  "never takes context from billing totals (reversed: $reversed, unavailable: $unavailable)",
   ({ reversed, unavailable }) => {
     const messages = [
       historyMessage({ input: 150_000, output: 10 }),

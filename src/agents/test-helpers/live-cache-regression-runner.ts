@@ -272,7 +272,6 @@ async function runRepeatedLane(
   const warmup = await run(`${suffixBase}-warmup`);
   const hitA = await run(`${suffixBase}-hit-a`);
   const hitB = await run(`${suffixBase}-hit-b`);
-  // Keep the stronger hit sample; live provider cache accounting can vary by call.
   const best = (hitA.usage.cacheRead ?? 0) >= (hitB.usage.cacheRead ?? 0) ? hitA : hitB;
   return { best, warmup };
 }
@@ -295,7 +294,6 @@ async function runRepeatedLaneWithBaselineRetry(
       });
     } catch (error) {
       if (error instanceof CacheProbeTextMismatchError && attempt <= LIVE_CACHE_LANE_RETRIES) {
-        // Retry a whole lane once so response-text drift does not hide cache regressions.
         logLiveCache(
           `${params.providerTag} ${params.lane} response mismatch; retrying lane once: ${error.message}`,
         );
@@ -367,7 +365,6 @@ async function runAnthropicCacheLane(
     } catch (error) {
       lastError = error;
       if (shouldSkipAnthropicCacheProviderDrift(error) && index + 1 < keys.length) {
-        // Anthropic keys can drift independently; try the next live key before skipping.
         logLiveCache(`anthropic ${params.lane} account drift; retrying with next key`);
         continue;
       }
@@ -408,7 +405,6 @@ async function runAnthropicDisabledCacheLane(params: {
   }
 }
 
-/** Runs all live prompt-cache lanes and returns hard regressions plus warn-only drift. */
 export async function runLiveCacheRegression(): Promise<LiveCacheRegressionResult> {
   const pngBase64 = (await fs.readFile(LIVE_TEST_PNG_URL)).toString("base64");
   const runToken = randomUUID().slice(0, 13);

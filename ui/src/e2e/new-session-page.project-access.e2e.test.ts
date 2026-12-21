@@ -22,7 +22,6 @@ const PRIVATE_PROJECT = {
   repositoryIdentity: "openclaw/openclaworg",
   source: "registered" as const,
 };
-// Restricted roles receive the Gateway's filtered projects.list response.
 const ROLES = [
   {
     role: "writer",
@@ -59,6 +58,25 @@ suite.define(() => {
     }
   });
 
+  it("tells a restricted role that no projects are shared with it", async () => {
+    const page = await openPage();
+    await installMockGateway(page, {
+      workspace: WORKSPACE,
+      operatorScopes: ["operator.sessions.write"],
+      featureMethods: ["projects.list", "sessions.create"],
+      methodResponses: { "projects.list": { projects: [], recents: [] } },
+    });
+    await page.goto(`${suite.server.baseUrl}new`);
+    await page.locator("#new-session-project-trigger").click();
+    const picker = page.locator("#new-session-project-popover");
+    await pollLocatorText(picker).toContain(
+      "No projects are shared with your role. Ask an admin to share one.",
+    );
+    expect(await picker.getByRole("link", { name: "Manage projects" }).count()).toBe(0);
+    expect(await picker.getByRole("button", { name: "Browse folders" }).count()).toBe(0);
+    await captureProjectUiProof(suite, page, "project-access-restricted-empty.png");
+  });
+
   it.each(ROLES)(
     "restores and offers repositories the $role may open",
     async ({ role, scopes, projects }) => {
@@ -66,7 +84,6 @@ suite.define(() => {
       await installMockGateway(page, {
         workspace: WORKSPACE,
         operatorScopes: [...scopes],
-        // Saved New session preferences belong to the signed-in person.
         presenceUsers: [{ self: true, id: "profile-alice", name: "Alice" }],
         featureMethods: [
           "users.prefs.get",

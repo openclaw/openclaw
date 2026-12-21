@@ -51,7 +51,6 @@ export function readMemoryUsage(input: unknown, label: string): DiagnosticMemory
   ) {
     result.workerMemoryCoverage = memory.workerMemoryCoverage;
   }
-  // The bundle byte limit bounds imported arrays; copy only known numeric fields and script names.
   if (Array.isArray(memory.workerHeaps)) {
     result.workerHeaps = memory.workerHeaps.map((value, index) => {
       const entryLabel = `${label}.workerHeaps[${index}]`;

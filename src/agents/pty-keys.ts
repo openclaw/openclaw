@@ -1,8 +1,3 @@
-/**
- * Encodes terminal key, hex, literal, and paste inputs into PTY byte
- * sequences. The encoder handles xterm modifiers and DECCKM application
- * cursor mode.
- */
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 
 const ESC = "\x1b";
@@ -19,7 +14,6 @@ type Modifiers = {
   shift: boolean;
 };
 
-/** SS3 sequences for DECCKM application cursor key mode (smkx). */
 const DECCKM_SS3_KEYS: Record<string, string> = {
   up: `${ESC}OA`,
   down: `${ESC}OB`,
@@ -34,8 +28,8 @@ const modifiableNamedKeys = new Map<string, string>([
   ["down", `${ESC}[B`],
   ["right", `${ESC}[C`],
   ["left", `${ESC}[D`],
-  ["home", `${ESC}[1~`],
-  ["end", `${ESC}[4~`],
+  ["home", `${ESC}[H`],
+  ["end", `${ESC}[F`],
   ["pageup", `${ESC}[5~`],
   ["pgup", `${ESC}[5~`],
   ["ppage", `${ESC}[5~`],
@@ -120,6 +114,7 @@ export function hasCursorModeSensitiveKeys(request: KeyEncodingRequest): boolean
 export function encodeKeySequence(
   request: KeyEncodingRequest,
   cursorKeyMode?: "normal" | "application",
+  terminalName?: string,
 ): KeyEncodingResult {
   const warnings: string[] = [];
   const hexBytes: number[] = [];
@@ -132,9 +127,8 @@ export function encodeKeySequence(
     hexBytes.push(byte);
   }
   const keys = request.keys
-    ?.map((token) => encodeKeyToken(token, warnings, cursorKeyMode))
+    ?.map((token) => encodeKeyToken(token, warnings, cursorKeyMode, terminalName))
     .join("");
-  // Hex values are already bytes; only text fragments pass through UTF-8 encoding.
   const data = Buffer.concat([
     Buffer.from(request.literal ?? ""),
     Buffer.from(hexBytes),
@@ -154,6 +148,7 @@ function encodeKeyToken(
   raw: string,
   warnings: string[],
   cursorKeyMode?: "normal" | "application",
+  terminalName?: string,
 ): string {
   const token = raw.trim();
   if (!token) {
@@ -175,13 +170,14 @@ function encodeKeyToken(
     return `${ESC}[Z`;
   }
 
-  // DECCKM only changes unmodified cursor keys; modified keys use xterm modifier scheme.
-  if (
-    modifiableNamedKeys.has(baseLower) &&
-    cursorKeyMode === "application" &&
-    !hasAnyModifier(parsed.mods)
-  ) {
-    const ss3Seq = DECCKM_SS3_KEYS[baseLower];
+  if (modifiableNamedKeys.has(baseLower) && !hasAnyModifier(parsed.mods)) {
+    if (
+      (baseLower === "home" || baseLower === "end") &&
+      /^(?:screen|tmux)(?:[.-]|$)/.test(terminalName ?? "")
+    ) {
+      return baseLower === "home" ? `${ESC}[1~` : `${ESC}[4~`;
+    }
+    const ss3Seq = cursorKeyMode === "application" && DECCKM_SS3_KEYS[baseLower];
     if (ss3Seq) {
       return ss3Seq;
     }
@@ -190,7 +186,6 @@ function encodeKeyToken(
   const baseSeq = namedKeyMap.get(baseLower);
   if (baseSeq) {
     if (modifiableNamedKeys.has(baseLower) && hasAnyModifier(parsed.mods)) {
-      // Bare cursor sequences omit the first parameter; xterm modifiers require it.
       const parameter = baseSeq.slice(2, -1) || "1";
       return `${ESC}[${parameter};${xtermModifier(parsed.mods)}${baseSeq.at(-1)}`;
     }
@@ -253,6 +248,10 @@ function toCtrlChar(char: string): string | null {
     return "\x00";
   }
   const code = char.toUpperCase().charCodeAt(0);
+  // tmux maps Ctrl+3 through Ctrl+7 to 0x1b through 0x1f.
+  if (char >= "3" && char <= "7") {
+    return String.fromCharCode(code - 0x18);
+  }
   if (code >= 64 && code <= 95) {
     return String.fromCharCode(code & 0x1f);
   }

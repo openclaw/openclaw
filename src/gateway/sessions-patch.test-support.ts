@@ -1,4 +1,3 @@
-// Shared Gateway patch fixtures exercise the real entry projection without persistence.
 import { expect } from "vitest";
 import type { SessionCreatedActor } from "../../packages/gateway-protocol/src/index.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";

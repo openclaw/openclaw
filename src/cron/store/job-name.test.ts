@@ -2,7 +2,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import * as stateReads from "../../state/openclaw-state-db-readonly.js";
 import { closeOpenClawStateDatabaseByPathAsync as closeDatabase } from "../../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
@@ -59,7 +60,6 @@ it("retains committed names across saves without caller SQL and refuses invalida
     await saveCronJobsStore(storePath, { version: 1, jobs: [] });
     expect(resolveName("report")).toBeUndefined();
     sql.expectIdle();
-    // Unknown/repair outcomes must discard the old name until an explicit read succeeds.
     noteCronJobsStoreCommit(storePath);
     expect(() => resolveName("report")).toThrow(/refresh/);
     resolveName = await prepareNames(["report"], storePath);
@@ -78,7 +78,7 @@ it("does not overwrite committed names with a delayed worker read", async () => 
     const storePath = fixture.statePath("cron", "jobs.json");
     await saveCronJobsStore(storePath, { version: 1, jobs: [] });
     const read = stateReads.executeExistingOpenClawStateRead;
-    const observed = createDeferred();
+    const observed = createTestCheckpoint();
     const release = createDeferred();
     vi.spyOn(stateReads, "executeExistingOpenClawStateRead").mockImplementationOnce(
       async (...args) => {
@@ -90,11 +90,7 @@ it("does not overwrite committed names with a delayed worker read", async () => 
     );
     const pending = prepareNames(["report"], storePath);
     try {
-      await awaitGateBeforeSettlement(
-        observed.promise,
-        pending,
-        "Name read did not reach publication",
-      );
+      await observed.waitBefore(pending, "Name read did not reach publication");
       await saveCronJobsStore(storePath, namedStore("Committed"));
       release.resolve();
       expect((await pending)("report")).toBe("Committed");

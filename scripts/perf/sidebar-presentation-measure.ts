@@ -1,45 +1,3 @@
-/**
- * --surge runs a rate-paced synthetic session event mix at 470 logical events/s,
- * with eight live child sessions, their parents, and list subscribers polling at 10 Hz.
- * Use --sessions 15000 --page-size 100 --clients 6 --operations 4700.
- * --surge-detail instruments present/child/select/freeze/share using the churn probe;
- * run separately from uninstrumented timing and allocation. This uses real prepared
- * event and list owners and loopback WebSockets, without a Gateway process or model.
- * The mix is explicit and synthetic: aggregate production stacks do not supply ratios.
- *
- * Default: warm sessions.list owner benchmark with persisted synthetic rows and
- * recipient policy. No socket, model, or end-to-end Gateway latency claim.
- * Optional projection backfill remains enabled throughout, including warmup.
- *
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/sidebar-presentation-measure.ts \
- *   --state-dir .local/sidebar/run-1 --output .local/sidebar/run-1.json
- * Add --owner-file <baseline/session-row-presentation.ts> to substitute only that
- * owner at load time. Repeat --source-file <saved/session-utils-display.ts> (original
- * basename required) to substitute additional Gateway/agent owners; sourceHashes records each.
- * --background-processes 50 seeds live registry records across the selected page,
- * split between canonical-key and sessionId scope matching, including agentless records.
- * Alternate baseline/candidate runs (at least five pairs),
- * with matched A/A controls before timing claims. Each run needs a fresh state dir.
- * Use separate --allocations runs for sampled bytes including collected objects;
- * use separate --trace-gc-nvp runs with --gc-log <redirected stdout> for promotion.
- * --max-presentation-bytes-per-call <bytes> adds an opt-in allocation regression budget
- * (requires --allocations). For scratch-fact packing, use 310000 with the default
- * 10k sessions / 100-row pages, 66 clients and 3000 operations; never a timing gate.
- * Timing and GC gates use untraced, unsampled runs. Defaults: 10k rows, 10 clients,
- * two identities, 100-row pages, 1,000 warm reads. --sessions 10 --operations 10
- * is a setup smoke. The clients are in-process recipients, not live sockets.
- * <output>.wire.json captures packed bytes with fixture profile IDs, avatar versions, and snapshotAt
- * normalized; packedGolden compares those bytes across revisions and preserves field order.
- * --page-size 200 --churn replaces one visible row before each measured read;
- * measures full-page packing under writes. Call latency excludes the write;
- * CPU/allocation include it. Use identical churn on both revisions.
- * --repeats N reuses fixture setup, writing <output>.<1-based repeat>.json.
- * --row-mode compact|full measures recipient diagnostics; --sandbox-required
- * selects a role that cannot read the fixture's unsandboxed host workspace.
- * With --barrier-dir <fresh directory> --side base|fix, publish <side>.ready
- * after warmup and wait for <repeat>.<side>.go before each measured repeat.
- * A controller can alternate the two prepared processes without overlapping measured reads.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
@@ -58,8 +16,10 @@ import WebSocket, { WebSocketServer } from "ws";
 import { rawDataToString } from "../../packages/gateway-client/src/websocket-data.ts";
 import type { SessionsListParams } from "../../packages/gateway-protocol/src/index.js";
 import { expandSessionRowFacts } from "../../packages/gateway-protocol/src/session-row-fields.js";
+import type { InternalSessionEntry } from "../../src/config/sessions/types.js";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import type { GatewayClient } from "../../src/gateway/server-methods/types.js";
+import { parseAgentSessionKey } from "../../src/routing/session-key.js";
 import { writeGatewayGcTraceMarker, readGatewayGcTrace } from "../lib/gateway-bench-profile.ts";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
 import { recordGcCollections } from "../lib/perf-gc-collections.ts";
@@ -81,17 +41,26 @@ const { values } = parseArgs({
     "row-mode": { type: "string", default: "sidebar" },
     "sandbox-required": { type: "boolean", default: false },
     surge: { type: "boolean", default: false },
+    "entry-surge": { type: "boolean", default: false },
+    "transcript-surge": { type: "boolean", default: false },
+    "refresh-counts": { type: "boolean", default: false },
+    "compare-replay": { type: "string" },
     "surge-detail": { type: "boolean", default: false },
     churn: { type: "boolean", default: false },
     clients: { type: "string", default: "10" },
     "background-processes": { type: "string", default: "0" },
     operations: { type: "string", default: "1000" },
     allocations: { type: "boolean", default: false },
+    "cpu-profile": { type: "boolean", default: false },
     "max-presentation-bytes-per-call": { type: "string" },
   },
 });
 assert(values["state-dir"] && values.output, "--state-dir and --output are required");
 assert(global.gc, "run with --expose-gc");
+assert(
+  !values.allocations || !values["cpu-profile"],
+  "Measure CPU attribution and allocation separately",
+);
 assert(
   values["row-mode"] === "sidebar" ||
     values["row-mode"] === "compact" ||
@@ -127,7 +96,19 @@ if (barrierDir) {
   mkdirSync(barrierDir, { recursive: true });
 }
 const pageSize = Math.min(integer("page-size", 2), sessions);
-const keyFor = (index: number) => `agent:main:sidebar-${index.toString().padStart(5, "0")}`;
+assert(!values["entry-surge"] || values.surge, "--entry-surge requires --surge");
+assert(
+  !values["transcript-surge"] || values["entry-surge"],
+  "--transcript-surge requires --entry-surge",
+);
+assert(
+  !values["refresh-counts"] || values["transcript-surge"],
+  "--refresh-counts requires --transcript-surge",
+);
+const agentIds = values["entry-surge"] ? ["main", "second", "third", "fourth"] : ["main"];
+const agentFor = (index: number) => agentIds[Math.floor(index / 150) % agentIds.length]!;
+const keyFor = (index: number) =>
+  `agent:${agentFor(index)}:sidebar-${index.toString().padStart(5, "0")}`;
 const root = path.resolve(values["state-dir"]);
 mkdirSync(root);
 for (const dir of ["home", "tmp"]) {
@@ -144,7 +125,62 @@ for (const file of values["source-file"] ?? []) {
   sources.set(path.basename(file), readFileSync(path.resolve(file), "utf8"));
 }
 const replaced = new Set<string>();
-if (sources.size || values["surge-detail"]) {
+const refreshProbes = new Map<
+  string,
+  [anchor: string, operation: string, key: string, after?: boolean][]
+>([
+  [
+    "session-row-projection.ts",
+    [["    const links = readChildLinks(row, databaseFacts !== undefined);", "refresh", "row.key"]],
+  ],
+  [
+    "session-utils-row.ts",
+    [
+      ["  const { cfg, storePath, store, key, entry, agentId } = params;", "inputs", "key", true],
+      ["  const { cfg, key, entry } = input;", "build", "input.key"],
+    ],
+  ],
+  [
+    "session-row-identity.ts",
+    [
+      ["  let row: GatewaySessionRow | undefined;", "patchAttempt", "previous.key"],
+      [
+        "  return row ? Object.freeze(cleared ? definedSessionRowFields(row) : row) : previous;",
+        "patchFreeze",
+        "previous.key",
+        false,
+      ],
+    ],
+  ],
+  [
+    "session-row-projection-archive.ts",
+    [["    const cold = records.dematerialize(row);", "demote", "row.key"]],
+  ],
+  [
+    "session-row-projection-materialize.ts",
+    [
+      [
+        "          const row =\n            current &&\n            owner.acquireEntry(",
+        "accept",
+        "current?.key",
+      ],
+    ],
+  ],
+]);
+const refreshCounts: Record<string, Record<string, number>> = {};
+let refreshPhase: { kind: string; direct?: string; parent?: string } | undefined;
+if (values["refresh-counts"]) {
+  Reflect.set(globalThis, "countSessionRowRefreshWork", (operation: string, key?: string) => {
+    if (refreshPhase && key) {
+      const scope =
+        key === refreshPhase.direct ? "direct" : key === refreshPhase.parent ? "parent" : "other";
+      const counts = (refreshCounts[refreshPhase.kind] ??= {});
+      const field = `${operation}.${scope}`;
+      counts[field] = (counts[field] ?? 0) + 1;
+    }
+  });
+}
+if (sources.size || values["surge-detail"] || values["refresh-counts"]) {
   registerHooks({
     load(url, context, next) {
       const loaded = next(url, context);
@@ -157,6 +193,20 @@ if (sources.size || values["surge-detail"]) {
         replaced.add(name);
       }
       let source = override;
+      const probes =
+        url.includes("/src/gateway/") && values["refresh-counts"] && refreshProbes.get(name);
+      if (probes) {
+        source ??= readFileSync(new URL(url), "utf8");
+        for (const [anchor, operation, key, after] of probes) {
+          assert(source.includes(anchor), `Missing refresh probe in ${name}: ${anchor}`);
+          const index: number = source.indexOf(anchor) + (after ? anchor.length : 0);
+          const probe = `globalThis.countSessionRowRefreshWork(${JSON.stringify(operation)}, ${key});`;
+          source =
+            source.slice(0, index) +
+            `\n${operation === "patchFreeze" ? `if (row) ${probe}` : probe}\n` +
+            source.slice(index);
+        }
+      }
       const instrument =
         values["surge-detail"] &&
         url.includes("/src/gateway/") &&
@@ -193,8 +243,8 @@ if (sources.size || values["surge-detail"]) {
         } else {
           replace("  const present = (", "  const measuredPresent = (");
           replace(
-            "    const childActivity = projection.readChildActivity(",
-            '    const childActivity = r2Task("child", () => projection.readChildActivity(',
+            "childActivity = projection.readChildActivity(",
+            'childActivity = r2Task("child", () => projection.readChildActivity(',
           );
           replace(
             "      options.excludedChildKeys ? {} : visibility?.revision,\n    );",
@@ -222,7 +272,7 @@ if (sources.size || values["surge-detail"]) {
   });
 }
 const cfg: OpenClawConfig = {
-  agents: { ownership: "explicit", entries: { main: {} } },
+  agents: { ownership: "explicit", entries: Object.fromEntries(agentIds.map((id) => [id, {}])) },
   plugins: { enabled: false },
   gateway: {
     roles: {
@@ -273,6 +323,7 @@ const [
   { sessionChanges },
   { withPreparedEventRow },
   { prepareSessionRowPublication },
+  { persistSessionTranscriptTurn },
 ] = await Promise.all([
   import("../../src/config/runtime-snapshot.js"),
   import("../../src/config/sessions/session-accessor.sqlite-entry-store.js"),
@@ -292,6 +343,7 @@ const [
   import("../../src/sessions/session-row-changes.js"),
   import("../../src/gateway/session-event-prepared-row.js"),
   import("../../src/gateway/session-row-presentation.js"),
+  import("../../src/config/sessions/session-accessor.transcript-turn.js"),
 ]);
 assert.equal(replaced.size, sources.size, "source substitution did not run");
 setActivePluginRegistry(createEmptyPluginRegistry());
@@ -331,6 +383,7 @@ const sockets: WebSocket[] = [];
 const receivers: WebSocket[] = [];
 const receivedSequences: number[] = [];
 let eventDigests = Array.from({ length: clients }, () => createHash("sha256"));
+let decodedFrames: string[][] | undefined;
 const server = values.surge ? new WebSocketServer({ host: "127.0.0.1", port: 0 }) : undefined;
 if (server) {
   await once(server, "listening");
@@ -342,6 +395,23 @@ if (server) {
     receivedSequences[index] = -1;
     receiver.on("message", (bytes) => {
       const frame = JSON.parse(rawDataToString(bytes));
+      if (decodedFrames) {
+        let decoded = JSON.stringify(
+          frame.type === "res"
+            ? expandSessionRowFacts(frame.payload.sessions, frame.payload.sharedFacts)
+            : frame,
+          (key, value) => (key === "snapshotAt" ? 1_800_000_000_000 : value),
+        );
+        for (const [slot, profile] of profiles.entries()) {
+          decoded = decoded
+            .replaceAll(
+              `/api/users/${profile.id}/avatar?v=${profile.updatedAt}`,
+              `/api/users/${profile.id}/avatar?v=1800000000000`,
+            )
+            .replaceAll(profile.id, `synthetic-profile-${slot}`);
+        }
+        decodedFrames[index]!.push(decoded);
+      }
       if (frame.type === "event") {
         assert.equal(frame.payload.sequence, receivedSequences[index]! + 1, "event FIFO");
         receivedSequences[index] = frame.payload.sequence;
@@ -424,34 +494,63 @@ try {
       }),
     );
   }
-  runOpenClawAgentWriteTransaction(
-    (database) => {
-      for (let index = 0; index < sessions; index++) {
-        writeSessionEntry(database, keyFor(index), {
-          sessionId: `sidebar-${index}`,
-          updatedAt:
-            1_800_000_000_000 + (values.surge && index % 150 === 0 ? sessions + index : index),
-          ...(values.surge && index % 150 !== 0
-            ? {
-                parentSessionKey: keyFor(index - (index % 150)),
-                spawnedBy: keyFor(index - (index % 150)),
-                spawnDepth: 1,
-                status: "done" as const,
-                archivedAt: 1_800_000_000_000,
-              }
-            : {}),
-          label: `Synthetic sidebar row ${index}`,
-          visibility: "shared",
-          createdActor: {
-            type: "human",
-            source: "profile",
-            id: profiles[index % profiles.length]!.id,
-          },
-        });
-      }
+  const entryFor = (index: number): InternalSessionEntry => ({
+    sessionId: `sidebar-${index}`,
+    updatedAt:
+      1_800_000_000_000 +
+      (values.surge && index % 150 === 0
+        ? sessions + index
+        : values["transcript-surge"] && index % 150 === 1 && index < 1200
+          ? index - sessions
+          : index),
+    ...(values.surge && index % 150 !== 0
+      ? {
+          parentSessionKey: keyFor(index - (index % 150)),
+          spawnedBy: keyFor(index - (index % 150)),
+          spawnDepth: 1,
+          status: "done" as const,
+          archivedAt:
+            values["transcript-surge"] && index % 150 === 1 && index < 600
+              ? undefined
+              : 1_800_000_000_000,
+        }
+      : {}),
+    label: `Synthetic sidebar row ${index}`,
+    visibility: "shared",
+    createdActor: {
+      type: "human",
+      source: "profile",
+      id: profiles[index % profiles.length]!.id,
     },
-    { agentId: "main" },
-  );
+  });
+  for (const agentId of agentIds) {
+    runOpenClawAgentWriteTransaction(
+      (database) => {
+        for (let index = 0; index < sessions; index++) {
+          if (agentFor(index) === agentId) {
+            writeSessionEntry(database, keyFor(index), entryFor(index));
+          }
+        }
+      },
+      { agentId },
+    );
+  }
+  if (values["transcript-surge"]) {
+    await persistSessionTranscriptTurn(
+      { agentId: agentFor(0), sessionKey: keyFor(0), sessionId: entryFor(0).sessionId },
+      {
+        messages: [
+          {
+            message: {
+              role: "assistant",
+              content: "Synthetic parent reply",
+              timestamp: 1_800_000_000_000,
+            },
+          },
+        ],
+      },
+    );
+  }
   const coldStart = performance.now();
   const coldCpu = process.cpuUsage();
   projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
@@ -486,15 +585,19 @@ try {
     source: "sidebar" as const,
     limit: pageSize,
     archived: "all" as const,
+    includeLastMessage: values["transcript-surge"],
   };
-  const hotKeys = Array.from({ length: 8 }, (_, index) => keyFor(index * 150 + 1));
+  const hotRows = Array.from({ length: 8 }, (_, index) => {
+    const rowIndex = index * 150 + 1;
+    return { key: keyFor(rowIndex), agentId: agentFor(rowIndex), entry: entryFor(rowIndex) };
+  });
   if (values.surge) {
     assert(sessions >= 1200 && pageSize >= sessions / 150);
-    for (const [index, key] of hotKeys.entries()) {
+    for (const [index, { key, agentId, entry }] of hotRows.entries()) {
       registerAgentRunContext(`surge-${index}`, {
         sessionKey: key,
-        agentId: "main",
-        sessionId: `sidebar-${index * 150 + 1}`,
+        agentId,
+        sessionId: entry.sessionId,
         projectSessionActive: true,
         registeredAt: 1_800_000_000_000,
       });
@@ -502,16 +605,16 @@ try {
   }
   if (values.surge) {
     await projection.withPreparedExactRows(
-      () => hotKeys.map((key) => ({ key, agentId: "main" })),
+      () => hotRows,
       () => {},
     );
   }
-  async function list(index: number, conditional = true) {
+  async function list(index: number, conditional = true, offset?: number) {
     const slot = index % clients;
     const result = await listProjectedSessions({
       projection: projection!,
       client: recipients[slot],
-      opts: { ...opts, ifRowsRevision: conditional ? (revisions[slot] ?? "") : undefined },
+      opts: { ...opts, offset, ifRowsRevision: conditional ? (revisions[slot] ?? "") : undefined },
       acceptsSerializedJson: true,
     });
     assert.equal(result.count, pageSize);
@@ -519,7 +622,6 @@ try {
     if (result.rowsRevision !== undefined) {
       revisions[slot] = result.rowsRevision;
     }
-    // The surge also delivers encoded responses over loopback WebSockets.
     const frame = serializeGatewayFrame({ type: "res", id: "sidebar", ok: true, payload: result });
     sockets[slot]?.send(frame.toString());
     listCalls++;
@@ -531,24 +633,20 @@ try {
   for (let index = 0; index < warmCalls; index++) {
     await list(index);
   }
-  // Only selected rows are materialized. Let their optional empty-transcript
-  // backfill acknowledge null before recording the stable warm response.
   const selectedPage = await list(0, false);
   const pendingBackfill = new Set(selectedPage.sessions.map((row) => row.key));
   if (values.surge) {
-    for (const key of hotKeys) {
+    for (const { key } of hotRows) {
       pendingBackfill.add(key);
     }
   }
   const backfillDeadline = Date.now() + 120_000;
   while (pendingBackfill.size) {
-    // Keep admitting the live page while optional transcript facts settle.
     await list(0);
     for (const key of pendingBackfill) {
-      if (
-        projection.capture({ agentId: "main", key })?.retainedDatabaseFacts
-          ?.transcriptAssistantMessage === null
-      ) {
+      const assistant = projection.capture({ agentId: parseAgentSessionKey(key)!.agentId, key })
+        ?.retainedDatabaseFacts?.transcriptAssistantMessage;
+      if (assistant !== undefined && assistant !== "unknown") {
         pendingBackfill.delete(key);
       }
     }
@@ -595,7 +693,7 @@ try {
     packedGolden.push(packedDigest(result));
   }
   writeFileSync(`${output}.wire.json`, JSON.stringify([...packedSamples.values()]));
-  if (values.allocations) {
+  if (values.allocations || values["cpu-profile"]) {
     inspector.connect();
     connected = true;
   }
@@ -609,17 +707,20 @@ try {
   for (let repeat = 1; repeat <= repeats; repeat++) {
     if (barrierDir) {
       const go = path.join(barrierDir, `${repeat}.${values.side}.go`);
-      const deadline = Date.now() + 30 * 60_000;
+      const deadline = performance.now() + 30 * 60_000;
       while (!existsSync(go)) {
-        assert(Date.now() < deadline, `Timed out waiting for ${go}`);
+        assert(performance.now() < deadline, `Timed out waiting for ${go}`);
         await delay(100);
       }
     }
     const repeatOutput = repeats === 1 ? output : `${output}.${repeat}.json`;
     const profilePath = `${repeatOutput}.heapprofile`;
     global.gc();
-    // A process may wait while its peer prepares; restore the same warm workload
-    // immediately before sampling instead of measuring V8's idle heap shrinkage.
+    if (values["transcript-surge"] && repeat > 1) {
+      for (let index = 0; index < clients; index++) {
+        await list(index, false);
+      }
+    }
     for (let index = 0; index < warmCalls; index++) {
       assert.equal((await list(index)).rowsUnchanged, true);
     }
@@ -633,6 +734,10 @@ try {
         includeObjectsCollectedByMajorGC: true,
         includeObjectsCollectedByMinorGC: true,
       });
+    }
+    if (values["cpu-profile"]) {
+      await inspector.post("Profiler.enable");
+      await inspector.post("Profiler.start");
     }
     observer.observe({ entryTypes: ["gc"] });
     loop.enable();
@@ -652,29 +757,104 @@ try {
     unchangedReplies = 0;
     receivedSequences.fill(-1);
     eventDigests = Array.from({ length: clients }, () => createHash("sha256"));
+    for (const counts of Object.values(refreshCounts)) {
+      for (const field of Object.keys(counts)) {
+        counts[field] = 0;
+      }
+    }
+    if (values["refresh-counts"] || values["compare-replay"]) {
+      await Promise.all(
+        sockets.map((socket, index) => {
+          const pong = once(receivers[index]!, "ping");
+          socket.ping();
+          return pong;
+        }),
+      );
+      decodedFrames = Array.from({ length: clients }, () => []);
+    }
     let fixtureNow = 1_800_000_000_000 + Math.floor(((repeat - 1) * operations * 1000) / 470);
     if (values.surge) {
       Date.now = () => fixtureNow;
     }
     let eventFrames = 0;
-    const eventKinds = { delta: 0, activity: 0, model: 0, child: 0 };
+    const eventKinds = {
+      delta: 0,
+      activity: 0,
+      model: 0,
+      child: 0,
+      entry: 0,
+      transcript: 0,
+      touch: 0,
+    };
     start = performance.now();
     for (let index = 0; index < operations; index++) {
       if (values.surge) {
-        // Synthetic mix: 60% chat deltas, 20% activity, 10% model, 10% child run updates.
-        // Eight live children plus their parents exercise sixteen active sessions.
         fixtureNow =
           1_800_000_000_000 + Math.floor((((repeat - 1) * operations + index) * 1000) / 470);
         const mutationAt = performance.now();
         const mutationCpu = process.threadCpuUsage();
-        const slot = index % hotKeys.length;
-        const key = hotKeys[slot]!;
+        const slot = values["transcript-surge"]
+          ? (index + Math.floor(index / 10)) % hotRows.length
+          : index % hotRows.length;
+        const { key, agentId, entry } = hotRows[slot]!;
         const kind = index % 10;
-        if (kind < 6) {
+        const eventKind =
+          values["transcript-surge"] && kind < 4
+            ? kind < 2
+              ? "transcript"
+              : "touch"
+            : values["entry-surge"] && kind >= 4 && kind < 8
+              ? "entry"
+              : kind < 6
+                ? "delta"
+                : kind < 8
+                  ? "activity"
+                  : kind === 8
+                    ? "model"
+                    : "child";
+        if (values["refresh-counts"]) {
+          refreshPhase = { kind: eventKind, direct: key, parent: entry.parentSessionKey };
+        }
+        if (eventKind === "transcript" || eventKind === "touch") {
+          eventKinds[eventKind]++;
+          const target = { agentId, sessionKey: key };
+          const result = await persistSessionTranscriptTurn(
+            { ...target, sessionId: entry.sessionId },
+            {
+              messages: [
+                {
+                  message: {
+                    role: "assistant",
+                    content: `Synthetic append ${index}`,
+                    timestamp: fixtureNow,
+                  },
+                },
+              ],
+            },
+          );
+          assert(result.messages[0]?.appended);
+          if (eventKind === "touch") {
+            replaceSessionEntrySync(target, {
+              ...projection!.capture({ key, agentId })!.storedEntry!,
+              updatedAt: fixtureNow,
+            });
+          }
+        } else if (eventKind === "entry") {
+          eventKinds.entry++;
+          replaceSessionEntrySync(
+            { agentId, sessionKey: key },
+            {
+              ...(values["transcript-surge"]
+                ? projection!.capture({ key, agentId })!.storedEntry!
+                : entry),
+              label: `Committed metadata ${index}`,
+            },
+          );
+        } else if (kind < 6) {
           eventKinds.delta++;
         } else if (kind < 8) {
           eventKinds.activity++;
-          sessionChanges.emit({ sessionKey: key, agentId: "main", scope: "automation" });
+          sessionChanges.emit({ sessionKey: key, agentId, scope: "automation" });
         } else if (kind === 8) {
           eventKinds.model++;
           recordAgentRunModel(`surge-${slot}`, {
@@ -685,19 +865,21 @@ try {
           eventKinds.child++;
           registerAgentRunContext(`surge-${slot}`, {
             sessionKey: key,
-            sessionId: `sidebar-${slot * 150 + 1}`,
-            agentId: "main",
+            sessionId: entry.sessionId,
+            agentId,
             projectSessionActive: !getAgentRunContext(`surge-${slot}`)?.projectSessionActive,
           });
         }
         recordSyncSlice(mutationAt, mutationCpu);
-        await withPreparedEventRow(projection, { key, agentId: "main" }, (read, ancestors) => {
+        await withPreparedEventRow(projection, { key, agentId }, (read, ancestors) => {
           assert(read);
           const publication = prepareSessionRowPublication(projection!, Date.now(), read);
           for (const [recipientIndex, client] of recipients.entries()) {
             const presentation = publication(client).getPresentation();
-            const row = presentation.snapshot({ key, agentId: "main" }).row;
-            const parents = ancestors?.map((record) => presentation.present(record));
+            const row = presentation.snapshot({ key, agentId }).row;
+            const parents = ancestors?.map((record) =>
+              presentation.present(record, { includeLastMessage: values["transcript-surge"] }),
+            );
             sockets[recipientIndex]!.send(
               serializeGatewayFrame({
                 type: "event",
@@ -715,12 +897,19 @@ try {
             eventFrames++;
           }
         });
-        // Subscribers request the current page every 100 ms; events are not reordered.
         if (index % 47 === 0) {
+          if (values["refresh-counts"]) {
+            refreshPhase = { kind: "sidebar" };
+          }
           for (let client = 0; client < clients; client++) {
-            await list(client);
+            await list(
+              client,
+              !values["transcript-surge"],
+              values["transcript-surge"] && client % 2 ? pageSize : undefined,
+            );
           }
         }
+        refreshPhase = undefined;
         const due = start + ((index + 1) * 1000) / 470;
         if (due > performance.now()) {
           await delay(due - performance.now());
@@ -757,8 +946,9 @@ try {
       await nextTurn();
     }
     end = performance.now();
+    const { tasks, materializationWork } = sessionRowChurnProbe.snapshot();
     const surgeBreakdown = Object.fromEntries(
-      Object.entries(sessionRowChurnProbe.snapshot().tasks).map(([name, task]) => [
+      Object.entries(tasks).map(([name, task]) => [
         name,
         {
           calls: task.calls,
@@ -784,10 +974,36 @@ try {
         await delay(1);
       }
     }
+    const replay = decodedFrames;
+    if (replay) {
+      await Promise.all(
+        sockets.map((socket, index) => {
+          const pong = once(receivers[index]!, "ping");
+          socket.ping();
+          return pong;
+        }),
+      );
+      decodedFrames = undefined;
+      assert(replay.every((frames) => frames.length === operations + Math.ceil(operations / 47)));
+      writeFileSync(`${repeatOutput}.decoded.json`, JSON.stringify(replay));
+      if (values["compare-replay"]) {
+        const baseline: string[][] = JSON.parse(readFileSync(values["compare-replay"], "utf8"));
+        assert.equal(replay.length, baseline.length);
+        for (const [index, frames] of replay.entries()) {
+          assert.equal(frames.length, baseline[index]!.length);
+          const mismatch = frames.findIndex((frame, offset) => frame !== baseline[index]![offset]);
+          assert.equal(mismatch, -1, `decoded event or sidebar page changed for client ${index}`);
+        }
+      }
+    }
     marker("heap-stop", profilePath);
     const usedCpu = process.cpuUsage(cpu);
     const usedThread = process.threadCpuUsage(threadCpu);
     loop.disable();
+    if (values["cpu-profile"]) {
+      const { profile } = await inspector.post("Profiler.stop");
+      writeFileSync(`${repeatOutput}.cpuprofile`, JSON.stringify(profile));
+    }
     await nextTurn();
     recordGcCollections(observer.takeRecords(), collections, start, end);
     observer.disconnect();
@@ -861,8 +1077,6 @@ try {
         assert.equal(digest, golden[index], "warm recipient facts changed without a publication");
       }
       if (values.churn || values.surge) {
-        // Replacing the row changes snapshotAt and can regroup shared facts even after
-        // its label is restored. Compare these exact normalized bytes across revisions.
         churnPackedGolden.push(packedDigest(result));
       } else {
         assert.equal(packedDigest(result), packedGolden[index], "warm packed wire bytes changed");
@@ -897,10 +1111,18 @@ try {
           "session-list-view-cache.ts",
           "session-utils-list.ts",
           "session-row-prepared-read.ts",
+          "session-row-projection-ancestors.ts",
+          "session-row-projection-archive.ts",
+          "session-row-projection-context.ts",
+          "session-row-projection-identities.ts",
+          "session-row-projection-materialize.ts",
+          "session-row-projection-record.ts",
+          "session-row-projection.ts",
+          "session-row-materialization.ts",
           "session-utils-display.ts",
           "session-utils-core.ts",
+          "session-utils-projection.ts",
           "session-utils-row.ts",
-          "session-row-projection-record.ts",
           "bash-process-observation.ts",
           "agent-run-registry-state.ts",
         ].map((name) => [
@@ -926,6 +1148,7 @@ try {
       surge: values.surge
         ? {
             eventKinds,
+            agents: agentIds.length,
             eventFrames,
             targetEventsPerSecond: 470,
             longestSyncMs: measuredLongestSyncMs,
@@ -934,6 +1157,8 @@ try {
             receivedSequences: [...receivedSequences],
             eventDigests: eventDigests.map((digest) => digest.digest("hex")),
             breakdown: surgeBreakdown,
+            materializationWork,
+            refreshCounts: values["refresh-counts"] ? refreshCounts : undefined,
           }
         : undefined,
       sessions,

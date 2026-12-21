@@ -1,4 +1,3 @@
-import { createServer } from "node:http";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
 import type {
@@ -6,12 +5,11 @@ import type {
   RequestFrame,
   ResponseFrame,
 } from "../../../packages/gateway-protocol/src/schema/frames.js";
-import { reserveTestPortListener } from "../../../src/test-utils/port-claims.js";
 import { writeOpenAiResponsesText } from "../../../test/helpers/openai-responses-sse.ts";
 import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
-import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
-import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
+import { openChatDetails } from "./chat-details.test-support.ts";
+import { listenChatProvider, startChatGatewayServer } from "./chat-gateway-server.test-support.ts";
 import { assertServedUi, chatControls, pairFixture } from "./chat-lifecycle.test-support.ts";
 import { createChatGatewayInstance } from "./chat-real-gateway.test-support.ts";
 import {
@@ -24,50 +22,35 @@ const suite = createControlUiE2eSuite({
   name: "A brand-new chat through a real Gateway",
   startServerBeforeBrowser: true,
   async startServer() {
-    const provider = await reserveTestPortListener({
-      offsets: [0],
-      createListener: () =>
-        createServer((request, response) => {
-          request.resume();
-          request.once("end", () => {
-            if (request.method !== "POST" || request.url !== "/v1/responses") {
-              response.writeHead(404).end();
-              return;
-            }
-            writeOpenAiResponsesText(response, {
-              text: "First reply.",
-              messageId: "new-chat-message",
-              responseId: "new-chat-response",
-            });
-          });
-        }),
-    });
-    const cleanup = () =>
-      runQaGatewayFixture(
-        () => instance?.cleanup(),
-        async () => {
-          provider.listener.closeAllConnections();
-          await provider.releaseListener();
-        },
-        () => provider.claim.release(),
-      );
-    try {
-      instance = await createChatGatewayInstance({
-        name: "new-chat-readers",
-        provider: "new-chat-fixture",
-        identity: "New chat fixture",
-        model: "echo",
-        apiKey: "synthetic-unused-key",
-        baseUrl: `http://127.0.0.1:${provider.claim.port}/v1`,
-        models: [{ id: "echo", name: "Echo" }],
+    const provider = await listenChatProvider((request, response) => {
+      request.resume();
+      request.once("end", () => {
+        if (request.method !== "POST" || request.url !== "/v1/responses") {
+          response.writeHead(404).end();
+          return;
+        }
+        writeOpenAiResponsesText(response, {
+          text: "First reply.",
+          messageId: "new-chat-message",
+          responseId: "new-chat-response",
+        });
       });
-      await instance.startGateway();
-      return { baseUrl: `http://127.0.0.1:${instance.port}/`, close: cleanup };
-    } catch (error) {
-      return runQaGatewayFixture(async () => {
-        throw error;
-      }, cleanup);
-    }
+    });
+    const server = await startChatGatewayServer(
+      () =>
+        createChatGatewayInstance({
+          name: "new-chat-readers",
+          provider: "new-chat-fixture",
+          identity: "New chat fixture",
+          model: "echo",
+          apiKey: "synthetic-unused-key",
+          baseUrl: `http://127.0.0.1:${provider.port}/v1`,
+          models: [{ id: "echo", name: "Echo" }],
+        }),
+      provider.cleanup,
+    );
+    instance = server.instance;
+    return server;
   },
 });
 
@@ -76,42 +59,74 @@ suite.define(() => {
     suite.runScenario(test, {
       retainedState: () => instance.stateDir,
       run: () =>
-        // Wide enough for session Details, whose Processes section reads with the chat.
         suite.withPage(
-          { ...createControlUiE2eContextOptions(), viewport: { width: 1600, height: 900 } },
+          {
+            ...createControlUiE2eContextOptions(),
+            serviceWorkers: "allow",
+            viewport: { width: 1100, height: 900 },
+          },
           async ({ page }) => {
             const pending = new Map<string, RequestFrame>();
+            let requestsBeforeFirstSend: Set<string> | undefined;
             const responses: { method: string; response: ResponseFrame }[] = [];
-            page.on("websocket", (socket) => {
-              socket.on("framesent", ({ payload }) => {
-                const frame: GatewayFrame = JSON.parse(String(payload));
+            let historyHold: Promise<void> | undefined;
+            await page.routeWebSocket(`ws://127.0.0.1:${instance.port}/**`, (socket) => {
+              const server = socket.connectToServer();
+              socket.onMessage((message) => {
+                const frame: GatewayFrame = JSON.parse(String(message));
                 if (frame.type === "req") {
+                  if (frame.method === "chat.send") {
+                    requestsBeforeFirstSend ??= new Set(pending.keys());
+                  }
                   pending.set(frame.id, frame);
                 }
+                server.send(message);
               });
-              socket.on("framereceived", ({ payload }) => {
-                const frame: GatewayFrame = JSON.parse(String(payload));
+              server.onMessage(async (message) => {
+                const frame: GatewayFrame = JSON.parse(String(message));
                 const request = frame.type === "res" ? pending.get(frame.id) : undefined;
                 if (frame.type === "res" && request) {
                   responses.push({ method: request.method, response: frame });
+                  if (historyHold && request.method === "sessions.messages.subscribe") {
+                    await historyHold;
+                  }
                 }
+                socket.send(message);
               });
             });
-            const succeeded = (method: string) =>
-              responses.some((rpc) => rpc.method === method && rpc.response.ok);
             await pairFixture(page, instance);
-            await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:main:main", "chat"));
+            await page.goto(new URL("chat/main", suite.server.baseUrl).href);
             await waitForControlUiGatewayReady(page);
             await assertServedUi(page, suite.server.baseUrl);
             const { pane, composer, send } = chatControls(page);
+            const historyAnswers = () =>
+              responses.filter((rpc) => rpc.method === "sessions.messages.subscribe").length;
+            await expect.poll(historyAnswers).toBeGreaterThan(0);
+            await page.locator('aside.sidebar[data-snapshot-saved="true"]').waitFor();
+            const answered = historyAnswers();
+            const release = Promise.withResolvers<void>();
+            historyHold = release.promise;
+            await page.reload();
+            await waitForControlUiGatewayReady(page);
+            await expect.poll(historyAnswers).toBeGreaterThan(answered);
+            await page.setViewportSize({ width: 430, height: 900 });
+            await pane.locator(".mobile-header__title").waitFor();
+            const details = await openChatDetails(pane);
+            await details.locator('.chat-mobile-details-page[data-details-page="root"]').waitFor();
+            historyHold = undefined;
+            release.resolve();
+            await page.setViewportSize({ width: 1600, height: 900 });
+            await pane.locator(".chat-details[data-desktop]").waitFor({ state: "attached" });
             await composer.fill("Hello for the first time");
+            expect([...pending.values()].map((req) => req.method)).not.toContain(
+              "sessions.processes.list",
+            );
             await send.click();
             await pane
               .locator(".chat-bubble")
               .getByText("First reply.", { exact: true })
               .last()
               .waitFor({ timeout: 60_000 });
-            // A just-started Gateway may still be warming its Talk providers; that read retries.
             const failures = () =>
               responses
                 .filter(
@@ -122,11 +137,18 @@ suite.define(() => {
                 )
                 .map((rpc) => ({ method: rpc.method, error: rpc.response.error }));
             expect(failures()).toEqual([]);
-            // Row-scoped readers start once the first turn has created the session row.
+            const succeeded = (method: string) =>
+              responses.some(
+                (rpc) =>
+                  rpc.method === method &&
+                  rpc.response.ok &&
+                  requestsBeforeFirstSend?.has(rpc.response.id) === false,
+              );
             await expect
               .poll(
                 () =>
                   succeeded("sessions.processes.list") &&
+                  succeeded("artifacts.list") &&
                   succeeded("mcp.app.discover") &&
                   succeeded("sessions.diff"),
               )

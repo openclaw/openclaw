@@ -271,7 +271,7 @@ def require_idle_screenshot_simulators!
   UI.user_error!("Screenshot capture requires idle simulators; shut down the #{active} active simulator(s) and retry. Unrelated simulators were left unchanged.")
 end
 
-def require_exclusive_screenshot_simulator!(udid, diagnostics)
+def require_exclusive_screenshot_simulator!(udid, diagnostics, after_capture: false)
   devices = available_simulator_devices
   active = devices.select { |device| device.fetch("state") != "Shutdown" }
   diagnostics.events.last["activeSimulatorCount"] = active.length if diagnostics
@@ -282,6 +282,8 @@ def require_exclusive_screenshot_simulator!(udid, diagnostics)
   end
   # `simctl bootstatus -b` can exit 0 after CoreSimulator ends a boot.
   state = devices.find { |device| device.fetch("udid") == udid }&.fetch("state") || "missing"
+  return if after_capture && state == "Shutdown"
+
   UI.user_error!("Task-owned screenshot simulator #{udid} is #{state}, not Booted; CoreSimulator ended its session.") unless state == "Booted"
 end
 
@@ -459,7 +461,7 @@ def with_screenshot_simulator(template = nil, watch_name: nil, diagnostics: nil)
       require_exclusive_screenshot_simulator!(udid, diagnostics)
     end
     result = yield udid, template
-    require_exclusive_screenshot_simulator!(udid, diagnostics)
+    require_exclusive_screenshot_simulator!(udid, diagnostics, after_capture: true)
     result
   ensure
     primary_error = $!
@@ -469,9 +471,18 @@ def with_screenshot_simulator(template = nil, watch_name: nil, diagnostics: nil)
         screenshot_phase(diagnostics, operation, device: name, udid: udid) do
           current = available_simulator_devices.find { |device| device.fetch("udid") == udid }
           next unless current
-          next if operation == "shutdown" && current.fetch("state") == "Shutdown"
+          if operation == "shutdown"
+            next if current.fetch("state") == "Shutdown"
 
-          sh("xcrun", "simctl", operation, udid)
+            # CoreSimulator can finish shutting down after the inventory check.
+            sh("xcrun", "simctl", operation, udid, error_callback: ->(output) {
+              already_shutdown = "An error was encountered processing the command (domain=com.apple.CoreSimulator.SimError, code=405):\n" \
+                "Unable to shutdown device in current state: Shutdown"
+              UI.shell_error!(output.strip) unless output.strip == already_shutdown
+            })
+          else
+            sh("xcrun", "simctl", operation, udid)
+          end
           if diagnostics
             diagnostics.events.last["activeSimulatorCount"] = available_simulator_devices.count { |device| device.fetch("state") != "Shutdown" }
           end
@@ -1827,6 +1838,21 @@ def assert_ios_uploaded_release_source!(short_version:, build_number:, source_ro
   verify_apple_release_source!(recorded_sha, root: source_root)
 end
 
+def wait_for_ios_release_processing!(short_version:, build_number:)
+  require "fastlane_core/build_watcher"
+  mark_ios_resource_phase("release-processing")
+  FastlaneCore::BuildWatcher.wait_for_build_processing_to_be_complete(
+    app_id: app_store_connect_target_app.id,
+    platform: "ios",
+    app_version: short_version,
+    build_version: build_number,
+    poll_interval: 30,
+    timeout_duration: APP_STORE_BUILD_PROCESSING_TIMEOUT_SECONDS,
+    return_spaceship_testflight_build: false,
+    wait_for_build_beta_detail_processing: true
+  )
+end
+
 def stage_ios_app_store_release!(short_version:, build_number:, notes:)
   app = app_store_connect_target_app
   builds = Spaceship::ConnectAPI::Build.all(
@@ -2393,8 +2419,7 @@ platform :ios do
       api_key: context[:api_key],
       ipa: build[:ipa_path],
       skip_submission: true,
-      skip_waiting_for_build_processing: false,
-      wait_processing_timeout_duration: APP_STORE_BUILD_PROCESSING_TIMEOUT_SECONDS,
+      skip_waiting_for_build_processing: true,
       uses_non_exempt_encryption: false
     )
     record_mobile_release_ref!(
@@ -2433,6 +2458,7 @@ platform :ios do
     notes = render_ios_release_notes(short_version: version[:short_version], build_number: build_number, source_root: source_root)
     assert_ios_uploaded_release_source!(short_version: version[:short_version], build_number: build_number, source_root: source_root)
     api_key = app_store_connect_api_key_config
+    wait_for_ios_release_processing!(short_version: version[:short_version], build_number: build_number)
     if ios_release_destination(options[:destination]) == "testflight"
       stage_ios_testflight_release!(
         api_key: api_key, short_version: version[:short_version], build_number: build_number,

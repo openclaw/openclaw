@@ -133,7 +133,6 @@ it.each(["row", "canonical"] as const)(
     replacePrompt(oversized);
     expect(JSON.parse(read()!).prompt).toBe(oversized);
     replacePrompt("small current prompt");
-    // A different projection observes the revision before the original shape is revisited.
     runSqliteReadOperationSync(db, () => queries.row(key, "list"));
     expect(JSON.parse(read()!).prompt).toBe("small current prompt");
     expect(JSON.parse(read()!).prompt).toBe("small current prompt");

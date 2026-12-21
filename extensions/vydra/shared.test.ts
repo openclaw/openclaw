@@ -57,7 +57,6 @@ describe("downloadVydraAsset", () => {
       res.writeHead(statusCode, {
         "Content-Type": statusCode === 200 ? "image/png" : "text/plain",
       });
-      // One pending drip per response keeps the chunk-idle timeout from firing.
       const drip = () => {
         if (res.writableEnded || res.destroyed) {
           return;
@@ -92,7 +91,6 @@ describe("downloadVydraAsset", () => {
       },
     );
     void result.then(settled, settled);
-    // Connection setup must finish before advancing the body deadline.
     await Promise.race([
       headersReceived.promise,
       result.then(() => {

@@ -23,7 +23,6 @@ function postTaskMessage(
   progressSignal: Int32Array<SharedArrayBuffer> | undefined,
   transferList: Transferable[] = [],
 ): void {
-  // A woken synchronous reader must already be able to receive the message.
   port.postMessage(value, transferList);
   if (progressSignal) {
     Atomics.add(progressSignal, 0, 1);
@@ -31,10 +30,8 @@ function postTaskMessage(
   }
 }
 
-/** A conversation never outlives the pool task or crosses worker generations. */
 export type WorkerTaskChannel = {
   consumeInput: () => void;
-  /** One-way observations do not acknowledge input or participate in request/reply ownership. */
   notify: (value: unknown) => void;
   request: (
     value: unknown,
@@ -43,15 +40,15 @@ export type WorkerTaskChannel = {
 };
 
 export type WorkerTaskServerHost<TaskContext> = {
+  startupPort?: MessagePort;
+  onRetired?: () => void;
   selectStartupPort?: (message: unknown) => MessagePort | undefined;
   initialize: (port: MessagePort) => void;
   onReady?: () => void;
   onMessage: (sampleMemory: boolean) => void;
   installTaskContext: (context: TaskContext) => void;
   onIdle: () => void;
-  /** Optional host telemetry rides the terminal reply; never a separate task round trip. */
   collectTaskDiagnostics?: () => unknown;
-  /** Release host-owned diagnostics after task and resource receipts settle. */
   onRetire?: () => void | Promise<void>;
 };
 
@@ -61,29 +58,25 @@ export type WorkerTaskHandler<Output, Input = unknown> = (
   control: WorkerTaskControl,
 ) => Output | Promise<Output>;
 
-/** No async cleanup, channels, database access, native mutations, or retained task resources. */
 export type SynchronousWorkerTaskHandler<Output, Input = unknown> = {
   synchronousStateless: (input: Input) => Exclude<Output, PromiseLike<unknown>>;
 };
 
-/** Pool dispatch is serial per worker; resource closures and handlers settle before successors. */
 export function serveOwnedWorkerTasks<Output, TaskContext, Input = unknown>(
   handler: WorkerTaskHandler<Output, Input> | SynchronousWorkerTaskHandler<Output, Input>,
   options: {
     transferList?: (value: Output) => Transferable[];
     closeResource: (key?: string) => void | Promise<void>;
-    /** Keys whose cleanup cannot touch the running task's resources skip waiting for that task. */
     closesBesideExecution?: (key?: string) => boolean;
     encodeResourceError?: (error: unknown) => unknown;
-    /** Unknown native state cannot publish a reusable task failure before isolate exit. */
     retireOnError?: boolean;
   },
   host: WorkerTaskServerHost<TaskContext>,
 ): void {
-  if (!parentPort) {
+  const startupPort = host.startupPort ?? parentPort;
+  if (!startupPort) {
     return;
   }
-  const startupPort = parentPort;
   let port = startupPort;
   let receivedStartup = false;
   let retiring = false;
@@ -127,14 +120,11 @@ export function serveOwnedWorkerTasks<Output, TaskContext, Input = unknown>(
   };
   const finish = () => {
     if (!retiring) {
-      // Admitted cleanup may still retain resources after the task reply.
       if (pendingResourceClosures === 0) {
         host.onIdle();
       }
       return;
     }
-    // Queued resource receipts depend on execution. Join them after returning,
-    // not from inside the execution they are waiting for.
     const retire = async () => {
       try {
         await resourceClosures;
@@ -142,7 +132,11 @@ export function serveOwnedWorkerTasks<Output, TaskContext, Input = unknown>(
         try {
           await host.onRetire?.();
         } finally {
-          process.exitCode = 1;
+          if (host.onRetired) {
+            host.onRetired();
+          } else {
+            process.exitCode = 1;
+          }
           try {
             port.close();
           } finally {
@@ -288,9 +282,6 @@ export function serveOwnedWorkerTasks<Output, TaskContext, Input = unknown>(
         cancellation.signal,
       );
       active = task;
-      // A stateless synchronous read cannot observe cancellation while its event
-      // loop is occupied. The host still joins physical worker exit on cancellation.
-      // Pending resource closes keep the original execution/receipt ordering path.
       if (synchronousHandler && !message.interactive && pendingResourceClosures === 0) {
         try {
           control.throwIfCancelled();

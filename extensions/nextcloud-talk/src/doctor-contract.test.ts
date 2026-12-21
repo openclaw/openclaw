@@ -29,8 +29,6 @@ describe("nextcloud-talk Doctor", () => {
     expect(talk.streaming).toEqual({ chunkMode: "newline" });
     expect(talk.chunkMode).toBeUndefined();
     const home = (talk.accounts as Record<string, Record<string, unknown>>).home;
-    // Account merge replaces root streaming wholesale, so the migrated account
-    // object carries the inherited root chunk mode.
     expect(home?.streaming).toEqual({ chunkMode: "newline", block: { enabled: true } });
     expect(home?.blockStreaming).toBeUndefined();
   });
