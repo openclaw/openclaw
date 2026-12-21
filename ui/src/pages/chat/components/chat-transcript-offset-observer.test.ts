@@ -930,9 +930,19 @@ it("glides automatic live follow across overlapping growth, cancels on wheel, an
   expect(animations[2]!.cancelled).toBe(true);
   expect(cancelFrame).toHaveBeenCalled();
 
+  // Explicit cancellation (e.g. quoted-message reveal via cancelScroll(false)) cancels an active glide synchronously,
+  // while preserveEnd automatic settling leaves it running.
+  state.nativeInputActive = false;
+  state.recordProgrammaticScroll?.(244, 280, false);
+  expect(animations).toHaveLength(4);
+  expect(animations[3]!.cancelled).toBe(false);
+  state.cancelFollowGrowth?.();
+  expect(animations[3]!.cancelled).toBe(true);
+  expect(computedTranslate).toBe("none");
+
   // Reduced motion suppresses follow glide completely.
   state.nativeInputActive = false;
   reducedMotion = true;
-  state.recordProgrammaticScroll?.(244, 280, false);
-  expect(animations).toHaveLength(3);
+  state.recordProgrammaticScroll?.(280, 316, false);
+  expect(animations).toHaveLength(4);
 });

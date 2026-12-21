@@ -157,3 +157,57 @@ it("waits for a parked reply row to enter the active range before reading its ge
     transcript.dispose();
   }
 });
+
+it("cancels an active live-follow glide before measuring a quoted-message reveal target", async () => {
+  const transcript = createChatTranscript(() => "reveal-cancels-glide");
+  const refs = transcript.renderSession(
+    "agent:main:reveal-cancels-glide",
+    (session) => session.messageElements,
+  );
+  const rows: TestContentRow[] = [
+    {
+      kind: "content",
+      key: "first",
+      content: <div ref={refs.forKey("first")} class="chat-bubble" data-entry-id="first" />,
+    },
+    {
+      kind: "content",
+      key: "second",
+      content: <div ref={refs.forKey("second")} class="chat-bubble" data-entry-id="second" />,
+    },
+  ];
+  const { container, session } = await mountTestTranscript(
+    "reveal-cancels-glide",
+    rows,
+    transcript,
+  );
+  try {
+    setTranscriptViewport(container, 2000);
+    session.syncMessageRows(rowMap("first", "second"), rowMap("first", "second"));
+    let glideActive = true;
+    const cancelGlide = vi.fn(() => {
+      glideActive = false;
+    });
+    session.offsetState.cancelFollowGrowth = cancelGlide;
+
+    // Automatic end settling preserves the active glide.
+    session.cancelScroll(true);
+    expect(cancelGlide).not.toHaveBeenCalled();
+    expect(glideActive).toBe(true);
+
+    const target = container.querySelector<HTMLElement>('[data-entry-id="first"]')!;
+    let glideActiveDuringMeasure: boolean | undefined;
+    target.getBoundingClientRect = () => {
+      glideActiveDuringMeasure = glideActive;
+      return new DOMRect(0, 120, 800, 60);
+    };
+
+    expect(transcript.revealMessage("first")).toBe(true);
+    expect(cancelGlide).toHaveBeenCalledTimes(1);
+    await commitLayout();
+    expect(glideActiveDuringMeasure).toBe(false);
+    expect(target.classList.contains("chat-bubble--reply-target")).toBe(true);
+  } finally {
+    transcript.dispose();
+  }
+});

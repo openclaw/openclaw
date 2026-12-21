@@ -44,6 +44,7 @@ export class TranscriptOffsetState {
   recordProgrammaticScroll: ((before: number, after: number, maintenance: boolean) => void) | null =
     null;
   followGrowth: ((delta: number) => boolean) | null = null;
+  cancelFollowGrowth: (() => void) | null = null;
 
   get hasPendingCommand(): boolean {
     return this.pendingScrollOffset !== null || this.scrollCommand !== null;
@@ -454,6 +455,7 @@ export function observeTranscriptOffset(
   };
   owner.state.recordProgrammaticScroll = recordVirtualizerScroll;
   owner.state.followGrowth = follow;
+  owner.state.cancelFollowGrowth = stopFollowing;
   const stopCorrections = element
     ? subscribeTranscriptScroll(element, (observation) => {
         if (observation.type === "composer-input") {
@@ -783,6 +785,9 @@ export function observeTranscriptOffset(
     }
     if (owner.state.followGrowth === follow) {
       owner.state.followGrowth = null;
+    }
+    if (owner.state.cancelFollowGrowth === stopFollowing) {
+      owner.state.cancelFollowGrowth = null;
     }
     stopFollowing();
     cleanup?.();
