@@ -14,7 +14,14 @@ import { createComposerAudioRecorder } from "./chat-audio-recorder.ts";
 
 useRealtimeTalkMicrophoneFixture();
 
-it("stops at the shared audio limit after a WAV drop and an MP3 paste", async () => {
+it.each([
+  [{ mimeType: "audio/wav" }, { mimeType: "audio/mpeg" }],
+  [{ mimeType: "audio/x-wav" }, { mimeType: "audio/mp3" }],
+  [
+    { mimeType: "application/octet-stream", fileName: "sound.WAV" },
+    { mimeType: "application/octet-stream", fileName: "sound.mp3" },
+  ],
+])("stops at the shared limit for a WAV drop and MP3 paste (%j, %j)", async (wav, mp3) => {
   const processors: MockAudioProcessor[] = [];
   class Context extends createPcmAudioContext(processors, [], []) {
     readonly sampleRate = 24000;
@@ -28,8 +35,8 @@ it("stops at the shared audio limit after a WAV drop and an MP3 paste", async ()
   });
   onTestFinished(draft.dispose);
   draft.props.onAttachmentsChange?.([
-    { id: "drop", origin: "file", mimeType: "audio/wav", sizeBytes: MAX_AUDIO_BYTES - 1024 },
-    { id: "paste", origin: "paste", mimeType: "audio/mpeg", sizeBytes: 976 },
+    { id: "drop", origin: "file", ...wav, sizeBytes: MAX_AUDIO_BYTES - 1024 },
+    { id: "paste", origin: "paste", ...mp3, sizeBytes: 976 },
   ]);
   const config = createApplicationConfigCapability({ resourceBasePath: "" });
   const limit = vi.fn();
@@ -42,7 +49,9 @@ it("stops at the shared audio limit after a WAV drop and an MP3 paste", async ()
   );
   onTestFinished(recorder.cancel);
   await recorder.start();
-  processors[0]!.onaudioprocess?.({ inputBuffer: { getChannelData: () => new Float32Array(256) } });
+  processors[0]!.onaudioprocess?.({
+    inputBuffer: { getChannelData: () => new Float32Array(256) },
+  });
   expect(limit).toHaveBeenCalledOnce();
   expect(await recorder.finish(false)).toBe(true);
   expect(chatAttachmentBatchBytes(draft.attachments())).toBe(MAX_AUDIO_BYTES);

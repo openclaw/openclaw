@@ -202,7 +202,10 @@ function readFallbackCandidateRateLimit(params: FallbackAuthContext): CandidateR
     if (
       candidate.routeOrigin !== "requested" &&
       params.sessionId &&
-      isFallbackCandidateSkipped({ sessionId: params.sessionId, ...candidate, authScope })
+      isFallbackCandidateSkipped(
+        { sessionId: params.sessionId, ...candidate, authScope },
+        params.onEligibilityChangeAt,
+      )
     ) {
       return { eligible: false };
     }

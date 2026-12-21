@@ -1,4 +1,5 @@
-import { isNativeAudioMime, MAX_AUDIO_BYTES } from "@openclaw/media-core/constants";
+import { MAX_AUDIO_BYTES } from "@openclaw/media-core/constants";
+import { extensionForMime } from "@openclaw/media-core/mime";
 import { loadSettings } from "../../../app/settings.ts";
 import { pcm16Wav, WAV_HEADER_BYTES } from "../../../lib/pcm-wav.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
@@ -43,7 +44,10 @@ export function createComposerAudioRecorder(
     const attachments = currentAttachments(controls);
     const audioBytes = chatAttachmentBatchBytes(
       attachments.filter(
-        (item) => item.recordedAudio || (item.origin && isNativeAudioMime(item.mimeType)),
+        (item) =>
+          item.recordedAudio ||
+          (item.origin &&
+            /\.(?:wav|mp3)$/i.test(extensionForMime(item.mimeType) ?? item.fileName ?? "")),
       ),
     );
     const bytes = attachmentReservationBytes(

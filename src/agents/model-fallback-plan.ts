@@ -148,11 +148,17 @@ export function previewModelFallbackAttempt(
     if (
       !role.isPrimary &&
       sessionId &&
-      isFallbackCandidateSkipped({
-        sessionId,
-        ...candidate,
-        authScope: resolveFallbackAuthScope({ userLockedAuthProfileId: profiles?.pin, profileIds }),
-      })
+      isFallbackCandidateSkipped(
+        {
+          sessionId,
+          ...candidate,
+          authScope: resolveFallbackAuthScope({
+            userLockedAuthProfileId: profiles?.pin,
+            profileIds,
+          }),
+        },
+        params.onEligibilityChangeAt,
+      )
     ) {
       continue;
     }

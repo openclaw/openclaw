@@ -6,6 +6,7 @@ import {
 } from "../llm/provider-rate-limit.js";
 import { onSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
+import { markFallbackCandidateSkipped } from "./fallback-skip-cache.js";
 import { resolveModelCandidateChain } from "./model-fallback-candidates.js";
 import { previewModelFallbackAttempt } from "./model-fallback-plan.js";
 import { prepareModelFallbackRateLimit } from "./model-fallback-rate-limit.js";
@@ -343,6 +344,42 @@ describe("shared model saturation guards", () => {
   afterEach(async () => {
     await vi.advanceTimersByTimeAsync(120000);
   });
+  it.each([provider, "unlisted"])(
+    "refreshes the preview when %s can be retried",
+    async (backup) => {
+      const sessionId = `auth-skip-${backup}`;
+      const fallbacksOverride = [`${backup}/backup`, `${provider}/last`];
+      const expiresAt = Date.now() + 10_000;
+      saturate("primary", 60_000);
+      markFallbackCandidateSkipped({
+        sessionId,
+        provider: backup,
+        model: "backup",
+        reason: "auth",
+        ttlMs: 10_000,
+      });
+      const changeAt = vi.fn();
+      const preview = () =>
+        previewModelFallbackAttempt({
+          cfg,
+          agentId: "main",
+          sessionId,
+          provider,
+          model: "primary",
+          fallbacksOverride,
+          authStore: null,
+          manifestPlugins: [],
+          onEligibilityChangeAt: changeAt,
+        })?.model;
+      const turn = () => runSharedTurn(sessionId, async (_, model) => model, fallbacksOverride);
+      expect(preview()).toBe("last");
+      expect((await turn()).model).toBe("last");
+      expect(changeAt).toHaveBeenCalledWith(expiresAt);
+      vi.setSystemTime(expiresAt);
+      expect(preview()).toBe("backup");
+      expect((await turn()).model).toBe("backup");
+    },
+  );
   it("waits in the earliest shared gate when both models are saturated and preserves strict requests", async () => {
     saturate("primary", 20_000);
     saturate("backup", 5_000);
