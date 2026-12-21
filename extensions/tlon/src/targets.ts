@@ -123,14 +123,17 @@ export function normalizeTlonPostId(input: unknown): string | undefined {
   return postId.replaceAll(".", "");
 }
 
-export function normalizeTlonChatPostId(input: string | number) {
-  const match = /^(~[a-z]+(?:-{1,2}[a-z]+)*)\/([\d.]+)$/u.exec(String(input).trim());
+export function normalizeTlonChatPostId(input: unknown) {
+  if (typeof input !== "string") {
+    return undefined;
+  }
+  const match = /^(~[a-z]+(?:-{1,2}[a-z]+)*)\/([\d.]+)$/u.exec(input.trim());
   const id = match?.[2] && normalizeTlonPostId(match[2]);
   return match && id ? `${match[1]}/${scot("ud", BigInt(id))}` : undefined;
 }
 
-export function isTlonDmParent(root: string, peer: string, ownShip: string) {
-  return root.startsWith(peer + "/") || root.startsWith(ownShip + "/");
+export function isTlonDmPost(id: string, peer: string, ownShip: string) {
+  return id.startsWith(peer + "/") || id.startsWith(ownShip + "/");
 }
 
 export function resolveTlonReplyTransport(params: {
@@ -144,22 +147,26 @@ export function resolveTlonReplyTransport(params: {
   if (threadId == null) {
     return null;
   }
-  const quote = normalizeTlonPostId(replyToId);
+  const normalize = (value: unknown) =>
+    normalizeTlonPostId(value) ?? normalizeTlonChatPostId(value);
+  const quote = normalize(replyToId);
   const current =
     params.replyToCurrent ||
     replyToId === currentMessageId ||
-    (quote !== undefined && quote === normalizeTlonPostId(currentMessageId));
+    (quote !== undefined && quote === normalize(currentMessageId));
   const selected = params.replyToIsExplicit && !current && replyToId != null ? replyToId : threadId;
-  const root = normalizeTlonPostId(selected) ?? selected;
+  const root = normalize(selected) ?? selected;
   return { threadId: root, replyToId: String(root) };
 }
 
-export function resolveTlonThreadRoot(target: TlonTarget,
+export function resolveTlonThreadRoot(
+  target: TlonTarget,
   threadId?: unknown,
   replyTo?: unknown,
+  ownShip?: string,
 ) {
   // Ordinary group sends can carry a different inherited thread alongside the explicit quote.
-  const input = target.kind === "group" ? replyTo ?? threadId : threadId ?? replyTo;
+  const input = target.kind === "group" ? (replyTo ?? threadId) : (threadId ?? replyTo);
   if (input == null) {
     return undefined;
   }
@@ -167,6 +174,13 @@ export function resolveTlonThreadRoot(target: TlonTarget,
     const root = normalizeTlonChatPostId(input);
     if (!root || (replyTo != null && root !== normalizeTlonChatPostId(replyTo))) {
       throw new Error("Use one Tlon root post ID in the form ~author/1.234 for DMs and clubs.");
+    }
+    if (
+      target.kind === "dm" &&
+      ownShip !== undefined &&
+      !isTlonDmPost(root, target.ship, ownShip)
+    ) {
+      throw new Error("The Tlon root author must be a participant in the selected DM.");
     }
     return root;
   }

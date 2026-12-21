@@ -12,9 +12,14 @@ import {
   readStringField as readString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { getTlonRuntime } from "../runtime.js";
-import { normalizeTlonChatPostId, normalizeTlonPostId } from "../targets.js";
+import {
+  isTlonDmPost,
+  normalizeTlonChatPostId,
+  normalizeTlonPostId,
+  TLON_CLUB_ID_RE,
+} from "../targets.js";
 import { UrbitAuthError, UrbitHttpError } from "../urbit/errors.js";
-import { matchesTlonReplyParent } from "./utils.js";
+import { matchesTlonReplyParent, readTlonShip } from "./utils.js";
 
 const TLON_INGRESS_PAYLOAD_VERSION = 1;
 
@@ -86,7 +91,7 @@ export function decodeTlonChannelsEvent(event: unknown) {
   return { nest, messageId, content, parentId };
 }
 
-export function decodeTlonChatEvent(event: unknown) {
+export function decodeTlonChatEvent(event: unknown, botShipName: string) {
   const envelope = asRecord(event);
   const response = asRecord(envelope?.response);
   const reply = asRecord(response?.reply);
@@ -96,11 +101,24 @@ export function decodeTlonChatEvent(event: unknown) {
   }
   if (reply) {
     const parentId = normalizeTlonChatPostId(id);
-    const messageId = normalizeTlonChatPostId(readString(reply, "id") ?? "");
+    const messageId = normalizeTlonChatPostId(reply.id);
     const essay = asRecord(asRecord(asRecord(reply.delta)?.add)?.memo);
-    return parentId && messageId && essay
-      ? { messageId, whom: envelope.whom, essay, parentId }
-      : null;
+    const author = readTlonShip(essay?.author);
+    if (!parentId || !messageId || !essay || !author || !messageId.startsWith(author + "/")) {
+      return null;
+    }
+    const peer = readTlonShip(envelope.whom);
+    if (peer) {
+      if (
+        !isTlonDmPost(parentId, peer, botShipName) ||
+        !isTlonDmPost(messageId, peer, botShipName)
+      ) {
+        return null;
+      }
+    } else if (typeof envelope.whom !== "string" || !TLON_CLUB_ID_RE.test(envelope.whom)) {
+      return null;
+    }
+    return { messageId, whom: envelope.whom, essay, parentId };
   }
   const essay = asRecord(asRecord(response?.add)?.essay);
   return essay ? { messageId: id, whom: envelope.whom, essay, parentId: undefined } : null;
@@ -161,6 +179,7 @@ function resolveTlonIngressNonRetryableFailure(error: unknown) {
 
 export function createTlonIngressMonitor(options: {
   accountId: string;
+  botShipName: string;
   dispatch: TlonIngressDispatch;
   runtime: Pick<RuntimeEnv, "error" | "log">;
   abortSignal?: AbortSignal;
@@ -177,7 +196,7 @@ export function createTlonIngressMonitor(options: {
         const nest = nonEmptyString(message?.nest);
         return eventId && nest ? { eventId, laneKey: `group:${nest}` } : null;
       }
-      const message = decodeTlonChatEvent(event);
+      const message = decodeTlonChatEvent(event, options.botShipName);
       const eventId = nonEmptyString(message?.messageId);
       if (!message || !eventId) {
         return null;

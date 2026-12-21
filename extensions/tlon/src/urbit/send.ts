@@ -3,7 +3,7 @@ import {
   createMessageReceiptFromOutboundResults,
   type MessageReceiptPartKind,
 } from "openclaw/plugin-sdk/channel-outbound";
-import { normalizeTlonPostId } from "../targets.js";
+import { normalizeTlonPostId, resolveTlonThreadRoot } from "../targets.js";
 import type { UrbitSSEClient } from "./sse-client.js";
 import { markdownToStory, createImageBlock, isImageUrl, type Story } from "./story.js";
 
@@ -65,11 +65,12 @@ async function sendChatWithStory({
   fromShip,
   target,
   story,
-  parentId,
+  parentId: input,
   kind = "unknown",
 }: Omit<SendStoryParams, "toShip"> & {
   target: { kind: "dm"; ship: string } | { kind: "club"; clubId: string };
 }) {
+  const parentId = resolveTlonThreadRoot(target, input, undefined, fromShip);
   const sentAt = Date.now();
   const idUd = scot("ud", da.fromUnix(sentAt));
   const id = `${fromShip}/${idUd}`;

@@ -180,27 +180,49 @@ describe("monitorTlonProvider club (group DM) sender identity", () => {
         inboundRuntimeMock.dispatch.mock.calls[0],
         "chat thread dispatch",
       );
-      expect(dispatch.delivery.durable()).toEqual({
-        to,
-        replyToId: "~zod/1.234",
-        threadId: "~zod/1.234",
-      });
-      sseClientMock.poke.mockClear();
-      await dispatch.delivery.deliver({ text: "reply" }, { kind: "final" });
-      const writ = {
-        id: "~zod/1.234",
-        delta: {
-          reply: { delta: { add: { "reply-essay": { content: [{ inline: ["reply"] }] } } } },
-        },
-      };
-      expect(sseClientMock.poke.mock.calls[0]?.[0]).toMatchObject({
-        app: "chat",
-        mark: whom === CLUB_ID ? "chat-club-action-2" : "chat-dm-action-2",
-        json:
-          whom === CLUB_ID
-            ? { id: CLUB_ID, diff: { delta: { writ } } }
-            : { ship: whom, diff: writ },
-      });
+      const { delivery } = dispatch;
+      const info = { kind: "final" };
+      const prepare = (replyToId?: string) =>
+        delivery.preparePayload(
+          { text: "reply", replyToId, replyToTag: replyToId !== undefined },
+          info,
+        );
+      for (const [replyToId, root] of [
+        [undefined, "~zod/1.234"],
+        ["~bus/5678", "~zod/1.234"],
+        ["~bus/9012", "~bus/9.012"],
+      ] as const) {
+        const payload = await prepare(replyToId);
+        expect(payload.replyToId).toBe(root);
+        expect(await delivery.durable(payload, info)).toEqual({
+          to,
+          replyToId: root,
+          threadId: root,
+        });
+        sseClientMock.poke.mockClear();
+        const result = await delivery.deliver(payload, info);
+        expect(result).toMatchObject({ visibleReplySent: true, replyToId: root });
+        expect(sseClientMock.poke).toHaveBeenCalledOnce();
+        const writ = {
+          id: root,
+          delta: {
+            reply: { delta: { add: { "reply-essay": { content: [{ inline: ["reply"] }] } } } },
+          },
+        };
+        expect(sseClientMock.poke.mock.calls[0]?.[0]).toMatchObject({
+          app: "chat",
+          mark: whom === CLUB_ID ? "chat-club-action-2" : "chat-dm-action-2",
+          json:
+            whom === CLUB_ID
+              ? { id: CLUB_ID, diff: { delta: { writ } } }
+              : { ship: whom, diff: writ },
+        });
+      }
+      if (whom === "~bus") {
+        sseClientMock.poke.mockClear();
+        expect(() => prepare("~nec/1234")).toThrow(/participant/);
+        expect(sseClientMock.poke).not.toHaveBeenCalled();
+      }
     });
   });
 

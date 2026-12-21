@@ -25,7 +25,7 @@ import { getTlonRuntime } from "../runtime.js";
 import { createSettingsManager, type PendingApproval, putTlonSetting } from "../settings.js";
 import {
   TLON_CLUB_ID_RE,
-  isTlonDmParent,
+  isTlonDmPost,
   normalizeShip,
   normalizeTlonChatPostId,
   normalizeTlonPostId,
@@ -290,7 +290,7 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
         : undefined;
     if (
       message.isThreadReply &&
-      (!parentId || (!channelNest && !clubId && !isTlonDmParent(parentId, senderShip, botShipName)))
+      (!parentId || (!channelNest && !clubId && !isTlonDmPost(parentId, senderShip, botShipName)))
     ) {
       runtime.log?.("[tlon] Skipping a thread reply with no valid parent post.");
       return;
@@ -516,20 +516,25 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
     const humanDelay = resolveHumanDelayConfig(cfg, route.agentId);
 
     const prepareReplyPayload = (input: ReplyPayload): ReplyPayload => {
-      const transport = channelNest
-        ? resolveTlonReplyTransport({
-            threadId: parentId,
-            currentMessageId: messageId,
-            replyToId: input.replyToId,
-            replyToIsExplicit: hasExplicitReplyTarget(input),
-            replyToCurrent: input.replyToCurrent,
-          })
-        : undefined;
+      const transport = resolveTlonReplyTransport({
+        threadId: parentId,
+        currentMessageId: messageId,
+        replyToId: input.replyToId,
+        replyToIsExplicit: hasExplicitReplyTarget(input),
+        replyToCurrent: input.replyToCurrent,
+      });
       const selected = transport?.replyToId ?? input.replyToId;
       const replyToId =
         channelNest && groupTarget
           ? resolveTlonThreadRoot({ kind: "group", nest: channelNest, ...groupTarget }, selected)
-          : selected;
+          : channelNest
+            ? selected
+            : resolveTlonThreadRoot(
+                clubId !== undefined ? { kind: "club", clubId } : { kind: "dm", ship: senderShip },
+                selected,
+                undefined,
+                botShipName,
+              );
       const payload = replyToId === input.replyToId ? input : { ...input, replyToId };
       const replyText = payload.text;
       if (!replyText || !settingsState.effectiveShowModelSig) {
@@ -571,7 +576,7 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
         preparePayload: prepareReplyPayload,
         durable: conversationId
           ? (payload) => {
-              const root = channelNest ? (payload.replyToId ?? parentId) : undefined;
+              const root = payload.replyToId ?? parentId;
               return { to: conversationId, replyToId: root, threadId: root };
             }
           : false,
@@ -593,24 +598,17 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
             return { visibleReplySent: true, replyToId: sent.receipt.threadId };
           }
 
-          if (clubId !== undefined) {
-            await sendClubMessage({
-              api,
-              fromShip: botShipName,
-              clubId,
-              text: replyText,
-              parentId,
-            });
-          } else {
-            await sendDm({
-              api,
-              fromShip: botShipName,
-              toShip: senderShip,
-              text: replyText,
-              parentId,
-            });
-          }
-          return { visibleReplySent: true, replyToId: parentId };
+          const message = {
+            api,
+            fromShip: botShipName,
+            text: replyText,
+            parentId: payload.replyToId ?? parentId,
+          };
+          const sent =
+            clubId !== undefined
+              ? await sendClubMessage({ ...message, clubId })
+              : await sendDm({ ...message, toShip: senderShip });
+          return { visibleReplySent: true, replyToId: sent.receipt.threadId };
         },
         onDelivered: (payload, _info, result) => {
           if (result?.visibleReplySent) {
@@ -838,7 +836,7 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
         }
         return;
       }
-      const message = decodeTlonChatEvent(event);
+      const message = decodeTlonChatEvent(event, botShipName);
       if (!message) {
         return;
       }
@@ -860,10 +858,6 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
         return;
       }
 
-      if (parentId && partnerShip && !isTlonDmParent(parentId, partnerShip, botShipName)) {
-        runtime.log?.("[tlon] Dropped chat reply with a root outside this DM.");
-        return;
-      }
       if (authorShip && partnerShip && authorShip !== partnerShip) {
         runtime.log?.(
           `[tlon] DM ship mismatch (author=${authorShip}, partner=${partnerShip}) - routing to partner`,
@@ -962,6 +956,7 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
 
   const firehoses = { channels: handleChannelsFirehose, chat: handleChatFirehose };
   const ingress = createTlonIngressMonitor({
+    botShipName,
     accountId: account.accountId,
     runtime,
     abortSignal: opts.abortSignal,

@@ -172,7 +172,12 @@ export const tlonPlugin = createChatChannelPlugin<
             const peer = parseTlonTarget(target);
             const root = peer && resolveTlonThreadRoot(peer, threadId, replyTo);
             // The thread command takes two explicit spellings of one root.
-            if (peer?.kind === "group" && threadId != null && replyTo != null && root !== normalizeTlonPostId(threadId)) {
+            if (
+              peer?.kind === "group" &&
+              threadId != null &&
+              replyTo != null &&
+              root !== normalizeTlonPostId(threadId)
+            ) {
               throw new Error("Use one numeric Tlon root post ID for --thread-id and --reply-to.");
             }
             if (!peer || !root) {

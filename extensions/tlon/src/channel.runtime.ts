@@ -8,7 +8,6 @@ import { runChannelProbe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { monitorTlonProvider } from "./monitor/index.js";
 import {
   formatTargetHint,
-  isTlonDmParent,
   normalizeShip,
   parseTlonTarget,
   resolveTlonThreadRoot,
@@ -58,12 +57,9 @@ async function sendTlonOutbound(params: ChannelOutboundContext, kind: "text" | "
   if (!parsed) {
     throw new Error(`Invalid Tlon target. Use ${formatTargetHint()}`);
   }
-  const root = resolveTlonThreadRoot(parsed, threadId, replyToId);
   const account = resolvedAccount as ConfiguredTlonAccount;
   const fromShip = normalizeShip(account.ship);
-  if (root && parsed.kind === "dm" && !isTlonDmParent(root, parsed.ship, fromShip)) {
-    throw new Error("The Tlon root author must be a participant in the selected DM.");
-  }
+  const root = resolveTlonThreadRoot(parsed, threadId, replyToId, fromShip);
 
   let uploadedUrl: string | undefined;
   if (kind === "media") {

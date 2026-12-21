@@ -3,6 +3,8 @@ import * as http from "node:http";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { tlonPlugin } from "./channel.js";
+import { normalizeTlonChatPostId } from "./targets.js";
+import { sendDm, sendClubMessage } from "./urbit/send.js";
 
 const TEXT_LIMIT = 10_000;
 const textSender = tlonPlugin.message?.send?.text;
@@ -284,6 +286,33 @@ describe("tlon outbound loopback", () => {
       textSender!({ cfg: loopbackConfig(port), ...target, text: "Invalid" }),
     ).rejects.toThrow(/Tlon/);
     expect(requests).not.toHaveBeenCalled();
+  });
+
+  it("checks chat parent IDs on direct Tlon writes before a poke", async () => {
+    const poke = vi.fn().mockResolvedValue(undefined);
+    const params = { api: { poke }, fromShip: "~zod", text: "hello" };
+    for (const parentId of ["", "~nec/0", "~bus/1.234"]) {
+      await expect(sendDm({ ...params, toShip: "~nec", parentId })).rejects.toThrow(/Tlon/);
+    }
+    await expect(
+      sendClubMessage({ ...params, clubId: "0v1.abcde", parentId: "1234" }),
+    ).rejects.toThrow(/Tlon/);
+    expect(poke).not.toHaveBeenCalled();
+    const sent = await sendDm({ ...params, toShip: "~nec", parentId: "~nec/1234" });
+    expect(poke).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        mark: "chat-dm-action-2",
+        json: expect.objectContaining({
+          ship: "~nec",
+          diff: expect.objectContaining({ id: "~nec/1.234" }),
+        }),
+      }),
+    );
+    expect(sent.receipt).toMatchObject({ threadId: "~nec/1.234", replyToId: "~nec/1.234" });
+  });
+
+  it("requires a scalar Tlon chat identity", () => {
+    expect(normalizeTlonChatPostId(["~nec/1234"])).toBeUndefined();
   });
 
   it("delivers each chunked unit as a bounded independent poke the urbit transport accepts", async () => {

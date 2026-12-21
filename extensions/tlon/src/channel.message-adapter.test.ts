@@ -98,6 +98,25 @@ it("uses the same numeric group post in the command and session route", async ()
   }
 });
 
+it.each(["~bus", "club:0v1.abcde"])("selects a routed Tlon chat root for %s", (to) => {
+  const route = expectDefined(tlonPlugin.threading?.resolveReplyTransport, "Tlon reply transport");
+  const ctx = {
+    cfg,
+    to,
+    threadId: "~zod/1234",
+    currentMessageId: "~bus/5.678",
+    replyToIsExplicit: true,
+  };
+  expect(route({ ...ctx, replyToId: "~bus/5678" })).toEqual({
+    threadId: "~zod/1.234",
+    replyToId: "~zod/1.234",
+  });
+  expect(route({ ...ctx, replyToId: "~bus/9012" })).toEqual({
+    threadId: "~bus/9.012",
+    replyToId: "~bus/9.012",
+  });
+});
+
 it.each([
   ["tlon:dm/nec", "~nec"],
   ["club:0v1.abcde", "club:0v1.abcde"],
