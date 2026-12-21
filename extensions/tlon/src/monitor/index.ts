@@ -480,8 +480,6 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
     const humanDelay = resolveHumanDelayConfig(cfg, route.agentId);
 
     const prepareReplyPayload = (input: ReplyPayload): ReplyPayload => {
-      // The queue also persists the payload's replyToId. Select one root before
-      // that copy and the durable destination can disagree on replay.
       const transport =
         channelNest &&
         resolveTlonReplyTransport({
@@ -690,7 +688,7 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
           runtime,
         });
 
-      if (mentionDecision.shouldSkip) {
+      if (mentionDecision.shouldSkip || (isThreadReply && !parentId)) {
         return;
       }
 

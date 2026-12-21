@@ -8,7 +8,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
 import { readStringField } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { TlonSettingsStore } from "../settings.js";
-import { normalizeShip } from "../targets.js";
+import { normalizeShip, normalizeTlonPostId } from "../targets.js";
 import type { TlonResolvedAccount } from "../types.js";
 import { resolveChannelAuthorization } from "./authorization.js";
 import { fetchThreadRootAuthor } from "./history.js";
@@ -31,10 +31,12 @@ export async function prepareTlonGroupAdmission(params: {
   runtime: RuntimeEnv;
 }) {
   const { cfg, account, channelNest, botShipName, runtime } = params;
-  const parentId =
-    readStringField(params.messageSeal, "parent-id") ??
-    readStringField(params.messageSeal, "parent") ??
-    null;
+  const parentId = params.isThreadReply
+    ? normalizeTlonPostId(
+        readStringField(params.messageSeal, "parent-id") ??
+          readStringField(params.messageSeal, "parent"),
+      )
+    : undefined;
   const mentionText = extractMessageText(params.messageContent, true);
   const mentioned = isBotMentioned(mentionText, botShipName, params.botNickname ?? undefined);
   const configuredThreadMention =

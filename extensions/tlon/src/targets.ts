@@ -113,14 +113,13 @@ export function normalizeTlonPostId(input: unknown): string | undefined {
     return undefined;
   }
   const raw = String(input).trim();
-  if (!/^(?:[1-9]\d{0,38}|[1-9]\d{0,2}(?:\.\d{3}){1,12})$/u.test(raw)) {
+  const postId = raw.includes(".") ? raw : raw.replace(/^0+/u, "");
+  if (!/^(?:[1-9]\d{0,38}|[1-9]\d{0,2}(?:\.\d{3}){1,12})$/u.test(postId)) {
     return undefined;
   }
-  return raw.replaceAll(".", "");
+  return postId.replaceAll(".", "");
 }
 
-// Only the routed reply has an inherited root. CLI and tool IDs are both
-// explicit and must still agree in resolveTlonThreadRoot.
 export function resolveTlonReplyTransport(params: {
   threadId?: string | number | null;
   currentMessageId?: string;

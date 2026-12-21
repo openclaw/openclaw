@@ -114,8 +114,14 @@ describe("monitorTlonProvider bot-owned thread mention policy", () => {
       inboundRuntimeMock.dispatch.mockClear();
       await receive("1234", "5679", "original without a mention");
       expect(inboundRuntimeMock.dispatch).not.toHaveBeenCalled();
-      await receive("2345", "5680", "follow up without a mention");
+      await receive("2.345", "5680", "follow up without a mention");
       expect(inboundRuntimeMock.dispatch).toHaveBeenCalledOnce();
+      inboundRuntimeMock.dispatch.mockClear();
+      await receive("2345", "5681", "another follow up without a mention");
+      expect(inboundRuntimeMock.dispatch).toHaveBeenCalledOnce();
+      inboundRuntimeMock.dispatch.mockClear();
+      await receive("1.23", "5682", "~zod malformed root");
+      expect(inboundRuntimeMock.dispatch).not.toHaveBeenCalled();
     });
   });
 

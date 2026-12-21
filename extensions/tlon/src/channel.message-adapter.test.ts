@@ -28,6 +28,17 @@ it("routes explicit Tlon replies independently of the inherited post", () => {
   expect(route({ cfg, to: "~nec", replyToId: "2345", replyToIsExplicit: true })).toBeNull();
 });
 
+it("preserves decimal Tlon reply IDs with leading zeros", () => {
+  const select = expectDefined(tlonPlugin.threading?.deliveryThreadIds?.send, "Tlon send root");
+  const to = "chat/~nec/general";
+  expect(select({ to, replyTo: "001234" })).toBe("1234");
+  expect(select({ to, threadId: "1.234", replyTo: "001234" })).toBe("1234");
+  for (const replyTo of ["000", "01.234", "001.23", "0".repeat(3) + "1".repeat(40)]) {
+    expect(() => select({ to, replyTo })).toThrow(/numeric/);
+  }
+  expect(() => select({ to, threadId: "1.234", replyTo: "001235" })).toThrow(/one numeric/);
+});
+
 it("selects a canonical Tlon parent before binding ordinary sends", () => {
   const select = expectDefined(tlonPlugin.threading?.deliveryThreadIds?.send, "Tlon send root");
   const to = "chat/~nec/general";
