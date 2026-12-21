@@ -118,9 +118,10 @@ async function observePluginPages(page: Page) {
     const observer = new MutationObserver(() => {
       if (document.querySelector("openclaw-plugins-page")) {
         observer.disconnect();
-        void (window as Window & { recordPluginPage(path: string): void }).recordPluginPage(
-          location.pathname,
-        );
+        if (!("recordPluginPage" in window) || typeof window.recordPluginPage !== "function") {
+          throw new Error("Missing plugin page observer binding");
+        }
+        void window.recordPluginPage(location.pathname);
       }
     });
     observer.observe(document, { childList: true, subtree: true });
