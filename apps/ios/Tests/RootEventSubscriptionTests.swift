@@ -88,6 +88,59 @@ struct RootEventSubscriptionTests {
         #expect(receivedEvents == expectedEvents)
     }
 
+    @Test(.timeLimit(.minutes(1))) func `desktop commands arrive before the operator branding response`() async throws {
+        let isolation = await GatewayRegistryTestIsolation()
+        defer { isolation.restore() }
+        let state = try TemporaryOpenClawState(instanceID: "early-desktop-\(UUID().uuidString)")
+        defer { state.restore() }
+        let server = try await NativeGatewayWebSocketFixture.start(issuedDeviceTokens: [], tls: true)
+        defer { server.stop() }
+        server.acceptedOperatorScopes = ["operator.read", "operator.write"]
+        server.requestHandler = { role, method, _ in
+            role == "operator" && method == "config.get" ? ["config": [String: String]()] : nil
+        }
+        server.eventsBeforeResponse = { method in
+            guard method == "config.get" else { return [] }
+            return [["type": "event", "event": "ui.command", "payload": [
+                "sessionKey": "agent:main:early", "agentId": "main",
+                "command": ["kind": "panel", "panel": "desktop", "open": true, "environmentId": "early-screen"],
+            ]]]
+        }
+        let stableID = "manual|127.0.0.1|\(server.port)"
+        let previousFocus = GatewaySettingsStore.loadGatewayFocusedChatSessionKey(stableID: stableID)
+        defer { GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: stableID, sessionKey: previousFocus) }
+        try await withUserDefaults(["gateway.autoconnect": false]) {
+            let model = NodeAppModel()
+            await model.prepareClientDatabases()
+            model.applyGatewayConnectConfig(GatewayConnectConfig(
+                url: server.url(), stableID: stableID,
+                tls: GatewayTLSParams(
+                    required: true,
+                    expectedFingerprint: server.fingerprint,
+                    allowTOFU: false,
+                    storeKey: nil),
+                token: "early-desktop-test", bootstrapToken: nil, password: nil,
+                nodeOptions: GatewayConnectOptions(
+                    role: "node", scopes: [], caps: [], commands: [], permissions: [:], clientId: "openclaw-ios",
+                    clientMode: "node", clientDisplayName: "Phone", includeDeviceIdentity: false,
+                    allowStoredDeviceAuth: false, deviceAuthGatewayID: stableID)))
+            do {
+                model.focusChatSession("agent:main:early")
+                model.chatPresentation.sync(appModel: model)
+                let chat = try #require(model.chatPresentation.viewModel)
+                defer { chat.detachTransport() }
+                try await TestWait.observed("early desktop command") { model.pendingDesktopCommand != nil }
+                #expect(model.pendingDesktopCommand?.sourceID == "early-screen")
+            } catch {
+                model.disconnectGateway()
+                await model.waitForGatewaySessionResetIfNeeded()
+                throw error
+            }
+            model.disconnectGateway()
+            await model.waitForGatewaySessionResetIfNeeded()
+        }
+    }
+
     @Test func `preference changes only read affected state`() async throws {
         let model = NodeAppModel()
         let gatewayID = "manual|preferences-test.invalid|80"
