@@ -264,16 +264,19 @@ export function collectRecoveryInventory(params: {
     target.databaseIdentity
       ? `${target.sqlitePath}\0${target.databaseIdentity.dev}:${target.databaseIdentity.ino}`
       : undefined;
-  const startupBackupCompletedAt = (ref: RecoveryArtifactReference) => {
+  // An older original whose release was interrupted still records its pending disposal, and
+  // must stay releasable so the next run finishes it; only a retained original can be the newest.
+  const startupBackupCompletedAt = (ref: RecoveryArtifactReference, resumable = false) => {
     const completedAt = Date.parse(ref.run.manifest.completedAt ?? "");
     const live = statMigrationPath(ref.target.sqlitePath, { bigint: true });
+    const disposal = ref.move.artifact?.disposal.state;
     return ref.trusted &&
       ref.run.manifest.updateRunId === undefined &&
       Number.isFinite(completedAt) &&
       ref.target.validationBeforeArchive === "passed" &&
       ref.target.issues.every((issue) => isSessionSqliteMigrationWarning(issue)) &&
       ref.move.artifact?.classification === "repair-original" &&
-      ref.move.artifact.disposal.state === "retained" &&
+      (disposal === "retained" || (resumable && disposal === "pending-disposal")) &&
       live?.isFile() === true &&
       String(live.dev) === ref.target.databaseIdentity?.dev &&
       String(live.ino) === ref.target.databaseIdentity?.ino
@@ -306,19 +309,28 @@ export function collectRecoveryInventory(params: {
         continue;
       }
       if ((newestStartupBackups.get(key)?.completedAt ?? -Infinity) < completedAt) {
+        let verified: boolean | undefined;
         newestStartupBackups.set(key, {
           completedAt,
-          // Releasing an older image re-proves the newer one's content first. Bounded
-          // status scans never hash a backup, so eligibility stays unproven there.
+          // Releasing an older image re-proves the newer one's content first. Each proof reads
+          // the whole image, so it runs once per inventory however many older images it
+          // supersedes, and every new inventory proves it afresh. Bounded status scans never
+          // hash a backup, so eligibility stays unproven there.
           verify: () => {
             if (params.scan) {
               return false;
             }
-            try {
-              return sameMigrationArtifact(readMigrationArtifactIdentity(archivePath), identity);
-            } catch {
-              return false;
+            if (verified === undefined) {
+              try {
+                verified = sameMigrationArtifact(
+                  readMigrationArtifactIdentity(archivePath),
+                  identity,
+                );
+              } catch {
+                verified = false;
+              }
             }
+            return verified;
           },
         });
       }
@@ -327,7 +339,7 @@ export function collectRecoveryInventory(params: {
   const supersededByNewerStartupBackup = (refs: RecoveryArtifactReference[]) =>
     refs.every((ref) => {
       const key = startupBackupKey(ref.target);
-      const completedAt = startupBackupCompletedAt(ref);
+      const completedAt = startupBackupCompletedAt(ref, true);
       const newest = key === undefined ? undefined : newestStartupBackups.get(key);
       return completedAt !== undefined && newest !== undefined && newest.completedAt > completedAt;
     }) && refs.every((ref) => newestStartupBackups.get(startupBackupKey(ref.target)!)!.verify());

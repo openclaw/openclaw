@@ -22,12 +22,30 @@ import { inspectSessionSqliteRecovery } from "./doctor-session-sqlite-recovery-i
 import { retireSessionSqliteRecovery } from "./doctor-session-sqlite-retirement.js";
 import { withDoctorSqliteMaintenanceLock } from "./doctor-sqlite-maintenance-lock.js";
 
+// Counts every full-content hash of a migration artifact, so a test can tell one verification
+// of a backup from one verification per older backup it supersedes.
+const hashedArtifacts = vi.hoisted(() => [] as string[]);
+vi.mock("../infra/session-sqlite-migration-artifact.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../infra/session-sqlite-migration-artifact.js")>();
+  return {
+    ...actual,
+    readMigrationArtifactIdentity: (
+      ...args: Parameters<typeof actual.readMigrationArtifactIdentity>
+    ) => {
+      hashedArtifacts.push(args[0]);
+      return actual.readMigrationArtifactIdentity(...args);
+    },
+  };
+});
+
 // Installs that move between releases without `openclaw update` (a container image swap,
 // for one) still run Doctor's startup migration, which keeps a full image of each database
 // it migrates. Those images must not pile up beside the live database forever.
 
 afterEach(() => {
   vi.restoreAllMocks();
+  hashedArtifacts.length = 0;
 });
 
 function withState(run: (state: OpenClawTestState) => Promise<void>) {
@@ -166,5 +184,84 @@ it("keeps an older backup when the newer one no longer matches its recorded cont
     fs.utimesSync(newer, stat.atime, stat.mtime);
     await cleanUp(state);
     expect(fs.existsSync(older)).toBe(true);
+  });
+});
+
+it("verifies the newest backup once per inventory however many older ones it supersedes", async () => {
+  await withState(async (state) => {
+    const now = Date.now();
+    const older = [
+      await startupMigration(state, now - 180_000),
+      await startupMigration(state, now - 120_000),
+      await startupMigration(state, now - 60_000),
+    ];
+    const newer = await startupMigration(state, now);
+    hashedArtifacts.length = 0;
+    const preview = await inspectSessionSqliteRecovery({ cfg: {}, env: state.env });
+    for (const file of older) {
+      expect(preview.artifacts.find((item) => item.path === file)).toMatchObject({
+        outcome: "candidate",
+        reason: "superseded-by-newer-verified-backup",
+      });
+    }
+    // A multi-gigabyte successor is read in full on every verification.
+    expect(hashedArtifacts.filter((file) => file === newer)).toHaveLength(1);
+  });
+});
+
+it("finishes releasing an older backup after its disposal was interrupted", async () => {
+  await withState(async (state) => {
+    const now = Date.now();
+    const older = await startupMigration(state, now - 60_000);
+    const newer = await startupMigration(state, now);
+    await closeOpenClawAgentDatabasesAsync(state.stateDir);
+    await closeOpenClawStateDatabaseAsync();
+    // Retirement records the pending disposal before it claims the file; stop right there.
+    const interrupted = await retireSessionSqliteRecovery({
+      env: state.env,
+      preview: await inspectSessionSqliteRecovery({ cfg: {}, env: state.env }),
+      readConfig: async () => ({}),
+      confirm: async () => true,
+      onProgress: (progress) => {
+        if (progress.phase === "claiming") {
+          throw new Error("interrupted");
+        }
+      },
+    });
+    expect(interrupted.artifacts.find((item) => item.path === older)).toMatchObject({
+      outcome: "failed",
+      detail: expect.stringContaining("interrupted"),
+    });
+    expect(fs.existsSync(older)).toBe(true);
+    const states = listSessionSqliteMigrationManifestPaths(state.env).flatMap((manifestPath) =>
+      readSessionSqliteMigrationManifest(manifestPath)!.targets.flatMap((target) =>
+        target.completedMoves
+          .filter((move) => move.archivePath === older)
+          .map((move) => move.artifact?.disposal.state),
+      ),
+    );
+    expect(states).toEqual(["pending-disposal"]);
+    const preview = await inspectSessionSqliteRecovery({ cfg: {}, env: state.env });
+    expect(preview.artifacts.find((item) => item.path === older)).toMatchObject({
+      outcome: "candidate",
+      reason: "superseded-by-newer-verified-backup",
+    });
+    const released = await withDoctorSqliteMaintenanceLock({
+      env: state.env,
+      operation: "fixture release",
+      run: (authority) =>
+        releaseSupersededDoctorMigrationBackups({
+          cfg: {},
+          env: state.env,
+          authority,
+          log: () => {},
+        }),
+    });
+    expect(released).toBe(1);
+    expect(fs.existsSync(older)).toBe(false);
+    expect(fs.existsSync(newer)).toBe(true);
+    expect(
+      fs.readdirSync(path.dirname(older)).filter((name) => name.startsWith(".cleanup-")),
+    ).toEqual([]);
   });
 });
