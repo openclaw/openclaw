@@ -43,7 +43,7 @@ export async function archiveUnusedWorkshopSkills(
     modelId: model.model,
     agentId,
   });
-  if (agentRuntime !== "openclaw") {
+  if (agentRuntime !== "openclaw" && agentRuntime !== "codex") {
     return [];
   }
   const skills = await listWorkshopSkills(config, agentId);

@@ -293,7 +293,7 @@ it.each([
         model: "anthropic/claude-test",
         models: {
           "anthropic/*": {
-            agentRuntime: { id: reason === "native-runtime" ? "codex" : "openclaw" },
+            agentRuntime: { id: reason === "native-runtime" ? "claude-cli" : "openclaw" },
           },
         },
         ...(reason === "sandboxed" ? { sandbox: { mode: "all" as const } } : {}),

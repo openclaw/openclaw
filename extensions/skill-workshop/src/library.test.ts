@@ -716,12 +716,25 @@ describe("archiveUnusedWorkshopSkills", () => {
     expect(changes.map(({ skillName }) => skillName)).toEqual([liveSkillName]);
   });
 
+  it("archives old unused skills and preserves used ones on the Codex runtime", async () => {
+    const createdAtMs = Date.now();
+    await createNamed("stale");
+    await createNamed("used");
+    usage.set(canonicalizePath(skillPath("used", "SKILL.md")), {
+      useCount: 1,
+      lastUsedAtMs: createdAtMs + 20 * DAY_MS,
+    });
+    const archived = await archiveUnused(agentConfig("codex"), createdAtMs + 31 * DAY_MS);
+    expect(archived.map((change) => change.skillName)).toEqual(["stale"]);
+    expect(await liveNames()).toEqual(["used"]);
+  });
+
   it.each(["runtime", "sandbox", "tracking", "learning"] as const)(
     "fails closed at the %s guard",
     async (guard) => {
       await createNamed("stale");
       const cfg = agentConfig(
-        guard === "runtime" ? "codex" : "openclaw",
+        guard === "runtime" ? "claude-cli" : "openclaw",
         guard === "sandbox" ? "non-main" : undefined,
       );
       if (guard === "tracking") {
