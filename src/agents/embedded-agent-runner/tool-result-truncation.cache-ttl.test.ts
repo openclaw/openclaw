@@ -87,7 +87,7 @@ function settings(config: AgentContextPruningConfig = { mode: "cache-ttl" }) {
 }
 
 type PruningOptions = Partial<
-  Omit<Parameters<typeof pruneExpiredCacheTtlToolResults>[0], "messages" | "settings">
+  Omit<Parameters<typeof pruneExpiredCacheTtlToolResults>[0], "messages">
 >;
 function project(messages: AgentMessage[], options: PruningOptions = {}): AgentMessage[] {
   return pruneExpiredCacheTtlToolResults({
@@ -573,11 +573,17 @@ describe("warm cache-busting tool-result eviction", () => {
         isAnthropicFamily: true,
       }),
     ).toBe(20);
-    // Disabled or unpriced routes return undefined
+    // Disabled, undefined, or unpriced routes return undefined
     expect(
       resolveCacheWriteToReadRatio({
         cost: { input: 2.5, cacheRead: 0.25, cacheWrite: 0 },
         retention: "none",
+      }),
+    ).toBeUndefined();
+    expect(
+      resolveCacheWriteToReadRatio({
+        cost: { input: 2.5, cacheRead: 0.25, cacheWrite: 0 },
+        retention: undefined,
       }),
     ).toBeUndefined();
     expect(
@@ -743,5 +749,28 @@ describe("warm cache-busting tool-result eviction", () => {
       cacheWriteToReadRatio: 10,
     });
     expect(toolText(denied, "old-big")).toBe("x".repeat(60_000));
+  });
+
+  it("protects the last three assistant turns even when a turn issues multiple parallel tool calls", () => {
+    const messages: AgentMessage[] = [
+      user("start"),
+      assistant(),
+      tool({ id: "recent-big", text: "b".repeat(60_000) }),
+      // Only 1 assistant turn after recent-big, issuing 3 parallel tool calls:
+      assistant(),
+      tool({ id: "p1", text: "1".repeat(200) }),
+      tool({ id: "p2", text: "2".repeat(200) }),
+      tool({ id: "p3", text: "3".repeat(200) }),
+    ];
+
+    const onPruned = vi.fn();
+    const pruned = project(messages, {
+      lastCacheTouchAt: NOW - 10_000,
+      now: NOW,
+      cacheWriteToReadRatio: 10,
+      onPruned,
+    });
+    expect(onPruned).not.toHaveBeenCalled();
+    expect(toolText(pruned, "recent-big")).toBe("b".repeat(60_000));
   });
 });

@@ -44,7 +44,6 @@ const AGGREGATE_TOOL_RESULT_CONTEXT_SHARE = 0.5;
 const CACHE_TTL_IMAGE_CHARS = 8_000;
 const CACHE_TTL_IMAGE_MARKER = "[image removed during context pruning]";
 const CACHE_TTL_DEFAULT_PLACEHOLDER = "[Old tool result content cleared]";
-const WARM_EVICTION_KEEP_RECENT_TOOL_RESULTS = 3;
 const WARM_EVICTION_MIN_CANDIDATE_CHARS = 2_000;
 const WARM_EVICTION_MIN_DEAD_CHARS_FLOOR = 32_000;
 const WARM_EVICTION_DEAD_CHARS_PER_RATIO = 4_800;
@@ -56,7 +55,7 @@ export function resolveCacheWriteToReadRatio(params: {
   retention?: "none" | "short" | "long";
   isAnthropicFamily?: boolean;
 }): number | undefined {
-  if (params.retention === "none") {
+  if (params.retention !== "short" && params.retention !== "long") {
     return undefined;
   }
   const input = params.cost?.input ?? 0;
@@ -227,27 +226,16 @@ function selectWarmCacheBustCandidates(params: {
 }): number[] | undefined {
   const { messages, rawMessages, messageChars, settings, projectionState, projectionKeys } = params;
   const firstUserIndex = messages.findIndex((message) => message.role === "user");
-  const lastAssistantIndex = messages.findLastIndex((message) => message.role === "assistant");
-  if (firstUserIndex < 0 || lastAssistantIndex <= firstUserIndex) {
-    return undefined;
-  }
-  const allToolResultIndices: number[] = [];
-  for (let index = firstUserIndex; index < messages.length; index++) {
-    if (messages[index]?.role === "toolResult") {
-      allToolResultIndices.push(index);
-    }
-  }
-  if (allToolResultIndices.length <= WARM_EVICTION_KEEP_RECENT_TOOL_RESULTS) {
-    return undefined;
-  }
-  const protectedTail = new Set(
-    allToolResultIndices.slice(-WARM_EVICTION_KEEP_RECENT_TOOL_RESULTS),
+  const assistantIndices = messages.flatMap((message, index) =>
+    message.role === "assistant" ? [index] : [],
   );
+  const cutoff = assistantIndices.at(-3) ?? -1;
+  const lastAssistantIndex = assistantIndices.at(-1) ?? -1;
+  if (firstUserIndex < 0 || cutoff <= firstUserIndex || lastAssistantIndex < 0) {
+    return undefined;
+  }
   const candidates: Array<{ index: number; deadChars: number; stubChars: number }> = [];
-  for (const index of allToolResultIndices) {
-    if (index >= lastAssistantIndex || protectedTail.has(index)) {
-      continue;
-    }
+  for (let index = firstUserIndex; index < cutoff; index++) {
     const message = messages[index];
     if (
       message?.role !== "toolResult" ||
