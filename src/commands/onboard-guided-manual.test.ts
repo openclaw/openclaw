@@ -59,15 +59,18 @@ describe("guided provider catalog", () => {
             error: "Fixture verification failed after saving sign-in",
           };
         })
-        .mockResolvedValueOnce({
-          ok: true,
-          modelRef: alternateModelRef,
-          lines: ["Connected"],
-          latencyMs: 1,
+        .mockImplementationOnce(async ({ prompter }) => {
+          await prompter?.confirm({ message: "Activate this saved sign-in?" });
+          return { ok: true, modelRef: alternateModelRef, lines: ["Connected"], latencyMs: 1 };
         });
       const refreshSavedCandidates = vi.fn(async () => (profileSaved ? [savedCandidate] : []));
-      const choices = [alreadySaved ? "detected-ai" : "fixture", "detected-ai"];
+      const choices = [alreadySaved ? "detected-ai" : "fixture", "detected-ai", "detected-ai"];
       const prompter = createWizardPrompter();
+      vi.mocked(prompter.confirm).mockResolvedValue(true);
+      vi.mocked(prompter.text).mockImplementationOnce(async ({ navigation }) => {
+        expect(navigation?.canGoBack).toBe(true);
+        throw new WizardNavigationError("back");
+      });
       vi.mocked(prompter.text).mockImplementation(async ({ initialValue, validate, sensitive }) => {
         expect(activate).toHaveBeenCalledTimes(1);
         expect(initialValue).toBe("previously-selected");
@@ -113,7 +116,10 @@ describe("guided provider catalog", () => {
         expect.objectContaining({ kind: savedKind, modelRef: alternateModelRef }),
       );
       expect(activate.mock.calls[1]?.[0].authChoice).toBeUndefined();
-      expect(prompter.text).toHaveBeenCalledOnce();
+      expect(prompter.text).toHaveBeenCalledTimes(2);
+      expect(prompter.confirm).toHaveBeenCalledWith(
+        expect.objectContaining({ navigation: expect.objectContaining({ canGoBack: false }) }),
+      );
     },
   );
   it("offers an install-catalog provider before its manifest is installed", async () => {

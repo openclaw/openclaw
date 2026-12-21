@@ -136,6 +136,23 @@ it("preserves optional client actions inside a navigation scope", async () => {
   expect(openUrl).toHaveBeenCalledWith("https://example.com/link");
 });
 
+it("lets optional text leave a provider step and locks back after a blank answer", async () => {
+  const optionalText = vi.fn<WizardPrompter["text"]>().mockResolvedValue("");
+  optionalText.mockRejectedValueOnce(back);
+  const select = scriptedSelect("done");
+  const base = createWizardPrompter({ optionalText, select });
+  const run = () =>
+    runWizardStepWithBackFromFirstPrompt(base, async (prompter) => {
+      await prompter.optionalText?.({ message: "Account label" });
+      return await pick(prompter, "Next", ["done"]);
+    });
+  await expect(run()).resolves.toEqual({ status: "back" });
+  expect(optionalText.mock.calls[0]?.[0].navigation?.canGoBack).toBe(true);
+  await expect(run()).resolves.toEqual({ status: "completed", value: "done" });
+  expect(selectParamsAt(select, 0).navigation?.canGoBack).toBe(false);
+  expect(base.text).not.toHaveBeenCalled();
+});
+
 it("leaves a step only from its first question", async () => {
   const leaving = scriptedSelect(back);
   await expect(

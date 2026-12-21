@@ -95,31 +95,31 @@ export async function runManualStage(params: {
               workspaceDir: params.workspace,
             })
             .find((entry) => entry.option.value === choice)?.option.modelTarget;
-    let modelRef = candidate?.modelRef;
-    if (candidate && !candidate.modelTarget && savedRetryKinds.has(candidate.kind)) {
-      const ref = parseProviderModelRef(splitTrailingAuthProfile(candidate.modelRef).model);
-      if (ref) {
-        const modelId = await params.prompter.text({
-          message: t("wizard.guided.savedSignInModel", { provider: ref.provider }),
-          initialValue: ref.model,
-          validate: (value) => {
-            if (!value.trim()) {
-              return t("wizard.customProvider.modelIdRequired");
-            }
-            if (splitTrailingAuthProfile(ref.provider + "/" + value.trim()).profile) {
-              return t("wizard.guided.savedSignInModelNoProfile");
-            }
-            return undefined;
-          },
-        });
-        modelRef = ref.provider + "/" + modelId.trim();
-      }
-    }
-    // Back on the provider's first question returns to the provider picker.
+    const ref =
+      candidate && !candidate.modelTarget && savedRetryKinds.has(candidate.kind)
+        ? parseProviderModelRef(splitTrailingAuthProfile(candidate.modelRef).model)
+        : undefined;
     const outcome = await runWizardStepWithBackFromFirstPrompt(
       params.prompter,
-      async (stepPrompter, lockBack) =>
-        await withConsoleSubsystemsSuppressed(() =>
+      async (stepPrompter, lockBack) => {
+        let modelRef = candidate?.modelRef;
+        if (ref) {
+          const modelId = await stepPrompter.text({
+            message: t("wizard.guided.savedSignInModel", { provider: ref.provider }),
+            initialValue: ref.model,
+            validate: (value) => {
+              if (!value.trim()) {
+                return t("wizard.customProvider.modelIdRequired");
+              }
+              if (splitTrailingAuthProfile(ref.provider + "/" + value.trim()).profile) {
+                return t("wizard.guided.savedSignInModelNoProfile");
+              }
+              return undefined;
+            },
+          });
+          modelRef = ref.provider + "/" + modelId.trim();
+        }
+        return await withConsoleSubsystemsSuppressed(() =>
           params.activate({
             kind: candidate?.kind ?? "provider-auth",
             ...(modelTarget ? { modelTarget } : {}),
@@ -130,7 +130,8 @@ export async function runManualStage(params: {
             prompter: stepPrompter,
             beforePersistentEffect: lockBack,
           }),
-        ),
+        );
+      },
     );
     if (outcome.status === "back") {
       continue;
