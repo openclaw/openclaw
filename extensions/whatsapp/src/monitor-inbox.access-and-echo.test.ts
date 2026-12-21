@@ -2,7 +2,7 @@ import { cleanMessage } from "baileys";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { describe, expect, it, vi } from "vitest";
 import { whatsappInboundLog } from "./auto-reply/loggers.js";
-import { isRecentOutboundMessage } from "./inbound/dedupe.js";
+import { isRecentOutboundMessage, resetWebInboundDedupe } from "./inbound/dedupe.js";
 import {
   buildNotifyMessageUpsert,
   getRecordChannelActivityMock,
@@ -15,6 +15,12 @@ import {
   waitForMessageCalls,
   waitForPairingPromptSent,
 } from "./monitor-inbox.test-harness.js";
+
+const notify = vi.hoisted(() => vi.fn());
+vi.mock("openclaw/plugin-sdk/system-event-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/system-event-runtime")>()),
+  enqueueRoutedSystemEvent: notify,
+}));
 
 const nowSeconds = (offsetMs = 0) => Math.floor((Date.now() + offsetMs) / 1000);
 
@@ -99,8 +105,166 @@ async function expectOutboundDmSkipsPairing(params: {
   }
 }
 
+const feedbackJid = "999@s.whatsapp.net";
+
+function inboxReaction(
+  sequence: number,
+  text: string,
+  target = "out-1",
+  remoteJid = feedbackJid,
+  fromMe = false,
+) {
+  const messageTimestamp = nowSeconds();
+  return {
+    key: { id: `r${sequence}`, remoteJid, fromMe },
+    messageTimestamp,
+    message: {
+      reactionMessage: {
+        key: { id: target, remoteJid, fromMe: true },
+        text,
+        senderTimestampMs: messageTimestamp * 1000 + sequence,
+      },
+    },
+  };
+}
+
 describe("web monitor inbox", () => {
   installWebMonitorInboxUnitTestHooks();
+
+  it("routes group feedback per member and rejects blocked and cross-chat reactions", async () => {
+    const group = "12345@g.us";
+    mockLoadConfig.mockReturnValue(
+      createInboxConfig({
+        groupPolicy: "allowlist",
+        groupAllowFrom: ["+999", "+888"],
+        reactionNotifications: "own",
+      }),
+    );
+    const { onMessage, listener, sock } = await openInboxMonitor();
+    try {
+      sock.sendMessage.mockResolvedValueOnce({ key: { id: "group-out" } });
+      await listener.sendMessage(group, "Hello");
+      resetWebInboundDedupe();
+      function react(n: number, user: string, emoji: string, room = group) {
+        const msg = inboxReaction(n, emoji, "group-out", room);
+        return { ...msg, key: { ...msg.key, participant: user + "@s.whatsapp.net" } };
+      }
+      sock.ev.emit("messages.upsert", {
+        type: "notify",
+        messages: [
+          react(1, "999", "👍"),
+          react(2, "888", "👍"),
+          react(3, "999", "❤️"),
+          react(4, "888", ""),
+          react(5, "111", "👎"),
+          react(6, "999", "👎", "56789@g.us"),
+          react(7, "999", "❤️"),
+        ],
+      });
+      await waitForInboundWorkDrained();
+      expect(notify.mock.calls.map(([text]) => text)).toEqual([
+        expect.stringMatching(/added.*👍.*group-out/),
+        expect.stringMatching(/added.*👍.*group-out/),
+        expect.stringMatching(/changed.*❤️.*group-out/),
+        expect.stringMatching(/removed.*👍.*group-out/),
+      ]);
+      const labels = notify.mock.calls.map(([text]) => {
+        expect(text).not.toMatch(/\+(999|888)|@s\.whatsapp\.net/);
+        return String(text).split(" by member ")[1];
+      });
+      expect(labels[0]).toMatch(/^[a-f0-9]{12}$/);
+      expect(labels[0]).not.toBe(labels[1]);
+      expect(labels).toEqual([labels[0], labels[1], labels[0], labels[1]]);
+      for (const [, route] of notify.mock.calls) {
+        expect(route.sessionKey).toContain("whatsapp:group:" + group);
+      }
+      expect(onMessage).not.toHaveBeenCalled();
+    } finally {
+      await listener.close();
+    }
+  });
+
+  it.each([false, true])(
+    "queues passive DM reaction additions, changes and removals once (cold=%s)",
+    async (cold) => {
+      mockLoadConfig.mockReturnValue(
+        createInboxConfig({ allowFrom: ["+999"], reactionNotifications: "own" }),
+      );
+      const { onMessage, listener, sock } = await openInboxMonitor();
+      try {
+        sock.sendMessage.mockResolvedValueOnce({ key: { id: "out-1" } });
+        await listener.sendMessage(feedbackJid, "Hello");
+        if (cold) {
+          resetWebInboundDedupe();
+        }
+        sock.ev.emit("messages.upsert", { type: "append", messages: [inboxReaction(20, "👎")] });
+        await waitForInboundWorkDrained();
+        expect(notify).not.toHaveBeenCalled();
+        const first = inboxReaction(1, "👍🏻", "out-1", cold ? "123456@lid" : feedbackJid);
+        first.message.reactionMessage.key.remoteJid = "123@s.whatsapp.net";
+        first.message.reactionMessage.key.fromMe = false;
+        cleanMessage(first, "123@s.whatsapp.net", "777@lid");
+        const added = cold ? { ...first, key: { ...first.key, remoteJidAlt: feedbackJid } } : first;
+        sock.ev.emit("messages.upsert", {
+          type: "notify",
+          messages: [
+            added,
+            added,
+            inboxReaction(2, "👍🏻"),
+            inboxReaction(3, "❤️"),
+            inboxReaction(4, ""),
+            inboxReaction(5, ""),
+            inboxReaction(6, "👍", "other"),
+            inboxReaction(7, "not feedback"),
+            inboxReaction(8, "👍", "out-1", "555@s.whatsapp.net"),
+            inboxReaction(9, "👍", "out-1", feedbackJid, true),
+          ],
+        });
+        await waitForInboundWorkDrained();
+        expect(notify.mock.calls.map(([text]) => text)).toEqual([
+          expect.stringMatching(/added.*👍🏻.*out-1/i),
+          expect.stringMatching(/changed.*❤️.*out-1/i),
+          expect.stringMatching(/removed.*❤️.*out-1/i),
+        ]);
+        expect(notify).toHaveBeenCalledWith(
+          expect.any(String),
+          expect.objectContaining({ sessionKey: expect.any(String) }),
+          expect.anything(),
+        );
+        expect(onMessage).not.toHaveBeenCalled();
+        expect(upsertPairingRequestMock).not.toHaveBeenCalled();
+      } finally {
+        await listener.close();
+      }
+    },
+  );
+
+  it.each([
+    { name: "default off", settings: {} },
+    {
+      name: "account opt-out",
+      settings: {
+        reactionNotifications: "own",
+        accounts: { default: { reactionNotifications: "off" } },
+      },
+    },
+  ] as const)("ignores reactions to an already tracked DM with $name", async ({ settings }) => {
+    let cfg = createInboxConfig({ allowFrom: ["+999"], reactionNotifications: "own" });
+    const onMessage = vi.fn();
+    const { listener, sock } = await startInboxMonitor(onMessage, { cfg, loadConfig: () => cfg });
+    try {
+      sock.sendMessage.mockResolvedValueOnce({ key: { id: "out-1" } });
+      await listener.sendMessage(feedbackJid, "Hello");
+      cfg = createInboxConfig({ allowFrom: ["+999"], ...settings });
+      sock.ev.emit("messages.upsert", { type: "notify", messages: [inboxReaction(1, "👍🏻")] });
+      await waitForInboundWorkDrained();
+      expect(notify).not.toHaveBeenCalled();
+      expect(onMessage).not.toHaveBeenCalled();
+      expect(upsertPairingRequestMock).not.toHaveBeenCalled();
+    } finally {
+      await listener.close();
+    }
+  });
 
   it.each([
     { policy: { dmPolicy: "disabled" }, group: false, reason: "dm_policy_disabled" },

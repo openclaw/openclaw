@@ -9,11 +9,15 @@ import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runt
 import { resolveInboundDebounceMs } from "openclaw/plugin-sdk/channel-inbound-debounce";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveConfiguredBindingRoute } from "openclaw/plugin-sdk/conversation-binding-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { getChildLogger } from "openclaw/plugin-sdk/logging-core";
 import { parseStrictFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
+import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
+import { enqueueRoutedSystemEvent } from "openclaw/plugin-sdk/system-event-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { resolveWhatsAppAccount } from "../accounts.js";
 import { maybeResolveWhatsAppApprovalReaction } from "../approval-reactions.js";
 import { logWhatsAppVerbose } from "../auto-reply/loggers.js";
 import { warnWhatsAppGroupNotRegistered } from "../auto-reply/monitor/group-registry-warning.js";
@@ -22,6 +26,9 @@ import { addWhatsAppImagePreviewFields } from "../image-preview.js";
 import { resolveWhatsAppInboundPolicy } from "../inbound-policy.js";
 import { cacheInboundMessageMeta } from "../quoted-message.js";
 import { formatError } from "../session.js";
+import { toWhatsappJid } from "../targets-runtime.js";
+import { resolveWhatsAppAdmissionChannelIngress } from "./admission.js";
+import { updateFeedbackTarget } from "./dedupe.js";
 import {
   createWhatsAppDurableInboundQueue,
   createWhatsAppDurableInboundMessageId,
@@ -280,7 +287,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     if (prepared === null) {
       return "completed";
     }
-    const inbound = prepared ?? (await normalizeInboundMessage(msg));
+    const inbound = prepared ?? (await normalizeInboundMessage(msg, context.upsertType));
     if (!inbound) {
       return "completed";
     }
@@ -293,6 +300,85 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
 
     if (inbound.group && isExcludedByGroupRegistry(inbound)) {
       await maybeMarkNonSelfChatReadReceipt(inbound, deliveryReadReceipt);
+      return "completed";
+    }
+
+    if (inbound.feedback) {
+      if (inbound.access.admission.ingress.admission !== "dispatch") {
+        return "completed";
+      }
+      const cfg = options.loadConfig?.() ?? options.cfg;
+      const accountId = options.accountId;
+      const account = resolveWhatsAppAccount({ cfg, accountId });
+      if (!account.enabled || account.reactionNotifications !== "own") {
+        return "completed";
+      }
+      const channel = "whatsapp";
+      const peer = inbound.group
+        ? { kind: "group" as const, id: inbound.remoteJid }
+        : { kind: "direct" as const, id: inbound.from };
+      const actor = inbound.group
+        ? (inbound.sender.e164 ?? inbound.sender.lid ?? undefined)
+        : undefined;
+      const { route } = resolveConfiguredBindingRoute({
+        cfg,
+        channel,
+        accountId,
+        conversationId: peer.id,
+        route: resolveAgentRoute({ cfg, channel, accountId, peer }),
+      });
+      const access = await resolveWhatsAppAdmissionChannelIngress(inbound.access.admission, {
+        agentId: route.agentId,
+        sessionKey: route.sessionKey,
+        messageId: inbound.id,
+        inboundEventKind: "room_event",
+      });
+      if (access && access.ingress.admission !== "dispatch") {
+        return "completed";
+      }
+      const { emoji, messageId, senderTimestampMs } = inbound.feedback;
+      const timestampMs =
+        Number.isSafeInteger(senderTimestampMs) && senderTimestampMs > 0
+          ? senderTimestampMs
+          : (inbound.messageTimestampMs ?? context.receivedAt);
+      const targets = inbound.group
+        ? [inbound.remoteJid]
+        : [
+            inbound.remoteJid,
+            toWhatsappJid(inbound.from),
+            ...(await resolveReactionTargetJids(inbound.remoteJid)),
+          ];
+      for (const jid of new Set(targets)) {
+        const change = await updateFeedbackTarget({
+          accountId,
+          remoteJid: jid,
+          actor,
+          messageId,
+          self: socketSession.self.e164 ?? socketSession.self.lid ?? "",
+          emoji,
+          timestampMs,
+        });
+        if (!change) {
+          continue;
+        }
+        const action = !emoji ? "removed" : change.previousEmoji ? "changed" : "added";
+        enqueueRoutedSystemEvent(
+          `WhatsApp ${actor ? "group" : "DM"} reaction ${action}: ${emoji || change.previousEmoji} on sent message ${messageId}${change.memberLabel ? " by member " + change.memberLabel : ""}`,
+          route,
+          {
+            contextKey: [
+              channel,
+              "reaction",
+              accountId,
+              peer.id,
+              messageId,
+              change.memberLabel,
+              inbound.id,
+            ].join(":"),
+          },
+        );
+        break;
+      }
       return "completed";
     }
 
@@ -555,7 +641,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       }
       if (result.kind === "durable" && result.queueResult.kind === "completed") {
         finishPreparation(undefined);
-        const inbound = await normalizeInboundMessage(msg).catch((error: unknown) => {
+        const inbound = await normalizeInboundMessage(msg, upsert.type).catch((error: unknown) => {
           inboundLogger.warn(
             { error: formatError(error) },
             "failed preparing read receipt for completed WhatsApp inbound",
@@ -570,7 +656,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
           finishPreparation(null);
         } else {
           try {
-            finishPreparation(await normalizeInboundMessage(msg), true);
+            finishPreparation(await normalizeInboundMessage(msg, upsert.type), true);
           } catch (error) {
             finishPreparation(undefined);
             inboundLogger.warn(

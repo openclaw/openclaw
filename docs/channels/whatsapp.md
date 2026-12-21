@@ -293,6 +293,14 @@ If the original message is no longer cached, the reply sends unquoted.
 
 ## Reactions and typing
 
+### Incoming reactions
+
+Set `channels.whatsapp.reactionNotifications` to `"own"` to tell the agent when an allowed sender in a DM or group adds, changes, or removes a reaction on a message the gateway sent. The default is `"off"`. You can override it per account.
+
+The agent gets the emoji and target message ID on its next turn in that chat. In groups, a member label distinguishes reactions to the same message without including phone numbers. Feedback does not start a turn or grant approval. Approval prompts use their separate handler. Self-reactions and history sync are excluded.
+
+While enabled, WhatsApp tracks up to 5,000 delivery identifiers across accounts. It stores a hash of each identifier and the latest reaction and timestamp per sender (up to 128 recent senders per group message), not the message text or a history of changes. Removing a reaction clears the emoji. Records survive restarts without a time cutoff. The oldest entries drop out when the store fills up. Messages sent before tracking started or no longer in the store do not qualify.
+
 ### Reaction level
 
 `channels.whatsapp.reactionLevel` (per account: `channels.whatsapp.accounts.<id>.reactionLevel`) controls emoji reactions:

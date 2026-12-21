@@ -74,7 +74,20 @@ const pluginRuntimeMocks = vi.hoisted(() => {
       store = new Map();
       stores.set(options.namespace, store);
     }
+    const observe = (key: string) => ({
+      value: store.get(key)?.value,
+      comparison: JSON.stringify([store.get(key)]),
+    });
     return {
+      observe: async (key: string) => observe(key),
+      compareAndApply: async (key: string, comparison: string, intent: { value: unknown }) => {
+        const current = observe(key);
+        if (comparison !== current.comparison) {
+          return { status: "conflict", current };
+        }
+        store.set(key, { key, value: intent.value, createdAt: Date.now() });
+        return { status: "applied" };
+      },
       register: async (key: string, value: unknown) => {
         store.set(key, { key, value, createdAt: Date.now() });
       },
