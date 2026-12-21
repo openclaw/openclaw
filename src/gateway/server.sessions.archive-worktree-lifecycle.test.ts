@@ -17,6 +17,7 @@ import {
   createEmbeddedRunHandle,
 } from "../agents/embedded-agent-runner/runs.test-support.js";
 import { WORKTREE_MUTATION_LEASE_SCOPE } from "../agents/worktrees/capacity-contract.js";
+import { retiredCheckoutRecordId } from "../agents/worktrees/orphan-paths.js";
 import { updateRegistryWorktree } from "../agents/worktrees/registry.js";
 import { getRegistryWorktree } from "../agents/worktrees/registry.test-support.js";
 import { acquireWorktreeRunLease } from "../agents/worktrees/run-lease.js";
@@ -31,6 +32,7 @@ import {
   patchSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import { recordSessionParticipant } from "../config/sessions/session-accessor.sqlite-participants.native.js";
+import { ignoreMissingPath } from "../infra/errno.js";
 import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../infra/sqlite-worker-owner-probe.test-support.js";
 import { applySessionEntryPatch } from "../plugin-sdk/session-store-runtime.js";
@@ -965,10 +967,20 @@ test.each(["expired", "source-missing"] as const)(
       skipMaintenance: true,
     });
     if (failure === "expired") {
+      // Model completed physical cleanup: GC correctly defers expiry while the
+      // retired checkout remains, which depends on host load and process visibility.
+      const parent = path.dirname(worktree.path);
+      const siblings = (await fs.readdir(parent).catch(ignoreMissingPath)) ?? [];
+      for (const name of siblings) {
+        if (retiredCheckoutRecordId(name) === worktree.id) {
+          await fs.rm(path.join(parent, name), { recursive: true, force: true });
+        }
+      }
       await updateRegistryWorktree(process.env, worktree.id, {
         removedAt: Date.now() - 31 * 24 * 60 * 60 * 1000 - 1,
       });
       await new ManagedWorktreeService().gc();
+      expect(fixture.registry()).toBeUndefined();
     } else if (failure === "source-missing") {
       await fs.rename(workspace, `${workspace}-offline`);
     }

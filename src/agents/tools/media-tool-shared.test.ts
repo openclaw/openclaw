@@ -46,7 +46,7 @@ function normalizeHostPath(value: string): string {
 const workspaceDir = path.join("/tmp", "openclaw-media-workspace");
 function resolveReference(
   input: string,
-  options: Partial<Parameters<typeof resolveMediaToolReferenceAccess>[0]> = {},
+  options: Partial<Parameters<typeof resolveMediaToolReferenceAccess>[0]>,
 ) {
   return resolveMediaToolReferenceAccess({ input, isDataUrl: false, workspaceDir, ...options });
 }

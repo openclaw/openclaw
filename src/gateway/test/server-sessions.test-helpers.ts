@@ -545,7 +545,7 @@ export async function directSessionReq<TPayload = unknown>(
     await initializeSessionReadContext(context);
   }
   await handler({
-    req: {} as never,
+    req: { type: "req", id: "direct", method },
     params,
     respond: (ok, payload, error) => {
       result = {

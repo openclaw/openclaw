@@ -112,7 +112,12 @@ export async function prepareEmbeddedAttemptHistory(
 ) {
   const { attempt, activeContextEngine, isRawModelRun } = input;
   const {
-    agentSession: { activeSession, settingsManager, setActiveSessionSystemPrompt },
+    agentSession: {
+      activeSession,
+      compactionEnabled,
+      settingsManager,
+      setActiveSessionSystemPrompt,
+    },
     boundary: { orphanRepair },
     cacheTrace,
     isOpenAIResponsesApi,
@@ -239,12 +244,12 @@ export async function prepareEmbeddedAttemptHistory(
         const entries = await readSessionEntrySummariesInWorker({
           agentId: sessionAgentId,
           storePath,
-          spawnedBy: sessionEntry.sessionId,
+          spawnedBy: attempt.sessionKey,
           fields: ["spawnedBy", "subagentRole"],
         });
         assertActive();
         const subagents = entries.flatMap(({ entry }) =>
-          entry.spawnedBy === sessionEntry.sessionId
+          entry.spawnedBy === attempt.sessionKey
             ? [{ sessionId: entry.sessionId, role: entry.subagentRole, lastStatus: entry.status }]
             : [],
         );
@@ -308,9 +313,11 @@ export async function prepareEmbeddedAttemptHistory(
 
     // After a model switch (explicit or fallback), a large history becomes a bounded,
     // deterministic view; the transcript is unchanged. Context engines own their assembly.
-    // A prewarm rebuilds the same view under its source session, so it sends the prefix the
-    // session's own turns cached. Other forks, including an idle summary, read the history whole.
-    const cacheReadFork = attempt.sessionForkRequest?.cachePrewarm === true;
+    // A prewarm or an idle summary rebuilds the same view under its source session, so it sends
+    // the prefix the session's own turns and pings cached. Other forks read the history whole.
+    const cacheReadFork =
+      attempt.sessionForkRequest?.cachePrewarm === true ||
+      attempt.sessionForkRequest?.cachedReply === true;
     const viewSessionKey = cacheReadFork ? attempt.sandboxSessionKey : attempt.sessionKey;
     // A copied chat fork's own turns bypass the view, so its prewarm does too.
     const sourceEntry =
@@ -325,7 +332,16 @@ export async function prepareEmbeddedAttemptHistory(
       sourceEntry?.forkSource !== undefined &&
       sourceEntry.forkSource.entryId === undefined &&
       isExplicitChatFork(viewSessionKey, sourceEntry.createdVia, sourceEntry.spawnDepth);
+    const historyGuardRequiresCompaction =
+      !cacheReadFork &&
+      !isSettledTurnFinalization &&
+      compactionEnabled &&
+      attempt.trigger !== "memory" &&
+      !activeContextEngine?.info.ownsCompaction &&
+      sessionManager.getHistoryGuardPressure?.(resolveEmbeddedSessionContextLimits(attempt))
+        ?.shouldCompact;
     const switchViewEligible =
+      !historyGuardRequiresCompaction &&
       !isSettledTurnFinalization &&
       viewSessionKey !== undefined &&
       (cacheReadFork || attempt.sessionPersistence !== "detached") &&

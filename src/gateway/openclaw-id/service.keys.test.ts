@@ -7,6 +7,7 @@ import {
   randomBytes,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { resolveOpenClawIdLinkOrigin } from "./claw-origin.js";
+import { memberAddition } from "./member-addition.test-support.js";
 import { linkedClaw, serviceFor } from "./openclaw-id.test-support.js";
 
 // openclaw-aab: a linked claw's binding names K_gw. Without that key the Gateway keeps
@@ -55,13 +56,7 @@ describe("OpenClaw ID with the bound Gateway key unavailable", () => {
     const member = formatIrohEndpointKey(randomBytes(32));
     const added = await service.submitStatement(
       "local_operator",
-      await claw.sign({
-        op: "add",
-        account_id: "m",
-        role: "viewer",
-        peer_keys: [member],
-        invite_id: null,
-      }),
+      await claw.sign(memberAddition("m", "viewer", [member], null)),
     );
     expect(added).toMatchObject({ ok: true });
     await vi.waitFor(() => expect(claw.authority.current()?.discovery.publish_pending).toBe(true));

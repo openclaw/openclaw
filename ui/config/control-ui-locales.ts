@@ -121,14 +121,9 @@ function parseResolvedLocaleModuleId(id: string): { locale: string; namespace?: 
     : null;
 }
 
-function namespaceSource(
-  partition: ControlUiLocaleCatalogPartition,
-  namespace: string,
-  named = false,
-) {
+function namespaceSource(partition: ControlUiLocaleCatalogPartition, namespace: string) {
   const siblings = namespace === "runtimeErrors" ? controlUiLocaleErrorNamespaces.slice(1) : [];
-  const declaration = named ? `const ${namespace} =` : "default";
-  return `export ${declaration} ${JSON.stringify(partition.namespaces[namespace] ?? {})};\n${siblings
+  return `export default ${JSON.stringify(partition.namespaces[namespace] ?? {})};\n${siblings
     .map((name) => `export const ${name} = ${JSON.stringify(partition.namespaces[name] ?? {})};`)
     .join("\n")}`;
 }
@@ -338,12 +333,14 @@ export function controlUiLocaleModulesPlugin(buildInputs?: Set<string>): Plugin 
               )
               .map((namespace) => {
                 const source = namespaceSource(partition, namespace);
+                const bytes = Buffer.byteLength(source);
                 const ownFile =
                   CONTROL_UI_CHAT_LOCALE_PRELOAD_NAMESPACES.includes(namespace) ||
                   controlUiLocaleErrorNamespaces.includes(namespace) ||
-                  Buffer.byteLength(source) > 3 * 1024;
+                  bytes > 12 * 1024;
                 const keys =
-                  ownFile && !controlUiLocaleErrorNamespaces.includes(namespace)
+                  (ownFile || bytes > 3 * 1024) &&
+                  !controlUiLocaleErrorNamespaces.includes(namespace)
                     ? keyOutline(
                         sourceCatalogResult.catalog,
                         namespace,
@@ -387,61 +384,56 @@ export function controlUiLocaleModulesPlugin(buildInputs?: Set<string>): Plugin 
               }
               return ref;
             };
-            const groups: Array<Array<readonly [string, string]>> = [];
-            let small: Array<readonly [string, string]> = [];
-            let smallBytes = 0;
-            for (const { namespace, source, ownFile, keys } of sources) {
-              if (ownFile) {
-                const name =
-                  namespace === "runtimeErrors"
-                    ? `locale-errors-${request.locale}`
-                    : `locale-namespace-${request.locale}-${namespace}`;
-                const ref = this.emitFile({
-                  type: "asset",
-                  fileName: `assets/${name}-${hash}.js`,
-                  source,
-                });
-                const load = `loadLocaleAsset(import.meta.ROLLUP_FILE_URL_${ref})`;
-                namespaceImports[namespace] = keys
-                  ? `loadLocaleValues(${JSON.stringify(namespace)}, ${load}, loadLocaleAsset(import.meta.ROLLUP_FILE_URL_${emitKeys(namespace)}))`
-                  : load;
+            type Entry = (typeof sources)[number];
+            const groups: Entry[][] = [];
+            const small = { entries: new Array<Entry>(), bytes: 0, limit: 8 * 1024 };
+            const medium = { entries: new Array<Entry>(), bytes: 0, limit: 32 * 1024 };
+            const namedSource = (entry: Entry) =>
+              entry.source.replace(/^export default /, `export const ${entry.namespace} = `);
+            for (const entry of sources) {
+              const bucket = entry.keys ? medium : small;
+              const bytes = Buffer.byteLength(namedSource(entry));
+              if (entry.ownFile || bytes > bucket.limit) {
+                groups.push([entry]);
                 continue;
               }
-              const namedSource = namespaceSource(partition, namespace, true);
-              const bytes = Buffer.byteLength(namedSource);
-              if (smallBytes + bytes > 8 * 1024) {
-                groups.push(small);
-                small = [];
-                smallBytes = 0;
+              if (bucket.bytes + bytes > bucket.limit) {
+                groups.push(bucket.entries);
+                bucket.entries = [];
+                bucket.bytes = 0;
               }
-              small.push([namespace, namedSource]);
-              smallBytes += bytes;
+              bucket.entries.push(entry);
+              bucket.bytes += bytes;
             }
-            if (small.length > 0) {
-              groups.push(small);
+            for (const bucket of [small, medium]) {
+              if (bucket.entries.length) {
+                groups.push(bucket.entries);
+              }
             }
             for (const group of groups) {
-              const namespace = group[0]![0];
+              const { namespace } = group[0]!;
               const grouped = group.length > 1;
-              const source = grouped
-                ? group.map((entry) => entry[1]).join("")
-                : namespaceSource(partition, namespace);
+              const source = grouped ? group.map(namedSource).join("") : group[0]!.source;
               const groupHash = grouped
                 ? createHash("sha256").update(source).digest("base64url").slice(0, 8)
                 : hash;
-              const name = grouped
-                ? `locale-namespace-${request.locale}-group`
-                : `locale-namespace-${request.locale}-${namespace}`;
+              const name =
+                namespace === "runtimeErrors"
+                  ? `locale-errors-${request.locale}`
+                  : `locale-namespace-${request.locale}-${grouped ? "group" : namespace}`;
               const ref = this.emitFile({
                 type: "asset",
                 fileName: `assets/${name}-${groupHash}.js`,
                 source,
               });
-              for (const [member] of group) {
+              for (const { namespace: member, keys } of group) {
                 const load = `loadLocaleAsset(import.meta.ROLLUP_FILE_URL_${ref})`;
-                namespaceImports[member] = grouped
+                const values = grouped
                   ? `${load}.then((catalog) => ({ default: catalog.${member} }))`
                   : load;
+                namespaceImports[member] = keys
+                  ? `loadLocaleValues(${JSON.stringify(member)}, ${values}, loadLocaleAsset(import.meta.ROLLUP_FILE_URL_${emitKeys(member)}))`
+                  : values;
               }
             }
           }

@@ -131,7 +131,6 @@ serveWorkerTasks<GitWorkerReply<GitWorkerResult>, GitWorkerCommand>(
             }
             case "workspace.manifest.tree-input":
             case "workspace.reconcile.patch":
-            case "workspace.reconcile.diff":
             case "workspace.manifest.remote-capture":
               return control.runNativeSection(async () => {
                 const { executeWorkspaceManifestComputation } =
@@ -185,7 +184,7 @@ serveWorkerTasks<GitWorkerReply<GitWorkerResult>, GitWorkerCommand>(
             case "checkout.context":
               return import("../gateway/control-ui-session-prs-git.runtime.js").then(
                 ({ readCheckoutGitContext }) =>
-                  readCheckoutGitContext(command.input.root, command.input.githubHost),
+                  readCheckoutGitContext(command.input, command.checkoutDiscovery),
               );
             case "pull-request.branch-comparison":
               return import("../gateway/control-ui-session-prs-git.runtime.js").then(
@@ -198,16 +197,18 @@ serveWorkerTasks<GitWorkerReply<GitWorkerResult>, GitWorkerCommand>(
               );
             case "checkout.diff":
               return import("../sessions/session-diff.runtime.js").then(({ collectCheckoutDiff }) =>
-                collectCheckoutDiff(command.input),
+                collectCheckoutDiff(command.input, command.checkoutDiscovery),
               );
             case "checkout.baseline":
               return import("../sessions/session-diff.runtime.js").then(
-                ({ collectCheckoutDiffBaseline }) => collectCheckoutDiffBaseline(command.input),
+                ({ collectCheckoutDiffBaseline }) =>
+                  collectCheckoutDiffBaseline(command.input, command.checkoutDiscovery),
               );
           }
           throw new Error("Unsupported Git worker operation");
         },
         command.filesystemRefs,
+        command.workspaceGitBroker,
       );
       return { ok: true, value, revisionUnavailableReason: diffTiming?.revisionUnavailableReason };
     } catch (error) {

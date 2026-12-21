@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { createRuntimeConfigReader, readRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
@@ -11,8 +12,20 @@ import {
   type ActiveRemoteModelCatalog,
   type RemoteCatalogPublicationResult,
 } from "../model-catalog/remote-overlay.js";
+import {
+  listRuntimePluginIdsFromRegistry,
+  registryContainsRuntimePluginIds,
+} from "../plugins/active-runtime-registry.js";
+import { hasConfiguredActivationPath } from "../plugins/gateway-startup-plugin-config.js";
 import { prepareSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.async.js";
-import { customContextProviderIds } from "./prepared-model-runtime.configured.js";
+import {
+  resolveAgentRuntimePluginLoadPlan,
+  resolveAgentRuntimePluginSelections,
+} from "./harness/runtime-plugin-load-plan.js";
+import {
+  collectPreparedModelRuntimeConfiguredRefs,
+  customContextProviderIds,
+} from "./prepared-model-runtime.configured.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 import {
   recordPreparedModelCatalogReplacement,
@@ -31,7 +44,7 @@ import {
 import { notifyPreparedModelRuntimePublication } from "./prepared-model-runtime.publication-events.js";
 import type { PreparedModelRuntimePublicationQueue } from "./prepared-model-runtime.publication-queue.js";
 import {
-  collectPreparedModelRuntimeInventories,
+  collectConfiguredRefreshOwners,
   isPreparedModelRuntimeOwnerInRefreshScope,
   listConfiguredRefreshInputs,
   shouldDeferPreparedModelCatalogInventory,
@@ -136,6 +149,63 @@ function applyRemoteModelCatalogUpdateNow(
   return racePromiseWithAbortSignal(completion, signal);
 }
 
+function canTransferPluginGeneration(
+  owner: PreparedModelRuntimeOwner,
+  input: PreparedModelRuntimeInput,
+  options: PreparedModelRuntimeRefreshOptions,
+): boolean {
+  const generation = owner.pluginGeneration;
+  const metadataSnapshot = options.pluginMetadataSnapshot;
+  const workspaceDir = metadataSnapshot?.workspaceDir ?? input.workspaceDir;
+  if (
+    !metadataSnapshot ||
+    generation?.pluginMetadataSnapshot !== metadataSnapshot ||
+    !generation.pluginRegistry ||
+    !generation.inboundPluginRegistry ||
+    !owner.snapshot ||
+    owner.pending ||
+    owner.catalogMode !== options.catalogMode ||
+    !workspaceDir ||
+    !input.runtimePluginSelections?.length ||
+    !owner.input.runtimePluginSelections?.length
+  ) {
+    return false;
+  }
+  // A provider enabled for another workspace does not prove this workspace prepared the model.
+  const prepared = new Set(
+    collectPreparedModelRuntimeConfiguredRefs(owner.input.config, input.agentId).map(
+      (ref) => ref.value,
+    ),
+  );
+  if (
+    !input.runtimePluginSelections.every(({ provider, modelId }) =>
+      prepared.has(`${provider}/${modelId}`),
+    )
+  ) {
+    return false;
+  }
+  const basePluginIds = listRuntimePluginIdsFromRegistry(generation.inboundPluginRegistry);
+  const plan = (
+    config: OpenClawConfig,
+    selections: NonNullable<PreparedModelRuntimeInput["runtimePluginSelections"]>,
+  ) =>
+    resolveAgentRuntimePluginLoadPlan({
+      config,
+      workspaceDir,
+      basePluginIds,
+      selections: resolveAgentRuntimePluginSelections(config, selections),
+      metadataSnapshot,
+    });
+  const previous = plan(owner.input.config, owner.input.runtimePluginSelections);
+  const next = plan(input.config, input.runtimePluginSelections);
+  return (
+    next.pluginIds !== undefined &&
+    isDeepStrictEqual(previous.pluginIds, next.pluginIds) &&
+    isDeepStrictEqual(previous.config?.plugins, next.config?.plugins) &&
+    registryContainsRuntimePluginIds(generation.pluginRegistry, next.pluginIds)
+  );
+}
+
 export async function refreshPreparedModelRuntimeSnapshotsNow(
   config: OpenClawConfig,
   options: PreparedModelRuntimeRefreshOptions,
@@ -149,7 +219,7 @@ export async function refreshPreparedModelRuntimeSnapshotsNow(
     onPluginGenerationRetired: (owner: PreparedModelRuntimeOwner) => void;
     progress?: Parameters<typeof publishPreparedModelRuntimeOwnerBatch>[0]["progress"];
   },
-): Promise<void> {
+): Promise<PreparedModelRuntimeOwner[]> {
   const readPolicyConfig = context.gatewayLifecycleActive
     ? readRuntimeConfig
     : createRuntimeConfigReader(config);
@@ -158,7 +228,7 @@ export async function refreshPreparedModelRuntimeSnapshotsNow(
     context;
   const catalogMode = options.catalogMode ?? "live";
   const staleError = new Error("prepared model runtime owner is stale after config publication");
-  const inventories = collectPreparedModelRuntimeInventories(owners.values());
+  const configured = collectConfiguredRefreshOwners(owners.values(), options.agentIds);
   updateOwnersForScopedRefresh(owners, options.agentIds, staleError, {
     retainedConfig: config,
   });
@@ -174,7 +244,16 @@ export async function refreshPreparedModelRuntimeSnapshotsNow(
       continue;
     }
     knownKeys.add(key);
-    const owner = owners.get(key);
+    let owner = owners.get(key);
+    if (!owner && options.preservePluginGenerations && options.agentIds?.size === 1) {
+      const previous = configured.get(ownerKey({ ...input, runtimePluginSelections: undefined }));
+      if (previous && canTransferPluginGeneration(previous, input, options)) {
+        // Keep the full selection key for readers, including during replacement.
+        owners.delete(ownerKey(previous.input));
+        owners.set(key, previous);
+        owner = previous;
+      }
+    }
     entries.push({ owner, input: { ...input, readPolicyConfig } });
   }
   for (const [key, owner] of owners) {
@@ -188,16 +267,35 @@ export async function refreshPreparedModelRuntimeSnapshotsNow(
     }
   }
   const candidates = entries.map(({ owner: existing, input }) => {
+    const previousEnvironment = existing?.environmentFingerprint;
     const owner = prepareModelRuntimeOwner(
       input,
       "configured",
       catalogMode,
       existing?.provenance === "configured" ? existing : undefined,
     );
+    if (options.preservePluginGenerations && owner.pluginGeneration) {
+      const metadata = owner.pluginGeneration.pluginMetadataSnapshot;
+      const previous = owner.snapshot?.config;
+      if (
+        !previous ||
+        previousEnvironment !== owner.environmentFingerprint ||
+        (options.pluginMetadataSnapshot && metadata !== options.pluginMetadataSnapshot) ||
+        metadata.plugins.some(
+          (manifest) =>
+            manifest.activation?.onConfigPaths?.length &&
+            hasConfiguredActivationPath({ manifest, config: previous }) !==
+              hasConfiguredActivationPath({ manifest, config }),
+        )
+      ) {
+        owner.pluginGeneration = undefined;
+        releasePreparedPluginPublication(owner);
+      }
+    }
     owner.onPluginGenerationRetired = context.onPluginGenerationRetired.bind(undefined, owner);
-    owner.catalogInventory ??= inventories.get(
+    owner.catalogInventory ??= configured.get(
       ownerKey({ ...input, runtimePluginSelections: undefined }),
-    );
+    )?.catalogInventory;
     return owner;
   });
   await publishPreparedModelRuntimeOwnerBatch({
@@ -217,6 +315,7 @@ export async function refreshPreparedModelRuntimeSnapshotsNow(
     progress,
     acquisitionSignal: context.acquisitionSignal,
   });
+  return candidates;
 }
 
 function createCatalogReplacementCallbacks(

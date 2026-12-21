@@ -140,7 +140,7 @@ struct GatewayProcessManagerTests {
         }
     }
 
-    @Test(arguments: ["ready", "paused", "quit", "generation"])
+    @Test(arguments: ["ready", "paused", "resumed", "quit", "generation"])
     func `joined runtime preparation never publishes readiness from a retired lifecycle`(
         scenario: String) async throws
     {
@@ -151,19 +151,23 @@ struct GatewayProcessManagerTests {
             let manager = GatewayProcessManager()
             let appState = AppStateStore.shared
             let priorPause = appState.isPaused
-            appState.isPaused = false
+            appState.isPaused = scenario == "resumed"
             defer { appState.isPaused = priorPause }
             manager.desiredActive = true
             let generation = manager.gatewayStartGeneration
             manager.bundledUpdateTask = Task {
                 entered.open()
                 await finish.wait()
-                return .init(activation: .ready, generation: generation, source: .request)
+                return .init(
+                    activation: scenario == "resumed" ? .deferred : .ready, generation: generation, source: .request)
             }
             let request = Task { try await manager.prepareBundledRuntimeAfterUpdate() }
             await entered.wait()
             switch scenario {
             case "paused": appState.isPaused = true
+            case "resumed":
+                appState.isPaused = false
+                manager.gatewayStartGeneration &+= 1
             case "quit": manager.isTerminating = true
             case "generation":
                 manager.stop()
@@ -175,7 +179,7 @@ struct GatewayProcessManagerTests {
                 await #expect(throws: CancellationError.self) { try await request.value }
             } else {
                 let activation = try await request.value
-                #expect(activation == (scenario == "paused" ? .deferred : .ready))
+                #expect(activation == (["paused", "resumed"].contains(scenario) ? .deferred : .ready))
             }
             manager.bundledUpdateTask = nil
             #expect(!GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot().contains { $0.first == "install" })

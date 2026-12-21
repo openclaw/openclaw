@@ -5,6 +5,7 @@ import { defaultRuntime } from "../runtime.js";
 import {
   loadFreshAgentsBindCommandModuleForTest,
   readConfigFileSnapshotMock,
+  replaceConfigFileMock,
   resetAgentsBindTestHarness,
   runtime,
   writeConfigFileMock,
@@ -50,6 +51,11 @@ const update = (operation: "bind" | "unbind" | "list", options: UpdateOptions) =
     : commands.agentsUpdateBindingsCommand(operation, options);
 const setConfig = (config: OpenClawConfig) =>
   readConfigFileSnapshotMock.mockResolvedValue({ ...baseConfigSnapshot, config });
+const expectWriteOptions = (options: { allowConfigSizeDrop?: boolean }) =>
+  expect(replaceConfigFileMock.mock.lastCall?.[0]).toHaveProperty("writeOptions", {
+    unsetPaths: [["legacy"]],
+    ...options,
+  });
 const route = (channel: string, accountId?: string, agentId = "main") => ({
   type: "route" as const,
   agentId,
@@ -96,9 +102,11 @@ describe("agents bind/unbind commands", () => {
     await update("bind", { bind: ["telegram:work"] });
     const bound = { ...config, bindings: [route("telegram", "work", "ops")] };
     expect(writeConfigFileMock).toHaveBeenLastCalledWith(bound);
+    expectWriteOptions({});
 
     setConfig(bound);
     await update("unbind", { bind: ["telegram:work"] });
+    expectWriteOptions({ allowConfigSizeDrop: true });
     expect(writeConfigFileMock).toHaveBeenLastCalledWith({ ...config, bindings: undefined });
     expect(runtime.exit).not.toHaveBeenCalled();
   });
@@ -210,6 +218,7 @@ describe("agents bind/unbind commands", () => {
   it("unbinds all routes for one agent while preserving the others", async () => {
     setConfig({ ...conflictConfig, bindings: [route("matrix"), route("telegram", "work", "ops")] });
     await update("unbind", { agent: "ops", all: true });
+    expectWriteOptions({ allowConfigSizeDrop: true });
     const remaining = { ...conflictConfig, bindings: [route("matrix")] };
     expect(writeConfigFileMock).toHaveBeenCalledExactlyOnceWith(remaining);
     expect(runtime.exit).not.toHaveBeenCalled();

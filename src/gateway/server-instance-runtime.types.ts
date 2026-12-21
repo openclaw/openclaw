@@ -69,7 +69,13 @@ export type GatewayLifecycleRuntime = {
   dispatchSessionMethod: <T = unknown>(
     method: GatewayLifecycleSessionMethod,
     params: unknown,
-    options?: { timeoutMs?: number; signal?: AbortSignal; assertCurrent?: () => void },
+    options?: {
+      timeoutMs?: number;
+      signal?: AbortSignal;
+      assertCurrent?: () => void;
+      onDispatch?: () => void;
+      expectedSessionMutationTarget?: import("./session-sharing-authorization.js").ExpectedSessionMutationTarget;
+    },
   ) => Promise<T>;
   startTyping?: (params: GatewayLifecycleTypingParams) => () => void;
   dispatchAgent: <T = unknown>(

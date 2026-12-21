@@ -329,7 +329,6 @@ describe("last-known-good promotion after accepted writes", () => {
               async read() {
                 const snapshot = await store.read();
                 if (
-                  observe &&
                   !observedDuringAdvance &&
                   args[1] === configPath &&
                   fs.readFileSync(configPath, "utf8") !== verboseRaw

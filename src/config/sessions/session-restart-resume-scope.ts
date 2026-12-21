@@ -16,18 +16,40 @@ export function hasAdmittedRestartSource(
   return Boolean(runId && marker?.admittedSource && marker.sourceRunId === runId);
 }
 
-export function isCompletedRequesterSettleTurn(
+export function hasCompletedPendingFinalDeliveryForRun(
+  entry: Pick<InternalSessionEntry, "pendingFinalDelivery" | "lifecycleRunId" | "lastRunId">,
+  source: string | undefined,
+): boolean {
+  const final = entry.pendingFinalDelivery;
+  return Boolean(
+    source &&
+    source === (entry.lifecycleRunId ?? entry.lastRunId) &&
+    final?.sourceRunId === source &&
+    final.deliveries?.length &&
+    final.deliveries.every((d) => d.state !== "prepared" && d.state !== "suppressed"),
+  );
+}
+
+export function isCompletedRestartResumeSelection(
   entry: Pick<
     InternalSessionEntry,
     "status" | "lifecycleRunId" | "lastRunId" | "activeWriterRunId"
   >,
+  selection: { sourceRunId?: string; parked?: boolean; interruptedOperation?: unknown },
 ): boolean {
-  return (
-    entry.status === "done" &&
-    !entry.lifecycleRunId &&
-    entry.lastRunId?.startsWith("announce:requester-settle:") === true &&
-    (!entry.activeWriterRunId || entry.activeWriterRunId === entry.lastRunId)
-  );
+  if (
+    entry.status !== "done" ||
+    entry.lifecycleRunId ||
+    !entry.lastRunId ||
+    (entry.activeWriterRunId && entry.activeWriterRunId !== entry.lastRunId)
+  ) {
+    return false;
+  }
+  return selection.sourceRunId
+    ? entry.lastRunId === selection.sourceRunId
+    : selection.parked === true &&
+        !selection.interruptedOperation &&
+        entry.lastRunId.startsWith("announce:requester-settle:");
 }
 
 export function restartResumeSelectionOwnsRetainedRun(

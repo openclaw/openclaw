@@ -8,7 +8,7 @@ title: "Codex app-server policy"
 sidebarTitle: "App-server policy"
 ---
 
-How OpenClaw starts and authenticates the Codex app-server, and what it isolates from the operator environment. Part of the [Codex harness](/plugins/codex-harness) guide; [Where each section moved](/plugins/codex-harness#where-each-section-moved) lists every section.
+How OpenClaw starts and authenticates the Codex app-server, and what it isolates from the operator environment. Part of the [Codex harness](/plugins/codex-harness) guide.
 
 ## App-server policy
 
@@ -134,7 +134,7 @@ works, but `tools.exec.mode: "auto"` is the normalized OpenClaw surface.
 For the mode-level comparison with host exec approvals and ACPX
 permissions, see [Permission modes](/tools/permission-modes). For every
 app-server field, auth order, environment isolation, and timeout behavior,
-see [Codex harness reference](/plugins/codex-harness-reference).
+see [Codex plugin config fields](/plugins/codex-harness/config-fields).
 
 ### Native approval audit evidence
 
@@ -350,7 +350,7 @@ Malformed or unknown options and code-loading options such as `--require` or
 - `OPENCLAW_CODEX_APP_SERVER_BIN` bypasses the managed binary when
   `appServer.command` is unset.
 - `OPENCLAW_CODEX_APP_SERVER_ARGS` accepts a quoted argument string; see
-  [argument parsing](/plugins/codex-harness-reference#app-server-transport).
+  [argument parsing](/plugins/codex-harness/app-server-transport#app-server-transport).
 - `OPENCLAW_CODEX_APP_SERVER_MODE=yolo|guardian`
 - `OPENCLAW_CODEX_APP_SERVER_APPROVAL_POLICY`
 - `OPENCLAW_CODEX_APP_SERVER_SANDBOX`

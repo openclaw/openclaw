@@ -1,10 +1,7 @@
 import { afterEach, expect, it, vi, type Mock } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { createFollowupRunner } from "../auto-reply/reply/followup-runner.js";
 import { createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -84,7 +81,7 @@ it.for([
   async ([mode, interrupted, scheduleKind, priorErrors], { signal }) => {
     const { storePath } = await makeStorePath();
     const clock = createGatewaySchedulerClock(Date.now());
-    const reachedInterruption = createDeferred();
+    const reachedInterruption = createTestCheckpoint();
     const acknowledgment = createDeferred();
     const received: string[] = [];
     const receive = async (text: string) => {
@@ -208,12 +205,9 @@ it.for([
       );
       clock.setTime(job.state.nextRunAtMs!);
       tick = onTimer(first.state);
-      await withinTest(
-        awaitGateBeforeSettlement(
-          reachedInterruption.promise,
-          tick,
-          "Cron run settled before reaching the interruption",
-        ),
+      await reachedInterruption.waitBefore(
+        tick,
+        "Cron run settled before reaching the interruption",
         signal,
       );
       expect(received).toEqual(expectedDeliveries);
@@ -315,7 +309,7 @@ it.for([
   async ([scenario, coldAt, expectedRuns], { signal }) => {
     const { storePath } = await makeStorePath();
     const clock = createGatewaySchedulerClock(Date.now());
-    const entered = createDeferred();
+    const entered = createTestCheckpoint();
     const release = createDeferred();
     const cancel = scenario === "explicit cancel";
     const editInFlight = scenario.endsWith("in-flight edit");
@@ -374,10 +368,7 @@ it.for([
         const tick = onTimer(current.state);
         const editNow = editInFlight && attempt === 0;
         if (attempt + 1 === coldAt || cancel || editNow) {
-          await withinTest(
-            awaitGateBeforeSettlement(entered.promise, tick, "retry did not start"),
-            signal,
-          );
+          await entered.waitBefore(tick, "retry did not start", signal);
         }
         if (editNow) {
           await current.cron.update(job.id, {

@@ -49,6 +49,7 @@ import {
 import { parseGeminiAuth } from "./gemini-auth.js";
 import { stripGoogleProviderPrefix } from "./model-id.js";
 import { readGooglePlanAuthError } from "./plan-errors.js";
+import { GOOGLE_PLAN_STREAMED_TOOL_ARGUMENT_MODEL_IDS } from "./plan-models.js";
 import { isGoogleGeminiTextModelId } from "./provider-models.js";
 import { isOfficialGoogleAiStudioBaseUrl, normalizeGoogleApiBaseUrl } from "./provider-policy.js";
 import { resolveGoogleVertexBaseUrlLocation } from "./src/google-api-base-url.js";
@@ -309,6 +310,7 @@ function buildGoogleGemini3FirstResponseRetryParams(params: {
   const thinkingLevel = resolveGoogleGemini3ThinkingLevel({
     modelId: params.model.id,
     thinkingLevel: "off",
+    thinkingLevelMap: params.model.thinkingLevelMap,
   });
   if (!thinkingLevel) {
     return undefined;
@@ -672,7 +674,12 @@ export function createGoogleInteractionsTransportStreamFn(): StreamFn {
                 ? bearer.slice("Bearer ".length)
                 : requestApiKey,
             ...(perUserQuota
-              ? { perUserQuota }
+              ? {
+                  perUserQuota,
+                  streamFunctionCallArguments: GOOGLE_PLAN_STREAMED_TOOL_ARGUMENT_MODEL_IDS.has(
+                    model.id,
+                  ),
+                }
               : bearer
                 ? {
                     headers: { Authorization: bearer, "x-goog-api-key": null, ...options?.headers },

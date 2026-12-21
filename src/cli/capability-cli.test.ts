@@ -1457,6 +1457,52 @@ describe("capability cli", () => {
     },
   );
 
+  it("reports video duration and resolution normalization", async () => {
+    const normalization = {
+      durationSeconds: {
+        requested: 12,
+        applied: 10,
+        supportedValues: [2, 3, 4, 5, 6, 7, 8, 9, 10],
+      },
+      resolution: { requested: "1080P", applied: "720p" },
+    };
+    mocks.generateVideo.mockResolvedValue({
+      provider: "fal",
+      model: "fal-ai/wan/v2.2-a14b/text-to-video",
+      attempts: [],
+      normalization,
+      videos: [{ buffer: Buffer.from("video-bytes"), mimeType: "video/mp4" }],
+    });
+
+    await generateVideo(
+      ...cliOptions({
+        model: "fal/fal-ai/wan/v2.2-a14b/text-to-video",
+        duration: 12,
+        resolution: "1080P",
+      }),
+    );
+
+    expect(firstJsonOutput()?.normalization).toEqual(normalization);
+  });
+
+  it.each([
+    ["google/gemini-omni-1.2-flash", "4k", "4K"],
+    ["fal/fal-ai/wan/v2.2-a14b/text-to-video", "580p", "580P"],
+    ["fal/fal-ai/custom/text-to-video", "Portrait-HD", "Portrait-HD"],
+  ])("passes %s resolution %s through to the runtime", async (model, resolution, expected) => {
+    mocks.generateVideo.mockResolvedValue({
+      provider: "google",
+      model: "gemini-omni-1.2-flash",
+      attempts: [],
+      ignoredOverrides: [],
+      videos: [{ buffer: Buffer.from("video-bytes"), mimeType: "video/mp4" }],
+    });
+
+    await generateVideo(...cliOptions({ model, resolution }));
+
+    expect(firstVideoGenerationCall()?.resolution).toBe(expected);
+  });
+
   it("fails video generate when a provider returns an undeliverable asset", async () => {
     mocks.generateVideo.mockResolvedValue({
       provider: "vydra",

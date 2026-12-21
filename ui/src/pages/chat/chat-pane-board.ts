@@ -253,6 +253,7 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
     renderedLayout: SidebarLayout,
     columnId: string,
     size: number,
+    options?: { persist?: boolean },
   ): void {
     const state = this.state;
     if (!state) {
@@ -269,10 +270,11 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
     ) {
       state.updateSidebarLayout(resizeSidebarPanel(state.sidebarLayout, columnId, fittedSize), {
         geometryOnly: true,
+        persist: options?.persist,
       });
       return;
     }
-    this.commitSidebarLayout(fittedProjection, { geometryOnly: true });
+    this.commitSidebarLayout(fittedProjection, { geometryOnly: true, persist: options?.persist });
   }
 
   protected resolveBoardConversation() {
@@ -317,6 +319,11 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
           isGatewayMethodAdvertised(gateway, "board.widget.put") === true));
     const client = gateway?.client;
     if (this.boardProviderLifecycleConnected && client && available) {
+      const deferRefresh =
+        this.sessionDetailsDeferred &&
+        this.routeFace !== "dashboard" &&
+        !this.dashboardExpanded &&
+        !(this.state && isSidebarSlotVisible(this.state.sidebarLayout, "dashboard"));
       const presentationScope = gatewayPresentationScope(this.context.gateway);
       const key = JSON.stringify([presentationScope?.key, boardProviderCacheKey(session)]);
       if (this.boardProviderLease?.cacheKey !== key) {
@@ -346,6 +353,7 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
               () => active && gatewayPresentationScope(context.gateway) === presentationScope,
             );
           },
+          deferRefresh,
         );
         this.boardProviderLease = {
           ...lease,
@@ -361,12 +369,17 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
           this.boardProviderLease.restoreSnapshot(cached.board.snapshot, cached.board.receivedAtMs);
         }
       } else {
-        this.boardProviderLease.update(client, gateway.phase === "connected", {
-          canPinWidgets,
-          canPinMcpApps,
-          canMutate,
-          canGrant,
-        });
+        this.boardProviderLease.update(
+          client,
+          gateway.phase === "connected",
+          {
+            canPinWidgets,
+            canPinMcpApps,
+            canMutate,
+            canGrant,
+          },
+          deferRefresh,
+        );
       }
       return this.boardProviderLease.provider;
     }

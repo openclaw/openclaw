@@ -250,7 +250,7 @@ function sanitizeOpenAIReasoningReplayMetadata(
   };
 }
 
-export function sanitizeOpenAIReasoningSignature(
+function sanitizeOpenAIReasoningSignature(
   value: string,
   route: TranscriptAssistantRoute | undefined,
 ): string | undefined {

@@ -167,7 +167,7 @@ visible to Bob.
 Slack Agent View and Assistant View DMs are the exception: each visible root gets
 its own `:thread:<rootTs>` session on top of the base that `dmScope` selects, so
 those conversations stay isolated even under `main`. See
-[Agent View DMs](/channels/slack/threads-and-sessions#agent-view-dms).
+[Agent View DMs](/channels/slack/messaging#agent-view-dms).
 
 <Tip>
 If the same person contacts you from multiple channels, use
@@ -540,8 +540,10 @@ Concurrent shrinkage can prune one additional oldest derived archive before the
 next measurement ends the sweep; canonical retention and deletion eligibility
 checks are unchanged.
 
-An incomplete SQLite WAL checkpoint is a separate deferral. Cleanup preserves
-archives and history instead of deleting more data behind the blocked checkpoint.
+If a reader blocks a SQLite WAL checkpoint, cleanup pauses before deleting more
+archives or history. It retries after 5, 10, 20 and 40 milliseconds, with one
+second of retry delays shared across the sweep. If the checkpoint stays blocked
+or the sweep cannot afford the next delay, cleanup defers.
 The result records `deferredReason: "checkpoint-incomplete"`, WAL bytes before and
 after, and the checkpoint outcome. Manual cleanup and subsequent throttled
 automatic checks retry the checkpoint: an earlier blocked observation cannot

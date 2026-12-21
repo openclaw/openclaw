@@ -14,6 +14,29 @@ const enDevices = {
       pairingAndAdminRequired:
         "You can view devices, command approvals, and device bindings, but only admins can change them.",
     },
+    ssh: {
+      pair: "Pair a device",
+      use: "Use SSH",
+      description:
+        "Let agents run commands over SSH without installing OpenClaw on the other computer.",
+      name: "Machine name",
+      example: "Try asking “How much disk space is left on {name}?”",
+      host: "Host name or IP address",
+      port: "Port",
+      user: "SSH username",
+      keyHint:
+        "The computer running OpenClaw needs an SSH key that works with this account. Your command approval rules still apply.",
+      checking: "Checking connection",
+      save: "Verify and save",
+      edit: "Edit SSH machine",
+      editAction: "Edit",
+      removeTitle: "Remove {name}?",
+      removeHint: "Agents will no longer be able to use this saved name to run commands.",
+      duplicate: "Another SSH machine has this name. Choose a different name.",
+      changed:
+        "This machine changed while you were editing it. Reopen it to see the latest settings.",
+      failed: "Couldn’t save the SSH settings. Check the connection and try again.",
+    },
     binding: {
       loadConfigHint: "Load settings to edit bindings.",
       formModeHint: "Switch Settings to Form mode to edit bindings here.",
@@ -23,7 +46,7 @@ const enDevices = {
       defaultBindingHint: "Used when agents don’t have their own device binding.",
       node: "Device",
       anyNode: "Any device",
-      noNodes: "No devices can run commands yet.",
+      noNodes: "No paired devices can run commands yet.",
       defaultAgent: "Default agent",
       binding: "Binding",
       useDefaultValue: "Use default ({node})",
@@ -39,6 +62,7 @@ const enDevices = {
     },
     inventory: {
       title: "Paired devices",
+      withSsh: "Paired devices and SSH machines",
       connected: "Connected",
       desktop: "Desktop",
       openDesktop: "Open desktop",
@@ -177,7 +201,7 @@ const enDevices = {
       host: "Device",
       gateway: "Computer running OpenClaw",
       selectNode: "Select device",
-      noNodes: "No devices support command approvals yet.",
+      noNodes: "No paired devices support command approvals yet.",
       defaults: "Host defaults",
       security: "Security",
       useDefaultValue: "Use default ({value})",

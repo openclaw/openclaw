@@ -72,6 +72,30 @@ describe("resolveThinkingDefault", () => {
     expect(resolveFor("fixture", "reasoning-model", { agentId: "alpha" })(cfg)).toBe(expected);
   });
 
+  it.each([
+    [false, "off"],
+    [undefined, "high"],
+  ] as const)("isolates a declared fallback's thinking override (%s)", (thinking, expected) => {
+    const cfg = {
+      ...configFor("custom", "https://custom.example/v1", {
+        models: [modelDefinition("model"), modelDefinition("custom/model")],
+      }),
+      ...config(
+        { models: modelThinking("custom/custom/model", "high") },
+        {
+          model: { primary: "custom/model", fallbacks: ["custom/custom/model"] },
+          models: {
+            ...modelThinking("custom/model", "low"),
+            ...(thinking === undefined ? {} : modelThinking("custom/custom/model", thinking)),
+          },
+        },
+      ),
+    };
+    const agent = { agentId: "alpha" };
+    expect(resolveFor("custom", "model", agent)(cfg)).toBe("low");
+    expect(resolveFor("custom", "custom/model", agent)(cfg)).toBe(expected);
+  });
+
   it("accepts legacy duplicated OpenRouter keys for per-model thinking", () => {
     const model = "openrouter/hunter-alpha";
     const cfg = config({ models: modelThinking(`openrouter/${model}`, "high") });
@@ -116,6 +140,115 @@ describe("resolveThinkingDefault", () => {
     expect(resolveFor("google", "gemma-4-26b-a4b-it")(cfg)).toBe("off");
   });
 });
+
+describe.each([
+  { provider: "google", modelId: "gemini-4-hydrogen" },
+  { provider: "google-vertex", modelId: "gemini-4-hydrogen" },
+  { provider: "google-gemini-cli", modelId: "gemini-4-hydrogen" },
+  { provider: "google", modelId: "gemini-helium" },
+  { provider: "google-vertex", modelId: "gemini-helium" },
+  { provider: "google-gemini-cli", modelId: "gemini-helium" },
+])("$provider/$modelId thinking default", ({ provider, modelId }) => {
+  const agentRuntime = "openclaw";
+  const resolveThinkingProfile =
+    resolveDirectBundledProviderPolicySurface("google")?.resolveThinkingProfile;
+  assert(resolveThinkingProfile);
+  const providerPolicySource =
+    provider === "google"
+      ? undefined
+      : { providers: [{ provider: { id: provider, resolveThinkingProfile } }] };
+  const model = { provider, id: modelId, name: modelId, reasoning: true };
+  const preparedModelProfile = prepareCandidateModelProfile({
+    provider,
+    modelId,
+    wireModelId: modelId,
+    runtime: agentRuntime,
+  });
+  const session = {
+    provider,
+    model: modelId,
+    agentRuntime,
+    catalog: [model],
+    cfg: {},
+    ...(providerPolicySource ? { providerPolicySource } : {}),
+  };
+  const run = { provider, modelId, agentRuntime, model };
+
+  it("selects high in a new session and a standalone run", () => {
+    expect.soft(resolveThinkingSelection(session).level).toBe("high");
+    expect.soft(resolveThinkingSelection({ ...session, preparedModelProfile })).toMatchObject({
+      level: "high",
+      requestedProfileDefault: true,
+    });
+    if (provider === "google") {
+      expect.soft(resolveInitialThinkLevel(run)).toBe("high");
+      expect.soft(resolveInitialThinkLevel({ ...run, preparedModelProfile })).toBe("high");
+    }
+  });
+
+  it("respects a per-model preference with no session override", () => {
+    const cfg = config({ models: modelThinking(`${provider}/${modelId}`, "low") });
+    expect(resolveThinkingSelection({ ...session, preparedModelProfile, cfg }).level).toBe("low");
+    expect(resolveInitialThinkLevel({ ...run, preparedModelProfile, config: cfg })).toBe("low");
+  });
+
+  it.each(["low", "medium", "high"] as const)("honors explicit %s", (level) => {
+    expect(resolveThinkingSelection({ ...session, preparedModelProfile, level }).level).toBe(level);
+    expect(resolveInitialThinkLevel({ ...run, preparedModelProfile, requested: level })).toBe(
+      level,
+    );
+  });
+
+  it("maps legacy saved adaptive onto high", () => {
+    expect(
+      resolveThinkingSelection({ ...session, preparedModelProfile, level: "adaptive" }),
+    ).toMatchObject({
+      requestedLevel: "adaptive",
+      level: "high",
+      supported: false,
+    });
+  });
+});
+
+describe.each(["google", "google-vertex", "google-gemini-cli"])(
+  "%s/gemini-4-neon thinking default",
+  (provider) => {
+    const modelId = "gemini-4-neon";
+    const agentRuntime = "openclaw";
+    const resolveThinkingProfile =
+      resolveDirectBundledProviderPolicySurface("google")?.resolveThinkingProfile;
+    assert(resolveThinkingProfile);
+    const providerPolicySource =
+      provider === "google"
+        ? undefined
+        : { providers: [{ provider: { id: provider, resolveThinkingProfile } }] };
+    const model = { provider, id: modelId, name: modelId, reasoning: true };
+    const preparedModelProfile = prepareCandidateModelProfile({
+      provider,
+      modelId,
+      wireModelId: modelId,
+      runtime: agentRuntime,
+    });
+    const session = {
+      provider,
+      model: modelId,
+      agentRuntime,
+      catalog: [model],
+      cfg: {},
+      ...(providerPolicySource ? { providerPolicySource } : {}),
+    };
+    const run = { provider, modelId, agentRuntime, model };
+
+    it("keeps medium in a new session and a standalone run", () => {
+      expect.soft(resolveThinkingSelection(session).level).toBe("medium");
+      expect
+        .soft(resolveThinkingSelection({ ...session, preparedModelProfile }).level)
+        .toBe("medium");
+      expect.soft(resolveInitialThinkLevel(run)).toBe("medium");
+      expect.soft(resolveInitialThinkLevel({ ...run, preparedModelProfile })).toBe("medium");
+    });
+  },
+);
 
 describe("Gemini 3.5 Flash profile default", () => {
   const modelId = "gemini-3.5-flash";
@@ -165,7 +298,7 @@ describe("Gemini 3.5 Flash profile default", () => {
     {
       name: "Medium unavailable on the wire row",
       row: { thinkingLevelMap: { medium: null } },
-      reply: "adaptive",
+      reply: "low",
       standalone: "medium",
     },
     {
@@ -511,7 +644,6 @@ it("keeps the Meta owner's Muse Spark default and existing precedence", async ()
       }
       for (const route of [
         { provider, modelId: "muse-spark-1.3-preview", runtime: agentRuntime },
-        { provider, modelId: model, runtime: "openclaw" },
         { provider: "other", modelId: model, runtime: agentRuntime },
       ]) {
         const profile = prepareCandidateModelProfile({ ...route, wireModelId: route.modelId });

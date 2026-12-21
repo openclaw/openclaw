@@ -221,14 +221,24 @@ describe("skill commands", () => {
 
   it("skips agents with missing workspaces gracefully", async () => {
     const validWorkspace = await workspace("research");
+    const cfg = agentConfig({
+      valid: { workspace: validWorkspace },
+      broken: { workspace: path.join(validWorkspace, "nonexistent") },
+    });
     const commands = listSkillCommandsForAgents({
-      cfg: agentConfig({
-        valid: { workspace: validWorkspace },
-        broken: { workspace: path.join(validWorkspace, "nonexistent") },
-      }),
+      cfg,
       agentIds: ["valid", "broken"],
     });
     expect(commands.map((entry) => entry.skillName)).toContain("demo-skill");
+    resolveNodeExecEligibilityMock.mockClear();
+    expect(
+      listSkillCommandsForAgents({
+        cfg,
+        agentIds: ["broken"],
+        sessionEntry: { skillLibrarySelections: [] },
+      }),
+    ).toEqual([]);
+    expect(resolveNodeExecEligibilityMock).not.toHaveBeenCalled();
   });
   it("inherits defaults while preserving session context and the admitted plugin generation", async () => {
     const sharedWorkspace = await workspace("shared-defaults");

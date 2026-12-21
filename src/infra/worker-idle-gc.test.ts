@@ -27,10 +27,10 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it("lets task bursts finish and only schedules collection after heap or external growth", async () => {
+it("collects small workers after task bursts and only collects again after growth", async () => {
   vi.useFakeTimers();
   const memory = process.memoryUsage();
-  let heapUsed = 64 * 1024 * 1024;
+  let heapUsed = 8 * 1024 * 1024;
   let external = 0;
   vi.spyOn(process, "memoryUsage").mockImplementation(() => ({ ...memory, heapUsed, external }));
 

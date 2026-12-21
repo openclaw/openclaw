@@ -6,6 +6,9 @@ const inProgressPrompt = "Run the migration and report the row count.";
 
 const activePrompt = vi.hoisted(() => vi.fn<(key: string) => string | undefined>());
 const forkLatestTurn = vi.hoisted(() => vi.fn());
+const nativeOwnership = vi.hoisted(() => ({
+  current: undefined as { modelRef: { provider: string; model: string } } | undefined,
+}));
 const cliExecutionProvider = vi.hoisted(() =>
   vi.fn<(params: { authProfileId?: string }) => string | undefined>(() => undefined),
 );
@@ -66,6 +69,7 @@ vi.mock("./session-side-fork-runtime.js", async (importOriginal) => ({
     authProfileId: "fixture:primary",
     authProfileIdSource: "auto",
     runtimeAuthPreparation: { attempts: [] },
+    ...(nativeOwnership.current ? { nativeOwnership: nativeOwnership.current } : {}),
   }),
   recordSideForkUsage: async () => {},
 }));
@@ -120,6 +124,63 @@ describe("runSessionSideFork", () => {
       model: "model",
       auth: { profileId: "fixture:primary", source: "auto" },
     });
+  });
+
+  it("keeps a read-only side question read-only in the embedded fork", async () => {
+    forkLatestTurn.mockResolvedValueOnce({ status: "settled", value: { text: "Answer." } });
+
+    await runSessionSideFork({
+      owner: "side-chat",
+      prompt: { sideQuestion: "what is it doing?" },
+      tools: [],
+      optionalTools: ["read"],
+      readOnly: true,
+      cfg: {},
+      agentId: "main",
+      agentDir: "/tmp/btw-in-progress/agent",
+      provider: "fixture",
+      model: "model",
+      question: "what is it doing?",
+      sessionEntry: { sessionId: "btw-in-progress", updatedAt: 1 },
+      sessionKey,
+      storePath: "/tmp/btw-in-progress/sessions.json",
+      isNewSession: false,
+      resolvedThinkLevel: "off",
+      resolvedReasoningLevel: "off",
+    });
+
+    expect(forkLatestTurn.mock.lastCall?.[0]).toMatchObject({ readOnly: true });
+  });
+
+  it("refuses a picked model when the session's runtime keeps its own model", async () => {
+    nativeOwnership.current = { modelRef: { provider: "codex", model: "native-model" } };
+    const forksBefore = forkLatestTurn.mock.calls.length;
+    try {
+      const refused = await runSessionSideFork({
+        owner: "side-chat",
+        prompt: { sideQuestion: "what is it doing?" },
+        tools: [],
+        explicitModel: true,
+        cfg: {},
+        agentId: "main",
+        agentDir: "/tmp/btw-in-progress/agent",
+        provider: "fixture",
+        model: "model",
+        question: "what is it doing?",
+        sessionEntry: { sessionId: "btw-in-progress", updatedAt: 1 },
+        sessionKey,
+        storePath: "/tmp/btw-in-progress/sessions.json",
+        isNewSession: false,
+        resolvedThinkLevel: "off",
+        resolvedReasoningLevel: "off",
+      }).catch((error: unknown) => error);
+
+      expect(refused).toBeInstanceOf(SideQuestionUnavailableError);
+      expect(refused).toMatchObject({ reason: "runtime-unsupported" });
+      expect(forkLatestTurn.mock.calls.length).toBe(forksBefore);
+    } finally {
+      nativeOwnership.current = undefined;
+    }
   });
 
   it("tells the user to ask again when the fork answers with no text", async () => {

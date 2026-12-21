@@ -43,7 +43,7 @@ The built-in GPT-5-family prompt contribution (`resolveGpt5SystemPromptContribut
 The prompt is compact, with fixed sections:
 
 - **Communication guidance**: full OpenClaw and harness prompts prefer language suited to the user, direct links or on-screen actions, and terminal commands when requested or needed. This is separate from provider `interaction_style` guidance.
-- **Tool Call Style**: the agent groups related calls and explains the goal of meaningful batches rather than narrating routine steps.
+- **Tool Call Style**: before each batch of tool calls, the agent tells the user what it will do next in one short sentence.
 - **Tooling**: structured-tool source-of-truth reminder plus runtime tool-use guidance. When `progress_card` is enabled (`tools.updatePlan`, on by default), its own description explains how to maintain one durable plan and status note, mark every running step `in_progress`, and skip routine updates that do not change the picture.
 - **Execution Bias**: do exactly what was asked without pre-refusing, since policy and approvals gate risk, and reuse prior authorization within its scope. No invented requirements or restrictions: extra hardening is suggested rather than applied. Reads and reviews stay read-only, and unrequested external or destructive steps are left out. Before finishing, the agent checks each deliverable against the request (paths, names, formats, ports), stops editing once checks pass, never alters tests or verifiers to make them pass unless asked, and separates what it tested from what it inferred. This is the default for every model in full prompts; minimal prompts omit it, and a provider `execution_bias` override replaces the whole section. User instructions, skill gates, safety rules, and tool policy still win.
 - **Care**: When the agent misses the user’s intent, it examines its instructions, context and assumptions before suggesting new restrictions. Inspect and merge before editing existing config or scheduler files, reuse existing repo checkouts, use or store credentials the user shares as asked, deliver short-lived login codes privately in groups, and a terminal setup route when no control tools are available. For a permission block, the agent says what was blocked and why, gives the smallest verified fix with the exact UI path or configuration key and who can apply it, and continues with work that is not blocked. It does not invent settings or bypass the restriction. This shared guidance stays outside provider section overrides and is also used by native Codex, Copilot, and Agents API prompts. It does not change permissions or guarantee model behavior.
@@ -106,7 +106,7 @@ See [Secrets](/tools/secrets).
 
 Native Codex threads use this prompt's thread-stable policy sections as their base
 instructions in place of Codex's model prompt. See
-[Workspace bootstrap files](/plugins/codex-harness-reference/workspace-bootstrap-files).
+[Workspace bootstrap files](/plugins/codex-harness/workspace-bootstrap-files).
 
 UI presentation guidance is shared with native Codex developer instructions.
 It includes only current callable tools, including deferred and Code Mode tools;
@@ -268,9 +268,13 @@ The runtime excerpt budget covers `memory_get`, live tool results, and post-comp
 
 ## Documentation
 
-The **Documentation** section points to local docs when available (`docs/` in a Git checkout or the bundled npm package docs), falling back to [https://docs.openclaw.ai](https://docs.openclaw.ai) otherwise. It also lists the OpenClaw source location: Git checkouts expose the local source root, package installs get the GitHub source URL with instructions to review source there when docs are incomplete or stale. It also tells the agent that a missing tool or failed call reflects the current session, not OpenClaw, and to check [`session_status`](/concepts/session-tool#status-and-orchestration-helpers) with `capabilities: true` and the docs index (`https://docs.openclaw.ai/llms.txt`) before saying OpenClaw cannot do something. Each check is named only when the session can use it.
+The **Documentation** section points to readable local docs (`docs/` in a checkout or installed package), otherwise [docs.openclaw.ai](https://docs.openclaw.ai). It lists readable checkout source or the GitHub source URL. When a tool is missing, the prompt asks the agent to check [`session_status`](/concepts/session-tool#status-and-orchestration-helpers) with `capabilities: true` and the docs index (`https://docs.openclaw.ai/llms.txt`) before concluding OpenClaw lacks the capability. Checks appear only when the session can use them.
 
-Sandboxed runs receive local references only through their existing mounts, using paths inside the sandbox (such as `/workspace/docs` or `/agent/docs`). Host-only paths fall back to the public URLs; OpenClaw does not add mounts for documentation. When neither local docs nor a web tool is available, the prompt tells the model to acknowledge that it could not check the docs and mark recalled behavior as unverified.
+Built-in Docker and Podman sandboxes receive a read-only copy of public docs selected by the installed package manifest, without network or source-checkout access. Private `docs/internal/`, hidden files, authoring instructions and symlinks are excluded; published instruction templates remain. Checkout installations use manifest selection, not nested npm ignore rules; keep private docs in `docs/internal/`.
+
+Copies populate only at container creation/recreation. Same-build source edits require recreation; upgrades preserve existing hot/persistent-container recreation safeguards. Each release's copy remains until the sandbox workspace is removed; pruning a container alone does not delete its docs copies.
+
+Paths are sandbox-visible, including docs/source already mounted. SSH, OpenShell and Crabbox do not get automatic copies. Without readable local docs or a web tool, the prompt marks recalled behavior as unverified.
 
 The prompt frames docs as the authority for OpenClaw self-knowledge before the model understands how OpenClaw works (memory/daily notes, sessions, tools, Gateway, config, commands, project context), and tells the model to treat `AGENTS.md`, project context, workspace/profile/memory notes, and `memory_search` as instruction context or user memory rather than OpenClaw design/implementation knowledge. If docs are silent or stale, the model should say so and inspect source. It also tells the model to run `openclaw status` itself when possible, asking the user only when it lacks access.
 

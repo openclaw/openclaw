@@ -1,4 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { raceWithTimeout } from "@openclaw/retry";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
@@ -8,6 +9,7 @@ import { resolveCronRunErrorReason } from "../run-error-reason.js";
 import { getCronJobsStoreRevision, noteCronJobsStoreCommit } from "../store.js";
 import { cronRunResultEvent } from "../store/run-result.js";
 import type { CronJob } from "../types.js";
+import { CRON_TASK_RUN_SETTLEMENT_TRACKING_MAX_MS } from "./active-run-cancellation.js";
 import { needsCronTimerMaintenance } from "./jobs-scheduling.js";
 import { locked } from "./locked.js";
 import { clearManualCronJobActive, maybeNotifyManualIsolatedSetupTimeout } from "./ops-shared.js";
@@ -24,11 +26,12 @@ import {
   runPostPersistCronNotifications,
 } from "./store.js";
 import type { TimedCronRunOutcome } from "./timer-execution-timeout.js";
+import { settledRestartSessionId } from "./timer-job-runner.interruption.js";
 import { rescheduleDeferredNotices } from "./wake.js";
 
 type CompletedCronRunOutcomeFinalizationOptions = {
   discardWhenStopped?: boolean;
-  onReceiptSettlement?: (settlement: Promise<void>) => void;
+  onReceiptSettlement?: (settlement: Promise<void>, terminal?: Promise<void>) => void;
 };
 
 async function retryContendedFinalization<T>(
@@ -47,21 +50,112 @@ async function retryContendedFinalization<T>(
   }
 }
 
+function waitForExecutionSettlement(
+  state: CronServiceState,
+  jobId: string,
+  executionSettlement: NonNullable<TimedCronRunOutcome["executionSettlement"]>,
+) {
+  let expired = false;
+  return raceWithTimeout(
+    executionSettlement
+      .catch(() => undefined)
+      .then((settledResult) => {
+        if (expired) {
+          state.deps.log.info({ jobId }, "cron: execution settled after settlement grace");
+        }
+        return settledResult;
+      }),
+    CRON_TASK_RUN_SETTLEMENT_TRACKING_MAX_MS,
+    () => {
+      expired = true;
+      return { hadPotentialSideEffects: true };
+    },
+    { ref: false },
+  );
+}
+
 export async function finalizeCompletedCronRunOutcomes(
   state: CronServiceState,
-  outcomes: readonly TimedCronRunOutcome[],
+  results: readonly TimedCronRunOutcome[],
   opts?: CompletedCronRunOutcomeFinalizationOptions,
 ): Promise<TimedCronRunOutcome[]> {
-  if (!outcomes.length) {
+  if (!results.length) {
     return [];
   }
   const context =
-    outcomes.find((outcome) => outcome.runReceiptContext)?.runReceiptContext ??
+    results.find((outcome) => outcome.runReceiptContext)?.runReceiptContext ??
     captureOpenClawStateWorkerContext();
-  const storeKey = state.deps.storeKey;
   const canPublish = (outcome: TimedCronRunOutcome) =>
     !(state.stopped && !state.handedOver && opts?.discardWhenStopped) &&
     isCronActiveJobMarkerCurrent(outcome.activeJobMarker);
+  const outcomes: TimedCronRunOutcome[] = [];
+  for (const outcome of results) {
+    if (
+      !outcome.executionSettlement ||
+      outcome.status !== "error" ||
+      outcome.hadPotentialSideEffects
+    ) {
+      outcomes.push(outcome);
+      continue;
+    }
+    const { executionSettlement, effectReported, ...result } = outcome;
+    if (outcome.request && outcome.isolatedAgentSetupTimeout && canPublish(outcome)) {
+      maybeNotifyManualIsolatedSetupTimeout(state, {
+        jobId: outcome.jobId,
+        job: outcome.request.executionJob,
+        isolatedAgentSetupTimeout: outcome.isolatedAgentSetupTimeout,
+      });
+    }
+    let receipt: Promise<void> | undefined;
+    const terminal = trackAsyncWork(async () => {
+      const cleanup = waitForExecutionSettlement(state, outcome.jobId, executionSettlement);
+      const settled = effectReported
+        ? await Promise.race([cleanup, effectReported.then(() => "effect" as const)])
+        : await cleanup;
+      await finalizeCompletedCronRunOutcomes(
+        state,
+        [
+          {
+            ...result,
+            runReceiptContext: result.runReceiptContext ?? context,
+            ...(settled === "effect"
+              ? { hadPotentialSideEffects: true, executionSettlement: cleanup }
+              : {
+                  sessionId: settledRestartSessionId(result, settled),
+                  hadPotentialSideEffects: settled?.hadPotentialSideEffects === true,
+                }),
+          },
+        ],
+        {
+          ...opts,
+          onReceiptSettlement: (pending) => {
+            receipt = pending;
+          },
+        },
+      );
+      if (!receipt) {
+        wakeCronRunQueues(state);
+      }
+    }).catch((error: unknown) => {
+      state.deps.log.warn(
+        { jobId: outcome.jobId, err: String(error) },
+        "cron: execution settlement failed",
+      );
+    });
+    opts?.onReceiptSettlement?.(
+      terminal.then(() => receipt),
+      terminal,
+    );
+  }
+  if (!outcomes.length) {
+    return [];
+  }
+  const receiptSettlements = outcomes.map(({ executionSettlement, jobId, runReceipt }) =>
+    executionSettlement && runReceipt
+      ? waitForExecutionSettlement(state, jobId, executionSettlement)
+      : undefined,
+  );
+  const storeKey = state.deps.storeKey;
   const finalized: TimedCronRunOutcome[] = [];
   let committedSuccessfully = false;
   const canRetry = () => !state.stopped || state.handedOver === true;
@@ -83,6 +177,7 @@ export async function finalizeCompletedCronRunOutcomes(
               activeJobMarker,
               runReceiptContext: _context,
               executionSettlement,
+              effectReported: _effectReported,
               request,
               ...completed
             }) => ({
@@ -128,11 +223,12 @@ export async function finalizeCompletedCronRunOutcomes(
         ) {
           continue;
         }
-        if (!outcome.executionSettlement || !outcome.runReceipt) {
+        const receiptSettlement = receiptSettlements[index];
+        if (!receiptSettlement) {
           continue;
         }
         const settlement = trackAsyncWork(async () => {
-          await Promise.allSettled([outcome.executionSettlement]);
+          await receiptSettlement;
           const receiptInput = {
             ...input,
             snapshot: {

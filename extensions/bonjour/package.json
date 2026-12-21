@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/bonjour",
-  "version": "2026.12.14",
+  "version": "2026.12.16",
   "description": "OpenClaw Bonjour/mDNS gateway discovery",
   "type": "module",
   "bundleDependencies": [

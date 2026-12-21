@@ -1,5 +1,6 @@
 import type { SessionsListResult } from "../../api/types.ts";
 import { formatUiError } from "../format-error.ts";
+import { negotiatedSessionList } from "./session-list-query.ts";
 import type { SessionListRefreshHost } from "./session-refresh-types.ts";
 import { buildSessionListParams, requestSessionListParams } from "./session-requests.ts";
 import type { createSessionRosterObservations } from "./session-roster-observations.ts";
@@ -26,7 +27,7 @@ export function createSessionRosterListReader(
     }
     try {
       const issuedRevision = nextRevision();
-      const params = buildSessionListParams(options);
+      const params = negotiatedSessionList(buildSessionListParams(options), host.snapshot());
       const response = await requestSessionListParams(scope.client, params, () =>
         host.connection.isCurrent(scope),
       );

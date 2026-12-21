@@ -1,21 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
-import type {
-  PluginStateCompareIntent,
-  PluginStateKeyedStore,
-  PluginStateObservation,
-} from "openclaw/plugin-sdk/plugin-state-runtime";
 import {
   getFileLockProcessStartTime,
   isPidDefinitelyDead,
 } from "openclaw/plugin-sdk/process-runtime";
-import {
-  SHORT_TERM_LOCK_NAMESPACE,
-  memoryCoreStateReference,
-  memoryCoreWorkspaceStateKey,
-} from "./dreaming-state.js";
-import type { ShortTermLockEntry } from "./short-term-promotion-types.js";
+import type { ShortTermLockEntry } from "./legacy-memory-types.js";
+import { memoryCoreWorkspaceStateKey } from "./memory-core-state.js";
 
 const SHORT_TERM_LOCK_STALE_MS = 60_000;
 
@@ -64,10 +55,6 @@ async function runWorkspaceLockScope<T>(
   }
 }
 
-export function resolveLockPath(workspaceDir: string): string {
-  return memoryCoreStateReference(SHORT_TERM_LOCK_NAMESPACE, workspaceDir);
-}
-
 function parseLockOwnerPid(raw: string): number | null {
   const match = raw.trim().match(/^(\d+):/);
   const pid = Number.parseInt(match?.[1] ?? "", 10);
@@ -93,39 +80,6 @@ export function isShortTermLockStealable(existing: ShortTermLockEntry, nowMs: nu
   }
   const currentStartTime = getFileLockProcessStartTime(ownerPid);
   return currentStartTime !== null && currentStartTime !== existing.ownerStartTime;
-}
-
-export async function deleteShortTermLockEntryIfCurrent(
-  lockStore: PluginStateKeyedStore<ShortTermLockEntry>,
-  lockKey: string,
-  expected: ShortTermLockEntry,
-  initialObservation?: PluginStateObservation<ShortTermLockEntry>,
-): Promise<boolean> {
-  if (!lockStore.observe || !lockStore.compareAndApply) {
-    throw new Error("memory-core short-term lock store requires atomic comparisons");
-  }
-  const { owner, acquiredAt } = expected;
-  const decideDeletion = (
-    current: ShortTermLockEntry | undefined,
-  ): PluginStateCompareIntent<ShortTermLockEntry> => ({
-    operation: "delete",
-    action:
-      current !== undefined && current.owner === owner && current.acquiredAt === acquiredAt
-        ? "delete"
-        : "keep",
-  });
-  let observation = initialObservation ?? (await lockStore.observe(lockKey));
-  while (true) {
-    const result = await lockStore.compareAndApply(
-      lockKey,
-      observation.comparison,
-      decideDeletion(observation.value),
-    );
-    if (result.status !== "conflict") {
-      return result.status === "applied";
-    }
-    observation = result.current;
-  }
 }
 
 export async function withMemoryWorkspacePreparation<T>(

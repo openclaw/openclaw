@@ -13,8 +13,12 @@ Enable the plugin before using the command:
 
 ```bash
 openclaw plugins enable workboard
-openclaw gateway restart
 ```
+
+Enablement applies to a running Gateway automatically; otherwise it takes
+effect at the next Gateway start. Starting worker runs needs a running Gateway
+(`openclaw workboard dispatch`); offline commands like `list` read the store
+directly.
 
 ## Usage
 

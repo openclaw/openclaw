@@ -604,27 +604,12 @@ function prepareAgentRuntimeIdentityTokenPayload(
   };
 }
 
-export function measureAgentRuntimeIdentityTokenBytes(
-  params: AgentRuntimeIdentityTokenParams,
-): number {
-  const payload = encodePayload(prepareAgentRuntimeIdentityTokenPayload(params));
-  return Buffer.byteLength(`${payload}.${signPayload("", payload)}`, "utf8");
-}
-
 export async function mintAgentRuntimeIdentityToken(
   params: AgentRuntimeIdentityTokenParams,
 ): Promise<string> {
-  return (await prepareAgentRuntimeIdentityTokenSigner())(params);
-}
-
-export async function prepareAgentRuntimeIdentityTokenSigner(): Promise<
-  (params: AgentRuntimeIdentityTokenParams) => string
-> {
   const secret = await requireSharedAgentRuntimeIdentitySecret();
-  return (params) => {
-    const payload = encodePayload(prepareAgentRuntimeIdentityTokenPayload(params));
-    return `${payload}.${signPayload(secret, payload)}`;
-  };
+  const payload = encodePayload(prepareAgentRuntimeIdentityTokenPayload(params));
+  return `${payload}.${signPayload(secret, payload)}`;
 }
 
 export async function verifyAgentRuntimeIdentityToken(
