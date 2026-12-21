@@ -70,6 +70,11 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
   const beforeWebPushOpenClawIdGrants =
     withLegacyWebPushOpenClawIdGrants(OPENCLAW_STATE_SCHEMA_SQL);
   add("state-before-web-push-openclaw-id-grants", "state", beforeWebPushOpenClawIdGrants);
+  add(
+    "state-before-subagent-maintenance-protected-with-web-push-grants",
+    "state",
+    withLegacySubagentMaintenanceProtected(OPENCLAW_STATE_SCHEMA_SQL),
+  );
   const beforeSubagentMaintenanceProtected = withLegacySubagentMaintenanceProtected(
     beforeWebPushOpenClawIdGrants,
   );

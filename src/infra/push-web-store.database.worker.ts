@@ -124,9 +124,10 @@ function readOpenClawIdGrantJson(
   );
 }
 
-function boundRowsWithOpenClawIdGrants<
-  Row extends Parameters<typeof boundWebPushSubscriptionFromRow>[0],
->(db: EngineConnection, rows: readonly Row[]): BoundWebPushSubscription[] {
+function boundRowsWithOpenClawIdGrants(
+  db: EngineConnection,
+  rows: readonly Parameters<typeof boundWebPushSubscriptionFromRow>[0][],
+): BoundWebPushSubscription[] {
   const grants = readOpenClawIdGrantJson(
     db,
     rows.map((row) => row.subscription_id),
