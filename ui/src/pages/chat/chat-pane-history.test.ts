@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 
 import type { UsersMentionableResult } from "@openclaw/gateway-protocol";
+import { expectDefined } from "@openclaw/normalization-core";
 import { createComponent, createMemo, merge } from "solid-js";
 import { expect, it, vi } from "vitest";
 import { composeTranscriptDisplay } from "../../../../src/chat/transcript-display-position.ts";
@@ -288,7 +289,11 @@ it.each([
   const repeated = mode === "same note";
   const retired = mode === "retired" || repeated;
   const runId = "active-read";
-  const notes = ["Checking amber.", "Checking cobalt.", "Checking indigo."];
+  const notes: [string, string, string] = [
+    "Checking amber.",
+    "Checking cobalt.",
+    "Checking indigo.",
+  ];
   if (repeated) {
     notes[1] = notes[0];
   }
@@ -377,7 +382,7 @@ it.each([
         },
         state.sessionKey,
       ),
-      ts: events[0].ts - 1,
+      ts: expectDefined(events[0], "first buffered tool event").ts - 1,
     });
   }
   request
