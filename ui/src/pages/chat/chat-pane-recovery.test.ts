@@ -353,64 +353,85 @@ it("keeps an answer during an inactive placement update until history confirms t
   expect(request.mock.calls.some(([method]) => method === "chat.history")).toBe(true);
 });
 
-it.each(["current", "withdrawn reply", "changed final", "rewrite", "tail only", "sequential"])(
-  "replaces a provisional reply during the next run: %s",
-  async (part) => {
-    const { state, row, runId, prompt, chat } = await sendAndObserve();
-    state.chatMessages = [prompt];
-    if (part !== "current") {
-      state.chatStreamSegments = [{ text: "Hello", ts: 1, runId }];
-    }
-    if (part === "sequential") {
-      state.chatStreamSegments.push({ text: "world", ts: 2, runId });
-    }
-    chat("delta", part === "current" ? "Hello!" : part === "sequential" ? "" : "Hello world");
-    const idle = { ...row, lastRunId: runId, status: "done" as const };
-    handlePageGatewayEvent(state, gatewayEventFrame("sessions.changed", idle), () => true, {
-      applied: true,
-      row: idle,
-    });
-    state.chatRunId = "next";
+it.each([
+  "current",
+  "withdrawn reply",
+  "changed final",
+  "rewrite",
+  "tail only",
+  "sequential",
+  "steered",
+])("replaces a provisional reply during the next run: %s", async (part) => {
+  const { state, row, runId, prompt, chat } = await sendAndObserve();
+  state.chatMessages = [prompt];
+  if (part !== "current") {
+    state.chatStreamSegments = [{ text: "Hello", ts: 1, runId }];
+  }
+  if (part === "sequential") {
+    state.chatStreamSegments.push({ text: "world", ts: 2, runId });
+  }
+  chat("delta", part === "current" ? "Hello!" : part === "sequential" ? "" : "Hello world");
+  if (part === "steered") {
     state.chatMessages = [
-      ...state.chatMessages,
-      untimedMessage("user", "Next", { id: "next-input", runId: "next" }),
+      prompt,
+      {
+        ...untimedMessage("user", "Steer", { id: "steer", seq: 2, steerTargetRunId: runId }),
+        timestamp: 25,
+      },
     ];
-    const visible = () => renderedTranscript(state).map(({ text }) => text);
-    if (part === "sequential") {
-      expect(visible()).toEqual(["Say hello", "Hello", "world", "Next"]);
-      chat("final", "Hello world, done!");
-      expect(visible()).toEqual(["Say hello", "Hello world, done!", "Next"]);
-      expect(state.chatRunId).toBe("next");
-      return;
-    }
-    if (part === "withdrawn reply" || part === "rewrite") {
-      const replacement = part === "rewrite" ? "Updated" : "";
-      emitGatewayEvent(state, "chat", {
-        runId,
-        sessionKey: row.key,
-        state: "delta",
-        replace: true,
-        message: { role: "assistant", content: replacement },
-      });
-      expect(visible()).toEqual(
-        replacement ? ["Say hello", "Updated", "Next"] : ["Say hello", "Next"],
-      );
-    } else if (part === "current") {
-      chat("delta", "Hello!!");
-      expect(visible()).toEqual(["Say hello", "Hello!!", "Next"]);
-    } else {
-      chat("delta", "Hello world!");
-      expect(visible()).toEqual(["Say hello", "Hello", "world!", "Next"]);
-    }
-    chat("final", part === "tail only" ? "world!" : "Hello there!");
+  }
+  const idle = { ...row, lastRunId: runId, status: "done" as const };
+  handlePageGatewayEvent(state, gatewayEventFrame("sessions.changed", idle), () => true, {
+    applied: true,
+    row: idle,
+  });
+  state.chatRunId = "next";
+  state.chatMessages = [
+    ...state.chatMessages,
+    untimedMessage("user", "Next", { id: "next-input", runId: "next" }),
+  ];
+  const visible = () => renderedTranscript(state).map(({ text }) => text);
+  if (part === "steered") {
+    expect(visible()).toEqual(["Say hello", "Hello", "Steer", "world", "Next"]);
+    chat("final", "Hello world, done!");
+    expect(visible()).toEqual(["Say hello", "Steer", "Hello world, done!", "Next"]);
     expect(state.chatRunId).toBe("next");
+    return;
+  }
+  if (part === "sequential") {
+    expect(visible()).toEqual(["Say hello", "Hello", "world", "Next"]);
+    chat("final", "Hello world, done!");
+    expect(visible()).toEqual(["Say hello", "Hello world, done!", "Next"]);
+    expect(state.chatRunId).toBe("next");
+    return;
+  }
+  if (part === "withdrawn reply" || part === "rewrite") {
+    const replacement = part === "rewrite" ? "Updated" : "";
+    emitGatewayEvent(state, "chat", {
+      runId,
+      sessionKey: row.key,
+      state: "delta",
+      replace: true,
+      message: { role: "assistant", content: replacement },
+    });
     expect(visible()).toEqual(
-      part === "tail only"
-        ? ["Say hello", "Hello", "world!", "Next"]
-        : ["Say hello", "Hello there!", "Next"],
+      replacement ? ["Say hello", "Updated", "Next"] : ["Say hello", "Next"],
     );
-  },
-);
+  } else if (part === "current") {
+    chat("delta", "Hello!!");
+    expect(visible()).toEqual(["Say hello", "Hello!!", "Next"]);
+  } else {
+    chat("delta", "Hello world!");
+    expect(visible()).toEqual(["Say hello", "Hello", "world!", "Next"]);
+  }
+  chat("final", part === "tail only" ? "world!" : "Hello there!");
+  expect(state.chatRunId).toBe("next");
+  expect(visible()).toEqual(
+    part === "tail only"
+      ? ["Say hello", "Hello", "world!", "Next"]
+      : ["Say hello", "Hello there!", "Next"],
+  );
+});
 
 it.each([
   "publication",

@@ -131,7 +131,8 @@ function replaceProvisionalReply(
   });
   if (replacement) {
     const at = insertion ?? knownStreamCausalInterval(messages, runId)?.end ?? retained.length;
-    retained.splice(at, 0, replacement);
+    const steer = retained.findLastIndex((message) => persistedSteerTargetRunId(message) === runId);
+    retained.splice(Math.max(at, steer + 1), 0, replacement);
   }
   return retained;
 }
