@@ -3,6 +3,7 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { isMessageToolSendActionName } from "../../agents/embedded-agent-messaging.js";
+import { readToolStringParam } from "../../agents/tools/common.js";
 import { resolveChannelMessageActionFacts } from "../../channels/plugins/message-action-names.js";
 import type {
   ChannelMessageActionName,
@@ -12,6 +13,9 @@ import type {
 import { readSnakeCaseParamRaw } from "../../param-key.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
+import { findCodeRegions, isInsideCode } from "../../shared/text/code-regions.js";
+import { stripFormattedReasoningMessage } from "../../shared/text/formatted-reasoning-message.js";
+import { parseInlineDirectives } from "../../utils/directive-tags.js";
 import {
   isDeliverableMessageChannel,
   isInternalNonDeliveryChannel,
@@ -28,6 +32,54 @@ import {
   type ActionDeliveryTargetAliasSpec,
 } from "./message-action-spec.js";
 import { missingMessageActionTargetError } from "./target-errors.js";
+
+const SEND_TEXT_ALIASES = ["SendMessage", "content", "text"] as const;
+
+export function appendDistinctReplyText(message: string, addition: string): string {
+  const text = addition.trim();
+  if (!text || message.includes(text)) {
+    return message;
+  }
+  return message.trim() ? `${message}\n\n${addition}` : addition;
+}
+
+export function parseMessageSendText(
+  actionParams: Record<string, unknown>,
+  options: { required?: boolean; includeCaption?: boolean } = {},
+) {
+  if (typeof actionParams.message !== "string" || !actionParams.message.trim()) {
+    for (const alias of SEND_TEXT_ALIASES) {
+      const value = actionParams[alias];
+      if (typeof value === "string" && value.trim()) {
+        actionParams.message = stripFormattedReasoningMessage(value);
+        console.warn(`[message-tool] normalized alias "${alias}" to "message" for send action`);
+        break;
+      }
+    }
+  }
+  const caption = readToolStringParam(actionParams, "caption", { trim: false }) ?? "";
+  let message =
+    readToolStringParam(actionParams, "message", {
+      required: options.required,
+      allowEmpty: true,
+      trim: false,
+    }) ?? "";
+  if (options.includeCaption) {
+    message = appendDistinctReplyText(message, caption);
+  }
+  let codeRegions: ReturnType<typeof findCodeRegions> | undefined;
+  message = message.replace(/\\n/g, (match, offset: number) =>
+    isInsideCode(offset, (codeRegions ??= findCodeRegions(message))) ? match : "\n",
+  );
+  if (!message.trim()) {
+    message = caption.trim() ? caption : "";
+  }
+
+  return parseInlineDirectives(message, {
+    stripAudioTag: true,
+    stripReplyTags: true,
+  });
+}
 
 export function resolveImplicitMessageActionTarget(
   toolContext: ChannelThreadingToolContext | undefined,
@@ -252,6 +304,23 @@ export function normalizeMessageActionInput(params: {
         resolveImplicitMessageActionTarget(toolContext, "send"),
       ),
     });
+  }
+
+  // A quoted post can supersede an inherited root. Select it before the
+  // first validation and account lookup, with structured replyTo taking priority.
+  if (
+    action === "send" &&
+    params.threading?.deliveryThreadIds?.send &&
+    !normalizedArgs.replyTo &&
+    ["message", "caption", ...SEND_TEXT_ALIASES].some((key) => {
+      const text = normalizedArgs[key];
+      return typeof text === "string" && text.includes("[[");
+    })
+  ) {
+    const { replyToId } = parseMessageSendText(normalizedArgs);
+    if (replyToId) {
+      normalizedArgs.replyTo = replyToId;
+    }
   }
 
   // A native ID can override an alias. Binding must see the same choice as delivery.

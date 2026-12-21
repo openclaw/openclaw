@@ -3,6 +3,7 @@ import {
   createMessageReceiptFromOutboundResults,
   type MessageReceiptPartKind,
 } from "openclaw/plugin-sdk/channel-outbound";
+import { normalizeTlonPostId, resolveTlonThreadRoot } from "../targets.js";
 import type { UrbitSSEClient } from "./sse-client.js";
 import { markdownToStory, createImageBlock, isImageUrl, type Story } from "./story.js";
 
@@ -10,6 +11,7 @@ type SendStoryParams = {
   api: { poke: (...args: Parameters<UrbitSSEClient["poke"]>) => Promise<unknown> };
   fromShip: string;
   toShip: string;
+  parentId?: string;
   story: Story;
   kind?: MessageReceiptPartKind;
 };
@@ -17,6 +19,7 @@ type SendStoryParams = {
 function createTlonSendReceipt(params: {
   messageId: string;
   conversationId: string;
+  root?: string;
   kind: MessageReceiptPartKind;
 }) {
   return createMessageReceiptFromOutboundResults({
@@ -27,7 +30,8 @@ function createTlonSendReceipt(params: {
         conversationId: params.conversationId,
       },
     ],
-    threadId: params.conversationId,
+    threadId: params.root,
+    replyToId: params.root,
     kind: params.kind,
   });
 }
@@ -61,46 +65,48 @@ async function sendChatWithStory({
   fromShip,
   target,
   story,
+  parentId: input,
   kind = "unknown",
 }: Omit<SendStoryParams, "toShip"> & {
   target: { kind: "dm"; ship: string } | { kind: "club"; clubId: string };
 }) {
+  const parentId = resolveTlonThreadRoot(target, input, undefined, fromShip);
   const sentAt = Date.now();
   const idUd = scot("ud", da.fromUnix(sentAt));
   const id = `${fromShip}/${idUd}`;
 
-  const delta = {
-    add: {
-      memo: {
-        content: story,
-        author: fromShip,
-        sent: sentAt,
-      },
-      kind: null,
-      time: null,
-    },
-  };
-
-  const diff = { id, delta };
+  const memo = { content: story, author: fromShip, sent: sentAt };
+  const diff = parentId
+    ? {
+        id: parentId,
+        delta: {
+          reply: {
+            id,
+            meta: null,
+            delta: { add: { "reply-essay": { ...memo, blob: null }, time: null } },
+          },
+        },
+      }
+    : { id, delta: { add: { memo, kind: null, time: null } } };
   const conversationId = target.kind === "dm" ? target.ship : `club:${target.clubId}`;
 
   await api.poke({
     app: "chat",
-    mark: target.kind === "dm" ? "chat-dm-action" : "chat-club-action",
+    mark: `chat-${target.kind}-action${parentId ? "-2" : ""}`,
     json:
       target.kind === "dm"
         ? { ship: target.ship, diff }
-        : { id: target.clubId, diff: { uid: "0v0", delta: { writ: diff } } },
+        : { id: target.clubId, diff: { uid: parentId ? "0v4" : "0v0", delta: { writ: diff } } },
   });
 
   return {
     channel: "tlon",
     messageId: id,
-    receipt: createTlonSendReceipt({ messageId: id, conversationId, kind }),
+    receipt: createTlonSendReceipt({ messageId: id, conversationId, kind, root: parentId }),
   };
 }
 
-type SendGroupStoryParams = Omit<SendStoryParams, "toShip"> & {
+type SendGroupStoryParams = Omit<SendStoryParams, "toShip" | "parentId"> & {
   hostShip: string;
   channelName: string;
   replyToId?: string | null;
@@ -124,10 +130,11 @@ export async function sendGroupMessageWithStory({
 }: SendGroupStoryParams) {
   const sentAt = Date.now();
 
-  let formattedReplyId = replyToId;
-  if (replyToId && /^\d+$/.test(replyToId)) {
-    formattedReplyId = scot("ud", BigInt(replyToId));
+  const root = replyToId == null ? undefined : normalizeTlonPostId(replyToId);
+  if (replyToId != null && !root) {
+    throw new Error("Use a numeric Tlon root post ID.");
   }
+  const formattedReplyId = root ? scot("ud", BigInt(root)) : undefined;
 
   const memo = { content: story, author: fromShip, sent: sentAt };
   const action = {
@@ -154,6 +161,7 @@ export async function sendGroupMessageWithStory({
     receipt: createTlonSendReceipt({
       messageId,
       conversationId: `${hostShip}/${channelName}`,
+      root,
       kind,
     }),
   };

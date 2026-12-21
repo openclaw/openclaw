@@ -1,6 +1,7 @@
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
 import { describe, expect, it, vi } from "vitest";
+import type { PendingApproval } from "../settings.js";
 import { messageEssay, useTlonMonitorFixture } from "./monitor.test-harness.js";
 const {
   configureTlon,
@@ -146,7 +147,170 @@ function startMonitorDefaults(settings: Record<string, unknown> = {}) {
   settingsManagerMock.load.mockResolvedValueOnce(settings);
   ingressMock.receive.mockResolvedValueOnce({ kind: "ignored" });
 }
+async function withSavedApprovals(
+  pendingApprovals: PendingApproval[],
+  run: (runtime: RuntimeEnv) => Promise<void>,
+) {
+  // The monitor fixture registers the factory mock at module load. Import it
+  // afterwards so this override reaches the same instance as the monitor.
+  const { createSettingsManager } = await import("../settings.js");
+  const settings = await vi.importActual<typeof import("../settings.js")>("../settings.js");
+  vi.mocked(createSettingsManager).mockImplementationOnce(settings.createSettingsManager);
+  authenticateMock.mockResolvedValueOnce("urbauth-~zod=proof");
+  ingressMock.receive.mockResolvedValue({ kind: "ignored" });
+  const saved = {
+    all: { moltbot: { tlon: { pendingApprovals: JSON.stringify(pendingApprovals) } } },
+  };
+  await sseClientMock.scry.withImplementation(
+    async (path: string) => (path === "/settings/all.json" ? saved : {}),
+    async () =>
+      withMonitor(async (runtime) => {
+        expect(sseClientMock.scry).toHaveBeenCalledWith("/settings/all.json");
+        expect(runtime.log).toHaveBeenCalledWith("[settings] Loaded");
+        await run(runtime);
+      }),
+  );
+}
+
+async function expectApprovedDestination(to: string, root?: string) {
+  const [{ delivery }] = expectDefined(inboundRuntimeMock.dispatch.mock.calls[0], "approved chat");
+  const info = { kind: "final" };
+  const payload = await delivery.preparePayload({ text: "approved answer" }, info);
+  expect(await delivery.durable(payload, info)).toEqual({ to, threadId: root, replyToId: root });
+  const sent = await delivery.deliver(payload, info);
+  expect(sent).toMatchObject({ visibleReplySent: true, replyToId: root });
+}
+
 describe("monitorTlonProvider club (group DM) sender identity", () => {
+  it.each(["~bus", CLUB_ID])("queues a new chat root before sending to %s", async (whom) => {
+    startMonitorDefaults({ dmAllowlist: ["~bus"], clubRules: { [CLUB_ID]: "allow" } });
+    await withMonitor(async () => {
+      await sendChat({ whom, author: "~bus", text: "question", id: "~bus/5.678" });
+      const [{ delivery }] = expectDefined(
+        inboundRuntimeMock.dispatch.mock.calls[0],
+        "top-level chat",
+      );
+      const info = { kind: "final" };
+      const to = whom === CLUB_ID ? `club:${CLUB_ID}` : whom;
+      sseClientMock.poke.mockClear();
+      await expect(async () =>
+        delivery.preparePayload({ text: "answer", replyToTag: true, replyToId: "~bus/1.23" }, info),
+      ).rejects.toMatchObject({ retryable: false, message: expect.stringMatching(/root post ID/) });
+      expect(sseClientMock.poke).not.toHaveBeenCalled();
+      for (const [id, root, replyToCurrent] of [
+        ["~bus/9012", "~bus/9.012"],
+        ["~bus/9012", "~bus/9.012", true],
+        ["~bus/5678", undefined, true],
+        ["~bus/5678", undefined],
+        ["1.234", undefined],
+      ] as const) {
+        const payload = await delivery.preparePayload(
+          { text: "answer", replyToTag: true, replyToId: id, replyToCurrent },
+          info,
+        );
+        expect(payload.replyToId).toBe(root);
+        expect(await delivery.durable(payload, info)).toEqual({
+          to,
+          threadId: root,
+          replyToId: root,
+        });
+      }
+    });
+  });
+
+  it.each(["~bus", CLUB_ID])("delivers /v3 chat replies for %s under their root", async (whom) => {
+    startMonitorDefaults({ dmAllowlist: ["~bus"], clubRules: { [CLUB_ID]: "allow" } });
+    await withMonitor(async () => {
+      const sendReply = (id: string) =>
+        chatSubscription().event({
+          whom,
+          id,
+          response: {
+            reply: {
+              id: "~bus/5.678",
+              meta: null,
+              delta: { add: { memo: messageEssay("~bus", "follow up"), time: "5.678" } },
+            },
+          },
+        });
+      if (whom === "~bus") {
+        await sendReply("~nec/1.234");
+        expect(inboundRuntimeMock.dispatch).not.toHaveBeenCalled();
+
+        ingressMock.receive.mockResolvedValueOnce({ kind: "ignored" });
+      }
+      await sendReply("~zod/1.234");
+      const to = whom === CLUB_ID ? `club:${CLUB_ID}` : whom;
+      expect(inboundRuntimeMock.buildContext).toHaveBeenCalledWith(
+        expect.objectContaining({
+          messageId: "~bus/5.678",
+          conversation: expect.objectContaining({ id: to, threadId: "~zod/1.234" }),
+          extra: expect.objectContaining({ ReplyThreading: { implicitCurrentMessage: "deny" } }),
+          reply: expect.objectContaining({
+            to: "tlon:~zod",
+            originatingTo: `tlon:${to}`,
+            messageThreadId: "~zod/1.234",
+            threadParentId: to,
+          }),
+        }),
+      );
+      const [dispatch] = expectDefined(
+        inboundRuntimeMock.dispatch.mock.calls[0],
+        "chat thread dispatch",
+      );
+      const { delivery } = dispatch;
+      const info = { kind: "final" };
+      const prepare = (replyToId?: string, replyToCurrent = false) =>
+        delivery.preparePayload(
+          { text: "reply", replyToId, replyToCurrent, replyToTag: replyToId !== undefined },
+          info,
+        );
+      for (const [replyToId, root, replyToCurrent] of [
+        [undefined, "~zod/1.234"],
+        ["5678", "~zod/1.234"],
+        ["5.678", "~zod/1.234", true],
+        ["~bus/5678", "~zod/1.234"],
+        ["~bus/9012", "~bus/9.012"],
+        ["~bus/9012", "~bus/9.012", true],
+        ["~bus/5678", "~zod/1.234", true],
+      ] as const) {
+        const payload = await prepare(replyToId, replyToCurrent);
+        expect(payload.replyToId).toBe(root);
+        expect(await delivery.durable(payload, info)).toEqual({
+          to,
+          replyToId: root,
+          threadId: root,
+        });
+        sseClientMock.poke.mockClear();
+        const result = await delivery.deliver(payload, info);
+        expect(result).toMatchObject({ visibleReplySent: true, replyToId: root });
+        expect(sseClientMock.poke).toHaveBeenCalledOnce();
+        const writ = {
+          id: root,
+          delta: {
+            reply: { delta: { add: { "reply-essay": { content: [{ inline: ["reply"] }] } } } },
+          },
+        };
+        expect(sseClientMock.poke.mock.calls[0]?.[0]).toMatchObject({
+          app: "chat",
+          mark: whom === CLUB_ID ? "chat-club-action-2" : "chat-dm-action-2",
+          json:
+            whom === CLUB_ID
+              ? { id: CLUB_ID, diff: { delta: { writ } } }
+              : { ship: whom, diff: writ },
+        });
+      }
+      if (whom === "~bus") {
+        sseClientMock.poke.mockClear();
+        await expect(async () => prepare("~nec/1234")).rejects.toMatchObject({
+          retryable: false,
+          message: expect.stringMatching(/participant/),
+        });
+        expect(sseClientMock.poke).not.toHaveBeenCalled();
+      }
+    });
+  });
+
   it("serializes configured club grants when migrating them to ship settings", async () => {
     configureTlon({ ownerShip: OWNER, clubRules: { [CLUB_ID]: "allow" } });
     startMonitorDefaults();
@@ -368,13 +532,14 @@ describe("monitorTlonProvider club (group DM) sender identity", () => {
     },
   );
   it.each([
-    ["pre-upgrade (no provenance)", {}, false],
-    ["verified 1:1", { verifiedDirect: true }, true],
-  ])(
+    ["pre-upgrade (no provenance)", {}, false, undefined],
+    ["verified 1:1", { verifiedDirect: true }, true, undefined],
+    ["verified thread", { verifiedDirect: true }, true, "~zod/1.234"],
+  ] as const)(
     "replays a stored %s DM approval only when its sender is verified",
-    async (_name, marker, replays) => {
-      startMonitorDefaults({
-        pendingApprovals: [
+    async (_name, marker, replays, parentId) => {
+      await withSavedApprovals(
+        [
           {
             id: "dm-legacy",
             type: "dm",
@@ -382,41 +547,54 @@ describe("monitorTlonProvider club (group DM) sender identity", () => {
             timestamp: 1,
             ...marker,
             originalMessage: {
-              messageId: "~bus/old",
+              messageId: parentId ? "~bus/5.678" : "~bus/old",
+              ...(parentId ? { isThreadReply: true, parentId } : {}),
               messageText: "old",
               messageContent: [],
               timestamp: 1,
             },
           },
         ],
-      });
-      ingressMock.receive.mockResolvedValue({ kind: "ignored" });
-      await withMonitor(async (runtime) => {
-        sseClientMock.poke.mockClear();
-        await sendOwnerDm("~nec/11", "approve dm-legacy");
-        expect(runtime.log).toHaveBeenCalledWith("[tlon] Processed approval response from owner");
-        expect(JSON.stringify(vi.mocked(runtime.log!).mock.calls)).not.toContain(
-          "approve dm-legacy",
-        );
-        const allowlistWrite = sseClientMock.poke.mock.calls
-          .map(([payload]) => (payload as { json?: Record<string, unknown> }).json?.["put-entry"])
-          .map((entry) => entry as { "entry-key"?: string; value?: unknown } | undefined)
-          .find((entry) => entry?.["entry-key"] === "dmAllowlist");
-        expect(allowlistWrite?.value).toEqual(["~bus"]);
-        if (replays) {
-          expect(inboundRuntimeMock.buildContext).toHaveBeenCalledWith(
-            expect.objectContaining({ sender: expect.objectContaining({ id: "~bus" }) }),
+        async (runtime) => {
+          sseClientMock.poke.mockClear();
+          await sendOwnerDm("~nec/11", "approve dm-legacy");
+          expect(runtime.log).toHaveBeenCalledWith("[tlon] Processed approval response from owner");
+          expect(JSON.stringify(vi.mocked(runtime.log!).mock.calls)).not.toContain(
+            "approve dm-legacy",
           );
-          expect(pokedTexts().join("")).not.toContain("send it again");
-        } else {
-          expect(inboundRuntimeMock.buildContext).not.toHaveBeenCalled();
-          expect(inboundRuntimeMock.dispatch).not.toHaveBeenCalled();
-          const confirmation = pokedTexts().join("");
-          expect(confirmation).toContain("Approved DM access for");
-          expect(confirmation).toContain("was not processed");
-          expect(confirmation).toContain("send it again");
-        }
-      });
+          const allowlistWrite = sseClientMock.poke.mock.calls
+            .map(([payload]) => (payload as { json?: Record<string, unknown> }).json?.["put-entry"])
+            .map((entry) => entry as { "entry-key"?: string; value?: unknown } | undefined)
+            .find((entry) => entry?.["entry-key"] === "dmAllowlist");
+          expect(allowlistWrite?.value).toEqual(["~bus"]);
+          if (replays) {
+            expect(inboundRuntimeMock.buildContext).toHaveBeenCalledWith(
+              expect.objectContaining({
+                sender: expect.objectContaining({ id: "~bus" }),
+                reply: expect.objectContaining({
+                  to: "tlon:~zod",
+                  originatingTo: "tlon:~bus",
+                  messageThreadId: parentId,
+                  threadParentId: parentId ? "~bus" : undefined,
+                }),
+                conversation: expect.objectContaining({
+                  id: "~bus",
+                  ...(parentId ? { threadId: parentId } : {}),
+                }),
+              }),
+            );
+            await expectApprovedDestination("~bus", parentId);
+            expect(pokedTexts().join("")).not.toContain("send it again");
+          } else {
+            expect(inboundRuntimeMock.buildContext).not.toHaveBeenCalled();
+            expect(inboundRuntimeMock.dispatch).not.toHaveBeenCalled();
+            const confirmation = pokedTexts().join("");
+            expect(confirmation).toContain("Approved DM access for");
+            expect(confirmation).toContain("was not processed");
+            expect(confirmation).toContain("send it again");
+          }
+        },
+      );
     },
   );
 
@@ -460,8 +638,8 @@ describe("monitorTlonProvider club (group DM) sender identity", () => {
   });
 
   it("does not convert a legacy club approval into ship or standing club access", async () => {
-    startMonitorDefaults({
-      pendingApprovals: [
+    await withSavedApprovals(
+      [
         {
           id: "dm-legacy-club",
           type: "dm",
@@ -476,19 +654,19 @@ describe("monitorTlonProvider club (group DM) sender identity", () => {
           },
         },
       ],
-    });
-    ingressMock.receive.mockResolvedValue({ kind: "ignored" });
-    await withMonitor(async () => {
-      sseClientMock.poke.mockClear();
-      await sendOwnerDm("~nec/legacy-club", "approve dm-legacy-club");
-      expect(inboundRuntimeMock.dispatch).toHaveBeenCalledOnce();
-      const writes = JSON.stringify(sseClientMock.poke.mock.calls);
-      expect(writes).not.toContain('"entry-key":"dmAllowlist"');
-      expect(writes).not.toContain('"entry-key":"clubRules"');
-      await sendChat({ whom: CLUB_ID, author: "~bus", text: "new", id: "~bus/new-club" });
-      expect(inboundRuntimeMock.dispatch).toHaveBeenCalledOnce();
-      expect(pokedTexts().join("")).toContain("including future messages");
-    });
+      async () => {
+        sseClientMock.poke.mockClear();
+        await sendOwnerDm("~nec/legacy-club", "approve dm-legacy-club");
+        expect(inboundRuntimeMock.dispatch).toHaveBeenCalledOnce();
+        await expectApprovedDestination(`club:${CLUB_ID}`);
+        const writes = JSON.stringify(sseClientMock.poke.mock.calls);
+        expect(writes).not.toContain('"entry-key":"dmAllowlist"');
+        expect(writes).not.toContain('"entry-key":"clubRules"');
+        await sendChat({ whom: CLUB_ID, author: "~bus", text: "new", id: "~bus/new-club" });
+        expect(inboundRuntimeMock.dispatch).toHaveBeenCalledOnce();
+        expect(pokedTexts().join("")).toContain("including future messages");
+      },
+    );
   });
 
   it("preserves approval state while persisting discovered channels", async () => {

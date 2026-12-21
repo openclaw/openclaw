@@ -25,6 +25,7 @@ describe("sendDm", () => {
     expect(poke).toHaveBeenCalledTimes(1);
     expect(result.messageId).toBe("~zod/mocked-ud");
     expect(result.receipt.primaryPlatformMessageId).toBe("~zod/mocked-ud");
+    expect(result.receipt.threadId).toBeUndefined();
   });
 
   it("sends club replies with a club action and conversation receipt", async () => {
@@ -51,11 +52,12 @@ describe("sendDm", () => {
         },
       },
     });
-    expect(result.receipt.threadId).toBe("club:0v1.abcde");
+    expect(result.receipt.threadId).toBeUndefined();
+    expect(result.receipt.parts[0]?.raw).toMatchObject({ conversationId: "club:0v1.abcde" });
   });
 
   it("passes numeric group reply ids through aura formatting", async () => {
-    vi.mocked(scot).mockReturnValueOnce("~2024.1.1");
+    vi.mocked(scot).mockReturnValueOnce("1.700.000.000.000");
 
     const result = await sendGroupMessage({
       ...sender,
@@ -67,13 +69,14 @@ describe("sendDm", () => {
 
     expect(scot).toHaveBeenCalledWith("ud", 1_700_000_000_000n);
     const memo = { content: [{ inline: ["threaded"] }], author: "~zod", sent: sentAt };
-    const action = { post: { reply: { id: "~2024.1.1", action: { add: memo } } } };
+    const action = { post: { reply: { id: "1.700.000.000.000", action: { add: memo } } } };
     expect(poke).toHaveBeenCalledWith({
       app: "channels",
       mark: "channel-action-1",
       json: { channel: { nest: "chat/~nec/general", action } },
     });
-    expect(result.receipt.threadId).toBe("~nec/general");
+    expect(result.receipt.threadId).toBe("1700000000000");
+    expect(result.receipt.replyToId).toBe("1700000000000");
   });
 });
 
