@@ -91,10 +91,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
     this.dashboardControls = action;
   };
 
-  protected mobileChatActivities(
-    selectedSession: GatewaySessionRow | undefined,
-    chatProps: ChatProps,
-  ): ChatProps["mobileActivities"] {
+  protected mobileChatActivities(chatProps: ChatProps): ChatProps["mobileActivities"] {
     const openDetailsPage = (details: MobileDetailsRoute, title: string, source?: HTMLElement) =>
       this.navigateMobileHost(
         {
@@ -111,12 +108,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
         source,
       );
     return {
-      goal: selectedSession?.goal
-        ? {
-            goalRunState: selectedSession.goalRunState,
-            onOpen: (source) => openDetailsPage({ kind: "goal" }, t("sessionsView.goal"), source),
-          }
-        : undefined,
+      onOpenGoal: (source) => openDetailsPage({ kind: "goal" }, t("sessionsView.goal"), source),
       onOpenSubagents: () => {
         const working = listSubagents(chatProps).filter(
           (agent) => agent.status === "running" || agent.status === "waiting",

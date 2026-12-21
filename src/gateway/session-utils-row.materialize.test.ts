@@ -173,7 +173,10 @@ test("projects a live turn before a private owed child without changing earlier 
     expectsCompletionMessage: true,
     startedAt: START,
   });
-  const { inputs, presentation } = read(entry, { storePath });
+  const { inputs, presentation } = read(entry, {
+    storePath: "alias",
+    physicalPaths: (locator) => [locator === "alias" ? storePath : locator],
+  });
   const materialized = materializeSessionRow(inputs);
   const present = (active: boolean) =>
     presentSessionRow(materialized, {

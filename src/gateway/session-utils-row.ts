@@ -545,7 +545,16 @@ export function materializeSessionRow(
       parsedKey: parseAgentSessionKey(key),
       backgroundProcessScope: prepareGatewaySessionBackgroundProcessScope(input),
       storePath: input.storePath,
-      physicalPaths: input.physicalPaths,
+      goalTarget:
+        entry?.goal?.status === "active" && input.storePath
+          ? captureSessionTarget({
+              sessionKey: key,
+              agentId: input.agentId,
+              storeScope: input.storePath,
+              incarnation: entry.sessionId,
+              physicalPaths: input.physicalPaths,
+            })
+          : undefined,
       unscopedHostRoot: Boolean(
         entry &&
         isUnscopedSessionHostWorkspace({ cfg, agentId: input.agentId, sessionKey: key, entry }),
@@ -605,30 +614,20 @@ export function readSessionRowYieldWait(
   now = Date.now(),
   active = false,
 ) {
-  const { entry, storePath, agentId, physicalPaths } = source;
-  const target = { sessionKey: row.key, agentId, storePath, entry };
+  const { entry, storePath, agentId, goalTarget } = source;
+  const target = { sessionKey: row.key, agentId, storePath, entry, goalTarget };
   const subagent = readLiveSessionSubagentYieldWait(target);
   let goalRunState: GatewaySessionRow["goalRunState"];
   if (entry?.goal?.status === "active") {
     if (
       active ||
       row.hasActiveRun ||
-      (storePath &&
-        hasQueuedSessionControllerTurn(
-          row.key,
-          captureSessionTarget({
-            sessionKey: row.key,
-            agentId,
-            storeScope: storePath,
-            incarnation: entry.sessionId,
-            physicalPaths,
-          }),
-        ))
+      (goalTarget && hasQueuedSessionControllerTurn(row.key, goalTarget))
     ) {
       goalRunState = "continuing";
     } else {
       goalRunState =
-        background.waiting || subagent || hasLiveRequesterChildWait(target, now)
+        background.waiting || subagent || hasLiveRequesterChildWait(target, { now })
           ? "waiting"
           : "idle";
     }
@@ -685,7 +684,7 @@ export function presentSessionRow(
     totalTokensVersion: row.totalTokensFresh ? SESSION_TOTAL_TOKENS_VERSION : undefined,
   });
   if (row.goal?.status === "active") {
-    row.goalRunState = yieldWait.goalRunState;
+    row.goalRunState = options.active || row.hasActiveRun ? "continuing" : yieldWait.goalRunState;
   }
   row.estimatedCostUsd =
     source.estimatedCostUsd ??

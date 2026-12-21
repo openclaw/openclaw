@@ -234,7 +234,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         (this.inputRegion === "dock" &&
           !this.subagentReader &&
           this.context.assistantDock?.homeOpen)
-          ? this.mobileChatActivities(selectedSession, chatProps)
+          ? this.mobileChatActivities(chatProps)
           : undefined,
       mobileKeyboardVisible: mobileHost?.keyboardVisible,
       onComposerEditingChange: mobileHost?.onComposerEditingChange,

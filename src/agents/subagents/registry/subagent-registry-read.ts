@@ -7,6 +7,10 @@ import type { InternalSessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { QueuedOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.codec.js";
 import { listLiveAgentRunIds } from "../../../infra/agent-run-registry.js";
+import {
+  sessionTargetOwnersMatch,
+  type SessionTarget,
+} from "../../../sessions/session-controller.target.js";
 import { normalizeDeliveryContext } from "../../../utils/delivery-context.shared.js";
 import type { DeliveryContext } from "../../../utils/delivery-context.types.js";
 import { hasExecYieldWake } from "../../bash-process-registry.js";
@@ -285,60 +289,12 @@ export function resolveSessionYieldedRequesterRunId(
 }
 
 type SessionWaitTarget = {
+  goalTarget?: SessionTarget;
   sessionKey: string;
   agentId: string;
   storePath: string;
   entry: InternalSessionEntry | undefined;
 };
-
-export function hasLiveRequesterChildWait(
-  { sessionKey, agentId, storePath, entry }: SessionWaitTarget,
-  includeNonBatchAt?: number,
-): boolean {
-  if (!entry || entry.archivedAt !== undefined) {
-    return false;
-  }
-  const runId = resolveSessionYieldedRequesterRunId(entry);
-  for (const child of getSubagentRunsForRequesterSession(sessionKey)) {
-    const wake = child.requesterSettleWake;
-    const batch =
-      wake?.requesterYieldBatch && wake.requesterRunId && wake.batchRunIds?.includes(child.runId);
-    if (
-      !batch &&
-      (includeNonBatchAt === undefined ||
-        child.collect ||
-        !(
-          wake ||
-          isRetainedUnendedSubagentRun(child, includeNonBatchAt) ||
-          isYieldedSubagentRun(child) ||
-          child.delivery?.status === "pending" ||
-          child.delivery?.status === "in_progress"
-        ))
-    ) {
-      continue;
-    }
-    const sameTurn = runId !== undefined && hasRequesterWakeForRun(child, runId);
-    if (
-      resolveRecordedRequester(child) === agentId &&
-      ((sameTurn && !child.requesterStorePath) || child.requesterStorePath === storePath) &&
-      owesRequesterCompletion(child) &&
-      !subagentRuns.isCompletionAuthorityRetired(child) &&
-      matchesSessionGeneration(
-        {
-          exact: "transcript",
-          sessionId: child.completionRequesterSessionId || (sameTurn ? entry.sessionId : undefined),
-          lifecycleRevision:
-            child.completionRequesterLifecycleRevision ||
-            (sameTurn ? entry.lifecycleRevision : undefined),
-        },
-        entry,
-      )
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
 
 export function readLiveSessionSubagentYieldWait(
   target: SessionWaitTarget,
@@ -359,7 +315,56 @@ export function readLiveSessionSubagentYieldWait(
   ) {
     return "message";
   }
-  return hasLiveRequesterChildWait(target) ? "children" : undefined;
+  return hasLiveRequesterChildWait(target, "batch") ? "children" : undefined;
+}
+
+export function hasLiveRequesterChildWait(
+  { sessionKey, agentId, storePath, entry, goalTarget }: SessionWaitTarget,
+  mode: "batch" | { now: number },
+): boolean {
+  if (!entry || entry.archivedAt !== undefined) {
+    return false;
+  }
+  const runId = resolveSessionYieldedRequesterRunId(entry);
+  return getSubagentRunsForRequesterSession(sessionKey).some((child) => {
+    const wake = child.requesterSettleWake;
+    const sameTurn = runId !== undefined && hasRequesterWakeForRun(child, runId);
+    const pending =
+      mode === "batch"
+        ? wake?.requesterYieldBatch &&
+          wake.requesterRunId &&
+          wake.batchRunIds?.includes(child.runId)
+        : !child.collect &&
+          (wake ||
+            isRetainedUnendedSubagentRun(child, mode.now) ||
+            isYieldedSubagentRun(child) ||
+            child.delivery?.status === "pending" ||
+            child.delivery?.status === "in_progress");
+    return (
+      Boolean(pending) &&
+      resolveRecordedRequester(child) === agentId &&
+      (child.requesterStorePath
+        ? child.requesterStorePath === storePath ||
+          (goalTarget &&
+            sessionTargetOwnersMatch(goalTarget, {
+              ...goalTarget,
+              storeScope: child.requesterStorePath,
+            }))
+        : sameTurn) &&
+      owesRequesterCompletion(child) &&
+      !subagentRuns.isCompletionAuthorityRetired(child) &&
+      matchesSessionGeneration(
+        {
+          exact: "transcript",
+          sessionId: child.completionRequesterSessionId || (sameTurn ? entry.sessionId : undefined),
+          lifecycleRevision:
+            child.completionRequesterLifecycleRevision ||
+            (sameTurn ? entry.lifecycleRevision : undefined),
+        },
+        entry,
+      )
+    );
+  });
 }
 
 export function resolveSessionYieldWait(

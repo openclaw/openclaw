@@ -802,7 +802,7 @@ export function getSubagentRunsForChildSession(
 
 export function getSubagentRunsForRequesterSession(
   requesterSessionKey: string,
-): Iterable<SubagentRunRecord> {
+): readonly SubagentRunRecord[] {
   return runsByRequesterSessionKey.get(requesterSessionKey) ?? emptyRunBucket;
 }
 
