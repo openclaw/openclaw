@@ -595,18 +595,13 @@ async function invokeGatewayToolWithSignal(
           !internalRpc &&
           sourceClient?.connect.role === "operator"
             ? async (request, timeoutMs) => {
-                const { dispatchTrustedPluginGatewayMethod } =
-                  await import("./server-plugins.js");
+                const { dispatchTrustedPluginGatewayMethod } = await import("./server-plugins.js");
                 assertInvocationCurrent();
-                return dispatchTrustedPluginGatewayMethod(
-                  "plugin.approval.request",
-                  request,
-                  {
-                    scopes: [APPROVALS_SCOPE],
-                    timeoutMs,
-                    signal: params.signal,
-                  },
-                );
+                return dispatchTrustedPluginGatewayMethod("plugin.approval.request", request, {
+                  scopes: [APPROVALS_SCOPE],
+                  timeoutMs,
+                  signal: params.signal,
+                });
               }
             : undefined,
         workspaceDir,
