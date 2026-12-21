@@ -611,6 +611,9 @@ async function executeAgentTurnInternalLoop(
     ? false
     : (modelPatch.captureFallbackFailure(fallbackAttempts) ?? false);
   await modelPatch.finish(!terminalRunFailed && !patchedModelNeedsRevert);
+  if (terminalRunFailed && runResult.meta.suppressErrorNotice === true) {
+    runResult.payloads = runResult.payloads?.filter((payload) => payload.isError !== true);
+  }
   const terminalFailurePayload = terminalRunFailed
     ? await resolveTerminalAgentRunFailurePayload({
         result: runResult,

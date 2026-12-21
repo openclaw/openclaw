@@ -241,7 +241,7 @@ describe("createFollowupRunner", () => {
       await createRunner({ opts: { onObservedReplyDelivery, onQueuedFollowupSettled } })(
         turn.queued,
       );
-      expect(onObservedReplyDelivery).toHaveBeenCalledTimes(1);
+      expect(onObservedReplyDelivery).toHaveBeenCalledTimes(answer ? 1 : 0);
       expect(onQueuedFollowupSettled).toHaveBeenCalledExactlyOnceWith("completed", answer);
     },
   );
