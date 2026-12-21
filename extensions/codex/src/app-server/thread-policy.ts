@@ -5,17 +5,14 @@ import {
   formatErrorMessage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
-import {
-  isCodexAppServerLiveThreadBackgroundOnly,
-  isCodexAppServerLiveThreadProtected,
-} from "./client-runtime.js";
+import { isCodexAppServerLiveThreadProtected } from "./client-runtime.js";
 import { isEphemeralThreadPolicy, type CodexEphemeralThreadPolicy } from "./client-thread-owner.js";
 import {
   isCodexAppServerOverloadError,
   isCodexAppServerPrewriteRequestCancellationError,
   type CodexAppServerClient,
 } from "./client.js";
-import { hasRetainedCodexNativeThreadCommands } from "./native-process-authority.js";
+import { isCodexThreadHeldByRetainedCommands } from "./native-process-authority.js";
 import { assertCodexThreadAcceptsDirectInput } from "./protocol-validators.js";
 import type { CodexThread } from "./protocol.js";
 import {
@@ -99,10 +96,7 @@ export function assertCodexNativeContextFallbackAllowed(
   if (turnContext && threadId && isCodexAppServerLiveThreadProtected(client, threadId)) {
     const message =
       "Protected Codex continuation requires a current parent-local inference relay; the native thread is claimed by active work.";
-    if (
-      isCodexAppServerLiveThreadBackgroundOnly(client, threadId) &&
-      hasRetainedCodexNativeThreadCommands(client, threadId)
-    ) {
+    if (isCodexThreadHeldByRetainedCommands(client, threadId)) {
       throw new CodexThreadBackgroundCommandError(message);
     }
     const Refusal =

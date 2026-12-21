@@ -35,7 +35,7 @@ import {
   getCodexInferenceThread,
   getCodexInferenceThreadQualification,
 } from "./inference-routing.js";
-import { hasRetainedCodexNativeThreadCommands } from "./native-process-authority.js";
+import { isCodexThreadHeldByRetainedCommands } from "./native-process-authority.js";
 import { attestCodexThreadToolSurface } from "./plugin-thread-attestation.js";
 import {
   buildCodexPluginAppsConfigPatchFromPolicyContext,
@@ -341,20 +341,19 @@ export async function releaseCodexBoundLiveThread(
     }
     const claimed = isCodexAppServerLiveThreadClaimed(client, options.threadId);
     const protectedWork = isCodexAppServerLiveThreadProtected(client, options.threadId);
-    const backgroundOnly = isCodexAppServerLiveThreadBackgroundOnly(client, options.threadId);
     if (claimed || protectedWork) {
       embeddedAgentLog.debug("codex app-server retained thread release blocked", {
         threadId: options.threadId,
         changedClient: Boolean(changedClient),
         claimed,
         protected: protectedWork,
-        backgroundOnly,
+        backgroundOnly: isCodexAppServerLiveThreadBackgroundOnly(client, options.threadId),
       });
       const message =
         options.resumeStart && !claimed && protectedWork
           ? `Codex thread ${options.threadId} still has background work after waiting for cleanup; stop its running work and retry.`
           : `Codex thread ${options.threadId} is claimed by active work; stop it first.`;
-      if (backgroundOnly && hasRetainedCodexNativeThreadCommands(client, options.threadId)) {
+      if (isCodexThreadHeldByRetainedCommands(client, options.threadId)) {
         throw new CodexThreadBackgroundCommandError(message);
       }
       throw new CodexThreadBusyError(message);
