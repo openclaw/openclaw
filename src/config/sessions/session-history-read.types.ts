@@ -54,6 +54,7 @@ export type SessionTranscriptModelContext = {
 };
 
 export type SessionForkHistoryBudget = {
+  contextWindowTokens: number;
   maxTokens: number;
   maxEvents: number;
   requireUser?: true;

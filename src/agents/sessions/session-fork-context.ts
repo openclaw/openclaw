@@ -6,8 +6,9 @@ import type {
 } from "../../config/sessions/session-history-read.types.js";
 import { createToolResultPromptProjectionState } from "../embedded-agent-runner/session-prompt-state.js";
 import {
-  projectToolResultMessages,
+  reconcileToolResultPromptProjectionState,
   restoreCacheTtlToolResultProjections,
+  truncateOversizedToolResultsInMessages,
 } from "../embedded-agent-runner/tool-result-truncation.js";
 import { findSessionForkTurn } from "../session-fork-requester.js";
 import { estimateCompactionHistoryTokens } from "./context-token-pressure.js";
@@ -45,14 +46,27 @@ export function prepareSessionForkContext(
     if (estimateCompactionHistoryTokens(messages) <= read.maxTokens) {
       return { historyFits: true };
     }
+    if (
+      !messages.some((message) => message.role === "toolResult") ||
+      estimateCompactionHistoryTokens(messages.filter((message) => message.role !== "toolResult")) >
+        read.maxTokens
+    ) {
+      return { historyFits: false };
+    }
     const projectionState = createToolResultPromptProjectionState();
     restoreCacheTtlToolResultProjections(projectionState, branch);
+    reconcileToolResultPromptProjectionState(messages, projectionState);
+    const projected = truncateOversizedToolResultsInMessages(
+      messages,
+      read.contextWindowTokens,
+      undefined,
+      undefined,
+      projectionState,
+      true,
+    ).messages;
     return {
       historyFits:
-        Boolean(projectionState.cacheTtlCheckpoint) &&
-        estimateCompactionHistoryTokens(
-          projectToolResultMessages({ messages, projectionState, recovering: true }).messages,
-        ) <= read.maxTokens,
+        projected !== messages && estimateCompactionHistoryTokens(projected) <= read.maxTokens,
     };
   }
   if (read === "token-pressure") {

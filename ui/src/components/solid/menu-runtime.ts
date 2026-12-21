@@ -114,6 +114,45 @@ export function createMenuRuntime(
     options.surface === "listbox" && options.virtualized?.() ? options.items?.() : undefined;
   const isEnabled = (item: MenuNavigationItem) => !item.disabled;
   const enabledVirtualItems = () => virtualCatalog()?.filter(isEnabled);
+  const actions = machine.implementations?.actions;
+  const highlightAdjacent =
+    (forward: boolean): NonNullable<typeof actions>["highlightNextItem"] =>
+    (params) => {
+      const rows = virtualCatalog();
+      if (!rows) {
+        if (options.surface === "listbox" && params.context.get("highlightedValue") === "") {
+          params.context.set("highlightedValue", `${params.scope.id}:`);
+        }
+        actions?.[forward ? "highlightNextItem" : "highlightPrevItem"]?.(params);
+        return;
+      }
+      const active = params.context.get("highlightedValue");
+      const loop = params.event.loop ?? params.prop("loopFocus");
+      let first: string | null = null;
+      let previous: string | null = null;
+      let found = false;
+      // Both directions start at the first enabled match, even when values repeat.
+      for (const row of rows) {
+        if (!isEnabled(row)) {
+          continue;
+        }
+        first ??= row.value;
+        if (forward && found) {
+          params.context.set("highlightedValue", row.value);
+          return;
+        }
+        if (!found && row.value === active) {
+          if (!forward && previous !== null) {
+            params.context.set("highlightedValue", previous);
+            return;
+          }
+          found = true;
+        }
+        previous = row.value;
+      }
+      const edge = forward ? first : previous;
+      params.context.set("highlightedValue", found && !loop ? active : edge);
+    };
   const highlightBoundary = (last: boolean, event: string, set: (value: string | null) => void) => {
     queueMicrotask(() => {
       const rows = virtualCatalog();
@@ -177,7 +216,7 @@ export function createMenuRuntime(
         },
       },
       actions: {
-        ...machine.implementations?.actions,
+        ...actions,
         highlightFirstItem(params) {
           if (virtualCatalog()) {
             highlightBoundary(false, params.event.type, (value) =>
@@ -221,40 +260,8 @@ export function createMenuRuntime(
             machine.implementations?.actions?.setHighlightedItem?.(params);
           }
         },
-        highlightNextItem(params) {
-          const rows = enabledVirtualItems();
-          if (rows) {
-            const active = params.context.get("highlightedValue");
-            const index = rows.findIndex((row) => row.value === active);
-            const loop = params.event.loop ?? params.prop("loopFocus");
-            const next =
-              index < 0 || (loop && index === rows.length - 1)
-                ? 0
-                : Math.min(index + 1, rows.length - 1);
-            params.context.set("highlightedValue", rows[next]?.value ?? null);
-            return;
-          }
-          if (options.surface === "listbox" && params.context.get("highlightedValue") === "") {
-            params.context.set("highlightedValue", `${params.scope.id}:`);
-          }
-          machine.implementations?.actions?.highlightNextItem?.(params);
-        },
-        highlightPrevItem(params) {
-          const rows = enabledVirtualItems();
-          if (rows) {
-            const active = params.context.get("highlightedValue");
-            const index = rows.findIndex((row) => row.value === active);
-            const loop = params.event.loop ?? params.prop("loopFocus");
-            const previous =
-              index < 0 || (loop && index === 0) ? rows.length - 1 : Math.max(index - 1, 0);
-            params.context.set("highlightedValue", rows[previous]?.value ?? null);
-            return;
-          }
-          if (options.surface === "listbox" && params.context.get("highlightedValue") === "") {
-            params.context.set("highlightedValue", `${params.scope.id}:`);
-          }
-          machine.implementations?.actions?.highlightPrevItem?.(params);
-        },
+        highlightNextItem: highlightAdjacent(true),
+        highlightPrevItem: highlightAdjacent(false),
         highlightMatchedItem(params) {
           const rows = enabledVirtualItems();
           if (!rows) {

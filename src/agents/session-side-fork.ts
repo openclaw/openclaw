@@ -497,8 +497,8 @@ export async function runSessionSideFork(
         params.assertCurrent,
         params.operatorAuthority,
       );
-      const admittedRunContext = await preparedRunAdmission.admit("plugin-harness");
       try {
+        const admittedRunContext = await preparedRunAdmission.admit("plugin-harness");
         const {
           model: _sideModel,
           authorityRunId: _authorityRunId,

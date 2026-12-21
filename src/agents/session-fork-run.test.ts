@@ -13,6 +13,7 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { readRunExecutionGrant } from "./admitted-run-context.js";
+import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { modelConfig } from "./context-config.test-support.js";
 import { listSessionForkTools } from "./embedded-agent-runner/session-fork-request.js";
 import * as embeddedAgent from "./embedded-agent.js";
@@ -421,6 +422,48 @@ describe("settled fork cache identity and fastMode propagation", () => {
     vi.restoreAllMocks();
   });
 
+  it("releases the operator hold when a cache read has no pinned prompt", async () => {
+    const release = vi.fn();
+    const retain = vi.fn(() => release);
+    await withSessionState("missing-fork-pin", async ({ scope, state: fixture }) => {
+      const manager = SessionManager.open(scope);
+      const { anchor } = await manager.appendMessageWithTranscriptAnchorAsync({
+        role: "user",
+        content: "Can you review this?",
+        timestamp: 1,
+      });
+      expect(anchor).toBeDefined();
+      const outcome = await runSessionFork(
+        {
+          config: {},
+          source: anchor!,
+          prompt: " ",
+          tools: [],
+          runId: "missing-fork-pin",
+          owner: "core:prompt-cache-keep-warm",
+          model,
+          workspaceDir: fixture.workspaceDir,
+          cachePrewarm: true,
+          operatorAuthority: createTestOperatorAuthority({
+            profileId: "reviewer",
+            scopes: [],
+            retain,
+          }),
+          timeoutMs: 30_000,
+        },
+        async (result) => result,
+      );
+      expect(outcome).toMatchObject({
+        ok: false,
+        error: expect.objectContaining({
+          message: "A cache read needs a settled session with its pinned prompt and no tools.",
+        }),
+      });
+      expect(retain).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledOnce();
+    });
+  });
+
   async function runSettledPrewarmFixture(params: {
     label: string;
     fastMode?: boolean;
@@ -635,6 +678,7 @@ describe("fork history bound", () => {
     contextWindow: number;
     resultChars: number;
     userChars?: number;
+    olderUserChars?: number;
     sideForkHistory?: "full" | "recent";
     assembledContextLimit?: number;
   }) {
@@ -651,6 +695,13 @@ describe("fork history bound", () => {
         prefix: "Pinned system prompt",
         tools: [],
       });
+      if (params.olderUserChars) {
+        await manager.appendMessageAsync({
+          role: "user",
+          content: `older work ${"z".repeat(params.olderUserChars)}`,
+          timestamp: 0,
+        });
+      }
       await manager.appendMessageAsync({
         role: "user",
         content: `check the stock ${"y".repeat(params.userChars ?? 0)}`,
@@ -728,18 +779,35 @@ describe("fork history bound", () => {
 
   it("refuses an oversized user question before admitting the model", async () => {
     await expect(
-      forkHistory({ contextWindow: 20_000, resultChars: 1_500_000, sideForkHistory: "full" }),
+      forkHistory({
+        contextWindow: 20_000,
+        resultChars: 10_000,
+        userChars: 100_000,
+        sideForkHistory: "full",
+      }),
     ).rejects.toMatchObject({ name: "SessionForkContextLimitError" });
+  });
+
+  it("admits the full side question when ordinary tool-result projection makes it fit", async () => {
+    const { history, pin } = await forkHistory({
+      contextWindow: 20_000,
+      resultChars: 1_500_000,
+      sideForkHistory: "full",
+    });
+    expect(pin?.prefix).toBe("Pinned system prompt");
+    expect(history.join("\n")).toContain("x".repeat(1_500_000));
   });
 
   it("admits a bounded Advisor review without the source cache identity", async () => {
     const { history, requests } = await forkHistory({
       contextWindow: 20_000,
       resultChars: 1_500_000,
+      olderUserChars: 100_000,
       sideForkHistory: "recent",
     });
     expect(history.join("\n")).toContain("stock is low");
     expect(history.join("\n")).toContain("Tool result body omitted from this bounded context");
+    expect(history.join("\n")).not.toContain("older work");
     expect(requests).toEqual([
       { recentHistory: true, onContextLimit: expect.any(Function), ownOutputLimit: false },
     ]);

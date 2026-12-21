@@ -61,7 +61,6 @@ import {
 } from "./llm-idle-timeout.js";
 import { wrapStreamFnWithMessageTransform } from "./message-transform-stream-wrapper.js";
 import {
-  estimateProjectedRequestTokenPressure,
   resolvePersistedRequestAnchor,
   type RequestContextObservation,
 } from "./preemptive-compaction.js";
@@ -497,15 +496,7 @@ export function installEmbeddedAttemptStreamGuards(
           model.contextWindow ?? Number.POSITIVE_INFINITY,
         );
         if (pressure.estimatedPromptTokens >= window) {
-          const fixedTokens = estimateProjectedRequestTokenPressure({
-            context: { ...context, messages: [] },
-            model,
-            fixedTokenPressure,
-          }).estimatedPromptTokens;
-          const remaining = window - fixedTokens;
-          onContextLimit(
-            request.requestIndex === 1 ? (remaining > 0 ? remaining : window) : undefined,
-          );
+          onContextLimit(request.requestIndex === 1 ? window : undefined);
           throw new SessionForkContextLimitError();
         }
       }

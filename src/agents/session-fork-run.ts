@@ -641,6 +641,7 @@ async function runSessionForkInner(
     const guardLimits = resolveEmbeddedSessionContextLimits({});
     const budget = params.sideForkHistory
       ? {
+          contextWindowTokens: contextTokens ?? DEFAULT_CONTEXT_TOKENS,
           maxEvents: Math.floor(guardLimits.maxEvents * 0.8),
           maxTokens:
             resolveCompactionThreshold({
@@ -896,54 +897,56 @@ async function runSessionForkInner(
     executionGrant: { permissionMode },
     ...(params.operatorAuthority ? { operatorAuthority: params.operatorAuthority } : {}),
   });
-  const entry = await readSessionEntryReadOnlyInWorker({
-    agentId,
-    sessionKey,
-    storePath: source.storePath,
-    projection: "list",
-  });
-  const agentDir = resolveAgentDir(config, agentId);
-  const executionWorkspaceDir = resolveSessionForkExecutionWorkspace({
-    config,
-    agentId,
-    sessionKey,
-    entry,
-    workspaceDir,
-  });
-
-  const fastModeState = resolveFastModeState({
-    cfg: config,
-    provider: params.model.provider,
-    model: params.model.model,
-    agentId,
-    sessionEntry: entry,
-    sessionModel: resolveSessionSpeedModelRef(config, entry, agentId),
-  });
-  const live = recentHistory
-    ? undefined
-    : readLiveSessionForkRequest({ sessionKey, model: params.model });
-  const cacheRead = params.cachePrewarm ?? params.cachedReply;
-  if (cacheRead && (live || !pin || params.tools.length > 0)) {
-    throw new Error("A cache read needs a settled session with its pinned prompt and no tools.");
-  }
-  await markRunningToolCalls(sessionManager);
-  registerAgentRunContext(runId, {
-    agentId,
-    sessionId: forkSession.sessionId,
-    sessionKey: forkSession.sessionKey,
-    isControlUiVisible: false,
-    projectSessionActive: false,
-    projectSessionLifecycle: false,
-    projectSessionMessages: false,
-  });
-  let contextLimit: SessionForkContextLimitError | undefined;
+  let registered = false;
   try {
+    const entry = await readSessionEntryReadOnlyInWorker({
+      agentId,
+      sessionKey,
+      storePath: source.storePath,
+      projection: "list",
+    });
+    const agentDir = resolveAgentDir(config, agentId);
+    const executionWorkspaceDir = resolveSessionForkExecutionWorkspace({
+      config,
+      agentId,
+      sessionKey,
+      entry,
+      workspaceDir,
+    });
+
+    const fastModeState = resolveFastModeState({
+      cfg: config,
+      provider: params.model.provider,
+      model: params.model.model,
+      agentId,
+      sessionEntry: entry,
+      sessionModel: resolveSessionSpeedModelRef(config, entry, agentId),
+    });
+    const live = recentHistory
+      ? undefined
+      : readLiveSessionForkRequest({ sessionKey, model: params.model });
+    const cacheRead = params.cachePrewarm ?? params.cachedReply;
+    if (cacheRead && (live || !pin || params.tools.length > 0)) {
+      throw new Error("A cache read needs a settled session with its pinned prompt and no tools.");
+    }
+    await markRunningToolCalls(sessionManager);
+    registerAgentRunContext(runId, {
+      agentId,
+      sessionId: forkSession.sessionId,
+      sessionKey: forkSession.sessionKey,
+      isControlUiVisible: false,
+      projectSessionActive: false,
+      projectSessionLifecycle: false,
+      projectSessionMessages: false,
+    });
+    registered = true;
     abortSignal.throwIfAborted();
     // The source conversation's peer: a fork reads the history window its turns read.
     const routePeerId = (await resolveCurrentSessionPrimaryConversation(source))?.routeContext
       ?.peerId;
     abortSignal.throwIfAborted();
     const { runEmbeddedAgent } = await import("./embedded-agent.js");
+    let contextLimit: SessionForkContextLimitError | undefined;
     const result = await runEmbeddedAgent({
       agentId,
       agentDir,
@@ -1011,9 +1014,9 @@ async function runSessionForkInner(
             }),
         ...(params.sideForkHistory
           ? {
-              onContextLimit: (remaining?: number) => {
+              onContextLimit: (contextWindow?: number) => {
                 contextLimit = new SessionForkContextLimitError(
-                  recentHistory ? undefined : remaining,
+                  recentHistory ? undefined : contextWindow,
                 );
               },
             }
@@ -1059,8 +1062,10 @@ async function runSessionForkInner(
     return result;
   } finally {
     preparedRunAdmission.close();
-    clearAgentRunContext(runId);
-    cleanupSessionResources(forkSession.sessionId);
+    if (registered) {
+      clearAgentRunContext(runId);
+      cleanupSessionResources(forkSession.sessionId);
+    }
   }
 }
 
