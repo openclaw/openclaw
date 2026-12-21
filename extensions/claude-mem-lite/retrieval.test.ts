@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { rank, embed } from "./retrieval.js";
+import { rank, embed, coverage, versionWindow } from "./retrieval.js";
 const facts = [
   "Our Atlas database is PostgreSQL.",
   "Our Birch logo is green.",
@@ -54,4 +54,33 @@ it("keeps all rollback positions for a short ambiguous timeline", () => {
     ids: [0, 1, 2],
     resolve: true,
   });
+});
+
+it("allocates evidence across independent attributes and retains latest values", () => {
+  const history = [
+    "Our Atlas paint is blue.",
+    "Our Atlas paint is green.",
+    "Our Atlas finish is matte.",
+    "Our Atlas paint is red.",
+    ...Array.from({ length: 18 }, (_, i) => "Fixture record " + i),
+  ];
+  expect(coverage(history, "Atlas paint and finish?", []).ids).toEqual([2, 3]);
+  expect(coverage(history, "Atlas paint?", [])).toEqual({ ids: [0, 1, 3], temporal: true });
+});
+it("selects a model-requested version window by position, including equal values", () => {
+  const times = [1, 2, 3, 4];
+  expect(versionWindow(times, "LATEST")).toEqual([4]);
+  expect(versionWindow(times, "PRIOR")).toEqual([3, 4]);
+  expect(versionWindow(times, "FIRST")).toEqual([1]);
+  expect(versionWindow(times, "PAIR")).toEqual([3, 4]);
+  expect(versionWindow(times, "malformed")).toEqual([2, 3, 4]);
+});
+it("retains the same setting across separate entities", () => {
+  const notes = [
+    "Our Birch finish is silk.",
+    "Our Atlas finish is matte.",
+    "Our Atlas finish is gloss.",
+    ...Array.from({ length: 15 }, (_, i) => "Fixture record " + i),
+  ];
+  expect(coverage(notes, "Birch and Atlas finish?", []).ids).toEqual([0, 2]);
 });

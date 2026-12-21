@@ -323,3 +323,15 @@ it("keeps the experimental embedding path off for incognito, disabled recall and
     vi.unstubAllGlobals();
   }
 });
+
+it("keeps direct coverage questions read-only without extra inference on a single note", async () => {
+  const { ask, pluginConfig, compareAndApply, complete } = setup();
+  Object.assign(pluginConfig, { strategy: "coverage" });
+  await ask(fact);
+  complete.mockClear();
+  expect(await ask(query)).toContain("PostgreSQL");
+  expect(complete).not.toHaveBeenCalled();
+  expect(compareAndApply).toHaveBeenCalledTimes(1);
+  pluginConfig.recall = false;
+  expect(await ask(query)).toBeUndefined();
+});

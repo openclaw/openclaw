@@ -122,3 +122,99 @@ export function rank(notes: string[], query: string, vectors: Vector[], strategy
   }
   return { ids: chosen.map((x) => x.i).toSorted((a, b) => a - b), resolve };
 }
+
+// Give distinct query terms a chance to retrieve independent attributes.
+// Group only literal repeated prefixes. The host model decides which
+// temporal operation (if any) to apply, never the lexical index.
+export function coverage(notes: string[], query: string, vectors: Vector[]) {
+  const words = notes.map(tokens),
+    queryTerms = [...new Set(tokens(query))];
+  const freq = new Map<string, number>();
+  for (const row of words) {
+    for (const w of new Set(row)) {
+      freq.set(w, (freq.get(w) ?? 0) + 1);
+    }
+  }
+  const idf = (w: string) => Math.log((notes.length + 1) / (1 + (freq.get(w) ?? 0)));
+  const terms = queryTerms.filter((w) => freq.has(w) && idf(w) > 0.55);
+  const mass = terms.reduce((n, w) => n + idf(w), 0) || 1;
+  const q = vectors[notes.length];
+  const rows = words
+    .map((row, i) => {
+      const matches = terms.filter((w) => row.includes(w));
+      const weight = matches.reduce((n, w) => n + idf(w), 0) / mass;
+      const score = 0.58 * weight + 0.42 * (q ? cosine(vectors[i]!, q) : 0);
+      return { i, matches, weight, score };
+    })
+    .toSorted((a, b) => b.score - a.score || b.i - a.i);
+  const best = rows[0];
+  if (!best) {
+    return { ids: [], temporal: false };
+  }
+  const same = (i: number, j: number) => {
+    const row = words[i]!,
+      other = words[j]!;
+    let n = 0;
+    while (n < row.length && row[n] === other[n]) {
+      n++;
+    }
+    return n >= 3 && (notes.length <= 6 || row.slice(0, n).filter((w) => idf(w) > 1).length >= 2);
+  };
+  const picked = [best];
+  const covered = new Set(best.matches);
+  while (covered.size < terms.length && picked.length < 3) {
+    const next = rows
+      .filter(
+        (r) =>
+          !picked.some((p) => p.i === r.i || same(p.i, r.i)) &&
+          r.score >= best.score * 0.63 &&
+          r.matches.some((w) => !covered.has(w)) &&
+          r.matches.some((w) => covered.has(w)),
+      )
+      .map((r) => ({
+        r,
+        gain: r.matches.reduce((v, w) => v + (covered.has(w) ? 0 : idf(w)), 0) / mass + r.score,
+      }))
+      .toSorted((a, b) => b.gain - a.gain)[0]?.r;
+    if (!next) {
+      break;
+    }
+    picked.push(next);
+    for (const w of next.matches) {
+      covered.add(w);
+    }
+  }
+  const family = (i: number) =>
+    rows
+      .filter((r) => r.i === i || same(i, r.i))
+      .map((r) => r.i)
+      .toSorted((a, b) => a - b);
+  if (picked.length > 1) {
+    return {
+      ids: picked.map((p) => family(p.i).at(-1)!).toSorted((a, b) => a - b),
+      temporal: false,
+    };
+  }
+  const versions = family(best.i);
+  if (versions.length > 1 && (best.matches.length >= 2 || notes.length <= 6)) {
+    return { ids: versions, temporal: true };
+  }
+  const ids = rows
+    .slice(0, 3)
+    .filter((r) => best.weight < 0.98 || best.matches.length < 2 || r.weight >= 0.97)
+    .map((r) => r.i);
+  return { ids: ids.toSorted((a, b) => a - b), temporal: false };
+}
+
+export function versionWindow(ids: number[], mode: string) {
+  if (mode === "LATEST") {
+    return ids.slice(-1);
+  }
+  if (mode === "FIRST") {
+    return ids.slice(0, 1);
+  }
+  if (mode === "PAIR" || mode === "PRIOR") {
+    return ids.slice(-2);
+  }
+  return ids.slice(-3);
+}

@@ -54,3 +54,9 @@ This branch retains the original selector by default (`strategy: "classic"`). Ch
 Set `localBge: true` only after starting a trusted 384-dimensional BGE endpoint on `http://127.0.0.1:18467/v1/embeddings`. It receives eligible questions and the entire current scope of up to 512 notes in batches of 16. With this flag off there is no embedding request. The live path computes vectors per question. It keeps no separate vector store. If embeddings fail before the hook deadline, ranking falls back to lexical matches. An expired deadline can leave the turn without memory.
 
 The controlled replay precomputes those vectors and reuses identical model requests. It measures evidence and answer quality, not production latency. The experiments retain model classification for capture versus lookup. Historical order is insertion order. Similar prefixes can conflate different facts, and the model can infer the wrong version even when the notes are available. Keep these options experimental pending real agent testing.
+
+## 0.10 coverage experiment
+
+Set `strategy` to `coverage` to start with hybrid ranking and prioritize results covering distinct query terms. For multiple matching attribute groups it selects the latest record per group. For one repeated group it asks the configured model which versions were requested. Prior-value questions retain the final pair so the answer model can see the transition. Named anchors use a separate record selection step over up to 24 versions. A question ending in a question mark is read-only and skips capture classification. Mixed statements ending in a question mark will not be saved. All existing privacy and authority checks still apply.
+
+The default is unchanged. Local BGE remains opt-in with the same endpoint and costs described above. Prefix grouping can conflate attributes. A model can still answer a previous-value question with the most recent value despite receiving the correct pair.
