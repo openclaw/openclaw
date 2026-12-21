@@ -1,6 +1,3 @@
-import type { SlackAttachment, SlackFile } from "../../types.js";
-import { isSlackUnfurlAttachment } from "../block-text.js";
-
 export function isSlackThreadAuthorCurrentBot(params: {
   identity: { botUserId?: string; botId?: string };
   author: { userId?: string; botId?: string };
@@ -13,20 +10,4 @@ export function isSlackThreadAuthorCurrentBot(params: {
     return true;
   }
   return false;
-}
-
-export function hasSlackThreadHistoryMedia(
-  message: { files?: readonly SlackFile[]; attachments?: readonly SlackAttachment[] },
-  currentBotRoot: boolean,
-): boolean {
-  return Boolean(
-    message.files?.length ||
-    message.attachments?.some(
-      (attachment) =>
-        !currentBotRoot ||
-        attachment.files?.length ||
-        attachment.is_share === true ||
-        (!isSlackUnfurlAttachment(attachment) && !attachment.from_url?.trim()),
-    ),
-  );
 }

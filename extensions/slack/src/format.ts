@@ -421,52 +421,6 @@ export function normalizeSlackOutboundText(
   );
 }
 
-export function normalizeSlackRetrievedText(
-  text: string,
-  normalizeEmoji?: (text: string) => string,
-): string {
-  let activeMarker: SlackCodeMarker | undefined;
-  let plain = "";
-  const parts: string[] = [];
-  const flush = () => {
-    if (plain) {
-      if (normalizeEmoji) {
-        let start = 0;
-        for (const match of plain.matchAll(/(?:https?:\/\/|mailto:|tel:|slack:\/\/)[^\s<>]+/g)) {
-          parts.push(normalizeEmoji(plain.slice(start, match.index)), match[0]);
-          start = match.index + match[0].length;
-        }
-        parts.push(normalizeEmoji(plain.slice(start)));
-      } else {
-        parts.push(plain);
-      }
-      plain = "";
-    }
-  };
-  for (const token of tokenizeSlackMrkdwn(text.replace(/\r\n?/g, "\n").trim())) {
-    const transition = resolveSlackCodeMarkerTransition(activeMarker, token);
-    if (transition !== null) {
-      flush();
-      activeMarker = transition;
-      parts.push(token);
-    } else if (activeMarker || isAllowedSlackAngleToken(token)) {
-      flush();
-      if (!activeMarker && (token.startsWith("<http://") || token.startsWith("<https://"))) {
-        const inner = token.slice(1, -1);
-        const separator = inner.indexOf("|");
-        const target = separator === -1 ? inner : inner.slice(0, separator);
-        parts.push(separator === -1 || inner.slice(separator + 1) === target ? target : token);
-      } else {
-        parts.push(token);
-      }
-    } else {
-      plain += token;
-    }
-  }
-  flush();
-  return parts.join("");
-}
-
 export function chunkSlackMrkdwnText(text: string, limit: number): string[] {
   if (text.length <= limit) {
     return [text];

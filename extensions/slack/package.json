@@ -11,7 +11,6 @@
     "@slack/bolt": "5.2.0",
     "@slack/types": "3.3.1",
     "@slack/web-api": "8.6.0",
-    "emoji-datasource": "16.0.0",
     "get-east-asian-width": "1.7.0",
     "typebox": "1.4.5",
     "undici": "8.14.1",

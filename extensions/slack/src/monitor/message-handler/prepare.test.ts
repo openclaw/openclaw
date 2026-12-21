@@ -1366,7 +1366,6 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     { mpim: false, history: "no-usable-history", threadNumber: 670 },
     { mpim: false, history: "unchanged-window", threadNumber: 680 },
     { mpim: false, history: "bot-root", threadNumber: 690 },
-    { mpim: false, history: "bot-root-format-collision", threadNumber: 700 },
   ])(
     "prepares $history context before session reuse is decided (MPIM: $mpim)",
     async ({ mpim, history: historyKind, threadNumber }) => {
@@ -1395,15 +1394,12 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
               },
             },
       );
-      const formatCollision = historyKind === "bot-root-format-collision";
-      const botRoot = historyKind === "bot-root" || formatCollision;
-      const rootText = formatCollision
-        ? "*Approved*"
-        : botRoot
-          ? "Confirmed Saturday 12:30pm meeting with Alice"
-          : mpim
-            ? "starter from mpim"
-            : Array.from({ length: 20 }, (_, i) => `<@U${100 + i}>`).join(" ");
+      const botRoot = historyKind === "bot-root";
+      const rootText = botRoot
+        ? "Confirmed Saturday 12:30pm meeting with Alice"
+        : mpim
+          ? "starter from mpim"
+          : Array.from({ length: 20 }, (_, i) => `<@U${100 + i}>`).join(" ");
       const richReply = historyKind === "rich-preview" ? `  ${"x".repeat(198)}STOP!` : undefined;
       const followUpText = richReply?.trim() ?? (mpim ? "mpim follow-up" : "ask <@U2>");
       const second =
@@ -1441,7 +1437,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           ...target,
           message: {
             role: "assistant",
-            content: [{ type: "text", text: formatCollision ? rootText : "answered" }],
+            content: [{ type: "text", text: "answered" }],
             stopReason: "stop",
             timestamp: now,
           },
@@ -1553,142 +1549,6 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         }
       }
       expect(replies).toHaveBeenCalledTimes(2);
-    },
-  );
-
-  it.each([
-    {
-      name: "plain",
-      authoredRoot: "Confirmed Saturday 12:30pm meeting with Alice",
-      slackRoot: "Confirmed Saturday 12:30pm meeting with Alice",
-      phase: undefined,
-    },
-    {
-      name: "formatted root with a link unfurl",
-      authoredRoot:
-        "Confirmed **boss** at [meeting](https://example.test/meeting) & 1 < 2. See https://example.test/ and https://example.test/docs. 🎉 👍🏽 🤔 🤖 👩‍💻 🕵️‍♀",
-      slackRoot:
-        "Confirmed *boss* at <https://example.test/meeting|meeting> &amp; 1 &lt; 2. See <https://example.test/> and <https://example.test/docs|https://example.test/docs>. :tada: :+1::skin-tone-4: :thinking_face: :robot_face: :female-technologist: :female-detective:",
-      phase: undefined,
-      attachments: [
-        {
-          from_url: "https://example.test/docs",
-          original_url: "https://example.test/docs",
-          title: "Example documentation",
-          title_link: "https://example.test/docs",
-          text: "Read the documentation",
-          service_name: "Example",
-          image_url: "https://example.test/preview.png",
-        },
-      ],
-    },
-    {
-      name: "preview-finalized reply",
-      authoredRoot: "**" + "x".repeat(1496) + "**",
-      slackRoot: "*" + "x".repeat(1496) + "*",
-      textChunkLimit: 1000,
-      phase: undefined,
-    },
-    {
-      name: "chunked reply",
-      authoredRoot: "x".repeat(1500),
-      slackRoot: "x".repeat(1000),
-      textChunkLimit: 1000,
-      phase: undefined,
-    },
-    {
-      name: "commentary",
-      authoredRoot: "Checking Saturday 12:30pm meeting with Alice",
-      slackRoot: "Checking Saturday 12:30pm meeting with Alice",
-      phase: "commentary" as const,
-    },
-  ])(
-    "does not repeat a recorded bot root across answered ordinary DM thread turns ($name)",
-    async (scenario) => {
-      const { authoredRoot, slackRoot, phase } = scenario;
-      const { storePath } = storeFixture.makeTmpStorePath();
-      const now = Date.now();
-      const root = {
-        text: slackRoot,
-        ...("attachments" in scenario ? { attachments: scenario.attachments } : {}),
-        bot_id: "B1",
-        ts: ((now - 1_000) / 1_000).toFixed(6),
-      };
-      const target = {
-        agentId: "main",
-        sessionId: "never-reset-dm-session",
-        sessionKey: "agent:main:main",
-        storePath,
-      };
-      await seedSessionEntries(storePath, {
-        [target.sessionKey]: {
-          sessionId: target.sessionId,
-          sessionStartedAt: now - 2_000,
-          updatedAt: now,
-          lastInteractionAt: now,
-        },
-      });
-      await appendSessionTranscriptMessageByIdentity({
-        ...target,
-        message: {
-          role: "assistant",
-          content: [{ type: "text", text: authoredRoot }],
-          ...(phase ? { phase } : {}),
-          stopReason: "stop",
-          timestamp: now - 1_000,
-        },
-      });
-      const replies = vi.fn();
-      const ctx = createInboundSlackCtx({
-        cfg: slackConfig(
-          "textChunkLimit" in scenario ? { textChunkLimit: scenario.textChunkLimit } : {},
-          { session: { store: storePath } },
-        ),
-        appClient: { conversations: { replies } } as unknown as App["client"],
-      });
-      setRuntimeConfigSnapshot(ctx.cfg);
-      const history: Array<{ text: string; ts: string; bot_id?: string; user?: string }> = [root];
-      for (const [index, text] of [
-        "Actually, change that to Sunday.",
-        "Keep the same time.",
-      ].entries()) {
-        const ts = ((now + index * 1_000) / 1_000).toFixed(6);
-        history.push({ text, ts, user: "U1" });
-        replies
-          .mockResolvedValueOnce(slackReply([root]))
-          .mockResolvedValueOnce(slackReply([...history]));
-        const prepared = await prepareInbound(ctx, { text, ts, thread_ts: root.ts });
-        assert(prepared);
-        const payload = prepared.ctxPayload;
-        expect(payload.SessionKey).toBe(target.sessionKey);
-        expect
-          .soft(payload.ThreadHistoryBodyForReusedSession?.body ?? payload.ThreadHistoryBody ?? "")
-          .toBe("");
-        await appendSessionTranscriptMessageByIdentity({
-          ...target,
-          message: {
-            role: "user",
-            content: text,
-            timestamp: now + index * 1_000,
-            __openclaw: { transport: { channel: "slack", messageId: ts } },
-          },
-        });
-        const answer = index === 0 ? "Changed to Sunday." : "The time is unchanged.";
-        await appendSessionTranscriptMessageByIdentity({
-          ...target,
-          message: {
-            role: "assistant",
-            content: [{ type: "text", text: answer }],
-            stopReason: "stop",
-            timestamp: now + index * 1_000 + 1,
-          },
-        });
-        history.push({
-          text: answer,
-          ts: ((now + index * 1_000 + 1) / 1_000).toFixed(6),
-          bot_id: "B1",
-        });
-      }
     },
   );
 

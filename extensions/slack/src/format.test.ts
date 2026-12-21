@@ -3,48 +3,8 @@ import {
   chunkSlackMrkdwnText,
   markdownToSlackMrkdwnChunks,
   normalizeSlackOutboundText,
-  normalizeSlackRetrievedText,
 } from "./format.js";
 import { escapeSlackMrkdwn } from "./monitor/mrkdwn.js";
-
-it("normalizes retrieved links and known emoji without losing literal text", async () => {
-  const { normalizeSlackEmoji: normalizeEmoji } = await import("./format-emoji.runtime.js");
-  const normalize = (text: string) => normalizeSlackRetrievedText(text, normalizeEmoji);
-  const url = "https://example.test/";
-  expect(normalize(`See <${url}>`)).toBe(`See ${url}`);
-  expect(normalize(`See <${url}|${url}>`)).toBe(`See ${url}`);
-  expect(normalize(`See <${url}|Docs>`)).toBe(`See <${url}|Docs>`);
-  expect(normalize(`See \`<${url}>\``)).toBe(`See \`<${url}>\``);
-  expect(normalize("See <https://example.test/edited>")).not.toBe(normalize(`See <${url}>`));
-  expect(normalize("Confirmed :tada:")).toBe(normalize("Confirmed 🎉"));
-  for (const [unicode, shortcode] of [
-    ["👍🏽", ":+1::skin-tone-4:"],
-    ["🤔", ":thinking_face:"],
-    ["🤖", ":robot_face:"],
-    ["👩‍💻", ":female-technologist:"],
-    ["👩🏽‍💻", ":female-technologist::skin-tone-4:"],
-    ["\u{1F575}\uFE0F\u200D\u2640", ":female-detective:"],
-    ["\u{1F575}\u200D\u2640\uFE0F", ":female-detective:"],
-  ]) {
-    expect(normalize(`Confirmed ${shortcode}`)).toBe(normalize(`Confirmed ${unicode}`));
-  }
-  expect(normalize(":+1::skin-tone-4:")).not.toBe(normalize(":+1::skin-tone-3:"));
-  expect(normalize(":robot_face::skin-tone-4:")).toBe(":robot_face::skin-tone-4:");
-  expect(normalize(":+1::skin-tone-04:")).toBe(":+1::skin-tone-04:");
-  expect(normalize(":point_up:")).toBe(normalize("☝"));
-  expect(normalize(":point_up:")).toBe(normalize("☝️"));
-  expect(normalize("A\uFE0F")).not.toBe(normalize("A"));
-  expect(normalize("\u{1F575}\u200D\uFE0F\u2640")).not.toBe(normalize(":female-detective:"));
-  expect(normalize("\u{1F575}\uFE0F\uFE0F\u200D\u2640\uFE0F")).not.toBe(
-    normalize(":female-detective:"),
-  );
-  expect(normalize(":workspace_party: :constructor:")).toBe(":workspace_party: :constructor:");
-  expect(normalize("`:tada:` ```:tada:``` ")).toBe("`:tada:` ```:tada:```");
-  expect(normalize("`:tada:`")).not.toBe(normalize("`🎉`"));
-  expect(normalize(`${url}:tada:`)).toBe(`${url}:tada:`);
-  expect(normalize(`<${url}:tada:|:tada:>`)).toBe(`<${url}:tada:|:tada:>`);
-  expect(normalize("Confirmed :smile:")).not.toBe(normalize("Confirmed :tada:"));
-});
 
 describe("chunkSlackMrkdwnText", () => {
   describe.each([0, 2_998])("with a Prepend character at offset %i", (offset) => {

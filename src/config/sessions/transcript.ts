@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { iterateSessionContextMessages } from "../../../packages/agent-core/src/harness/session/session.js";
 import { resolveDefaultAgentId } from "../../agents/agent-scope.js";
 import type { AgentMessage } from "../../agents/runtime/index.js";
 import type { SessionManager } from "../../agents/sessions/session-manager.js";
@@ -41,28 +40,20 @@ import {
 } from "./session-accessor.js";
 import { readTranscriptEventMessage } from "./session-accessor.sqlite-read.js";
 import { resolveSqliteSessionKey } from "./session-accessor.sqlite-scope.js";
-import {
-  MAX_VISIBLE_MESSAGE_MAX_BYTES,
-  MAX_VISIBLE_MESSAGE_MAX_MESSAGES,
-} from "./session-accessor.sqlite-visible-cursor.js";
 import type {
   LatestTranscriptAssistantText,
   SessionTranscriptReadScope,
-  SessionTranscriptRuntimeTarget,
 } from "./session-accessor.types.js";
 import { withSessionActorStorage } from "./session-actor-storage-acquisition.js";
 import {
   captureSessionActorStorageOwner,
   getSessionActorStorageBinding,
 } from "./session-actor-storage-binding.js";
-import { hasSessionContextText } from "./session-context-text-presence.js";
-import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import { withSessionEntryReadOnlyInWorker } from "./session-entry-read-runtime.js";
 import { readActiveTranscriptEntryAnchorAsync } from "./session-transcript-anchor-read.js";
 import { readLatestTranscriptAssistantTextAsync } from "./session-transcript-assistant-read.js";
 import { prepareSessionTranscriptHydration } from "./session-transcript-hydration.js";
 import { findTranscriptEvent } from "./session-transcript-match.js";
-import { resolveSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import type {
   SessionLifecycleRevisionExpectation,
   SessionTranscriptTurnLifecyclePatch,
@@ -200,71 +191,9 @@ export async function readRecentUserAssistantTurnsForSession(
     Pick<ReadRecentSessionConversationTurnOptions, "candidateMessageIds">,
   includeTurnIdentity = true,
 ): Promise<SessionRecentConversationTurn[]> {
-  return withSessionTranscriptReadScope(params, [], (scope, assertCurrent) =>
-    readRecentUserAssistantTextFromSqliteTranscript(scope, assertCurrent, {
-      ...params,
-      includeTurnIdentity,
-    }),
-  );
-}
-
-export async function hasSessionTranscriptContextText(params: {
-  agentId: string;
-  sessionKey: string;
-  storePath?: string;
-  contextText: string;
-  matchesAssistantText: (text: string) => boolean;
-}): Promise<boolean> {
-  const selection = {
-    contextText: params.contextText,
-    matchesAssistantText: params.matchesAssistantText,
-  };
-  return withSessionTranscriptReadScope(params, false, async (scope) => {
-    const { readSessionTranscriptModelContextAsync } =
-      await import("./session-transcript-context-read.js");
-    let contextReadCompleted = false;
-    try {
-      return await readSessionTranscriptModelContextAsync(
-        scope,
-        ({ events }) => {
-          contextReadCompleted = true;
-          return hasSessionContextText(
-            Array.from(iterateSessionContextMessages(events.filter(isIndexedSessionEntry))),
-            selection,
-          );
-        },
-        resolveSessionTranscriptReadFence(scope),
-        undefined,
-        undefined,
-        {
-          maxBytes: MAX_VISIBLE_MESSAGE_MAX_BYTES,
-          maxEvents: MAX_VISIBLE_MESSAGE_MAX_MESSAGES,
-        },
-        true,
-      );
-    } catch (error) {
-      if (
-        (!contextReadCompleted && error instanceof RangeError) ||
-        isSessionTranscriptProjectionUnavailableError(error)
-      ) {
-        return false;
-      }
-      throw error;
-    }
-  });
-}
-
-async function withSessionTranscriptReadScope<T>(
-  params: { agentId: string; sessionKey: string; storePath?: string },
-  missing: T,
-  consume: (
-    scope: SessionTranscriptRuntimeTarget & { env?: NodeJS.ProcessEnv },
-    assertCurrent: () => void,
-  ) => Promise<T>,
-): Promise<T> {
   const sessionKey = params.sessionKey.trim();
   if (!sessionKey) {
-    return missing;
+    return [];
   }
   const explicitAgentId = params.agentId?.trim() ? normalizeAgentId(params.agentId) : undefined;
   const sessionKeyAgentId = parseAgentSessionKey(sessionKey)?.agentId;
@@ -286,9 +215,9 @@ async function withSessionTranscriptReadScope<T>(
         throw read.error;
       }
       if (!read.value?.sessionId) {
-        return missing;
+        return [];
       }
-      const result = await consume(
+      const result = await readRecentUserAssistantTextFromSqliteTranscript(
         {
           agentId,
           sessionKey: scopedSessionKey,
@@ -297,6 +226,7 @@ async function withSessionTranscriptReadScope<T>(
           env: owner.scope?.env,
         },
         owner.assertCurrent,
+        { ...params, includeTurnIdentity },
       );
       owner.assertCurrent();
       return result;
