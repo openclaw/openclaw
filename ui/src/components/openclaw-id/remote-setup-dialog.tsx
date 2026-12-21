@@ -89,6 +89,7 @@ type Step =
   | "confirm"
   | "progress"
   | "failed"
+  | "cancel"
   | "people"
   | "done"
   | "unsupported";
@@ -344,7 +345,15 @@ export function showRemoteSetupDialog(options: Options) {
             return;
           }
           const refusal = upgradeFailure(error);
-          if (refusal === "openclawId.remoteRequiresHttps" && !switching) {
+          if (
+            step() === "cancel" ||
+            (attempt &&
+              !switching &&
+              (openClawIdErrorCode(error) === "setup_refused" || account.exp * 1000 <= Date.now()))
+          ) {
+            setStep("cancel");
+            setMessage(t("openclawId.remoteCancelPending"));
+          } else if (refusal === "openclawId.remoteRequiresHttps" && !switching) {
             setHttpsRefused(true);
             setStep("changes");
           } else if (step() === "people") {
@@ -374,7 +383,7 @@ export function showRemoteSetupDialog(options: Options) {
         if (running && step() !== "progress" && !awaitingPopup()) {
           return;
         }
-        if (!attempt || switching) {
+        if (!attempt || switching || step() === "cancel") {
           modal.finish(false);
           return;
         }
@@ -474,8 +483,9 @@ export function showRemoteSetupDialog(options: Options) {
       };
       const signIn = async () => {
         setAwaitingPopup(true);
+        let signedIn: OpenClawIdSignedIn;
         try {
-          account = await signInWithOpenClawId({ client, basePath });
+          signedIn = await signInWithOpenClawId({ client, basePath });
         } finally {
           if (current()) {
             setAwaitingPopup(false);
@@ -484,6 +494,14 @@ export function showRemoteSetupDialog(options: Options) {
         if (!current()) {
           return;
         }
+        if (step() === "cancel") {
+          if (signedIn.sub !== account.sub) {
+            throw new Error("Setup account changed");
+          }
+          await cancelAndClose();
+          return;
+        }
+        account = signedIn;
         checkAccount = guardOpenClawIdAccount(account);
         enrollmentCode = await requestOpenClawIdLinkCode(client, account);
         guard();
@@ -515,6 +533,7 @@ export function showRemoteSetupDialog(options: Options) {
               setStep((await supportsOwnerKit()) ? "sign" : "unsupported");
             }
             return;
+          case "cancel":
           case "sign":
             await signIn();
             return;
@@ -628,6 +647,7 @@ export function showRemoteSetupDialog(options: Options) {
               confirm: upgrade() ? "openclawId.remoteConfirmUpgrade" : "openclawId.remoteConfirm",
               progress: upgrade() ? "openclawId.remoteUpgrade" : "openclawId.remoteSetup",
               failed: "openclawId.remoteFailed",
+              cancel: "openclawId.remoteFailed",
               people: "openclawId.remoteUpgraded",
               done: "openclawId.remoteDone",
               unsupported: "openclawId.remoteKit",
@@ -648,6 +668,7 @@ export function showRemoteSetupDialog(options: Options) {
               confirm: upgrade() ? "openclawId.remoteSwitch" : "openclawId.remoteFinish",
               progress: "common.refresh",
               failed: "openclawId.remoteAgain",
+              cancel: "openclawId.remoteCancelSignIn",
               people: "openclawId.remoteDismiss",
               done: "common.close",
               unsupported: "common.close",
@@ -896,7 +917,7 @@ export function showRemoteSetupDialog(options: Options) {
                   {t(
                     step() === "people"
                       ? "openclawId.remoteLater"
-                      : step() === "progress"
+                      : step() === "progress" || step() === "cancel"
                         ? "common.close"
                         : "common.cancel",
                   )}

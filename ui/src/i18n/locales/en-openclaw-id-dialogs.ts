@@ -50,6 +50,9 @@ const enOpenClawIdDialogs = {
     remoteDuring:
       "If this was interrupted, we’re checking whether it finished. Local access keeps working; there’s no need to unlink or start over.",
     remoteCopy: "Copy address",
+    remoteCancelPending:
+      "Closing this dialog won’t cancel setup. Sign in again with the same account to cancel, or reload the page to disconnect.",
+    remoteCancelSignIn: "Sign in to cancel",
     remoteCancelled: "Setup canceled. The kit you downloaded never became active.",
     remoteClearTitle: "Dismiss the reconnect list?",
     remoteClearBody:

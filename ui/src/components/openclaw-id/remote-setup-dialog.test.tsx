@@ -569,6 +569,53 @@ it("refreshes the reconnect list live and leaves the snapshot intact for later",
   expect(request).not.toHaveBeenCalledWith("openclawId.formerPeople", { dismiss: true });
 });
 
+it.each(["Close", "Sign in to cancel", "Wrong account"])(
+  "recovers from expired setup cancellation: %s",
+  async (action) => {
+    vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
+    const notice = vi.spyOn(toast, "showToast").mockReturnValue(true);
+    const prepare = vi.spyOn(setup, "prepareRemoteSetup").mockResolvedValue({
+      kit: "private",
+      hostname,
+      bindingDigest,
+      expiresAtMs: Date.now() + 60000,
+      prove: vi.fn(),
+    });
+    const { request, result } = open(upgrade("available"), upgrade("preparing"));
+    await click("Sign in to continue");
+    await click("Download recovery kit");
+    request.mockRejectedValueOnce(refusal("setup_refused"));
+    await click("Cancel");
+    await shows("Sign in to cancel");
+    expect(notice).not.toHaveBeenCalled();
+    if (action === "Wrong account") {
+      vi.mocked(account.signInWithOpenClawId).mockResolvedValueOnce({
+        sub: "other",
+        idToken: "other",
+        email: null,
+        name: null,
+        exp: Date.now() / 1000 + 360,
+      });
+      await click("Sign in to cancel");
+      await shows("Closing this dialog won’t cancel setup");
+      await click("Close");
+    } else {
+      await click(action);
+    }
+    expect(await result).toBe(false);
+    const signingIn = action === "Sign in to cancel";
+    expect(account.signInWithOpenClawId).toHaveBeenCalledTimes(action === "Close" ? 1 : 2);
+    expect(account.requestOpenClawIdLinkCode).toHaveBeenCalledTimes(1);
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(
+      request.mock.calls
+        .filter(([method]) => method === "openclawId.authority")
+        .map(([, params]) => params.action),
+    ).toEqual(signingIn ? ["setup_cancel", "setup_cancel"] : ["setup_cancel"]);
+    expect(notice).toHaveBeenCalledTimes(signingIn ? 1 : 0);
+  },
+);
+
 it("tells the owner the canceled downloaded kit is inactive", async () => {
   vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
   const notice = vi.spyOn(toast, "showToast").mockReturnValue(true);
