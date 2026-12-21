@@ -344,14 +344,22 @@ export function buildSubagentRunReadTopology<T extends SubagentRunReadRecord>(pa
     getDescendantKeys,
     getDescendantEntries,
     getInMemoryRun: (entry: T) => {
+      const key = entry.childSessionKey.trim();
+      const rows = memoryRunsByChildSessionKey.get(key);
+      if (!rows) {
+        return undefined;
+      }
       const agentId = resolveSubagentChildAgentId(entry);
-      return latestSubagentRun(
-        memoryRunsByChildSessionKey.get(entry.childSessionKey.trim()) ?? [],
-        (candidate) =>
-          agentId
-            ? resolveSubagentChildAgentId(candidate) === agentId
-            : candidate.runId === entry.runId,
-      );
+      if (agentId) {
+        return latestSubagentRun(
+          rows,
+          (candidate) => resolveSubagentChildAgentId(candidate) === agentId,
+        );
+      }
+      const membership = memberships.get(entry.runId);
+      return membership?.memoryChildKey === key && membership.memoryPosition !== undefined
+        ? rows[membership.memoryPosition]
+        : undefined;
     },
     inMemoryDisplayByChildSessionKey,
     runsByChildSessionKey,

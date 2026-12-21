@@ -140,6 +140,25 @@ async function run(command: "status" | "rebind", json = true, rebindArgs = valid
 }
 
 describe("registered id commands", () => {
+  it.each(["available", "switching", "failed"])(
+    "shows remote access upgrade state: %s",
+    async (state) => {
+      vi.mocked(callGatewayFromCli).mockResolvedValueOnce({
+        protocol: { active: "v1", offered: "v2" },
+        upgrade: {
+          state,
+          hostname: "studio.example.test",
+          ...(state === "failed" ? { reason: "Different successor" } : {}),
+        },
+      });
+      await run("status", false);
+      expect(output).toContain("Protocol: v1 active, v2 offered");
+      expect(output).toContain(`Remote access upgrade: ${state} (studio.example.test)`);
+      expect(output.includes("local Control UI")).toBe(state === "available");
+      expect(output.includes("Different successor")).toBe(state === "failed");
+    },
+  );
+
   it("prints relay recovery advice from the Gateway status", async () => {
     vi.mocked(callGatewayFromCli).mockResolvedValueOnce({
       status: {
