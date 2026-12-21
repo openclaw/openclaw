@@ -56,7 +56,9 @@ async function waitForCdpDown(cdpPort: number): Promise<void> {
     if (!up) {
       return;
     }
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 200);
+    });
   }
   throw new Error("profile browser still listening after the profile was removed");
 }
