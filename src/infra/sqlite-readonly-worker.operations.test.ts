@@ -367,6 +367,7 @@ it("closes a queued scope without waiting for an unrelated active transfer", asy
 it("runs a compatible read on free capacity instead of queueing behind an active read", async ({
   signal,
 }) => {
+  await cleanupSnapshotOperations();
   const memoryPressure = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
   await runRead();
   const activeChild = lastChild();
