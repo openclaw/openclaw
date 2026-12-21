@@ -95,3 +95,20 @@ it("keeps a private Telegram topic title ahead of the sender label", async () =>
     display: "Travel",
   });
 });
+
+it("assigns a stable generation when inbound metadata creates a group session", async () => {
+  const storePath = path.join(tempDirs.make("openclaw-inbound-generation-"), "sessions.json");
+  const record = async (id: string) => {
+    const sessionKey = "agent:main:signal:group:" + id;
+    await recordInboundSessionMeta({
+      storePath,
+      sessionKey,
+      ctx: { ChatType: "group", Provider: "signal", From: "signal:group:" + id, GroupSubject: id },
+    });
+    return (await loadSessionEntry({ storePath, sessionKey }))?.lifecycleRevision;
+  };
+  const first = await record("alpha");
+  expect(first).toBeTruthy();
+  expect(await record("alpha")).toBe(first);
+  expect(await record("beta")).not.toBe(first);
+});

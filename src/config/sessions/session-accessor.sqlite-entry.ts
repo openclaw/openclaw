@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { normalizeInternalTurnContext } from "../../auto-reply/internal-turn-source.js";
 import { coerceRequiredSqliteNumber as sqliteNumber } from "../../infra/sqlite-number.js";
 import { emitSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
@@ -613,6 +614,12 @@ async function patchSqliteSessionEntrySnapshot(
   return committed;
 }
 
+// An inbound route can create the session before reply initialization.
+// Give that first generation an identity without rotating existing sessions.
+function newInboundSession() {
+  return mergeSessionEntry(undefined, { lifecycleRevision: randomUUID() });
+}
+
 export async function recordInboundSessionMeta(
   input: RecordInboundSessionMetaParams,
   options?: { keepDeliveryRoute?: boolean },
@@ -643,7 +650,7 @@ export async function recordInboundSessionMeta(
               scope: "session-entry",
             })
         : undefined,
-      fallbackEntry: input.createIfMissing === false ? undefined : mergeSessionEntry(undefined, {}),
+      fallbackEntry: input.createIfMissing === false ? undefined : newInboundSession(),
     },
   );
 }
@@ -702,7 +709,7 @@ export async function updateSessionLastRouteInScope(
       preserveActivity: true,
       ...commitGuard,
       workerGuard: { ...routeGuard, ...commitGuard.workerGuard },
-      ...(createIfMissing ? { fallbackEntry: mergeSessionEntry(undefined, {}) } : {}),
+      ...(createIfMissing ? { fallbackEntry: newInboundSession() } : {}),
     },
     scope.databaseAgentId,
   );
