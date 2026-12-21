@@ -664,7 +664,10 @@ describe("embedded attempt phase lifecycle state", () => {
       if (allowed) {
         expect(onContextEngineTurnCandidate).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({
-            boundary: { admission: recorder.getAdmissionReceipt(), terminal },
+            boundary: {
+              admission: recorder.getAdmissionReceipt(),
+              terminal: expect.objectContaining(terminal),
+            },
           }),
         );
       } else {

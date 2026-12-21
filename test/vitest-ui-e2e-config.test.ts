@@ -67,7 +67,7 @@ const realGatewayFiles = `activity-run-inspector.real-gateway agent-file-lifecyc
   chat-reconnect-continuity.real-gateway chat-stop-finished-run.real-gateway
   chat-stop-long-turn.real-gateway chat-stop-compaction.real-gateway
   chat-thinking-metadata.real-gateway chat-widget-sandbox.real-gateway
-  chat-file-citations.real-gateway
+  chat-file-citations.real-gateway chat-fork-seq.real-gateway
   chat-incognito-send.real-gateway chat-new-session-readers.real-gateway
   chat-stop-owned-exec.real-gateway chat-wait-clock.real-gateway
   command-palette-catalog.real-gateway command-palette-search.real-gateway

@@ -190,6 +190,8 @@ describe("SQLite session handle lifecycle", () => {
                   effectiveParentId: parentId,
                   activeMessagePosition: index,
                   idempotencyKey: message.idempotencyKey,
+                  recordTimestampMs: expect.any(Number),
+                  displaySeq: index + 1,
                 },
               ]),
             );
