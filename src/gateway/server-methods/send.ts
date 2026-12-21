@@ -324,6 +324,8 @@ export const sendHandlers: GatewayRequestHandlers = {
                 sessionKey,
                 sessionId: normalizeOptionalString(request.sessionId),
                 messageActionSource: trustedContext.messageActionSource,
+                sessionLifecycleRevision:
+                  trustedContext.messageActionSource?.sessionLifecycleRevision,
                 inboundEventKind,
                 agentId,
                 mediaAccess,

@@ -182,6 +182,59 @@ async function sendThroughCore(ctx: ChannelMessageActionContext, attested = true
 }
 
 describe("A2A task reads through real host action admission", () => {
+  it("binds a direct Gateway read to the redeemed lifecycle across a same-ID reset", async () => {
+    const { sendHandlers } = await import("../../gateway/server-methods/send.js");
+    const { messageActionClientForTests } =
+      await import("../../gateway/server-methods/send.test-helpers.js");
+    const { createMessageMethodTestDriver, makeContext } =
+      await import("../../gateway/server-methods/send.test-support.js");
+    const { runMessageActionRequest } = createMessageMethodTestDriver(() => sendHandlers);
+    const { context, readContext, methods } = fixture();
+    const { sessionKey, sessionId } = context;
+    if (!sessionKey || !sessionId) {
+      throw new Error("missing fixture session");
+    }
+    await sendThroughCore(context);
+    const gateway = makeContext(() => context.cfg);
+    const read = (revision: string) =>
+      runMessageActionRequest(
+        {
+          channel: "a2a",
+          action: "read",
+          params: readContext.params,
+          agentId: context.agentId,
+          sessionKey,
+          sessionId,
+          idempotencyKey: "same-receipt",
+        },
+        messageActionClientForTests(
+          sessionKey,
+          {
+            messageActionContext: {
+              expiresAtMs: Date.now() + 60_000,
+              sessionId,
+              toolContext: context.toolContext,
+            },
+          },
+          revision,
+        ),
+        gateway,
+      );
+    const current = await read("before-reset");
+    expect(current.respond).toHaveBeenCalledTimes(1);
+    expect(current.respond.mock.calls[0]?.slice(0, 3)).toEqual([
+      true,
+      expect.anything(),
+      undefined,
+    ]);
+    expect(methods).toEqual(["SendMessage", "GetTask"]);
+    const replaced = await read("after-reset");
+    expect(replaced.respond).toHaveBeenCalledTimes(1);
+    expect(replaced.respond.mock.calls[0]?.[0]).toBe(false);
+    expect(replaced.respond.mock.calls[0]?.[2]?.message).toMatch(/receipt/i);
+    expect(methods).toEqual(["SendMessage", "GetTask"]);
+  });
+
   it.each(["v1", "legacy"] as const)(
     "uses a %s HTTP peer and rejects task-ID reassignment before read I/O",
     async (protocol) => {
