@@ -106,6 +106,7 @@ export interface ProcessSession {
   maxOutputChars: number;
   pendingMaxOutputChars?: number;
   totalOutputChars: number;
+  hasNonWhitespaceOutput?: boolean;
   /** Live chunks become frozen text at completion, releasing the chunk graph. */
   pendingOutput: { stdout: ProcessOutput; stderr: ProcessOutput } | string;
   pendingStdoutChars: number;
@@ -421,6 +422,7 @@ export function appendOutput(session: ProcessSession, stream: "stdout" | "stderr
     session.pendingStderrChars = pendingChars;
   }
   session.totalOutputChars += chunk.length;
+  session.hasNonWhitespaceOutput ||= chunk.trimStart().length > 0;
   session.outputFile?.write(chunk);
   const previousLength = session.output.length;
   session.output.append(ownedChunk, session.maxOutputChars, chunk.length);

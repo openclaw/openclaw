@@ -23,11 +23,13 @@ import {
   listRunningSessions,
   processSessionInstanceId,
   recordNotifyOnExitRemoval,
+  tail as outputTail,
   type ProcessSession,
 } from "./bash-process-registry.js";
 import {
   appendExecTimeoutRetryGuidance,
   hasExitWake,
+  renderExecDroppedOutputNote,
   renderExecExitLabel,
   renderExecOutputFile,
 } from "./bash-tools.exec-output.js";
@@ -267,6 +269,7 @@ function prepareExecExitWake(
     status === "completed" &&
     session.exitCode === 0 &&
     !output &&
+    !session.hasNonWhitespaceOutput &&
     session.notifyOnExitEmptySuccess !== true
   ) {
     return undefined;
@@ -275,6 +278,16 @@ function prepareExecExitWake(
     formatDurationCompact((session.endedAt ?? Date.now()) - session.startedAt) ?? "0s"
   })`;
   const file = session.outputFile;
+  if (!output && session.hasNonWhitespaceOutput) {
+    const earlier = outputTail(session.aggregated.trimEnd()).trimStart();
+    const log = file
+      ? renderExecOutputFile(file)
+      : renderExecDroppedOutputNote(session).trimEnd() || "Use process log for the full output.";
+    return appendExecTimeoutRetryGuidance(
+      [header, earlier, log].filter(Boolean).join("\n"),
+      session.exitReason,
+    );
+  }
   const summary = !output
     ? `${header} with no output.`
     : session.totalOutputChars <= tail.length
