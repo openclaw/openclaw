@@ -86,7 +86,7 @@ function refreshSessionStatusModel(host: ToolStreamHost, data: Record<string, un
   void host.sessions.reconcileMutation(agentId);
 }
 
-function flushToolStreamSync(host: ToolStreamHost) {
+export function flushToolStreamSync(host: ToolStreamHost) {
   cancelToolStreamSync(host);
   syncToolStreamMessages(host, host.toolStreamStructureChanged !== false);
 }
