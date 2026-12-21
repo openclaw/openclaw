@@ -525,7 +525,7 @@ final class DashboardResponseFixture: NSObject, WKNavigationDelegate {
 
     /// A cancelled main-frame response has no new document to read.
     func load() async throws -> String? {
-        self.navigation = .makeStream()
+        self.navigation = AsyncThrowingStream<WKNavigationResponsePolicy, any Error>.makeStream()
         self.webView.load(URLRequest(url: self.url))
         var events = self.navigation.stream.makeAsyncIterator()
         guard let policy = try await events.next() else { throw CancellationError() }
@@ -539,7 +539,7 @@ final class DashboardResponseFixture: NSObject, WKNavigationDelegate {
     }
 
     func reload() async throws {
-        self.navigation = .makeStream()
+        self.navigation = AsyncThrowingStream<WKNavigationResponsePolicy, any Error>.makeStream()
         self.documentState?.reload()
         self.coordinator.reloadIfRequested(in: self.webView)
         var events = self.navigation.stream.makeAsyncIterator()
