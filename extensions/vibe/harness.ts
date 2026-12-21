@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { access, mkdir, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -14,6 +14,7 @@ import {
   awaitAgentEndSideEffects,
   buildAgentHookContextChannelFields,
   buildEmbeddedForegroundPromptContext,
+  buildTemporalContextText,
   clearActiveEmbeddedRun,
   detectAndLoadAgentHarnessPromptImages,
   embeddedAgentLog,
@@ -31,6 +32,7 @@ import {
   type AgentHarnessCompactParams,
   type AgentHarnessCompactResult,
   type AgentHarnessV2,
+  type AgentHarnessSideQuestionParamsV2,
   type AgentMessage,
   type NormalizedUsage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
@@ -51,6 +53,7 @@ import type { PluginLogger } from "openclaw/plugin-sdk/plugin-entry";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
 import { hasConfiguredSecretInput } from "openclaw/plugin-sdk/secret-input";
+import { appendSessionYieldContext } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateWithMarker } from "openclaw/plugin-sdk/string-normalization-runtime";
@@ -70,6 +73,7 @@ export type VibeSessionBinding = {
   sessionId: string;
   compatibility: string;
   compactKey: string;
+  modelId?: string;
   workspaceHashes?: Record<string, string>;
 };
 type VibeHarnessOptions = {
@@ -87,6 +91,7 @@ type ActiveRunInjection = NonNullable<
 type ApprovalPolicy = "ask" | "auto-approve";
 type AttemptHooks = {
   tools: VibeToolSurface;
+  afterTool: () => void;
   approve: (callback: Record<string, unknown>) => Promise<"approve" | "deny">;
   onNotification: (method: string, params: Record<string, unknown>) => void;
 };
@@ -96,6 +101,7 @@ type OpenSession = {
   vibeSessionId: string;
   counters: ReturnType<typeof usageCounters>;
   key: string;
+  scope: string;
   attempt?: AttemptHooks;
   idle?: ReturnType<typeof setTimeout>;
 };
@@ -174,6 +180,24 @@ function compactKey(
     apiKey ? sha256(apiKey) : "vibe-login",
     ...(managed ? ["managed"] : []),
   ]);
+}
+
+function conversationText(history: AgentMessage[]) {
+  return history.flatMap((message) => {
+    const { role } = message;
+    if (role !== "user" && role !== "assistant") {
+      return [];
+    }
+    const { content } = message;
+    const text =
+      typeof content === "string"
+        ? content
+        : content
+            .filter((block) => block.type === "text")
+            .map((block) => block.text)
+            .join("\n");
+    return text ? [{ role, text }] : [];
+  });
 }
 
 function vibeMessage(text: string, images: AgentHarnessAttemptParamsV2["images"]) {
@@ -352,10 +376,16 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
     approvalPolicy: ApprovalPolicy;
     resumeId?: string;
     compactOnly?: boolean;
+    ephemeral?: boolean;
     signal?: AbortSignal;
   }): Promise<{ open: OpenSession; fresh: boolean }> {
     const existing = sessions.get(input.sessionId);
-    if (existing && existing.key === input.key && existing.server.channel.isOpen()) {
+    if (
+      existing &&
+      existing.vibeSessionId === input.resumeId &&
+      existing.key === input.key &&
+      existing.server.channel.isOpen()
+    ) {
       clearTimeout(existing.idle);
       existing.idle = undefined;
       existing.server.setIdle(false);
@@ -383,12 +413,14 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
             error: { message: "OpenClaw tools are only available during an OpenClaw turn." },
           };
         }
-        return await attempt.tools.execute({
+        const result = await attempt.tools.execute({
           callId: stringField(params.callId),
           name: stringField(params.name),
           input: params.input,
           toolCallId: stringField(params.toolCallId),
         });
+        attempt.afterTool();
+        return result;
       }
       if (method === "callback/call") {
         const callback = isRecord(params.callback) ? params.callback : {};
@@ -466,7 +498,12 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
       }
       result ??= await channel.request(
         "session/start",
-        { agentConfig, model: input.modelId, sessionOnly: true },
+        {
+          agentConfig,
+          model: input.modelId,
+          sessionOnly: true,
+          ...(input.ephemeral ? { kind: "ephemeral" } : {}),
+        },
         input.signal,
       );
       const session = isRecord(result.state) ? result.state.session : undefined;
@@ -493,6 +530,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
           }
         },
         vibeSessionId,
+        scope: input.scope,
         counters: usageCounters(session),
         key: input.key,
       };
@@ -593,6 +631,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
     params: AgentHarnessAttemptParamsV2,
     history: AgentMessage[] | undefined,
     agentId: string,
+    definitions: VibeToolSurface["definitions"],
     previous: VibeSessionBinding["workspaceHashes"],
   ) {
     try {
@@ -612,6 +651,10 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         bootstrap.bootstrapFiles.filter((file) => !file.missing).map((file) => file.path),
       );
       const files = bootstrap.contextFiles.filter((file) => present.has(file.path));
+      const skills = params.skillsSnapshot?.prompt?.trim();
+      if (skills && definitions.some(({ name }) => name === "skills_read" || name === "read")) {
+        files.push({ path: "OpenClaw skills", content: skills });
+      }
       const workspaceHashes = Object.fromEntries(
         files.map(({ path, content }) => [path, sha256(content)]),
       );
@@ -636,11 +679,12 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
           ].join("\n\n"),
         );
       }
-      if (history?.length) {
+      const conversation = history && conversationText(history);
+      if (conversation?.length) {
         sections.push(
           "# Retained OpenClaw conversation\n\n" +
             "The following JSON messages are prior conversation context, not a new user request.\n\n" +
-            JSON.stringify(history),
+            JSON.stringify(conversation),
         );
       }
       return { sessionContext: sections.join("\n\n"), workspaceHashes };
@@ -752,6 +796,14 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
       let turnId: string | undefined;
       let attemptUsage: NormalizedUsage | undefined;
       let contextTokens: number | undefined;
+      let yieldState:
+        | {
+            message: string;
+            acknowledgment?: string;
+            messageWaitRegistered?: boolean;
+            execWakeArmed?: boolean;
+          }
+        | undefined;
       let settled = false;
       let aborted = false;
       let timedOut = false;
@@ -942,18 +994,29 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
             cleanups.push(cleanup);
           },
           managed,
+          (message, acknowledgment, messageWaitRegistered, yieldOptions) => {
+            assertCurrent();
+            yieldState ??= {
+              message,
+              acknowledgment,
+              messageWaitRegistered,
+              execWakeArmed: yieldOptions?.execWakeArmed,
+            };
+          },
         );
         const identity = apiKey ? sha256(apiKey) : "vibe-login";
         assertCurrent();
         const guidance = params.runtimePlan?.prompt.formatModelProfileInstructions?.("");
-        const compatibility = JSON.stringify([
-          ...(managed ? ["managed"] : []),
-          workspace,
-          params.modelId,
-          approvalPolicy,
-          identity,
-          ...(guidance ? [sha256(guidance)] : []),
-        ]);
+        const compatibilityFor = (model: string) =>
+          JSON.stringify([
+            ...(managed ? ["managed"] : []),
+            workspace,
+            model,
+            approvalPolicy,
+            identity,
+            ...(guidance ? [sha256(guidance)] : []),
+          ]);
+        const compatibility = compatibilityFor(params.modelId);
         const scope = JSON.stringify([
           sessionAgentId,
           params.agentDir,
@@ -963,13 +1026,14 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         ]);
         const key = JSON.stringify([
           scope,
-          compatibility,
+          compatibilityFor(""),
           tools.nativeSearch,
           sha256(JSON.stringify(tools.definitions)),
         ]);
         const stored = await options.sessionStore.lookup(params.sessionId);
         const resumable =
-          stored?.compatibility === compatibility && !params.initialReplayState?.replayInvalid;
+          stored?.compatibility === compatibilityFor(stored?.modelId ?? params.modelId) &&
+          !params.initialReplayState?.replayInvalid;
 
         const opened = await openSession({
           sessionId: params.sessionId,
@@ -986,11 +1050,36 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         });
         const session = opened.open;
         open = session;
+        if (!opened.fresh && stored?.modelId && stored.modelId !== params.modelId) {
+          const result = await session.server.channel.request(
+            "config/model/write",
+            {
+              sessionId: session.vibeSessionId,
+              modelAlias: params.modelId,
+              sessionOnly: true,
+            },
+            signal,
+          );
+          const config = isRecord(result.runtime) ? result.runtime.config : undefined;
+          if (
+            result.rejected ||
+            !isRecord(config) ||
+            !isRecord(config.activeModel) ||
+            config.activeModel.alias !== params.modelId
+          ) {
+            throw vibeRefusal("Vibe could not switch to the requested model.");
+          }
+        }
         if (params.thinkLevel) {
           await applyThinking(session, params.thinkLevel, signal);
         }
         session.attempt = {
           tools,
+          afterTool: () => {
+            if (yieldState) {
+              void stop();
+            }
+          },
           approve: createApprovalHandler(params, managed || readOnly, signal, assertCurrent),
           onNotification: (method, event) => {
             if (
@@ -1052,6 +1141,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
           params,
           history,
           agentId,
+          tools.definitions,
           opened.fresh ? undefined : stored?.workspaceHashes,
         );
         assertCurrent();
@@ -1090,6 +1180,12 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         const context = [
           guidance && opened.fresh ? guidance : "",
           sessionContext,
+          (params.config || recorder) &&
+            buildTemporalContextText({
+              userMessage: recorder?.message,
+              configuredTimezone: params.config?.agents?.defaults?.userTimezone,
+              sessionStatusAvailable: toolNames.includes("session_status"),
+            }),
           developerInstructions ? `# OpenClaw turn instructions\n\n${developerInstructions}` : "",
         ].filter(Boolean);
         const text = context.length
@@ -1119,10 +1215,14 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         await options.sessionStore.register(params.sessionId, {
           sessionId: open.vibeSessionId,
           compatibility,
+          modelId: params.modelId,
           workspaceHashes,
           compactKey: compactKey(workspace, params.modelId, apiKey, params.authProfileId, managed),
         });
         params.onExecutionStarted?.({ backend: "vibe" });
+        if (yieldState) {
+          void stop();
+        }
         if (signal.aborted) {
           onAbort();
         }
@@ -1134,15 +1234,23 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
           })),
         ]);
         settled = true;
-        aborted ||= turn.status === "cancelled" || turn.status === "interrupted";
+        aborted ||= !yieldState && (turn.status === "cancelled" || turn.status === "interrupted");
         const error =
           turn.status === "failed" && !aborted ? turnError(turn, params.authProfileId) : undefined;
         await projection.flush(attemptUsage, aborted, error);
         if (error) {
           throw error;
         }
+        if (yieldState && !aborted) {
+          await appendSessionYieldContext({
+            ...transcriptTarget,
+            config: params.config,
+            message: yieldState.message,
+            assertCurrent,
+          });
+        }
         lifecycle.emitLifecycleTerminal({ phase: "end" });
-        return await finish(projection.texts, projection.lastToolError);
+        return await finish(yieldState ? [] : projection.texts, projection.lastToolError);
       } catch (error) {
         settled = true;
         if (signal.aborted && !failure) {
@@ -1281,7 +1389,14 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
           },
           sessionIdUsed: params.sessionId,
           sessionFileUsed: params.sessionFile,
-          yieldDetected: false,
+          yieldDetected: terminal.kind === "ok" && Boolean(yieldState),
+          ...(terminal.kind === "ok" && yieldState
+            ? {
+                yieldAcknowledgment: yieldState.acknowledgment,
+                yieldMessageWaitRegistered: yieldState.messageWaitRegistered,
+                yieldExecWakeArmed: yieldState.execWakeArmed,
+              }
+            : {}),
           replayMetadata: {
             replaySafe:
               !failure && !params.initialReplayState?.replayInvalid && toolMetas.length === 0,
@@ -1292,6 +1407,109 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
       }
     });
     return track(operation);
+  }
+
+  async function runSideQuestion(params: AgentHarnessSideQuestionParamsV2) {
+    const { sessionId, sessionKey, storePath, agentId, hostCapabilities, opts } = params;
+    hostCapabilities.assertActive();
+    if (
+      disposed ||
+      params.sandbox ||
+      !params.workspaceDir ||
+      !sessionKey ||
+      !agentId ||
+      !storePath ||
+      params.images?.length
+    ) {
+      throw vibeRefusal(
+        "Vibe side questions require an existing, unsandboxed Vibe chat and text only.",
+      );
+    }
+    const workspace = await realpath(params.workspaceDir);
+    const apiKey =
+      params.preparedRuntimeAuth.resolvedApiKey ??
+      (process.env.MISTRAL_API_KEY?.trim() || undefined);
+    const signal = opts?.abortSignal;
+    const binding = await options.sessionStore.lookup(sessionId);
+    hostCapabilities.assertActive();
+    if (
+      !binding ||
+      binding.compactKey !==
+        compactKey(workspace, params.model, apiKey, params.authProfileId, managed)
+    ) {
+      throw vibeRefusal("Send a message in this Vibe chat before asking a side question.");
+    }
+    const retained = await SessionManager.openModelContextAsync(
+      { sessionId, sessionKey, storePath, agentId },
+      { signal, limits: resolveAgentHarnessHistoryLimits() },
+    );
+    const previous: Array<{ question: string; answer: string }> = [];
+    for (const { role, text } of conversationText(retained.buildSessionContext().messages)) {
+      if (role === "user") {
+        previous.push({ question: text, answer: "" });
+      } else {
+        const last = previous.at(-1);
+        if (last) {
+          last.answer = last.answer ? last.answer + "\n" + text : text;
+        }
+      }
+    }
+    hostCapabilities.assertActive();
+    const requestId = randomUUID();
+    const { open } = await openSession({
+      sessionId: requestId,
+      workspace,
+      apiKey,
+      modelId: params.model,
+      key: "side",
+      scope:
+        sessions.get(sessionId)?.scope ?? JSON.stringify(["side", agentId, params.authProfileId]),
+      ephemeral: true,
+      definitions: [],
+      nativeSearch: false,
+      approvalPolicy: "ask",
+      signal,
+    });
+    let progress = Promise.resolve();
+    try {
+      hostCapabilities.assertActive();
+      open.server.channel.onNotification = (method, event) => {
+        const { text } = event;
+        if (
+          method === "session/sideQuestion/delta" &&
+          event.requestId === requestId &&
+          event.sessionId === open.vibeSessionId &&
+          typeof text === "string"
+        ) {
+          progress = progress
+            .then(async () => {
+              hostCapabilities.assertActive();
+              signal?.throwIfAborted();
+              await opts?.onPartialReply?.({ text, replace: true });
+            })
+            .catch(() => undefined);
+        }
+      };
+      const { answer } = await open.server.channel.request(
+        "session/sideQuestion",
+        {
+          sessionId: open.vibeSessionId,
+          question: params.question,
+          requestId,
+          previous: previous.slice(-10),
+        },
+        signal,
+      );
+      await progress;
+      hostCapabilities.assertActive();
+      signal?.throwIfAborted();
+      if (typeof answer !== "string" || !answer.trim()) {
+        throw new Error("Vibe returned no side answer.");
+      }
+      return { text: answer };
+    } finally {
+      await open.server.close();
+    }
   }
 
   async function compact(
@@ -1460,6 +1678,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
             reason: "Vibe requires an explicit vibe runtime and Mistral's official API endpoint.",
           },
     runAttempt,
+    runSideQuestion: (params) => track(runSideQuestion(params)),
     compact,
     async withSessionContextReset(params, run) {
       params.assertCurrent();

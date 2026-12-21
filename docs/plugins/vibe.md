@@ -82,13 +82,24 @@ OpenClaw runtime.
 - **Steering.** A message sent while Vibe is replying joins the running turn.
 - **Images.** With a vision model, attach images to a new turn or send them
   while Vibe is replying to steer the running turn.
+  Tool results carry text, not image pixels. If a file read cannot show Vibe an
+  image, attach it directly to the chat.
+- **Side questions.** Use `/btw` for a text question while Vibe works. It answers
+  from up to ten recent exchanges in a temporary session without tools or raw
+  tool results. The question and answer stay out of the main conversation.
+- **Delegation.** Vibe can yield to wait for a pending child. When the child
+  finishes, OpenClaw resumes the parent chat.
 - **Usage.** OpenClaw reports tokens used across the turn’s model calls,
   including cached input. Context usage reflects the latest call only.
 - **Sessions.** Chats with the same agent, workspace, credentials, permissions
   and launch settings can share one process. Each chat has a separate channel
   for replies, tools and approvals. After two idle minutes the channel closes.
   The process exits when the last channel closes. The next message resumes
-  the saved session.
+  the saved session. Switching between compatible Vibe models keeps the native
+  conversation. If a fresh session is needed, OpenClaw restores user and
+  assistant text, not raw tool results.
+- **Turn context.** Vibe receives the local date and time zone. When skill reading
+  is available, it also receives the eligible skills list.
 - **Workspace instructions.** Edits to files such as `AGENTS.md` and `USER.md`
   reach the next turn, even after a restart. Removing a file tells Vibe to stop
   using it but does not erase its earlier contents from chat history.

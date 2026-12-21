@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createAgentHarnessAssistantMessage } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import * as AgentHarnessRuntime from "openclaw/plugin-sdk/agent-harness-runtime";
 import type {
   AgentHarnessAttemptParamsV2,
@@ -28,12 +29,14 @@ import { createVibeAgentHarness as createHarnessImpl, type VibeSessionBinding } 
 import plugin from "./index.js";
 
 const writes = vi.hoisted(() => ({
+  yield: vi.fn(async () => undefined),
   append: vi.fn(async (params: { messages: unknown[] }) => params.messages),
   publish: vi.fn(async () => undefined),
 }));
 vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof TranscriptRuntime>()),
   appendSessionTranscriptMessagesByIdentity: writes.append,
+  appendSessionYieldContext: writes.yield,
   publishSessionTranscriptUpdateByIdentity: writes.publish,
 }));
 const approvals = vi.hoisted(() => ({
@@ -65,6 +68,7 @@ afterEach(async () => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
   writes.append.mockClear();
+  writes.yield.mockClear();
 });
 
 function lookupTool(
@@ -210,6 +214,179 @@ function terminal(result: AgentHarnessAttemptResult) {
 }
 
 describe("Vibe app-server harness", () => {
+  it("streams a side answer during an active turn without adding it to the transcript", async () => {
+    const { run, harness, params, requests } = setup();
+    const retained = SessionManager.inMemory();
+    await retained.appendMessageAsync({ role: "user", content: "How many?", timestamp: 1 });
+    await retained.appendMessageAsync({
+      role: "toolResult",
+      toolName: "lookup",
+      toolCallId: "lookup-1",
+      content: [{ type: "text", text: "private-subject" }],
+      isError: false,
+      timestamp: 2,
+    });
+    await retained.appendMessageAsync(
+      createAgentHarnessAssistantMessage(
+        { api: params.model.api, provider: params.provider, modelId: params.modelId },
+        "Three",
+        { aborted: false },
+      ),
+    );
+    vi.mocked(SessionManager.openModelContextAsync).mockResolvedValue(retained);
+    const started = Promise.withResolvers<void>();
+    const controller = new AbortController();
+    const pending = run({
+      prompt: "hang",
+      onExecutionStarted: () => started.resolve(),
+      abortSignal: controller.signal,
+    });
+    await started.promise;
+    const onPartialReply = vi.fn();
+    const side = {
+      cfg: {},
+      agentDir: workspace,
+      workspaceDir: workspace,
+      sessionId: params.sessionId,
+      sessionFile: params.sessionFile,
+      storePath: params.sessionTarget?.storePath,
+      sessionKey: params.sessionKey,
+      agentId: "main",
+      sessionEntry: { sessionId: params.sessionId, updatedAt: 1 },
+      hostCapabilities: params.hostCapabilities,
+      model: params.modelId,
+      provider: params.provider,
+      isNewSession: false,
+      resolvedReasoningLevel: "off" as const,
+      preparedRuntimeAuth: {
+        authStorage: params.authStorage,
+        authProfileStore: params.authProfileStore,
+        modelRegistry: params.modelRegistry,
+        plan: { providerForAuth: "mistral", authProfileProviderForAuth: "mistral" },
+      },
+      opts: { onPartialReply },
+      question: "What about the second one?",
+    };
+    try {
+      await expect(harness.runSideQuestion?.(side)).resolves.toEqual({ text: "Second item" });
+      expect(onPartialReply).toHaveBeenCalledWith({ text: "Second", replace: true });
+      expect(writes.append).not.toHaveBeenCalled();
+      await expect(harness.runSideQuestion?.({ ...side, sessionId: "different" })).rejects.toThrow(
+        "before asking",
+      );
+      const calls = await requests();
+      const turns = calls.filter((r) => r.method === "turn/start");
+      expect(turns).toHaveLength(1);
+      expect(JSON.stringify(turns[0]?.params.message)).toContain("Three");
+      expect(JSON.stringify(calls)).not.toContain("private-subject");
+      expect(calls.find((r) => r.method === "session/sideQuestion")?.params.previous).toEqual([
+        { question: "How many?", answer: "Three" },
+      ]);
+      expect(calls.findLast((r) => r.method === "session/start")?.params.kind).toBe("ephemeral");
+    } finally {
+      controller.abort();
+      await pending;
+    }
+  });
+
+  it("explains how to attach an image rather than returning its bytes as text", async () => {
+    const { tool } = lookupTool();
+    const { run, params } = setup({
+      tools: [
+        {
+          ...tool,
+          execute: async () => ({
+            content: [{ type: "image", mimeType: "image/png", data: "cGl4ZWxz" }],
+            details: {},
+          }),
+        },
+      ],
+    });
+    const result = await run({
+      model: { ...params.model, input: ["text", "image"] },
+      prompt: "call-tool",
+    });
+    expect(result.assistantTexts.join("")).toContain("attach the image");
+    expect(result.assistantTexts.join("")).not.toContain("cGl4ZWxz");
+  });
+
+  it("interrupts only an accepted yield and preserves the wake context", async () => {
+    const { run, params, requests } = setup();
+    const { tool } = lookupTool();
+    let pending = false;
+    const hostCapabilities = { ...params.hostCapabilities };
+    hostCapabilities.createToolSurfaceAsync = async (options) => [
+      {
+        ...tool,
+        name: "sessions_yield",
+        execute: async () => {
+          if (pending) {
+            await options.onYield?.("wait for a child", "Checking");
+          }
+          return {
+            content: [{ type: "text", text: pending ? "yielded" : "nothing pending" }],
+            details: {},
+          };
+        },
+      },
+    ];
+    const turn = { prompt: "call-tool-yield", hostCapabilities };
+    const denied = await run(turn);
+    expect(denied.assistantTexts).toEqual(["tool said nothing pending"]);
+    expect(denied.yieldDetected).toBe(false);
+    pending = true;
+    const accepted = await run(turn);
+    expect(terminal(accepted).kind).toBe("ok");
+    expect(accepted.yieldDetected).toBe(true);
+    expect(accepted.yieldAcknowledgment).toBe("Checking");
+    expect(accepted.assistantTexts).toEqual([]);
+    expect(writes.yield).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "wait for a child" }),
+    );
+    expect((await requests()).filter((r) => r.method === "turn/interrupt")).toHaveLength(1);
+  });
+
+  it("keeps the native transcript when switching models and uses a session-only pick", async () => {
+    const { run, requests, params } = setup();
+    expect(terminal(await run()).kind).toBe("ok");
+    expect(
+      terminal(
+        await run({
+          modelId: "mistral-5-0-nano",
+          model: { ...params.model, id: "mistral-5-0-nano" },
+          thinkLevel: undefined,
+        }),
+      ).kind,
+    ).toBe("ok");
+    expect(terminal(await run()).kind).toBe("ok");
+    const calls = await requests();
+    expect(calls.filter((r) => r.method === "session/start")).toHaveLength(1);
+    expect(calls.filter((r) => r.method === "config/model/write").map((r) => r.params)).toEqual([
+      expect.objectContaining({ modelAlias: "mistral-5-0-nano", sessionOnly: true }),
+      expect.objectContaining({ modelAlias: params.modelId, sessionOnly: true }),
+    ]);
+  });
+
+  it("supplies local dates and the current eligible skills only when available", async () => {
+    const { run, requests } = setup({ tools: [{ ...lookupTool().tool, name: "skills_read" }] });
+    const config = { agents: { defaults: { userTimezone: "Pacific/Chatham" } } };
+    const skillsSnapshot = { prompt: "probe-catalog", skills: [{ name: "probe" }] };
+    await run({ config, skillsSnapshot });
+    await run({ config, skillsSnapshot });
+    await run({ config, disableTools: true, skillsSnapshot });
+    const inputs = (await requests())
+      .filter((r) => r.method === "turn/start")
+      .map((r) => JSON.stringify(r.params.message));
+    expect(inputs).toHaveLength(3);
+    for (const input of inputs) {
+      expect(input).toContain("Pacific/Chatham");
+      expect(input).toMatch(/Current date: \d{4}-\d{2}-\d{2}/);
+    }
+    expect(inputs[0]).toContain("probe-catalog");
+    expect(inputs[1]).not.toContain("probe-catalog");
+    expect(inputs[2]).not.toContain("probe-catalog");
+  });
+
   it.each([undefined, false, true])(
     "registers host-only execution only on opt-in (nativeTools: %s)",
     (nativeTools) => {

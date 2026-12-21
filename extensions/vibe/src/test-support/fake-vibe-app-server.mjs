@@ -182,7 +182,11 @@ async function runTurn(state, sessionId, turnId, text) {
   if (text.includes("call-tool")) {
     const result = await call(state, "tools/call", {
       callId: "client_tool:1",
-      name: text.includes("call-tool-mcp") ? "openclaw.mail__search_email" : "openclaw.lookup",
+      name: text.includes("call-tool-yield")
+        ? "openclaw.sessions_yield"
+        : text.includes("call-tool-mcp")
+          ? "openclaw.mail__search_email"
+          : "openclaw.lookup",
       input: { query: "penguins" },
       toolCallId: "typescript:1",
       caller: { sessionId, rootSessionId: sessionId },
@@ -222,7 +226,7 @@ async function runTurn(state, sessionId, turnId, text) {
     });
     reply += state.turn.steers.map((steer) => ` +${steer}`).join("");
   }
-  if (state.turn.cancelled) {
+  if (!state.turn || state.turn.cancelled) {
     return;
   }
   const messageId = `assistant-${turnId}`;
@@ -316,7 +320,9 @@ async function handle(state, message) {
     case "config/model/write":
       return reply({
         rejected: false,
-        runtime: { config: { activeModel: { thinking: params.reasoningEffort } } },
+        runtime: {
+          config: { activeModel: { alias: params.modelAlias, thinking: params.reasoningEffort } },
+        },
       });
     case "initialize":
       return reply({
@@ -326,6 +332,13 @@ async function handle(state, message) {
       });
     case "initialized":
       return;
+    case "session/sideQuestion":
+      notify(state, "session/sideQuestion/delta", {
+        sessionId: params.sessionId,
+        requestId: params.requestId,
+        text: "Second",
+      });
+      return reply({ answer: "Second item" });
     case "session/start":
       return reply({
         state: { eventId: state.events, session: { id: `vibe-session-${++sessions}` } },
