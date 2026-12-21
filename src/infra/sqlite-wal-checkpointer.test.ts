@@ -1,6 +1,7 @@
+import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
-import { setEnvironmentData } from "node:worker_threads";
+import { setEnvironmentData, type Worker } from "node:worker_threads";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -112,6 +113,60 @@ describe("SQLite WAL checkpointer thread", () => {
       expect(() => ensureSqliteWalCheckpointer()).not.toThrow();
       expect(launch).toHaveBeenCalledOnce();
     } finally {
+      launch.mockRestore();
+      vi.clearAllTimers();
+      vi.useRealTimers();
+      setEnvironmentData(SQLITE_WAL_CHECKPOINTER_SLOT, undefined);
+    }
+  });
+
+  it("serves a writer opened during a failed startup once the retry serves", async () => {
+    // Fresh module state: the retry owner keeps its pending retry at module level.
+    vi.resetModules();
+    const freshWorkerCpu = await import("./worker-cpu.js");
+    const server = await import("./sqlite-wal-checkpointer-server.js");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const clock = sqliteSchedulerClock();
+    const failedStart = Object.assign(new EventEmitter(), { unref: () => {} });
+    let stopServing: (() => void) | undefined;
+    const launch = vi
+      .spyOn(freshWorkerCpu, "createCpuTrackedWorker")
+      .mockImplementationOnce(() => failedStart as unknown as Worker)
+      .mockImplementationOnce((_url, options) => {
+        // SAFETY: ensureSqliteWalCheckpointer passes the slot buffer as workerData.
+        const workerData = options?.workerData as { slot: SharedArrayBuffer } | undefined;
+        stopServing = server.serveSqliteWalCheckpointer(
+          new Int32Array(expectDefined(workerData, "workerData").slot),
+        );
+        return Object.assign(new EventEmitter(), { unref: () => {} }) as unknown as Worker;
+      });
+    try {
+      server.ensureSqliteWalCheckpointer();
+      const databasePath = resources.file();
+      const writer = resources.open(databasePath, {}, true);
+      const maintenance = resources.maintain(writer, {
+        databasePath,
+        offThreadCheckpoint: true,
+        autoCheckpointPages: 0,
+      });
+      writer.exec("CREATE TABLE events(value TEXT)");
+      const writerCheckpoints = resources.count(writer, "checkpoint", /wal_checkpoint/iu);
+      expect(writer.prepare("PRAGMA wal_autocheckpoint").get()?.wal_autocheckpoint).toBe(0);
+
+      failedStart.emit("exit", 1);
+      writer.exec("INSERT INTO events VALUES ('during outage')");
+      await clock.advanceBy(10_000);
+      expect(maintenance.health).toBeUndefined();
+
+      vi.advanceTimersByTime(60_000);
+      expect(launch).toHaveBeenCalledTimes(2);
+      writer.exec("INSERT INTO events VALUES ('after retry')");
+      await clock.advanceBy(10_000);
+      await vi.waitFor(() => expect(maintenance.health?.state).toBe("complete"));
+      expect(maintenance.health?.checkpointedFrames).toBe(maintenance.health?.logFrames);
+      expect(writerCheckpoints.counts.checkpoint).toBe(0);
+    } finally {
+      stopServing?.();
       launch.mockRestore();
       vi.clearAllTimers();
       vi.useRealTimers();
