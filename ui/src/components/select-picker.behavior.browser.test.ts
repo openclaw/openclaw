@@ -403,6 +403,10 @@ describe("Picker", () => {
     await p.key("ArrowUp");
     await expectActive("model-750", 751);
     expect(beyondTarget).not.toHaveBeenCalled();
+    await p.key("ArrowDown");
+    await expectActive("model-752", 753);
+    await p.update({ options: choices.with(752, { ...choices[752]!, disabled: true }) });
+    await expectActive("model-750", 751);
     expect((await p.key("Home")).defaultPrevented).toBe(false);
     const listKey = async (key: string) => {
       viewport.dispatchEvent(
