@@ -112,6 +112,8 @@ const enOpenClawIdDialogs = {
     enrollmentConfirm: "Both devices show the same code.",
     enrollmentApprove: "Approve device",
     enrollmentDeny: "Deny device",
+    enrollmentWaitingForDevice:
+      "Approved here. Waiting for the new device to confirm the same code…",
     enrollmentDenied: "Device request denied.",
     enrollmentApproved: "Device approved. Continue on the new device.",
     enrollmentReadError: "Couldn’t check for a device. Refresh to try again.",
