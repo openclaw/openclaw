@@ -39,10 +39,16 @@ Include a fresh `requestId`, a nonblank `reason` and a same-kind `replacement`.
   body, writable assertion fields and citations from the fenced claim. To
   change the citations too, supply their complete `evidence` array. Supplied
   evidence uses full SHA-256 digests.
-- To replace a claim with the current user's words, send
-  `{kind: "claim", userExcerpt: "..."}` with one verbatim passage of up to
-  500 characters. Knowledge verifies it against the active user message, then
-  saves the passage as the new claim and its evidence, attributed to the user.
+- To replace a plain claim in chat, ask the user to send the complete old
+  statement and the new statement on one line, with a space on either side
+  of the arrow. For
+  example, `The north workshop is in Cedar. → The north workshop is in Maple.`
+  Copy both statements into `{kind: "claim", previousExcerpt, userExcerpt}`
+  in that order, up to 500 characters each. The old text must identify
+  exactly one active claim and match the selected record. If either statement
+  contains a line break or an arrow, explain the limit and leave it unchanged.
+  Stop if the user cancels, adds other instructions or quotes only part of the claim.
+  Knowledge saves the new statement as the claim and its evidence.
   The new claim keeps the original kind and subject links. Use a full
   replacement for a belief or when the new claim needs other fields, such
   as a deadline, owner or dependencies.
