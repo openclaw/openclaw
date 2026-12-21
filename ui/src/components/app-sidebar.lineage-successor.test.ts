@@ -91,7 +91,7 @@ it.each([
   ]);
   const children = deferred<SessionsListResult>();
   let query = deferred<SessionsListResult>();
-  const patchStarted = deferred<void>();
+  const patchStarted = deferred();
   const markRead = deferred<SessionsPatchResult>();
   let childReads = 0,
     heldReads = 0,
