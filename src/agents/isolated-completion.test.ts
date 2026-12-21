@@ -652,6 +652,7 @@ describe("runIsolatedCompletion", () => {
         config: expect.any(Object),
         agentDir: "/tmp/agent",
         selected: { authProfileId: requestedProfile },
+        forModel: "claude-test",
       });
       expectCall(mocks.runCliAgent, { authProfileId: selectedProfile });
     },

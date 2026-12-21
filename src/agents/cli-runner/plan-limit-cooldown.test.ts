@@ -10,7 +10,7 @@ import { resolveAuthProfileOrder } from "../auth-profiles/order.js";
 import { clearRuntimeAuthProfileStoreSnapshots } from "../auth-profiles/runtime-snapshots.js";
 import { ensureAuthProfileStore, saveAuthProfileStore } from "../auth-profiles/store-runtime.js";
 import { isProfileInCooldown } from "../auth-profiles/usage.js";
-import { resolveCliCooldownModelId } from "../cli-execution-auth.js";
+import { resolveCliCooldownModelId, selectCliExecutionAuthProfile } from "../cli-execution-auth.js";
 import { runPreparedCliAgent } from "../cli-runner.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
 import {
@@ -210,6 +210,30 @@ it.each([
   const store = readStore();
   expect(freshOrder(store, fresh)).toEqual([ACCOUNT_B, ACCOUNT_A]);
   expect(freshOrder(store, "claude-sonnet-5-5")).toEqual([ACCOUNT_A, ACCOUNT_B]);
+});
+
+it.each([
+  { model: "opus", expected: ACCOUNT_B },
+  { model: "sonnet", expected: ACCOUNT_A },
+])("does not promote an automatic pick cooling for a fresh $model chat", async (pick) => {
+  const { readStore, runTurn } = createAccounts();
+
+  await runTurn(
+    [limitEvent({ rateLimitType: "seven_day_opus" }), failed(OPUS_NOTICE)],
+    0,
+    "",
+    "opus",
+  );
+
+  const selection = selectCliExecutionAuthProfile({
+    cliExecutionProvider: "claude-cli",
+    authProfileProvider: "anthropic",
+    config,
+    store: readStore(),
+    selected: { authProfileId: ACCOUNT_A, authProfileIdSource: "auto" },
+    forModel: pick.model,
+  });
+  expect(selection).toMatchObject({ kind: "stored", profileId: pick.expected });
 });
 
 it.each([
