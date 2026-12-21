@@ -426,12 +426,14 @@ describe("managed diagnostics-otel install runtime", () => {
         }
         return undefined;
       }, 15_000);
-      const firstRequestEndTimes = sampledInExport.spans.flatMap((span) =>
-        span.endTimeMs === undefined ? [] : [span.endTimeMs],
+      const liveSpanEndTimes = sampledInExport.spans.flatMap((span) =>
+        span.name === "openclaw.diagnostic.phase" || span.endTimeMs === undefined
+          ? []
+          : [span.endTimeMs],
       );
-      expect(firstRequestEndTimes.length).toBeGreaterThan(0);
-      const firstSpanEndAt = Math.min(...firstRequestEndTimes);
-      const exportDelayMs = (sampledInExport.request.receivedAtMs ?? 0) - firstSpanEndAt;
+      expect(liveSpanEndTimes.length).toBeGreaterThan(0);
+      const firstLiveSpanEndAt = Math.min(...liveSpanEndTimes);
+      const exportDelayMs = (sampledInExport.request.receivedAtMs ?? 0) - firstLiveSpanEndAt;
       expect(exportDelayMs).toBeGreaterThanOrEqual(1_000);
       expect(exportDelayMs).toBeLessThan(4_500);
       expect(envOnly.capturedRequests).toHaveLength(0);
