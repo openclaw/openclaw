@@ -89,6 +89,7 @@ function open(
   inventory?: Promise<{ jobs: [] }>,
 ) {
   let people = initialPeople;
+  const invites: { inviteId: string }[] = [];
   let pending: unknown = null;
   const request = vi.fn(async (method, params) => {
     if (method === "openclawId.enrollment.pending") {
@@ -105,12 +106,16 @@ function open(
       return params.dismiss ? null : people;
     }
     if (method === "openclawId.membership") {
+      if (params.action !== "list") {
+        invites.push({ inviteId: "one" });
+      }
       return params.action === "list"
         ? {
             clawId: "next",
             role: "owner",
             revision: 2,
             digest: "rev",
+            invites,
             roles: [{ defined: true, name: "operator", admin: false }],
           }
         : {
@@ -154,6 +159,7 @@ function open(
   });
   return {
     request,
+    invites,
     result,
     h,
     updatePeople(value: setup.FormerPeople) {
@@ -343,6 +349,47 @@ it("keeps the private link available when dismissed during invitation creation",
   await click("Finish later");
   expect(await result).toBe(false);
 });
+
+it.each(["expires", "is revoked"])(
+  "restores Pair again when the node invitation %s",
+  async (reason) => {
+    const people: setup.FormerPeople = {
+      ownerDevices: [],
+      members: [],
+      nodes: [{ name: "Studio", state: "waiting" }],
+      pendingInvites: 0,
+    };
+    const { request, updatePeople, invites } = open(active, active, people);
+    await shows("Pair again");
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      await click("Pair again");
+      await shows("Run this command");
+      expect(document.querySelector("textarea")?.value).toContain("node join");
+      if (reason === "expires") {
+        vi.advanceTimersByTime(599_000);
+        flush();
+        expect(document.querySelector("textarea")?.value).toContain("node join");
+        vi.advanceTimersByTime(1_000);
+      } else {
+        updatePeople({ ...people, ownerDevices: [{ label: "Phone", state: "waiting" }] });
+        await shows("Phone");
+        expect(document.querySelector("textarea")?.value).toContain("node join");
+        invites.splice(0, 1, { inviteId: "other" });
+        updatePeople({ ...people });
+      }
+      await shows("Pair again");
+      expect(document.querySelector("textarea")).toBeNull();
+      await click("Pair again");
+      await shows("Run this command");
+      expect(
+        request.mock.calls.filter(([, params]) => params.action === "inviteNode"),
+      ).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
 
 it("targets former accounts and nodes with new invitations and dismisses explicitly", async () => {
   const { request, result } = open(active, active, {

@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, For, Show } from "solid-js";
 import {
   DEFAULT_NODE_INVITE_LIFETIME_SECONDS,
   PENDING_REDEMPTION_TTL_SECONDS,
@@ -9,12 +9,14 @@ import { copyToClipboard } from "../../lib/clipboard.ts";
 import { changeMembership, readMembership } from "../../lib/openclaw-id/membership.ts";
 import type { FormerPeople } from "../../lib/openclaw-id/remote-setup.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { createTimeout } from "../../lib/reactive/timers.ts";
 import { buildNodeJoinCommands } from "../../pages/access/node-commands.ts";
 import { administratorWarning, grantableRoles } from "../../pages/access/people-roles.ts";
 import { AutomationResetReview } from "../automation-reset-review.tsx";
 import { showConfirmDialog } from "../confirm-dialog.ts";
 import { EnrollmentReview } from "./enrollment-dialog.tsx";
 
+type Invitation = { inviteId: string; expiresAtMs: number; value: string };
 type Person = FormerPeople["members"][number] | FormerPeople["nodes"][number];
 export function ReconnectPeople(props: {
   people: FormerPeople;
@@ -26,22 +28,69 @@ export function ReconnectPeople(props: {
   clawId: string;
   current: () => boolean;
 }) {
-  const [results, setResults] = createSignal(new Map<string, string>());
-  const [error, setError] = createSignal("");
+  const [results, setResults] = createSignal(new Map<string, Invitation>());
+  const [error, setError] = createSignal<
+    "openclawId.remoteLiveError" | "openclawId.remoteInviteError" | "openclawId.remoteRole"
+  >();
   const [picker, setPicker] = createSignal<{
     accountId: string;
     roles: string[];
     selected: string;
   }>();
+  createTimeout(
+    () =>
+      setResults(
+        (previous) =>
+          new Map([...previous].filter(([, invite]) => invite.expiresAtMs > Date.now())),
+      ),
+    () => {
+      if (!results().size) {
+        return undefined;
+      }
+      const next = Math.min(...Array.from(results().values(), (invite) => invite.expiresAtMs));
+      return Math.max(0, next - Date.now());
+    },
+  );
+  const readInventory = async () => {
+    const issued = results();
+    const inventory = await readMembership(props.client.request.bind(props.client), {
+      clawId: props.clawId,
+    });
+    if (issued.size && props.current()) {
+      const active = new Set(inventory.invites.map((invite) => invite.inviteId));
+      setResults(
+        (previous) =>
+          new Map(
+            [...previous].filter(
+              ([key, invite]) => issued.get(key) !== invite || active.has(invite.inviteId),
+            ),
+          ),
+      );
+      setError((message) => (message === "openclawId.remoteLiveError" ? undefined : message));
+    }
+    return inventory;
+  };
+  createEffect(
+    () => props.people,
+    () => {
+      if (results().size) {
+        void readInventory().catch(() => {
+          if (props.current()) {
+            setError("openclawId.remoteLiveError");
+          }
+        });
+      }
+    },
+  );
   const invite = async (person: Person, key: string, selected?: string) => {
-    setError("");
+    setError(undefined);
     try {
       const request = props.client.request.bind(props.client);
-      const inventory = await readMembership(request, { clawId: props.clawId });
+      const inventory = await readInventory();
       if (!props.current()) {
         return;
       }
-      let value: string;
+      let invitation: Invitation;
       if ("accountId" in person) {
         const roles = grantableRoles(inventory.roles ?? []);
         const role = roles.find((row) => row.name === (selected ?? person.role));
@@ -55,7 +104,7 @@ export function ReconnectPeople(props: {
         }
         if (!role) {
           setPicker(undefined);
-          setError(t("openclawId.remoteRole"));
+          setError("openclawId.remoteRole");
           return;
         }
         if (
@@ -71,20 +120,22 @@ export function ReconnectPeople(props: {
         if (!props.current()) {
           return;
         }
+        const expiresAtMs = Date.now() + PENDING_REDEMPTION_TTL_SECONDS * 1000;
         const result = await changeMembership(request, inventory, {
           action: "inviteMember",
           audience: { kind: "account_id", value: person.accountId },
           role: role.name,
-          expiresAtMs: Date.now() + PENDING_REDEMPTION_TTL_SECONDS * 1000,
+          expiresAtMs,
         });
-        value = result.url;
+        invitation = { inviteId: result.inviteId, expiresAtMs, value: result.url };
       } else {
+        const expiresAtMs = Date.now() + DEFAULT_NODE_INVITE_LIFETIME_SECONDS * 1000;
         const result = await changeMembership(request, inventory, {
           action: "inviteNode",
           label: person.name,
-          expiresAtMs: Date.now() + DEFAULT_NODE_INVITE_LIFETIME_SECONDS * 1000,
+          expiresAtMs,
         });
-        value =
+        const value =
           (result.version &&
             buildNodeJoinCommands({
               joinLink: result.url,
@@ -92,12 +143,13 @@ export function ReconnectPeople(props: {
               discoveryUrl: result.discoveryUrl ?? null,
             })?.command) ||
           result.url;
+        invitation = { inviteId: result.inviteId, expiresAtMs, value };
       }
-      if (props.current()) {
-        setResults((previous) => new Map(previous).set(key, value));
+      if (props.current() && invitation.expiresAtMs > Date.now()) {
+        setResults((previous) => new Map(previous).set(key, invitation));
       }
     } catch {
-      setError(t("openclawId.remoteInviteError"));
+      setError("openclawId.remoteInviteError");
     }
   };
   const [copied, setCopied] = createSignal<string>();
@@ -164,6 +216,7 @@ export function ReconnectPeople(props: {
               "accountId" in person && picker()?.accountId === person.accountId
                 ? picker()
                 : undefined;
+            const send = () => invite(person, key(), choice()?.selected);
             return (
               <div class="remote-setup__row">
                 <div>
@@ -210,9 +263,7 @@ export function ReconnectPeople(props: {
                           type="button"
                           class="btn"
                           disabled={props.busy || choice()?.selected === ""}
-                          onClick={() =>
-                            void props.run(() => invite(person, key(), choice()?.selected))
-                          }
+                          onClick={() => void props.run(send)}
                         >
                           {t(
                             unassigned && !choice()
@@ -225,14 +276,14 @@ export function ReconnectPeople(props: {
                       </>
                     }
                   >
-                    {(value) => (
+                    {(invitation) => (
                       <label class="field">
                         {t(
                           "accountId" in person ? "openclawId.remoteShare" : "openclawId.remoteRun",
                         )}
                         <textarea
                           readonly
-                          value={value()}
+                          value={invitation().value}
                           onFocus={(event) => event.currentTarget.select()}
                         />
                       </label>
@@ -244,9 +295,7 @@ export function ReconnectPeople(props: {
           }}
         </For>
       </div>
-      <Show when={error()}>
-        <p role="alert">{error()}</p>
-      </Show>
+      <Show when={error()}>{(key) => <p role="alert">{t(key())}</p>}</Show>
       <AutomationResetReview gateway={props.gateway} />
     </>
   );
