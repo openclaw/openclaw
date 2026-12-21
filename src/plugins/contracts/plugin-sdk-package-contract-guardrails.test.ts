@@ -60,7 +60,6 @@ const MATRIX_RUNTIME_DEPS = [
   "@matrix-org/matrix-sdk-crypto-nodejs",
   "fake-indexeddb",
   "matrix-js-sdk",
-  "music-metadata",
 ] as const;
 const trackedFilesByRoot = new Map<string, readonly string[] | null>();
 

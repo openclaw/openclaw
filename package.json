@@ -2540,6 +2540,7 @@
     "kysely": "0.29.9",
     "linkedom": "0.18.15",
     "minimatch": "10.2.6",
+    "music-metadata": "12.8.5",
     "node-edge-tts": "1.2.12",
     "npm": "12.2.1",
     "openai": "7.68.0",
