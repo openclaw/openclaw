@@ -16,6 +16,7 @@ import {
   proveOwnership,
   signStatement,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import {
   setRuntimeConfigSnapshot,
   clearRuntimeConfigSnapshot,
@@ -31,10 +32,13 @@ import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { emptyRecord, readStoredClaw, writeStoredClaw } from "./claw-store.js";
 import type { DeliveryHead } from "./client-trust.js";
 import { linkedClaw, ownerInvite, redemptionMail, serviceFor } from "./openclaw-id.test-support.js";
+import * as registration from "./registration-lease.js";
 import { createOpenClawIdRemovalEffects } from "./removal-effects.js";
 import { createOpenClawIdService, type OpenClawIdEffects } from "./service.js";
+import * as keyfile from "./tunnel-child/keyfile.js";
 import { readOpenClawIdTunnelPrincipal } from "./tunnel-principal.js";
 
+const stopTunnel = vi.fn(async () => {});
 vi.mock("./tunnel-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./tunnel-runtime.js")>()),
   startTunnelRuntime: async ({
@@ -43,7 +47,7 @@ vi.mock("./tunnel-runtime.js", async (importOriginal) => ({
     settings,
     supervisor: { status: () => ({ state: "starting" }) },
     pushMembership: vi.fn(),
-    stop: async () => {},
+    stop: stopTunnel,
   }),
 }));
 
@@ -911,6 +915,64 @@ for (const scenario of [
     }
   });
 }
+
+it.for(["endpoint load", "tunnel stop", "stage stop"] as const)(
+  "resumes v1 and offers a fresh upgrade after disable interrupts %s",
+  async (interruption, { state: _state }) => {
+    const { owner, restart, w1, begin } = await start();
+    await owner.stop();
+    let enabled = true;
+    const service = restart("v2", false, () => enabled);
+    const gate = createEnteredGate();
+    const failure = new Error(interruption);
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
+    try {
+      await service.reconcileRuntimePolicy();
+      const previous = service.status();
+      const load = keyfile.loadOrCreateEndpointKey;
+      vi.spyOn(keyfile, "loadOrCreateEndpointKey").mockImplementationOnce(async (file) => {
+        await gate.wait();
+        return load(file);
+      });
+      const createLease = registration.createRegistrationLease;
+      const stopStage = vi.fn(async () => {});
+      vi.spyOn(registration, "createRegistrationLease").mockImplementationOnce((params) => ({
+        ...createLease(params),
+        stop: stopStage,
+      }));
+      const setup = service.localSetup();
+      await gate.waitForEntry(setup, "upgrade did not reach endpoint initialization");
+      if (interruption !== "endpoint load") {
+        gate.release();
+        expect(await setup).not.toBeNull();
+        (interruption === "tunnel stop" ? stopTunnel : stopStage).mockRejectedValueOnce(failure);
+      }
+      enabled = false;
+      const disabling = service.reconcileRuntimePolicy();
+      enabled = true;
+      const enabling = service.reconcileRuntimePolicy();
+      gate.release();
+      if (interruption === "endpoint load") {
+        await expect(setup).rejects.toMatchObject({ name: "AbortError" });
+        await expect(disabling).resolves.toBeUndefined();
+      } else {
+        await expect(disabling).rejects.toBe(failure);
+        expect(stopStage).toHaveBeenCalledOnce();
+      }
+      await enabling;
+      expect(service.status().state).toBe("on");
+      expect(service.status()).not.toBe(previous);
+      expect(await service.isOwnerClient("tunnel", w1)).toBe(true);
+      const fresh = await service.localSetup();
+      const signal = new AbortController().signal;
+      fresh?.signedIn(signal, account);
+      expect(await fresh?.run(signal, begin, () => {})).toMatchObject({ hostname: begin.hostname });
+    } finally {
+      gate.release();
+      await service.stop();
+    }
+  },
+);
 
 it("serves first v2 setup after starting disabled and enabling without a restart", async ({
   state,

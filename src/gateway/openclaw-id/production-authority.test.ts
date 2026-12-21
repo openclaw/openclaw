@@ -16,6 +16,7 @@ import { createContext } from "../server-plugin-in-process-dispatch.test-support
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { readStoredClaw } from "./claw-store.js";
 import { checkDeviceTokenPeer } from "./device-token-binding.js";
+import { createMemberRolePresetActivation } from "./member-role-presets.js";
 import { createOpenClawIdService } from "./service.js";
 import { ed25519PublicKeyHex, loadKeyFile } from "./tunnel-child/keyfile.js";
 import { isOpenClawIdScheduledPrincipalCurrent } from "./tunnel-principal.js";
@@ -32,9 +33,14 @@ const config = {
   relayUrl: "https://relay.example.test/",
 };
 const v2 = { ...config, protocol: "v2" } as const;
-function service(stateDir: string, settings: GatewayOpenClawIdConfig) {
+function service(
+  stateDir: string,
+  settings: GatewayOpenClawIdConfig,
+  memberRolePresets?: ReturnType<typeof createMemberRolePresetActivation>,
+) {
   return createOpenClawIdService({
     getConfig: () => settings,
+    memberRolePresets,
     getGatewayServer: () => undefined,
     getStateDir: () => stateDir,
     log: { warn: vi.fn(), info: vi.fn() },
@@ -147,6 +153,41 @@ it("keeps local setup available when concurrent v2 initialization succeeds", asy
     await owner.stop();
   }
 });
+
+it.for(["registration", "role presets"] as const)(
+  "reopens v2 after a failed %s teardown",
+  async (step, { state }) => {
+    const settings = { ...v2 };
+    const memberRolePresets = createMemberRolePresetActivation({ warn: vi.fn() });
+    const owner = service(state.stateDir, settings, memberRolePresets);
+    try {
+      const live = (await owner.liveAuthority())!;
+      const failure = new Error(step);
+      const retire = live.registration.stop.bind(live.registration);
+      const stop = vi.spyOn(live.registration, "stop");
+      if (step === "registration") {
+        stop.mockImplementationOnce(async () => {
+          await retire();
+          throw failure;
+        });
+      } else {
+        vi.spyOn(memberRolePresets, "reconcile").mockRejectedValueOnce(failure);
+      }
+      settings.enabled = false;
+      const disabling = owner.reconcileRuntimePolicy();
+      settings.enabled = true;
+      const enabling = owner.reconcileRuntimePolicy();
+      await expect(disabling).rejects.toBe(failure);
+      await enabling;
+      expect(stop).toHaveBeenCalledOnce();
+      const next = await owner.liveAuthority();
+      expect(next).not.toBeNull();
+      expect(next).not.toBe(live);
+    } finally {
+      await owner.stop();
+    }
+  },
+);
 
 it("does not fall back to v1 when v2 settings are incomplete", async ({ state }) => {
   const owner = service(state.stateDir, incomplete);

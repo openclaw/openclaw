@@ -624,33 +624,47 @@ export function createOpenClawIdService(params: {
     }
   };
 
+  const stopRegistrations = async () => {
+    try {
+      await live?.registration.stop();
+    } finally {
+      const stage = await staging?.catch(() => null);
+      await stage?.stop();
+    }
+  };
+
   const retireAuthority = async (retiring = policyGeneration) => {
     authorityLifetime.abort();
     clearTimeout(recoveryTimer);
-    if (!closed && loadingAuthority && !authority) {
-      await Promise.allSettled([loadingAuthority]);
+    try {
+      if (!closed && loadingAuthority && !authority) {
+        await Promise.allSettled([loadingAuthority]);
+      }
+      stopLocalAuthority();
+      stopRegistrationChanges?.();
+      stopRegistrationChanges = undefined;
+      try {
+        await stopRuntime();
+      } finally {
+        await stopRegistrations();
+      }
+    } finally {
+      staging = undefined;
+      live = undefined;
+      production = undefined;
+      authority = undefined;
+      loadingAuthority = undefined;
+      localOnly = undefined;
+      initialRead = undefined;
+      selection = undefined;
+      if (!closed && retiring === policyGeneration) {
+        authorityLifetime = new AbortController();
+      }
+      v2 = params.v2;
+      lastPublish = undefined;
+      rebindPublication.hold(undefined);
+      status = { state: "off" };
     }
-    stopLocalAuthority();
-    stopRegistrationChanges?.();
-    stopRegistrationChanges = undefined;
-    await stopRuntime();
-    await live?.registration.stop();
-    await (await staging)?.stop();
-    staging = undefined;
-    live = undefined;
-    production = undefined;
-    authority = undefined;
-    loadingAuthority = undefined;
-    localOnly = undefined;
-    initialRead = undefined;
-    selection = undefined;
-    if (!closed && retiring === policyGeneration) {
-      authorityLifetime = new AbortController();
-    }
-    v2 = params.v2;
-    lastPublish = undefined;
-    rebindPublication.hold(undefined);
-    status = { state: "off" };
   };
 
   const reconcile = async (): Promise<void> => {
@@ -1403,8 +1417,11 @@ export function createOpenClawIdService(params: {
         authorityLifetime.abort();
         lifecycle.abort();
         const disable = async () => {
-          await memberRolePresets.reconcile(false);
-          await retireAuthority(retiring);
+          try {
+            await memberRolePresets.reconcile(false);
+          } finally {
+            await retireAuthority(retiring);
+          }
         };
         queue = queue.then(disable, disable);
       } else {
