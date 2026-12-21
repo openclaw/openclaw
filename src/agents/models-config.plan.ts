@@ -24,7 +24,10 @@ import {
   type InheritedRoutes,
   restorePluginModelSources,
 } from "./model-catalog-json.js";
-import { modelTransportRoutesPhysicallyMatch } from "./model-compat-catalog.js";
+import {
+  modelTransportRoutesMatch,
+  modelTransportRoutesPhysicallyMatch,
+} from "./model-compat-catalog.js";
 import { normalizeModelCostForCatalog } from "./model-cost-normalization.js";
 import {
   buildSourceModelFields,
@@ -368,17 +371,35 @@ function reconcilePluginModels(
     }
     const modelMatches = model ? matches(model) : originalMatches;
     if (!originalMatches && !modelMatches) {
-      if (!fresh || !matches(row, fresh.config)) {
+      if (!fresh) {
+        return [];
+      }
+      // Declared regions share catalog facts, not serving limits or request settings.
+      const regional =
+        (row.parameterCount !== undefined || row.family !== undefined) &&
+        modelTransportRoutesMatch(
+          route,
+          {
+            api: row.api ?? current.api,
+            baseUrl: row.baseUrl ?? current.baseUrl,
+          },
+          owners,
+        );
+      if (!regional && !matches(row, fresh.config)) {
         return [];
       }
       const {
         contextWindow: _window,
         contextTokens: _tokens,
         ...inventory
-      } = modelForChangedRoute(row);
+      } = modelForChangedRoute(row, undefined, regional ? row : undefined);
+      if (regional) {
+        delete inventory.headers;
+      }
       if (model) {
         originals?.set(row.id, inventory);
-        return [];
+        // Let the normal merge apply model-level overrides, including a different route.
+        return regional ? [inventory] : [];
       }
       return [inventory];
     }
