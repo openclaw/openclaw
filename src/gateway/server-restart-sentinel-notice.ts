@@ -264,7 +264,7 @@ async function enqueueRestartSentinelNoticeClaimed(
       }
       // Keep authorization on the original address. A reassigned username
       // cannot take over delivery between capture, the first attempt and retry.
-      const resolvedTo = await liveAdmission.resolveNoticeRecipient?.();
+      const resolvedTo = await liveAdmission.resolveNoticeRecipient?.("verify");
       if (
         (liveAdmission.resolveNoticeRecipient && !resolvedTo) ||
         resolvedTo !== captured.resolvedTo

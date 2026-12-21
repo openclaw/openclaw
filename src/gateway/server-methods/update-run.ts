@@ -2,7 +2,6 @@ import { isControlUiClient } from "../../../packages/gateway-protocol/src/client
 import { prepareCommandOwnerAuthority } from "../../auto-reply/command-owner-facts.js";
 import { formatCommandOwnerHint } from "../../commands/doctor-command-owner.js";
 import { isRestartEnabled } from "../../config/commands.flags.js";
-import { captureLifecycleNoticeThread } from "../../infra/outbound/lifecycle-notice-route.js";
 import { resolveGatewayUpdateRefusal } from "../../infra/process-respawn.js";
 import { normalizeGatewayRestartDelayMs, scheduleGatewayRestart } from "../../infra/restart.js";
 import {
@@ -72,7 +71,6 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
   const config = context.getRuntimeConfig();
   const requester = params.requester;
   const internalChat = isInternalMessageChannel(requester?.channel);
-  const sessionKey = requester?.channel ? params.sessionKey : undefined;
   if (requester?.channel && !internalChat) {
     const authority = await prepareCommandOwnerAuthority(config, requester);
     const reason = !authority?.isCurrent(config)
@@ -95,6 +93,16 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
       return;
     }
   }
+  // Adoption stops the scheduled timer. Finish fallible reads first so
+  // an unavailable notice destination cannot leave an unbound campaign.
+  const channel = await readSavedUpdateChannel(config);
+  const notice =
+    requester?.channel && !internalChat
+      ? await (
+          await import("../update-run-notice-target.js")
+        ).prepareUpdateRunNotice(config, params.sessionKey)
+      : undefined;
+  const sessionKey = internalChat ? params.sessionKey : notice?.sessionKey;
   const adoption = currentUpdateCheckLifecycle().campaign?.adopt(
     params.target ? devUpdateTargetFromGitTarget(params.target) : undefined,
   );
@@ -116,7 +124,6 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
     return;
   }
   const campaign = adoption?.status === "adopted" ? adoption : undefined;
-  const channel = await readSavedUpdateChannel(config);
   const sha =
     params.target?.upstreamSha ??
     (campaign?.target.kind === "git" ? campaign.target.upstreamSha : undefined);
@@ -130,14 +137,7 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
     : noticeInApp || isBrowserOperatorUiClient(client?.connect.client)
       ? "control-ui"
       : "api";
-  const target =
-    requester?.channel && !internalChat
-      ? await (
-          await import("../update-run-notice-target.js")
-        ).resolveUpdateRunNoticeTarget({ cfg: config, sessionKey })
-      : undefined;
-  const noticeThread =
-    target?.kind === "route" ? await captureLifecycleNoticeThread(config, target.route) : undefined;
+  const { target, noticeThread } = notice ?? {};
   const run = await createUpdateRunAsync({
     trigger: campaign ? "campaign" : trigger,
     origin: {

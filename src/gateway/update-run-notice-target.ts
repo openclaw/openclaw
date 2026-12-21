@@ -9,6 +9,7 @@ import { resolveSessionThreadInfo } from "../channels/plugins/session-conversati
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
+  captureLifecycleNoticeThread,
   captureRestartNoticeThread,
   resolveLifecycleNoticeAccount,
   resolveLifecycleNoticeRoute,
@@ -247,6 +248,22 @@ export async function prepareRestartNotice(params: NoticeOriginParams) {
     ),
     noticeThread,
   };
+}
+
+export async function prepareUpdateRunNotice(
+  cfg: OpenClawConfig,
+  sessionKey?: string,
+): Promise<{ target: NoticeTarget; sessionKey?: string; noticeThread?: LifecycleNoticeThread }> {
+  try {
+    const target = await resolveUpdateRunNoticeTarget({ cfg, sessionKey });
+    const noticeThread =
+      target.kind === "route" ? await captureLifecycleNoticeThread(cfg, target.route) : undefined;
+    return { target, sessionKey, noticeThread };
+  } catch {
+    // Keep the requester, but no return address. A later lookup of the same
+    // session could send this update to a different conversation.
+    return { target: { kind: "none", reason: "could not resolve the update notice destination" } };
+  }
 }
 
 export async function resolveUpdateRunNoticeTarget(

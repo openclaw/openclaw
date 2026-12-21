@@ -296,11 +296,9 @@ export const telegramDurableFinalPolicy = {
           status: "allowed",
           ...(target.chatType === "unknown"
             ? {
-                resolveNoticeRecipient: async () => {
+                resolveNoticeRecipient: async (noticePhase) => {
                   const chatId = normalizeTelegramLookupTarget(target.chatId);
                   const token = chatId && (await prepareTelegramDeliveryToken(cfg, account));
-                  // Lifecycle notices have a ten-second update budget. Leave time
-                  // for enqueue and send, and never write back an unconfirmed lookup.
                   const resolved =
                     chatId &&
                     token &&
@@ -310,7 +308,7 @@ export const telegramDurableFinalPolicy = {
                       apiRoot: config.apiRoot,
                       proxyUrl: config.proxy,
                       network: config.network,
-                      signal: AbortSignal.timeout(5_000),
+                      noticePhase,
                     }));
                   if (resolved && resolved.status === "missing") {
                     return null;

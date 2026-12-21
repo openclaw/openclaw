@@ -592,9 +592,12 @@ enqueue or dispatch. Recovery fails the row before reconciliation or replay.
 
 Allowed results can provide `prepareDeliveryThreadOwner`. Return a non-secret
 ID or `null` for a verified default endpoint. For movable addresses, also
-provide `resolveNoticeRecipient`. Return the stable destination or `null` if
-the recipient changed or disappeared. Throw on temporary errors. Core checks
-both at capture and enqueue. Startup retries temporary errors.
+provide `resolveNoticeRecipient(phase)`. During `capture`, resolve the address
+while the original account and destination are still available. Keep retries
+inside that request. During `verify`, core compares the result with the saved
+recipient before enqueueing. Return the stable destination or `null` if the
+recipient changed or disappeared. Throw on temporary errors. Startup can
+retry verification, but it cannot bind an address that capture never confirmed.
 
 Reject `queued.unownedLifecycleNotice` on owner-bound routes. Check skipped
 notices with `openclaw update status`. Test `live` and `recovery` with

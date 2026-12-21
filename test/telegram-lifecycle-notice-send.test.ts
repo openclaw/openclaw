@@ -150,6 +150,10 @@ it.each([
   ["inbox", "missing"],
   ["forum", "missing"],
   ["forum", "rate limited"],
+  ["forum", "capture flood"],
+  ["inbox", "capture timeout"],
+  ["forum", "capture exhausted"],
+  ["inbox", "capture missing"],
 ] as const)("binds a named Telegram notice to its numeric %s (%s)", async (scope, mode) => {
   await withOpenClawTestState({ prefix: "notice-topic-" }, async ({ stateDir, sessionsDir }) => {
     const inbox = scope === "inbox";
@@ -165,12 +169,41 @@ it.each([
           };
     const calls: string[] = [];
     const sends: TelegramPayload[] = [];
+    let floodedUntil = 0;
+    let retryAt = 0;
     const api = await startJsonLoopback((body, response) => {
       const { method, url } = response.req;
       calls.push(method + " " + url);
       if (method === "GET") {
-        if (calls.length === 2 && (mode === "missing" || mode === "rate limited")) {
-          const missing = mode === "missing";
+        if (mode === "capture exhausted") {
+          replyJson(response, { ok: false, error_code: 503 }, 503);
+          return;
+        }
+        if (mode === "capture flood") {
+          if (calls.length === 1) {
+            floodedUntil = Date.now() + 1_000;
+            replyJson(
+              response,
+              { ok: false, error_code: 429, parameters: { retry_after: 1 } },
+              429,
+            );
+            return;
+          }
+          if (calls.length === 2) {
+            retryAt = Date.now();
+          }
+        }
+        if (mode === "capture timeout" && calls.length === 1) {
+          // A stalled body must leave time for the second lookup.
+          response.writeHead(200, { "content-type": "application/json" });
+          response.write('{"ok":true,');
+          return;
+        }
+        if (
+          mode === "capture missing" ||
+          (calls.length === 2 && (mode === "missing" || mode === "rate limited"))
+        ) {
+          const missing = mode !== "rate limited";
           const code = missing ? 400 : 429;
           replyJson(
             response,
@@ -220,7 +253,14 @@ it.each([
     };
     const lookup = "GET /bot654321:notice/getChat?chat_id=%40notice_forum";
     const resolvedTo = "-100123" + suffix;
-    const unverified = mode === "unverified" || mode === "parent channel";
+    const unverified =
+      mode === "unverified" ||
+      mode === "parent channel" ||
+      mode === "capture exhausted" ||
+      mode === "capture missing";
+    const captureCalls = ["capture flood", "capture timeout", "capture exhausted"].includes(mode)
+      ? [lookup, lookup]
+      : [lookup];
     try {
       const noticeThread = await captureLifecycleNoticeThread(cfg, target);
       const notice = {
@@ -231,7 +271,11 @@ it.each([
         sessionKey: "agent:main:background-job",
         revision: 123,
       };
-      expect(calls).toEqual([lookup]);
+      expect(calls).toEqual(captureCalls);
+      if (mode === "capture flood") {
+        expect(floodedUntil).toBeGreaterThan(0);
+        expect(retryAt).toBeGreaterThanOrEqual(floodedUntil);
+      }
       if (unverified) {
         expect(noticeThread).toEqual(target);
       } else {
@@ -258,7 +302,7 @@ it.each([
           created: false,
           rejectionReason: expect.stringContaining("destination"),
         });
-        expect(calls).toEqual(unverified ? [lookup] : [lookup, lookup]);
+        expect(calls).toEqual(unverified ? captureCalls : [...captureCalls, lookup]);
         expect(await loadUnfinishedDeliveries(stateDir)).toEqual([]);
         return;
       }
@@ -290,7 +334,7 @@ it.each([
       await recover();
       expect(await loadUnfinishedDeliveries(stateDir)).toEqual([]);
       await recover();
-      const lookups = mode === "rate limited" ? [lookup, lookup, lookup] : [lookup, lookup];
+      const lookups = [...captureCalls, ...(mode === "rate limited" ? [lookup] : []), lookup];
       expect(calls).toEqual([...lookups, "POST /bot654321:notice/sendMessage"]);
       expect(sends).toMatchObject([
         {

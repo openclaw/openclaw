@@ -77,7 +77,7 @@ export async function captureLifecycleNoticeThread(
       return undefined;
     }
     const ownerId = await result.prepareDeliveryThreadOwner();
-    const resolvedTo = await result.resolveNoticeRecipient?.();
+    const resolvedTo = await result.resolveNoticeRecipient?.("capture");
     if (result.resolveNoticeRecipient && !resolvedTo) {
       return target;
     }

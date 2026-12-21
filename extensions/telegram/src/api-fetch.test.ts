@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { getOrCreateAccountThrottler, releaseAccountThrottler } from "./account-throttler.js";
 import { fetchTelegramChatId, lookupTelegramChat, lookupTelegramChatId } from "./api-fetch.js";
 
 const getChat = (fetchImpl?: typeof fetch) =>
@@ -73,6 +74,42 @@ it.each([
     ).resolves.toEqual({ status: expected });
   },
 );
+
+it("honors a notice flood beyond capture without retrying or rebinding on verification", async () => {
+  const token = "notice-flood";
+  const params = { token, chatId: "@user", network: { autoSelectFamily: false } };
+  const { floodGate } = getOrCreateAccountThrottler(token);
+  proxyMocks.undiciFetch
+    .mockReset()
+    .mockResolvedValueOnce(
+      Response.json({ ok: false, error_code: 429, parameters: { retry_after: 60 } }),
+    );
+  try {
+    for (const noticePhase of ["capture", "verify"] as const) {
+      await expect(lookupTelegramChat({ ...params, noticePhase })).resolves.toEqual({
+        status: "unavailable",
+      });
+    }
+    expect(proxyMocks.undiciFetch).toHaveBeenCalledOnce();
+    expect(floodGate.remainingMs()).toBeGreaterThan(5_000);
+  } finally {
+    await releaseAccountThrottler(token);
+  }
+});
+
+it.each([401, 429, 503])("keeps ordinary getChat single attempt for HTTP %i", async (status) => {
+  proxyMocks.undiciFetch
+    .mockReset()
+    .mockResolvedValueOnce(Response.json({ ok: false, error_code: status }, { status }));
+  await expect(
+    lookupTelegramChatId({
+      token: "abc",
+      chatId: "@user",
+      network: { autoSelectFamily: false },
+    }),
+  ).resolves.toBeNull();
+  expect(proxyMocks.undiciFetch).toHaveBeenCalledOnce();
+});
 
 it.each(["success", "transport failure", "missing chat"])(
   "lookupTelegramChatId closes its owned transport after %s",

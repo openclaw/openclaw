@@ -287,6 +287,8 @@ function callThroughFloodGate(
 type TelegramAccountThrottler = {
   transformer: ApiThrottlerTransformer;
   chatActions: ReturnType<typeof createTelegramSendChatActionHandler>;
+  floodGate: TelegramFloodGate;
+  retirementSignal: AbortSignal;
   dispose: () => Promise<void>;
 };
 type TelegramApiPayload = {
@@ -886,7 +888,13 @@ function createTelegramAccountThrottler(
       },
     );
   };
-  return { transformer, chatActions, dispose };
+  return {
+    transformer,
+    chatActions,
+    floodGate,
+    retirementSignal: retireController.signal,
+    dispose,
+  };
 }
 
 export function getOrCreateAccountThrottler(

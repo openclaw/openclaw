@@ -291,8 +291,8 @@ export type ChannelMessageDeferredDeliveryAdmissionResult =
   | {
       status: "allowed";
       prepareDeliveryThreadOwner?: () => string | null | Promise<string | null>;
-      /** Return the stable recipient or null if it changed or disappeared. Throw on temporary errors. */
-      resolveNoticeRecipient?: () => Promise<string | null>;
+      /** Only capture may choose the recipient. Verification must match that saved destination. */
+      resolveNoticeRecipient?: (phase: "capture" | "verify") => Promise<string | null>;
     }
   | { status: "permanent_rejection"; reason: string };
 
