@@ -111,6 +111,24 @@ async function proof(page: Page, stage: string) {
   }
 }
 
+async function observePluginPages(page: Page) {
+  const pluginPages: string[] = [];
+  await page.exposeFunction("recordPluginPage", (path: string) => pluginPages.push(path));
+  await page.addInitScript(() => {
+    const observer = new MutationObserver(() => {
+      if (document.querySelector("openclaw-plugins-page")) {
+        observer.disconnect();
+        if (!("recordPluginPage" in window) || typeof window.recordPluginPage !== "function") {
+          throw new Error("Missing plugin page observer binding");
+        }
+        void window.recordPluginPage(location.pathname);
+      }
+    });
+    observer.observe(document, { childList: true, subtree: true });
+  });
+  return pluginPages;
+}
+
 async function expectUnsent(
   page: Page,
   gateway: Awaited<ReturnType<typeof installMockGateway>>,
@@ -194,6 +212,31 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       await context.close();
     }
   });
+  it("consumes the desktop example before creating a chat so reload cannot replay it", async () => {
+    const context = await newContext();
+    const page = await context.newPage();
+    const gateway = await installMockGateway(page, {
+      featureMethods: methods,
+      methodResponses: { ...responses(), "plugins.list": inventory([installed]) },
+    });
+    try {
+      await page.goto(new URL(catalogPath, server.baseUrl).href);
+      await recommendation(page).first().waitFor();
+      await gateway.deferNext("sessions.create");
+      const url = new URL(tryPath(prompts[0]), page.url());
+      await evaluateControlUiContext(page, (app, location) => app.navigate("plugins", location), {
+        pathname: url.pathname,
+        search: url.search,
+      });
+      await gateway.waitForRequest("sessions.create");
+      expect(new URL(page.url()).searchParams.has("tryPrompt")).toBe(false);
+      await page.reload();
+      await recommendation(page).first().waitFor();
+      expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+    } finally {
+      await context.close();
+    }
+  });
   it("opens the exact published example from the desktop handoff without sending", async () => {
     const context = await newContext();
     const page = await context.newPage();
@@ -212,17 +255,25 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       },
     });
     try {
+      const pluginPages = await observePluginPages(page);
+      const origin = new URL("/new", server.baseUrl).href;
+      await page.goto(origin);
+      await waitForControlUiRoute(page, { routeId: "new-session" });
       await page.goto(new URL(tryPath(prompts[1]), server.baseUrl).href);
       await expectUnsent(page, gateway, prompts[1]);
+      expect(pluginPages).toEqual([]);
       expect(await gateway.getRequests("plugins.install")).toHaveLength(0);
       expect(await gateway.getRequests("plugins.setEnabled")).toHaveLength(0);
       await proof(page, "desktop-handoff-draft");
-      await page.goBack();
-      await waitForControlUiRoute(page, { routeId: "plugins", pathname: catalogPath });
+      expect(await gateway.getRequests("plugins.catalog.get")).toHaveLength(1);
+      expect(await gateway.getRequests("plugins.inspect")).toHaveLength(0);
       expect(new URL(page.url()).searchParams.has("tryPrompt")).toBe(false);
-      expect(await gateway.getRequests("sessions.create")).toHaveLength(1);
       await page.reload();
-      await recommendation(page).first().waitFor();
+      await waitForControlUiRoute(page, { routeId: "chat" });
+      await page.goBack();
+      await waitForControlUiRoute(page, { routeId: "new-session" });
+      expect(new URL(page.url()).pathname).toBe("/new");
+      expect(pluginPages).toEqual([]);
       await settleLaunch(page);
       expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
     } finally {
@@ -244,6 +295,7 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
         },
       });
       try {
+        const pluginPages = await observePluginPages(page);
         const method = enabling ? "plugins.setEnabled" : "plugins.install";
         const confirm = page.getByRole("button", {
           name: enabling ? "Enable and continue" : "Install and continue",
@@ -295,6 +347,7 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
               restartRequired: false,
             });
             await expectUnsent(page, gateway, prompts[1]);
+            expect(pluginPages).toEqual([]);
             return;
           }
         }
