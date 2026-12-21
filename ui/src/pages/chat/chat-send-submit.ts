@@ -45,10 +45,9 @@ import { isInitialChatHistoryUnavailable, setChatError } from "./chat-history-st
 import { loadChatHistory } from "./chat-history.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
-import { enqueueChatMessage } from "./chat-queue.ts";
+import { enqueueChatMessage, removeQueuedMessage } from "./chat-queue.ts";
 import {
   captureChatCommandComposerRecovery,
-  cancelChatDelivery,
   chatSubmitKey,
   clearSubmittedComposerState,
   type ChatComposerRetention,
@@ -684,10 +683,6 @@ export async function handleSendChat(
       pendingSettings ??= getPendingChatPickerPatch(host, submittedSessionKey);
     }
     queued.sendState = pendingSettings ? "waiting-model" : reconnectSafeQueuedSendState(host);
-    const recovery = {
-      ...clearComposer(rawParsedCommand ? "annotations" : keepsReference ? "references" : "none"),
-      previousGoalDraftMode,
-    };
     recordHistory();
 
     queued = chatOutboxOwner(host).stage(host, admission.scope, queued);
@@ -701,19 +696,7 @@ export async function handleSendChat(
       inlineEdit ? { id: inlineEdit.id, expected: inlineEdit.source } : undefined,
     );
     const admittedDurably = admissionResult === "admitted";
-    if (admittedDurably) {
-      guard.releaseAttachments();
-      if (fromComposer && !rawParsedCommand && !intent && submissionOwnerIsCurrent()) {
-        const retained = host.chatAttachments.filter(
-          (attachment) =>
-            (keepsReference && attachment.workContext) || !guard.canRetireAttachment(attachment),
-        );
-        if (retained.length !== host.chatAttachments.length) {
-          host.chatAttachments = retained;
-          host.composerDraftChanged?.();
-        }
-      }
-    }
+    const retention = rawParsedCommand ? "annotations" : keepsReference ? "references" : "none";
     if (inlineEdit && admissionResult !== "unverified") {
       retireEditedQueuedMessageSource(host, admittedDurably, queued.attachments, inlineEdit);
     }
@@ -726,14 +709,29 @@ export async function handleSendChat(
         pendingSettings ||
         !canSendVolatileQueueItem(host, queued, submittedSessionKey))
     ) {
-      if (admissionResult !== "unverified") {
+      if (admissionResult === "unverified") {
+        clearComposer(retention);
+      } else {
         retireOutboxPayload(queued);
-        cancelChatDelivery(host, queued, recovery);
+        removeQueuedMessage(host, queued.id);
       }
       setChatError(host, formatChatQueueAdmissionError(admissionResult, Boolean(inlineEdit)));
       return false;
     }
-    if (!admittedDurably) {
+    const recovery = { ...clearComposer(retention), previousGoalDraftMode };
+    if (admittedDurably) {
+      guard.releaseAttachments();
+      if (fromComposer && !rawParsedCommand && !intent && submissionOwnerIsCurrent()) {
+        const retained = host.chatAttachments.filter(
+          (attachment) =>
+            (keepsReference && attachment.workContext) || !guard.canRetireAttachment(attachment),
+        );
+        if (retained.length !== host.chatAttachments.length) {
+          host.chatAttachments = retained;
+          host.composerDraftChanged?.();
+        }
+      }
+    } else {
       queued = chatOutboxOwner(host).keep(
         host,
         admission.scope,
