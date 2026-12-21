@@ -27,6 +27,8 @@ export {
 
 const refreshErrorSnapshots = new WeakMap<Error, Error>();
 
+export class PreparedModelRuntimeCatalogSupersededError extends PreparedModelRuntimePublicationSupersededError {}
+
 function refreshErrorText(error: Error, field: "name" | "message" | "stack", fallback: string) {
   try {
     return String(error[field]);
@@ -42,6 +44,7 @@ export function capturePreparedModelRuntimeRefreshError(value: unknown): Error {
     return existing;
   }
   const kind = [
+    PreparedModelRuntimeCatalogSupersededError,
     PreparedModelRuntimePublicationSupersededError,
     PreparedModelRuntimeOwnerNotPublishedError,
     PreparedModelRuntimePluginGenerationRetiredError,
