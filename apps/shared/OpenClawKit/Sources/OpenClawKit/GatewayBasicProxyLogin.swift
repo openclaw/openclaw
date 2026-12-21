@@ -1,7 +1,5 @@
 import Foundation
 
-/// A dedicated proxy login is separate from Gateway protocol credentials.
-/// A removed password retains the account binding until Forget Gateway.
 public struct GatewayBasicProxyLogin: Codable, Equatable, Sendable, CustomStringConvertible,
     CustomDebugStringConvertible
 {

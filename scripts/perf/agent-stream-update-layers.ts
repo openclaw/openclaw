@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { createHook } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import {
@@ -13,7 +12,7 @@ import {
 import { makeProviderModel } from "../../packages/ai/src/providers/provider-model.test-support.js";
 import type { AssistantMessageEvent } from "../../packages/llm-core/src/types.js";
 import type { MutableAssistantMessageEventStream } from "../../src/agents/stream-compat.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 type LayerStream = AsyncIterable<unknown> & { result?: () => Promise<unknown> };
 type Layer = (events: number) => LayerStream | Promise<LayerStream>;
@@ -373,9 +372,7 @@ export async function measureStreamLayers(options: {
       if (options.profile) {
         writeFileSync(options.profile, JSON.stringify(profile));
       }
-      const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-        node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-      allocatedBytes = sum(profile.head);
+      allocatedBytes = sumSampledHeapBytes(profile.head);
     }
     const deliveries = options.events * options.turns;
     console.log(

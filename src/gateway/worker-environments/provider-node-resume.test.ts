@@ -1,10 +1,20 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkerProvider } from "../../plugins/types.js";
 import { createWorkerRuntimeRefreshWaiter } from "../server-worker-placement-runtime-refresh.js";
 import { REQUEST, seedActivePlacement } from "./placement-dispatch-test-fixtures.js";
 import { createWorkerSessionPlacementStore } from "./placement-store.js";
+import { deriveEnvironmentIntent } from "./service-contract.js";
 import * as support from "./service.test-support.js";
 import { testState } from "./service.test-support.js";
+
+const switches = vi.hoisted(() => ({ portals: true, nodes: true }));
+vi.mock(import("../../infra/gateway-subsystems.js"), async (original) => ({
+  ...(await original()),
+  gatewaySubsystems: switches,
+}));
+afterEach(() => {
+  switches.nodes = true;
+});
 
 describe("same enrolled node admission recovery", () => {
   support.setupWorkerEnvironmentServiceSuite();
@@ -99,13 +109,129 @@ describe("same enrolled node admission recovery", () => {
     return {
       environment: admittedEnvironment,
       placement,
-      service,
       waiter,
       resumeNode,
       inspect,
       provision,
     };
   }
+
+  it("blocks node-only recovery before inspection even for a provider with optional enrollment", async () => {
+    switches.nodes = false;
+    const h = await setup();
+    await expect(
+      h.waiter.wait({
+        placement: h.placement,
+        signal: new AbortController().signal,
+        assertCurrent() {},
+      }),
+    ).rejects.toThrow("Paired nodes disabled");
+    expect(h.inspect).not.toHaveBeenCalled();
+    expect(h.resumeNode).not.toHaveBeenCalled();
+    expect(testState.store.get(h.environment.environmentId)).toEqual(h.environment);
+  });
+
+  describe.each([
+    { modes: ["worker-turn", "remote-exec"], executionMode: "worker-turn" },
+    { modes: ["worker-turn"], executionMode: undefined },
+  ] as const)("node-only placement for $modes", ({ modes, executionMode }) => {
+    it.each([false, true])("refuses before allocation (replay=%s)", async (replay) => {
+      switches.nodes = false;
+      const provision = vi.fn(support.createProvider().provision);
+      const service = support.createService(
+        support.createProvider({ supportedExecutionModes: [...modes], provision }),
+      );
+      const request = {
+        profileId: "development",
+        idempotencyKey: "node-only-placement",
+        ...(executionMode ? { executionMode } : {}),
+      };
+      const pending = replay
+        ? await testState.store.createIntent({
+            ...deriveEnvironmentIntent(request.idempotencyKey),
+            providerId: "fake",
+            profileId: request.profileId,
+            profileSnapshot: {
+              settings: { region: "test" },
+              ...(executionMode ? { executionMode } : {}),
+            },
+          })
+        : undefined;
+      await expect
+        .soft(service.createWithRequest(request))
+        .rejects.toThrow("Paired nodes disabled");
+      expect(provision).not.toHaveBeenCalled();
+      expect(testState.store.list()).toEqual(pending ? [pending] : []);
+    });
+  });
+
+  it("keeps remote-exec SSH allocation available on a mixed provider with nodes off", async () => {
+    switches.nodes = false;
+    const provision = vi.fn(support.createProvider().provision);
+    const service = support.createService(
+      support.createProvider({
+        supportedExecutionModes: ["worker-turn", "remote-exec"],
+        provision,
+      }),
+    );
+    await expect(
+      service.createWithRequest({
+        profileId: "development",
+        idempotencyKey: "remote-ssh",
+        executionMode: "remote-exec",
+      }),
+    ).resolves.toMatchObject({ state: "ready" });
+    expect(provision).toHaveBeenCalledOnce();
+  });
+
+  it("leaves pending node allocation replay untouched before bootstrap", async () => {
+    switches.nodes = false;
+    const pending = await testState.store.createIntent({
+      ...deriveEnvironmentIntent("pending-node"),
+      providerId: "fake",
+      profileId: "development",
+      profileSnapshot: { settings: { region: "test" } },
+    });
+    const prepareNodeBootstrap = vi.fn(async () => "a".repeat(64));
+    const provision = vi.fn(support.createProvider().provision);
+    const service = support.createService(
+      support.createProvider({ requiresNodeEnrollment: true, provision }),
+      { prepareNodeBootstrap },
+    );
+    await expect(service.create("development", "pending-node")).rejects.toThrow(
+      "Paired nodes disabled",
+    );
+    expect(prepareNodeBootstrap).not.toHaveBeenCalled();
+    expect(provision).not.toHaveBeenCalled();
+    expect(testState.store.get(pending.environmentId)).toEqual(pending);
+  });
+
+  it("cleans up an unexpected node lease returned during optional-enrollment replay with nodes off", async () => {
+    switches.nodes = false;
+    const pending = await testState.store.createIntent({
+      ...deriveEnvironmentIntent("optional-node"),
+      providerId: "fake",
+      profileId: "development",
+      profileSnapshot: { settings: { region: "test" } },
+    });
+    const destroy = vi.fn(async () => {});
+    const ensureNodeWorkerBundle = vi.fn(async () => support.BOOTSTRAP_RECEIPT);
+    const service = support.createService(
+      support.createProvider({
+        provision: async () => ({ leaseId: "optional-lease", node: { deviceId: "device-1" } }),
+        destroy,
+      }),
+      { ensureNodeWorkerBundle },
+    );
+    await service.reconcileEnvironment(pending.environmentId);
+    expect(ensureNodeWorkerBundle).not.toHaveBeenCalled();
+    expect(destroy).toHaveBeenCalledWith(expect.objectContaining({ leaseId: "optional-lease" }));
+    expect(testState.store.getCredential(pending.environmentId)).toBeUndefined();
+    expect(testState.store.get(pending.environmentId)).toMatchObject({
+      state: "failed",
+      lastError: expect.stringContaining("Paired nodes disabled"),
+    });
+  });
 
   it("restarts the exact enrolled lease before reconnect without provisioning or changing custody", async () => {
     const h = await setup();

@@ -2,6 +2,7 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
+import { isMemoryScribeSelection } from "../../agents/knowledge-scribe-scope.js";
 import { captureRequesterOrigin } from "../../agents/requester-origin.js";
 import { resolveSessionSubmittedModelRef } from "../../agents/session-model-ref.js";
 import type { InternalGetReplyOptions } from "../../auto-reply/reply/get-reply.types.js";
@@ -295,6 +296,11 @@ export function createGatewayChatUserTurnController(params: {
         delete metadata.chatSendDelivery;
         delete metadata.chatSendRuntime;
         delete metadata.modelSelection;
+        delete metadata.knowledgeMemorySources;
+        const scribe = request.toolBindings?.knowledge_scribe;
+        if (isMemoryScribeSelection(scribe)) {
+          metadata.knowledgeMemorySources = [...scribe.sources];
+        }
         const visibleHumanInput =
           !params.client?.internal?.syntheticClient &&
           !contextFreeCommand &&

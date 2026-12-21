@@ -370,7 +370,7 @@ it(
                   break;
                 case 11:
                   expect(outputs.get("update")).toContain(
-                    "I did not run other automations actions.",
+                    "OpenClaw did not run other automations actions.",
                   );
                   call("automations", "remove", { action: "remove", jobId: owned() });
                   break;
@@ -571,9 +571,9 @@ it(
           [jobs.owned.id, jobs.closing.id].toSorted(),
         );
         for (const id of ["update", "remove", "add", "run", "status"]) {
-          expect(outputs.get(id)).toContain("I did not run other automations actions.");
+          expect(outputs.get(id)).toContain("OpenClaw did not run other automations actions.");
         }
-        expect(outputs.get("gateway")).toContain("I did not run gateway.");
+        expect(outputs.get("gateway")).toContain("OpenClaw did not run gateway.");
         expect(removedOutcome).toMatchObject({
           id: jobs.owned.id,
           ok: false,

@@ -598,28 +598,8 @@ describe("google prompt cache", () => {
     expect(getCapturedPayload()?.cachedContent).toBe("cachedContents/system-cache-4");
   });
 
-  it("does not bypass failed-cache backoff when the process clock is invalid", async () => {
-    const systemPromptDigest = crypto.createHash("sha256").update("Follow policy.\n").digest("hex");
-    const sessionManager = makeSessionManager([
-      {
-        id: "entry-1",
-        parentId: null,
-        timestamp: new Date(1_000).toISOString(),
-        type: "custom",
-        customType: "openclaw.google-prompt-cache",
-        data: {
-          status: "failed",
-          timestamp: 1_000,
-          provider: "google",
-          modelId: "gemini-3.1-pro-preview",
-          modelApi: "google-generative-ai",
-          baseUrl: "https://generativelanguage.googleapis.com/v1beta",
-          systemPromptDigest,
-          cacheRetention: "long",
-          retryAfter: Date.parse("2030-01-01T00:00:00.000Z"),
-        },
-      },
-    ]);
+  it("skips cache requests when the process clock is invalid", async () => {
+    const sessionManager = makeSessionManager();
     const fetchMock = createCacheFetchMock({
       name: "cachedContents/system-cache-invalid-clock",
       expireTime: "2030-01-01T00:00:00.000Z",
@@ -638,6 +618,51 @@ describe("google prompt cache", () => {
     expect(fetchMock).not.toHaveBeenCalled();
     expect(innerStreamFn).toHaveBeenCalledTimes(1);
   });
+
+  it.each([{ cacheRetention: "short" }, { cacheControlTtl: "5m" }])(
+    "does not inherit a prior short cache when retention is omitted or disabled (%j)",
+    async (extraParams) => {
+      const model = makeGoogleModel();
+      const now = 1_000_000;
+      vi.spyOn(Date, "now").mockReturnValue(now);
+      const fetchMock = createCacheFetchMock({
+        name: "cachedContents/short",
+        expireTime: new Date(now + 300_000).toISOString(),
+      });
+      vi.spyOn(providerFetch, "buildGuardedModelFetch").mockReturnValue(fetchMock);
+      const sessionManager = makeSessionManager();
+      const { streamFn, getCapturedPayload } = createCapturingStreamFn();
+      const params = {
+        apiKey: "gemini-api-key",
+        model,
+        modelId: model.id,
+        provider: "google",
+        sessionManager,
+        streamFn,
+      };
+      const wrapped = await prepareGooglePromptCacheStreamFn({ ...params, extraParams });
+      await invoke(expectDefined(wrapped, "short cache wrapper"));
+      const body = fetchInit(fetchMock).body;
+      if (typeof body !== "string") {
+        throw new Error("Expected a JSON cache request body");
+      }
+      expect(JSON.parse(body)).toMatchObject({ ttl: "300s" });
+      expect(getCapturedPayload()?.cachedContent).toBe("cachedContents/short");
+      expect(sessionManager.getEntries()).toMatchObject([
+        { data: { status: "ready", cacheRetention: "short" } },
+      ]);
+
+      expect(await prepareGooglePromptCacheStreamFn(params)).toBeUndefined();
+      expect(
+        await prepareGooglePromptCacheStreamFn({
+          ...params,
+          extraParams: { cacheRetention: "none", cacheControlTtl: "5m" },
+        }),
+      ).toBeUndefined();
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(sessionManager.getEntries()).toHaveLength(1);
+    },
+  );
 
   it("bypasses automatic validation for explicit cachedContent", async () => {
     const fetchMock = vi.fn();

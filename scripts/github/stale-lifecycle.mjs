@@ -226,7 +226,7 @@ export function selectScanSlice(items, checkpoint, limit) {
 export async function auditRecentBugClosures({ github, context, now = Date.now, core = console }) {
   const io = reader(github, github, context, 4500);
   const cutoff = now() - 2 * DAY;
-  const items = await io.pages(github.rest.issues.listForRepo, {
+  const items = await io.repositoryIssues({
     state: "closed",
     labels: "bug",
     since: new Date(cutoff).toISOString(),
@@ -493,6 +493,7 @@ export async function runStaleLifecycle({
     }
   }
   const metadataStart = io.count();
+  const openMetadataRequestLimit = 200;
   const items = exact
     ? []
     : [
@@ -507,11 +508,10 @@ export async function runStaleLifecycle({
           : []),
         ...(includeIssues
           ? (
-              await io.pages(github.rest.issues.listForRepo, {
-                state: "open",
-                sort: "created",
-                direction: "asc",
-              })
+              await io.repositoryIssues(
+                { state: "open", sort: "created", direction: "asc" },
+                openMetadataRequestLimit - (io.count() - metadataStart),
+              )
             )
               .filter((item) => !item.pull_request)
               .map((issue) => Object.assign({}, issue, { kind: "issue" }))

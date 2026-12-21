@@ -24,8 +24,9 @@ import { applyAllowAlwaysDecision } from "../infra/exec-approvals-allow-always.j
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
 import { readExecApprovalsSnapshot } from "../infra/exec-approvals.js";
 import type { ExecAllowlistEntry } from "../infra/exec-approvals.types.js";
-import type { ExecAutoReviewer, ExecAutoReviewTranscript } from "../infra/exec-auto-review.js";
+import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import { buildCwdBoundHashedArgPattern } from "../infra/exec-command-resolution.js";
+import * as execHost from "../infra/exec-host.js";
 import { buildNodeShellCommand } from "../infra/node-shell.js";
 import { buildSystemRunApprovalBinding } from "../infra/system-run-approval-binding.js";
 import { formatExecCommand } from "../infra/system-run-command.js";
@@ -50,6 +51,14 @@ import type { ExecuteNodeHostCommandParams } from "./bash-tools.exec-host-node.t
 import { resolvePreparedExecEnvironment } from "./bash-tools.exec-request-preparation.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { collectToolAuditEvents } from "./tool-attempt-events.test-support.js";
+
+const nodeHost = vi.hoisted(() => ({ app: false }));
+vi.mock("../node-host/runtime-manifest.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../node-host/runtime-manifest.js")>()),
+  get preferMacAppExecHost() {
+    return nodeHost.app;
+  },
+}));
 
 const rpc = vi.hoisted(() => vi.fn());
 vi.mock("./tools/gateway.js", () => ({
@@ -114,7 +123,7 @@ beforeEach(async ({ onTestFinished }) => {
             nodeId: "node-1",
             connected: true,
             platform: "darwin",
-            caps: ["system.run.execution-context.v1"],
+            caps: nodeHost.app ? ["system"] : ["system.run.execution-context.v1"],
             commands: ["system.run", "system.run.prepare"],
           },
         ],
@@ -348,6 +357,58 @@ it.each(["GH_TOKEN", "GITHUB_TOKEN"])(
   },
 );
 
+it("resolves SSH through the node catalog, scopes it to the agent and asks before connecting", async () => {
+  const list = () => ({
+    nodes: ["lab", "office"].map((name) => ({
+      nodeId: "ssh:" + name,
+      displayName: name,
+      connected: false,
+      commands: ["system.run"],
+    })),
+  });
+  const host = { host: "lab.example", user: "operator", port: 22 };
+  const tool = createExecTool({
+    mode: "auto",
+    config: {
+      gateway: { nodes: { ssh: { lab: host, office: host } } },
+      agents: { entries: { research: { tools: { exec: { allowMachines: ["lab"] } } } } },
+    },
+    sessionKey: "agent:research:main",
+    agentId: "research",
+  });
+  rpc
+    .mockResolvedValueOnce(list())
+    .mockResolvedValueOnce(list())
+    .mockResolvedValueOnce(list())
+    .mockResolvedValueOnce(list());
+  await expect(tool.execute("stale", { node: "ssh:la", command: request.command })).rejects.toThrow(
+    "unknown node",
+  );
+  await expect(tool.execute("unbound", { host: "node", command: request.command })).rejects.toThrow(
+    /explicit node.*ssh:lab\.$/,
+  );
+  await expect(
+    tool.execute("excluded", { node: "office", command: request.command }),
+  ).rejects.toThrow("unknown node");
+  resolveDecision({ decision: "deny" });
+  await expect(
+    tool.execute("remote", { node: "lab", command: request.command, yieldMs: 1000 }),
+  ).rejects.toThrow("exec denied: user-denied");
+  expect(rpc.mock.calls.map(([method]) => method)).toEqual([
+    "node.list",
+    "node.list",
+    "node.list",
+    "node.list",
+    "exec.approval.request",
+    "exec.approval.waitDecision",
+  ]);
+  expect(rpc.mock.calls[4]?.[2]).toMatchObject({
+    nodeId: "ssh:lab",
+    systemRunPlan: { commandText: request.command },
+    unavailableDecisions: ["allow-always"],
+  });
+});
+
 it("auto-reviews an absolute direct command through real node preparation and execution", async () => {
   resolveDecision({ decision: "deny" });
   savePolicy({ security: "allowlist", ask: "on-miss" });
@@ -378,6 +439,16 @@ it("auto-reviews an absolute direct command through real node preparation and ex
     approvalReviews: [{ id: "guardian:node-no-subscriber", label: "Guardian", status: "approved" }],
   });
   expect(invokeCount).toBe(1);
+});
+
+it("rejects an unbindable directory-changing node payload before approval or dispatch", async () => {
+  resolveDecision({ decision: "deny" });
+  savePolicy({ security: "allowlist", ask: "on-miss" });
+  await expect(executeWithApproval({ command: "cd /tmp && /bin/pwd" })).rejects.toThrow(
+    "cannot safely bind",
+  );
+  expect(calledRpc("exec.approval.request")).toBe(false);
+  expect(invokeCount).toBe(0);
 });
 
 it("lets a human make a reviewer-ineligible bare command durable", async () => {
@@ -612,10 +683,8 @@ it.each([
   }
 });
 
-it("collects live conversation context only when the node exec tool reaches review", async () => {
+it("records node review denial without invoking the prepared command", async () => {
   using audit = collectToolAuditEvents();
-  let currentTranscript: ExecAutoReviewTranscript | undefined;
-  const reviewTranscript = vi.fn(() => currentTranscript);
   const autoReviewer = vi.fn<ExecAutoReviewer>(async () => ({
     decision: "deny",
     risk: "low",
@@ -632,25 +701,12 @@ it("collects live conversation context only when the node exec tool reaches revi
     sessionId: "node-session",
     runId: "node-run",
     autoReviewer,
-    reviewTranscript,
   });
-  expect(reviewTranscript).not.toHaveBeenCalled();
-  afterPrepare = async () => {
-    expect(reviewTranscript).not.toHaveBeenCalled();
-    currentTranscript = {
-      entries: [{ kind: "user", origin: "operator", text: "Inspect the node configuration." }],
-      omittedEntries: 0,
-      truncated: false,
-    };
-  };
 
   const toolCallId = "😀".repeat(256);
   const result = await tool.execute(toolCallId, { command: request.command });
 
-  expect(reviewTranscript).toHaveBeenCalledTimes(1);
-  expect(autoReviewer).toHaveBeenCalledWith(
-    expect.objectContaining({ host: "node", transcript: currentTranscript }),
-  );
+  expect(autoReviewer).toHaveBeenCalledWith(expect.objectContaining({ host: "node" }));
   expect(result.details).toMatchObject({ status: "failed", approvalReviewOutcome: "denied" });
   expect(invokeCount).toBe(0);
   expect(audit.events).toHaveLength(1);
@@ -748,6 +804,26 @@ it.each([
     }
   },
 );
+
+it("lets a companion finish approval without extending the five-second command", async () => {
+  nodeHost.app = true;
+  onTestCleanup(() => {
+    nodeHost.app = false;
+  });
+  using companion = vi.spyOn(execHost, "requestExecHostViaSocket").mockResolvedValue({
+    ok: true,
+    payload: { exitCode: 0, success: true, timedOut: false, stdout: "ok", stderr: "" },
+  });
+  const result = await execute({ timeoutSec: 5 });
+  expect(result.details).toMatchObject({ status: "completed", aggregated: "ok" });
+  expect(companion).toHaveBeenCalledTimes(1);
+  expect(companion.mock.calls[0]?.[0].request.timeoutMs).toBe(5_000);
+  const run = rpc.mock.calls.find(
+    ([method, , invoke]) => method === "node.invoke" && invoke.command === "system.run",
+  );
+  expect(run?.[2].timeoutMs).toBe(30_000);
+  expect(run?.[1].timeoutMs).toBe(35_000);
+});
 
 it("keeps ordinary node timeouts when background is requested", async () => {
   const tool = createExecTool({

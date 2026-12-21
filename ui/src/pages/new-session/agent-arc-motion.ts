@@ -31,7 +31,7 @@ const SPRINGS: Record<Mode, Spring> = {
 };
 const zero = (): Pose => ({ x: 0, y: 0, s: 0, o: 0 });
 
-export type AgentArcMotionOptions = {
+type AgentArcMotionOptions = {
   root: HTMLElement;
   tip: HTMLElement;
   picker: () => PickerInteractionHandle | undefined;

@@ -261,6 +261,8 @@ final class StatusMenuRenderer: NSObject {
         let (title, symbol) = switch action {
         case .openClawIDSignIn:
             (String(localized: "Sign in with OpenClaw ID…"), "person.crop.circle")
+        case .openClawIDSignInAgain:
+            (String(localized: "Sign In to Reconnect…"), "person.crop.circle.badge.exclamationmark")
         case .dashboard:
             (String(localized: "Open OpenClaw"), "gauge")
         case .quickChat:
@@ -326,6 +328,19 @@ final class StatusMenuRenderer: NSObject {
         switch action {
         case .openClawIDSignIn:
             MacOpenClawIDSignInPresenter.shared.present()
+        case .openClawIDSignInAgain:
+            Task { @MainActor in
+                do {
+                    try await MacOpenClawIDDeviceStore.shared.signInAgain()
+                } catch {
+                    guard let message = MacOpenClawIDConnectionIssue.signInFailure(error) else { return }
+                    let alert = NSAlert()
+                    alert.messageText = String(localized: "Couldn’t Sign In")
+                    alert.informativeText = message
+                    alert.alertStyle = .warning
+                    AppActivation.shared.presentAlert(alert)
+                }
+            }
         case .dashboard:
             AppNavigationActions.openDashboard()
         case .quickChat:
@@ -561,8 +576,8 @@ final class StatusMenuRenderer: NSObject {
         case .sent:
             alert.informativeText = String(localized: "The notification request was queued.")
             alert.alertStyle = .informational
-        case let .error(message):
-            alert.informativeText = message
+        case let .error(failure):
+            alert.informativeText = failure.message
             alert.alertStyle = .warning
         }
         AppActivation.shared.presentAlert(alert)

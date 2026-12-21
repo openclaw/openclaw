@@ -40,12 +40,10 @@ import {
 import {
   detectSources,
   isOn,
-  loadRuns,
   loadScribes,
   neededPluginState,
   type ScribeDetection,
   type ScribeJob,
-  type ScribeRun,
   type ScribeSnapshot,
 } from "./scribes-state.js";
 import { replacementButton, update, updateNotice, upgradeNotice } from "./scribes-updates.js";
@@ -211,9 +209,7 @@ export async function scribes(ui: Page, n: number, target: HTMLElement) {
   const selected = scribeById(s.scribe);
   const [loaded, detection] = await Promise.all([
     loadScribes(host, agentId, ui),
-    selected && !selected.plugin
-      ? Promise.resolve({})
-      : detectSources(host, agentId).catch(() => ({})),
+    detectSources(host, agentId, selected).catch(() => ({})),
   ]);
   let snapshots = loaded;
   if (host.connection.canAdmin) {
@@ -223,15 +219,6 @@ export async function scribes(ui: Page, n: number, target: HTMLElement) {
     }
   }
   const snapshot = selected && snapshots.find((entry) => entry.scribe.id === selected.id);
-  let runs: ScribeRun[] = [];
-  let runHistoryFailed = false;
-  if (snapshot?.job) {
-    try {
-      runs = await loadRuns(host, snapshot.job, agentId);
-    } catch {
-      runHistoryFailed = true;
-    }
-  }
   if (!live(n)) {
     return;
   }
@@ -249,14 +236,12 @@ export async function scribes(ui: Page, n: number, target: HTMLElement) {
   renderScribesTab(ui.scribesTab, snapshots.filter((entry) => isOn(entry.status)).length);
   s.scribesCountAgent = agentId;
   target.replaceChildren(
-    snapshot
-      ? detail(ui, snapshot, runs, detection, runHistoryFailed)
-      : list(ui, snapshots, detection),
+    snapshot ? detail(ui, snapshot, detection) : list(ui, snapshots, detection),
   );
 }
 
 export async function countScribesOn(host: Parameters<typeof loadScribes>[0], agentId: string) {
-  return (await loadScribes(host, agentId)).filter((entry) => isOn(entry.status)).length;
+  return (await loadScribes(host, agentId, "count")).filter((entry) => isOn(entry.status)).length;
 }
 
 export function renderScribesTab(tab: HTMLButtonElement, on: number) {
@@ -284,24 +269,14 @@ function start(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) {
   const attempt = crypto.randomUUID();
   openStartDialog({
     scribe: snapshot.scribe,
+    memorySources: snapshot.memorySources,
     agentName,
     detection,
     canWrite: host.connection.canWrite,
     canAdmin: host.connection.canAdmin,
     basePath: host.basePath,
     start: async (setup, text) => {
-      if (snapshot.scribe.requiredTools) {
-        const { missing } = await ui.base.invoke("scribe_preflight", {
-          agent: agentId,
-          scribe: snapshot.scribe.id,
-        });
-        if (missing.length) {
-          throw new ScribeActionError(
-            t("knowledge.scribes.missingTools", { tools: missing.join(", ") }),
-          );
-        }
-      }
-      await startScribe(host, snapshot, agentId, setup, text, attempt);
+      await startScribe(host, ui.base, snapshot, agentId, setup, text, attempt);
       ui.announce(t("knowledge.scribes.started", { scribe: scribeLabel(snapshot.scribe) }));
       openScribe(ui, snapshot.scribe.id);
     },
@@ -433,14 +408,9 @@ function availableRow(
   return row;
 }
 
-function detail(
-  ui: Page,
-  snapshot: ScribeSnapshot,
-  runs: ScribeRun[],
-  detection: ScribeDetection,
-  runHistoryFailed: boolean,
-) {
-  const { scribe, job, session, status } = snapshot;
+function detail(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) {
+  const { scribe, job, session, status, runs = [] } = snapshot;
+  const runHistoryFailed = Boolean(job && !snapshot.runs);
   const host = ui.s.context.host;
   const { agentId, agentName, storeName } = pageNames(ui);
   const canAdmin = host.connection.canAdmin;
@@ -596,7 +566,7 @@ function detail(
   if (summary) {
     statusValue.append(el("span", ` · ${summary}`));
   }
-  const lastRun = runs[0];
+  const { lastRun } = snapshot;
   const facts: [string, string | Node][] = [[t("knowledge.scribes.facts.status"), statusValue]];
   if (job) {
     const scheduleValue = el("span", scheduleText(job.schedule), "scribe-status");

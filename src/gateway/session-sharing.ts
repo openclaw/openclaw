@@ -26,7 +26,6 @@ import {
   expectedSessionMutationTargetError,
   resolveRequiredSessionMutationTargets,
   createSessionCreationAuthorizationRecorder,
-  bindSessionMutationSharingReader,
   assertSessionMutationProjectionCurrent,
   findPreparedSharingTarget,
   resolvePreparedTalkAuthorizationTarget,
@@ -773,7 +772,6 @@ export function resolveSessionMutationAuthorization(
       );
     },
   };
-  bindSessionMutationSharingReader(authorization, params, authorizedTargets);
   authorization.admittedInputAuthority = createSessionSharingInputAuthority(
     params,
     {

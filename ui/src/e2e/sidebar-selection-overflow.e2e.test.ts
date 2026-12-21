@@ -35,7 +35,6 @@ suite.define(() => {
       await installMockGateway(page, { sessions, sessionKey });
 
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
-      await waitForSessionRosterHydration(page);
       await page.addStyleTag({
         content: ".sidebar-shell__body { scrollbar-width: auto; scrollbar-color: auto; }",
       });
@@ -44,6 +43,7 @@ suite.define(() => {
         await waitForMobileSidebarDrawerOpen(page);
         await waitForControlUiInitialRoster(page);
       }
+      await waitForSessionRosterHydration(page);
       if (overflow) {
         const body = page.locator(".sidebar-shell__body");
         const toolbar = page.locator(".sidebar-session-toolbar");

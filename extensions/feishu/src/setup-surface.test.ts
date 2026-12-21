@@ -51,7 +51,7 @@ const scanPrompts = (domain = "feishu", policy = "allowlist") => ({
   select: answers("scan", domain, policy) as never,
 });
 async function configure(
-  prompts: Parameters<typeof createTestWizardPrompter>[0] = {},
+  prompts: Parameters<typeof createTestWizardPrompter>[0],
   feishu?: Record<string, unknown>,
   options?: Parameters<typeof feishuConfigure>[0]["options"],
 ) {

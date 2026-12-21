@@ -29,6 +29,7 @@ import {
   runSqliteReadOnlyOperation,
   sqliteInspectionTimeoutError,
 } from "../infra/sqlite-readonly-worker.js";
+import { assertCliInspectionSnapshotSize } from "../infra/sqlite-snapshot-policy.js";
 import { isSqliteSnapshotReuseActive } from "../infra/sqlite-snapshot-reuse.js";
 import {
   forkSqlitePrivateSnapshot,
@@ -114,6 +115,11 @@ export async function prepareOpenClawStateReadSnapshotSource({
   const startLazySource = () => {
     if (!materialization && !prepared && existingPathOrUndefined(pathname)) {
       const captured = capture();
+      assertCliInspectionSnapshotSize(
+        pathname,
+        "Update status",
+        "Query the running Gateway with openclaw gateway call update.status instead.",
+      );
       admission = captured;
       budget = readSqliteInspectionBudget("read-only snapshot", pathname);
       deadline = performance.now() + budget.timeoutMs;

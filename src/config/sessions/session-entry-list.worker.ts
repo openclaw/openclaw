@@ -1,5 +1,8 @@
+import type { WorkerTaskControl } from "@openclaw/worker-runtime/worker";
 import { expressionBuilder, sql } from "kysely";
+import { beginEngineStoreReadSnapshot } from "../../infra/database-engine/adapters.js";
 import {
+  jsonExtractText,
   jsonNativeFieldsValid,
   jsonObjectFieldsForScan,
   jsonType,
@@ -7,8 +10,10 @@ import {
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
+  iterateSqliteQuerySync,
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
+import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import {
   SQLITE_BYTE_PAGE_BYTES,
   SQLITE_BYTE_PAGE_ROWS,
@@ -17,9 +22,17 @@ import {
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import { isPromptCacheRecoveryCandidate } from "../../sessions/prompt-cache-recovery.js";
-import { isCronRunSessionKey, isSubagentSessionKey } from "../../sessions/session-key-utils.js";
-import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import {
+  isCronRunSessionKey,
+  isSubagentSessionKey,
+  normalizeSessionKeyPreservingOpaquePeerIds,
+} from "../../sessions/session-key-utils.js";
+import {
+  assertOpenClawAgentDatabaseIdentity,
+  readOpenClawAgentDatabaseIdentity,
+} from "../../state/openclaw-agent-db-identity.js";
+import {
+  retainOpenClawAgentDatabaseReadOnly,
   withOpenClawAgentDatabaseReadOnly,
   type OpenClawAgentReadOnlyDatabase,
 } from "../../state/openclaw-agent-db-readonly.js";
@@ -53,8 +66,14 @@ import {
 } from "./session-entry-snapshot-values.js";
 import { LEGACY_SESSION_ENTRY_STATE_FIELDS } from "./session-entry-state-format.js";
 import type { SessionEntrySnapshotRow } from "./session-entry-storage.types.js";
+import type {
+  SessionStoreProjectionWorkerInput,
+  SessionStoreProjectionWorkerResult,
+} from "./session-store-projection.types.js";
 
 const RESTART_RECOVERY_ROW_BYTES = 64 * 1024;
+const RESTART_RECOVERY_MARKER_BYTES = 8 * 1024;
+const sessionNodeExpression = expressionBuilder<DB, "session_nodes">();
 const sessionEntryJson = expressionBuilder<DB, "session_nodes">().ref("entry_json");
 const canonicalFields = {
   sessionId: true,
@@ -90,19 +109,50 @@ function cleanupCandidate(
       : ["pluginExtensions", "pluginExtensionSlotKeys", "pluginNextTurnInjections"]
     ).map((field) => (cleanup.pluginId === undefined ? [field] : [field, cleanup.pluginId])),
   ];
-  return /* kysely-allow-raw: Select plugin state presence without materializing any values. */ sql<boolean>`CASE WHEN ${jsonNativeFieldsValid(database.db, sessionEntryJson)} THEN
+  const present = /* kysely-allow-raw: Select plugin state presence without materializing any values. */ sql<boolean>`CASE WHEN ${jsonNativeFieldsValid(database.db, sessionEntryJson)} THEN
     (${sql.join(
       paths.map((path) => sql`${jsonType(database.db, sessionEntryJson, path)} IS NOT NULL`),
       sql` OR `,
     )}) ELSE true END`;
+  const key = normalizeSessionKeyPreservingOpaquePeerIds(cleanup.sessionKey);
+  if (!key || isPostgresSqlConnection(database.db)) {
+    return present;
+  }
+
+  // Canonical keys are exact. Session IDs can also match after JavaScript case
+  // folding, so stream the covering ID index before probing any entry JSON.
+  const target = cleanup.sessionKey?.trim().toLowerCase();
+  const ids: string[] = [];
+  const db = getNodeSqliteKysely<DB>(database.db);
+  const query = db.selectFrom("session_nodes").select("current_session_id").distinct();
+  for (const { current_session_id: id } of iterateSqliteQuerySync(database.db, query)) {
+    if (id.trim().toLowerCase() === target) {
+      if (ids.length === SQLITE_BYTE_PAGE_ROWS) {
+        return present;
+      }
+      ids.push(id);
+    }
+  }
+  if (ids.length === 0) {
+    return sessionNodeExpression("session_key", "=", key).and(present);
+  }
+  const keys = db
+    .selectNoFrom((eb) => eb.val(key).as("session_key"))
+    .unionAll(
+      db
+        .selectFrom("session_nodes")
+        .select("session_key")
+        .where("current_session_id", "in", sqliteStringSet(ids)),
+    );
+  return sessionNodeExpression("session_key", "in", keys).and(present);
 }
 
 function readSessionEntryPage(
   database: OpenClawAgentReadOnlyDatabase,
   scope: ListScope,
   snapshots: DeferredSnapshots,
+  allowOversizedRow = false,
 ): ListPage {
-  assertCanonicalSqliteSessionKeysCurrent(database);
   const db = getNodeSqliteKysely<DB>(database.db);
   const {
     activeSubagentCandidates,
@@ -181,18 +231,34 @@ function readSessionEntryPage(
       );
     },
   );
-  const fields = restartRecovery
+  const recoveryFields = restartRecovery
     ? ({
         ...canonicalFields,
         archivedAt: true,
+        acp: { state: true },
+        modelSelectionLocked: true,
+        createdVia: true,
+        incognito: true,
         lifecycleRevision: true,
         lifecycleRunId: true,
         lifecycleRestartScope: true,
         activeWriterRunId: true,
-        resumeAfterRestart: { scope: true },
+        lastRunId: true,
+        endedAt: true,
+        resumeAfterRestart: {
+          scope: true,
+          sourceRunId: true,
+          directChat: true,
+          admittedSource: { kind: true, snapshot: { sourceIngress: true } },
+          operatorSource: { kind: true, snapshot: { sourceIngress: true } },
+          memoryImport: { kind: true },
+        },
         mainRestartRecovery: { cycleId: true, tombstone: true },
       } as const)
-    : promptCacheSince !== undefined
+    : undefined;
+  const fields =
+    recoveryFields ??
+    (promptCacheSince !== undefined
       ? ({
           ...canonicalFields,
           lastActivityAt: true,
@@ -203,7 +269,7 @@ function readSessionEntryPage(
             ...canonicalFields,
             ...Object.fromEntries((scope.fields ?? []).map((key) => [key, true] as const)),
           }
-        : undefined;
+        : undefined);
   const full = !fields && (scope.projection !== "list" || cronRetention || expiredCronRuns);
   const fullKeys =
     full && expiredCronRuns
@@ -229,12 +295,34 @@ function readSessionEntryPage(
     ({ session_key: key }) =>
       selectedKeys.has(key) || (pendingKeys?.has(key) && !isInternalSessionEffectsKey(key)),
   );
-  const payload = selectSessionEntryRows(
-    database,
-    rowProjection,
-    fullKeys,
-    fields ? jsonObjectFieldsForScan(database.db, sessionEntryJson, fields) : undefined,
-  )
+  const project = (projectedFields: NonNullable<typeof fields>) =>
+    jsonObjectFieldsForScan(database.db, sessionEntryJson, projectedFields);
+  const projectedEntry = recoveryFields
+    ? sessionNodeExpression
+        .case()
+        .when(
+          sessionNodeExpression
+            .case()
+            .when(jsonNativeFieldsValid(database.db, sessionEntryJson))
+            .then(
+              sessionNodeExpression.fn<number>("octet_length", [
+                jsonExtractText(database.db, sessionEntryJson, "resumeAfterRestart"),
+              ]),
+            )
+            .end(),
+          ">",
+          RESTART_RECOVERY_MARKER_BYTES,
+        )
+        .then(project(recoveryFields))
+        .else(
+          jsonObjectFieldsForScan(database.db, sessionEntryJson, {
+            ...recoveryFields,
+            resumeAfterRestart: true,
+          }),
+        )
+        .end()
+    : fields && project(fields);
+  const payload = selectSessionEntryRows(database, rowProjection, fullKeys, projectedEntry)
     .select(["current_session_id", "updated_at"])
     .where("session_key", "in", sqliteStringSet(payloadKeys.map((row) => row.session_key)));
   const byteColumns = [
@@ -277,11 +365,14 @@ function readSessionEntryPage(
             })
             .orderBy("session_key"),
         ).rows;
-  const { rows, deferred } = takeSqliteBytePage(
-    sizes,
-    () => new Error("Session listing metadata exceeds its worker row byte budget"),
-    restartRecovery ? RESTART_RECOVERY_ROW_BYTES : SQLITE_BYTE_PAGE_BYTES,
-  );
+  const { rows, deferred } =
+    allowOversizedRow && (sizes[0]?.bytes ?? 0) > SQLITE_BYTE_PAGE_BYTES
+      ? { rows: sizes.slice(0, 1), deferred: sizes.length > 1 }
+      : takeSqliteBytePage(
+          sizes,
+          () => new Error("Session listing metadata exceeds its worker row byte budget"),
+          restartRecovery ? RESTART_RECOVERY_ROW_BYTES : SQLITE_BYTE_PAGE_BYTES,
+        );
   const accepted = rows.map((row) => row.session_key);
 
   const entries: ListPage["entries"] = [];
@@ -395,9 +486,10 @@ export function readSessionEntryList(
         ) {
           return { entries: [], source, revision, unchanged: true as const };
         }
-        const page = runSqliteReadSnapshotSync(database.db, () =>
-          readSessionEntryPage(database, scope, snapshots),
-        );
+        const page = runSqliteReadSnapshotSync(database.db, () => {
+          assertCanonicalSqliteSessionKeysCurrent(database);
+          return readSessionEntryPage(database, scope, snapshots);
+        });
         return {
           ...page,
           source,
@@ -417,4 +509,53 @@ export function readSessionEntryList(
     attachSessionEntrySnapshots(summary.entry, row);
   }
   return result.found ? result.value : { entries: [] };
+}
+
+export function readSessionStoreProjection(
+  request: SessionStoreProjectionWorkerInput,
+  sendPage: (entries: ListPage["entries"]) => Promise<void>,
+  control: WorkerTaskControl,
+): Promise<SessionStoreProjectionWorkerResult> {
+  return control.runNativeSection(async () => {
+    const { agentId, path } = request.database;
+    const env = cloneEnvWithPlatformSemantics(request.env);
+    const retained = retainOpenClawAgentDatabaseReadOnly({ agentId, path, env });
+    if (!retained.found) {
+      return { kind: "session-store-projection" };
+    }
+    const { database, claim } = retained;
+    try {
+      assertOpenClawAgentDatabaseIdentity(database, request.expectedIdentity);
+      const { identity, birthtime, filename } = readOpenClawAgentDatabaseIdentity(database);
+      if (typeof identity !== "string") {
+        throw new Error("Resident session projection requires a durable store");
+      }
+      const snapshot = beginEngineStoreReadSnapshot(database.db);
+      try {
+        control.throwIfCancelled();
+        assertCanonicalSqliteSessionKeysCurrent(database);
+        const scope: ListScope = {
+          agentId,
+          storePath: path,
+          env,
+          projection: "list",
+          includeParticipants: false,
+        };
+        do {
+          control.throwIfCancelled();
+          const page = readSessionEntryPage(database, scope, [], true);
+          if (page.entries.length) {
+            await sendPage(page.entries);
+          }
+          scope.afterSessionKey = page.nextSessionKey;
+        } while (scope.afterSessionKey !== undefined);
+        claim.assertCurrent();
+      } finally {
+        snapshot.close();
+      }
+      return { kind: "session-store-projection", source: { identity, birthtime, filename } };
+    } finally {
+      claim.release();
+    }
+  });
 }

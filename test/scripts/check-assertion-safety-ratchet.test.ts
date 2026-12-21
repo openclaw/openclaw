@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   collectAssertionSafetyReport as assertionReport,
   collectCurrentAssertionSafetyCounts as currentCounts,
@@ -98,7 +98,9 @@ function readBaseline(root: string, baselinePath: string) {
   );
 }
 
+beforeEach(() => vi.stubEnv("GITHUB_ACTIONS", ""));
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
 
@@ -247,7 +249,6 @@ describe("check-assertion-safety-ratchet", () => {
     };
     const root = fileFixture(files, true);
     const commit = git(root, ["rev-parse", "HEAD"]).trim();
-    // A report ref selects source bytes, unlike the ratchet's comparison-only --base.
     fixtureFiles(root).write("src/a.ts", "const broken = ;");
     fs.rmSync(path.join(root, "src/b.ts"));
     const report = assertionReport(root, "HEAD");

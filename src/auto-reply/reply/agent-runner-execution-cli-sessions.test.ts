@@ -1,6 +1,7 @@
 import "./agent-runner-execution.test-support.js";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { mainSessionTarget } from "../../../test/helpers/main-session-target.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { prepareCliPromptImagePayload } from "../../agents/cli-runner/helpers.js";
 import type { RunCliAgentParams } from "../../agents/cli-runner/types.js";
@@ -320,12 +321,7 @@ describe("executeAgentTurn: CLI session routing", () => {
       suppressNextUserMessagePersistence: false,
       persistAssistantTranscript: true,
       storePath,
-      sessionTarget: {
-        agentId: "main",
-        sessionId: "session",
-        sessionKey: "main",
-        storePath,
-      },
+      sessionTarget: mainSessionTarget("session", "main", storePath),
     });
     const call = requireMockCall(state.runCliAgentMock, 0, "CLI runtime");
     const callParams = requireRecord(call[0], "CLI runtime");

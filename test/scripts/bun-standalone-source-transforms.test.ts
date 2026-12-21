@@ -84,7 +84,6 @@ function shadow(process: { env: { NODE_ENV: string } }): boolean {
     ).toBe(unrelated);
   });
 
-  // esbuild and Bun share this rule: imports after an exit load, imports in a dead branch do not.
   const dynamicImports = (contents: string) =>
     Object.values(
       buildSync({
@@ -424,6 +423,11 @@ export default defineBundledChannelSetupEntry({ plugin: { specifier: "./runtime.
         config: { plugins: [{ name: "unknown", buildStart() {} }] },
       }),
     ).rejects.toThrow("unknown.buildStart");
+    await expect(
+      classifyStandaloneSourcePlugins({
+        plugins: [{ name: "openclaw:worker-deploy", buildEnd() {} }],
+      }),
+    ).rejects.toThrow("openclaw:worker-deploy.buildEnd");
     const deferred = await adapter.transform({
       filename: "main.ts",
       contents: "",

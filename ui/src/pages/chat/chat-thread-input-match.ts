@@ -33,6 +33,7 @@ export function sameChatItemsStructuralInput(
     previous.messages === next.messages &&
     previous.toolMessages === next.toolMessages &&
     previous.guardianNotices === next.guardianNotices &&
+    previous.liveContextHandoff === next.liveContextHandoff &&
     previous.streamSegments === next.streamSegments &&
     previous.streamStartedAt === next.streamStartedAt &&
     previous.reasoning?.runId === next.reasoning?.runId &&
@@ -59,6 +60,7 @@ export function sameChatItemsStructuralInput(
     (ignoreWorkingPhase ||
       (previous.runWorking === next.runWorking && previous.runFinalizing === next.runFinalizing)) &&
     previous.runActive === next.runActive &&
+    previous.runFinishing === next.runFinishing &&
     previous.subagentWait?.startedAt === next.subagentWait?.startedAt &&
     previous.subagentWait?.runId === next.subagentWait?.runId &&
     (previous.subagentWait === undefined) === (next.subagentWait === undefined) &&

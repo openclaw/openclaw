@@ -158,7 +158,7 @@ Enable only the Microsoft Graph application permissions needed for the Teams sco
 1. Entra ID (Azure AD) **App Registration** → add Graph **Application permissions**:
    - `ChannelMessage.Read.All` for channel attachments and channel history.
    - `Chat.Read.All` for group-chat attachments and group-chat history.
-   - `Files.Read.All` when attachment bytes must be downloaded from SharePoint/OneDrive storage; history-only setups do not need it.
+   - `Files.Read.All` when attachment bytes must be downloaded from SharePoint/OneDrive storage; history-only setups do not need it. It lets the app read any file in the tenant, and any sender allowed to message the bot can name a file as an attachment. To limit file reads to chosen sites, use `Sites.Selected` and give the app access only to those sites. This works only if the app has no tenant-wide file or site grant: `Files.Read.All` and the `Sites.ReadWrite.All` used for [sending files](/channels/msteams/messaging) both allow reads anywhere. Teams stores group-chat files in the sender's OneDrive, so the bot can't read them unless that OneDrive is also selected. Automatic team-site discovery for sending files relies on `Sites.ReadWrite.All`; with `Sites.Selected`, set `sharePointSiteId` to a selected site.
 2. **Grant admin consent** for the tenant.
 3. Bump the Teams app **manifest version**, re-upload, and **reinstall the app in Teams**.
 4. **Fully quit and relaunch Teams** to clear cached app metadata.

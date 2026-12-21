@@ -209,6 +209,20 @@ export function resolveMessageRole(message: unknown): string {
     : (readStringField(m, "role") ?? "unknown");
 }
 
+export function isRealUserInput(value: unknown): boolean {
+  const message = asOptionalRecord(value);
+  const role = message?.role;
+  if (message?.display === false || typeof role !== "string" || role.toLowerCase() !== "user") {
+    return false;
+  }
+  const kind = asOptionalRecord(message?.provenance)?.kind;
+  return (
+    kind !== "inter_session" &&
+    kind !== "internal_system" &&
+    normalizeRoleForGrouping(resolveMessageRole(message)) === "user"
+  );
+}
+
 export function isToolResultMessage(message: unknown): boolean {
   return isToolResultContentType(asOptionalRecord(message)?.role);
 }
@@ -454,7 +468,7 @@ export function normalizeMessage(message: unknown): NormalizedMessage {
       if (segment.type === "media") {
         const url = segment.url;
         const ext = getMediaFileExtension(url);
-        const mimeType = ext ? MIME_BY_EXT[ext] : undefined;
+        const mimeType = ext && Object.hasOwn(MIME_BY_EXT, ext) ? MIME_BY_EXT[ext] : undefined;
         const inferredKind = mediaKindFromMime(mimeType);
         const kind =
           !inferredKind || inferredKind === "sticker" || inferredKind === "unknown"

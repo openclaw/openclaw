@@ -75,12 +75,8 @@ function makeRun(overrides: Partial<InternalFollowupRun["run"]> = {}): InternalF
   ).run;
 }
 
-function makeSource(
-  run = makeRun(),
-  prompt = "queued message",
-  enqueuedAt = 1,
-): InternalFollowupRun {
-  return { prompt, enqueuedAt, run };
+function makeSource(run = makeRun(), prompt = "queued message"): InternalFollowupRun {
+  return { prompt, enqueuedAt: 1, run };
 }
 
 function populateRepresentations(
@@ -95,9 +91,73 @@ function populateRepresentations(
   return runs;
 }
 
-function refresh(params: Omit<Parameters<typeof refreshQueuedFollowupSession>[0], "key">) {
-  refreshQueuedFollowupSession({ key: QUEUE_KEY, ...params });
+function refresh(
+  queue: SessionControllerMailbox,
+  params: Omit<Parameters<typeof refreshQueuedFollowupSession>[0], "target">,
+) {
+  refreshQueuedFollowupSession({
+    target: expectDefined(queue.owner.target, "captured mailbox target"),
+    ...params,
+  });
 }
+
+it.each(["store", "agent"] as const)(
+  "limits profile and session changes to the queue with the requested %s",
+  (difference) => {
+    const provider = "fixture";
+    const model = "old";
+    const preparedModelProfile = prepareCandidateModelProfile({
+      provider,
+      modelId: model,
+      wireModelId: model,
+      runtime: "openclaw",
+    });
+    const owner = captureSessionTarget({
+      agentId: "main",
+      sessionKey: QUEUE_KEY,
+      storeScope: "/synthetic/queue-state/owner/sessions.sqlite",
+    });
+    const other = captureSessionTarget({
+      sessionKey: QUEUE_KEY,
+      agentId: difference === "agent" ? "other" : owner.agentId,
+      storeScope:
+        difference === "store" ? "/synthetic/queue-state/other/sessions.sqlite" : owner.storeScope,
+    });
+    const populate = (target: typeof owner) =>
+      populateRepresentations(getFollowupQueue(QUEUE_KEY, { mode: "followup" }, target), {
+        provider,
+        model,
+        preparedModelProfile,
+        agentId: expectDefined(target.agentId, "fixture agent"),
+        config: { session: { store: target.storeScope } },
+      });
+    const foreignRuns = populate(other);
+    const update = () =>
+      refreshQueuedFollowupSession({
+        target: owner,
+        previousSessionId: "session-1",
+        nextSessionId: "session-2",
+        nextModel: "new",
+      });
+    const assertUnchanged = () => {
+      for (const run of foreignRuns) {
+        expect(run.sessionId).toBe("session-1");
+        expect(run.model).toBe(model);
+        expect(run.preparedModelProfile).toBe(preparedModelProfile);
+      }
+    };
+    update();
+    assertUnchanged();
+    const selectedRuns = populate(owner);
+    update();
+    assertUnchanged();
+    for (const run of selectedRuns) {
+      expect(run.sessionId).toBe("session-2");
+      expect(run.model).toBe("new");
+      expect(run.preparedModelProfile).toBeUndefined();
+    }
+  },
+);
 
 it.each(["session", "thinking", "model", "runtime"] as const)(
   "retains only matching prepared profile facts after a queued %s change",
@@ -115,11 +175,11 @@ it.each(["session", "thinking", "model", "runtime"] as const)(
       preparedModelProfile,
     });
     if (change === "session") {
-      refresh({ previousSessionId: "session-1", nextSessionId: "session-2" });
+      refresh(queue, { previousSessionId: "session-1", nextSessionId: "session-2" });
     } else if (change === "model") {
-      refresh({ nextProvider: "anthropic", nextModel: "claude-sonnet-4-6" });
+      refresh(queue, { nextProvider: "anthropic", nextModel: "claude-sonnet-4-6" });
     } else {
-      refresh({
+      refresh(queue, {
         nextThinking: {
           level: "high",
           catalog: [{ provider: "openai", id: "gpt-5.4", name: "GPT-5.4", reasoning: true }],
@@ -131,6 +191,38 @@ it.each(["session", "thinking", "model", "runtime"] as const)(
       expect(run.preparedModelProfile).toBe(
         change === "session" || change === "thinking" ? preparedModelProfile : undefined,
       );
+    }
+  },
+);
+
+it.each([20_000_000_001, undefined])(
+  "reuses a queued profile within its size class and clears it for total %s",
+  (nextTotal) => {
+    const provider = "fixture";
+    const model = "model";
+    const preparedModelProfile = prepareCandidateModelProfile({
+      provider,
+      modelId: model,
+      wireModelId: model,
+      runtime: "openclaw",
+      selectedModel: { parameterCount: 2_000_000_000 },
+    });
+    const queue = getFollowupQueue(QUEUE_KEY, { mode: "followup" });
+    const runs = populateRepresentations(queue, { provider, model, preparedModelProfile });
+    const update = (parameterCount?: number) =>
+      refresh(queue, {
+        nextThinking: {
+          agentRuntime: "openclaw",
+          catalog: [{ provider, id: model, name: "Fixture", parameterCount }],
+        },
+      });
+    update(20_000_000_000);
+    for (const run of runs) {
+      expect(run.preparedModelProfile).toBe(preparedModelProfile);
+    }
+    update(nextTotal);
+    for (const run of runs) {
+      expect(run.preparedModelProfile).toBeUndefined();
     }
   },
 );
@@ -147,10 +239,10 @@ function thinkingRoute(model: string, level?: string, reasoning = true) {
   };
 }
 
-function retarget(run: Partial<FollowupRun["run"]>, params: Parameters<typeof refresh>[0]) {
+function retarget(run: Partial<FollowupRun["run"]>, params: Parameters<typeof refresh>[1]) {
   const queue = getFollowupQueue(QUEUE_KEY, { mode: "followup" });
   addSources(queue, makeSource(makeRun(run)));
-  refresh({ nextRouteResolution: "resolved", ...params });
+  refresh(queue, { nextRouteResolution: "resolved", ...params });
   return queue.items[0]?.run;
 }
 
@@ -294,7 +386,7 @@ describe("refreshQueuedFollowupSession", () => {
         thinkLevelOverride: requested,
       });
       for (const [index, model] of ["gpt-5.6-sol", "non-reasoner", "gpt-5.6-luna"].entries()) {
-        refresh({
+        refresh(queue, {
           ...thinkingRoute(model, stored, index !== 1),
           nextAuthProfileId: undefined,
           nextAuthProfileIdSource: undefined,

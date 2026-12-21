@@ -17,6 +17,7 @@ import type { ReplyToolAuthorityPreparation } from "../../../sessions/session-co
 import { emitSessionLifecycleEvent } from "../../../sessions/session-lifecycle-events.js";
 import { readRunOperatorAuthority } from "../../admitted-run-context.js";
 import { prepareAgentRunTerminalReply } from "../../agent-run-terminal-reply.js";
+import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
 import { countActiveToolExecutions } from "../../embedded-agent-subscribe.handlers.tools.start.js";
 import { subscribeEmbeddedAgentSession } from "../../embedded-agent-subscribe.js";
 import { cancelPendingAgentQuestionForSession } from "../../harness/gateway-question.js";
@@ -50,6 +51,7 @@ import {
   createPendingSteerToolControl,
   steerActiveSessionWithOptionalDeliveryWait,
 } from "./attempt-queue-message.js";
+import { deliverRunJobResults } from "./attempt-run-jobs.js";
 import {
   withEmbeddedAttemptSteeringAdmission,
   type EmbeddedAttemptSteeringAdmission,
@@ -86,6 +88,7 @@ function prepareStream(
   const { activeSession, hookRunner } = agentSession;
   let stalledModelRecoveryAccepted = false;
   let beforeAgentFinalizeRevisionReason: string | undefined;
+  let pluginForcedFinalize = false;
   let beforeAgentFinalizeRevisionEntryId: string | undefined;
   let finalPresentationCandidate:
     | { assistant: AssistantHistoryMessage; presentation: MessagePresentation }
@@ -101,9 +104,10 @@ function prepareStream(
   const canRevise = attempt.operation !== "settled-tool-finalization";
   const shouldRunBeforeAgentFinalize = canRevise && hookRunner?.hasHooks("before_agent_finalize");
   const completionCheck = prepareAttemptCompletionCheck(attempt, canRevise);
-  const onBeforeTerminalDelivery: Parameters<
+  type BeforeTerminalDelivery = Parameters<
     typeof subscribeEmbeddedAgentSession
-  >[0]["onBeforeTerminalDelivery"] =
+  >[0]["onBeforeTerminalDelivery"];
+  const finalizeBeforeTerminalDelivery: BeforeTerminalDelivery =
     shouldRunBeforeAgentFinalize || completionCheck
       ? async (
           event,
@@ -243,6 +247,7 @@ function prepareStream(
               }
             };
             if (outcome.action === "finalize") {
+              pluginForcedFinalize = true;
               if (attempt.completionCheck) {
                 attempt.completionCheck.unfinishedPlan = false;
               }
@@ -305,6 +310,49 @@ function prepareStream(
               admission.accepting = true;
             }
           }
+        }
+      : undefined;
+  const runJobScopeKey = attempt.sessionKey?.trim() || attempt.sessionId;
+  let acknowledgeSentJob: (() => void) | undefined;
+  const onBeforeTerminalDelivery: BeforeTerminalDelivery =
+    finalizeBeforeTerminalDelivery || attempt.oneShotCliRun
+      ? async (event) => {
+          if (!event.isError && !isRunStopped()) {
+            acknowledgeSentJob?.();
+          }
+          const outcome = await finalizeBeforeTerminalDelivery?.(event);
+          const state = input.getRunState();
+          if (
+            outcome ||
+            pluginForcedFinalize ||
+            !attempt.oneShotCliRun ||
+            event.willRetry ||
+            event.isError ||
+            (event.lastAssistant?.role === "assistant" &&
+              event.lastAssistant.stopReason !== "stop") ||
+            isRunStopped() ||
+            state.yieldDetected ||
+            state.promptError ||
+            state.timedOut ||
+            activeSession.agent.hasQueuedMessages()
+          ) {
+            return outcome;
+          }
+          acknowledgeSentJob = await deliverRunJobResults({
+            scopeKey: runJobScopeKey,
+            signal: input.runAbortController.signal,
+            watchdogAttempt: input.diagnosticOwner.watchdogAttempt,
+            contextWindowTokens: () =>
+              attempt.contextTokenBudget ?? attempt.model.contextWindow ?? DEFAULT_CONTEXT_TOKENS,
+            context: {
+              agentId: input.hookAgentId,
+              sessionId: attempt.sessionId,
+              sessionKey: attempt.sessionKey ?? attempt.sandboxSessionKey,
+              runId: attempt.runId,
+            },
+            send: (message) => activeSession.sendCustomMessage(message, { deliverAs: "followUp" }),
+          });
+          return acknowledgeSentJob ? { continueCurrentTurn: true } : undefined;
         }
       : undefined;
 
@@ -624,6 +672,7 @@ function prepareStream(
     isCompacting: () => subscription.isCompacting(),
     supportsTranscriptCommitWait: true,
     supportsQueueMessageImages: true,
+    supportsQueueMessageAudio: input.supportsNativeAudio,
     sourceReplyDeliveryMode: attempt.sourceReplyDeliveryMode,
     get terminalReplyExpectation() {
       return resolveReplyExpectation(attempt);

@@ -10,6 +10,7 @@ import {
   resolveFailoverStatus,
 } from "../failover-error.js";
 import { isPeriodicUsageLimitErrorMessage } from "../failover/message-patterns.js";
+import { readCliExitUsage, withCliExitUsage } from "./exit-usage.js";
 import type { PreparedCliRunContext } from "./types.js";
 
 type CliResumeAttempt = {
@@ -48,7 +49,9 @@ export function resolveCliRunError(error: unknown, context: PreparedCliRunContex
     sessionId: params.sessionId,
     lane: params.lane,
   });
-  return failover ?? error;
+  return failover && failover !== error
+    ? withCliExitUsage(failover, readCliExitUsage(error))
+    : (failover ?? error);
 }
 
 const refusedStreamOutputs = new WeakMap<FailoverError, CliOutput>();

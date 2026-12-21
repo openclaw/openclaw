@@ -35,11 +35,12 @@ vi.mock("../media/media-probe.js", () => ({
   probeMediaFilesWithinBudget: probeMediaFilesWithinBudgetMock,
 }));
 
-import { MAX_IMAGE_BYTES } from "@openclaw/media-core/constants";
+import { MAX_AUDIO_BYTES, MAX_IMAGE_BYTES } from "@openclaw/media-core/constants";
 import {
   DEFAULT_WORKER_PENDING_BYTES,
   getWorkerComputeCapacity,
 } from "../infra/worker-task-capacity.js";
+import { WorkerTaskPool } from "../infra/worker-task-pool.js";
 import {
   canonicalizePersistedUserMessageMedia,
   readPersistedMediaFacts,
@@ -52,6 +53,7 @@ import { resolveChatAttachmentPolicy } from "./chat-attachment-policy.js";
 import {
   type ChatAttachment,
   discardPreparedInboundMedia,
+  initialRecordingError,
   MediaOffloadError,
   parseMessageWithAttachments,
   persistInboundImagesForTranscript,
@@ -682,4 +684,31 @@ describe("attachment validation", () => {
       expect(saveMediaBufferMock).not.toHaveBeenCalled();
     },
   );
+});
+
+it("checks large recording bytes off-thread and rejects oversize before scanning", async () => {
+  const clip = Buffer.alloc(MAX_AUDIO_BYTES);
+  Buffer.from(
+    "524946462800000057415645666d74201000000001000100803e0000007d000002001000646174610400000001000200",
+    "hex",
+  ).copy(clip);
+  clip.writeUInt32LE(clip.length - 8, 4);
+  clip.writeUInt32LE(clip.length - 44, 40);
+  const check = (bytes: Buffer) =>
+    initialRecordingError(
+      [{ type: "native-audio", mimeType: "audio/wav", content: bytes.toString("base64") }],
+      20 * 1024 * 1024,
+    );
+  using tasks = vi.spyOn(WorkerTaskPool.prototype, "run");
+  await expect(check(clip)).resolves.toBeUndefined();
+  expect(tasks).toHaveBeenCalledOnce();
+  const result = await tasks.mock.results[0]?.value;
+  expect(result).toMatchObject({ sizeBytes: MAX_AUDIO_BYTES, byteMime: "audio/wav" });
+  expect(result).not.toHaveProperty("buffer");
+  tasks.mockClear();
+  await expect(check(Buffer.alloc(MAX_AUDIO_BYTES + 1024 * 1024))).resolves.toMatch(
+    /exceeds.*limit/i,
+  );
+  expect(tasks).not.toHaveBeenCalled();
+  expect(saveMediaBufferMock).not.toHaveBeenCalled();
 });

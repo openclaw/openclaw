@@ -66,7 +66,7 @@ export function createSessionTranscriptReadPool<Input extends SessionTranscriptW
   );
   return {
     async run(
-      input: Input,
+      input: Input | (() => Input),
       options: WorkerTaskOptions<Input>,
       databases: {
         storePaths: readonly string[];
@@ -96,11 +96,12 @@ export function createSessionTranscriptReadPool<Input extends SessionTranscriptW
                   "unavailable",
                 );
               }
+              const prepared = typeof input === "function" ? input() : input;
               lane.native = true;
               for (const resource of resources) {
                 resource.nativeLanes.add(lane);
               }
-              return input;
+              return prepared;
             }, options),
           databases.families,
         );
@@ -133,12 +134,21 @@ export async function readSessionTranscriptModelContextInWorker(
   through?: SessionModelContextWorkerInput["through"],
   limits?: SessionModelContextWorkerInput["limits"],
   expectedIdentity?: SessionModelContextWorkerInput["expectedIdentity"],
+  forkRead?: SessionModelContextWorkerInput["forkRead"],
 ): Promise<ReturnType<typeof readSessionTranscriptModelContext>> {
   signal?.throwIfAborted();
   const value = unwrapSessionTranscriptWorkerReply(
     await modelContextReads
       .run(
-        { kind: "model-context", target, admission, through, limits, expectedIdentity },
+        {
+          kind: "model-context",
+          target,
+          admission,
+          through,
+          limits,
+          expectedIdentity,
+          ...(forkRead ? { forkRead } : {}),
+        },
         { timeoutMs: 180_000, signal },
         {
           storePaths: [target.storePath],
@@ -212,21 +222,25 @@ type SessionEntriesStreamResult = Extract<SessionEntriesWorkerUpdate, { value: u
 export async function streamSessionEntriesInWorker(
   entries: SessionEntriesWorkerInput["entries"],
   deliver: (index: number, update: SessionEntriesWorkerUpdate) => Promise<void>,
+  signal?: AbortSignal,
 ): Promise<SessionEntriesStreamResult[]> {
+  signal?.throwIfAborted();
   const results: SessionEntriesStreamResult[] = [];
   let received = 0;
+  const admitted = entries.map((entry) => {
+    const receipt = resolveSessionTranscriptReadFence(entry.options);
+    return { ...entry, ...(receipt ? { admission: { ...receipt } } : {}) };
+  });
   const result = unwrapSessionTranscriptWorkerReply<"session-entries" | "session-reset-recall">(
     await sessionEntries.run(
-      {
-        kind: "session-entries",
-        entries: entries.map((entry) => {
-          const receipt = resolveSessionTranscriptReadFence(entry.options);
-          return { ...entry, ...(receipt ? { admission: { ...receipt } } : {}) };
-        }),
+      () => {
+        signal?.throwIfAborted();
+        return { kind: "session-entries", entries: admitted };
       },
       {
         inputBytes: JSON.stringify(entries).length * 2,
         onRequest: async (progress) => {
+          signal?.throwIfAborted();
           // SAFETY: The paired worker delivers one entry's updates in order, then its summary.
           const update = progress as {
             kind: "session-entries";
@@ -253,6 +267,7 @@ export async function streamSessionEntriesInWorker(
                 : { reset: true, ...(update.resetMessages ? { resetMessages: true } : {}) },
             );
           }
+          signal?.throwIfAborted();
           return { input: undefined, timeoutMs: 60_000 };
         },
       },

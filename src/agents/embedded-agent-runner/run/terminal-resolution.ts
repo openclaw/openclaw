@@ -1,11 +1,14 @@
 import { randomBytes } from "node:crypto";
-import { REASONING_DISABLED_ERROR_CODE } from "@openclaw/llm-core/diagnostics";
+import {
+  isProviderRefusalAssistantError,
+  REASONING_DISABLED_ERROR_CODE,
+} from "@openclaw/llm-core/diagnostics";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import {
+  copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
   retainSilentFinalPayloads,
-  setReplyPayloadMetadata,
 } from "../../../auto-reply/reply-payload.js";
 import { freezeDiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
@@ -14,7 +17,10 @@ import type { AssistantHistoryMessage } from "../../../llm/types.js";
 import { isTerminalAssistantError } from "../../../llm/utils/retry.js";
 import type { ProviderRouteOverridePresence } from "../../../plugin-sdk/provider-model-types.js";
 import { readSourceReplyProgress } from "../../../sessions/session-controller.contracts.js";
-import { INTERNAL_MESSAGE_CHANNEL } from "../../../utils/message-channel-constants.js";
+import {
+  formatProviderRefusalText,
+  withToolSideEffectsNotice,
+} from "../../../shared/assistant-error-format.js";
 import {
   classifyAgentRunTerminalOutcome,
   projectAgentRunAttemptTerminal,
@@ -23,7 +29,10 @@ import {
   endsWithSilentReplyLine,
   sanitizeAgentRunTerminalReply,
 } from "../../agent-run-terminal-reply.js";
-import { withAgentTerminalPayloadSnapshot } from "../../agent-terminal-snapshot.js";
+import {
+  readAgentTerminalPayloadSnapshot,
+  withAgentTerminalPayloadSnapshot,
+} from "../../agent-terminal-snapshot.js";
 import type { AuthProfileFailureReason, AuthProfileStore } from "../../auth-profiles.js";
 import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
 import { renderAgentHarnessPreflightUserMessage } from "../../embedded-agent-helpers/user-facing-text.js";
@@ -41,6 +50,7 @@ import {
   resolveReplyExpectation,
   shouldDeliverMissingReplyNotice,
 } from "../../reply-completion.js";
+import { persistedUserTurnKey } from "../../tool-outcome-instructions.js";
 import { hasPendingSessionToolHandoff } from "../../tools/session-tool-handoff.js";
 import { log } from "../logger.js";
 import type { EmbeddedRunReplayState } from "../replay-state.js";
@@ -58,7 +68,6 @@ import {
 import type { EmbeddedRunContextRecoveryState } from "./context-recovery-state.js";
 import type { EmbeddedRunFailoverRetryController } from "./failover-retry-controller.js";
 import { attachEmbeddedFinalPresentation } from "./final-presentation.js";
-import { resolveFinalAssistantVisibleText } from "./helpers.js";
 import {
   classifyAssistantTurn,
   countSettledTurnDeliveryPayloads,
@@ -75,11 +84,11 @@ import {
   resolveIncompleteTurnPayloadText,
   resolveRunLivenessState,
   shouldRetryMissingAssistantTurn,
-  TRUNCATED_REPLY_NOTICE_TEXT,
 } from "./incomplete-turn-resolution.js";
 import type { SourceReplyRunParams } from "./internal-params.js";
 import { resolveSuccessfulToolNames } from "./run-attempt-result.js";
 import type { createEmbeddedRunSessionPromptState } from "./session-prompt-state.js";
+import { createTruncatedReplyNotice, isTruncatedPartialReply } from "./terminal-notices.js";
 import {
   isEmbeddedRunTerminalAbort,
   isEmbeddedRunTerminalInterrupted,
@@ -229,6 +238,7 @@ export async function resolveEmbeddedRunTerminal(input: {
             attempt,
           }),
           hasTerminalToolPresentation: Boolean(input.readTerminalToolPresentation()),
+          currentUserIdempotencyKey: persistedUserTurnKey(runParams.userTurnTranscriptRecorder),
         })
       : [null, null];
   const emptyResponseRetryCounter = textToolCallAttempt
@@ -443,12 +453,28 @@ async function completeEmbeddedRun(
     classifyGatewayStorageFailure(terminalFailure),
   );
   const terminalAssistant = resolveCurrentAttemptAssistant(input.attempt);
+  const notice = renderAgentHarnessPreflightUserMessage(promptError);
+  const providerRefusalText =
+    !terminalAborted &&
+    !terminalTimedOut &&
+    !notice &&
+    terminalAssistant &&
+    isProviderRefusalAssistantError(terminalAssistant)
+      ? formatProviderRefusalText(terminalAssistant)
+      : undefined;
+  const providerRefusalMessage =
+    providerRefusalText &&
+    (input.replayState.hadPotentialSideEffects ||
+      input.attempt.replayMetadata.hadPotentialSideEffects)
+      ? withToolSideEffectsNotice(providerRefusalText)
+      : providerRefusalText;
   const errorCode = extractErrorCode(terminalFailure) ?? terminalAssistant?.errorCode;
   const providerFailure = (input.payloadsForTerminalPath ?? input.prepared.payloadsWithToolMedia)
     ?.map((p) => (p.isError ? getReplyPayloadMetadata(p)?.providerFailure : undefined))
     .find(Boolean);
   const errorReason =
     storageFailureText ||
+    providerRefusalText ||
     terminalAborted ||
     terminalTimedOut ||
     input.prepared.failureSignal ||
@@ -461,13 +487,13 @@ async function completeEmbeddedRun(
       ? ((isFailoverError(promptError) ? promptError.rateLimitResetAt : undefined) ??
         providerFailure?.rateLimitResetAt)
       : undefined;
-  const notice = renderAgentHarnessPreflightUserMessage(promptError);
   const error =
     input.incompleteTurnText !== undefined || terminalFailed
       ? {
           kind: "incomplete_turn" as const,
           message:
             storageFailureText ??
+            providerRefusalMessage ??
             renderAssistantRequestFailureCopy({ code: errorCode }) ??
             formatErrorMessage(terminalFailure),
           code: errorCode,
@@ -565,11 +591,11 @@ async function completeEmbeddedRun(
     input.runParams.onSuccessfulAuthProfile?.(input.authProfileId);
   }
   const continuationPending = !error && input.continuationPending;
-  const hasPartialAssistantText =
-    input.attempt.assistantTexts.some((text) => text.trim().length > 0) ||
-    resolveFinalAssistantVisibleText(input.attemptAssistant) !== undefined;
-  const isTruncatedPartialReply =
-    stopReason === "length" && !hasAttemptTerminalState(input.attempt) && hasPartialAssistantText;
+  const truncatedPartialReply = isTruncatedPartialReply({
+    stopReason,
+    attempt: input.attempt,
+    attemptAssistant: input.attemptAssistant,
+  });
   const isMissingReplyNotice = isHostMissingReplyNoticeText(input.incompleteTurnText);
   const isReasoningFailureNotice =
     errorCode === REASONING_DISABLED_ERROR_CODE ||
@@ -596,7 +622,7 @@ async function completeEmbeddedRun(
     input.settledTurnFinalizationOutcome === "not-attempted"
       ? input.attempt.agentTerminal
       : undefined;
-  const terminalPayloads = suppressMissingReplyNotice
+  let terminalPayloads = suppressMissingReplyNotice
     ? retainSilentFinalPayloads(input.payloadsForTerminalPath ?? [])
     : incompleteText !== undefined
       ? [
@@ -611,26 +637,28 @@ async function completeEmbeddedRun(
         ? input.payloadsForTerminalPath
         : input.emptyAssistantReplyIsSilent
           ? retainSilentFinalPayloads(input.payloadsForTerminalPath ?? [])
-          : isTruncatedPartialReply && input.payloadsForTerminalPath?.length
-            ? [
-                ...input.payloadsForTerminalPath,
-                setReplyPayloadMetadata(
-                  { text: TRUNCATED_REPLY_NOTICE_TEXT },
-                  {
-                    hostNotice: true,
-                    sourceReplyTranscriptMirror:
-                      (input.runParams.messageChannel ?? input.runParams.messageProvider) ===
-                        INTERNAL_MESSAGE_CHANNEL && input.runParams.sessionKey
-                        ? {
-                            sessionKey: input.runParams.sessionKey,
-                            text: TRUNCATED_REPLY_NOTICE_TEXT,
-                            idempotencyKey: `${input.runParams.runId}:truncated-reply`,
-                          }
-                        : undefined,
-                  },
-                ),
-              ]
+          : truncatedPartialReply && input.payloadsForTerminalPath?.length
+            ? [...input.payloadsForTerminalPath, createTruncatedReplyNotice(input.runParams)]
             : input.payloadsForTerminalPath;
+  if (
+    providerRefusalMessage &&
+    providerRefusalMessage !== providerRefusalText &&
+    error?.message === providerRefusalMessage
+  ) {
+    terminalPayloads = terminalPayloads?.map((payload) => {
+      if (
+        !payload.isError ||
+        payload.text !== providerRefusalText ||
+        getReplyPayloadMetadata(payload)?.terminalProviderError !== true
+      ) {
+        return payload;
+      }
+      return withAgentTerminalPayloadSnapshot(
+        copyReplyPayloadMetadata(payload, { ...payload, text: providerRefusalMessage }),
+        readAgentTerminalPayloadSnapshot(payload),
+      );
+    });
+  }
   const sourceFinal = input.attempt.messagingToolSourceReplyPayloads?.findLast(
     (payload) => payload.sourceReplyFinal === true && payload.text?.trim(),
   );
@@ -696,6 +724,7 @@ async function completeEmbeddedRun(
           ? undefined
           : input.prepared.finalAssistantRawText,
         replayInvalid,
+        ...(input.replayState.hadPotentialSideEffects ? { hadPotentialSideEffects: true } : {}),
         livenessState,
         stopReason,
         completion: {

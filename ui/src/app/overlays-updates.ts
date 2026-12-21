@@ -10,7 +10,10 @@ import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import type { UpdateHoldResult } from "../api/types.ts";
 import { t } from "../i18n/index.ts";
 import { formatUiError } from "../lib/format-error.ts";
-import type { ConnectionBootstrapCoordinator } from "./connection-bootstrap.ts";
+import {
+  pendingReconnectReply,
+  type ConnectionBootstrapCoordinator,
+} from "./connection-bootstrap.ts";
 import type { ApplicationGateway } from "./gateway.ts";
 import { readGatewayOperatorAccess } from "./operator-access.ts";
 import type { ApplicationUpdateOverlaySnapshot } from "./overlays-types.ts";
@@ -41,7 +44,6 @@ import {
 
 export type ApplicationUpdateOverlayHooks = {
   connectionBootstrap?: ConnectionBootstrapCoordinator;
-  getActiveSessionKey?: () => string | undefined;
   drainConfigWrites?: () => Promise<void>;
   onUpdateFailure?: (failure: UpdateFailureTriage, admission: UpdateTriageAdmission) => void;
 };
@@ -238,7 +240,9 @@ export function createApplicationUpdateOverlays(
       updateStatusBanner: {
         ...(source ? { source } : {}),
         tone: "danger",
-        text: t("updates.error", { error: formatUiError(error) }),
+        text: t(source === "read" ? "updates.runStatusReadError" : "updates.error", {
+          error: formatUiError(error),
+        }),
       },
     };
     publish();
@@ -401,7 +405,9 @@ export function createApplicationUpdateOverlays(
     },
   });
   const runConnectionBootstrap = (key: string, task: () => Promise<unknown>) =>
-    hooks.connectionBootstrap?.run(key, task) ?? task();
+    hooks.connectionBootstrap?.run(key, task, {
+      background: Boolean(!runId && activeClient && pendingReconnectReply(activeClient)),
+    }) ?? task();
 
   const synchronizeGateway = (next: ApplicationGateway["snapshot"]) => {
     const nextScope = gatewayCredentialScope(gateway.connection.gatewayUrl);
@@ -573,7 +579,6 @@ export function createApplicationUpdateOverlays(
         return;
       }
       const generation = ++updateRunGeneration;
-      const sessionKey = hooks.getActiveSessionKey?.();
       const attempt: UpdateAdmissionAttempt = {
         history: snapshot.updateRun
           ? { kind: "known", runId: snapshot.updateRun.runId }
@@ -601,7 +606,7 @@ export function createApplicationUpdateOverlays(
         }
         const response = await client.request<UpdateRunResponse>(
           "update.run",
-          sessionKey ? { sessionKey } : {},
+          {},
           {
             onSent: () => {
               attempt.requestSent = true;

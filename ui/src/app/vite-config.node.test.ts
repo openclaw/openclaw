@@ -322,7 +322,15 @@ async function executeLocale(
   );
   for (const match of baseSource.matchAll(/import\("(virtual:[^"]+)"\)/g)) {
     const specifier = match[1]!;
-    const source = await loadLocaleSource(load, `\0${specifier}`);
+    let source = await loadLocaleSource(load, `\0${specifier}`);
+    const shared = /from "(virtual:[^"]+)"/.exec(source)?.[1];
+    if (shared) {
+      const sharedSource = (await loadLocaleSource(load, `\0${shared}`)).replace(
+        JSON.stringify(lazyCatalogPath),
+        JSON.stringify(lazyCatalogUrl),
+      );
+      source = source.replace(JSON.stringify(shared), JSON.stringify(dataModuleUrl(sharedSource)));
+    }
     executableSource = executableSource.replace(
       JSON.stringify(specifier),
       JSON.stringify(dataModuleUrl(source)),
@@ -476,6 +484,7 @@ it("precompresses small chat boot chunks without adding sidecars for optional ch
     throw new Error("Expected one fixture build");
   }
   const files = readdirSync(path.join(outDir, "assets"));
+  const lazy = readFileSync(path.join(outDir, "assets/gzip.list"), "utf8").split("\n");
   for (const [moduleId, compressed] of [
     [chatEntry, true],
     ["/optional.js", false],
@@ -487,6 +496,7 @@ it("precompresses small chat boot chunks without adding sidecars for optional ch
       throw new Error(`Expected fixture chunk for ${moduleId}`);
     }
     expect(Buffer.byteLength(chunk.code)).toBeLessThan(4096);
+    expect(lazy.includes(chunk.fileName)).toBe(compressed);
     for (const suffix of ["br", "gz"]) {
       expect(files.includes(`${path.basename(chunk.fileName)}.${suffix}`)).toBe(compressed);
     }
@@ -709,11 +719,14 @@ it("keeps namespace URLs in one immutable locale generation across rebuilds", as
   expect(changed.every((file) => !first.includes(file))).toBe(true);
 });
 
-it("packs small optional dictionaries without installing their siblings", async () => {
+it("packs similarly sized optional dictionaries without installing their siblings", async () => {
   const source = {
     common: { health: "Ready" },
     chat: { title: "Chat" },
     activity: { title: "Activity ".repeat(500) },
+    usage: { title: "Usage ".repeat(950) },
+    agents: { title: "Agents ".repeat(8000) },
+    channels: { title: "Channels ".repeat(6300) },
     skillGroups: { title: "Groups ".repeat(300) },
     skillStatus: { title: "Status ".repeat(300) },
     nativeLinkMenu: { title: "Links ".repeat(400) },
@@ -739,11 +752,31 @@ it("packs small optional dictionaries without installing their siblings", async 
       if (typeof result !== "string") {
         throw new Error("Expected generated locale source");
       }
-      expect(assets.size).toBe(4);
+      expect(assets.size).toBe(10);
+      const files = [...assets.values()];
+      for (const name of ["chat", "activity", "usage"]) {
+        expect(
+          files.find((file) => file.fileName.startsWith(`assets/locale-keys-${name}-`))?.source,
+        ).toBe(`export default ${JSON.stringify({ [name]: { title: 0 } })};`);
+      }
+      expect(
+        files.find((file) => file.fileName.startsWith("assets/locale-namespace-fr-chat-"))?.source,
+      ).toBe('export default ["Chat"];');
+      const large = files.find((file) => file.source.includes("export const agents ="));
+      expect(large?.source).toContain("export const channels =");
+      const medium = files.find((file) => file.source.includes("export const activity ="));
+      expect(medium?.source).toContain(
+        `export const activity = ${JSON.stringify([source.activity.title])};`,
+      );
+      expect(medium?.source).toContain(
+        `export const usage = ${JSON.stringify([source.usage.title])};`,
+      );
       let executable = result;
       for (const [ref, asset] of assets) {
         if (asset.fileName.includes("-group-")) {
-          expect(Buffer.byteLength(asset.source)).toBeLessThanOrEqual(8 * 1024);
+          expect(Buffer.byteLength(asset.source)).toBeLessThanOrEqual(
+            (asset === large ? 120 : asset === medium ? 32 : 8) * 1024,
+          );
         }
         executable = executable.replaceAll(
           `import.meta.ROLLUP_FILE_URL_${ref}`,
@@ -757,8 +790,82 @@ it("packs small optional dictionaries without installing their siblings", async 
       expect(catalog.skillStatus).toBeUndefined();
       expect(catalog.chat).toBeUndefined();
       expect(catalog.activity).toBeUndefined();
+      await loadNamespace("activity");
+      expect(catalog.activity).toEqual(source.activity);
+      expect(catalog.usage).toBeUndefined();
+      await loadNamespace("agents");
+      expect(catalog.agents).toEqual(source.agents);
+      expect(catalog.channels).toBeUndefined();
       await loadAll();
       expect(catalog).toEqual(source);
+    },
+  );
+});
+
+it("shares chat keys with locales that translate different pages", async () => {
+  const source = {
+    common: { health: "Ready" },
+    chat: { title: "Chat" },
+    mcpApp: { title: "App" },
+  };
+  const memory = (rows: Record<string, [string, string]>) =>
+    Object.entries(rows)
+      .map(([segment_id, [text, translated]]) =>
+        JSON.stringify({
+          cache_key: segment_id,
+          segment_id,
+          text,
+          text_hash: hashControlUiTranslationText(text),
+          translated,
+        }),
+      )
+      .join("\n");
+  const memories: Record<string, string> = {
+    fr: memory({ "chat.title": ["Chat", "Discussion"] }),
+    de: memory({ "mcpApp.title": ["App", "Anwendung"] }),
+  };
+  await withSourceImport(
+    async () => catalogImport(source),
+    async () => {
+      await withMemory("", async () => {
+        await fsMocks.readFileSync.withImplementation(
+          (file) => memories[path.basename(String(file)).slice(0, 2)] ?? "",
+          async () => {
+            const { load } = await localeHooks([], true);
+            const assets = new Map<string, { source: string }>();
+            const emitFile = (asset: { source: string }) => {
+              const ref = `asset${assets.size}`;
+              assets.set(ref, asset);
+              return ref;
+            };
+            const catalogs: TranslationMap[] = [];
+            for (const locale of ["fr", "de"]) {
+              const generated = await load.call(
+                { addWatchFile: vi.fn(), emitFile } as never,
+                `\0virtual:openclaw-control-ui-locale/${locale}`,
+                {} as never,
+              );
+              if (typeof generated !== "string") {
+                throw new Error("Expected locale module loader to return generated source");
+              }
+              let executable = generated;
+              for (const [ref, asset] of assets) {
+                executable = executable.replaceAll(
+                  `import.meta.ROLLUP_FILE_URL_${ref})`,
+                  `${JSON.stringify(dataModuleUrl(asset.source))})`,
+                );
+              }
+              const { catalog, loadAll } = await executeLocale(load, executable, true);
+              await loadAll();
+              catalogs.push(catalog);
+            }
+            expect(catalogs).toEqual([
+              { chat: { title: "Discussion" } },
+              { mcpApp: { title: "Anwendung" } },
+            ]);
+          },
+        );
+      });
     },
   );
 });

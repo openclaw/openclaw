@@ -25,11 +25,12 @@ import {
 import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
 import {
   isProgressCardRefreshInputProvenance,
-  progressCardRefreshRunProjection,
+  internalTurnRunProjection,
 } from "../../sessions/input-provenance.js";
 import {
   beginSessionEffect,
   captureSessionTarget,
+  hasSessionControllerQueuedWork,
   readSessionControllerAdmissionError,
 } from "../../sessions/session-controller.lifecycle.js";
 import {
@@ -37,6 +38,7 @@ import {
   isRpcSourceRegistered,
 } from "../../sessions/session-controller.rpc-sources.js";
 import { captureSessionControllerInterruptBefore } from "../../sessions/session-controller.stop-runtime.js";
+import { beginAgentJob } from "../agent-turn/agent-job.js";
 import { createChatAbortSignalReason, registerChatAbortController } from "../chat-abort.js";
 import { captureIosCompletion } from "../notification-run-facts.js";
 import type { DedupeEntry } from "../server-shared.js";
@@ -53,6 +55,7 @@ import {
   prepareChatSendAcpRefresh,
 } from "./chat-send-admission-context.js";
 import {
+  CHAT_SESSION_BUSY,
   createChatSessionRoutingAssertion,
   respondChatSendAdmissionError,
   respondChatSessionRoutingChanged,
@@ -167,14 +170,33 @@ export async function admitChatSend(
     if (!uploadAdmission.ok) {
       return undefined;
     }
+    const retrying = p.retryAbortedAttempt
+      ? context.chatRunState.runs.get(clientRunId)?.abortMarker?.unadmitted
+      : undefined;
+    if (p.retryAbortedAttempt && retrying?.attemptId !== p.retryAbortedAttempt) {
+      respondChatSendAdmissionError(new Error(CHAT_SESSION_BUSY), respond);
+      return undefined;
+    }
     reservation.reserve();
-    return { retryComparison, uploadAdmission };
+    if (retrying && context.dedupe.get(`chat:${clientRunId}`) === retrying.response) {
+      context.dedupe.delete(`chat:${clientRunId}`);
+    }
+    return { retryComparison, uploadAdmission, retrying };
   }).catch(clearReservationAndThrow);
   if (!reserved) {
     return { ok: false as const };
   }
+  if (
+    p.requireIdle &&
+    hasSessionControllerQueuedWork(storePath, [sessionKey, backingSessionId], agentId)
+  ) {
+    reservation.clear();
+    respondChatSendAdmissionError(new Error(CHAT_SESSION_BUSY), respond);
+    return { ok: false as const };
+  }
   let retryComparison = reserved.retryComparison;
   const uploadAdmission = reserved.uploadAdmission;
+  const { retrying } = reserved;
   const preparedGoalEntry =
     request.goalStart && !entry && !requestedSessionId
       ? await prepareChatSendSessionEntry({
@@ -236,7 +258,8 @@ export async function admitChatSend(
       : undefined;
   const placementService = context.workerSessionPlacementService;
   const isPendingReservationCurrent = () => {
-    if (context.chatRunState.hasAbortMarker(clientRunId)) {
+    const marker = context.chatRunState.runs.get(clientRunId)?.abortMarker;
+    if (marker && (!retrying || marker.unadmitted !== retrying)) {
       return false;
     }
     const currentReservation = reservation.read();
@@ -416,13 +439,22 @@ export async function admitChatSend(
           acpMeta,
         );
         const idleForInput =
-          (localInput || params.sessionCreate === true) &&
+          (localInput || params.sessionCreate === true || p.requireIdle === true) &&
           replyTargets.expectedActiveReplyOperation === undefined &&
           resolveProjectedAgentRunProgressState({
             agentId,
             sessionId: admittedSessionId,
             sessionKeys: [sessionKey],
           }) === undefined;
+        if (p.requireIdle && !idleForInput) {
+          throw new Error(CHAT_SESSION_BUSY);
+        }
+        if (
+          retrying &&
+          (!retrying.view.matches(latestEntry) || !comparison || comparison.submitted)
+        ) {
+          throw new Error(CHAT_SESSION_BUSY);
+        }
         localInputAdmission = localInput && idleForInput;
         commitInitialInput = params.sessionCreate === true && idleForInput;
         if (initialSessionEntry && !localInputAdmission) {
@@ -522,6 +554,19 @@ export async function admitChatSend(
     retainedRequestConflict = await consumeChatSendCurrent(params, () =>
       resolveChatSendRequestConflict(params, retryComparison, pendingAttemptId),
     );
+    if (retrying && !retainedRequestConflict) {
+      if (
+        !admittedRunAbort.registered ||
+        context.chatRunState.runs.get(clientRunId)?.abortMarker?.unadmitted !== retrying ||
+        context.dedupe.has(`chat:${clientRunId}`) ||
+        !isPendingReservationCurrent()
+      ) {
+        throw new Error(CHAT_SESSION_BUSY);
+      }
+      admittedRunAbort.controller.signal.throwIfAborted();
+      context.chatRunState.deleteAbortMarker(clientRunId);
+      beginAgentJob(clientRunId);
+    }
     if (
       runInterruptCapture &&
       !retainedRequestConflict &&
@@ -532,8 +577,7 @@ export async function admitChatSend(
       interruptedActiveRun = preparedInterrupt.interrupt();
     }
   } catch (err) {
-    const pendingReservationAtFailure = reservation.read();
-    reservation.clear();
+    const pendingReservationAtFailure = reservation.clear();
     admittedRunAbort.cleanup();
     gatewayWorkAdmission?.release();
     releaseCapturedOperator();
@@ -674,7 +718,7 @@ export async function admitChatSend(
     sessionKey,
     sessionId: admittedSessionId,
     lifecycleGeneration,
-    ...progressCardRefreshRunProjection(request.systemInputProvenance),
+    ...internalTurnRunProjection(request.systemInputProvenance),
   });
 
   return {

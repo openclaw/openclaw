@@ -68,9 +68,10 @@ import {
 } from "./model-fallback-observation.js";
 import { prepareModelFallbackRateLimit } from "./model-fallback-rate-limit.js";
 import type { RunWithModelFallbackParams } from "./model-fallback-runner.types.js";
-import { takeStickyRateLimitFallback } from "./model-fallback-sticky.js";
+import { takeStickySessionFallback } from "./model-fallback-sticky.js";
 import { TranscriptContinuationUnsupportedError } from "./model-fallback-transcript-continuation.js";
 import {
+  isProviderRefusalFallbackAttempt,
   MODEL_FALLBACK_SKIPPED_CODE,
   type FallbackAttempt,
   type ModelFallbackCandidate,
@@ -142,7 +143,7 @@ async function runWithModelFallbackInternal<T>(
   if (operatorModelPolicy && candidates.length === 0) {
     assertOperatorModelAllowed(operatorAuthority, undefined);
   }
-  const stickyFallback = takeStickyRateLimitFallback(params, candidates);
+  const stickyFallback = takeStickySessionFallback(params, candidates);
   candidates = stickyFallback?.candidates ?? candidates;
   await params.prepareCandidateChain?.(candidates);
   const userLockedAuthProfileId = params.userLockedAuthProfileId?.trim() || undefined;
@@ -277,12 +278,26 @@ async function runWithModelFallbackInternal<T>(
       decision: ModelFallbackDecisionParams["decision"],
       extra: Partial<ModelFallbackDecisionParams> = {},
     ) => observeDecision({ decision, ...candObs, ...extra });
+    let candidateAuthProfileReason: FallbackAttempt["authProfileReason"];
     const pushSkippedAttempt = (
       reason: FailoverReason,
       details: Omit<FallbackAttempt, "provider" | "model" | "reason" | "code">,
-    ) => attempts.push({ ...candidateRef, ...details, reason, code: MODEL_FALLBACK_SKIPPED_CODE });
+    ) =>
+      attempts.push({
+        ...candidateRef,
+        ...details,
+        ...(candidateAuthProfileReason ? { authProfileReason: candidateAuthProfileReason } : {}),
+        reason,
+        code: MODEL_FALLBACK_SKIPPED_CODE,
+      });
     const recordFailure = async (error: unknown, next: ModelFallbackCandidate | undefined) => {
-      await observeFailedCandidate({ attempts, ...candObs, error, nextCandidate: next });
+      await observeFailedCandidate({
+        attempts,
+        ...candObs,
+        error,
+        nextCandidate: next,
+        authProfileReason: candidateAuthProfileReason,
+      });
       await params.onError?.({ ...candidateRef, error, ...attemptContext });
     };
 
@@ -306,13 +321,21 @@ async function runWithModelFallbackInternal<T>(
         !candidate.configuredFallbackProfileId &&
         !params.resolveConfiguredAuthProfileId?.(candidate.provider, candidate.model) &&
         resolveProviderEntryApiKeyProfileReference(authSelection).kind === "literal";
-      let profileIds = usesExplicitApiKey
-        ? []
-        : authRuntime.resolveAuthProfileOrder({
+      const profileOrder = usesExplicitApiKey
+        ? undefined
+        : authRuntime.resolveAuthProfileOrderWithMetadata({
             ...authSelection,
             forModel: candidate.model,
             includePendingOAuthRefresh: true,
           });
+      let profileIds = profileOrder?.profileIds ?? [];
+      candidateAuthProfileReason =
+        profileOrder?.unavailableReason &&
+        !eligiblePin &&
+        !candidateHarnessAuth.skipsProviderAuthCooldown &&
+        !authRuntime.hasRuntimeAvailableProviderAuth(authSelection)
+          ? profileOrder.unavailableReason
+          : undefined;
       if (eligiblePin) {
         profileIds = [...new Set([eligiblePin, ...profileIds])];
       }
@@ -445,6 +468,7 @@ async function runWithModelFallbackInternal<T>(
         captureHarnessPreflight: true,
         options: {
           ...runOptions,
+          ...(attempts.length ? { previousAttempts: attempts.slice() } : {}),
           ...(candidate.configuredFallbackProfileId
             ? { configuredFallbackProfileId: candidate.configuredFallbackProfileId }
             : {}),
@@ -455,6 +479,9 @@ async function runWithModelFallbackInternal<T>(
             stage: isPrimary ? "initial" : "fallback",
             selectionChanged,
             fallbackReason: isPrimary ? undefined : attempts.at(-1)?.reason,
+            ...(!isPrimary && isProviderRefusalFallbackAttempt(attempts.at(-1) ?? {})
+              ? { fallbackAfterRefusal: true as const }
+              : {}),
           },
         },
         deferSessionSuspension: hasRemainingCandidate,
@@ -536,6 +563,7 @@ async function runWithModelFallbackInternal<T>(
     }
     const failoverContext = { ...candidateRef, ...runAttribution };
     if (err instanceof TranscriptContinuationUnsupportedError) {
+      err.cause ??= lastError;
       transcriptRejection ??= { ...candidateRef, error: err };
       pushSkippedAttempt("route_unavailable", { error: err.message });
       await observeCandidateDecision("skip_candidate", {

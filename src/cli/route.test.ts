@@ -128,6 +128,18 @@ describe("tryRouteCli", () => {
       { deep: false, all: false, usage: false, timeoutMs: undefined },
     ],
     [
+      "sessions --all-agents --json --status-only --limit=all",
+      {
+        json: true,
+        statusOnly: true,
+        allAgents: true,
+        agent: undefined,
+        store: undefined,
+        active: undefined,
+        limit: "all",
+      },
+    ],
+    [
       "sessions --agent=default --limit=25",
       {
         json: false,

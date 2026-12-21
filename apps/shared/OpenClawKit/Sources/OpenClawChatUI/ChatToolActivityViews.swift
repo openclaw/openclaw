@@ -41,6 +41,8 @@ struct ChatToolActivityItem: Identifiable, Equatable {
     var isLive = false
     /// A result shown at its own position in a split envelope, apart from its call's row.
     var isResultFragment = false
+    var isCatalogTruncated = false
+    var liveReviews: [ChatToolReview] = []
 
     var isVisible: Bool {
         self.activity?.isVisible ?? !self.activityPrepared
@@ -106,7 +108,8 @@ extension ChatToolActivityItem {
             recordedExitCode: result?["exitCode"]?.intValue,
             outcomeDetails: result?["details"],
             outcomeText: output,
-            isLive: true)
+            isLive: true,
+            liveReviews: call.approvalReviews)
     }
 }
 
@@ -244,6 +247,12 @@ extension ChatToolActivityItem {
     func trailingStatus(attempts: Int) -> String? {
         if attempts > 1 { return String(format: String(localized: "%lld failed"), Int64(attempts)) }
         #if os(iOS)
+        if self.isError, let code = self.exitCode, code != 0 {
+            return String(format: String(localized: "Exit %lld"), Int64(code))
+        }
+        if self.receiptDetails?.dictionaryValue?["status"]?.stringValue == "timeout" {
+            return String(localized: "Timed out")
+        }
         if self.sessionLaunch?.phase == .failed || self
             .namesChatInTitle && (self.displayState == .finished || self.isPending)
         {
@@ -411,6 +420,11 @@ extension ChatToolActivityItem {
             childKey: childKey)
     }
 
+    /// The permission a paired device refused the call for (web chat-tool-cards.solid.tsx:202-203).
+    var permissionRequest: NodePermissionRequest? {
+        ChatToolActivity.permissionRequest(in: self.receiptDetails)
+    }
+
     /// A paired, accepted receipt proves the turn intentionally handed off (web chat-sessions-yield.ts:29-79).
     var isConfirmedHandoff: Bool {
         let name = self.callName
@@ -421,6 +435,11 @@ extension ChatToolActivityItem {
         guard receipt["status"]?.stringValue == "started", receipt["async"]?.boolValue == true else { return false }
         return name == "github_publish" ? receipt["yielded"]?.boolValue == true :
             receipt["taskId"]?.stringValue?.isEmpty == false
+    }
+
+    /// A confirmed `sessions_yield`: the run handed its work off and waits to be picked up again.
+    var isConfirmedSessionsYield: Bool {
+        self.call.name == "sessions_yield" && self.isConfirmedHandoff
     }
 
     /// Yield context is never a tool detail: a running or result-less call and a confirmed receipt
@@ -458,6 +477,12 @@ extension OpenClawChatMessage {
         return ChatToolActivity.recordedItems(message: self).contains(where: \.isConfirmedHandoff)
     }
 
+    /// The row carries a confirmed `sessions_yield` receipt (web chat-sessions-yield.ts isConfirmedYield).
+    var hasConfirmedSessionsYield: Bool {
+        guard self.recordedToolNames.contains("sessions_yield") else { return false }
+        return ChatToolActivity.recordedItems(message: self).contains(where: \.isConfirmedSessionsYield)
+    }
+
     /// Whether this row has a tool row to show: hidden yield context alone leaves nothing.
     var hasDisplayableToolActivity: Bool {
         let names = self.recordedToolNames
@@ -473,6 +498,39 @@ extension OpenClawChatMessage {
     var recordsSessionLaunch: Bool {
         self.recordedToolNames.contains("sessions_spawn") &&
             ChatToolActivity.items(message: self).contains { $0.isVisible && $0.sessionLaunch != nil }
+    }
+
+    #if os(iOS)
+    /// A refusal for a missing device permission stands on its own like a launch: what to grant, and where,
+    /// never folds into completed work or an activity group (web isStandaloneActivity).
+    var recordsPermissionRequest: Bool {
+        let carries = { (details: AnyCodable?) in ChatToolActivity.permissionRequest(in: details) != nil }
+        if carries(self.details) || self.content.contains(where: { carries($0.details) }) { return true }
+        // A call split from its result by narration reads the refusal from the envelope's results.
+        guard self.presentationRecordedToolResults.contains(where: { carries($0.details) }) else { return false }
+        return ChatToolActivity.items(message: self).contains { $0.permissionRequest != nil }
+    }
+
+    /// An automatic approval review stays beside its command: the outcome belongs to that call, not to a log.
+    var recordsApprovalReview: Bool {
+        if self.presentationHasLiveReview { return true }
+        let carries = { (details: AnyCodable?) in !ChatToolReview.read(details).isEmpty }
+        if self.isToolResult { return carries(self.details) }
+        if self.content.contains(where: { $0.isToolResult && carries($0.details) }) { return true }
+        // A call split from its result by narration reads the review from the envelope's results.
+        let calls = Set(self.content.filter(\.isToolCall).compactMap(\.id))
+        return self.presentationRecordedToolResults.contains { result in
+            result.id.map(calls.contains) == true && carries(result.details)
+        }
+    }
+    #endif
+
+    var standsAlone: Bool {
+        #if os(iOS)
+        self.recordsSessionLaunch || self.recordsPermissionRequest || self.recordsApprovalReview
+        #else
+        self.recordsSessionLaunch
+        #endif
     }
 
     /// One lowercased display name per tool block, or the result row's tool. A result
@@ -494,6 +552,22 @@ extension OpenClawChatMessage {
 }
 
 enum ChatToolActivity {
+    /// web packages/gateway-protocol/src/node-permissions.ts readNodePermissionRequest
+    static func permissionRequest(in details: AnyCodable?) -> NodePermissionRequest? {
+        func filled(_ value: String) -> Bool {
+            !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        guard let value = details?.dictionaryValue?["permissionMissing"],
+              !(value.dictionaryValue?["nodeName"]?.value is NSNull),
+              let data = try? JSONEncoder().encode(value),
+              let request = try? JSONDecoder().decode(NodePermissionRequest.self, from: data),
+              filled(request.nodeId), filled(request.command), request.nodeName.map(filled) != false,
+              !request.capabilities.isEmpty, request.capabilities.allSatisfy(filled),
+              Set(request.capabilities).count == request.capabilities.count
+        else { return nil }
+        return request
+    }
+
     /// Tool search dispatchers carry another tool's call; they are never the work itself
     /// (src/agents/tool-display-call.ts isToolCallDispatcherName).
     static func isDispatcher(_ name: String?) -> Bool {
@@ -506,7 +580,13 @@ enum ChatToolActivity {
         message: OpenClawChatMessage,
         liveTools: [OpenClawChatPendingToolCall] = []) -> [ChatToolActivityItem]
     {
-        self.recordedItems(message: message, liveTools: liveTools).filter { !$0.isYieldContext }
+        var items = self.recordedItems(message: message, liveTools: liveTools).filter { !$0.isYieldContext }
+        if message.isCatalogTruncated {
+            for index in items.indices where items[index].resultText != nil || items[index].outcomeText != nil {
+                items[index].isCatalogTruncated = true
+            }
+        }
+        return items
     }
 
     /// A yield receipt's details when they carry its status, else the leading JSON object of its
@@ -630,7 +710,8 @@ enum ChatToolActivity {
                 // Receipts whose result sits in another part of a split message.
                 outcomeDetails: result == nil ? outcome?.details ?? live?.outcomeDetails : nil,
                 outcomeText: result == nil ? outcome?.text ?? live?.outcomeText : nil,
-                isLive: live != nil)
+                isLive: live != nil,
+                liveReviews: live?.liveReviews ?? [])
         }
 
         items.append(contentsOf: remainingResults.map { index, result in
@@ -774,7 +855,12 @@ struct ChatToolActivityRowContent: View {
     }
 
     private var accessibilityValue: String {
+        #if os(iOS)
+        let edit = self.displayedDiffStat.map { "+\($0.added) −\($0.removed)" }
+        return [self.statusText, self.detailLine, edit].compactMap(\.self).joined(separator: ", ")
+        #else
         [self.statusText, self.detailLine].compactMap(\.self).joined(separator: ", ")
+        #endif
     }
 
     private var expandedLineCount: Int {
@@ -831,13 +917,20 @@ struct ChatToolActivityRowContent: View {
         Button {
             self.openToolSheet?(self.isRepeated ? self.attempts : [self.item])
         } label: {
-            self.collapsedRow.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+            Group {
+                if let status = self.item.reviewStatus {
+                    ChatToolReviewLabel(item: self.item, status: status, attempts: self.attempts.count)
+                } else {
+                    self.collapsedRow
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(self.title)
+                        .accessibilityValue(self.accessibilityValue)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityElement(children: .ignore)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityLabel(self.title)
-        .accessibilityValue(self.accessibilityValue)
         .accessibilityIdentifier("chat-tool-activity-\(self.item.id)")
         #else
         VStack(alignment: .leading, spacing: 4) {
@@ -994,13 +1087,14 @@ struct ChatToolActivityRowContent: View {
     }
 
     private var collapsedRow: some View {
-        HStack(alignment: self.collapsedAlignment, spacing: 7) {
+        HStack(alignment: self.collapsedAlignment, spacing: Self.collapsedSpacing) {
             #if os(iOS)
             ChatToolRowLabel(asset: ChatToolIcon.asset(
                 for: self.display.name, icon: self.display.icon, args: self.displayCall.args))
             {
                 Text(verbatim: self.title)
-                    .lineLimit(self.item.namesChatInTitle ? 1 : nil)
+                    .font(OpenClawChatTypography.callout)
+                    .lineLimit(self.dynamicTypeSize.isAccessibilitySize ? 3 : 1)
                     .truncationMode(.tail)
             }
             self.toolDetail
@@ -1040,11 +1134,13 @@ struct ChatToolActivityRowContent: View {
                 ChatDiffStatChips(stat: stat)
             }
 
+            #if !os(iOS)
             Spacer(minLength: 0)
+            #endif
 
             // Preserve the native collapsed cues when a local title replaces the Gateway warning;
             // a failure always says how it ended (web chat-tool-outcome-summary.solid.tsx:19-25).
-            if self.isDesktopLayout || self.item.displayState == .unavailable || self.item.isError,
+            if self.showsCollapsedOutcome,
                let statusText = self.statusText
             {
                 HStack(alignment: .firstTextBaseline, spacing: 3) {
@@ -1052,13 +1148,33 @@ struct ChatToolActivityRowContent: View {
                     if self.item.isError { self.failureMark }
                     #endif
                     Text(verbatim: statusText)
-                        .font(OpenClawChatTypography.caption)
+                        #if os(iOS)
+                            .font(OpenClawChatTypography.footnote)
+                        #else
+                            .font(OpenClawChatTypography.caption)
+                        #endif
                         .foregroundStyle(self.item.isError ? self.failureTint : .secondary)
                 }
                 .fixedSize()
             }
         }
         .padding(.vertical, 3)
+    }
+
+    #if os(iOS)
+    private static let collapsedSpacing: CGFloat = 8
+    private static let detailMonoSize: CGFloat = 14
+    #else
+    private static let collapsedSpacing: CGFloat = 7
+    private static let detailMonoSize: CGFloat = 12
+    #endif
+
+    private var showsCollapsedOutcome: Bool {
+        #if os(iOS)
+        [.failed, .unavailable, .skipped, .blocked].contains(self.item.displayState)
+        #else
+        self.isDesktopLayout || self.item.displayState == .unavailable || self.item.isError
+        #endif
     }
 
     private var collapsedAlignment: VerticalAlignment {
@@ -1082,7 +1198,7 @@ struct ChatToolActivityRowContent: View {
     private var toolDetail: some View {
         if let detailLine = self.detailLine {
             Text(detailLine)
-                .font(OpenClawChatTypography.mono(size: 12, relativeTo: .footnote))
+                .font(OpenClawChatTypography.mono(size: Self.detailMonoSize, relativeTo: .footnote))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -1239,16 +1355,27 @@ struct ChatToolActivityList: View {
                 if run.count > 1 {
                     #if os(iOS)
                     let items = run.map { shown[$0] }
-                    self.groupButton(items, asset: "bot", title: String(ChatSessionLaunch.title(
-                        items.compactMap(\.sessionLaunch), linksChildren: false).characters))
+                    self.groupButton(items)
                     #else
                     ChatSessionLaunchGroupRow(launches: run.compactMap { shown[$0].sessionLaunch })
                     #endif
                 } else {
+                    #if os(iOS)
+                    let item = shown[run[0]]
+                    // A failed call is the refusal itself; an action that landed keeps its receipt above it.
+                    if item.permissionRequest == nil || !item.isError {
+                        ChatToolActivityRow(item: item, attempts: self.repeats.attempts[item.id] ?? [])
+                            .equatable()
+                    }
+                    if let request = item.permissionRequest {
+                        ChatPermissionNotice(request: request)
+                    }
+                    #else
                     ChatToolActivityRow(
                         item: shown[run[0]],
                         attempts: self.repeats.attempts[shown[run[0]].id] ?? [])
                         .equatable()
+                    #endif
                 }
             }
             #if os(iOS)
@@ -1256,7 +1383,7 @@ struct ChatToolActivityList: View {
             if quiet.count == 1, let item = quiet.first {
                 ChatToolActivityRow(item: item).equatable()
             } else if !quiet.isEmpty {
-                self.groupButton(quiet, asset: "wrench", title: ChatCompletedWorkSummary.headline(quiet))
+                self.groupButton(quiet)
             }
             #else
             let quiet = self.items.indices.filter { !self.items[$0].isVisible }
@@ -1278,11 +1405,14 @@ struct ChatToolActivityList: View {
     }
 
     #if os(iOS)
-    private func groupButton(_ items: [ChatToolActivityItem], asset: String, title: String) -> some View {
+    private func groupButton(_ items: [ChatToolActivityItem]) -> some View {
         Button { self.openToolSheet?(items) } label: {
-            ChatToolRowLabel(asset: asset, disclosure: .zero) { Text(verbatim: title) }
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
+            ChatToolRowLabel(symbol: "rectangle.stack", disclosure: .zero) {
+                Text(verbatim: ChatCompletedWorkSummary.headline(items))
+                    .font(OpenClawChatTypography.callout)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("chat-tool-group")

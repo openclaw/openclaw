@@ -104,7 +104,7 @@ jobs:
         timeout-minutes: 3
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24.22.1"
+          node-version: "24.24.0"
           package-manager-cache: false
 
       - name: Resolve current pull requests
@@ -144,6 +144,7 @@ jobs:
       contents: read
       pull-requests: write
       actions: read
+      checks: read
       issues: write
       statuses: write
     runs-on: ubuntu-24.04
@@ -172,6 +173,7 @@ jobs:
             /scripts/github/security-review.mjs
             /scripts/github/security-sensitive-guard.mjs
             /scripts/lib/bounded-response.mjs
+            /scripts/lib/pnpm-lockfile-documents.mjs
             /scripts/lib/release-version.mjs
             /.github/security-review-policy.yml
             /.github/actions/setup-security-review/action.yml
@@ -200,6 +202,7 @@ jobs:
             /scripts/github/security-review.mjs
             /scripts/github/security-sensitive-guard.mjs
             /scripts/lib/bounded-response.mjs
+            /scripts/lib/pnpm-lockfile-documents.mjs
             /scripts/lib/release-version.mjs
             /.github/security-review-policy.yml
             /.github/actions/setup-security-review/action.yml
@@ -289,6 +292,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           GH_APP_TOKEN: ${{ steps.membership-token.outputs.token || steps.membership-token-fallback.outputs.token }}
           OPENCLAW_SECURITY_REVIEW_MODE: enforce
+          OPENCLAW_SECURITY_REVIEW_CI_OBSERVATIONS: ${{ steps.detect.outcome != 'skipped' && (steps.detect.outputs.ci_observations || 'unavailable') || '' }}
         run: |
           if [ "${{ steps.detect.outputs.completed }}" = "true" ]; then
             echo "Security review completed during preparation."

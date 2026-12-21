@@ -23,13 +23,14 @@ import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createKeyedListMotion } from "../../lib/reactive/keyed-list-motion.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { createTimeout } from "../../lib/reactive/timers.ts";
+import { isSessionWorking } from "../../lib/session-run-state.ts";
 import { SessionsSearch } from "../sessions/sessions-search.tsx";
 import {
   PeriodMenu,
   PersonProfileHeader,
   PersonUsageBlock,
   PersonProfileSkeleton,
-  usePendingProfile,
+  useActivityProfileViewer,
 } from "./person-profile.tsx";
 import { PeopleControl } from "./session-activity-people.tsx";
 import { SessionLinkView } from "./session-activity-row.tsx";
@@ -42,8 +43,9 @@ import {
 
 registerEnglishCatalog(registerActivityEnglish);
 
-export type SessionActivityViewProps = {
-  expandedAutomationDays: ReadonlySet<string>;
+const ACTIVITY_SEARCH_DEBOUNCE_MS = 200;
+
+type SessionActivityViewProps = {
   filters: SessionActivityFilters;
   searchInputValue: string;
   presenceViewers: readonly PresenceViewer[];
@@ -62,7 +64,6 @@ export type SessionActivityViewProps = {
   onRunningRetry?: () => void;
   error?: string;
   onRetry: () => void;
-  onAutomationDayToggle: (dayKey: string) => void;
   onFiltersChange: (filters: SessionActivityFilters) => void;
   onSummaryRetry?: (row: GatewaySessionRow) => void;
 };
@@ -74,17 +75,8 @@ function DaySessions(props: {
   viewing?: ReadonlySet<string>;
   reading?: boolean;
 }) {
-  const automation = createMemo(() =>
-    props.view.filters.query || props.view.filters.personId
-      ? []
-      : props.day.sessions.filter((row) => row.hasAutomation === true),
-  );
-  const grouped = () => automation().length >= 2;
-  const regular = createMemo(() =>
-    grouped() ? props.day.sessions.filter((row) => row.hasAutomation !== true) : props.day.sessions,
-  );
   const motion = createKeyedListMotion({
-    ids: () => regular().map(activityRowIdentity),
+    ids: () => props.day.sessions.map(activityRowIdentity),
     scope: () => props.scope,
     // Animated rows and section heights suppress the browser's scroll anchoring for the reader.
     active: () => !props.reading,
@@ -93,7 +85,7 @@ function DaySessions(props: {
   return (
     <div class="activity-feed__sessions" ref={motion.shell}>
       <div ref={motion.content}>
-        <For each={regular()} keyed={activityRowIdentity}>
+        <For each={props.day.sessions} keyed={activityRowIdentity}>
           {(row) => (
             <SessionLinkView
               row={row()}
@@ -104,40 +96,6 @@ function DaySessions(props: {
             />
           )}
         </For>
-        {grouped() ? (
-          <>
-            <button
-              type="button"
-              class="activity-feed__session activity-feed__automation-group"
-              data-activity-automation-group={props.day.key}
-              aria-expanded={
-                props.view.expandedAutomationDays.has(props.day.key) ? "true" : "false"
-              }
-              onClick={() => props.view.onAutomationDayToggle(props.day.key)}
-            >
-              <span class="activity-feed__automation-group-icon" aria-hidden="true">
-                <Icon name="clock" />
-              </span>
-              <span>
-                {t("activityFeed.automationGroup", { count: String(automation().length) })}
-              </span>
-              <span class="activity-feed__automation-group-chevron" aria-hidden="true">
-                <Icon name="chevronRight" />
-              </span>
-            </button>
-            {props.view.expandedAutomationDays.has(props.day.key) ? (
-              <For each={automation()} keyed={activityRowIdentity}>
-                {(row) => (
-                  <SessionLinkView
-                    row={row()}
-                    onSummaryRetry={props.view.onSummaryRetry}
-                    presentationRevision={props.view.presentationRevision}
-                  />
-                )}
-              </For>
-            ) : undefined}
-          </>
-        ) : undefined}
       </div>
     </div>
   );
@@ -189,8 +147,8 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
   // What is running comes first, then everything else, without day headings.
   const groups = createMemo(() => {
     const current = projection();
-    const running = current.sessions.filter((row) => row.hasActiveRun === true);
-    const recent = current.sessions.filter((row) => row.hasActiveRun !== true);
+    const running = current.sessions.filter(isSessionWorking);
+    const recent = current.sessions.filter((row) => !isSessionWorking(row));
     return [
       { key: "running", sessions: running },
       { key: "recent", sessions: recent },
@@ -202,7 +160,6 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
   const [readingScope, setReadingScope] = createSignal<string>();
   let main!: HTMLDivElement;
   let page: Element | null;
-  let readingOffset = 0;
   const scrollOffset = () => Math.max(main.scrollTop, page?.scrollTop ?? 0);
   const settle = createTimeout(() => {
     if (scrollOffset() <= 1) {
@@ -212,8 +169,7 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
   onSettled(() => {
     page = main.closest("main.content");
     const scroll = () => {
-      readingOffset = scrollOffset();
-      if (readingOffset > 1) {
+      if (scrollOffset() > 1) {
         settle.cancel();
         setReadingScope(scope());
       } else {
@@ -248,8 +204,8 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
     return {
       scope: query,
       days: [
-        { key: "running", sessions: held.filter((row) => row.hasActiveRun === true) },
-        { key: "recent", sessions: held.filter((row) => row.hasActiveRun !== true) },
+        { key: "running", sessions: held.filter(isSessionWorking) },
+        { key: "recent", sessions: held.filter((row) => !isSessionWorking(row)) },
       ].filter((day) => day.sessions.length > 0),
     };
   });
@@ -259,14 +215,16 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
       ? [{ key: "running", sessions: [] }, ...list().days]
       : list().days,
   );
-  const shownCount = createMemo(() =>
-    list().days.reduce(
-      (count, day) =>
-        count +
-        day.sessions.filter((row) => !props.runningExtras?.has(activityRowIdentity(row))).length,
-      0,
-    ),
-  );
+  const shownCount = createMemo(() => {
+    const extras = props.runningExtras;
+    let count = 0;
+    for (const { sessions } of list().days) {
+      count += extras?.size
+        ? sessions.filter((row) => !extras.has(activityRowIdentity(row))).length
+        : sessions.length;
+    }
+    return count;
+  });
   const onlineById = createMemo(
     () =>
       new Map(
@@ -301,8 +259,26 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
       return online ? Object.assign({}, person, online, { count: person.count }) : person;
     }),
   );
+  let pendingSearch: { query: string; scope: string } | undefined;
+  const searchTimer = createTimeout(() => {
+    if (pendingSearch?.scope === scope()) {
+      changeFilters({});
+    }
+    pendingSearch = undefined;
+  }, ACTIVITY_SEARCH_DEBOUNCE_MS);
   function changeFilters(changes: Partial<SessionActivityFilters>) {
-    props.onFiltersChange({ ...props.filters, query: props.searchInputValue, ...changes });
+    const query = pendingSearch?.scope === scope() ? pendingSearch.query : props.searchInputValue;
+    pendingSearch = undefined;
+    searchTimer.cancel();
+    props.onFiltersChange({ ...props.filters, query, ...changes });
+  }
+  function changeSearch(query: string) {
+    if (!query) {
+      changeFilters({ query });
+      return;
+    }
+    pendingSearch = { query, scope: scope() };
+    searchTimer.schedule();
   }
   function selectTime(time: SessionActivityFilters["time"]) {
     changeFilters({ time });
@@ -323,8 +299,11 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
   }
   const viewing = createMemo(() => new Set(identity()?.watchedSessions ?? []));
   const pendingProfile = () => !props.result && !props.error && profileReference();
-  const preview = usePendingProfile(() => (props.result ? null : profileReference()), onlineById);
-  const shownPerson = () => identity() ?? preview();
+  const profileViewer = useActivityProfileViewer(
+    () => (props.result ? (identity()?.id ?? null) : profileReference()),
+    onlineById,
+  );
+  const shownPerson = () => (identity()?.name ? identity() : (profileViewer() ?? identity()));
   const profileHue = createMemo(() => {
     const id = shownPerson()?.id;
     return id ? resolveIdentityHue({ id }) : undefined;
@@ -334,7 +313,7 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
       class="activity-feed__search"
       label={label()}
       value={props.searchInputValue}
-      onInput={(query) => changeFilters({ query })}
+      onInput={changeSearch}
     />
   );
   const feedbackRegion = () => (
@@ -354,7 +333,7 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
       ? renderActivityLoading(
           Boolean(props.filters.personId),
           busy,
-          props.filters.personId ? readingOffset : 0,
+          props.filters.personId ? scrollOffset() : 0,
         )
       : undefined;
   const loadingRegion = () => (

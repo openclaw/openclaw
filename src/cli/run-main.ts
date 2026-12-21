@@ -17,6 +17,7 @@ import {
   type GatewayServiceInstallationContext,
 } from "../infra/gateway-service-installation-context.js";
 import type { ProxyHandle } from "../infra/net/proxy/proxy-lifecycle.js";
+import { holdPackageReleaseLeaseForModule } from "../infra/package-release-lease.js";
 import type { PluginCliLoadSession } from "../plugins/cli-registry-loader.js";
 import { getPluginCache } from "../plugins/plugin-cache.js";
 import { reportLauncherUsageError } from "../update/launcher-usage-error.js";
@@ -588,6 +589,7 @@ export async function runCli(
   } = {},
 ) {
   delete process.env.OPENCLAW_RELEASE_LAUNCHER_FORWARDED;
+  holdPackageReleaseLeaseForModule(import.meta.url);
   const runtimeRecoveryEnv = options.runtimeRecoveryEnv ?? { ...process.env };
   const originalArgv = normalizeWindowsArgv(argv);
   const originalInvocation = resolveCliArgvInvocation(originalArgv);
@@ -605,7 +607,7 @@ export async function runCli(
           try {
             const invokeCommand = () =>
               withGatewayServiceInstallation(serviceInstallation, () =>
-                withSnapshotReuseForMaintenance(originalInvocation.primary, () =>
+                withCliStateReadScope(originalInvocation.primary, () =>
                   runCliWithPreparedOutputMode(originalArgv, {
                     ...options,
                     runtimeRecoveryEnv,
@@ -656,10 +658,14 @@ export async function runCli(
   return withCliFailureContext(() => withCliCaptureDeferral(originalArgv, invoke));
 }
 
-async function withSnapshotReuseForMaintenance<T>(
+async function withCliStateReadScope<T>(
   primary: string | null | undefined,
   run: () => Promise<T>,
 ): Promise<T> {
+  if (primary === "status") {
+    const { withLiveStateReads } = await import("../state/artifact-preserving-state-reads.js");
+    return withLiveStateReads(run);
+  }
   if (primary !== "doctor" && primary !== "update") {
     return run();
   }

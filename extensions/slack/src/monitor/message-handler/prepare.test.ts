@@ -73,6 +73,19 @@ vi.mock("openclaw/plugin-sdk/conversation-runtime", async (importOriginal) => {
   return { ...actual, upsertChannelPairingRequest: upsertChannelPairingRequestMock };
 });
 
+const readStoreAllowFromMock = vi.hoisted(() => vi.fn());
+vi.mock("openclaw/plugin-sdk/channel-ingress-runtime", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("openclaw/plugin-sdk/channel-ingress-runtime")>();
+  readStoreAllowFromMock.mockImplementation(actual.readChannelIngressStoreAllowFromForDmPolicy);
+  return {
+    ...actual,
+    readChannelIngressStoreAllowFromForDmPolicy: (
+      ...args: Parameters<typeof actual.readChannelIngressStoreAllowFromForDmPolicy>
+    ) => readStoreAllowFromMock(...args),
+  };
+});
+
 vi.mock("openclaw/plugin-sdk/media-understanding-runtime", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("openclaw/plugin-sdk/media-understanding-runtime")>();
@@ -377,6 +390,21 @@ describe("slack prepareSlackMessage inbound contract", () => {
     } finally {
       installationState.release();
     }
+  });
+
+  it("keeps the main DM route pinned to the configured owner when a paired user writes", async () => {
+    const ctx = createDefaultSlackCtx();
+    ctx.allowFrom = ["U1OWNER"];
+    ctx.dmPolicy = "pairing";
+    readStoreAllowFromMock.mockResolvedValueOnce(["U2PAIRED"]);
+
+    const prepared = await prepareInbound(ctx, { channel: "D2", user: "U2PAIRED", text: "hi" });
+
+    assert(prepared, "pairing-approved sender is admitted");
+    expect(prepared.turn.record.updateLastRoute).toMatchObject({
+      sessionKey: prepared.route.mainSessionKey,
+      mainDmOwnerPin: { ownerRecipient: "u1owner", senderRecipient: "u2paired" },
+    });
   });
 
   it("applies workspace-qualified channel users during message ingress", async () => {
@@ -1659,6 +1687,26 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         expect(prepared.ctxPayload.ThreadLabel).toContain("Slack thread");
         expect(prepared.sessionDisplayName).toBe("Renamed in Slack");
         expect(replies).toHaveBeenCalledTimes(1);
+        const read = prepared.readQueuedThreadStarter;
+        assert(read);
+        const signal = new AbortController().signal;
+        replies.mockResolvedValue({ messages: [starter] });
+        expect.soft(await read(signal)).toBeUndefined();
+        expect
+          .soft(replies, "unchanged opener should reuse the cached read")
+          .toHaveBeenCalledTimes(1);
+        const { invalidateSlackThreadStarter } = await import("../thread.js");
+        invalidateSlackThreadStarter({
+          channelId: "C123",
+          threadTs,
+          workspaceScope: { accountId: ctx.accountId, teamId: ctx.teamId },
+        });
+        replies.mockClear().mockResolvedValue({ messages: [{ ...starter, text: "corrected" }] });
+        const [first, second] = await Promise.all([read(signal), read(signal)]);
+        expect(first?.body).toBe("corrected");
+        expect(second?.label).toContain("corrected");
+        expect((await read(signal))?.body).toBe("corrected");
+        expect(replies, "one lookup per edited thread").toHaveBeenCalledTimes(1);
       }
     },
   );
@@ -1982,6 +2030,18 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     return slackCtx;
   }
 
+  it("keeps authored audio captions separate from generated file labels without preflight", async () => {
+    const caption = "bill Keep **this** caption";
+    mediaFetchMock.mockImplementation(async () => audioResponse());
+    const { storePath } = storeFixture.makeTmpStorePath();
+    const slackCtx = createAudioMentionSlackCtx({ storePath });
+    const prepared = await prepareAudioMessage(slackCtx, { text: caption });
+    assert(prepared);
+    expect(transcribeFirstAudioMock).not.toHaveBeenCalled();
+    expect(prepared.ctxPayload.RawBody).toBe(caption);
+    expect(prepared.ctxPayload.BodyForAgent).toContain("voice.mp4");
+  });
+
   it("combines audio and caption mentions when selecting group participants", async () => {
     const caption = "@Writer check the summary";
     mediaFetchMock.mockImplementation(async () => audioResponse());
@@ -2010,6 +2070,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     expect(prepared.ctxPayload).toMatchObject({
       WasMentioned: true,
       Transcript: "@Analyst please review",
+      RawBody: caption,
       CommandBody: caption,
     });
     expect(transcribeFirstAudioMock).toHaveBeenCalledTimes(1);

@@ -113,10 +113,10 @@ function targets(approvalId: string) {
   return listWebPushApprovalDeliveryTargets({ approvalId, stateDir: tmpDir });
 }
 
-async function writeLegacy(name: string, contents = "{}") {
+async function writeLegacy(name: string) {
   const legacyPath = path.join(tmpDir, "push", name);
   await fs.mkdir(path.dirname(legacyPath), { recursive: true });
-  await fs.writeFile(legacyPath, contents, "utf8");
+  await fs.writeFile(legacyPath, "{}", "utf8");
   return legacyPath;
 }
 

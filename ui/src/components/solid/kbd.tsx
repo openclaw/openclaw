@@ -8,7 +8,7 @@ import {
 import { keyboardHintsVisible } from "../../lib/reactive/keyboard-hints.ts";
 import { hasKeyboardIcon, KeyboardIcon } from "./icon.tsx";
 
-export type KbdOptions = {
+type KbdOptions = {
   class?: string;
   inline?: boolean;
   slot?: string;

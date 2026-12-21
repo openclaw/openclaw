@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { createNestedToolActivity } from "../../../src/sessions/nested-tool-activity.js";
 import { createInitializationContext } from "../pages/chat/chat-application-context.test-support.ts";
 import { attachHistoryActivity } from "../pages/chat/chat-history-snapshot.ts";
@@ -9,9 +9,8 @@ import {
 import { settleToolBridges } from "../pages/chat/components/chat-tool-render.test-support.ts";
 import { threadFixture } from "../pages/chat/components/chat-transcript-fixture.test-support.tsx";
 import {
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
   threadProps,
+  useTranscriptDom,
 } from "../pages/chat/components/chat-transcript.test-support.ts";
 import { reconcileChatRunFromSessionRow } from "../pages/chat/run-lifecycle.ts";
 import { render } from "../pages/chat/test-helpers/chat-transcript-native.tsx";
@@ -19,8 +18,7 @@ import { prepareChatHistoryFixture } from "../test-helpers/chat-activity-fixture
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
 import { createViewRuntime, recordReplacement } from "./control-ui-view.test-support.ts";
 
-beforeEach(installTranscriptDomMocks);
-afterEach(resetTranscriptTestDom);
+useTranscriptDom();
 
 const runId = "connection-run";
 const sessionKey = "agent:main:main";

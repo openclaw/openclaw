@@ -37,6 +37,11 @@ export async function settleAgentFallbackCycle(params: {
   const fallbackExhausted = fallbackResult.outcome === "exhausted";
   const terminalMetadata = fallbackResult.terminal.metadata;
   const terminalOutcome = fallbackResult.terminal.outcome;
+  const { goalTokens, goalUsageUnavailable } = fallbackResult;
+  const goalUsage = {
+    ...(goalTokens !== undefined ? { goalTokens } : {}),
+    ...(goalUsageUnavailable ? { goalUsageUnavailable } : {}),
+  };
   const settledLifecycleTerminal =
     cycle.state.pendingLifecycleTerminal?.provider === fallbackProvider &&
     cycle.state.pendingLifecycleTerminal.model === fallbackModel
@@ -54,7 +59,9 @@ export async function settleAgentFallbackCycle(params: {
     provider: attempt.provider,
     model: attempt.model,
     error: attempt.error,
+    errorIsProviderDiagnostic: attempt.errorIsProviderDiagnostic,
     reason: attempt.reason ?? "unknown",
+    authProfileReason: attempt.authProfileReason,
     status: attempt.status,
     code: attempt.code || undefined,
   }));
@@ -72,11 +79,11 @@ export async function settleAgentFallbackCycle(params: {
   const deferredTerminal = resolveDeferredLifecycleTerminal(
     runResult,
     deferredLifecycleError,
+    terminalOutcome.status === "timeout" ? terminalOutcome.error : userFacingErrorPayload,
     terminalMetadata,
   );
   const terminalErrorMessage =
     deferredTerminal.error ??
-    (terminalOutcome.status === "timeout" ? terminalOutcome.error : userFacingErrorPayload) ??
     hostMissingReplyError ??
     (embeddedError ? "Agent run failed" : undefined);
   const emitSettledLifecycleError = (error: Error, extraData?: Record<string, unknown>) => {
@@ -111,6 +118,7 @@ export async function settleAgentFallbackCycle(params: {
     turn.replyOperation?.fail("run_failed", embeddedError);
     return {
       kind: "final",
+      ...goalUsage,
       payload: markAgentRunFailureReplyPayload({ text: userFacingErrorPayload }),
       postCompactionModelFailure: cycle.state.postCompactionModelAttempted || undefined,
     };
@@ -134,6 +142,7 @@ export async function settleAgentFallbackCycle(params: {
         : PROVIDER_CONVERSATION_STATE_ERROR_USER_MESSAGE;
     return {
       kind: "final",
+      ...goalUsage,
       payload: markAgentRunFailureReplyPayload({ text }),
       postCompactionModelFailure: cycle.state.postCompactionModelAttempted || undefined,
     };
@@ -209,6 +218,7 @@ export async function settleAgentFallbackCycle(params: {
   }
   return {
     kind: "completed",
+    ...goalUsage,
     runResult,
     fallbackProvider,
     fallbackModel,

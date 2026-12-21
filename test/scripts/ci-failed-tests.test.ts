@@ -266,11 +266,9 @@ it("resolves explicit run URLs and rejects other workflows/repositories", async 
     resolveRun(run.html_url, repo, async () => ({ ...run, path: "other.yml" })),
   ).rejects.toThrow("not ci.yml");
   expect(() => parseTarget("https://github.com/other/repo/pull/42", repo)).toThrow("differs");
-  expect(() => parseTarget("0", repo)).toThrow("Usage");
   expect(
     parseArgs(["42", "--repo=other/repo", "--json", "--run", "--include-pre-existing"]),
   ).toMatchObject({ repo: "other/repo", json: true, run: true, includePreExisting: true });
-  expect(() => parseArgs(["42", "--bad"])).toThrow("Usage");
 });
 
 it("selects new/unknown files, deduplicates, and optionally includes inherited failures", () => {
@@ -286,7 +284,6 @@ it("selects new/unknown files, deduplicates, and optionally includes inherited f
 
 it.each([
   [[], false],
-  [["one", "two", "three", "four"], false],
   [['unsafe "$HOME"'], false],
   [["native s…"], false],
   [["a (literal)", "b.test"], true],

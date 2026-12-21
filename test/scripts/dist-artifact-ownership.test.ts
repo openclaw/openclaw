@@ -130,7 +130,6 @@ function installCompiler(root: string, afterEmit = "", native = resolveInstalled
 }
 
 function installBuildCheckpoint(root: string, checkpoint: string) {
-  // Both build launch paths must reach the fixture's same completion barrier.
   writeModule(root, "node_modules/tsdown/dist/run.mjs", checkpoint, [requireImport]);
   write(root, "pnpm.cjs", 'import("./node_modules/tsdown/dist/run.mjs");\n');
 }
@@ -200,8 +199,6 @@ async function runWithProcesses(
         }
       }
       await Promise.allSettled(completions);
-      // Crash cases deliberately orphan a compiler; its barrier closes before
-      // process exit. Join that process too before deleting the fixture.
       const orphans = await Promise.allSettled(
         [...checkpointPids].map((pid) => waitForDead(pid, signal, "reject")),
       );
@@ -254,7 +251,6 @@ async function runWithProcesses(
           ...process.env,
           CI: "false",
           OPENCLAW_LINT_TOOL: "oxlint",
-          // Synthetic artifact writers do not inspect the host's installed Gateway.
           OPENCLAW_ALLOW_LIVE_DIST_BUILD: "1",
           ...(resourceOwner
             ? { TMPDIR: resourceOwner.root, TMP: resourceOwner.root, TEMP: resourceOwner.root }
@@ -353,8 +349,6 @@ describe("native check launchers in paths with spaces", () => {
           : "scripts/prepare-extension-package-boundary-artifacts.mts";
         const settled = path.join(root, "child-settled");
         const consumed = path.join(root, "lint-consumed");
-        // Keep the real CLI, artifact handoff and managed process owner. Only the
-        // terminal compiler/preparation workload waits at this completion barrier.
         const workloadPath = executable(
           root,
           workload,
@@ -418,8 +412,6 @@ describe("native check launchers in paths with spaces", () => {
   );
 });
 
-// Native TypeScript emits the declarations. Only
-// process completion is gated; ordering never depends on sleeps or host speed.
 describe.skipIf(process.platform === "win32")("dist artifact ownership", () => {
   it("retires a signaled entry claim only after verified join", async ({ signal }) => {
     await withProcesses(async ({ pause, start, waitEvent }) => {
@@ -710,7 +702,6 @@ describe.skipIf(process.platform === "win32")("dist artifact ownership", () => {
         expectFile(root, "dist/retained-artifact.txt", "previous generation");
         expectFile(directory, "owner.json", owner);
 
-        // Every fixture process has exited; the synthetic failure started no detached compiler.
         fs.rmSync(directory, { recursive: true });
         const recovered = await start(root, nextWriter).done;
         expect(recovered.code, recovered.output).toBe(0);
@@ -723,8 +714,6 @@ describe.skipIf(process.platform === "win32")("dist artifact ownership", () => {
   it.for(["cause", "error", "cyclic aggregate", "bundler errors"])(
     "retains ownership for unjoined work nested in %s",
     async (kind, { signal }) => {
-      // Retention deliberately keeps lock handles open; a joined child owns
-      // their disposal rather than leaking them into the shared Vitest worker.
       await withProcesses(async ({ start }) => {
         const root = createCheckout();
         const probe = write(
@@ -767,8 +756,6 @@ describe.skipIf(process.platform === "win32")("dist artifact ownership", () => {
             : script === "write-unified-entry-dts.ts"
               ? TSDOWN_UNIFIED_DTS_CONFIG_GROUPS
               : undefined;
-        // Declaration writers need their real generator graph; this lifetime still
-        // owns the root so timed-out children are joined before inputs are removed.
         const root = groups
           ? createDeclarationFixture(
               groups,
@@ -958,8 +945,6 @@ describe.skipIf(process.platform === "win32")("dist artifact ownership", () => {
         const declaration = path.join(root, declarationPath);
         expect(fs.readFileSync(declaration, "utf8")).toContain("interface Channel");
 
-        // Advance the contender's wall clock past the observed sixteen-minute build
-        // without spending that time in Vitest; restore it before executing tsdown.
         const contender = write(
           root,
           "contender.mts",
@@ -977,7 +962,6 @@ describe.skipIf(process.platform === "win32")("dist artifact ownership", () => {
         );
         const build = start(root, contender);
         await Promise.race([build.waiting, waitEvent("build-started"), build.done]);
-        // Before the repair the real tsdown cleanup deletes the emitted file here.
         expectFile(root, declarationPath, true);
         writerGate.write("continue");
         expect(await writer.done).toMatchObject({ code: 0 });
@@ -1015,7 +999,6 @@ describe.skipIf(process.platform === "win32")("dist artifact ownership", () => {
     async (nested, { signal }) => {
       await withProcesses(async ({ checkpoint, waitEvent, start, build: blockedBuild }) => {
         const root = createCheckout();
-        // The checkpoint census joins the compiler after deliberately losing its owner.
         const resourceOwner = createVitestResourceOwner(root);
         installCompiler(
           root,
@@ -1109,10 +1092,7 @@ describe.skipIf(process.platform === "win32")("dist artifact ownership", () => {
   }) => {
     await withProcesses(async ({ checkpoint, start, build: blockedBuild }) => {
       const root = createCheckout();
-      // Preparation hashes and loads the fixture's own compiler install.
       installCompiler(root, "", materializeNativeCompiler(root));
-      // Entrypoints resolve this fixture as their checkout. SDK and plugin
-      // sources let the lint consumer distinguish the narrow preparation mode.
       installScripts(
         root,
         [

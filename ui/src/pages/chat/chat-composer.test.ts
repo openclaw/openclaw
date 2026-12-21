@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { t } from "../../i18n/index.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
   createComposerContainer,
@@ -568,11 +569,9 @@ it.each([
     await vi.waitFor(() => expect(query(".agent-chat__dictation-phase--listening")).not.toBeNull());
     const event = (payload: Record<string, unknown>) => {
       for (const [listener] of addEventListener.mock.calls) {
-        listener({
-          type: "event",
-          event: "talk.event",
-          payload: { transcriptionSessionId: "dictation-1", ...payload },
-        });
+        listener(
+          gatewayEventFrame("talk.event", { transcriptionSessionId: "dictation-1", ...payload }),
+        );
       }
     };
     if (partial) {
@@ -588,6 +587,132 @@ it.each([
     expect(query('.agent-chat__composer-status-band[role="alert"]')?.textContent).toBe(
       "Local transcription failed. " + recovery,
     );
+  },
+);
+
+it.each(["ArrowUp", "ArrowDown"])(
+  "restores the selected draft after %s and dictation cancellation",
+  async (key) => {
+    mockMicrophone().mockResolvedValue(audioFixture().stream);
+    vi.stubGlobal("AudioContext", MockDictationAudioContext);
+    const draft = "Before original words after";
+    const {
+      container,
+      textarea,
+      request,
+      addEventListener,
+      props: owner,
+    } = await mountTalk(
+      { transcription: { ready: true } },
+      { draft, onHistoryKeydown: () => false },
+      true,
+    );
+    textarea.setSelectionRange(7, 21);
+    voiceButton(container).click();
+    await vi.waitFor(() =>
+      expect(request).toHaveBeenCalledWith("talk.session.create", expect.anything()),
+    );
+    for (const [listener] of addEventListener.mock.calls) {
+      listener(
+        gatewayEventFrame("talk.event", {
+          transcriptionSessionId: "dictation-1",
+          type: "partial",
+          text: "new words",
+        }),
+      );
+    }
+    await vi.waitFor(() => expect(textarea.value).toBe("Before new words after"));
+    expect(textarea.readOnly).toBe(true);
+    textarea.focus();
+    textarea.setSelectionRange(10, 10);
+    for (const pressed of [key, "Escape"]) {
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: pressed, bubbles: true }));
+    }
+    await vi.waitFor(() => expect(textarea.readOnly).toBe(false));
+    expect(textarea.value).toBe(draft);
+    expect(owner.draft).toBe(draft);
+    expect(owner.onSend).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["starting", "recording", "transcribing"])(
+  "keeps the goal edit when Escape cancels %s dictation",
+  async (phase) => {
+    const processor = vi.spyOn(MockDictationAudioContext.prototype, "createScriptProcessor");
+    mockMicrophone().mockResolvedValue(audioFixture().stream);
+    vi.stubGlobal("AudioContext", MockDictationAudioContext);
+    const draft = "Write a picnic checklist and include sunscreen.";
+    const {
+      container,
+      query,
+      textarea,
+      request,
+      addEventListener,
+      props: owner,
+    } = await mountTalk(
+      { transcription: { ready: true } },
+      {
+        draft,
+        goalDraftMode: {
+          action: "edit",
+          goalId: "picnic",
+          previousDraft: { chatMessage: "" },
+        },
+        onGoalSubmit: vi.fn(async () => true),
+      },
+      true,
+    );
+    voiceButton(container).click();
+    await vi.waitFor(() => expect(processor).toHaveBeenCalledOnce());
+    if (phase !== "starting") {
+      processor.mock.results[0]?.value.onaudioprocess?.({
+        inputBuffer: { getChannelData: () => new Float32Array(4096) },
+      });
+      await vi.waitFor(() =>
+        expect(query(".agent-chat__dictation-phase--listening")).not.toBeNull(),
+      );
+    } else {
+      expect(query(".agent-chat__dictation-status")?.textContent).toContain(
+        t("chat.composer.dictationStarting"),
+      );
+    }
+    if (phase === "transcribing") {
+      button(container, t("chat.composer.dictationStopAndKeep")).click();
+      await vi.waitFor(() =>
+        expect(query(".agent-chat__dictation-status[data-transcribing]")).not.toBeNull(),
+      );
+      await vi.waitFor(() =>
+        expect(request).toHaveBeenCalledWith(
+          "talk.session.close",
+          { sessionId: "dictation-1" },
+          { timeoutMs: null },
+        ),
+      );
+    }
+    textarea.focus();
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    if (phase === "transcribing") {
+      for (const [listener] of addEventListener.mock.calls) {
+        for (const payload of [
+          { type: "transcript", text: "Late discarded words", final: true },
+          { type: "close", reason: "completed" },
+        ]) {
+          listener(
+            gatewayEventFrame("talk.event", { transcriptionSessionId: "dictation-1", ...payload }),
+          );
+        }
+      }
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    await vi.waitFor(() => expect(textarea.readOnly).toBe(false));
+    expect(query(".agent-chat__goal-mode")).not.toBeNull();
+    expect(owner.goalDraftMode?.action).toBe("edit");
+    expect(textarea.value).toBe(draft);
+    expect(owner.draft).toBe(draft);
+    expect(owner.onSend).not.toHaveBeenCalled();
+
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await vi.waitFor(() => expect(query(".agent-chat__goal-mode")).toBeNull());
   },
 );
 
@@ -721,7 +846,7 @@ it("keeps every concurrent gateway question reachable", async () => {
   });
 });
 
-it("keeps fallback status in the composer without a compaction overlay", () => {
+it("keeps active fallback out of the composer and compaction overlay", () => {
   vi.spyOn(Date, "now").mockReturnValue(1_000);
   const { query } = renderComposer({
     fallbackStatus: {
@@ -731,6 +856,5 @@ it("keeps fallback status in the composer without a compaction overlay", () => {
       occurredAt: 900,
     },
   });
-  expect(query(".compaction-indicator--active, .chat-compaction")).toBeNull();
-  expect(query(".compaction-indicator--fallback")).not.toBeNull();
+  expect(query(".compaction-indicator, .chat-compaction")).toBeNull();
 });

@@ -8,6 +8,7 @@ import { performance } from "node:perf_hooks";
 import { after, it } from "node:test";
 import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
 import { isMainThread } from "node:worker_threads";
+import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { loadTranscriptEvents } from "../config/sessions/session-accessor.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
@@ -44,7 +45,10 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { createDurableProcessStore } from "./bash-durable-process-store.js";
-import { stopSessionExecProcesses } from "./bash-process-control.js";
+import {
+  captureExecRequestCancellation,
+  stopSessionExecProcesses,
+} from "./bash-process-control.js";
 import { prepareAdoptedDurableProcessNotification } from "./bash-process-durable-notify.js";
 import {
   disposeDurableProcesses,
@@ -60,6 +64,9 @@ import {
   createProcessSession,
   hasExecYieldWake,
   markBackgrounded,
+  markProcessAwaitedByYield,
+  retireExecYieldWake,
+  settleNotifyOnExit,
   processSessionInstanceId,
   type ProcessSession,
   setExitWakeRecorder,
@@ -73,6 +80,8 @@ import { createExecTool } from "./bash-tools.exec-run.js";
 import { createProcessTool } from "./bash-tools.process.js";
 import { createAgentRunRestartAbortError } from "./run-termination.js";
 import { resolveOwnSpillFile } from "./sessions/tools/private-temp-file.js";
+import { readChildCompletionFindings } from "./subagents/announce/subagent-announce-output.js";
+import { subagentRuns } from "./subagents/registry/subagent-registry-memory.js";
 import { seedSubagentRunForReadTest } from "./subagents/registry/subagent-registry.test-helpers.js";
 
 assert.equal(isMainThread, true, "Durable exec requires the host SQLite writer broker");
@@ -228,6 +237,7 @@ async function launch(
   signal?: AbortSignal,
   title?: string,
   command = "printf worker --credential synthetic-command-secret",
+  task?: { runId: string; childSessionKey: string },
 ) {
   const tool = createExecTool({
     host: "gateway",
@@ -235,9 +245,10 @@ async function launch(
     ask: "off",
     bypassHostApprovalFloors: true,
     agentId: "main",
-    sessionKey,
+    runId: task?.runId,
+    sessionKey: task?.childSessionKey ?? sessionKey,
     sessionId,
-    scopeKey: sessionKey,
+    scopeKey: task?.childSessionKey ?? sessionKey,
     spillOwner: { agentId: "main", sessionId },
     cwd: state.workspaceDir,
     notifyOnExit,
@@ -479,9 +490,30 @@ void it("re-adopts persisted work with scoped list/log/poll/kill and restart adm
     assert.doesNotMatch(JSON.stringify(log), /synthetic-env-secret/);
     const write = await tool.execute("write", { action: "write", sessionId: id, data: "input" });
     assert.match(JSON.stringify(write), /no interactive input/);
-    const adopted = getSession(id)!;
+    let adopted = getSession(id)!;
     assert.equal(adopted.independentService, true);
     assert.equal(hasExitWake(adopted), true);
+    const chat = { agentId: "main", sessionKey };
+    const stop = captureExecRequestCancellation({ ...chat, sessionId });
+    stop.cancel();
+    await stop.settle();
+    assert.equal(hasExecYieldWake(chat), false, "Stop must retire the restored service wake");
+    assert.equal((await store.list())[0]?.notificationSettled, true);
+    assert.equal(getSession(id), adopted);
+    await markProcessAwaitedByYield(adopted, "restored-wait");
+    assert.equal(hasExecYieldWake(chat), true);
+    await Promise.all(retireExecYieldWake("restored-wait", sessionKey, chat.agentId));
+    assert.equal(hasExecYieldWake(chat), false);
+    assert.equal(getSession(id), adopted);
+    await disposeDurableProcesses();
+    resetProcessRegistryForTests();
+    await initializeDurableProcesses();
+    adopted = getSession(id)!;
+    assert.equal(adopted.independentService, true);
+    assert.equal(hasExecYieldWake(chat), false);
+    await markProcessAwaitedByYield(adopted, "new-wait");
+    assert.equal((await store.list())[0]?.notificationSettled, false);
+    assert.equal(hasExecYieldWake(chat), true);
     const running = await runWithSpawnBroker(undefined, () =>
       tool.execute("running", { action: "poll", sessionId: id }),
     );
@@ -539,6 +571,50 @@ void it("keeps child output readable after clearing the finished root", async (t
     assert.deepEqual(await closed, [0, null]);
     assert.equal((await log.stat()).nlink, 1, "clearing the root unlinked its child's stdout");
     assert.match(await fs.readFile(record!.logPath, "utf8"), /written after clear/);
+  });
+});
+
+void it("reports a restored follow-up exit without calling a polled result unread", async () => {
+  await scenario(async (state, managerFile) => {
+    const task = {
+      runId: "followup",
+      childSessionKey: "agent:main:subagent:kept",
+      childSessionIdentity: { sessionId, lifecycleRevision: "revision" },
+      childAgentId: "main",
+      spawnMode: "session" as const,
+    };
+    seedSubagentRunForReadTest(task);
+    try {
+      await initializeDurableProcesses();
+      const { id } = await launch(state, false, undefined, undefined, "printf worker", task);
+      const command = getSession(id)!;
+      const manager: ManagerRecord = JSON.parse(await fs.readFile(managerFile, "utf8"));
+      await fs.writeFile(managerFile, JSON.stringify({ ...manager, state: "exited", exitCode: 7 }));
+      await command.durable!.observe();
+      await waitForExecSession(command);
+      const tool = createProcessTool({
+        agentId: "main",
+        sessionKey: task.childSessionKey,
+        scopeKey: task.childSessionKey,
+      });
+      acknowledgeInternalToolResult(await tool.execute("read", { action: "poll", sessionId: id }));
+      assert.equal(command.terminalPollObserved, true);
+      await disposeDurableProcesses();
+      resetProcessRegistryForTests();
+      seedSubagentRunForReadTest({
+        ...task,
+        endedAt: command.endedAt! + 1,
+        outcome: { status: "ok" },
+        completion: { required: true, resultText: "Done." },
+      });
+      await initializeDurableProcesses();
+      const run = subagentRuns.get(task.runId)!;
+      const { text } = await readChildCompletionFindings([run], () => run);
+      assert.match(text ?? "", /code 7/);
+      assert.doesNotMatch(text ?? "", /never received/);
+    } finally {
+      subagentRuns.clear();
+    }
   });
 });
 
@@ -949,6 +1025,37 @@ void it("wakes a restored hidden worker only when it yielded on the command", as
       await prepareAdoptedDurableProcessNotification(adopted);
       assert.equal(adopted.notifyOnExit, wakes, kind);
       assert.equal(adopted.resumesYieldedRun === true, wakes, kind);
+      if (wakes) {
+        const earlier = createProcessSessionFixture({ id: "earlier", backgrounded: true });
+        Object.assign(earlier, {
+          agentId: "main",
+          sessionKey: childSessionKey,
+          notifyOnExit: true,
+          exited: true,
+        });
+        await markProcessAwaitedByYield(earlier, "earlier-wait");
+        await prepareAdoptedDurableProcessNotification(earlier);
+        assert.equal(earlier.notifyOnExit, true, "an earlier wait still owns its service");
+        assert.equal(earlier.yieldWaiterRunId, "earlier-wait");
+        settleNotifyOnExit(earlier);
+        settleNotifyOnExit(adopted);
+        adopted.resumesYieldedRun = false;
+        adopted.exited = true;
+        await prepareAdoptedDurableProcessNotification(adopted);
+        assert.equal(adopted.resumesYieldedRun, false);
+        assert.equal(adopted.yieldWaiterRunId, undefined);
+        const unarmed = createProcessSessionFixture({ id: "unarmed", backgrounded: true });
+        Object.assign(unarmed, {
+          agentId: "main",
+          sessionKey: childSessionKey,
+          notifyOnExit: true,
+          exited: true,
+        });
+        await prepareAdoptedDurableProcessNotification(unarmed);
+        assert.equal(unarmed.notifyOnExit, true);
+        assert.equal(unarmed.yieldWaiterRunId, `run-${kind}`);
+        settleNotifyOnExit(unarmed);
+      }
     }
   });
 });

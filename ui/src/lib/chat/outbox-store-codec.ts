@@ -8,7 +8,11 @@ import { readChatWorkContext } from "../../../../src/chat/work-context.js";
 import { t } from "../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import { registerChatMessageMetadataEnglish } from "../../i18n/locales/en-chat-message-metadata.ts";
-import { normalizeAgentId } from "../sessions/session-key.ts";
+import {
+  areStoredUiSessionKeysEquivalent,
+  normalizeAgentId,
+  parseAgentSessionKey,
+} from "../sessions/session-key.ts";
 import type { ChatAttachment, ChatReplyTarget, ChatQueueItem, HumanMention } from "./chat-types.ts";
 import { isChatGoalDraftMode, readPreviousInput, type StoredGoalDraft } from "./goal-draft.ts";
 import { readHumanMentions } from "./human-mentions.ts";
@@ -26,6 +30,8 @@ const MAX_RETAINED_QUEUE_ITEMS = MAX_STORED_SESSIONS * MAX_STORED_QUEUE_ITEMS;
 export const INTERRUPTED_SETTINGS_WAIT_ERROR =
   "Couldn’t update session settings. The update was interrupted. Review the settings before trying again.";
 
+export type StoredFailureRetirement = string | { runId: string; inline: true };
+
 export type StoredComposerState = {
   version: 4;
   gatewayOwner: string;
@@ -33,6 +39,7 @@ export type StoredComposerState = {
   recovery: Record<string, StoredComposerRecovery>;
   legacyReceipts?: Partial<Record<"1" | "2" | "3", string>>;
   recoveryBlocked?: true;
+  retiredFailureRuns?: Record<string, StoredFailureRetirement[]>;
 };
 
 export type StoredComposerRecovery = {
@@ -52,6 +59,16 @@ export type StoredComposerSession = StoredGoalDraft & {
   updatedAt: number;
 };
 
+export function sameQueuedDeliveryDestination(left: ChatQueueItem, right: ChatQueueItem): boolean {
+  return (
+    left.agentId === right.agentId &&
+    left.sessionKey === right.sessionKey &&
+    left.routingSessionKey === right.routingSessionKey &&
+    left.sessionId === right.sessionId &&
+    left.retryLifecycleRevision === right.retryLifecycleRevision
+  );
+}
+
 export function sameQueuedDeliveryVersion(left: ChatQueueItem, right: ChatQueueItem): boolean {
   return (
     left.id === right.id &&
@@ -63,13 +80,37 @@ export function sameQueuedDeliveryVersion(left: ChatQueueItem, right: ChatQueueI
     stableStringify(left.appContext) === stableStringify(right.appContext) &&
     JSON.stringify(left.mentions ?? []) === JSON.stringify(right.mentions ?? []) &&
     left.sendRunId === right.sendRunId &&
+    left.retryAbortedAttempt === right.retryAbortedAttempt &&
+    left.supersededFailureRunId === right.supersededFailureRunId &&
+    left.offlineTarget === right.offlineTarget &&
+    (!left.offlineTarget ||
+      (left.sessionId === right.sessionId &&
+        left.expectedLeafEntryId === right.expectedLeafEntryId &&
+        left.queueMode === right.queueMode)) &&
     left.sendAttempts === right.sendAttempts &&
     left.sendState === right.sendState &&
-    left.agentId === right.agentId &&
-    left.sessionKey === right.sessionKey &&
+    sameQueuedDeliveryDestination(left, right) &&
     left.orderKey === right.orderKey &&
     left.widgetPrompt === right.widgetPrompt &&
     left.attachmentPayload?.key === right.attachmentPayload?.key
+  );
+}
+
+export function hasValidQueuedRoutingSessionKey(
+  item: ChatQueueItem,
+  scope: Pick<ChatQueueItem, "sessionKey" | "agentId"> = item,
+): boolean {
+  if (item.routingSessionKey === undefined) {
+    return true;
+  }
+  const agentId = parseAgentSessionKey(item.routingSessionKey)?.agentId;
+  const scopedAgent = scope.agentId ?? parseAgentSessionKey(scope.sessionKey)?.agentId;
+  return (
+    areStoredUiSessionKeysEquivalent(item.routingSessionKey, scope.sessionKey) &&
+    (!item.agentId ||
+      !scopedAgent ||
+      normalizeAgentId(item.agentId) === normalizeAgentId(scopedAgent)) &&
+    (!agentId || !scopedAgent || normalizeAgentId(agentId) === normalizeAgentId(scopedAgent))
   );
 }
 
@@ -85,6 +126,9 @@ function normalizeChatAttachment(entry: unknown): ChatAttachment | null {
   const restored: ChatAttachment = { id, mimeType };
   if (entry.origin === "paste" || entry.origin === "file") {
     restored.origin = entry.origin;
+  }
+  if (entry.recordedAudio === true) {
+    restored.recordedAudio = true;
   }
   const selectionAnnotation = readChatSelectionAnnotation(entry.selectionAnnotation);
   if (selectionAnnotation) {
@@ -104,7 +148,10 @@ function normalizeChatAttachment(entry: unknown): ChatAttachment | null {
   return restored;
 }
 
-export function normalizeStoredQueueItem(entry: unknown): ChatQueueItem | null {
+export function normalizeStoredQueueItem(
+  entry: unknown,
+  scope?: Pick<ChatQueueItem, "sessionKey" | "agentId">,
+): ChatQueueItem | null {
   if (!isRecord(entry)) {
     return null;
   }
@@ -207,13 +254,25 @@ export function normalizeStoredQueueItem(entry: unknown): ChatQueueItem | null {
       }
       item.intent.expectedCompletedGoal = { id: expected.id, updatedAt: expected.updatedAt };
     }
-    if (entry.expectedLeafEntryId === null || typeof entry.expectedLeafEntryId === "string") {
-      item.expectedLeafEntryId = entry.expectedLeafEntryId;
-    }
   }
   const sessionId = normalizeOptionalString(entry.sessionId);
+  if (
+    entry.retryLifecycleRevision === null ||
+    (sessionId && typeof entry.retryLifecycleRevision === "string")
+  ) {
+    item.retryLifecycleRevision = entry.retryLifecycleRevision;
+  }
   if (sessionId) {
     item.sessionId = sessionId;
+    if (entry.offlineTarget === "captured" || entry.offlineTarget === "guarded") {
+      item.offlineTarget = entry.offlineTarget;
+    }
+  }
+  if (
+    (item.intent || item.offlineTarget) &&
+    (entry.expectedLeafEntryId === null || typeof entry.expectedLeafEntryId === "string")
+  ) {
+    item.expectedLeafEntryId = entry.expectedLeafEntryId;
   }
   if (typeof entry.orderKey === "number" && Number.isFinite(entry.orderKey)) {
     item.orderKey = entry.orderKey;
@@ -268,14 +327,28 @@ export function normalizeStoredQueueItem(entry: unknown): ChatQueueItem | null {
     item.sendState = "failed";
     item.sendError = INTERRUPTED_SETTINGS_WAIT_ERROR;
   }
-  for (const key of ["sendError", "sendRunId"] as const) {
+  for (const key of ["sendError", "sendRunId", "supersededFailureRunId"] as const) {
     const fieldValue = normalizeOptionalString(entry[key]);
     if (fieldValue) {
       item[key] = fieldValue;
     }
   }
+  if (entry.waitingForInjection === true) {
+    item.waitingForInjection = true;
+  }
+  const displayTarget = normalizeOptionalString(entry.displayTargetRunId);
+  if (entry.displayTargetRunId === null || displayTarget) {
+    item.displayTargetRunId = displayTarget ?? null;
+  }
   if (typeof entry.sendAttempts === "number" && Number.isFinite(entry.sendAttempts)) {
     item.sendAttempts = entry.sendAttempts;
+  }
+  if (
+    item.sendState === "failed" &&
+    typeof entry.sendSubmittedAtMs === "number" &&
+    Number.isFinite(entry.sendSubmittedAtMs)
+  ) {
+    item.sendSubmittedAtMs = entry.sendSubmittedAtMs;
   }
   for (const key of ["localCommandArgs", "localCommandName", "sessionKey"] as const) {
     const fieldValue = normalizeOptionalString(entry[key]);
@@ -283,14 +356,31 @@ export function normalizeStoredQueueItem(entry: unknown): ChatQueueItem | null {
       item[key] = fieldValue;
     }
   }
+  if (entry.routingSessionKey !== undefined) {
+    // A malformed recorded target stays distinguishable from a legacy missing target.
+    item.routingSessionKey = normalizeOptionalString(entry.routingSessionKey) ?? "";
+  }
   const agentId = normalizeOptionalString(entry.agentId);
   if (agentId) {
     item.agentId = normalizeAgentId(agentId);
   }
+  const attempted =
+    item.sendRunId && ((item.sendAttempts ?? 0) > 0 || entry.sendRequestStartedAtMs !== undefined);
   if (
-    item.sendRunId &&
-    ((item.sendAttempts ?? 0) > 0 || entry.sendRequestStartedAtMs !== undefined) &&
+    attempted &&
+    item.offlineTarget === "guarded" &&
+    (entry.sendState === "held" || entry.sendState === "sending")
+  ) {
+    const stopped = normalizeOptionalString(entry.retryAbortedAttempt);
+    if (stopped) {
+      item.retryAbortedAttempt = stopped;
+      item.sendState = "held";
+    }
+  }
+  if (
+    attempted &&
     item.sendState !== "failed" &&
+    !(entry.sendState === "waiting-idle" && item.retryLifecycleRevision === null) &&
     !item.sessionId &&
     !item.localCommandName &&
     !item.intent
@@ -309,10 +399,25 @@ export function normalizeStoredQueueItem(entry: unknown): ChatQueueItem | null {
     item.sendState = item.sendState === "held" ? "held" : "failed";
     item.sendError = t("chat.messages.attachedContext.restoreFailed");
   }
+  if (
+    attempted &&
+    item.offlineTarget === "guarded" &&
+    entry.sendState !== "failed" &&
+    item.sendState === "failed"
+  ) {
+    item.sendState = "held";
+  }
+  if (!hasValidQueuedRoutingSessionKey(item, scope)) {
+    item.sendState = "held";
+    item.sendError = t("chat.queue.destinationMismatch");
+  }
   return item;
 }
 
-export function normalizeStoredSession(entry: unknown): StoredComposerSession | null {
+export function normalizeStoredSession(
+  entry: unknown,
+  scope?: Pick<ChatQueueItem, "sessionKey" | "agentId">,
+): StoredComposerSession | null {
   if (!isRecord(entry)) {
     return null;
   }
@@ -332,7 +437,7 @@ export function normalizeStoredSession(entry: unknown): StoredComposerSession | 
   }
   const normalizedQueue = Array.isArray(entry.queue)
     ? entry.queue
-        .map(normalizeStoredQueueItem)
+        .map((item) => normalizeStoredQueueItem(item, scope))
         .filter((item): item is ChatQueueItem => item !== null)
     : undefined;
   const removedQueueItemIds = Array.isArray(entry.removedQueueItemIds)

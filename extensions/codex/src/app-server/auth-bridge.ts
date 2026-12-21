@@ -89,16 +89,16 @@ export async function bridgeCodexAppServerStartOptions(
     authProfileId?: string | null;
     preparedAuth?: CodexAppServerPreparedAuth;
     authRequirement?: CodexAppServerAuthRequirement;
+    privateWorkspace?: boolean;
   },
 ): Promise<CodexAppServerStartOptions> {
   if (params.startOptions.transport !== "stdio") {
     return params.startOptions;
   }
-  const scopeStartOptions = () =>
-    withCodexHomeEnvironment(
-      withManagedCodexThreadUnloading(withEphemeralCodexAuthStore(params)),
-      params.agentDir,
-    );
+  const scopeStartOptions = () => {
+    const start = withManagedCodexThreadUnloading(withEphemeralCodexAuthStore(params));
+    return params.privateWorkspace ? start : withCodexHomeEnvironment(start, params.agentDir);
+  };
 
   if (params.preparedAuth || params.authRequirement === "native-command") {
     const scopedStartOptions = await scopeStartOptions();

@@ -14,16 +14,12 @@ The registration call itself, and the two optional capabilities a registered har
 
 **Import:** `openclaw/plugin-sdk/agent-harness`
 
-For an ephemeral `/btw` answer, a native `runSideQuestion` hook can call
-`params.prepareIsolatedSideQuestion()`. The host supplies the sanitized conversation,
-current images, system prompt, exact model credential, deadline, and a live authority
-check for a fresh tool-free completion. Serialize the context, then call the returned
-`prepareRequest` inside the completion deadline before sending it. This preserves
-the host's final request policy. Send only its returned text and images, keeping
-image order when converting them to native attachments. If the result has
-`kind: "handled"`, return its `result`: the
-host's session-fork owner has already answered the question. Do not persist either
-result in the parent conversation or reuse the preparer after the hook returns.
+For an ephemeral `/btw` answer, a native `runSideQuestion` hook can fork its own
+thread. A harness without a native fork can call
+`params.prepareIsolatedSideQuestion()`: the host runs the question as an OpenClaw
+fork of the session and returns `kind: "handled"` with the answer. Return its
+`result`. Do not persist it in the parent conversation or reuse the preparer after
+the hook returns.
 
 ```typescript
 import type { AgentHarnessV2 } from "openclaw/plugin-sdk/agent-harness";
@@ -213,10 +209,10 @@ Plugin callers request isolated execution through
 the harness callback is the provider-side enforcement SPI, not a second caller
 API.
 
-The legacy `runIsolatedCompletion(params)` host-auth-only capability is
-deprecated and remains available for external plugins through 2026-10-12.
-Implement V2 for harness-owned or native authentication; OpenClaw never invents
-a host credential when only the legacy capability is present.
+The deprecated `runIsolatedCompletion(params)` accepts only host authentication.
+Migrate to `runIsolatedCompletionV2` and read `params.authorization` to
+distinguish host and harness ownership. OpenClaw never invents a host credential
+when only the legacy capability is present.
 
 Native agent servers often have ambient built-in tools even when OpenClaw sends
 an empty tool list. Disable and attest those native capabilities for the fresh
