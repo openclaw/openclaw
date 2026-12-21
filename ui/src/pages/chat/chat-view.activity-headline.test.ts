@@ -6,7 +6,7 @@ import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createComposerContainer } from "./chat-composer.test-support.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { applyChatPendingInputs } from "./chat-pending-inputs.ts";
-import { nativeMessage } from "./chat-thread-fixtures.test-support.ts";
+import { nativeMessage, queued } from "./chat-thread-fixtures.test-support.ts";
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
 import { createTestTranscript, disposeChatView, renderChatInto } from "./chat-view.test-helpers.ts";
 import {
@@ -162,72 +162,106 @@ it.each(["end", "session", "run", "connection"] as const)(
   },
 );
 
-it("keeps the completed command label mounted when a pending correction is received", async () => {
-  const target = "correction";
-  const correction = nativeMessage("user", "Focus on search.", 3, {
-    id: "pending:correction",
-    idempotencyKey: `${target}:user`,
-  });
-  const call = {
-    type: "toolCall",
-    id: "check",
-    name: "exec",
-    arguments: { command: "node check.cjs" },
-  };
-  const completed = {
-    role: "assistant",
-    timestamp: 2,
-    runId,
-    content: [call],
-    activity: [
-      {
-        itemId: call.id,
-        toolCallId: call.id,
-        name: call.name,
-        kind: "tool",
-        title: "Run command",
-        phase: "end",
-        status: "completed",
-      },
-    ],
-    __openclaw: { id: "command", runId, seq: 2 },
-  };
-  const historyState = makeChatHost({ currentSessionId: "steer-session" });
-  applyChatPendingInputs(historyState, {
-    total: 1,
-    items: [
-      {
-        id: target,
-        runId: target,
-        state: "queued",
-        acceptedAt: 3,
-        message: correction,
-        steerNow: { status: "blocked", tools: ["exec"] },
-      },
-    ],
-  });
-  draw([user, completed], { historyState });
-  const headline = () => container.querySelector(".chat-activity-group__label--live");
-  await waitForSolid(() => expect(headline()?.textContent).toContain("node check.cjs"));
-  const before = headline();
-  expect(container.querySelector('.chat-bubble[aria-busy="true"]')?.textContent).toContain(
-    "Focus on search.",
-  );
-  const received = nativeMessage("user", "Focus on search.", 3, {
-    id: "received",
-    seq: 3,
-    idempotencyKey: `${target}:user`,
-  });
-  draw([user, completed, received]);
-  await waitForSolid(() =>
-    expect(container.querySelector('[data-entry-id="received"]')).not.toBeNull(),
-  );
-  expect(headline()).toBe(before);
-  expect(container.querySelector('[data-entry-id="received"]')?.hasAttribute("aria-busy")).toBe(
-    false,
-  );
-  const saved = { ...received, __openclaw: { ...received["__openclaw"], steerTargetRunId: runId } };
-  draw([user, completed, saved]);
-  expect(headline()).toBe(before);
-  expect(headline()?.textContent).toContain("node check.cjs");
-});
+it.each(["server", "session"])(
+  "keeps the command mounted across a %s correction receipt before target metadata",
+  async (source) => {
+    const target = "correction";
+    const correction = nativeMessage("user", "Focus on search.", 3, {
+      id: "pending:correction",
+      idempotencyKey: `${target}:user`,
+    });
+    const call = {
+      type: "toolCall",
+      id: "check",
+      name: "exec",
+      arguments: { command: "node check.cjs" },
+    };
+    const completed = {
+      role: "assistant",
+      timestamp: 2,
+      runId,
+      content: [call],
+      activity: [
+        {
+          itemId: call.id,
+          toolCallId: call.id,
+          name: call.name,
+          kind: "tool",
+          title: "Run command",
+          phase: "end",
+          status: "completed",
+        },
+      ],
+      __openclaw: { id: "command", runId, seq: 2 },
+    };
+    const historyState = makeChatHost({ currentSessionId: "steer-session" });
+    applyChatPendingInputs(historyState, {
+      total: 1,
+      items: [
+        {
+          id: target,
+          runId: target,
+          state: "queued",
+          acceptedAt: 3,
+          message: correction,
+          steerNow: { status: "blocked", tools: ["exec"] },
+        },
+      ],
+    });
+    if (source === "session") {
+      const queue = [
+        queued(target, correction.content, 3, "sending", {
+          queueMode: "steer",
+          sendRunId: target,
+          sendAttempts: 1,
+          displayTargetRunId: null,
+          waitingForInjection: true,
+        }),
+      ];
+      draw([user], { runId: null, queue });
+      draw([user, completed], { queue });
+    } else {
+      draw([user, completed], { historyState });
+    }
+    const headline = () => container.querySelector(".chat-activity-group__label--live");
+    await waitForSolid(() => expect(headline()?.textContent).toContain("node check.cjs"));
+    const before = headline();
+    const expectProgressAfterCorrection = () => {
+      const bubble = Array.from(container.querySelectorAll(".chat-group.user .chat-bubble")).find(
+        (element) => element.textContent?.includes(correction.content),
+      );
+      const progress = container.querySelector(".chat-working-indicator");
+      expect(
+        bubble &&
+          progress &&
+          bubble.compareDocumentPosition(progress) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    };
+    expectProgressAfterCorrection();
+    expect(container.querySelector('.chat-bubble[aria-busy="true"]')?.textContent).toContain(
+      "Focus on search.",
+    );
+    const received = nativeMessage("user", "Focus on search.", 3, {
+      id: "received",
+      seq: 3,
+      idempotencyKey: `${target}:user`,
+    });
+    draw([user, completed, received]);
+    await waitForSolid(() =>
+      expect(container.querySelector('[data-entry-id="received"]')).not.toBeNull(),
+    );
+    expectProgressAfterCorrection();
+    expect(headline()).toBe(before);
+    expect(container.querySelector('[data-entry-id="received"]')?.hasAttribute("aria-busy")).toBe(
+      false,
+    );
+    const saved = {
+      ...received,
+      __openclaw: { ...received["__openclaw"], steerTargetRunId: runId },
+    };
+    draw([user, completed, saved]);
+    expectProgressAfterCorrection();
+    expect(headline()).toBe(before);
+    expect(headline()?.textContent).toContain("node check.cjs");
+  },
+);

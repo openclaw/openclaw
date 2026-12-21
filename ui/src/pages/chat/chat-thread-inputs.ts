@@ -199,7 +199,13 @@ export function placeChatInputs(
       ? buildMessageItems([message])[0]!.key
       : `pending-send:${queued.id}`;
     let target = queued.displayTargetRunId;
-    if (target === undefined) {
+    if (!target && queued.waitingForInjection) {
+      target =
+        previousTargets?.get(key) ??
+        (props.runActive && !props.runFinishing && activeRunId !== queued.sendRunId
+          ? activeRunId
+          : undefined);
+    } else if (target === undefined) {
       const canSteer =
         !queued.sendAttempts &&
         (queued.queueMode === "steer" ||
