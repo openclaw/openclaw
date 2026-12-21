@@ -384,9 +384,11 @@ export async function captureOwedRequesterTarget(
 
 // Saved results whose wake queue is full, oldest first. Each queue has one capacity wait.
 // Results resumed together share the batch lane, so the batch can fold them into one wake.
-const parkedForCapacity = new Map<string, Set<() => void>>();
+// A resume settles once its admission attempt has run, not when its wake is delivered.
+type ParkedResume = () => Promise<unknown>;
+const parkedForCapacity = new Map<string, Set<ParkedResume>>();
 
-function awaitWakeQueueRoom(queueKey: string, waiting: Set<() => void>) {
+function awaitWakeQueueRoom(queueKey: string, waiting: Set<ParkedResume>) {
   parkedForCapacity.set(queueKey, waiting);
   // No wait means the queue has room again; retry one after a short delay, never in a loop.
   const room =
@@ -394,12 +396,16 @@ function awaitWakeQueueRoom(queueKey: string, waiting: Set<() => void>) {
     new Promise<number>((resolve) => {
       setTimeout(() => resolve(1), 1_000).unref?.();
     });
-  void room.then((slots) => {
+  void room.then(async (slots) => {
     // Resume only as many as can fit; the rest stay parked without re-reading their rows.
-    for (const resume of [...waiting].slice(0, slots)) {
+    const resumed = [...waiting].slice(0, slots).map((resume) => {
       waiting.delete(resume);
-      resume();
-    }
+      return resume();
+    });
+    // Check again only after the resumed results took their slots, so the next check sees the
+    // queue they filled and later results keep their place. Accepted edge case: another event
+    // that takes the slot during the row read sends that one result to the back.
+    await Promise.allSettled(resumed);
     if (waiting.size > 0) {
       awaitWakeQueueRoom(queueKey, waiting);
     } else {
@@ -408,7 +414,7 @@ function awaitWakeQueueRoom(queueKey: string, waiting: Set<() => void>) {
   });
 }
 
-function retryWhenWakeQueueHasRoom(queueKey: string, retry: () => void): () => boolean {
+function retryWhenWakeQueueHasRoom(queueKey: string, retry: ParkedResume): () => boolean {
   let waiting = parkedForCapacity.get(queueKey);
   if (!waiting) {
     waiting = new Set();
@@ -465,15 +471,18 @@ export function wakeOwedExec(
           () => {
             if (isGatewayRestartDraining()) {
               resolve();
-              return;
+              return Promise.resolve();
             }
-            resolve(
-              readPendingOwed(owed).then(
-                (stored) =>
-                  stored && wakeOwedExec(stored, options, onWake, storedRetries, onCompleted),
-                keepOwed,
-              ),
+            // Wrapped so the admission attempt settles before the wake is delivered.
+            const admitted = readPendingOwed(owed).then(
+              (stored) =>
+                stored && {
+                  delivered: wakeOwedExec(stored, options, onWake, storedRetries, onCompleted),
+                },
+              keepOwed,
             );
+            resolve(admitted.then((attempt) => attempt?.delivered));
+            return admitted;
           },
         );
         onWake?.(() => {
