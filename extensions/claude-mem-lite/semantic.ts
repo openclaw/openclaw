@@ -171,7 +171,7 @@ export function anchorFor(notes: string[], text: string, matched: string[]) {
   }
   return anchor;
 }
-export function pattern(notes: string[], text: string) {
+export function pattern(notes: string[], text: string, expandedScope = false) {
   const freq = new Map<string, number>();
   const words = (s: string) => s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
   for (const note of notes) {
@@ -180,7 +180,7 @@ export function pattern(notes: string[], text: string) {
     }
   }
   const matched = [...new Set(words(text))].filter(
-    (w) => freq.has(w) && freq.get(w)! <= Math.max(4, notes.length * 0.1),
+    (w) => freq.has(w) && freq.get(w)! <= Math.max(4, notes.length * (expandedScope ? 0.2 : 0.1)),
   );
   const vocab = new Set(matched);
   const mask = (s: string) =>

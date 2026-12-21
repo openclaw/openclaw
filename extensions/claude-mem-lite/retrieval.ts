@@ -145,7 +145,7 @@ export function coverage(
   // Frequent connective words should not imply another requested field.
   // Keep the softer cutoff for short ledgers and broad queries.
   const eligible = queryTerms.filter((w) => freq.has(w) && idf(w) > 0.55);
-  const specific = eligible.filter((w) => freq.get(w)! <= notes.length / 10);
+  const specific = eligible.filter((w) => freq.get(w)! <= notes.length / (balanced ? 5 : 10));
   const terms = contextual && notes.length >= 40 && specific.length >= 2 ? specific : eligible;
   // Independent rare terms can pin a single record even when incidental
   // overlap in other records has a high semantic score.

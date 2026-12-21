@@ -82,3 +82,10 @@ it("keeps a single name on paraphrases but preserves paired names and exact matc
   expect(anchorFor(notes, "Falcon and Maple?", ["falcon", "maple"])).toBeUndefined();
   expect(anchorFor(notes, "Falcon height?", ["falcon", "height"])).toBeUndefined();
 });
+it("preserves both sides of a sparse compound name in an incomplete ledger", () => {
+  const notes = Array.from(
+    { length: 40 },
+    (_, i) => "Project" + Math.floor(i / 6) + " skill" + (i % 6),
+  );
+  expect(pattern(notes, "Project1 skill3?", true).matched).toEqual(["project1", "skill3"]);
+});

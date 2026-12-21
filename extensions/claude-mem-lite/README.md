@@ -86,3 +86,7 @@ Select `strategy: "precision"` to test a shorter previous-value window. The prev
 Select `strategy: "balanced"` and `localBge: true` to use local routing with additional predecessor examples. Multi-sentence statements get a separate write decision even if the embedding router suggests a lookup. An isolated SAVE with a final period is accepted. Direct questions remain read-only. Rare term intersections can identify a unique record. A lone capitalized subject without a joint match can restrict paraphrase ranking. Ambiguous names, short histories and missed writes can yield incomplete context. The default remains classic.
 
 Non-owner conversation records are bound to a current session lifecycle revision. Old scopes are not migrated. A reset rotates access and does not delete the previous stored records. Owner-private records persist across sessions within the same agent and project scope. Host support for trusted user turns is required with an explicit audience.
+
+### Capture follow-up
+
+The separate development branch routes every eligible non-question through a speech-act classifier and keeps less-rare terms for compound names. Direct questions ending in a question mark remain read-only. This adds inference work and was developed after the coding holdout was opened. Report any repeated results separately.
