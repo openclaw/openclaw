@@ -553,6 +553,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     });
     if (!isIncognitoSessionKey(row.key) && records.ready(row)) {
       publishTranscriptFacts(row, databaseFacts);
+      archive.retainLive(row);
     }
     return true;
   }
@@ -857,7 +858,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       prepareExactRows,
       prepareSelection,
       retainExactPreparation,
-      retainArchiveRows: archive.retainRows,
+      retainMaterializedRows: archive.retainRows,
       describe,
       inOwnerContext,
       placementFacts,
