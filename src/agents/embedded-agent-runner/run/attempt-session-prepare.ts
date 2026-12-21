@@ -59,7 +59,10 @@ import { resolveExistingAttemptTranscriptState } from "./attempt-transcript-help
 import type { EmbeddedAttemptTranscriptLifecycle } from "./attempt-transcript-lifecycle.js";
 import { createUserTranscriptContextRegistry } from "./attempt-user-transcript-context-registry.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
-import { installMessageToolTerminalHook } from "./message-tool-terminal.js";
+import {
+  installMessageToolTerminalHook,
+  installSwarmCollectorTerminalHook,
+} from "./message-tool-terminal.js";
 import {
   type InitialUserTurnReplayPreparation,
   prepareInitialPersistedUserTurnCohort,
@@ -205,6 +208,9 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
     sessionKey: attempt.sessionKey,
     isOptionalSettleWake: () => isOptionalTopLevelSettleWake(attempt),
   });
+  if (attempt.swarmCollector) {
+    installSwarmCollectorTerminalHook(activeSession.agent);
+  }
   input.markStage("agent-session");
 
   return {
