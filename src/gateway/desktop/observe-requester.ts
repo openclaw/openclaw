@@ -15,6 +15,7 @@ export type DesktopObserveRequester = {
   connId?: string;
   operatorName?: string;
   signal?: AbortSignal;
+  isConnectionInvalidated?: () => boolean;
   revocationSignal?: AbortSignal;
   retainRevocation?: () => (() => void) | undefined;
   remoteIngressPrincipal?: RemoteIngressPrincipalSnapshot;
@@ -37,6 +38,7 @@ export function resolveDesktopObserveRequester(options: {
       client.authenticatedUserId?.trim() ||
       undefined,
     signal: client.connectionSignal,
+    isConnectionInvalidated: () => client.invalidated === true,
     revocationSignal: readGatewayDeviceRevocationSignal(hasCurrentClientAuthority),
     retainRevocation: () => retainGatewayDeviceRevocation(hasCurrentClientAuthority),
     remoteIngressPrincipal: client.internal?.remoteIngressPrincipal,

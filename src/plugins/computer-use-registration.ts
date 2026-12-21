@@ -67,11 +67,25 @@ export function registerComputerUseProvider(
   let pendingClose: Promise<void> | undefined;
   type Standalone = {
     closing?: Promise<void>;
+    pending?: Promise<void>;
     close(reason: string): Promise<void>;
   };
   const standalone = new Set<Standalone>();
-  const closeBarrier = () =>
-    closingPromise ?? [...standalone].find((owner) => owner.closing !== undefined)?.closing;
+  // Acquisitions must also see failed cleanup. Retirements join only in-flight
+  // closes so that a failed owner can be retried without blocking other cleanup.
+  const closeBarrier = (kind: "acquire" | "retire") => {
+    const scoped = kind === "acquire" ? closingPromise : pendingClose;
+    if (scoped) {
+      return scoped;
+    }
+    for (const owner of standalone) {
+      const close = kind === "acquire" ? owner.closing : owner.pending;
+      if (close) {
+        return close;
+      }
+    }
+    return undefined;
+  };
   const hasActiveWork = () =>
     standalone.size > 0 ||
     execution !== undefined ||
@@ -108,9 +122,14 @@ export function registerComputerUseProvider(
     context?: OpenClawPluginNodeHostCommandContext,
     viewerOnly = false,
   ): Promise<ComputerUseExecution> => {
-    for (let barrier = closeBarrier(); barrier !== undefined; barrier = closeBarrier()) {
+    for (
+      let barrier = closeBarrier("acquire");
+      barrier !== undefined;
+      barrier = closeBarrier("acquire")
+    ) {
       await barrier;
     }
+    context?.signal?.throwIfAborted();
     if (execution?.viewerOnly && !viewerOnly) {
       await closeExecution(execution.id, "agent-acquired");
       return await getExecution(executionId, context);
@@ -161,15 +180,23 @@ export function registerComputerUseProvider(
     return close;
   };
   const closeExecution = (executionId: string | undefined, reason: string): Promise<void> => {
-    if (!pendingClose) {
+    if (!closeBarrier("retire")) {
       return closeCurrentExecution(executionId, reason);
     }
     const joined = (async () => {
-      for (let barrier = pendingClose; barrier !== undefined; barrier = pendingClose) {
+      for (
+        let barrier = closeBarrier("retire");
+        barrier !== undefined;
+        barrier = closeBarrier("retire")
+      ) {
+        const standaloneClose = barrier !== pendingClose;
         const matchesClosingOwner = executionId === undefined || execution?.id === executionId;
         try {
           await barrier;
         } catch (error) {
+          if (standaloneClose) {
+            continue;
+          }
           if (matchesClosingOwner) {
             throw error;
           }
@@ -194,28 +221,30 @@ export function registerComputerUseProvider(
     paramsJSON: string | null | undefined,
     context?: OpenClawPluginNodeHostCommandContext,
   ) => {
-    for (let barrier = closeBarrier(); barrier !== undefined; barrier = closeBarrier()) {
+    for (
+      let barrier = closeBarrier("acquire");
+      barrier !== undefined;
+      barrier = closeBarrier("acquire")
+    ) {
       await barrier;
     }
     context?.signal?.throwIfAborted();
     let opened: ComputerUseExecution | undefined;
     const settled = createDeferredCore();
-    let retry = false;
     const owner: Standalone = {
       close(reason) {
-        if (!owner.closing || retry) {
-          retry = false;
-          owner.closing = settled.promise.then(async () => {
+        if (!owner.pending) {
+          owner.pending = settled.promise.then(async () => {
             try {
               await opened?.close(reason);
               standalone.delete(owner);
-            } catch (error) {
-              retry = true;
-              throw error;
+            } finally {
+              owner.pending = undefined;
             }
           });
+          owner.closing = owner.pending;
         }
-        return owner.closing;
+        return owner.pending;
       },
     };
     const assertCurrent = () => {

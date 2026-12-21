@@ -10,6 +10,7 @@ import {
   captureGatewayDeviceRevocation,
   invalidateGatewayDeviceRevocation,
 } from "../device-revocation.js";
+import { invalidateGatewayPolicyClient } from "../server/ws-policy-close.js";
 import { createSocketServer, listenLoopback } from "./desktop.test-support.js";
 import {
   createHostDesktopService,
@@ -519,21 +520,23 @@ describe("provider-owned Gateway desktop", () => {
       admitted,
       connection.signal,
     );
-    const requester = resolveDesktopObserveRequester({
-      client: {
-        connId: "native-host",
-        connectionSignal: connection.signal,
-        connect: {
-          minProtocol: 1,
-          maxProtocol: 1,
-          client: {
-            id: GATEWAY_CLIENT_IDS.CONTROL_UI,
-            version: "test",
-            platform: "test",
-            mode: "webchat",
-          },
+    const client = {
+      socket: { close: vi.fn() },
+      connId: "native-host",
+      connectionSignal: connection.signal,
+      connect: {
+        minProtocol: 1,
+        maxProtocol: 1,
+        client: {
+          id: GATEWAY_CLIENT_IDS.CONTROL_UI,
+          version: "test",
+          platform: "test",
+          mode: "webchat" as const,
         },
       },
+    };
+    const requester = resolveDesktopObserveRequester({
+      client,
       hasCurrentClientAuthority: grant.isCurrent,
     });
     const stopped = createDeferred();
@@ -554,6 +557,15 @@ describe("provider-owned Gateway desktop", () => {
     admitted.mockClear();
     const session = openComputer.mock.calls[0]![0];
     session.assertCurrent();
+    expect(admitted).not.toHaveBeenCalled();
+    invalidateGatewayPolicyClient(client, {
+      code: 1008,
+      reason: "superseded",
+      message: "reconnect",
+      revokeSource: false,
+    });
+    expect(session.signal.aborted).toBe(false);
+    expect(() => session.assertCurrent()).toThrow("connection");
     expect(admitted).not.toHaveBeenCalled();
     invalidateGatewayDeviceRevocation(context, "viewer");
     expect(connection.signal.aborted).toBe(false);

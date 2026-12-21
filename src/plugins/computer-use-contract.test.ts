@@ -441,6 +441,49 @@ describe("paired desktop provider ownership", () => {
     },
   );
 
+  it.each(["retire", "disconnect snapshot", "disconnect action"] as const)(
+    "preserves queued %s behind standalone shutdown",
+    async (operation) => {
+      const closing = createDeferredCore();
+      const release = createDeferredCore();
+      const close = vi
+        .fn(async () => {})
+        .mockImplementationOnce(async () => {
+          closing.resolve();
+          await release.promise;
+        });
+      const open = openMock(close);
+      const f = registerProvider(open);
+      const standalone = f.snapshot.handle("{}");
+      await closing.promise;
+      const controller = new AbortController();
+      const command = operation === "disconnect action" ? f.computer : f.snapshot;
+      const queued = command.handle(
+        envelope(firstId, command === f.computer ? "key" : undefined),
+        undefined,
+        {
+          sendNodeEvent: vi.fn(),
+          signal: controller.signal,
+        },
+      );
+      if (operation !== "retire") {
+        controller.abort(new Error("disconnected"));
+      }
+      const stopping = operation === "retire" ? f.retire(firstId) : f.snapshot.onDisconnect?.();
+      release.resolve();
+      await Promise.all([
+        standalone,
+        stopping,
+        operation === "retire"
+          ? expect(queued).resolves.toBe("snapshot")
+          : expect(queued).rejects.toThrow("disconnected"),
+      ]);
+      expect(open).toHaveBeenCalledTimes(operation === "retire" ? 2 : 1);
+      expect(close).toHaveBeenCalledTimes(open.mock.calls.length);
+      expect(f.active()).toEqual([false, false]);
+    },
+  );
+
   it("retains a failed standalone close until host shutdown retries it", async () => {
     const close = vi.fn(async () => {}).mockRejectedValueOnce(new Error("close failed"));
     const open = openMock(close);
