@@ -24,7 +24,7 @@ const receipts = new WeakMap<object, ShellResultObservation>();
 export function bindShellResultObservation<T extends object>(
   result: T,
   receipt: ShellCallReceipt,
-  status: "running" | "settled" = "settled",
+  status: "pending" | "settled" = "settled",
 ): T {
   const observation = {
     runId: receipt.runId,

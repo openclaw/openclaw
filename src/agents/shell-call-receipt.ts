@@ -60,9 +60,6 @@ export function markShellCallResult<T extends { details: ExecToolDetails }>(
   if (!receipt || getInternalToolResultProvenance(result)) {
     return result;
   }
-  if (detail.status === "running") {
-    return bindShellResultObservation(result, receipt, "running");
-  }
   if (
     (!session || isShellCleanupCertain(session)) &&
     (detail.status === "completed" || detail.status === "failed") &&
@@ -73,5 +70,5 @@ export function markShellCallResult<T extends { details: ExecToolDetails }>(
   ) {
     return bindShellResultObservation(result, receipt);
   }
-  return result;
+  return bindShellResultObservation(result, receipt, "pending");
 }

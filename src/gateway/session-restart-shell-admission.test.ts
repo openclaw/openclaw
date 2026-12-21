@@ -21,6 +21,7 @@ import {
 import { appendTranscriptMessage } from "../config/sessions/session-accessor.sqlite-transcript-write.js";
 import { admitSessionShellCall } from "../config/sessions/session-shell-call.js";
 import {
+  readShellResultObservation,
   shellCallReceipt,
   shellCallResultKey,
 } from "../config/sessions/transcript-shell-receipt.js";
@@ -75,6 +76,7 @@ it.each([
       { details: { status: "failed", exitCode: 137, exitReason, durationMs: 1, aggregated: "" } },
       receipt,
     );
+    expect(readShellResultObservation(result)?.key).toBe(receipt.key);
     expect(shellCallResultKey(result, "run", "call")).toBeUndefined();
   },
 );
