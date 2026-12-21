@@ -694,6 +694,7 @@ struct OpenClawApp: App {
             UserDefaults.standard.removeObject(forKey: OpenClawPullRequestOpenTarget.defaultsKey)
             UserDefaults.standard.removeObject(forKey: OpenClawPullRequestPillFilter.defaultsKey)
             UserDefaults.standard.removeObject(forKey: OpenClawPullRequestPillFilter.legacySwitchKey)
+            UserDefaults.standard.removeObject(forKey: OpenClawVoiceNoteHoldPreferences.enabledKey)
             appModel.enterScreenshotFixtureMode()
             if let state = Self.talkFixtureState {
                 appModel.talkMode.enterChatFixture(state)

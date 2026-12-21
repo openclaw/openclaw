@@ -144,6 +144,8 @@ Select a session to chat by text or voice. Tap its title for **Dashboard**.
 
 Hold the microphone and choose **Record Voice Note**. **Send** sends only audio; × discards it. Your draft stays intact. Recording has no time limit. Interruptions or leaving the app stop recording without sending. The note stays available.
 
+To record without opening the menu, enable **Settings → Voice & Talk → Hold mic for voice note** (off by default). With it on, tap the microphone to start hands-free recording with **Send** and ×, or press and hold to record and release: releasing in an empty, connected chat sends the audio immediately once at least 0.5 seconds is recorded (shorter holds are discarded without sending); releasing with an existing draft or selected reply, while offline, or after an interruption or app switch stops recording without sending so the note stays available to **Send** or discard. Slide left while holding to cancel and discard without sending.
+
 Add images from Photos, Camera, Files, paste, or the share sheet. Use **+ → File** for audio, video, PDFs, text/code, CSV, JSON, Markdown, ZIP, and Office documents. Gateway limits apply:
 
 | Limit                                                        | Value                                                  |
@@ -183,7 +185,7 @@ Open **Settings** in the sidebar. **Appearance**, **Voice & Talk**, **Permission
 
 - **Appearance**: **System** (default), **Light**, or **Dark**.
 - **Notifications**: alerts, **Live Activities**, and [Agent finished](#agent-finished-alerts).
-- **Voice & Talk**: Voice Wake, Talk, background listening, and speakerphone. The Gateway's Talk configuration owns provider, voice, and speech language (`talk.speechLocale`).
+- **Voice & Talk**: Voice Wake, Talk, **Hold mic for voice note**, background listening, and speakerphone. The Gateway's Talk configuration owns provider, voice, and speech language (`talk.speechLocale`).
 - **Accessories**: Apple Watch and ESP setup. **About** has **Diagnostics**.
 - **Advanced**: Dashboard settings for full-access (`operator.admin`) connections, including channels, skills, providers, and credentials.
 

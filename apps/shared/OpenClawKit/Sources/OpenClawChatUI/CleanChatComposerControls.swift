@@ -1030,6 +1030,12 @@ struct OpenClawChatMicButton: View {
         case cancel
     }
 
+    enum VoiceNoteHoldEndReason: Equatable {
+        case released
+        case slidToCancel
+        case interrupted
+    }
+
     let dictationControl: OpenClawChatDictationControl?
     let voiceNoteControl: OpenClawChatVoiceNoteControl?
     let isDictationPending: Bool
@@ -1041,7 +1047,64 @@ struct OpenClawChatMicButton: View {
     let onCancelDictation: @MainActor () -> Void
     let onStartDictation: @MainActor () -> Void
 
+    var isVoiceNoteHoldStarting = false
+    var onVoiceNoteHoldBegan: @MainActor () -> Void = {}
+    var onVoiceNoteHoldDragChanged: @MainActor (CGFloat) -> Void = { _ in }
+    var onVoiceNoteHoldEnded: @MainActor (VoiceNoteHoldEndReason) -> Void = { _ in }
+    #if os(iOS)
+    @AppStorage(OpenClawVoiceNoteHoldPreferences.enabledKey) private var holdMicForVoiceNote = false
+    #endif
+
+    private var isVoiceNoteHoldModeActive: Bool {
+        #if os(iOS)
+        self.holdMicForVoiceNote && self.voiceNoteControl != nil
+        #else
+        false
+        #endif
+    }
+
     var body: some View {
+        #if os(iOS)
+        if self.holdMicForVoiceNote, let voiceNoteControl {
+            let isDisabled = !self.isVoiceNoteRecordingEnabled(voiceNoteControl) &&
+                !voiceNoteControl.recorder.isRecording &&
+                !voiceNoteControl.recorder.isRequestingPermission
+            self.label
+                .contentShape(Rectangle())
+                .opacity(isDisabled ? 0.45 : 1)
+                .allowsHitTesting(!isDisabled)
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityLabel(Text("Hold to Record Voice Note"))
+                .accessibilityIdentifier("chat-dictation-control")
+                .accessibilityAction(named: Text("Record Voice Note")) {
+                    guard self.isVoiceNoteRecordingEnabled(voiceNoteControl) else { return }
+                    Task { await voiceNoteControl.recorder.start() }
+                }
+                .gesture(VoiceNoteHoldGesture(
+                    onBegan: {
+                        guard self.isVoiceNoteRecordingEnabled(voiceNoteControl) else { return }
+                        self.onVoiceNoteHoldBegan()
+                    },
+                    onDragChanged: self.onVoiceNoteHoldDragChanged,
+                    onEnded: self.onVoiceNoteHoldEnded))
+                .onTapGesture {
+                    guard !voiceNoteControl.recorder.isRecording,
+                          !voiceNoteControl.recorder.isRequestingPermission,
+                          self.isVoiceNoteRecordingEnabled(voiceNoteControl)
+                    else { return }
+                    Task { await voiceNoteControl.recorder.start() }
+                }
+        } else {
+            self.menuMic
+        }
+        #else
+        self.menuMic
+        #endif
+    }
+
+    @ViewBuilder
+    private var menuMic: some View {
         if let voiceNoteControl {
             if self.isDictationActionEnabled, let dictationControl {
                 Menu {
@@ -1081,20 +1144,43 @@ struct OpenClawChatMicButton: View {
         }
     }
 
+    @ViewBuilder
     private var label: some View {
         let showsStop = self.isDictationPending || self.dictationControl?.isActive == true
         #if os(iOS)
+        let isStartingHold = self.isVoiceNoteHoldStarting
         let idleTint = CleanChatComposerMetrics.footerInk
+        if !showsStop, self.isVoiceNoteHoldModeActive {
+            Image(systemName: "mic.fill")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(isStartingHold ? Color.white : idleTint)
+                .frame(width: 30, height: 30)
+                .background(
+                    Circle()
+                        .fill(isStartingHold ? OpenClawChatTheme.accent : Color.primary.opacity(0.08)))
+                .scaleEffect(isStartingHold ? 1.12 : 1.0)
+                .animation(.easeInOut(duration: 0.12), value: isStartingHold)
+                .frame(width: self.controlWidth ?? self.controlSize, height: self.controlSize)
+                .frame(width: self.controlSize, height: self.controlSize, alignment: .trailing)
+                .contentShape(Rectangle())
+        } else {
+            self.glyph(showsStop: showsStop)
+                .foregroundStyle(showsStop ? OpenClawChatTheme.accent : idleTint)
+                .frame(width: self.controlWidth ?? self.controlSize, height: self.controlSize)
+                // A full-size target in its own slot: the extra width sits on the leading side, so the glyph
+                // keeps its place next to the primary button.
+                .frame(width: self.controlSize, height: self.controlSize, alignment: .trailing)
+                .contentShape(Rectangle())
+        }
         #else
-        let idleTint = Color.secondary
-        #endif
-        return self.glyph(showsStop: showsStop)
-            .foregroundStyle(showsStop ? OpenClawChatTheme.accent : idleTint)
+        self.glyph(showsStop: showsStop)
+            .foregroundStyle(showsStop ? OpenClawChatTheme.accent : Color.secondary)
             .frame(width: self.controlWidth ?? self.controlSize, height: self.controlSize)
             // A full-size target in its own slot: the extra width sits on the leading side, so the glyph
             // keeps its place next to the primary button.
             .frame(width: self.controlSize, height: self.controlSize, alignment: .trailing)
             .contentShape(Rectangle())
+        #endif
     }
 
     @ViewBuilder
@@ -1160,6 +1246,17 @@ struct OpenClawChatMicButton: View {
             isRequestingPermission: voiceNoteControl.recorder.isRequestingPermission)
     }
 
+    nonisolated static let voiceNoteHoldCancelThreshold: CGFloat = 90
+    nonisolated static let voiceNoteHoldImmediateCancelThreshold: CGFloat = 140
+
+    nonisolated static func shouldCancelVoiceNoteHold(startX: CGFloat, currentX: CGFloat) -> Bool {
+        startX - currentX >= self.voiceNoteHoldCancelThreshold
+    }
+
+    nonisolated static func shouldImmediatelyCancelVoiceNoteHold(startX: CGFloat, currentX: CGFloat) -> Bool {
+        startX - currentX >= self.voiceNoteHoldImmediateCancelThreshold
+    }
+
     nonisolated static func dictationActionEnabled(
         isComposerEnabled: Bool,
         isAvailable: Bool,
@@ -1198,6 +1295,66 @@ struct OpenClawChatMicButton: View {
             && !isRequestingPermission
     }
 }
+
+public enum OpenClawVoiceNoteHoldPreferences {
+    public static let enabledKey = "openclaw.chat.holdMicForVoiceNote"
+}
+
+#if os(iOS)
+private struct VoiceNoteHoldGesture: UIGestureRecognizerRepresentable {
+    let onBegan: @MainActor () -> Void
+    let onDragChanged: @MainActor (CGFloat) -> Void
+    let onEnded: @MainActor (OpenClawChatMicButton.VoiceNoteHoldEndReason) -> Void
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator {
+        Coordinator()
+    }
+
+    func makeUIGestureRecognizer(context: Context) -> UILongPressGestureRecognizer {
+        let gesture = UILongPressGestureRecognizer()
+        gesture.minimumPressDuration = 0.2
+        return gesture
+    }
+
+    func handleUIGestureRecognizerAction(_ gesture: UILongPressGestureRecognizer, context: Context) {
+        let state = context.coordinator
+        let x = gesture.location(in: gesture.view?.window).x
+        switch gesture.state {
+        case .began:
+            state.startX = x
+            self.onDragChanged(0)
+            self.onBegan()
+        case .changed, .ended:
+            guard let startX = state.startX else { return }
+            let leftDrag = max(0, startX - x)
+            let shouldImmediatelyCancel = OpenClawChatMicButton.shouldImmediatelyCancelVoiceNoteHold(
+                startX: startX,
+                currentX: x)
+            if shouldImmediatelyCancel || gesture.state == .ended {
+                let shouldCancel = shouldImmediatelyCancel || OpenClawChatMicButton.shouldCancelVoiceNoteHold(
+                    startX: startX,
+                    currentX: x)
+                state.startX = nil
+                self.onDragChanged(0)
+                self.onEnded(shouldCancel ? .slidToCancel : .released)
+            } else {
+                self.onDragChanged(leftDrag)
+            }
+        case .cancelled, .failed:
+            guard state.startX != nil else { return }
+            state.startX = nil
+            self.onDragChanged(0)
+            self.onEnded(.interrupted)
+        default:
+            break
+        }
+    }
+
+    final class Coordinator {
+        var startX: CGFloat?
+    }
+}
+#endif
 
 /// `.help` is a tooltip on macOS but the accessibility hint on iPhone and iPad, where the mic's
 /// help only repeated its label ("Dictate message", then "Dictate").

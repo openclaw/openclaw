@@ -80,6 +80,8 @@ struct PhoneVoiceNoteRecordingRow: View {
     let recorder: OpenClawVoiceNoteRecorder
     let canSend: Bool
     let sessionKey: String
+    var isHeld = false
+    var isNearingCancel = false
     let send: () -> Void
 
     private var canAct: Bool {
@@ -88,21 +90,24 @@ struct PhoneVoiceNoteRecordingRow: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Button { self.recorder.cancel() } label: {
-                Image(systemName: "xmark")
-                    .font(OpenClawChatTypography.composerGlyph)
-                    .foregroundStyle(CleanChatComposerMetrics.footerInk)
-                    .frame(
-                        width: CleanChatComposerMetrics.controlTouchSize,
-                        height: CleanChatComposerMetrics.controlTouchSize)
-                    .contentShape(Rectangle())
+            if !self.isHeld {
+                Button { self.recorder.cancel() } label: {
+                    Image(systemName: "xmark")
+                        .font(OpenClawChatTypography.composerGlyph)
+                        .foregroundStyle(CleanChatComposerMetrics.footerInk)
+                        .frame(
+                            width: CleanChatComposerMetrics.controlTouchSize,
+                            height: CleanChatComposerMetrics.controlTouchSize)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Cancel voice note")
+                .disabled(!self.canAct)
+                .opacity(self.canAct ? 1 : 0.4)
             }
-            .accessibilityLabel("Cancel voice note")
-            .disabled(!self.canAct)
-            .opacity(self.canAct ? 1 : 0.4)
 
             if self.recorder.isRecording {
                 HStack(spacing: 10) { VoiceNoteMeter(recorder: self.recorder) }
+                    .padding(.horizontal, self.isHeld ? 8 : 0)
             } else {
                 Text("Voice note")
                     .font(OpenClawChatTypography.body)
@@ -112,27 +117,48 @@ struct PhoneVoiceNoteRecordingRow: View {
                     .foregroundStyle(.secondary)
             }
 
-            let enabled = self.canSend && self.canAct
-            ChatComposerPrimaryButton(
-                role: .send,
-                send: .init(
-                    isEnabled: enabled,
-                    isReplyRunning: false,
-                    keepsReply: true,
-                    fill: CleanChatComposerMetrics.sendFill,
-                    disabledFill: CleanChatComposerMetrics.disabledSendFill,
-                    ink: CleanChatComposerMetrics.sendInk(enabled: enabled),
-                    borderOpacity: CleanChatComposerMetrics.sendBorderOpacity(enabled: enabled),
-                    queueModes: [],
-                    action: { _ in self.send() }),
-                stop: .init(canStop: false, isAborting: false, ink: .clear, action: {}),
-                talkControl: nil,
-                sessionKey: self.sessionKey,
-                controlSize: CleanChatComposerMetrics.controlTouchSize,
-                visualSize: CleanChatComposerMetrics.primaryVisualSize)
-                .fixedSize()
-                .accessibilityLabel("Send voice note")
-                .accessibilityIdentifier("chat-voice-note-send")
+            if self.isHeld {
+                ZStack {
+                    Circle()
+                        .fill(OpenClawChatTheme.danger.opacity(self.isNearingCancel ? 0.10 : 0.22))
+                        .frame(width: 40, height: 40)
+                    Image(systemName: "mic.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Color.white)
+                        .frame(width: 30, height: 30)
+                        .background(
+                            Circle()
+                                .fill(self.isNearingCancel ? OpenClawChatTheme.danger : OpenClawChatTheme.accent))
+                }
+                .frame(
+                    width: CleanChatComposerMetrics.controlTouchSize,
+                    height: CleanChatComposerMetrics.controlTouchSize)
+                .scaleEffect(self.isNearingCancel ? 0.92 : 1.05)
+                .animation(.easeInOut(duration: 0.15), value: self.isNearingCancel)
+                .accessibilityHidden(true)
+            } else {
+                let enabled = self.canSend && self.canAct
+                ChatComposerPrimaryButton(
+                    role: .send,
+                    send: .init(
+                        isEnabled: enabled,
+                        isReplyRunning: false,
+                        keepsReply: true,
+                        fill: CleanChatComposerMetrics.sendFill,
+                        disabledFill: CleanChatComposerMetrics.disabledSendFill,
+                        ink: CleanChatComposerMetrics.sendInk(enabled: enabled),
+                        borderOpacity: CleanChatComposerMetrics.sendBorderOpacity(enabled: enabled),
+                        queueModes: [],
+                        action: { _ in self.send() }),
+                    stop: .init(canStop: false, isAborting: false, ink: .clear, action: {}),
+                    talkControl: nil,
+                    sessionKey: self.sessionKey,
+                    controlSize: CleanChatComposerMetrics.controlTouchSize,
+                    visualSize: CleanChatComposerMetrics.primaryVisualSize)
+                    .fixedSize()
+                    .accessibilityLabel("Send voice note")
+                    .accessibilityIdentifier("chat-voice-note-send")
+            }
         }
         .buttonStyle(.plain)
     }

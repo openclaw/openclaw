@@ -72,6 +72,23 @@ struct OpenClawChatComposer: View {
         case refresh
     }
 
+    enum VoiceNoteHoldCompletionAction: Equatable {
+        case send
+        case keepForReview
+        case cancel
+        case none
+    }
+
+    struct VoiceNoteHoldCompletionContext: Equatable {
+        var isRecording: Bool
+        var isRequestingPermission: Bool
+        var hasDraftToSend: Bool
+        var hasPreparingAttachments: Bool
+        var hasReplyTarget: Bool
+        var isOnline: Bool
+        var canSendSeparateAttachment: Bool
+    }
+
     private struct ModelSignInRequest {
         let id = UUID()
         let action: ModelSignInAction
@@ -105,6 +122,13 @@ struct OpenClawChatComposer: View {
     @Environment(ChatTranscriptRoom.self) private var transcriptRoom: ChatTranscriptRoom?
     @State private var slashHighlightIndex = 0
     @State var dictationTask: Task<Void, Never>?
+    #if os(iOS)
+    @AppStorage(OpenClawVoiceNoteHoldPreferences.enabledKey) private var holdMicForVoiceNote = false
+    @State private var heldVoiceNoteStart: Task<Void, Never>?
+    @State private var heldVoiceNoteSlideOffset: CGFloat = 0
+    @State private var heldVoiceNoteWasExpanded = false
+    @State private var heldVoiceNoteFeedbackEnd = 0
+    #endif
     /// Send was tapped while dictating: it goes once the final words are in the field.
     @State var sendsAfterDictation = false
     /// Set on the tap that sends a message expecting a reply; see `ChatComposerPrimaryButton.swift`.
@@ -319,7 +343,11 @@ struct OpenClawChatComposer: View {
     #else
     private var platformComposer: some View {
         self.styledComposer
-            .onChange(of: self.focusRequest) { _, _ in self.isFocused = true }
+            .onChange(of: self.focusRequest) { _, _ in
+                if self.presentedVoiceNote == nil {
+                    self.isFocused = true
+                }
+            }
             .onChange(of: self.isComposerEnabled) { _, isEnabled in
                 if !isEnabled {
                     self.isFocused = false
@@ -385,6 +413,14 @@ struct OpenClawChatComposer: View {
                     self.viewModel.errorText = message
                 }
             }
+            #if os(iOS)
+            .onChange(of: self.presentedVoiceNote != nil) { _, recording in
+                if recording {
+                    self.isFocused = false
+                    self.setSlashPanelPresented(false)
+                }
+            }
+            #endif
     }
 
     private var lifecycleComposer: some View {
@@ -394,6 +430,7 @@ struct OpenClawChatComposer: View {
             }
             .onChange(of: self.presentationOwner) { _, _ in
                 #if os(iOS)
+                self.endHeldVoiceNote(.interrupted)
                 if let owner = self.addSheetBranchFocusOwner, !self.canRestoreBranchFocus(for: owner) {
                     self.addSheetBranchFocusOwner = nil
                 }
@@ -408,6 +445,7 @@ struct OpenClawChatComposer: View {
             }
             .onDisappear {
                 #if os(iOS)
+                self.endHeldVoiceNote(.interrupted)
                 self.addSheetBranchFocusOwner = nil
                 #endif
                 ChatDictationActions.cancel(task: self.$dictationTask, control: self.dictationControl)
@@ -769,14 +807,72 @@ struct OpenClawChatComposer: View {
                 self.composerContextRows
                 #endif
 
-                if let recorder = self.presentedVoiceNote {
+                #if os(iOS)
+                if self.holdMicForVoiceNote {
+                    let voiceNote = self.presentedVoiceNote
+                    let isHeld = voiceNote?.isRecording == true && self.heldVoiceNoteStart != nil
+                    self.editor
+                        .opacity(voiceNote == nil ? 1 : 0)
+                        .accessibilityHidden(voiceNote != nil)
+                        .allowsHitTesting(voiceNote == nil || isHeld)
+                        .overlay {
+                            if let recorder = voiceNote {
+                                self.voiceNoteRow(recorder, embedded: true, isHeld: isHeld)
+                                    .padding(CleanChatComposerMetrics.collapsedControlInset)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .contentShape(Rectangle())
+                                    .overlay(alignment: .top) {
+                                        if isHeld {
+                                            let armedToCancel = self.heldVoiceNoteSlideOffset >=
+                                                OpenClawChatMicButton.voiceNoteHoldCancelThreshold
+                                            HStack(spacing: 4) {
+                                                if !armedToCancel {
+                                                    Image(systemName: "chevron.left")
+                                                        .font(.system(size: 11, weight: .semibold))
+                                                }
+                                                Text(armedToCancel ? "Release to cancel" : "Slide to cancel")
+                                                    .font(OpenClawChatTypography.body(
+                                                        size: 13,
+                                                        weight: .medium,
+                                                        relativeTo: .footnote))
+                                            }
+                                            .foregroundStyle(armedToCancel ? Color.white : Color.secondary)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 6)
+                                            .background(
+                                                Capsule(style: .continuous)
+                                                    .fill(armedToCancel
+                                                        ? AnyShapeStyle(OpenClawChatTheme.danger)
+                                                        : OpenClawChatTheme.composerField)
+                                                    .shadow(color: .black.opacity(0.08), radius: 6, y: 2))
+                                            .overlay(
+                                                Capsule(style: .continuous)
+                                                    .strokeBorder(armedToCancel
+                                                        ? Color.clear
+                                                        : OpenClawChatTheme.composerBorder))
+                                            .offset(
+                                                x: -min(
+                                                    self.heldVoiceNoteSlideOffset,
+                                                    OpenClawChatMicButton.voiceNoteHoldImmediateCancelThreshold) * 0.35,
+                                                y: -40)
+                                            .allowsHitTesting(false)
+                                        }
+                                    }
+                            }
+                        }
+                } else if let recorder = self.presentedVoiceNote {
                     self.voiceNoteRow(recorder, embedded: true)
-                        #if os(iOS)
-                            .padding(CleanChatComposerMetrics.collapsedControlInset)
-                        #endif
+                        .padding(CleanChatComposerMetrics.collapsedControlInset)
                 } else {
                     self.editor
                 }
+                #else
+                if let recorder = self.presentedVoiceNote {
+                    self.voiceNoteRow(recorder, embedded: true)
+                } else {
+                    self.editor
+                }
+                #endif
             }
         }
     }
@@ -784,22 +880,33 @@ struct OpenClawChatComposer: View {
     @ViewBuilder
     private var cleanEditor: some View {
         #if os(iOS)
-        self.cleanPhoneEditor(expanded: self.isFocused || self.hasComposerContent || self.isDictatingInComposer)
+        self.cleanPhoneEditor(
+            expanded: self.isFocused || self.hasComposerContent || self.isDictatingInComposer ||
+                (self.heldVoiceNoteStart != nil && self.heldVoiceNoteWasExpanded))
             // One tap as dictation starts and one as it ends; nothing while the microphone listens.
                 .sensoryFeedback(trigger: self.isDictatingInComposer) { _, dictating in dictating ? .start : .stop }
-                .onChange(of: self.dictationTask == nil) { _, ended in
-                    guard ended, self.sendsAfterDictation else { return }
-                    self.sendsAfterDictation = false
-                    self.sendDraftAfterDictation()
+                .sensoryFeedback(.start, trigger: self.heldVoiceNoteStart != nil) { _, active in active }
+                .sensoryFeedback(
+                    .selection,
+                    trigger: self.heldVoiceNoteSlideOffset >= OpenClawChatMicButton.voiceNoteHoldCancelThreshold)
+                { _, armed in
+                    armed
                 }
-                .background {
-                    // Read the draft in its own section so typing does not re-evaluate the whole composer.
-                    ChatComposerSection {
-                        Color.clear.onChange(
-                            of: self.viewModel.hasDraftToSend || !self.viewModel.composerPreparingAttachments.isEmpty,
-                            initial: true) { self.hasComposerContent = $1 }
+                .sensoryFeedback(.stop, trigger: self.heldVoiceNoteFeedbackEnd)
+                    .onChange(of: self.dictationTask == nil) { _, ended in
+                        guard ended, self.sendsAfterDictation else { return }
+                        self.sendsAfterDictation = false
+                        self.sendDraftAfterDictation()
                     }
-                }
+                    .background {
+                        // Read the draft in its own section so typing does not re-evaluate the whole composer.
+                        ChatComposerSection {
+                            Color.clear.onChange(
+                                of: self.viewModel.hasDraftToSend || !self.viewModel.composerPreparingAttachments
+                                    .isEmpty,
+                                initial: true) { self.hasComposerContent = $1 }
+                        }
+                    }
         #elseif os(macOS)
         if self.isDesktopLayout {
             self.desktopEditor
@@ -915,8 +1022,8 @@ struct OpenClawChatComposer: View {
                     if model.composerMentionPicks != picks { model.sessionPresence.mentionPicks = picks }
                 },
                 provisionalText: self.dictationProvisionalText,
-                focusRequested: self.isFocused,
-                isEnabled: self.isComposerEnabled,
+                focusRequested: self.isFocused && self.presentedVoiceNote == nil,
+                isEnabled: self.isComposerEnabled && self.presentedVoiceNote == nil,
                 // Clean: as tall as its lines, so it centers like the placeholder; the editor frame sets the target.
                 minHeight: self.composerChrome == .clean ? 0 : self.textMinHeight,
                 maxHeight: self.textMaxHeight,
@@ -1594,7 +1701,9 @@ extension OpenClawChatComposer {
         #if os(macOS)
         self.isDesktopLayout ? CleanChatComposerMetrics.surfaceCornerRadius : 24
         #elseif os(iOS)
-        CleanChatComposerMetrics.cornerRadius(expanded: self.isFocused || self.hasComposerContent)
+        CleanChatComposerMetrics.cornerRadius(
+            expanded: self.isFocused || self.hasComposerContent ||
+                (self.heldVoiceNoteStart != nil && self.heldVoiceNoteWasExpanded))
         #else
         CleanChatComposerMetrics.surfaceCornerRadius
         #endif
@@ -1624,24 +1733,124 @@ extension OpenClawChatComposer {
                 inputModel.composerAttachments.isEmpty && inputModel.composerPreparingAttachments.isEmpty)
     }
 
-    private var presentedVoiceNote: OpenClawVoiceNoteRecorder? {
+    var presentedVoiceNote: OpenClawVoiceNoteRecorder? {
         guard let recorder = voiceNoteControl?.recorder else { return nil }
         return recorder.ownsPendingChatAttachment && !recorder.isRequestingPermission ? recorder : nil
     }
 
-    private func voiceNoteRow(_ recorder: OpenClawVoiceNoteRecorder, embedded: Bool) -> some View {
+    var isVoiceNoteHoldStarting: Bool {
+        #if os(iOS)
+        self.heldVoiceNoteStart != nil && self.presentedVoiceNote == nil
+        #else
+        false
+        #endif
+    }
+
+    private func voiceNoteRow(
+        _ recorder: OpenClawVoiceNoteRecorder,
+        embedded: Bool,
+        isHeld: Bool = false) -> some View
+    {
         #if os(iOS)
         PhoneVoiceNoteRecordingRow(
             recorder: recorder,
             canSend: self.isComposerEnabled && self.isAttachmentInputEnabled && self.viewModel
                 .canSendSeparateAttachment,
             sessionKey: self.viewModel.sessionKey,
+            isHeld: isHeld,
+            isNearingCancel: isHeld &&
+                self.heldVoiceNoteSlideOffset >= OpenClawChatMicButton.voiceNoteHoldCancelThreshold,
             send: { self.finishVoiceNote(recorder) })
         #else
         OpenClawVoiceNoteRecordingRow(
             recorder: recorder,
             embedded: embedded,
             finish: { self.finishVoiceNote(recorder) })
+        #endif
+    }
+
+    func beginHeldVoiceNote() {
+        #if os(iOS)
+        guard let recorder = self.voiceNoteControl?.recorder, self.heldVoiceNoteStart == nil else { return }
+        self.heldVoiceNoteSlideOffset = 0
+        self.heldVoiceNoteWasExpanded = self.isFocused || self.hasComposerContent || self.isDictatingInComposer
+        self.heldVoiceNoteStart = Task {
+            guard !Task.isCancelled else { return }
+            await recorder.start()
+        }
+        #endif
+    }
+
+    func updateHeldVoiceNoteSlideOffset(_ offset: CGFloat) {
+        #if os(iOS)
+        self.heldVoiceNoteSlideOffset = offset
+        #endif
+    }
+
+    nonisolated static func voiceNoteHoldCompletionAction(
+        reason: OpenClawChatMicButton.VoiceNoteHoldEndReason,
+        context: VoiceNoteHoldCompletionContext) -> VoiceNoteHoldCompletionAction
+    {
+        switch reason {
+        case .slidToCancel:
+            return (context.isRecording || context.isRequestingPermission) ? .cancel : .none
+        case .interrupted:
+            if context.isRecording { return .keepForReview }
+            if context.isRequestingPermission { return .cancel }
+            return .none
+        case .released:
+            if context.isRecording {
+                let shouldSend = !context.hasDraftToSend
+                    && !context.hasPreparingAttachments
+                    && !context.hasReplyTarget
+                    && context.isOnline
+                    && context.canSendSeparateAttachment
+                return shouldSend ? .send : .keepForReview
+            }
+            if context.isRequestingPermission { return .cancel }
+            return .none
+        }
+    }
+
+    nonisolated static let minimumHeldVoiceNoteSendDuration: TimeInterval = 0.5
+
+    func endHeldVoiceNote(_ reason: OpenClawChatMicButton.VoiceNoteHoldEndReason) {
+        #if os(iOS)
+        self.heldVoiceNoteSlideOffset = 0
+        self.heldVoiceNoteWasExpanded = false
+        guard let start = self.heldVoiceNoteStart, let recorder = self.voiceNoteControl?.recorder else { return }
+        self.heldVoiceNoteStart = nil
+        start.cancel()
+        let action = Self.voiceNoteHoldCompletionAction(
+            reason: reason,
+            context: VoiceNoteHoldCompletionContext(
+                isRecording: recorder.isRecording,
+                isRequestingPermission: recorder.isRequestingPermission,
+                hasDraftToSend: self.viewModel.hasDraftToSend,
+                hasPreparingAttachments: !self.viewModel.composerPreparingAttachments.isEmpty,
+                hasReplyTarget: self.viewModel.replyTarget != nil,
+                isOnline: self.viewModel.healthOK,
+                canSendSeparateAttachment: self.isComposerEnabled
+                    && self.isAttachmentInputEnabled
+                    && self.viewModel.canSendSeparateAttachment))
+        switch action {
+        case .send:
+            self.heldVoiceNoteFeedbackEnd += 1
+            if let recording = recorder.finish(),
+               recording.durationSeconds >= Self.minimumHeldVoiceNoteSendDuration
+            {
+                self.finishVoiceNote(recorder)
+            } else {
+                recorder.cancel()
+            }
+        case .keepForReview:
+            recorder.interrupt()
+        case .cancel:
+            self.heldVoiceNoteFeedbackEnd += 1
+            recorder.cancel()
+        case .none:
+            break
+        }
         #endif
     }
 
