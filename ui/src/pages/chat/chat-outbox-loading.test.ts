@@ -5,6 +5,7 @@ import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/help
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { preserveDocumentStyle } from "../../test-helpers/preserve-document-style.ts";
+import { switchChatHistoryBranch } from "./chat-history-actions.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import {
@@ -63,6 +64,68 @@ it("waits for a branch switch before sending a message on the new leaf", async (
   expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
   expect(findChatSendPayload(host)).toMatchObject({ expectedLeafEntryId: "selected" });
 });
+
+it.each(["success", "failure"] as const)(
+  "does not send across an unresolved local branch switch (%s)",
+  async (outcome) => {
+    preserveDocumentStyle();
+    const initial = idleChatHistory();
+    initial.sessionInfo.sessionId = "conversation";
+    initial.sessionInfo.activeLeafEntryId = "previous";
+    const old = createDeferred<ChatHistoryResult>();
+    const fresh = createDeferred<ChatHistoryResult>();
+    const mutation = createDeferred<object>();
+    const history = vi
+      .fn()
+      .mockResolvedValueOnce(initial)
+      .mockReturnValueOnce(old.promise)
+      .mockReturnValue(fresh.promise);
+    const host = createTestPageState(
+      makeChatHost({
+        requestHandlers: {
+          "chat.history": history,
+          "chat.send": { status: "started", messageSeq: 1 },
+        },
+      }),
+    );
+    vi.spyOn(host.sessions, "listBranches").mockResolvedValue([]);
+    vi.spyOn(host.sessions, "switchBranch").mockImplementation(() => mutation.promise);
+    await loadChatHistory(host, { deferBranches: true });
+    const background = loadChatHistory(host, { deferBranches: true });
+    const switching = switchChatHistoryBranch(host, "selected");
+    const sending = handleSendChat(host, "For the chosen version");
+    try {
+      await vi.dynamicImportSettled();
+      expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+      old.resolve(initial);
+      await background;
+      await vi.dynamicImportSettled();
+      expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+      if (outcome === "success") {
+        mutation.resolve({});
+        await vi.waitFor(() => expect(history).toHaveBeenCalledTimes(3));
+        expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+      } else {
+        mutation.reject(new Error("Switch declined"));
+      }
+    } finally {
+      old.resolve(initial);
+      mutation.resolve({});
+      fresh.resolve({
+        ...initial,
+        sessionInfo: { ...initial.sessionInfo, activeLeafEntryId: "selected" },
+      });
+      await Promise.all([background, switching, sending]);
+      host.sessions.dispose();
+    }
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(outcome === "success" ? 1 : 0);
+    if (outcome === "success") {
+      expect(findChatSendPayload(host)).toMatchObject({ expectedLeafEntryId: "selected" });
+    } else {
+      expect(host.chatQueue).toMatchObject([{ sendAttempts: 0, text: "For the chosen version" }]);
+    }
+  },
+);
 
 function delayOutboxReadiness() {
   const started = createDeferred();

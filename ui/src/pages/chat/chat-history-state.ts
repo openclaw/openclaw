@@ -113,6 +113,7 @@ type ChatHistoryPaneRequests = {
   historyLoad: ChatHistoryLoadState;
   acceptedHistory: CommittedChatHistory | undefined;
   sendTarget?: CommittedChatHistory;
+  branchChanges?: Set<{ isCurrent: () => boolean; ready: Promise<boolean> }>;
   initialSnapshotHydration?: InitialChatSnapshotHydration;
 };
 
@@ -344,6 +345,18 @@ function displayedSendLeaf(state: ChatState) {
     : null;
 }
 
+export function pendingChatBranchChange(state: ChatState) {
+  const changes = chatHistoryRequests(state).branchChanges;
+  if (changes) {
+    for (const change of changes) {
+      if (change.isCurrent()) {
+        return change.ready;
+      }
+    }
+  }
+  return undefined;
+}
+
 export function getChatRefreshSendTarget(state: ChatState): ChatRefreshSendTarget | undefined {
   if (!state.connected) {
     return undefined;
@@ -369,7 +382,11 @@ export function getChatRefreshSendTarget(state: ChatState): ChatRefreshSendTarge
   ) {
     return state.chatLoading ? { history: accepted, leaf: undefined, refreshing: true } : undefined;
   }
-  return { history, leaf, refreshing: state.chatLoading };
+  return {
+    history,
+    leaf,
+    refreshing: state.chatLoading || Boolean(pendingChatBranchChange(state)),
+  };
 }
 
 export function resolveChatRefreshSendLeaf(state: ChatState, target?: ChatRefreshSendTarget) {

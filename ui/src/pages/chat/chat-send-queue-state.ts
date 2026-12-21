@@ -15,6 +15,7 @@ import {
   getChatHistoryLoadState,
   isExpiredIncognitoSession,
   isInitialChatHistoryUnavailable,
+  pendingChatBranchChange,
   resolveChatRefreshSendLeaf,
   setChatError,
 } from "./chat-history-state.ts";
@@ -112,12 +113,14 @@ export function waitForQueuedChatHistory(
     return undefined;
   }
   const history = getChatHistoryLoadState(host);
+  const branchChange = options?.refreshTarget && pendingChatBranchChange(host);
   const retryRead =
     item.retryLifecycleRevision !== undefined &&
     item.sendAttempts &&
     history.phase === "failed" &&
     history.retryable;
   const historyReady =
+    !branchChange &&
     !retryRead &&
     !host.chatLoading &&
     !isInitialChatHistoryUnavailable(host) &&
@@ -127,22 +130,22 @@ export function waitForQueuedChatHistory(
   }
   const connectionIsCurrent = captureChatConnectionOwner(host);
   const sessions = host.sessions;
-  if (!historyReady && history.phase === "failed" && !retryRead) {
+  if (!branchChange && !historyReady && history.phase === "failed" && !retryRead) {
     return Promise.resolve(null);
   }
   const loading =
-    historyReady || resolveChatRefreshSendLeaf(host, options?.refreshTarget) !== undefined
+    branchChange ??
+    (historyReady || resolveChatRefreshSendLeaf(host, options?.refreshTarget) !== undefined
       ? Promise.resolve(true)
       : history.phase === "in-flight"
         ? history.promise
         : loadChatHistory(host, {
             startup: isInitialChatHistoryUnavailable(host),
             deferBranches: true,
-          });
+          }));
   return loading.then((loaded) => {
     const current = readQueuedMessageById(host, item.id);
     if (
-      !loaded ||
       !connectionIsCurrent() ||
       host.sessions !== sessions ||
       !ownsTarget() ||
@@ -150,6 +153,15 @@ export function waitForQueuedChatHistory(
       !sameQueuedDeliveryVersion(current, item) ||
       isQueuedMessageBeingEdited(host, item.id)
     ) {
+      return null;
+    }
+    if (!loaded) {
+      if (branchChange) {
+        const write = deliveryStateWriter(host, options?.storageMode ?? "durable", item.id);
+        if (!write("failed", t("chat.sendErrors.activeLeafChanged"))) {
+          return "storage-failed" as const;
+        }
+      }
       return null;
     }
     const settled = getChatHistoryLoadState(host);

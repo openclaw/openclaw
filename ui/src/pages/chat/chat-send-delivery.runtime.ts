@@ -22,6 +22,7 @@ import { readChatResetTargetAccess, reserveSteerOrder } from "./chat-commands.ts
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
   chatHistoryRequests,
+  pendingChatBranchChange,
   resolveChatRefreshSendLeaf,
   setChatError,
 } from "./chat-history-state.ts";
@@ -135,9 +136,10 @@ export async function sendPreparedChatQueueItem(
       const queueSessionKey = queued.sessionKey ?? queuedSessionKey;
       const refreshTarget = options?.refreshTarget;
       if (
-        host.chatLoading &&
-        (checkRetry ||
-          (refreshTarget && resolveChatRefreshSendLeaf(host, refreshTarget) === undefined))
+        (refreshTarget && pendingChatBranchChange(host)) ||
+        (host.chatLoading &&
+          (checkRetry ||
+            (refreshTarget && resolveChatRefreshSendLeaf(host, refreshTarget) === undefined)))
       ) {
         const ready = await waitForQueuedChatHistory(host, settledItem, queueSessionKey, options);
         if (ready === "storage-failed") {
