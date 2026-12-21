@@ -2778,17 +2778,22 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 .chat-controls__reasoning-slider {
   --reasoning-ramp-start: color-mix(in oklab, var(--accent) 72%, white);
   --reasoning-ramp-end: oklch(from var(--accent) calc(l * 0.88) calc(c * 1.2) h);
+  --reasoning-glow-color: color-mix(in srgb, var(--reasoning-ramp-end) 28%, transparent);
   position: relative;
   display: flex;
   align-items: center;
   height: 28px;
 }
 
-.chat-controls__reasoning-track {
+.chat-controls__reasoning-track,
+.chat-controls__reasoning-glow {
   position: absolute;
   inset: 4px 0;
   border-radius: var(--radius-full);
   pointer-events: none;
+}
+
+.chat-controls__reasoning-track {
   background: color-mix(in srgb, var(--text) 8%, var(--card));
   overflow: hidden;
 
@@ -2802,6 +2807,33 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   inset: 0;
   background: linear-gradient(90deg, var(--reasoning-ramp-start), var(--reasoning-ramp-end));
   clip-path: inset(0 calc(12px + (100% - 24px) * (1 - var(--reasoning-fill, 0))) 0 0);
+}
+
+.chat-controls__reasoning-sweep {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 50%;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, color-mix(in srgb, var(--accent) 8%, white) 45%, transparent),
+    transparent
+  );
+}
+
+:root[data-theme-mode="light"] .chat-controls__reasoning-sweep {
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, white 60%, transparent),
+    transparent
+  );
+}
+
+.chat-controls__reasoning-glow {
+  opacity: 0;
+  box-shadow: 0 0 0 var(--reasoning-glow-color);
 }
 
 .chat-controls__reasoning-dots {
@@ -2897,6 +2929,13 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 
 .chat-controls__reasoning-range--unanchored::-moz-range-thumb {
   opacity: 0.5;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-controls__reasoning-sweep,
+  .chat-controls__reasoning-glow {
+    display: none;
+  }
 }
 
 .chat-controls__speed-panel {

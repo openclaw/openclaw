@@ -1,5 +1,5 @@
 import { createSignal } from "solid-js";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, onTestFinished, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { createDeferred } from "../../../../../test/helpers/promise.ts";
 import { installTitleTooltips } from "../../../components/tooltip-title.ts";
@@ -10,6 +10,7 @@ import {
 } from "../../../lib/chat/model-select-state.ts";
 import { resolveChatThinkingSelectState } from "../../../lib/chat/thinking.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
+import { emulateOverlayMedia } from "../../../test-helpers/overlay-browser-media.ts";
 import { flush } from "../../../test-helpers/solid-settle.ts";
 import "../../../styles/base.css";
 import "../../../styles/chat/composer.css";
@@ -23,8 +24,6 @@ let updatePicker: ((props: Parameters<typeof ChatEffortPicker>[0]) => void) | un
 const speed = (value: string) =>
   host!.querySelector<HTMLButtonElement>(`[data-chat-speed-option="${value}"]`)!;
 const summary = () => host!.querySelector("summary")!;
-const ultraSwitch = () =>
-  host!.querySelector<HTMLInputElement>('[role="switch"][data-chat-thinking-option="ultra"]');
 
 function speedState(
   mode: boolean | "ultrafast",
@@ -328,13 +327,13 @@ describe("effort selection", () => {
   });
 
   it("previews effort without committing and restores the committed level on cancel or blur", async () => {
-    const { input, onThinkingSelect } = await fixture(["low", "max", "xhigh"], "max", true);
+    const { input, onThinkingSelect } = await fixture(["low", "max", "ultra"], "max", true);
     for (const resetEvent of ["pointercancel", "blur"]) {
       input.value = "1.72";
       input.dispatchEvent(new Event("input", { bubbles: true }));
       flush();
       expect(input.value).toBe("1.72");
-      expect(input.getAttribute("aria-valuetext")).toBe("Extra high");
+      expect(input.getAttribute("aria-valuetext")).toBe("Ultra");
       expect(summary().textContent?.trim()).toBe("Max");
       expect(onThinkingSelect).not.toHaveBeenCalled();
       input.dispatchEvent(new Event(resetEvent));
@@ -352,7 +351,7 @@ describe("effort selection", () => {
     expect(onThinkingSelect).toHaveBeenCalledExactlyOnceWith("low", "effort-preview");
     expect(input.getAttribute("aria-valuetext")).toContain("Max");
 
-    const unanchored = await fixture(["low", "high"], "off");
+    const unanchored = await fixture(["low", "ultra"], "off");
     unanchored.input.dispatchEvent(new PointerEvent("pointerdown"));
     unanchored.input.value = "0.2";
     unanchored.input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -372,16 +371,14 @@ it("maps actual supported stops and handles a single available effort", async ()
     expect(input.value).toBe(String(index));
     expect(input.getAttribute("aria-valuetext")?.toLowerCase()).toBe(level);
   }
-  const option = (value: string) =>
-    host!.querySelector(`[data-chat-thinking-option="${value}"]`)?.getAttribute("aria-pressed");
   for (const minimum of ["low", "medium", "high"]) {
-    await fixture([minimum, "ultra"], minimum);
-    expect(host!.querySelector("input[type=range]")).toBeNull();
-    expect([option(minimum), ultraSwitch()?.checked]).toEqual(["true", false]);
+    const { input } = await fixture([minimum, "ultra"], minimum);
+    expect(input.value).toBe("0");
+    expect(input.getAttribute("aria-valuetext")?.toLowerCase()).toBe(minimum);
   }
-  await fixture(["medium", "ultra"], "ultra");
-  expect([option("medium"), ultraSwitch()?.checked]).toEqual(["false", true]);
-  expect(summary().textContent?.trim()).toBe("Ultra");
+  const { input } = await fixture(["medium", "ultra"], "ultra");
+  expect(input.value).toBe("1");
+  expect(input.getAttribute("aria-valuetext")).toBe("Ultra");
   await fixture(["medium"], "medium");
   expect(host!.querySelector("input[type=range]")).toBeNull();
   expect(
@@ -389,66 +386,85 @@ it("maps actual supported stops and handles a single available effort", async ()
   ).toBe("true");
 });
 
-it("shows only confirmed effort, Default for an unknown route, and Ultra apart", async () => {
-  const confirmed = ["medium", "high", "ultra"];
+it("keeps Default and Ultra on one slider without inventing native levels", async () => {
   const unknown = [
     ...["off", "minimal", "low", "medium", "high"].map((id) => ({ id, label: id, fallback: true })),
     "ultra",
   ];
-  const stops = () =>
-    host!.querySelector("input[type=range]")?.getAttribute("data-chat-thinking-values");
-  const option = (value: string) =>
-    host!.querySelector<HTMLButtonElement>(`[data-chat-thinking-option="${value}"]`);
-
-  const first = await fixture(confirmed, "high");
-  expect(stops()).toBe("medium,high");
-  expect(ultraSwitch()?.checked).toBe(false);
-  expect(ultraSwitch()?.getAttribute("aria-label")).toBe("Ultra");
-  expect(ultraSwitch()?.closest(".oc-menu-heading")?.textContent).toBe("Ultra");
-
-  const fallback = await fixture(unknown, "high");
-  expect(stops()).toBeUndefined();
+  const saved = await fixture(unknown, "high");
+  expect(saved.input.getAttribute("data-chat-thinking-values")).toBe("default,ultra");
   expect(summary().textContent?.trim()).toBe("High");
-  expect(option("default")?.getAttribute("aria-pressed")).toBe("false");
-  expect(ultraSwitch()?.checked).toBe(false);
-
-  const back = await fixture(confirmed, "high");
-  expect(stops()).toBe("medium,high");
-  expect(back.input.value).toBe("1");
-  for (const onThinkingSelect of [first.onThinkingSelect, fallback.onThinkingSelect]) {
-    expect(onThinkingSelect).not.toHaveBeenCalled();
-  }
-
+  expect(saved.onThinkingSelect).not.toHaveBeenCalled();
   const inherited = await fixture(unknown, "medium", true);
-  expect(summary().textContent?.trim()).toBe("Default");
   expect(summary().getAttribute("aria-label")).toBe("Effort: Default");
-  expect(option("default")?.getAttribute("aria-pressed")).toBe("true");
-  ultraSwitch()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  expect(inherited.input.value).toBe("0");
+  inherited.input.focus();
+  await userEvent.keyboard("{End}");
   expect(inherited.onThinkingSelect).toHaveBeenCalledExactlyOnceWith("ultra", "effort-preview");
-  expect(ultraSwitch()?.checked).toBe(true);
-  await vi.waitFor(() => expect(ultraSwitch()?.checked).toBe(false));
-
   const ultra = await fixture(unknown, "ultra");
-  expect(summary().textContent?.trim()).toBe("Ultra");
-  ultraSwitch()!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+  expect(ultra.input.value).toBe("1");
+  ultra.input.focus();
+  await userEvent.keyboard("{Home}");
   expect(ultra.onThinkingSelect).toHaveBeenCalledExactlyOnceWith("", "effort-preview");
-
-  const inheritedUltra = await fixture(confirmed, "ultra", true);
-  expect(ultraSwitch()?.checked).toBe(true);
-  ultraSwitch()!.click();
+  const inheritedUltra = await fixture(["medium", "high", "ultra"], "ultra", true);
+  expect(inheritedUltra.input.value).toBe("2");
   expect(inheritedUltra.onThinkingSelect).not.toHaveBeenCalled();
-  expect(ultraSwitch()?.checked).toBe(true);
   const gauge = () =>
     host!.querySelector(".chat-controls__effort-gauge-progress")?.getAttribute("stroke");
   expect(gauge()).toMatch(/^url\(/);
-
-  await fixture(["low", "high"], "ultra");
-  expect(ultraSwitch()).toBeNull();
+  const unavailable = await fixture(["low", "high"], "ultra");
+  expect(unavailable.input.getAttribute("data-chat-thinking-values")).toBe("low,high");
   expect(gauge()).toBe("var(--muted)");
 });
 
+it("plays Ultra feedback only when entering Ultra, including an uncommitted drag", async () => {
+  const { input, onThinkingSelect } = await fixture(["low", "high", "ultra"], "ultra");
+  const feedback = () => host!.querySelector(".chat-controls__reasoning-glow")!.getAnimations()[0];
+  expect(feedback()).toBeUndefined();
+  const preview = (value: string) => {
+    const currentInput = host!.querySelector<HTMLInputElement>("input[type=range]")!;
+    currentInput.value = value;
+    currentInput.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  preview("1");
+  expect(feedback()).toBeUndefined();
+  input.dispatchEvent(new PointerEvent("pointermove", { buttons: 1 }));
+  preview("2");
+  const first = feedback();
+  assert.isDefined(first);
+  expect(onThinkingSelect).not.toHaveBeenCalled();
+  preview("2");
+  expect(feedback()).toBe(first);
+  first.pause();
+  first.currentTime = 150;
+  preview("1");
+  expect(first.playState).toBe("idle");
+  const fading = feedback();
+  assert.isDefined(fading);
+  expect(fading).not.toBe(first);
+  preview("2");
+  expect(fading.playState).toBe("idle");
+  expect(feedback()).not.toBe(first);
+  input.dispatchEvent(new Event("pointercancel"));
+  expect(feedback()).toBeUndefined();
+  expect(summary().textContent?.trim()).toBe("Ultra");
+  await fixture(["low", "medium", "high"], "medium");
+  preview("2");
+  expect(feedback()).toBeUndefined();
+  await emulateOverlayMedia({ reducedMotion: "reduce" });
+  onTestFinished(() => emulateOverlayMedia({ reducedMotion: "no-preference" }));
+  await expect.poll(() => matchMedia("(prefers-reduced-motion: reduce)").matches).toBe(true);
+  await expect
+    .poll(() => host!.querySelector(".chat-controls__effort-value")!.getAnimations().length)
+    .toBe(0);
+  await fixture(["low", "high", "ultra"], "high");
+  preview("2");
+  expect(feedback()).toBeUndefined();
+  expect(host!.querySelector(".chat-controls__effort-value")!.getAnimations()).toHaveLength(0);
+});
+
 it.each(["ltr", "rtl"])("aligns effort fill and keyboard steps in %s", async (direction) => {
-  const levels = ["low", "high", "xhigh"];
+  const levels = ["low", "high", "ultra"];
   let committed = "high";
   const { input: paintInput } = await fixture(levels, committed);
   host!.dir = direction;
@@ -466,10 +482,10 @@ it.each(["ltr", "rtl"])("aligns effort fill and keyboard steps in %s", async (di
   paintInput.style.pointerEvents = "";
   fill.style.pointerEvents = "";
   for (const { key, expected } of [
-    { key: direction === "rtl" ? "ArrowLeft" : "ArrowRight", expected: "xhigh" },
+    { key: direction === "rtl" ? "ArrowLeft" : "ArrowRight", expected: "ultra" },
     { key: direction === "rtl" ? "ArrowRight" : "ArrowLeft", expected: "high" },
     { key: "Home", expected: "low" },
-    { key: "End", expected: "xhigh" },
+    { key: "End", expected: "ultra" },
   ]) {
     const { input, onThinkingSelect } = await fixture(levels, committed);
     host!.dir = direction;
