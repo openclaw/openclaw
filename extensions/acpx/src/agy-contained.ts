@@ -76,7 +76,11 @@ function buildAgyContainedHooks(denyScriptPath: string): string {
 
 function containmentError(detail: string): AgentHarnessPreflightError {
   const message = `Google Antigravity could not start a contained session for this restricted turn: ${detail}`;
-  return new AgentHarnessPreflightError(message, { userMessage: message });
+  return new AgentHarnessPreflightError(message, {
+    desktopMessage: message,
+    userMessage:
+      "Google Antigravity could not start for this conversation. Please ask the operator to check the Gateway setup.",
+  });
 }
 
 async function exists(target: string): Promise<boolean> {
