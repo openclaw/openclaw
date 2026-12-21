@@ -277,6 +277,14 @@ export function bindRpcCancellationPersistence(
   return true;
 }
 
+export function captureTerminalCancellationReplayCheck(event: object): () => boolean {
+  const publication = publishing.getStore();
+  if (!publication || publication.event !== event) {
+    throw new Error("Terminal cancellation replay has no matching publication");
+  }
+  return () => publication.isReplaySuperseded();
+}
+
 export function captureTerminalCancellationTarget(
   event: {
     runId?: string;
@@ -327,7 +335,7 @@ export function captureTerminalCancellationTarget(
     throw new Error("Terminal cancellation target changed before selection");
   }
   const allowSessionWrite = selection.storeKeys.length === 1 && isUnsharedTerminalTarget(entry);
-  const bind = (
+  return (
     operation: SessionEntryPatchOperation,
     readOriginalActivity: () => Promise<number | undefined>,
     options?: { allowSessionWrite?: false; deletionGuard?: () => void },
@@ -359,5 +367,4 @@ export function captureTerminalCancellationTarget(
       allowSessionWrite: allowSessionWrite ? options?.allowSessionWrite : false,
     });
   };
-  return { bind, isReplaySuperseded: () => publication.isReplaySuperseded() };
 }

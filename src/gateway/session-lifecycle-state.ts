@@ -32,6 +32,7 @@ import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { recordGatewaySessionRunFailure } from "../sessions/session-run-error.js";
 import {
+  captureTerminalCancellationReplayCheck,
   captureTerminalCancellationTarget,
   isCapturedRpcCancellationEvent,
   isPostgresStopSettlement,
@@ -129,9 +130,13 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
         { target, requiresCommitReceipt },
       );
     } catch (error) {
+      if (phase === "start" || !(error instanceof AgentDeletionPendingError)) {
+        throw error;
+      }
+      const isReplaySuperseded = requiresCommitReceipt
+        ? captureTerminalCancellationReplayCheck(params.event)
+        : undefined;
       if (
-        phase === "start" ||
-        !(error instanceof AgentDeletionPendingError) ||
         !retainAgentDeletionTerminalWrite(
           { agentId: sessionEntry.agentId },
           {
@@ -140,9 +145,9 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
               path: sessionEntry.storePath,
             },
             persist: async (assertCommitAllowed) => {
-              if (target && requiresCommitReceipt) {
+              if (isReplaySuperseded) {
                 assertCommitAllowed();
-                if (target.isReplaySuperseded()) {
+                if (isReplaySuperseded()) {
                   return;
                 }
                 const refreshed = await runSessionReadWithCapacityWait(
@@ -170,7 +175,7 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
                 }
                 const row = refreshed.entry;
                 if (
-                  target.isReplaySuperseded() ||
+                  isReplaySuperseded() ||
                   (row.sessionId && row.sessionId !== sessionEntry.entry?.sessionId) ||
                   (row.lifecycleRevision &&
                     row.lifecycleRevision !== sessionEntry.entry?.lifecycleRevision) ||
@@ -370,7 +375,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
         : undefined,
     },
   };
-  candidate?.bind(operation, readActivity, {
+  candidate?.(operation, readActivity, {
     allowSessionWrite: allowSessionWrite ? undefined : false,
     ...(deletionGuard ? { deletionGuard } : {}),
   });
