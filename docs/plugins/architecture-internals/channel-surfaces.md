@@ -101,6 +101,12 @@ outbound host generic and use the messaging adapter surface for provider rules:
   directory miss.
 - `messaging.resolveOutboundSessionRoute(...)` owns provider-specific session
   route construction once a target is resolved.
+  Core omits the optional `requireExactSession` hint on ordinary sends. When
+  it passes `true` for a checked send such as `message.send` with `run=true`,
+  an adapter can perform provider-specific verification before marking a route
+  exact. Adapters that do not support the hint may return their existing route
+  unchanged. The hint cannot make a route exact: core still refuses to post a
+  checked send when the destination session is unresolved or inexact.
 
 Recommended split:
 

@@ -16,7 +16,7 @@ import {
   tile,
   type Summary,
 } from "./page-dom.js";
-import { loadingLabel } from "./page-state.js";
+import { loadingLabel, usesDefaultBrowseKind } from "./page-state.js";
 import { formatSourceDate } from "./temporal.js";
 
 const PRIMITIVES = new Set(["entity", "concept", "media", "temporal", "annotation"]);
@@ -76,7 +76,11 @@ function pageTable(ui: Page, records: Summary[]) {
   table.append(body);
   return table;
 }
-export async function browse(ui: Page, n: number, target: HTMLElement) {
+export async function browse(
+  ui: Page,
+  n: number,
+  target: HTMLElement,
+): Promise<"reload" | "complete"> {
   const { s, feature, live } = ui;
   const result = await feature.invoke("records_detail", {
     kind: s.kind,
@@ -90,9 +94,14 @@ export async function browse(ui: Page, n: number, target: HTMLElement) {
     ...(s.originFilter && s.kind === "claim" ? { assertionOrigin: s.originFilter } : {}),
   });
   if (!live(n) || n !== s.generation) {
-    return;
+    return "complete";
+  }
+  if (s.kind === "page" && usesDefaultBrowseKind(s) && result.total === 0 && s.recordCount > 0) {
+    s.kind = "claim";
+    return "reload";
   }
   renderBrowse(ui, n, target, result);
+  return "complete";
 }
 export function renderBrowse(
   ui: Page,
@@ -100,7 +109,11 @@ export function renderBrowse(
   target: HTMLElement,
   result?: FeatureOutput<FullOutputContract, "records_detail">,
 ) {
-  const { s, empty, open, load } = ui;
+  const { s, empty, open } = ui;
+  const load = () => {
+    s.kindExplicit = true;
+    return ui.load();
+  };
   const layout = el("div", undefined, "knowledge-browse"),
     facets = el("nav", undefined, "knowledge-facets");
   facets.setAttribute("aria-label", t("knowledge.browse.typesLabel"));
@@ -187,7 +200,7 @@ export function renderBrowse(
       ),
     );
   }
-  if ((s.kind === "page" && !s.vocabulary) || (s.kind === "claim" && !result)) {
+  if (!result && ((s.kind === "page" && !s.vocabulary) || s.kind === "claim")) {
     facets.append(loadingPlaceholder("rows", t("knowledge.browse.loadingTypes"), 4));
   }
   const panel = el("div", undefined, "knowledge-surface knowledge-table-wrap"),

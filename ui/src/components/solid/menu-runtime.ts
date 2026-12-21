@@ -62,7 +62,7 @@ export function createMenuRuntime(
   direction: () => "ltr" | "rtl",
   parent: MenuService | undefined,
   options: MenuNavigationOptions,
-  items: (ordered?: boolean) => HTMLElement[],
+  items: (ordered?: boolean, value?: string) => HTMLElement[],
   notify: () => void,
   onSelect: (value: string) => void,
 ): MenuRuntime {
@@ -76,33 +76,34 @@ export function createMenuRuntime(
       ? overlay.surface.contains(target)
       : target.closest('[role="menu"]') === overlay.surface);
   const focusItem = (service: MenuService) => {
+    const retain = options.focus === "retain";
     if (
       !overlay.open ||
-      (options.focus === "retain" && (options.reveal === "caller" || options.virtualized?.()))
+      (retain && (options.reveal === "caller" || options.virtualized?.() || pointerHighlight))
     ) {
+      return;
+    }
+    const active = retain ? null : service.scope.getActiveElement();
+    if (!focusFromKeyboard && active?.matches("input, textarea, select")) {
       return;
     }
     const id = service.computed("highlightedId");
     const rows = items(false);
     const node = id ? rows.find((item) => item.id === id) : undefined;
-    if (node && options.focus === "retain" && !pointerHighlight) {
-      revealInScrollRegion(overlay.surface, node);
-    }
-    const active = service.scope.getActiveElement();
-    if (!focusFromKeyboard && active?.matches("input, textarea, select")) {
+    if (retain) {
+      if (node) {
+        revealInScrollRegion(overlay.surface, node);
+      }
       return;
     }
-    if (options.focus !== "retain") {
-      for (const item of rows) {
-        const tabIndex = item === node ? 0 : -1;
-        if (item.tabIndex !== tabIndex) {
-          item.tabIndex = tabIndex;
-        }
+    for (const item of rows) {
+      const tabIndex = item === node ? 0 : -1;
+      if (item.tabIndex !== tabIndex) {
+        item.tabIndex = tabIndex;
       }
     }
     if (
       node &&
-      options.focus !== "retain" &&
       focusFromKeyboard &&
       ![...overlay.children].some((child) => child.open && containsComposed(child.surface, active))
     ) {
@@ -146,10 +147,7 @@ export function createMenuRuntime(
           ? value == null
             ? null
             : `${params.scope.id}:${value}`
-          : ((value == null
-              ? null
-              : items(false).find((item) => item.dataset.value === value)?.id) ??
-              computed.highlightedId(params));
+          : ((value == null ? null : items(false, value)[0]?.id) ?? computed.highlightedId(params));
       },
     },
     implementations: {

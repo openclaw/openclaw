@@ -13,7 +13,6 @@ export function prepareHistoryStream(
   replayProgress?: (
     state: ChatHistoryHost,
     runId: string,
-    text: string,
     markObservedActivity: (hasStartup: boolean) => boolean,
     usesSnapshotText: boolean,
   ) => void,
@@ -62,7 +61,7 @@ export function prepareHistoryStream(
       return false;
     };
     if (replayProgress) {
-      replayProgress(state, inFlightRunId, bufferedText, markObservedActivity, usesSnapshotText);
+      replayProgress(state, inFlightRunId, markObservedActivity, usesSnapshotText);
     } else {
       markObservedActivity(false);
     }

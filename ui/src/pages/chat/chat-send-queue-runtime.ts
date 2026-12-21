@@ -193,7 +193,10 @@ export function settleQueuedChatSendFailure(
     }
   }
   if (isVisible() && activeLeafChanged) {
-    void Promise.all([loadChatHistory(host), refreshChatBranches(host)]);
+    void Promise.all([
+      loadChatHistory(host, { reconcileBeforeSend: true }),
+      refreshChatBranches(host),
+    ]);
   }
   reportFailure(error, { inline: storageMode === "durable" && !restoreCommand });
   return "failed";
