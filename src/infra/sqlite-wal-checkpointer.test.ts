@@ -11,7 +11,7 @@ import { registerDeferredSqliteWalWriteAdmission } from "./sqlite-wal-write-admi
 
 const resources = sqliteMaintenanceFixture();
 
-function writerWithCheckpointer() {
+function writerWithCheckpointer(options: Parameters<typeof resources.maintain>[1] = {}) {
   const slot = new SharedArrayBuffer(4);
   setEnvironmentData(SQLITE_WAL_CHECKPOINTER_SLOT, slot);
   const stopServing = serveSqliteWalCheckpointer(new Int32Array(slot), 1);
@@ -21,7 +21,11 @@ function writerWithCheckpointer() {
   });
   const databasePath = resources.file();
   const writer = resources.open(databasePath, {}, true);
-  const maintenance = resources.maintain(writer, { databasePath, offThreadCheckpoint: true });
+  const maintenance = resources.maintain(writer, {
+    databasePath,
+    offThreadCheckpoint: true,
+    ...options,
+  });
   writer.exec("CREATE TABLE events(value TEXT)");
   const flush = registerDeferredSqliteWalWriteAdmission(writer);
   const writerCheckpoints = resources.count(writer, "checkpoint", /wal_checkpoint/iu);
@@ -43,6 +47,22 @@ describe("SQLite WAL checkpointer thread", () => {
     expect(maintenance.health?.logFrames).toBeGreaterThan(0);
     expect(maintenance.health?.checkpointedFrames).toBe(maintenance.health?.logFrames);
     expect(writerCheckpoints.counts.checkpoint).toBe(0);
+  });
+
+  it("keeps the owner's maintenance gate in front of delegated checkpoints", async () => {
+    const clock = sqliteSchedulerClock();
+    let allowed = false;
+    const { writer, maintenance } = writerWithCheckpointer({
+      runMaintenance: (operation) => allowed && operation(),
+    });
+    writer.exec("INSERT INTO events VALUES ('patch')");
+
+    await clock.advanceBy(10_000);
+    expect(maintenance.health).toBeUndefined();
+
+    allowed = true;
+    await clock.advanceBy(10_000);
+    await vi.waitFor(() => expect(maintenance.health?.state).toBe("complete"));
   });
 
   it("never checkpoints on the writer's thread when no checkpointer serves", async () => {

@@ -24,13 +24,25 @@ import { createCpuTrackedWorker } from "./worker-cpu.js";
 
 const log = createSubsystemLogger("infra/sqlite-wal-checkpointer");
 
+// A writer that dies without releasing (a retired carrier) leaves at most this much idle time.
+const IDLE_CONNECTION_MS = 60_000;
+
 /** Serves checkpoint-only requests on this thread until the returned stop runs. */
 export function serveSqliteWalCheckpointer(slot: Int32Array, generation: number): () => void {
-  const connections = new Map<string, { db: DatabaseSync; maintenance: SqliteWalMaintenance }>();
+  const connections = new Map<
+    string,
+    {
+      db: DatabaseSync;
+      maintenance: SqliteWalMaintenance;
+      identity: string;
+      idle?: ReturnType<typeof setTimeout>;
+    }
+  >();
   const release = (path: string) => {
     const entry = connections.get(path);
     connections.delete(path);
     if (entry) {
+      clearTimeout(entry.idle);
       // stop() only cancels this connection's (empty) schedule; close() would checkpoint.
       void entry.maintenance.stop();
       entry.db.close();
@@ -40,7 +52,12 @@ export function serveSqliteWalCheckpointer(slot: Int32Array, generation: number)
     message: Extract<SqliteWalCheckpointerMessage, { type: "checkpoint" }>,
   ): SqliteWalPeriodicResult | undefined => {
     try {
+      const identity = `${message.key}:${message.birthtime ?? ""}`;
       let entry = connections.get(message.path);
+      if (entry && entry.identity !== identity) {
+        release(message.path);
+        entry = undefined;
+      }
       if (!entry) {
         assertExistingDatabaseIdentity(message.path, message.key, message.birthtime);
         // sqlite-allow-raw -- Checkpoint-only connection inside the writer's custody; no rows.
@@ -54,6 +71,7 @@ export function serveSqliteWalCheckpointer(slot: Int32Array, generation: number)
               databaseLabel: "sqlite-wal-checkpointer",
               databasePath: message.path,
             }),
+            identity,
           };
         } catch (error) {
           db.close();
@@ -61,6 +79,9 @@ export function serveSqliteWalCheckpointer(slot: Int32Array, generation: number)
         }
         connections.set(message.path, entry);
       }
+      clearTimeout(entry.idle);
+      entry.idle = setTimeout(() => release(message.path), IDLE_CONNECTION_MS);
+      entry.idle.unref();
       return entry.maintenance.maintainPeriodic?.(message.request);
     } catch (error) {
       log.warn("SQLite WAL checkpointer could not checkpoint a database", {
@@ -123,6 +144,9 @@ export function ensureSqliteWalCheckpointer(): void {
   });
   worker.unref();
   checkpointer = { worker, generation };
+  worker.on("error", (error) => {
+    log.warn("SQLite WAL checkpointer failed", { error: formatErrorMessage(error) });
+  });
   worker.once("exit", (exitCode) => {
     if (checkpointer?.worker === worker) {
       checkpointer = undefined;

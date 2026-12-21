@@ -712,6 +712,10 @@ function configureSqliteWalMaintenanceInternal(
       if (state && Number(Atomics.load(state, COMPLETED_REVISION)) === revision) {
         return { reclaimedPages: 0, checkpoint: checkpointOwner.snapshot };
       }
+      // The owner's maintenance gate (access checks, sidecar inspection) still decides.
+      if (!runMaintenance(() => true)) {
+        return { reclaimedPages: 0, deferred: true };
+      }
       const result = await checkpointer.checkpoint(request);
       if (!result) {
         if (!missed) {
