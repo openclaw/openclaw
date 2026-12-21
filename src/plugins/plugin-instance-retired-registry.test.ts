@@ -53,7 +53,9 @@ it("follows the adopted owner for a released scope view and a retired generation
   markPluginRegistryRetired(active);
 
   expect(callback()).toEqual({ registry: successor, generation: undefined, snapshot: undefined });
-  expect(view()).toEqual({ registry: successor, generation: undefined, snapshot: undefined });
+  const seen = view();
+  expect(seen).toEqual({ registry: successor, generation: undefined, snapshot: undefined });
+  expect(seen.registry).toBe(successor);
 
   const snapshot = createPluginMetadataSnapshotFixture({ plugins: [{ id: "retired-scope-view" }] });
   withPluginRuntimeGenerationScope({ metadataSnapshot: snapshot, pluginRegistry: active }, () => {

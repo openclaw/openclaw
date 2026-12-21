@@ -472,7 +472,7 @@ export class PluginInstance {
       lease?.registry ?? (generation?.plugins.includes(record) ? generation : undefined);
     const freshOrdinaryAdmission =
       lease !== undefined &&
-      lease.cleanup !== true &&
+      !lease.cleanup &&
       !this.consumers.has(token) &&
       this.activeCall(current) === undefined;
     const registry =
@@ -482,6 +482,9 @@ export class PluginInstance {
         : this.owner.registry);
     if (!registry) {
       throw new PluginInstanceUnavailableError(record.id);
+    }
+    if (freshOrdinaryAdmission && lease && lease.registry !== registry) {
+      lease.registry = registry;
     }
     if (held) {
       held.registry = registry;
