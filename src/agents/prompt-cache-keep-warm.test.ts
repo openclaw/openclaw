@@ -1115,6 +1115,29 @@ describe("keep-warm eligibility", () => {
     });
   });
 
+  it("logs no custom context engine skip for small or non-embedded sessions", async () => {
+    await withWarmSession("keep-warm-custom-engine-quiet", async ({ seed, workspaceDir }) => {
+      keepWarmInfo.mockClear();
+      await seed("small-custom-engine", { promptTokens: 10_000 });
+      await seed("codex-custom-engine", { agentHarnessId: "codex" });
+      await mockWorker(workspaceDir);
+      vi.mocked(runtimeConfig.getRuntimeConfig).mockReturnValue({
+        agents: { defaults: { model: { primary: "openai/gpt-5.6" } } },
+        plugins: { slots: { contextEngine: "lossless-claw" } },
+      });
+      const forkSpy = mockPing();
+
+      await withLosslessClawRegistered(async () => {
+        await runPromptCacheKeepWarm(new AbortController().signal);
+      });
+
+      expect(forkSpy).not.toHaveBeenCalled();
+      expect(
+        keepWarmInfo.mock.calls.filter(([message]) => message === "Prompt cache keep-warm skipped"),
+      ).toEqual([]);
+    });
+  });
+
   it.each([
     [
       "the selected plugin entry is disabled",
@@ -1547,6 +1570,17 @@ describe("keep-warm eligibility", () => {
     },
     { name: "idle compaction off", idleOff: true, slot: "ping" },
     {
+      name: "a large session whose selected context engine plugin is disabled",
+      contextEngine: "disabled",
+      slot: "summary",
+    },
+    {
+      name: "a summary held before a custom context engine took over",
+      contextEngine: "active",
+      heldBefore: true,
+      slot: "none",
+    },
+    {
       name: "an automation session with idle compaction off",
       automation: true,
       idleOff: true,
@@ -1834,6 +1868,16 @@ describe("keep-warm eligibility", () => {
               },
             },
           },
+          ...("contextEngine" in row
+            ? {
+                plugins: {
+                  slots: { contextEngine: "lossless-claw" },
+                  ...(row.contextEngine === "disabled"
+                    ? { entries: { "lossless-claw": { enabled: false } } }
+                    : {}),
+                },
+              }
+            : {}),
           ...("historyLimit" in row
             ? { channels: { telegram: { historyLimit: row.historyLimit } } }
             : {}),
@@ -1982,7 +2026,13 @@ describe("keep-warm eligibility", () => {
             });
           });
 
-        await runPromptCacheKeepWarm(controller.signal);
+        if ("contextEngine" in row) {
+          await withLosslessClawRegistered(async () => {
+            await runPromptCacheKeepWarm(controller.signal);
+          });
+        } else {
+          await runPromptCacheKeepWarm(controller.signal);
+        }
         const sent = forkSpy.mock.calls.map(([params]) =>
           params.cachedReply && params.prompt.includes(CHECKPOINT_INSTRUCTION_MARKER)
             ? "summary"

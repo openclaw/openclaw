@@ -65,6 +65,7 @@ A session gets prewarms only when all of these hold:
 - The route has a known cache lifetime from 5 minutes to one hour: OpenAI Responses on the native API (30 minutes, GPT-5.6 and later), the cache-write tier the session's responses reported (5 minutes or 1 hour, which covers Anthropic markers on any route), or a lifetime the provider plugin declares (Kimi on Moonshot's API, 5 minutes). Routes whose cache outlives an idle half hour (DeepSeek, Z.AI GLM, xAI Grok) and the 12-hour OpenAI lifetime need none. Gemini, ChatGPT sign-in, third-party open-model hosts, Kimi through OpenRouter, Vertex, and local models get none.
 - The transport can send a prewarm (Anthropic Messages, OpenAI Responses, or Chat Completions). Bedrock Converse and Chat Completions on the native OpenAI API get none. `cacheRetention: "none"` gets none.
 - The session runs on the embedded OpenClaw runtime (not Codex or Agents API).
+- The session uses the default context engine. A selected context engine whose plugin is disabled counts as the default.
 - Fast mode is not `auto`, and the request would not ask for OpenAI's `ultrafast` service tier.
 - The request does not use Anthropic budget thinking, a forced tool, or structured output. On Chat Completions routes any reasoning setting blocks the prewarm.
 - The last reply settled on the current route with no compaction, reset, or model change after it, its prompt was at least 50,000 tokens, and it is below the compaction threshold. A successful `sessions_yield` handoff counts as settled once every tool call in that batch has its result (prewarms only, no idle summary); a yield that found nothing to wait on, deferred, or failed does not. A running tool call does not.
@@ -72,7 +73,7 @@ A session gets prewarms only when all of these hold:
 
 Prewarms stop when the user sends a message, after a miss (the prewarm read less than half the prompt, wrote more than it read, or generated more than 16 output tokens), after an error (15-minute provider pause), after 12 hours, and after a budget that keeps all prewarms below half the cost of one cache rewrite: `(write − read) / (2 × read)` prices relative to input, at most 24, or 3 when the route has no prices. A prewarm that cannot leave 10 seconds before expiry sends nothing.
 
-When a session with a settled prompt of at least 50,000 tokens is ruled out, the Gateway logs `Prompt cache keep-warm skipped` at info with the reason and a session-key hash, once per reason: `route changed`, `fast mode auto`, `model unavailable`, `near context limit`, `no known warmable lifetime`, `prewarm unsupported on the ultrafast tier`, `prewarm unsupported on this route`, `not interactive`, or `custom context engine` when the effective non-default context engine owns the assembled prefix (a retained slot whose plugin is disabled falls back to the default engine and still prewarms). A failed prewarm logs a warning.
+When a session with a settled prompt of at least 50,000 tokens is ruled out, the Gateway logs `Prompt cache keep-warm skipped` at info with the reason and a session-key hash, once per reason: `route changed`, `fast mode auto`, `model unavailable`, `near context limit`, `no known warmable lifetime`, `prewarm unsupported on the ultrafast tier`, `prewarm unsupported on this route`, `not interactive`, or `custom context engine`. A failed prewarm logs a warning.
 
 The schedule survives a Gateway restart, and cache-TTL pruning treats a prewarm as a cache touch. The Control UI counts down to the cache expiry in the context ring's Usage table and in `/usage`.
 
@@ -109,7 +110,7 @@ Edge cases:
 - If applying a held summary fails, the Gateway keeps it for the next eligible request and reloads the transcript first. A failed reload stops the request; rewritten history invalidates the summary.
 - Turning `compaction.idle` off discards a held summary at the next request; turning it back on before then keeps it.
 
-Idle summaries follow the same off switches as compaction: `compaction.idle: false`, `agents.defaults.promptCacheKeepWarm: false`, `agents.defaults.compaction.enabled: false`, or a selected [context engine](/concepts/context-engine). Direct chats skip idle summaries while a memory plugin with its own provider (such as Knowledge) holds the memory slot.
+Idle summaries follow the same off switches as compaction: `compaction.idle: false`, `agents.defaults.promptCacheKeepWarm: false`, `agents.defaults.compaction.enabled: false`, or an active non-default [context engine](/concepts/context-engine) (one whose plugin is disabled does not count). Direct chats skip idle summaries while a memory plugin with its own provider (such as Knowledge) holds the memory slot.
 
 ## Primary knobs
 

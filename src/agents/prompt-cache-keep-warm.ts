@@ -237,12 +237,9 @@ async function readPlan(
   observed: { answering?: { provider: string; model: string } } = {},
 ): Promise<Plan | string> {
   const registry = getPluginRegistryForContext();
-  const contextEngine = registry
-    ? resolveEffectiveContextEngineId(cfg, registry)
-    : defaultSlotIdForKey("contextEngine");
-  if (contextEngine !== defaultSlotIdForKey("contextEngine")) {
-    return "custom context engine";
-  }
+  const customEngine =
+    registry !== null &&
+    resolveEffectiveContextEngineId(cfg, registry) !== defaultSlotIdForKey("contextEngine");
   if (entry.archivedAt !== undefined || entry.pendingFinalDelivery) {
     return "archived or delivering";
   }
@@ -265,7 +262,9 @@ async function readPlan(
   const branch = manager.getBranch();
   const { model } = resolveSessionForkModel({ cfg, agentId: candidate.agentId, entry });
   const idleEnabled =
-    !isIdleSummaryDisabled(cfg) && !(entry.chatType === "direct" && getMemoryProviderRuntime());
+    !isIdleSummaryDisabled(cfg) &&
+    !customEngine &&
+    !(entry.chatType === "direct" && getMemoryProviderRuntime());
   if (
     held &&
     idleEnabled &&
@@ -307,6 +306,9 @@ async function readPlan(
   const promptTokens = (usage?.input ?? 0) + (usage?.cacheRead ?? 0) + (usage?.cacheWrite ?? 0);
   if (promptTokens < MIN_PROMPT_TOKENS) {
     return "small prompt";
+  }
+  if (customEngine) {
+    return "custom context engine";
   }
   if (model?.provider !== route.provider || model.model !== route.model) {
     return "route changed";
