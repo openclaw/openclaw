@@ -19,7 +19,7 @@ const suite = createChatFlowE2eSuite();
 const rosterMatch = { includeGlobal: true };
 
 suite.define(() => {
-  it.each([1280, 400])(
+  it.each([1280, 400, 360])(
     "keeps permission timing visible with the menu closed at %dpx",
     async (width) => {
       await suite.withPage(
@@ -55,7 +55,7 @@ suite.define(() => {
           const trigger = composer.locator("[data-chat-permission-select]");
           const message = pane.getByText(reply, { exact: true });
           await message.click();
-          if (width === 400) {
+          if (width <= 400) {
             await expect.poll(() => composer.getAttribute("data-composer-resting")).toBe("true");
           }
           await editor.click();
@@ -91,8 +91,19 @@ suite.define(() => {
           };
           await capture("closed");
           await checkTiming();
+          if (width <= 400) {
+            const [model, mic, stop, shell] = await Promise.all([
+              composer.locator(".chat-controls__model-trigger").boundingBox(),
+              composer.getByRole("button", { name: "Dictation" }).boundingBox(),
+              composer.getByRole("button", { name: "Stop", exact: true }).boundingBox(),
+              composer.boundingBox(),
+            ]);
+            expect(model!.x + model!.width).toBeLessThanOrEqual(mic!.x);
+            expect(mic!.x + mic!.width).toBeLessThanOrEqual(stop!.x);
+            expect(stop!.x + stop!.width).toBeLessThanOrEqual(shell!.x + shell!.width);
+          }
           await message.click();
-          if (width === 400) {
+          if (width <= 400) {
             await expect.poll(() => composer.getAttribute("data-composer-resting")).toBe("true");
           }
           await capture("unfocused");
@@ -111,7 +122,7 @@ suite.define(() => {
             updatedAt: 2,
           });
           await expect.poll(() => timing.count()).toBe(0);
-          if (width === 400) {
+          if (width <= 400) {
             await expect.poll(() => trigger.isVisible()).toBe(false);
             expect(await editor.isVisible()).toBe(true);
           }

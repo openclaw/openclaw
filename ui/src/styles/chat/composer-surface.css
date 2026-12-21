@@ -1151,6 +1151,19 @@
     .agent-chat__composer-footer {
       display: flex;
       gap: 2px;
+
+      &:has(.chat-controls__permission-timing) {
+        flex-wrap: wrap;
+
+        .agent-chat__composer-lead {
+          display: contents;
+        }
+
+        .chat-controls__permission-picker {
+          flex-basis: 100%;
+          order: 5;
+        }
+      }
     }
 
     .agent-chat__composer-lead {
