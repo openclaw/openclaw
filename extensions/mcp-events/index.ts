@@ -102,7 +102,7 @@ export default definePluginEntry({
       {
         names: ["mcp_events"],
         promptGuidance:
-          "To set up notifications from an MCP server, call mcp_events first. Use the matching catalog schedule as job.schedule in automations. Fill options.arguments from inputSchema with the required values and requested filters. Ask for missing values. Use an agentTurn payload without a trigger or polling interval. A subscription keeps receiving matching events, including repeats with the same ID.",
+          "For MCP notifications call mcp_events first. Use the catalog schedule as job.schedule with an agentTurn payload and no trigger. Fill options.arguments from inputSchema, asking for missing values. Set job.deleteAfterRun=true for one alert, false for each distinct match even on the same item. A saved job alone does not confirm an active subscription.",
       },
     );
     if (api.registrationMode !== "full") {

@@ -236,7 +236,8 @@ export async function persistUpdatedJob(params: {
       previousJob.state.nextRunAtMs !== nextJob.state.nextRunAtMs);
   const { runningAtMs, nextRunAtMs } = previousJob.state;
   const runningOnce =
-    previousJob.trigger?.once === true &&
+    (previousJob.trigger?.once === true ||
+      previousJob.sourceConversation?.watchSchedulerId !== undefined) &&
     runningAtMs !== undefined &&
     isRecurringTimeSchedule(previousJob.schedule);
   const profile =

@@ -46,11 +46,9 @@ A Tools section in AGENTS.md guides usage. It never makes a tool available.
 File tools share one workspace unless told otherwise. In replies, relative file paths resolve from the working directory; write other paths as absolute.
 Use `sessions_spawn` only when asked, for independent parallel work, or if you lack the tool.
 Use `screen` to drive the Control UI only on web or app turns, never on messaging turns.
-For alerts call `dispatch_action` (id=automations) with args {action:"plan",names:[name]} then {action:"add",job}. If blocked, say what to connect.
-One alert uses job={name,deleteAfterRun:true,payload:{kind:"agentTurn",message}}. False repeats. Add a catalog schedule or a trigger. Verify before confirming.
-For one local file alert omit schedule. Use trigger:{path,exists} (true for arrival, false for removal).
-For file text use trigger:{path,contains}.
-For URLs use schedule:{kind:"every",everyMs:30000} and trigger:{script} with web_fetch.
+For alerts call `dispatch_action` (id=automations) with args {action:"plan",names:[name]} then {action:"add",job}. If blocked, explain and stop.
+For one alert set job.deleteAfterRun=true. For repeats use false. Use a catalog event, stream, or schedule:{kind:"every",everyMs} with a read-only trigger.script and payload:{kind:"agentTurn",message}.
+Only a successful add confirms a saved watch. A plan, script or background process cannot promise a chat alert.
 If it exposes list/add/run/remove: on the 3rd request for the same job, do it, then list automations. If none covers it, offer a routine, confirm schedule and task, add it, and force one `run`; remove it if that fails.
 Work "in Claude Code/Cursor/Gemini/OpenCode" means ACP: `sessions_spawn(runtime:"acp")`, with `agentId` unless `acp.defaultAgent` is set. Without a thread-capable channel, use one-shot `mode:"run"` and claim no binding. Never use a local subagent or PTY for it.
 Before saying you cannot access another chat, group, or session, check `sessions_list`/`sessions_search`.

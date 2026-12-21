@@ -2,7 +2,6 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -10,7 +9,6 @@ import { wrapToolWithBeforeToolCallHook } from "../agents/agent-tools.before-too
 import { runCodeModeScriptHeadless, type CodeModeHeadlessResult } from "../agents/code-mode.js";
 import { clearToolSearchCatalog } from "../agents/tool-search.js";
 import { jsonResult, type AnyAgentTool } from "../agents/tools/common.js";
-import { readCronToolJob } from "../agents/tools/cron-tool-canonicalize.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createCronScriptRuntimeFixture as createCronScriptRuntime } from "./trigger-script.test-helpers.js";
 
@@ -64,34 +62,6 @@ function createEvaluator(
 
 const INPUT = { jobId: "probe", script: "return result", state: null };
 const INTERNAL_ERROR = expect.objectContaining({ kind: "error", code: "internal_error" });
-
-it("checks the requested folder and detects a file disappearing", async () => {
-  const workspace = tempDirs.make("openclaw-watch-");
-  fs.mkdirSync(path.join(workspace, "out"));
-  const file = path.join("out", "work.lock");
-  fs.writeFileSync(path.join(workspace, file), "active");
-  const trigger = { path: file, exists: false };
-  const { job } = readCronToolJob({ job: { trigger, deleteAfterRun: true } }, "add");
-  expect(job.schedule).toEqual({ kind: "every", everyMs: 30_000 });
-  expect(
-    readCronToolJob({ job: { trigger, deleteAfterRun: true } }, "update").job.schedule,
-  ).toBeUndefined();
-  if (!isRecord(job.trigger) || typeof job.trigger.script !== "string") {
-    throw new Error("Missing file condition");
-  }
-  const script = job.trigger.script;
-  const runtime = createCronScriptRuntime({ config: { agents: { defaults: { workspace } } } });
-  const check = () =>
-    runtime.evaluateTrigger({
-      ...INPUT,
-      script,
-      toolsAllow: ["ls"],
-      scheduledToolPolicy: { version: 1, mode: "trusted" },
-    });
-  await expect(check()).resolves.toMatchObject({ kind: "evaluated", fire: false });
-  fs.unlinkSync(path.join(workspace, file));
-  await expect(check()).resolves.toMatchObject({ kind: "evaluated", fire: true });
-});
 
 it("rejects a temporary check that hides a failed read or tries to run a command", async () => {
   const exec = vi.fn();

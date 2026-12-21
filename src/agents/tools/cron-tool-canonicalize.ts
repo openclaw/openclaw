@@ -1,8 +1,6 @@
-import path from "node:path";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { timestampMsToIsoString } from "@openclaw/normalization-core/number-coercion";
 import { hasNonEmptyString as isNonEmptyString } from "@openclaw/normalization-core/string-coerce";
-import { resolveCronTriggerMinIntervalMs } from "../../config/cron-limits.js";
 import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
 import { parseOffsetlessIsoDateTimeInTimeZone } from "../../infra/format-time/parse-offsetless-zoned-datetime.js";
 import { isOffsetlessIsoDateTime } from "../../shared/iso-time.js";
@@ -374,33 +372,6 @@ function nestDottedCronKey(
   return "recovered";
 }
 
-function fileCondition(trigger: Record<string, unknown>) {
-  const file = trigger.path;
-  if (
-    !isNonEmptyString(file) ||
-    Object.keys(trigger).some((key) => !["path", "exists", "contains", "once"].includes(key)) ||
-    "exists" in trigger === "contains" in trigger
-  ) {
-    throw new Error("Specify a file path and either exists or contains.");
-  }
-  const once = trigger.once === undefined ? {} : { once: trigger.once };
-  if (isNonEmptyString(trigger.contains)) {
-    return {
-      ...once,
-      script: `const r = await read({path:${JSON.stringify(file)}}); if (r.kind !== "text" || r.truncation) throw Error("Need the complete text file"); return {fire:r.content.includes(${JSON.stringify(trigger.contains)})};`,
-    };
-  }
-  if (typeof trigger.exists !== "boolean") {
-    throw new Error("Use a boolean for exists or nonempty text for contains.");
-  }
-  const parent = JSON.stringify(path.dirname(file));
-  const name = JSON.stringify(path.basename(file));
-  return {
-    ...once,
-    script: `const r = await ls({path:${parent}}); if (r.nextAfter) throw Error("Incomplete listing"); return {fire:r.content.split("\\n").includes(JSON.stringify(${name})) === ${trigger.exists}};`,
-  };
-}
-
 function canonicalizeCronToolObject(value: Record<string, unknown>): Record<string, unknown> {
   const unwrapped = isRecord(value.data) ? value.data : isRecord(value.job) ? value.job : value;
   const next = { ...unwrapped };
@@ -510,12 +481,8 @@ export function readCronToolJob(params: Record<string, unknown>, action: "add" |
   if (!isRecord(params.job)) {
     throw new Error("job required: provide an object or usable flat job fields");
   }
-  const job = canonicalizeCronToolObject(params.job);
-  if (isRecord(job.trigger) && "path" in job.trigger) {
-    job.trigger = fileCondition(job.trigger);
-    if (action === "add" && job.deleteAfterRun === true && job.schedule === undefined) {
-      job.schedule = { kind: "every", everyMs: resolveCronTriggerMinIntervalMs() };
-    }
-  }
-  return { job, recovered };
+  return {
+    job: canonicalizeCronToolObject(params.job),
+    recovered,
+  };
 }

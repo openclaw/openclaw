@@ -510,13 +510,9 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
         hasAutomations && [
           dispatchAutomations
             ? [
-                `For alerts call \`${resolveToolName(TOOL_CALL_RAW_TOOL_NAME)}\` (id=${AUTOMATIONS_TOOL_NAME}) with args {action:"plan",names:[name]} then {action:"add",job}. If blocked, say what to connect.`,
-                'One alert uses job={name,deleteAfterRun:true,payload:{kind:"agentTurn",message}}. False repeats. Add a catalog schedule or a trigger. Verify before confirming.',
-                availableTools.has("ls") &&
-                  "For one local file alert omit schedule. Use trigger:{path,exists} (true for arrival, false for removal).",
-                availableTools.has("read") && "For file text use trigger:{path,contains}.",
-                availableTools.has("web_fetch") &&
-                  'For URLs use schedule:{kind:"every",everyMs:30000} and trigger:{script} with web_fetch.',
+                `For alerts call \`${resolveToolName(TOOL_CALL_RAW_TOOL_NAME)}\` (id=${AUTOMATIONS_TOOL_NAME}) with args {action:"plan",names:[name]} then {action:"add",job}. If blocked, explain and stop.`,
+                'For one alert set job.deleteAfterRun=true. For repeats use false. Use a catalog event, stream, or schedule:{kind:"every",everyMs} with a read-only trigger.script and payload:{kind:"agentTurn",message}.',
+                "Only a successful add confirms a saved watch. A plan, script or background process cannot promise a chat alert.",
               ]
             : !isCronSessionKey(runtimeInfo?.sessionKey) &&
               `For a future alert use \`${resolveToolName(AUTOMATIONS_TOOL_NAME)}\`. Use a connected event, stream or read-only condition. If no connected tool can read the requested account, tell the user what to connect and stop. Otherwise call plan then add before replying. Report only a confirmed save or why it failed. Never substitute a background process.`,

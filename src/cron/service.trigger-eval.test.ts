@@ -343,7 +343,7 @@ async function pendingWatcher(
 
 describe("cron trigger evaluation", () => {
   installHarnessCleanup();
-  it("keeps a temporary condition through quiet checks and consumes the first match", async () => {
+  it("keeps a temporary condition through quiet checks and consumes a match across an interval edit", async () => {
     const evaluateCronTrigger = vi
       .fn<Evaluator>()
       .mockResolvedValueOnce(evaluated(false, { state: "previous" }))
@@ -354,6 +354,7 @@ describe("cron trigger evaluation", () => {
     const job = await h.cron.add(
       watcher({
         deleteAfterRun: true,
+        schedule: { kind: "every", everyMs: 30_000 },
         delivery: { mode: "announce", channel: "matrix", to: "room" },
       }),
       {
@@ -368,6 +369,10 @@ describe("cron trigger evaluation", () => {
     });
     await runWhenDue(h.cron, job.id);
     expect(h.runIsolatedAgentJob).not.toHaveBeenCalled();
+    vi.mocked(h.runIsolatedAgentJob).mockImplementationOnce(async () => {
+      await h.cron.update(job.id, { schedule: { kind: "every", everyMs: 60_000 } });
+      return { status: "ok", delivered: true };
+    });
     await runWhenDue(h.cron, job.id);
     expect(h.runIsolatedAgentJob).toHaveBeenCalledOnce();
     expect(await readStoredJob(h.storePath, job.id)).toBeUndefined();

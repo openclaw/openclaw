@@ -801,9 +801,8 @@ export function applyOutcomeToAuthoritativeJob(
   const consumedWatch =
     job.sourceConversation?.watchSchedulerId !== undefined &&
     result.job.deleteAfterRun === true &&
-    scheduleOwnership === "current" &&
+    ownsOnceDisarm &&
     triggerOwnership === "current" &&
-    !result.onceDisarmBlocked &&
     cronSourceIdentity(result.job) === cronSourceIdentity(job) &&
     (!job.trigger || result.triggerEval?.fired === true);
   const shouldDelete = applyJobResult(state, job, result, {
