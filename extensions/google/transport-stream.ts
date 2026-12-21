@@ -79,7 +79,10 @@ import type {
   GoogleTransportOptions,
 } from "./transport-stream-types.js";
 import { isGoogleVertexCredentialsMarker } from "./vertex-adc-config.js";
-import { resolveGoogleVertexAuthorizedUserHeaders } from "./vertex-adc.js";
+import {
+  clearGoogleVertexAdcTokenCache,
+  resolveGoogleVertexAuthorizedUserHeaders,
+} from "./vertex-adc.js";
 
 const GOOGLE_NATIVE_VIDEO_MIME: ReadonlySet<string> = new Set([
   "video/mp4",
@@ -96,6 +99,9 @@ const GOOGLE_VIDEO_MIME_OMISSION = "(video omitted: unsupported Google video MIM
 
 const GOOGLE_GEMINI3_FIRST_RESPONSE_RETRY_DEFAULT_MS = 45_000;
 const GOOGLE_GEMINI3_FIRST_RESPONSE_RETRY_ENV = "OPENCLAW_GOOGLE_GEMINI_FIRST_RESPONSE_RETRY_MS";
+const GOOGLE_VERTEX_STREAM_MAX_RETRIES = 2;
+const GOOGLE_VERTEX_STREAM_RETRY_BASE_DELAY_MS = 250;
+const GOOGLE_VERTEX_STREAM_RETRY_MAX_DELAY_MS = 2_000;
 const GOOGLE_VERTEX_MODEL_RESOURCE_PREFIX =
   /^(?:projects\/[^/]+\/locations\/[^/]+\/)?publishers\/google\/models\//u;
 
@@ -353,6 +359,188 @@ function createChildSignal(parent: AbortSignal | undefined, timeoutMs: number) {
   };
 }
 
+function resolveGoogleVertexStreamMaxRetryDelayMs(maxRetryDelayMs: number | undefined): number {
+  if (
+    typeof maxRetryDelayMs === "number" &&
+    Number.isFinite(maxRetryDelayMs) &&
+    maxRetryDelayMs >= 0
+  ) {
+    return Math.min(Math.floor(maxRetryDelayMs), GOOGLE_VERTEX_STREAM_RETRY_MAX_DELAY_MS);
+  }
+  return GOOGLE_VERTEX_STREAM_RETRY_MAX_DELAY_MS;
+}
+
+function parseGoogleVertexRetryAfterMs(value: string | null): number | undefined {
+  if (!value) {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  if (/^\d+$/.test(trimmed)) {
+    return Number.parseInt(trimmed, 10) * 1_000;
+  }
+  const timestampMs = Date.parse(trimmed);
+  if (!Number.isFinite(timestampMs)) {
+    return undefined;
+  }
+  return Math.max(0, timestampMs - Date.now());
+}
+
+function resolveGoogleVertexStreamRetryDelayMs(params: {
+  response: Response;
+  retryIndex: number;
+  baseDelayMs: number;
+  maxDelayMs: number;
+}): number {
+  if (params.maxDelayMs <= 0) {
+    return 0;
+  }
+  const retryAfterMs = parseGoogleVertexRetryAfterMs(params.response.headers.get("retry-after"));
+  if (retryAfterMs !== undefined) {
+    return Math.min(retryAfterMs, params.maxDelayMs);
+  }
+  const exponentialDelayMs = params.baseDelayMs * 2 ** Math.max(params.retryIndex - 1, 0);
+  const jitterMs = exponentialDelayMs * 0.25 * Math.random();
+  return Math.min(params.maxDelayMs, Math.round(exponentialDelayMs + jitterMs));
+}
+
+function isRetryableGoogleVertexPreStreamResponse(response: Response): boolean {
+  return response.status === 429 || response.status === 503;
+}
+
+async function sleepGoogleVertexStreamRetry(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) {
+    return;
+  }
+  await new Promise<void>((resolve, reject) => {
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const abort = () => {
+      if (timeout) {
+        clearTimeout(timeout);
+        timeout = undefined;
+      }
+      signal?.removeEventListener("abort", abort);
+      reject(new Error("aborted", { cause: signal?.reason }));
+    };
+    if (signal?.aborted) {
+      abort();
+      return;
+    }
+    signal?.addEventListener("abort", abort, { once: true });
+    timeout = setTimeout(() => {
+      timeout = undefined;
+      signal?.removeEventListener("abort", abort);
+      resolve();
+    }, ms);
+    timeout.unref?.();
+  });
+}
+
+function hasAuthHeaderOverride(headers: ModelRequestHeaders | undefined): boolean {
+  if (!headers) {
+    return false;
+  }
+  for (const [key, value] of Object.entries(headers)) {
+    const lower = key.toLowerCase();
+    if (lower !== "authorization" && lower !== "x-goog-api-key") {
+      continue;
+    }
+    if (value === null || (typeof value === "string" && value.trim().length > 0)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function usesEffectiveGoogleVertexAdc(
+  apiKey: string | undefined,
+  modelHeaders: ModelRequestHeaders | undefined,
+  optionHeaders: ModelRequestHeaders | undefined,
+): boolean {
+  return (
+    isGoogleVertexCredentialsMarker(apiKey) &&
+    !hasAuthHeaderOverride(modelHeaders) &&
+    !hasAuthHeaderOverride(optionHeaders)
+  );
+}
+
+function isGoogleVertexUnauthenticatedError(error: unknown): boolean {
+  if (!error || typeof error !== "object") {
+    return false;
+  }
+  const record = error as {
+    status?: unknown;
+    statusCode?: unknown;
+    code?: unknown;
+    errorCode?: unknown;
+    message?: unknown;
+  };
+  const status = typeof record.status === "number" ? record.status : record.statusCode;
+  if (status !== 401) {
+    return false;
+  }
+  const code = normalizeLowercaseStringOrEmpty(
+    typeof record.errorCode === "string"
+      ? record.errorCode
+      : typeof record.code === "string"
+        ? record.code
+        : undefined,
+  );
+  const message = normalizeLowercaseStringOrEmpty(
+    typeof record.message === "string" ? record.message : undefined,
+  );
+  return (
+    code.includes("unauthenticated") ||
+    message.includes("unauthenticated") ||
+    message.includes("invalid authentication credentials") ||
+    message.includes("invalid auth credentials")
+  );
+}
+
+async function fetchGooglePreStreamResponse(params: {
+  kind: CanonicalGoogleTransportApi;
+  guardedFetch: ReturnType<typeof buildGuardedModelFetch>;
+  url: string;
+  headers: Record<string, string>;
+  body: string | Uint8Array;
+  maxRetryDelayMs?: number;
+  signal?: AbortSignal;
+}): Promise<Response> {
+  const maxRetries = params.kind === "google-vertex" ? GOOGLE_VERTEX_STREAM_MAX_RETRIES : 0;
+  const maxDelayMs = resolveGoogleVertexStreamMaxRetryDelayMs(params.maxRetryDelayMs);
+  let retryIndex = 0;
+
+  for (;;) {
+    const response = await params.guardedFetch(params.url, {
+      method: "POST",
+      headers: params.headers,
+      body: params.body,
+      signal: params.signal,
+    });
+    if (
+      response.ok ||
+      params.kind !== "google-vertex" ||
+      retryIndex >= maxRetries ||
+      !isRetryableGoogleVertexPreStreamResponse(response) ||
+      params.signal?.aborted
+    ) {
+      return response;
+    }
+
+    retryIndex += 1;
+    const delayMs = resolveGoogleVertexStreamRetryDelayMs({
+      response,
+      retryIndex,
+      baseDelayMs: GOOGLE_VERTEX_STREAM_RETRY_BASE_DELAY_MS,
+      maxDelayMs,
+    });
+    await response.body?.cancel().catch(() => undefined);
+    await sleepGoogleVertexStreamRetry(delayMs, params.signal);
+  }
+}
+
 async function openGoogleSseAttempt(params: GoogleSseAttemptParams): Promise<GoogleSseAttempt> {
   const attemptSignal =
     params.firstResponseTimeoutMs > 0
@@ -366,10 +554,13 @@ async function openGoogleSseAttempt(params: GoogleSseAttemptParams): Promise<Goo
       assertGoogleRequestSize(body.byteLength);
     }
     signal?.throwIfAborted();
-    const response = await params.guardedFetch(params.url, {
-      method: "POST",
+    const response = await fetchGooglePreStreamResponse({
+      kind: params.kind,
+      guardedFetch: params.guardedFetch,
+      url: params.url,
       headers: params.headers,
       body,
+      maxRetryDelayMs: params.options?.maxRetryDelayMs,
       signal,
     });
     await notifyProviderHttpResponse({
@@ -560,6 +751,7 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
             continuationHeaders = headers;
           }
           const requestContext = {
+            kind,
             model,
             options,
             guardedFetch,
@@ -603,6 +795,22 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
           }
           return retryAttempt;
         };
+        const openGoogleVertexSseWithAdcRefresh = async (apiKeyForRequest: string | undefined) => {
+          try {
+            return await openSse(apiKeyForRequest);
+          } catch (error) {
+            if (
+              kind !== "google-vertex" ||
+              !usesEffectiveGoogleVertexAdc(apiKeyForRequest, model.headers, options?.headers) ||
+              !isGoogleVertexUnauthenticatedError(error) ||
+              options?.signal?.aborted
+            ) {
+              throw error;
+            }
+            clearGoogleVertexAdcTokenCache();
+            return await openSse(apiKeyForRequest);
+          }
+        };
         const apiKeys =
           kind === "google-generative-ai"
             ? collectGoogleTransportApiKeys(model, options, apiKey)
@@ -615,7 +823,7 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
                 transientRetry: providerOperationRetryConfig("read"),
                 execute: openSse,
               })
-            : await openSse(apiKey);
+            : await openGoogleVertexSseWithAdcRefresh(apiKey);
         await consumeGoogleGenerateContentStream({
           chunks: continuation ? continuation.observe(sse.chunks, output) : sse.chunks,
           model: canonicalModel,
