@@ -37,6 +37,7 @@ import type {
 import { buildSqliteMemorySourceFilter } from "./source-filter.js";
 
 const EXACT_PATH_SPECIFICITY_SQL_FUNCTION = "openclaw_memory_exact_path_specificity";
+const SUBSTRING_SCORE_SQL_FUNCTION = "openclaw_memory_substring_score";
 const NORMALIZED_CONTAINS_SQL_FUNCTION = "openclaw_memory_normalized_contains";
 
 function loadKeywordRowsWithFallback<T>(
@@ -254,6 +255,7 @@ export function prepareExactPathMatcher(
 
 type SearchSqlFunctionState = {
   substringMatchers: ReadonlyMap<string, RegExp>;
+  scoreSubstring: (path: string, text: string) => number;
   matchExactPath: (candidatePath: string) => ExactPathSpecificity;
 };
 
@@ -264,7 +266,14 @@ function resolveSearchSqlFunctions(db: DatabaseSync): SearchSqlFunctionState {
   if (registered) {
     return registered;
   }
-  const state: SearchSqlFunctionState = { substringMatchers: new Map(), matchExactPath: () => 0 };
+  const state: SearchSqlFunctionState = {
+    substringMatchers: new Map(),
+    matchExactPath: () => 0,
+    scoreSubstring: () => 0,
+  };
+  db.function(SUBSTRING_SCORE_SQL_FUNCTION, { deterministic: true }, (path, text) =>
+    typeof path === "string" && typeof text === "string" ? state.scoreSubstring(path, text) : 0,
+  );
   db.function(NORMALIZED_CONTAINS_SQL_FUNCTION, { deterministic: true }, (value, query) =>
     typeof value === "string" && typeof query === "string"
       ? Number(state.substringMatchers.get(query)?.test(value.normalize("NFC")) === true)
@@ -405,11 +414,15 @@ export async function searchKeyword(
   const ranking = fullText.rank(index);
   const rank = ranking.value.compile(dialect).sql;
   const rankOrder = ranking.order === "asc" ? "ASC" : "DESC";
+  const queryMatchers = params.boostFallbackRanking
+    ? uniqueStrings(normalizeSearchTokens(params.query)).map((token) => ({
+        word: literalSearchMatcher(token, true),
+        substring: literalSearchMatcher(token),
+      }))
+    : [];
   const liveChunkClause = ` AND EXISTS (SELECT 1 FROM memory_index_chunks c WHERE c.id = ${params.ftsTable}.id)`;
-  const loadRows = (
-    matchQuery: TextQuery | null,
-    terms: string[],
-  ): Array<MemorySearchRow & { rank: number | null }> => {
+  type BodyRow = MemorySearchRow & { rank: number | null; substringScore: number | null };
+  const loadRows = (matchQuery: TextQuery | null, terms: string[]): BodyRow[] => {
     const filter = buildSubstringFilter(terms, "text", params.matchAny);
     if (terms.length > 0) {
       registerSubstringSqlFunction(params.db, terms);
@@ -417,25 +430,33 @@ export async function searchKeyword(
     const match = matchQuery ? fullText.match(index, matchQuery).compile(dialect) : undefined;
     const matchClause = match?.sql ?? "1=1";
     const columns = "id, path, source, start_line, end_line, text";
-    const ranked = `SELECT ${columns}, ${rank} AS rank
-      FROM ${params.ftsTable}
-      WHERE ${matchClause}${liveChunkClause}${sourceFilter.sql}
-      ORDER BY rank ${rankOrder} LIMIT +?`;
     const mixedOr = params.matchAny && matchQuery && terms.length > 0;
-    const sql = mixedOr
-      ? /* pg-sqlite-only: manager-search.worker.ts:130 returns the PostgreSQL reader first. */ `WITH matches AS MATERIALIZED (${ranked}), substrings AS (
-           SELECT ${columns}, NULL AS rank FROM ${params.ftsTable}
-           WHERE 1=1${filter}${liveChunkClause}${sourceFilter.sql}
-             AND id NOT IN (SELECT id FROM matches)
-           LIMIT max(0, ? - (SELECT count(*) FROM matches))
-         )
-         SELECT * FROM matches UNION ALL SELECT * FROM substrings
-         ORDER BY rank ${rankOrder} NULLS LAST`
-      : `SELECT ${columns}, ${matchQuery ? rank : "NULL"} AS rank
-         FROM ${params.ftsTable}
-         WHERE ${matchClause}${filter}${liveChunkClause}${sourceFilter.sql}
-         ${matchQuery ? `ORDER BY rank ${rankOrder}` : ""} LIMIT +?`;
-    return executeSqliteQuerySync<MemorySearchRow & { rank: number | null }>(params.db, {
+    const ranked = `SELECT ${columns}, ${rank} AS rank, NULL AS substringScore
+      FROM ${params.ftsTable}
+      WHERE ${matchClause}${mixedOr ? "" : filter}${liveChunkClause}${sourceFilter.sql}
+      ORDER BY rank ${rankOrder} LIMIT +?`;
+    let sql = ranked;
+    if (!matchQuery || mixedOr) {
+      let score = "NULL";
+      if (params.boostFallbackRanking) {
+        resolveSearchSqlFunctions(params.db).scoreSubstring = (path, text) =>
+          scoreFallbackKeywordResult({ queryMatchers, path, text, ftsScore: 0 });
+        score = `${SUBSTRING_SCORE_SQL_FUNCTION}(path, text)`;
+      }
+      const substrings = `SELECT ${columns}, NULL AS rank, ${score} AS substringScore
+        FROM memory_index_chunks AS ${params.ftsTable}
+        WHERE 1=1${filter}${sourceFilter.sql}
+        ${mixedOr ? "AND id NOT IN (SELECT id FROM matches)" : ""}
+        ${params.boostFallbackRanking ? "ORDER BY substringScore DESC" : ""}`;
+      sql = mixedOr
+        ? /* pg-sqlite-only: manager-search.worker.ts:130 returns the PostgreSQL reader first. */ `WITH matches AS MATERIALIZED (${ranked}), substrings AS (
+             ${substrings} LIMIT max(0, ? - (SELECT count(*) FROM matches))
+           )
+           SELECT * FROM matches UNION ALL SELECT * FROM substrings
+           ORDER BY rank ${rankOrder} NULLS LAST`
+        : `${substrings} LIMIT +?`;
+    }
+    return executeSqliteQuerySync<BodyRow>(params.db, {
       compile: () =>
         CompiledQuery.raw(sql, [
           ...(match?.parameters ?? []),
@@ -454,26 +475,20 @@ export async function searchKeyword(
     "memory search: FTS5 MATCH failed, falling back to substring search",
   );
 
-  const queryMatchers = params.boostFallbackRanking
-    ? uniqueStrings(normalizeSearchTokens(params.query)).map((token) => ({
-        word: literalSearchMatcher(token, true),
-        substring: literalSearchMatcher(token),
-      }))
-    : [];
   const snippetQuery =
     usedMatch && params.ftsTokenizer !== "trigram"
       ? prepareUnicode61SnippetQuery(plan.tokens)
       : undefined;
   return rows.map((row) => {
     const textScore = usedMatch && row.rank !== null ? bm25RankToScore(row.rank) : 0;
-    const score = params.boostFallbackRanking
-      ? scoreFallbackKeywordResult({
-          queryMatchers,
-          path: row.path,
-          text: row.text,
-          ftsScore: textScore,
-        })
-      : textScore;
+    const score =
+      row.substringScore ??
+      scoreFallbackKeywordResult({
+        queryMatchers,
+        path: row.path,
+        text: row.text,
+        ftsScore: textScore,
+      });
     const result = projectMemorySearchRow(row, params.snippetMaxChars, score);
     if (snippetQuery) {
       Object.assign(

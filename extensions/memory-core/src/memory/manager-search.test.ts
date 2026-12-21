@@ -35,6 +35,15 @@ function supportsFts(ftsTokenizer: "unicode61" | "trigram" = "unicode61"): boole
 
 const itWithTrigramFts = supportsFts("trigram") ? it : it.skip;
 
+itWithTrigramFts("ranks short trigram hits before limiting candidates", async () => {
+  const { db, search } = createKeywordSearch("trigram");
+  insertKeywordFixture(db, { id: "mail", path: "MEMORY.md", text: "Email follow-up" });
+  insertKeywordFixture(db, { id: "project", path: "MEMORY.md", text: "AI project" });
+
+  const hits = await search("AI", { limit: 1, boostFallbackRanking: true });
+  expect(hits.map((hit) => hit.id)).toEqual(["project"]);
+});
+
 itWithTrigramFts("applies fallback lexical boosts without exceeding bounded scores", async () => {
   const { db, search } = createKeywordSearch("trigram");
   const rows = [
@@ -242,6 +251,7 @@ describe("searchKeywordWithFallback statement reuse", () => {
           .toEqual([
             "openclaw_memory_exact_path_specificity",
             "openclaw_memory_normalized_contains",
+            "openclaw_memory_substring_score",
           ]);
         const searchSql = prepare.mock.calls
           .map(([sql]) => sql)
