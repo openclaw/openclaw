@@ -7,8 +7,10 @@ import type {
   RealtimeVoiceCloseDisposition,
   RealtimeVoiceCloseOptions,
 } from "openclaw/plugin-sdk/realtime-voice";
+import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import type { OpenAIRealtimeHost } from "./realtime-host.js";
+import { createRealtimeProviderError } from "./realtime-provider-shared.js";
 import {
   assertOpenAIQuicksilverPcmOutput,
   closeOpenAIQuicksilverAudioOutput,
@@ -521,7 +523,10 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
     error: unknown,
     message = projectOpenAIQuicksilverErrorMessage("gateway"),
   ): Error {
-    const projected = new Error(message);
+    const projected = createRealtimeProviderError(
+      asOptionalObjectRecord(error)?.providerFailure,
+      message,
+    );
     if (error instanceof Error && error.name === "TimeoutError") {
       projected.name = "TimeoutError";
     }

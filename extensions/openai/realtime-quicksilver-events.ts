@@ -1,4 +1,7 @@
-import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  asOptionalObjectRecord,
+  normalizeOptionalString,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
 import { z } from "zod";
 import { isOpenAIGptLiveApiModel } from "./realtime-quicksilver.js";
 
@@ -14,7 +17,7 @@ export type OpenAIQuicksilverInboundEvent =
   | { kind: "transcript-delta"; role: "user" | "assistant"; text: string }
   | { kind: "transcript-done"; role: "user" | "assistant"; text: string }
   | { kind: "delegation"; id: string; prompt?: string }
-  | { kind: "error"; fatalAuth: boolean }
+  | { kind: "error"; fatalAuth: boolean; type?: string; code?: string }
   | { kind: "unknown"; eventType: string };
 
 const eventEnvelopeSchema = z.object({ type: z.string() });
@@ -166,7 +169,16 @@ export function parseOpenAIQuicksilverEvent(
   }
   const eventType = envelope.data.type;
   if (eventType === "error") {
-    return { kind: "error", fatalAuth: isFatalQuicksilverAuthError(decoded) };
+    const record = asOptionalObjectRecord(decoded);
+    const error = asOptionalObjectRecord(record?.error);
+    const type = normalizeOptionalString(error?.type);
+    const code = normalizeOptionalString(error?.code ?? record?.code);
+    return {
+      kind: "error",
+      fatalAuth: isFatalQuicksilverAuthError(decoded),
+      ...(type ? { type } : {}),
+      ...(code ? { code } : {}),
+    };
   }
   if (eventType === "session.updated") {
     return { kind: "ignored", eventType };

@@ -142,4 +142,25 @@ describe("OpenAI Quicksilver gateway bridge lifecycle", () => {
       expect(runAgentConsult).toHaveBeenCalledOnce();
     },
   );
+
+  it.each([
+    ["keeps the session", "usage_check_failed", "OpenAI GPT-Live provider error"],
+    ["ends the session", "invalid_api_key", relayError.message],
+  ])("keeps the provider identifiers when an error event %s", async (_outcome, code, message) => {
+    const harness = createDirectBridge();
+    await harness.bridge.connect();
+
+    emitSideband(harness.getSocket(), {
+      type: "error",
+      error: { type: "service_unavailable_error", code, message: rejection },
+    });
+
+    expect(harness.onError).toHaveBeenCalledOnce();
+    expect(harness.onError.mock.calls[0]?.[0]).toMatchObject({
+      message,
+      providerFailure: { type: "service_unavailable_error", code },
+    });
+    expect(harness.onClose).toHaveBeenCalledTimes(code === "invalid_api_key" ? 1 : 0);
+    expectNoPrivateDetail(harness);
+  });
 });
