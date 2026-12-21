@@ -104,6 +104,20 @@ it.each([
   expect(isMSTeamsNativeApprovalClientEnabled({ cfg })).toBe(false);
 });
 
+it("ignores a disabled bot with an unresolved password during approval checks", () => {
+  const cfg = createConfig({
+    accounts: {
+      legacy: {
+        enabled: false,
+        appId: "legacy-id",
+        appPassword: { source: "env", provider: "default", id: "LEGACY_PASSWORD" },
+      },
+    },
+  });
+  expect(isMSTeamsNativeApprovalClientEnabled({ cfg, accountId: "legacy" })).toBe(false);
+  expect(isMSTeamsNativeApprovalClientEnabled({ cfg, accountId: "default" })).toBe(true);
+});
+
 it("accepts a valid default destination as the configured approver", async () => {
   const cfg = createConfig({
     allowFrom: undefined,
