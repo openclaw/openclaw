@@ -1687,6 +1687,26 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         expect(prepared.ctxPayload.ThreadLabel).toContain("Slack thread");
         expect(prepared.sessionDisplayName).toBe("Renamed in Slack");
         expect(replies).toHaveBeenCalledTimes(1);
+        const read = prepared.readQueuedThreadStarter;
+        assert(read);
+        const signal = new AbortController().signal;
+        replies.mockResolvedValue({ messages: [starter] });
+        expect.soft(await read(signal)).toBeUndefined();
+        expect
+          .soft(replies, "unchanged opener should reuse the cached read")
+          .toHaveBeenCalledTimes(1);
+        const { invalidateSlackThreadStarter } = await import("../thread.js");
+        invalidateSlackThreadStarter({
+          channelId: "C123",
+          threadTs,
+          workspaceScope: { accountId: ctx.accountId, teamId: ctx.teamId },
+        });
+        replies.mockClear().mockResolvedValue({ messages: [{ ...starter, text: "corrected" }] });
+        const [first, second] = await Promise.all([read(signal), read(signal)]);
+        expect(first?.body).toBe("corrected");
+        expect(second?.label).toContain("corrected");
+        expect((await read(signal))?.body).toBe("corrected");
+        expect(replies, "one lookup per edited thread").toHaveBeenCalledTimes(1);
       }
     },
   );
