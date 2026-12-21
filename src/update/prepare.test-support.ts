@@ -5,7 +5,6 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { requireNodeTool } from "../../test/helpers/node-toolchain.js";
-import { toolingMtsEntrypoints } from "../../test/scripts/tooling-mts-runtime.test-support.mts";
 import { resolveExecutablePath } from "../infra/executable-path.js";
 import * as openclawRoot from "../infra/openclaw-root.js";
 import {
@@ -208,6 +207,8 @@ export function registerGitBuildContextTests() {
       }
       const cacheRoot = path.join(foreign, ".artifacts", "build-all-cache");
       vi.stubEnv("BUILD_ALL_CACHE_ROOT", cacheRoot);
+      const { toolingMtsEntrypoints } =
+        await import("../../test/scripts/tooling-mts-runtime.test-support.mts");
       const artifactPreflight = resolveRuntimeWorkerUrl(
         toolingMtsEntrypoints.sourceUpdateArtifactPreflight,
       ).href;
