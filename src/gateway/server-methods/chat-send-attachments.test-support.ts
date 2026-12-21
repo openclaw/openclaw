@@ -11,11 +11,7 @@ type AttachmentOptions = {
   params: ReturnType<typeof attachmentParams>;
   session: Pick<Preparation["session"], "cfg"> &
     Omit<Partial<Preparation["session"]>, "entry"> & { entry?: Entry };
-  admission?: {
-    initialSessionEntry?: Entry;
-    admittedSessionEntry?: Entry;
-    operatorAuthority?: Preparation["admission"]["operatorAuthority"];
-  };
+  admission?: { initialSessionEntry?: Entry; admittedSessionEntry?: Entry };
   abortCleanup?: () => void;
   context?: Partial<Preparation["context"]>;
 };

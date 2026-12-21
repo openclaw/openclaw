@@ -525,12 +525,10 @@ export class NewSessionModelControl extends NewSessionModelSelection {
 
   private restorePreference() {
     const policy = this.metadataState.modelSelectionPolicy;
-    if (this.initialModel && !policy?.restricted && !this.draftSelection(this.agentId)) {
-      if (this.initialModelPending) {
-        this.resetSelection(this.initialModel);
-      }
-      return;
-    }
+    const linkedModel =
+      !policy?.restricted && this.initialModel === this.pendingPreference?.model
+        ? this.initialModel
+        : undefined;
     const changed = this.restoreModelPreference(
       this.pendingPreference,
       {
@@ -538,8 +536,9 @@ export class NewSessionModelControl extends NewSessionModelSelection {
         defaults: this.pendingContext?.sessions.state.result?.defaults,
         modelSelectionPolicy: policy,
         catalog: this.catalog,
+        linkedModel,
       },
-      !this.initialModelPending &&
+      !linkedModel &&
         !policy?.restricted &&
         this.modelDefaultsPolicy !== "configured" &&
         this.modelDefaultsPolicy !== null,

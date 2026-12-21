@@ -193,24 +193,23 @@ export function resolveDraftModelTarget(
   if (!value) {
     return null;
   }
-  const normalized = value.toLowerCase();
+  const separator = value.indexOf("/");
+  const modelId = separator > 0 ? value.slice(separator + 1) : value;
+  const providerId = normalizeChatModelProviderId(
+    separator > 0 ? value.slice(0, separator) : (provider ?? ""),
+  );
+  const qualified = providerId ? `${providerId}/${modelId}` : modelId;
   const entry = catalog.find(
     (candidate) =>
-      buildQualifiedChatModelValue(candidate.id, candidate.provider).toLowerCase() === normalized,
+      buildQualifiedChatModelValue(
+        candidate.id,
+        normalizeChatModelProviderId(candidate.provider),
+      ) === qualified,
   );
-  if (entry) {
-    return {
-      entry: resolveModelRuntimeEntry(entry, agentRuntime),
-      model: entry.id,
-      provider: normalizeChatModelProviderId(entry.provider) || null,
-    };
-  }
-  const separator = value.indexOf("/");
   return {
-    model: separator > 0 ? value.slice(separator + 1) : value,
-    provider:
-      normalizeChatModelProviderId(separator > 0 ? value.slice(0, separator) : (provider ?? "")) ||
-      null,
+    entry: resolveModelRuntimeEntry(entry, agentRuntime),
+    model: entry?.id ?? modelId,
+    provider: providerId || null,
   };
 }
 
@@ -336,6 +335,7 @@ export function resolveDraftAgentRuntime(params: {
 
 export function reconcileDraftModelSelection(params: {
   model: string;
+  linkedModel?: string;
   agentRuntime?: string;
   thinkingLevel: string;
   fastMode?: FastMode;
@@ -361,7 +361,7 @@ export function reconcileDraftModelSelection(params: {
       selectedTarget.entry.available === false ||
       selectedTarget.entry.manualSelectionAllowed === false)
   ) {
-    if (params.agentRuntime && params.agentRuntime !== "openclaw") {
+    if (params.linkedModel || (params.agentRuntime && params.agentRuntime !== "openclaw")) {
       return {
         model: requestedModel,
         agentRuntime: params.agentRuntime,

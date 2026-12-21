@@ -520,6 +520,43 @@ describe("configured defaults", () => {
     expect(control.modelForSubmission()).toBe(initialModel);
   });
 
+  it("keeps the linked model when only effort changed before a defaults refresh", async () => {
+    const initialModel = "openai/OTHER-MODEL";
+    const { control, context } = setup(
+      [
+        ...models,
+        testModel("openai", "OTHER-MODEL", {
+          reasoning: true,
+          thinkingLevels: levels(["low", "high"]),
+        }),
+      ],
+      [],
+      agent,
+    );
+    control.load(context, "main", true, { agent, initialModel });
+    await control.metadataRead;
+    expect(control.modelForSubmission()).toBe(initialModel);
+    const props = control.renderProps({ context, agent, agentId: "main", sending: false });
+    props.onThinkingSelect?.("low", props.sessionKey);
+    control.load(context, "main", true, { agent });
+    expect(control.thinkingLevel).toBe("low");
+    expect(control.modelForSubmission()).toBe(initialModel);
+  });
+
+  it("keeps the linked model while restoring late speed and Access preferences", async () => {
+    const { control, load, settled } = setupDefaults();
+    const initialModel = agent.model.primary;
+    load({ initialModel, preference: null });
+    await settled();
+    load();
+    await settled();
+    expect({
+      model: control.modelForSubmission(),
+      fastMode: control.fastMode,
+      access: control.accessProgramForSubmission(),
+    }).toEqual({ model: initialModel, fastMode: true, access: preference.cyberAccessProgram });
+  });
+
   it("preserves URL intent until the next agent", async () => {
     const { control, load, settled } = setupDefaults();
     load({ initialModel: preference.model });
