@@ -220,6 +220,17 @@ const cases: TopicCase[] = [
     expected: primary,
   },
   {
+    name: "switch a nested failure destination from a webhook to the report chat",
+    initial: {
+      delivery: {
+        ...primary,
+        failureDestination: { mode: "webhook", to: "https://example.invalid/notify" },
+      },
+    },
+    patch: { delivery: { failureDestination: { mode: "announce" } } },
+    expected: primary,
+  },
+  {
     name: "switch to a webhook and back without retargeting the failure topic",
     initial: inherited,
     patch: { delivery: { mode: "webhook", to: "https://example.invalid/notify" } },
