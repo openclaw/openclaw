@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { createActiveSessionPlacement } from "../../test-helpers/session-placement.ts";
 import { resolveChatModelSetup, requiresChatModelSetup } from "./chat-model-setup.ts";
 
@@ -98,9 +98,12 @@ it.each(["missing-auth", "auth-failed"] as const)(
   },
 );
 
-it.each([true, false])(
-  "checks the selected model, not its provider-prefixed sibling (ready: %s)",
-  (ready) => {
+describe.each([
+  ["foo-1", "acme/foo-1"],
+  ["Voice", "voice"],
+  ["voice", "Voice"],
+])("checks Send for %s separately from %s", (selected, sibling) => {
+  it.each([true, false])("selected model ready: %s", (ready) => {
     const model = (id: string, available: boolean) => ({
       id,
       name: id,
@@ -110,14 +113,14 @@ it.each([true, false])(
     });
     const result = resolveChatModelSetup({
       ...loaded,
-      selectedAgent: agentWithModel("acme/foo-1"),
-      chatModelCatalog: [model("foo-1", ready), model("acme/foo-1", !ready)],
+      selectedAgent: agentWithModel(`acme/${selected}`),
+      chatModelCatalog: [model(selected, ready), model(sibling, !ready)],
       activeSession: {
         key: "main",
         kind: "direct",
         updatedAt: 1,
         modelProvider: "acme",
-        model: "foo-1",
+        model: selected,
       },
       modelOverrides: {},
       sessionKey: "main",
@@ -126,8 +129,8 @@ it.each([true, false])(
       onOpenModels: () => {},
     });
     expect(Boolean(result.requiredReason)).toBe(!ready);
-  },
-);
+  });
+});
 
 it("does not replace a hidden locked selection with a permitted default", () => {
   const setup = (locked: boolean, visible: boolean) =>

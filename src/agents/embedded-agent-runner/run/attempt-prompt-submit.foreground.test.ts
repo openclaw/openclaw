@@ -1,4 +1,8 @@
 import path from "node:path";
+import {
+  notifyProviderStreamOpened,
+  withProviderAcceptanceObserver,
+} from "@openclaw/ai/transports";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { describe, afterEach, expect, it, vi } from "vitest";
 import { makeUserMessage } from "../../../../test/helpers/user-message.js";
@@ -391,9 +395,10 @@ it("rechecks authority after awaiting persistence, before dispatch", async () =>
   }
 });
 
-it.each([false, true])(
-  "keeps a recording bound until the foreground provider responds (received response: %s)",
-  async (responded) => {
+it.each(["none", "http", "stream"])(
+  "keeps a recording bound until the foreground provider responds (%s)",
+  async (response) => {
+    const responded = response !== "none";
     await withOpenClawTestState({ label: "recording-dispatch" }, async ({ workspaceDir }) => {
       const target = createSqliteTranscriptTarget({ dir: workspaceDir, sessionId });
       const recorder = createUserTurnTranscriptRecorder({
@@ -412,9 +417,12 @@ it.each([false, true])(
       await recorder.persistApproved();
       const { activeSession } = createSession();
       const onResponse = vi.fn();
+      const onAcceptance = vi.fn();
       const failure = new Error(responded ? "Rate limited" : "connect ECONNREFUSED");
       activeSession.agent.streamFn = async (model, _context, options) => {
-        if (responded) {
+        if (response === "stream") {
+          await notifyProviderStreamOpened({ options, cancelStream: vi.fn() });
+        } else if (response === "http") {
           await options?.onResponse?.({ status: 429, headers: {} }, model);
         }
         throw failure;
@@ -426,11 +434,16 @@ it.each([false, true])(
           activeSession,
           promptActiveSession: async (_prompt, options) => {
             options?.preflightResult?.(true);
-            await activeSession.agent.streamFn(testModel, { messages: [] }, { onResponse });
+            await activeSession.agent.streamFn(
+              testModel,
+              { messages: [] },
+              withProviderAcceptanceObserver({ onResponse }, onAcceptance),
+            );
           },
         }),
       ).rejects.toBe(failure);
-      expect(onResponse).toHaveBeenCalledTimes(responded ? 1 : 0);
+      expect(onResponse).toHaveBeenCalledTimes(response === "http" ? 1 : 0);
+      expect(onAcceptance).toHaveBeenCalledTimes(response === "stream" ? 1 : 0);
       const recording = readUnsentRecording(recorder);
       expect(recording?.revision).toBe(responded ? undefined : "selected");
       if (recording) {

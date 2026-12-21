@@ -30,6 +30,11 @@ import {
 } from "../../process/gateway-work-admission.js";
 import { markReplyOperationUserReplyAccepted } from "../../sessions/reply-operation-accepted-reply.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import {
+  createSqliteTranscriptTarget,
+  readTranscriptMessages,
+} from "../../sessions/user-turn-transcript.test-support.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
@@ -530,6 +535,48 @@ it.each([
       replyOperation.complete();
       failMock.mockRestore();
     }
+  },
+);
+
+it.each([false, true])(
+  "settles a stopped recording without losing the clip (confirmed: %s)",
+  async (confirmed) => {
+    await withOpenClawTestState({ label: "recording-stop" }, async ({ workspaceDir }) => {
+      const transcript = createSqliteTranscriptTarget({ dir: workspaceDir });
+      const media = [{ url: "media://inbound/clip.wav", nativeAudio: true as const }];
+      const recorder = createUserTurnTranscriptRecorder({
+        target: transcript,
+        message: {
+          role: "user",
+          content: "",
+          timestamp: 1,
+          idempotencyKey: "recording:stop",
+          __openclaw: { media, chatSendRuntime: { recordingRevision: "selected" } },
+        },
+      });
+      await recorder.persistApproved();
+      const replyOperation = runningOperation("main", transcript.sessionId);
+      state.runEmbeddedAgentMock.mockImplementationOnce(async () => {
+        if (confirmed) {
+          recorder.markSentToProvider?.();
+        }
+        replyOperation.abortByUser();
+        return { payloads: [], meta: { aborted: true } };
+      });
+      try {
+        const { outcome } = await runRawTurn({
+          replyOperation,
+          opts: { userTurnTranscriptRecorder: recorder },
+        });
+        expect(outcome).toMatchObject({ kind: "aborted", reason: "user" });
+        expect(replyOperation.result).toEqual({ kind: "aborted", code: "aborted_by_user" });
+        const messages = await readTranscriptMessages(transcript);
+        expect(messages).toMatchObject([{ role: "user", __openclaw: { media } }]);
+        expect(messages[0]?.excludeFromContext).toBe(confirmed ? undefined : true);
+      } finally {
+        replyOperation.complete();
+      }
+    });
   },
 );
 

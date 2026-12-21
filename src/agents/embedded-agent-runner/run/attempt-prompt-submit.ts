@@ -1,3 +1,4 @@
+import { withProviderAcceptanceObserver } from "@openclaw/ai/transports";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { captureSessionModelContextView } from "../../../config/sessions/session-model-context-view.js";
 import {
@@ -285,13 +286,21 @@ export async function submitEmbeddedAttemptPrompt(input: {
             attemptDispatched = true;
             const recording = readUnsentRecording(projectionRecorder);
             if (recording) {
-              requestOptions = {
-                ...options,
-                onResponse: (response, responseModel) => {
-                  recording.recorder.markSentToProvider?.();
-                  return options?.onResponse?.(response, responseModel);
+              const confirm = () => recording.recorder.markSentToProvider?.();
+              requestOptions = withProviderAcceptanceObserver<NonNullable<typeof options>>(
+                {
+                  ...options,
+                  onResponse: (response, responseModel) => {
+                    confirm();
+                    return options?.onResponse?.(response, responseModel);
+                  },
                 },
-              };
+                ({ kind }) => {
+                  if (kind === "provider_stream_opened") {
+                    confirm();
+                  }
+                },
+              );
             } else {
               projectionRecorder?.markSentToProvider?.();
             }

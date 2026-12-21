@@ -494,10 +494,11 @@ async function executeAgentTurnInternalLoop(
         continue;
       }
     }
-    if (cycle.kind === "aborted") {
-      return { ...cycle, sessionWriter: fallbackCycleState.sessionWriter };
-    }
-    if (cycle.kind === "final" || cycle.terminalRunFailed) {
+    const stoppedOrFailed =
+      cycle.kind === "aborted"
+        ? cycle.reason === "user"
+        : cycle.kind === "final" || cycle.terminalRunFailed;
+    if (stoppedOrFailed) {
       const recording = readUnsentRecording(
         params.followupRun.userTurnTranscriptRecorder ?? params.opts?.userTurnTranscriptRecorder,
       );
@@ -508,6 +509,9 @@ async function executeAgentTurnInternalLoop(
           preparedRunAdmission.assertSourceCurrent(),
         );
       }
+    }
+    if (cycle.kind === "aborted") {
+      return { ...cycle, sessionWriter: fallbackCycleState.sessionWriter };
     }
     if (cycle.kind === "final") {
       return {

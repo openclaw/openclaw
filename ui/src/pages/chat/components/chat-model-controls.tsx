@@ -201,11 +201,10 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         : defaultLabel;
     const defaultCommit =
       policy?.restricted && !currentOverride && sessionRuntimePinned ? defaultModel : "";
-    const normalizedDefaultModel = defaultModel.trim().toLowerCase();
     const modelOptions: ChatModelPickerOption[] = selectOptions.flatMap((option) => {
       const catalogEntry = catalog.entry(option.value);
       const isDefault =
-        option.value.trim().toLowerCase() === normalizedDefaultModel ||
+        option.value === defaultModel ||
         (catalogEntry !== undefined && catalogEntry === defaultCatalogEntry);
       const agentRuntime = catalogEntry?.agentRuntime;
       const agentRuntimeId =
