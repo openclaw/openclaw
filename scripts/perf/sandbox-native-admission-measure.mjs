@@ -28,6 +28,8 @@ const { values } = parseArgs({
     "sandbox-image": { type: "string", default: "localhost/openclaw-sandbox:trixie-slim" },
     output: { type: "string" },
     retain: { type: "boolean", default: false },
+    "overlap-only": { type: "boolean", default: false },
+    "legacy-source": { type: "string" },
   },
 });
 assert.equal(process.platform, "linux");
@@ -45,6 +47,10 @@ const managed = number("managed");
 const entries = number("entries");
 const repetitions = number("repetitions");
 assert(managed <= count && entries >= count);
+assert(
+  !values["overlap-only"] || values["legacy-source"],
+  "Overlap proof requires --legacy-source",
+);
 const output = path.resolve(values.output);
 assert(!existsSync(output));
 const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-native-admission-"));
@@ -555,7 +561,7 @@ try {
     managedEntries: (await fs.readdir(path.join(data, "sandboxes"))).length,
     running: saved.filter((x) => x.running).length,
   });
-  for (let sample = 0; sample < pairs; sample++)
+  for (let sample = 0; sample < (values["overlap-only"] ? 0 : pairs); sample++)
     for (const arm of ["before", "after"]) {
       await reset(saved);
       await fs.writeFile(path.join(proof, "commands.jsonl"), "");
@@ -581,8 +587,84 @@ try {
       await stop();
       await fs.rm(path.join(proof, "measure"));
     }
+  if (values["legacy-source"]) {
+    await reset(saved);
+    const legacySource = path.resolve(values["legacy-source"]);
+    const original = runtimeFor(key(0));
+    const fixture = json(
+      run(
+        process.execPath,
+        [
+          "--import",
+          path.join(legacySource, "scripts/tsx.mjs"),
+          fileURLToPath(new URL("./sandbox-native-overlap-fixture.mjs", import.meta.url)),
+          legacySource,
+          packages.before.identity.commit,
+          original.name,
+        ],
+        { cwd: legacySource },
+      ),
+    );
+    owned.add(fixture.id);
+    const overlapping = inspect(fixture.id);
+    assert.equal(overlapping.Config.Labels["openclaw.sharedWorkspaceCutover"], undefined);
+    assert.equal(
+      overlapping.Mounts.find((mount) => mount.Destination === "/workspace")?.Source,
+      original.workspaceDir,
+    );
+    const marker = randomUUID();
+    podman([
+      "exec",
+      fixture.id,
+      "sh",
+      "-c",
+      'printf %s "$1" > /tmp/native-admission-retained-marker',
+      "fixture",
+      marker,
+    ]);
+    podman(["stop", "--time", "2", fixture.id]);
+    await fs.writeFile(path.join(proof, "commands.jsonl"), "");
+    await fs.writeFile(path.join(proof, "measure"), "");
+    await start("after", "overlap-after");
+    const first = await measured("overlap-first", key(0), original);
+    const retired = inspect(fixture.id);
+    assert.equal(retired.State.Running, false);
+    assert.equal(retired.HostConfig.RestartPolicy.Name, "no");
+    assert.notEqual(retired.Name, overlapping.Name);
+    assert(!(await list()).some((row) => row.containerName === fixture.created.containerName));
+    const recovered = path.join(proof, "retained-marker");
+    podman(["cp", `${fixture.id}:/tmp/native-admission-retained-marker`, recovered]);
+    assert.equal(await fs.readFile(recovered, "utf8"), marker);
+    const offset = commands().length;
+    const warm = await measured("overlap-warm", key(0), original);
+    assert(
+      !commands()
+        .slice(offset)
+        .some(
+          (command) =>
+            command.trace === gatewayTrace &&
+            command.operation === "inspect" &&
+            command.args.includes(fixture.id),
+        ),
+      "Completed retained generation was re-inspected",
+    );
+    assert.equal(commands().filter((command) => command.operation === "export").length, 0);
+    await record({
+      type: "overlap",
+      sourceCommit: fixture.sourceCommit,
+      sameWorkspace: true,
+      distinctOwners: true,
+      distinctConfigHashes: true,
+      retained: true,
+      writableLayerPreserved: true,
+      first,
+      warm,
+    });
+    await stop();
+    await fs.rm(path.join(proof, "measure"));
+  }
   const summary = {};
-  for (const arm of ["before", "after"]) {
+  for (const arm of samples.length ? ["before", "after"] : []) {
     const a = samples.filter((x) => x.arm === arm);
     summary[arm] = {
       readyMs: stats(a.map((x) => x.readyMs)),
@@ -596,7 +678,7 @@ try {
     };
   }
   const regressions = [];
-  for (const metric of Object.keys(summary.before))
+  for (const metric of Object.keys(summary.before ?? {}))
     for (const quantile of ["median", "p95"])
       if (summary.after[metric][quantile] > summary.before[metric][quantile] * 1.2)
         regressions.push({
