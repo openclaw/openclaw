@@ -102,3 +102,35 @@ it("preserves an explicitly stopped service after accepted interactive maintenan
   expect(boundary.repair).not.toHaveBeenCalled();
   expect(boundary.resume).toHaveBeenCalledOnce();
 });
+
+it.skipIf(process.platform !== "linux").each([
+  { build: "fixture-archive", listener: 4042, expected: "build-match=true listener-match=true" },
+  { build: "other-archive", listener: 4043, expected: "build-match=false listener-match=false" },
+  { build: undefined, listener: undefined, expected: "build-match=unknown listener-match=unknown" },
+])(
+  "observes Doctor health without granting restart authority: $expected",
+  async ({ build, listener, expected }) => {
+    vi.stubEnv("OPENCLAW_DIAGNOSTIC_EXPECTED_BUILD", "fixture-archive");
+    boundary.health.mockImplementation(async ({ port }) => ({
+      outcome: "ready",
+      healthy: true,
+      healthRpcVerified: build ? true : undefined,
+      runtime: { status: "running", pid: 4042 },
+      gatewayBootId: build ? "private-boot" : undefined,
+      gatewayBuildId: build,
+      portUsage: { port, status: "busy", listeners: [{ pid: listener }] },
+    }));
+    const maintenance = await begin();
+    await maintenance!.finish({});
+    expect(
+      boundary.log.mock.calls
+        .map(([line]) => line)
+        .filter((line) => line.startsWith("Published-running:")),
+    ).toEqual([
+      `Published-running: stage=doctor ready=true rpc=${build ? "true" : "unknown"} ${expected} boot-observed=${Boolean(build)} invocation-match=unknown`,
+    ]);
+    expect(boundary.health).toHaveBeenCalledOnce();
+    expect(boundary.restart).toHaveBeenCalledOnce();
+    expect(maintenance!.warnings).toEqual([]);
+  },
+);

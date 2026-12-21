@@ -1,4 +1,5 @@
 import { formatCliCommand } from "../cli/command-format.js";
+import type { GatewayRestartResult } from "../cli/daemon-cli/restart-health.types.js";
 import type { ManagedGatewayUpdateVerdict } from "../cli/update-cli/update-command-service-context-types.js";
 import type { PreManagedServiceStop } from "../cli/update-cli/update-command-service-maintenance.js";
 import { isManagedGatewayServiceOffline } from "../cli/update-cli/update-command-service-publication.js";
@@ -537,4 +538,30 @@ export async function recordDoctorGatewayRestorationRefusal({
   if (outcome === "recovery-pending") {
     throw new UpdateDoctorError(message, failureFacts, { cause: error });
   }
+}
+
+/** Diagnostic only. A Gateway boot ID or PID is not a systemd invocation ID. */
+export function formatDoctorHealthObservation(
+  health: GatewayRestartResult,
+  port: number,
+  expected: string,
+) {
+  const pid = health.runtime.pid;
+  const usage = health.portUsage;
+  const knownPid = (value: number | undefined) => Number.isSafeInteger(value) && Number(value) > 0;
+  const listener =
+    usage.port === port &&
+    usage.status === "busy" &&
+    knownPid(pid) &&
+    usage.listeners.length > 0 &&
+    usage.listeners.every((row) => knownPid(row.pid))
+      ? usage.listeners.every((row) => row.pid === pid)
+      : "unknown";
+  const known = (value?: string | null) => Boolean(value?.trim() && value.trim() !== "unknown");
+  const match =
+    known(health.gatewayBuildId) && known(expected)
+      ? health.gatewayBuildId === expected
+      : "unknown";
+  const rpc = health.healthRpcVerified === true ? "true" : "unknown";
+  return `Published-running: stage=doctor ready=${health.outcome === "ready"} rpc=${rpc} build-match=${match} listener-match=${listener} boot-observed=${known(health.gatewayBootId)} invocation-match=unknown`;
 }

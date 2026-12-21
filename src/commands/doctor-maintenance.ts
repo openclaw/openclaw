@@ -200,7 +200,7 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
     try {
       const serviceEnv = before.serviceEnv;
       const [
-        { restoreDoctorGatewayService },
+        { restoreDoctorGatewayService, formatDoctorHealthObservation },
         { resolveUpdatedGatewayRestartPort },
         { renderRestartDiagnostics, waitForGatewayHealthyRestart },
       ] = await Promise.all([
@@ -250,6 +250,14 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
             : {}),
         }),
       );
+      const expected = sourceEnv.OPENCLAW_DIAGNOSTIC_EXPECTED_BUILD;
+      if (process.platform === "linux" && expected && !params.options.json) {
+        try {
+          params.runtime.log(formatDoctorHealthObservation(health, port, expected));
+        } catch {
+          // A diagnostic sink must not turn a completed restoration into a failure.
+        }
+      }
       if (
         health.outcome === "starting" ||
         (health.outcome !== "ready" && health.runtime.status === "running")
