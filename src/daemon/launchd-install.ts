@@ -65,7 +65,6 @@ export async function uninstallLaunchAgent(
   }
 
   await removeLaunchAgentPlist(args, label);
-  await removeReconcileBackups(resolveLaunchAgentPlistPath(env));
   if (environmentFiles) {
     const contents = await fs.readFile(environmentFiles.envFile, "utf8");
     if (contents.startsWith(`${LAUNCH_AGENT_ENV_FILE_HEADER}\n`)) {
@@ -75,6 +74,7 @@ export async function uninstallLaunchAgent(
     await fs.rmdir(path.dirname(environmentFiles.envFile)).catch(() => undefined);
   }
   await clearLaunchAgentOperatorDisable(env);
+  await removeReconcileBackups(resolveLaunchAgentPlistPath(env));
 }
 
 async function removeLaunchAgentPlist({ env, stdout }: GatewayServiceManageArgs, label: string) {

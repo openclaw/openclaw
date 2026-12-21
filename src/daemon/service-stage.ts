@@ -127,29 +127,36 @@ export async function publishServiceFile(params: {
 
 export async function removeReconcileBackups(primary: string): Promise<void> {
   const base = path.basename(primary);
-  const ids = new Set<string>();
-  for (const name of await fs
-    .readdir(path.dirname(primary))
-    .catch((error: unknown) => ignoreMissingPath(error) ?? [])) {
-    const id =
-      /^\.reconcile-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?:\.receipt)?\.bak$/u.exec(
-        name.startsWith(`${base}.`) ? name.slice(base.length) : "",
-      )?.[1];
-    if (id) {
-      ids.add(id);
-    }
-  }
+  const names = await fs.readdir(path.dirname(primary)).catch(() => []);
+  const ids = new Set(
+    names.flatMap(
+      (name) =>
+        /^\.reconcile-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?:\.receipt)?\.bak$/u.exec(
+          name.startsWith(`${base}.`) ? name.slice(base.length) : "",
+        )?.[1] ?? [],
+    ),
+  );
   for (const id of ids) {
     const receiptFile = `${primary}.reconcile-${id}.receipt.bak`;
-    const receipt = await fs
-      .readFile(receiptFile, "utf8")
-      .then((text) => GatewayServiceDefinitionBackupReceiptSchema.parse(JSON.parse(text)))
-      .catch(() => undefined);
-    const files = [...(receipt?.files.map((file) => file.sourcePath) ?? []), `${primary}.task.xml`];
-    for (const file of [...files.filter((file) => file !== primary), primary]) {
-      await fs.unlink(`${file}.reconcile-${id}.bak`).catch(ignoreMissingPath);
-    }
-    await fs.unlink(receiptFile).catch(ignoreMissingPath);
+    try {
+      const text = await fs.readFile(receiptFile, "utf8").catch(ignoreMissingPath);
+      const receipt =
+        text === undefined
+          ? undefined
+          : GatewayServiceDefinitionBackupReceiptSchema.parse(JSON.parse(text));
+      if (receipt && (receipt.id !== id || receipt.files[0]?.sourcePath !== primary)) {
+        continue;
+      }
+      const sources = [
+        ...(receipt?.files.slice(1).map((source) => source.sourcePath) ?? []),
+        ...(receipt?.task ? [`${primary}.task.xml`] : []),
+        primary,
+      ];
+      for (const source of sources) {
+        await fs.unlink(`${source}.reconcile-${id}.bak`).catch(ignoreMissingPath);
+      }
+      await fs.unlink(receiptFile).catch(ignoreMissingPath);
+    } catch {}
   }
 }
 

@@ -737,7 +737,6 @@ export async function uninstallSystemdService({
     }
   }
   await fs.unlink(`${unitPath}.bak`).catch(ignoreMissingPath);
-  await removeReconcileBackups(unitPath);
   await removeNodeSystemdManagedEnvironmentKeys(env);
   if (removed) {
     stdout.write(`${formatLine("Removed systemd service", unitPath)}\n`);
@@ -745,6 +744,7 @@ export async function uninstallSystemdService({
   } else {
     warn(`Systemd service not found at ${unitPath}. Other services were left unchanged.`);
   }
+  await removeReconcileBackups(unitPath);
   if (implicitGateway && defaultProfile) {
     for (const name of LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES) {
       const legacyName = `${name}.service`;
