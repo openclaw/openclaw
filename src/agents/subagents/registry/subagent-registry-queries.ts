@@ -522,19 +522,19 @@ export function buildSubagentRunReadIndexFromRuns<T extends SubagentRunReadRecor
       const excluded = excludeRunId.trim();
       const owner = scopedOwner(rootSessionKey);
       let unsettled = false;
-      let active = owner ? 0 : countActiveDescendantRuns(rootSessionKey);
+      let activeCount = owner ? 0 : countActiveDescendantRuns(rootSessionKey);
       let latestEnd = -Infinity;
       someDescendantEntry(rootSessionKey, (entry) => {
         unsettled ||= isPendingDescendant(entry, true, excluded, settledBefore);
         if (owner && isRetainedReadRun(entry, clock)) {
-          active++;
+          activeCount++;
         }
-        if (active === 0) {
+        if (activeCount === 0) {
           latestEnd = Math.max(latestEnd, entry.execution.endedAt ?? 0);
         }
-        return !owner && unsettled && active > 0;
+        return !owner && unsettled && activeCount > 0;
       });
-      return { unsettled, active, latestEnd };
+      return { unsettled, active: activeCount, latestEnd };
     };
 
     const listDescendantRunsForRequester = (rootSessionKey: string): T[] => [

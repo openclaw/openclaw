@@ -195,7 +195,7 @@ export class SubagentLifecycleController {
     this.indexRuntimeRun(tracked);
   }
 
-  private changedRuntimeRuns(runIds: readonly string[]): TrackedRuntimeRun[] {
+  private changedRuntimeRuns(runIds: readonly string[]): Iterable<TrackedRuntimeRun> {
     const candidates = new Set<TrackedRuntimeRun>();
     for (const id of runIds) {
       for (const tracked of this.runtimeRunsById.get(id) ?? []) {
@@ -207,7 +207,9 @@ export class SubagentLifecycleController {
         candidates.add(tracked);
       }
     }
-    return [...candidates].sort((left, right) => left.order - right.order);
+    return candidates.size < 2
+      ? candidates
+      : [...candidates].toSorted((left, right) => left.order - right.order);
   }
 
   pruneRetiredRuns = (changedRunIds?: readonly string[]): void => {
