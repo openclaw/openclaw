@@ -14,6 +14,7 @@ import { readSessionTranscriptRunId } from "../../sessions/transcript-events.js"
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { chunkItems } from "../../utils/chunk-items.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
+import { readCurrentProjectionSnapshot } from "./session-accessor.sqlite-projection-read.js";
 import { readTranscriptEventMessage } from "./session-accessor.sqlite-read.js";
 import { getSessionKysely, type ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import {
@@ -161,6 +162,11 @@ export function readTranscriptMirrorFacts(
         }
       }
       const accountBytes = createMirrorReadBudget(params.maxMessageBytes);
+      const pendingAnchors: Array<{
+        idempotencyKey: string;
+        anchor: TranscriptEntryAnchor;
+        committed: { timestamp: string; message: unknown } | undefined;
+      }> = [];
       const payloadBytes = transcriptEventReadBytesSql("event");
       const payload = transcriptEventJsonSql(database.db, "event");
       const events = db
@@ -287,15 +293,12 @@ export function readTranscriptMirrorFacts(
               })
             : undefined;
           const timestamp = asOptionalRecord(event)?.timestamp;
-          const anchor =
-            typeof timestamp === "string"
-              ? stampCommittedTranscriptEntryAnchor(database, resolved, entryAnchor, {
-                  timestamp,
-                  message,
-                })
-              : entryAnchor;
-          if (anchor) {
-            facts.anchorsByIdempotencyKey.set(idempotencyKey, anchor);
+          if (entryAnchor) {
+            pendingAnchors.push({
+              idempotencyKey,
+              anchor: entryAnchor,
+              committed: typeof timestamp === "string" ? { timestamp, message } : undefined,
+            });
           }
           if (exceedsBudget) {
             facts.messagesByIdempotencyKey.delete(idempotencyKey);
@@ -304,6 +307,32 @@ export function readTranscriptMirrorFacts(
           }
         }
       }
+      const stamped = pendingAnchors.some(({ committed }) => committed)
+        ? readCurrentProjectionSnapshot(database, resolved, (current) =>
+            pendingAnchors.map(({ anchor, committed }) =>
+              committed
+                ? stampCommittedTranscriptEntryAnchor(
+                    database,
+                    resolved,
+                    anchor,
+                    committed,
+                    current,
+                  )
+                : anchor,
+            ),
+          )
+        : undefined;
+      pendingAnchors.forEach(({ idempotencyKey, anchor, committed }, index) => {
+        const value =
+          stamped?.kind === "value"
+            ? stamped.value[index]
+            : committed
+              ? stampCommittedTranscriptEntryAnchor(database, resolved, anchor, committed, null)
+              : anchor;
+        if (value) {
+          facts.anchorsByIdempotencyKey.set(idempotencyKey, value);
+        }
+      });
       return facts;
     },
     {

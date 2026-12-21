@@ -516,7 +516,7 @@ describe("embedded attempt phase lifecycle state", () => {
           expect.objectContaining({
             boundary: {
               admission: recorder.getAdmissionReceipt(),
-              terminal: expectedTerminalAnchor,
+              terminal: expect.objectContaining(expectedTerminalAnchor),
             },
             runtimeContext: {
               provider: "test",

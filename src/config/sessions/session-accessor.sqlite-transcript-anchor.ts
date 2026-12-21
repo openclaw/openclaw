@@ -75,21 +75,30 @@ type TranscriptWriterActiveCounts = Readonly<{
   activeMessageCount: number;
 }>;
 
+type DisplaySeqSource = TranscriptWriterActiveCounts | CurrentTranscriptProjection | null;
+
 function readCommittedDisplaySeq(
   database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,
   resolved: ResolvedTranscriptScope,
   anchor: TranscriptEntryAnchor,
-  writerState: TranscriptWriterActiveCounts | undefined,
+  source: DisplaySeqSource | undefined,
 ): number | undefined {
-  if (writerState && writerState.activeEventCount === writerState.activeMessageCount) {
+  if (source === null) {
+    return undefined;
+  }
+  const entry = {
+    rawSeq: anchor.rawSeq,
+    entryId: anchor.entryId,
+    messagePosition: anchor.activeMessagePosition,
+  };
+  if (source && "resolved" in source) {
+    return resolveVisibleHistoryMessageSequenceAt(source, entry);
+  }
+  if (source && source.activeEventCount === source.activeMessageCount) {
     return anchor.activeMessagePosition + 1;
   }
   const result = readCurrentProjectionSnapshot(database, resolved, (projection) =>
-    resolveVisibleHistoryMessageSequenceAt(projection, {
-      rawSeq: anchor.rawSeq,
-      entryId: anchor.entryId,
-      messagePosition: anchor.activeMessagePosition,
-    }),
+    resolveVisibleHistoryMessageSequenceAt(projection, entry),
   );
   return result.kind === "value" ? result.value : undefined;
 }
@@ -99,7 +108,7 @@ export function stampCommittedTranscriptEntryAnchor(
   resolved: ResolvedTranscriptScope,
   anchor: TranscriptEntryAnchor | undefined,
   committed: { timestamp?: string; message: unknown },
-  writerState?: TranscriptWriterActiveCounts,
+  displaySeqSource?: DisplaySeqSource,
 ): TranscriptEntryAnchor | undefined {
   if (!anchor) {
     return undefined;
@@ -113,7 +122,7 @@ export function stampCommittedTranscriptEntryAnchor(
       : activity.afterEntryId === null
         ? null
         : readTranscriptEntrySeqInTransaction(database, resolved, activity.afterEntryId);
-  const displaySeq = readCommittedDisplaySeq(database, resolved, anchor, writerState);
+  const displaySeq = readCommittedDisplaySeq(database, resolved, anchor, displaySeqSource);
   return Object.freeze({
     ...anchor,
     ...(Number.isFinite(recordTimestampMs) ? { recordTimestampMs } : {}),
