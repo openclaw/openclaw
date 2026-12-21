@@ -8,6 +8,7 @@ import { liveValue } from "../../../lib/reactive/live-value.ts";
 import { createMediaQuerySource } from "../../../lib/reactive/platform.ts";
 import { ChatAccessProgramControl } from "./chat-access-program-control.tsx";
 import { formatEffortLabel, type ChatEffortPickerParams } from "./chat-effort-picker.tsx";
+import "./chat-effort-picker-panel.css";
 
 function ChatPreferenceSegments<T extends string>(props: {
   label: string;
