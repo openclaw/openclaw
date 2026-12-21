@@ -125,13 +125,16 @@ for version in "${SOURCE_VERSIONS[@]}"; do
     fi
     node "$FIXTURE_HELPER" source "$FIXTURE_ROOT/packages/original/package" \
       "$source_package" "$version" >"$lane_artifact_dir/source.json"
-    expected_missing_chunk="$(node -e '
-      const source = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
-      process.stdout.write(source.expectedMissingChunk ?? "");
-    ' "$lane_artifact_dir/source.json")"
-    negative_tgz="$FIXTURE_ROOT/negative-${version:-explicit}.tgz"
-    node "$FIXTURE_HELPER" negative-tarball "$FIRST_HOP_TGZ" "$negative_tgz" \
-      "$expected_missing_chunk" >"$lane_artifact_dir/negative-fixture.json"
+    source_plan="$(node -e '
+      const source = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+      process.stdout.write(`${source.bridgeFreeFirstHop}:${source.expectedMissingChunk ?? ""}`);
+    ' <"$lane_artifact_dir/source.json")"
+    expected_missing_chunk="${source_plan#*:}"
+    if [ "${source_plan%%:*}" = true ] || [ -n "$expected_missing_chunk" ]; then
+      negative_tgz="$FIXTURE_ROOT/negative-${version:-explicit}.tgz"
+      node "$FIXTURE_HELPER" negative-tarball "$FIRST_HOP_TGZ" "$negative_tgz" \
+        "$expected_missing_chunk" >"$lane_artifact_dir/negative-fixture.json"
+    fi
     {
       printf 'source=%s\n' "$source_package"
       printf 'original_candidate=%s\n' "$PACKAGE_TGZ"
