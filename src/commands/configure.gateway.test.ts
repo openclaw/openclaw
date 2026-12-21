@@ -77,7 +77,9 @@ async function runGatewayPrompt(params: {
   mocks.password.mockImplementation(async () => params.textQueue.shift());
   mocks.randomToken.mockReturnValue(params.randomToken ?? "generated-token");
   mocks.confirm.mockImplementation(async (input) => params.confirmResult ?? input.initialValue);
-  return promptGatewayConfig(params.baseConfig ?? {});
+  return promptGatewayConfig(params.baseConfig ?? {}, {
+    configExists: params.baseConfig?.gateway !== undefined,
+  });
 }
 
 async function runTrustedProxyPrompt(params: {
@@ -124,6 +126,52 @@ async function authorizeConfiguredProxy(config: OpenClawConfig, remoteAddress = 
 }
 
 describe("promptGatewayConfig", () => {
+  it.each<NonNullable<OpenClawConfig["gateway"]>>([
+    { bind: "lan" },
+    { bind: "tailnet" },
+    { bind: "auto" },
+    { bind: "custom", customBindHost: "192.168.1.10" },
+  ])("warns when changing $bind to loopback", async (gateway) => {
+    await runGatewayPrompt({
+      baseConfig: { gateway },
+      selectQueue: ["loopback", "token", "off", "plaintext"],
+      textQueue: ["18789", "test-token"],
+    });
+    expect(mocks.note).toHaveBeenCalledWith(
+      expect.stringContaining("will disconnect, even though they stay paired"),
+      "Node reachability",
+    );
+    expect(mocks.note).toHaveBeenCalledWith(
+      expect.stringContaining("stops direct network access"),
+      "Node reachability",
+    );
+  });
+
+  it("warns after Tailscale changes the selected LAN bind to loopback", async () => {
+    const result = await runGatewayPrompt({
+      baseConfig: { gateway: { bind: "lan" } },
+      selectQueue: ["lan", "token", "serve", "plaintext"],
+      textQueue: ["18789", "test-token"],
+    });
+    expect(result.config.gateway?.bind).toBe("loopback");
+    expect(mocks.note).toHaveBeenCalledWith(expect.any(String), "Node reachability");
+  });
+
+  it.each<{ gateway?: OpenClawConfig["gateway"]; bind: string }>([
+    { bind: "loopback" },
+    { gateway: { bind: "loopback" }, bind: "loopback" },
+    { gateway: { bind: "custom", customBindHost: "127.0.0.1" }, bind: "loopback" },
+    { gateway: { bind: "lan" }, bind: "lan" },
+    { gateway: { bind: "loopback" }, bind: "lan" },
+  ])("does not warn for unchanged or already local reachability: %j", async ({ gateway, bind }) => {
+    await runGatewayPrompt({
+      baseConfig: { gateway },
+      selectQueue: [bind, "token", "off", "plaintext"],
+      textQueue: ["18789", "test-token"],
+    });
+    expect(mocks.note).not.toHaveBeenCalledWith(expect.any(String), "Node reachability");
+  });
+
   it("keeps existing auth policy through the real token config builder", async () => {
     const mode = "token";
     const policy = {

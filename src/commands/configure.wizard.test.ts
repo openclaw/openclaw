@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { formatCliCommand } from "../cli/command-format.js";
 import { ConfigMutationConflictError } from "../config/mutate.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isContainerEnvironment } from "../infra/container-environment.js";
+import { t } from "../wizard/i18n/index.js";
 import { committedConfigFiles } from "./committed-config.test-support.js";
 import {
   EMPTY_CONFIG_SNAPSHOT,
@@ -11,6 +13,9 @@ import {
   setupBaseWizardTestState as setupBaseWizardState,
   wizardTestMocks as mocks,
 } from "./configure.wizard.test-support.js";
+
+// mock-isolation: Exercise Gateway defaults without depending on the test host's container status.
+vi.mock("../infra/container-environment.js", () => ({ isContainerEnvironment: vi.fn() }));
 
 const { configureCommandFromSectionsArg } = await import("./configure.commands.js");
 
@@ -32,6 +37,44 @@ function agentConfig(config: OpenClawConfig) {
     sourceConfig: config,
   });
   queueWizardPrompts({ select: ["configure"], confirm: [], text: "/tmp/new-workspace" });
+}
+
+async function runLoopbackWizard(route: "section" | "revisit", container: boolean) {
+  const { promptGatewayConfig } =
+    await vi.importActual<typeof import("./configure.gateway.js")>("./configure.gateway.js");
+  mocks.promptGatewayConfig.mockImplementation(promptGatewayConfig);
+  vi.mocked(isContainerEnvironment).mockReturnValue(container);
+
+  const revisit = route === "revisit";
+  const loopback = ["loopback", "trusted-proxy", "off"];
+  const answers = ["18789", "x-forwarded-user", "", "", "127.0.0.1"];
+  queueWizardPrompts({
+    select: revisit
+      ? ["local", "gateway", "lan", "trusted-proxy", "off", "gateway", ...loopback, "__continue"]
+      : ["local", ...loopback],
+    confirm: revisit ? [false, false] : [false],
+  });
+  for (const value of revisit ? [...answers, ...answers] : answers) {
+    mocks.clackText.mockResolvedValueOnce(value);
+  }
+  await runConfigureWizard(revisit ? {} : { sections: ["gateway"] });
+}
+
+function expectLoopbackWithoutConsent() {
+  expect(mocks.clackConfirm).toHaveBeenCalledWith(
+    expect.objectContaining({
+      message: expect.stringContaining(t("wizard.gateway.trustedProxyAllowLoopback")),
+      initialValue: false,
+    }),
+  );
+  expect(written().gateway?.bind).toBe("loopback");
+  expect(written().gateway?.auth?.trustedProxy?.allowLoopback).toBeUndefined();
+}
+
+function reachabilityWarningOrder() {
+  return mocks.note.mock.invocationCallOrder.filter(
+    (_, index) => mocks.note.mock.calls[index]?.[1] === "Node reachability",
+  );
 }
 
 function expectWorkspaceSetup(workspaceDir: string, agentId: string) {
@@ -71,6 +114,71 @@ describe("runConfigureWizard", () => {
     expect(runtime.exit).toHaveBeenCalledWith(1);
     expect(mocks.clackSelect).not.toHaveBeenCalled();
     expect(mocks.writeConfigFile).not.toHaveBeenCalled();
+  });
+
+  it.each<{
+    name: string;
+    gateway?: OpenClawConfig["gateway"];
+    exists: boolean;
+    container: boolean;
+    warning: boolean;
+  }>([
+    {
+      name: "explicit LAN",
+      gateway: { bind: "lan" },
+      exists: true,
+      container: false,
+      warning: true,
+    },
+    {
+      name: "implicit container bind",
+      gateway: { auth: { mode: "token", token: "test-token" } },
+      exists: true,
+      container: true,
+      warning: true,
+    },
+    { name: "first container setup", exists: false, container: true, warning: false },
+    { name: "implicit host loopback", gateway: {}, exists: true, container: false, warning: false },
+    {
+      name: "implicit Tailscale loopback",
+      gateway: { tailscale: { mode: "serve" } },
+      exists: true,
+      container: true,
+      warning: false,
+    },
+    {
+      name: "unchanged container loopback",
+      gateway: { bind: "loopback" },
+      exists: true,
+      container: true,
+      warning: false,
+    },
+  ])(
+    "handles $name before persisting and retains proxy consent",
+    async ({ gateway, exists, container, warning }) => {
+      const config: OpenClawConfig = gateway ? { gateway: { mode: "local", ...gateway } } : {};
+      mocks.readConfigFileSnapshot.mockResolvedValue({ ...EMPTY_CONFIG_SNAPSHOT, exists, config });
+      await runLoopbackWizard("section", container);
+
+      const warnings = reachabilityWarningOrder();
+      expect(warnings).toHaveLength(warning ? 1 : 0);
+      if (warning) {
+        expect(warnings[0]).toBeLessThan(mocks.writeConfigFile.mock.invocationCallOrder[0]!);
+      }
+      expectLoopbackWithoutConsent();
+    },
+  );
+
+  it("warns before a same-session loopback cutover but not the initial save", async () => {
+    await runLoopbackWizard("revisit", true);
+
+    expect(mocks.writeConfigFile).toHaveBeenCalledTimes(2);
+    expect(mocks.writeConfigFile.mock.calls[0]![0].gateway?.bind).toBe("lan");
+    const warnings = reachabilityWarningOrder();
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toBeGreaterThan(mocks.writeConfigFile.mock.invocationCallOrder[0]!);
+    expect(warnings[0]).toBeLessThan(mocks.writeConfigFile.mock.invocationCallOrder[1]!);
+    expectLoopbackWithoutConsent();
   });
 
   it("dispatches the memory section and persists its verified choice without gateway setup", async () => {

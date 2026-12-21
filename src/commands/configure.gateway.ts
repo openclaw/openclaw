@@ -17,7 +17,11 @@ import {
   TAILSCALE_EXPOSURE_OPTIONS,
   TAILSCALE_MISSING_BIN_NOTE_LINES,
 } from "../gateway/gateway-config-prompts.shared.js";
-import { isLoopbackAddress, isTrustedProxyAddress } from "../gateway/net.js";
+import {
+  defaultGatewayBindMode,
+  isLoopbackAddress,
+  isTrustedProxyAddress,
+} from "../gateway/net.js";
 import { findTailscaleBinary } from "../infra/tailscale.js";
 import { parseTcpPort } from "../infra/tcp-port.js";
 import { createGatewayEnvSecretRef } from "../secrets/ref-contract.js";
@@ -32,7 +36,10 @@ import {
 type GatewayAuthChoice = "token" | "password" | "trusted-proxy";
 type GatewayTokenInputMode = "plaintext" | "ref";
 
-export async function promptGatewayConfig(cfg: OpenClawConfig): Promise<{
+export async function promptGatewayConfig(
+  cfg: OpenClawConfig,
+  options: { configExists: boolean },
+): Promise<{
   config: OpenClawConfig;
   port: number;
 }> {
@@ -123,6 +130,23 @@ export async function promptGatewayConfig(cfg: OpenClawConfig): Promise<{
   if (tailscaleMode !== "off" && bind !== "loopback") {
     note("Tailscale requires bind=loopback. Adjusting bind to loopback.", "Note");
     bind = "loopback";
+  }
+
+  const previousBind = cfg.gateway?.bind ?? defaultGatewayBindMode(cfg.gateway?.tailscale?.mode);
+  if (
+    options.configExists &&
+    bind === "loopback" &&
+    previousBind !== "loopback" &&
+    !(previousBind === "custom" && isLoopbackAddress(cfg.gateway?.customBindHost))
+  ) {
+    note(
+      [
+        `Switching from ${previousBind} to loopback stops direct network access to this Gateway.`,
+        "Remote nodes still pointed at the old address will disconnect, even though they stay paired.",
+        "Give them a reachable endpoint first: https://docs.openclaw.ai/gateway/remote",
+      ].join("\n"),
+      "Node reachability",
+    );
   }
 
   if (tailscaleMode === "funnel" && authMode !== "password") {
