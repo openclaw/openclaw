@@ -3,7 +3,7 @@ import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { readAgentTerminalPayloadSnapshot } from "../agent-terminal-snapshot.js";
 import { classifyFailoverReason, isProviderRequestSizeCeilingError } from "../failover/classify.js";
 import type { FailoverReason } from "../failover/signal.js";
-import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../failover/user-copy.js";
+import { LEGACY_EXTERNAL_RUN_FAILURE_TEXT } from "../failover/user-copy.js";
 import {
   PROVIDER_REFUSAL_FAILOVER_CODE,
   type ModelFallbackResultClassification,
@@ -225,7 +225,7 @@ function classifyResultUnderPolicy(
     singlePayload.isError !== true &&
     singlePayload.isReasoning !== true &&
     typeof singlePayloadText === "string" &&
-    singlePayloadText.trim() === GENERIC_EXTERNAL_RUN_FAILURE_TEXT &&
+    singlePayloadText.trim() === LEGACY_EXTERNAL_RUN_FAILURE_TEXT &&
     !hasNonTextVisiblePayloadContent(singlePayload)
   ) {
     return {
