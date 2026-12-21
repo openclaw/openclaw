@@ -178,6 +178,9 @@ it("requires local sign-in and account confirmation for the exact binding before
   const network = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
     expect(init?.redirect).toBe("error");
     const target = new URL(url instanceof Request ? url.url : url);
+    if (target.pathname.endsWith("/lease-challenge")) {
+      return new Response(null, { status: 503 });
+    }
     expect(target.origin).toBe("https://discovery.example.test");
     if (target.pathname === "/v1/sessions") {
       expect(new Headers(init?.headers).get("authorization")).toBe("Bearer test-identity");
@@ -268,9 +271,34 @@ it("requires local sign-in and account confirmation for the exact binding before
     key.fill(0);
     expect(saved?.client_trust?.publicBinding?.gatewayKey).toBe(context.gatewayKey);
     await owner.stop();
-    owner = service(state.stateDir, v2);
-    expect(await owner.linkSummary()).toMatchObject({ version: 2, linked: true, hostname });
-    await owner.stop();
+    const settings = { ...config, protocol: "v1" as const };
+    owner = service(state.stateDir, settings);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      expect(await owner.linkSummary()).toMatchObject({ version: 2, linked: true, hostname });
+      const registration = (await owner.liveAuthority())!.registration;
+      const leasePath = `/v2/claws/${context.clawId}/lease-challenge`;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(network).toHaveBeenLastCalledWith(
+        `https://discovery.example.test${leasePath}`,
+        expect.anything(),
+      );
+      settings.enabled = false;
+      await owner.reconcileRuntimePolicy();
+      expect(registration.status()).toEqual({ state: "stopped" });
+      settings.discoveryUrl = "https://next.example.test";
+      await owner.reconcileRuntimePolicy();
+      settings.enabled = true;
+      await owner.reconcileRuntimePolicy();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(network).toHaveBeenLastCalledWith(
+        `https://next.example.test${leasePath}`,
+        expect.anything(),
+      );
+    } finally {
+      await owner.stop();
+      vi.useRealTimers();
+    }
     await fs.rename(endpoint, `${endpoint}.backup`);
     owner = service(state.stateDir, v2);
     await owner.loadTokenBindings();

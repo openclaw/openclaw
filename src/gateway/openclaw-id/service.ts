@@ -604,14 +604,36 @@ export function createOpenClawIdService(params: {
     }
   };
 
+  const retireAuthority = async () => {
+    clearTimeout(recoveryTimer);
+    if (!closed && loadingAuthority && !authority) {
+      await Promise.allSettled([loadingAuthority]);
+    }
+    stopLocalAuthority();
+    stopRegistrationChanges?.();
+    stopRegistrationChanges = undefined;
+    await stopRuntime();
+    await live?.registration.stop();
+    await (await staging)?.stop();
+    staging = undefined;
+    live = undefined;
+    production = undefined;
+    authority = undefined;
+    loadingAuthority = undefined;
+    localOnly = undefined;
+    initialRead = undefined;
+    selection = undefined;
+    v2 = params.v2;
+    lastPublish = undefined;
+    rebindPublication.hold(undefined);
+    status = { state: "off" };
+  };
+
   const reconcile = async (): Promise<void> => {
     const config = params.getConfig();
     await memberRolePresets.reconcile(!closed && isOpenClawIdEnabled(config));
     if (closed || !config || !isOpenClawIdEnabled(config)) {
-      stopLocalAuthority();
-      await stopRuntime();
-      status = { state: "off" };
-      return;
+      return retireAuthority();
     }
     await selectProtocol();
     if (v2 === "production") {
@@ -1217,7 +1239,8 @@ export function createOpenClawIdService(params: {
         await getAuthority();
         return enabled() ? production?.setup : null;
       }
-      if (v2 || startupConfig?.protocol !== "v2" || unconfiguredProductionStatus(startupConfig)) {
+      const config = params.getConfig();
+      if (v2 || config?.protocol !== "v2" || unconfiguredProductionStatus(config)) {
         return null;
       }
       const owner = await getAuthority();
@@ -1228,7 +1251,7 @@ export function createOpenClawIdService(params: {
       if (!staging) {
         const pending: ReturnType<typeof stageUpgrade> = stageUpgrade({
           owner,
-          config: startupConfig,
+          config,
           scheduler: () => params.resetScheduler?.(),
           effects: getEffects,
           setHold(reason) {
@@ -1321,7 +1344,7 @@ export function createOpenClawIdService(params: {
         return undefined;
       } catch (error) {
         return memberRolePresets.status(
-          unconfiguredProductionStatus(startupConfig) ?? authorityFailureStatus(error),
+          unconfiguredProductionStatus(params.getConfig()) ?? authorityFailureStatus(error),
         );
       }
     },
@@ -1520,13 +1543,8 @@ export function createOpenClawIdService(params: {
       clearTimeout(recoveryTimer);
       stopRoleChanges();
       const stop = async () => {
-        stopLocalAuthority();
-        stopRegistrationChanges?.();
-        await stopRuntime();
-        await live?.registration.stop();
-        await (await staging)?.stop();
+        await retireAuthority();
         setDeviceTokenBindingOwner(undefined);
-        status = { state: "off" };
       };
       queue = queue.then(stop, stop);
       return queue;
