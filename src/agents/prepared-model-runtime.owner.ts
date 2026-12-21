@@ -108,11 +108,10 @@ export function prepareModelRuntimeOwner(
 }
 
 export {
+  PreparedModelRuntimeCatalogSupersededError,
   PreparedModelRuntimeOwnerNotPublishedError,
   PreparedModelRuntimePublicationSupersededError,
 };
-
-export class PreparedModelRuntimeCatalogSupersededError extends PreparedModelRuntimePublicationSupersededError {}
 
 export function resolveConfiguredOwner(
   owners: Map<string, PreparedModelRuntimeOwner>,

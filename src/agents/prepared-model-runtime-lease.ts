@@ -22,7 +22,6 @@ import {
   PreparedModelRuntimeCatalogSupersededError,
 } from "./prepared-model-runtime.errors.js";
 import {
-  PreparedModelRuntimeCatalogSupersededError,
   PreparedModelRuntimeOwnerNotPublishedError,
   PreparedModelRuntimePublicationSupersededError,
   ownerKey,
