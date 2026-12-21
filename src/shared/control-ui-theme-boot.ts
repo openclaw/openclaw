@@ -34,6 +34,7 @@ export const CONTROL_UI_THEME_BOOT = `(() => {
     if (!colors || !CSS.supports("color", colors.bg) || !CSS.supports("color", colors.text)) return;
     const style = document.createElement("style");
     style.id = "openclaw-custom-theme";
+    style.dataset.bootScope = key;
     document.head.append(style);
     const sheet = style.sheet;
     const rule = sheet.cssRules[sheet.insertRule(":root:root{}")];

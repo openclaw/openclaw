@@ -103,13 +103,7 @@
         var s, settingsKey;
         try {
           var bootScope = location.origin.replace("http", "ws") + bootBase;
-          var nativeGateway =
-            !root.hasAttribute("data-openclaw-remote-ingress") &&
-            (window.__OPENCLAW_NATIVE_CONTROL_AUTH__?.gatewayUrl ||
-              new URLSearchParams(location.hash.slice(1)).get("nativeControlAuth"));
-          var selected =
-            nativeGateway ||
-            localStorage.getItem("openclaw.control.currentGateway.v1:" + bootScope);
+          var selected = localStorage.getItem("openclaw.control.currentGateway.v1:" + bootScope);
           function readSettings(scope) {
             settingsKey = "openclaw.control.settings.v1:" + scope;
             return JSON.parse(localStorage.getItem(settingsKey));
@@ -118,7 +112,7 @@
             var target = new URL(selected, location.href);
             s = readSettings(target.origin + target.pathname.replace(/\/+$/, ""));
           }
-          if (!s && !nativeGateway) s = readSettings(bootScope);
+          if (!s) s = readSettings(bootScope);
           if (
             bootRoute === "chat" &&
             localStorage.getItem("openclaw.control.bootRecord.v1:" + bootScope)

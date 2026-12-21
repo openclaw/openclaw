@@ -40,7 +40,12 @@ function applyThemePresentation(
 ): "light" | "dark" {
   const root = globalThis.document?.documentElement;
   const dynamic = settings.theme.includes("/");
-  const pending = dynamic && catalogTheme === undefined && root?.dataset.themeId === settings.theme;
+  const pending =
+    dynamic &&
+    catalogTheme === undefined &&
+    root?.dataset.themeId === settings.theme &&
+    document.getElementById("openclaw-custom-theme")?.dataset.bootScope ===
+      settingsKeyForGateway(settings.gatewayUrl);
   const effectiveTheme = dynamic && !catalogTheme && !pending ? "claw" : settings.theme;
   const mode = pending
     ? root.dataset.themeMode === "dark"
