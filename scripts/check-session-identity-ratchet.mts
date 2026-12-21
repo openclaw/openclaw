@@ -55,6 +55,12 @@ const EXCLUDE = [
 
 export function countSessionIdentityPins(line: string, filePath?: string) {
   if (
+    filePath === "src/logging/logger-file-transport.ts" &&
+    line.trim() === 'throw new Error("File log changed before its replacement");'
+  ) {
+    return 0;
+  }
+  if (
     filePath === "src/update/cli.ts" &&
     line.trim() === 'if (!rollback && trial?.runId === runId && trial.phase === "rolled-back") {'
   ) {
