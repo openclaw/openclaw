@@ -3102,4 +3102,60 @@ describe("EmbeddedTuiBackend", () => {
       await backend.stop();
     }
   });
+
+  it("preserves image bytes across collect overflow when dropPolicy is summarize", async () => {
+    const first = deferred<EmbeddedAgentResult>();
+    const collected = deferred<EmbeddedAgentResult>();
+    agentCommandFromIngressMock
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(collected.promise);
+    loadSessionEntryMock.mockImplementation((sessionKey, opts) =>
+      localSessionEntry(sessionKey, opts, {
+        cfg: {
+          messages: { queue: { mode: "collect", debounceMs: 0, cap: 1, drop: "summarize" } },
+        },
+      }),
+    );
+
+    const backend = startBackend(new EmbeddedTuiBackend());
+    try {
+      await sendMainChat(backend, "first turn", "run-summarize-first");
+      await vi.waitFor(() => expect(agentCommandFromIngressMock).toHaveBeenCalledTimes(1));
+
+      await backend.sendChat({
+        sessionKey: "agent:main:main",
+        message: "",
+        attachments: [
+          {
+            type: "image",
+            mimeType: "image/png",
+            content: "b3ZlcmZsb3ctMQ==",
+            fileName: "capture.png",
+            origin: "file",
+            sizeBytes: 10,
+          },
+        ],
+        runId: "run-summarize-overflow",
+      });
+      await backend.sendChat({
+        sessionKey: "agent:main:main",
+        message: "describe this screenshot",
+        runId: "run-summarize-second",
+      });
+
+      first.resolve({ payloads: [{ text: "first done" }], meta: {} });
+      await vi.waitFor(() => expect(agentCommandFromIngressMock).toHaveBeenCalledTimes(2));
+
+      const call = agentCommandFromIngressMock.mock.calls[1]?.[0];
+      expect(call?.message).toContain("[1 image attached]");
+      expect(call?.message).toContain("describe this screenshot");
+      expect(call?.images).toEqual([
+        { type: "image", data: "b3ZlcmZsb3ctMQ==", mimeType: "image/png" },
+      ]);
+    } finally {
+      first.resolve({ payloads: [], meta: {} });
+      collected.resolve({ payloads: [{ text: "done" }], meta: {} });
+      await backend.stop();
+    }
+  });
 });

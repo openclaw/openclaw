@@ -726,22 +726,42 @@ async function runTuiUnlocked(
   let editor = new CustomEditor(tui, editorTheme);
   const sessionEditors = new Map<string, CustomEditor>();
   const pendingImagesByEditor = new WeakMap<CustomEditor, TuiPendingImageAttachment[]>();
-  const pendingFileIngestionsByEditor = new WeakMap<CustomEditor, Promise<void>>();
+  const pendingDraftIngestionsByEditor = new WeakMap<
+    CustomEditor,
+    { promise: Promise<void>; clearGeneration: number }
+  >();
   const editorClearGeneration = new WeakMap<CustomEditor, number>();
   const getEditorClearGeneration = (target: CustomEditor): number =>
     editorClearGeneration.get(target) ?? 0;
   const bumpEditorClearGeneration = (target: CustomEditor): void => {
     editorClearGeneration.set(target, getEditorClearGeneration(target) + 1);
+    pendingDraftIngestionsByEditor.delete(target);
   };
-  const trackPendingFileIngestion = (target: CustomEditor, work: () => Promise<void>) => {
-    const previous = pendingFileIngestionsByEditor.get(target) ?? Promise.resolve();
-    const task = previous.then(work, work);
+  const trackPendingDraftIngestion = (
+    target: CustomEditor,
+    work: (clearGeneration: number) => Promise<void>,
+    initialClearGeneration = getEditorClearGeneration(target),
+  ) => {
+    const existing = pendingDraftIngestionsByEditor.get(target);
+    const previous =
+      existing && existing.clearGeneration === initialClearGeneration
+        ? existing.promise
+        : Promise.resolve();
+    const run = async () => {
+      if (exitRequested || getEditorClearGeneration(target) !== initialClearGeneration) {
+        return;
+      }
+      await work(initialClearGeneration);
+    };
+    const task = previous.then(run, run);
+    const entry = { promise: task, clearGeneration: initialClearGeneration };
     const tracked = task.finally(() => {
-      if (pendingFileIngestionsByEditor.get(target) === tracked) {
-        pendingFileIngestionsByEditor.delete(target);
+      if (pendingDraftIngestionsByEditor.get(target) === entry) {
+        pendingDraftIngestionsByEditor.delete(target);
       }
     });
-    pendingFileIngestionsByEditor.set(target, tracked);
+    entry.promise = tracked;
+    pendingDraftIngestionsByEditor.set(target, entry);
     return tracked;
   };
   const attachmentsBar = new Container();
@@ -1609,8 +1629,11 @@ async function runTuiUnlocked(
     }
   };
 
-  const attachImagePaths = async (target: CustomEditor, filePaths: readonly string[]) => {
-    const clearGeneration = getEditorClearGeneration(target);
+  const attachImagePaths = async (
+    target: CustomEditor,
+    filePaths: readonly string[],
+    clearGeneration = getEditorClearGeneration(target),
+  ) => {
     const added: TuiPendingImageAttachment[] = [];
     const errors: string[] = [];
     let count = getPendingImages(target).length;
@@ -1662,7 +1685,9 @@ async function runTuiUnlocked(
       return;
     }
     const target = editor;
-    await trackPendingFileIngestion(target, () => attachImagePaths(target, parsed));
+    await trackPendingDraftIngestion(target, (clearGeneration) =>
+      attachImagePaths(target, parsed, clearGeneration),
+    );
   };
 
   type Osc5522PasteTarget = {
@@ -1678,6 +1703,17 @@ async function runTuiUnlocked(
       focused: tui.getFocusedComponent(),
       clearGeneration: getEditorClearGeneration(editor),
     }),
+    onPasteTransfer: (done, target) => {
+      const targetEditor = target?.editor ?? editor;
+      const clearGeneration = target?.clearGeneration ?? getEditorClearGeneration(targetEditor);
+      void trackPendingDraftIngestion(
+        targetEditor,
+        async () => {
+          await done;
+        },
+        clearGeneration,
+      );
+    },
     onPasteImage: ({ bytes, mimeType, target }) => {
       const targetEditor = target?.editor ?? editor;
       if (
@@ -1726,90 +1762,92 @@ async function runTuiUnlocked(
     }
     clipboardPasteInFlight = true;
     const target = editor;
-    const clearGeneration = getEditorClearGeneration(target);
-    const isCancelled = () => exitRequested || getEditorClearGeneration(target) !== clearGeneration;
-    const reportClipboardNotice = (message: string) => {
-      if (target === editor && !isCancelled()) {
-        chatLog.addSystem(message);
-        tui.requestRender();
-      }
-    };
     try {
-      const preferOsc5522 = osc5522Clipboard.isSupported() || !hasLocalClipboardDisplay();
-      if (preferOsc5522) {
-        const oscResult = await osc5522Clipboard.readClipboardImage();
-        if (isCancelled()) {
-          return;
-        }
-        if (oscResult.ok) {
-          attachImageBytes(target, oscResult.bytes, oscResult.mimeType, "paste");
-          return;
-        }
-        if (oscResult.reason === "too-large") {
-          reportClipboardNotice("clipboard image exceeds size limit");
-          return;
-        }
-        if (oscResult.reason === "denied") {
-          reportClipboardNotice("clipboard read denied by terminal");
-          return;
-        }
-        if (oscResult.reason === "no-image") {
-          reportClipboardNotice("no image found in clipboard");
-          return;
-        }
-        if (hasLocalClipboardDisplay()) {
-          const localResult = await readLocalClipboardImage();
+      await trackPendingDraftIngestion(target, async (clearGeneration) => {
+        const isCancelled = () =>
+          exitRequested || getEditorClearGeneration(target) !== clearGeneration;
+        const reportClipboardNotice = (message: string) => {
+          if (target === editor && !isCancelled()) {
+            chatLog.addSystem(message);
+            tui.requestRender();
+          }
+        };
+        const preferOsc5522 = osc5522Clipboard.isSupported() || !hasLocalClipboardDisplay();
+        if (preferOsc5522) {
+          const oscResult = await osc5522Clipboard.readClipboardImage();
           if (isCancelled()) {
             return;
           }
-          if (localResult.ok) {
-            attachImageBytes(target, localResult.bytes, localResult.mimeType, "paste");
+          if (oscResult.ok) {
+            attachImageBytes(target, oscResult.bytes, oscResult.mimeType, "paste");
             return;
           }
-          if (localResult.reason === "too-large") {
+          if (oscResult.reason === "too-large") {
             reportClipboardNotice("clipboard image exceeds size limit");
             return;
           }
+          if (oscResult.reason === "denied") {
+            reportClipboardNotice("clipboard read denied by terminal");
+            return;
+          }
+          if (oscResult.reason === "no-image") {
+            reportClipboardNotice("no image found in clipboard");
+            return;
+          }
+          if (hasLocalClipboardDisplay()) {
+            const localResult = await readLocalClipboardImage();
+            if (isCancelled()) {
+              return;
+            }
+            if (localResult.ok) {
+              attachImageBytes(target, localResult.bytes, localResult.mimeType, "paste");
+              return;
+            }
+            if (localResult.reason === "too-large") {
+              reportClipboardNotice("clipboard image exceeds size limit");
+              return;
+            }
+          }
+          reportClipboardNotice(
+            "no clipboard image available (paste an image file path or use /attach <path>)",
+          );
+          return;
+        }
+
+        const localResult = await readLocalClipboardImage();
+        if (isCancelled()) {
+          return;
+        }
+        if (localResult.ok) {
+          attachImageBytes(target, localResult.bytes, localResult.mimeType, "paste");
+          return;
+        }
+        if (localResult.reason === "too-large") {
+          reportClipboardNotice("clipboard image exceeds size limit");
+          return;
+        }
+        const oscFallback = await osc5522Clipboard.readClipboardImage({ okTimeoutMs: 400 });
+        if (isCancelled()) {
+          return;
+        }
+        if (oscFallback.ok) {
+          attachImageBytes(target, oscFallback.bytes, oscFallback.mimeType, "paste");
+          return;
+        }
+        if (oscFallback.reason === "too-large") {
+          reportClipboardNotice("clipboard image exceeds size limit");
+          return;
+        }
+        if (oscFallback.reason === "denied") {
+          reportClipboardNotice("clipboard read denied by terminal");
+          return;
         }
         reportClipboardNotice(
-          "no clipboard image available (paste an image file path or use /attach <path>)",
+          localResult.reason === "unavailable"
+            ? "no clipboard image tool available (paste an image file path or use /attach <path>)"
+            : "no image found in clipboard",
         );
-        return;
-      }
-
-      const localResult = await readLocalClipboardImage();
-      if (isCancelled()) {
-        return;
-      }
-      if (localResult.ok) {
-        attachImageBytes(target, localResult.bytes, localResult.mimeType, "paste");
-        return;
-      }
-      if (localResult.reason === "too-large") {
-        reportClipboardNotice("clipboard image exceeds size limit");
-        return;
-      }
-      const oscFallback = await osc5522Clipboard.readClipboardImage({ okTimeoutMs: 400 });
-      if (isCancelled()) {
-        return;
-      }
-      if (oscFallback.ok) {
-        attachImageBytes(target, oscFallback.bytes, oscFallback.mimeType, "paste");
-        return;
-      }
-      if (oscFallback.reason === "too-large") {
-        reportClipboardNotice("clipboard image exceeds size limit");
-        return;
-      }
-      if (oscFallback.reason === "denied") {
-        reportClipboardNotice("clipboard read denied by terminal");
-        return;
-      }
-      reportClipboardNotice(
-        localResult.reason === "unavailable"
-          ? "no clipboard image tool available (paste an image file path or use /attach <path>)"
-          : "no image found in clipboard",
-      );
+      });
     } finally {
       clipboardPasteInFlight = false;
     }
@@ -2002,15 +2040,27 @@ async function runTuiUnlocked(
       return "queued";
     },
   });
+  const shouldAwaitPendingDraftIngestion = (value: string): boolean => {
+    const trimmed = value.trimStart();
+    if (!trimmed || value.includes("\n")) {
+      return true;
+    }
+    if (value.startsWith("!") && value.trimEnd() !== "!") {
+      return false;
+    }
+    return !trimmed.startsWith("/") || /^\/followup(?:\s|$)/iu.test(trimmed);
+  };
   const submitAfterPendingIngestions = (value: string, snapshot?: TuiChatSubmitSnapshot) => {
     const targetEditor = editor;
-    const pendingIngestion = pendingFileIngestionsByEditor.get(targetEditor);
-    if (!pendingIngestion) {
+    const clearGeneration = getEditorClearGeneration(targetEditor);
+    const pendingIngestion = shouldAwaitPendingDraftIngestion(value)
+      ? pendingDraftIngestionsByEditor.get(targetEditor)
+      : undefined;
+    if (!pendingIngestion || pendingIngestion.clearGeneration !== clearGeneration) {
       submitHandler(value, snapshot);
       return;
     }
-    const clearGeneration = getEditorClearGeneration(targetEditor);
-    void pendingIngestion.finally(() => {
+    void pendingIngestion.promise.finally(() => {
       if (exitRequested || getEditorClearGeneration(targetEditor) !== clearGeneration) {
         return;
       }
@@ -2042,7 +2092,7 @@ async function runTuiUnlocked(
       hasInput:
         editor.getText().length > 0 ||
         getPendingImages(editor).length > 0 ||
-        pendingFileIngestionsByEditor.has(editor) ||
+        pendingDraftIngestionsByEditor.has(editor) ||
         clipboardPasteInFlight,
       now,
       lastCtrlCAt: state.lastCtrlCAt,
@@ -2082,7 +2132,9 @@ async function runTuiUnlocked(
       if (!paths) {
         return false;
       }
-      void trackPendingFileIngestion(boundEditor, () => attachImagePaths(boundEditor, paths));
+      void trackPendingDraftIngestion(boundEditor, (clearGeneration) =>
+        attachImagePaths(boundEditor, paths, clearGeneration),
+      );
       return true;
     };
     boundEditor.onBackspaceEmpty = () => {
@@ -2102,7 +2154,7 @@ async function runTuiUnlocked(
         tui.requestRender();
         return;
       }
-      if (pendingFileIngestionsByEditor.has(boundEditor)) {
+      if (pendingDraftIngestionsByEditor.has(boundEditor)) {
         bumpEditorClearGeneration(boundEditor);
         chatLog.addSystem("canceled pending image attachment");
         tui.requestRender();

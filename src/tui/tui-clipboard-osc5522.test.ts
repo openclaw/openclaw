@@ -361,4 +361,59 @@ describe("createOsc5522ClipboardController", () => {
     );
     expect(sanitizeBracketedPasteText("\u001b[200~\u001b[201~")).toBe("");
   });
+
+  it("queues unsolicited paste events arriving while another OSC read is active and drains them in order", async () => {
+    const writes: string[] = [];
+    const onPasteImage = vi.fn();
+    const onPasteText = vi.fn();
+    const controller = createOsc5522ClipboardController({
+      write: (data) => writes.push(data),
+      onPasteImage,
+      onPasteText,
+    });
+
+    const pwImg = b64("img-first-pw");
+    controller.handleInput(`\u001b]5522;type=read:status=OK:pw=${pwImg}\u001b\\`);
+    controller.handleInput(
+      `\u001b]5522;type=read:status=DATA:mime=${b64(".")}:pw=${pwImg};${b64("image/png")}\u001b\\`,
+    );
+    controller.handleInput(`\u001b]5522;type=read:status=DONE:pw=${pwImg}\u001b\\`);
+
+    expect(writes).toHaveLength(1);
+    const imgId = extractReadRequestId(writes[0] ?? "");
+
+    const pwCaption = b64("caption-second-pw");
+    controller.handleInput(`\u001b]5522;type=read:status=OK:pw=${pwCaption}\u001b\\`);
+    controller.handleInput(
+      `\u001b]5522;type=read:status=DATA:mime=${b64(".")}:pw=${pwCaption};${b64("text/plain")}\u001b\\`,
+    );
+    controller.handleInput(`\u001b]5522;type=read:status=DONE:pw=${pwCaption}\u001b\\`);
+
+    expect(writes).toHaveLength(1);
+
+    controller.handleInput(`\u001b]5522;type=read:status=OK:id=${imgId}\u001b\\`);
+    controller.handleInput(
+      `\u001b]5522;type=read:status=DATA:id=${imgId}:mime=${b64("image/png")};${b64(TINY_PNG)}\u001b\\`,
+    );
+    controller.handleInput(`\u001b]5522;type=read:status=DONE:id=${imgId}\u001b\\`);
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(onPasteImage).toHaveBeenCalledWith({ bytes: TINY_PNG, mimeType: "image/png" });
+    expect(writes).toHaveLength(2);
+    const captionReq = writes[1] ?? "";
+    expect(captionReq).toContain(`pw=${pwCaption}`);
+    const captionId = extractReadRequestId(captionReq);
+
+    controller.handleInput(`\u001b]5522;type=read:status=OK:id=${captionId}\u001b\\`);
+    controller.handleInput(
+      `\u001b]5522;type=read:status=DATA:id=${captionId}:mime=${b64("text/plain")};${b64("caption text")}\u001b\\`,
+    );
+    controller.handleInput(`\u001b]5522;type=read:status=DONE:id=${captionId}\u001b\\`);
+
+    await Promise.resolve();
+    expect(onPasteText).toHaveBeenCalledWith("caption text");
+    controller.dispose();
+  });
 });

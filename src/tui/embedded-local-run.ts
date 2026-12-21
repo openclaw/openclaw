@@ -38,7 +38,7 @@ export type LocalRunState = {
     debounceMs: number;
     lastEnqueuedAt: number;
     dropPolicy: NonNullable<QueueSettings["dropPolicy"]>;
-    overflowMessages: string[];
+    overflowItems: LocalQueuedPromptItem[];
   };
   queuedAfter?: QueuedSessionRun;
   promise?: Promise<void>;
@@ -104,19 +104,17 @@ export function buildLocalQueuedPrompt(queue: NonNullable<LocalRunState["pending
   message: string;
   images?: ImageContent[];
 } {
-  const images = queue.items.flatMap((item) => item.images ?? []);
-  if (queue.overflowMessages.length === 0 && queue.items.length === 1) {
+  const allItems = [...queue.overflowItems, ...queue.items];
+  const images = allItems.flatMap((item) => item.images ?? []);
+  if (allItems.length === 1) {
     return {
-      message: queue.items[0]?.message ?? "",
+      message: allItems[0]?.message ?? "",
       ...(images.length > 0 ? { images } : {}),
     };
   }
-  const messages = [
-    ...queue.overflowMessages,
-    ...queue.items.map((item) =>
-      item.message.trim().length > 0 ? item.message : formatLocalQueuedItemSummary(item),
-    ),
-  ];
+  const messages = allItems.map((item) =>
+    item.message.trim().length > 0 ? item.message : formatLocalQueuedItemSummary(item),
+  );
   return {
     message:
       messages.length > 1

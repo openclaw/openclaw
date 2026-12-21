@@ -58,6 +58,16 @@ type UnsolicitedPasteState<TPasteTarget = undefined> = {
   target?: TPasteTarget;
 };
 
+type QueuedUnsolicitedPaste<TPasteTarget = undefined> = {
+  mimeListText: string;
+  loc: string | undefined;
+  pwB64: string | undefined;
+  target: TPasteTarget | undefined;
+  resolve: () => void;
+};
+
+const MAX_QUEUED_UNSOLICITED_PASTES = 16;
+
 function decodeBase64Utf8(raw: string): string | undefined {
   if (!raw) {
     return "";
@@ -161,6 +171,7 @@ function mapStatusError(status: string): "denied" | "unsupported" | "busy" | und
 export function createOsc5522ClipboardController<TPasteTarget = undefined>(params: {
   write: (data: string) => void;
   capturePasteTarget?: () => TPasteTarget;
+  onPasteTransfer?: (done: Promise<void>, target?: TPasteTarget) => void;
   onPasteImage: (payload: {
     bytes: Buffer;
     mimeType: SupportedTuiImageMimeType;
@@ -177,7 +188,9 @@ export function createOsc5522ClipboardController<TPasteTarget = undefined>(param
   let mode5522Enabled = false;
   let disposed = false;
   let activeRead: ActiveReadState | null = null;
+  let activeExplicitRead = false;
   let unsolicitedPaste: UnsolicitedPasteState<TPasteTarget> | null = null;
+  const queuedUnsolicitedPastes: QueuedUnsolicitedPaste<TPasteTarget>[] = [];
 
   const safeWrite = (data: string) => {
     if (disposed) {
@@ -329,6 +342,50 @@ export function createOsc5522ClipboardController<TPasteTarget = undefined>(param
     }
   };
 
+  const drainUnsolicitedPastes = () => {
+    if (disposed || activeRead !== null || activeExplicitRead) {
+      return;
+    }
+    const next = queuedUnsolicitedPastes.shift();
+    if (!next) {
+      return;
+    }
+    void handleUnsolicitedPasteMimes(next.mimeListText, next.loc, next.pwB64, next.target).finally(
+      () => {
+        next.resolve();
+        drainUnsolicitedPastes();
+      },
+    );
+  };
+
+  const enqueueUnsolicitedPaste = (
+    mimeListText: string,
+    loc: string | undefined,
+    pwB64: string | undefined,
+    target: TPasteTarget | undefined,
+  ) => {
+    if (disposed || queuedUnsolicitedPastes.length >= MAX_QUEUED_UNSOLICITED_PASTES) {
+      return;
+    }
+    let resolveTransfer = () => {};
+    const done = new Promise<void>((resolve) => {
+      resolveTransfer = resolve;
+    });
+    queuedUnsolicitedPastes.push({
+      mimeListText,
+      loc,
+      pwB64,
+      target,
+      resolve: resolveTransfer,
+    });
+    if (target !== undefined) {
+      params.onPasteTransfer?.(done, target);
+    } else {
+      params.onPasteTransfer?.(done);
+    }
+    drainUnsolicitedPastes();
+  };
+
   const handlePacketForActiveRead = (current: ActiveReadState, packet: ParsedOsc5522Packet) => {
     const status = packet.status;
     if (!status) {
@@ -444,7 +501,7 @@ export function createOsc5522ClipboardController<TPasteTarget = undefined>(param
       }
       const pw = packet.pw ?? completed.pw;
       const mimeListText = Buffer.concat(completed.chunks).toString("utf8");
-      void handleUnsolicitedPasteMimes(mimeListText, completed.loc, pw, completed.target);
+      enqueueUnsolicitedPaste(mimeListText, completed.loc, pw, completed.target);
     }
   };
 
@@ -500,50 +557,59 @@ export function createOsc5522ClipboardController<TPasteTarget = undefined>(param
       okTimeoutMs?: number;
       dataTimeoutMs?: number;
     }): Promise<Osc5522ImageReadResult> {
-      const listResult = await sendReadRequest({
-        mimePayload: ".",
-        maxResponseBytes: 64 * 1024,
-        okTimeoutMs: options?.okTimeoutMs ?? (protocolSupported ? 2_000 : 500),
-        dataTimeoutMs: 5_000,
-        pwB64: sessionPasswordB64,
-        nameB64: CLIENT_NAME_B64,
-      });
-      if (!listResult.ok) {
-        return listResult;
+      if (activeExplicitRead) {
+        return { ok: false, reason: "busy" };
       }
-      const mimeBytes =
-        listResult.chunksByMime.get(".") ??
-        [...listResult.chunksByMime.values()][0] ??
-        Buffer.alloc(0);
-      const mimeList = mimeBytes
-        .toString("utf8")
-        .split(/\s+/u)
-        .map((entry) => entry.trim())
-        .filter((entry) => entry.length > 0);
-      const chosenMime = selectPreferredImageMimeType(mimeList);
-      if (!chosenMime) {
-        return { ok: false, reason: "no-image" };
+      activeExplicitRead = true;
+      try {
+        const listResult = await sendReadRequest({
+          mimePayload: ".",
+          maxResponseBytes: 64 * 1024,
+          okTimeoutMs: options?.okTimeoutMs ?? (protocolSupported ? 2_000 : 500),
+          dataTimeoutMs: 5_000,
+          pwB64: sessionPasswordB64,
+          nameB64: CLIENT_NAME_B64,
+        });
+        if (!listResult.ok) {
+          return listResult;
+        }
+        const mimeBytes =
+          listResult.chunksByMime.get(".") ??
+          [...listResult.chunksByMime.values()][0] ??
+          Buffer.alloc(0);
+        const mimeList = mimeBytes
+          .toString("utf8")
+          .split(/\s+/u)
+          .map((entry) => entry.trim())
+          .filter((entry) => entry.length > 0);
+        const chosenMime = selectPreferredImageMimeType(mimeList);
+        if (!chosenMime) {
+          return { ok: false, reason: "no-image" };
+        }
+        const imageResult = await sendReadRequest({
+          mimePayload: chosenMime,
+          maxResponseBytes: maxBytes,
+          okTimeoutMs: options?.dataTimeoutMs ?? 30_000,
+          dataTimeoutMs: options?.dataTimeoutMs ?? 30_000,
+          pwB64: sessionPasswordB64,
+          nameB64: CLIENT_NAME_B64,
+        });
+        if (!imageResult.ok) {
+          return imageResult;
+        }
+        const bytes =
+          imageResult.chunksByMime.get(chosenMime) ??
+          [...imageResult.chunksByMime.values()][0] ??
+          Buffer.alloc(0);
+        const normalizedMime = normalizeTuiImageMimeType(chosenMime);
+        if (bytes.byteLength === 0 || !normalizedMime) {
+          return { ok: false, reason: "no-image" };
+        }
+        return { ok: true, bytes, mimeType: normalizedMime };
+      } finally {
+        activeExplicitRead = false;
+        drainUnsolicitedPastes();
       }
-      const imageResult = await sendReadRequest({
-        mimePayload: chosenMime,
-        maxResponseBytes: maxBytes,
-        okTimeoutMs: options?.dataTimeoutMs ?? 30_000,
-        dataTimeoutMs: options?.dataTimeoutMs ?? 30_000,
-        pwB64: sessionPasswordB64,
-        nameB64: CLIENT_NAME_B64,
-      });
-      if (!imageResult.ok) {
-        return imageResult;
-      }
-      const bytes =
-        imageResult.chunksByMime.get(chosenMime) ??
-        [...imageResult.chunksByMime.values()][0] ??
-        Buffer.alloc(0);
-      const normalizedMime = normalizeTuiImageMimeType(chosenMime);
-      if (bytes.byteLength === 0 || !normalizedMime) {
-        return { ok: false, reason: "no-image" };
-      }
-      return { ok: true, bytes, mimeType: normalizedMime };
     },
     dispose() {
       if (disposed) {
@@ -555,6 +621,9 @@ export function createOsc5522ClipboardController<TPasteTarget = undefined>(param
       }
       disposed = true;
       unsolicitedPaste = null;
+      while (queuedUnsolicitedPastes.length > 0) {
+        queuedUnsolicitedPastes.shift()?.resolve();
+      }
       finishActiveRead({ ok: false, reason: "unsupported" });
     },
   };

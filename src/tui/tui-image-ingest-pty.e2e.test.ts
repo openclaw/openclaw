@@ -383,3 +383,48 @@ it("cancels in-flight OSC 5522 image paste on Ctrl+C and isolates cross-session 
   const rows = await fixture.row((row) => row.includes("still clean"));
   expect(rows.join("\n")).not.toContain("clipboard read denied by terminal");
 }, 30_000);
+
+it("waits for an in-flight Ctrl+V clipboard image read before submitting Enter", async (context) => {
+  const fixture = await imageFixture(context);
+
+  await fixture.write("\u001b[?5522;2$y");
+  await fixture.write("describe clipboard\u0016");
+
+  await waitFor({
+    timeoutMs: 10_000,
+    read: () => (fixture.run.output().includes("\u001b]5522;type=read:id=oc-1:") ? true : null),
+    onTimeout: () => new Error("timed out waiting for Ctrl+V OSC 5522 MIME list request"),
+  });
+
+  await fixture.write("\r");
+
+  await fixture.write("\u001b]5522;type=read:status=OK:id=oc-1\u001b\\");
+  await fixture.write(
+    `\u001b]5522;type=read:status=DATA:id=oc-1:mime=${b64(".")};${b64("image/png")}\u001b\\`,
+  );
+  await fixture.write("\u001b]5522;type=read:status=DONE:id=oc-1\u001b\\");
+
+  await waitFor({
+    timeoutMs: 10_000,
+    read: () => (fixture.run.output().includes("\u001b]5522;type=read:id=oc-2:") ? true : null),
+    onTimeout: () => new Error("timed out waiting for Ctrl+V OSC 5522 image data request"),
+  });
+
+  await fixture.write("\u001b]5522;type=read:status=OK:id=oc-2\u001b\\");
+  await fixture.write(
+    `\u001b]5522;type=read:status=DATA:id=oc-2:mime=${b64("image/png")};${b64(TINY_PNG)}\u001b\\`,
+  );
+  await fixture.write("\u001b]5522;type=read:status=DONE:id=oc-2\u001b\\");
+
+  const entry = await fixture.waitForLogEntry((item) => item.method === "sendChat", context.signal);
+  const payload = entry.payload as {
+    message?: unknown;
+    attachments?: Array<{ fileName?: unknown; content?: unknown }>;
+  };
+  expect(payload.message).toBe("describe clipboard");
+  expect(payload.attachments).toHaveLength(1);
+  expect(payload.attachments?.[0]).toMatchObject({
+    fileName: "pasted-image-1.png",
+    content: TINY_PNG.toString("base64"),
+  });
+}, 30_000);
