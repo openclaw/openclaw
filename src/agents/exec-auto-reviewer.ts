@@ -395,7 +395,7 @@ export function createModelExecAutoReviewer(params: {
             model: prepared.model,
             auth: prepared.auth,
             cfg,
-            hookContext: { agentId },
+            hookContext: { agentId, sessionKey: input.agent?.sessionKey ?? undefined },
             context: {
               systemPrompt:
                 "kind" in input

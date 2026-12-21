@@ -12,6 +12,7 @@ import {
   getModelTransportContext,
   withModelTransportContext,
 } from "../llm/model-transport-context.js";
+import { getProviderRateLimitState } from "../llm/provider-rate-limit.js";
 import type { Model } from "../llm/types.js";
 import {
   initializeGlobalHookRunner,
@@ -111,7 +112,9 @@ it.each([false, true])(
       expect(ctx.agentId).toBe("background-agent");
       await waitForPolicy?.();
       if (deny) {
-        throw new Error("429 rate limit: Blocked by screening policy");
+        throw new Error(
+          "429 rate limit exceeded: Blocked by screening policy; Retry-After: 120 seconds",
+        );
       }
       return {
         payload: JSON.parse(
@@ -134,13 +137,14 @@ it.each([false, true])(
     const { completeSimple } =
       await vi.importActual<typeof import("../llm/stream.js")>("../llm/stream.js");
     mocks.complete.mockImplementation(completeSimple);
+    const model = completionModel({
+      provider: "openai",
+      api: "openai-completions",
+      baseUrl: server.baseUrl,
+    });
     const invoke = (signal?: AbortSignal) =>
       completeWithPreparedSimpleCompletionModel({
-        model: completionModel({
-          provider: "openai",
-          api: "openai-completions",
-          baseUrl: server.baseUrl,
-        }),
+        model,
         auth,
         hookContext: { agentId: "background-agent" },
         context: completionContext("private-marker"),
@@ -174,6 +178,7 @@ it.each([false, true])(
           });
           expect(classifyAssistantFailoverReason(rejected)).toBeNull();
           expect(requests).toHaveLength(1);
+          expect(getProviderRateLimitState(model, { apiKey: auth.apiKey })).toBeUndefined();
           const entered = createDeferredCore();
           const release = createDeferredCore();
           waitForPolicy = async () => {

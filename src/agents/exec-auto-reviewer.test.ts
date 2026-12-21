@@ -195,6 +195,9 @@ describe("createModelExecAutoReviewer", () => {
         agent: { id: "main", sessionKey: "agent:main:session" },
       }),
     ).resolves.toMatchObject({ decision: "allow-once" });
+    expect(complete.mock.calls[0]?.[0].hookContext).toMatchObject({
+      sessionKey: "agent:main:session",
+    });
     const context = complete.mock.calls[0]?.[0].context;
     expect(context?.systemPrompt).toContain("dashboard widget");
     const prompt = context?.messages[0]?.content;
@@ -225,7 +228,9 @@ describe("createModelExecAutoReviewer", () => {
         reviewer: { model: reviewerModel, thinking, fastMode },
       });
 
-      await expect(reviewer(input)).resolves.toEqual({
+      await expect(
+        reviewer({ ...input, agent: { id: "ops", sessionKey: "agent:ops:review" } }),
+      ).resolves.toEqual({
         decision: "ask",
         risk: "high",
         rationale: "network side effect",
@@ -237,6 +242,7 @@ describe("createModelExecAutoReviewer", () => {
         }),
       );
       expect(complete.mock.calls[0]?.[0]).toMatchObject({
+        hookContext: { agentId: "ops", sessionKey: "agent:ops:review" },
         context: {
           systemPrompt: expect.stringContaining('"decision":"allow|deny|ask"'),
           messages: [{ content: expect.stringContaining("UNTRUSTED_EXEC_REQUEST_JSON_BEGIN") }],

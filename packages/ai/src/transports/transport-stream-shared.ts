@@ -656,6 +656,7 @@ export function assignTransportErrorDetails(
         true
       ) {
         projection.errorCode = "model_request_policy_denied";
+        projection.retryAfterMs = null;
         appendAssistantMessageDiagnostic(
           output,
           createAssistantMessageDiagnostic(projection.errorCode, projection.errorMessage),
