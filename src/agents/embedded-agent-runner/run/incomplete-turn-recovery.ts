@@ -30,6 +30,7 @@ import {
   TOOL_FAILURE_INSTRUCTION,
   turnHoldsToolFailureInstruction,
 } from "../../tool-outcome-instructions.js";
+import { isResumingAlreadyPendingSessionsYieldResult } from "../../tools/sessions-yield-tool.js";
 import { isZeroUsageEmptyStopAssistantTurn } from "../empty-assistant-turn.js";
 import { log } from "../logger.js";
 import { assessLastAssistantMessage } from "../thinking.js";
@@ -259,7 +260,6 @@ function resolveReasoningOnlyRetryInstruction(params: IncompleteTurnRecoveryPara
 }
 
 type SettledToolCall = { id: string | null; name: string | null };
-type SettledToolResult = { toolCallId?: unknown; toolName?: unknown; isError?: unknown };
 
 function readSettledToolCalls(
   message: EmbeddedRunAttemptResult["currentAttemptAssistant"] | null | undefined,
@@ -362,11 +362,10 @@ export function resolveSettledToolBatchEvidence(
   const requestedToolCalls = readSettledToolCalls(assistant);
   const settledToolResults = new Map(
     (assistantIndex >= 0 ? snapshot.slice(assistantIndex + 1) : []).flatMap((message) => {
-      const { toolCallId, toolName, isError } = message as SettledToolResult;
       return message.role === "toolResult" &&
-        typeof toolCallId === "string" &&
-        typeof toolName === "string"
-        ? [[toolCallId, { toolName, isError: isError === true }] as const]
+        typeof message.toolCallId === "string" &&
+        typeof message.toolName === "string"
+        ? [[message.toolCallId, message] as const]
         : [];
     }),
   );
@@ -428,7 +427,13 @@ export function resolveSettledToolBatchEvidence(
     hasUnsettledToolError,
     intentionalTermination,
     terminatedAtPendingYield:
-      intentionalTermination && requestedToolCalls.some(({ name }) => name === "sessions_yield"),
+      intentionalTermination &&
+      requestedToolCalls.some(
+        ({ id, name }) =>
+          id !== null &&
+          name === "sessions_yield" &&
+          isResumingAlreadyPendingSessionsYieldResult(name, settledToolResults.get(id)),
+      ),
   };
 }
 

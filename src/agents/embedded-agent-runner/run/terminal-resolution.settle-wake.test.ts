@@ -80,23 +80,44 @@ function statusThenNoReply() {
   });
 }
 
-function statusThenPendingYield() {
+const armedYield = {
+  status: "already_pending",
+  pendingChildren: [{ state: "running", wakeArmed: true }],
+};
+
+function statusThenYield(
+  details = armedYield,
+  options?: { finalMessage: true; yieldEnds: boolean },
+) {
   const call = { type: "toolCall" as const, id: "yield-1", name: "sessions_yield", arguments: {} };
+  const finalMessage = {
+    type: "toolCall" as const,
+    id: "message-1",
+    name: "message",
+    arguments: { action: "send", message: STATUS, final: true },
+  };
+  const calls = options?.finalMessage ? [call, finalMessage] : [call];
   const assistant = buildEmbeddedRunnerAssistant({
     provider: "anthropic",
     api: "anthropic-messages",
     stopReason: "toolUse",
-    content: [{ type: "text", text: STATUS }, call],
+    content: [{ type: "text", text: STATUS }, ...calls],
   });
-  const result = makeTextToolResult(call.id, call.name, '{"status":"already_pending"}', false, 0);
   return assistantAttempt(assistant, {
     assistantTexts: [STATUS],
-    toolMetas: [{ toolName: call.name, toolCallId: call.id, terminate: true }],
-    itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
+    toolMetas: calls.map(({ id, name }) => ({
+      toolName: name,
+      toolCallId: id,
+      terminate: id !== call.id || (options?.yieldEnds ?? true),
+    })),
+    itemLifecycle: { startedCount: calls.length, completedCount: calls.length, activeCount: 0 },
     messagesSnapshot: [
       { role: "user", content: [{ type: "text", text: "A finished." }], timestamp: 0 },
       assistant,
-      result,
+      { ...makeTextToolResult(call.id, call.name, JSON.stringify(details), false, 0), details },
+      ...(options?.finalMessage
+        ? [makeTextToolResult(finalMessage.id, finalMessage.name, '{"status":"sent"}', false, 0)]
+        : []),
     ],
   });
 }
@@ -110,12 +131,30 @@ describe("optional settle wake terminal reply", () => {
   });
 
   it("is silent when the wake ends at a resuming already_pending yield", async () => {
-    expect(await resolve(optionalSettleWake, statusThenPendingYield())).toMatchObject({
+    expect(await resolve(optionalSettleWake, statusThenYield())).toMatchObject({
       texts: [],
       disposition: "silent",
       intentionalTerminalCompletion: "tool-batch",
     });
   });
+
+  it.each([
+    [false, undefined],
+    [true, "tool-batch"],
+  ] as const)(
+    "keeps a final message after a yield with no wake (yield terminal=%s)",
+    async (yieldEnds, completion) => {
+      const attempt = statusThenYield(
+        { status: "nothing_pending", pendingChildren: [] },
+        { finalMessage: true, yieldEnds },
+      );
+      expect(await resolve(optionalSettleWake, attempt)).toMatchObject({
+        texts: [STATUS],
+        disposition: "visible",
+        intentionalTerminalCompletion: completion,
+      });
+    },
+  );
 
   it("keeps a reply that does not end with NO_REPLY", async () => {
     const attempt = assistantAttempt(textAssistant(STATUS, { provider: "anthropic" }), {
@@ -138,7 +177,7 @@ describe("optional settle wake terminal reply", () => {
   it.each(controls)("keeps narration before a terminating yield in %s", async (_name, turn) => {
     const { texts, payloads, intentionalTerminalCompletion } = await resolve(
       turn,
-      statusThenPendingYield(),
+      statusThenYield(),
     );
     expect(texts).toEqual([STATUS]);
     expect(intentionalTerminalCompletion).toBe("pending-yield");
