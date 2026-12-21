@@ -303,11 +303,14 @@ export function installEmbeddedAttemptContextGuards(input: {
         )
       : null,
   );
-  const isAnthropicCacheFamily = isAnthropicFamilyCacheTtlEligible({
-    provider: attempt.provider,
-    modelId: attempt.modelId,
-    modelApi: attempt.model.api,
-  });
+  const supportsAnthropicOneHourSurcharge =
+    (isAnthropicFamilyCacheTtlEligible({
+      provider: attempt.provider,
+      modelId: attempt.modelId,
+      modelApi: attempt.model.api,
+    }) ||
+      cacheTtlCompat?.cacheControlFormat === "anthropic") &&
+    cacheTtlCompat?.supportsLongCacheRetention !== false;
   if (cacheTtlSettings) {
     activeSession.agent.transformContext = async (messages, signal) => {
       const sourceMessages = previousCacheTtlTransform
@@ -325,7 +328,7 @@ export function installEmbeddedAttemptContextGuards(input: {
         cacheWriteToReadRatio: resolveCacheWriteToReadRatio({
           cost: attempt.model.cost,
           retention: input.getPromptCacheRetention(),
-          isAnthropicFamily: isAnthropicCacheFamily,
+          isAnthropicFamily: supportsAnthropicOneHourSurcharge,
         }),
         onPruned: () => {
           declarePromptHistoryRewrite({ ...attempt, reason: "pruning" });

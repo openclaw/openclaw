@@ -519,18 +519,23 @@ describe("installEmbeddedAttemptContextGuards", () => {
       const input = createInput({
         getPromptCacheRetention: () => retention,
       });
+      const pricedOpenAiModel = makeProviderModelFixture({
+        id: "gpt-5.4-mini",
+        api: "openai-responses",
+        provider: "openai",
+        baseUrl: "http://127.0.0.1:1",
+        contextWindow: 200_000,
+        maxTokens: 16_384,
+        cost: { input: 2.5, output: 15, cacheRead: 0.25, cacheWrite: 0 },
+      });
       input.attempt = {
         ...input.attempt,
         config: {
           agents: { defaults: { contextPruning: { mode: "cache-ttl", ttl: "30m" } } },
         } as never,
-        model: {
-          api: "openai-responses",
-          contextWindow: 200_000,
-          cost: { input: 2.5, output: 15, cacheRead: 0.25, cacheWrite: 0 },
-        },
-        modelId: "gpt-5.4-mini",
-        provider: "openai",
+        model: pricedOpenAiModel,
+        modelId: pricedOpenAiModel.id,
+        provider: pricedOpenAiModel.provider,
       };
       const messages: AgentMessage[] = [
         { role: "user", content: "first", timestamp: 1 },
