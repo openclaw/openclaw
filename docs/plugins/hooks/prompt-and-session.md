@@ -411,8 +411,8 @@ recursive scanner calls.
   the dispatch. Text-only CLI requests do not accept added images. The CLI's system
   prompt and its own tool loop are not in the payload.
 - An embedded replacement may rewrite content only. Changing `tools`, `tool_choice`,
-  `toolConfig`, `functions`, `function_call`, `model`, or `access_programs` (top level
-  or under `config`), Mistral's `toolChoice`, or Google Interactions'
+  `toolConfig`, `functions`, `function_call`, `model`, `modelId`, or `access_programs`
+  (top level or under `config`), Mistral's `toolChoice`, or Google Interactions'
   `generation_config.tool_choice` fails the request.
 - Match `contextSpans` against the final payload before screening. A rewrite can make a
   span unavailable, and missing spans do not mean the text is trusted.
