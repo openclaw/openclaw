@@ -29,6 +29,7 @@ import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { projectChatFields } from "./chat-field-projection.ts";
 import {
   chatBackgroundRuns,
+  chatStopScope,
   getAcceptedChatHistorySession,
   isChatSessionProvenAbsent,
 } from "./chat-history-state.ts";
@@ -52,7 +53,6 @@ import {
 } from "./components/chat-model-account-control.ts";
 import type { ChatPermissionPickerProps } from "./components/chat-permission-picker.tsx";
 import { activeQueuedMessageEdit } from "./queued-message-edit.ts";
-import { chatStopScope } from "./run-lifecycle.ts";
 import { readChatSessionSnapshot } from "./session-message-cache.ts";
 
 registerModelControlsEnglish();
