@@ -267,13 +267,14 @@ it("stamps each committed append with the seq the visible history projection ass
       const position = projection.state.activeMessageCount - 1;
       const active = projection.database.db
         .prepare(
-          "SELECT active_position FROM session_transcript_active_events WHERE session_id = ? AND message_position = ?",
+          "SELECT active.event_seq AS raw_seq, identity.event_id FROM session_transcript_active_events AS active JOIN transcript_event_identities AS identity ON identity.session_id = active.session_id AND identity.seq = active.event_seq WHERE active.session_id = ? AND active.message_position = ?",
         )
-        .get(target.sessionId, position) as { active_position: number };
+        .get(target.sessionId, position) as { raw_seq: number; event_id: string };
       expect({ seed, seq: projectedSequence(projection, position) }).toEqual({
         seed,
         seq: resolveVisibleHistoryMessageSequenceAt(projection, {
-          activePosition: active.active_position,
+          rawSeq: active.raw_seq,
+          entryId: active.event_id,
           messagePosition: position,
         }),
       });

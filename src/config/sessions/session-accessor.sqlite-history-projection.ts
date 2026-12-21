@@ -288,6 +288,40 @@ function readActiveEdges(
   };
 }
 
+const activePositionReaders = createSqliteQueryCache(() => ({
+  read: undefined as
+    | ((params: { sessionId: string; rawSeq: number }) => { active_position: number } | undefined)
+    | undefined,
+}));
+
+function readActivePositionOfEvent(
+  database: CurrentTranscriptProjection["database"],
+  sessionId: string,
+  rawSeq: number,
+): number | undefined {
+  const holder = activePositionReaders(database.db);
+  holder.read ??= prepareSqliteQueryTakeFirstSync<
+    { sessionId: string; rawSeq: number },
+    { active_position: number }
+  >(database.db, (parameter) =>
+    getActiveTranscriptKysely(database)
+      .selectFrom("session_transcript_active_events")
+      .select("active_position")
+      .where(
+        "session_id",
+        "=",
+        parameter((params) => params.sessionId),
+      )
+      .where(
+        "event_seq",
+        "=",
+        parameter((params) => params.rawSeq),
+      )
+      .limit(1),
+  );
+  return holder.read({ sessionId, rawSeq })?.active_position;
+}
+
 function countVisibleBoundaries(
   projection: CurrentTranscriptProjection,
   shape: HistoryBoundaryQueryShape,
@@ -319,11 +353,13 @@ function resolveVisibleBoundaryCountThrough(
   windowStart: number,
   boundaryActivePosition: number | undefined,
   activePosition: number,
+  entryId: string,
 ): number {
   const counts = visibleBoundaryCounts(projection.database.db);
   const sessionId = projection.resolved.sessionId;
   const cached = counts.get(sessionId);
   let count: number | undefined;
+  let firstActivePosition: number | null | undefined;
   if (
     cached &&
     cached.generation === projection.generation &&
@@ -335,15 +371,16 @@ function resolveVisibleBoundaryCountThrough(
       edges.firstActivePosition === cached.firstActivePosition &&
       edges.headEventId === cached.headEventId
     ) {
+      firstActivePosition = edges.firstActivePosition;
       count =
-        cached.throughActivePosition > activePosition
+        cached.throughActivePosition >= activePosition
           ? cached.count
           : cached.count +
             countVisibleBoundaries(
               projection,
               "reset",
               cached.throughActivePosition,
-              activePosition + 1,
+              activePosition,
             );
     }
   }
@@ -355,13 +392,17 @@ function resolveVisibleBoundaryCountThrough(
       activePosition + 1,
     );
   }
-  const edges = readActiveEdges(projection.database, sessionId, activePosition);
+  firstActivePosition ??= readActiveEdges(
+    projection.database,
+    sessionId,
+    activePosition,
+  ).firstActivePosition;
   const entry: VisibleBoundaryCount = {
     generation: projection.generation,
     windowStart,
-    firstActivePosition: edges.firstActivePosition,
+    firstActivePosition,
     throughActivePosition: activePosition + 1,
-    headEventId: edges.headEventId,
+    headEventId: entryId,
     count,
   };
   const install = () => {
@@ -392,7 +433,7 @@ function resolveVisibleBoundaryCountThrough(
  */
 export function resolveVisibleHistoryMessageSequenceAt(
   projection: CurrentTranscriptProjection,
-  entry: { activePosition: number; messagePosition: number },
+  entry: { rawSeq: number; entryId: string; messagePosition: number },
 ): number | undefined {
   if (projection.state.activeEventCount === projection.state.activeMessageCount) {
     return entry.messagePosition + 1;
@@ -405,21 +446,30 @@ export function resolveVisibleHistoryMessageSequenceAt(
   if (logicalPosition < 0) {
     return undefined;
   }
+  const activePosition = readActivePositionOfEvent(
+    projection.database,
+    projection.resolved.sessionId,
+    entry.rawSeq,
+  );
+  if (activePosition === undefined) {
+    return undefined;
+  }
   const windowStart = visible.boundaryActivePosition ?? 0;
   const boundaries =
-    entry.activePosition < windowStart
+    activePosition < windowStart
       ? 0
       : resolveVisibleBoundaryCountThrough(
           projection,
           windowStart,
           visible.boundaryActivePosition,
-          entry.activePosition,
+          activePosition,
+          entry.entryId,
         );
   const unindexed = readUnindexedHistoryControls(projection).filter(
     (row) =>
       isVisibleHistoryNonMessageEvent(row.event) &&
       row.active_position >= windowStart &&
-      row.active_position < entry.activePosition,
+      row.active_position < activePosition,
   );
   return logicalPosition + 1 + boundaries + unindexed.length;
 }

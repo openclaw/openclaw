@@ -88,23 +88,13 @@ function readCommittedDisplaySeq(
   resolved: ResolvedTranscriptScope,
   anchor: TranscriptEntryAnchor,
 ): number | undefined {
-  const result = readCurrentProjectionSnapshot(database, resolved, (projection) => {
-    const active = executeSqliteQueryTakeFirstSync(
-      database.db,
-      getActiveTranscriptKysely(database)
-        .selectFrom("session_transcript_active_events")
-        .select("active_position")
-        .where("session_id", "=", resolved.sessionId)
-        .where("event_seq", "=", anchor.rawSeq)
-        .limit(1),
-    );
-    return active
-      ? resolveVisibleHistoryMessageSequenceAt(projection, {
-          activePosition: active.active_position,
-          messagePosition: anchor.activeMessagePosition,
-        })
-      : undefined;
-  });
+  const result = readCurrentProjectionSnapshot(database, resolved, (projection) =>
+    resolveVisibleHistoryMessageSequenceAt(projection, {
+      rawSeq: anchor.rawSeq,
+      entryId: anchor.entryId,
+      messagePosition: anchor.activeMessagePosition,
+    }),
+  );
   return result.kind === "value" ? result.value : undefined;
 }
 
