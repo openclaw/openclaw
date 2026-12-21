@@ -78,6 +78,8 @@ try {
       workspaceAccess: "rw",
       docker: {
         ...cfg.docker,
+        readOnlyRoot: false,
+        user: "0:0",
         env: { ...cfg.docker.env, OPENCLAW_NATIVE_ADMISSION_GENERATION: "previous" },
       },
     },

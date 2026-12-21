@@ -591,6 +591,15 @@ try {
     await reset(saved);
     const legacySource = path.resolve(values["legacy-source"]);
     const original = runtimeFor(key(0));
+    assert.equal(
+      run("git", ["-C", legacySource, "rev-parse", "HEAD"]).trim(),
+      packages.before.identity.commit,
+    );
+    assert.equal(
+      run("git", ["-C", legacySource, "status", "--porcelain", "--untracked-files=all"]).trim(),
+      "",
+      "Legacy source must be a clean pinned checkout",
+    );
     const fixture = json(
       run(
         process.execPath,
@@ -612,28 +621,54 @@ try {
       overlapping.Mounts.find((mount) => mount.Destination === "/workspace")?.Source,
       original.workspaceDir,
     );
+    assert.equal(overlapping.HostConfig.ReadonlyRootfs, false);
     const marker = randomUUID();
+    const markerPath = "/opt/native-admission-retained-marker";
+    assert(
+      !overlapping.Mounts.some(
+        (mount) =>
+          markerPath === mount.Destination ||
+          markerPath.startsWith(`${mount.Destination.replace(/\/$/u, "")}/`),
+      ),
+      "Preservation marker must be in the writable layer",
+    );
     podman([
       "exec",
+      "--user",
+      "0:0",
       fixture.id,
       "sh",
       "-c",
-      'printf %s "$1" > /tmp/native-admission-retained-marker',
+      'printf %s "$1" > /opt/native-admission-retained-marker',
       "fixture",
       marker,
     ]);
     podman(["stop", "--time", "2", fixture.id]);
+    const stoppedMarker = path.join(proof, "stopped-layer-marker");
+    podman(["cp", `${fixture.id}:${markerPath}`, stoppedMarker]);
+    assert.equal(await fs.readFile(stoppedMarker, "utf8"), marker);
+    podman(["start", fixture.id]);
+    assert.equal(inspect(fixture.id).State.Running, true);
     await fs.writeFile(path.join(proof, "commands.jsonl"), "");
     await fs.writeFile(path.join(proof, "measure"), "");
     await start("after", "overlap-after");
     const first = await measured("overlap-first", key(0), original);
     const retired = inspect(fixture.id);
     assert.equal(retired.State.Running, false);
+    assert(
+      commands().some(
+        (command) =>
+          command.trace === gatewayTrace &&
+          command.operation === "stop" &&
+          command.args.includes(fixture.id),
+      ),
+      "Candidate did not stop the running legacy generation",
+    );
     assert.equal(retired.HostConfig.RestartPolicy.Name, "no");
     assert.notEqual(retired.Name, overlapping.Name);
     assert(!(await list()).some((row) => row.containerName === fixture.created.containerName));
     const recovered = path.join(proof, "retained-marker");
-    podman(["cp", `${fixture.id}:/tmp/native-admission-retained-marker`, recovered]);
+    podman(["cp", `${fixture.id}:${markerPath}`, recovered]);
     assert.equal(await fs.readFile(recovered, "utf8"), marker);
     const offset = commands().length;
     const warm = await measured("overlap-warm", key(0), original);
