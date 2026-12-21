@@ -23,9 +23,159 @@ import {
 } from "./session-store-key.js";
 import type { SessionChildLink } from "./session-utils-core.js";
 import { projectGatewaySessionRunState } from "./session-utils-display.js";
-import { reuseSessionRowChildLinks } from "./session-utils-projection.js";
+import {
+  projectSessionRowChildLinks,
+  reuseSessionRowChildLinks,
+} from "./session-utils-projection.js";
 
 const MAX_LINKED_ANCESTOR_CANDIDATES = 512;
+
+type ProjectedChildLinks = NonNullable<
+  records.MaterializedRow["materialized"]["source"]["childLinks"]
+>;
+type ProjectedChildLink = ProjectedChildLinks[number];
+
+const byChildKey = (a: { key: string }, b: { key: string }) =>
+  a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+const residentChildLink = (row: records.EntryRow) => ({
+  key: row.key,
+  entry: row.entry,
+  agentId: row.agentId,
+  storePath: row.storeTarget.storePath,
+});
+
+/**
+ * Resident child links of each parent reference, sorted by key. `put` and `remove` record the
+ * changed child's slot and the next read publishes one patched copy, so refreshing a wide parent
+ * neither rebuilds, sorts nor compares its children. Only references with indexed children are
+ * kept; a list builds lazily on first read and drops when a child joins or leaves.
+ */
+export function createSessionRowChildLinkOrder(owner: {
+  rows: ReadonlyMap<string, records.Row>;
+  byParent: ReadonlyMap<string, ReadonlySet<string>>;
+  referenced: (reference: string) => records.Row | undefined;
+}) {
+  const lists = new Map<
+    string,
+    { links: readonly ProjectedChildLink[]; changed?: Map<number, records.EntryRow> }
+  >();
+  // Global and unknown rows own a logical and a physical reference; keep their merged list.
+  const merged = new Map<
+    string,
+    { inputs: readonly (readonly ProjectedChildLink[])[]; links: ProjectedChildLinks }
+  >();
+  const slot = (links: readonly ProjectedChildLink[], row: records.Row) => {
+    let low = 0;
+    let high = links.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (links[mid]!.key < row.key) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+    for (let index = low; index < links.length && links[index]!.key === row.key; index++) {
+      const link = links[index]!;
+      if (link.agentId === row.agentId && link.storePath === row.storeTarget.storePath) {
+        return index;
+      }
+    }
+    return -1;
+  };
+  function current(
+    ref: string,
+    children: Iterable<string>,
+    previous: ProjectedChildLinks | undefined,
+  ): readonly ProjectedChildLink[] {
+    const list = lists.get(ref);
+    if (!list) {
+      const resident = [];
+      for (const id of children) {
+        const child = owner.rows.get(id);
+        if (records.hasEntry(child)) {
+          resident.push(residentChildLink(child));
+        }
+      }
+      const links = reuseSessionRowChildLinks(
+        projectSessionRowChildLinks(resident.toSorted(byChildKey), previous)!,
+        previous,
+      );
+      lists.set(ref, { links });
+      return links;
+    }
+    if (list.changed) {
+      let patched: ProjectedChildLink[] | undefined;
+      for (const [index, child] of list.changed) {
+        const retained = list.links[index]!;
+        const link = projectSessionRowChildLinks([residentChildLink(child)], [retained])![0]!;
+        if (link !== retained) {
+          patched ??= list.links.slice();
+          patched[index] = link;
+        }
+      }
+      list.links = patched ?? list.links;
+      list.changed = undefined;
+    }
+    return list.links;
+  }
+  return {
+    /** Current resident child links of `row`, reusing `previous` when they are the same. */
+    read(row: records.Row, previous: ProjectedChildLinks | undefined): ProjectedChildLinks {
+      const inputs = records.parentReferences(row).flatMap((ref) => {
+        const children = owner.byParent.get(ref);
+        return children?.size && owner.referenced(ref) === row
+          ? [current(ref, children, previous)]
+          : [];
+      });
+      if (inputs.length < 2) {
+        return inputs[0] ?? reuseSessionRowChildLinks([], previous);
+      }
+      const id = records.identity(row);
+      const cached = merged.get(id);
+      if (cached?.inputs.every((links, index) => links === inputs[index])) {
+        return cached.links;
+      }
+      const links = reuseSessionRowChildLinks(
+        [
+          ...new Map(
+            inputs.flat().map((link) => [`${link.agentId}\0${link.storePath}\0${link.key}`, link]),
+          ).values(),
+        ].toSorted(byChildKey),
+        previous,
+      );
+      merged.set(id, { inputs, links });
+      return links;
+    },
+    /** Records one row replacement (`next` undefined on removal) in its parents' lists. */
+    update(previous: records.Row | undefined, next: records.Row | undefined) {
+      for (const ref of previous?.parents ?? []) {
+        const list = lists.get(ref);
+        if (!list) {
+          continue;
+        }
+        const index = records.hasEntry(next) && next.parents.has(ref) ? slot(list.links, next) : -1;
+        if (index < 0 || !records.hasEntry(next)) {
+          lists.delete(ref);
+        } else {
+          (list.changed ??= new Map()).set(index, next);
+        }
+      }
+      for (const ref of next?.parents ?? []) {
+        if (!previous?.parents.has(ref) || !previous.entry) {
+          lists.delete(ref);
+        }
+      }
+      if (previous && !next) {
+        merged.delete(records.identity(previous));
+      }
+    },
+    clear() {
+      lists.clear();
+      merged.clear();
+    },
+  };
+}
 
 type LinkedRowReadState = {
   revision: number;
@@ -52,6 +202,7 @@ export function createSessionRowRelationReads(owner: {
   referenced: (reference: string) => records.Row | undefined;
   readEntry: (row: records.Row) => records.Row["storedEntry"];
   acquireEntry: (row: records.Row, entry: records.Row["storedEntry"]) => records.Row | undefined;
+  childLinkOrder: ReturnType<typeof createSessionRowChildLinkOrder>;
 }) {
   function* pendingLinkedDescendants(
     targets: readonly records.Lookup[],
@@ -301,18 +452,18 @@ export function createSessionRowRelationReads(owner: {
           : source.storedEntry)
       );
     },
-    readChildLinks(this: void, row: records.Row, residentOnly = false) {
-      const children = records.dependents(
-        row,
-        owner.byParent,
-        residentOnly ? owner.referenced : undefined,
-      );
+    readChildLinks(this: void, row: records.Row, residentOnly = false): ProjectedChildLinks {
+      const previous = row.materialized?.source.childLinks;
+      if (residentOnly) {
+        return owner.childLinkOrder.read(row, previous);
+      }
+      // Private and incognito reads load dirty children from the database instead.
       const links: SessionChildLink[] = [];
-      for (const child of residentOnly ? children : [...children]) {
+      // Copy: acquiring a dirty child can reindex it under this parent.
+      for (const child of Array.from(records.dependents(row, owner.byParent))) {
         let value = owner.rows.get(child);
         if (
           value &&
-          !residentOnly &&
           !value.retainedDatabaseFacts &&
           value.unresolvedDatabaseFacts !== "category" &&
           owner.dirty.has(child)
@@ -320,19 +471,16 @@ export function createSessionRowRelationReads(owner: {
           value = owner.acquireEntry(value, owner.readEntry(value));
         }
         if (
-          value?.entry &&
-          (residentOnly || [...value.parents].some((ref) => owner.referenced(ref) === row))
+          records.hasEntry(value) &&
+          [...value.parents].some((ref) => owner.referenced(ref) === row)
         ) {
-          links.push({
-            key: value.key,
-            entry: value.entry,
-            agentId: value.agentId,
-            storePath: value.storeTarget.storePath,
-          });
+          links.push(residentChildLink(value));
         }
       }
-      links.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
-      return reuseSessionRowChildLinks(links, row.materialized?.source.childLinks);
+      return reuseSessionRowChildLinks(
+        projectSessionRowChildLinks(links.toSorted(byChildKey), previous)!,
+        previous,
+      );
     },
   };
 }
