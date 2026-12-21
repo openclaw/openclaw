@@ -217,13 +217,22 @@ describe("chat submission handoff", () => {
     expect(findChatSendPayload(host)).not.toHaveProperty("queueMode");
   });
 
-  it.each(["branch", "session", "branch after idle submit", "first confirmed leaf"] as const)(
+  it.each([
+    "branch",
+    "session",
+    "branch after idle submit",
+    "first confirmed leaf",
+    "empty view after idle submit",
+  ] as const)(
     "keeps the submitted target when history changes the %s during the input yield",
     async (change) => {
-      const empty = change === "first confirmed leaf";
+      const late = change === "empty view after idle submit";
+      const empty = late || change === "first confirmed leaf";
       const initial = idleChatHistory();
       initial.sessionInfo.sessionId = "original";
-      initial.sessionInfo.activeLeafEntryId = empty ? null : "displayed";
+      if (!late) {
+        initial.sessionInfo.activeLeafEntryId = empty ? null : "displayed";
+      }
       const refresh = createDeferred<ChatHistoryResult>();
       const host = makeChatHost({
         requestHandlers: {
@@ -232,12 +241,12 @@ describe("chat submission handoff", () => {
         },
       });
       await loadChatHistory(host, { deferBranches: true });
-      const idleSubmit = change === "branch after idle submit";
+      const idleSubmit = late || change === "branch after idle submit";
       const loading = idleSubmit ? undefined : loadChatHistory(host, { deferBranches: true });
       host.chatMessage = "Against the displayed conversation";
       await submitAcrossBrowserInput(host, async () => {
         const read =
-          loading ?? loadChatHistory(host, { deferBranches: true, reconcileBeforeSend: true });
+          loading ?? loadChatHistory(host, { deferBranches: true, reconcileBeforeSend: !late });
         refresh.resolve({
           messages: empty ? [{ role: "assistant", content: "First reply" }] : [],
           sessionInfo: {
