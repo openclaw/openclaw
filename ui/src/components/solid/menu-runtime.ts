@@ -110,21 +110,23 @@ export function createMenuRuntime(
       focusMenuRow(node);
     }
   };
-  const virtualItems = () =>
-    options.surface === "listbox" && options.virtualized?.()
-      ? options.items?.().filter((item) => !item.disabled)
-      : undefined;
+  const virtualCatalog = () =>
+    options.surface === "listbox" && options.virtualized?.() ? options.items?.() : undefined;
+  const isEnabled = (item: MenuNavigationItem) => !item.disabled;
+  const enabledVirtualItems = () => virtualCatalog()?.filter(isEnabled);
   const highlightBoundary = (last: boolean, event: string, set: (value: string | null) => void) => {
     queueMicrotask(() => {
-      const rows = virtualItems();
+      const rows = virtualCatalog();
       if (!overlay.open || !rows) {
         return;
       }
       const selected =
         event === (last ? "END" : "HOME")
           ? undefined
-          : rows.find((row) => row.value === options.value?.());
-      set(selected?.value ?? (last ? rows.at(-1) : rows[0])?.value ?? null);
+          : rows.find((row) => isEnabled(row) && row.value === options.value?.());
+      set(
+        selected?.value ?? (last ? rows.findLast(isEnabled) : rows.find(isEnabled))?.value ?? null,
+      );
     });
   };
   // SAFETY: The pinned menu machine defines its complete computed map.
@@ -177,7 +179,7 @@ export function createMenuRuntime(
       actions: {
         ...machine.implementations?.actions,
         highlightFirstItem(params) {
-          if (virtualItems()) {
+          if (virtualCatalog()) {
             highlightBoundary(false, params.event.type, (value) =>
               params.context.set("highlightedValue", value),
             );
@@ -198,7 +200,7 @@ export function createMenuRuntime(
           machine.implementations?.actions?.highlightFirstItem?.(params);
         },
         highlightLastItem(params) {
-          if (virtualItems()) {
+          if (virtualCatalog()) {
             highlightBoundary(true, params.event.type, (value) =>
               params.context.set("highlightedValue", value),
             );
@@ -220,7 +222,7 @@ export function createMenuRuntime(
           }
         },
         highlightNextItem(params) {
-          const rows = virtualItems();
+          const rows = enabledVirtualItems();
           if (rows) {
             const active = params.context.get("highlightedValue");
             const index = rows.findIndex((row) => row.value === active);
@@ -238,7 +240,7 @@ export function createMenuRuntime(
           machine.implementations?.actions?.highlightNextItem?.(params);
         },
         highlightPrevItem(params) {
-          const rows = virtualItems();
+          const rows = enabledVirtualItems();
           if (rows) {
             const active = params.context.get("highlightedValue");
             const index = rows.findIndex((row) => row.value === active);
@@ -254,7 +256,7 @@ export function createMenuRuntime(
           machine.implementations?.actions?.highlightPrevItem?.(params);
         },
         highlightMatchedItem(params) {
-          const rows = virtualItems();
+          const rows = enabledVirtualItems();
           if (!rows) {
             machine.implementations?.actions?.highlightMatchedItem?.(params);
             return;
@@ -296,7 +298,7 @@ export function createMenuRuntime(
           }
         },
         clickHighlightedItem(params) {
-          const rows = virtualItems();
+          const rows = enabledVirtualItems();
           if (rows) {
             const value = params.context.get("highlightedValue");
             if (value !== null && rows.some((row) => row.value === value)) {
@@ -377,7 +379,7 @@ export function createMenuRuntime(
         pointerHighlight = false;
       }
       if (open && options.items) {
-        const enabled = options.items().filter((item) => !item.disabled);
+        const enabled = options.items().filter(isEnabled);
         service.send({
           type: "HIGHLIGHTED.SET",
           value:
@@ -419,7 +421,7 @@ export function createMenuRuntime(
     if (!catalog) {
       return;
     }
-    const enabled = catalog.filter((item) => !item.disabled);
+    const enabled = catalog.filter(isEnabled);
     if (!enabled.some((item) => item.value === api.highlightedValue)) {
       const next =
         enabled.find((item) => item.value === selected)?.value ?? enabled[0]?.value ?? null;
