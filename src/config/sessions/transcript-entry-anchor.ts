@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { isSameOpenClawAgentDatabasePath } from "../../state/openclaw-agent-db.paths.js";
 
 export type TranscriptEntryAnchor = Readonly<{
@@ -48,9 +49,7 @@ export type TranscriptTurnAdmission = TranscriptEntryAnchor &
     role: "user";
   }>;
 
-export function snapshotTranscriptEntryAnchor(
-  anchor: TranscriptEntryAnchor,
-): TranscriptEntryAnchor {
+function transcriptEntryAnchorIdentity(anchor: TranscriptEntryAnchor): TranscriptEntryAnchor {
   return {
     agentId: anchor.agentId,
     sessionId: anchor.sessionId,
@@ -62,6 +61,27 @@ export function snapshotTranscriptEntryAnchor(
     effectiveParentId: anchor.effectiveParentId,
     activeMessagePosition: anchor.activeMessagePosition,
     ...(Object.hasOwn(anchor, "idempotencyKey") ? { idempotencyKey: anchor.idempotencyKey } : {}),
+  };
+}
+
+export function sameExactTranscriptEntryAnchor(
+  current: TranscriptEntryAnchor | undefined,
+  expected: TranscriptEntryAnchor,
+): boolean {
+  return (
+    current !== undefined &&
+    isDeepStrictEqual(
+      transcriptEntryAnchorIdentity(current),
+      transcriptEntryAnchorIdentity(expected),
+    )
+  );
+}
+
+export function snapshotTranscriptEntryAnchor(
+  anchor: TranscriptEntryAnchor,
+): TranscriptEntryAnchor {
+  return {
+    ...transcriptEntryAnchorIdentity(anchor),
     ...(anchor.recordTimestampMs !== undefined
       ? { recordTimestampMs: anchor.recordTimestampMs }
       : {}),

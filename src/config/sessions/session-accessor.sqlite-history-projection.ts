@@ -438,11 +438,8 @@ export function resolveVisibleHistoryMessageSequenceAt(
     return entry.messagePosition + 1;
   }
   const visible = resolveVisibleMessagePositions(projection);
-  const logicalPosition =
-    entry.messagePosition >= visible.postStart
-      ? visible.kept.length + entry.messagePosition - visible.postStart
-      : visible.kept.indexOf(entry.messagePosition);
-  if (logicalPosition < 0) {
+  const logicalPosition = resolveLogicalMessagePosition(visible, entry.messagePosition);
+  if (logicalPosition === undefined) {
     return undefined;
   }
   const activePosition = readActivePositionOfEvent(
@@ -622,16 +619,24 @@ export function resolveVisibleHistoryRange(
   return { boundedEnd, boundedStart, boundaries, messageEnd, messageStart };
 }
 
-export function resolveHistoryMessageSequence(
+function resolveLogicalMessagePosition(
   visible: ReturnType<typeof resolveVisibleMessagePositions>,
-  history: VisibleHistoryProjection,
   messagePosition: number,
 ): number | undefined {
   const logicalPosition =
     messagePosition >= visible.postStart
       ? visible.kept.length + messagePosition - visible.postStart
       : visible.kept.indexOf(messagePosition);
-  if (logicalPosition < 0) {
+  return logicalPosition < 0 ? undefined : logicalPosition;
+}
+
+export function resolveHistoryMessageSequence(
+  visible: ReturnType<typeof resolveVisibleMessagePositions>,
+  history: VisibleHistoryProjection,
+  messagePosition: number,
+): number | undefined {
+  const logicalPosition = resolveLogicalMessagePosition(visible, messagePosition);
+  if (logicalPosition === undefined) {
     return undefined;
   }
   let precedingBoundaries = 0;
