@@ -67,7 +67,6 @@ import { retainPersistedStreamPrefix } from "./stream-causal-boundary.ts";
 import {
   historyReplacedVisibleStream,
   visibleAssistantStreamParts,
-  visibleCurrentAssistantStreamTail,
 } from "./stream-reconciliation.ts";
 import {
   prunePersistedAssistantStreamSegments,
@@ -598,15 +597,18 @@ export async function hydrateChatHistory(
           requirePersistedTool: !allToolsPersisted,
           persistCommentary: true,
         });
-        if (!visibleCurrentAssistantStreamTail(state, streamReconciliation.isHiddenStreamText)) {
-          state.chatStreamStartedAt = null;
-        }
         pruneKeyed();
         reconcileToolStream();
       }
       if (!state.chatRunId) {
         state.chatStream = null;
-        state.chatStreamStartedAt = null;
+        if (
+          !run &&
+          !isSessionRunStateActive(res.sessionInfo ?? {}) &&
+          state.chatRunClock?.sessionKey === sessionKey
+        ) {
+          state.chatRunClock = null;
+        }
       }
     }
 

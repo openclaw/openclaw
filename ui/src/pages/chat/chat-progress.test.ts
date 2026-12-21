@@ -42,6 +42,10 @@ describe("compaction savings", () => {
 });
 
 describe("resolveWorkingProgress", () => {
+  it("replaces a provisional start with a later owned start without changing the row", () => {
+    const row = progress("run", 25_000, [], [], []);
+    expect(progress("run", 95_000, [], [], [])).toEqual({ ...row, startedAt: 95_000 });
+  });
   beforeEach(() => resetWorkingProgress());
   afterEach(() => {
     resetWorkingProgress();
@@ -83,7 +87,7 @@ describe("resolveWorkingProgress", () => {
   );
 
   it.each(["failed", "held", "waiting-idle", "waiting-reconnect"] as const)(
-    "retains matching durable timing from a %s send after the run is identified",
+    "retains matching durable timing from a %s send until its start is known",
     (sendState) => {
       const queue = ["old-run", "active-run"].map((id, i) =>
         send(
@@ -93,7 +97,7 @@ describe("resolveWorkingProgress", () => {
           sendState === "waiting-reconnect" ? undefined : "Review required",
         ),
       );
-      expect(progress("active-run", 3_000, queue, [], [])).toMatchObject({
+      expect(progress("active-run", null, queue, [], [])).toMatchObject({
         runId: "active-run",
         startedAt: 2_000,
       });
@@ -105,7 +109,7 @@ describe("resolveWorkingProgress", () => {
     const submitted = progress(null, null, queue, [], []);
     const segments = [{ runId: "old-run", ts: 1_000 }];
     expect(progress(null, null, queue, segments, [])).toEqual(submitted);
-    expect(progress("new-run", 61_000, [], segments, [])).toEqual(submitted);
+    expect(progress("new-run", null, [], segments, [])).toEqual(submitted);
     expect(submitted).toMatchObject({ runId: "new-run", startedAt: 60_000 });
   });
 
@@ -115,7 +119,7 @@ describe("resolveWorkingProgress", () => {
       expect(
         progress(
           "active-run",
-          3_000,
+          null,
           [],
           [
             { runId, ts: 500 },
@@ -168,10 +172,10 @@ describe("resolveWorkingProgress", () => {
     for (let index = 0; index < 40; index++) {
       resolveWorkingProgress(`agent:main:other-${index}`, `run-${index}`, 3_000, [], [], []);
       if (index % 5 === 0) {
-        expect(progress("current-run", 9_000, [], [], [])).toEqual(current);
+        expect(progress("current-run", null, [], [], [])).toEqual(current);
       }
     }
-    expect(progress("current-run", 9_000, [], [], [])).toEqual(current);
+    expect(progress("current-run", null, [], [], [])).toEqual(current);
     expect(resolveWorkingProgress(retired, "retired-run", 9_000, [], [], [])).toMatchObject({
       runId: "retired-run",
       startedAt: 9_000,

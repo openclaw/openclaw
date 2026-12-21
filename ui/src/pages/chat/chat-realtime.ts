@@ -101,7 +101,7 @@ export function adoptTalkConsultRun(
   run: { runId: string; sessionKey: string },
 ): void {
   if (host.sessionKey === run.sessionKey && !host.chatRunId) {
-    adoptStartedChatRun(host, run.runId, Date.now());
+    adoptStartedChatRun(host, run.runId);
   }
 }
 

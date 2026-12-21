@@ -75,7 +75,6 @@ type ChatHistoryLoadState =
       sessionKey: string;
       requestAgentId: string | undefined;
       sessionInfo: ChatHistoryResult["sessionInfo"];
-      inFlightStart?: { runId: string; startedAt: number };
       deltaCursor?: string;
       sessionId?: string | null;
     }
@@ -256,16 +255,6 @@ export function setChatHistoryLoad(state: ChatState, load: ChatHistoryLoadState)
   if (load.phase === "failed" && !ownsChatInputHistory(state)) {
     state.resetChatInputHistoryNavigation?.();
   } else if (load.phase === "committed") {
-    const previous = getAcceptedPaneHistory(state);
-    if (
-      !load.inFlightStart &&
-      previous?.inFlightStart &&
-      load.sessionId &&
-      load.sessionId === previous.sessionId &&
-      load.sessionInfo?.activeRunIds?.includes(previous.inFlightStart.runId)
-    ) {
-      load.inFlightStart = previous.inFlightStart;
-    }
     requests.acceptedHistory = load;
     const target = requests.sendTarget;
     if (!target || target.sessionId !== load.sessionId || !matchesChatSendTarget(state, target)) {
@@ -420,28 +409,6 @@ export function resolveChatRefreshSendLeaf(state: ChatState, target?: ChatRefres
 export function getAcceptedChatHistorySession(state: ChatState) {
   const session = state.connected ? getAcceptedPaneHistory(state)?.sessionInfo : undefined;
   return session?.sessionId && state.currentSessionId === session.sessionId ? session : undefined;
-}
-
-export function getChatRunStartedAt(
-  state: ChatState | undefined,
-  session: ChatHistoryResult["sessionInfo"],
-  runId: string | undefined,
-) {
-  if (!runId) {
-    return undefined;
-  }
-  const accepted = state?.connected ? getAcceptedPaneHistory(state) : undefined;
-  const history = accepted?.sessionId === state?.currentSessionId ? accepted : undefined;
-  if (history?.inFlightStart?.runId === runId) {
-    return history.inFlightStart.startedAt;
-  }
-  const row = history?.sessionInfo ?? session;
-  return row?.status === "running" &&
-    row.endedAt == null &&
-    row.activeRunIds?.length === 1 &&
-    row.activeRunIds[0] === runId
-    ? row.startedAt
-    : undefined;
 }
 
 export function getAcceptedChatRetryTarget(host: ChatState) {

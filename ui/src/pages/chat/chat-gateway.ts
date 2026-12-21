@@ -485,12 +485,11 @@ export function handleChatGatewayEvent(
     (payload.state !== "status" || isPendingLocalChatRun(state, payload.runId))
   ) {
     if (payload.state === "status") {
-      adoptStartedChatRun(state, payload.runId, Date.now());
+      adoptStartedChatRun(state, payload.runId);
     } else {
       setActiveChatRun(state, payload.runId);
       setChatRunOwner(state, payload.runId);
       state.chatRunError = null;
-      state.chatStreamStartedAt = Date.now();
     }
   }
 

@@ -53,6 +53,7 @@ import { focusChatComposerFromKeydown, stopChatRunFromEscape } from "./chat-pane
 import { resolveSidebarLayoutForBoard } from "./chat-pane-sidebar-layout.ts";
 import * as startupSubscriptions from "./chat-pane-startup-subscriptions.ts";
 import type { ChatPaneInputChanges } from "./chat-pane-state-owner.ts";
+import { clearAnonymousWorkingProgress } from "./chat-progress.ts";
 import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import { cancelChatModelRecovery } from "./chat-session.ts";
 import { handlePageGatewayEvent } from "./chat-state-events.ts";
@@ -617,6 +618,9 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       if (catalogKey && (catalogChanged || changes.catalogProfileRelation)) {
         this.openCatalogSession(catalogKey, this.state);
       } else if (nextSessionKey) {
+        if (this.state.sessionKey !== nextSessionKey) {
+          clearAnonymousWorkingProgress(nextSessionKey);
+        }
         this.state.sessionKey = nextSessionKey;
         const initialRun = readAcknowledgedInitialRun(this.state);
         const nextAgentId = parseAgentSessionKey(nextSessionKey)?.agentId;

@@ -10,17 +10,15 @@ import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createComposerContainer } from "./chat-composer.test-support.ts";
-import { handleChatGatewayEvent } from "./chat-gateway.ts";
+import { activeHistory } from "./chat-history.inflight.test-support.ts";
 import { createRefreshChatPane } from "./chat-pane-history.test-support.ts";
 import { refreshPageChat } from "./chat-state-refresh.ts";
-import { nativeMessage, queued } from "./chat-thread-fixtures.test-support.ts";
 import { renderChatInto, renderChatPropsInto } from "./chat-view.test-helpers.ts";
 import { resetChatComposerState } from "./components/chat-composer.tsx";
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
 } from "./components/chat-transcript.test-support.ts";
-import { applySessionMessagePayload } from "./session-message-apply.ts";
 
 function sessionsResult(rows: GatewaySessionRow[]): SessionsListResult {
   return sessionListResult(1, rows);
@@ -111,117 +109,72 @@ describe.each([false, true])("chat run activity (recovery ready: %s)", (recovery
   });
 });
 
-it.each([false, true])(
-  "starts a new clock after anonymous work without rendering idle (optimistic: %s)",
-  async (optimistic) => {
-    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
-    const container = createComposerContainer();
-    const elapsed = () => container.querySelector(".chat-working-indicator__elapsed")?.textContent;
-    renderChatInto(container);
-    renderChatInto(container, { runActive: true });
-    await waitForSolid(() => expect(elapsed()).toBe("1s"));
-
-    const runId = "fresh";
-    const start = 2_821_000;
-    clock.mockReturnValue(start + 5_000);
-    if (optimistic) {
-      const send = queued("prompt", "New prompt", start, "sending", {
-        sendRunId: runId,
-        sendAttempts: 1,
-      });
-      renderChatInto(container, { queue: [send], streamStartedAt: 1_000 });
-      await waitForSolid(() => expect(elapsed()).toBe("5s"));
-    }
-    renderChatInto(container, {
-      messages: [nativeMessage("user", "New prompt", start, { runId })],
-      runId,
-      stream: "",
-      streamStartedAt: optimistic ? Date.now() : start,
-    });
-    await waitForSolid(() => expect(elapsed()).toBe("5s"));
-  },
-);
-
 it.each([
-  { name: "session only", stream: false, startedAt: undefined, expected: "1m 15s" },
-  { name: "untimed snapshot", stream: true, startedAt: undefined, expected: "1m 15s" },
-  { name: "timed snapshot", stream: true, startedAt: 90_000, expected: "10s" },
-  { name: "future snapshot", stream: true, startedAt: 110_000, expected: "1m 15s" },
-  { name: "overlapping turns", stream: true, startedAt: undefined, expected: "1s", overlap: true },
-])(
-  "restores the live turn timer when reopening a chat ($name)",
-  async ({ stream, startedAt, expected, overlap }) => {
-    vi.spyOn(Date, "now").mockReturnValue(100_000);
-    const runId = "recovered";
-    const row: GatewaySessionRow = {
-      key: "agent:main:recovered",
-      sessionId: "recovered-session",
-      kind: "direct",
-      updatedAt: 99_000,
-      status: "running",
-      hasActiveRun: true,
-      activeRunIds: overlap ? ["earlier", runId] : [runId],
-      startedAt: 25_000,
-    };
-    let snapshotStart = startedAt;
-    const client = createTestGatewayClient((method) =>
-      method === "chat.history"
-        ? {
-            messages: [],
-            sessionInfo: row,
-            inFlightRun: stream ? { runId, text: "", startedAt: snapshotStart } : undefined,
-          }
-        : { models: [], commands: [] },
-    );
-    const { pane, state, context } = createRefreshChatPane(client);
-    state.sessionKey = row.key;
-    await refreshPageChat(state, { awaitHistory: true, scheduleScroll: false });
-    if (overlap) {
-      state.sessionsResult = reconcileSessionRunTerminal(state.sessionsResult, {
-        sessionKeys: [row.key],
-        runId: "earlier",
-        status: "done",
-        endedAt: 95_000,
-      });
-    }
-    const container = createApplicationContextProvider(context);
-    const checkTimer = async (step: string) => {
-      pane.render();
-      renderChatPropsInto(container, expectDefined(pane.chatProps, "chat props"), context);
-      await waitForSolid(() => {
-        expect(container.querySelector(".chat-working-indicator__elapsed")?.textContent, step).toBe(
-          expected,
-        );
-      });
-    };
-    await checkTimer("history");
-    const message = { role: "assistant", content: "Checking files.", phase: "commentary" };
-    handleChatGatewayEvent(state, { sessionKey: row.key, runId, state: "delta", message });
-    await checkTimer("delta");
-    applySessionMessagePayload(
-      state,
-      {
-        runId,
-        messageId: "progress",
-        messageSeq: 1,
-        message: {
-          ...message,
-          stopReason: "toolUse",
-          __openclaw: { id: "progress", seq: 1, runId },
-        },
-      },
-      true,
-      { kind: "live", activeRunId: runId },
-    );
-    expect(state.chatStream).toBeNull();
-    await checkTimer("persisted");
-    if (startedAt != null) {
-      snapshotStart = undefined;
-      await refreshPageChat(state, { awaitHistory: true, scheduleScroll: false });
-      await checkTimer("untimed refresh");
-    }
-  },
-);
+  [null, "fresh"],
+  ["old", null],
+  ["old", "fresh"],
+] as const)("keeps the working clock scoped to its run (%s → %s)", async (from, to) => {
+  const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+  const container = createComposerContainer();
+  const elapsed = () => container.querySelector(".chat-working-indicator__elapsed")?.textContent;
+  renderChatInto(container);
+  renderChatInto(container, {
+    runActive: true,
+    runId: from,
+    stream: from ? "" : null,
+    streamStartedAt: 1_000,
+  });
+  await waitForSolid(() => expect(elapsed()).toBe("1s"));
+  clock.mockReturnValue(2_826_000);
+  renderChatInto(container, {
+    runActive: true,
+    runId: to,
+    stream: to ? "" : null,
+    streamStartedAt: to ? 2_821_000 : null,
+  });
+  await waitForSolid(() => expect(elapsed()).toBe(to ? "5s" : "1s"));
+});
+
+it.each([false, true])("does not inherit a settled sibling clock (snapshot %s)", async (stream) => {
+  const now = vi.spyOn(Date, "now").mockReturnValue(100_000);
+  const result = activeHistory("survivor");
+  if (!stream) {
+    result.inFlightRun = undefined;
+  }
+  Object.assign(result.sessionInfo!, {
+    sessionId: "overlap",
+    activeRunIds: ["earlier", "survivor"],
+    startedAt: 25_000,
+  });
+  const { state, pane, context } = createRefreshChatPane(
+    createTestGatewayClient((method) =>
+      method === "chat.history" ? result : { models: [], commands: [] },
+    ),
+  );
+  state.sessionKey = "main";
+  await refreshPageChat(state, { awaitHistory: true, scheduleScroll: false });
+  const container = createApplicationContextProvider(context);
+  const render = () => {
+    pane.render();
+    renderChatPropsInto(container, expectDefined(pane.chatProps, "chat props"), context);
+  };
+  render();
+  await waitForSolid(() =>
+    expect(container.querySelector(".chat-working-indicator__elapsed")?.textContent).toBe("1s"),
+  );
+  now.mockReturnValue(105_000);
+  state.sessionsResult = reconcileSessionRunTerminal(state.sessionsResult, {
+    sessionKeys: ["main"],
+    runId: "earlier",
+    status: "done",
+    endedAt: 95_000,
+  });
+  render();
+  expect(pane.chatProps?.streamStartedAt).toBeNull();
+  await waitForSolid(() =>
+    expect(container.querySelector(".chat-working-indicator__elapsed")?.textContent).toBe("5s"),
+  );
+});
 
 describe("composer run status", () => {
   it.each(["editable", "view-only subagent", "read-only shared"] as const)(

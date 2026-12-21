@@ -40,6 +40,7 @@ import { isPendingSendMessage, transcriptMessageSourceKey } from "./chat-thread-
 import { steerTargetRunId } from "./stream-causal-boundary.ts";
 import type {
   ChatContextHandoff,
+  ToolStreamHost,
   CompactionStatus,
   ProviderPolicyNotice,
 } from "./tool-stream-contract.ts";
@@ -64,6 +65,8 @@ type ChatSessionProjectionOwner = ChatComposerScope &
     sessionKey: string;
     chatMessages: unknown[];
     chatRunId?: string | null;
+    chatRunClock?: ToolStreamHost["chatRunClock"];
+    chatQueue?: ToolStreamHost["chatQueue"];
     chatHistoryCursor?: ChatHistoryCursor;
     chatSubmissions?: ApplicationChatSubmissions;
     currentSessionId?: string | null;
@@ -492,7 +495,17 @@ export function getChatRunOwner(owner: object): string | undefined {
   return chatSessionProjections.get(owner)?.runId;
 }
 
-export function setActiveChatRun(owner: ChatSessionProjectionOwner, runId: string): void {
+export function setActiveChatRun(
+  owner: ChatSessionProjectionOwner,
+  runId: string,
+  startedAt?: number,
+): void {
+  const clock = owner.chatRunClock;
+  const start = owner.chatQueue?.find((item) => item.sendRunId === runId)?.createdAt ?? startedAt;
+  if (clock?.sessionKey !== owner.sessionKey || clock.runId !== runId) {
+    owner.chatRunClock =
+      start === undefined ? null : { sessionKey: owner.sessionKey, runId, startedAt: start };
+  }
   if (owner.chatRunId === runId) {
     return;
   }

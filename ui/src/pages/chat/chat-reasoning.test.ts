@@ -145,7 +145,7 @@ function show(mode: "on" | "off" | "stream" = "on", showThinking = true) {
     streamSegments: state.chatStreamSegments,
     reasoning: state.chatReasoning,
     stream: state.chatStream,
-    streamStartedAt: state.chatStreamStartedAt,
+    streamStartedAt: state.chatRunClock?.startedAt ?? null,
     runId: state.chatRunId,
     runActive: Boolean(state.chatRunId),
     selectedSession: { key: state.sessionKey, kind: "direct", updatedAt: 1, reasoningLevel: mode },

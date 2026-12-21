@@ -730,7 +730,56 @@ it("does not resurrect delayed history after a newer intervening run completes",
   expect(state.chatRunId).toBeNull();
   response.resolve(history);
   await loading;
-  expect(state).toMatchObject({ chatRunId: null, chatStream: null });
+  expect(state).toMatchObject({ chatRunId: null, chatStream: null, chatRunClock: null });
+});
+
+it.each([
+  ["row", undefined],
+  ["untimed", undefined],
+  ["overlap", 90_000],
+  ["future", 110_000],
+] as const)("retains and corrects the recovered clock (%s)", async (kind, startedAt) => {
+  vi.spyOn(Date, "now").mockReturnValue(100_000);
+  const history = activeSnapshot("clock");
+  history.sessionInfo!.startedAt = 25_000;
+  if (kind === "overlap") {
+    history.sessionInfo!.activeRunIds = ["other", "clock"];
+  }
+  history.inFlightRun = kind === "row" ? undefined : { runId: "clock", text: "", startedAt };
+  const state = createState(history);
+  const expected = kind === "overlap" ? 90_000 : 25_000;
+  await loadChatHistory(state);
+  expect(state.chatRunClock?.startedAt).toBe(expected);
+  assistant(state, "clock", "Checking");
+  publish(state, "clock", {
+    runId: "clock",
+    messageId: "preamble",
+    messageSeq: 1,
+    message: {
+      ...message("assistant", "Checking", { id: "preamble", seq: 1, runId: "clock" }),
+      stopReason: "toolUse",
+    },
+  });
+  expect(state.chatStream).toBeNull();
+  expect(state.chatRunClock?.startedAt).toBe(expected);
+  history.inFlightRun = { runId: "clock", text: "" };
+  await loadChatHistory(state);
+  expect(state.chatRunClock?.startedAt).toBe(expected);
+  history.inFlightRun.startedAt = 95_000;
+  await loadChatHistory(state);
+  expect(state.chatRunClock?.startedAt).toBe(95_000);
+});
+
+it("recovers the start when a delta beats untimed history", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(100_000);
+  const history = activeHistory("run-live");
+  history.sessionInfo!.startedAt = 25_000;
+  const { state, response } = delayed(history);
+  const loading = loadChatHistory(state);
+  assistant(state, "run-live", "Working");
+  response.resolve(history);
+  await loading;
+  expect(state.chatRunClock?.startedAt).toBe(25_000);
 });
 
 it("retains newer live startup progress through delayed history", async () => {
@@ -800,7 +849,7 @@ describe("chat history run ownership recovery", () => {
     expect(state).toMatchObject({
       chatRunId: null,
       chatStream: null,
-      chatStreamStartedAt: null,
+      chatRunClock: null,
       chatRunStatus: null,
       chatMessage: "An unsent draft",
     });

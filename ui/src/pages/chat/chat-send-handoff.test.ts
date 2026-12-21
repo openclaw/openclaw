@@ -177,7 +177,7 @@ it.each([
   const activeReply = {
     chatRunId: "active-reply",
     chatStream: "Already visible response text",
-    chatStreamStartedAt: 100,
+    chatRunClock: { sessionKey: "agent:main", runId: "active-reply", startedAt: 100 },
     chatStreamSegments: [{ text: "Earlier live commentary", ts: 90, itemId: "commentary" }],
     chatRunStartup: { state: "activity" as const, runId: "active-reply" },
   };

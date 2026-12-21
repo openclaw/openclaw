@@ -407,7 +407,7 @@ describe("app-tool-stream approval lifecycle", () => {
     const host = createHost({
       chatRunId: "run-1",
       chatStream: "I'll check",
-      chatStreamStartedAt: TOOL_STREAM_TEST_NOW,
+      chatRunClock: { sessionKey: "main", runId: "run-1", startedAt: TOOL_STREAM_TEST_NOW },
     });
     try {
       emitEvent(host, "run-1", 1, "tool", {
@@ -417,7 +417,7 @@ describe("app-tool-stream approval lifecycle", () => {
         review: { id: "review", label: "Approval", status: "approved" },
       });
       expect(host.chatStream).toBe("I'll check");
-      expect(host.chatStreamStartedAt).toBe(TOOL_STREAM_TEST_NOW);
+      expect(host.chatRunClock?.startedAt).toBe(TOOL_STREAM_TEST_NOW);
       expect(host.chatStreamSegments).toEqual([]);
       expect(host.toolStreamById.size).toBe(1);
       if (phase === "result") {

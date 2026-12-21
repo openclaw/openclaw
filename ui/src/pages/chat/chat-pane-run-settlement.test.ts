@@ -223,7 +223,7 @@ describe("mounted pane run settlement", () => {
         await pending.promise;
         expect(state.chatRunId).toBeNull();
         expect(state.chatStream).toBeNull();
-        expect(state.chatStreamStartedAt).toBeNull();
+        expect(state.chatRunClock).toBeNull();
         expect(hasAbortableSessionRun(state)).toBe(false);
         expect(state.chatMessage).toBe("Keep my unsent draft.");
         expect(state.chatMessages).toEqual([finalMessage]);

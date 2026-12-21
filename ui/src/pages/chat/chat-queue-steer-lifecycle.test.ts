@@ -165,7 +165,7 @@ it.each(["custody", "receipt", "retry", "remount", "deferred", "deferred-remount
           toolMessages: host.chatToolMessages ?? [],
           streamSegments: host.chatStreamSegments ?? [],
           stream: host.chatStream,
-          streamStartedAt: host.chatStreamStartedAt,
+          streamStartedAt: host.chatRunClock?.startedAt ?? null,
           showToolCalls: true,
         }),
         { sessionKey, runWorking: true, searchActive: false },

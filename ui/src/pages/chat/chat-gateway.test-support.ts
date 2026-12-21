@@ -11,7 +11,7 @@ export function createState(overrides: Partial<ChatState> = {}): ChatState {
     chatRunId: null,
     chatSending: false,
     chatStream: null,
-    chatStreamStartedAt: null,
+    chatRunClock: null,
     chatStreamSegments: [],
     chatToolMessages: [],
     toolStreamById: new Map(),

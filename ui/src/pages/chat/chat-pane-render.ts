@@ -30,7 +30,10 @@ import { navigateToModelProvider } from "../model-providers/navigation.ts";
 import { isChatBubbleMode } from "./chat-bubble-mode.ts";
 import { bindChatGoalActions, chatGoalPending, submitChatGoalDraft } from "./chat-goals.ts";
 import { chatHistoryOlderSelector } from "./chat-history-request.ts";
-import { isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
+import {
+  getAcceptedChatHistorySession,
+  isInitialChatHistoryUnavailable,
+} from "./chat-history-state.ts";
 import { resolveChatModelSetup } from "./chat-model-setup.ts";
 import { ChatPaneLayoutRender } from "./chat-pane-layout-render.ts";
 import { synchronizeChatPanePublication } from "./chat-pane-publication.ts";
@@ -71,6 +74,8 @@ import {
   dismissChatRunError,
   hasAbortableSessionRun,
   hasDirectSessionRun,
+  resolveChatRunStartedAt,
+  soleActiveRunId,
 } from "./run-lifecycle.ts";
 import { lockChatScroll, scheduleChatScroll } from "./scroll.ts";
 import { resolveChatProjectionRunId } from "./tool-stream-snapshot.ts";
@@ -208,6 +213,11 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       activeRunIds: selectedSession?.activeRunIds,
       queue: state.chatQueue,
     });
+    const activeRunId = projectionRunId ?? soleActiveRunId(selectedSession) ?? null;
+    const historySession = getAcceptedChatHistorySession(state);
+    const clockSession = historySession?.activeRunIds?.includes(activeRunId ?? "")
+      ? historySession
+      : selectedSession;
     const historyHasMore = catalogKey
       ? Boolean(this.history.catalogCursor)
       : chatHistoryOlderSelector(state) !== null;
@@ -496,7 +506,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         return catalog ? null : state.chatStream;
       },
       reasoning: catalog ? null : state.chatReasoning,
-      streamStartedAt: catalog || !state.chatRunId ? null : state.chatStreamStartedAt,
+      streamStartedAt: catalog ? null : resolveChatRunStartedAt(state, activeRunId, clockSession),
       runId: catalog ? null : projectionRunId,
       runUsageById: catalog ? undefined : state.chatRunUsageById,
       sendShortcut: state.settings.chatSendShortcut,

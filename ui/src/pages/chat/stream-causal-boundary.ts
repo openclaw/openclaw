@@ -13,13 +13,10 @@ export type StreamCausalBoundaryState = {
   chatStreamSegments?: ChatStreamSegment[];
 };
 
-type StreamRolloverState = {
-  chatMessages?: unknown[];
-  chatRunId: string | null;
-  chatStream: string | null;
-  chatStreamStartedAt: number | null;
-  chatStreamSegments?: ChatStreamSegment[];
-};
+type StreamRolloverState = Pick<
+  import("./tool-stream-contract.ts").ToolStreamHost,
+  "chatRunId" | "chatStream" | "chatRunClock" | "chatStreamSegments"
+>;
 
 export function replaceChatStream(
   state: Pick<StreamRolloverState, "chatRunId" | "chatStream" | "chatStreamSegments">,
@@ -148,7 +145,7 @@ export function retainPersistedStreamPrefix(
       ...(host.chatStreamSegments ?? []),
       {
         text,
-        ts: host.chatStreamStartedAt ?? Date.now(),
+        ts: host.chatRunClock?.startedAt ?? Date.now(),
         runId: host.chatRunId,
         persisted: true,
       },
@@ -156,6 +153,5 @@ export function retainPersistedStreamPrefix(
   }
   if (text === host.chatStream) {
     host.chatStream = null;
-    host.chatStreamStartedAt = null;
   }
 }

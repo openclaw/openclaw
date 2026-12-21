@@ -64,7 +64,7 @@ function transcriptFixture(showToolCalls: boolean) {
       messages: state.chatMessages,
       toolMessages: state.chatToolMessages,
       stream: state.chatStream,
-      streamStartedAt: state.chatStreamStartedAt,
+      streamStartedAt: state.chatRunClock?.startedAt ?? null,
     });
     rerender();
   };

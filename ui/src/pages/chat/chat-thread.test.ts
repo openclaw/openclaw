@@ -664,16 +664,6 @@ describe("buildCachedChatItems row identity", () => {
 describe("buildCachedChatItems working spark", () => {
   const readingIndicator = (props: Partial<CachedChatItemsProps>) =>
     buildItems(props).find((item) => item.kind === "reading-indicator");
-  it("does not carry recovered time into a different active turn", () => {
-    const indicator = (soleActiveRunId: string, activeRunStartedAt: number, runId?: string) =>
-      readingIndicator({ runWorking: true, soleActiveRunId, activeRunStartedAt, runId });
-    vi.spyOn(Date, "now").mockReturnValue(100_000);
-    expect(indicator("first", 25_000)?.startedAt).toBe(25_000);
-    expect(indicator("first", 80_000)?.startedAt).toBe(80_000);
-    expect(indicator("second", 90_000)?.startedAt).toBe(90_000);
-    expect(indicator("second", 90_000, "third")?.startedAt).toBe(100_000);
-  });
-
   it.each([-1, 110_000])("ignores an out-of-range working start of %i", (streamStartedAt) => {
     vi.spyOn(Date, "now").mockReturnValue(100_000);
     expect(readingIndicator({ stream: "", streamStartedAt })?.startedAt).toBe(100_000);
@@ -699,7 +689,7 @@ describe("buildCachedChatItems working spark", () => {
         }),
       ],
     });
-    const acknowledged = project({ runId: "run-1", stream: "", streamStartedAt: 2_000 });
+    const acknowledged = project({ runId: "run-1", stream: "", streamStartedAt: null });
     expect(pending.indicator.startedAt).toBe(1_000);
     expect(acknowledged.indicator).toMatchObject({
       key: pending.indicator.key,
@@ -777,14 +767,7 @@ describe("buildCachedChatItems working spark", () => {
     vi.setSystemTime(60_500);
     expect(
       indicatorFor({ runId: "second-run", stream: "", streamStartedAt: 60_500 }),
-    ).toMatchObject({ key: admitted.key, runId: "second-run", startedAt: 60_000 });
-    const withPrompt = (id: string) =>
-      indicatorFor({
-        runId: "second-run",
-        messages: [nativeUser(id, "Prompt", 60_500)],
-      });
-    expect(withPrompt("other")).toMatchObject({ key: admitted.key, startedAt: 60_000 });
-    expect(withPrompt("second-run")).toMatchObject({ key: admitted.key, startedAt: 60_500 });
+    ).toMatchObject({ key: admitted.key, runId: "second-run", startedAt: 60_500 });
   });
 
   it("yields to the initial-load skeleton on an empty thread", () => {

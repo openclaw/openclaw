@@ -1,5 +1,4 @@
 import type { SessionProjectionRun } from "@openclaw/gateway-client/browser";
-import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
@@ -24,7 +23,6 @@ export function prepareHistoryStream(
     preferSnapshot: boolean,
     observedRunActivity?: boolean,
   ) => {
-    const snapshotStartedAt = asFiniteNumber(run.startedAt);
     const source = run.textFromMessage;
     const persisted = Array.isArray(source)
       ? source.map((index) => extractText(messages?.[index])).join("\n\n")
@@ -46,7 +44,6 @@ export function prepareHistoryStream(
     } else {
       state.chatStream = visible;
     }
-    state.chatStreamStartedAt = snapshotStartedAt ?? state.chatStreamStartedAt ?? Date.now();
     const markObservedActivity = (hasStartup: boolean) => {
       if (
         (bufferedText ||

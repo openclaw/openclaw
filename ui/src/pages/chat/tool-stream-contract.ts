@@ -107,7 +107,7 @@ export type ToolStreamHost = {
   chatMessages?: unknown[];
   chatRunUsageById?: Map<string, RunOutputUsage>;
   chatStream: string | null;
-  chatStreamStartedAt: number | null;
+  chatRunClock: { sessionKey: string; runId: string; startedAt: number } | null;
   chatReasoning?: ChatReasoning | null;
   chatRunStartup?: ChatRunStartupState | null;
   chatStreamSegments: ChatStreamSegment[];

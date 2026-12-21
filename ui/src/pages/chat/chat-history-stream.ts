@@ -19,6 +19,7 @@ import {
 } from "./history-merge.ts";
 import {
   adoptStartedChatRun,
+  resolveChatRunStartedAt,
   reconcileChatRunFromSessionRow,
   setChatRunError,
 } from "./run-lifecycle.ts";
@@ -106,9 +107,7 @@ export function applyHistoryRun(
     ? sessionInfo.activeRunIds
     : undefined;
   const soleActiveRunId = activeRunIds?.length === 1 ? activeRunIds[0] : undefined;
-  const inFlightRunId =
-    run?.runId?.trim() ??
-    (state.chatRunId && soleActiveRunId !== state.chatRunId ? soleActiveRunId : undefined);
+  const inFlightRunId = run?.runId?.trim() ?? soleActiveRunId;
   if (!inFlightRunId) {
     if (
       !sessionInfo ||
@@ -233,7 +232,16 @@ export function applyHistoryRun(
       projectedInFlightRun?.status === "streaming" &&
       runProjectionsUnchanged(previousRunProjections, currentRunProjections, inFlightRunId))
   ) {
-    adoptStartedChatRun(state, inFlightRunId, Date.now());
+    const startedAt = resolveChatRunStartedAt(state, inFlightRunId, sessionInfo, run?.startedAt);
+    state.chatRunClock =
+      startedAt === null
+        ? null
+        : {
+            sessionKey: state.sessionKey,
+            runId: inFlightRunId,
+            startedAt,
+          };
+    adoptStartedChatRun(state, inFlightRunId);
   }
   if (!run || state.chatRunId !== inFlightRunId) {
     return;

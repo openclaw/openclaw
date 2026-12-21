@@ -34,7 +34,7 @@ export function createSessionEventState(overrides: Partial<ChatPageHost> = {}) {
     currentSessionId: "selected-session",
     chatMessagesBySession: new Map(),
     chatVerboseLevel: null,
-    chatStreamStartedAt: null,
+    chatRunClock: null,
     ...overrides,
   }) as unknown as ChatPageHost;
   return { request, state };
@@ -49,7 +49,7 @@ export function renderedTranscript(state: ChatPageHost) {
     toolMessages: state.chatToolMessages,
     streamSegments: state.chatStreamSegments,
     stream: state.chatStream,
-    streamStartedAt: state.chatStreamStartedAt,
+    streamStartedAt: state.chatRunClock?.startedAt ?? null,
     queue: state.chatQueue,
     showToolCalls: true,
   }).flatMap((item) => {

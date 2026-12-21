@@ -23,7 +23,7 @@ export function createHost(overrides?: Partial<MutableHost>): MutableHost {
     sessionKey: "main",
     chatRunId: null,
     chatStream: null,
-    chatStreamStartedAt: null,
+    chatRunClock: null,
     chatRunStartup: null,
     chatStreamSegments: [],
     toolStreamById: new Map<string, ToolStreamEntry>(),

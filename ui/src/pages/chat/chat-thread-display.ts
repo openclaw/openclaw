@@ -14,7 +14,6 @@ import type { ChatReasoning } from "./tool-stream-contract.ts";
 export type ChatThreadDisplayProps = {
   runId?: string | null;
   soleActiveRunId?: string;
-  activeRunStartedAt?: number;
   reasoning?: ChatReasoning | null;
   showReasoning?: boolean;
   stream: string | null;

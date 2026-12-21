@@ -169,8 +169,10 @@ export function applySessionMessagePayload(
           !readAssistantStreamSegmentIdentity(message)))
     ) {
       state.chatStream = null;
-      state.chatStreamStartedAt = null;
       if (runActive === false) {
+        if (state.chatRunClock?.runId === assistantOwnerRunId) {
+          state.chatRunClock = null;
+        }
         resetToolStreamRun(state, assistantOwnerRunId, { preserveInlineViews: true });
       }
     }
