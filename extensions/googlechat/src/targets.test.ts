@@ -365,7 +365,11 @@ describe("sendGoogleChatMessage", () => {
   ])(
     "rejects an invalid explicit thread (%s) before posting to the space",
     async (_label, badThread) => {
-      await expect(send({ thread: badThread })).rejects.toThrow("--thread-id");
+      const onPlatformSendDispatch = vi.fn(async () => undefined);
+      await expect(send({ thread: badThread, onPlatformSendDispatch })).rejects.toThrow(
+        "--thread-id",
+      );
+      expect(onPlatformSendDispatch).not.toHaveBeenCalled();
       expect(mocks.fetchWithSsrFGuard).not.toHaveBeenCalled();
     },
   );

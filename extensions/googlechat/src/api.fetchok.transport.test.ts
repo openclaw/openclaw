@@ -315,19 +315,110 @@ describe("Google Chat real guarded transport", () => {
       response.end(JSON.stringify({ error: { message: "Thread not found" } }));
     });
     await withTransportServer(server, async () => {
+      const onPlatformSendDispatch = vi.fn(async () => undefined);
       await expect(
         sendGoogleChatMessage({
           account,
           space: "spaces/AAA",
           text: "reply",
           thread: "spaces/AAA/threads/missing",
+          onPlatformSendDispatch,
         }),
       ).rejects.toMatchObject({ status: 404 });
+      expect(onPlatformSendDispatch).toHaveBeenCalledTimes(1);
       expect(requests).toEqual([
         "POST /v1/spaces/AAA/messages?messageReplyOption=REPLY_MESSAGE_OR_FAIL",
       ]);
     });
   });
+
+  it.each([1, 2])(
+    "settles a strict thread 404 on post %i without losing receipts",
+    async (failAt) => {
+      const threadId = "spaces/AAA/threads/missing";
+      const requests: string[] = [];
+      const server = createServer((request, response) => {
+        requests.push(`${request.method} ${request.url}`);
+        request.resume();
+        if (requests.length === failAt) {
+          response.writeHead(404, { "Content-Type": "application/json" });
+          response.end(JSON.stringify({ error: { message: "Thread not found" } }));
+          return;
+        }
+        response.writeHead(200, { "Content-Type": "application/json" });
+        response.end(
+          JSON.stringify({ name: "spaces/AAA/messages/first", thread: { name: threadId } }),
+        );
+      });
+      const { withDurableGoogleChatTransport } =
+        await import("./durable-transport.test-support.js");
+      await withDurableGoogleChatTransport("googlechat-missing-thread", async (send) => {
+        await withTransportServer(server, async () => {
+          const result = await send({
+            cfg: transportConfig,
+            channel: "googlechat",
+            accountId: "default",
+            to: "spaces/AAA",
+            threadId,
+            payloads: [{ text: "A".repeat(31_998) + "\n\nsecond chunk" }],
+          });
+          expect(requests).toEqual(
+            Array.from(
+              { length: failAt },
+              () => "POST /v1/spaces/AAA/messages?messageReplyOption=REPLY_MESSAGE_OR_FAIL",
+            ),
+          );
+          if (failAt === 1) {
+            expect(result.status).toBe("failed");
+            expect(result).not.toHaveProperty("receipt");
+          } else {
+            expect(result).toMatchObject({
+              status: "partial_failed",
+              sentBeforeError: true,
+              receipt: { platformMessageIds: ["spaces/AAA/messages/first"], threadId },
+            });
+          }
+          if (result.status !== "failed" && result.status !== "partial_failed") {
+            throw new Error("Expected the missing thread to reject the post");
+          }
+          const errors = collectErrorGraphCandidates(result.error, (error) => [error.cause]);
+          expect(errors.find((error) => error instanceof GoogleChatApiError)).toMatchObject({
+            status: 404,
+          });
+          expect(
+            errors.find((error) => error instanceof PlatformMessageNotDispatchedError),
+          ).toMatchObject({ retryable: false });
+        });
+      });
+    },
+  );
+
+  it.each([
+    [404, true],
+    [429, false],
+    [503, false],
+  ] as const)(
+    "does not record status %i with fallback %s as a missing destination",
+    async (status, allowThreadFallback) => {
+      const server = createServer((request, response) => {
+        request.resume();
+        response.writeHead(status, { "Content-Type": "application/json" });
+        response.end("{}");
+      });
+      await withTransportServer(server, async () => {
+        const outcome = await sendGoogleChatMessage({
+          account,
+          space: "spaces/AAA",
+          text: "reply",
+          thread: "spaces/AAA/threads/root",
+          allowThreadFallback,
+        }).catch((error: unknown) => error);
+        expect(outcome).toBeInstanceOf(GoogleChatApiError);
+        expect(outcome).toMatchObject({ status });
+        expect(outcome).not.toHaveProperty("cause");
+      });
+    },
+  );
 
   it.each(["007", "spaces/BBB/threads/other"])(
     "rejects saved Google Chat thread %s permanently before dispatch",
@@ -335,7 +426,6 @@ describe("Google Chat real guarded transport", () => {
       const { withDurableGoogleChatTransport } =
         await import("./durable-transport.test-support.js");
       await withDurableGoogleChatTransport("googlechat-saved-thread", async (send) => {
-        const onPlatformSendDispatch = vi.fn(async () => undefined);
         const result = await send({
           cfg: transportConfig,
           channel: "googlechat",
@@ -344,9 +434,7 @@ describe("Google Chat real guarded transport", () => {
           threadId,
           replyToId: "spaces/AAA/threads/root",
           payloads: [{ text: "reply" }],
-          onPlatformSendDispatch,
         });
-        expect(onPlatformSendDispatch).not.toHaveBeenCalled();
         expect(fetchWithSsrFGuardMock).not.toHaveBeenCalled();
         expect(result).not.toHaveProperty("receipt");
         expect(result.status).toBe("failed");

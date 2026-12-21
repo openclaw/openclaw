@@ -1,5 +1,8 @@
 import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-contract";
-import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import {
+  formatErrorMessage,
+  PlatformMessageNotDispatchedError,
+} from "openclaw/plugin-sdk/error-runtime";
 import { redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
 import {
   MediaFetchError,
@@ -29,6 +32,8 @@ type GoogleChatRequestHooks = Pick<
   "assertDirectAdapterHandoff" | "onPlatformSendDispatch"
 >;
 
+type GoogleChatJsonHooks = GoogleChatRequestHooks & { strictThread?: boolean };
+
 export class GoogleChatApiError extends Error {
   constructor(
     readonly status: number,
@@ -57,7 +62,7 @@ async function readGoogleChatErrorResponse(response: Response): Promise<string> 
 }
 
 async function withGoogleChatResponse<T>(
-  params: GoogleChatRequestHooks & {
+  params: GoogleChatJsonHooks & {
     account: ResolvedGoogleChatAccount;
     url: string;
     init?: Pick<RequestInit, "method" | "body"> & { headers?: Record<string, string> };
@@ -98,10 +103,19 @@ async function withGoogleChatResponse<T>(
   try {
     if (!response.ok) {
       const text = await readGoogleChatErrorResponse(response);
-      throw new GoogleChatApiError(
+      const error = new GoogleChatApiError(
         response.status,
         `Google Chat API ${response.status}: ${text || response.statusText}`,
       );
+      // Only the strict create response proves the reply was refused. A lookup
+      // failure or a lost response says nothing about an attempted delivery.
+      if (params.strictThread && response.status === 404) {
+        error.cause = new PlatformMessageNotDispatchedError(
+          "Google Chat could not find the requested thread. Check the space and --thread-id.",
+          { cause: undefined, retryable: false },
+        );
+      }
+      throw error;
     }
     return await handleResponse(response);
   } finally {
@@ -116,7 +130,7 @@ async function fetchJson<T>(
   account: ResolvedGoogleChatAccount,
   url: string,
   init: Pick<RequestInit, "method" | "body">,
-  hooks?: GoogleChatRequestHooks,
+  hooks?: GoogleChatJsonHooks,
 ): Promise<T> {
   return await withGoogleChatResponse({
     ...hooks,
@@ -218,6 +232,7 @@ export async function sendGoogleChatMessage(
       }),
     },
     {
+      strictThread: Boolean(thread && !allowThreadFallback),
       assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
       onPlatformSendDispatch: params.onPlatformSendDispatch,
     },
