@@ -75,10 +75,9 @@ Configure the provider plugin before selecting its model:
   Decisions endpoint. Configure a Celeris key; the model is not a chat model.
 - [Fastino](/providers/fastino) connects to hosted GLiDE. Its current hosted
   selector is unversioned; selecting it does not pin an evaluation checkpoint.
-- [Google](/providers/google#decision-models) uses the bundled `google` plugin
-  and the Gemini Decisions API. Configure a Gemini API key. Text/JSON and inline
-  image evidence use the native endpoint; evaluations send the supplied evidence
-  to Google and incur Gemini API usage charges.
+- [Google](/providers/google#decision-models) sends text, JSON, or an inline
+  image to the Gemini Decisions API. Decision 2 also accepts audio, video and PDFs.
+  Both models require a Gemini API key and incur usage charges.
 - [Liquid AI](/providers/liquid-ai) connects directly to hosted d1 and d1 Ultra.
   Install the plugin candidate from a compatible development checkout and
   configure a Liquid AI API key. Text/JSON and inline image evidence use the
@@ -126,6 +125,7 @@ The current plugins declare these model references:
 | `celeris/celeris-1.1-decision`                       | Celeris-1.1 Decision   | Celeris credential                                     |
 | `fastino/fastino/GLiDE`                              | GLiDE (hosted)         | Fastino credential; unversioned hosted selector        |
 | `google/gemini-decision-1`                           | Gemini Decision 1      | Gemini API key                                         |
+| `google/gemini-decision-2`                           | Gemini Decision 2      | Gemini API key                                         |
 | `nace/drex-max-v1.1`                                 | Drex Max v1.1          | Nace credential and model access                       |
 | `onnx/deberta-v3-base-zeroshot-v2.0`                 | DeBERTa Zero-shot v2   | Download pinned ONNX artifacts                         |
 | `onnx/gliclass-base-v3.0`                            | GLiClass Base v3       | Download pinned ONNX artifacts                         |
@@ -248,7 +248,7 @@ binding selects the provider and model; input cannot override that identity or
 selection.
 
 The tool preserves this input format and also accepts `contractVersion: 2` with
-tagged state: `text`, `json`, `image`, or `list`. This explicit discriminator keeps
+tagged state: `text`, `json`, `image`, `audio`, `video`, `document`, or `list`. This explicit discriminator keeps
 existing JSON state from being mistaken for image or list instructions. For example:
 
 ```json
@@ -263,8 +263,9 @@ existing JSON state from being mistaken for image or list instructions. For exam
 ```
 
 The selected provider must declare support for the input and question types.
-Images use inline PNG, JPEG, or WebP data, up to 4 MiB decoded; provider limits can
-be stricter. Box questions require image state and return normalized edges, not
+Media state takes one inline base64 `dataUri` and optional `text`, up to 4 MiB of
+decoded media. Use PNG, JPEG or WebP for images and `application/pdf` for documents.
+Providers can set stricter limits. Box questions require image state and return normalized edges, not
 proof that the target exists. V2 also supports `sort` over list item IDs and
 `tags` over named criteria when the provider declares those operations.
 

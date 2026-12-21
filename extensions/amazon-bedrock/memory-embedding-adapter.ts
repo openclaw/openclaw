@@ -3,6 +3,7 @@ import {
   createBedrockEmbeddingProvider,
   DEFAULT_BEDROCK_EMBEDDING_MODEL,
   hasAwsCredentials,
+  normalizeBedrockEmbeddingModel,
 } from "./embedding-provider.js";
 
 export const bedrockMemoryEmbeddingProviderAdapter: MemoryEmbeddingProviderAdapter = {
@@ -11,6 +12,7 @@ export const bedrockMemoryEmbeddingProviderAdapter: MemoryEmbeddingProviderAdapt
   transport: "remote",
   authProviderId: "amazon-bedrock",
   autoSelectPriority: 60,
+  resolveIndexModel: normalizeBedrockEmbeddingModel,
   create: async (options) => {
     if (!(await hasAwsCredentials())) {
       throw new Error(

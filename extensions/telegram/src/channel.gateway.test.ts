@@ -241,6 +241,27 @@ describe("telegramPlugin gateway startup", () => {
     ).resolves.toMatchObject({ botInfo: startupBotInfo });
   });
 
+  it("starts from cached bot metadata without inventing a username", async () => {
+    installTelegramRuntime();
+    const botInfo = {
+      ...startupBotInfo,
+      supports_guest_queries: true,
+      active_usernames: ["secondary_bot"],
+      inline_query_placeholder: "Search",
+      needs_inline_query_location: true,
+      has_topic_sidebar: true,
+    };
+    delete botInfo.username;
+    await writeCachedTelegramBotInfo({ ...cachedAccount, botInfo });
+    failProbe();
+
+    const { ctx, task } = startTelegramAccount("ops");
+
+    await expect(task).resolves.toBeUndefined();
+    expect(latestMonitorOptions().botInfo).toEqual(botInfo);
+    expect(ctx.log?.info).toHaveBeenCalledWith("[ops] starting provider");
+  });
+
   it("refreshes cached startup botInfo before monitor startup", async () => {
     installTelegramRuntime();
     const refreshedBotInfo = {

@@ -11,6 +11,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { assertAgentDatabaseAdmitted } from "../../state/agent-database-admission.js";
 import { waitForAgentDatabasePreparation } from "../../state/agent-database-preparation-context.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
+import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import { runOpenClawStateWorkerOperation } from "../../state/openclaw-state-worker-store.js";
 import { CronEventClaimInvalidatedError } from "../event-source.js";
 import { captureCronMutationCommit } from "../mutation-completion.js";
@@ -23,6 +24,7 @@ import type {
   CronSkippedRequest,
 } from "../store/run-queue.types.js";
 import { parseCronScheduledRunId } from "../store/run-request-id.js";
+import type { CronSchedulerResult } from "../store/scheduler-actor.types.js";
 import type { CronJob } from "../types.js";
 import { CRON_ADMISSION_DEFERRED_RECEIPT_ERROR } from "./admission-deferred.js";
 import { normalizeCronRunErrorText } from "./execution-errors.js";
@@ -290,16 +292,38 @@ function cancelUnstartedLaunch(state: CronServiceState, receiptId: string, reaso
   );
 }
 
+export async function cancelStoppedCronSchedulerResult(
+  state: CronServiceState,
+  result: CronSchedulerResult,
+  context: OpenClawStateWorkerContext,
+) {
+  result.promotedReceiptIds?.forEach(releaseCronExtraRunCharge);
+  for (const skipped of result.skipped) {
+    publishSkipped(state, skipped);
+  }
+  const timed = new Set<string>();
+  const other = new Set<string>();
+  for (const { runReceipt } of [...result.accepted, ...result.preparing, ...result.launches]) {
+    const receiptId = runReceipt.receiptId;
+    (parseCronScheduledRunId(receiptId) ? timed : other).add(receiptId);
+  }
+  await cancelCronRunRequests(state, [...timed], CRON_ADMISSION_DEFERRED_RECEIPT_ERROR, context);
+  await cancelCronRunRequests(state, [...other], "cron service stopped", context);
+}
+
 async function cancelCronRunRequests(
   state: CronServiceState,
   receiptIds: string[],
   reason: string,
+  capturedContext?: OpenClawStateWorkerContext,
 ) {
   if (receiptIds.length === 0) {
     return;
   }
   const context =
-    launchState(state).contexts.get(receiptIds[0]!)?.context ?? captureOpenClawStateWorkerContext();
+    capturedContext ??
+    launchState(state).contexts.get(receiptIds[0]!)?.context ??
+    captureOpenClawStateWorkerContext();
   const observedRevision = getCronJobsStoreRevision(state.deps.storeKey);
   const result = await runOpenClawStateWorkerOperation(context, (scope) =>
     scope.execute({

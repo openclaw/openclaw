@@ -72,6 +72,16 @@ export function prepareGatewaySessionBackgroundProcessScope(params: {
   };
 }
 
+export function sidebarChildPlacement(
+  entry: Pick<SessionEntry, "sidebarRoot" | "$sidebarParentKey">,
+  parent: string,
+): boolean | undefined {
+  if (entry.sidebarRoot) {
+    return false;
+  }
+  return entry.$sidebarParentKey ? entry.$sidebarParentKey === parent : undefined;
+}
+
 export function matchesSessionArchiveFilter(
   entry: Pick<SessionEntry, "archivedAt">,
   archived: SessionsListParams["archived"],
@@ -236,7 +246,7 @@ export function shouldPropagateChildActivity(
   ownerSessionKey: string,
 ): boolean {
   return (
-    entry.sidebarRoot !== true ||
+    sidebarChildPlacement(entry, ownerSessionKey) !== false ||
     parseAgentSessionKey(key)?.rest.startsWith("subagent:") === true ||
     resolveSessionChildController(key, entry) === ownerSessionKey
   );

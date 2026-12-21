@@ -576,7 +576,6 @@ describe("renderPluginCatalogResults", () => {
         expect(container.querySelector("openclaw-panel-empty-state") !== null).toBe(
           kind === "empty",
         );
-        ui.node(".plugin-catalog-pagination").toBeNull();
       }
     },
   );

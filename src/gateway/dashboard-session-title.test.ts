@@ -160,6 +160,51 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     },
   );
 
+  it("resolves a library-slug /skill command through the pinned session entry", async () => {
+    const skillLibrarySelections = [
+      {
+        skillId: "00000000-0000-0000-0000-000000000001",
+        revision: "1".repeat(64),
+        name: "guide",
+        ownerProfileId: null,
+      },
+    ];
+    const entry = { ...baseEntry, skillLibrarySelections };
+    const librarySpec = {
+      name: "s_guide_abc",
+      skillName: "s_guide_abc",
+      librarySlug: "topic",
+      description: "Discuss a topic",
+    };
+    // Library specs materialize from the pinned entry's selections, which only
+    // reach title preparation on the entry-carrying path.
+    mocks.prepareSkills.mockImplementation(async (params: { sessionEntry?: SessionEntry }) =>
+      params.sessionEntry?.skillLibrarySelections?.length ? [librarySpec] : [],
+    );
+    mockSessionUpdate(entry);
+
+    await expect(
+      maybeGenerateDashboardSessionTitle({
+        ...titleParams(entry),
+        userMessage: "[Wed 2026-10-28 12:00 PDT] /skill topic Plan the release",
+      }),
+    ).resolves.toBe(true);
+
+    expect(mocks.prepareSkills).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        sessionEntry: expect.objectContaining({ skillLibrarySelections }),
+        sessionKey: "agent:main:dashboard:chat-1",
+      }),
+      expect.any(Function),
+    );
+    expect(mocks.generate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        userMessage: "Plan the release",
+        streamParamsMode: "preferred",
+      }),
+    );
+  });
+
   it.each(Object.entries(INTERNAL_WAKE_TRANSCRIPT_PROMPTS))(
     "does not generate a title from a %s wake",
     async (_kind, userMessage) => {

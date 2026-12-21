@@ -10,6 +10,7 @@ import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { i18n } from "../../i18n/index.ts";
 import { sourceConfigSnapshot } from "../../lib/config/config-snapshot.test-support.ts";
 import type { PluginInstallRequest, PluginMutationResult } from "../../lib/plugins/index.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { pageFixture, runtimeFixture } from "./plugins-page.lifecycle-test-support.ts";
@@ -49,9 +50,7 @@ function removablePlugin() {
 }
 
 function consentError(reviewToken: string) {
-  return new GatewayRequestError({
-    code: "INVALID_REQUEST",
-    message: "Capability consent required",
+  return gatewayRequestError("INVALID_REQUEST", "Capability consent required", {
     details: buildCapabilityConsentErrorDetails({ pluginId: "workboard", reviewToken }),
   });
 }
@@ -341,14 +340,16 @@ it("reports a changed artifact without inferring retry authority or seeking anot
   const fixture = pageFixture({
     "plugins.catalog.get": () => catalog,
     "plugins.install": () => {
-      const error = new GatewayRequestError({
-        code: "INVALID_REQUEST",
-        message: "The staged plugin changed before installation. Try installing again.",
-        details: buildCapabilityConsentErrorDetails({
-          pluginId: "calendar-runtime",
-          reviewToken: "changed-artifact",
-        }),
-      });
+      const error = gatewayRequestError(
+        "INVALID_REQUEST",
+        "The staged plugin changed before installation. Try installing again.",
+        {
+          details: buildCapabilityConsentErrorDetails({
+            pluginId: "calendar-runtime",
+            reviewToken: "changed-artifact",
+          }),
+        },
+      );
       retainGatewayResponsePayload(error, undefined);
       throw error;
     },
@@ -480,11 +481,7 @@ it("requires fresh inspection and acknowledgement when a reviewed capability sur
   expect(fixture.calls("plugins.inspect")).toHaveLength(1);
   expect(find("[data-plugin-consent]")).toBeNull();
   enableAttempt.reject(
-    new GatewayRequestError({
-      code: "INVALID_REQUEST",
-      message: "Capability consent required",
-      details,
-    }),
+    gatewayRequestError("INVALID_REQUEST", "Capability consent required", { details }),
   );
   await waitForSolid(() => {
     const dialog = find(consentSelector);
@@ -674,10 +671,7 @@ it.each(["removed", "available", "navigated", "failed"] as const)(
         }
         if (outcome !== "available") {
           missingCatalogReads += 1;
-          throw new GatewayRequestError({
-            code: "INVALID_REQUEST",
-            message: "Local plugin not found",
-          });
+          throw gatewayRequestError("INVALID_REQUEST", "Local plugin not found");
         }
         return {
           ...catalog,
@@ -720,10 +714,10 @@ it.each(["removed", "available", "navigated", "failed"] as const)(
     removed = true;
     if (outcome === "failed") {
       removing.reject(
-        new GatewayRequestError({
-          code: "UNAVAILABLE",
-          message: "Plugin files were removed, but runtime activation failed.",
-        }),
+        gatewayRequestError(
+          "UNAVAILABLE",
+          "Plugin files were removed, but runtime activation failed.",
+        ),
       );
     } else {
       removing.resolve(removalResult(plugin.id));
@@ -815,9 +809,7 @@ it("requires a fresh install-policy review after reconnect", async () => {
     "plugins.install": (params) => {
       installCalls += 1;
       if (!(params as PluginInstallRequest).acknowledgeInstallPolicyWarning) {
-        throw new GatewayRequestError({
-          code: "INVALID_REQUEST",
-          message: "install requires review",
+        throw gatewayRequestError("INVALID_REQUEST", "install requires review", {
           details: {
             installPolicyCode: "install_policy_warning_acknowledgement_required",
             targetName: "community-thing",

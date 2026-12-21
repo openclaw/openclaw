@@ -37,7 +37,11 @@ export const PACKAGE_DIST_CONTENT_INVENTORY_RELATIVE_PATH =
 export const PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH =
   "dist/bundled-content-inventory.json";
 
-export const PACKAGE_BUNDLED_CONTENT_REPAIR_RELATIVE_PATH = "dist/bundled-content-repair.json.gz";
+export const LEGACY_PACKAGE_BUNDLED_CONTENT_REPAIR_RELATIVE_PATH =
+  "dist/bundled-content-repair.json.gz";
+export const PACKAGE_BUNDLED_CONTENT_REPAIR_RELATIVE_PATH = "dist/bundled-content-repair.v1.zst";
+export const BUNDLED_REPAIR_HEADER_BYTES = 6;
+export const BUNDLED_REPAIR_MAX_BYTES = 128 * 1024 * 1024;
 
 export type PackageDistContentInventoryEntry = {
   path: string;

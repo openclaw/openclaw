@@ -96,6 +96,7 @@ function validateGeometry(req: ImageGenerationRequest) {
 function validateRequest(req: ImageGenerationRequest): {
   count: number;
   mode: "generate" | "edit";
+  encodedImageBytes: number;
 } {
   if (!isClawRouterMiniMaxH3ImageModel(req.model)) {
     throw new Error("Unsupported ClawRouter MiniMax H3 image model");
@@ -124,10 +125,11 @@ function validateRequest(req: ImageGenerationRequest): {
   if (inputImages.length > MAX_INPUT_IMAGES) {
     throw new Error("ClawRouter MiniMax H3 image editing supports at most 16 reference images");
   }
-  if (
-    inputImages.reduce((bytes, image) => bytes + 4 * Math.ceil(image.buffer.byteLength / 3), 0) >
-    MAX_EDIT_REQUEST_BYTES
-  ) {
+  const encodedImageBytes = inputImages.reduce(
+    (bytes, image) => bytes + 4 * Math.ceil(image.buffer.byteLength / 3),
+    0,
+  );
+  if (encodedImageBytes > MAX_EDIT_REQUEST_BYTES) {
     throw new Error("ClawRouter MiniMax H3 image edit request exceeds the 8 MiB JSON size limit");
   }
   for (const image of inputImages) {
@@ -142,7 +144,7 @@ function validateRequest(req: ImageGenerationRequest): {
       );
     }
   }
-  return { count, mode: inputImages.length > 0 ? "edit" : "generate" };
+  return { count, mode: inputImages.length > 0 ? "edit" : "generate", encodedImageBytes };
 }
 
 function validateProviderAuthConfig(req: ImageGenerationRequest) {
@@ -165,6 +167,7 @@ function buildWireBody(
   model: string,
   count: number,
   mode: "generate" | "edit",
+  includeImageData = true,
 ): Record<string, unknown> {
   const body: Record<string, unknown> = {
     model,
@@ -187,15 +190,19 @@ function buildWireBody(
   }
   if (mode === "edit") {
     body.images = (req.inputImages ?? []).map((image) => ({
-      image_url: `data:${image.mimeType};base64,${image.buffer.toString("base64")}`,
+      image_url: `data:${image.mimeType};base64,${includeImageData ? image.buffer.toString("base64") : ""}`,
     }));
   }
   return body;
 }
 
-function assertRequestBodyWithinLimit(body: Record<string, unknown>, mode: "generate" | "edit") {
+function assertRequestBodyWithinLimit(
+  body: Record<string, unknown>,
+  mode: "generate" | "edit",
+  encodedImageBytes = 0,
+) {
   const limit = mode === "edit" ? MAX_EDIT_REQUEST_BYTES : MAX_GENERATE_REQUEST_BYTES;
-  if (Buffer.byteLength(JSON.stringify(body), "utf8") > limit) {
+  if (Buffer.byteLength(JSON.stringify(body), "utf8") + encodedImageBytes > limit) {
     throw new Error(
       mode === "edit"
         ? "ClawRouter MiniMax H3 image edit request exceeds the 8 MiB JSON size limit"
@@ -270,10 +277,10 @@ export async function generateClawRouterMiniMaxH3Image(
   req: ImageGenerationRequest,
   remaining: () => number,
 ) {
-  const { count, mode } = validateRequest(req);
+  const { count, mode, encodedImageBytes } = validateRequest(req);
   validateProviderAuthConfig(req);
-  const preflightBody = buildWireBody(req, req.model, count, mode);
-  assertRequestBodyWithinLimit(preflightBody, mode);
+  const preflightBody = buildWireBody(req, req.model, count, mode, false);
+  assertRequestBodyWithinLimit(preflightBody, mode, encodedImageBytes);
   req.signal?.throwIfAborted();
 
   const auth = await resolveApiKeyForProvider({

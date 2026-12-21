@@ -149,7 +149,8 @@ describe("WhatsApp call tool", () => {
         await expect(tool.execute(`call-${params.action}`, params)).rejects.toMatchObject({
           name: "ToolAuthorizationError",
           status: 403,
-          message: expect.stringContaining("I did not run whatsapp_call"),
+          message:
+            "OpenClaw didn’t run the WhatsApp call tool. This turn has no verified WhatsApp requester to call. Do not retry whatsapp_call in this turn.",
         });
       }
       expect(detectBinary).not.toHaveBeenCalled();

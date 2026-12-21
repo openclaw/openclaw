@@ -2,6 +2,8 @@
 
 import { beforeEach, expect, it } from "vitest";
 import { i18n } from "../../i18n/index.ts";
+import { waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { createUpdateRunFixture } from "../../test-helpers/update-run.ts";
 import {
   createUpdatesViewDom,
   createUpdatesViewProps as createProps,
@@ -93,3 +95,52 @@ it("renders bounded dev commit details only when supplied", () => {
   mountUpdates(createProps());
   expect(commits()).toBeNull();
 });
+
+it.each([false, true])(
+  "lists a same-version Git update and folds only unchanged runs (full: %s)",
+  async (full) => {
+    const [oldSha, newSha] = ["a".repeat(40), "b".repeat(40)];
+    const run = (
+      runId: string,
+      createdAtMs: number,
+      patch: Parameters<typeof createUpdateRunFixture>[0],
+    ) =>
+      createUpdateRunFixture({
+        runId,
+        createdAtMs,
+        phase: "finished",
+        status: "succeeded",
+        ...patch,
+      });
+    const gitRun = (runId: string, createdAtMs: number, sha: string, buildId: string) =>
+      run(runId, createdAtMs, {
+        target: { kind: "git", sha },
+        before: { version: "2026.8.1", sha: oldSha, buildId: "build-old" },
+        after: { version: "2026.8.1", buildId },
+      });
+    const failed = { status: "failed", reason: "build-failed" } as const;
+    const runs = [
+      gitRun("git-change", 50, newSha, "build-new"),
+      run("failed-1", 40, failed),
+      run("failed-2", 30, failed),
+      gitRun("no-op", 20, oldSha, "build-rebuilt"),
+      run("already-current", 10, { status: "skipped", reason: "already-current" }),
+    ];
+    mountUpdates({
+      ...createProps({ historyClient: { request: async () => ({ runs }) } as never }),
+      full,
+    });
+
+    const entry = await waitForSolid(() => {
+      const found = container.querySelector<HTMLElement>('[data-run-id="git-change"]');
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    expect(entry.querySelector(".updates-event__title")?.textContent).toBe(
+      "Updated to 2026.8.1 (bbbbbbb)",
+    );
+    expect(entry.querySelector(".updates-event__meta")?.textContent).toContain("from aaaaaaa");
+    expect(container.querySelector('[data-run-id="no-op"]')).toBeNull();
+    expect(container.textContent).toContain("2 checks with no new version");
+  },
+);

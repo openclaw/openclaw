@@ -1,6 +1,7 @@
 import type { TalkCatalogResult, TalkConfigResult } from "@openclaw/gateway-protocol";
 import { roleScopesAllow } from "../../../../src/shared/operator-scope-compat.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import {
@@ -10,7 +11,7 @@ import {
   type RealtimeTalkInputDevice,
 } from "./talk/input.ts";
 
-export type VoiceApiKeyProviders = Partial<Record<"talk" | "dictation" | "speech", string>>;
+type VoiceApiKeyProviders = Partial<Record<"talk" | "dictation" | "speech", string>>;
 
 type CatalogEntries = TalkCatalogResult["realtime"]["providers"] | undefined;
 const keyed = (entries: CatalogEntries, ready?: boolean, selected?: string) =>
@@ -30,7 +31,7 @@ function voiceApiKeyProviders({ realtime, transcription }: TalkCatalogResult, sp
   };
 }
 
-export type ComposerTalkCapabilityStatus = "checking" | "ready" | "unavailable" | "unknown";
+type ComposerTalkCapabilityStatus = "checking" | "ready" | "unavailable" | "unknown";
 
 type SplitTalkMissing = "transcription" | "speech" | "both";
 
@@ -80,7 +81,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
   dictationStatus: ComposerTalkCapabilityStatus = "unknown";
   apiKeyProviders: VoiceApiKeyProviders = {};
   splitTalkMissing: SplitTalkMissing | undefined;
-  private readonly refreshOnFocus = (): void => void this.loadCatalog();
+  private readonly refreshOnFocus = (): void => void this.loadCatalog(!this.open);
 
   subscribe(listener: () => void) {
     return listen(this, "change", listener);
@@ -120,7 +121,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
       return;
     }
     this.stopFocus = listen(window, "focus", this.refreshOnFocus);
-    void this.loadCatalog();
+    void this.loadCatalog(!this.open);
   }
 
   readonly handleOpen = (requestPermission = true): void => {
@@ -180,12 +181,16 @@ export class ComposerMicrophoneOwner extends EventTarget {
     }
   }
 
-  private async loadCatalog(): Promise<void> {
+  private async loadCatalog(automatic = false): Promise<void> {
     const client = this.catalogClient;
     if (!client || !this.catalogConnected) {
       return;
     }
     const request = ++this.catalogRequest;
+    const reply = automatic && pendingReconnectReply(client);
+    if (reply && (!(await reply) || request !== this.catalogRequest)) {
+      return;
+    }
     this.setCatalogChecking(true);
     this.dispatchEvent(new Event("change"));
     try {

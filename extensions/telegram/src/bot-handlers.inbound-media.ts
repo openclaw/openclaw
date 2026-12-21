@@ -2,7 +2,6 @@ import type { Message } from "grammy/types";
 import { firstDefined } from "openclaw/plugin-sdk/allow-from";
 import {
   buildMentionRegexes,
-  type ChannelCommandSource,
   implicitMentionKindWhen,
   matchesMentionWithExplicit,
   resolveInboundMentionDecision,
@@ -29,7 +28,10 @@ import {
   latestPromptContextMinTimestampMs,
   promptContextBoundaryOptions,
 } from "./bot-handlers.message-context.js";
-import type { TelegramMessagePipeline } from "./bot-handlers.message-pipeline.js";
+import type {
+  TelegramBufferedCommandContext,
+  TelegramMessagePipeline,
+} from "./bot-handlers.message-pipeline.js";
 import type { RegisterTelegramHandlerParams } from "./bot-handlers.types.js";
 import type { TelegramMediaRef } from "./bot-message-context.js";
 import type {
@@ -46,7 +48,7 @@ import {
   MEDIA_GROUP_TIMEOUT_MS,
   type MediaGroupEntry,
 } from "./bot-updates.js";
-import type { TelegramMediaKind } from "./bot/body-helpers.js";
+import { projectTelegramCommandText, type TelegramMediaKind } from "./bot/body-helpers.js";
 import { resolveMedia } from "./bot/delivery.resolve-media.js";
 import {
   buildTelegramGroupPeerId,
@@ -76,6 +78,7 @@ type MediaAuthorization = {
 };
 
 type TelegramMediaGroupInput = MediaAuthorization & {
+  commandContext: TelegramBufferedCommandContext;
   ctx: TelegramContext;
   msg: Message;
   storeAllowFrom: string[];
@@ -146,6 +149,7 @@ export function createTelegramInboundMedia({
     settleSpooledReplayParticipants,
     resolveTelegramSessionState,
     processMessageWithReplyChain,
+    refreshBufferedMessages,
   } = message;
   const timeoutMs =
     typeof opts.testTimings?.mediaGroupFlushMs === "number" &&
@@ -227,11 +231,12 @@ export function createTelegramInboundMedia({
     const requireMention =
       sessionState.bindingMode.kind === "plugin-owned-runtime" ? false : threadRequireMention;
     const botUsername = ctx.me?.username?.trim().toLowerCase();
-    const hasControlCommandInMessage = hasControlCommand(
-      textParts.text,
-      authorization.authorizationCfg,
-      { botUsername },
-    );
+    // A forwarded caption is someone else's text, not the sender's command.
+    const hasControlCommandInMessage =
+      !msg.forward_origin &&
+      hasControlCommand(projectTelegramCommandText(textParts), authorization.authorizationCfg, {
+        botUsername,
+      });
     if (!requireMention && !hasControlCommandInMessage) {
       return "process";
     }
@@ -342,43 +347,51 @@ export function createTelegramInboundMedia({
         settleSpooledReplayParticipants(entry.spooledReplayParticipants, { kind: "skipped" });
         return;
       }
-      const captionParts = entry.messages
-        .map(({ msg }) => msg)
-        .filter((msg) => getTelegramTextParts(msg).text.trim());
-      let preparedCommandSource: ChannelCommandSource | undefined;
-      if (captionParts.length > 1) {
-        const botUsername = primary.ctx.me?.username;
-        const commandCaptionIndex = captionParts.findIndex((msg) =>
-          hasControlCommand(getTelegramTextParts(msg).text, entry.authorizationCfg, {
-            botUsername,
-          }),
-        );
-        if (commandCaptionIndex > 0) {
-          const [commandCaption] = captionParts.splice(commandCaptionIndex, 1);
-          if (commandCaption) {
-            captionParts.unshift(commandCaption);
+      const botUsername = primary.ctx.me?.username;
+      const assembleCaptions = (messages: readonly Message[]) => {
+        const captionParts = messages.filter((msg) => getTelegramTextParts(msg).text.trim());
+        if (captionParts.length > 1 && !messages.some((msg) => msg.forward_origin)) {
+          const commandCaptionIndex = captionParts.findIndex((msg) =>
+            hasControlCommand(
+              projectTelegramCommandText(getTelegramTextParts(msg)),
+              entry.authorizationCfg,
+              {
+                botUsername,
+              },
+            ),
+          );
+          if (commandCaptionIndex > 0) {
+            const [commandCaption] = captionParts.splice(commandCaptionIndex, 1);
+            if (commandCaption) {
+              captionParts.unshift(commandCaption);
+            }
           }
         }
-        const {
-          text: caption,
-          entities: captionEntities,
-          commandSource,
-        } = joinTelegramTextParts(captionParts, "\n");
-        preparedCommandSource = commandSource;
-        const combinedMessage = {
-          ...primary.msg,
-          text: undefined,
-          entities: undefined,
-          caption,
-          caption_entities: captionEntities.length ? captionEntities : undefined,
-        } as Message;
-        const combinedContext = Object.create(primary.ctx) as TelegramContext;
-        Object.defineProperty(combinedContext, "message", {
-          value: combinedMessage,
-          enumerable: true,
-        });
-        primary = { ctx: combinedContext, msg: combinedMessage };
-      }
+        return joinTelegramTextParts(captionParts, "\n");
+      };
+      entry.messages = await refreshBufferedMessages(
+        entry.messages,
+        entry.commandContext,
+        assembleCaptions,
+      );
+      const {
+        text: caption,
+        entities: captionEntities,
+        commandSource: preparedCommandSource,
+      } = assembleCaptions(entry.messages.map(({ msg }) => msg));
+      const combinedMessage = {
+        ...primary.msg,
+        text: undefined,
+        entities: undefined,
+        caption,
+        caption_entities: captionEntities.length ? captionEntities : undefined,
+      } as Message;
+      const combinedContext = Object.create(primary.ctx) as TelegramContext;
+      Object.defineProperty(combinedContext, "message", {
+        value: combinedMessage,
+        enumerable: true,
+      });
+      primary = { ctx: combinedContext, msg: combinedMessage };
       const mediaDisposition = await resolveUnaddressedGroupMediaDisposition({
         ...entry,
         ...primary,
@@ -389,7 +402,7 @@ export function createTelegramInboundMedia({
         return;
       }
       const allMedia: TelegramMediaRef[] = [];
-      const selection = new Map<string, "include" | "exclude">();
+      const selection = new Map<string, Message | "exclude">();
       const mediaRuntime = resolveMediaRuntime(
         ...entry.spooledReplayParticipants.map((participant) => participant.abortSignal),
       );
@@ -425,7 +438,7 @@ export function createTelegramInboundMedia({
             stickerMetadata: media.stickerMetadata,
             sourceMessageId,
           });
-          selection.set(sourceMessageId, "include");
+          selection.set(sourceMessageId, msg);
         } else {
           allMedia.push({
             kind: nativeKind,

@@ -2,6 +2,7 @@ import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { createDeferredCore } from "../../../../src/shared/deferred.js";
 import { monotonicNow } from "../../../../src/shared/monotonic-time.ts";
 import type { SessionsListResult } from "../../api/types.ts";
+import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import { formatUiError } from "../format-error.ts";
 import {
   isAgentDatabaseInspectionPendingError,
@@ -18,7 +19,9 @@ import {
   isSameSessionListQuery,
   prepareSessionRefreshOptions,
   queuedSessionRefreshCompletion,
+  retainSessionPaginationWindow,
   sessionListReadNeedsEventRefresh,
+  negotiatedSessionList,
   type ManagedSessionList,
   type ManagedSessionListRefresh,
   type ObservedSessionList,
@@ -117,6 +120,7 @@ export function createSessionManagedListRefresh(
     publishPrimary: (result: SessionsListResult | null) => void;
     release: (entry: ManagedSessionList) => void;
     primary: {
+      demanded: () => boolean;
       prepare: (
         read: SessionListRead,
         options: SessionRefreshOptions,
@@ -132,11 +136,14 @@ export function createSessionManagedListRefresh(
 ) {
   let primaryRead: PrimarySessionListRead | null = null;
   let queuedPrimary: QueuedSessionRefresh | null = null;
+  let requestedRoster = false;
   let primaryRetryAttempt = 0;
   const readIsCurrent = (read: SessionListRead) =>
     managedLists.get(read.entry.key) === read.entry && host.connection.isCurrent(read.scope);
+  const ownsManagedRead = (read: SessionListRead) =>
+    readIsCurrent(read) && read.revision === read.entry.readRevision;
   const managedIsCurrent = (read: SessionListRead) =>
-    readIsCurrent(read) &&
+    ownsManagedRead(read) &&
     (!read.params.pageSize ||
       (read.generation === read.entry.readGeneration &&
         isPageActive() &&
@@ -160,7 +167,7 @@ export function createSessionManagedListRefresh(
     }
     const previous = entry.snapshot.result;
     const agentId = entry.query.agentId;
-    const observed = observations.accept(result, entry.snapshot, host.readState().result, agentId);
+    const observed = observations.accept(result, entry.snapshot, agentId);
     const nextResult =
       observed && next.append && requestParams.offset && previous
         ? appendSessionResults(previous, observed)
@@ -185,7 +192,9 @@ export function createSessionManagedListRefresh(
     const totalCount =
       response.totalCount ?? (appending ? entry.snapshot.pagination?.totalCount : undefined);
     const pageEnd = (response.offset ?? requestParams.offset ?? 0) + response.sessions.length;
-    const hasMore = response.hasMore ?? (totalCount !== undefined && pageEnd < totalCount);
+    const hasMore =
+      response.nextOffset !== null &&
+      (response.hasMore ?? (totalCount !== undefined && pageEnd < totalCount));
     const pagination = {
       prefixSampledAt: !requestParams.offset ? response.ts : undefined,
       count: receivedKeys.size,
@@ -195,7 +204,13 @@ export function createSessionManagedListRefresh(
     };
     const decorated = host.decorate(nextResult, entry);
     if (decorated) {
-      entry.retainedLimit = Math.max(entry.retainedLimit, decorated.sessions.length);
+      entry.retainedLimit = retainSessionPaginationWindow(
+        { ...entry.scope, limit: entry.retainedLimit },
+        requestParams.offset,
+        response,
+        decorated,
+        host.snapshot(),
+      ).limit;
     }
     const notifyObserved = observations.stageObservedRows(
       observed?.sessions ?? [],
@@ -204,6 +219,9 @@ export function createSessionManagedListRefresh(
       undefined,
       false,
     );
+    if (!next.append) {
+      entry.failedReplacement = false;
+    }
     entry.receivedKeys = receivedKeys;
     entry.connectionEpoch = read.scope.epoch;
     entry.startupRetryAttempt = 0;
@@ -259,7 +277,12 @@ export function createSessionManagedListRefresh(
           if (!response && read.managed) {
             throw new Error("The session query did not return a result. Try again.");
           }
-          result = host.reconcileList(response, read.revision, read.params.agentId);
+          result = host.reconcileList(
+            response,
+            read.revision,
+            read.params.agentId,
+            read.params.archived,
+          );
           if (read.managed && response) {
             acceptManaged(read, response, result);
           }
@@ -267,7 +290,10 @@ export function createSessionManagedListRefresh(
       }
     } catch (error) {
       failure = { error };
-      if (readIsCurrent(read) && read.managed) {
+      if (read.managed && ownsManagedRead(read)) {
+        if (!read.managed.refresh.append) {
+          entry.failedReplacement = true;
+        }
         if (error instanceof GatewayProtocolRequestError && error.gatewayCode === "FORBIDDEN") {
           entry.deniedConnectionEpoch = read.scope.epoch;
         }
@@ -340,14 +366,7 @@ export function createSessionManagedListRefresh(
         }
       }
       release(entry);
-      if (!primaryRead && queuedPrimary) {
-        const next = queuedPrimary;
-        if (next.intent !== "explicit" && !next.foreground) {
-          void host.background(next, () => admitPrimary());
-        } else {
-          void admitPrimary();
-        }
-      }
+      resumePrimary();
     }
   };
 
@@ -365,13 +384,14 @@ export function createSessionManagedListRefresh(
       consumer?.completion.resolve(null);
       return null;
     }
-    const params = consumer
+    const query = consumer
       ? buildSessionListParams(consumer.options)
       : {
           ...entry.query,
           limit: refresh?.append ? entry.query.limit : entry.retainedLimit,
           ...(refresh?.append && refresh.offset !== undefined ? { offset: refresh.offset } : {}),
         };
+    const params = negotiatedSessionList(query, host.snapshot());
     const key = sessionListRequestKey(params);
     let read = [...entry.reads].find(
       (candidate) =>
@@ -430,7 +450,11 @@ export function createSessionManagedListRefresh(
     bootstrap = false,
     isErrorCurrent?: () => boolean,
   ): Promise<SessionRefreshAttempt | null> => {
-    if (primaryRead || (!explicitOptions && !queuedPrimary)) {
+    if (
+      primaryRead ||
+      (!explicitOptions &&
+        (!queuedPrimary || (queuedPrimary.requiresRoster && !primary.demanded())))
+    ) {
       return Promise.resolve(null);
     }
     const snapshot = host.snapshot();
@@ -457,6 +481,7 @@ export function createSessionManagedListRefresh(
     if (queued) {
       queuedPrimary = null;
     }
+    requestedRoster = false;
     if (!options.append) {
       primary.absorb();
     }
@@ -471,18 +496,48 @@ export function createSessionManagedListRefresh(
     admit(open(prepared), undefined, undefined, consumer, acceptedBootstrap, acceptedErrorCurrent);
     return consumer.completion.promise;
   };
+  const resumePrimary = () => {
+    const next = queuedPrimary;
+    if (next?.requiresRoster && !primary.demanded()) {
+      next.completions = next.completions.filter((waiter) => {
+        if (!waiter.requiresRoster) {
+          return true;
+        }
+        waiter.complete(null);
+        return false;
+      });
+      return;
+    }
+    if (!next || primaryRead) {
+      return;
+    }
+    const client = host.snapshot().client;
+    const foreground =
+      next.bootstrap && client && pendingReconnectReply(client) ? requestedRoster : next.foreground;
+    if (next.intent !== "explicit" && !foreground) {
+      void host.background(next, () => admitPrimary());
+    } else {
+      void admitPrimary();
+    }
+  };
   const refreshPrimary = (
     options: SessionRefreshOptions,
     bootstrap = false,
     isErrorCurrent?: () => boolean,
     intent: QueuedSessionRefresh["intent"] = "explicit",
-    foreground = false,
+    {
+      foreground = false,
+      requiresRoster = false,
+    }: { foreground?: boolean; requiresRoster?: boolean } = {},
   ): Promise<SessionRefreshAttempt | null> => {
     if (!host.connection.capture()) {
       return Promise.resolve(null);
     }
     if (primaryRead || intent !== "explicit") {
-      const completion = createDeferredCore<SessionRefreshAttempt | null>();
+      const completion =
+        requiresRoster && !primary.demanded()
+          ? null
+          : createDeferredCore<SessionRefreshAttempt | null>();
       queuedPrimary = coalesceSessionRefresh(
         queuedPrimary,
         {
@@ -491,23 +546,25 @@ export function createSessionManagedListRefresh(
           intent,
           foreground,
           bootstrap,
-          completions: [
-            { options, reconcile: intent === "reconcile", complete: completion.resolve },
-          ],
+          requiresRoster,
+          completions: completion
+            ? [
+                {
+                  options,
+                  requiresRoster,
+                  reconcile: intent === "reconcile",
+                  complete: completion.resolve,
+                },
+              ]
+            : [],
         },
         host.snapshot(),
       );
       if (isForegroundReplacement(options) && isForegroundReplacement(queuedPrimary.options)) {
         primary.retirePublication();
       }
-      if (!primaryRead) {
-        if (queuedPrimary.foreground) {
-          void admitPrimary();
-        } else {
-          void host.background(queuedPrimary, () => admitPrimary());
-        }
-      }
-      return completion.promise;
+      resumePrimary();
+      return completion?.promise ?? Promise.resolve(null);
     }
     const hasOverrides = Object.entries(options).some(
       ([key, value]) => key !== "force" && key !== "backgroundHydrate" && value !== undefined,
@@ -528,11 +585,28 @@ export function createSessionManagedListRefresh(
 
   const refreshManaged = (
     entry: ManagedSessionList,
-    refresh: ManagedSessionListRefresh,
+    request: ManagedSessionListRefresh,
   ): Promise<void> => {
+    let refresh = request;
     const scope = host.connection.capture();
     if (!scope || (refresh.background && entry.deniedConnectionEpoch === scope.epoch)) {
       return Promise.resolve();
+    }
+    if (entry.pending && entry.readRevision === 0 && !refresh.background) {
+      refresh = { append: false, invalidated: true };
+    } else if (refresh.append && refresh.offset === undefined) {
+      if (entry.pending) {
+        return entry.pending;
+      }
+      const { pagination, result } = entry.snapshot;
+      const page = pagination ?? result;
+      if (!page || entry.failedReplacement) {
+        refresh = { append: false };
+      } else if (page.hasMore && page.nextOffset !== null) {
+        refresh = { append: true, offset: page.nextOffset ?? result?.sessions.length };
+      } else {
+        return Promise.resolve();
+      }
     }
     if (entry.pending) {
       if (refresh.append && !entry.snapshot.loading && !entry.queued) {
@@ -591,6 +665,12 @@ export function createSessionManagedListRefresh(
       });
     },
     refreshPrimary,
+    primaryDemandChanged() {
+      requestedRoster =
+        primary.demanded() &&
+        (queuedPrimary?.requiresRoster === true || !host.connection.capture());
+      resumePrimary();
+    },
     get primaryPending() {
       return primaryRead?.completion.promise ?? null;
     },
@@ -611,11 +691,12 @@ export function createSessionManagedListRefresh(
         await request.completion.promise;
       }
       if (scope && host.connection.isCurrent(scope) && isCurrent() && !queuedPrimary) {
-        if (!isPageActive()) {
-          return;
+        if (!isPageActive() || !primary.demanded()) {
+          return false;
         }
         await admitPrimary(primary.options());
       }
+      return true;
     },
   };
 }

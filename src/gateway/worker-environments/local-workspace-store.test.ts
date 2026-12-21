@@ -7,6 +7,7 @@ import { deserialize, serialize } from "node:v8";
 import { Worker } from "node:worker_threads";
 import { zstdDecompressSync } from "node:zlib";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
+import { expectBytesEqual } from "../../../test/helpers/file-snapshots.js";
 import {
   observeHostDataSql,
   trackSqliteStatementExecutions,
@@ -25,7 +26,9 @@ import {
   SQLITE_WORKER_MAX_MESSAGE_BYTES,
 } from "../../infra/sqlite-worker-contract.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
+import { holdForeignWriter } from "../../infra/sqlite-worker-shared-state-admission.test-support.js";
 import { executeExistingOpenClawStateRead } from "../../state/openclaw-state-db-readonly.js";
+import * as stateDatabase from "../../state/openclaw-state-db.js";
 import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
@@ -36,7 +39,10 @@ import * as stateRead from "../../state/openclaw-state-read-operation.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import * as stateWorker from "../../state/openclaw-state-worker-store.js";
 import { withEnvAsync } from "../../test-utils/env.js";
-import { decodeLocalWorkspaceTree } from "./local-workspace-cas.js";
+import {
+  decodeLocalWorkspaceTree,
+  prepareLocalWorkspaceSourcePathSet,
+} from "./local-workspace-cas.js";
 import {
   readLocalWorkspaceSweepCandidates,
   readLocalWorkspaceTree,
@@ -57,6 +63,7 @@ import {
   readLocalWorkspaceProjection,
 } from "./local-workspace-store.test-support.js";
 import type { LocalWorkspaceManifestCheckpoint } from "./local-workspace-store.types.js";
+import { localWorkspaceOperations } from "./local-workspace-store.worker.js";
 import { serializeWorkerWorkspaceManifest } from "./workspace-manifest.js";
 
 const dirs = useAutoCleanupTempDirTracker((cleanup) =>
@@ -322,7 +329,11 @@ it("looks up workspace identity without returning pending recovery payloads", as
   });
   const recovered = await readLocalWorkspaceProjection(worktreeId, env);
   expect(recovered?.pending_ref).toBe(fixture.pending_ref);
-  expect(Buffer.from(recovered!.journal_pack!)).toEqual(fixture.journal_pack);
+  expectBytesEqual(
+    Buffer.from(recovered!.journal_pack!),
+    fixture.journal_pack,
+    "recovered journal pack",
+  );
 });
 
 it.each(["absent", "same", "distinct"] as const)(
@@ -413,6 +424,43 @@ it("keeps mutation preconditions and receipts small without trimming stored payl
   expect(readProjectionInDatabase(database, worktreeId)).toBeUndefined();
 });
 
+it("checks the workspace lease after retrying a busy BEGIN and rolls back a stale write", async () => {
+  const id = randomUUID();
+  const initial = await withLocalWorkspaceStore({ worktreeId: id, env }, (store) =>
+    store.create(localWorkspaceProjectionFixture(id, root)),
+  );
+  const database = openOpenClawStateDatabase({ env });
+  const blocker = holdForeignWriter(captureOpenClawStateWorkerContext({ env }));
+  const begin = stateDatabase.runOpenClawStateWriteTransaction;
+  const write = vi
+    .spyOn(stateDatabase, "runOpenClawStateWriteTransaction")
+    .mockImplementationOnce((operation, options, transaction) => {
+      try {
+        return begin(operation, options, { ...transaction, busyTimeoutMs: 0 });
+      } finally {
+        blocker.release();
+      }
+    });
+  try {
+    expect(() =>
+      localWorkspaceOperations["localWorkspace.mutate"](
+        {
+          id,
+          mutation: { kind: "update", revision: initial.revision, patch: { created_at_ms: 2 } },
+          leases: [{ scope: "workspace.local-reconciliation", key: id, owner: "former-owner" }],
+          preparationEpoch: undefined,
+        },
+        { open: () => database, stateOptions: () => ({ path: database.path, env }) },
+      ),
+    ).toThrow(expect.objectContaining({ code: "OPENCLAW_STATE_LEASE_LOST" }));
+    expect(write.mock.calls.map((call) => call[2]?.busyTimeoutMs)).toEqual([undefined, 500]);
+  } finally {
+    blocker.close();
+    write.mockRestore();
+  }
+  expect(await readLocalWorkspaceProjection(id, env)).toEqual(initial);
+});
+
 it("preserves the acknowledged row when a stale revision conflicts", async () => {
   const worktreeId = randomUUID();
   let committed: Awaited<ReturnType<typeof readLocalWorkspaceProjection>>;
@@ -477,7 +525,10 @@ it("cancels an accepted manifest read when the workspace lease ends", async () =
 
 it("releases the state reader with captured manifest facts before filesystem discovery", async () => {
   const worktreeId = randomUUID();
-  const fixture = localWorkspaceProjectionFixture(worktreeId, root);
+  const fixture = {
+    ...localWorkspaceProjectionFixture(worktreeId, root),
+    source_paths_json: JSON.stringify(["src/retained.ts"]),
+  };
   await withLocalWorkspaceStore({ worktreeId, env }, (store) => store.create(fixture));
   const action = {
     kind: "scan" as const,
@@ -492,7 +543,14 @@ it("releases the state reader with captured manifest facts before filesystem dis
   assert(result);
   expect(deserialize(zstdDecompressSync(result.snapshot))).toEqual([
     {
-      row: expect.objectContaining({ revision: 0, projection_path: fixture.projection_path }),
+      row: expect.objectContaining({
+        revision: 0,
+        projection_path: fixture.projection_path,
+        source_paths_json: "[]",
+      }),
+      sourcePathsZstd: new Uint8Array(
+        prepareLocalWorkspaceSourcePathSet(fixture.source_paths_json).compressed,
+      ),
       records: [],
     },
     action,

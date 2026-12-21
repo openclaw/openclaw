@@ -330,11 +330,11 @@ export function projectTranscriptChain(
   return value;
 }
 
-function estimateMessageGroupSize(group: MessageGroup): number | undefined {
+function estimateMessageGroupSize(group: MessageGroup, compact = false): number | undefined {
   if (group.role !== "user" && group.role !== "assistant") {
     return undefined;
   }
-  let size = 72;
+  let size = compact ? 0 : 72;
   for (const source of group.messages) {
     for (const part of normalizeMessage(source.message).content) {
       if (part.type === "image") {
@@ -364,7 +364,7 @@ function estimateMessageGroupSize(group: MessageGroup): number | undefined {
       }
     }
   }
-  return Math.max(CHAT_TRANSCRIPT_ESTIMATED_ROW_PX, size);
+  return Math.max(compact ? 32 * group.messages.length : CHAT_TRANSCRIPT_ESTIMATED_ROW_PX, size);
 }
 
 function messageRevision(message: object): string {
@@ -468,15 +468,8 @@ export function projectTranscriptIndex(
         const fragment = rowItem.kind === "agent-run-frame" && Boolean(rowItem.fragment);
         const retainDom = fragment;
         const estimatedSize =
-          rowItem.kind === "agent-run-frame" && rowItem.fragment
-            ? rowItem.parts.reduce(
-                (size, part) =>
-                  size +
-                  (part.kind === "group" && part.role === "assistant" ? part.messages.length : 1),
-                0,
-              ) *
-              CHAT_TRANSCRIPT_ESTIMATED_ROW_PX *
-              2
+          rowItem.kind === "agent-run-frame" && rowItem.outcome.kind === "completed"
+            ? rowItem.parts.reduce((height, part) => height + estimatePart(part, fragment), 0)
             : rowItem.kind === "group"
               ? estimateMessageGroupSize(rowItem)
               : undefined;
@@ -558,6 +551,16 @@ export function projectTranscriptIndex(
       liveItem: chain.live?.item,
     };
   });
+}
+
+function estimatePart(part: AgentRunFrameRenderItem["parts"][number], fragment: boolean): number {
+  if (part.kind !== "group" || part.role === "tool") {
+    return 32;
+  }
+  if (fragment && part.messages.length > 1) {
+    return part.messages.length * CHAT_TRANSCRIPT_ESTIMATED_ROW_PX * 2;
+  }
+  return estimateMessageGroupSize(part, true) ?? 32;
 }
 
 function completedFrameRows(

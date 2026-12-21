@@ -23,6 +23,7 @@ type GroupHistoryPart = GroupHistorySnapshot["entries"][number]["parts"][number]
 
 export type GroupHistoryEntry = WhatsAppGroupText & {
   sender: string;
+  quoteOnly?: true;
   batchedMessages?: GroupHistoryPart[];
   pendingWithdrawals?: Set<string>;
   senderJid?: string;
@@ -40,12 +41,18 @@ type GroupHistoryOwner = {
 };
 const historyOwners = new WeakMap<Map<string, GroupHistoryEntry[]>, GroupHistoryOwner>();
 
+function formatReplyCaption(body: string, media: WhatsAppReplyContext["media"]) {
+  return [body, formatMediaPlaceholderText(media ? [media] : [])].filter(Boolean).join("\n");
+}
+
 export function groupHistoryScope(
   histories: Map<string, GroupHistoryEntry[]>,
   key: string,
   authDir: string | undefined,
   entries: HistoryEntry[],
   visible: ReturnType<typeof resolveVisibleWhatsAppGroupHistory>,
+  replyTarget?: ReturnType<typeof resolveVisibleWhatsAppReplyContext>,
+  savedReplyTarget?: GroupHistorySnapshot["replyTarget"],
 ) {
   const scope = JSON.stringify([key, authDir]);
   let owner = historyOwners.get(histories);
@@ -60,10 +67,86 @@ export function groupHistoryScope(
       return [entry, visible[i]!.senderIds] as const;
     }),
   );
+  const replyId = replyTarget?.id;
+  const targetIndex = replyId
+    ? visible.findIndex(({ entry }) =>
+        matchesGroupHistoryEdit(entry, {
+          messageId: replyId,
+          sender: replyTarget?.sender,
+          authDir,
+        }),
+      )
+    : -1;
+  const target = visible[targetIndex]?.entry;
+  const selectedCaption: GroupHistoryPart | undefined = target?.batchedMessages
+    ? target.batchedMessages.find((part) => part.id === replyId)
+    : target?.id === replyId
+      ? target
+      : undefined;
+  const originalCaption = replyTarget?.body;
+  const senderIds = replyId ? getComparableIdentityValues(replyTarget?.sender, authDir) : undefined;
+  const restored =
+    senderIds &&
+    savedReplyTarget &&
+    savedReplyTarget.messageId === replyId &&
+    savedReplyTarget.senderIds.some((sender) => senderIds.includes(sender))
+      ? savedReplyTarget
+      : undefined;
+  const quoteSource: GroupHistoryEntry | undefined =
+    replyId && replyTarget && senderIds?.length
+      ? {
+          quoteOnly: true,
+          id: restored?.body === null ? undefined : replyId,
+          sender: replyTarget.sender?.label ?? replyTarget.sender?.e164 ?? "unknown sender",
+          senderJid: replyTarget.sender?.jid ?? replyTarget.sender?.lid ?? undefined,
+          senderE164: replyTarget.sender?.e164 ?? undefined,
+          body:
+            restored?.body === null
+              ? ""
+              : (restored?.body ??
+                (replyTarget.rawBody === "[quoted message unavailable]" &&
+                !selectedCaption?.omission
+                  ? selectedCaption?.body
+                  : undefined) ??
+                replyTarget.rawBody),
+        }
+      : undefined;
+  const quoteEntry: HistoryEntry | undefined = quoteSource
+    ? { messageId: replyId, sender: quoteSource.sender, body: quoteSource.body }
+    : undefined;
+  if (quoteEntry && quoteSource) {
+    sources.set(quoteEntry, quoteSource);
+  }
   return {
     owner: id,
     key: scope,
     senders,
+    replyTarget:
+      quoteSource && quoteEntry && replyId && replyTarget && senderIds
+        ? {
+            entry: entries[targetIndex] ?? quoteEntry,
+            retainedEntry: quoteEntry,
+            snapshot(): GroupHistorySnapshot["replyTarget"] {
+              const body = quoteSource.id ? quoteSource.body : null;
+              return body === replyTarget.rawBody
+                ? undefined
+                : { messageId: replyId, senderIds, body };
+            },
+            readNewerCaption() {
+              const body = quoteSource.id
+                ? formatReplyCaption(quoteSource.body, replyTarget.media)
+                : "";
+              return body === originalCaption
+                ? undefined
+                : {
+                    body,
+                    historyWithoutCaption: joinGroupText(
+                      target?.batchedMessages?.filter((part) => part.id !== replyId) ?? [],
+                    ).body,
+                  };
+            },
+          }
+        : undefined,
     parts: (entry: HistoryEntry) => sources.get(entry)?.batchedMessages,
     retainQueuedRows(pending: PendingWindow, until: AbortSignal, onEdit?: SaveHistory) {
       const active = windows.get(scope) ?? new Map<PendingWindow, SaveHistory | undefined>();
@@ -157,7 +240,9 @@ export async function editGroupHistory(
       }
     }
   }
+  let matchedHistory = false;
   for (const row of rows) {
+    matchedHistory ||= !row.quoteOnly;
     if (replacement !== null) {
       editGroupHistoryEntry(row, messageId, replacement);
     } else {
@@ -192,7 +277,7 @@ export async function editGroupHistory(
       row.pendingWithdrawals?.delete(messageId);
     }
   }
-  return rows.size > 0;
+  return rows.size ? (matchedHistory ? "history" : "quote") : undefined;
 }
 
 function joinGroupText(parts: GroupHistoryPart[]) {
@@ -355,18 +440,13 @@ export function resolveVisibleWhatsAppGroupHistory(
 
 export function resolveVisibleWhatsAppReplyContext(
   params: ContextVisibilityOptions & { msg: AdmittedWebInboundMessage },
-): WhatsAppReplyContext | null {
+): (WhatsAppReplyContext & { rawBody: string }) | null {
   const replyTo = getReplyContext(params.msg, params.authDir);
   if (!replyTo) {
     return null;
   }
   const admission = params.msg.admission;
-  const previewBody = [
-    replyTo.body,
-    formatMediaPlaceholderText(replyTo.media ? [replyTo.media] : []),
-  ]
-    .filter(Boolean)
-    .join("\n");
+  const previewBody = formatReplyCaption(replyTo.body, replyTo.media);
   const senderAllowed = isWhatsAppContextSenderAllowed(
     params,
     admission.conversation.kind === "group",
@@ -378,5 +458,5 @@ export function resolveVisibleWhatsAppReplyContext(
     sender: replyTo.sender?.label ?? undefined,
     senderAllowed,
   });
-  return visible ? { ...replyTo, body: visible.body ?? "" } : null;
+  return visible ? { ...replyTo, body: visible.body ?? "", rawBody: replyTo.body } : null;
 }

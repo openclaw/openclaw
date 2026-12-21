@@ -94,6 +94,39 @@ const pending = {
 };
 
 describe("automatic config repair", () => {
+  it.each([
+    ["fixture-model", "fixture-model"],
+    ["grok-4-1-fast-non-reasoning", "grok-4.3"],
+  ])(
+    "preserves legacy X Search preferences for %s across repair and reload",
+    async (model, target) => {
+      await withOpenClawTestState({ label: "doctor-x-search" }, async (state) => {
+        const settings = {
+          enabled: false,
+          model,
+          inlineCitations: true,
+          maxTurns: 2,
+          timeoutSeconds: 17,
+          cacheTtlMinutes: 0,
+        };
+        await state.writeConfig({ tools: { web: { x_search: settings } } });
+        const snapshot = await readFixture(state.configPath);
+        const plan = await requireRepair(snapshot);
+        await commitAutomaticConfigRepair(plan, snapshot);
+
+        const saved = JSON.parse(await fs.readFile(state.configPath, "utf8"));
+        expect(saved).toHaveProperty("plugins.entries.xai.config.xSearch", {
+          ...settings,
+          model: target,
+        });
+        expect(saved).not.toHaveProperty("tools.web.x_search");
+        const reloaded = await readFixture(state.configPath);
+        expect(reloaded.valid).toBe(true);
+        expect(await planAutomaticConfigRepair(reloaded)).toBeNull();
+      });
+    },
+  );
+
   it("doctor --fix preserves an unstamped config's implicit primary without prior state", async () => {
     await withOpenClawTestState({ label: "doctor-unstamped-primary" }, async (state) => {
       await state.writeConfig(

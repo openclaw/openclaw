@@ -6,6 +6,8 @@ import type { ManagedWorktreeRecord, WorktreeRegistryPredicate } from "./types.j
 export const WORKTREE_CREATE_LEASE_SCOPE = "core:managed-worktrees:create";
 export const WORKTREE_MUTATION_LEASE_SCOPE = "core:managed-worktrees:mutation";
 export const WORKTREE_CAPACITY_RESERVATION_SCOPE = "core:managed-worktrees:capacity-reservations";
+export const worktreeDiskReserve = (snapshot: boolean) =>
+  snapshot ? 128 * 1024 ** 2 : 4 * 1024 ** 3;
 
 export type RepositoryInventory =
   GitWorktreeOperations["worktree.eviction-repositories"]["output"][number];

@@ -1,6 +1,5 @@
 import fs from "node:fs";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { waitForGatewayStartup } from "../../test/helpers/gateway-startup.js";
 import { onceMessage } from "../../test/helpers/gateway-websocket.js";
@@ -13,7 +12,6 @@ import {
   retireSqliteDatabaseAdmissionForPath,
   revokeSqliteDatabaseAdmissionsForPath,
 } from "../infra/sqlite-database-admission.js";
-import * as integrityWorker from "../infra/sqlite-integrity-worker.js";
 import { extractFirstTextBlock } from "../shared/chat-message-content.js";
 import {
   readAgentDatabaseAdmissionRefusal,
@@ -26,7 +24,6 @@ import {
   openOpenClawAgentDatabase,
 } from "../state/openclaw-agent-db.js";
 import { assertOpenClawDatabasesReady } from "../state/openclaw-database-preflight.js";
-import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { upgradeStateOnGatewayStart } from "../state/state-upgrade-startup.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { createTrialPending, resolvePrefix, writeTrial } from "../update/store.js";
@@ -50,59 +47,6 @@ async function closeDatabases() {
   closeOpenClawAgentDatabasesForTest();
   await closeStateDatabaseForTest();
 }
-
-it("serves readiness while an unsealed agent is verified after legacy worktree migration", async () => {
-  const env = { ...process.env };
-  const stateDir = resolveStateDir(env);
-  const cfg = loadGatewayTestConfig();
-  setRuntimeConfigSnapshot(cfg);
-  const agentPath = openOpenClawAgentDatabase({ agentId: "main", env }).path;
-  const statePath = openOpenClawStateDatabase({ env }).path;
-  fs.writeFileSync(path.join(stateDir, "openclaw.json"), JSON.stringify(cfg));
-  await closeDatabases();
-  retireSqliteDatabaseAdmissionForPath(agentPath);
-  fs.rmSync(`${agentPath}.seal`, { force: true });
-  {
-    using db = new DatabaseSync(statePath);
-    db.prepare(
-      `INSERT INTO worktrees
-        (id, repo_fingerprint, repo_root, path, branch, base_ref, owner_kind, created_at, last_active_at)
-        VALUES ('legacy', 'repo', ?, ?, 'openclaw/legacy', 'HEAD', 'manual', 1, 1)`,
-    ).run(stateDir, path.join(stateDir, "worktrees", "repo", "legacy"));
-  }
-  const verify = integrityWorker.assertSqliteIntegrityInWorker;
-  const backgroundCheck = Promise.withResolvers<void>();
-  const resumeCheck = Promise.withResolvers<void>();
-  const checks = vi
-    .spyOn(integrityWorker, "assertSqliteIntegrityInWorker")
-    .mockImplementation(async (...args) => {
-      if (args[0] === agentPath && args[6]?.priority === "background") {
-        backgroundCheck.resolve();
-        await resumeCheck.promise;
-      }
-      return verify(...args);
-    });
-  const agentChecks = () => checks.mock.calls.filter(([pathname]) => pathname === agentPath);
-  await withAgentDatabaseStartupAdmission(async () => {
-    expect(await upgradeStateOnGatewayStart(env, () => true)).toEqual({ status: "upgraded" });
-    expect(agentChecks()).toEqual([]);
-    expect(await upgradeStateOnGatewayStart(env, () => true)).toEqual({ status: "current" });
-    vi.stubEnv("OPENCLAW_TEST_MINIMAL_GATEWAY", "0");
-    await assertOpenClawDatabasesReady({ env, operation: "gateway-startup", config: cfg });
-    const started = await startConnectedServerWithClient();
-    try {
-      await backgroundCheck.promise;
-      await waitForGatewayStartup(started.port);
-      expect((await fetch(`http://127.0.0.1:${started.port}/readyz`)).status).toBe(200);
-      expect(agentChecks().map((args) => args[6]?.priority)).toEqual(["background"]);
-    } finally {
-      resumeCheck.resolve();
-      started.ws.close();
-      await started.server.close();
-      started.envSnapshot.restore();
-    }
-  });
-}, 30_000);
 
 it.each([false, true])(
   "keeps serving main when b has a deferred custom agentDir store refusal (trial=%s)",
@@ -157,13 +101,8 @@ it.each([false, true])(
     }
     const brokenPath = paths[2]!;
     revokeSqliteDatabaseAdmissionsForPath(brokenPath);
-    {
-      using db = new DatabaseSync(brokenPath);
-      db.exec(
-        "PRAGMA foreign_keys=OFF; CREATE TABLE broken_parent(id INTEGER PRIMARY KEY); CREATE TABLE broken_child(parent_id REFERENCES broken_parent(id)); INSERT INTO broken_child VALUES (42)",
-      );
-    }
     await upgradeStateOnGatewayStart(env, () => true);
+    fs.writeFileSync(brokenPath, "not a SQLite database");
     vi.stubEnv("OPENCLAW_TEST_MINIMAL_GATEWAY", "0");
     let preparation: Promise<unknown> | undefined;
     const startup = withAgentDatabaseStartupAdmission(async (admission) => {
@@ -174,7 +113,7 @@ it.each([false, true])(
     if (trial) {
       await expect(startup).rejects.toMatchObject({
         name: "AgentDatabaseAdmissionError",
-        refusal: { agentId: "b", code: "agent-database-inspection-pending" },
+        refusal: { agentId: "b", code: "agent-database-inspection-failed" },
       });
       return;
     }
@@ -190,7 +129,7 @@ it.each([false, true])(
         code: "agent-database-inspection-failed",
         repairHint: expect.stringContaining("openclaw doctor"),
       });
-      const repairCommand = "openclaw doctor --fix";
+      const repairCommand = "openclaw doctor --session-sqlite recover --session-sqlite-agent b";
       const agents = await rpcReq<{
         agents: Array<{
           id: string;

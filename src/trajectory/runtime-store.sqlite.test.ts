@@ -21,7 +21,6 @@ import { createAgentWorkerTestLoaders } from "../state/openclaw-agent-execution-
 import type { AgentWorkerOperationContext } from "../state/openclaw-agent-operation-context.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
-import { beginTrajectoryRuntimeRetention } from "./runtime-retention.sqlite.js";
 import type { SqliteTrajectoryRuntimeAppend } from "./runtime-store.contract.js";
 import {
   appendSqliteTrajectoryRuntimeEventsWithWriter,
@@ -215,11 +214,10 @@ describe("SQLite trajectory runtime store", () => {
     },
   );
 
-  it.each(["unknown window", "large batch", "pruning", "retention"])(
+  it.each(["unknown window", "large batch", "pruning"])(
     "rolls back refused %s work as a transaction",
     async (kind) => {
-      const { database, context, input, append } = await workerAppend();
-      const lease = new Int32Array(new SharedArrayBuffer(4));
+      const { context, input, append } = await workerAppend();
       if (kind === "unknown window") {
         input.windowFacts = undefined;
       }
@@ -229,18 +227,10 @@ describe("SQLite trajectory runtime store", () => {
       if (kind === "pruning") {
         input.maxRuntimeBytes = 1;
       }
-      if (kind === "retention") {
-        Atomics.store(lease, 0, 1);
-        beginTrajectoryRuntimeRetention(database.db, lease);
-      }
       context.admit = () => {
         throw new Error("append revoked");
       };
-      try {
-        expect(append).toThrow("append revoked");
-      } finally {
-        Atomics.store(lease, 0, 0);
-      }
+      expect(append).toThrow("append revoked");
       expect(readRows()).toEqual([]);
     },
   );

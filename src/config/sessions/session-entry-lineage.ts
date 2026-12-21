@@ -1,7 +1,13 @@
 import { isDeepStrictEqual } from "node:util";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import type { TelegramPostingRestriction } from "../../channels/telegram-posting-restrictions.types.js";
-import type { InternalSessionEntryCore, SessionEntry } from "./types.js";
+import { resolveForkConversationScope } from "../../sessions/session-conversation-scope.js";
+import type {
+  InternalSessionEntry,
+  InternalSessionEntryCore,
+  InternalSessionForkSource,
+  SessionEntry,
+} from "./types.js";
 
 export type SessionEntryWithForkRequesterInput = InternalSessionEntryCore & {
   forkRequesterUserEntryId?: string;
@@ -11,6 +17,26 @@ export function sessionEntryForkedFromParent(
   entry: Pick<SessionEntry, "forkedFromParent" | "forkSource"> | undefined,
 ): boolean {
   return entry?.forkSource !== undefined || entry?.forkedFromParent === true;
+}
+
+/**
+ * The one builder for a new fork's source. It records the room the fork belongs to: the room the
+ * parent key names, else the parent's own recorded room.
+ */
+export function buildSessionForkSource(
+  parent: { sessionKey: string; entry: Pick<InternalSessionEntry, "sessionId" | "forkSource"> },
+  entryId?: string,
+): InternalSessionForkSource {
+  const conversationScope = resolveForkConversationScope(
+    parent.sessionKey,
+    parent.entry.forkSource?.conversationScope,
+  );
+  return {
+    sessionKey: parent.sessionKey,
+    sessionId: parent.entry.sessionId,
+    ...(entryId ? { entryId } : {}),
+    ...(conversationScope ? { conversationScope } : {}),
+  };
 }
 
 export function isExplicitChatFork(

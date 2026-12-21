@@ -22,6 +22,7 @@ import {
   uniqueStrings,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { MattermostPostSchema } from "./client.js";
+import { createMattermostGroupHistory } from "./group-history.js";
 import { normalizeMattermostAllowEntry } from "./ingress-identity.js";
 import {
   formatMattermostDirectMessageDropLog,
@@ -53,7 +54,10 @@ import {
 import { sendMessageMattermost } from "./send.js";
 import { hasMattermostThreadParticipationWithPersistence } from "./thread-participation.js";
 
-export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
+export function createMattermostPostHandler(
+  monitor: MattermostMonitorContext,
+  groupHistory = createMattermostGroupHistory(),
+) {
   const { account, botUserId, botUsername, cfg, core, groupPolicy, pairing, resources } = monitor;
   const groups = resolveChannelGroups(cfg, "mattermost", account.accountId);
   const groupsConfigPath = resolveChannelGroupsConfigPath({
@@ -63,7 +67,7 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
     groups,
   });
   const { resolveMattermostMedia, resolveUserInfo } = resources;
-  const channelHistories = new Map<string, HistoryEntry[]>();
+  const channelHistories = groupHistory.histories;
   const historyLimit = resolvePromptHistoryLimit(
     account.config.historyLimit ?? cfg.messages?.groupChat?.historyLimit,
     DEFAULT_GROUP_HISTORY_LIMIT,
@@ -142,19 +146,33 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
     const nativeMedia = fileIds.map(() => ({}));
     const pendingBody = formatMattermostPendingMediaText({ body: rawText, media: nativeMedia });
     const recordPendingHistory = () => {
-      const trimmed = pendingBody.trim();
+      const body = pendingBody.trim();
+      if (!historyKey || !body || !historyLimit) {
+        return;
+      }
+      const entry = {
+        sender: senderName,
+        body,
+        timestamp: post.create_at ?? undefined,
+        messageId: post.id,
+      };
+      if (
+        kind !== "direct" &&
+        allMessageIds.length === 1 &&
+        !fileIds.length &&
+        !normalizeOptionalString(post.type)
+      ) {
+        groupHistory.sources.set(entry, {
+          channelId,
+          senderId,
+          rootId: normalizeOptionalString(post.root_id),
+          editedAt: typeof post.edit_at === "number" ? post.edit_at : undefined,
+        });
+      }
       createChannelHistoryWindow({ historyMap: channelHistories }).record({
         limit: historyLimit,
-        historyKey: historyKey ?? "",
-        entry:
-          historyKey && trimmed
-            ? {
-                sender: senderName,
-                body: trimmed,
-                timestamp: post.create_at ?? undefined,
-                messageId: post.id,
-              }
-            : null,
+        historyKey,
+        entry,
       });
     };
     const allowTextCommands = core.channel.commands.shouldHandleTextCommands({
@@ -525,6 +543,7 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
         MessageSidLast:
           allMessageIds.length > 1 ? allMessageIds[allMessageIds.length - 1] : undefined,
         CommandSource: commandAuthorized && isControlCommand ? ("text" as const) : undefined,
+        CommandInterpretationSuppressed: oncharTriggered && !isControlCommand ? true : undefined,
       },
     });
     const pinnedMainDmOwner =
@@ -565,6 +584,14 @@ export function createMattermostPostHandler(monitor: MattermostMonitorContext) {
       historyLimit,
       channelHistories,
       capturedHistory,
+      pendingGroupHistory: historyKey
+        ? groupHistory.pending(
+            historyKey,
+            historyLimit,
+            turnHistories.get(historyKey) ?? [],
+            inboundHistory,
+          )
+        : undefined,
       pinnedMainDmOwner,
       botLoopProtection,
       turnAdoptionLifecycle,

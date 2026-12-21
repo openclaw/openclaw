@@ -17,6 +17,7 @@ import type { SessionCreatedActor } from "../config/sessions/session-entry-prove
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { CronAuthenticatedChannelRequester } from "../gateway/cron-creator-authority-grant.types.js";
 import type { HookExternalContentSource } from "../security/external-content.js";
+import type { AutomationChecks } from "./automation-checks-schema.js";
 import type { CronCompletionStatus } from "./completion-status.js";
 import type {
   PluginCommandSchedule,
@@ -185,6 +186,7 @@ export type CronRunOutcome = {
   status: CronRunStatus;
   error?: string;
   executionStarted?: boolean;
+  hadPotentialSideEffects?: boolean;
   admissionDeferred?: boolean;
   admissionDeferredReason?: "busy" | "active-hours";
   interruptedByRestart?: boolean;
@@ -194,6 +196,7 @@ export type CronRunOutcome = {
   failureNotificationDetail?: CronFailureNotificationDetail;
   summary?: string;
   result?: AutomationResult;
+  checks?: AutomationChecks;
   replyDisposition?: AgentRunTerminalReplySnapshot["disposition"];
   sessionId?: string;
   sessionKey?: string;
@@ -218,6 +221,7 @@ export type CronRunDeliveryResult = {
 };
 
 export type CronTriggerEvalOutcome = {
+  checks?: AutomationChecks;
   fired: boolean;
   stateChanged: boolean;
   state?: unknown;
@@ -226,6 +230,7 @@ export type CronTriggerEvalOutcome = {
 export type CronJobExecutionResult = CronRunOutcome &
   CronRunTelemetry &
   CronRunDeliveryResult & {
+    manualRun?: boolean;
     hasNoticeOverflow?: true;
     unreadNoticeThroughMs?: number;
     exposedNoticeThroughMs?: number;
@@ -233,13 +238,7 @@ export type CronJobExecutionResult = CronRunOutcome &
     scriptStateChanged?: boolean;
     scriptState?: unknown;
     triggerEval?: CronTriggerEvalOutcome;
-    scriptEvidence?: CronScriptEvidence;
   };
-
-export type CronScriptEvidence = {
-  definition: string;
-  reading?: { args: Record<string, unknown>; value: number };
-};
 
 export type CronNextCheckProposal = {
   delayMs: number;
@@ -296,7 +295,13 @@ export type CronJobState = Omit<
     activeHoursEligibleAtMs?: number;
   };
   startupCatchupAtMs?: number;
-  restartRetryConsumed?: true;
+  restartRetryConsumed?: true | { sessionId: string };
+  restartResume?: {
+    receiptId: string;
+    sessionId: string;
+    phase: "pending" | "running";
+    remainingTimeoutMs?: number;
+  };
   pacedNextRunAtMs?: number;
   forcePreservedNextRunAtMs?: number;
   unreadNoticeThroughMs?: number;
@@ -310,6 +315,11 @@ export type CronJobState = Omit<
   runSlotWaitProvider?: string;
   extraRunSlotReceiptId?: string;
   runningScheduleChangeId?: string;
+  checkFailures?: {
+    id: string;
+    reports?: number;
+    repairId?: string;
+  }[];
   failureAlertIncident?: {
     signature?: string;
     scope: "run" | "trigger";
@@ -335,7 +345,13 @@ export type CronTriggerFailureCode =
   | "tool_budget_exceeded";
 
 export type CronTriggerEvaluationResult =
-  | { kind: "evaluated"; fire: boolean; message?: string; state?: unknown }
+  | {
+      kind: "evaluated";
+      fire: boolean;
+      message?: string;
+      state?: unknown;
+      checks?: AutomationChecks;
+    }
   | { kind: "error"; code: CronTriggerFailureCode; error: string };
 
 export type CronJob = CronJobBase<
@@ -384,6 +400,9 @@ export type CronToolsAllowProvenance =
     ));
 
 export type CronStoredJob = Omit<CronJob, "streamExecutionHost" | "payloadSource"> & {
+  openClawIdSuspension?: import("../gateway/openclaw-id/schedule-lineage.js").ScheduleLineage & {
+    wasEnabled: boolean;
+  };
   requiresOperatorSource?: true;
   pluginCommand?: PluginCommandSchedule;
   operatorSource?: {
@@ -420,7 +439,7 @@ type CronJobStateInput = Partial<
   Omit<
     CronJobState,
     | "lastMeaningfulResult"
-    | "scriptOffer"
+    | "review"
     | "autoDisabled"
     | "admissionDeferred"
     | "scheduleActivatedAtMs"
@@ -431,11 +450,13 @@ type CronJobStateInput = Partial<
     | "sourceIdentity"
     | "runningReceiptId"
     | "restartRetryConsumed"
+    | "restartResume"
     | "conditionCheckReceiptId"
     | "runSlotWaitReceiptId"
     | "runSlotWaitProvider"
     | "extraRunSlotReceiptId"
     | "runningScheduleChangeId"
+    | "checkFailures"
     | "pluginCommandRuns"
     | "pluginCommandBinding"
   >

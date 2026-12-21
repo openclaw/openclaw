@@ -1,6 +1,7 @@
 import { spawnSync, type SpawnOptions } from "node:child_process";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -28,8 +29,15 @@ import { collectBundledPluginBuildEntries } from "../../scripts/lib/bundled-plug
 import { CompilerInputSnapshot } from "../../scripts/lib/compiler-input-snapshot.mts";
 import * as liveGatewayDistFence from "../../scripts/lib/live-gateway-dist-fence.mts";
 import { createManagedCommandInvocation } from "../../scripts/lib/managed-child-process.mts";
-import { TSDOWN_UNIFIED_DTS_CONFIG_GROUPS } from "../../scripts/lib/tsdown-config-groups.mts";
-import { cleanTsdownOutputRoots } from "../../scripts/tsdown-build.mts";
+import * as processMemory from "../../scripts/lib/process-memory.mts";
+import {
+  TSDOWN_PLUGIN_SDK_DTS_CONFIG_GROUPS,
+  TSDOWN_UNIFIED_DTS_CONFIG_GROUPS,
+} from "../../scripts/lib/tsdown-config-groups.mts";
+import {
+  cleanTsdownOutputRoots,
+  resolveTsdownBuildInvocation,
+} from "../../scripts/tsdown-build.mts";
 import {
   resolveRuntimeWorkerArgv,
   resolveRuntimeWorkerUrl,
@@ -530,6 +538,103 @@ describe("resolveBuildAllSteps", () => {
       expect(logger.warn).toHaveBeenCalledTimes(warns ? 1 : 0);
     },
   );
+  it.each([
+    { env: {}, workers: "4", memory: "6GiB", gc: "30" },
+    { env: { GOMAXPROCS: "2" }, workers: "2", memory: "3GiB", gc: "30" },
+    { env: { GOMEMLIMIT: "3GiB" }, workers: "2", memory: "3GiB", gc: "30" },
+    { env: { GOGC: "80" }, workers: "4", memory: "6GiB", gc: "80" },
+    { env: {}, capacityGiB: 8, workers: "2", memory: "3GiB", gc: "30" },
+    { env: { CI: "" }, workers: "2", memory: "3GiB", gc: "30" },
+  ])(
+    "keeps caller tuning distinct from build defaults for the SDK writer: $env",
+    async ({ env, capacityGiB, workers, memory, gc }) => {
+      vi.spyOn(os, "availableParallelism").mockReturnValue(4);
+      vi.spyOn(processMemory, "readProcessCgroupV2Snapshot").mockReturnValue([
+        { directory: "/sys/fs/cgroup/runner", counters: { "cpu.max": "max 100000" } },
+        { directory: "/sys/fs/cgroup", counters: { "cpu.max": null } },
+      ]);
+      const runner = buildRunner();
+      const input = { CI: "true", ...env };
+      const result = await runner.run("ciArtifacts", {
+        env: input,
+        memoryLimit: buildMemoryLimit(capacityGiB ?? 16),
+      });
+      expect(result.exitCode).toBe(0);
+      const writer = expectDefined(
+        runner.calls().find((call) => call.args.includes("scripts/write-plugin-sdk-entry-dts.ts")),
+        "SDK writer invocation",
+      );
+      expect(writer.options.env).toMatchObject({
+        GOMAXPROCS: workers,
+        GOMEMLIMIT: memory,
+        GOGC: gc,
+      });
+      const compiler = resolveTsdownBuildInvocation({
+        args: ["--config", "tsdown.config.ts", "--filter", TSDOWN_PLUGIN_SDK_DTS_CONFIG_GROUPS[0]],
+        env: writer.options.env,
+        ...buildMemoryLimit(capacityGiB ?? 16),
+      });
+      expect(compiler.options.env).toMatchObject({
+        GOMAXPROCS: workers,
+        GOMEMLIMIT: memory,
+        GOGC: gc,
+      });
+      for (const sibling of runner
+        .calls()
+        .filter((call) => call.args.includes("scripts/tsdown-build.mts"))) {
+        expect(sibling.options.env).toMatchObject({
+          GOMAXPROCS: "2",
+          GOMEMLIMIT: "3GiB",
+          GOGC: gc,
+        });
+      }
+      expect(input).toEqual({ CI: "true", ...env });
+    },
+  );
+
+  it.each([
+    { beforeGiB: 16, afterGiB: 10, heap: "12288" },
+    { beforeGiB: 10, afterGiB: 14, heap: "9472" },
+  ])(
+    "requires planned heap and current headroom for SDK admission: $beforeGiB -> $afterGiB",
+    async ({ beforeGiB, afterGiB, heap }) => {
+      vi.spyOn(os, "availableParallelism").mockReturnValue(4);
+      vi.spyOn(processMemory, "readProcessCgroupV2Snapshot").mockReturnValue([
+        { directory: "/sys/fs/cgroup/runner", counters: { "cpu.max": "max 100000" } },
+        { directory: "/sys/fs/cgroup", counters: { "cpu.max": null } },
+      ]);
+      const capacity = 16 * 1024 ** 3;
+      const memory = vi.spyOn(processMemory, "readProcessMemoryCapacity").mockReturnValue({
+        limitBytes: beforeGiB * 1024 ** 3,
+        availableBytes: beforeGiB * 1024 ** 3,
+        capacityBytes: capacity,
+        unresolved: false,
+        usageKnown: true,
+      });
+      const runner = buildRunner();
+      runner.runStep.mockImplementation(() => {
+        memory.mockReturnValue({
+          limitBytes: afterGiB * 1024 ** 3,
+          availableBytes: afterGiB * 1024 ** 3,
+          capacityBytes: capacity,
+          unresolved: false,
+          usageKnown: true,
+        });
+        return { status: 0 };
+      });
+      expect((await runner.run("ciArtifacts", { env: { CI: "true" } })).exitCode).toBe(0);
+      const writer = expectDefined(
+        runner.calls().find((call) => call.args.includes("scripts/write-plugin-sdk-entry-dts.ts")),
+        "SDK writer invocation after memory change",
+      );
+      expect(writer.options.env).toMatchObject({
+        GOMAXPROCS: "2",
+        GOMEMLIMIT: "3GiB",
+        OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB: heap,
+      });
+    },
+  );
+
   it("checks package declaration programs in ciArtifacts despite an ambient skip", async () => {
     const env = { OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: "1" };
     const compilerConfig = (invocation: ReturnType<typeof resolveBuildAllStep>) =>

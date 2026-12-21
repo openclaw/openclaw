@@ -440,6 +440,15 @@ export function ProfilePage(route: { routeData?: string | null }) {
                     </form>
                   }
                 />
+                <Show when={profile().ssoEmail}>
+                  {(email) => (
+                    <SettingsRow
+                      info
+                      title={t("profilePage.identity.ssoEmail")}
+                      control={<span class="identity-account">{email()}</span>}
+                    />
+                  )}
+                </Show>
                 <Show when={!isOwnerProfile() && profile().emails.length > 0}>
                   <SettingsRow
                     info

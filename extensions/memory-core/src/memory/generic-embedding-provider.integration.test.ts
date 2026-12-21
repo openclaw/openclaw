@@ -166,6 +166,28 @@ afterEach(async () => {
 });
 
 describe("memory-core generic embedding provider contract", () => {
+  it.each([
+    ["box/org/embed", "org/embed"],
+    ["openai-compatible/org/embed", "org/embed"],
+    ["org/embed", "org/embed"],
+    ["box/box/embed", "box/embed"],
+  ])("predicts the wire model for %s before opening the index", async (model, expected) => {
+    const { baseUrl, requests } = await startEmbeddingServer();
+    const options = createMemoryEmbeddingOptions({ baseUrl, provider: "box", model });
+    options.config.models = {
+      providers: { box: { api: "openai-completions", baseUrl, models: [] } },
+    };
+    const cold = resolveEmbeddingProviderIndexIdentity(options);
+    expect(requests).toHaveLength(0);
+    const { provider, runtime } = await createEmbeddingProvider(options);
+    await provider?.embedBatch(["document"], { inputType: "document" });
+    expect(requests[0]?.body.model).toBe(expected);
+    expect(provider?.model).toBe(expected);
+    expect(runtime?.cacheKeyData).toMatchObject({ provider: "box", baseUrl, model: expected });
+    expect(cold?.provider).toEqual({ id: "openai-compatible", model: expected });
+    expect(cold?.cacheKeyData).toBeUndefined();
+  });
+
   it("uses the core OpenAI-compatible provider through the generic registry", async () => {
     const server = await startEmbeddingServer();
 
@@ -429,6 +451,24 @@ describe("memory-core embedding batch recovery over real transport", () => {
       requests: [16, 16, 1],
     },
     { model: "Embedding-V1", limit: 16, requests: [16, 16, 1] },
+    {
+      model: "qianfan/qianfan/bge-large-en",
+      resolvedModel: "qianfan/bge-large-en",
+      limit: 33,
+      requests: [33],
+    },
+    {
+      model: "openai-compatible/qianfan/embedding-v1",
+      resolvedModel: "qianfan/embedding-v1",
+      limit: 33,
+      requests: [33],
+    },
+    {
+      model: "openai-compatible/embedding-v1",
+      resolvedModel: "embedding-v1",
+      limit: 16,
+      requests: [16, 16, 1],
+    },
     { model: "custom-embedding-model", limit: 33, requests: [33] },
   ])(
     "indexes 33 inputs using Qianfan's documented cap for $model",
@@ -461,9 +501,13 @@ describe("memory-core embedding batch recovery over real transport", () => {
       const embeddings = await owner.embedChunksInBatches(distinctCandidates(33), generation, 8000);
       expect(generation.provider.id).toBe("qianfan");
       expect(generation.runtime?.id).toBe("qianfan");
+      const expected = resolvedModel ?? model;
+      expect(generation.provider.model).toBe(expected);
+      expect(generation.runtime?.cacheKeyData).toMatchObject({ model: expected });
+      expect(server.requests.map((r) => r.body.model)).toEqual(requests.map(() => expected));
       expect(resolveEmbeddingProviderIndexIdentity(options)?.provider).toEqual({
         id: "qianfan",
-        model: resolvedModel ?? model,
+        model: expected,
       });
 
       expect(server.requests.map((request) => (request.body.input as unknown[]).length)).toEqual(

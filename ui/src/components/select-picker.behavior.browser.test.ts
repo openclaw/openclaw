@@ -336,6 +336,7 @@ describe("Picker", () => {
   );
 
   it("starts revealing a windowed selection before animation frames resume", async () => {
+    await import("./select-picker-window.tsx");
     const frames = vi.spyOn(window, "requestAnimationFrame").mockReturnValue(0);
     try {
       const p = await mount({
@@ -720,6 +721,28 @@ describe("Picker", () => {
     } finally {
       cleanupSolid();
       vi.useRealTimers();
+    }
+  });
+
+  it("keeps optional badges after the copy and before the selection controls", async () => {
+    const p = await mount({
+      value: "voice",
+      options: [
+        { value: "voice", label: "Voice", description: "Ready", badgeText: "Local" },
+        { value: "", label: "Default" },
+      ],
+    });
+    expect(p.trigger.getAttribute("aria-label")).toBe("Model: Voice · Local");
+    await p.open();
+    const [voice, plain] = p.rows();
+    const labelLeft = (row: HTMLElement) =>
+      row.querySelector(".picker-select__label")!.getBoundingClientRect().left;
+    expect(labelLeft(voice!)).toBe(labelLeft(plain!));
+    expect(plain!.querySelector(".picker-select__badge")).toBeNull();
+    for (const row of [voice!, p.trigger]) {
+      const badge = row.querySelector(".picker-select__copy + .picker-select__badge");
+      expect(badge?.textContent).toBe("Local");
+      expect(badge?.nextElementSibling).toBe(row.lastElementChild);
     }
   });
 

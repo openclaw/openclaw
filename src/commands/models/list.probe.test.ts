@@ -3,6 +3,7 @@ import fsPromises from "node:fs/promises";
 import path from "node:path";
 import { importFreshModule } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, assert, beforeEach, expect, it, vi } from "vitest";
+import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import type { ModelProviderConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -100,6 +101,113 @@ it("reports failover reasons through probe results", async () => {
     const report = await probe.runAuthProbes(probeInput({}, { profileIds: ["openai:profile"] }));
     expect(report.results).toMatchObject([{ status: expected, error: "probe failed" }]);
   }
+});
+
+it("distinguishes private and shared endpoints with inferred audio capabilities", async () => {
+  const profile = "groq:transcription";
+  await state.writeAuthProfiles({
+    version: 1,
+    profiles: { [profile]: { type: "token", provider: "groq", token: "synthetic-audio" } },
+  });
+  const entry = { provider: "groq", profile, baseUrl: "https://transcription.example.test/v1" };
+  const model = "groq/openai/gpt-oss-120b";
+  const input = {
+    ...probeInput(
+      { agents: { defaults: { model } }, tools: { media: { models: [entry] } } },
+      { provider: "groq", profileIds: [profile] },
+    ),
+    providers: ["groq"],
+    modelCandidates: [model],
+  };
+  const report = await probe.runAuthProbes(input);
+  expect(report.results).toMatchObject([{ profileId: profile, status: "skipped" }]);
+  expect(mocks.runner).not.toHaveBeenCalled();
+  entry.baseUrl = "https://api.groq.com/openai/v1";
+  expect((await probe.runAuthProbes(input)).results).toMatchObject([
+    { profileId: profile, status: "ok" },
+  ]);
+});
+
+it("checks the automatic chat key unless chat or audio has a separate connection", async () => {
+  const profile = "openai:shared";
+  await state.writeAuthProfiles({
+    version: 1,
+    profiles: { [profile]: { type: "api_key", provider: "openai", key: "synthetic-shared" } },
+  });
+  const model = "openai/gpt-5.5";
+  const audio = { provider: "openai", profile, capabilities: ["audio" as const] };
+  const cfg: OpenClawConfig = {
+    agents: { defaults: { model } },
+    tools: { media: { models: [audio] } },
+  };
+  const check = async (settings: OpenClawConfig, status: "ok" | "skipped") => {
+    const report = await probe.runAuthProbes(probeInput(settings, {}));
+    expect.soft(report.results).toMatchObject([{ profileId: profile, status }]);
+  };
+  await check(cfg, "ok");
+  await check(
+    {
+      ...cfg,
+      agents: { defaults: { model: "anthropic/claude-sonnet-4-6", utilityModel: model } },
+    },
+    "ok",
+  );
+  await check(
+    { ...cfg, ...config(providerConfig({ auth: "api-key", apiKey: "synthetic-chat" })) },
+    "skipped",
+  );
+  const media = cfg.tools!.media!;
+  media.audio = { baseUrl: "https://api.openai.com/v1" };
+  await check(cfg, "ok");
+  await check(
+    {
+      ...cfg,
+      agents: { defaults: { model: "anthropic/claude-sonnet-4-6", subagents: { model } } },
+    },
+    "ok",
+  );
+  const otherModel = modelDefinition("gpt-5.5", { baseUrl: "https://chat.example.test/v1" });
+  const customChat = { ...cfg, ...config(providerConfig({ models: [otherModel] })) };
+  await check(customChat, "skipped");
+  await check(
+    { ...customChat, agents: { defaults: { model, utilityModel: "openai/gpt-5.4" } } },
+    "skipped",
+  );
+  await check(
+    { ...customChat, tools: { media: { models: [{ ...audio, baseUrl: otherModel.baseUrl }] } } },
+    "ok",
+  );
+  media.audio = { baseUrl: "https://transcription.example.test/v1" };
+  await check(cfg, "skipped");
+  expect(mocks.runner).toHaveBeenCalledTimes(5);
+});
+
+it("checks a native subscription alongside a dedicated transcription key", async () => {
+  await state.writeAuthProfiles({
+    version: 1,
+    profiles: {
+      plan: { type: "token", provider: "openai", token: "synthetic-plan" },
+      audio: { type: "api_key", provider: "openai", key: "synthetic-audio" },
+    },
+  });
+  const models = ["plan", "audio"].map((profile) => ({
+    provider: "openai",
+    profile,
+    capabilities: ["audio" as const],
+  }));
+  mocks.runner.mockRejectedValueOnce({
+    name: "FailoverError",
+    reason: "billing",
+    message: "billing",
+  });
+  const report = await probe.runAuthProbes(probeInput({ tools: { media: { models } } }, {}));
+  expect(report.results).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ profileId: "audio", status: "skipped" }),
+      expect.objectContaining({ profileId: "plan", status: "billing" }),
+    ]),
+  );
+  expect(mocks.runner).toHaveBeenCalledOnce();
 });
 
 it.each([false, true])("reports request-only timing (provider config: %s)", async (configured) => {

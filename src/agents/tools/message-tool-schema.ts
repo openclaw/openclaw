@@ -173,6 +173,9 @@ function buildSendSchema(options: MessageToolSchemaOptions) {
     silent: optionalBooleanSchema(),
     forceDocument: optionalBooleanSchema("Send media as document; no compression."),
     asDocument: optionalBooleanSchema("Alias for forceDocument."),
+    run: optionalBooleanSchema(
+      "Text send to another existing conversation only: also start its session with this text; the answer posts there. Needs sessions_send.",
+    ),
   };
   if (options.includeClawHub) {
     props.clawhub = Type.Optional(

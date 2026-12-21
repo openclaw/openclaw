@@ -50,7 +50,7 @@ it.each([
         environmentId: id,
         providerId: "device",
         profileId: `device:${deviceId}`,
-        profileSnapshot: { settings: { device: deviceId }, executionMode: "worker-turn" },
+        profileSnapshot: { settings: { device: deviceId }, executionMode: "remote-exec" },
         provisionOperationId: `provision:${id}`,
       });
       await state.store.transition({
@@ -80,18 +80,21 @@ it.each([
       });
     const attached = await attach(environmentId);
     expect(attached.sharedHost).toBe(sharedHost);
-    const active = await harness.placements.seedActive(attached.ownerEpoch);
+    const active = await harness.placements.seedActive(attached.ownerEpoch, "remote-exec");
     if (active.state !== "active") {
       throw new Error("expected active placement");
     }
     const claim = await placements.claimTurn(placementClaim(active, "abandoned"));
-    await placements.authorizeWorkerTurnTools(claim, ["sessions_send"]);
+    expect(claim.owner).toEqual({
+      kind: "local",
+      environmentId,
+      ownerEpoch: attached.ownerEpoch,
+    });
     const expectClaimRevoked = () => {
       expect([
         placements.validateTurnClaim(claim),
-        placements.isWorkerTurnToolAuthorized(claim, "sessions_send"),
         placements.validateWorkspaceResultClaim(claim),
-      ]).toEqual([false, false, false]);
+      ]).toEqual([false, false]);
     };
     const replacementId = "worker-replacement";
     await seedDevice(replacementId);
@@ -111,8 +114,6 @@ it.each([
         getEnvironment: (id) => state.store.get(id),
         listEnvironments: () => state.store.list(),
         getTransport: () => transport,
-        launchNodeWorker: vi.fn(),
-        validateWorkerTurn: (candidate) => placements.validateTurnClaim(candidate),
         workspaceTransfer: transfer,
       });
     let tunnels = createTunnels();
@@ -122,7 +123,7 @@ it.each([
         ownerEpoch,
         deviceId,
         sessionId: active.sessionId,
-        executionMode: "worker-turn",
+        executionMode: "remote-exec",
         expectedBuild: build,
       });
     const destroy = vi.fn(async () => {});
@@ -142,7 +143,7 @@ it.each([
       support.createService(
         support.createProvider({
           id: "device",
-          supportedExecutionModes: ["worker-turn"],
+          supportedExecutionModes: ["remote-exec"],
           inspect: async () => ({ status: "active", sharedHost: true }),
           destroy,
         }),
@@ -241,9 +242,6 @@ it.each([
       }
       expectClaimRevoked();
       expect(state.store.getCredential(environmentId)).toBeUndefined();
-      await expect(service.acquireTurnCredential(claim)).rejects.toThrow(
-        "claim is not authoritative",
-      );
       expect(tunnels.status(environmentId)).toBe("stopped");
       expect(state.store.get(environmentId)).toMatchObject({
         state: "attached",
@@ -273,6 +271,7 @@ it.each([
         await seedActivePlacement(placements, {
           environmentId: replacementId,
           ownerEpoch: replacement.ownerEpoch,
+          executionMode: "remote-exec",
         });
         if (cleanup === "replacement-restarted") {
           await restartDisconnectedService();
@@ -288,38 +287,29 @@ it.each([
             "replacement",
           ),
         );
-        await placements.authorizeWorkerTurnTools(replacementClaim, ["sessions_send"]);
-        const grant = await service.acquireTurnCredential(replacementClaim);
-        expect(await service.acknowledgeCredentialDelivery(grant)).toBe(true);
         await startTunnel(replacementId, replacement.ownerEpoch);
       }
       const replacementCredential = state.store.getCredential(replacementId);
       await service.reconcileOnce();
       const count = multipleRetired ? 2 : 1;
-      expect(invoke).toHaveBeenCalledTimes(count * 2);
-      for (const [command, binding] of [
-        [NODE_WORKER_ENVIRONMENT_STOP_COMMAND, { ownerEpoch: attached.ownerEpoch }],
-        [
-          NODE_WORKER_WORKSPACE_EXEC_COMMAND,
-          { generation: attached.ownerEpoch, argv: [NODE_WORKSPACE_DRAIN_COMMAND] },
-        ],
-      ] as const) {
-        const requests = invoke.mock.calls
-          .map(([request]) => request)
-          .filter((request) => request.command === command);
-        expect(requests).toEqual(
-          Array.from({ length: count }, () =>
-            expect.objectContaining({
-              command,
-              params: expect.objectContaining({
-                environmentId,
-                sessionId: active.sessionId,
-                ...binding,
-              }),
+      expect(invoke).toHaveBeenCalledTimes(count);
+      const requests = invoke.mock.calls.map(([request]) => request);
+      expect(requests.map((request) => request.command)).not.toContain(
+        NODE_WORKER_ENVIRONMENT_STOP_COMMAND,
+      );
+      expect(requests).toEqual(
+        Array.from({ length: count }, () =>
+          expect.objectContaining({
+            command: NODE_WORKER_WORKSPACE_EXEC_COMMAND,
+            params: expect.objectContaining({
+              environmentId,
+              sessionId: active.sessionId,
+              generation: attached.ownerEpoch,
+              argv: [NODE_WORKSPACE_DRAIN_COMMAND],
             }),
-          ),
-        );
-      }
+          }),
+        ),
+      );
       expect(service.get(environmentId)).toMatchObject({
         state: "failed",
         leaseId: null,
@@ -335,12 +325,17 @@ it.each([
           attachedSessionIds: [active.sessionId],
           destroyRequestedAtMs: null,
         });
-        expect(state.store.getCredential(replacementId)).toEqual(replacementCredential);
+        expect(replacementCredential).toBeDefined();
+        expect(state.store.getCredential(replacementId)).toMatchObject({
+          environmentId: replacementId,
+          ownerEpoch: replacement.ownerEpoch,
+          sessionId: active.sessionId,
+          bundleHash: replacementCredential!.bundleHash,
+        });
         expect({
           tunnel: tunnels.status(replacementId),
           claim: placements.validateTurnClaim(replacementClaim),
-          tools: placements.isWorkerTurnToolAuthorized(replacementClaim, "sessions_send"),
-        }).toEqual({ tunnel: "connected", claim: true, tools: true });
+        }).toEqual({ tunnel: "connected", claim: true });
         expectClaimRevoked();
       }
     } finally {

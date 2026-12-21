@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { resolveRuntimeWorkerThreadExecArgv } from "../../infra/runtime-worker-url.js";
+import { splitSandboxBindSpec } from "./bind-spec.js";
 import { DOCKER_SANDBOX_ENGINE as engine, execContainer } from "./container-engine.js";
 import { resolveDockerSourceNamespace } from "./docker-mount-source.js";
 import {
@@ -340,6 +341,144 @@ it("distinguishes a mount-table timeout from an unrelated command abort", async 
 });
 
 describe("retained mount identity", () => {
+  it.each([
+    {
+      scenario: "unrelated image volume",
+      volumeTarget: "/image-data",
+      resourceTarget: "/workspace/.openclaw/sandbox-docs",
+      expected: "match",
+    },
+    {
+      scenario: "overlapping volume",
+      volumeTarget: "/workspace/.openclaw/sandbox-docs/cache",
+      resourceTarget: "/workspace/.openclaw/sandbox-docs",
+      expected: "changed",
+    },
+    {
+      scenario: "security addition with an image volume",
+      volumeTarget: "/image-data",
+      resourceTarget: "/security-resource",
+      expected: "changed",
+    },
+  ] as const)(
+    "compares actual plans for $scenario",
+    async ({ volumeTarget, resourceTarget, expected }) => {
+      const resource = path.join(root, "resource");
+      fs.mkdirSync(resource);
+      const before = await prepareEmpty();
+      const after = await prepareEmpty({
+        readOnlyResourceMounts: [{ hostPath: resource, containerPath: resourceTarget }],
+      });
+      expect(before.binds.every((spec) => after.binds.includes(spec))).toBe(true);
+      const mounts = [
+        ...before.binds.map((spec) => {
+          const parsed = splitSandboxBindSpec(spec)!;
+          return namespaceBind(
+            parsed.host,
+            parsed.container,
+            !parsed.options.split(",").includes("ro"),
+          );
+        }),
+        { ...namespaceBind("/engine/volume", volumeTarget), type: "volume" },
+      ];
+      const compare = (plan: typeof before) =>
+        compareSandboxMountPlan({
+          engine,
+          containerName: "retained",
+          plan,
+          mounts,
+          deferredResourceTarget: "/workspace/.openclaw/sandbox-docs",
+        });
+      await expect(compare(before)).resolves.toBe("match");
+      await expect(compare(after)).resolves.toBe(expected);
+    },
+  );
+
+  it.each(["ro", "rw"] as const)(
+    "does not credit docs-only pins to a skill behind a custom %s parent bind",
+    async (access) => {
+      const custom = path.join(root, "agent/custom-skills");
+      const docsSource = path.join(root, "materialized/docs");
+      const docs = "/workspace/.openclaw/sandbox-docs";
+      fs.mkdirSync(custom);
+      fs.mkdirSync(docsSource);
+      const binds = [`${custom}:/workspace/.openclaw/sandbox-skills:${access}`];
+      const before = await prepare("rw", { binds });
+      const after = await prepare("rw", {
+        binds,
+        readOnlyResourceMounts: [{ hostPath: docsSource, containerPath: docs }],
+      });
+      expect(before.pinnedAncestors).not.toContain("/workspace/.openclaw");
+      expect(after.binds.filter((spec) => !before.binds.includes(spec))).toEqual([
+        "/host/agent/.openclaw:/workspace/.openclaw:z",
+        `/host/materialized skills/docs:${docs}:ro,z`,
+      ]);
+      expect(before.binds.every((spec) => after.binds.includes(spec))).toBe(true);
+      const mounts = before.binds.map((spec) => {
+        const parsed = splitSandboxBindSpec(spec)!;
+        return namespaceBind(
+          parsed.host,
+          parsed.container,
+          !parsed.options.split(",").includes("ro"),
+        );
+      });
+      const compare = (plan: typeof before) =>
+        compareSandboxMountPlan({
+          engine,
+          containerName: "retained",
+          plan,
+          mounts,
+          deferredResourceTarget: docs,
+        });
+      await expect(compare(before)).resolves.toBe("match");
+      await expect(compare(after)).resolves.toBe("match");
+    },
+  );
+
+  it.each([
+    { scenario: "docs-only ancestor", expected: "match" },
+    { scenario: "shared skill ancestor", expected: "protected-mounts-added" },
+    { scenario: "docs and security resource", expected: "protected-mounts-added" },
+  ])(
+    "classifies $scenario without making docs an upgrade trigger",
+    async ({ scenario, expected }) => {
+      const docs = "/workspace/.openclaw/sandbox-docs";
+      const skill = "/workspace/.openclaw/sandbox-skills/skills";
+      const other = scenario === "docs and security resource" ? "/managed-resource" : skill;
+      const hasOther = scenario !== "docs-only ancestor";
+      const plan = {
+        binds: [
+          "/host/work:/workspace:z",
+          "/host/work/.openclaw:/workspace/.openclaw:z",
+          `/host/docs:${docs}:ro,z`,
+          ...(hasOther ? [`/host/protected:${other}:ro,z`] : []),
+        ],
+        protectedTargets: [docs, ...(hasOther ? [other] : [])],
+        pinnedAncestors: ["/workspace/.openclaw"],
+        skippedBinds: [],
+        readOnlyWorkspaceSkillMounts: [],
+        tmpfs: [],
+      };
+      await expect(
+        compareSandboxMountPlan({
+          engine,
+          containerName: "retained",
+          plan,
+          deferredResourceTarget: docs,
+          mounts: [
+            namespaceBind("/host/work", "/workspace"),
+            ...(scenario === "docs-only ancestor"
+              ? [namespaceBind("/host/docs", docs, false)]
+              : []),
+            ...(scenario === "shared skill ancestor"
+              ? [namespaceBind("/host/protected", skill, false)]
+              : []),
+          ],
+        }),
+      ).resolves.toBe(expected);
+    },
+  );
+
   it.runIf(process.platform !== "win32").each(["/host/a\\b", "/host/a/b"])(
     "compares literal POSIX source bytes for retained %s",
     async (source) => {

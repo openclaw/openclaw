@@ -2,7 +2,7 @@ import { symlinkSync } from "node:fs";
 import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { ACTIVITY_SUMMARY_FORMAT_REVISION } from "../config/sessions/activity-summary.js";
 import { updateSessionEntry } from "../config/sessions/session-accessor.entry-mutation.js";
@@ -11,6 +11,7 @@ import {
   bindPreparedSessionEntryPublication,
   readPreparedSessionEntryChange,
 } from "../config/sessions/session-accessor.sqlite-entry-cache-publication.js";
+import { projectSessionSharingEntry } from "../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import {
   addSessionMember,
   removeSessionMember,
@@ -20,7 +21,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { emitSessionTranscriptUpdate } from "../sessions/transcript-events.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import {
   openOpenClawAgentDatabase,
   resolveOpenClawAgentSqlitePath,
@@ -209,14 +209,14 @@ it("prepares a sidebar page's linked child from another agent before disclosure"
           return;
         }
         const prepared = readPreparedSessionEntryChange(change, child.sessionKey);
-        if (prepared?.sharing?.spawnedBy === parent.sessionKey) {
+        if (prepared?.entry?.spawnedBy === parent.sessionKey) {
           bindPreparedSessionEntryPublication(change, {
             kind: "metadata",
             sharingChange: "changed",
             prepared: {
               source: prepared.source,
               entries: new Map(),
-              sharing: new Map([[child.sessionKey, prepared.sharing]]),
+              sharing: new Map([[child.sessionKey, projectSessionSharingEntry(prepared.entry)]]),
             },
           });
         }
@@ -233,12 +233,10 @@ it("prepares a sidebar page's linked child from another agent before disclosure"
     });
     expect((await list()).sessions[0]?.childSessions).toEqual([child.sessionKey]);
 
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const gate = createEnteredGate();
     observeRowFacts((worker) => async (input) => {
       if (input.sessionKeys?.includes(child.sessionKey)) {
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
       }
       return worker.readRowFacts(input);
     });
@@ -246,12 +244,9 @@ it("prepares a sidebar page's linked child from another agent before disclosure"
     sessionChanges.emit({ ...child, storePath, factsInvalidated: true });
     const reading = list();
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(entered.promise, reading, "Sidebar replied before linked read"),
-        signal,
-      );
+      await gate.waitForEntry(reading, "Sidebar replied before linked read", signal);
     } finally {
-      release.resolve();
+      gate.release();
       await reading.catch(() => {});
     }
     expect((await reading).sessions[0]?.childSessions).toEqual([child.sessionKey]);
@@ -380,8 +375,7 @@ it("keeps pending Worker metadata, membership, and summary facts across a pendin
     });
     const watermark = sessions.readSessionTranscriptWatermark(scope);
     clearStoredSessionRowTranscriptForTest(scope);
-    const captured = createDeferredCore();
-    const release = createDeferredCore();
+    const gate = createEnteredGate();
     const projection = await create({ cfg: summaryConfig, modelCatalog: [] });
     const context = bindSessionRowProjection(requestContext(summaryConfig), () => projection);
     const client = identifiedClient(viewer.id);
@@ -399,8 +393,7 @@ it("keeps pending Worker metadata, membership, and summary facts across a pendin
     observeRowFacts((database) => async (input) => {
       const reply = await database.readRowFacts(input);
       if (++reads === 1) {
-        captured.resolve();
-        await release.promise;
+        await gate.hold();
       }
       return reply;
     });
@@ -412,11 +405,11 @@ it("keeps pending Worker metadata, membership, and summary facts across a pendin
     sessionChanges.emit({ ...scope, factsInvalidated: true });
     const reading = listSessions({ client, context, request });
     cleanup.defer(async () => {
-      release.resolve();
+      gate.release();
       await Promise.allSettled([reading]);
     });
     await Promise.race([
-      captured.promise,
+      gate.entered,
       reading.then(() => {
         throw new Error("List bypassed pending row facts");
       }),
@@ -441,7 +434,7 @@ it("keeps pending Worker metadata, membership, and summary facts across a pendin
     });
     expect(removeSessionMember(scope, viewer.id)).not.toBeNull();
     expect(projection.dirtyRowCount).toBe(1);
-    release.resolve();
+    gate.release();
     const inFlight = await reading;
     expect(reads).toBe(2);
     expect(inFlight.sessions.map((row) => row.key)).toEqual([scope.sessionKey]);

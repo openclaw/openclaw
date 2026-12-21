@@ -1,8 +1,5 @@
 import { afterAll, beforeAll, vi } from "vitest";
-import {
-  configureMemoryCoreDreamingStateForTests,
-  resetMemoryCoreDreamingStateForTests,
-} from "../test-helpers.js";
+import { configureMemoryCoreStateForTests, resetMemoryCoreStateForTests } from "../test-helpers.js";
 
 vi.mock("openclaw/plugin-sdk/file-access-runtime", async (original) => {
   const { createMemoryObservationHarness } = await import("./watcher-test-support.js");
@@ -21,8 +18,8 @@ vi.mock("./local-file-watcher.js", async (original) => {
 });
 
 beforeAll(async () => {
-  await configureMemoryCoreDreamingStateForTests();
+  await configureMemoryCoreStateForTests();
 });
 afterAll(() => {
-  resetMemoryCoreDreamingStateForTests();
+  resetMemoryCoreStateForTests();
 });

@@ -10,6 +10,7 @@ import * as promptCacheFacts from "./prompt-cache-facts.js";
 import {
   collectPromptCacheTools,
   completePromptCacheObservation,
+  declarePromptHistoryRewrite,
   declarePromptSystemPromptRebuild,
   recordAggregateTruncation,
   readLastPromptCacheKeyFact,
@@ -464,6 +465,37 @@ describe("prompt cache observability", () => {
       });
     },
   );
+});
+
+it("ignores usage and timestamp changes that never reach the provider", () => {
+  const sessionId = scopedKey("non-wire-envelope");
+  const message = makeAgentAssistantMessage({ content: [{ type: "text", text: "done" }] });
+  beginOpenAIObservation({ sessionId, messages: [message] });
+  const restored = {
+    ...message,
+    timestamp: message.timestamp + 1_000,
+    usage: { ...message.usage, cacheRead: message.usage.cacheRead + 1 },
+  };
+  expect(beginOpenAIObservation({ sessionId, messages: [restored] }).changes).toBeNull();
+});
+
+it("charges a compacted request to compaction, not to an earlier unmeasured rewrite", () => {
+  const sessionId = scopedKey("compaction-after-unmeasured");
+  const reply = makeAgentAssistantMessage({ content: [{ type: "text", text: "reply" }] });
+  seedObservation({ sessionId, messages: [reply] });
+  beginOpenAIObservation({
+    sessionId,
+    messages: [{ ...reply, content: [{ type: "text", text: "rewritten" }] }],
+  });
+  completePromptCacheObservation({ sessionId });
+  declarePromptHistoryRewrite({ sessionId, reason: "compaction" });
+  const compacted = beginOpenAIObservation({
+    sessionId,
+    messages: [{ role: "user", content: "summary", timestamp: 1 }],
+  });
+  expect(compacted.changes).toEqual([
+    { code: "compaction", detail: "compaction changed provider history" },
+  ]);
 });
 
 it("names added, changed, and removed extension keys without exposing values", () => {

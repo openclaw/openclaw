@@ -1189,9 +1189,9 @@ it("withholds member media when attribution did not resolve a durable profile", 
   await expectWithheld(await image("unattributed.png"));
 });
 
-it.each((["metadata", "bytes"] as const).map((operation) => ({ operation, authority: "session" })))(
-  "revalidates $authority reader access after asynchronous $operation file preparation",
-  async ({ operation, authority }) => {
+it.each(["metadata", "bytes"] as const)(
+  "revalidates session reader access after asynchronous %s file preparation",
+  async (operation) => {
     await namedReader("yielding-media-reader@example.test");
     const source = await image("shared.png");
     const ticket = await mediaTicket(source);
@@ -1199,7 +1199,7 @@ it.each((["metadata", "bytes"] as const).map((operation) => ({ operation, author
       entry.visibility = "draft";
     });
     await expectWithheld(source, {
-      ...(authority === "session" ? { ticket } : {}),
+      ticket,
       bytes: operation === "bytes",
     });
   },

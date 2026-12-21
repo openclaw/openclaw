@@ -7,15 +7,13 @@ import { resolveConversationInDatabase } from "../config/sessions/session-access
 import { readSessionEntryRow } from "../config/sessions/session-accessor.sqlite-entry-read.js";
 import { readSessionTranscriptRunInputVisibilityFromProjection } from "../config/sessions/session-accessor.sqlite-history-input-visibility.js";
 import { resolveWorkerVisibleHistoryProjection } from "../config/sessions/session-accessor.sqlite-history-projection.worker.js";
-import {
-  readSessionTranscriptHistoryEventPageFromProjection,
-  readTranscriptDisplayDeltaFromProjection,
-} from "../config/sessions/session-accessor.sqlite-history-query.js";
+import { readSessionTranscriptHistoryEventPageFromProjection } from "../config/sessions/session-accessor.sqlite-history-query.js";
 import {
   readCurrentProjectionSnapshot,
   type CurrentTranscriptProjection,
   type SessionTranscriptBoundedMessageTailOptions,
 } from "../config/sessions/session-accessor.sqlite-projection-read.js";
+import { readTranscriptDisplayDeltaFromProjection } from "../config/sessions/session-accessor.sqlite-raw-delta-read.js";
 import { readSessionTranscriptBindingFromProjection } from "../config/sessions/session-accessor.sqlite-transcript-binding.js";
 import type { SessionTranscriptRawDeltaLimits } from "../config/sessions/session-accessor.types.js";
 import { readWithCanonicalSessionAdmission } from "../config/sessions/session-canonical-key.js";
@@ -167,6 +165,7 @@ export function createReadonlySessionHistoryReader(
             maxBytes,
             maxLines: 1000,
             maxMessages: 1000,
+            sinceUsageBoundary: true,
           }).events.map(({ event }) => asOptionalRecord(event)?.message),
         ),
       ),
@@ -201,9 +200,11 @@ export function createReadonlySessionHistoryReader(
       ),
     readArtifactSummaries: async (query: Extract<SessionArtifactReadQuery, { kind: "list" }>) => {
       const { readArtifactSummariesFromProjection } = await import("./session-artifact-read.js");
-      const projectAttachment = query.includeAttachments
-        ? (await import("./session-file-attachment-message.js")).sessionFileAttachmentMessage
-        : undefined;
+      const projectAttachment =
+        query.includeAttachments ||
+        (query.messageRole === "assistant" && !query.downloadArtifactIds && !query.runId)
+          ? (await import("./session-file-attachment-message.js")).sessionFileAttachmentMessage
+          : undefined;
       return readSnapshot((projection) =>
         readArtifactSummariesFromProjection(projection, query, projectAttachment),
       );

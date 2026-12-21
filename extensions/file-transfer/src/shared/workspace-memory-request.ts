@@ -84,9 +84,6 @@ export function readWorkspaceMemoryRequest(value: unknown) {
             break;
           case "mkdir":
           case "resolveWritePath":
-          case "writeDreams":
-          case "replaceReport":
-          case "appendCorpus":
             add(args[0], "write");
             break;
           case "rename":
@@ -95,9 +92,6 @@ export function readWorkspaceMemoryRequest(value: unknown) {
             break;
           case "commitContent":
             add(asOptionalRecord(args[0])?.filePath, "write");
-            break;
-          case "resolveDreamsPath":
-            add(workspace);
             break;
           default:
             throw new Error("Unknown Memory maintenance operation");

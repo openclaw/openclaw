@@ -56,7 +56,7 @@ export function systemIsStale(
   );
 }
 
-export type SystemFacts = {
+type SystemFacts = {
   chip?: string;
   cores?: number;
   memoryTotalBytes?: number;
@@ -115,7 +115,7 @@ export function mergeTelemetry(
   );
 }
 
-export type SystemsMetric = "load" | "load5" | "memory" | "disk" | "network";
+type SystemsMetric = "load" | "load5" | "memory" | "disk" | "network";
 
 type MetricReader = {
   /** Samples that do not carry this metric are skipped, not drawn as gaps. */
