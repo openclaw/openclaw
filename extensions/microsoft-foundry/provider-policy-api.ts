@@ -8,7 +8,7 @@ export function resolveFoundryBackingModel(id: string, name?: string): string | 
   // for the combined GPT and o-series option. Neither identifies a backing model.
   const backing = name?.trim().toLowerCase();
   return backing &&
-    backing !== id &&
+    backing !== id.toLowerCase() &&
     backing !== "gpt-5" &&
     /^(?:gpt-\d|o[134](?=-|$)|claude-|deepseek-v4(?=-|$))[a-z0-9.-]*$/.test(backing)
     ? backing
