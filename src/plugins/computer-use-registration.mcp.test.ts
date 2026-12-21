@@ -16,12 +16,11 @@ import type { OpenClawPluginNodeHostCommand } from "./types.node-host.js";
 const spawn = vi.hoisted(() => vi.fn());
 const closeProcess = vi.hoisted(() => vi.fn());
 vi.mock("../process/owned-stdio.js", async (importOriginal) => {
-  const { OwnedStdioCleanupError } =
-    await importOriginal<typeof import("../process/owned-stdio.js")>();
+  const actual = await importOriginal<typeof import("../process/owned-stdio.js")>();
   return {
+    ...actual,
     createOwnedStdioProcess: spawn,
     closeOwnedStdioProcess: closeProcess,
-    OwnedStdioCleanupError,
   };
 });
 

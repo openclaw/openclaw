@@ -53,7 +53,6 @@ export function parseNodeHostWorkerInput(line: string): NodeHostWorkerInput | nu
 }
 
 type DesktopConsumer = {
-  generation: number;
   signal: AbortSignal;
   opened?: Promise<ComputerDesktopSession>;
   close?: Promise<void>;
@@ -66,6 +65,10 @@ export class NodeHostWorkerBridgeClient implements NodeHostClient {
   private connected = false;
   private readonly desktopConsumers = new Map<string, DesktopConsumer>();
   private desktopCleanup: Promise<void> = Promise.resolve();
+
+  private isCurrentConnection(generation: number): boolean {
+    return this.connected && generation === this.generation;
+  }
 
   private retireDesktopConsumers(): void {
     const retired = [...this.desktopConsumers.values()];
@@ -116,12 +119,8 @@ export class NodeHostWorkerBridgeClient implements NodeHostClient {
     let error: string | undefined;
     const controller = new AbortController();
     try {
-      if (
-        !consumer ||
-        !this.connected ||
-        generation !== this.generation ||
-        consumer.generation !== generation
-      ) {
+      // Connection replacement retires the entire map, so membership belongs to this route.
+      if (!consumer || !this.isCurrentConnection(generation)) {
         throw new Error("native desktop consumer parent is unavailable");
       }
       if (consumer.operations.has(request.id)) {
@@ -203,7 +202,7 @@ export class NodeHostWorkerBridgeClient implements NodeHostClient {
   ): Promise<T> {
     opts?.signal?.throwIfAborted();
     const generation = this.invocationGeneration.getStore() ?? this.generation;
-    if (!this.connected || generation !== this.generation) {
+    if (!this.isCurrentConnection(generation)) {
       throw new Error("node-host Gateway route is closed");
     }
     if (method === "node.invoke.result") {
@@ -253,14 +252,14 @@ export class NodeHostWorkerBridgeClient implements NodeHostClient {
   ): Promise<ComputerDesktopSession> {
     signal.throwIfAborted();
     const generation = this.invocationGeneration.getStore() ?? this.generation;
-    if (!this.connected || generation !== this.generation) {
+    if (!this.isCurrentConnection(generation)) {
       throw new Error("node-host native desktop route is closed");
     }
     const executionId = randomUUID();
     if (this.desktopConsumers.has(parentInvokeId)) {
       throw new Error("duplicate native desktop parent");
     }
-    const consumer: DesktopConsumer = { generation, signal, operations: new Map() };
+    const consumer: DesktopConsumer = { signal, operations: new Map() };
     this.desktopConsumers.set(parentInvokeId, consumer);
     const request = async (command: string, params: unknown, requestSignal?: AbortSignal) => {
       const operationSignal =
@@ -271,7 +270,7 @@ export class NodeHostWorkerBridgeClient implements NodeHostClient {
       if (command !== "close" && closed) {
         throw new Error("native desktop session is closed");
       }
-      if (!this.connected || generation !== this.generation) {
+      if (!this.isCurrentConnection(generation)) {
         throw new Error("node-host native desktop route is closed");
       }
       const id = `native-desktop-${this.nextRequestId++}`;
