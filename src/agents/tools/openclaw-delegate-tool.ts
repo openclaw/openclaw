@@ -243,15 +243,12 @@ export function createOpenClawDelegateToolsForRun(
     label: "OpenClaw",
     catalogMode: "direct-only",
     description:
-      "Run system setup or repair. Natural-language requests use a separate model turn; exact config commands do not need helper inference. " +
-      "Use message 'config set <path> <value>', 'config unset <path>', 'config get <path>', 'config schema <path>', or 'config validate' for deterministic config recovery with the same approval and write checks. " +
-      "Prefer your available tools for routine status and session/workspace checks. " +
-      "Gateway restart, config, channels, plugins, published ClawHub Template review/install, agents, models/providers, API keys. " +
-      "Supports multiple named custom/local model endpoints; provider IDs can be user-defined, while api selects the protocol. " +
-      "Setup flows use masked entry, which keeps keys out of model context; if the user already gave a key or token in chat, pass it along and OpenClaw stores it without echoing it. " +
-      "For shared MCP OAuth, set connectMcpServer to the server name to show the user its sign-in button after setup in this same call; only the owner in a direct chat can start it. Sign-in still needs the human's consent. " +
-      "Report each requested part separately; unsupported, unperformed, or pending parts are not done. " +
-      "Changes wait for the user to approve unless current Full Access or a standing delegation grant permits application without asking for approval. Approve in the requesting messaging chat (buttons or `/approve`), or in the Control UI or OpenClaw apps for other requests. Returns the final outcome.",
+      "Setup/repair: Gateway restart, config, channels, plugins, published ClawHub Template review/install, agents, models/providers, API keys. Routine status/session/workspace: use available tools. " +
+      "Natural language starts a model turn. Deterministic recovery without helper inference: message 'config set <path> <value>', 'config unset <path>', 'config get <path>', 'config schema <path>', 'config validate'; same approval/write checks. " +
+      "Named custom/local endpoints; provider IDs user-defined; api selects protocol. " +
+      "Masked setup keeps keys out of model context; forward keys/tokens already in chat for storage without echo. " +
+      "connectMcpServer=<server>: shared MCP sign-in after setup in this call; owner direct chat only; human consent required. " +
+      "Report each part; unsupported/unperformed/pending is not done. Changes wait for the user to approve unless current Full Access or standing delegation permits. Approve in requesting messaging chat (buttons or /approve), else Control UI/OpenClaw apps. Returns outcome.",
     parameters: OpenClawDelegateSchema,
     outputSchema: OpenClawDelegateOutputSchema,
     execute: async (_toolCallId, args, signal) => {
