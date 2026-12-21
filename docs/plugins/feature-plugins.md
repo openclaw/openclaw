@@ -286,14 +286,31 @@ not the latest message, when fetching content through authorized methods. No
 message text or additional permissions are provided. Keep `resolve` cheap: it
 can run for every visible answer.
 
-For example, a bookmark plugin can save a reference to the selected answer,
-while a translation plugin can open its own view for that same answer. Use
-distinct, descriptive labels and honor the action abort signal.
+Register the action in your plugin's `activate(host)`. Here, `saveBookmark`
+is your plugin's storage function, not an SDK method:
 
-One visible action appears as an icon with its label as the tooltip. Two or
-more share one menu. Set `icon` to a host icon name such as `eye`; the host
-owns the buttons and menu. Streaming previews and entries without a persisted
-ID do not offer these actions.
+```typescript
+host.ui.registerAction({
+  id: "bookmark",
+  placement: "message",
+  label: "Bookmark",
+  icon: "star",
+  async run({ sessionKey, messageId, signal }) {
+    if (!sessionKey || !messageId || signal.aborted) return;
+    await saveBookmark({ sessionKey, messageId }, { signal });
+  },
+});
+```
+
+Choose a key from the Control UI's [built-in icon library](https://github.com/openclaw/openclaw/blob/main/ui/src/components/icon-data.ts)
+for your target OpenClaw version. Pass the exact name, such as `star` for Bookmark
+or `globe` for Translate. No import or SVG is needed. A missing or unknown name
+uses `plug`.
+
+With only Bookmark visible, the footer shows a star with the tooltip **Bookmark**.
+If a translation plugin also registers a visible action, one menu lists both
+labels and icons. With no visible actions the footer stays unchanged. Streaming
+previews and entries without a persisted ID do not offer these actions.
 
 `composer.propose(text, { title })` offers a draft without a working phase. In a
 replacement composer, `startTask` throws and `propose` rejects; fall back to
