@@ -93,13 +93,9 @@ describe("grouped chat rendering", () => {
       onRewind: vi.fn(),
     });
   it.each([
-    { tools: ["upload"], canSteer: true, label: "Waiting for the current step to finish" },
-    {
-      tools: [],
-      canSteer: false,
-      label: "Waiting for the current step to finish",
-      available: true,
-    },
+    { tools: [], canSteer: true, label: "Steering…" },
+    { tools: ["upload"], canSteer: true, label: "Steering…" },
+    { tools: [], canSteer: false, label: "Steering…", available: true },
     { tools: [], canSteer: true, label: "Queued", queued: true },
   ])(
     "labels each waiting steer in its footer slot (%j)",
@@ -207,6 +203,26 @@ describe("grouped chat rendering", () => {
     expect(harness.view.textContent).toContain("Notice details");
   });
 
+  it("keeps the ordinary footer while a send awaits acknowledgment", () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    renderGroupedMessage(
+      createUserMessage("Slow", {
+        timestamp: 1_000,
+        __openclaw: { id: "slow", kind: "pending-send", state: "sending" },
+      }),
+      "user",
+    );
+    vi.advanceTimersByTime(5_000);
+    flush();
+    expectAbsent(".chat-send-status");
+    expect(requireElement(".chat-group-timestamp", HTMLTimeElement).dateTime).toBe(
+      new Date(1_000).toISOString(),
+    );
+  });
+
   it("keeps a promptly acknowledged send quiet after the delay expires", () => {
     vi.useFakeTimers();
     onTestFinished(() => {
@@ -219,7 +235,8 @@ describe("grouped chat rendering", () => {
       }),
       "user",
     );
-    expectAbsent(".chat-send-status, .chat-group-timestamp");
+    expectAbsent(".chat-send-status");
+    expectPresent(".chat-group-timestamp");
     const bubble = element(".chat-bubble");
     renderGroupedMessage(createUserMessage("Fast", { timestamp: 1_000 }), "user");
     vi.advanceTimersByTime(500);
@@ -252,7 +269,6 @@ describe("grouped chat rendering", () => {
       retry: false,
       discard: true,
     },
-    { state: "sending", label: "Sending…", actionLabel: undefined, retry: false, discard: false },
     {
       state: "waiting-reconnect",
       label: "Waiting to send",
@@ -304,7 +320,7 @@ describe("grouped chat rendering", () => {
         },
       );
 
-      if (label === "Waiting to send" || label === "Sending…") {
+      if (label === "Waiting to send") {
         expectAbsent(".chat-send-status, .chat-group-timestamp");
         vi.advanceTimersByTime(350);
         flush();

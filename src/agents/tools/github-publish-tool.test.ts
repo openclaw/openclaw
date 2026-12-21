@@ -303,6 +303,13 @@ it.each([
   },
 );
 
+it("reports Gateway response deadlines to dynamic tool callers", () => {
+  const tool = createGitHubPublishTool({ sandbox: publicationSandbox() });
+  expect(tool.getExecutionTimeoutMs?.({})).toBe(600_000);
+  expect(tool.getExecutionTimeoutMs?.({ action: "prepare_pr" })).toBe(600_000);
+  expect(tool.getExecutionTimeoutMs?.({ action: "upload_evidence" })).toBe(180_000);
+});
+
 it("offers current-PR preparation and lists actions gated by the Gateway", () => {
   const tool = createGitHubPublishTool({ sandbox: publicationSandbox() });
   const check = (args: unknown, valid = true) =>

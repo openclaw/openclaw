@@ -72,6 +72,31 @@ it.each(["same", "paged", "tagged"])("verifies saves for %s history", async (pag
   }
 });
 
+it("limits source checks to the open scribe and checks every source again on return", async () => {
+  const granola = { installed: true, enabled: true, authorized: false };
+  const { calls, ui, render } = fixture({ granola });
+  const inspections = () =>
+    calls.flatMap(([method, params]) =>
+      method === "plugins.inspect" ? [String(params?.pluginId)] : [],
+    );
+
+  ui.s.scribe = "granola";
+  expect((await render()).textContent).toContain("its connection isn’t ready");
+  granola.authorized = true;
+  expect((await render()).textContent).toContain("Granola connected");
+  expect(inspections()).toEqual(["granola", "granola"]);
+  expect(calls.some(([method]) => method === "agents.files.list")).toBe(false);
+  expect(calls.some(([method, p]) => method === "sessions.list" && !p?.search)).toBe(false);
+
+  calls.length = 0;
+  ui.s.scribe = "memory";
+  await render();
+  expect(inspections()).toEqual([]);
+  ui.s.scribe = "";
+  await render();
+  expect(inspections().toSorted()).toEqual(["composio", "granola", "notion", "slack"]);
+});
+
 it("asks for the Granola plugin before the Granola scribe can start", async () => {
   const { render } = fixture({});
   const view = await render();

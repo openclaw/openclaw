@@ -26,7 +26,7 @@ import {
   collectPromotedMainChildRows,
   collectSidebarSessionChildKeys,
 } from "./app-sidebar-session-parent.ts";
-import { projectSessionTree } from "./app-sidebar-session-tree.ts";
+import { projectSessionTree, type SidebarSessionNodeCache } from "./app-sidebar-session-tree.ts";
 import {
   type SidebarSavedPinTime,
   SIDEBAR_SESSION_NO_ATTENTION,
@@ -52,6 +52,7 @@ type AgentSessionRowsHost = {
   readonly gatewayTimeForSavedPin: SidebarSavedPinTime;
   readonly sessionsStatusFilter: SidebarSessionStatusFilter;
   readonly sessionInvolvingMeFilterActive: boolean;
+  readonly sidebarSessionNodes?: SidebarSessionNodeCache;
 };
 
 export function sidebarSessionVisibilityOptions(
@@ -128,9 +129,13 @@ export function projectSidebarAgentSessionRows({
     rows,
     childRowsByParent: childSessionRowsByParent,
   });
-  const canonicalMainKeys = agentIds.map((agentId) => host.selectedAgentMainSessionKey(agentId));
+  const mainSessionKeys = new Set<string>();
+  for (const agentId of agentIds) {
+    const mainKey = host.selectedAgentMainSessionKey(agentId);
+    mainSessionKeys.add(normalizeDefaultMainSessionAliasForUi(mainKey));
+  }
   const isMainSession = (key: string) =>
-    canonicalMainKeys.some((mainKey) => areUiSessionKeysEquivalent(key, mainKey));
+    mainSessionKeys.has(normalizeDefaultMainSessionAliasForUi(key));
   const rootRows =
     !allAgents && selected === routeAgentId && selected === loadedAgentId
       ? navigationState.visibleSessionRows.flatMap((session) => {
@@ -149,7 +154,6 @@ export function projectSidebarAgentSessionRows({
       !isSessionHidden(session) &&
       !isMainSession(session.key),
   );
-  const mainSessionKeys = new Set(canonicalMainKeys);
   const scopedRootRows = rootRows.filter((row) => !isMainSession(row.key));
   const lineageRouteAgentId = normalizeAgentId(
     parseAgentSessionKey(navigationState.routeSessionKey)?.agentId ?? "",
@@ -267,6 +271,7 @@ export function projectSidebarAgentSessionRows({
     compareSessions,
     resolveAttention,
     toSidebarSession: navigationState.toSidebarSession,
+    nodes: host.sidebarSessionNodes,
   });
   if (
     selectedFallback &&

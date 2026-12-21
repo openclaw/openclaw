@@ -11162,6 +11162,8 @@ describe("package artifact reuse", () => {
       "OPENCLAW_LIVE_OWNER_ASSIGNMENT",
       "OPENCLAW_LIVE_RESEARCH_ACCEPTANCE",
       "OPENCLAW_LIVE_CODEX_HARNESS_AUTH",
+      "OPENCLAW_LIVE_KNOWLEDGE_SCRIBE_MODEL",
+      "OPENCLAW_LIVE_KNOWLEDGE_RESTART_MODEL",
       "OPENCLAW_LIVE_CODEX_HARNESS_MODEL",
     ];
     const result = spawnSync("bash", ["-c", ["node() { env; };", suite.command].join("\n")], {
@@ -11184,6 +11186,8 @@ describe("package artifact reuse", () => {
       OPENCLAW_LIVE_OWNER_ASSIGNMENT: "1",
       OPENCLAW_LIVE_RESEARCH_ACCEPTANCE: "1",
       OPENCLAW_LIVE_CODEX_HARNESS_AUTH: "api-key",
+      OPENCLAW_LIVE_KNOWLEDGE_SCRIBE_MODEL: "openai/gpt-5.6-luna",
+      OPENCLAW_LIVE_KNOWLEDGE_RESTART_MODEL: "openai/gpt-5.6-luna",
       OPENCLAW_LIVE_CODEX_HARNESS_MODEL: "openai/gpt-5.6-luna",
     });
     expect(suite.profiles).toBe("stable full");
@@ -11326,7 +11330,7 @@ describe("package artifact reuse", () => {
       "command: OPENCLAW_LIVE_CODEX_HARNESS=1 OPENCLAW_LIVE_CODEX_HARNESS_AUTH=api-key node .release-harness/scripts/test-live-shard.mjs native-live-src-gateway-backends",
       "suite_id: native-live-src-infra",
       "command: OPENCLAW_LIVE_APNS_REACHABILITY=1 OPENCLAW_LIVE_SESSION_EVENT_WAKE=1 node .release-harness/scripts/test-live-shard.mjs native-live-src-infra",
-      "command: OPENCLAW_LIVE_CODEX_NODE_EXEC_TIMEOUT=1 OPENCLAW_LIVE_CODEX_GOAL_RESUME=1 OPENCLAW_LIVE_OWNER_ASSIGNMENT=1 OPENCLAW_LIVE_RESEARCH_ACCEPTANCE=1 OPENCLAW_LIVE_CODEX_HARNESS_AUTH=api-key OPENCLAW_LIVE_CODEX_HARNESS_MODEL=openai/gpt-5.6-luna node .release-harness/scripts/test-live-shard.mjs native-live-test",
+      "command: OPENCLAW_LIVE_CODEX_NODE_EXEC_TIMEOUT=1 OPENCLAW_LIVE_CODEX_GOAL_RESUME=1 OPENCLAW_LIVE_OWNER_ASSIGNMENT=1 OPENCLAW_LIVE_RESEARCH_ACCEPTANCE=1 OPENCLAW_LIVE_CODEX_HARNESS_AUTH=api-key OPENCLAW_LIVE_KNOWLEDGE_SCRIBE_MODEL=openai/gpt-5.6-luna OPENCLAW_LIVE_KNOWLEDGE_RESTART_MODEL=openai/gpt-5.6-luna OPENCLAW_LIVE_CODEX_HARNESS_MODEL=openai/gpt-5.6-luna node .release-harness/scripts/test-live-shard.mjs native-live-test",
       "suite_id: native-live-src-gateway-profiles-anthropic-smoke",
       "suite_id: native-live-src-gateway-profiles-anthropic-opus",
       "suite_id: native-live-src-gateway-profiles-anthropic-sonnet-haiku",

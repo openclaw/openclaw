@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -260,6 +261,12 @@ internal fun VoiceHomeMode(
             fitsLabel(threadLabel, (maxWidth - 56.dp).roundToPx(), width / 2f, thread = true) && statusFits && recoveryFits
         }
       }
+
+    LaunchedEffect(voice.realtimePlaybackFailure, compactFits) {
+      if (!compactFits && voice.realtimePlaybackFailure != null) {
+        list.scrollToItem(0)
+      }
+    }
 
     fun revealVoiceControl(action: () -> Unit) {
       if (!compactFits) {

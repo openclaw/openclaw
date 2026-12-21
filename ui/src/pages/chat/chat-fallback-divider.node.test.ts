@@ -215,6 +215,25 @@ describe("model fallback transcript dividers", () => {
       usage: { contextUsage: { state: "available", promptTokens: tokens } },
     });
 
+    it("keeps a handoff before its prompt when a later fallback supplies the reason", () => {
+      const items = buildItems({
+        messages: [
+          userTurn(1000),
+          reply("b", 2000, { previousModel: "fixture/a", omitted: 12 }),
+          fallback(3000, "fixture/a", "fixture/b"),
+        ],
+      });
+      expect(items).toMatchObject([
+        {
+          kind: "notice",
+          label: "Context handoff fixture/a → fixture/b",
+          description: "Reason: empty response",
+        },
+        { kind: "group", role: "user" },
+        { kind: "group", role: "assistant" },
+      ]);
+    });
+
     it("marks a cold return of the same model once, without a model change", () => {
       const items = transitions([
         reply("a", 1000),

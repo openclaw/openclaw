@@ -21,6 +21,7 @@ import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { setCanonicalUserProfileRole } from "../state/user-profile-writes.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
+import { expectRpcFailure, expectRpcSuccess } from "./rpc-frame.test-support.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { dispatchGatewayRequestInProcessRaw } from "./server-in-process-dispatch.js";
 import { createOperatorClient } from "./server-plugin-in-process-dispatch.test-support.js";
@@ -64,9 +65,8 @@ test.each([false, true])(
       contents: ["Synthetic email summary"],
     });
     const history = () => directSessionReq("chat.history", { sessionKey: runKey });
-    expect(await history()).toMatchObject({
-      ok: true,
-      payload: { messages: [expect.objectContaining({ role: "assistant" })] },
+    expectRpcSuccess(await history(), {
+      messages: [expect.objectContaining({ role: "assistant" })],
     });
     const bind = vi
       .spyOn(inProcessGateway, "bindAgentToolGatewayRequest")
@@ -89,12 +89,10 @@ test.each([false, true])(
         }),
       ).toBe(deleteAfterRun ? "deleted" : "not-requested");
       await removeCronRunContinuationSessionIfIdle(runKey, undefined, undefined, storePath);
-      expect(
+      expectRpcSuccess(
         await directSessionReq("chat.history", { sessionKey: deleteAfterRun ? runKey : baseKey }),
-      ).toMatchObject({
-        ok: true,
-        payload: { messages: [expect.objectContaining({ content: "Synthetic email summary" })] },
-      });
+        { messages: [expect.objectContaining({ content: "Synthetic email summary" })] },
+      );
       if (deleteAfterRun) {
         expect(loadSessionEntry({ sessionKey: baseKey, storePath })).toBeUndefined();
         await removeCronRunContinuationSessionIfIdle(runKey, undefined, undefined, storePath);
@@ -267,16 +265,14 @@ test.each(["current", "revoked"] as const)(
             delivery: { mode: "none" },
           }),
         );
-        expect(
+        expectRpcFailure(
           await dispatchGatewayRequestInProcessRaw(
             "cron.remove",
             { id: nextJob.id },
             { client, context },
           ),
-        ).toMatchObject({
-          ok: false,
-          error: { code: "FORBIDDEN", message: expect.stringContaining("operator role changed") },
-        });
+          { code: "FORBIDDEN", message: expect.stringContaining("operator role changed") },
+        );
         expect(await cron.readJob(nextJob.id)).toEqual(nextJob);
       }
     } finally {

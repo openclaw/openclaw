@@ -346,23 +346,41 @@ it.each([undefined, "offline", "pending", "trial", "restoring"] as const)(
   },
 );
 
-it.each(["timestamps", "gitCommit"] as const)(
+it.each(["timestamps", "gitCommit", "npmSelector", "clawhubSelector"] as const)(
   "reloads a boot-maintained plugin only when its artifact changes (%s)",
   async (change) => {
     const state = await useState("openclaw-boot-plugin-identity-");
+    const source =
+      change === "npmSelector"
+        ? {
+            source: "npm" as const,
+            spec: "@example/plugin@1.0.0",
+            resolvedSpec: "@example/plugin@1.0.0",
+          }
+        : change === "clawhubSelector"
+          ? {
+              source: "clawhub" as const,
+              spec: "clawhub:@example/plugin@1.0.0",
+              clawhubPackage: "@example/plugin",
+            }
+          : {
+              source: "git" as const,
+              spec: "git+https://example.com/example.git",
+              gitCommit: "a".repeat(40),
+            };
     const previous = {
-      source: "git" as const,
-      spec: "git+https://example.com/example.git",
+      ...source,
       installPath: path.join(state, "plugins", "example"),
       version: "1.0.0",
-      gitCommit: "a".repeat(40),
       resolvedAt: "2026-11-27T00:00:00.000Z",
       installedAt: "2026-11-27T00:00:00.000Z",
       acceptedSurfaceAt: "2026-11-27T00:00:00.000Z",
     };
     const current = {
       ...previous,
-      gitCommit: change === "gitCommit" ? "b".repeat(40) : previous.gitCommit,
+      ...(change === "gitCommit" ? { gitCommit: "b".repeat(40) } : {}),
+      ...(change === "npmSelector" ? { spec: "@example/plugin" } : {}),
+      ...(change === "clawhubSelector" ? { spec: "clawhub:@example/plugin" } : {}),
       resolvedAt: "2026-11-29T00:00:00.000Z",
       installedAt: "2026-11-29T00:00:00.000Z",
       acceptedSurfaceAt: "2026-11-29T00:00:00.000Z",
@@ -1408,11 +1426,12 @@ it("collects obsolete paths after ready but keeps same-version selected and tria
 });
 
 it.each([
-  { service: "the release launcher", owed: false },
-  { service: "another installation", owed: true },
+  { service: "the release launcher", finished: false, owed: false },
+  { service: "the release launcher", finished: true, owed: false },
+  { service: "another installation", finished: false, owed: true },
 ])(
-  "a committed release update settles an earlier owed service definition only when $service serves it",
-  async ({ owed }) => {
+  "checks the owed service definition at readiness with $service (run already finished: $finished)",
+  async ({ finished, owed }) => {
     const state = await fs.realpath(await useState("openclaw-owed-service-"));
     vi.spyOn(os, "userInfo").mockReturnValue({ ...os.userInfo(), homedir: state });
     for (const key of [
@@ -1454,6 +1473,9 @@ it.each([
     const denied = "Scheduled Task definition upgrade failed: ERROR: Access is denied.";
     recordUpdateRunOwedStep(earlier.runId, "service-definition", denied);
     const run = await writes.createUpdateRunAsync({ trigger: "cli" });
+    if (finished) {
+      await writes.finishUpdateRunAsync(run.runId, { status: "succeeded" });
+    }
     await writeTrial({
       ...trialFor(run.runId, "committed"),
       outcome: { status: "succeeded", at: Date.now() },

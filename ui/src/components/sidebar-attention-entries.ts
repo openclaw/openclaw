@@ -40,7 +40,7 @@ export type SidebarAttentionItem = SidebarInboxEntryBase<"system"> & {
   action:
     | { kind: "navigate"; routeId: NavigationRouteId; search?: string }
     | { kind: "askCustodian"; alert: CustodianAlert }
-    | { kind: "gatewayHealth"; facts: string[]; canAsk: boolean; repair?: boolean }
+    | { kind: "gatewayHealth"; facts: string[]; canOpenChat: boolean; repair?: boolean }
     | { kind: "openClawIdRecovery"; label: string }
     | { kind: "openClawIdStandby" }
     | { kind: "openClawIdBrowserApproval"; remote: boolean; enrollment?: boolean; label: string };

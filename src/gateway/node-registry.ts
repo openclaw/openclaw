@@ -9,6 +9,7 @@ import type {
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { setActiveNodeContexts } from "../infra/active-node-context.js";
 import type { PairedDeviceNodeBinding } from "../infra/device-pairing-node-state.js";
+import { gatewaySubsystems } from "../infra/gateway-subsystems.js";
 import {
   isPrivateNodeInvokeCommand,
   NODE_MCP_TOOLS_CALL_COMMAND,
@@ -421,6 +422,9 @@ export class NodeRegistry {
     opts: NodeSessionRegistrationOptions,
     transport?: NodeEventTransport,
   ) {
+    if (!gatewaySubsystems.nodes) {
+      throw new Error("Paired nodes disabled by gateway operator");
+    }
     if (!opts.pairingIdentity) {
       throw new Error("node session registration requires pairing identity");
     }

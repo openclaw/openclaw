@@ -20,6 +20,7 @@ import {
 import { removeCompletionRegistrations } from "../cli/completion-runtime.js";
 import { resolveGatewayLockDir, resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveMacosInstallationPaths } from "../daemon/launchd-gateway-ownership.js";
 import { listDirectoryTreeStrict } from "../infra/directory-walk.js";
 import { formatErrorMessage, isMissingPathError } from "../infra/errors.js";
 import { movePathToTrash } from "../infra/fs-safe.js";
@@ -29,9 +30,13 @@ import {
   type GatewayLockHandle,
 } from "../infra/gateway-lock.js";
 import { resolveEffectiveHomeDir } from "../infra/home-dir.js";
+import { readPackageName } from "../infra/package-json.js";
+import { packageReleaseGlobalRoot } from "../infra/package-release-slot-path.js";
+import { isOpenClawOwnedPackagePrefix } from "../infra/package-release-slot.js";
 import {
   lstatIfExists,
   pathEntryExists as pathExists,
+  realpathOrResolve,
   resolveIdentityPathViaExistingAncestorSync,
 } from "../infra/path-existence.js";
 import { resolveSqliteDatabaseFilePaths } from "../infra/sqlite-files.js";
@@ -85,6 +90,7 @@ type RemovalOptions = {
 type StateRemovalOptions = {
   dryRun?: boolean;
   preservePaths?: readonly string[];
+  preserveInstallation?: "cli" | "service";
   preserveDefaultWorkspaces?: boolean;
   removeCompletionHooks?: boolean;
 };
@@ -734,13 +740,12 @@ function isDefaultWorkspaceName(name: string): boolean {
 }
 
 async function resolveStateCleanupWorkspaces(
-  targets: readonly string[],
   stateDir: string,
-  requestedStateDir: string,
-  preserveDefaultWorkspaces: boolean,
-  dryRun: boolean,
+  cleanup: StateCleanupPaths,
+  opts?: StateRemovalOptions,
 ) {
-  const configuredTargets = new Set(targets.map((target) => path.resolve(target)));
+  const requestedStateDir = path.resolve(cleanup.stateDir);
+  const configuredTargets = new Set(opts?.preservePaths?.map((target) => path.resolve(target)));
   const workspaceTargets = new Map<string, boolean>(
     [...configuredTargets].map((target) => [target, false]),
   );
@@ -748,7 +753,7 @@ async function resolveStateCleanupWorkspaces(
   let hasLegacyStateDirectory = false;
   // Default workspaces outlive config and roster cleanup. The reserved legacy
   // directory is not a workspace when it contains only attestation markers.
-  if (preserveDefaultWorkspaces) {
+  if (opts?.preserveDefaultWorkspaces) {
     const children = await fs.readdir(stateDir, { withFileTypes: true }).catch((error: unknown) => {
       if (isMissingPathError(error)) {
         return [];
@@ -791,8 +796,29 @@ async function resolveStateCleanupWorkspaces(
       }
     }
   }
-  const paths = [...workspaceTargets.keys()];
-  const present = dryRun ? paths : await existingPaths(paths);
+  const kept =
+    opts?.preserveInstallation && process.platform === "darwin"
+      ? await resolveMacosInstallationPaths(cleanup.env ?? process.env, opts.preserveInstallation)
+      : undefined;
+  const paths = new Set([...workspaceTargets.keys(), ...(kept?.preserveInstallations ?? [])]);
+  if (opts?.preserveInstallation === "cli") {
+    const launcher = path.join(stateDir, "bin", "openclaw");
+    const tools = path.join(stateDir, "tools");
+    const node = path.join(tools, "node");
+    const prefix = await realpathOrResolve(node);
+    if (
+      path.dirname(prefix) === tools &&
+      isOpenClawOwnedPackagePrefix(prefix, stateDir) &&
+      (await lstatIfExists(launcher))?.isFile() &&
+      (await readPackageName(path.join(packageReleaseGlobalRoot(prefix), "openclaw"))) ===
+        "openclaw"
+    ) {
+      paths.add(launcher);
+      paths.add(node);
+    }
+  }
+  const present = opts?.dryRun ? [...paths] : await existingPaths([...paths]);
+  present.push(...(await existingPaths(kept?.preserveEntries ?? [])));
   const dependencies = await collectCleanupPathDependencies(present);
   const inputSubtrees = (input: (typeof dependencies.inputs)[number]) => {
     const entry = input.entries.find((candidate) => candidate.requested === input.requested);
@@ -801,7 +827,9 @@ async function resolveStateCleanupWorkspaces(
       ...(input.resolution.kind === "resolved" ? [input.resolution.path] : []),
     ];
   };
-  const subtrees = dependencies.inputs.flatMap(inputSubtrees);
+  const subtrees = dependencies.inputs
+    .filter((input) => paths.has(input.requested))
+    .flatMap(inputSubtrees);
   // Configured defaults are also rediscoverable. Track the actual scan separately
   // from claim-cleanup ownership so a roster entry cannot hide that fact.
   const discoveredInputs = dependencies.inputs.filter((input) =>
@@ -846,6 +874,7 @@ async function resolveStateCleanupWorkspaces(
     workspaceTargets: [...workspaceTargets]
       .filter(([, stateDirOnly]) => !stateDirOnly || hasLegacyStateDirectory)
       .map(([workspacePath, stateDirOnly]) => ({ path: workspacePath, stateDirOnly })),
+    configuredTargets,
     subtrees: [...new Set(subtrees)],
     requiresConfigForRetry,
     entries: [
@@ -940,17 +969,10 @@ export async function removeStateAndLinkedPaths(
 ): Promise<boolean> {
   const requestedStateDir = path.resolve(cleanup.stateDir);
   const preserveDefaultWorkspaces = opts?.preserveDefaultWorkspaces === true;
-  const requestedPreservePaths = (opts?.preservePaths ?? []).map((target) => path.resolve(target));
   if (opts?.dryRun) {
     const stateDir = resolveIdentityPathViaExistingAncestorSync(requestedStateDir);
     const stateEntry = await captureCleanupPath(stateDir);
-    const workspaces = await resolveStateCleanupWorkspaces(
-      requestedPreservePaths,
-      stateDir,
-      requestedStateDir,
-      preserveDefaultWorkspaces,
-      true,
-    );
+    const workspaces = await resolveStateCleanupWorkspaces(stateDir, cleanup, opts);
     const preservePaths = workspaces.subtrees.filter((entry) =>
       isCleanupEntryInside(stateDir, entry),
     );
@@ -979,7 +1001,7 @@ export async function removeStateAndLinkedPaths(
     if (opts.removeCompletionHooks) {
       for (const profilePath of await removeCompletionRegistrations({
         stateDirs: [...new Set([requestedStateDir, stateDir])],
-        preservePaths: [...new Set([...preservePaths, ...requestedPreservePaths])],
+        preservePaths: [...new Set([...preservePaths, ...workspaces.configuredTargets])],
         dryRun: true,
         env: cleanup.env,
       })) {
@@ -1048,13 +1070,7 @@ export async function removeStateAndLinkedPaths(
       prepareOpenClawStateDatabaseRemoval(databasePath, lock.assertCurrent),
     );
     removalAdmission = admission;
-    const workspaces = await resolveStateCleanupWorkspaces(
-      requestedPreservePaths,
-      stateDir,
-      requestedStateDir,
-      preserveDefaultWorkspaces,
-      false,
-    );
+    const workspaces = await resolveStateCleanupWorkspaces(stateDir, cleanup, opts);
     const preservePaths = workspaces.subtrees.filter((entry) =>
       isCleanupEntryInside(stateDir, entry),
     );

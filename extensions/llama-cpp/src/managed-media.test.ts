@@ -4,10 +4,15 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const install = vi.hoisted(() => vi.fn());
+const offersDirectIo = vi.hoisted(() => vi.fn());
 
 vi.mock("./llama-server-install.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./llama-server-install.js")>()),
   ensureLlamaServerInstalled: install,
+}));
+vi.mock("./direct-io-default.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./direct-io-default.js")>()),
+  lookupDirectIoDefault: offersDirectIo,
 }));
 
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
@@ -225,6 +230,7 @@ it("refreshes a cached media model while preserving chat without inventing embed
     buildLlamaCppModel({ id: "custom-chat", name: "Chat", source: "/models/chat.gguf" }),
   ];
   localService.args.push("--models-max", "1");
+  offersDirectIo.mockReturnValue(true);
   await ensureManagedLlamaServerForChat(mediaRequest({ imageMaxTokens: 512, device: "CUDA1" }));
   const preset = await fs.readFile(presetPath, "utf8");
   expect(preset).toContain(chat);
@@ -232,8 +238,9 @@ it("refreshes a cached media model while preserving chat without inventing embed
   expect(preset).toContain(`mmproj = ${path.join(tempRoot, recipe.projector.fileName)}`);
   expect(preset).toContain("image-max-tokens = 512");
   expect(preset).toContain("mmproj-device = CUDA1");
-  expect(preset).toContain("split-mode = none");
+  expect(preset).toContain("split-mode = none\nload-mode = dio # OpenClaw default\n");
   expect(preset).not.toContain("embedding");
+  expect(offersDirectIo).toHaveBeenCalledWith(expect.objectContaining({ command }));
   expect(fetch).not.toHaveBeenCalled();
   expect(install).not.toHaveBeenCalled();
 });
