@@ -71,6 +71,10 @@ export function PluginInstallAction(props: PluginInstallActionProps): SolidJSX.E
     return props.onRetry ?? (intent.kind === "install" ? props.onInstall : undefined);
   };
   const rowRetry = () => props.onRetry && retry();
+  const showOnHover = () => {
+    hovering = true;
+    popover?.show();
+  };
   const buttonLabel = () => {
     if (retry()) {
       return t(rowRetry() ? "common.retry" : "pluginsPage.retryInstall");
@@ -114,12 +118,15 @@ export function PluginInstallAction(props: PluginInstallActionProps): SolidJSX.E
     >
       <span
         class="plugin-install-action"
-        onMouseEnter={() => {
-          if (rowRetry() && popover?.overlay.phase === "closing") {
-            return;
+        onPointerEnter={(event) => {
+          if (rowRetry() && event.pointerType !== "touch") {
+            showOnHover();
           }
-          hovering = true;
-          popover?.show();
+        }}
+        onMouseEnter={() => {
+          if (!rowRetry()) {
+            showOnHover();
+          }
         }}
         onMouseLeave={() => {
           hovering = false;
