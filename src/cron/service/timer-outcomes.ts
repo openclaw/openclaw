@@ -182,7 +182,9 @@ export function applyJobResult(
       deliveryState.status,
       deliveryState.deliverySuppressionReason,
     );
-  if (!previousAlertNotDelivered || completionStatus === "succeeded") {
+  const pendingAlertAcrossSkip =
+    result.status === "skipped" && job.state.lastFailureNotificationDeliveryStatus === "unknown";
+  if ((!previousAlertNotDelivered && !pendingAlertAcrossSkip) || completionStatus === "succeeded") {
     job.state.lastFailureNotificationDelivered = undefined;
     job.state.lastFailureNotificationDeliveryStatus = "not-requested";
     job.state.lastFailureNotificationDeliveryError = undefined;

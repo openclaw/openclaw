@@ -739,6 +739,62 @@ describe("cron failure alert outcome write-back", () => {
     },
   );
 
+  it.each(["not-delivered", "delivered", "unknown"] as const)(
+    "settles a %s alert that returns after a quiet-hours skip",
+    async (status) => {
+      const { storePath } = fixtures.makeStorePath();
+      const job = createAlertJob({ id: crypto.randomUUID(), dueAt });
+      delete job.state.runningAtMs;
+      job.agentId = "main";
+      job.delivery = { mode: "none" };
+      job.failureAlert = { mode: "webhook", to: "https://example.test/alert", after: 1 };
+      job.activeHours = { start: "15:01", end: "15:00", timezone: "UTC" };
+      await saveCronStore(storePath, { version: 1, jobs: [job] });
+      let now = dueAt - 2_500;
+      const gate = createDeferred();
+      const send = vi.fn<SendCronFailureAlert>(async ({ onDeliverySettled }) => {
+        await gate.promise;
+        await onDeliverySettled({
+          status,
+          delivered: status === "unknown" ? undefined : status === "delivered",
+        });
+      });
+      const state = createAlertState({ storePath, nowMs: () => now, sendCronFailureAlert: send });
+      state.deps.runIsolatedAgentJob = async () => ({ status: "error", error: "report failed" });
+      const run = () => forceCronRun(state, job.id, "force");
+      try {
+        await run();
+        expect(send).toHaveBeenCalledOnce();
+        now = dueAt + 500;
+        await run();
+        expect((await loadCronStore(storePath)).jobs[0]?.state.lastRunStatus).toBe("skipped");
+        gate.resolve();
+        await send.mock.results[0]?.value;
+        expect(
+          (await loadCronStore(storePath)).jobs[0]?.state.lastFailureNotificationDeliveryStatus,
+        ).toBe(status);
+        now = dueAt + 61_000;
+        await run();
+        await Promise.all(send.mock.results.map(({ value }) => value));
+        expect(send).toHaveBeenCalledTimes(status === "not-delivered" ? 2 : 1);
+        expect(state.deps.enqueueSessionEvent).toHaveBeenCalledTimes(
+          status === "not-delivered" ? 1 : 0,
+        );
+        const history = readCronRunHistoryPageForTests({
+          storeKey: state.deps.storeKey,
+          jobId: job.id,
+        });
+        expect(history.entries.map((entry) => entry.status)).toEqual(["error", "skipped", "error"]);
+        expect(history.entries[1]?.failureNotificationDelivery).toBeUndefined();
+      } finally {
+        gate.resolve();
+        await Promise.allSettled(send.mock.results.map(({ value }) => value));
+        stopCronService(state);
+        await state.schedulerDrain;
+      }
+    },
+  );
+
   it("redacts transport errors and persists them without host SQL", async () => {
     const err = new Error(
       `webhook rejected: token=abcdefghijklmnopqrstuvwxyz123456 ${"x".repeat(2_000)}`,
