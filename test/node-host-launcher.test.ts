@@ -349,6 +349,23 @@ fs.renameSync = (source, destination) => {
 }
 
 describe("managed node launcher", () => {
+  it.each([
+    ["2026.9.2", true],
+    ["2026.9.1", true],
+    ["2026.8.31", false],
+  ] as const)("starts the expected copy with managed release %s", async (version, managed) => {
+    const report = "report({version, managed: Boolean(getManagedNodeHostStatePath())});";
+    const f = await fixture(report);
+    const selected = await f.release(report, version);
+    await f.select(selected.prefix);
+    const before = await fs.lstat(f.current);
+    const result = await completed(f.run());
+    expect(jsonLines(result.stdout)).toEqual([
+      { version: managed ? version : "2026.9.1", managed },
+    ]);
+    await expectSelection(f.current, selected.prefix, before.mtimeMs);
+  });
+
   it("acknowledges large bootstrap data using the supported transport", async () => {
     const payloadSize = process.platform === "win32" ? 8000 : 80000;
     const f = await fixture(`

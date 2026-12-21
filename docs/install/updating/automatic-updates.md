@@ -97,6 +97,13 @@ from a CLI connected to its Gateway and inspect `nodes[].version`.
 `openclaw --version` reports that CLI's installed version, which can differ
 after a node update.
 
+On a node-only package install, `openclaw update --dry-run --tag <version>`
+shows the predicted next node start in the notes (also in `--json`). Under
+the current launcher rules, a selected managed release wins when it is as new
+as or newer than the requested package. The tag does not override that selection.
+The preview reports `unknown` if it cannot verify the service launch context.
+It does not check which version is running or change the selection.
+
 Installed node services must launch through `openclaw.mjs` (or `dist/entry.js`),
 which starts the update supervisor. If an older service points directly at
 `dist/index.js`, run `openclaw doctor --fix` on that node machine to repair its

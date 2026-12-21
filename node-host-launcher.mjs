@@ -112,7 +112,7 @@ class LauncherMessageChannel extends EventEmitter {
   }
 }
 
-function parseInvocation(args, env) {
+export function parseInvocation(args, env) {
   const words = [];
   const rootArgs = [];
   for (let index = 0; index < args.length; index += 1) {
@@ -221,6 +221,14 @@ function resolveCurrentRuntime(runtimeDirectory) {
         throw error;
       }
     }
+  }
+  return undefined;
+}
+
+export function selectManagedNodeRuntime(runtimeDirectory, packageVersion, compareVersions) {
+  const managed = resolveCurrentRuntime(runtimeDirectory);
+  if (managed && (compareVersions(managed.manifest.version, packageVersion) ?? -1) >= 0) {
+    return managed;
   }
   return undefined;
 }
@@ -500,11 +508,9 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
     }
   };
   try {
-    const managed = resolveCurrentRuntime(runtimeDirectory);
-    // A normal operator update must be able to advance beyond a private runtime.
-    if (managed && compareVersions(managed.manifest.version, active.manifest.version) >= 0) {
-      active = managed;
-    }
+    active =
+      selectManagedNodeRuntime(runtimeDirectory, active.manifest.version, compareVersions) ??
+      active;
   } catch (error) {
     if (error.code !== "ENOENT") {
       process.stderr.write(

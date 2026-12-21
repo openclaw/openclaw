@@ -123,24 +123,28 @@ export async function updateInstallationMismatch(
 export async function isNodeOnlyUpdateInstallation(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<boolean> {
-  const gateway = resolveGatewayService();
-  if (
-    (await gateway.hasInstalledDefinition?.({ env }).catch(ignoreNonCleanupCommandError)) !== false
-  ) {
-    return false;
-  }
-  if (
-    (await resolveNodeService()
-      .hasInstalledDefinition?.({ env })
-      .catch(ignoreNonCleanupCommandError)) !== true
-  ) {
-    return false;
-  }
+  const installed = (service: ReturnType<typeof resolveGatewayService>) =>
+    service.hasInstalledDefinition?.({ env }).catch(ignoreNonCleanupCommandError);
   return (
+    (await installed(resolveGatewayService())) === false &&
+    (await installed(resolveNodeService())) === true &&
     (await readActiveGatewayLockIdentity({ env, requireInspection: true, timeoutMs: 10_000 })
       .then((owner) => !owner)
       .catch(ignoreNonCleanupCommandError)) === true
   );
+}
+
+export async function previewNodeRuntime(root: string, env: NodeJS.ProcessEnv, version: string) {
+  const { readNodeServiceRuntime } = await import("../node-host/service-runtime.js");
+  const runtime = await readNodeServiceRuntime(root, env, version).catch(
+    ignoreNonCleanupCommandError,
+  );
+  if (!runtime) {
+    return "Next node start: unknown (could not verify the node service or its runtime).";
+  }
+  return runtime.managed
+    ? `Next node start: ${runtime.version} (managed). An equal or newer managed release takes precedence; --tag changes only the package.`
+    : `Next node start: ${runtime.version} (package).`;
 }
 
 export async function readNodeOnlyPendingTrial(

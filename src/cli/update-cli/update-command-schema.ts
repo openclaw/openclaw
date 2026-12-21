@@ -47,7 +47,9 @@ import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.pa
 import {
   gitPinDowngradeRisk,
   isNodeOnlyUpdateInstallation,
+  previewNodeRuntime,
   readGitPinInstallation,
+  readNodeOnlyPendingTrial,
 } from "../../update/installation-identity.js";
 import { checkGatewayReleasePin } from "../../update/preflight.js";
 import { assertNoLiveSlotSibling } from "../../update/serving-release.js";
@@ -179,17 +181,29 @@ export async function previewUpdateCommand(params: {
     const currentRelease = target.previewFrontend && target.packageAlreadyCurrent;
     // The first update of a package install also prepares a managed release (tryRunReleaseUpdateCommand).
     // Root may instead replace the package of a system unit (tryRunSystemServicePackageUpdate).
-    const releaseConversion =
+    const canConvert =
       !owned &&
       (prepared.installKind === "package" || target.updateInstallKind === "package") &&
       !target.packageAlreadyCurrent &&
       !isMainPackageTarget(normalizeTag(opts.tag)) &&
-      !(await findSystemServicePackageUnit(env, target.root)) &&
-      !(await isNodeOnlyUpdateInstallation(env));
-    const firstRelease =
-      releaseConversion &&
-      prepared.installKind === "package" &&
-      target.updateInstallKind === "package";
+      !(await findSystemServicePackageUnit(env, target.root));
+    const packageUpdate =
+      prepared.installKind === "package" && target.updateInstallKind === "package";
+    const exactTarget =
+      packageUpdate &&
+      !params.malformedConfig &&
+      !target.previewFrontend &&
+      target.explicitTag === target.targetVersion
+        ? target.targetVersion
+        : null;
+    const nodeOnly = owned
+      ? exactTarget && (await readNodeOnlyPendingTrial(target.root, env))
+      : (canConvert || exactTarget) && (await isNodeOnlyUpdateInstallation(env));
+    if (nodeOnly && exactTarget) {
+      preflight.preflightNotes.push(await previewNodeRuntime(target.root, env, exactTarget));
+    }
+    const releaseConversion = canConvert && !nodeOnly;
+    const firstRelease = releaseConversion && packageUpdate;
     const verdict = preflight.service?.serviceUpdateVerdict;
     if (
       releaseConversion &&
