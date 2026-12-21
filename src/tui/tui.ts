@@ -1737,6 +1737,14 @@ async function runTuiUnlocked(
         return;
       }
       const recipient = focused ?? (!tui.hasOverlay() ? editor : null);
+      if (
+        target &&
+        ((focused === null && recipient !== target.editor) ||
+          (recipient === target.editor &&
+            getEditorClearGeneration(target.editor) !== target.clearGeneration))
+      ) {
+        return;
+      }
       if (recipient?.handleInput) {
         recipient.handleInput(`\u001b[200~${safeText}\u001b[201~`);
         tui.requestRender();
@@ -2060,7 +2068,19 @@ async function runTuiUnlocked(
       submitHandler(value, snapshot);
       return;
     }
-    void pendingIngestion.promise.finally(() => {
+    const waitForDraftIngestions = async () => {
+      let current: typeof pendingIngestion | undefined = pendingIngestion;
+      while (current && current.clearGeneration === clearGeneration) {
+        await current.promise.catch(() => undefined);
+        if (exitRequested || getEditorClearGeneration(targetEditor) !== clearGeneration) {
+          return;
+        }
+        const next = pendingDraftIngestionsByEditor.get(targetEditor);
+        if (!next || next === current || next.clearGeneration !== clearGeneration) {
+          break;
+        }
+        current = next;
+      }
       if (exitRequested || getEditorClearGeneration(targetEditor) !== clearGeneration) {
         return;
       }
@@ -2072,7 +2092,8 @@ async function runTuiUnlocked(
         return;
       }
       submitHandler(value, snapshot);
-    });
+    };
+    void waitForDraftIngestions();
   };
   const submitBurst = createSubmitBurstCoalescer({
     submit: submitAfterPendingIngestions,

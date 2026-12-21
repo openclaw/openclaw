@@ -428,3 +428,92 @@ it("waits for an in-flight Ctrl+V clipboard image read before submitting Enter",
     content: TINY_PNG.toString("base64"),
   });
 }, 30_000);
+
+it("drops canceled OSC 5522 text pastes before they trigger image-path ingestion", async (context) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "openclaw-tui-pty-osc-cancel-"));
+  context.onTestFinished(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+  const pngPath = path.join(dir, "capture.png");
+  await writeFile(pngPath, TINY_PNG);
+
+  const fixture = await imageFixture(context);
+  const pw = b64("cancel-text-pw");
+
+  await fixture.write(`\u001b]5522;type=read:status=OK:pw=${pw}\u001b\\`);
+  await fixture.write(
+    `\u001b]5522;type=read:status=DATA:mime=${b64(".")}:pw=${pw};${b64("text/plain")}\u001b\\`,
+  );
+  await fixture.write(`\u001b]5522;type=read:status=DONE:pw=${pw}\u001b\\`);
+
+  await waitFor({
+    timeoutMs: 10_000,
+    read: () =>
+      fixture.run.output().includes(`\u001b]5522;type=read:id=oc-1:pw=${pw}`) ? true : null,
+    onTimeout: () => new Error("timed out waiting for OSC 5522 cancelable text read request"),
+  });
+
+  await fixture.write("\u001b");
+  await fixture.row((row) => row.includes("canceled pending image attachment"));
+
+  await fixture.write(`\u001b]5522;type=read:status=OK:id=oc-1\u001b\\`);
+  await fixture.write(
+    `\u001b]5522;type=read:status=DATA:id=oc-1:mime=${b64("text/plain")};${b64(pngPath)}\u001b\\`,
+  );
+  await fixture.write(`\u001b]5522;type=read:status=DONE:id=oc-1\u001b\\`);
+
+  await fixture.write("fresh draft\r");
+  const entry = await fixture.waitForLogEntry((item) => item.method === "sendChat", context.signal);
+  const payload = entry.payload as { message?: unknown; attachments?: unknown };
+  expect(payload.message).toBe("fresh draft");
+  expect(payload.attachments).toBeUndefined();
+}, 30_000);
+
+it("waits for file ingestion derived from an OSC 5522 text paste before submitting Enter", async (context) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "openclaw-tui-pty-osc-path-"));
+  context.onTestFinished(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+  const pngPath = path.join(dir, "capture.png");
+  await writeFile(pngPath, TINY_PNG);
+
+  const fixture = await imageFixture(context);
+  const pw = b64("path-text-pw");
+
+  await fixture.write("Describe this");
+  await fixture.row((row) => row.includes("Describe this"));
+
+  await fixture.write(`\u001b]5522;type=read:status=OK:pw=${pw}\u001b\\`);
+  await fixture.write(
+    `\u001b]5522;type=read:status=DATA:mime=${b64(".")}:pw=${pw};${b64("text/plain")}\u001b\\`,
+  );
+  await fixture.write(`\u001b]5522;type=read:status=DONE:pw=${pw}\u001b\\`);
+
+  await waitFor({
+    timeoutMs: 10_000,
+    read: () =>
+      fixture.run.output().includes(`\u001b]5522;type=read:id=oc-1:pw=${pw}`) ? true : null,
+    onTimeout: () => new Error("timed out waiting for OSC 5522 path text read request"),
+  });
+
+  await fixture.write("\r");
+
+  await fixture.write(`\u001b]5522;type=read:status=OK:id=oc-1\u001b\\`);
+  await fixture.write(
+    `\u001b]5522;type=read:status=DATA:id=oc-1:mime=${b64("text/plain")};${b64(pngPath)}\u001b\\`,
+  );
+  await fixture.write(`\u001b]5522;type=read:status=DONE:id=oc-1\u001b\\`);
+
+  const entry = await fixture.waitForLogEntry((item) => item.method === "sendChat", context.signal);
+  const payload = entry.payload as {
+    message?: unknown;
+    attachments?: Array<{ fileName?: unknown; origin?: unknown; content?: unknown }>;
+  };
+  expect(payload.message).toBe("Describe this");
+  expect(payload.attachments).toHaveLength(1);
+  expect(payload.attachments?.[0]).toMatchObject({
+    fileName: "capture.png",
+    origin: "file",
+    content: TINY_PNG.toString("base64"),
+  });
+}, 30_000);
