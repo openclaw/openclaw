@@ -370,6 +370,21 @@ extension OpenClawChatView {
                 ChatReplyPill(viewModel: self.viewModel).chatColumn(column)
                 ChatMentionPickerList(viewModel: self.viewModel).chatColumn(column)
                 #endif
+                #if os(iOS)
+                if self.composerIsReplaced || self.viewModel.usesSuggestionComposer,
+                   self.talkControl?.isEnabled == true, let showCall = self.talkControl?.showCall
+                {
+                    Button(action: showCall) {
+                        Label("Return to call", systemImage: "phone.fill")
+                            .font(OpenClawChatTypography.body)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("chat-show-talk")
+                    .chatColumn(column)
+                }
+                #endif
                 let inset = OpenClawChatComposer.surfaceInset(style: self.style, chrome: self.composerChrome)
                 if self.composerIsReplaced {
                     // Nothing to write into: the status strip above stands in the composer's place.
