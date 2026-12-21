@@ -61,6 +61,10 @@ const ANTHROPIC_HAIKU_55_MODEL_PROFILE = JSON.parse(
   '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"anthropic-haiku-5-5","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/a574cb6e8212e438c2c5fec811b51ec8f57e8b10/packages/llm-core/src/model-contracts/anthropic.ts#L56-L71","revision":"a574cb6e8212e438c2c5fec811b51ec8f57e8b10"}]},"extends":"openclaw/base","appliesTo":{"providers":["anthropic"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"medium"}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
 
+const ANTHROPIC_OPUS_SONNET_56_MODEL_PROFILE = JSON.parse(
+  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"anthropic-opus-sonnet-5-6","sources":[{"uri":"https://platform.claude.com/docs/en/build-with-claude/effort","revision":"2026-12-21"}]},"extends":"openclaw/base","appliesTo":{"providers":["anthropic"],"classes":["openclaw:anthropic-opus-sonnet-5-6"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"medium"}}}}}}}',
+) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
+
 const ANTHROPIC_OPUS_SONNET_5_MODEL_PROFILE = JSON.parse(
   '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"anthropic-opus-sonnet-5","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/b63b1e1ee193ce89448550b133dd2cfe26cba503/packages/llm-core/src/model-contracts/anthropic.ts#L26-L40","revision":"b63b1e1ee193ce89448550b133dd2cfe26cba503"}]},"extends":"openclaw/base","appliesTo":{"providers":["anthropic"],"classes":["openclaw:anthropic-opus-sonnet-5"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"high"}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
@@ -312,6 +316,7 @@ export const PLUGIN_MODEL_PROFILE_BINDINGS = [
   [AMAZON_BEDROCK_ERGO_MODEL_PROFILE, { classId: "openclaw:amazon-bedrock-ergo" }],
   [AMAZON_BEDROCK_CLAUDE_MODEL_PROFILE, { classId: "openclaw:amazon-bedrock-claude-cache" }],
   [ANTHROPIC_HAIKU_55_MODEL_PROFILE, { classId: "openclaw:anthropic-haiku-5-5" }],
+  [ANTHROPIC_OPUS_SONNET_56_MODEL_PROFILE, { classId: "openclaw:anthropic-opus-sonnet-5-6" }],
   [ANTHROPIC_OPUS_SONNET_5_MODEL_PROFILE, { classId: "openclaw:anthropic-opus-sonnet-5" }],
   [ANTHROPIC_FABLE_5_MODEL_PROFILE, { classId: "openclaw:anthropic-fable-5" }],
   [ANTHROPIC_MYTHOS_5_MODEL_PROFILE, { classId: "openclaw:anthropic-mythos-5" }],

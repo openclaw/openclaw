@@ -306,6 +306,8 @@ describe("createAnthropicVertexStreamFn", () => {
     { id: "claude-mythos-5", effort: "high" },
     { id: "claude-opus-5", effort: "high" },
     { id: "claude-opus-5-5", effort: "medium" },
+    { id: "claude-opus-5-6", effort: "medium" },
+    { id: "claude-sonnet-5-6", effort: "medium" },
     {
       id: "production-opus",
       params: { canonicalModelId: "claude-opus-5.5" },

@@ -300,6 +300,11 @@ const profileSources = /** @type {const} */ ([
     { selector: { classId: "openclaw:anthropic-haiku-5-5" } },
   ],
   [
+    "ANTHROPIC_OPUS_SONNET_56",
+    "extensions/anthropic/model-profiles/opus-sonnet-5-6.yml",
+    { selector: { classId: "openclaw:anthropic-opus-sonnet-5-6" } },
+  ],
+  [
     "ANTHROPIC_OPUS_SONNET_5",
     "extensions/anthropic/model-profiles/opus-sonnet-5.yml",
     { selector: { classId: "openclaw:anthropic-opus-sonnet-5" } },
