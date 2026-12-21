@@ -269,6 +269,43 @@ suite.define(() => {
     await checkStartup({ system: "light", mode: "system", saved: true, width: 1280, custom: true });
   });
 
+  it("follows system appearance while a saved catalog theme is offline", async () => {
+    await suite.withPage({ colorScheme: "dark" }, async ({ page }) => {
+      const theme = "user/indigo";
+      const gatewayUrl = controlUiBundledGatewayUrl(suite.server.baseUrl);
+      const prefs = { theme, themeMode: "system" };
+      const gateway = await installMockGateway(page, {
+        awaitInitialRoster: false,
+        deferredMethods: ["themes.list"],
+        methodResponses: { "config.get": configResponse({ ui: { prefs } }, "indigo") },
+      });
+      await page.addInitScript(
+        ({ gatewayUrl, prefs }) => {
+          const key = `openclaw.control.settings.v1:${gatewayUrl}`;
+          localStorage.setItem(key, JSON.stringify({ gatewayUrl, ...prefs }));
+          localStorage.setItem(
+            key + ":palette",
+            JSON.stringify({
+              theme: prefs.theme,
+              dark: { bg: "#261247", text: "white" },
+              light: { bg: "#d3bef0", text: "black" },
+            }),
+          );
+        },
+        { gatewayUrl, prefs },
+      );
+      await page.goto(suite.server.baseUrl + "settings/appearance");
+      await gateway.waitForRequest("themes.list");
+      await gateway.setOnline(false);
+      const background = () =>
+        page.locator("html").evaluate((root) => getComputedStyle(root).backgroundColor);
+      expect(await background()).toBe("rgb(38, 18, 71)");
+      await page.emulateMedia({ colorScheme: "light" });
+      await twoFrames(page);
+      expect(await background()).toBe("rgb(211, 190, 240)");
+    });
+  });
+
   it("recovers the saved theme after an initial preference read failure without reconnecting", async () => {
     await suite.withPage(
       { colorScheme: "light", viewport: { width: 1280, height: 900 } },

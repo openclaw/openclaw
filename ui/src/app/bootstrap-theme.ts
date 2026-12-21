@@ -2,6 +2,7 @@ import {
   builtinThemeBrandingOverrides,
   resolveThemeBranding,
 } from "../../../packages/gateway-protocol/src/theme-builtin-branding.ts";
+import { normalizeThemeMode } from "../../../packages/gateway-protocol/src/theme-ids.ts";
 import { createChangeListeners } from "../../../src/shared/listeners.js";
 import { formatUiError } from "../lib/format-error.ts";
 import { listen } from "../lib/reactive/listener.ts";
@@ -40,18 +41,14 @@ function applyThemePresentation(
 ): "light" | "dark" {
   const root = globalThis.document?.documentElement;
   const dynamic = settings.theme.includes("/");
-  const pending =
-    dynamic &&
-    catalogTheme === undefined &&
-    root?.dataset.themeId === settings.theme &&
-    document.getElementById("openclaw-custom-theme")?.dataset.bootScope ===
-      settingsKeyForGateway(settings.gatewayUrl);
+  const boot =
+    dynamic && catalogTheme === undefined && root?.dataset.themeId === settings.theme
+      ? document.getElementById("openclaw-custom-theme")?.dataset
+      : undefined;
+  const pending = boot && boot.bootScope === settingsKeyForGateway(settings.gatewayUrl);
   const effectiveTheme = dynamic && !catalogTheme && !pending ? "claw" : settings.theme;
-  const mode = pending
-    ? root.dataset.themeMode === "dark"
-      ? "dark"
-      : "light"
-    : (catalogTheme?.mode ?? settings.themeMode);
+  const mode =
+    (pending ? normalizeThemeMode(boot.fixedMode) : catalogTheme?.mode) ?? settings.themeMode;
   const resolvedTheme = resolveTheme(effectiveTheme, mode);
   const resolvedMode = resolvedTheme.endsWith("light") ? "light" : "dark";
   if (!root) {

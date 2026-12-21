@@ -30,19 +30,26 @@ export const CONTROL_UI_THEME_BOOT = `(() => {
     if (mode !== "light" && mode !== "dark") {
       mode = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
     }
-    const colors = palette?.[mode];
-    if (!colors || !CSS.supports("color", colors.bg) || !CSS.supports("color", colors.text)) return;
+    if (!palette) return;
     const style = document.createElement("style");
     style.id = "openclaw-custom-theme";
     style.dataset.bootScope = key;
+    if (palette.fixedMode) style.dataset.fixedMode = mode;
     document.head.append(style);
     const sheet = style.sheet;
-    const rule = sheet.cssRules[sheet.insertRule(":root:root{}")];
-    for (const token of ${JSON.stringify(CONTROL_UI_BOOT_COLORS)}) {
-      const value = colors[token];
-      if (value && CSS.supports("color", value)) rule.style.setProperty("--" + token, value);
+    for (const name of palette.fixedMode ? [mode] : ["dark", "light"]) {
+      const colors = palette[name];
+      if (!colors || !CSS.supports("color", colors.bg) || !CSS.supports("color", colors.text)) {
+        style.remove();
+        return;
+      }
+      const rule = sheet.cssRules[sheet.insertRule(":root[data-theme-mode=" + name + "]{}")];
+      for (const token of ${JSON.stringify(CONTROL_UI_BOOT_COLORS)}) {
+        const value = colors[token];
+        if (value && CSS.supports("color", value)) rule.style.setProperty("--" + token, value);
+      }
+      rule.style.colorScheme = name;
     }
-    rule.style.colorScheme = mode;
     root.dataset.themeId = saved.theme;
     root.dataset.theme = mode === "light" ? "custom-light" : "custom";
     root.dataset.themeMode = root.dataset.themeResolved = mode;
