@@ -144,45 +144,53 @@ describe("pixverse video generation provider", () => {
     expect(poll).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])("uploads image input (remote: %s) before submission", async (remote) => {
-    upload.mockResolvedValue(releasedResponse(successfulResponse({ img_id: 456 })));
-    mockTask();
-    const inputImages = remote
-      ? [{ url: "https://example.com/input.png" }]
-      : [{ buffer: Buffer.from("png-bytes"), mimeType: "image/png" }];
-    await generateVideo(
-      remote
-        ? { inputImages }
-        : {
-            model: "c1",
-            prompt: "animate the product",
-            inputImages,
-            durationSeconds: 99,
-            providerOptions: { motionMode: "fast", templateId: 302325299692608 },
-          },
-    );
-    expect(upload).toHaveBeenCalledOnce();
-    const uploaded = request<FormData>(upload);
-    expect(uploaded.url).toBe(`${baseUrl}/image/upload`);
-    expect(uploaded.headers?.get("Content-Type")).toBeNull();
-    if (remote) {
-      expect(uploaded.body?.get("image_url")).toBe("https://example.com/input.png");
-      expect(request().body?.img_id).toBe(456);
-    } else {
-      expect(uploaded.body?.get("image")).toBeInstanceOf(File);
-      expect(post).toHaveBeenCalledOnce();
-      expect(request().url).toBe(`${baseUrl}/video/img/generate`);
-      expect(request().body).toEqual({
-        duration: 15,
-        model: "c1",
-        prompt: "animate the product",
-        quality: "540p",
-        img_id: 456,
-        motion_mode: "fast",
-        template_id: 302325299692608,
-      });
-    }
-  });
+  it.each([
+    { remote: true, model: "v6", audio: undefined },
+    { remote: false, model: "c1", audio: undefined },
+    { remote: false, model: "v6", audio: true },
+  ])(
+    "uploads image input (remote: $remote, model: $model, audio: $audio) before submission",
+    async ({ remote, model, audio }) => {
+      upload.mockResolvedValue(releasedResponse(successfulResponse({ img_id: 456 })));
+      mockTask();
+      const inputImages = remote
+        ? [{ url: "https://example.com/input.png" }]
+        : [{ buffer: Buffer.from("png-bytes"), mimeType: "image/png" }];
+      await generateVideo(
+        remote
+          ? { inputImages }
+          : {
+              model: `pixverse/${model}`,
+              audio,
+              prompt: "animate the product",
+              inputImages,
+              durationSeconds: 99,
+              providerOptions: { motionMode: "fast", templateId: 302325299692608 },
+            },
+      );
+      expect(upload).toHaveBeenCalledOnce();
+      const uploaded = request<FormData>(upload);
+      expect(uploaded.url).toBe(`${baseUrl}/image/upload`);
+      expect(uploaded.headers?.get("Content-Type")).toBeNull();
+      if (remote) {
+        expect(uploaded.body?.get("image_url")).toBe("https://example.com/input.png");
+        expect(request().body?.img_id).toBe(456);
+      } else {
+        expect(uploaded.body?.get("image")).toBeInstanceOf(File);
+        expect(post).toHaveBeenCalledOnce();
+        expect(request().url).toBe(`${baseUrl}/video/img/generate`);
+        expect(request().body).toEqual({
+          duration: 15,
+          model,
+          prompt: "animate the product",
+          quality: "540p",
+          img_id: 456,
+          motion_mode: "fast",
+          template_id: 302325299692608,
+        });
+      }
+    },
+  );
 
   it.each([
     [6, "PixVerse video generation was deleted before completion"],
