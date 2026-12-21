@@ -103,6 +103,19 @@ export async function browse(
   renderBrowse(ui, n, target, result);
   return "complete";
 }
+export function pageCount(s: Page["s"]) {
+  return s.vocabulary?.definitions.reduce((sum, d) => sum + d.recordCount, 0);
+}
+
+export function renderBrowseTab({ browseTab }: Page, count?: number) {
+  browseTab.replaceChildren(document.createTextNode(t("knowledge.page.tabs.browse")));
+  if (count !== undefined) {
+    const badge = el("span", count.toLocaleString(), "knowledge-tab-count");
+    badge.setAttribute("aria-hidden", "true");
+    browseTab.append(badge);
+  }
+}
+
 export function renderBrowse(
   ui: Page,
   n: number,
@@ -136,14 +149,15 @@ export function renderBrowse(
     }
     facets.append(control);
   };
+  const total =
+    (s.kind === "page" ? pageCount(s) : undefined) ?? (s.type ? undefined : result?.total);
+  if (result) {
+    renderBrowseTab(ui, total);
+  }
   facet(
     "",
     t(s.kind === "claim" ? "knowledge.browse.allClaims" : "knowledge.browse.everything"),
-    s.kind === "page" && s.vocabulary
-      ? s.vocabulary.definitions.reduce((sum, d) => sum + d.recordCount, 0)
-      : !s.type
-        ? result?.total
-        : undefined,
+    total,
   );
   if (s.kind === "page" && s.vocabulary) {
     let group = "";

@@ -597,9 +597,31 @@ it("checks status beside store facts and shows both tab counts at once", async (
   expect($(".knowledge-copy-pending")).toBeNull();
   expect(tab("Browse").querySelector(".knowledge-tab-count-pending")).not.toBeNull();
   release("scribes");
-  await vi.waitFor(() => expect(tab("Browse").textContent).toBe("Browse614"));
+  await vi.waitFor(() => expect(tab("Browse").textContent).toBe("Browse410"));
   expect(tab("Scribes").querySelector(".knowledge-tab-count")?.textContent).toBe("1");
   expect($(".knowledge-tab-count-pending")).toBeNull();
+});
+
+it("keeps Browse aligned with the selected kind when tab counts finish late", async () => {
+  const { release } = mount(
+    ["scribes"],
+    [],
+    { view: "browse", type: "person" },
+    {
+      actions: { records_detail: { records: [], total: 17, offset: 0, nextOffset: null } },
+    },
+  );
+  await vi.waitFor(() => expect(tab("Browse").textContent).toBe("Browse410"));
+  expect($(".knowledge-facet-count")?.textContent).toBe("410");
+  const select = (index: number) =>
+    document.querySelectorAll<HTMLButtonElement>(".knowledge-kind-switch button")[index]!.click();
+  select(2);
+  await vi.waitFor(() => expect(tab("Browse").textContent).toBe("Browse17"));
+  release("scribes");
+  await vi.waitFor(() => expect($(".knowledge-tab-count-pending")).toBeNull());
+  expect(tab("Browse").textContent).toBe("Browse17");
+  select(0);
+  await vi.waitFor(() => expect(tab("Browse").textContent).toBe("Browse410"));
 });
 
 it.each([false, true])(
@@ -672,7 +694,7 @@ it.each([false, true])(
     tab("Browse").click();
     await shows("Nothing here yet");
     expect($(".knowledge-browse")!.dataset.kind).toBe("page");
-    expect(tab("Browse").textContent).toBe("Browse204");
+    expect(tab("Browse").textContent).toBe("Browse0");
   },
 );
 
