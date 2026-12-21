@@ -30,6 +30,10 @@ export function explicitlyAbortedRunId(message: unknown): string | undefined {
   return abort?.aborted === true && typeof abort.runId === "string" ? abort.runId : undefined;
 }
 
+export function assistantMessageHasRecordedAbort(message: unknown): boolean {
+  return asRecord(asRecord(message)?.openclawAbort)?.aborted === true;
+}
+
 export function assistantMessageIsInterrupted(message: unknown): boolean {
   const record = asRecord(message);
   const stopReason = typeof record?.stopReason === "string" ? record.stopReason.toLowerCase() : "";

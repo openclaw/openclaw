@@ -21,7 +21,7 @@ import {
   isToolCardError,
 } from "../../../lib/chat/tool-cards.ts";
 import {
-  assistantMessageIsInterrupted,
+  assistantMessageHasRecordedAbort,
   isProviderVoiceTranscript,
 } from "../chat-assistant-reply.ts";
 import { isPendingSendMessage } from "../chat-thread-items.ts";
@@ -427,7 +427,7 @@ export function prepareGroupedMessage(
     clawHubCards.length === 0 &&
     templatePluginCards.length === 0 &&
     !normalizedMessage.replyTarget &&
-    !(normalizedRole === "assistant" && assistantMessageIsInterrupted(message));
+    !(normalizedRole === "assistant" && assistantMessageHasRecordedAbort(message));
 
   const toolMessageDisclosureId = `toolmsg:${messageKey}`;
   const toolMessageExpanded =
