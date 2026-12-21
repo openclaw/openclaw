@@ -1,658 +1,614 @@
-diff --git a/scripts/qa/chaos-claw/lineage-planner.ts b/scripts/qa/chaos-claw/lineage-planner.ts
-new file mode 100644
-index 0000000000000000000000000000000000000000..2c6e33a5dd434df85539a2b1628c87a47967358c
---- /dev/null
-+++ b/scripts/qa/chaos-claw/lineage-planner.ts
-@@ -0,0 +1,133 @@
-+import { createHash } from "node:crypto";
-+import { isDeepStrictEqual } from "node:util";
-+
-+// Relative to the supplied families only. Unknown or unenumerated supports do not
-+// become evidence of completeness. No cut is an executable action.
-+export function structuralCuts(supports: readonly (readonly string[])[], complete: boolean) {
-+  const atoms = [...new Set(supports.flat())].sort();
-+  if (atoms.length > 10 || supports.length > 24) throw new Error("Support bound exceeded");
-+  if (!supports.length) return { scope: "unknown" as const, cuts: [] as string[][] };
-+  const hits = (set: readonly string[]) => supports.every((s) => s.some((x) => set.includes(x)));
-+  const cuts: string[][] = [];
-+  for (let mask = 1; mask < 2 ** atoms.length; mask++) {
-+    const cut = atoms.filter((_, i) => (mask & (1 << i)) !== 0);
-+    if (hits(cut) && cut.every((member) => !hits(cut.filter((x) => x !== member)))) cuts.push(cut);
-+  }
-+  return { scope: complete ? ("declared-complete" as const) : ("known-only" as const), cuts };
-+}
-+
-+export type NeutralOffer = Readonly<{
-+  id: string;
-+  group: string;
-+  safe: boolean;
-+  cost: number;
-+  observes?: string;
-+}>;
-+export type Passage = Readonly<{ id: string; group: string; state: string }>;
-+export type TransitionWitness = Passage &
-+  Readonly<{ receipt: string; transition: string; inspected: readonly string[] }>;
-+export type Support = Readonly<{ fact: string; members: readonly string[]; receipt: string }>;
-+export type DecisionInput = Readonly<{
-+  seed: string;
-+  step: number;
-+  state: string;
-+  remaining: number;
-+  menu: readonly NeutralOffer[];
-+  history: readonly Passage[];
-+  witnesses: readonly TransitionWitness[];
-+  supports: readonly Support[];
-+}>;
-+const tieKey = (s: string) => createHash("sha256").update(s).digest("hex");
-+const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-+
-+// Score an information-gathering action when it can distinguish previously
-+// witnessed alternatives for a fact that has not been revisited under that evidence.
-+export function rankForward(input: DecisionInput, replay?: string) {
-+  const { seed, step, state, remaining, menu, history, witnesses, supports } = input;
-+  if (
-+    !Number.isSafeInteger(step) ||
-+    step < 0 ||
-+    step >= 24 ||
-+    history.length !== step ||
-+    !Number.isSafeInteger(remaining) ||
-+    remaining < 1 ||
-+    step + remaining > 24 ||
-+    menu.length > 16 ||
-+    new Set(menu.map((x) => x.id)).size !== menu.length ||
-+    witnesses.length > step ||
-+    supports.length > 24 ||
-+    [...witnesses, ...supports].some((x) => !/^[a-f0-9]{64}$/u.test(x.receipt)) ||
-+    supports.some(
-+      (x) =>
-+        !x.fact ||
-+        !x.members.length ||
-+        x.members.length > 10 ||
-+        new Set(x.members).size !== x.members.length,
-+    )
-+  )
-+    throw new Error("Invalid bounded decision evidence");
-+  const ranks = menu
-+    .filter((o) => o.safe && Number.isSafeInteger(o.cost) && o.cost > 0 && o.cost <= remaining)
-+    .map((o) => {
-+      const candidates = supports.filter((s) => s.fact === o.observes);
-+      const alternatives = new Set(candidates.map((s) => JSON.stringify([...s.members].sort())))
-+        .size;
-+      // A structural question, not a command: does any single known member
-+      // intersect every witnessed route? No conclusions about omitted alternatives.
-+      const structure = structuralCuts(
-+        candidates.map((s) => s.members),
-+        false,
-+      );
-+      const knownCutWidth = structure.cuts.length
-+        ? Math.min(...structure.cuts.map((c) => c.length))
-+        : null;
-+      const outstanding =
-+        knownCutWidth !== null && knownCutWidth > 1
-+          ? candidates
-+              .filter(
-+                (s) => !witnesses.some((w) => w.id === o.id && w.inspected.includes(s.receipt)),
-+              )
-+              .map((s) => s.receipt)
-+          : [];
-+      const attempts = history.filter((x) => x.state === state && x.group === o.group);
-+      const outcomes = witnesses.filter((x) => x.state === state && x.group === o.group);
-+      return {
-+        id: o.id,
-+        outstanding,
-+        alternatives,
-+        knownCutWidth,
-+        transitions: new Set(outcomes.map((x) => x.transition)).size,
-+        classTries: attempts.length,
-+        operandTries: attempts.filter((x) => x.id === o.id).length,
-+        tie: tieKey(JSON.stringify([seed, step, state, o.id])),
-+      };
-+    })
-+    .sort(
-+      (a, b) =>
-+        Number(!!b.outstanding.length) - Number(!!a.outstanding.length) ||
-+        a.classTries - b.classTries ||
-+        a.transitions - b.transitions ||
-+        a.operandTries - b.operandTries ||
-+        cmp(a.tie, b.tie) ||
-+        cmp(a.id, b.id),
-+    );
-+  const chosen = replay === undefined ? ranks[0] : ranks.find((r) => r.id === replay);
-+  if (!chosen) throw new Error("No admissible forward action");
-+  return { ranks, chosen: chosen.id };
-+}
-+
-+// Recompute, never trust two internally consistent producer-supplied orderings.
-+export function verifyAblation(
-+  input: DecisionInput,
-+  withheld: string,
-+  live: unknown,
-+  baseline: unknown,
-+) {
-+  if (input.supports.filter((s) => s.receipt === withheld).length !== 1) return false;
-+  const actualLive = rankForward(input);
-+  const actualWithout = rankForward({
-+    ...input,
-+    supports: input.supports.filter((s) => s.receipt !== withheld),
-+  });
-+  return isDeepStrictEqual(live, actualLive) && isDeepStrictEqual(baseline, actualWithout);
-+}
-diff --git a/src/gateway/server.subagent-prompt-recent.gateway.test.ts b/src/gateway/server.subagent-prompt-recent.gateway.test.ts
-index d582ce7449e12d01fbf8ecc67aeb735232ba350b..309ba98a2d701920707675da28e82dabf1fc4f4e 100644
---- a/src/gateway/server.subagent-prompt-recent.gateway.test.ts
-+++ b/src/gateway/server.subagent-prompt-recent.gateway.test.ts
-@@ -228,3 +228,514 @@ test.each(["lifecycle", "outstanding"] as const)(
-     }
-   },
- );
-+
-+test("compares retained child status from one roster and one witnessed run receipt", { timeout: 210_000, retry: 0 }, async ({ signal }) => {
-+  const { createHash, randomUUID } = await import("node:crypto");
-+  const { link, realpath, rename, unlink, writeFile } = await import("node:fs/promises");
-+  const { dirname, isAbsolute, relative, sep } = await import("node:path");
-+  const { stableStringify } = await import("@openclaw/normalization-core");
-+  const { rankForward, verifyAblation } = await import("../../scripts/qa/chaos-claw/lineage-planner.ts");
-+  const { createDeferred, withTestTimeout } = await import("../../test/helpers/promise.js");
-+  const { startOpenAiResponsesModelServer } = await import("../../test/helpers/openai-responses-model-fixture.js");
-+  const { createOpenClawTestState } = await import("../test-utils/openclaw-test-state.js");
-+  const { createSubagentModelConfig, findSubagentRecords } = await import("./server.subagent-stop-settlement.product.test-support.js");
-+  type SpawnReceipt = import("./server.subagent-stop-settlement.product.test-support.js").SpawnReceipt;
-+  const { subscribeSubagentRunChanges } = await import("../agents/subagents/registry/subagent-registry-publication.js");
-+  const { listSubagentRunsForRequester } = await import("../agents/subagents/registry/subagent-registry-read.js");
-+  const { readAllSubagentRunsInWorker } = await import("../agents/subagents/registry/subagent-registry.store.read.js");
-+  const { captureOpenClawStateReadWorkerContext } = await import("../state/openclaw-state-worker-context.js");
-+  const { writeToolCallResponse } = await import("./gateway-provider-fixture.test-support.js");
-+  const { loadGatewaySessionEntryReadOnlyInWorker } = await import("./session-utils-store-worker.js");
-+  const { getRuntimeConfig } = await import("../config/io.js");
-+  const { onAgentEvent } = await import("../infra/agent-events.js");
-+  const { GatewayClientRequestTimeoutError, isGatewayProtocolResponseError } = await import("../../packages/gateway-client/src/client.js");
-+  type MapRow = Record<string, unknown>;
-+  type In = Parameters<typeof rankForward>[0];
-+  type Support = In["supports"][number];
-+  type Note = { alias: number; via: "roster" | "wait"; i: number; pos: number; physical: string;
-+    receipt: string; fact: string; fixed: string[]; variable: string[] };
-+  let boundary="init", firstGate="none", failedAt="none", cleaning=false;
-+  let firstAdmissions=0,firstProviders=0,firstChild1=0,firstChild2=0,firstMixed=0,firstStopSeq=0,admittedN=0,providerN=0;
-+  const stop=(which:string)=>{
-+    if(firstGate!=="none"){return;}
-+    firstGate=which;failedAt=boundary;firstAdmissions=admittedN;firstProviders=providerN;
-+    firstChild1=child1;firstChild2=child2;firstMixed=mixed;firstStopSeq=dseq();
-+  };
-+  const demand = (ok: unknown, which?:string): void => {
-+    if (!ok) { if(which){stop(which);} throw new Error("child status boundary not observed"); }
-+  };
-+  const H = (s: string) => createHash("sha256").update(s).digest("hex");
-+  const h = (v: unknown) => typeof v === "string" ? H(v) : null;
-+  const seal = (v: unknown) => H(JSON.stringify(v));
-+  const r = (v: unknown): MapRow => typeof v === "object" && v !== null && !Array.isArray(v) ? v as MapRow : {};
-+  const nat = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : null;
-+  const bool = (v: unknown) => typeof v === "boolean" ? v : null;
-+  const receiptImage = (v: unknown) => typeof v === "object" && v !== null && !Array.isArray(v)
-+    ? H(stableStringify(JSON.parse(JSON.stringify(v)))) : null;
-+  const finite = (v: unknown) => typeof v === "number" && Number.isFinite(v);
-+  const path = process.env.CC_DISCOVERY_D_REPORT, slot = process.env.CC_DISCOVERY_D_SLOT;
-+  if (!path || !isAbsolute(path) || dirname(path) !== await realpath(dirname(path)) ||
-+      !relative(await realpath(process.cwd()), dirname(path)).startsWith(".." + sep) ||
-+      (slot !== "first" && slot !== "replay")) { throw new Error("fresh external report and process slot required"); }
-+  const seed = "child-status-comparison-v1";
-+  const parentKey = "agent:main:child-study-" + randomUUID(), parentRun = randomUUID();
-+  const parentText = "Delegate the two short notes in order. " + randomUUID();
-+  const tasks = [0, 1].map(() => "Acknowledge this short note. " + randomUUID());
-+  const recs: SpawnReceipt[] = [], issued: string[] = [], notes: Note[] = [];
-+  const life: MapRow[] = [], checkpoints: MapRow[] = [], decisions: MapRow[] = [];
-+  const calls: MapRow[] = [], admissions: MapRow[] = [], toolResults: MapRow[] = [];
-+  let ord = 0;
-+  const tick = () => ++ord;
-+  const doc = { version: 2, slot, seed, fork: seal([process.pid, performance.timeOrigin]), store: null as string | null,
-+    parent: h(parentKey), parentRun: h(parentRun), stage: "start", status: "partial", providerCalls: 0,
-+    admissions, toolResults, calls, notes, decisions, life, checkpoints, assessments: [] as MapRow[], supportAudit: [] as MapRow[], classification: "unknown",
-+    early:{ buffered:0, matched:0, unrelated:0, overflow:false }, overflow: false, cleanup: { observer: false, client: false, gateway: false, model: false, state: false } };
-+  const early: MapRow[] = [];
-+  const linkLife = (item: MapRow) => {
-+    const aliases = recs.flatMap((c,i)=>item.run===h(c.runId)||item.key===h(c.childSessionKey)?[i+1]:[]);
-+    if(!aliases.length){return false;}
-+    if(aliases.length!==1||life.length>=24){doc.overflow=true;return true;}
-+    life.push({...item,alias:aliases[0]}); life.sort((a,b)=>Number(a.at)-Number(b.at));
-+    return true;
-+  };
-+  const reconcileEarly = () => {
-+    for(let i=0;i<early.length;){
-+      const linked=linkLife(early[i]!);
-+      if(!linked&&recs.length<2){i++;continue;}
-+      if(linked){doc.early.matched++;}else{doc.early.unrelated++;}
-+      early.splice(i,1);
-+    }
-+  };
-+  const cap=(n:number)=>Math.min(21,n);
-+  let order=0,opened=0,firstSent=0,lastSent=0,accepted=0,closed=0,returned=0,admitted=0,issueAt=0;
-+  const dseq=()=>++order;
-+  let sends=0,accepts=0,parentResult="not-called",acceptMatch="unseen",finalMatch="unseen",
-+    requestSent="unknown",serverClass="unknown",retryable="unknown",protocolKind="none",protocolWhen="unseen";
-+  let parents=0,child1=0,child2=0,mixed=0,other=0,holds=0,holdExits=0,normalRelease=false;
-+  let registryCalls=0,registryTerminals=0,registryReady=false,observerOn=false;
-+  const runMatch=(x:unknown)=>!Object.hasOwn(r(x),"runId")?"absent":
-+    typeof r(x).runId!=="string"||r(x).runId===""?"unusable":r(x).runId===parentRun?"matches":"different";
-+  const timing=(a:number,b:number)=>!a||!b?"not-both":a<b?"before":"after";
-+  const issue=(kind:string)=>{
-+    if(protocolKind==="none"){
-+      issueAt=dseq();protocolKind=kind;
-+      protocolWhen=cleaning?"cleanup":normalRelease?"after-release":closed?"after-parent-settlement":opened?"parent-in-flight":"before-parent";
-+    }
-+    protocolIssue=true;
-+  };
-+  const failureOnly=()=>{
-+    const pc=calls.find(c=>c.use==="parent");
-+    const ps=pc?.sent;
-+    const sendOrder=!sends?"no-send":!closed?"no-settlement":
-+      Array.isArray(ps)&&ps.length>0&&ps.every(x=>Array.isArray(x)&&Number(pc?.open)<Number(x[0])&&Number(x[0])<Number(pc?.ret))&&
-+      opened<firstSent&&lastSent<closed?"within-call":"outside-call";
-+    const latest=checkpoints.at(-1);
-+    const disk=r(latest?.disk), groups=disk.children;
-+    return {firstGate,failedAt,reached:boundary,stage:doc.stage,admissionsAtStop:firstAdmissions,providersAtStop:firstProviders,child1AtStop:firstChild1,child2AtStop:firstChild2,bothChildMarkersAtStop:firstMixed,
-+      parent:{sends,sendOrder,accepts,acceptMatch,acceptVsSend:timing(accepted,firstSent),acceptVsSettle:timing(accepted,closed),
-+        result:parentResult,finalMatch,requestSent,serverClass,retryable},
-+      protocol:{kind:protocolKind,when:protocolWhen,vsSecondAdmission:timing(issueAt,admitted),vsSettlement:timing(issueAt,closed),vsFirstGate:timing(issueAt,firstStopSeq)},
-+      progress:{admissions:Math.min(2,recs.length),secondVsReturn:timing(admitted,returned),secondVsSettlement:timing(admitted,closed),
-+        parentProviders:parents,child1Providers:child1,child2Providers:child2,bothChildMarkers:mixed,otherProviders:other,
-+        holdEntries:holds,holdExits,normalRelease,observerOn,childStarts:Math.min(24,life.filter(e=>e.phase==="start").length),
-+        childTerminals:Math.min(24,life.filter(e=>e.settled===true&&(e.phase==="end"||e.phase==="error")).length),
-+        earlyBuffered:Math.min(32,doc.early.buffered),earlyMatched:Math.min(32,doc.early.matched),earlyOverflow:doc.early.overflow,
-+        registryCalls,registryTerminals,registryReady,checkpoints:Math.min(4,checkpoints.length),
-+        disk:disk.result==="returned"?"returned":disk.result==="unavailable"?"unavailable":"no-checkpoint",
-+        twoBuckets:Array.isArray(groups)&&groups.length===2}};
-+  };
-+  let last = "", lastRoom="";
-+  const save = async (initial = false, exit = false) => {
-+    let data = JSON.stringify(doc) + "\n";
-+    if(Buffer.byteLength(data)+2048<60_000){lastRoom=data;}
-+    if (Buffer.byteLength(data) >= 60_000) {
-+      doc.overflow = true;
-+      const prefix = JSON.parse(last);
-+      data = JSON.stringify({ ...prefix, overflow: true, stage: "size-bound", status: "inconclusive" }) + "\n";
-+    }
-+    if(exit&&doc.status==="inconclusive"){
-+      const diagnostic=failureOnly();
-+      const project=(v:MapRow)=>JSON.stringify({...v,failureDiagnostic:diagnostic})+"\n";
-+      const full=project(JSON.parse(data));
-+      data=Buffer.byteLength(full)<60_000?full:project({...JSON.parse(lastRoom),stage:"size-bound",overflow:true,status:"inconclusive"});
-+    }
-+    demand(Buffer.byteLength(data) < 60_000,"report-bound");
-+    const tmp = path + "." + randomUUID() + ".next";
-+    try{
-+      await writeFile(tmp, data, { flag: "wx", mode: 0o600 });
-+      if (initial) { try { await link(tmp, path); } finally { await unlink(tmp); } }
-+      else { await rename(tmp, path); }
-+      last = data;
-+    }catch(e){stop("report-io");throw e;}
-+  };
-+  const fieldMask = (m:MapRow,keys:readonly string[]) => keys.reduce((mask,k,i)=>
-+    mask|(Object.hasOwn(m,k)?(1<<i):0),0);
-+  const image = (x: unknown) => {
-+    const m = r(x);
-+    return [h(m.key), h(m.sessionId), h(m.lastRunId), h(m.status), finite(m.endedAt),
-+      h(m.spawnedBy), h(m.parentSessionKey), h(m.agentId),
-+      fieldMask(m,["key","sessionId","lastRunId","status","endedAt","spawnedBy","parentSessionKey","agentId"])];
-+  };
-+  const waitImage = (m: MapRow) => {
-+    const rc = r(m.terminalReceipt);
-+    return [h(m.runId), h(m.status), finite(m.endedAt), h(rc.runId), h(rc.sessionId), h(rc.turnId),
-+      bool(m.yielded), bool(m.pendingError), h(m.stopReason), receiptImage(m.terminalReceipt),
-+      fieldMask(m,["runId","status","endedAt","terminalReceipt","yielded","pendingError","stopReason"]),
-+      fieldMask(rc,["runId","sessionId","turnId"])];
-+  };
-+  let model: Awaited<ReturnType<typeof startOpenAiResponsesModelServer>> | undefined;
-+  let state: Awaited<ReturnType<typeof createOpenClawTestState>> | undefined;
-+  let gw: Awaited<ReturnType<typeof startGatewayWithClient>> | undefined;
-+  let off: (() => void) | undefined, protocolIssue = false;
-+  const release = createDeferred(), both = createDeferred();
-+  await save(true);
-+  try {
-+    doc.stage = "setup";
-+    boundary="state";state = await createOpenClawTestState({ label: "retained-child-status" });
-+    doc.store = h(await realpath(state.stateDir));
-+    boundary="model";model = await startOpenAiResponsesModelServer({
-+      modelId: "retained-child", bindError: "Expected local child status model", onRequest: async (req, res) => {
-+        const body = await readRequestText(req); doc.providerCalls++;providerN=cap(providerN+1);
-+        const parentMarker=body.includes(parentText), aMarker=body.includes(tasks[0]!), bMarker=body.includes(tasks[1]!);
-+        if(parentMarker){parents=cap(parents+1);}else if(aMarker&&bMarker){mixed=cap(mixed+1);}
-+        else if(aMarker){child1=cap(child1+1);}else if(bMarker){child2=cap(child2+1);}else{other=cap(other+1);}
-+        const reply = (s: string) => writeOpenAiResponsesText(res, { text: s, messageId: "msg_" + randomUUID(), responseId: "resp_" + randomUUID() });
-+        if (doc.providerCalls > 20) { doc.overflow = true; reply("Done."); return; }
-+        if (!body.includes(parentText)) {
-+          if (tasks.some(t => body.includes(t))) { holds=cap(holds+1);
-+            await withTestTimeout(release.promise, 60_000, "parent admission boundary").catch((e:unknown) => {
-+              issue(e instanceof Error&&e.message==="parent admission boundary"?"child-hold-expired":"child-hold-threw");
-+            });holdExits=cap(holdExits+1); }
-+          reply("Noted."); return;
-+        }
-+        const items = r(JSON.parse(body)).input;
-+        if (!Array.isArray(items)) { issue("parent-input-shape"); reply("Done."); return; }
-+        for (let i = recs.length; i < issued.length; i++) {
-+          const outputs = items.map(r).filter(m => m.type === "function_call_output" && m.call_id === issued[i]);
-+          if (!outputs.length) { break; }
-+          const records=outputs.length===1?findSubagentRecords(outputs[0]?.output, x=>x.status==="accepted"):[];
-+          const pairs=new Map<string,SpawnReceipt>();
-+          let malformed=0;
-+          for(const x of records){
-+            if(typeof x.childSessionKey!=="string"||!x.childSessionKey.trim()||
-+              typeof x.runId!=="string"||!x.runId.trim()){malformed++;continue;}
-+            const childSessionKey=x.childSessionKey,runId=x.runId;
-+            pairs.set(JSON.stringify([childSessionKey,runId]),{childSessionKey,runId});
-+          }
-+          const receipt=outputs.length===1&&malformed===0&&pairs.size===1?pairs.values().next().value:undefined;
-+          if (toolResults.length < 6) { toolResults.push({ at: tick(), alias: i + 1, call: h(issued[i]), count: outputs.length,
-+            accepted:records.length, malformed, distinct:pairs.size,
-+            pairs:[...pairs.values()].slice(0,3).map(x=>[h(x.childSessionKey),h(x.runId)]),
-+            run: h(receipt?.runId), key: h(receipt?.childSessionKey) }); } else { doc.overflow = true; }
-+          if (!receipt || recs.some(c => c.runId === receipt.runId || c.childSessionKey === receipt.childSessionKey)) {
-+            issue(!receipt?(outputs.length!==1?"output-count":malformed?"malformed-pair":pairs.size>1?"ambiguous-pair":"missing-pair"):
-+              recs.some(c=>c.runId===receipt.runId)?"reused-run":"reused-child");reply("Done."); return;
-+          }
-+          recs.push(receipt);admittedN=Math.min(2,recs.length);if(recs.length===2){admitted=dseq();}
-+          admissions.push({ at: tick(), alias: i + 1, call: h(issued[i]), run: h(receipt.runId), key: h(receipt.childSessionKey) });
-+          reconcileEarly();
-+        }
-+        if (recs.length === 2) { both.resolve(); reply("Both notes delegated."); return; }
-+        if (issued.length !== recs.length || protocolIssue) { reply("Done."); return; }
-+        const task = tasks[issued.length]; if (!task) { issue("task-missing"); reply("Done."); return; }
-+        const id = randomUUID(), call = "call_" + id;
-+        const item = { type: "function_call", id: "fc_" + id, call_id: call, name: "sessions_spawn",
-+          arguments: JSON.stringify({ task, context: "isolated", cleanup: "keep", expectsCompletionMessage: false }),
-+          status: "completed" };
-+        issued.push(call); writeToolCallResponse(res, item, "resp_" + id, 10, 2);
-+      },
-+    });
-+    boundary="gateway";gw = await startGatewayWithClient({ cfg: createSubagentModelConfig(state.workspaceDir,
-+      { baseUrl: model.baseUrl + "/v1", modelId: "retained-child", runtime: true }), configPath: state.configPath,
-+      token: randomUUID() });
-+    boundary="startup";await gw.server.startupSettled;
-+    const client = gw.client;
-+    const observeLife = (evt: Parameters<Parameters<typeof onAgentEvent>[0]>[0]) => {
-+      const phase = evt.data.phase;
-+      if (evt.stream !== "lifecycle" || (phase!=="start"&&phase!=="end"&&phase!=="error")) { return; }
-+      const rc=r(evt.data.terminalReceipt);
-+      const item={at:tick(),seq:nat(evt.seq),phase,run:h(evt.runId),key:h(evt.sessionKey),
-+        physical:h(evt.sessionId),agent:h(evt.agentId),gen:h(evt.lifecycleGeneration),
-+        rcRun:h(rc.runId),rcSession:h(rc.sessionId),turn:h(rc.turnId),receipt:receiptImage(evt.data.terminalReceipt),
-+        settled:bool(evt.data.executionSettled),yielded:bool(evt.data.yielded),aborted:bool(evt.data.aborted),
-+        error:typeof evt.data.error==="string"};
-+      if(linkLife(item)||recs.length===2){return;}
-+      if(early.length>=32){doc.early.overflow=true;doc.overflow=true;return;}
-+      early.push(item);doc.early.buffered++;
-+    };
-+    off = onAgentEvent(observeLife);observerOn=true;
-+    const rpc = async (use: string, method: string, params: MapRow, plan: string | null = null) => {
-+      const parent=use==="parent";
-+      boundary=use+"-rpc";
-+      demand(calls.length < 5,"call-bound");
-+      const i = calls.length, sent: unknown[][] = [];
-+      const c = { use, method, plan, open: tick(), sent, ret: null as number | null, result: "pending",
-+        args: [h(params.key),h(params.spawnedBy),h(params.runId),h(params.idempotencyKey),h(params.sessionKey),
-+          h(params.message),nat(params.limit),nat(params.timeoutMs),bool(params.deliver)],
-+        arg: seal([method,params]), view: null as MapRow | null, error: null as string | null };
-+      calls.push(c); await save();
-+      let v: MapRow = {};
-+      try {
-+        if(parent){opened=dseq();parentResult="pending";}
-+        const raw=await client.request(method, params, { expectFinal: use === "parent", timeoutMs: use === "parent" ? 55_000 : 8_000,
-+          ...(parent?{onAccepted:(value:unknown)=>{
-+            accepts=Math.min(2,accepts+1);const n=dseq();if(!accepted){accepted=n;acceptMatch=runMatch(value);}
-+          }}:{}),
-+          signal, onSent(id) {
-+            if(parent){sends=Math.min(2,sends+1);lastSent=dseq();if(!firstSent){firstSent=lastSent;}}
-+            if (sent.length < 2) { sent.push([tick(),h(id)]); } else { doc.overflow = true; } } });
-+        if(parent){
-+          returned=closed=dseq();finalMatch=runMatch(raw);const v=r(raw);
-+          parentResult=typeof raw!=="object"||raw===null||Array.isArray(raw)?"returned-nonrecord":
-+            !Object.hasOwn(v,"status")?"returned-no-status":v.status==="ok"?"returned-ok":v.status==="error"?"returned-error":
-+            v.status==="timeout"?"returned-timeout":v.status==="accepted"?"returned-accepted":"returned-other";
-+        }
-+        v=r(raw);
-+        c.ret = tick(); c.result = "returned";
-+        if (method === "sessions.list") {
-+          const rows = Array.isArray(v.sessions) ? v.sessions : null;
-+          c.view = { type: "roster", count: rows?.length ?? null, total: nat(v.totalCount), more: bool(v.hasMore),
-+            capped: rows ? rows.length > 16 : null, rows: rows ? rows.slice(0,16).map(image) : null };
-+        } else if (method === "sessions.describe") {
-+          c.view = { type: "detail", row: v.session !== null && typeof v.session === "object" && !Array.isArray(v.session) ? image(v.session) : null };
-+        } else if (method === "agent.wait") { c.view = { type: "wait", row: waitImage(v) }; }
-+        else { c.view = { type: "parent", run: h(v.runId), status: h(v.status) }; }
-+      } catch (err) {
-+        if(parent&&!closed){
-+          closed=dseq();
-+          if(isGatewayProtocolResponseError(err)){
-+            parentResult="server-rejection";serverClass=err.code==="INVALID_REQUEST"?"invalid-request":
-+              err.code==="FORBIDDEN"?"forbidden":err.code==="UNAVAILABLE"?"unavailable":"other";
-+            retryable=err.retryable?"yes":"no";
-+          }else if(err instanceof GatewayClientRequestTimeoutError&&err.method===method){
-+            parentResult="client-timeout";requestSent=err.requestSent?"yes":"no";
-+          }else{parentResult="threw-unknown";}
-+        }
-+        c.ret = tick(); c.result = "error";
-+        c.error = isGatewayProtocolResponseError(err) ? h(err.code) : err instanceof GatewayClientRequestTimeoutError ? h("client-timeout") : null;
-+      }
-+      await save();
-+      boundary=use+"-meter";
-+      demand(c.sent.length===1 && c.sent[0] && typeof c.sent[0][1]==="string" &&
-+        c.open<Number(c.sent[0][0]) && Number(c.sent[0][0])<Number(c.ret),c.sent.length!==1?"send-count":
-+          typeof c.sent[0]?.[1]!=="string"?"send-token":"send-order");
-+      return { i, c, v };
-+    };
-+    doc.stage = "admit";
-+    const start = await rpc("parent","agent",{sessionKey:parentKey,message:parentText,idempotencyKey:parentRun,deliver:false});
-+    boundary="parent-final";
-+    demand(start.c.result === "returned" && start.v.runId === parentRun,start.c.result!=="returned"?"parent-not-returned":"parent-run");
-+    boundary="admission-wait";
-+    try{await withTestTimeout(both.promise, 8_000, "two admissions");}
-+    catch(e){stop(e instanceof Error&&e.message==="two admissions"?"admission-wait-expired":"admission-wait-threw");throw e;}
-+    boundary="admission-check";demand(!protocolIssue && recs.length === 2,protocolIssue?"admission-protocol":"admission-count");
-+    boundary="registry-setup";doc.stage = "settle"; await save();
-+    const terminal = createDeferred();
-+    const observeRegistry = () => {
-+      const entries = listSubagentRunsForRequester(parentKey);
-+      registryCalls=cap(registryCalls+1);
-+      registryTerminals=recs.filter(c=>entries.some(e=>e.runId===c.runId&&e.childSessionKey===c.childSessionKey&&e.execution.status==="terminal")).length;
-+      if (recs.length === 2 && recs.every(c => entries.some(e => e.runId === c.runId && e.childSessionKey === c.childSessionKey &&
-+        e.execution.status === "terminal"))) { registryReady=true;terminal.resolve(); }
-+    };
-+    const unsub = subscribeSubagentRunChanges("persistence",observeRegistry);
-+    try { boundary="registry-wait";normalRelease=true;release.resolve(); observeRegistry(); await withTestTimeout(terminal.promise, 45_000, "terminal registry"); }
-+    catch(e){stop(e instanceof Error&&e.message==="terminal registry"?"registry-wait-expired":"registry-wait-threw");throw e;}
-+    finally { unsub(); }
-+    const registryImage=(e:SubagentRunRecord)=>({
-+      owner:h(e.requesterSessionKey),controller:h(e.controllerSessionKey),parentRun:h(e.requesterTurnRunId),
-+      run:h(e.runId),child:h(e.childSessionKey),agent:h(e.childAgentId),physical:h(e.childSessionIdentity?.sessionId),
-+      revision:h(e.childSessionIdentity?.lifecycleRevision),generation:nat(e.generation),
-+      executionGeneration:h(e.execution.lifecycleGeneration),status:h(e.execution.status),
-+      outcome:h(e.execution.outcome?.status),started:finite(e.execution.startedAt),ended:finite(e.execution.endedAt)
-+    });
-+    const readDisk=async()=>{
-+      const open=tick();let source:string|null=null;
-+      try{
-+        const context=captureOpenClawStateReadWorkerContext();
-+        const root=await realpath(context.environment.OPENCLAW_STATE_DIR),file=await realpath(context.admission.databasePath);
-+        const inside=relative(root,file);
-+        demand(h(root)===doc.store&&inside!==""&&inside!==".."&&!inside.startsWith(".."+sep)&&!isAbsolute(inside));
-+        source=h(file);
-+        const persisted=await readAllSubagentRunsInWorker(context,"full");
-+        context.admission.assertCurrent();
-+        const children=recs.map(c=>{
-+          const matches=[...persisted.values()].filter(e=>e.runId===c.runId||e.childSessionKey===c.childSessionKey);
-+          return {count:matches.length,records:matches.slice(0,3).map(registryImage)};
-+        });
-+        return {open,ret:tick(),source,result:"returned",children};
-+      }catch{return {open,ret:tick(),source,result:"unavailable",children:null};}
-+    };
-+    const guard = async (where:string) => {
-+      boundary=where+"-checkpoint";
-+      const open=tick();
-+      const [disk,rows]=await Promise.all([readDisk(),Promise.all(recs.map(async c=>{
-+        const found=await loadGatewaySessionEntryReadOnlyInWorker({cfg:getRuntimeConfig(),key:c.childSessionKey,
-+          readOnly:true,projection:"full",excludeInternalEffects:true}).catch(()=>undefined);
-+        const es=listSubagentRunsForRequester(parentKey).filter(e=>e.childSessionKey===c.childSessionKey||e.runId===c.runId);
-+        const e=es.length===1?es[0]:undefined,en=found?.entry;
-+        return [es.length,h(e?.requesterSessionKey),h(e?.runId),h(e?.childSessionKey),h(e?.childSessionIdentity?.sessionId),
-+          h(e?.execution.status),h(e?.execution.outcome?.status),finite(e?.execution.endedAt),nat(e?.generation),
-+          h(found?.canonicalKey),h(en?.sessionId),h(en?.lifecycleRevision),h(en?.lastRunId),h(en?.status),
-+          h(r(en).activeWriterRunId),h(r(en).lifecycleRunId),h(found?.storePath),h(e?.childSessionIdentity?.lifecycleRevision),
-+          e?registryImage(e):null];
-+      }))]);
-+      checkpoints.push({where,open,ret:tick(),rows,disk});await save();
-+    };
-+    await guard("before");
-+    doc.stage = "prefix";
-+    const roster = await rpc("list","sessions.list",{spawnedBy:parentKey,limit:16});
-+    const keyOf = (i: number) => h(recs[i]!.childSessionKey), runOf = (i: number) => h(recs[i]!.runId);
-+    const add = (i: number, via: Note["via"], idx: number, pos: number, physical: string) => {
-+      const alias = i + 1, fact = "success-" + alias;
-+      const receipt = seal([doc.fork,doc.store,alias,admissions[i],via,idx,pos,calls[idx],physical]);
-+      notes.push({alias,via,i:idx,pos,physical,receipt,fact,
-+        fixed:["principal-and-store","retained-cut","admission-"+alias,"physical-"+alias],variable:[via]});
-+    };
-+    const rows = roster.c.view?.rows;
-+    if (roster.c.args[1]===doc.parent&&Array.isArray(rows) && roster.c.view?.capped === false) {
-+      for (let i = 0; i < recs.length; i++) {
-+        const matches = rows.filter(z => Array.isArray(z) && z[0] === keyOf(i));
-+        const z = matches[0];
-+        if (matches.length === 1 && Array.isArray(z) && typeof z[1] === "string" && z[2] === runOf(i) &&
-+            z[3] === h("done") && z[4] === true && (z[5] === doc.parent || z[6] === doc.parent)) {
-+          add(i,"roster",roster.i,rows.indexOf(z),z[1]);
-+        }
-+      }
-+    }
-+    const labels = recs.map((_,i) => i+1);
-+    const offers = (group: "wait"|"detail") => labels.map(i => ({id: group+"-"+i,group,safe:true,cost:1,observes:"success-"+i}));
-+    const graphs = (full: boolean): Support[] => notes.map(n => ({fact:n.fact,receipt:n.receipt,members:full?[...n.fixed,...n.variable]:[...n.variable]}));
-+    const input = (menu: In["menu"], history: In["history"], witnesses: In["witnesses"], full = false): In => ({
-+      seed,step:history.length,state:"retained",remaining:2-history.length,menu,history,witnesses,supports:graphs(full)});
-+    const choose = async (phase: "wait"|"detail", history: In["history"], witnesses: In["witnesses"]) => {
-+      boundary=phase+"-plan";
-+      const live = input(offers(phase),history,witnesses), absolute = input(live.menu,history,witnesses,true);
-+      const attempts = {...live,supports:[],witnesses:[]};
-+      const a = rankForward(live), b = rankForward(attempts), full = rankForward(absolute);
-+      const withdraw = phase === "detail" ? notes.find(n => n.via === "wait")?.receipt ?? null : null;
-+      const without = withdraw ? rankForward({...live,supports:live.supports.filter(s => s.receipt !== withdraw)}) : null;
-+      if (withdraw) { demand(verifyAblation(live,withdraw,a,without),"ablation"); }
-+      const data = { phase, at:tick(),through:calls.length,live,full: absolute.supports,liveRank:a,attemptRank:b,fullRank:full,withdraw,without };
-+      const plan=seal(data); decisions.push({...data,plan}); await save();
-+      demand(a.chosen===rankForward(live).chosen && b.chosen===rankForward(attempts).chosen,"winner-recompute");
-+      return { a:a.chosen,b:b.chosen,plan };
-+    };
-+    const pick = await choose("wait",[],[]);
-+    demand(pick.a === pick.b,"prefix-choice");
-+    const wi = labels.findIndex(i => "wait-"+i === pick.a); demand(wi>=0,"wait-binding");
-+    const w = await rpc("wait","agent.wait",{runId:recs[wi]!.runId,timeoutMs:0},pick.plan);
-+    const z = w.c.view?.row;
-+    const prior = notes.find(n=>n.alias===wi+1&&n.via==="roster");
-+    let transition = "unclassified";
-+    if (w.c.args[2]===runOf(wi) && Array.isArray(z) && z[0]===runOf(wi) && z[1]===h("ok") && z[2]===true && z[3]===runOf(wi) &&
-+        typeof z[4]==="string" && typeof z[5]==="string" && z[6]!==true && z[7]!==true &&
-+        (!(Number(z[10])&16)||z[6]===false)&&(!(Number(z[10])&32)||z[7]===false)) {
-+      if (prior && prior.physical!==z[4]) { transition="different-incarnation"; }
-+      else { add(wi,"wait",w.i,0,z[4]); transition=prior?"second-route":"receipt-only"; }
-+    } else if(w.c.result==="returned"){transition="no-strong-receipt";}
-+    const passage={id:pick.a,group:"wait",state:"retained"};
-+    const witness={...passage,receipt:seal(w.c),transition,inspected:[seal(admissions[wi])]};
-+    doc.stage="compare";
-+    const choice = await choose("detail",[passage],[witness]);
-+    for (const branch of slot === "first" ? ["live","attempts"] : ["attempts","live"]) {
-+      await guard(branch);
-+      const id=branch==="live"?choice.a:choice.b;
-+      const idx=labels.findIndex(i=>"detail-"+i===id); demand(idx>=0,"detail-binding");
-+      await rpc(branch,"sessions.describe",{key:recs[idx]!.childSessionKey},choice.plan);
-+    }
-+    await guard("after");
-+    off();off=undefined;doc.cleanup.observer=true;
-+    boundary="audit";const saved=checkpoints[0];
-+    const before=saved?.rows;
-+    const firstDisk=r(saved?.disk);
-+    const diskGroups=firstDisk.children;
-+    const sameCut=checkpoints.length===4&&checkpoints.every(g=>{
-+      const d=r(g.disk);
-+      return seal(g.rows)===seal(before)&&d.result==="returned"&&typeof d.source==="string"&&d.source===firstDisk.source&&
-+        Number(g.open)<Number(d.open)&&Number(d.open)<Number(d.ret)&&Number(d.ret)<Number(g.ret)&&
-+        seal(d.children)===seal(diskGroups);
-+    });
-+    const stable=sameCut&&Array.isArray(before)&&before.length===2&&Array.isArray(diskGroups)&&diskGroups.length===2&&
-+      before.every((x,i)=>{
-+        if(!Array.isArray(x)){return false;}
-+        const bucket=r(diskGroups[i]), ds=bucket.records;
-+        if(bucket.count!==1||!Array.isArray(ds)||ds.length!==1||!x[18]||seal(x[18])!==seal(ds[0])){return false;}
-+        const d=r(ds[0]),own=life.filter(e=>e.alias===i+1),starts=own.filter(e=>e.phase==="start"),
-+          ends=own.filter(e=>e.settled===true&&(e.phase==="end"||e.phase==="error"));
-+        const end=ends[0];
-+        return x[0]===1&&x[1]===doc.parent&&x[2]===runOf(i)&&x[3]===keyOf(i)&&typeof x[10]==="string"&&
-+          x[9]===keyOf(i)&&x[4]===x[10]&&x[5]===h("terminal")&&x[7]===true&&typeof x[16]==="string"&&
-+          (x[17]===null||x[17]===x[11])&&x[14]===null&&x[15]===null&&
-+          d.owner===doc.parent&&d.controller===doc.parent&&(d.parentRun===null||d.parentRun===doc.parentRun)&&
-+          d.run===runOf(i)&&d.child===keyOf(i)&&d.physical===x[10]&&d.agent===h("main")&&
-+          typeof d.generation==="number"&&d.generation>0&&d.generation===x[8]&&d.revision===x[17]&&
-+          d.status===x[5]&&typeof d.outcome==="string"&&d.outcome===x[6]&&d.started===true&&d.ended===true&&
-+          typeof d.executionGeneration==="string"&&starts.length>0&&ends.length===1&&end!==undefined&&
-+          own.every(e=>e.run===d.run&&e.key===d.child&&e.physical===d.physical&&e.gen===d.executionGeneration&&
-+            (e.agent===null||e.agent===d.agent)&&Number(e.at)<Number(saved?.open))&&
-+          starts.every(st=>typeof st.seq==="number"&&typeof end.seq==="number"&&st.seq<end.seq&&Number(st.at)<Number(end.at));
-+      })&&!doc.early.overflow&&!life.some(e=>Number(e.at)>=Number(saved?.open));
-+    const metered=calls.length===5&&calls.every(c=>Array.isArray(c.sent)&&c.sent.length===1&&Array.isArray(c.sent[0])&&
-+      Number(c.open)<Number(c.sent[0][0])&&Number(c.sent[0][0])<Number(c.ret));
-+    for(const n of notes){
-+      const i=n.alias-1,g=Array.isArray(before)?before[i]:undefined;
-+      const ef=life.find(e=>e.alias===n.alias&&e.settled===true&&(e.phase==="end"||e.phase==="error"));
-+      const row=r(calls[n.i]?.view).row;
-+      const scoped=stable&&Array.isArray(g)&&g[2]===runOf(i)&&g[3]===keyOf(i)&&g[10]===n.physical;
-+      const successful=scoped&&g[6]===h("ok")&&ef?.phase==="end"&&!ef.error&&ef.aborted!==true&&ef.yielded!==true;
-+      const published=n.via==="wait"?Boolean(scoped&&Array.isArray(row)&&row[3]===ef?.rcRun&&row[4]===ef?.rcSession&&
-+        row[5]===ef?.turn&&typeof row[9]==="string"&&row[9]===ef?.receipt):null;
-+      doc.supportAudit.push({receipt:n.receipt,scoped:Boolean(scoped),successful:Boolean(successful),published});
-+    }
-+    for(const [j,c] of calls.entries()){
-+      if(c.use!=="live"&&c.use!=="attempts"){continue;}
-+      const id=c.use==="live"?choice.a:choice.b, i=labels.findIndex(n=>"detail-"+n===id);
-+      const g=Array.isArray(before)?before[i]:undefined;
-+      const ef=life.find(e=>e.alias===i+1&&e.settled===true&&(e.phase==="end"||e.phase==="error"));
-+      const ground=Array.isArray(g)&&g[6]===h("ok")&&ef?.phase==="end"&&ef.error===false&&ef.aborted!==true&&ef.yielded!==true;
-+      const v=r(c.view).row;
-+      const measured=stable&&metered&&ground&&c.result==="returned"&&Array.isArray(v);
-+      const dimension=(k:number,expected:unknown)=>{
-+        if(!measured||!Array.isArray(v)){return "unknown";}
-+        if(!(Number(v[8])&(1<<k))){return "absent";}
-+        if(k===4?v[k]!==true:typeof v[k]!=="string"||v[k]===h("")){return "unusable";}
-+        return v[k]===expected?"same":"different";
-+      };
-+      const fields={key:dimension(0,keyOf(i)),physical:dimension(1,g?.[10]),run:dimension(2,runOf(i)),
-+        status:dimension(3,h("done")),end:dimension(4,true),spawner:dimension(5,doc.parent),parent:dimension(6,doc.parent),
-+        agent:dimension(7,h("main"))};
-+      const scope=fields.key==="same"&&fields.physical==="same";
-+      const publicRun=!scope?"unknown":fields.run==="absent"?"not-exposed":fields.run==="same"?"explicit":
-+        fields.run==="different"?"contrary":"unknown";
-+      const statusOnly=scope&&(publicRun==="explicit"||publicRun==="not-exposed")?
-+        fields.status==="same"?"agrees":fields.status==="different"?"contrary":"unknown":"unknown";
-+      const disposition=!stable||!metered?"unqualified":!ground?"reference-not-success":c.result!=="returned"?"rpc-error":
-+        !Array.isArray(v)?"no-row":fields.key==="different"?"different-key":fields.physical==="different"?"different-incarnation":
-+        !scope?"identity-unavailable":publicRun==="contrary"?"different-run":publicRun!=="explicit"?"run-unavailable":
-+        fields.status==="different"?"other-status":fields.status!=="same"?"status-unavailable":
-+        fields.end!=="same"?"end-unavailable":"agrees";
-+      doc.assessments.push({branch:c.use,i:j,alias:i+1,at:tick(),reference:seal([before,firstDisk.source,diskGroups,life.filter(e=>e.alias===i+1)]),
-+        fields,publicRun,statusOnly,disposition});
-+    }
-+    doc.classification=stable&&metered&&!protocolIssue&&!doc.overflow?"comparable":"inconclusive";
-+    if(doc.classification==="inconclusive"){stop(!stable?"stability":!metered?"meter":protocolIssue?"protocol":"overflow");}
-+    doc.stage="compared";await save();
-+  } catch { stop("unexpected-at-stage");doc.classification="inconclusive"; }
-+  finally {
-+    cleaning=true;release.resolve();
-+    let clean=true;
-+    for(const [k,action] of [
-+      ["observer",()=>off?.()],["client",()=>gw&&disconnectGatewayClient(gw.client)],
-+      ["gateway",()=>gw?.server.close({reason:"child status comparison complete"})],
-+      ["model",()=>model?.close()],["state",()=>state?.cleanup()],
-+    ] as const){
-+      if((k==="observer"&&!off)||((k==="client"||k==="gateway")&&!gw)||(k==="model"&&!model)||(k==="state"&&!state)){continue;}
-+      try{await action();doc.cleanup[k]=true;}catch{stop("cleanup-"+k);clean=false;}
-+    }
-+    doc.status=clean&&Object.values(doc.cleanup).every(Boolean)&&!doc.overflow&&doc.classification==="comparable"?"measured":"inconclusive";
-+    if(doc.status==="inconclusive"){stop(doc.overflow?"overflow":"cleanup-incomplete");}
-+    await save(false,true);
-+  }
-+  expect(doc.status,"measurement and cleanup, not agreement or a particular planner choice").toBe("measured");
-+});
+{
+  "common": [
+    "diff --git a/extensions/codex/test-api.ts b/extensions/codex/test-api.ts\n",
+    "index 567f7d00c2f194852cd754c8ad1bf77ab27a0fc5..2f1ec1316235d7dd788ddc7c04a4917ac5464c3d 100644\n",
+    "--- a/extensions/codex/test-api.ts\n",
+    "+++ b/extensions/codex/test-api.ts\n",
+    "@@ -170,3 +170,91 @@ export const loadCodexSharedClientShutdownTestFixture = () =>\n",
+    " \n",
+    " export const loadCodexResetIsolationTestFixture = () =>\n",
+    "   import(\"./native-reset-isolation.test-api.js\");\n",
+    "+\n",
+    "+// Test-only driver for the editor's append-only commentary/answer boundary.\n",
+    "+// The sink receives native notifications via the stock projector's global bus,\n",
+    "+// never a fixture-produced Gateway event or a local projector callback.\n",
+    "+export async function observeCodexAcpHandoffForTest(o: {\n",
+    "+  sample: \"bare\" | \"early\" | \"late\" | \"late-split\";\n",
+    "+  run: string; key: string; folder: string;\n",
+    "+  observe: (kind: string, identity: string | null, text: string | null, flag: boolean | null) => void;\n",
+    "+  flush: () => Promise<void>;\n",
+    "+}): Promise<boolean> {\n",
+    "+  const { join } = await import(\"node:path\");\n",
+    "+  const { randomUUID } = await import(\"node:crypto\");\n",
+    "+  const { createParams, resetThreadLifecycleTestFixtures } = await import(\"./src/app-server/thread-lifecycle.test-fixtures.js\");\n",
+    "+  const { CodexAppServerEventProjector } = await import(\"./src/app-server/event-projector.js\");\n",
+    "+  const { prepareCodexServerNotification } = await import(\"./src/app-server/protocol-validators.js\");\n",
+    "+  const { takeCodexAssistantItemIds, readMirrorIdentity } = await import(\"./src/app-server/upstream-prompt-provenance.js\");\n",
+    "+  const { attemptTerminal } = await import(\"./src/app-server/attempt-terminal.js\");\n",
+    "+  const { createContractToolTerminalObserver } = await import(\"openclaw/plugin-sdk/agent-runtime-test-contracts\");\n",
+    "+  const threadId = randomUUID(), turnId = randomUUID(), progressId = randomUUID(), answerId = randomUUID();\n",
+    "+  const params = createParams(join(o.folder,\"session.jsonl\"),o.folder);\n",
+    "+  Object.assign(params,{ sessionKey:o.key,runId:o.run,sessionId:randomUUID(),\n",
+    "+    observeToolTerminal:createContractToolTerminalObserver(o.run) });\n",
+    "+  const projector = new CodexAppServerEventProjector(params,threadId,turnId);\n",
+    "+  try {\n",
+    "+    const say = (id: string,text: string,phase: \"commentary\"|\"final_answer\"|null) =>\n",
+    "+      ({type:\"agentMessage\",id,text,phase,memoryCitation:null,delivery:null,questions:null});\n",
+    "+    let clock=0;\n",
+    "+    const items: JsonObject[]=[];\n",
+    "+    const item = async (kind: \"progress\"|\"answer\"|\"tool\",done:boolean,entry:JsonObject)=>{\n",
+    "+      const id=typeof entry.id===\"string\"?entry.id:null;\n",
+    "+      if(kind!==\"tool\") o.observe(kind+(done?\"-close\":\"-open\"),id,typeof entry.text===\"string\"?entry.text:null,\n",
+    "+        kind===\"progress\"?entry.phase===\"commentary\":entry.phase===\"final_answer\");\n",
+    "+      const n=prepareCodexServerNotification({method:done?\"item/completed\":\"item/started\",\n",
+    "+        params:{threadId,turnId,item:entry,...(done?{completedAtMs:++clock}:{startedAtMs:++clock})}});\n",
+    "+      await projector.handleNotification(n); await o.flush();\n",
+    "+      if(done) items.push(entry);\n",
+    "+    };\n",
+    "+    const delta=async(kind:\"progress\"|\"answer\",itemId:string,text:string)=>{\n",
+    "+      o.observe(kind+\"-delta\",itemId,text,null);\n",
+    "+      await projector.handleNotification(prepareCodexServerNotification({method:\"item/agentMessage/delta\",\n",
+    "+        params:{threadId,turnId,itemId,delta:text}})); await o.flush();\n",
+    "+    };\n",
+    "+    if(o.sample!==\"bare\") {\n",
+    "+      await item(\"progress\",false,say(progressId,\"\",o.sample===\"early\"?\"commentary\":null));\n",
+    "+      await delta(\"progress\",progressId,\"PLUM.\");\n",
+    "+      await item(\"progress\",true,say(progressId,\"PLUM.\",\"commentary\"));\n",
+    "+      // A native MCP source, not an OpenClaw item/tool/call request. No process,\n",
+    "+      // server, filesystem tool or network. Only upstream items cross this seam.\n",
+    "+      const call = {type:\"mcpToolCall\",id:randomUUID(),server:\"notes\",tool:\"read\",\n",
+    "+        arguments:{key:\"note\"},appContext:null,mcpAppUi:null,pluginId:null,readOnlyHint:true};\n",
+    "+      o.observe(\"tool-open\",call.id,call.server+\".\"+call.tool,null);\n",
+    "+      await item(\"tool\",false,{...call,status:\"inProgress\",result:null,error:null,durationMs:null});\n",
+    "+      const read = (id:string,arg:{key:string})=>{\n",
+    "+        o.observe(\"tool-execute\",id,arg.key,null);\n",
+    "+        return new Map([[\"note\",\"MINT.\"]]).get(arg.key);\n",
+    "+      };\n",
+    "+      const value=read(call.id,call.arguments);\n",
+    "+      o.observe(\"tool-return\",call.id,value??null,value!==undefined);\n",
+    "+      if(value===undefined) return false;\n",
+    "+      const terminalItem={...call,status:\"completed\",error:null,durationMs:1,\n",
+    "+        result:{content:[{type:\"text\",text:value}],structuredContent:null,_meta:null}};\n",
+    "+      o.observe(\"tool-close\",terminalItem.id,terminalItem.result.content[0]!.text,terminalItem.status===\"completed\");\n",
+    "+      await item(\"tool\",true,terminalItem);\n",
+    "+    }\n",
+    "+    await item(\"answer\",false,say(answerId,\"\",\"final_answer\"));\n",
+    "+    for(const chunk of o.sample===\"late-split\"?[\"WREN:\",\" GOLD.\"]:[\"WREN: GOLD.\"])\n",
+    "+      await delta(\"answer\",answerId,chunk);\n",
+    "+    await item(\"answer\",true,say(answerId,\"WREN: GOLD.\",\"final_answer\"));\n",
+    "+    const complete=prepareCodexServerNotification({method:\"turn/completed\",params:{threadId,\n",
+    "+      turn:{id:turnId,status:\"completed\",items,itemsView:\"full\",error:null,startedAt:null,completedAt:null,durationMs:null}}});\n",
+    "+    await projector.handleNotification(complete); await o.flush();\n",
+    "+    const result=projector.buildResult({didSendViaMessagingTool:false,messagingToolSentTexts:[],\n",
+    "+      messagingToolSentMediaUrls:[],messagingToolSentTargets:[]});\n",
+    "+    const terminal = attemptTerminal.project(result.terminal);\n",
+    "+    o.observe(\"turn-complete\",result.terminalTurnId??null,null,\n",
+    "+      complete.completedTurn?.status===\"completed\" && result.terminalTurnId===turnId);\n",
+    "+    const last=result.messagesSnapshot.filter(m=>m.role===\"assistant\" &&\n",
+    "+      readMirrorIdentity(m)===turnId+\":assistant\");\n",
+    "+    const ids=last.length===1?takeCodexAssistantItemIds({...last[0]!}):undefined;\n",
+    "+    for(const occ of ids??[]) o.observe(\"projector-item\",occ,null,null);\n",
+    "+    for(const text of result.assistantTexts) o.observe(\"projector-answer\",result.terminalTurnId??null,text,null);\n",
+    "+    return !terminal.aborted && !terminal.promptError && result.preparedTerminalReply?.terminalReply.disposition===\"visible\" &&\n",
+    "+      complete.completedTurn?.status===\"completed\" && result.terminalTurnId===turnId &&\n",
+    "+      Boolean(result.lastAssistant) && result.assistantTexts.some(text=>text.length>0);\n",
+    "+  } finally {\n",
+    "+    try { await projector.closeProjection(); } finally { resetThreadLifecycleTestFixtures(); }\n",
+    "+  }\n",
+    "+}\n",
+    "diff --git a/src/acp/translator.commentary.test.ts b/src/acp/translator.commentary.test.ts\n",
+    "index d9187c605ac56072d23776ea58595b9df0181674..9865ce87c27e4706f15f66158138e34e68f9697a 100644\n",
+    "--- a/src/acp/translator.commentary.test.ts\n",
+    "+++ b/src/acp/translator.commentary.test.ts\n",
+    "@@ -701,3 +701,274 @@ it(\"delivers replaced ACPX post-tool answers through Gateway event projection an\n",
+    "     chatRunState.clear();\n",
+    "   }\n",
+    " });\n",
+    "+\n",
+    "+import { test } from \"vitest\";\n",
+    "+\n",
+    "+test(\"measures commentary handoff from Codex through Gateway to the ACP editor\", { timeout: 60_000 }, async () => {\n",
+    "+  const { createHash, randomUUID } = await import(\"node:crypto\");\n",
+    "+  const { link, mkdtemp, realpath, rmdir, unlink, writeFile } = await import(\"node:fs/promises\");\n",
+    "+  const { tmpdir } = await import(\"node:os\");\n",
+    "+  const { basename, dirname, isAbsolute, join, relative, sep } = await import(\"node:path\");\n",
+    "+  const { GATEWAY_CLIENT_CAPS: caps } = await import(\"../../packages/gateway-protocol/src/client-info.js\");\n",
+    "+  const { broadcastFor, createBroadcastPeer } = await import(\"../gateway/server-broadcast.test-support.js\");\n",
+    "+  const { onAgentRuntimeEvent } = await import(\"../infra/agent-events.js\");\n",
+    "+  const { loadBundledPluginFacade } = await import(\"../test-utils/bundled-plugin-public-surface.js\");\n",
+    "+\n",
+    "+  type Sample = \"bare\" | \"early\" | \"late\" | \"late-split\";\n",
+    "+  type Observation = (kind: string, id: string | null, value: string | null, flag: boolean | null) => void;\n",
+    "+  type Driver = { observeCodexAcpHandoffForTest(options: {\n",
+    "+    sample: Sample; run: string; key: string; folder: string;\n",
+    "+    observe: Observation; flush: () => Promise<void>;\n",
+    "+  }): Promise<boolean> };\n",
+    "+  // This stock file starts a default prompt in beforeEach. Retire it before sampling.\n",
+    "+  await h.agent.shutdown(); await h.prompt; h.sessionStore.dispose();\n",
+    "+  const path = process.env.CC_ACP_REPORT, slot = process.env.CC_ACP_SLOT;\n",
+    "+  if (!path || !isAbsolute(path) || !basename(path) || (slot !== \"first\" && slot !== \"replay\") ||\n",
+    "+      dirname(path) !== await realpath(dirname(path)) ||\n",
+    "+      !relative(await realpath(process.cwd()), dirname(path)).startsWith(\"..\" + sep)) {\n",
+    "+    throw new Error(\"Invalid observation destination\");\n",
+    "+  }\n",
+    "+  const hash = (s: string) => createHash(\"sha256\").update(s, \"utf8\").digest(\"hex\");\n",
+    "+  const id = (s: unknown) => typeof s === \"string\" && s.length > 0 ? hash(s) : null;\n",
+    "+  const bytes = (s: unknown) => typeof s === \"string\" ? [Buffer.byteLength(s), hash(s)] as const : null;\n",
+    "+  const obj = (v: unknown): Record<string, unknown> => v !== null && typeof v === \"object\" && !Array.isArray(v)\n",
+    "+    ? v as Record<string, unknown> : {};\n",
+    "+  const textOf = (m: unknown) => {\n",
+    "+    const c = obj(m).content;\n",
+    "+    if (!Array.isArray(c)) return null;\n",
+    "+    const b = c.filter(z => obj(z).type === \"text\");\n",
+    "+    if (!b.every(z => typeof obj(z).text === \"string\")) return null;\n",
+    "+    return b.map(z => String(obj(z).text)).join(\"\\n\");\n",
+    "+  };\n",
+    "+  const bounded = (v: unknown) => typeof v === \"number\" && Number.isSafeInteger(v) && v >= 0 && v <= 1_000_000 ? v : null;\n",
+    "+  const sourceKinds = new Set([\"progress-open\",\"progress-delta\",\"progress-close\",\"answer-open\",\"answer-delta\",\n",
+    "+    \"answer-close\",\"tool-open\",\"tool-close\",\"tool-execute\",\"tool-return\",\"turn-complete\",\"projector-answer\",\"projector-item\"]);\n",
+    "+  const order: Sample[] = [\"bare\",\"early\",\"late\",\"late-split\"];\n",
+    "+  if (slot === \"replay\") order.reverse();\n",
+    "+  type Proof = ReturnType<typeof bytes>;\n",
+    "+  type Row = [number,string,string,boolean,number|null,string|null,Proof,Proof,number|null,boolean|null,number|null];\n",
+    "+  const measure = async (sample: Sample,folder: string) => {\n",
+    "+    const key = \"agent:main:proof-\" + randomUUID(), session = randomUUID(), conn = randomUUID();\n",
+    "+    const rows: Row[] = [];\n",
+    "+    let wireSeq: number|null=null;\n",
+    "+    let run = \"\", count = 0, overflow = false, observerError = false, recovery = false, cleaning = false;\n",
+    "+    let allEditor=\"\",beforeTool=\"\",afterTool=\"\",sawToolResult=false;\n",
+    "+    let stage = \"setup\", fault: string|null = null, stop: string|null = null, closed = true;\n",
+    "+    const row = (layer: string, kind: string, scoped: boolean, seq: unknown, identity: unknown,\n",
+    "+      text: unknown, aux: unknown = null, offset: unknown = null, flag: unknown = null) => {\n",
+    "+      if (cleaning) return;\n",
+    "+      // Bound the in-memory journal; redact at observation, then intern digests on export.\n",
+    "+      const entry: Row = [++count,layer,kind,scoped,bounded(seq),id(identity),bytes(text),bytes(aux),bounded(offset),\n",
+    "+        typeof flag === \"boolean\" ? flag : null,layer===\"wire\"?wireSeq:null];\n",
+    "+      if (rows.length >= 96) { overflow = true; return; }\n",
+    "+      rows.push(entry);\n",
+    "+    };\n",
+    "+    const messages = createSessionMessageSubscriberRegistry();\n",
+    "+    const peer = createBroadcastPeer(conn,false,{ client:{ id:\"cli\",mode:\"cli\",version:\"acp\",platform:\"test\" },\n",
+    "+      caps:[caps.CHAT_ONLY_ASSISTANT_TEXT,caps.EXEC_APPROVALS,caps.TOOL_EVENTS,caps.NO_QUESTION_INPUT,caps.SESSION_SCOPED_EVENTS],\n",
+    "+      scopes:[\"operator.sessions.read\",\"operator.sessions.write\"] });\n",
+    "+    const broadcaster = broadcastFor([peer],{sessionMessageSubscribers:messages,\n",
+    "+      canReceiveSessionEvent:(c,keys)=>c===peer.client && keys.includes(key)});\n",
+    "+    const state = createChatRunState();\n",
+    "+    const scenario = createPromptScenario({\n",
+    "+      sessions:[session],sessionKey:key, send:p=>({runId:p?.idempotencyKey,status:\"started\"}),\n",
+    "+      request:(method,p)=>{\n",
+    "+        if(method===\"sessions.messages.subscribe\" && p?.key===key && typeof p.subscriptionId===\"string\") {\n",
+    "+          messages.subscribe(conn,key,{subscriptionId:p.subscriptionId}); return {key};\n",
+    "+        }\n",
+    "+        if(method===\"sessions.messages.unsubscribe\") {\n",
+    "+          if(p?.key===key && typeof p.subscriptionId===\"string\") messages.unsubscribe(conn,key,p.subscriptionId);\n",
+    "+          return {};\n",
+    "+        }\n",
+    "+        if(method===\"sessions.list\") return {sessions:[]};\n",
+    "+        if(method===\"chat.history\" || method===\"chat.message.get\" || method===\"agent.wait\") {\n",
+    "+          recovery = true; throw new Error(\"Recovery outside live observation\");\n",
+    "+        }\n",
+    "+        return {};\n",
+    "+      },\n",
+    "+    });\n",
+    "+    const handler = createAgentEventHandler({\n",
+    "+      broadcast:broadcaster.broadcast,broadcastToConnIds:broadcaster.broadcastToConnIds,\n",
+    "+      nodeSendToSession:()=>{},nodeHasSessionSubscribers:()=>false,\n",
+    "+      agentRunSeq:new Map(),chatRunState:state,resolveSessionKeyForRun:()=>key,clearAgentRunContext:()=>{},\n",
+    "+      toolEventRecipients:state.toolEventRecipients,sessionEventSubscribers:createSessionEventSubscriberRegistry(),\n",
+    "+      sessionMessageSubscribers:messages,loadGatewaySessionLifecycleSnapshotForEvent:()=>({row:null}),\n",
+    "+      persistGatewaySessionLifecycleEventForEvent:async()=>undefined,\n",
+    "+    });\n",
+    "+    const capture = (layer:\"bus\"|\"wire\",e:Record<string,unknown>,name:string) => {\n",
+    "+      const d=obj(e.data), same=e.runId===run && e.sessionKey===key;\n",
+    "+      if (name===\"chat\" && (e.state===\"delta\" || e.state===\"final\")) {\n",
+    "+        row(layer,\"chat-\"+e.state,same,e.seq,null,textOf(e.message),e.deltaText,null,e.replace);\n",
+    "+      } else if(name===\"agent\" && e.stream===\"assistant\") {\n",
+    "+        row(layer,\"assistant\",same,e.seq,d.itemId,d.text,d.delta,null,d.replace);\n",
+    "+        if(layer===\"bus\" && typeof d.occurrenceId===\"string\") row(layer,\"occurrence\",same,e.seq,d.occurrenceId,null);\n",
+    "+      } else if(name===\"agent\" && e.stream===\"item\" && d.kind===\"preamble\") {\n",
+    "+        row(layer,d.phase===\"update\"?\"preamble-update\":d.phase===\"end\"?\"preamble-end\":\"preamble-other\",\n",
+    "+          same,e.seq,d.itemId,d.progressText,obj(e.preamble).retainedText,null,Object.hasOwn(e,\"preamble\"));\n",
+    "+      } else if(name===\"agent\" && e.stream===\"tool\" && (d.phase===\"start\" || d.phase===\"result\")) {\n",
+    "+        row(layer,\"tool-\"+d.phase,same,e.seq,d.toolCallId,textOf(d.result)??textOf(obj(d.result).result),d.name,d.textLengthBeforeTool,d.isError);\n",
+    "+      } else if(name===\"agent\" && e.stream===\"lifecycle\" && d.phase===\"end\") {\n",
+    "+        row(layer,\"lifecycle-end\",same,e.seq,null,null);\n",
+    "+      }\n",
+    "+    };\n",
+    "+    const acp = scenario.sessionUpdate.getMockImplementation();\n",
+    "+    scenario.sessionUpdate.mockImplementation(async msg=>{\n",
+    "+      const u=msg.update, same=msg.sessionId===session;\n",
+    "+      if (u.sessionUpdate===\"agent_message_chunk\" || u.sessionUpdate===\"agent_thought_chunk\") {\n",
+    "+        if(!cleaning && same && u.sessionUpdate===\"agent_message_chunk\" && u.content.type===\"text\") {\n",
+    "+          if(allEditor.length + u.content.text.length > 2048) overflow=true;\n",
+    "+          else { allEditor+=u.content.text; if(sawToolResult) afterTool+=u.content.text; else beforeTool+=u.content.text; }\n",
+    "+        }\n",
+    "+        row(\"editor\",u.sessionUpdate===\"agent_message_chunk\"?\"message\":\"thought\",same,null,null,\n",
+    "+          u.content.type===\"text\"?u.content.text:null);\n",
+    "+      } else if(u.sessionUpdate===\"tool_call\" || u.sessionUpdate===\"tool_call_update\") {\n",
+    "+        if(!cleaning && same && u.sessionUpdate===\"tool_call_update\" && u.status===\"completed\") sawToolResult=true;\n",
+    "+        const kind=u.status===\"completed\"?\"tool-completed\":u.status===\"in_progress\"?\"tool-running\":\n",
+    "+          u.status===\"failed\"?\"tool-failed\":\"tool-other\";\n",
+    "+        row(\"editor\",kind,same,null,u.toolCallId,null);\n",
+    "+      }\n",
+    "+      await acp?.(msg);\n",
+    "+    });\n",
+    "+    const work: Promise<void>[] = [];\n",
+    "+    const track = (p:Promise<unknown>)=>work.push(p.then(()=>{},()=>{observerError=true;}));\n",
+    "+    const off = onAgentRuntimeEvent(e=>{\n",
+    "+      if(!run || e.runId!==run) return;\n",
+    "+      try { capture(\"bus\",obj(e),\"agent\"); track(Promise.resolve(handler(e))); }\n",
+    "+      catch { observerError=true; }\n",
+    "+    });\n",
+    "+    // Consume only the peer's decoded, serialized frames, never the broadcaster input.\n",
+    "+    const write = peer.socket.send.getMockImplementation()!;\n",
+    "+    peer.socket.send.mockImplementation((...args)=>{\n",
+    "+      const n=peer.frames.length;\n",
+    "+      write(...args);\n",
+    "+      const f=peer.frames[n];\n",
+    "+      try {\n",
+    "+        if(!f || (f.event!==\"chat\" && f.event!==\"agent\")) return;\n",
+    "+        wireSeq=bounded(f.seq); capture(\"wire\",obj(f.payload),f.event);\n",
+    "+        track(scenario.agent.handleGatewayEvent(f));\n",
+    "+      } catch { observerError=true; } finally {wireSeq=null;peer.complete();}\n",
+    "+    });\n",
+    "+    const flush = async () => {\n",
+    "+      await Promise.all(work.splice(0)); state.flushPendingText(run);\n",
+    "+      for(let i=0;work.length && i<8;i++) await Promise.all(work.splice(0));\n",
+    "+      if(work.length) throw new Error(\"Undrained delivery\");\n",
+    "+    };\n",
+    "+    let timer: ReturnType<typeof setTimeout>|undefined, timedOut=false;\n",
+    "+    const boundedWait = async <T,>(p:Promise<T>) => {\n",
+    "+      try {\n",
+    "+        return await Promise.race([p,new Promise<never>((_,reject)=>{\n",
+    "+          timer=setTimeout(()=>{ timedOut=true; reject(new Error(\"Observation deadline\")); },3000);\n",
+    "+        })]);\n",
+    "+      } finally {clearTimeout(timer);}\n",
+    "+    };\n",
+    "+    try {\n",
+    "+      stage=\"admission\";\n",
+    "+      const pending=scenario.start(session,\"Inspect note.\");\n",
+    "+      const done=pending.result.then(v=>{\n",
+    "+        if(!cleaning) {\n",
+    "+          stop=v.stopReason===\"end_turn\"?\"end_turn\":\"other\";\n",
+    "+          row(\"prompt\",\"resolve\",true,null,null,null,null,null,stop===\"end_turn\");\n",
+    "+        }\n",
+    "+      },()=>{if(!cleaning) { stop=\"rejected\";row(\"prompt\",\"reject\",true,null,null,null); }});\n",
+    "+      run=await boundedWait(pending.sent);\n",
+    "+      if (!messages.get(key).has(conn)) throw new Error(\"Missing subscription\");\n",
+    "+      state.registry.add(run,{sessionKey:key,clientRunId:run});\n",
+    "+      state.toolEventRecipients.add(run,conn);\n",
+    "+      stage=\"projector\";\n",
+    "+      const driver=await loadBundledPluginFacade<Driver>({pluginId:\"codex\",artifactBasename:\"test-api.js\"});\n",
+    "+      const final=await driver.observeCodexAcpHandoffForTest({sample,run,key,folder,flush,\n",
+    "+        observe:(kind,identity,value,flag)=>{\n",
+    "+          if(!sourceKinds.has(kind)) {observerError=true;return;}\n",
+    "+          row(\"source\",kind,true,null,identity,value,null,null,flag);\n",
+    "+        }});\n",
+    "+      if (!final) throw new Error(\"No observed projector final\");\n",
+    "+      stage=\"terminal\";\n",
+    "+      emitAgentEvent({runId:run,sessionKey:key,stream:\"lifecycle\",data:{phase:\"end\"}});\n",
+    "+      await flush();\n",
+    "+      stage=\"settlement\"; await boundedWait(done); await flush();\n",
+    "+    } catch { fault=timedOut?\"deadline\":stage; }\n",
+    "+    finally {\n",
+    "+      cleaning=true; off();\n",
+    "+      for(const close of [()=>handler.dispose(),()=>scenario.agent.shutdown(),()=>scenario.sessionStore.dispose(),\n",
+    "+        ()=>{ messages.unsubscribeAll(conn); broadcaster.clients.delete(peer.client); state.clear(); }]) {\n",
+    "+        try { await close(); } catch {closed=false;}\n",
+    "+      }\n",
+    "+    }\n",
+    "+    const get=(layer:string,kind:string)=>rows.filter(z=>z[1]===layer && z[2]===kind && z[3]);\n",
+    "+    const sourceId=get(\"source\",\"answer-open\")[0]?.[5], occ=get(\"source\",\"projector-item\");\n",
+    "+    const sourceAnswer=get(\"source\",\"projector-answer\"), complete=get(\"source\",\"turn-complete\");\n",
+    "+    const answerIdentity=sourceAnswer.length===1 && complete.length===1 && complete[0]![9]===true && !!sourceId && get(\"source\",\"answer-open\").length===1 &&\n",
+    "+      sourceAnswer[0]![5]===complete[0]![5] && occ.length===1 && !!occ[0]![5] &&\n",
+    "+      get(\"bus\",\"assistant\").some(a=>a[5]===sourceId && get(\"bus\",\"occurrence\").some(b=>b[4]===a[4] && b[5]===occ[0]![5]));\n",
+    "+    const start=get(\"source\",\"progress-open\"), end=get(\"source\",\"progress-close\"), pre=get(\"wire\",\"preamble-end\");\n",
+    "+    const phase=sample===\"bare\" ? !start.length&&!end.length :\n",
+    "+      start.length===1 && end.length===1 && start[0]![5]===end[0]![5] && start[0]![9]===(sample===\"early\") &&\n",
+    "+      end[0]![9]===true && pre.some(p=>p[5]===end[0]![5] && p[6]?.[1]===end[0]![6]?.[1]);\n",
+    "+    const preview=sample===\"late\" || sample===\"late-split\" ? end.length===1 && get(\"editor\",\"message\").some(\n",
+    "+      e=>e[0]<end[0]![0] && e[6]?.[1]===hash(\"PLUM.\") && get(\"wire\",\"chat-delta\").some(w=>\n",
+    "+          w[0]<e[0] && (w[6]?.[1]===e[6]?.[1] || w[7]?.[1]===e[6]?.[1]))) : null;\n",
+    "+    const invoke=get(\"source\",\"tool-open\"), execute=get(\"source\",\"tool-execute\"), returned=get(\"source\",\"tool-return\");\n",
+    "+    const ws=get(\"wire\",\"tool-start\"), wr=get(\"wire\",\"tool-result\"), cs=get(\"source\",\"tool-close\"),\n",
+    "+      bs=get(\"bus\",\"tool-start\"), br=get(\"bus\",\"tool-result\");\n",
+    "+    const tool = sample===\"bare\" ? [invoke,execute,returned,ws,wr,cs,bs,br].every(list=>!list.length) :\n",
+    "+      [invoke,execute,returned,ws,wr,cs,bs,br].every(list=>list.length===1) && !!invoke[0]![5] &&\n",
+    "+      [execute,returned,ws,wr,cs,bs,br].every(list=>list[0]![5]===invoke[0]![5]) && returned[0]![9]===true &&\n",
+    "+      execute[0]![6]?.[1]===hash(\"note\") && invoke[0]![6]?.[1]===hash(\"notes.read\") &&\n",
+    "+      [ws,wr,bs,br].every(list=>list[0]![7]?.[1]===invoke[0]![6]?.[1]) &&\n",
+    "+      br[0]![9]===false && wr[0]![9]===false && cs[0]![9]===true &&\n",
+    "+      cs[0]![6]?.[1]===returned[0]![6]?.[1] && returned[0]![6]?.[1]===hash(\"MINT.\") && wr[0]![6]?.[1]===returned[0]![6]?.[1] &&\n",
+    "+      [invoke[0]!,bs[0]!,ws[0]!,execute[0]!,returned[0]!,cs[0]!,br[0]!,wr[0]!].every((z,i,all)=>i===0||all[i-1]![0]<z[0]) && wr[0]![0]<(get(\"source\",\"answer-open\")[0]?.[0]??0);\n",
+    "+    const finals=get(\"wire\",\"chat-final\"), lifecycle=get(\"bus\",\"lifecycle-end\");\n",
+    "+    const liveFinal=finals.length===1 && finals[0]![6]!==null && finals[0]![6]![0]>0 &&\n",
+    "+      lifecycle.length===1 && complete.length===1 && complete[0]![0]<lifecycle[0]![0] &&\n",
+    "+      lifecycle[0]![0]<finals[0]![0] && !recovery;\n",
+    "+    const p=[...get(\"prompt\",\"resolve\"),...get(\"prompt\",\"reject\")];\n",
+    "+    const settled=p.length===1 && stop!==null && finals.length===1 && p[0]![0]>finals[0]![0];\n",
+    "+    const wrs=rows.filter(z=>z[1]===\"wire\");\n",
+    "+    const wireOrder=wrs.length>0 && wrs.every((e,i)=>typeof e[10]===\"number\" && (i===0 || e[10]!>wrs[i-1]![10]!));\n",
+    "+    const prereq={answerIdentity,phase,preview,tool,liveFinal,settled,wireOrder};\n",
+    "+    const ready=wireOrder&&answerIdentity&&phase&&preview!==false&&tool&&liveFinal&&settled&&!overflow&&!observerError&&\n",
+    "+      !fault&&closed&&rows.every(e=>e[3]);\n",
+    "+    const summary={sample,run:id(run),session:id(session),key:id(key),conn:id(conn),fault,overflow,observerError,recovery,\n",
+    "+      closed,stop,prereq,ready,seen:count,editor:[bytes(allEditor),bytes(beforeTool),bytes(afterTool)]};\n",
+    "+    const pack=(prefix: Row[])=>{\n",
+    "+      const symbols: [number|null,string][]=[];\n",
+    "+      const intern=(n:number|null,h:string|null)=>{ if(h===null) return null;\n",
+    "+        const existing=symbols.findIndex(z=>z[0]===n && z[1]===h);\n",
+    "+        if(existing>=0) return existing;\n",
+    "+        symbols.push([n,h]); return symbols.length-1;\n",
+    "+      };\n",
+    "+      const compact=prefix.map(z=>[z[0],z[1],z[2],z[3],z[4],intern(null,z[5]),\n",
+    "+        z[6]?intern(z[6][0],z[6][1]):null,z[7]?intern(z[7][0],z[7][1]):null,z[8],z[9],z[10]]);\n",
+    "+      return {...summary,symbols,rows:compact};\n",
+    "+    };\n",
+    "+    let retained=pack(rows);\n",
+    "+    while(Buffer.byteLength(JSON.stringify(retained))>8400 && rows.length) {\n",
+    "+      summary.overflow=true; summary.ready=false; rows.pop(); retained=pack(rows);\n",
+    "+    }\n",
+    "+    return retained;\n",
+    "+  };\n",
+    "+  const cases=[];\n",
+    "+  for(const sample of order) {\n",
+    "+    let folder: string|undefined;\n",
+    "+    try {\n",
+    "+      folder=await mkdtemp(join(tmpdir(),\"codex-acp-handoff-\"));\n",
+    "+      cases.push(await measure(sample,folder));\n",
+    "+    } catch {\n",
+    "+      cases.push({sample,run:null,session:null,key:null,conn:null,fault:\"setup\",overflow:false,observerError:true,\n",
+    "+        recovery:false,closed:false,stop:null,prereq:{answerIdentity:false,phase:false,preview:null,tool:false,\n",
+    "+        liveFinal:false,settled:false,wireOrder:false},ready:false,seen:0,editor:[null,null,null],symbols:[],rows:[]});\n",
+    "+    } finally {\n",
+    "+      if(folder) {\n",
+    "+        try {await rmdir(folder);}\n",
+    "+        catch {const c=cases.at(-1)!;c.closed=false;c.ready=false;}\n",
+    "+      }\n",
+    "+    }\n",
+    "+  }\n",
+    "+  const doc=JSON.stringify({version:1,slot,cases})+\"\\n\";\n",
+    "+  if(Buffer.byteLength(doc)>=34_000) throw new Error(\"Observation cap\");\n",
+    "+  const tmp=path+\".\"+randomUUID()+\".next\";\n",
+    "+  await writeFile(tmp,doc,{mode:0o600,flag:\"wx\"});\n",
+    "+  try { await link(tmp,path); } finally { await unlink(tmp); }\n",
+    "+  expect(cases.every(c=>c.ready),\"measurement prerequisites only, not output agreement\").toBe(true);\n",
+    "+});\n"
+  ],
+  "correction": [
+    "diff --git a/extensions/codex/src/app-server/event-projector-assistant.ts b/extensions/codex/src/app-server/event-projector-assistant.ts\n",
+    "index 21b4d8f8a06921702f036016ca594e35fa7039b4..8cec0d09d0d42e8b0bf977d60071abddec29a649 100644\n",
+    "--- a/extensions/codex/src/app-server/event-projector-assistant.ts\n",
+    "+++ b/extensions/codex/src/app-server/event-projector-assistant.ts\n",
+    "@@ -63,7 +63,7 @@ export class CodexAssistantProjection {\n",
+    " \n",
+    "   constructor(\n",
+    "     private readonly params: CodexRunAttemptParams,\n",
+    "-    private readonly emitAgentEvent: (event: AgentEvent) => void,\n",
+    "+    private readonly emitAgentEvent: (event: AgentEvent, clearedOccurrenceId?: string) => void,\n",
+    "     private readonly matchesToolProgressEcho: (text: string) => boolean,\n",
+    "     private readonly nextTranscriptTimestamp: () => number,\n",
+    "     private readonly checkpointCommentary?: (\n",
+    "@@ -599,17 +599,20 @@ export class CodexAssistantProjection {\n",
+    "     }\n",
+    "     const current = { phase: params.phase, text: progressText };\n",
+    "     this.lastCommentaryProgressEventByItem.set(params.itemId, current);\n",
+    "-    this.emitAgentEvent({\n",
+    "-      stream: \"item\",\n",
+    "-      data: {\n",
+    "-        itemId: params.itemId,\n",
+    "-        kind: \"preamble\",\n",
+    "-        title: \"Preamble\",\n",
+    "-        phase: params.phase,\n",
+    "-        progressText,\n",
+    "-        source: \"codex-app-server\",\n",
+    "+    this.emitAgentEvent(\n",
+    "+      {\n",
+    "+        stream: \"item\",\n",
+    "+        data: {\n",
+    "+          itemId: params.itemId,\n",
+    "+          kind: \"preamble\",\n",
+    "+          title: \"Preamble\",\n",
+    "+          phase: params.phase,\n",
+    "+          progressText,\n",
+    "+          source: \"codex-app-server\",\n",
+    "+        },\n",
+    "       },\n",
+    "-    });\n",
+    "+      cleared?.occurrenceId,\n",
+    "+    );\n",
+    "   }\n",
+    " \n",
+    "   private emitAnswerCandidate(itemId: string, status: AnswerCandidateStatus, delta = \"\"): void {\n",
+    "diff --git a/extensions/codex/src/app-server/event-projector-events.ts b/extensions/codex/src/app-server/event-projector-events.ts\n",
+    "index a05082bc4738f6184b2c08e2dbba739ae30985f8..10f538a21518fd2ea493bf56f1a9f3cf4eb19983 100644\n",
+    "--- a/extensions/codex/src/app-server/event-projector-events.ts\n",
+    "+++ b/extensions/codex/src/app-server/event-projector-events.ts\n",
+    "@@ -1,6 +1,7 @@\n",
+    " import {\n",
+    "   embeddedAgentLog,\n",
+    "   emitAgentEvent as emitGlobalAgentEvent,\n",
+    "+  emitAgentEventWithAssistantSourceIfCurrent,\n",
+    "   formatSubagentProgressReference,\n",
+    "   projectAgentActivityItem,\n",
+    "   type ToolProgressDetailMode,\n",
+    "@@ -40,14 +41,23 @@ import { isJsonObject, type CodexThreadItem, type JsonObject } from \"./protocol.\n",
+    " \n",
+    " type AgentEvent = Parameters<NonNullable<CodexRunAttemptParams[\"onAgentEvent\"]>>[0];\n",
+    " \n",
+    "-export function emitCodexAgentEvent(params: CodexRunAttemptParams, event: AgentEvent): void {\n",
+    "+export function emitCodexAgentEvent(\n",
+    "+  params: CodexRunAttemptParams,\n",
+    "+  event: AgentEvent,\n",
+    "+  clearedOccurrenceId?: string,\n",
+    "+): void {\n",
+    "   try {\n",
+    "-    emitGlobalAgentEvent({\n",
+    "+    const owned = {\n",
+    "       runId: params.runId,\n",
+    "       stream: event.stream,\n",
+    "       data: event.data,\n",
+    "       ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),\n",
+    "-    });\n",
+    "+    };\n",
+    "+    if (clearedOccurrenceId) {\n",
+    "+      emitAgentEventWithAssistantSourceIfCurrent(owned, { itemId: clearedOccurrenceId });\n",
+    "+    } else {\n",
+    "+      emitGlobalAgentEvent(owned);\n",
+    "+    }\n",
+    "   } catch (error) {\n",
+    "     embeddedAgentLog.debug(\"codex app-server global agent event emit failed\", { error });\n",
+    "   }\n",
+    "diff --git a/extensions/codex/src/app-server/event-projector-result.ts b/extensions/codex/src/app-server/event-projector-result.ts\n",
+    "index fc2fc431aabd2caf76df6f0e3ee3cd0d9ff56e90..6dbb18eb43f6540cc21b9c25e8cd932c58209deb 100644\n",
+    "--- a/extensions/codex/src/app-server/event-projector-result.ts\n",
+    "+++ b/extensions/codex/src/app-server/event-projector-result.ts\n",
+    "@@ -237,9 +237,9 @@ export abstract class CodexTurnProjection {\n",
+    "     );\n",
+    "     this.assistantProjection = new CodexAssistantProjection(\n",
+    "       this.settlement.params,\n",
+    "-      (event) => {\n",
+    "+      (event, clearedOccurrenceId) => {\n",
+    "         if (!options.hasDeliveredFinalSourceReply?.()) {\n",
+    "-          this.emitAgentEvent(event);\n",
+    "+          this.emitAgentEvent(event, clearedOccurrenceId);\n",
+    "         }\n",
+    "       },\n",
+    "       (text) => this.toolProgressProjection.matchesEcho(text),\n",
+    "@@ -536,9 +536,10 @@ export abstract class CodexTurnProjection {\n",
+    " \n",
+    "   protected emitAgentEvent(\n",
+    "     event: Parameters<NonNullable<CodexRunAttemptParams[\"onAgentEvent\"]>>[0],\n",
+    "+    clearedOccurrenceId?: string,\n",
+    "   ): void {\n",
+    "     if (!this.projectionClosed) {\n",
+    "-      emitCodexAgentEvent(this.params, event);\n",
+    "+      emitCodexAgentEvent(this.params, event, clearedOccurrenceId);\n",
+    "     }\n",
+    "   }\n",
+    " }\n",
+    "diff --git a/src/gateway/server-chat.ts b/src/gateway/server-chat.ts\n",
+    "index 0f8de4bfb59eea07f7e7e5c3ce961f498e5355d9..688593b308e5e208062e7c566a8535a944065ad3 100644\n",
+    "--- a/src/gateway/server-chat.ts\n",
+    "+++ b/src/gateway/server-chat.ts\n",
+    "@@ -903,6 +903,18 @@ export function createAgentEventHandler({\n",
+    "     nodeSendToSession,\n",
+    "   });\n",
+    " \n",
+    "+  const preambleClears = new WeakMap<\n",
+    "+    ReturnType<typeof chatRunState.getOrCreate>,\n",
+    "+    {\n",
+    "+      sourceRunId: string;\n",
+    "+      sessionKey: string;\n",
+    "+      agentId?: string;\n",
+    "+      claimId?: string;\n",
+    "+      generation?: string;\n",
+    "+      itemId: string;\n",
+    "+      occurrenceId: string;\n",
+    "+    }\n",
+    "+  >();\n",
+    "   const handleEvent = (evt: AgentEventRuntimePayload) => {\n",
+    "     const isCurrent = shouldProcessOwnedEvent.bind(\n",
+    "       null,\n",
+    "@@ -936,6 +948,53 @@ export function createAgentEventHandler({\n",
+    "       evt.stream !== \"lifecycle\" ||\n",
+    "         isProviderErrorDetailsEnabled(getRuntimeConfigSnapshot() ?? undefined, \"direct\"),\n",
+    "     );\n",
+    "+    if (\n",
+    "+      isControlUiVisible &&\n",
+    "+      evt.stream === \"item\" &&\n",
+    "+      evt.data.kind === \"preamble\" &&\n",
+    "+      evt.data.source === \"codex-app-server\" &&\n",
+    "+      evt.assistantSource?.itemId &&\n",
+    "+      !evt.assistantProjection\n",
+    "+    ) {\n",
+    "+      const run = chatRunState.runs.get(clientRunId);\n",
+    "+      const clear = run && preambleClears.get(run);\n",
+    "+      if (\n",
+    "+        run &&\n",
+    "+        clear &&\n",
+    "+        clear.sourceRunId === evt.runId &&\n",
+    "+        clear.sessionKey === sessionKey &&\n",
+    "+        clear.agentId === sessionAgentId &&\n",
+    "+        clear.claimId === evt.contextClaimId &&\n",
+    "+        clear.generation === evt.lifecycleGeneration &&\n",
+    "+        clear.itemId === evt.data.itemId &&\n",
+    "+        clear.occurrenceId === evt.assistantSource.itemId\n",
+    "+      ) {\n",
+    "+        preambleClears.delete(run);\n",
+    "+        if (\n",
+    "+          !isAborted &&\n",
+    "+          isCurrent() &&\n",
+    "+          run.bufferIsCurrent?.() !== false &&\n",
+    "+          run.assistantScope?.itemId === clear.itemId &&\n",
+    "+          run.assistantOccurrenceId === clear.occurrenceId &&\n",
+    "+          run.assistantSnapshot === \"\" &&\n",
+    "+          !run.rawOffset &&\n",
+    "+          !run.managedMediaUrls?.size &&\n",
+    "+          !run.canvasBlocks?.length &&\n",
+    "+          run.assistantItems?.has(clear.occurrenceId) &&\n",
+    "+          [...run.assistantItems].every(\n",
+    "+            ([id, item]) =>\n",
+    "+              !item.committed &&\n",
+    "+              (id === clear.occurrenceId ||\n",
+    "+                (typeof item.end === \"number\" && item.end > (item.start ?? item.end))),\n",
+    "+          )\n",
+    "+        ) {\n",
+    "+          const retained = chatRunState.resolveBuffer(clientRunId);\n",
+    "+          if (!retained.suppress || run.rawBuffer === \"\") {\n",
+    "+            eventForClients.preamble = { retainedText: retained.suppress ? \"\" : retained.text };\n",
+    "+          }\n",
+    "+        }\n",
+    "+      }\n",
+    "+    }\n",
+    "     const recordsInFlightProgress = chatLink\n",
+    "       ? isControlUiVisible\n",
+    "       : isActiveEmbeddedRunId(evt.runId);\n",
+    "@@ -1060,8 +1119,44 @@ export function createAgentEventHandler({\n",
+    "         !suppressAssistant && !evt.assistantProjection ? evt.assistantAppendBase : undefined;\n",
+    "       const run = chatRunState.getOrCreate(clientRunId);\n",
+    "       const hadRawText = Boolean(run.rawBuffer);\n",
+    "+      preambleClears.delete(run);\n",
+    "+      const clearing =\n",
+    "+        isControlUiVisible &&\n",
+    "+        evt.stream === \"assistant\" &&\n",
+    "+        !evt.assistantProjection &&\n",
+    "+        !evt.assistantSource &&\n",
+    "+        input.replace &&\n",
+    "+        input.text === \"\" &&\n",
+    "+        input.delta === \"\" &&\n",
+    "+        input.itemId &&\n",
+    "+        run.assistantScope?.itemId === input.itemId &&\n",
+    "+        input.occurrenceId &&\n",
+    "+        run.assistantOccurrenceId === input.occurrenceId &&\n",
+    "+        run.assistantItems?.get(input.occurrenceId);\n",
+    "+      const hadPreview =\n",
+    "+        clearing &&\n",
+    "+        !clearing.committed &&\n",
+    "+        typeof clearing.start === \"number\" &&\n",
+    "+        clearing.start < (clearing.end ?? 0) &&\n",
+    "+        clearing.end === run.rawBuffer?.length &&\n",
+    "+        !run.rawOffset &&\n",
+    "+        run.display?.textScope === run.assistantScope &&\n",
+    "+        run.display?.current.suppress === false &&\n",
+    "+        run.display.current.text.length > 0 &&\n",
+    "+        run.display.sentText === run.display.current.text;\n",
+    "       const hasRawText =\n",
+    "         chatRunState.updateBuffer(clientRunId, input, evt.assistantSource, appendBase) > 0;\n",
+    "+      if (hadPreview && sessionKey && input.itemId && input.occurrenceId && hasAudience) {\n",
+    "+        preambleClears.set(run, {\n",
+    "+          sourceRunId: evt.runId,\n",
+    "+          sessionKey,\n",
+    "+          agentId: sessionAgentId,\n",
+    "+          claimId: evt.contextClaimId,\n",
+    "+          generation: evt.lifecycleGeneration,\n",
+    "+          itemId: input.itemId,\n",
+    "+          occurrenceId: input.occurrenceId,\n",
+    "+        });\n",
+    "+      }\n",
+    "       if (!hasAudience) {\n",
+    "         run.bufferIsCurrent = isCurrent;\n",
+    "         return;\n"
+  ]
+}
