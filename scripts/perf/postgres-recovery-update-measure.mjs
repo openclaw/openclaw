@@ -27,7 +27,7 @@ assert.equal(extra.length, 0, "Unexpected workload argument");
 for (const value of [installPrefix, targetTarball, root, socket, cache]) {
   assert(
     value && path.isAbsolute(value),
-    "Usage: postgres-recovery-update-measure.mjs <installed-prefix> <target.tgz> <fresh-work-dir> <pg-socket-dir> <npm-cache> [MiB] [state-copy|no-state-copy] [fresh-absolute-cpu-profile-dir]",
+    "Usage: postgres-recovery-update-measure.mjs <installed-prefix> <target.tgz> <fresh-work-dir> <pg-socket-dir> <npm-cache> [MiB] [state-copy|no-state-copy|cutover-copy|cutover-reuse] [fresh-absolute-cpu-profile-dir]",
   );
 }
 const seedMiB = Number(seed);
@@ -35,7 +35,15 @@ assert(
   /^\d+$/u.test(seed) && Number.isInteger(seedMiB) && seedMiB >= 0 && seedMiB <= 1024,
   "MiB must be an integer from 0 (unseeded control) to 1024",
 );
-assert(["state-copy", "no-state-copy"].includes(recovery), "Invalid state recovery expectation");
+assert(
+  ["state-copy", "no-state-copy", "cutover-copy", "cutover-reuse"].includes(recovery),
+  "Invalid state recovery expectation",
+);
+const paired = recovery === "cutover-copy" || recovery === "cutover-reuse";
+const witness = paired ? await import("./postgres-recovery-update-witness.mjs") : undefined;
+if (paired) {
+  assert.equal(seedMiB, 64, "Paired cutover cells require the same 64 MiB seed");
+}
 const home = path.join(root, "home");
 const state = path.join(home, ".openclaw");
 const artifacts = path.join(root, "artifacts");
@@ -63,6 +71,17 @@ const expected = JSON.parse(
     encoding: "utf8",
   }),
 );
+const pairedInputs = paired
+  ? await (
+      await import("../e2e/lib/upgrade-survivor/postgres-cutover/qualify.mjs")
+    ).inputs(path.dirname(targetTarball), baseline.version)
+  : undefined;
+if (pairedInputs) {
+  assert.equal(path.basename(targetTarball), "next.tgz");
+  assert.equal(baseline.buildId, pairedInputs.previous.buildId);
+  assert.equal(baseline.commit, pairedInputs.previous.commit);
+  assert(!fs.existsSync(path.join(state, "cutover-arm.json")));
+}
 const stateFile = path.join(state, "state/openclaw.sqlite");
 const statePreimage = stateFile + ".pre-" + expected.buildId;
 const port = 18789;
@@ -515,6 +534,70 @@ function diagnosticClient(statementMs = 30_000) {
     query_timeout: statementMs + 5_000,
   });
 }
+async function withPg(read) {
+  const client = diagnosticClient();
+  await client.connect();
+  try {
+    return await read(client);
+  } finally {
+    await client.end();
+  }
+}
+async function copyCounts(source) {
+  return withPg((client) => witness.copySnapshot(client, source.namespace));
+}
+async function imageIdentity(file) {
+  return withPg(async (client) =>
+    witness.physicalState(
+      client,
+      pg.escapeIdentifier,
+      file,
+      await readStore(client, file, "state"),
+    ),
+  );
+}
+async function pairedPrepared(summary) {
+  const releaseRoot = path.join(state, "git-install");
+  const trial = JSON.parse(fs.readFileSync(path.join(releaseRoot, "releases/.trial"), "utf8"));
+  const runId = summary.update.runId;
+  assert(typeof runId === "string" && runId.length > 0);
+  assert.equal(trial.runId, runId);
+  assert.equal(trial.phase, "pending");
+  assert.equal(trial.buildId, expected.buildId);
+  assert.equal(trial.version, expected.version);
+  assert.equal(trial.attempts, 0);
+  const source = await imageIdentity(stateFile);
+  assert.equal(source.storeId, summary.before.state.storeId);
+  assert.equal(source.namespace, summary.before.state.namespace);
+  assert.equal(source.version, pairedInputs.previous.schema);
+  assert.equal(source.hasLogicalMinReader, pairedInputs.hasLogicalMinReader);
+  const result = { runId, source, trialTarget: trial.target };
+  if (recovery === "cutover-copy") {
+    assert.deepEqual(
+      summary.prepared.restoreNamespaces,
+      summary.before.restoreNamespaces,
+      "unexpected online copy on baseline",
+    );
+    assert.deepEqual(await payloadFingerprint(source.namespace), summary.payloadBefore);
+    return result;
+  }
+  assert(
+    summary.update.steps.some((s) => s.step === "recovery:prepare" && s.status === "completed"),
+  );
+  const { row, file } = witness.readPreparedReceipt(releaseRoot, trial, stateFile);
+  const image = await imageIdentity(file);
+  const payload = await payloadFingerprint(image.namespace);
+  witness.verifyCapture(
+    source,
+    image,
+    row,
+    summary.before.restoreNamespaces,
+    summary.prepared.restoreNamespaces,
+    summary.payloadBefore,
+    payload,
+  );
+  return { ...result, row, image, payload };
+}
 async function stores() {
   const client = diagnosticClient();
   await client.connect();
@@ -558,6 +641,12 @@ async function checkRecovery(summary) {
   const releaseRoot = path.join(state, "git-install");
   const trial = JSON.parse(fs.readFileSync(path.join(releaseRoot, "releases/.trial"), "utf8"));
   assert.equal(trial.runId, runId);
+  if (paired) {
+    assert.equal(trial.target, summary.paired.trialTarget);
+    assert.equal(trial.buildId, expected.buildId);
+    assert.equal(trial.phase, "committed");
+    assert.equal(trial.outcome?.status, "succeeded");
+  }
   const manifestFile = path.join(path.dirname(path.resolve(releaseRoot, trial.target)), ".restore");
   const manifest = JSON.parse(fs.readFileSync(manifestFile, "utf8"));
   assert.equal(manifest.v, 1);
@@ -608,10 +697,12 @@ async function checkRecovery(summary) {
     const recovered = schemaCompatibility(clone.metadata);
     assert.equal(recovered.version, before.version, "Recovery schema version changed");
     assert.equal(recovered.minReader, before.minReader, "Recovery minimum reader changed");
-    assert(
-      !summary.prepared.restoreNamespaces.includes(clone.namespace),
-      "Recovery namespace existed before stop",
-    );
+    if (recovery !== "cutover-reuse") {
+      assert(
+        !summary.prepared.restoreNamespaces.includes(clone.namespace),
+        "Recovery namespace existed before stop",
+      );
+    }
     assert(
       summary.after.restoreNamespaces.includes(clone.namespace),
       "Missing new PostgreSQL recovery namespace",
@@ -622,6 +713,43 @@ async function checkRecovery(summary) {
       summary.payloadBefore,
       "Seeded payload missing from recovery preimage",
     );
+    if (paired) {
+      const physical = await witness.physicalState(
+        client,
+        pg.escapeIdentifier,
+        statePreimage,
+        clone,
+      );
+      for (const key of [
+        "storeId",
+        "version",
+        "minReader",
+        "hasLogicalMinReader",
+        "logicalMinReader",
+      ]) {
+        assert.equal(physical[key], summary.paired.source[key]);
+      }
+      const active = await imageIdentity(stateFile);
+      assert.equal(active.namespace, summary.paired.source.namespace);
+      assert.equal(active.oid, summary.paired.source.oid);
+      assert.equal(active.version, pairedInputs.next.schema);
+      assert(
+        active.minReader > summary.paired.source.version,
+        "successor did not raise the reader floor",
+      );
+      assert.equal(Number(summary.after.agent.metadata.version), pairedInputs.next.agentSchema);
+      if (recovery === "cutover-reuse") {
+        witness.verifyReuse(summary.paired, runId, physical, payload);
+      }
+      const output = ["stdout", "stderr"]
+        .map((ext) => fs.readFileSync(path.join(artifacts, "gateway-after." + ext), "utf8"))
+        .join("\n");
+      witness.verifyPublication(
+        output,
+        stateFile,
+        recovery === "cutover-reuse" ? "reused" : "copied",
+      );
+    }
     return { runId, manifestFile, stateCopy: true, preimage: statePreimage, ...clone, payload };
   } finally {
     await client.end();
@@ -691,9 +819,28 @@ const summary = {
   workload: seedMiB === 0 ? "unseeded-control" : "seeded",
   expectedRecovery: recovery,
 };
+if (paired) {
+  assert.equal(summary.targetSha256, process.env.CUTOVER_NEXT_SHA256);
+}
 save("summary.json", summary);
 let current;
 let stopToReadyMs;
+const copies = {};
+const workspace = path.join(root, "workspace");
+const workspaceDoc = { agentId: "main", name: "MEMORY.md" };
+const lateContent = marker + "-after-preparation";
+async function workspaceRead(name) {
+  const read = await call(name, "agents.files.get", workspaceDoc);
+  const hash = witness.workspaceAck(read, workspace, lateContent);
+  assert.equal(
+    createHash("sha256")
+      .update(fs.readFileSync(path.join(workspace, workspaceDoc.name)))
+      .digest("hex"),
+    hash,
+  );
+  return hash;
+}
+
 try {
   current = startGateway("gateway-before");
   await ready(current);
@@ -726,6 +873,11 @@ try {
   summary.payloadBefore = await payloadFingerprint(summary.before.state.namespace);
   assert.equal(summary.payloadBefore.rows, seedMiB * rowsPerMiB, "Unexpected seeded row count");
   save("before.json", summary.before);
+  if (paired) {
+    assert.equal(summary.payloadBefore.bytes, "67117056");
+    copies.beforePrepare = await copyCounts(summary.before.state);
+  }
+  const prepareStart = performance.now();
   summary.update = json(
     await command("prepare-update", [
       "update",
@@ -736,27 +888,49 @@ try {
       targetTarball,
     ]),
   );
+  if (paired) {
+    summary.prepareMs = performance.now() - prepareStart;
+    copies.afterPrepare = await copyCounts(summary.before.state);
+  }
   summary.servingAfterPreparation = await serving("probe-after-preparation");
   assert.equal(summary.servingAfterPreparation.buildId, baseline.buildId);
   summary.prepared = await stores();
   save("prepared.json", summary.prepared);
-  const late = await call("late-acknowledged-write", "chat.inject", {
-    agentId: "main",
-    sessionKey: session.key,
-    message: marker + "-after-preparation",
-  });
-  assert(late.ok && late.messageId);
-  summary.lateMessageId = late.messageId;
+  if (paired) {
+    summary.paired = await pairedPrepared(summary);
+    const ack = await call("late-acknowledged-write", "agents.files.set", {
+      ...workspaceDoc,
+      expectedWorkspace: workspace,
+      content: lateContent,
+    });
+    const hash = witness.workspaceAck(ack, workspace, lateContent, true);
+    assert.equal(await workspaceRead("late-ack-reread"), hash);
+    summary.lateWorkspaceAck = { method: "agents.files.set", hash };
+  } else {
+    const late = await call("late-acknowledged-write", "chat.inject", {
+      agentId: "main",
+      sessionKey: session.key,
+      message: marker + "-after-preparation",
+    });
+    assert(late.ok && late.messageId);
+    summary.lateMessageId = late.messageId;
+  }
   assert(!fs.existsSync(statePreimage), "State preimage already existed before stop");
   assert(
     current.child.exitCode === null && current.child.signalCode === null,
     "Gateway exited before measured stop",
   );
+  if (paired) {
+    copies.beforeStop = await copyCounts(summary.before.state);
+  }
   const stoppedAt = performance.now();
   await terminate(current, true);
   current = startGateway("gateway-after");
   await ready(current);
   stopToReadyMs = performance.now() - stoppedAt;
+  if (paired) {
+    copies.afterReady = await copyCounts(summary.before.state);
+  }
   discoverGatewayGroups(current);
   summary.afterServing = await serving("probe-after");
   assert.equal(summary.afterServing.buildId, expected.buildId);
@@ -768,7 +942,11 @@ try {
   });
   assert.equal(history.sessionId, session.sessionId);
   checkHistoryMessage(history.messages, acknowledged.messageId, marker);
-  checkHistoryMessage(history.messages, late.messageId, marker + "-after-preparation");
+  if (paired) {
+    assert.equal(await workspaceRead("workspace-after"), summary.lateWorkspaceAck.hash);
+  } else {
+    checkHistoryMessage(history.messages, summary.lateMessageId, marker + "-after-preparation");
+  }
   summary.after = await stores();
   save("after.json", summary.after);
   summary.payloadAfter = await payloadFingerprint(summary.after.state.namespace);
@@ -776,8 +954,37 @@ try {
   for (const role of ["state", "agent"]) {
     assert.equal(summary.after[role].storeId, summary.before[role].storeId);
   }
+  if (paired) {
+    const trialPath = path.join(state, "git-install/releases/.trial");
+    const deadline = performance.now() + 30000;
+    while (true) {
+      const trial = JSON.parse(fs.readFileSync(trialPath, "utf8"));
+      assert.equal(trial.runId, summary.update.runId);
+      if (trial.phase === "committed") {
+        break;
+      }
+      assert(
+        ["pending", "trial"].includes(trial.phase) && performance.now() < deadline,
+        "trial did not commit",
+      );
+      await delay(100);
+    }
+  }
   summary.recovery = await checkRecovery(summary);
   await terminate(current, true);
+  if (paired) {
+    copies.afterStop = await copyCounts(summary.before.state);
+    summary.seedTableCopies = {
+      snapshots: copies,
+      deltas: witness.phaseCounts(copies, summary.payloadBefore.rows),
+    };
+    summary.recoveryPublishMs = witness.recoveryPublishMs(
+      fs.readFileSync(path.join(artifacts, "gateway-after.stderr"), "utf8"),
+      fs.readFileSync(path.join(artifacts, "gateway-after.stdout"), "utf8"),
+    );
+    summary.sourceCommit = pairedInputs.sourceCommit;
+    summary.servingTarballSha256 = process.env.CUTOVER_T_SHA256;
+  }
   summary.status = "passed";
 } catch (error) {
   summary.status = "failed";
