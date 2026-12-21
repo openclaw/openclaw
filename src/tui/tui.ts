@@ -1125,6 +1125,7 @@ async function runTuiUnlocked(
     applySessionInfoFromPatch,
     applySessionMutationResult,
     loadHistory: loadHistorySnapshot,
+    cancelHistoryRetry,
     setSession,
     abortActive,
   } = sessionActions;
@@ -1133,6 +1134,7 @@ async function runTuiUnlocked(
     const reconcileMembership = captureHistoryRunMembership();
     const result = await loadHistorySnapshot({
       preserveBtw: reason !== undefined,
+      retry: () => loadHistory(reason),
     });
     if (result.loaded) {
       reconcileMembership(result.activeRunIds);
@@ -1576,6 +1578,7 @@ async function runTuiUnlocked(
       chatLog.retireAssistantDisplay(runId, text);
     }
     state.historyLoaded = false;
+    cancelHistoryRetry();
     dynamicSlashCommands = [];
     dynamicSlashCommandsKey = null;
     dynamicSlashCommandsInFlightKey = null;

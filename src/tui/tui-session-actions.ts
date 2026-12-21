@@ -444,7 +444,8 @@ export function createSessionActions(context: SessionActionContext) {
 
   const loadHistory = async ({
     preserveBtw = false,
-  }: { preserveBtw?: boolean } = {}): Promise<TuiHistoryLoadResult> => {
+    retry,
+  }: { preserveBtw?: boolean; retry?: () => unknown } = {}): Promise<TuiHistoryLoadResult> => {
     clearHistoryRetry();
     const incarnation = preserveBtw ? captureTuiSessionIncarnation(state) : undefined;
     const generation = ++historyLoadGeneration;
@@ -685,12 +686,12 @@ export function createSessionActions(context: SessionActionContext) {
         historyRetryTimer = setTimeout(() => {
           historyRetryTimer = null;
           if (!state.historyLoaded) {
-            void loadHistory({ preserveBtw });
+            void (retry ? retry() : loadHistory({ preserveBtw }));
           }
         }, delayMs);
         historyRetryTimer.unref?.();
         onHistoryRetrying?.();
-      } else if (!state.historyLoaded) {
+      } else if (!isAbortError(err) && !state.historyLoaded) {
         onHistoryRetryFailed?.();
       }
       if (!isAbortError(err)) {
@@ -829,6 +830,7 @@ export function createSessionActions(context: SessionActionContext) {
     applySessionInfoFromPatch,
     applySessionMutationResult,
     loadHistory,
+    cancelHistoryRetry: () => clearHistoryRetry(true),
     setSession,
     abortActive,
   };
