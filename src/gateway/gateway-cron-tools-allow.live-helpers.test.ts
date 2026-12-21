@@ -45,3 +45,32 @@ it("still audits segment markers, tool calls and results for empty caps", () => 
     check({ ...result, toolName: "exec", content: [{ type: "text", text: marker }] }, answer),
   ).toThrow();
 });
+
+it("requires a successful marker-bearing read paired to an actual call, including retries", () => {
+  const read = (id: string) =>
+    makeAgentAssistantMessage({ content: [{ type: "toolCall", id, name: "read", arguments: {} }] });
+  const success = {
+    role: "toolResult" as const,
+    toolCallId: "retry",
+    toolName: "read",
+    content: [{ type: "text" as const, text: marker }],
+    isError: false,
+    timestamp: 1,
+  };
+  const failed = { ...success, toolCallId: "first", isError: true };
+  const checkRetry = (...messages: CronHistoryMessage[]) =>
+    expectCronToolHistory(
+      { messages: [read("first"), failed, ...messages] },
+      "codex",
+      "r*",
+      marker,
+    );
+  expect(() => checkRetry()).toThrow();
+  expect(() => checkRetry(success)).toThrow();
+  expect(() => checkRetry(read("retry"), { ...success, toolName: "exec" })).toThrow();
+  expect(() => checkRetry(read("retry"), { ...success, content: [] })).toThrow();
+  const incomplete = { ...success };
+  Reflect.deleteProperty(incomplete, "isError");
+  expect(() => checkRetry(read("retry"), incomplete)).toThrow();
+  checkRetry(read("retry"), success);
+});
