@@ -188,9 +188,10 @@ export async function sendPreparedChatQueueItem(
             settledItem,
             storageMode,
             queueSessionKey,
-            { ...options, pendingSettings: repair },
+            options,
             deliver,
             checkRetry,
+            repair,
           );
         }
       }

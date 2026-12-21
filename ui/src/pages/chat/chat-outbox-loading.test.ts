@@ -127,6 +127,66 @@ it.each(["success", "failure"] as const)(
   },
 );
 
+it("keeps the submitted leaf while loading an idle session.message append", async () => {
+  preserveDocumentStyle();
+  const initial = idleChatHistory();
+  initial.sessionInfo.sessionId = "conversation";
+  initial.sessionInfo.activeLeafEntryId = "previous";
+  const first = { role: "assistant", content: "First", __openclaw: { id: "previous", seq: 1 } };
+  const next = { role: "assistant", content: "Next", __openclaw: { id: "appended", seq: 2 } };
+  const refresh = createDeferred<ChatHistoryResult>();
+  const started = createDeferred();
+  const transport = createDeferred();
+  const host = createTestPageState(
+    makeChatHost({
+      requestHandlers: {
+        "chat.history": vi
+          .fn()
+          .mockResolvedValueOnce({ ...initial, messages: [first] })
+          .mockReturnValue(refresh.promise),
+        "chat.send": { status: "started", messageSeq: 3 },
+      },
+    }),
+  );
+  await loadChatHistory(host, { deferBranches: true });
+  vi.doMock("./chat-send-delivery.runtime.ts", async (importOriginal) => {
+    started.resolve();
+    await transport.promise;
+    return importOriginal<typeof import("./chat-send-delivery.runtime.ts")>();
+  });
+  const sending = handleSendChat(host, "Continue");
+  try {
+    await awaitGateBeforeSettlement(started.promise, sending, "Transport not requested");
+    handlePageGatewayEvent(host, {
+      type: "event",
+      event: "session.message",
+      payload: {
+        sessionKey: host.sessionKey,
+        sessionId: "conversation",
+        hasActiveRun: false,
+        messageId: "appended",
+        messageSeq: 2,
+        message: next,
+      },
+    });
+    transport.resolve();
+    await vi.dynamicImportSettled();
+    expect(host.chatLoading).toBe(true);
+    expect(findChatSendPayload(host)).toMatchObject({ expectedLeafEntryId: "previous" });
+  } finally {
+    transport.resolve();
+    refresh.resolve({
+      messages: [first, next],
+      sessionInfo: { ...initial.sessionInfo, activeLeafEntryId: "appended" },
+    });
+    await sending;
+    await vi.dynamicImportSettled();
+    vi.doUnmock("./chat-send-delivery.runtime.ts");
+    host.sessions.dispose();
+  }
+  expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+});
+
 function delayOutboxReadiness() {
   const started = createDeferred();
   const ready = createDeferred();

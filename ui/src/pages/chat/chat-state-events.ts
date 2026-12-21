@@ -63,11 +63,12 @@ function refreshChatEventHistory(
   state: ChatPageHost,
   presented: boolean,
   supersedeInFlight?: true | "append",
+  reconcileBeforeSend = true,
 ): void {
   void loadChatHistory(state, {
     deferBranches: !presented,
     supersedeInFlight,
-    reconcileBeforeSend: true,
+    reconcileBeforeSend,
   });
 }
 
@@ -222,10 +223,27 @@ function handleSessionMessageEvent(
     event.agentId ?? undefined,
   );
   const message = readSessionMessageIdentity(asNullableRecord(payload)?.message);
+  const previous =
+    matchesChat && event.hasActiveRun === false && !state.chatRunId
+      ? readSessionMessageIdentity(state.chatMessages.at(-1))
+      : null;
+  const idleAppend = Boolean(
+    previous?.id &&
+    previous.id === state.chatDisplayedLeafEntryId &&
+    previous.sequence &&
+    message?.id &&
+    !message.isImported &&
+    message.sequence === previous.sequence + 1 &&
+    !message.runId &&
+    !event.runId &&
+    !event.clientRunId &&
+    event.sessionId &&
+    event.sessionId === state.currentSessionId,
+  );
   if (matchesChat) {
     invalidateChatBranches(state);
     if (getChatHistoryLoadState(state).phase === "in-flight") {
-      refreshChatEventHistory(state, presentation(), "append");
+      refreshChatEventHistory(state, presentation(), "append", !idleAppend);
     }
     applySessionMessagePayload(state, payload, event.hasActiveRun ?? undefined, {
       kind: "live",
@@ -281,7 +299,7 @@ function handleSessionMessageEvent(
   }
   if (matchesChat) {
     state.pendingSessionMessageReloadSessionKey = null;
-    refreshChatEventHistory(state, presentation());
+    refreshChatEventHistory(state, presentation(), undefined, !idleAppend);
   }
   return matchesChat;
 }

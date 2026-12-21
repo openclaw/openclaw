@@ -3915,7 +3915,7 @@ describe("handleSendChat", () => {
     expect(sends[1]).toMatchObject({ expectedLeafEntryId: "leaf-before-queue" });
   });
 
-  it.each([false, true, "active", "active summary"] as const)(
+  it.each([false, true, "active", "active summary", "reconnect", "edit"] as const)(
     "checks ordinary sends after a model settings repair (reconcile: %s)",
     async (reconcile) => {
       const active = reconcile === "active" || reconcile === "active summary";
@@ -3957,6 +3957,27 @@ describe("handleSendChat", () => {
       let replacement: ReturnType<typeof loadChatHistory> | undefined;
       try {
         await waitForFast(() => expect(patch).toHaveBeenCalledOnce());
+        if (reconcile === "reconnect" || reconcile === "edit") {
+          const item = expectDefined(host.chatQueue[0], "original input");
+          host.chatMessage = "Newer draft";
+          if (reconcile === "reconnect") {
+            host.connectionEpoch++;
+            markQueuedChatSendsWaitingForReconnect(host);
+          } else {
+            updateQueuedMessage(host, item.id, (current) => ({ ...current, text: "Revised" }));
+          }
+          repair.resolve(null);
+          await sending;
+          expectNoRpc(host.request, "chat.send");
+          expect(host.chatMessage).toBe("Newer draft");
+          expectItems(host.chatQueue, {
+            sendRunId: item.sendRunId,
+            sendAttempts: 0,
+            sendState: reconcile === "reconnect" ? "waiting-reconnect" : "waiting-idle",
+            text: reconcile === "reconnect" ? "Continue on this branch" : "Revised",
+          });
+          return;
+        }
         if (reconcile) {
           replacement = loadChatHistory(host, { deferBranches: true, reconcileBeforeSend: true });
         }
