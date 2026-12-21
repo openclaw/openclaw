@@ -65,6 +65,10 @@ import {
   transcriptEventResetNavigationSql,
 } from "./transcript-payload.js";
 
+export {
+  createTranscriptIdentityReader,
+  readTranscriptIdentityByEventId,
+} from "./session-accessor.sqlite-projection-read.js";
 export { readTranscriptEventAtSeqInTransaction };
 export {
   createTranscriptIdentityReader,

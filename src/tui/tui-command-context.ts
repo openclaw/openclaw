@@ -24,6 +24,7 @@ export type CommandHandlerContext = {
   abortActive: (params?: { wholeSession?: boolean }) => Promise<void>;
   cancelQueuedStartupSubmit?: () => boolean;
   setActivityStatus: SetTuiActivityStatus;
+  onEmojiShortcodesChanged?: () => void;
   applySessionInfoFromPatch: (result: SessionsPatchResult) => void;
   applySessionMutationResult: (
     result?: TuiSessionMutationResult | null,
