@@ -461,12 +461,10 @@ describe("terminal resolution", () => {
 
       const resolved = await resolveEmbeddedRunTerminal(input);
 
+      expectComplete(resolved);
+      expect(resolved.result.meta.error?.kind).toBe(recorded ? undefined : "incomplete_turn");
       if (recorded) {
-        expectComplete(resolved);
-        expect(resolved.result.meta.error).toBeUndefined();
         expect(input.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
-      } else {
-        expect(resolved).toEqual({ action: "retry" });
       }
     },
   );
