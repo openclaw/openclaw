@@ -102,10 +102,28 @@ export function createProductionSetup(
       await cancelAttempt(candidate, () => {});
     }
   }
-  function onDisconnect() {
-    if (upgrade && attempt?.connection.aborted) {
-      void abandon(attempt).catch(upgrade.onDisconnectFailure);
+  function canCancelAttempt(candidate: Attempt, connection: AbortSignal) {
+    return (
+      candidate.connection === connection || (upgrade !== undefined && candidate.connection.aborted)
+    );
+  }
+  async function rollbackAttempt(candidate: Attempt) {
+    try {
+      await cancelAttempt(candidate, () => {});
+    } catch (error) {
+      if (candidate.connection.aborted) {
+        upgrade?.onDisconnectFailure();
+      }
+      throw error;
     }
+  }
+  async function cleanupDisconnectedAttempt() {
+    if (upgrade && attempt?.connection.aborted) {
+      await abandon(attempt).catch(upgrade.onDisconnectFailure);
+    }
+  }
+  function onDisconnect() {
+    void cleanupDisconnectedAttempt();
   }
   const account = (connection: object) => {
     const identity = accounts.get(connection);
@@ -169,7 +187,7 @@ export function createProductionSetup(
           return null;
         }
         if (params.action === "setup_cancel") {
-          if (attempt?.connection !== connection) {
+          if (!attempt || !canCancelAttempt(attempt, connection)) {
             return null;
           }
           return (await cancelAttempt(attempt, assertCurrent)) ? { cancelled: true } : null;
@@ -323,11 +341,9 @@ export function createProductionSetup(
             published === undefined &&
             authority.current()?.client_trust?.binding.clawId === clawId
           ) {
-            await cancelAttempt(candidate, () => {});
+            await rollbackAttempt(candidate);
           }
-          if (upgrade && attempt?.connection.aborted) {
-            await abandon(attempt);
-          }
+          await cleanupDisconnectedAttempt();
         }
       },
     },

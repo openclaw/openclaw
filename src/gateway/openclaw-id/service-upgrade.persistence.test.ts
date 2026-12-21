@@ -440,8 +440,8 @@ async function expectOwnerJoin({
   expect(received).toEqual(["Bob (bob@example.test) is asking to join."]);
 }
 
-async function readyToConfirm() {
-  const fixture = await preparedUpgrade();
+async function readyToConfirm(prepared?: UpgradeFixture) {
+  const fixture = prepared ?? (await preparedUpgrade());
   const { commit } = await prepareSetupCommit(fixture.context, fixture.run);
   const discovery = vi
     .spyOn(globalThis, "fetch")
@@ -493,6 +493,70 @@ it("delivers v1 approvals when a replacement disconnects during another confirma
   await expectOwnerJoin(fixture);
   expect((await readStoredClaw())?.upgrade).toBeUndefined();
 });
+
+it.for([
+  { path: "successful rollback", pending: false },
+  { path: "cancel", pending: false },
+  { path: "disconnect", pending: false },
+  { path: "disconnect cleanup failure", pending: true },
+  { path: "disconnected rollback failure", pending: true },
+  { path: "replacement", pending: true },
+] as const)(
+  "leaves v1 setup cleared or cancellable by the next owner after $path",
+  async ({ path, pending }, { state: _state }) => {
+    const fixture = await preparedUpgrade();
+    const { service, claw, setup, connection, begin, run, write, log } = fixture;
+    const next = new AbortController();
+    const cancel = { action: "setup_cancel" };
+    if (path === "cancel") {
+      expect(await run(cancel)).toEqual({ cancelled: true });
+    } else if (path === "replacement") {
+      setup.signedIn(next.signal, account);
+      expect(await setup.run(next.signal, cancel, () => {})).toBeNull();
+      expect(await setup.run(next.signal, begin, () => {})).toMatchObject({
+        hostname: begin.hostname,
+      });
+      connection.abort();
+    } else if (path === "disconnect" || path === "disconnect cleanup failure") {
+      if (path === "disconnect cleanup failure") {
+        write.mockRejectedValueOnce(new Error("cleanup failed"));
+      }
+      connection.abort();
+      await claw.authority.recordDiscovery({ mailbox_cursor: "after-disconnect" });
+    } else {
+      const { commit, discovery } = await readyToConfirm(fixture);
+      discovery.mockResolvedValueOnce(new Response(null, { status: 204 }));
+      write.mockImplementationOnce(async (...args) => {
+        await writeStoredClaw(...args);
+        connection.abort();
+      });
+      if (path === "disconnected rollback failure") {
+        write.mockRejectedValueOnce(new Error("rollback failed"));
+        await expect(run(commit)).rejects.toThrow("rollback failed");
+        expect((await readStoredClaw())?.upgrade?.state).toBe("confirmed");
+        expect(await service.isOwnerClient("tunnel", claw.w1)).toBe(false);
+      } else {
+        await expect(run(commit)).rejects.toMatchObject({ code: "upgrade_inventory_unavailable" });
+      }
+    }
+    const fresh = (await service.localSetup())!;
+    if (path === "disconnect cleanup failure" || path === "disconnected rollback failure") {
+      expect(log.warn).toHaveBeenCalledWith(
+        expect.stringContaining("cleanup failed after disconnect"),
+      );
+      const other = new AbortController().signal;
+      fresh.signedIn(other, { ...account, sub: "other" });
+      expect(await fresh.run(other, cancel, () => {})).toBeNull();
+    }
+    fresh.signedIn(next.signal, account);
+    expect(await fresh.run(next.signal, cancel, () => {})).toEqual(
+      pending ? { cancelled: true } : null,
+    );
+    expect((await readStoredClaw())?.upgrade).toBeUndefined();
+    await expectFreshKey({ ...fixture, connection: next });
+    expect(await service.isOwnerClient("tunnel", claw.w1)).toBe(true);
+  },
+);
 
 it("accepts a fresh setup key after retrying a failed rollback of a committed stage", async ({
   state: _state,
@@ -1234,8 +1298,10 @@ for (const scenario of [
       });
       expect(close.mock.calls.flat(2)).toContain("remote");
       expect(suspend).toHaveBeenCalled();
-      expect((await readStoredClaw())?.authority).toBeNull();
-      expect(JSON.stringify(await readStoredClaw())).not.toContain("test-token");
+      const published = await readStoredClaw();
+      expect(published?.authority).toBeNull();
+      expect(published?.upgrade).toBeUndefined();
+      expect(JSON.stringify(published)).not.toContain("test-token");
       await current.stop();
       let active = false;
       current = restart("v1", false, () => active);
