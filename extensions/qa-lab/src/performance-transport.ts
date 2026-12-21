@@ -74,7 +74,10 @@ if (request.op === "stage") {
   child.stdin.end(request.input);
   for (const signal of ["SIGTERM","SIGINT","SIGHUP"]) process.on(signal, () => child.kill(signal));
   child.once("error", () => { process.exitCode = 1; });
-  child.once("exit", code => { process.exitCode = code ?? 1; });
+  child.once("exit", (code, signal) => {
+    if (signal !== null) process.stderr.write("\ncandidate process terminated by signal " + signal + "\n");
+    process.exitCode = code ?? 1;
+  });
 } else throw Error("invalid projection operation");
 `;
 
@@ -225,7 +228,14 @@ export class Transport {
           timer = setTimeout(()=>{child.kill("SIGKILL"); reject(Error("candidate command timed out"));},150000);
         }
         child.once("error",reject);
-        child.once("close",code=>resolve(code ?? 1));
+        child.once("close",(code,signal)=>{
+          if(signal !== null) {
+            const diagnostic = "\ncandidate transport terminated by signal " + signal + "\n";
+            stderr += diagnostic;
+            if(this.relay) process.stderr.write(diagnostic);
+          }
+          resolve(code ?? 1);
+        });
       });
       this.sync();
       return {code,stdout,stderr};
