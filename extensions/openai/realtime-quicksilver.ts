@@ -3,6 +3,16 @@ import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coe
 import { OPENAI_GPT_LIVE_API_DEFAULTS } from "./model-profiles/gpt-live-api.generated.js";
 import { OPENAI_GPT_LIVE_SUBSCRIPTION_DEFAULTS } from "./model-profiles/gpt-live-subscription.generated.js";
 
+export function resolveGptLiveSessionTtlMinutes(value: unknown): number {
+  if (value === undefined) {
+    return 60;
+  }
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 120) {
+    throw new Error("OpenAI GPT-Live sessionTtlMinutes must be an integer from 1 to 120");
+  }
+  return value;
+}
+
 export const OPENAI_GPT_LIVE_MODEL_PREFIX = "gpt-live";
 
 const OPENAI_GPT_LIVE_OAUTH_ONLY_MODEL = "gpt-live-1.1-codex";

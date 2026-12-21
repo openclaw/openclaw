@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { asSafeIntegerInRange } from "@openclaw/normalization-core/number-coercion";
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../../talk/agent-consult-tool.js";
 import { buildRealtimeVoiceAgentCancelProviderResult } from "../../../talk/agent-run-control-shared.js";
 import { createClientVoiceTranscriptReadiness } from "../../../talk/client-voice-transcript-readiness.js";
@@ -79,7 +80,12 @@ export function createTalkRealtimeRelaySession(
   const { publicModel, publicError, voice, ...voiceSelection } =
     resolveTalkRealtimeRelayPresentation(params);
   const relaySessionId = randomUUID();
-  const expiresAtMs = Date.now() + RELAY_SESSION_TTL_MS;
+  const minutes = asSafeIntegerInRange(params.providerConfig.sessionTtlMinutes, {
+    min: 1,
+    max: 120,
+  });
+  const sessionTtlMs = minutes === undefined ? RELAY_SESSION_TTL_MS : minutes * 60_000;
+  const expiresAtMs = Date.now() + sessionTtlMs;
   const harness = createRealtimeVoiceSessionHarness({
     talk: {
       sessionId: relaySessionId,
@@ -636,7 +642,7 @@ export function createTalkRealtimeRelaySession(
       if (active) {
         void closeRelaySession(active, "completed");
       }
-    }, RELAY_SESSION_TTL_MS),
+    }, sessionTtlMs),
     activeAgentRuns: new Map(),
     provider: params.provider.id,
     activeAgentToolCalls: new Map(),

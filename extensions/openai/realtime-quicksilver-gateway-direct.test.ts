@@ -285,6 +285,29 @@ describe("GPT-Live Gateway direct transport", () => {
     }
   });
 
+  it("caps a later provider expiry at the configured relay duration", async () => {
+    const { bridge, start, onClose } = createHarness({
+      ...canaryConfig,
+      providerConfig: { sessionTtlMinutes: 15 },
+    });
+    try {
+      const { socket, connection } = await start();
+      vi.useFakeTimers();
+      emitSideband(socket, {
+        type: "session.started",
+        session: { expires_at: Math.floor(Date.now() / 1000) + 3600 },
+      });
+      await connection;
+      await vi.advanceTimersByTimeAsync(15 * 60_000 - 1);
+      expect(onClose).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(onClose).toHaveBeenCalledExactlyOnceWith("completed");
+    } finally {
+      vi.useRealTimers();
+      await bridge.close();
+    }
+  });
+
   it("waits for provider readiness and bypasses WebRTC allocation", async () => {
     const runAgentConsult = Object.assign(
       vi.fn(async () => ({ text: "Delegated result" })),

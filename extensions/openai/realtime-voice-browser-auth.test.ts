@@ -636,6 +636,23 @@ describe("OpenAI Talk account defaults", () => {
     },
   );
 
+  it("resolves the GPT-Live session limit for both Talk transports", async () => {
+    const provider = buildOpenAIRealtimeVoiceProvider();
+    for (const surface of ["browser-session", "gateway-relay"] as const) {
+      const resolve = (sessionTtlMinutes?: number) =>
+        provider.resolveConfigAsync?.({
+          cfg: {},
+          rawConfig: { model: "gpt-live-1", sessionTtlMinutes },
+          surface,
+        });
+      expect(await resolve()).toMatchObject({ sessionTtlMinutes: 60 });
+      expect(await resolve(30)).toMatchObject({ sessionTtlMinutes: 30 });
+      await expect(resolve(0)).rejects.toThrow("sessionTtlMinutes");
+      await expect(resolve(1.5)).rejects.toThrow("sessionTtlMinutes");
+      await expect(resolve(121)).rejects.toThrow("sessionTtlMinutes");
+    }
+  });
+
   it.each([
     ["manual replies", { autoRespondToAudio: false }, {}],
     ["video", { requiredCapabilities: { supportsVideoFrames: true } }, {}],
@@ -649,5 +666,6 @@ describe("OpenAI Talk account defaults", () => {
       ...context,
     });
     expect(config?.model).toBe("gpt-realtime-2.1");
+    expect(config?.sessionTtlMinutes).toBeUndefined();
   });
 });

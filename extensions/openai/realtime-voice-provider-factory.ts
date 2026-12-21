@@ -80,7 +80,7 @@ function prepareOpenAIRealtimeVoiceConfig({
       autoRespondToAudio === false ||
       requiredCapabilities?.supportsVideoFrames === true)
   ) {
-    return { ...config, model: OPENAI_REALTIME_DEFAULT_MODEL };
+    return { ...config, model: OPENAI_REALTIME_DEFAULT_MODEL, sessionTtlMinutes: undefined };
   }
   return config;
 }

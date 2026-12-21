@@ -52,6 +52,8 @@ import {
   isOpenAIGptLiveSubscriptionModel,
   requiresOpenAIGptLiveSubscriptionAuth,
   resolveOpenAIQuicksilverVoiceCapabilities,
+  resolveGptLiveSessionTtlMinutes,
+  isOpenAIGptLiveModel,
 } from "./realtime-quicksilver.js";
 
 export type OpenAIRealtimeVoice = (typeof OPENAI_REALTIME_VOICES)[number];
@@ -195,6 +197,7 @@ function normalizeRealtimeBaseUrl(value: unknown): string | undefined {
 
 export function normalizeProviderConfig(config: RealtimeVoiceProviderConfig) {
   const raw = resolveOpenAIProviderConfigRecord(config);
+  const model = normalizeOptionalString(raw.model);
   const baseUrl = normalizeRealtimeBaseUrl(raw.baseUrl);
   const azureEndpoint = normalizeOptionalString(raw.azureEndpoint);
   const azureDeployment = normalizeOptionalString(raw.azureDeployment);
@@ -207,7 +210,11 @@ export function normalizeProviderConfig(config: RealtimeVoiceProviderConfig) {
       value: raw.apiKey,
       path: "plugins.entries.voice-call.config.realtime.providers.openai.apiKey",
     }),
-    model: normalizeOptionalString(raw.model),
+    model,
+    sessionTtlMinutes:
+      model && !isOpenAIGptLiveModel(model)
+        ? undefined
+        : resolveGptLiveSessionTtlMinutes(raw.sessionTtlMinutes),
     inputTranscriptionModel: normalizeOptionalString(raw.inputTranscriptionModel),
     voice: normalizeOptionalLowercaseString(raw.speakerVoice ?? raw.voice),
     temperature: asFiniteNumber(raw.temperature),
