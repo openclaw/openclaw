@@ -872,10 +872,11 @@ ordinary account sessions retain their existing permissions.
    evidence against its current pin and the recorded approval (same operation and digest,
    unexpired), then atomically replaces the pin, installs the successor checkpoints and
    route, clears the holder and marks the request `published` → `201 {checkpoints}`.
-   Retain the approved plan and evidence across request expiry. If only expiry blocks
-   this verified post-commit call, record the exact operation and digest as pending
-   publication for this claw and owner in the reset relay. Do not publish until the
-   holder retries with fresh approval. Approval alone does not establish local commit.
+   Retain the original lookup result, submitted public inputs, approved plan and evidence
+   across request expiry. If only expiry blocks this verified post-commit call, record
+   the exact operation and digest as pending publication for this claw and owner in the
+   reset relay. Do not publish until the holder retries with fresh approval. Approval
+   alone does not establish local commit.
 8. Anyone: `GET /v2/reset-outcomes/:operationId` → `{resetDigest, checkpoints}` once
    published, else `404`. It holds only public evidence; the operation ID is 32 random bytes.
 
@@ -902,15 +903,34 @@ If the request expired, was cancelled or replaced, or local state cannot establi
 same request and keys, stop: the spent code cannot restore them. Only after confirming
 the Gateway did not commit may the local operator start a replacement reset.
 
-**Committed locally, publication pending (`operationId`).** If request or approval
-expiry blocks publication, the owner signs in fresh with the committed `operationId`.
-At mint and redemption, require the reset relay to show that exact operation and
-`resetDigest` pending publication for this claw, owner and current predecessor. Bind
-the ticket and bearer to that pair for re-approval only. Recheck the saved plan and
-evidence and explicitly approve the same pair via the original request's `/approve`
-endpoint. Fresh approval permits the holder to retry publication of that pair after
-request expiry without reopening the request. Never accept new successor keys, spend
-another code, start a replacement reset or use this bearer for enrollment.
+**Committed locally, publication pending (`operationId`).** The local Gateway shows
+the owner the pending `operationId` on the host or in the local Control UI, even after
+restart. If request or approval expiry blocks publication, the owner can launch fresh
+`reset` sign-in at the claw origin from there or enter that ID on the claw page. With
+no prior tab state, take `accountId` and `clawId` from the saved successor owner kit
+for the pending handoff. Never put the kit itself in the handoff.
+
+At mint, redemption and each call, require the relay to show that exact operation and
+`resetDigest` pending publication for this claw, owner and current predecessor. Bind the
+ticket and bearer to that pair and the original `requestId`. In place of the general
+`reset` scope, allow only these two calls:
+
+1. `GET /v2/reset-operations/:operationId` (session, once per bearer) → `{request,
+   keys, current, plan, evidence, resetDigest}`. Return the original step 2 lookup
+   result (including `requestId`), step 3 public inputs `{generation, ownerKey, rootPin,
+   recoveryKey}`, Discovery's current predecessor, the verbatim step 5 plan and evidence
+   and the pending digest. No other reads are allowed.
+2. Reopen the saved successor kit. Check its identity, derived public keys and pin
+   against `keys`, `request.gatewayKeyId` and `plan.successor`. Repeat the step 6
+   plan and evidence checks, matching `plan.current` to `current`, `plan.operationId`
+   to the handoff and the recomputed digest to `resetDigest`. Stop on any mismatch.
+   Show `request.impact` and require explicit confirmation before signing `proof.owner`.
+   Send `POST /v2/reset-requests/:requestId/approve` (fresh) as in step 6, using only
+   `request.requestId` and that exact operation and digest.
+
+Fresh approval permits the holder to retry publication of that pair without reopening
+the request or extending its deadline. Never accept new successor keys, spend another
+code, start a replacement reset or use this bearer for enrollment.
 
 **Published (`operationId`).** The successor Gateway acquires a new lease against the
 new pin. After verified publication, a `reset` bearer with enrollment scope may start
