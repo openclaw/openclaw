@@ -225,7 +225,7 @@ async function main(): Promise<void> {
     if (!identicalInputs) {
       console.log("Base CSS sidecars normalized with the candidate's canonical compressor.");
     }
-    if (exportBaseDistDir) {
+    if (exportBaseDistDir && !identicalInputs) {
       assertRealOutputRoot(exportBaseDistDir);
       if (fs.existsSync(exportBaseDistDir)) {
         throw new Error(
