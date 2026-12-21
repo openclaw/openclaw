@@ -13,10 +13,9 @@ import { resolveFallbackAuthProfileId } from "../../agents/model-fallback-rate-l
 import { recordingDestinationRevision, supportsRecordingInput } from "../../agents/model-input.js";
 import {
   resolveDefaultModelForAgent,
-  resolveModelFallbackAvailability,
-  modelFallbackOverrideFromAvailability,
+  resolveEffectiveModelFallbacks,
+  sessionModelFallbackSelection,
 } from "../../agents/model-selection-config.js";
-import { resolveDirectChatFallbacks } from "../../agents/model-selection-resolve.js";
 import {
   allowsStoredModelOverride,
   createModelVisibilityPolicy,
@@ -24,10 +23,6 @@ import {
 import { resolveOperatorModelDefault } from "../../agents/operator-model-policy.js";
 import type { PreparedOperatorModelPolicy } from "../../agents/operator-model-policy.types.js";
 import { ToolAuthorizationError } from "../../agents/tool-input-error.js";
-import {
-  resolveSessionModelOverrideSource,
-  hasLegacyAutoFallbackWithoutOrigin,
-} from "../../config/sessions/model-override-provenance.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ChatMetadataReadParams } from "./chat-metadata-contract.js";
 import { resolveSessionCatalogRuntime } from "./chat-metadata-session-projection.js";
@@ -130,20 +125,6 @@ export function recordingDecision(input: {
         ? { cfg, provider }
         : undefined,
     );
-  const modelOverrideSource = draft
-    ? "user"
-    : hasLegacyAutoFallbackWithoutOrigin(session)
-      ? undefined
-      : (resolveSessionModelOverrideSource(session) ?? undefined);
-  const fallbackScope = { cfg, agentId, modelOverrideSource } as const;
-  const availability = resolveModelFallbackAvailability({
-    ...fallbackScope,
-    sessionKey: scope?.sessionKey,
-    hasSessionModelOverride: Boolean(modelOverrideSource),
-    selectedModel: requested,
-    modelSelectionLocked: locked,
-    subagentSpawnLineage: (session?.spawnDepth ?? 0) > 0,
-  });
   const attempt = previewModelFallbackAttempt({
     cfg,
     agentId,
@@ -159,9 +140,17 @@ export function recordingDecision(input: {
     userLockedAuthProfileId: pin,
     operatorModelPolicy,
     resolveAgentHarnessRuntimeOverride: runtimeFor,
-    fallbacksOverride: modelFallbackOverrideFromAvailability(
-      resolveDirectChatFallbacks(availability, fallbackScope),
-    ),
+    fallbacksOverride: resolveEffectiveModelFallbacks({
+      cfg,
+      agentId,
+      sessionKey: scope?.sessionKey,
+      selectedModel: requested,
+      modelSelectionLocked: locked,
+      selectionContext: "chat",
+      ...(draft
+        ? { hasSessionModelOverride: true, modelOverrideSource: "user" as const }
+        : sessionModelFallbackSelection(session, requested)),
+    }),
   });
   if (!attempt) {
     return unavailable;

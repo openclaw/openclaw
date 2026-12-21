@@ -3,18 +3,17 @@ import {
   resolveAgentModelPrimaryValue,
 } from "../config/model-input.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import {
-  resolveAgentModelFallbacksOverride,
-  resolveSubagentSpawnModelFallbacksOverride,
-} from "./agent-scope.js";
+import { resolveSubagentSpawnModelFallbacksOverride } from "./agent-scope.js";
 import { DEFAULT_PROVIDER } from "./defaults.js";
-import type { ModelFallbackAvailability } from "./model-fallback.types.js";
 import {
   type ModelManifestNormalizationContext,
   type ModelRef,
   normalizeProviderId,
 } from "./model-ref-shared.js";
-import { resolveSubagentConfiguredModelSelection } from "./model-selection-config.js";
+import {
+  resolveConfiguredModelFallbacks,
+  resolveSubagentConfiguredModelSelection,
+} from "./model-selection-config.js";
 import {
   buildModelAliasIndex,
   getModelRefStatus,
@@ -58,29 +57,7 @@ export function resolveModelAliasFromPair(
     : null;
 }
 
-export function resolveConfiguredModelFallbacks(params: {
-  cfg: OpenClawConfig;
-  agentId?: string;
-}): string[] {
-  if (params.agentId) {
-    const override = resolveAgentModelFallbacksOverride(params.cfg, params.agentId);
-    if (override !== undefined) {
-      return override;
-    }
-  }
-  return resolveAgentModelFallbackValues(params.cfg.agents?.defaults?.model);
-}
-
-export function resolveDirectChatFallbacks(
-  availability: ModelFallbackAvailability,
-  params: { cfg: OpenClawConfig; agentId?: string; modelOverrideSource?: "user" | "auto" },
-): ModelFallbackAvailability {
-  if (availability.kind !== "disabled_by_model_override" || params.modelOverrideSource !== "user") {
-    return availability;
-  }
-  const models = resolveConfiguredModelFallbacks(params);
-  return models.length ? { kind: "active", models, source: "explicit" } : availability;
-}
+export { resolveConfiguredModelFallbacks } from "./model-selection-config.js";
 
 export function resolveAllowedModelRefCore(
   params: Omit<Parameters<typeof getModelRefStatus>[0], "ref"> & { raw: string },

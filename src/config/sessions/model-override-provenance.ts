@@ -1,7 +1,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { SessionEntry } from "./types.js";
 
-type ModelOverrideProvenanceEntry = Pick<
+export type ModelOverrideProvenanceEntry = Pick<
   SessionEntry,
   | "providerOverride"
   | "modelOverride"
@@ -40,25 +40,22 @@ export function isStaleLegacyAutoFallback(
 }
 
 export function hasSessionAutoModelFallbackProvenance(
-  entry:
-    | Pick<
-        SessionEntry,
-        | "providerOverride"
-        | "modelOverride"
-        | "modelOverrideFallbackOriginProvider"
-        | "modelOverrideFallbackOriginModel"
-      >
-    | undefined,
+  entry: ModelOverrideProvenanceEntry | undefined,
+  selected?: { provider: string; model: string },
 ): boolean {
-  const hasActiveOverride = Boolean(
-    normalizeOptionalString(entry?.providerOverride) ||
-    normalizeOptionalString(entry?.modelOverride),
-  );
-  return Boolean(
-    hasActiveOverride &&
-    normalizeOptionalString(entry?.modelOverrideFallbackOriginProvider) &&
-    normalizeOptionalString(entry?.modelOverrideFallbackOriginModel),
-  );
+  const provider = normalizeOptionalString(entry?.modelOverrideFallbackOriginProvider);
+  const model = normalizeOptionalString(entry?.modelOverrideFallbackOriginModel);
+  if (!entry || !provider || !model) {
+    return false;
+  }
+  return entry.modelOverrideSource === "user"
+    ? normalizeOptionalString(entry.providerOverride) === provider &&
+        normalizeOptionalString(entry.modelOverride) === model &&
+        (!selected || (selected.provider === provider && selected.model === model))
+    : Boolean(
+        normalizeOptionalString(entry.providerOverride) ||
+        normalizeOptionalString(entry.modelOverride),
+      );
 }
 
 export function hasUserPinnedModelSelection(

@@ -7,7 +7,6 @@ import {
   modelFallbackOverrideFromAvailability,
   resolveModelFallbackAvailability,
 } from "../../agents/model-selection-config.js";
-import { resolveDirectChatFallbacks } from "../../agents/model-selection-resolve.js";
 import { resolveScheduledToolPolicyContext } from "../../agents/scheduled-tool-policy.js";
 import { resolveProgressCardVisibleInChat } from "../../agents/tools/progress-card-visibility.js";
 import {
@@ -57,6 +56,7 @@ export function resolveReplyScheduledToolPolicy(
 export function resolveModelSelectionFallbackPolicy(
   run: FollowupRun["run"],
   config: FollowupRun["run"]["config"] = run.config,
+  selectionContext?: "chat",
 ) {
   const automation =
     run.scheduledAutomation?.job.payload.kind === "agentTurn" ? run.scheduledAutomation : undefined;
@@ -66,6 +66,7 @@ export function resolveModelSelectionFallbackPolicy(
     sessionKey: run.sessionKey,
     selectedModel: { provider: run.provider, model: run.model },
     modelSelectionLocked: run.modelSelectionLocked,
+    selectionContext,
     ...(automation
       ? {
           hasSessionModelOverride: false,
@@ -90,17 +91,14 @@ export function resolveModelFallbackOptions(
   run: FollowupRun["run"],
   config: FollowupRun["run"]["config"] = run.config,
 ) {
-  const availability = resolveModelSelectionFallbackPolicy(run, config);
-  const modelFallbackAvailability =
-    availability.kind === "disabled_by_model_override" &&
+  const modelFallbackAvailability = resolveModelSelectionFallbackPolicy(
+    run,
+    config,
     !isHostGeneratedInputProvenance(run.inputProvenance) &&
-    resolveReplyRunTrigger({ followupRun: { run } }) === "user"
-      ? resolveDirectChatFallbacks(availability, {
-          cfg: config,
-          agentId: run.agentId,
-          modelOverrideSource: run.modelOverrideSource,
-        })
-      : availability;
+      resolveReplyRunTrigger({ followupRun: { run } }) === "user"
+      ? "chat"
+      : undefined,
+  );
   return {
     cfg: config,
     provider: run.provider,

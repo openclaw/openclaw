@@ -62,7 +62,7 @@ export function createMenuRuntime(
   direction: () => "ltr" | "rtl",
   parent: MenuService | undefined,
   options: MenuNavigationOptions,
-  items: (ordered?: boolean) => HTMLElement[],
+  items: (ordered?: boolean, value?: string) => HTMLElement[],
   notify: () => void,
   onSelect: (value: string) => void,
 ): MenuRuntime {
@@ -146,10 +146,7 @@ export function createMenuRuntime(
           ? value == null
             ? null
             : `${params.scope.id}:${value}`
-          : ((value == null
-              ? null
-              : items(false).find((item) => item.dataset.value === value)?.id) ??
-              computed.highlightedId(params));
+          : ((value == null ? null : items(false, value)[0]?.id) ?? computed.highlightedId(params));
       },
     },
     implementations: {
