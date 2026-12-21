@@ -12,8 +12,12 @@ import { restartLaunchAgent } from "./launchd-lifecycle.js";
 import { buildLaunchAgentPlist } from "./launchd-plist.js";
 import { readScheduledTaskCommand, resolveStartupEntryPaths } from "./schtasks-layout.js";
 import { setScheduledTaskXmlEnabled } from "./schtasks-xml-enabled.js";
-import { restoreGatewayServiceDefinitionBackup } from "./service-definition-backup.js";
+import {
+  captureGatewayServiceDefinitionBackup,
+  restoreGatewayServiceDefinitionBackup,
+} from "./service-definition-backup.js";
 import { fixture, native, readRetainedReceipt } from "./service-definition-backup.test-support.js";
+import { fingerprintGatewayServiceDefinition } from "./service-rebind.js";
 import {
   GatewayServiceDefinitionBackupReceiptSchema,
   publishServiceFile,
@@ -600,6 +604,24 @@ describe("service definition backup receipts", () => {
       }
     },
   );
+
+  it("guards a symlinked drop-in by its target without changing it", async () => {
+    const f = await fixture("linux");
+    const link = `${f.sourcePath}.d/ssh-agent.conf`;
+    const target = path.join(path.dirname(f.sourcePath), "store.conf");
+    await fs.mkdir(path.dirname(link), { mode: 0o700 });
+    await fs.writeFile(target, "[Service]\nNice=7\n", { mode: 0o444 });
+    await fs.symlink(target, link);
+    f.command.definitionPaths!.push(link);
+    const capture = await captureGatewayServiceDefinitionBackup(f);
+    await capture.hooks.beforeWrite();
+    const fingerprint = await fingerprintGatewayServiceDefinition(f.command);
+    await fs.rm(link);
+    await fs.writeFile(link, "[Service]\nNice=9\n", { mode: 0o600 });
+    await expect(capture.hooks.beforeWrite()).rejects.toThrow("Service definition changed");
+    expect(await fingerprintGatewayServiceDefinition(f.command)).not.toBe(fingerprint);
+    expect(await fs.readFile(target, "utf8")).toContain("Nice=7");
+  });
 
   it.each(["later edit", "damaged backup", "expired authority", "foreign path", "task XML edit"])(
     "refuses rollback for %s before changing any file",

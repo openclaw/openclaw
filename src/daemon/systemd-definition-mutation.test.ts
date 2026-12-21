@@ -614,6 +614,30 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
     await expectEmpty(path.dirname(unitPath), stateDir);
   });
 
+  it.each([
+    { owner: "operator", expected: { kind: "writable" } },
+    { owner: "foreign", expected: { kind: "sealed", reason: "foreign-owner" } },
+  ])("follows a symlinked drop-in to its $owner-owned target", async ({ owner, expected }) => {
+    await writeFixtureFile(unitPath, baseUnit);
+    const target = await input("store/ssh-agent.conf", "[Service]\nEnvironment=A=1\n");
+    const dropIn = path.join(`${unitPath}.d`, "ssh-agent.conf");
+    await fs.mkdir(path.dirname(dropIn), { mode: 0o755 });
+    await fs.symlink(target, dropIn);
+    if (owner === "foreign") {
+      const stat = fs.stat.bind(fs);
+      vi.spyOn(fs, "stat").mockImplementation((async (file: string, options: never) => {
+        const result = await stat(file, options);
+        if (file === dropIn) {
+          setStat(result as never, "uid", (process.geteuid?.() ?? 0) + 1);
+        }
+        return result;
+      }) as typeof fs.stat);
+    }
+    managerDefinition(unitPath, [dropIn]);
+    expect(await readCapability()).toMatchObject(expected);
+    expect(await fs.readlink(dropIn)).toBe(target);
+  });
+
   it("seals foreign-owned parents", async () => {
     const protectedParent = path.dirname(unitPath);
     const originalEntries = await fs.readdir(protectedParent);

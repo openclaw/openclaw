@@ -160,6 +160,10 @@ export async function removeReconcileBackups(primary: string): Promise<void> {
   }
 }
 
+export async function readServiceInputState(file: string): Promise<GatewayServiceFileState | null> {
+  return await readServiceFileState(await fs.realpath(file).catch(() => file));
+}
+
 export async function readServiceFileState(file: string): Promise<GatewayServiceFileState | null> {
   const before = await fs
     .lstat(file, { bigint: true })
