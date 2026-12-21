@@ -310,6 +310,7 @@ export type ReplyPayloadMetadata = {
   beforeAgentRunBlocked?: boolean;
   terminalProviderError?: true;
   runFailureReply?: true;
+  genericRunFailure?: true;
   rewrittenFailure?: { runId: string; originalText?: string };
   providerFailure?: {
     reason: FailoverReason | null;
