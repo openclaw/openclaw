@@ -535,9 +535,9 @@ install unless Git already ignores them.
   <Step title="Show PATH setup">
     If `PATH` lacks `<prefix>/bin`, run the printed command. For future shells,
     add `export PATH="$HOME/.openclaw/bin:$PATH"` (adjust for custom prefixes)
-    to `~/.zshrc` (zsh) or `~/.bashrc` (interactive non-login Bash). The installer
-    leaves these files unchanged. Skipping onboarding also prints the full
-    `openclaw onboard` path. `--json` omits these instructions.
+    to `~/.zshrc` (zsh) or `~/.bashrc` (interactive non-login Bash). If you skip
+    onboarding, the installer also prints the full `openclaw onboard` path.
+    `--json` omits these instructions.
   </Step>
 </Steps>
 

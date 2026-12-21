@@ -12,10 +12,11 @@ minutes. By the end you will have a running Gateway and a working chat session.
 ## What you need
 
 - **Node.js 24.16.0+ on 24.x, or 26.1.0+** (Node 26 is recommended; use 24.24.0+/26.15.1+ for the security fixes)
-- **A chat model.** Reuse a Claude Code or Codex CLI login or a provider API key.
-  No account? Use a [local model](/gateway/local-models) with Llama, llama.cpp,
-  LM Studio, or Ollama. On a Mac, Apple Foundation Models can help with setup
-  but cannot run agent chat.
+- **A chat model.** Sign in with a supported provider during onboarding, enter
+  an API key, or reuse a Claude Code or Codex CLI login. No account? Use a
+  [local model](/gateway/local-models) with Llama, llama.cpp, LM Studio, or
+  Ollama. On a Mac, Apple Foundation Models can help with setup but cannot run
+  agent chat.
 
 <Tip>
 Check your Node version with `node --version`.
