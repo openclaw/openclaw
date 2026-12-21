@@ -114,6 +114,14 @@ function isWorkerPlacementSafeForMutation(
   return placement.state === "local" || placement.state === "reclaimed";
 }
 
+function isIdleActiveRemoteExecPlacement(placement: Placement): boolean {
+  return (
+    placement.state === "active" &&
+    placement.executionMode === "remote-exec" &&
+    placement.turnClaim === null
+  );
+}
+
 export function resolveWorkerPlacementArchiveRestoreError(params: {
   context: SessionWorkerPlacementContext;
   key: string;
@@ -149,6 +157,12 @@ function resolveSessionWorkerPlacementMutationGuard(
     if (placement.state === "local" || params.action === "fork") {
       return { status: "allowed" };
     }
+  }
+  if (
+    (params.action === "rewind" || params.action === "switch") &&
+    isIdleActiveRemoteExecPlacement(placement)
+  ) {
+    return { status: "allowed" };
   }
   return {
     status: "blocked",
@@ -244,17 +258,27 @@ function samePlacementOwner(
   );
 }
 
+type SessionWorkerPlacementMutationCheckOperation =
+  | "mutation"
+  | "retirement"
+  | "local-workspace-recovery"
+  | "message-cut";
+
 function createSessionWorkerPlacementMutationCheck(
   params: Pick<SessionWorkerPlacementMutationParams, "context" | "sessionId">,
   expected: Placement | undefined,
-  operation: "mutation" | "retirement" | "local-workspace-recovery" = "mutation",
+  operation: SessionWorkerPlacementMutationCheckOperation = "mutation",
 ) {
   const assertPlacement = (current: Placement | undefined) => {
     if (
       !samePlacementOwner(expected, current) ||
       (current?.turnClaim &&
         (operation !== "local-workspace-recovery" || current.state !== "local")) ||
-      (current && !isWorkerPlacementSafeForMutation(params.context, current))
+      (current &&
+        !(
+          isWorkerPlacementSafeForMutation(params.context, current) ||
+          (operation === "message-cut" && isIdleActiveRemoteExecPlacement(current))
+        ))
     ) {
       throw new Error(`Worker session placement ${params.sessionId} changed before ${operation}`);
     }
@@ -282,6 +306,16 @@ export async function prepareSessionWorkerPlacementMutationCheckAsync(
     params,
     await readSessionWorkerPlacementAsync(params),
     operation,
+  );
+}
+
+export async function prepareSessionWorkerPlacementMessageCutCheckAsync(
+  params: Pick<SessionWorkerPlacementMutationParams, "context" | "sessionId">,
+) {
+  return createSessionWorkerPlacementMutationCheck(
+    params,
+    await readSessionWorkerPlacementAsync(params),
+    "message-cut",
   );
 }
 

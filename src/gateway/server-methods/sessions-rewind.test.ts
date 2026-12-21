@@ -108,6 +108,7 @@ import { buildPersistedUserTurnMessage } from "../../sessions/user-turn-transcri
 import { registerChatAbortController } from "../chat-abort.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { claimRpcSourceForTest, createRpcSourceForTest } from "../test-helpers.rpc-source.js";
+import { activePlacement } from "../worker-environments/placement-suite.test-support.js";
 
 const tempDirs = createTempDirTracker();
 const storedImageId = "stored-image.png";
@@ -457,6 +458,62 @@ describe("session message-cut methods", () => {
     });
     expectCutReply(respond, { branches: [] });
   });
+
+  it.each([
+    { method: "sessions.rewind" as const, entryId: "user-entry", activeLeaf: undefined },
+    {
+      method: "sessions.branches.switch" as const,
+      entryId: "off-path-entry",
+      activeLeaf: "off-path-entry",
+    },
+  ])(
+    "allows $method on an idle active remote-exec placement without moving the worker",
+    async ({ method, entryId, activeLeaf }) => {
+      const placement = activePlacement(sourceSessionId, {
+        agentId: "main",
+        sessionKey,
+        executionMode: "remote-exec",
+      });
+      const placementService = {
+        getMany: vi.fn(
+          (sessionIds: readonly string[]) =>
+            new Map(
+              sessionIds.includes(placement.sessionId) ? [[placement.sessionId, placement]] : [],
+            ),
+        ),
+        retireSessionPlacement: vi.fn(),
+      };
+      const requestContext = {
+        ...context(),
+        workerSessionPlacementService: placementService as never,
+      };
+      const respond = await invoke(method, entryId, { context: requestContext });
+
+      expectCutReply(respond, method === "sessions.rewind" ? editorReply : {});
+      expect(placementService.retireSessionPlacement).not.toHaveBeenCalled();
+      expect(placement).toMatchObject({
+        state: "active",
+        executionMode: "remote-exec",
+        generation: 2,
+        environmentId: `environment:${sourceSessionId}`,
+        activeOwnerEpoch: 3,
+        turnClaim: null,
+      });
+      expect(expectDefined(await readEntry(), "placed session entry").sessionId).toBe(
+        sourceSessionId,
+      );
+      if (activeLeaf) {
+        const listed = await invoke("sessions.branches.list", undefined, {
+          context: requestContext,
+        });
+        expectCutReply(listed, {
+          branches: expect.arrayContaining([
+            expect.objectContaining({ leafEntryId: activeLeaf, active: true }),
+          ]),
+        });
+      }
+    },
+  );
 
   it("settles a committed rewind after authority revocation", async () => {
     const work = enqueueSessionWork("rewind");
