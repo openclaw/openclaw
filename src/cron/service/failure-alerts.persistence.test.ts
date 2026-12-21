@@ -75,6 +75,28 @@ function alertFixture(
   return { store, job, state, send, outcome, finalize, quiet, persist, durable, failDelivery };
 }
 
+it.each(["trigger", "payload"] as const)(
+  "keeps a %s incident scoped through a skip until a quiet check",
+  async (source) => {
+    let now = Date.parse("2026-08-01T14:49:00Z");
+    const { job, send, outcome, quiet } = alertFixture(() => now);
+    job.delivery = structuredClone(alertDelivery);
+    await outcome({
+      status: "error",
+      error: "script failed",
+      ...cronScriptFailureMetadata(source, "internal_error"),
+    });
+    expect(send).toHaveBeenCalledOnce();
+    now += 60_000;
+    await outcome({ status: "skipped" });
+    now += 60_000;
+    await quiet();
+    expect(job.state.failureAlertIncident?.scope).toBe(source === "trigger" ? undefined : "run");
+    expect(job.state.lastFailureAlertAtMs).toBe(source === "trigger" ? undefined : now - 120_000);
+    expect(send).toHaveBeenCalledOnce();
+  },
+);
+
 it("shares cooldown across alternating execution and delivery failures", async () => {
   let now = Date.parse("2026-08-01T14:49:00Z");
   const { job, send, outcome, failDelivery } = alertFixture(() => now);
