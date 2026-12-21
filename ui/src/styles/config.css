@@ -735,6 +735,14 @@
   padding-bottom: 0;
 }
 
+.security-page__unknown-toggle {
+  min-height: var(--settings-touch-control-height, 0px);
+}
+
+.security-page__unknown-toggle > .settings-toggle {
+  display: none;
+}
+
 .security-page > .config-content {
   padding-top: var(--space-8);
 }

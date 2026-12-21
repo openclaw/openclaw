@@ -130,7 +130,9 @@ describe("Security", () => {
       expect(row.querySelector(".settings-status")?.className).toBe(
         warns ? "settings-status settings-status--warn" : undefined,
       );
-      expect(row.querySelector(".settings-row__desc")?.textContent ?? undefined).toBe(detail);
+      expect(row.querySelector(".settings-row__desc")?.textContent?.trim() || undefined).toBe(
+        detail,
+      );
     },
   );
 
@@ -485,6 +487,7 @@ it("shows unknown tool settings until the first config read succeeds", () => {
   ));
   const tools = () => expectRowByTitle(container, "Available tools");
   const browser = () => expectRowByTitle(container, "Browser tools");
+  expect(tools().querySelector("select")?.disabled).toBe(true);
   expect(tools().querySelector(".settings-row__control")?.textContent).toBe("Unknown");
   expect(browser().querySelector(".settings-row__control")?.textContent).toBe("Unknown");
 

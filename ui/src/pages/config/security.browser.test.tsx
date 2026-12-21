@@ -1,7 +1,44 @@
-import { expect, it, vi } from "vitest";
+import "../../styles/base.css";
+import "../../styles/settings-controls.css";
+import "../../styles/settings-native-controls.css";
+import "../../styles/settings.css";
+import "../../styles/config.css";
+import { createSignal } from "solid-js";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
+import { extractQuickSettingsSecurity } from "./security-model.ts";
 import { Security } from "./security.tsx";
+
+it("keeps the phone tool rows and editor in place when an empty config arrives", async () => {
+  const { page } = await import("vitest/browser");
+  const { innerWidth, innerHeight } = window;
+  onTestFinished(() => page.viewport(innerWidth, innerHeight));
+  await page.viewport(390, 844);
+  const [loaded, setLoaded] = createSignal(false);
+  const view = mountSolid(() => (
+    <div class="shell--settings">
+      <Security
+        security={extractQuickSettingsSecurity({}, { configLoaded: loaded() })}
+        configLoaded={loaded()}
+        configBusy={!loaded()}
+        buildEditor={() => <div>Approval forwarding</div>}
+      />
+    </div>
+  ));
+  flush();
+  await document.fonts.ready;
+  const positions = () =>
+    ["Available tools", "Browser tools", "Approvals", "Approval forwarding"].map(
+      (title) => view.getByText(title).getBoundingClientRect().top,
+    );
+  const before = positions();
+  expect(view.queryByRole("switch", { name: "Browser tools" })).toBeNull();
+  setLoaded(true);
+  flush();
+  expect(view.getByRole("switch", { name: "Browser tools" })).toBeChecked();
+  expect(positions()).toEqual(before);
+});
 
 it.each([
   { profile: "", busy: false, next: "full", writes: 1 },

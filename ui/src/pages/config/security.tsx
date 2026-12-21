@@ -1,6 +1,6 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, Show } from "solid-js";
+import { createMemo, createSignal } from "solid-js";
 import type { ApplicationContext } from "../../app/context.ts";
 import type { ConfigFormProps } from "../../components/config-form.shared.ts";
 import { SettingsSelect } from "../../components/solid/settings-select.tsx";
@@ -49,7 +49,7 @@ function knownValueLabel(values: readonly string[], group: string, value: string
 function networkAccessDetail(access: GatewayNetworkAccess) {
   switch (access.kind) {
     case "unknown":
-      return undefined;
+      return "\u00a0";
     case "custom":
       return t("quickSettings.security.networkAccessDetail.configuredHost", { host: access.host });
     case "via":
@@ -130,6 +130,7 @@ function GatewayAccessSection(props: SecurityViewProps) {
 }
 
 function AgentCapabilitiesSection(props: SecurityViewProps) {
+  const unread = () => props.configLoaded === false;
   const profile = () => props.security.toolProfile;
   const isKnownProfile = () => PROFILE_OPTIONS.some((option) => option.id === profile());
   const profileOptions = () => [
@@ -153,46 +154,30 @@ function AgentCapabilitiesSection(props: SecurityViewProps) {
         control={<SettingsValue value={defaults().value} />}
         onClick={() => props.onOpenDevices?.()}
       />
-      <Show
-        when={props.configLoaded !== false}
-        fallback={
-          <>
-            <SettingsRow
-              setting="tools.profile"
-              title={t("quickSettings.security.toolProfile")}
-              control={<SettingsValue value={t("common.unknown")} />}
-            />
-            <SettingsRow
-              setting="browser.enabled"
-              title={t("quickSettings.security.browserEnabled")}
-              control={<SettingsValue value={t("common.unknown")} />}
-            />
-          </>
+      <SettingsRow
+        setting="tools.profile"
+        title={t("quickSettings.security.toolProfile")}
+        description={unread() ? "\u00a0" : profileDescription()}
+        stackedOnNarrow
+        control={
+          <SettingsSelect
+            aria-label={t("quickSettings.security.toolProfile")}
+            value={unread() ? "" : profile()}
+            options={unread() ? [{ value: "", label: t("common.unknown") }] : profileOptions()}
+            disabled={unread() || props.configBusy}
+            onChange={(event) => props.onToolProfileChange?.(event.currentTarget.value)}
+          />
         }
-      >
-        <SettingsRow
-          setting="tools.profile"
-          title={t("quickSettings.security.toolProfile")}
-          description={profileDescription()}
-          stackedOnNarrow
-          control={
-            <SettingsSelect
-              aria-label={t("quickSettings.security.toolProfile")}
-              value={profile()}
-              options={profileOptions()}
-              disabled={props.configBusy}
-              onChange={(event) => props.onToolProfileChange?.(event.currentTarget.value)}
-            />
-          }
-        />
-        <SettingsToggleRow
-          setting="browser.enabled"
-          title={t("quickSettings.security.browserEnabled")}
-          checked={props.security.browserEnabled}
-          disabled={props.configBusy}
-          onChange={(enabled) => props.onBrowserEnabledToggle?.(enabled)}
-        />
-      </Show>
+      />
+      <SettingsToggleRow
+        setting="browser.enabled"
+        title={t("quickSettings.security.browserEnabled")}
+        checked={props.security.browserEnabled}
+        disabled={unread() || props.configBusy}
+        actions={unread() ? <SettingsValue value={t("common.unknown")} /> : undefined}
+        controlClass={unread() ? "security-page__unknown-toggle" : undefined}
+        onChange={(enabled) => props.onBrowserEnabledToggle?.(enabled)}
+      />
       <SettingsNavRow
         setting="securityPage.approvals"
         title={t("tabs.approvals")}
