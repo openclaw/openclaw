@@ -442,7 +442,7 @@ export async function searchKeyword(
         resolveSearchSqlFunctions(params.db).wholeWords = queryTokens.map(
           (word) =>
             new RegExp(
-              `(?<![\\p{L}\\p{M}\\p{N}_])${escapeRegExp(word)}(?![\\p{L}\\p{M}\\p{N}_])`,
+              `(?<![\\p{L}\\p{N}_]\\p{M}*)${escapeRegExp(word)}(?![\\p{L}\\p{M}\\p{N}_])`,
               "iu",
             ),
         );

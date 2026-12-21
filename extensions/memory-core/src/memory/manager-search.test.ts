@@ -38,7 +38,11 @@ const itWithTrigramFts = supportsFts("trigram") ? it : it.skip;
 itWithTrigramFts("ranks short trigram hits before limiting candidates", async () => {
   const { db, search } = createKeywordSearch("trigram");
   insertKeywordFixture(db, { id: "mail", path: "MEMORY.md", text: "İşlem: Email follow-up" });
-  insertKeywordFixture(db, { id: "project", path: "MEMORY.md", text: "İş: AI for Ukraine users" });
+  insertKeywordFixture(db, {
+    id: "project",
+    path: "MEMORY.md",
+    text: "İş: ✈️AI for Ukraine users",
+  });
   insertKeywordFixture(db, { id: "region", path: "MEMORY.md", text: "UK US email" });
 
   const options = { limit: 1, boostFallbackRanking: true };
