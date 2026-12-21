@@ -352,7 +352,8 @@ export function pruneExpiredCacheTtlToolResults(params: {
     return unchanged;
   }
   const cacheIsWarm =
-    params.lastCacheTouchAt !== undefined && params.now - params.lastCacheTouchAt < settings.ttlMs;
+    typeof params.lastCacheTouchAt === "number" &&
+    params.now - params.lastCacheTouchAt < settings.ttlMs;
   if (cacheIsWarm) {
     const canEvictWarm =
       settings.hardClear &&
