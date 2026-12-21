@@ -1,4 +1,5 @@
 import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
 import type { CronCompactJob } from "../../../api/types.ts";
 import { gatewayPresentationScope } from "../../../app/gateway-presentation-scope.ts";
@@ -321,10 +322,20 @@ export function createSessionAutomationInventory(
           });
           const unsubscribeEvents = source.subscribeEvents((event) => {
             if (current() && (event.event === "cron" || isCronInventoryInvalidation(event))) {
-              if (event.event === "sessions.changed" && pauseState === "pending") {
-                pauseInterrupted = true;
-              }
-              if (event.event === "config.changed" || event.event === "sessions.changed") {
+              if (event.event === "sessions.changed" && isRecord(event.payload)) {
+                const { sessionKey: changedKey, reason } = event.payload;
+                if (
+                  reason !== "profile-identity" &&
+                  typeof changedKey === "string" &&
+                  changedKey &&
+                  changedKey !== cron.cronSessionFilter?.sessionKey &&
+                  changedKey !== key
+                ) {
+                  return;
+                }
+                pauseInterrupted = pauseState === "pending";
+                readOnlyJobs.clear();
+              } else if (event.event === "config.changed") {
                 readOnlyJobs.clear();
               }
               dirty = true;

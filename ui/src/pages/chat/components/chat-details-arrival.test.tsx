@@ -483,9 +483,8 @@ it("pauses enabled session automations beyond the preview without opening them o
     job.enabled = false;
     return job;
   });
-  const view = mountDetails({
-    pullRequestsGateway: automationGateway(request, ["operator.admin"]).gateway,
-  });
+  const { gateway, publishEvent } = automationGateway(request, ["operator.admin"]);
+  const view = mountDetails({ pullRequestsGateway: gateway });
   await advance();
   const group = view.group("automations")!;
   const pause = view.getByRole("button", { name: /Pause all/ });
@@ -495,6 +494,11 @@ it("pauses enabled session automations beyond the preview without opening them o
   await advance();
   expect(pause).toHaveProperty("disabled", true);
   expect(group.querySelector("summary")?.getAttribute("aria-expanded")).toBe("true");
+  publishEvent({
+    type: "event",
+    event: "sessions.changed",
+    payload: { reason: "archive", sessionKey: "agent:main:elsewhere" },
+  });
   const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
   onTestFinished(() => visibility.mockRestore());
   pending.resolve();
