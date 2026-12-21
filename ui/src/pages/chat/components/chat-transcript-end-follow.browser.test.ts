@@ -17,6 +17,7 @@ class EndFollowFixture extends TranscriptTestHost {
   viewportPadding = 60;
   earlierRowHeight = 400;
   lastRowHeight = 900;
+  streaming = false;
   olderRows: TranscriptRow[] = [];
   terminalRows: TranscriptRow[] = [];
 
@@ -65,7 +66,7 @@ class EndFollowFixture extends TranscriptTestHost {
     const rows: TranscriptRow[] = [
       ...this.olderRows,
       { kind: "content", key: "earlier", content: this.earlier },
-      { kind: "content", key: "growing-run", content: this.last },
+      { kind: "content", key: "growing-run", content: this.last, streaming: this.streaming },
       ...this.terminalRows,
     ];
     const content = this.transcript.renderSession("agent:main:end-follow", (session) =>
@@ -609,6 +610,42 @@ it.each([
     } finally {
       unsubscribe();
     }
+  },
+);
+
+it.each([false, true])(
+  "keeps the end aligned without transforming the history on first resize (streaming: %s)",
+  async (streaming) => {
+    const { host, thread, row, distance } = await mountFollowingFixture();
+    const column = thread.querySelector<HTMLElement>(".chat-virtual-sizer")!;
+    host.streaming = streaming;
+    host.requestRender();
+    await host.updateComplete;
+    const before = thread.scrollTop;
+    const top = row.getBoundingClientRect().top;
+    const firstResize = new Promise<void>((resolve) => {
+      const observer = new ResizeObserver(() => {
+        if (row.offsetHeight === host.lastRowHeight) {
+          observer.disconnect();
+          resolve();
+        }
+      });
+      observer.observe(row);
+      onTestFinished(() => observer.disconnect());
+    });
+    host.lastRowHeight += 64;
+    host.requestRender();
+    await firstResize;
+    expect(thread.scrollTop).toBe(before + 64);
+    if (streaming && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      expect(row.getBoundingClientRect().top).toBeGreaterThan(top - 64);
+      expect(getComputedStyle(column).translate).toBe("none");
+      expect(getComputedStyle(column).transform).toBe("none");
+      await Promise.all(column.getAnimations().map((motion) => motion.finished));
+    }
+    await settleFrames();
+    expect(row.getBoundingClientRect().top).toBeCloseTo(top - 64);
+    expect(distance()).toBe(0);
   },
 );
 

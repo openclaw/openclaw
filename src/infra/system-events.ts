@@ -207,13 +207,15 @@ function normalizeContextKey(key?: string | null): string | null {
   return normalizeOptionalLowercaseString(key) ?? null;
 }
 
+function hasCancelledOwner(event: SystemEvent) {
+  return readExecRequestOwners(event)?.some((owner) => owner.signal.aborted);
+}
+
 function getSessionQueue(sessionKey: string): SessionQueue | undefined {
   const key = requireSessionKey(sessionKey);
   const entry = queues.get(key);
   if (entry) {
-    const cancelled = entry.queue.filter((event) =>
-      readExecRequestOwners(event)?.some((owner) => owner.signal.aborted),
-    );
+    const cancelled = entry.queue.filter(hasCancelledOwner);
     if (cancelled.length > 0) {
       entry.queue = entry.queue.filter((event) => !cancelled.includes(event));
       resetQueueState(key, entry);
@@ -260,9 +262,25 @@ function wakeSlots(entry: SessionQueue) {
   return MAX_EVENTS - entry.queue.filter((event) => wakeEvents.has(event)).length;
 }
 
-export function hasSystemEventWakeCapacity(sessionKey: string) {
-  const entry = getSessionQueue(sessionKey);
-  return !entry || wakeSlots(entry) > 0;
+export function hasSystemEventWakeCapacity(
+  sessionKey: string,
+  options?: { readOnly: true; releasingId?: string },
+) {
+  // Formatting tool guidance must not retire events or resume waiters.
+  const entry = options?.readOnly
+    ? queues.get(requireSessionKey(sessionKey))
+    : getSessionQueue(sessionKey);
+  return (
+    !entry ||
+    wakeSlots(entry) > 0 ||
+    (options?.readOnly === true &&
+      entry.queue.some(
+        (event) =>
+          wakeEvents.has(event) &&
+          (hasCancelledOwner(event) ||
+            (options.releasingId !== undefined && event.id === options.releasingId)),
+      ))
+  );
 }
 
 export function waitForSystemEventWakeCapacity(sessionKey: string, timeoutMs: number) {

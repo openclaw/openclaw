@@ -20,7 +20,10 @@ import { syncSelectedSessionMessageSubscription } from "./chat-history-subscript
 import {
   activeHistory as emptyActiveHistory,
   createState,
+  event as progressEvent,
+  renderedText,
   type TestState,
+  toolEvent,
 } from "./chat-history.inflight.test-support.ts";
 import { loadChatHistory, type ChatEventPayload } from "./chat-history.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
@@ -40,6 +43,7 @@ import {
   readChatMessagesFromCache,
   type ChatMessageCache,
 } from "./session-message-cache.ts";
+import { handleAgentEvent } from "./tool-stream.ts";
 
 function activeHistory(runId: string) {
   const history = emptyActiveHistory(runId);
@@ -927,6 +931,56 @@ it("clears live projection ownership after history access is denied", async () =
   await loadChatHistory(state);
   expect(state.chatMessages).toEqual([]);
 });
+
+it.each([
+  ["run-live", "read", "pending", 2],
+  ["run-live", "read", "done", 2],
+  ["run-live", "other-call", "done", 3],
+  ["other-run", "read", "done", 3],
+] as const)(
+  "reconciles one native preamble for %s / %s (%s) without a run snapshot",
+  async (runId, call, phase, count) => {
+    const text = "Checking the workspace.";
+    const imported = (id: string, content: unknown[]) => ({
+      role: "assistant",
+      provider: "claude-cli",
+      __openclaw: { id, runId, importedFrom: "claude-cli", externalId: id },
+      content,
+    });
+    const state = createState({
+      sessionInfo: emptyActiveHistory("run-live").sessionInfo,
+      messages: [
+        message("user", "Inspect the project.", { idempotencyKey: "run-live:user" }),
+        imported("intro", [{ type: "text", text }]),
+        imported("tool", [{ type: "toolcall", id: call, name: "read" }]),
+        ...(phase === "done"
+          ? [{ role: "toolResult", toolCallId: "read", content: "done", timestamp: 1100 }]
+          : []),
+      ],
+    });
+    state.chatRunId = "run-live";
+    vi.stubGlobal("window", globalThis);
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    for (const [index, itemId] of ["first", "repeat"].entries()) {
+      handleAgentEvent(
+        state,
+        progressEvent(index + 1, "item", {
+          kind: "preamble",
+          itemId,
+          phase: "end",
+          progressText: text,
+        }),
+      );
+    }
+    handleAgentEvent(state, { ...toolEvent("read"), seq: 3 });
+    await loadChatHistory(state);
+    expect(renderedText(state).filter((value) => value === text)).toHaveLength(count);
+    await loadChatHistory(state);
+    expect(renderedText(state).filter((value) => value === text)).toHaveLength(count);
+  },
+);
 
 it("materializes live commentary when history replaces active tool activity", async () => {
   const result = { role: "toolResult", toolCallId: "call-1", content: "tool output", timestamp: 3 };

@@ -2266,6 +2266,16 @@ EOF
     );
   });
 
+  it("stops when npm is missing even if Node.js is compatible", () => {
+    const result = runInstallShell(`${strictInstaller}
+      ln -s "${nodeExecutable}" "$HOME/node"
+      ln -s "$(command -v cut)" "$HOME/cut"
+      PATH="$HOME" NVM_DIR="" OS=linux INSTALL_METHOD=npm ensure_node
+    `);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain("Install npm");
+  });
+
   it.each([
     ["24.21.0", ">=24.22.1 <25 || >=26.12.1", true],
     ["24.22.1", ">=24.22.1 <25 || >=26.12.1", false],
