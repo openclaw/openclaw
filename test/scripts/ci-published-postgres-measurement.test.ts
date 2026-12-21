@@ -373,6 +373,73 @@ with tempfile.TemporaryDirectory() as tmp:
   ).toBe(0);
 });
 
+it("stops oversized structured output before its producer can finish", () => {
+  expect(
+    hostCheck(`
+import os,pathlib,sys,tempfile,time
+with tempfile.TemporaryDirectory() as tmp:
+ root=pathlib.Path(tmp); job=m.Series.__new__(m.Series)
+ job.work=root; job.limit=time.monotonic()+10; job.active=None; job.env={'PATH':os.defpath}; job.log=(root/'private.log').open('wb')
+ child="import os,pathlib,sys; pathlib.Path(sys.argv[1]).write_text(str(os.getpid())); sys.stdout.buffer.write(b'x'*(4*1024*1024)); sys.stdout.buffer.flush(); pathlib.Path(sys.argv[2]).write_text('finished')"
+ try:
+  job.run(sys.executable,'-IB','-c',child,root/'pid',root/'finished',output=True,cap=5)
+ except ValueError: pass
+ else: raise AssertionError('oversized structured output was accepted')
+ assert not (root/'finished').exists(), 'producer completed before the output limit was checked'
+ assert job.active is None
+ try: os.kill(int((root/'pid').read_text()),0)
+ except ProcessLookupError: pass
+ else: raise AssertionError('oversized producer is still running')
+ job.log.close()
+`),
+  ).toBe(0);
+});
+
+it("bounds private diagnostics across commands while draining both output streams", () => {
+  expect(
+    hostCheck(`
+import os,pathlib,sys,tempfile,time
+with tempfile.TemporaryDirectory() as tmp:
+ root=pathlib.Path(tmp); job=m.Series.__new__(m.Series)
+ job.work=root; job.limit=time.monotonic()+20; job.active=None; job.env={'PATH':os.defpath}; job.log=(root/'private.log').open('wb')
+ child="import sys; sys.stderr.buffer.write(b'e'*(12*1024*1024)); sys.stderr.buffer.flush(); sys.stdout.buffer.write(b'{}')"
+ assert job.run(sys.executable,'-IB','-c',child,output=True,cap=5)==b'{}'
+ job.run(sys.executable,'-IB','-c',"import sys; sys.stdout.buffer.write(b'o'*(12*1024*1024))",cap=5)
+ job.log.flush()
+ assert (root/'private.log').stat().st_size<=8*1024*1024, 'private diagnostics exceeded their retained byte budget'
+ assert job.active is None
+ job.log.close()
+`),
+  ).toBe(0);
+});
+
+it.each(["boundary", "exit", "deadline"])(
+  "preserves structured-command completion requirements: %s",
+  (mode) => {
+    expect(
+      hostCheck(`
+import os,pathlib,sys,tempfile,time,subprocess
+mode=${JSON.stringify(mode)}
+with tempfile.TemporaryDirectory() as tmp:
+ root=pathlib.Path(tmp); job=m.Series.__new__(m.Series)
+ job.work=root; job.limit=time.monotonic()+10; job.active=None; job.env={'PATH':os.defpath}; job.log=(root/'private.log').open('wb')
+ if mode=='boundary':
+  assert job.run(sys.executable,'-IB','-c',"import sys; sys.stdout.buffer.write(b'x'*(1024*1024))",output=True,cap=5)==b'x'*(1024*1024)
+ else:
+  child="import os,pathlib,sys,time; pathlib.Path(sys.argv[1]).write_text(str(os.getpid())); print('{}',flush=True); "+("sys.exit(7)" if mode=='exit' else "time.sleep(60)")
+  try: job.run(sys.executable,'-IB','-c',child,root/'pid',output=True,cap=0.5 if mode=='deadline' else 5)
+  except (ValueError,subprocess.TimeoutExpired): pass
+  else: raise AssertionError('invalid command completion was accepted')
+  try: os.kill(int((root/'pid').read_text()),0)
+  except ProcessLookupError: pass
+  else: raise AssertionError('failed command is still running')
+ assert job.active is None
+ job.log.close()
+`),
+    ).toBe(0);
+  },
+);
+
 it("records the checked callee's producer Node declaration and rejects ambiguous setup", () => {
   expect(
     hostCheck(`

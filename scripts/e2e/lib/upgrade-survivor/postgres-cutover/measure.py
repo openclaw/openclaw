@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import selectors
 import shutil
 import signal
 import stat
@@ -21,6 +22,8 @@ BASE = "fc981cc0f42879be35507bc4474d27814926e847"
 PG = "pgvector/pgvector:pg17@sha256:ac08538c6f8b9904c33c8224c5e5706dbe760aca29db1d096972b4052c22a75d"
 ORDER = [f"{i}-{arm}" for i in range(1, 6) for arm in "AB"]
 GIB = 1024**3
+OUTPUT_LIMIT = 1024**2
+LOG_LIMIT = 8 * 1024**2
 CELL = 300
 RESERVE = 180
 CPU = {"app": 4, "pg": 2}
@@ -194,51 +197,68 @@ class Series:
         self.host_uid = os.getuid()
         self.host_gid = os.getgid()
 
-    def proc(self, argv, *, stdout=None, env=None):
+    def proc(self, argv, *, output=False, env=None):
         need(self.active is None)
         self.active = subprocess.Popen(
             list(map(str, argv)),
             cwd=ROOT,
             stdin=subprocess.DEVNULL,
-            stdout=self.log if stdout is None else stdout,
-            stderr=self.log,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE if output else subprocess.STDOUT,
             env=self.env if env is None else env,
             start_new_session=True,
         )
+        self.output = bytearray() if output else None
+        self.readers = selectors.DefaultSelector()
+        self.readers.register(self.active.stdout, selectors.EVENT_READ, output)
+        if output:
+            self.readers.register(self.active.stderr, selectors.EVENT_READ, False)
         return self.active
+
+    def read_command(self, timeout):
+        for key, _ in self.readers.select(timeout):
+            data = os.read(key.fd, 65536)
+            if not data:
+                self.readers.unregister(key.fileobj)
+                key.fileobj.close()
+            elif key.data:
+                need(len(self.output) + len(data) <= OUTPUT_LIMIT)
+                self.output.extend(data)
+            else:
+                room = max(0, LOG_LIMIT - self.log.tell())
+                self.log.write(data[:room])
 
     def stop_command(self):
         p = self.active
-        if p is not None and p.poll() is None:
-            try:
-                os.killpg(p.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-            try:
-                p.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                os.killpg(p.pid, signal.SIGKILL)
-                p.wait(timeout=5)
-            finally:
-                self.active = None
-        else:
+        try:
+            if p is not None:
+                try:
+                    os.killpg(p.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                try:
+                    p.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    os.killpg(p.pid, signal.SIGKILL)
+                    p.wait(timeout=5)
+        finally:
+            if p is not None:
+                for key in list(self.readers.get_map().values()):
+                    key.fileobj.close()
+                self.readers.close()
             self.active = None
 
     def run(self, *argv, output=False, env=None, cap=2400):
-        seconds = min(remaining(self.limit), cap)
-        with tempfile.TemporaryFile(dir=self.work) as result:
-            p = self.proc(argv, stdout=result if output else None, env=env)
-            try:
-                need(p.wait(timeout=seconds) == 0)
-                if output:
-                    result.seek(0)
-                    data = result.read(1024 * 1024 + 1)
-                    need(len(data) <= 1024 * 1024)
-                    return data
-            finally:
-                if p.poll() is None:
-                    self.stop_command()
-                self.active = None
+        deadline = time.monotonic() + min(remaining(self.limit), cap)
+        p = self.proc(argv, output=output, env=env)
+        try:
+            while self.readers.get_map() or p.poll() is None:
+                self.read_command(min(0.25, remaining(deadline)))
+            need(p.returncode == 0)
+            if output:
+                return bytes(self.output)
+        finally:
+            self.stop_command()
 
     def docker(self, *args, **opts):
         return self.run("docker", *args, **opts)
@@ -777,11 +797,10 @@ exec postgres -D "$PGDATA" -c listen_addresses= -c unix_socket_directories=/s -c
         ]
         proc = self.proc(cmd)
         try:
-            while proc.poll() is None:
-                remaining(self.limit)
+            while self.readers.get_map() or proc.poll() is None:
+                self.read_command(min(0.25, remaining(self.limit)))
                 for k, c in cgs.items():
                     peak[k] = max(peak[k], self.snapshot(c)[1])
-                time.sleep(0.25)
             need(proc.returncode == 0)
         finally:
             self.stop_command()
