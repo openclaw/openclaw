@@ -41,14 +41,29 @@ beforeEach(() => {
 
 afterEach(() => vi.doUnmock("./chat-send-delivery.runtime.ts"));
 
-it.each(["at admission", "while loading transport"] as const)(
-  "waits for reconciliation joining an ordinary refresh %s and uses its selected leaf",
-  async (timing) => {
+it.each([
+  { timing: "at admission", intervening: false, required: true },
+  { timing: "while loading transport", intervening: false, required: true },
+  { timing: "after another refresh", intervening: true, required: true },
+  { timing: "after another refresh", intervening: true, required: false },
+  { timing: "after a branch switch", intervening: true, required: false },
+])(
+  "waits only for required history $timing and uses the selected leaf (required: $required)",
+  async ({ timing, intervening, required }) => {
     const initial = idleChatHistory();
     initial.sessionInfo.sessionId = "conversation";
     initial.sessionInfo.activeLeafEntryId = "previous";
     const refresh = createDeferred<ChatHistoryResult>();
     const history = vi.fn().mockResolvedValueOnce(initial).mockReturnValue(refresh.promise);
+    const first = intervening ? createDeferred<ChatHistoryResult>() : undefined;
+    const switched = timing === "after a branch switch";
+    const selected = {
+      ...initial,
+      sessionInfo: { ...initial.sessionInfo, activeLeafEntryId: "selected" },
+    };
+    if (first) {
+      history.mockReturnValueOnce(first.promise);
+    }
     const host = makeChatHost({
       chatMessage: "On the selected branch",
       requestHandlers: { "chat.history": history, "chat.send": { status: "started" } },
@@ -57,40 +72,53 @@ it.each(["at admission", "while loading transport"] as const)(
     const loading = loadChatHistory(host, { deferBranches: true });
     const start = createDeferred();
     const transport = createDeferred();
-    if (timing === "while loading transport") {
+    if (timing !== "at admission") {
       vi.doMock("./chat-send-delivery.runtime.ts", async (importOriginal) => {
         start.resolve();
         await transport.promise;
         return importOriginal<typeof import("./chat-send-delivery.runtime.ts")>();
       });
     }
-    let reconciliation: ReturnType<typeof loadChatHistory> | undefined;
-    const reconcile = () => {
-      reconciliation = loadChatHistory(host, { deferBranches: true, reconcileBeforeSend: true });
+    let next: ReturnType<typeof loadChatHistory> | undefined;
+    const reload = () => {
+      next = loadChatHistory(host, { deferBranches: true, reconcileBeforeSend: required });
     };
     const sending = handleSendChat(host, undefined, {
-      onOutboxAdmitted: timing === "at admission" ? reconcile : undefined,
+      onOutboxAdmitted: timing === "at admission" ? reload : undefined,
     });
     try {
-      if (timing === "while loading transport") {
+      if (timing !== "at admission") {
         await awaitGateBeforeSettlement(start.promise, sending, "Delivery skipped transport");
-        reconcile();
+        if (first) {
+          if (switched) {
+            void loadChatHistory(host, { deferBranches: true, reconcileBeforeSend: true });
+          }
+          first.resolve(switched ? selected : initial);
+          await loading;
+        }
+        reload();
         transport.resolve();
       }
       await vi.dynamicImportSettled();
-      expectNoRpc(host.request, "chat.send");
       expect(host.chatLoading).toBe(true);
+      if (required) {
+        expectNoRpc(host.request, "chat.send");
+      } else {
+        expect(findChatSendPayload(host)).toMatchObject({
+          expectedLeafEntryId: switched ? "selected" : "previous",
+        });
+      }
     } finally {
+      first?.resolve(initial);
       transport.resolve();
-      refresh.resolve({
-        ...initial,
-        sessionInfo: { ...initial.sessionInfo, activeLeafEntryId: "selected" },
-      });
-      await Promise.all([loading, reconciliation, sending]);
+      refresh.resolve(switched || required ? selected : initial);
+      await Promise.all([loading, next, sending]);
       host.sessions.dispose();
     }
-    expect(history).toHaveBeenCalledTimes(2);
-    expect(findChatSendPayload(host)).toMatchObject({ expectedLeafEntryId: "selected" });
+    expect(history).toHaveBeenCalledTimes(intervening ? 3 : 2);
+    expect(findChatSendPayload(host)).toMatchObject({
+      expectedLeafEntryId: switched || required ? "selected" : "previous",
+    });
   },
 );
 

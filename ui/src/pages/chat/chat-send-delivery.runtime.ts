@@ -20,11 +20,7 @@ import { generateUUID } from "../../lib/uuid.ts";
 import { discardChatAttachmentDataUrls } from "./attachment-payload-store.ts";
 import { readChatResetTargetAccess, reserveSteerOrder } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
-import {
-  chatHistoryRequests,
-  getChatRefreshSendTarget,
-  setChatError,
-} from "./chat-history-state.ts";
+import { chatHistoryRequests, setChatError } from "./chat-history-state.ts";
 import { loadChatHistory, refreshChatHistoryAfterRetry } from "./chat-history.ts";
 import { captureChatNativeRuntimeRecovery } from "./chat-model-recovery.runtime.ts";
 import {
@@ -44,6 +40,7 @@ import {
   settleQueuedChatSendFailure,
 } from "./chat-send-queue-runtime.ts";
 import {
+  canReuseQueuedChatHistory,
   deliveryStateWriter,
   finishChatDeliveryAdmission,
   queuedChatRejectionState,
@@ -131,7 +128,7 @@ export async function sendPreparedChatQueueItem(
       const refreshTarget = options?.refreshTarget;
       if (
         host.chatLoading &&
-        (checkRetry || (refreshTarget && refreshTarget !== getChatRefreshSendTarget(host)))
+        (checkRetry || (refreshTarget && !canReuseQueuedChatHistory(host, options)))
       ) {
         const ready = await waitForQueuedChatHistory(host, settledItem, queueSessionKey, options);
         if (ready === "storage-failed") {
@@ -159,7 +156,7 @@ export async function sendPreparedChatQueueItem(
       const expectedLeafEntryId =
         backgroundRetryLeaf !== undefined
           ? backgroundRetryLeaf
-          : checkRetry || refreshTarget?.staleForSend
+          : checkRetry || refreshTarget
             ? resolveQueuedChatLeaf(host, settledItem, options)
             : initialLeafEntryId;
       const routingSessionKey = queued.routingSessionKey;

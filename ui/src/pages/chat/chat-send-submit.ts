@@ -604,7 +604,7 @@ export async function handleSendChat(
         ? getChatRefreshSendTarget(host)
         : undefined;
     if (refreshTarget) {
-      expectedLeafEntryId = refreshTarget.sessionInfo?.activeLeafEntryId ?? null;
+      expectedLeafEntryId = host.chatDisplayedLeafEntryId ?? null;
     }
     const followUpMode = host.hasPendingInitialTurn?.(submittedSessionKey)
       ? "queue"

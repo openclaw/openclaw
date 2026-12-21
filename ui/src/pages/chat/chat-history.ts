@@ -122,18 +122,17 @@ export async function loadChatHistory(
     ]);
   const requestKey = historyKey(deltaCursor, readChatHistoryState(state, deltaCursor));
   if (
-    requests.acceptedHistory &&
-    (opts.reconcileBeforeSend ||
-      startup ||
-      opts.fresh ||
-      creationPending ||
-      inputRunIds.length ||
-      requests.windowReset?.isCurrent() ||
-      previous.phase === "failed" ||
-      previous.phase === "pending-connection" ||
-      previous.phase === "pending-presentation")
+    opts.reconcileBeforeSend ||
+    startup ||
+    opts.fresh ||
+    creationPending ||
+    inputRunIds.length ||
+    requests.windowReset?.isCurrent() ||
+    previous.phase === "failed" ||
+    previous.phase === "pending-connection" ||
+    previous.phase === "pending-presentation"
   ) {
-    requests.acceptedHistory.staleForSend = true;
+    delete requests.sendTarget;
   }
   if (previous.phase === "in-flight") {
     const inFlight = previous;
@@ -154,7 +153,7 @@ export async function loadChatHistory(
     }
     const refresh = {
       startup: startup || inFlight.startup,
-      reconcileBeforeSend: !requests.acceptedHistory || requests.acceptedHistory.staleForSend,
+      reconcileBeforeSend: !requests.sendTarget,
       deferBranches: opts.deferBranches === true,
       fresh: opts.fresh === true,
       version: requests.historyVersion,
