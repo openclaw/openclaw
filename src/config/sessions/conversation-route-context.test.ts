@@ -66,6 +66,37 @@ describe("conversation route context", () => {
     ).toEqual({ threadOwnerId: null });
   });
 
+  it("keeps observed default routes readable by string-only v1 readers", () => {
+    for (const peer of [{ peerId: "forum" }, {}]) {
+      const context = { ...peer, threadOwnerId: null };
+      const observed = serializeStoredConversationRouteContext(context, 100, true);
+      const stored = JSON.parse(observed);
+      expect(stored.version).toBe(1);
+      expect(stored.context).toStrictEqual("peerId" in peer ? peer : null);
+      expect(context.threadOwnerId).toBeNull();
+      const next = refreshStoredConversationRouteContext(observed, 100, 200);
+      expect(parseStoredConversationRouteContext(next, 200)).toStrictEqual({
+        context,
+        defaultThreadOwner: true,
+      });
+    }
+  });
+
+  it("does not turn an outbound confirmation into an observed owner", () => {
+    const context = { peerId: "forum" };
+    const previous = serializeStoredConversationRouteContext(context, 100);
+    const next = refreshStoredConversationRouteContext(previous, 100, 200, true);
+    expect(parseStoredConversationRouteContext(next, 200)).toStrictEqual({
+      context,
+      defaultThreadOwner: true,
+    });
+    const custom = { ...context, threadOwnerId: "endpoint" };
+    expect(
+      parseStoredConversationRouteContext(serializeStoredConversationRouteContext(custom, 100), 100)
+        ?.context,
+    ).toStrictEqual(custom);
+  });
+
   it("invalidates an envelope when an older writer advances association activity", () => {
     const stored = serializeStoredConversationRouteContext({ guildId: "guild-a" }, 100);
 

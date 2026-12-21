@@ -101,7 +101,9 @@ export function conversationRouteContextFromMsgContext(
   });
 }
 
-type StoredConversationRouteContext = StoredRouteFacts & {
+type StoredConversationRouteContext = {
+  context?: ConversationRouteContext | null;
+  defaultThreadOwner?: "observed" | "confirmed";
   version: 1;
   writeId: string;
   observedAt: number;
@@ -116,12 +118,18 @@ export function serializeStoredConversationRouteContext(
   if ((context != null && !canonical) || (context === undefined && !defaultThreadOwner)) {
     throw new Error("Invalid conversation route context");
   }
+  // Older v1 readers discard every peer fact if a nested ID is null.
+  // Preserve whether the default came from inbound context or only a send.
+  const observedDefault = canonical?.threadOwnerId === null;
+  if (observedDefault) {
+    delete canonical.threadOwnerId;
+  }
   return JSON.stringify({
     version: 1,
     writeId: randomUUID(),
     observedAt,
-    context: canonical,
-    defaultThreadOwner,
+    context: canonical && !Object.keys(canonical).length ? null : canonical,
+    defaultThreadOwner: observedDefault ? "observed" : defaultThreadOwner ? "confirmed" : undefined,
   } satisfies StoredConversationRouteContext);
 }
 
@@ -143,12 +151,20 @@ export function parseStoredConversationRouteContext(
   ) {
     return undefined;
   }
-  const defaultThreadOwner = parsed.defaultThreadOwner === true ? true : undefined;
+  const defaultThreadOwner = parsed.defaultThreadOwner === "confirmed" ? true : undefined;
   if (parsed.context === undefined) {
     return defaultThreadOwner ? { defaultThreadOwner } : undefined;
   }
   const context = parsed.context === null ? null : parseConversationRouteContext(parsed.context);
-  return context === undefined ? undefined : { context, defaultThreadOwner };
+  if (context === undefined || context?.threadOwnerId === null) {
+    return undefined;
+  }
+  if (parsed.defaultThreadOwner === "observed") {
+    return context?.threadOwnerId
+      ? undefined
+      : { context: { ...context, threadOwnerId: null }, defaultThreadOwner: true };
+  }
+  return { context, defaultThreadOwner };
 }
 
 export function refreshStoredConversationRouteContext(
