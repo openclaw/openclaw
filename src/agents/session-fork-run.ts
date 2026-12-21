@@ -89,7 +89,10 @@ import { resolveSessionModelRef, resolveSessionSpeedModelRef } from "./session-m
 import { resolveEffectiveSessionReadOnly } from "./session-permission-exec-mode.js";
 import { SESSIONS_YIELD_MARKER } from "./sessions-yield-context.js";
 import { compactionEstimateLimit } from "./sessions/context-token-pressure.js";
-import { sessionManagerReadTranscriptBranch } from "./sessions/session-manager-view-types.js";
+import {
+  sessionManagerReadTranscriptBranch,
+  sessionManagerSealModelContext,
+} from "./sessions/session-manager-view-types.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "./spawned-context.js";
 import type { NormalizedUsage } from "./usage.js";
@@ -613,6 +616,7 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
         ...(limits ? { limits } : {}),
         signal: abortSignal,
         forkRead,
+        [sessionManagerSealModelContext]: true,
       });
     const full = await open();
     assertPreparationCurrent();
