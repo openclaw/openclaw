@@ -483,7 +483,14 @@ export async function handleSendChat(
           ? undefined
           : clearComposer(forksConversation ? "all" : isRunCommand ? "annotations" : "references");
         const recovery = captureChatCommandComposerRecovery(host, recoveryScope, recoveryComposer);
-        if (isRunCommand) {
+        if (
+          isRunCommand &&
+          !(
+            key === "steer" &&
+            (isChatBusy(host) || hasDirectSessionRun(host)) &&
+            isChatScrolledUpForSend(host)
+          )
+        ) {
           scheduleChatScroll(host, true, false, { source: "manual" });
         }
         const dispatchResult = await dispatchChatSlashCommand(

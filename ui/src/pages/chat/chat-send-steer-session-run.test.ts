@@ -100,3 +100,51 @@ it.each([
     }
   },
 );
+
+it.each([
+  { label: "scrolled up 600 px", distance: 600, shouldResume: false },
+  { label: "within 120 px near end", distance: 60, shouldResume: true },
+] as const)(
+  "applies reader preservation to explicit /steer commands ($label)",
+  async ({ distance, shouldResume }) => {
+    const container = document.createElement("div");
+    Object.defineProperties(container, {
+      scrollHeight: { configurable: true, value: 2000 },
+      clientHeight: { configurable: true, value: 400 },
+    });
+    const initialScrollTop = 2000 - 400 - distance;
+    container.scrollTop = initialScrollTop;
+    const scrollToEnd = vi.fn(() => {
+      container.scrollTop = 1600;
+      return true;
+    });
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+      callback(0);
+      return 1;
+    });
+    const host = makeChatHost({
+      requestHandlers: {
+        "chat.send": { status: "started", runId: "steer-cmd-run" },
+      },
+      chatMessage: "/steer focus on tests",
+      chatRunId: "active-run",
+      chatHasAutoScrolled: true,
+      chatFollowLocked: true,
+      chatScrollElement: () => container,
+      chatScrollToEnd: scrollToEnd,
+    });
+
+    await handleSendChat(host);
+    await Promise.resolve();
+
+    if (shouldResume) {
+      expect(scrollToEnd).toHaveBeenCalledWith(expect.objectContaining({ source: "manual" }));
+      expect(host.chatFollowLocked).toBe(false);
+      expect(container.scrollTop).toBe(1600);
+    } else {
+      expect(scrollToEnd).not.toHaveBeenCalled();
+      expect(host.chatFollowLocked).toBe(true);
+      expect(container.scrollTop).toBe(initialScrollTop);
+    }
+  },
+);
