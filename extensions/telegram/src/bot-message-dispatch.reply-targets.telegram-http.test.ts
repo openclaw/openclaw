@@ -13,8 +13,12 @@ import {
   getSessionEntry,
   patchSessionEntry,
   sessionDeliveryOrigin,
+  updateLastRoute,
 } from "openclaw/plugin-sdk/session-store-runtime";
-import { readVisibleSessionTranscriptMessageEntries } from "openclaw/plugin-sdk/session-transcript-runtime";
+import {
+  readLatestAssistantTextByIdentity,
+  readVisibleSessionTranscriptMessageEntries,
+} from "openclaw/plugin-sdk/session-transcript-runtime";
 import { makeAgentAssistantMessage } from "openclaw/plugin-sdk/test-fixtures";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -518,15 +522,14 @@ describe("Telegram quote selection and accepted reply targets through HTTP", () 
           me: { id: 123456, is_bot: true, first_name: "Fixture Bot", username: "fixture_bot" },
         });
         context.route.sessionKey = sessionKey;
-        // The group route write binds the primary conversation. An origin on
-        // its own doesn't identify which server owns the General transcript.
-        context.turn.record.updateLastRoute = {
-          sessionKey,
+        const thread = {
           channel: "telegram",
           accountId: context.route.accountId,
           to: "telegram:-1001",
           threadId: "1",
         };
+        context.turn.record.updateLastRoute = { sessionKey, ...thread };
+        const threadOwnerId = telegramApiEndpointId(http.apiRoot);
         Object.assign(context.ctxPayload, {
           SessionKey: sessionKey,
           ChatType: "group",
@@ -538,9 +541,7 @@ describe("Telegram quote selection and accepted reply targets through HTTP", () 
           OriginatingTo: "telegram:-1001",
           MessageThreadId: 1,
           ConversationRoutePeerId: "-1001:topic:1",
-          ...(server === "verified"
-            ? { ConversationRouteThreadOwnerId: telegramApiEndpointId(http.apiRoot) }
-            : {}),
+          ...(server === "verified" ? { ConversationRouteThreadOwnerId: threadOwnerId } : {}),
         });
         let sourceId: string | undefined;
         await dispatchProgressTurn(
@@ -556,12 +557,22 @@ describe("Telegram quote selection and accepted reply targets through HTTP", () 
               to: "telegram:-1001",
               threadId: "1",
             });
+            // The fixture replaces the agent resolver, which normally commits
+            // the verified server after recording the inbound delivery route.
+            if (server === "verified") {
+              await updateLastRoute({ storePath, sessionKey, ...thread, threadOwnerId });
+            }
             sourceId = SessionManager.open(scope, state.stateDir).appendMessage(
               makeAgentAssistantMessage({
                 content: [{ type: "text", text: "The General-topic answer." }],
                 timestamp: Date.now(),
               }),
             );
+            const latest = await readLatestAssistantTextByIdentity({
+              ...scope,
+              expectedThread: { ...thread, threadOwnerId },
+            });
+            expect(latest?.id).toBe(server === "verified" ? sourceId : undefined);
           },
           {
             mode: "off",
