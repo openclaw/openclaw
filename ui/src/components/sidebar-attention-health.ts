@@ -4,7 +4,11 @@ import { t } from "../i18n/index.ts";
 import { registerOpenClawIdEnglish } from "../i18n/locales/en-openclaw-id.ts";
 import { formatDurationHuman } from "../lib/format-duration.ts";
 import { formatDateTimeMs } from "../lib/format.ts";
-import { readMembership, usesMembership } from "../lib/openclaw-id/membership.ts";
+import {
+  joinRequestSearch,
+  readMembership,
+  usesMembership,
+} from "../lib/openclaw-id/membership.ts";
 import type {
   OpenClawIdPeopleLink,
   OpenClawIdPublication,
@@ -139,7 +143,7 @@ function joinRequestAttention(
     action: {
       kind: "navigate",
       routeId: "access",
-      search: `?${new URLSearchParams({ request: `${request.kind}:${request.inviteId}` })}`,
+      search: joinRequestSearch(request),
     },
   };
 }
