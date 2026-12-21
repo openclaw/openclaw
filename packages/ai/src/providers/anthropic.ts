@@ -247,7 +247,10 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
                 : {}),
               maxRetries: 0,
               ...(getModelRequestPolicyGuard(requestOptions)
-                ? { body: encodeBody(), headers: { "content-type": "application/json", ...headers } }
+                ? {
+                    body: encodeBody(),
+                    headers: { "content-type": "application/json", ...headers },
+                  }
                 : { headers }),
             })
             .asResponse();

@@ -404,16 +404,23 @@ it.each([
 });
 
 it("serializes screened Anthropic PDF metadata once before SDK dispatch", async () => {
-  const { anthropicEvents } = await import("../../../packages/ai/src/provider-transport-parity.test-support.js");
+  const { anthropicEvents } =
+    await import("../../../packages/ai/src/provider-transport-parity.test-support.js");
   const requests: { contentType: string | undefined; body: unknown }[] = [];
   await using server = await startCompletionServer((request, response) => {
     let body = "";
     request.setEncoding("utf8");
-    request.on("data", (chunk: string) => { body += chunk; });
+    request.on("data", (chunk: string) => {
+      body += chunk;
+    });
     request.on("end", () => {
       requests.push({ contentType: request.headers["content-type"], body: JSON.parse(body) });
       response.writeHead(200, { "content-type": "text/event-stream" });
-      response.end(anthropicEvents.map((event) => `event: ${String(event.type)}\ndata: ${JSON.stringify(event)}\n\n`).join(""));
+      response.end(
+        anthropicEvents
+          .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+          .join(""),
+      );
     });
   });
   const { pdf } = await extraction(

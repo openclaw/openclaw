@@ -157,15 +157,21 @@ it("keeps Vertex screening failures terminal through the public runtime", async 
       if (typeof event.payload !== "object" || event.payload === null) {
         throw new Error("expected Vertex request object");
       }
-      Reflect.set(event.payload, "metadata", mode === "cyclic metadata" ? { child: event.payload } : {
-        toJSON() {
-          serializations++;
-          if (serializations > 1) {
-            throw new Error("Vertex metadata must only be serialized once");
-          }
-          return { user_id: "vertex-policy-test" };
-        },
-      });
+      Reflect.set(
+        event.payload,
+        "metadata",
+        mode === "cyclic metadata"
+          ? { child: event.payload }
+          : {
+              toJSON() {
+                serializations++;
+                if (serializations > 1) {
+                  throw new Error("Vertex metadata must only be serialized once");
+                }
+                return { user_id: "vertex-policy-test" };
+              },
+            },
+      );
       return { payload: event.payload };
     }
     return undefined;
