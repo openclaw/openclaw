@@ -4,6 +4,7 @@ import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot
 import { resolveAuthProfileOrderWithMetadata } from "./auth-profiles/order.js";
 import type { loadAuthProfileStoreForRuntimeAsync } from "./auth-profiles/store-runtime.js";
 import type { AuthProfileCredential, AuthProfileStore } from "./auth-profiles/types.js";
+import { isProfileInCooldown } from "./auth-profiles/usage-state.js";
 import { resolveCliBackendConfig, resolveCliRuntimeCanonicalProvider } from "./cli-backends.js";
 import { resolveBundledCliBackendAuthPolicy } from "./cli-runner/cli-backend-auth-policy.js";
 import { normalizeStaticProviderModelId } from "./model-selection-normalize.js";
@@ -142,17 +143,24 @@ export function selectCliExecutionAuthProfile(params: {
   ) {
     providers.push(canonicalProvider);
   }
+  const forModel = normalizeCliCooldownModelId(
+    params.cliExecutionProvider,
+    canonicalProvider,
+    params.forModel,
+  );
+  // An automatic pick made without the model must not jump an account cooling for this model.
+  const preferredProfile =
+    selectedAuthProfileId &&
+    !(forModel && isProfileInCooldown(store, selectedAuthProfileId, undefined, forModel))
+      ? selectedAuthProfileId
+      : undefined;
   for (const provider of providers) {
     const order = resolveAuthProfileOrderWithMetadata({
       cfg: params.config,
       store,
       provider,
-      preferredProfile: selectedAuthProfileId,
-      forModel: normalizeCliCooldownModelId(
-        params.cliExecutionProvider,
-        canonicalProvider,
-        params.forModel,
-      ),
+      preferredProfile,
+      forModel,
       readinessMode: params.readinessMode,
       authAliasLookupParams: { metadataSnapshot: params.metadataSnapshot },
     });

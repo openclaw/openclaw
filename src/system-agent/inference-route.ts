@@ -160,6 +160,7 @@ export async function resolveSystemAgentConfiguredRouteFromConfig(
         authProfileProvider: selection.provider,
         config: runConfig,
         agentDir: selection.agentDir,
+        forModel: selection.modelId,
         ...(selection.profileId
           ? {
               selected: {

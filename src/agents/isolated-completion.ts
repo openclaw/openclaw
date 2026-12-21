@@ -289,6 +289,7 @@ async function runIsolatedCompletionOwned(
                   config: request.config,
                   agentDir: request.agentDir,
                   selected: { authProfileId: request.authProfileId },
+                  forModel: request.model,
                 })
               : request.authProfileId;
             request.assertCurrent?.();
