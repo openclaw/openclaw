@@ -3,7 +3,11 @@ import {
   captureChatWorkContext,
   formatChatWorkContext,
 } from "../../../../src/chat/work-context.js";
-import { registerControlUiSendTiming } from "../../app/interaction-timing.ts";
+import {
+  classifyControlUiErrorOutcome,
+  getControlUiSendTiming,
+  registerControlUiSendTiming,
+} from "../../app/interaction-timing.ts";
 import { normalizeChatFollowUpModeOverride } from "../../app/settings.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
@@ -741,30 +745,51 @@ export async function handleSendChat(
     setChatError(host, null);
     registerControlUiSendTiming(sendRunId, submitStartedAtMs);
     opts.onOutboxAdmitted?.({ sessionKey: submittedSessionKey, runId: sendRunId });
-    const sendResult = await withChatSubmitHandoff(
-      host,
-      queued,
-      {
-        yieldToInput:
-          admittedDurably &&
-          Boolean(submissionAction) &&
-          (!queued.offlineTarget || !host.connected),
-        isCurrent: () => submissionOwnerIsCurrent() && submittedConnectionIsCurrent(),
-        allowActiveRunSend,
-        pendingSettings,
-      },
-      (deliveryItem) =>
-        deliverChatQueueItem(host, deliveryItem, {
-          ...recovery,
-          queueModePendingHistory: Boolean(activeRunQueueMode && awaitingInitialHistory),
-          ...(allowActiveRunSend && !activeRunQueueMode ? { allowActiveRunSend: true } : {}),
-          ...(expectedLeafEntryId !== undefined ? { expectedLeafEntryId } : {}),
-          ...(pendingSettings ? { pendingSettings } : {}),
-          restoreOnTerminalFailure: Boolean(rawParsedCommand || intent),
-          routingSessionKey: submittedSessionKey,
-          storageMode: admittedDurably ? "durable" : "memory",
-        }),
-    );
+    let sendResult: Awaited<ReturnType<typeof withChatSubmitHandoff>>;
+    try {
+      sendResult = await withChatSubmitHandoff(
+        host,
+        queued,
+        {
+          yieldToInput:
+            admittedDurably &&
+            Boolean(submissionAction) &&
+            (!queued.offlineTarget || !host.connected),
+          isCurrent: () => submissionOwnerIsCurrent() && submittedConnectionIsCurrent(),
+          allowActiveRunSend,
+          pendingSettings,
+        },
+        (deliveryItem) =>
+          deliverChatQueueItem(host, deliveryItem, {
+            ...recovery,
+            queueModePendingHistory: Boolean(activeRunQueueMode && awaitingInitialHistory),
+            ...(allowActiveRunSend && !activeRunQueueMode ? { allowActiveRunSend: true } : {}),
+            ...(expectedLeafEntryId !== undefined ? { expectedLeafEntryId } : {}),
+            ...(pendingSettings ? { pendingSettings } : {}),
+            restoreOnTerminalFailure: Boolean(rawParsedCommand || intent),
+            routingSessionKey: submittedSessionKey,
+            storageMode: admittedDurably ? "durable" : "memory",
+          }),
+      );
+    } catch (err) {
+      const timing = getControlUiSendTiming(sendRunId);
+      const isForeground = submissionOwnerIsCurrent() && submittedConnectionIsCurrent();
+      const outcome = isForeground ? classifyControlUiErrorOutcome(err) : null;
+      if (outcome) {
+        timing?.finish(outcome);
+      } else {
+        timing?.cancel();
+      }
+      throw err;
+    }
+    if (sendResult === "failed" || sendResult === "storage-failed") {
+      const timing = getControlUiSendTiming(sendRunId);
+      if (submissionOwnerIsCurrent() && submittedConnectionIsCurrent()) {
+        timing?.finish("error");
+      } else {
+        timing?.cancel();
+      }
+    }
     return sendResult !== "failed" && sendResult !== "storage-failed";
   };
   const accepted = await withChatSubmitGuard(

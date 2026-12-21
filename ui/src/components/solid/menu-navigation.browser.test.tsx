@@ -1,6 +1,6 @@
 import { cleanup, render } from "@solidjs/testing-library";
 import { createSignal, flush, Show } from "solid-js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 import {
   item,
@@ -615,6 +615,34 @@ function coldKey(target: Element, value: string) {
   target.dispatchEvent(event);
   return event;
 }
+
+it("skips search row scans for modifiers and ArrowDown from a cold menu row", () => {
+  const { handle } = mountColdMenu();
+  expect(handle.open()).toBe(true);
+  const alpha = item("Alpha");
+  alpha.focus();
+  using closest = vi.spyOn(item("Gamma"), "closest");
+  expect(coldKey(alpha, "Shift").defaultPrevented).toBe(false);
+  expect(document.activeElement).toBe(alpha);
+  expect(coldKey(alpha, "ArrowDown").defaultPrevented).toBe(true);
+  expect(closest).not.toHaveBeenCalled();
+});
+
+it("keeps ArrowDown in menu search when there is no result to focus", () => {
+  const view = mountControls((controls) => ({
+    items: [{ kind: "content", id: "search", content: <input ref={controls.ref()} data-search /> }],
+  }));
+  expect(view.handle.open()).toBe(true);
+  const search = view.getByRole("textbox");
+  search.focus();
+  const bubble = vi.fn();
+  // Solid delegates keydown at the document, after native container listeners.
+  window.addEventListener("keydown", bubble);
+  onTestFinished(() => window.removeEventListener("keydown", bubble));
+  expect(coldKey(search, "ArrowDown").defaultPrevented).toBe(true);
+  expect(bubble).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(search);
+});
 
 it("defers cold button pointer focus until click without suppressing context menus", () => {
   const { handle, button } = mountColdMenu();
