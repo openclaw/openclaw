@@ -5,6 +5,7 @@ import { createDeferred } from "../../../test/helpers/promise.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import { makeBootRoster } from "../app/bootstrap.test-support.ts";
 import type { ApplicationOverlaySnapshot } from "../app/overlays-types.ts";
+import * as sessionRename from "../lib/session-rename.ts";
 import { captureBootRoster } from "../lib/sessions/session-boot-roster.ts";
 import * as sessionKeys from "../lib/sessions/session-key.ts";
 import { admitSidebarBootScope } from "../pages/chat/session-snapshot-prewarm.ts";
@@ -35,6 +36,7 @@ import { memoizedSidebarCatalogRows } from "./app-sidebar-session-catalog-row.ts
 import { projectSidebarSessionCatalogs } from "./app-sidebar-session-catalogs.ts";
 import type { AppSidebarSessionNavigationElement } from "./app-sidebar-session-navigation.ts";
 import { SidebarSessionProjection } from "./app-sidebar-session-projection.ts";
+import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 import { getAppSidebarOwner } from "./app-sidebar.tsx";
 import * as sessionLeadingIndicator from "./session-leading-indicator.ts";
 import { setSessionsGrouping } from "./session-organizer-menu.runtime.ts";
@@ -1198,6 +1200,84 @@ describe("sidebar projection memo", () => {
     expect(attention("approval")?.getAttribute("aria-label")).toContain("git diff");
     await update(sidebar, () => publishApprovals([]));
     expect(attention("approval")).toBeNull();
+  });
+
+  it("re-projects one row per change and rebuilds only its ancestors under interleaved changes", async () => {
+    const parent = session("parent", { updatedAt: 90, childSessions: [key("child")] });
+    const child = session("child", {
+      updatedAt: 80,
+      parentSessionKey: parent.key,
+      spawnedBy: parent.key,
+    });
+    let rows = [
+      parent,
+      child,
+      ...Array.from({ length: 40 }, (_, index) =>
+        session(`row-${index}`, { updatedAt: 70 - index }),
+      ),
+    ];
+    const { sidebar, publish } = await mount(rows);
+    await update(sidebar, () => sidebar.setSessionSortMode("updated"));
+    const nodes = () => {
+      const byKey = new Map<string, SidebarRecentSession>();
+      const visit = (node: SidebarRecentSession) => {
+        byKey.set(node.key, node);
+        node.children.forEach(visit);
+      };
+      sidebar.selectedAgentSessionRows(sidebar.getSessionNavigationState()).forEach(visit);
+      return byKey;
+    };
+    const projections = vi.spyOn(sessionRename, "resolveSessionRenameValue");
+    const change = async (changes: Record<string, Partial<GatewaySessionRow>>) => {
+      rows = rows.map((row) => {
+        const fields = changes[row.key.slice("agent:main:".length)];
+        return fields ? { ...row, ...fields } : row;
+      });
+      const before = nodes();
+      projections.mockClear();
+      await update(sidebar, () => publish(rows));
+      const after = nodes();
+      expect([...after.keys()].toSorted()).toEqual([...before.keys()].toSorted());
+      return {
+        projected: projections.mock.calls.map(([row]) => row.key).toSorted(),
+        rebuilt: [...after]
+          .filter(([nodeKey, node]) => before.get(nodeKey) !== node)
+          .map(([nodeKey]) => nodeKey),
+        order: sidebar
+          .selectedAgentSessionRows(sidebar.getSessionNavigationState())
+          .map((node) => node.key),
+      };
+    };
+
+    const status = await change({ "row-5": { status: "running", hasActiveRun: true } });
+    expect(status.projected).toEqual([key("row-5")]);
+    expect(status.rebuilt).toEqual([key("row-5")]);
+
+    const reorder = await change({ "row-30": { updatedAt: 100 } });
+    expect(reorder.projected).toEqual([key("row-30")]);
+    expect(reorder.rebuilt).toEqual([key("row-30")]);
+    expect(reorder.order[0]).toBe(key("row-30"));
+
+    const nested = await change({ child: { unread: true } });
+    expect(nested.projected).toEqual([key("child")]);
+    expect(nested.rebuilt.toSorted()).toEqual([key("child"), key("parent")]);
+    expect(nodes().get(key("parent"))?.unreadChildCount).toBe(1);
+
+    const interleaved = await change({
+      "row-2": { label: "Renamed row" },
+      child: { unread: false },
+      "row-9": { updatedAt: 101 },
+    });
+    expect(interleaved.projected).toEqual([key("child"), key("row-2"), key("row-9")]);
+    expect(interleaved.rebuilt.toSorted()).toEqual([
+      key("child"),
+      key("parent"),
+      key("row-2"),
+      key("row-9"),
+    ]);
+    expect(interleaved.order.slice(0, 2)).toEqual([key("row-9"), key("row-30")]);
+    expect(nodes().get(key("row-2"))?.label).toBe("Renamed row");
+    expect(nodes().get(key("parent"))?.unreadChildCount).toBe(0);
   });
 
   it("replaces held running subtitles at their deadline after reparenting without a full row projection", async () => {

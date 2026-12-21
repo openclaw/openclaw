@@ -74,6 +74,7 @@ import {
   visibleSidebarSessionCatalogs,
   sidebarSessionSnoozeWakeRows,
 } from "./app-sidebar-session-snooze-visibility.ts";
+import type { SidebarSessionNodeCache } from "./app-sidebar-session-tree.ts";
 import {
   loadStoredHiddenSessionCatalogIds,
   loadStoredSidebarProjectGroups,
@@ -330,6 +331,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   };
 
   private readonly rowProjection = new SidebarSessionRowProjection();
+  readonly sidebarSessionNodes: SidebarSessionNodeCache = new WeakMap();
   readonly attentionQuestions = createQuestionPromptState(() => {});
   declare attention: SessionAttention;
 
