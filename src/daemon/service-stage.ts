@@ -125,6 +125,17 @@ export async function publishServiceFile(params: {
   await hooks?.fileWritten(params.filePath, params.contents);
 }
 
+export async function removeReconcileBackups(files: readonly string[]): Promise<void> {
+  for (const file of files) {
+    const prefix = `${path.basename(file)}.reconcile-`;
+    for (const name of await fs.readdir(path.dirname(file)).catch(() => [])) {
+      if (name.startsWith(prefix) && name.endsWith(".bak")) {
+        await fs.unlink(path.join(path.dirname(file), name)).catch(ignoreMissingPath);
+      }
+    }
+  }
+}
+
 export async function readServiceFileState(file: string): Promise<GatewayServiceFileState | null> {
   const before = await fs
     .lstat(file, { bigint: true })

@@ -28,7 +28,7 @@ import {
   readManagedServiceEnvKeysFromEnvironment,
 } from "./service-managed-env.js";
 import { withGatewayServiceOperationLock } from "./service-operation-lock.js";
-import { publishServiceFile } from "./service-stage.js";
+import { publishServiceFile, removeReconcileBackups } from "./service-stage.js";
 import {
   hasGatewayServiceLauncherOverride,
   resolveManagedGatewayServiceCommand,
@@ -737,6 +737,10 @@ export async function uninstallSystemdService({
     }
   }
   await fs.unlink(`${unitPath}.bak`).catch(ignoreMissingPath);
+  await removeReconcileBackups([
+    unitPath,
+    resolveSystemdEnvironmentFilePath({ stateDir: resolveStateDir(env), environment: env }),
+  ]);
   await removeNodeSystemdManagedEnvironmentKeys(env);
   if (removed) {
     stdout.write(`${formatLine("Removed systemd service", unitPath)}\n`);

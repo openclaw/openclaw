@@ -61,6 +61,7 @@ import { probeScheduledTaskExists } from "./schtasks-state-probe.js";
 import { buildScheduledTaskXml, writeTaskXmlTempFile } from "./schtasks-xml.js";
 import { preserveServicePolicyXml } from "./service-policy-xml.js";
 import { resolveTaskUser } from "./service-process-env.js";
+import { removeReconcileBackups } from "./service-stage.js";
 import type {
   GatewayServiceEnv,
   GatewayServiceInstallArgs,
@@ -593,6 +594,7 @@ export async function uninstallScheduledTask({
   ])) {
     await fs.unlink(backupPath).catch(ignoreMissingPath);
   }
+  await removeReconcileBackups(uniqueStrings([scriptPath, launcherPath]));
   try {
     await fs.unlink(scriptPath);
     stdout.write(`${formatLine("Removed task script", scriptPath)}\n`);

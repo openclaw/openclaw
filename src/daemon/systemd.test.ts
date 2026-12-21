@@ -1856,6 +1856,31 @@ describe("systemd service install and uninstall", () => {
     },
   );
 
+  it("removes reconcile backups of the unit and its environment file", async () => {
+    const { env, stateDir, unitPath, envFilePath } = await fixture("user");
+    await fs.mkdir(stateDir, { recursive: true });
+    const kept = path.join(path.dirname(unitPath), "other.service.reconcile-a.bak");
+    const backups = [
+      `${unitPath}.reconcile-a.bak`,
+      `${unitPath}.reconcile-a.receipt.bak`,
+      `${envFilePath}.reconcile-a.bak`,
+    ];
+    for (const file of [unitPath, kept, ...backups]) {
+      await writeUnit(file, "definition");
+    }
+    execFileMock.mockImplementation(async (_command, args) =>
+      nativeExit(args.includes("--property=FragmentPath") ? `${unitPath}\n` : ""),
+    );
+
+    await uninstallSystemdService({ env, stdout: captureOutput().stdout });
+
+    await expectFiles({
+      [unitPath]: null,
+      [kept]: "definition",
+      ...Object.fromEntries(backups.map((file) => [file, null])),
+    });
+  });
+
   it("keeps a shared template when uninstalling one instance", async () => {
     const { env, unitPath } = await fixture("user");
     env.OPENCLAW_SYSTEMD_UNIT = "openclaw@prod";
