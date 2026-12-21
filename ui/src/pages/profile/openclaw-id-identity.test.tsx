@@ -181,6 +181,10 @@ it("holds the row's place while loading and retries a failed load", async () => 
 });
 
 it("opens Link without sidebar notifications and closes it on Cancel or unmount", async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
   const request = vi.fn(async (method: string, params?: unknown) => {
     if (method === "openclawId.status") {
       return status("device");
@@ -192,7 +196,7 @@ it("opens Link without sidebar notifications and closes it on Cancel or unmount"
         verificationUri: "https://id.example.test/device",
         verificationUriComplete: null,
         expiresAt: Date.now() + 600_000,
-        interval: 600,
+        interval: 5,
       };
     }
     return { linked: [] };
@@ -204,17 +208,22 @@ it("opens Link without sidebar notifications and closes it on Cancel or unmount"
     link().click();
     await waitForSolid(() => expect(document.body.textContent).toContain("DEMO-ONLY"));
   };
+  const expectPollingStopped = async () => {
+    await vi.advanceTimersByTimeAsync(5_001);
+    expect(request).not.toHaveBeenCalledWith(
+      "openclawId.account",
+      expect.objectContaining({ action: "device_poll" }),
+    );
+  };
   await open();
   expect(request).toHaveBeenCalledWith("openclawId.account", { action: "device_begin" });
   within(document.body).getByRole("button", { name: "Cancel" }).click();
   await waitForSolid(() => expect(document.body.textContent).not.toContain("DEMO-ONLY"));
+  await expectPollingStopped();
   await open();
   view.unmount();
   expect(document.body.textContent).not.toContain("DEMO-ONLY");
-  expect(request).not.toHaveBeenCalledWith(
-    "openclawId.account",
-    expect.objectContaining({ action: "device_poll" }),
-  );
+  await expectPollingStopped();
 });
 
 function holdSignIn() {
