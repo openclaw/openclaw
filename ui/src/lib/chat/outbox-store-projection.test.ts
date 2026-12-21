@@ -19,6 +19,7 @@ import {
   subscribeStoredChatOutboxChanges,
   writeStoredOutboxStore,
 } from "./outbox-store.ts";
+import * as outboxStore from "./outbox-store.ts";
 
 const gatewayUrl = "ws://draft-projection.test";
 const owner = { gatewayOwner: gatewayUrl, recoveryScope: "principal-a" };
@@ -175,6 +176,19 @@ it("scrubs old private failure markers without removing submitted or ordinary re
     recovery: { held: { session: { queue: [submitted] } } },
     retiredFailureRuns: { [ordinaryScope]: ordinaryMarkers },
   });
+});
+
+it("resolves each asked session once and prunes sessions that left the roster", () => {
+  seedTab({ a: { draft: "kept input", draftRevision: 10 } });
+  const summary = createStoredChatOutboxReader().read(state());
+  const resolve = vi.spyOn(outboxStore, "storedChatOutboxScopeKey");
+  const ask = () => [summary.hasSessionDraft(key("a")), summary.hasSessionDraft(key("b"))];
+  expect(ask()).toEqual([true, false]);
+  expect(ask()).toEqual([true, false]);
+  expect(resolve).toHaveBeenCalledTimes(2);
+  summary.retainSessions(new Set([key("b")]));
+  expect(ask()).toEqual([true, false]);
+  expect(resolve).toHaveBeenCalledTimes(3);
 });
 
 it("retires a cached tab summary when the same offline client loses local admission", () => {
