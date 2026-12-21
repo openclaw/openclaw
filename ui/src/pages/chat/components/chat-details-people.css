@@ -52,20 +52,17 @@ a.chat-details-people__row:focus-visible {
   mask-image: linear-gradient(to left, black calc(100% - 24px), transparent);
 }
 
-.chat-details-people__role,
-.chat-details-people__count {
+.chat-details-people__role {
   color: var(--muted);
   font-size: calc(12px * var(--control-ui-text-scale));
   font-weight: 400;
-}
-
-.chat-details-people__role {
   max-width: 96px;
   text-align: end;
 }
 
-[data-details-group="people"][data-expanded] > .chat-details-desktop-section__heading > svg {
-  visibility: hidden;
+[data-details-group="people"] > .chat-details-desktop-section__heading > svg {
+  order: 1;
+  opacity: 1;
 }
 
 [data-details-group="people"]
@@ -78,8 +75,7 @@ a.chat-details-people__row:focus-visible {
 .chat-details-people__preview {
   display: inline-flex;
   align-items: center;
-  order: 2;
-  margin-inline-start: auto;
+  margin-inline-start: 4px;
 }
 
 .chat-details-people__preview-avatar {
@@ -108,4 +104,44 @@ a.chat-details-people__row:focus-visible {
   color: var(--text);
   font-weight: 500;
   line-height: 1;
+}
+
+.chat-details-people__messages {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  order: 2;
+  margin-inline-start: auto;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+  background: transparent;
+  cursor: var(--cursor-action);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+.chat-details-people__messages:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+.chat-details-people__messages svg {
+  width: 15px;
+  height: 15px;
+}
+.oc-popover.participant-message-preview {
+  --oc-popover-padding: 0px;
+  width: 320px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  font-size: 14px;
+  cursor: default;
+}
+.participant-message-preview > div {
+  padding: 14px;
+}
+.participant-message-preview .chat-details-people__role {
+  max-width: none;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
