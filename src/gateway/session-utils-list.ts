@@ -597,7 +597,14 @@ export function prepareSessionRowSelection(
     prepared?.ordered ? (opts.sortBy ?? "updatedAt") : undefined,
     candidates,
     prepared?.ordered ? undefined : rows,
-    prepared?.ignoreSharedPins,
+    {
+      ignoreSharedPins: prepared?.ignoreSharedPins,
+      excludeSubagents:
+        retained &&
+        Boolean(opts.search) &&
+        opts.excludeSubagents === true &&
+        !opts.involvingProfileId,
+    },
   );
   const { entries } = selected;
   let runtimeResolution: ReturnType<typeof createSessionRuntimeResolution> | undefined;
