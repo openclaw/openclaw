@@ -111,7 +111,7 @@ it("keeps the draft and recipient through confirmation and queuing a recalled pr
   expect(host.chatMessage).toBe(draft);
   expect(host.chatMentions).toEqual(mentions);
 
-  handleChatInputHistoryKey(host, { ...caret, key: "ArrowUp" });
+  await handleChatInputHistoryKey(host, { ...caret, key: "ArrowUp" });
   await handleSendChat(host, undefined, { followUpMode: "queue" });
   expect(host.chatQueue).toMatchObject([{ text: "Check the totals." }]);
   expect(host.chatQueue[0]?.mentions ?? []).toEqual([]);

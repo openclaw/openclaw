@@ -45,9 +45,10 @@ import { isInitialChatHistoryUnavailable, setChatError } from "./chat-history-st
 import { loadChatHistory } from "./chat-history.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
-import { enqueueChatMessage, removeQueuedMessage } from "./chat-queue.ts";
+import { enqueueChatMessage } from "./chat-queue.ts";
 import {
   captureChatCommandComposerRecovery,
+  cancelChatDelivery,
   chatSubmitKey,
   clearSubmittedComposerState,
   type ChatComposerRetention,
@@ -683,6 +684,10 @@ export async function handleSendChat(
       pendingSettings ??= getPendingChatPickerPatch(host, submittedSessionKey);
     }
     queued.sendState = pendingSettings ? "waiting-model" : reconnectSafeQueuedSendState(host);
+    const recovery = {
+      ...clearComposer(rawParsedCommand ? "annotations" : keepsReference ? "references" : "none"),
+      previousGoalDraftMode,
+    };
     recordHistory();
 
     queued = chatOutboxOwner(host).stage(host, admission.scope, queued);
@@ -696,29 +701,6 @@ export async function handleSendChat(
       inlineEdit ? { id: inlineEdit.id, expected: inlineEdit.source } : undefined,
     );
     const admittedDurably = admissionResult === "admitted";
-    const retention = rawParsedCommand ? "annotations" : keepsReference ? "references" : "none";
-    if (inlineEdit && admissionResult !== "unverified") {
-      retireEditedQueuedMessageSource(host, admittedDurably, queued.attachments, inlineEdit);
-    }
-    if (
-      !admittedDurably &&
-      (admissionResult === "unverified" ||
-        queued.attachments?.length ||
-        inlineEdit?.sourceWasDurable ||
-        activeQueuedMessageEdit(host) ||
-        pendingSettings ||
-        !canSendVolatileQueueItem(host, queued, submittedSessionKey))
-    ) {
-      if (admissionResult === "unverified") {
-        clearComposer(retention);
-      } else {
-        retireOutboxPayload(queued);
-        removeQueuedMessage(host, queued.id);
-      }
-      setChatError(host, formatChatQueueAdmissionError(admissionResult, Boolean(inlineEdit)));
-      return false;
-    }
-    const recovery = { ...clearComposer(retention), previousGoalDraftMode };
     if (admittedDurably) {
       guard.releaseAttachments();
       if (fromComposer && !rawParsedCommand && !intent && submissionOwnerIsCurrent()) {
@@ -731,7 +713,27 @@ export async function handleSendChat(
           host.composerDraftChanged?.();
         }
       }
-    } else {
+    }
+    if (inlineEdit && admissionResult !== "unverified") {
+      retireEditedQueuedMessageSource(host, admittedDurably, queued.attachments, inlineEdit);
+    }
+    if (
+      !admittedDurably &&
+      (admissionResult === "unverified" ||
+        queued.attachments?.length ||
+        inlineEdit?.sourceWasDurable ||
+        activeQueuedMessageEdit(host) ||
+        pendingSettings ||
+        !canSendVolatileQueueItem(host, queued, submittedSessionKey))
+    ) {
+      if (admissionResult !== "unverified") {
+        retireOutboxPayload(queued);
+        cancelChatDelivery(host, queued, recovery);
+      }
+      setChatError(host, formatChatQueueAdmissionError(admissionResult, Boolean(inlineEdit)));
+      return false;
+    }
+    if (!admittedDurably) {
       queued = chatOutboxOwner(host).keep(
         host,
         admission.scope,

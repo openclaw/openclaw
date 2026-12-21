@@ -3760,7 +3760,11 @@ describe("handleSendChat", () => {
       if (kind === "file") {
         host.chatMessages = [{ role: "user", content: message }];
         host.chatMessage = "Unsent draft";
-        handleChatInputHistoryKey(host, { key: "ArrowUp", selectionStart: 0, selectionEnd: 0 });
+        await handleChatInputHistoryKey(host, {
+          key: "ArrowUp",
+          selectionStart: 0,
+          selectionEnd: 0,
+        });
       }
       await handleSendChat(host);
       expect(host.chatMessage).toBe(message);

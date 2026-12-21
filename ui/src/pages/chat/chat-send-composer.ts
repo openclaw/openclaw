@@ -26,7 +26,11 @@ import { excludeComposerAttachments } from "./chat-queue.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { chatAttachmentDraftSignature } from "./composer-draft.ts";
-import { activeChatInputRecall, handleChatDraftChange } from "./input-history.ts";
+import {
+  activeChatInputRecall,
+  type ChatInputRecall,
+  resetChatInputHistoryNavigation,
+} from "./input-history.ts";
 import { isPastedTextAttachment } from "./pasted-text-card.ts";
 
 export function chatSubmitKey(
@@ -82,17 +86,19 @@ export function clearSubmittedComposerState(
     return {};
   }
   const recall = activeChatInputRecall(host);
-  const draft = recall && recall.index >= 0 ? recall.draft : undefined;
-  handleChatDraftChange(host, draft?.chatMessage ?? "", draft?.chatMentions ?? []);
+  const previousRecall = recall && recall.index >= 0 ? recall : undefined;
+  Object.assign(host, previousRecall?.draft ?? { chatMessage: "", chatMentions: [] });
   host.chatReplyTarget = null;
   const consumed = host.chatAttachments.filter(isPastedTextAttachment);
   host.chatAttachments = host.chatAttachments.filter((attachment) =>
     retainsAttachment(retainAttachments, attachment),
   );
   releaseChatAttachmentPayloads(consumed);
+  resetChatInputHistoryNavigation(host);
   host.composerDraftChanged?.();
   return {
     retainedAttachments: retainAttachments,
+    previousRecall,
     previousAttachments: submittedAttachments,
     previousDraft: submittedDraft,
     previousMentions: submittedMentions,
@@ -322,6 +328,7 @@ export function settleChatCommandComposer(
 
 export type PendingComposerSnapshot = {
   retainedAttachments?: ChatComposerRetention;
+  previousRecall?: ChatInputRecall;
   previousAttachments?: ChatAttachment[];
   previousDraft?: string;
   previousMentions?: readonly HumanMention[];
@@ -330,8 +337,13 @@ export type PendingComposerSnapshot = {
 };
 
 function strictComposerRestore(host: ChatHost, snapshot: PendingComposerSnapshot) {
-  const composerBlank =
-    !host.chatMessage.trim() &&
+  const restored = snapshot.previousRecall?.draft;
+  const canRestore =
+    (restored
+      ? !host.chatInputRecall &&
+        host.chatMessage === restored.chatMessage &&
+        host.chatMentions === restored.chatMentions
+      : !host.chatMessage.trim()) &&
     !host.chatReplyTarget &&
     (!host.chatGoalDraftMode || host.chatGoalDraftMode === snapshot.previousGoalDraftMode) &&
     (host.chatAttachments.length === 0 ||
@@ -340,8 +352,8 @@ function strictComposerRestore(host: ChatHost, snapshot: PendingComposerSnapshot
         snapshot.previousAttachments,
         snapshot.retainedAttachments,
       ));
-  const attachments = Boolean(snapshot.previousAttachments?.length && composerBlank);
-  const draft = snapshot.previousDraft != null && composerBlank;
+  const attachments = Boolean(snapshot.previousAttachments?.length && canRestore);
+  const draft = snapshot.previousDraft != null && canRestore;
   return {
     attachments,
     complete:
@@ -351,6 +363,7 @@ function strictComposerRestore(host: ChatHost, snapshot: PendingComposerSnapshot
       if (draft) {
         host.chatMessage = snapshot.previousDraft ?? "";
         host.chatMentions = snapshot.previousMentions ?? [];
+        host.chatInputRecall = snapshot.previousRecall;
         host.chatReplyTarget = snapshot.previousReplyTarget ?? null;
       }
       if (attachments) {
