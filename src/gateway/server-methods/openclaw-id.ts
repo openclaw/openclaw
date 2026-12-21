@@ -570,12 +570,23 @@ async function handleDeviceEnrollment(opts: GatewayRequestHandlerOptions) {
     refuse(opts, { code: "malformed", detail: "Confirm the matching device code" });
     return;
   }
-  opts.respond(true, {
-    ok:
-      deny === true
-        ? await live.enrollment.deny(operationId, code, assertCurrent, member?.accountId)
-        : await live.enrollment.approve(operationId, code, assertCurrent, opts.signal, actor),
-  });
+  if (deny === true) {
+    opts.respond(true, {
+      ok: await live.enrollment.deny(operationId, code, assertCurrent, member?.accountId),
+    });
+    return;
+  }
+  const approval = await live.enrollment.approve(
+    operationId,
+    code,
+    assertCurrent,
+    opts.signal,
+    actor,
+  );
+  if (!approval.ok) {
+    opts.context.logGateway.warn(`openclaw-id: device approval refused (${approval.refused})`);
+  }
+  opts.respond(true, { ok: approval.ok });
 }
 
 export const openclawIdHandlers: GatewayRequestHandlers = {
