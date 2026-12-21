@@ -673,6 +673,7 @@ export class ChatComposerPersistence {
               last.draftRevision > last.expectedDraftRevision &&
               isChatComposerOwnerCurrent(state, last.owner) &&
               this.#isUnchanged(state);
+            let persisted = false;
             if (
               retryLocalEdit ||
               state.chatMessage ||
@@ -680,7 +681,7 @@ export class ChatComposerPersistence {
               state.chatReplyTarget ||
               (state.chatAttachments?.length ?? 0) > 0
             ) {
-              const persisted = await this.#durablePersistence
+              persisted = await this.#durablePersistence
                 .persist({
                   ...durable,
                   expectedRevision: storedRevision,
@@ -691,12 +692,13 @@ export class ChatComposerPersistence {
                   return false;
                 });
               if (
-                !persisted ||
                 this.#latestDraftRevision !== baseline.draftRevision ||
                 this.#lastPersisted !== last
               ) {
                 return;
               }
+            }
+            if (persisted) {
               this.#committedDraftRevision = baseline.draftRevision;
             } else {
               durable.revision = storedRevision;

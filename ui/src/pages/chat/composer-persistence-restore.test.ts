@@ -199,6 +199,10 @@ it("keeps restore and dictation usable when the reconciliation write rejects", a
     ),
   ).resolves.toBe("saved");
   expect(state.chatMessage).toBe("Local draft spoken");
+  expect(vi.mocked(write).mock.calls[1]![2]).toMatchObject({
+    expectedRevision: 10,
+    expectedWriteId: "stored-write",
+  });
 });
 
 it("commits recovered dictation after reconciling a non-empty draft ahead of durable storage", async () => {
