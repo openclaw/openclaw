@@ -51,7 +51,7 @@ export function resolveLegacyCompactionMatch(
   };
 }
 
-const workingProgressBySession = new Map<string, WorkingProgress>();
+const workingProgressBySession = new Map<string, WorkingProgress & { rowRunId: string | null }>();
 const idleObservedAtBySession = new Map<string, number>();
 export function clearAnonymousWorkingProgress(sessionKey: string) {
   if (workingProgressBySession.get(sessionKey)?.runId === null) {
@@ -279,9 +279,14 @@ export function resolveWorkingProgress(
       sessionKey,
       explicitRunId ?? `anonymous-${++anonymousWorkingProgressId}`,
     ])}`;
-  const progress = { key, runId: explicitRunId, startedAt };
-  setSessionCacheValue(workingProgressBySession, sessionKey, progress);
-  return progress;
+  const rowRunId = explicitRunId ?? cached?.rowRunId ?? null;
+  setSessionCacheValue(workingProgressBySession, sessionKey, {
+    key,
+    runId: explicitRunId,
+    startedAt,
+    rowRunId,
+  });
+  return { key, runId: rowRunId, startedAt };
 }
 
 export function clearWorkingProgress(sessionKey: string): void {
