@@ -368,10 +368,20 @@ function refreshFailedAssets(): Promise<void> {
 function recordFailedAsset(entry: PerformanceEntry): void {
   // SAFETY: the observer subscribes only to "resource" entries.
   const resource = entry as PerformanceResourceTiming;
+  const failedResponse =
+    resource.responseStatus >= 400 && ["script", "link", "css"].includes(resource.initiatorType);
+  const emptyWebKitImport =
+    resource.responseStatus === undefined &&
+    resource.initiatorType === "other" &&
+    resource.transferSize === 0 &&
+    resource.decodedBodySize === 0;
+  if (!failedResponse && !emptyWebKitImport) {
+    return;
+  }
+  const url = new URL(resource.name);
   if (
-    resource.responseStatus >= 400 &&
-    ["script", "link", "css"].includes(resource.initiatorType) &&
-    new URL(resource.name).origin === location.origin
+    url.origin === location.origin &&
+    (failedResponse || (!url.search && /\/assets\/[^/]+-[\w-]{8,}\.js$/u.test(url.pathname)))
   ) {
     failedAssetUrls.add(resource.name);
   }
