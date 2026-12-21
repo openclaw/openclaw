@@ -180,12 +180,12 @@ owner's 1:1 DMs keep the exemption above.
 }
 ```
 
-Once the bot has replied inside a thread, it keeps responding to later messages in that thread
-without requiring another mention.
+After the monitor sends a reply or summary notice, the same channel and root
+can accept follow-ups without a new mention. It remembers up to 2,000 threads
+until restart. CLI sends and other clients don't count as participation.
 
-Automatic group responses stay at the channel top level for a top-level message,
-or reply to the existing root for a thread message. They do not nest a reply under
-another reply. Explicit reply directives and direct messages keep their own targets.
+Group replies stay at channel level or on the existing root. Explicit replies
+and DMs keep their own targets.
 
 To reply to a group post, address its channel and pass the numeric root post ID.
 Tlon accepts plain digits or the dotted Urbit `@ud` form. A channel name,

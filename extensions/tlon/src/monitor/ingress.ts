@@ -14,6 +14,7 @@ import {
 import { getTlonRuntime } from "../runtime.js";
 import { normalizeTlonPostId } from "../targets.js";
 import { UrbitAuthError, UrbitHttpError } from "../urbit/errors.js";
+import { matchesTlonReplyParent } from "./utils.js";
 
 const TLON_INGRESS_PAYLOAD_VERSION = 1;
 
@@ -79,19 +80,8 @@ export function decodeTlonChannelsEvent(event: unknown) {
     return null;
   }
   const parentId = reply ? normalizeTlonPostId(readString(post, "id") ?? "") : undefined;
-  if (reply) {
-    const seal = asRecord(replySet?.seal);
-    if (
-      !parentId ||
-      [seal?.["parent-id"], seal?.parent].some(
-        (id) =>
-          id != null &&
-          ((typeof id !== "string" && typeof id !== "number") ||
-            normalizeTlonPostId(id) !== parentId),
-      )
-    ) {
-      return null;
-    }
+  if (reply && (!parentId || !matchesTlonReplyParent(asRecord(replySet?.seal), parentId))) {
+    return null;
   }
   return { nest, messageId, content, parentId };
 }

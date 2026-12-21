@@ -3,12 +3,12 @@ import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
 import { asNullableRecord as asRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { normalizeTlonPostId } from "../targets.js";
-import { extractMessageText } from "./utils.js";
+import { extractMessageText, readTlonShip, matchesTlonReplyParent } from "./utils.js";
 
-function threadPath(channelNest: string, parentId: string) {
+function threadTarget(channelNest: string, parentId: string) {
   const root = normalizeTlonPostId(parentId);
   return root && /^chat\/~?[a-z-]+\/[a-z0-9-]+$/i.test(channelNest)
-    ? `/channels/v4/${channelNest}/posts/post/id/${scot("ud", BigInt(root))}`
+    ? { root, path: `/channels/v4/${channelNest}/posts/post/id/${scot("ud", BigInt(root))}` }
     : undefined;
 }
 
@@ -23,7 +23,7 @@ function createHistoryEntryFromMemo(params: {
 }): TlonHistoryEntry {
   const { memo } = params;
   return {
-    author: typeof memo?.author === "string" ? memo.author : "unknown",
+    author: readTlonShip(memo?.author) || "unknown",
     content: extractMessageText(memo?.content || []),
     timestamp: typeof memo?.sent === "number" ? memo.sent : Date.now(),
   };
@@ -98,20 +98,25 @@ export function createChannelHistoryCache() {
   };
 }
 
+function readThreadPost(data: unknown, root: string) {
+  const post = asRecord(data);
+  const seal = asRecord(post?.seal);
+  return normalizeTlonPostId(seal?.id) === root
+    ? { essay: asRecord(post?.essay), replies: seal?.replies }
+    : undefined;
+}
+
 export async function fetchThreadRootAuthor(
   api: { scry: (path: string) => Promise<unknown> },
   channelNest: string,
   parentId: string,
   runtime?: RuntimeEnv,
 ): Promise<string | null> {
-  const path = threadPath(channelNest, parentId);
-  if (!path) {
-    return null;
-  }
+  const target = threadTarget(channelNest, parentId);
+  if (!target) return null;
   try {
-    const data = asRecord(await api.scry(`${path}.json`));
-    const essay = asRecord(data?.essay);
-    return typeof essay?.author === "string" ? essay.author : null;
+    const post = readThreadPost(await api.scry(`${target.path}.json`), target.root);
+    return readTlonShip(post?.essay?.author) || null;
   } catch (error: unknown) {
     runtime?.log?.(`[tlon] Could not identify thread root author: ${formatErrorMessage(error)}`);
     return null;
@@ -124,76 +129,27 @@ export async function fetchThreadHistory(
   parentId: string,
   runtime?: RuntimeEnv,
 ): Promise<TlonHistoryEntry[]> {
-  const path = threadPath(channelNest, parentId);
-  if (!path) {
-    return [];
-  }
+  const target = threadTarget(channelNest, parentId);
+  if (!target) return [];
+  const { root, path } = target;
+  let rows: unknown;
   try {
-    const scryPath = `${path}/replies/newest/20.json`;
-    runtime?.log?.(`[tlon] Fetching thread history: ${scryPath}`);
-
-    const data: unknown = await api.scry(scryPath);
-    if (!data) {
-      runtime?.log?.(`[tlon] No thread history data returned`);
-      return [];
-    }
-
-    let replies: unknown[] = [];
-    if (Array.isArray(data)) {
-      replies = data;
-    } else {
-      const dataRecord = asRecord(data);
-      const replyValue = dataRecord?.replies;
-      if (Array.isArray(replyValue)) {
-        replies = replyValue;
-      } else if (typeof replyValue === "object" && replyValue) {
-        replies = Object.values(replyValue as Record<string, unknown>);
-      } else if (dataRecord) {
-        replies = Object.values(dataRecord);
-      }
-    }
-
-    const messages = replies
-      .map((item) => {
-        const itemRecord = asRecord(item);
-        const replyRecord = asRecord(itemRecord?.["r-reply"]);
-        const replySet = asRecord(replyRecord?.set);
-        const memo = asRecord(itemRecord?.memo) ?? asRecord(replySet?.memo) ?? itemRecord;
-
-        return createHistoryEntryFromMemo({ memo });
-      })
-      .filter((msg) => msg.content);
-
-    runtime?.log?.(`[tlon] Extracted ${messages.length} thread replies from history`);
-    return messages;
+    const data = await api.scry(`${path}/replies/newest/20.json`);
+    rows = asRecord(data)?.replies ?? data;
   } catch (error: unknown) {
     runtime?.log?.(`[tlon] Error fetching thread history: ${formatErrorMessage(error)}`);
     try {
-      const altPath = `${path}.json`;
-      runtime?.log?.(`[tlon] Trying alternate path: ${altPath}`);
-      const data = asRecord(await api.scry(altPath));
-      const dataSeal = asRecord(data?.seal);
-      const dataMeta = asRecord(dataSeal?.meta);
-      const repliesValue = data?.replies;
-
-      if (typeof dataMeta?.replyCount === "number" && dataMeta.replyCount > 0 && repliesValue) {
-        const replies = Array.isArray(repliesValue)
-          ? repliesValue
-          : Object.values(repliesValue as Record<string, unknown>);
-        const messages = replies
-          .map((reply: unknown) => {
-            const replyRecord = asRecord(reply);
-            const memo = asRecord(replyRecord?.memo);
-            return createHistoryEntryFromMemo({ memo });
-          })
-          .filter((msg: TlonHistoryEntry) => msg.content);
-
-        runtime?.log?.(`[tlon] Extracted ${messages.length} replies from post data`);
-        return messages;
-      }
+      rows = readThreadPost(await api.scry(`${path}.json`), root)?.replies;
     } catch (altError: unknown) {
       runtime?.log?.(`[tlon] Alternate path also failed: ${formatErrorMessage(altError)}`);
     }
-    return [];
   }
+  const replies: unknown[] = Array.isArray(rows) ? rows : Object.values(asRecord(rows) ?? {});
+  return replies.flatMap((item) => {
+    const record = asRecord(item);
+    const reply = asRecord(asRecord(record?.["r-reply"])?.set) ?? record;
+    if (!matchesTlonReplyParent(asRecord(reply?.seal), root)) return [];
+    const entry = createHistoryEntryFromMemo({ memo: asRecord(reply?.memo) ?? reply });
+    return entry.content ? [entry] : [];
+  });
 }

@@ -61,7 +61,7 @@ describe("monitorTlonProvider bot-owned thread mention policy", () => {
     });
     await runMonitor(async () => {
       const subscription = getSubscription("channels");
-      const receive = (parent: string, id: string, body: string) =>
+      const receive = (parent: string, id: string, body: string, sealed = true) =>
         subscription.event({
           nest,
           response: {
@@ -73,7 +73,7 @@ describe("monitorTlonProvider bot-owned thread mention policy", () => {
                   "r-reply": {
                     set: {
                       memo: messageEssay("~nec", body),
-                      seal: { "parent-id": parent },
+                      ...(sealed ? { seal: { "parent-id": parent } } : {}),
                     },
                   },
                 },
@@ -81,7 +81,18 @@ describe("monitorTlonProvider bot-owned thread mention policy", () => {
             },
           },
         });
-      await receive("1234", "5678", "~zod hello");
+      await receive("1234", "5678", "~zod hello", false);
+      expect(inboundRuntimeMock.buildContext).toHaveBeenCalledWith(
+        expect.objectContaining({
+          messageId: "5678",
+          conversation: expect.objectContaining({ id: nest, threadId: "1234" }),
+          reply: expect.objectContaining({
+            replyToId: "1234",
+            messageThreadId: "1234",
+            threadParentId: nest,
+          }),
+        }),
+      );
       expect(inboundRuntimeMock.dispatch).toHaveBeenCalledOnce();
       const delivery = inboundRuntimeMock.dispatch.mock.calls[0]?.[0].delivery;
       const info = { kind: "final" };
@@ -125,9 +136,184 @@ describe("monitorTlonProvider bot-owned thread mention policy", () => {
     });
   });
 
+  it.each(["direct", "queued", "bare", "mismatch"])(
+    "records a top-level Tlon quote only after the matching post is confirmed (%s)",
+    async (kind) => {
+      const nest = "chat/~host/general";
+      const other = "chat/~host/other";
+      configureTlon({
+        groupChannels: [nest, other],
+        authorization: { channelRules: { [nest]: { mode: "open" }, [other]: { mode: "open" } } },
+      });
+      await runMonitor(async () => {
+        const sub = getSubscription("channels");
+        await sub.event({
+          nest,
+          response: {
+            post: { id: "5678", "r-post": { set: { essay: messageEssay("~nec", "~zod hello") } } },
+          },
+        });
+        expect(inboundRuntimeMock.dispatch).toHaveBeenCalledOnce();
+        const delivery = inboundRuntimeMock.dispatch.mock.calls[0]?.[0].delivery;
+        const info = { kind: "final" };
+        const prepare = (replyToId?: string) =>
+          delivery.preparePayload(
+            { text: "hello", replyToId, replyToTag: Boolean(replyToId) },
+            info,
+          );
+        await expect(async () => prepare("2.34")).rejects.toThrow(/numeric/);
+        const bare = kind === "bare";
+        const payload = await prepare(bare ? undefined : "2.345");
+        const root = bare ? undefined : "2345";
+        expect(payload.replyToId).toBe(root);
+        expect(await delivery.durable(payload, info)).toEqual({
+          to: nest,
+          threadId: root,
+          replyToId: root,
+        });
+        sseClientMock.poke.mockClear();
+        if (kind === "direct") {
+          const result = await delivery.deliver(payload, info);
+          expect(sseClientMock.poke).toHaveBeenCalledOnce();
+          expect(sseClientMock.poke.mock.calls[0]?.[0]).toMatchObject({
+            json: { channel: { nest, action: { post: { reply: { id: "2.345" } } } } },
+          });
+          expect(result).toMatchObject({ visibleReplySent: true, replyToId: "2345" });
+          delivery.onDelivered(payload, info, result);
+        } else {
+          delivery.onDelivered(payload, info, {
+            visibleReplySent: true,
+            threadId: kind === "mismatch" ? "2346" : "2345",
+          });
+        }
+        inboundRuntimeMock.dispatch.mockClear();
+        const follow = (channel: string, parent: string, id: string) =>
+          sub.event({
+            nest: channel,
+            response: {
+              post: {
+                id: parent,
+                "r-post": {
+                  reply: { id, "r-reply": { set: { memo: messageEssay("~nec", "follow up") } } },
+                },
+              },
+            },
+          });
+        await follow(other, "2345", "5679");
+        await follow(nest, "2346", "5680");
+        expect(inboundRuntimeMock.dispatch).not.toHaveBeenCalled();
+        await follow(nest, "2.345", "5681");
+        expect(inboundRuntimeMock.dispatch).toHaveBeenCalledTimes(
+          kind === "direct" || kind === "queued" ? 1 : 0,
+        );
+      });
+    },
+  );
+
+  it.each(["summary", "rejected", "different", "suppressed", "durable", "unconfirmed"])(
+    "checks participation against the delivered channel post for %s",
+    async (kind) => {
+      const nest = "chat/~host/general";
+      const other = "chat/~host/other";
+      configureTlon({
+        groupChannels: [nest, other],
+        authorization: { channelRules: { [nest]: { mode: "open" }, [other]: { mode: "open" } } },
+      });
+      await withMonitor(
+        async (runtime) => {
+          const subscription = getSubscription("channels");
+          const receive = (
+            id: string,
+            body: string,
+            parent = "1234",
+            channel = nest,
+            author: string | { ship: string; nickname: string } = "~nec",
+          ) =>
+            subscription.event({
+              nest: channel,
+              response: {
+                post: {
+                  id: parent,
+                  "r-post": {
+                    reply: {
+                      id,
+                      "r-reply": {
+                        set: {
+                          memo: { ...messageEssay("~nec", body), author },
+                          seal: { "parent-id": parent },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            });
+          await receive("5001", "earlier activity", "1.234", nest, {
+            ship: "~zod",
+            nickname: "~bus",
+          });
+          await receive("5002", "no mention");
+          expect(inboundRuntimeMock.dispatch).not.toHaveBeenCalled();
+          sseClientMock.poke.mockClear();
+          if (kind === "summary" || kind === "rejected") {
+            const request = () => receive("5003", "~zod summarize this channel", "1.234");
+            if (kind === "rejected") {
+              sseClientMock.poke
+                .mockRejectedValueOnce(new Error("notice failed"))
+                .mockRejectedValueOnce(new Error("notice unavailable"));
+              await expect(request()).rejects.toThrow("notice unavailable");
+              expect(runtime.error).toHaveBeenCalledOnce();
+            } else {
+              await request();
+              expect(sseClientMock.poke).toHaveBeenCalledOnce();
+              expect(sseClientMock.poke.mock.calls[0]?.[0]).toMatchObject({
+                json: { channel: { nest, action: { post: { reply: { id: "1.234" } } } } },
+              });
+            }
+            expect(inboundRuntimeMock.dispatch).not.toHaveBeenCalled();
+          } else {
+            await receive("5003", "~zod hello", "1.234");
+            expect(inboundRuntimeMock.dispatch).toHaveBeenCalledOnce();
+            const delivery = inboundRuntimeMock.dispatch.mock.calls[0]?.[0].delivery;
+            delivery.onDelivered(
+              { text: "hello" },
+              {},
+              kind === "unconfirmed"
+                ? undefined
+                : {
+                    visibleReplySent: kind !== "suppressed",
+                    threadId: kind === "different" ? "1235" : "1.234",
+                    replyToId: "1234",
+                  },
+            );
+            inboundRuntimeMock.dispatch.mockClear();
+          }
+          await receive("5004", "other channel", "1234", other);
+          await receive("5005", "other thread", "1235");
+          expect(inboundRuntimeMock.dispatch).not.toHaveBeenCalled();
+          await receive(
+            "5006",
+            "follow up",
+            "1234",
+            nest,
+            kind === "durable" ? { ship: "~nec", nickname: "~bus" } : "~nec",
+          );
+          expect(inboundRuntimeMock.dispatch).toHaveBeenCalledTimes(
+            kind === "summary" || kind === "durable" ? 1 : 0,
+          );
+        },
+        { accountId: "default", waitForStart: true },
+      );
+    },
+  );
+
   it.each([
     { parallelPost: true, rawReplyId: " reply-stable ", admitted: true },
     { rootAuthor: "~bus" },
+    { rootAuthor: { ship: "~zod", nickname: "~bus" }, admitted: true },
+    { rootAuthor: { ship: "~bus", nickname: "~zod" } },
+    { sealId: "1235" },
+    { sealId: null },
     { lookupFails: true },
     { channelPolicy: true, settingsRule: { mode: "open" }, participate: true },
     { channelPolicy: false, settingsRule: { allowedShips: [] } },
@@ -198,7 +384,10 @@ describe("monitorTlonProvider bot-owned thread mention policy", () => {
           channelRules: { [channelNest]: { mode: "restricted", allowedShips: [] } },
         });
       }
-      return { essay: { author: row.rootAuthor }, seal: { id: "1.234" } };
+      return {
+        essay: { author: row.rootAuthor },
+        seal: row.sealId === null ? undefined : { id: row.sealId ?? "1.234" },
+      };
     });
 
     const replyEvent = (text: string) => ({

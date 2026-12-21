@@ -29,6 +29,7 @@ import {
   normalizeTlonPostId,
   parseChannelNest,
   resolveTlonReplyTransport,
+  resolveTlonThreadRoot,
 } from "../targets.js";
 import { resolveTlonAccount } from "../types.js";
 import { authenticate } from "../urbit/auth.js";
@@ -59,7 +60,7 @@ import {
 } from "./settings-helpers.js";
 import { createActiveSnapshotTracker, createParticipatedThreadTracker } from "./tracking.js";
 import {
-  extractDmPartnerShip,
+  readTlonShip,
   extractMessageText,
   formatModelName,
   formatSummarizationHistoryText,
@@ -317,10 +318,18 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
     const groupTarget = channelNest ? parseChannelNest(channelNest) : null;
     const groupSendContext = groupTarget && { api, fromShip: botShipName, ...groupTarget };
 
+    const recordParticipation = (root: string | undefined, expected = parentId) => {
+      if (channelNest && expected && normalizeTlonPostId(root) === expected) {
+        participatedThreads.add(channelNest, expected);
+        runtime.log?.(`[tlon] Now tracking thread for future replies: ${expected}`);
+      }
+    };
+
     if (channelNest && isSummarizationRequest(message.messageText)) {
       const sendSummaryNotice = async (text: string) => {
         if (groupSendContext && isAdmissionAllowed?.() !== false) {
-          await sendGroupMessage({ ...groupSendContext, text, replyToId: parentId });
+          const sent = await sendGroupMessage({ ...groupSendContext, text, replyToId: parentId });
+          recordParticipation(sent.receipt.threadId);
         }
       };
       try {
@@ -498,7 +507,14 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
           replyToIsExplicit: hasExplicitReplyTarget(input),
           replyToCurrent: input.replyToCurrent,
         });
-      const payload = transport ? { ...input, replyToId: transport.replyToId } : input;
+      // Explicit replies from a top-level turn have no inherited thread.
+      // Store the same post ID in the queue and the participation check as on the receipt.
+      const selected = transport?.replyToId ?? input.replyToId;
+      const replyToId =
+        channelNest && groupTarget
+          ? resolveTlonThreadRoot({ kind: "group", nest: channelNest, ...groupTarget }, selected)
+          : selected;
+      const payload = replyToId === input.replyToId ? input : { ...input, replyToId };
       const replyText = payload.text;
       if (!replyText || !settingsState.effectiveShowModelSig) {
         return payload;
@@ -569,15 +585,8 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
           return { visibleReplySent: true };
         },
         onDelivered: (payload, _info, result) => {
-          const root = result?.threadId ?? result?.replyToId;
-          if (
-            channelNest &&
-            root &&
-            result?.visibleReplySent &&
-            root === (payload.replyToId ?? parentId)
-          ) {
-            participatedThreads.add(channelNest, root);
-            runtime.log?.(`[tlon] Now tracking thread for future replies: ${root}`);
+          if (result?.visibleReplySent) {
+            recordParticipation(result.threadId ?? result.replyToId, payload.replyToId ?? parentId);
           }
         },
         onError: (err, info) => {
@@ -661,7 +670,7 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
       }
       const { nest, messageId, content, parentId } = message;
 
-      const senderShip = normalizeShip(readString(content, "author") ?? "");
+      const senderShip = readTlonShip(content.author);
       if (!senderShip || senderShip === botShipName) {
         return;
       }
@@ -809,8 +818,8 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
       }
       const { whom, messageId, essay } = message;
 
-      const authorShip = normalizeShip(readString(essay, "author") ?? "");
-      const partnerShip = extractDmPartnerShip(whom);
+      const authorShip = readTlonShip(essay.author);
+      const partnerShip = readTlonShip(whom);
       const senderShip = partnerShip || authorShip;
       let clubId: string | undefined;
       if (!partnerShip) {

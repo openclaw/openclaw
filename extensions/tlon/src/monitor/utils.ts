@@ -12,7 +12,7 @@ import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { asNullableRecord, readStringField } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
 import { getTlonRuntime } from "../runtime.js";
-import { normalizeShip } from "../targets.js";
+import { normalizeShip, normalizeTlonPostId } from "../targets.js";
 
 export function formatModelName(modelString?: string | null): string {
   if (!modelString) {
@@ -81,15 +81,17 @@ export function stripBotMention(messageText: string, botShipName: string): strin
   return messageText.replace(normalizeShip(botShipName), "").trim();
 }
 
-export function extractDmPartnerShip(whom: unknown): string {
+export function readTlonShip(value: unknown): string {
   const raw =
-    typeof whom === "string"
-      ? whom
-      : whom && typeof whom === "object" && "ship" in whom && typeof whom.ship === "string"
-        ? whom.ship
-        : "";
+    typeof value === "string" ? value : (readStringField(asNullableRecord(value), "ship") ?? "");
   const normalized = normalizeShip(raw);
   return /^~?[a-z-]+$/i.test(normalized) ? normalized : "";
+}
+
+export function matchesTlonReplyParent(seal: Record<string, unknown> | null, root: string) {
+  return [seal?.["parent-id"], seal?.parent].every(
+    (id) => id == null || normalizeTlonPostId(id) === root,
+  );
 }
 
 const tlonIngressIdentity = {
