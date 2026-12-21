@@ -559,7 +559,11 @@ extension OpenClawChatComposer {
                             task: self.$dictationTask,
                             viewModel: self.viewModel)
                     }
-                })
+                },
+                isVoiceNoteHoldStarting: self.isVoiceNoteHoldStarting,
+                onVoiceNoteHoldBegan: self.beginHeldVoiceNote,
+                onVoiceNoteHoldDragChanged: self.updateHeldVoiceNoteSlideOffset,
+                onVoiceNoteHoldEnded: self.endHeldVoiceNote)
         }
 
         if let talkControl, self.cleanShowsCameraFlip {
