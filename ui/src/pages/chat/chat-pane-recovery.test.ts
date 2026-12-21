@@ -353,7 +353,7 @@ it("keeps an answer during an inactive placement update until history confirms t
   expect(request.mock.calls.some(([method]) => method === "chat.history")).toBe(true);
 });
 
-it.each(["current", "withdrawn reply", "changed final", "rewrite", "tail only"])(
+it.each(["current", "withdrawn reply", "changed final", "rewrite", "tail only", "sequential"])(
   "replaces a provisional reply during the next run: %s",
   async (part) => {
     const { state, row, runId, prompt, chat } = await sendAndObserve();
@@ -361,7 +361,10 @@ it.each(["current", "withdrawn reply", "changed final", "rewrite", "tail only"])
     if (part !== "current") {
       state.chatStreamSegments = [{ text: "Hello", ts: 1, runId }];
     }
-    chat("delta", part === "current" ? "Hello!" : "Hello world");
+    if (part === "sequential") {
+      state.chatStreamSegments.push({ text: "world", ts: 2, runId });
+    }
+    chat("delta", part === "current" ? "Hello!" : part === "sequential" ? "" : "Hello world");
     const idle = { ...row, lastRunId: runId, status: "done" as const };
     handlePageGatewayEvent(state, gatewayEventFrame("sessions.changed", idle), () => true, {
       applied: true,
@@ -373,6 +376,13 @@ it.each(["current", "withdrawn reply", "changed final", "rewrite", "tail only"])
       untimedMessage("user", "Next", { id: "next-input", runId: "next" }),
     ];
     const visible = () => renderedTranscript(state).map(({ text }) => text);
+    if (part === "sequential") {
+      expect(visible()).toEqual(["Say hello", "Hello", "world", "Next"]);
+      chat("final", "Hello world, done!");
+      expect(visible()).toEqual(["Say hello", "Hello world, done!", "Next"]);
+      expect(state.chatRunId).toBe("next");
+      return;
+    }
     if (part === "withdrawn reply" || part === "rewrite") {
       const replacement = part === "rewrite" ? "Updated" : "";
       emitGatewayEvent(state, "chat", {
@@ -412,6 +422,7 @@ it.each([
   "segmented saved",
   "segmented saved only",
   "segmented pause",
+  "late first delta",
   "commentary",
 ] as const)("recovers the saved first reply after a terminal row %s", async (delivery) => {
   const runId = "run-missed-terminal";
@@ -450,7 +461,7 @@ it.each([
     ? [untimedMessage("assistant", "Hello", { id: "first", seq: 2, runId })]
     : [];
   const initial = [prompt, ...commentary, ...firstPart];
-  const pause = delivery === "segmented pause";
+  const pause = delivery === "segmented pause" || delivery === "late first delta";
   const partial = segmented ? "Hello world" : "Hello";
   const complete = `${partial}!`;
   const reply = untimedMessage("assistant", saved ? "world!" : complete, {

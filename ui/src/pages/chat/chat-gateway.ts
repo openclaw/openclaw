@@ -112,27 +112,26 @@ function replaceProvisionalReply(
   replacement: unknown | null,
   final = false,
 ) {
-  const finalText = final ? extractText(replacement)?.trim() : null;
-  const replaces = (message: unknown) => {
+  let tail = final ? extractText(replacement)?.trim() : null;
+  let insertion: number | undefined;
+  const retained = messages.filter((message, index) => {
     const part = provisionalReply(message, runId);
-    if (!part || !final || part.source === "current") {
-      return Boolean(part);
+    if (!part) {
+      return true;
     }
-    const prefix =
-      typeof part.replacementText === "string" ? part.replacementText : extractText(message);
-    return Boolean(prefix && finalText?.startsWith(prefix.trim()));
-  };
-  const first = messages.findIndex(replaces);
-  if (first < 0) {
-    if (!replacement) {
-      return messages;
+    if (final && part.source !== "current") {
+      const text = extractText(message)?.trim();
+      if (!text || !tail?.startsWith(text)) {
+        return true;
+      }
+      tail = tail.slice(text.length).trimStart();
     }
-    const interval = knownStreamCausalInterval(messages, runId);
-    return messages.toSpliced(interval?.end ?? messages.length, 0, replacement);
-  }
-  const retained = messages.filter((message) => !replaces(message));
+    insertion ??= index;
+    return false;
+  });
   if (replacement) {
-    retained.splice(first, 0, replacement);
+    const at = insertion ?? knownStreamCausalInterval(messages, runId)?.end ?? retained.length;
+    retained.splice(at, 0, replacement);
   }
   return retained;
 }

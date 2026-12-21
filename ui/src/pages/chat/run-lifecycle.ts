@@ -758,13 +758,13 @@ export function reconcileChatRunFromSessionRow(
       setChatRunError(host, errorMessage, runId);
     }
   }
-  let replyPrefix: string | null | undefined;
-  if (runId && row.lastRunId === runId && row.status === "done" && hasStreamingReply(host)) {
+  const completed = runId && row.lastRunId === runId && row.status === "done";
+  const replyPrefix = completed ? accumulatedStreamText(host.chatStreamSegments) : undefined;
+  if (completed && hasStreamingReply(host)) {
     const messages = materializeVisibleStreamState(host.chatMessages, host, {
       isHiddenAssistantMessage: isAssistantHeartbeatAckForDisplay,
       isHiddenStreamText: isHiddenAssistantStreamText,
     });
-    replyPrefix = accumulatedStreamText(host.chatStreamSegments);
     if (messages !== host.chatMessages) {
       publishChatSessionProjectionMessages(host, messages);
     }
