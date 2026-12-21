@@ -209,20 +209,31 @@ export function projectSessionModelContext(
     contextEntries = entries.flatMap((entry) =>
       retired.has(entry) ? [] : (placedPayload(entry) ?? [payloads.get(entry) ?? { ...entry }]),
     );
-    for (const entry of contextEntries) {
-      if (entry.type === "compaction" || entry.type === "reset") {
-        const placement = entries.find((candidate) => candidate.id === entry.firstKeptEntryId);
-        const firstPlaced = placement ? placements.get(placement)?.[0] : undefined;
-        if (firstPlaced) {
-          entry.firstKeptEntryId = firstPlaced.id;
+    if (placements.size > 0) {
+      // Keep the first match for duplicate IDs without indexing the whole transcript.
+      const targets = new Map<string, ContextEntry | null>();
+      for (const marker of placements.keys()) {
+        targets.set(marker.id, null);
+      }
+      for (const entry of entries) {
+        if (targets.get(entry.id) === null) {
+          targets.set(entry.id, entry);
         }
       }
-    }
-    if (placements.size > 0) {
-      contextEntries = contextEntries.map((entry, index) => ({
-        ...entry,
-        parentId: contextEntries[index - 1]?.id ?? null,
-      }));
+      contextEntries = contextEntries.map((entry, index) => {
+        const projected = { ...entry, parentId: contextEntries[index - 1]?.id ?? null };
+        if (
+          (projected.type === "compaction" || projected.type === "reset") &&
+          projected.firstKeptEntryId !== undefined
+        ) {
+          const marker = targets.get(projected.firstKeptEntryId);
+          const first = marker ? placements.get(marker)?.[0] : undefined;
+          if (first) {
+            projected.firstKeptEntryId = first.id;
+          }
+        }
+        return projected;
+      });
     }
   }
   return {
