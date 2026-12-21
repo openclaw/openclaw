@@ -7,6 +7,11 @@ export type CronHistoryMessage = (Message | { role: "assistant"; content: string
   openclawStreamFallback?: { source?: string };
 };
 
+// Gateway history is decoded from CLI JSON. A missing flag is not proof of success.
+function hasExplicitSuccess(result: { isError?: boolean }) {
+  return result.isError === false;
+}
+
 export function expectCronToolHistory(
   history: { messages: CronHistoryMessage[] },
   runtime: "openclaw" | "codex",
@@ -38,10 +43,16 @@ export function expectCronToolHistory(
     expect(assistantText).toBe("NO_TOOLS");
   } else {
     const toolName = cap === "bash" ? "exec" : "read";
-    const call = calls.find((entry) => entry.name === toolName);
-    expect(call, `${runtime} cap ${cap}: expected ${toolName} call`).toBeDefined();
-    const result = results.find((entry) => entry.toolCallId === call?.id);
-    expect(result).toMatchObject({ toolName, isError: false });
-    expect(JSON.stringify(result?.content)).toContain(marker);
+    // A failed first attempt is not proof of access; a retry must independently prove it.
+    const callIds = new Set(calls.filter((call) => call.name === toolName).map((call) => call.id));
+    const paired = results.filter(
+      (result) => result.toolName === toolName && callIds.has(result.toolCallId),
+    );
+    expect(
+      paired.some(
+        (result) => hasExplicitSuccess(result) && JSON.stringify(result.content).includes(marker),
+      ),
+      `${runtime} cap ${cap}: expected ${toolName} success with marker (${callIds.size} calls, ${paired.length} paired results)`,
+    ).toBe(true);
   }
 }
