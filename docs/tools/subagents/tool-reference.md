@@ -353,8 +353,10 @@ validation). To wait in this turn, spawn with `collect: true` and call
 [`agents_wait`](/tools/swarm) with the returned `runId` values in `ids`.
 
 List entries include `runId`, child `sessionKey`, status, outcome, and delivery status.
-A yielded child stays `waiting` until its continuation. A child waiting on an external
-continuation also reports `pausedForMs`, shown in text as
+A [private parent completion](/tools/subagents/announce#private-parent-completion)
+whose final reply did not reach the source conversation reports `consumed_privately`,
+not `delivered`. A yielded child stays `waiting` until its continuation. A child waiting
+on an external continuation also reports `pausedForMs`, shown in text as
 `waiting for external continuation, paused 1d 18h`; it does not expire the wait.
 
 `action: "cancel"` with a `runId` stops that run and its descendants. It requires
