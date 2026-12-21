@@ -168,14 +168,14 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
 
   const service = resolveGatewayService();
   if (typeof opts.stageOnly === "string") {
-    const env = process.env;
     const previousRoot = opts.stageOnly;
     if (process.platform !== "win32" || !previousRoot || !opts.force) {
       fail("Staging from a previous installation requires --force and a Windows package path.");
       return;
     }
     try {
-      const command = await service.readCommand(env, { requireLoaded: true });
+      const command = await service.readCommand(process.env, { requireLoaded: true });
+      const env = mergeGatewayServiceEnv(process.env, command);
       const saved = resolveManagedGatewayServiceCommand(command);
       const entry = saved && resolveServiceEntrypoint(saved);
       const shim = path.resolve(previousRoot, "..", "..", "openclaw.cmd");
@@ -223,6 +223,11 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
         fail("Could not locate the Gateway entry point.");
         return;
       }
+      await resolvePinnedDaemonRuntimePath(
+        saved.programArguments[0],
+        resolveGatewayDaemonRuntime(saved.programArguments),
+        env,
+      );
       const pin = await withDaemonRuntimePinMigration(env, () =>
         readDaemonRuntimePinForInstall({ kind: "gateway", env }, command, false),
       );

@@ -65,7 +65,8 @@ const serviceMock = vi.hoisted(() => ({
   >(async () => null),
 }));
 
-vi.mock("../../daemon/service.js", () => ({
+vi.mock("../../daemon/service.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../daemon/service.js")>()),
   resolveGatewayService: () => serviceMock,
 }));
 
@@ -197,6 +198,166 @@ describe("runDaemonInstall integration", () => {
       .mockResolvedValue({ kind: "writable" });
     serviceMock.readCommand.mockReset().mockResolvedValue(null);
     await writeConfig({}, 2);
+  });
+
+  describe.skipIf(process.platform !== "win32")("disabled Windows staging", () => {
+    async function fixture(customConfig: boolean, bunVersion: string, pinned = true) {
+      const previousRoot = path.join(accountHome, "npm", "node_modules", "openclaw");
+      const replacementRoot = path.join(accountHome, "replacement");
+      for (const root of [previousRoot, replacementRoot]) {
+        await fs.mkdir(path.join(root, "dist"), { recursive: true });
+        await fs.writeFile(path.join(root, "package.json"), '{"name":"openclaw"}');
+        await fs.writeFile(path.join(root, "dist", "index.js"), "");
+      }
+      const executable = path.join(accountHome, "bun.exe");
+      await fs.writeFile(executable, "fixture runtime", { mode: 0o700 });
+      process.env.USERPROFILE = accountHome;
+      process.env.USERNAME = "operator";
+      const taskName = "OpenClaw Gateway Selected";
+      process.env.OPENCLAW_WINDOWS_TASK_NAME = taskName;
+      delete process.env.OPENCLAW_CONFIG_PATH;
+      const env = {
+        ...process.env,
+        OPENCLAW_CONFIG_PATH: customConfig ? path.join(tempHome, "custom.json") : configPath,
+        OPENCLAW_SQLITE_LIBRARY: path.join(accountHome, "saved-sqlite.dll"),
+      };
+      await fs.writeFile(env.OPENCLAW_CONFIG_PATH, "{}");
+      const { buildTaskScript, readScheduledTaskCommand } =
+        await import("../../daemon/schtasks-layout.js");
+      const { resolveGatewayTaskScriptPath } = await import("../../daemon/paths.js");
+      const sourcePath = resolveGatewayTaskScriptPath(env);
+      const programArguments = [
+        executable,
+        "--no-install",
+        path.join(previousRoot, "dist", "index.js"),
+        "gateway",
+        "--port",
+        "19789",
+      ];
+      await fs.writeFile(
+        sourcePath,
+        buildTaskScript({
+          programArguments,
+          environment: {
+            OPENCLAW_STATE_DIR: tempHome,
+            OPENCLAW_CONFIG_PATH: env.OPENCLAW_CONFIG_PATH,
+            OPENCLAW_SQLITE_LIBRARY: env.OPENCLAW_SQLITE_LIBRARY,
+            OPENCLAW_WINDOWS_TASK_NAME: taskName,
+          },
+        }),
+      );
+      const native = await import("../../daemon/schtasks-exec.js");
+      const nativeMutation = vi
+        .spyOn(native, "execSchtasks")
+        .mockRejectedValue(new Error("Unexpected task mutation"));
+      const roots = await import("../../infra/openclaw-root.js");
+      vi.spyOn(roots, "resolveOpenClawPackageRoot").mockResolvedValue(replacementRoot);
+      const processExec = await import("../../process/exec.js");
+      const probe = vi.spyOn(processExec, "runExec").mockResolvedValue({
+        stdout: JSON.stringify({
+          bunVersion,
+          hasNodeSqlite: true,
+          sqliteVersion: "3.51.3",
+          sqliteProbe: { available: true, version: "3.51.3", text: true, blob: true, json: true },
+        }),
+        stderr: "",
+      });
+      const actual =
+        await vi.importActual<typeof import("../../daemon/service.js")>("../../daemon/service.js");
+      const service = actual.resolveGatewayService();
+      const read = () => readScheduledTaskCommand(env, { requireEffective: true });
+      vi.spyOn(service, "readCommand").mockImplementation(read);
+      vi.spyOn(service, "isEnabled").mockResolvedValue(false);
+      const serviceModule = await import("../../daemon/service.js");
+      vi.spyOn(serviceModule, "resolveGatewayService").mockReturnValue(service);
+      const stage = vi.spyOn(service, "stage");
+      const before = await read();
+      const scope = { kind: "gateway" as const, env };
+      const expected = await runtimePinState.withDaemonRuntimePinMigration(env, () =>
+        runtimePinState.readDaemonRuntimePin(scope, before),
+      );
+      const pin = pinned ? { runtime: "bun" as const, path: executable } : undefined;
+      runtimePinState.commitDaemonRuntimePin(scope, { expected, pin }, before);
+      return {
+        previousRoot,
+        replacement: path.join(replacementRoot, "dist", "index.js"),
+        executable,
+        sourcePath,
+        before,
+        scope,
+        pin,
+        probe,
+        stage,
+        nativeMutation,
+        read,
+      };
+    }
+
+    it.each([false, true])(
+      "rebinds the saved pin without enabling the task (custom config: %s)",
+      async (customConfig) => {
+        const f = await fixture(customConfig, "1.4.4");
+        await runDaemonInstall({ force: true, stageOnly: f.previousRoot, json: true });
+        const after = await f.read();
+        expect(after?.programArguments).toEqual([
+          f.executable,
+          "--no-install",
+          f.replacement,
+          "gateway",
+          "--port",
+          "19789",
+        ]);
+        expect(runtimePinState.readDaemonRuntimePin(f.scope, after)).toMatchObject({
+          stored: true,
+          pin: f.pin,
+        });
+        if (customConfig) {
+          expect(
+            runtimePinState.readDaemonRuntimePin({ kind: "gateway", env: process.env }, after)
+              .stored,
+          ).toBe(false);
+        }
+        expect(f.probe).toHaveBeenCalledWith(
+          f.executable,
+          expect.any(Array),
+          expect.objectContaining({
+            baseEnv: expect.objectContaining({
+              OPENCLAW_SQLITE_LIBRARY: f.scope.env.OPENCLAW_SQLITE_LIBRARY,
+            }),
+          }),
+        );
+        expect(f.nativeMutation).not.toHaveBeenCalled();
+      },
+    );
+
+    it("rejects an unsupported saved Bun before staging and preserves its pin", async () => {
+      const f = await fixture(true, "1.4.3");
+      const before = await fs.readFile(f.sourcePath);
+      const pinBefore = runtimePinState.readDaemonRuntimePin(f.scope, f.before);
+      await expect(
+        runDaemonInstall({ force: true, stageOnly: f.previousRoot, json: true }),
+      ).rejects.toThrow("__exit__:1");
+      expect(runtimeLogs.join("\n")).toContain("unsupported: Bun 1.4.4+");
+      expect(await fs.readFile(f.sourcePath)).toEqual(before);
+      expect(runtimePinState.readDaemonRuntimePin(f.scope, await f.read())).toEqual(pinBefore);
+      expectNoCalls(f.stage, f.nativeMutation);
+    });
+
+    it("keeps a supported implicit Bun unpinned while changing only the entrypoint", async () => {
+      const f = await fixture(false, "1.4.4", false);
+      await runDaemonInstall({ force: true, stageOnly: f.previousRoot, json: true });
+      const after = await f.read();
+      expect(after?.programArguments).toEqual([
+        f.executable,
+        "--no-install",
+        f.replacement,
+        "gateway",
+        "--port",
+        "19789",
+      ]);
+      expect(runtimePinState.readDaemonRuntimePin(f.scope, after)).toMatchObject({ stored: false });
+      expect(f.nativeMutation).not.toHaveBeenCalled();
+    });
   });
 
   it("copies legacy runtime intent before planning and preserves a malformed pin", async () => {
