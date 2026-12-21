@@ -751,6 +751,33 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       await context.close();
     }
   });
+  it("keeps the native draft readable when the plugin name cannot fit", async () => {
+    const context = await newContext(mobileViewport);
+    const page = await context.newPage();
+    const wide = {
+      ...installed,
+      name: "Calendar Plus for large teams and shared workspace schedules ".repeat(3),
+    };
+    const gateway = await installMockGateway(page, {
+      featureMethods: methods,
+      methodResponses: { ...responses(wide), "plugins.list": inventory([wide]) },
+    });
+    try {
+      await page.goto(new URL(tryPath(prompts[1]), server.baseUrl).href);
+      const input = composer(page);
+      await expect.poll(() => input.inputValue()).toBe(`@calendar-plus ${prompts[1]}`);
+      const overlay = page.locator(".agent-chat__plugin-draft-overlay");
+      await overlay.waitFor({ state: "attached" });
+      await input.press("ControlOrMeta+End");
+      await settleLaunch(page);
+      expect(await overlay.isVisible()).toBe(false);
+      expect(await input.evaluate((el) => getComputedStyle(el).color)).not.toBe("rgba(0, 0, 0, 0)");
+      expect(await input.evaluate((el) => getComputedStyle(el).textIndent)).toBe("0px");
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    } finally {
+      await context.close();
+    }
+  });
   it("keeps native text visible while multiline drafts scroll and during synthetic composition", async () => {
     const context = await newContext();
     const page = await context.newPage();
@@ -764,6 +791,20 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       await expectUnsent(page, gateway);
       const input = composer(page);
       const overlay = page.locator(".agent-chat__plugin-draft-overlay");
+      await input.focus();
+      await input.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(0, 0));
+      await expect
+        .poll(() => input.evaluate((el: HTMLTextAreaElement) => el.selectionStart))
+        .toBe(0);
+      await expect.poll(() => overlay.isVisible()).toBe(false);
+      expect(await input.evaluate((el) => getComputedStyle(el).textIndent)).toBe("0px");
+      await input.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(1, 9));
+      await settleLaunch(page);
+      expect(await overlay.isVisible()).toBe(false);
+      await input.evaluate((el: HTMLTextAreaElement) =>
+        el.setSelectionRange(el.value.length, el.value.length),
+      );
+      await expect.poll(() => overlay.isVisible()).toBe(true);
       const longDraft = `@calendar-plus ${Array.from({ length: 70 }, (_, index) => `Line ${index}: retain every editable author word.`).join("\n")}`;
       await input.fill(longDraft);
       await expect.poll(() => input.getAttribute("data-composer-overflow")).toBe("");

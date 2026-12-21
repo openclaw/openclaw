@@ -1537,6 +1537,10 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
   white-space: pre;
 }
 
+.plugin-draft-label {
+  max-inline-size: 100%;
+}
+
 .plugin-draft-reference {
   position: absolute;
   visibility: hidden;
@@ -1562,6 +1566,7 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
 .agent-chat__composer-combobox
   > textarea:has(~ .agent-chat__plugin-draft-overlay):not(
     [data-composer-overflow],
+    [data-native-plugin-draft],
     [data-composing]
   ) {
   color: transparent;
@@ -1570,9 +1575,9 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
 }
 
 .agent-chat__composer-combobox
-  > textarea:is([data-composer-overflow], [data-composing])
+  > textarea:is([data-composer-overflow], [data-native-plugin-draft], [data-composing])
   ~ .agent-chat__plugin-draft-overlay {
-  display: none;
+  visibility: hidden;
 }
 
 .plugin-catalog-results--rows {

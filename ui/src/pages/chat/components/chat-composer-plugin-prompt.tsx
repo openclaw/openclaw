@@ -3,6 +3,7 @@ import { createMemo, createSignal, Errored, Loading, onSettled, Show } from "sol
 import { canCallGatewayMethod } from "../../../lib/gateway-methods.ts";
 import { projectGateway } from "../../../lib/reactive/application.ts";
 import { useApplication, useOptionalApplication } from "../../../lib/reactive/context.ts";
+import { listen } from "../../../lib/reactive/listener.ts";
 import { observeResize } from "../../../lib/reactive/observers.ts";
 import { detectTextDirection } from "../../../lib/text-direction.ts";
 import { PluginIconOwner, pluginIconFetchContext } from "../../plugins/plugin-icon-owner.ts";
@@ -30,13 +31,33 @@ function PluginDraftOverlay(props: {
     // The textarea still edits @id. Shift only its first line by the width
     // difference so the native caret tracks the prompt after the visible name.
     const input = props.input();
-    const stop = observeResize([label, reference], () => {
-      const delta = label.getBoundingClientRect().width - reference.getBoundingClientRect().width;
-      input?.style.setProperty("--plugin-mention-offset", `${delta}px`);
+    if (!input) {
+      return () => owner.reset();
+    }
+    const prefixLength = props.plugin.id.length + 1;
+    let fits = false;
+    const syncSelection = () => {
+      const editingId =
+        input.ownerDocument.activeElement === input && input.selectionStart < prefixLength;
+      input.toggleAttribute("data-native-plugin-draft", !fits || editingId);
+    };
+    const stop = observeResize([label, reference, input], () => {
+      const nameWidth = label.getBoundingClientRect().width;
+      const idWidth = reference.getBoundingClientRect().width;
+      fits = label.scrollWidth <= label.clientWidth && idWidth <= input.clientWidth;
+      input.style.setProperty("--plugin-mention-offset", `${nameWidth - idWidth}px`);
+      syncSelection();
     });
+    const listeners = ["selectionchange", "focus", "blur"].map((event) =>
+      listen(input, event, syncSelection),
+    );
     return () => {
       stop();
-      input?.style.removeProperty("--plugin-mention-offset");
+      for (const release of listeners) {
+        release();
+      }
+      input.removeAttribute("data-native-plugin-draft");
+      input.style.removeProperty("--plugin-mention-offset");
       owner.reset();
     };
   });
