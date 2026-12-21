@@ -13,6 +13,7 @@ import type { GatewayHelloOk } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { parseCatalogSessionKey } from "./catalog-key.ts";
 import {
+  createUiSessionRowMatcher,
   isUiGlobalSessionKey,
   isDashboardSessionKey,
   isSessionKeyTiedToAgent,
@@ -26,7 +27,6 @@ import {
   resolveUiSelectedGlobalAgentId,
   uiConversationMatches,
   storedUiConversationMatches,
-  uiSessionRowMatchesSelectedChat,
   type UiSessionDefaultsHost,
 } from "./session-key.ts";
 export type SessionArchivedFilter = "active" | "snoozed" | "archived" | "all";
@@ -279,13 +279,14 @@ export function resolveSessionNavigation(input: SessionNavigationInput) {
   });
   const selectedAgentId = parseAgentSessionKey(currentSessionKey)?.agentId ?? defaultAgentId;
   const shouldFilterByAgent = currentSessionKey.toLowerCase() !== "unknown";
-  const matchesCurrentSession = (row: GatewaySessionRow) =>
-    uiSessionRowMatchesSelectedChat(
-      input,
+  let matches: ReturnType<typeof createUiSessionRowMatcher> | undefined;
+  const matchesCurrentSession = (row: GatewaySessionRow) => {
+    matches ??= createUiSessionRowMatcher(input, currentSessionKey);
+    return matches(
       row.key,
-      currentSessionKey,
       row.agentId ?? (isUiGlobalSessionKey(row.key) ? input.resultAgentId : undefined),
     );
+  };
   const selectedSession =
     input.result?.sessions.find(matchesCurrentSession) ??
     (input.activeSession && matchesCurrentSession(input.activeSession)

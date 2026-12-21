@@ -42,6 +42,7 @@ import {
   installSessionPlacementAdmissionProvider,
   prepareSessionPlacementSandbox,
 } from "../../session-placement-admission.js";
+import { withSessionSkillResources } from "../../session-placement-skill-resources.js";
 import { makeEmbeddedRunnerAttempt } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import * as workspaceSandbox from "../../workspace-sandbox.js";
 import { requireGit } from "../../worktrees/git.js";
@@ -424,7 +425,9 @@ it.each(dispatchCases)(
       const runtimePluginToolGrant = { pluginId: "owner-tools", toolNames: ["owner_only"] };
       const skillsSnapshot =
         skillCatalog === "none"
-          ? undefined
+          ? remoteSkills
+            ? { prompt: "", skills: [] }
+            : undefined
           : await buildSkillSnapshot(workspaceDir, {
               agentId,
               bundledSkillsDir: state.path("missing-bundled-skills"),
@@ -752,7 +755,19 @@ it.each(dispatchCases)(
               return createHost(...args);
             })
         : undefined;
-      const pending = prepareAndDispatchEmbeddedRunAttempt(input);
+      const dispatch = () => prepareAndDispatchEmbeddedRunAttempt(input);
+      const pending =
+        remoteSandbox?.readOnlyResourceMounts && skillsSnapshot
+          ? withSessionSkillResources(
+              {
+                source: skillsSnapshot,
+                snapshot: skillsSnapshot,
+                mounts: remoteSandbox.readOnlyResourceMounts,
+                assertCurrent: admission.assertCurrent,
+              },
+              dispatch,
+            )
+          : dispatch();
       void pending.catch(() => {});
       const expectNoDispatch = () => {
         for (const operation of [resolvePlacementSandbox, localBackend, runAttempt]) {

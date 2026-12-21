@@ -45,6 +45,8 @@ const authority = (opts: IdCliOpts, params: Record<string, unknown>) =>
   callGatewayFromCli("openclawId.authority", opts, params, { scopes: ["operator.admin"] });
 
 type KeysStatus = {
+  protocol?: { active: string | null; offered: string };
+  upgrade?: { state: string; hostname: string; reason?: string } | null;
   status?: {
     state?: string;
     key?: string;
@@ -105,7 +107,7 @@ export function describeKeysState(status: KeysStatus["status"]): string {
     return "Remote access: starting (confirming this is the running copy of this claw)";
   }
   if (status?.state === "standby") {
-    return "Remote access is off: another copy of this claw is running on another computer and is serving it. Two copies drift apart and can run scheduled work twice. Stop the copy you don't want. If you moved this claw here, stop the Gateway on the old computer; this one takes over automatically once it stops.";
+    return "Remote access is off: another copy of this claw is running on another computer and is serving it. Two copies drift apart and can run scheduled work twice. Stop the copy you don't want. If you moved this claw here, stop the Gateway on the old computer. This copy takes over automatically. If the old Gateway stopped without releasing its registration, you may need to wait up to 5 minutes.";
   }
   if (status?.state !== "keys_refused") {
     return `Remote access: ${status?.state ?? "unknown"}`;
@@ -187,6 +189,23 @@ async function runStatus(opts: IdCliOpts, signal?: AbortSignal) {
   const lines = [describeKeysState(status.status)];
   if (status.link?.hostname) {
     lines.push(`Claw: ${sanitizeTerminalText(status.link.hostname)}`);
+  }
+  if (status.protocol) {
+    lines.push(
+      `Protocol: ${sanitizeTerminalText(status.protocol.active ?? "none")} active, ${sanitizeTerminalText(status.protocol.offered)} offered`,
+    );
+  }
+  if (status.upgrade) {
+    const { state, hostname, reason } = status.upgrade;
+    lines.push(
+      `Remote access upgrade: ${sanitizeTerminalText(state)} (${sanitizeTerminalText(hostname)})`,
+    );
+    if (reason) {
+      lines.push(sanitizeTerminalText(reason));
+    }
+    if (state === "available") {
+      lines.push("Open the local Control UI to upgrade remote access at the same address.");
+    }
   }
   lines.push(...describePendingUnlinks(status.link?.pendingUnlinks ?? []));
   if (link?.binding) {

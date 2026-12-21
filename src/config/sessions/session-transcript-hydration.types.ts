@@ -91,6 +91,8 @@ export type SessionTranscriptHydrationChunk = {
   frames: Array<{ data: Uint8Array; endOfEvent: boolean; seq?: number }>;
 };
 
+export type SessionTranscriptHydrationObserver = (eventJson: string, seq: number) => void;
+
 export type SessionTranscriptCurrentTurnEntryRead = {
   kind: "current-turn-entry";
   version: SessionTranscriptContextVersion;
@@ -168,6 +170,7 @@ export type SessionTranscriptHydrationReaders = {
   readTranscript: (
     input: Omit<SessionTranscriptHydrationWorkerInput, "kind" | "database">,
     signal?: AbortSignal,
+    observeEventJson?: SessionTranscriptHydrationObserver,
   ) => Promise<PreparedSessionTranscriptHydration>;
   readCurrentTurnEntry: (
     input: Omit<SessionTranscriptCurrentTurnEntryWorkerInput, "kind" | "database">,

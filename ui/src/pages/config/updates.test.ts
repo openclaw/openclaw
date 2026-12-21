@@ -621,14 +621,71 @@ describe("renderUpdates", () => {
     expect(row("Automatic updates").textContent).toContain("never installs them automatically");
   });
 
-  it("names an immutable install without a Git comparison", () => {
+  it("fills in the installed owner in place when the Gateway connects", () => {
+    renderUpdates({
+      connected: false,
+      canUpdate: false,
+      update: { updateSchedule: null, updateAvailable: null },
+    });
+    const installed = row("Installed as");
+    expect(installed.textContent).toContain("n/a");
+    expect(now().textContent).toContain("Reconnecting to the Gateway");
+    const owner = {
+      schemaVersion: 1,
+      owner: "macos-app",
+      displayName: "OpenClaw.app",
+      updateHint: "Update OpenClaw.app to update this Gateway.",
+    } as const;
     renderUpdates({
       update: {
-        updateSchedule: { channel: "stable", autoEnabled: false, install: { kind: "immutable" } },
+        updateSchedule: { channel: "stable", autoEnabled: false, install: { kind: "host", owner } },
         updateAvailable: null,
       },
     });
-    expect(text("Installed as")).toContain("Immutable release");
+    expect(row("Installed as")).toBe(installed);
+    expect(installed.textContent).toContain(owner.displayName);
+    expect(now().dataset.tone).toBe("quiet");
+    expect(now().querySelector(".updates-event__title")?.textContent).toBe(
+      "Managed by OpenClaw.app",
+    );
+    expect(now().textContent).toContain(owner.updateHint);
+    expect(now().querySelector("button")).toBeNull();
+    expect(toggle("Automatic updates")).toBeNull();
+  });
+
+  it("explains host ownership without an owner record and keeps failures visible", () => {
+    const updateSchedule = {
+      channel: "stable",
+      autoEnabled: false,
+      install: { kind: "host" },
+    } as const;
+    renderUpdates({ update: { updateSchedule, updateAvailable: null } });
+    expect(text("Installed as")).toContain("Host-managed");
+    expect(now().textContent).toContain("Managed by your host");
+    expect(now().textContent).toContain(
+      "Update this Gateway through the app or host that runs it.",
+    );
+    renderUpdates({ update: { updateSchedule, updateStatusCheckBanner: checkFailure } });
+    expect(now().textContent).toBe(checkFailure.text);
+    expect(now().dataset.tone).toBe("warn");
+    renderUpdates({ update: { updateSchedule, updateRun: failedRun() } });
+    expect(now().dataset.tone).toBe("danger");
+    expect(button("Retry update")?.disabled).toBe(true);
+  });
+
+  it.each([
+    [undefined, "n/a"],
+    [{ kind: "unknown" }, "Unknown"],
+    [{ kind: "immutable" }, "Immutable release"],
+  ] as const)("keeps status unavailable for %j without an update", (install, label) => {
+    renderUpdates({
+      canUpdate: false,
+      update: {
+        updateSchedule: { channel: "stable", autoEnabled: false, install },
+        updateAvailable: null,
+      },
+    });
+    expect(text("Installed as")).toContain(label);
     expect(now().querySelector(".updates-event__title")?.textContent).toBe(
       "Update status unavailable",
     );

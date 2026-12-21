@@ -6,7 +6,8 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createNativeSessionBindingScope } from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import type { CodexRunAttemptParams } from "./attempt-params.js";
-import { applyCodexTranscriptTaint } from "./transcript-mirror-attestation.js";
+import { isMirroredAgentMessage } from "./transcript-mirror-attestation.js";
+import type { CodexCheckpointMirrorState } from "./transcript-mirror-write.js";
 import { codexTranscriptMirrorRuntime } from "./transcript-mirror.js";
 import { attachCodexMirrorIdentity } from "./upstream-prompt-provenance.js";
 
@@ -16,11 +17,14 @@ export type CodexTranscriptCheckpointEntry = {
 };
 
 export class CodexTranscriptCheckpoint {
+  readonly omittedMirrorIdentities = new Set<string>();
   private readonly pending: CodexTranscriptCheckpointEntry[] = [];
   private readonly commentaryItemIds = new Set<string>();
   private lastTimestamp = 0;
   private writing = Promise.resolve();
-  private tainted = false;
+  private readonly mirrorState: CodexCheckpointMirrorState = {
+    tainted: false,
+  };
   private state: "open" | "closed" | "abandoned" = "open";
 
   constructor(
@@ -75,20 +79,24 @@ export class CodexTranscriptCheckpoint {
       if (count === 0) {
         return;
       }
-      const taint = { tainted: this.tainted };
-      const messages = this.pending.slice(0, count).flatMap((entry) => {
-        const message = entry.read();
-        return message
-          ? [
+      try {
+        const messages: AgentMessage[] = [];
+        const positions: number[] = [];
+        for (const [index, entry] of this.pending.slice(0, count).entries()) {
+          const message = entry.read();
+          if (message && isMirroredAgentMessage(message)) {
+            messages.push(
               projectAgentHarnessTranscriptMessageForDisplay({
                 hidden: this.params.privateCompletion === true || this.params.trigger === "memory",
                 inputProvenance: this.params.inputProvenance,
-                message: applyCodexTranscriptTaint(message, taint),
+                message,
               }),
-            ]
-          : [];
-      });
-      try {
+            );
+            positions.push(index + 1);
+          }
+        }
+        let settledEntries = 0;
+        let settledMessages = 0;
         await codexTranscriptMirrorRuntime.mirror({
           assertWriteCurrent: createNativeSessionBindingScope(() => {
             if (this.state === "abandoned") {
@@ -103,9 +111,18 @@ export class CodexTranscriptCheckpoint {
           runId: this.params.runId,
           runMirrorIdentityPrefix: `${this.turnId}:`,
           config: this.params.config,
+          omittedMirrorIdentities: this.omittedMirrorIdentities,
+          checkpoint: {
+            state: this.mirrorState,
+            advance: (progress) => {
+              settledMessages += progress;
+              const next = positions[settledMessages - 1]!;
+              this.pending.splice(0, next - settledEntries);
+              settledEntries = next;
+            },
+          },
         });
-        this.pending.splice(0, count);
-        this.tainted = taint.tainted;
+        this.pending.splice(0, count - settledEntries);
       } catch (error) {
         embeddedAgentLog.warn("failed to checkpoint codex app-server transcript", {
           runId: this.params.runId,

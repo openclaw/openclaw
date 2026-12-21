@@ -1,12 +1,12 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { loadOrCreateProcessDeviceIdentityAsync } from "../infra/device-identity-async.js";
 import { runSessionMutation } from "../sessions/session-controller.lifecycle.js";
 import { abortSessionControllerInput } from "../sessions/session-controller.mailbox.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import {
   withOpenClawTestState,
@@ -728,17 +728,13 @@ describe("pending Stop admission", () => {
       if (!session.ok) {
         throw new Error("chat session preparation failed");
       }
-      const entered = createDeferredCore();
-      const release = createDeferredCore();
+      const enteredGate = createEnteredGate();
       const hold = runSessionMutation({
         scope: session.value.storePath,
         identities: [pendingKey, "original"],
-        run: async () => {
-          entered.resolve();
-          await release.promise;
-        },
+        run: enteredGate.wait,
       });
-      await entered.promise;
+      await enteredGate.entered;
       const preparedSession = await qualifyChatSendSession(session.value);
       const admission = admitChatSend({
         request: request.value,
@@ -754,7 +750,7 @@ describe("pending Stop admission", () => {
         expect(rpcSourceTesting.has(runId)).toBe(false);
         expect(await stop(runId)).toMatchObject({ aborted: true, runIds: [runId] });
       } finally {
-        release.resolve();
+        enteredGate.release();
         await hold;
         const settled = await admission;
         if (settled.ok) {

@@ -165,6 +165,7 @@ export function createPageState(
       context.gateway.snapshot.client,
     ),
     chatModelSelectionPolicy: undefined,
+    chatModelRecording: undefined,
     chatModelCatalogRetired: false,
     chatModelCatalogError: null,
     chatModelCatalogRefreshFailed: undefined,
@@ -276,6 +277,8 @@ export function createPageState(
     sessionWorkspaceState: undefined,
   }) as unknown as ChatPageHost;
 
+  state.onChatSendDispatched = (client, runId) =>
+    context.connectionBootstrap.prioritizeReconnect(client, { host: state, runId });
   state.cacheChatAvatarSource = (agentId, source) =>
     cacheChatAvatarSource(chatMessagesBySession, state, state, agentId, source);
   state.refreshCurrentChat = () =>

@@ -50,6 +50,7 @@ import {
   resolveSessionSubscriptionKey,
   resolveSessionSubscriptionKeys,
 } from "./session-subscription-keys.js";
+import { projectCommittedTranscriptMessage } from "./session-transcript-entry-message.js";
 import { projectSessionMessagePayload } from "./session-transcript-message.js";
 import {
   readSessionMessageByIdAsync,
@@ -463,7 +464,13 @@ async function handleTranscriptUpdateBroadcast(
   let publicationFailed = false;
   let messageSeq = asPositiveSafeInteger(update.messageSeq);
   let transcriptPosition: TranscriptDisplayPosition | undefined;
-  if (message !== undefined && update.messageId && completeTarget && targetSessionId) {
+  if (message !== undefined && update.anchor?.displaySeq !== undefined) {
+    const committed = projectCommittedTranscriptMessage(message, update.anchor);
+    message = committed.message;
+    messageSeq = committed.seq;
+    transcriptPosition = committed.transcriptPosition;
+  } else if (message !== undefined && update.messageId && completeTarget && targetSessionId) {
+    // SDK compatibility path: plugins that don't pass the append's anchor yet keep their stored position.
     try {
       const stored = await readSessionMessageByIdAsync(
         {
@@ -567,11 +574,16 @@ async function handleTranscriptUpdateBroadcast(
         agentId: eventAgentId,
         activeRunState,
       });
-      const omitMessage = (client: GatewayClient) =>
+      const bodiesOptional = (client: GatewayClient) =>
         hasGatewayClientCap(
           client.connect.caps,
           GATEWAY_CLIENT_CAPS.ROSTER_MESSAGE_BODIES_OPTIONAL,
-        ) &&
+        );
+      // Custom-role bodies (plugin and extension records) are read only by exact
+      // subscribers and body-requesting clients, so roster frames omit them for everyone else.
+      const customRole = asOptionalRecord(message)?.role === "custom";
+      const omitMessage = (client: GatewayClient) =>
+        (customRole || bodiesOptional(client)) &&
         !(client.includeSessionMessageBodies ?? client.connect.includeSessionMessageBodies) &&
         !broadcastKeys.some((key) =>
           params.sessionMessageSubscribers.get(key).has(client.connId ?? ""),
@@ -606,6 +618,17 @@ async function handleTranscriptUpdateBroadcast(
           : tool?.customType === NESTED_TOOL_ACTIVITY_CUSTOM_TYPE
             ? asOptionalRecord(tool.details)
             : undefined;
+      const skipReceipt =
+        !historyReset &&
+        activeRunState?.active === true &&
+        !sessionRow?.incognito &&
+        receipt !== undefined &&
+        receipt.isError !== true &&
+        !receipt.subagentCompletions &&
+        !receipt.subagentCollectionErrors &&
+        receipt.toolName !== "agents_wait" &&
+        receipt.toolName !== "sessions_spawn" &&
+        !parseCronRunScopeSuffix(sessionKey).runId;
       const broadcastOptions = {
         sessionEventSubscriptionKeys: broadcastKeys,
         prepareSessionProjection:
@@ -615,17 +638,10 @@ async function handleTranscriptUpdateBroadcast(
                 encodeMessage: true,
                 reuseEnvelope: true,
                 omitMessage,
-                skipRosterFrame:
-                  !historyReset &&
-                  activeRunState?.active === true &&
-                  !sessionRow?.incognito &&
-                  receipt !== undefined &&
-                  receipt.isError !== true &&
-                  !receipt.subagentCompletions &&
-                  !receipt.subagentCollectionErrors &&
-                  receipt.toolName !== "agents_wait" &&
-                  receipt.toolName !== "sessions_spawn" &&
-                  !parseCronRunScopeSuffix(sessionKey).runId,
+                // Only optional-body clients drop whole receipt frames; others keep the row update.
+                skipRosterFrame: skipReceipt
+                  ? (client: GatewayClient) => bodiesOptional(client) && omitMessage(client)
+                  : undefined,
               })
             : undefined,
       };
