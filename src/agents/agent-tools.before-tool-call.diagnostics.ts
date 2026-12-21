@@ -328,9 +328,28 @@ function resolveRelativeToolPath(candidate: string, ctx?: HookContext): string |
       : undefined;
 }
 
-function readToolPathCandidate(params: unknown, ctx?: HookContext): string | undefined {
-  return isPlainObject(params) && typeof params.path === "string"
-    ? resolveRelativeToolPath(normalizeFileToolPathParam(params.path), ctx)
+export function findSkillReadMatch(
+  readPath: string,
+  ctx?: HookContext,
+): SkillUsageMatch | undefined {
+  const candidate = resolveRelativeToolPath(normalizeFileToolPathParam(readPath), ctx);
+  if (!candidate) {
+    return undefined;
+  }
+  if (ctx?.skillsSnapshot?.resolvedSkills?.length) {
+    const skill = resolveSkillReadIndex(ctx.skillsSnapshot).get(candidate);
+    return skill ? resolvedSkillUsageMatch({ activation: "read", skill }) : undefined;
+  }
+  const match = ctx?.skillUsagePaths?.findLast(
+    (entry) => path.resolve(entry.readPath) === candidate,
+  );
+  return match
+    ? {
+        skillFile: match.skillFile,
+        skillName: match.skillName,
+        skillSource: match.skillSource,
+        activation: "read",
+      }
     : undefined;
 }
 
@@ -384,27 +403,10 @@ export function findSkillUsageMatch(params: {
         }
       : resolvedSkillUsageMatch({ activation: "read", skill });
   }
-  if (params.toolName !== "read") {
-    return undefined;
-  }
-  const candidate = readToolPathCandidate(params.toolParams, params.ctx);
-  if (!candidate) {
-    return undefined;
-  }
-  if (params.ctx?.skillsSnapshot?.resolvedSkills?.length) {
-    const skill = resolveSkillReadIndex(params.ctx.skillsSnapshot).get(candidate);
-    return skill ? resolvedSkillUsageMatch({ activation: "read", skill }) : undefined;
-  }
-  const match = params.ctx?.skillUsagePaths?.findLast(
-    (entry) => path.resolve(entry.readPath) === candidate,
-  );
-  return match
-    ? {
-        skillFile: match.skillFile,
-        skillName: match.skillName,
-        skillSource: match.skillSource,
-        activation: "read",
-      }
+  return params.toolName === "read" &&
+    isPlainObject(params.toolParams) &&
+    typeof params.toolParams.path === "string"
+    ? findSkillReadMatch(params.toolParams.path, params.ctx)
     : undefined;
 }
 
