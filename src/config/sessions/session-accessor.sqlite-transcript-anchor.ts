@@ -14,15 +14,16 @@ import { canFilterTranscriptEventId } from "./session-accessor.sqlite-history-na
 import { resolveVisibleHistoryMessageSequenceAt } from "./session-accessor.sqlite-history-projection.js";
 import {
   readCurrentProjectionSnapshot,
+  readTranscriptIdentityByEventId,
   selectActiveTranscriptIdentityRows,
   type CurrentTranscriptProjection,
 } from "./session-accessor.sqlite-projection-read.js";
-import { readTranscriptIdentityByEventId } from "./session-accessor.sqlite-read.js";
 import type {
   ResolvedTranscriptReadScope,
   ResolvedTranscriptScope,
 } from "./session-accessor.sqlite-scope-helpers.js";
 import { parseSessionEntryJson } from "./session-accessor.sqlite-status.js";
+import { readTranscriptIdentityByEventId } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
 import { canonicalSessionValidationQuery } from "./session-canonical-key.js";
 import { validateCanonicalSessionRowEntry } from "./session-canonical-row.js";
