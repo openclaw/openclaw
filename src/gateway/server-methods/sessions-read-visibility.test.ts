@@ -18,6 +18,7 @@ import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { observeSessionRowBackfill } from "../session-row-backfill.test-support.js";
 import { rolePolicyConfig } from "../session-sharing.test-utils.js";
 import {
@@ -304,18 +305,11 @@ test.each([
 
 test("a hidden-foreign role cannot discover sessions through search, batch previews, or exact resolve", async () => {
   const cfg: OpenClawConfig = {
-    gateway: {
-      roles: {
-        default: "guest",
-        definitions: {
-          guest: {
-            sessions: { others: "none" },
-            agents: "*",
-            scopes: ["operator.read", "operator.write"],
-          },
-        },
-      },
-    },
+    gateway: gatewayWithRole("guest", {
+      sessions: { others: "none" },
+      agents: "*",
+      scopes: ["operator.read", "operator.write"],
+    }),
   };
   setRuntimeConfigSnapshot(cfg);
   const ownerId = ensureProfileForEmail("role-viewer@example.com").id;
@@ -386,14 +380,11 @@ test.each(["research", "ops"] as const)(
     const cfg: OpenClawConfig = {
       session: { scope: "global" },
       agents: { ownership: "explicit", entries: { ops: {}, research: {} } },
-      gateway: {
-        roles: {
-          default: "reader",
-          definitions: {
-            reader: { agents: "*", scopes: ["operator.read"], sessions: { others: "none" } },
-          },
-        },
-      },
+      gateway: gatewayWithRole("reader", {
+        agents: "*",
+        scopes: ["operator.read"],
+        sessions: { others: "none" },
+      }),
     };
     setRuntimeConfigSnapshot(cfg);
     const profiles = {
@@ -476,18 +467,11 @@ test("sessions.describe preserves caller roles and sessions.get hides foreign dr
     ).toBe("inserted");
   }
   const roleConfig = (others: "none" | "view" | "suggest" | "write"): OpenClawConfig => ({
-    gateway: {
-      roles: {
-        default: "limited",
-        definitions: {
-          limited: {
-            sessions: { others },
-            agents: "*",
-            scopes: ["operator.read", "operator.write"],
-          },
-        },
-      },
-    },
+    gateway: gatewayWithRole("limited", {
+      sessions: { others },
+      agents: "*",
+      scopes: ["operator.read", "operator.write"],
+    }),
   });
   const admin = identifiedClient(profileId("draft-admin"));
   admin.connect!.scopes = ["operator.admin"];

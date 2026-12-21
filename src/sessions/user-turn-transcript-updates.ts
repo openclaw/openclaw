@@ -15,6 +15,7 @@ import type {
   NativeSteerInputIdentity,
   PreparedModelPromptProjection,
   UserTurnTranscriptAdmissionReceipt,
+  UserTurnTranscriptRecorder,
 } from "./user-turn-transcript.types.js";
 
 export async function confirmPersistedSteerTargetRunId(
@@ -62,6 +63,54 @@ export async function confirmPersistedSteerTargetRunId(
     messageSeq: admission.activeMessagePosition + 1,
   });
   return { admission, message: rewritten.message };
+}
+
+export async function excludeUnsentRecording(
+  recorder: UserTurnTranscriptRecorder,
+  revision: string,
+  assertCurrent: () => void,
+) {
+  const pending = recorder.getPendingInputMessage?.();
+  if (
+    pending?.["__openclaw"]?.chatSendRuntime?.recordingRevision === revision &&
+    !recorder.hasPersisted()
+  ) {
+    assertCurrent();
+    await recorder.persistBlocked({ ...pending, excludeFromContext: true });
+  }
+}
+
+export async function confirmPersistedRecording(
+  admission: UserTurnTranscriptAdmissionReceipt,
+  revision: string,
+  assertCurrent?: () => void,
+) {
+  const rewritten = await rewritePreparedTranscriptMessageAtAnchor(
+    admission,
+    (message) => {
+      if (
+        !isUserMessage(message) ||
+        !message.excludeFromContext ||
+        message["__openclaw"]?.chatSendRuntime?.recordingRevision !== revision
+      ) {
+        return undefined;
+      }
+      const next = { ...message };
+      delete next.excludeFromContext;
+      return next;
+    },
+    { active: "sequence", assertCurrent },
+  );
+  if (!rewritten) {
+    return undefined;
+  }
+  const next = { ...admission, generation: rewritten.generation };
+  await publishTranscriptUpdate(next, {
+    message: rewritten.message,
+    messageId: next.entryId,
+    messageSeq: next.activeMessagePosition + 1,
+  });
+  return { admission: next, message: rewritten.message };
 }
 
 type AudioApiKeyFailure = { reference: string; provider: string };

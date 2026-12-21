@@ -424,6 +424,25 @@ export function selectMessageMetadata(query: ReturnType<typeof selectMessageRows
     .$narrowType<{ message_position: number }>();
 }
 
+export function selectMessageMetadataWithBoundedPayload(
+  query: ReturnType<typeof selectMessageRows>,
+  maxBytes: number | RawBuilder<number>,
+) {
+  return selectMessageMetadata(query).select((eb) => {
+    const fits = eb(eb(transcriptEventHeaderReadBytesSql("event"), "+", 1), "<=", maxBytes);
+    return [
+      eb.case().when(fits).then(eb.ref("event.event_json")).end().as("event_json"),
+      eb.case().when(fits).then(eb.ref("event.event_zstd")).end().as("event_zstd"),
+      eb
+        .case()
+        .when("event.event_json", "is", null)
+        .then(eb.ref("event.event_utf8_bytes"))
+        .end()
+        .as("event_utf8_bytes"),
+    ];
+  });
+}
+
 const messageRangeReaders = createSqliteQueryCache((db: EngineConnection) => {
   const database = { db };
   const rangeRows = (
@@ -465,6 +484,15 @@ const messageRangeReaders = createSqliteQueryCache((db: EngineConnection) => {
       MessageRangeParameters,
       Parameters<typeof parseActiveTranscriptMessageRow>[0]
     >(database.db, (parameter) => selectMessagePayload(rangeRows(parameter))),
+    boundedMetadata: prepareSqliteQueryIterator<
+      MessageRangeParameters & { maxBytes: number },
+      InferResult<ReturnType<typeof selectMessageMetadataWithBoundedPayload>>[number]
+    >(database.db, (parameter) =>
+      selectMessageMetadataWithBoundedPayload(
+        rangeRows(parameter),
+        parameter((params) => params.maxBytes),
+      ),
+    ),
     metadata: metadata("asc"),
     metadataDescending: metadata("desc"),
   };

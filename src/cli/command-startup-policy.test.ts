@@ -77,3 +77,8 @@ it.each([
 ] as const)("reserves stdout only for protocol command %s: %s", (command, suppressed) => {
   expect(resolvePolicy(command).suppressDoctorStdout).toBe(suppressed);
 });
+
+it("keeps the bare sessions listing on stdout while --json still reserves it", () => {
+  expect(resolvePolicy("sessions").suppressDoctorStdout).toBe(false);
+  expect(resolvePolicy("sessions", { jsonOutputMode: true }).suppressDoctorStdout).toBe(true);
+});

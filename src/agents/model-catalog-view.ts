@@ -203,6 +203,22 @@ export function listModelCatalogObservedRoutes(
   return variants.map(({ api, baseUrl }) => ({ api, baseUrl }));
 }
 
+export function retainedSessionModelKeys(
+  params: { retainedModel?: ModelRef; selectedModel?: ModelRef },
+  keyOf: ReturnType<typeof createModelCatalogIdentityKeyResolver>,
+) {
+  if (!params.retainedModel) {
+    return undefined;
+  }
+  const keys = new Set<string>();
+  for (const ref of [params.retainedModel, params.selectedModel]) {
+    if (ref) {
+      keys.add(keyOf({ provider: ref.provider, id: ref.model }));
+    }
+  }
+  return keys;
+}
+
 export function prepareModelCatalogView(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -218,6 +234,7 @@ export function prepareModelCatalogView(params: {
   profileProvider?: string;
   view?: ModelCatalogBrowseView;
   retainedModel?: ModelRef;
+  selectedModel?: ModelRef;
   resolveOpenAIProviderRoutes?: ReturnType<typeof createProviderModelRoutesResolver>;
 }) {
   let preparedOpenAIProviderRoutes = params.resolveOpenAIProviderRoutes;
@@ -228,44 +245,39 @@ export function prepareModelCatalogView(params: {
     (params.view === "configured" || params.view === "default" || params.view === "all") &&
     params.snapshot.staticEntries?.length
   ) {
-    const policy = createModelVisibilityPolicy({
-      cfg: params.cfg,
-      catalog,
-      defaultProvider: DEFAULT_PROVIDER,
-      defaultModel,
-      agentId: params.agentId,
-      ...RUNTIME_MODEL_VISIBILITY_NORMALIZATION,
-      manifestPlugins: params.metadataSnapshot,
-    });
+    const createPolicy = () =>
+      createModelVisibilityPolicy({
+        cfg: params.cfg,
+        catalog: params.snapshot.entries,
+        defaultProvider: DEFAULT_PROVIDER,
+        defaultModel,
+        agentId: params.agentId,
+        ...RUNTIME_MODEL_VISIBILITY_NORMALIZATION,
+        manifestPlugins: params.metadataSnapshot,
+      });
+    let policy: ReturnType<typeof createPolicy> | undefined;
     const keyOf = createModelCatalogIdentityKeyResolver();
     const seen = new Set(catalog.map(keyOf));
-    const retainedKey = params.retainedModel
-      ? keyOf({
-          provider: params.retainedModel.provider,
-          id: params.retainedModel.model,
-        })
-      : undefined;
+    const retained = retainedSessionModelKeys(params, keyOf);
     let discovered: Set<string> | undefined;
-    if (
-      (params.view === "default" || params.view === "all") &&
-      params.snapshot.acceptedDiscoveryOrigins
-    ) {
+    if (params.view !== "configured" && params.snapshot.acceptedDiscoveryOrigins) {
       for (const { provider } of params.snapshot.acceptedDiscoveryOrigins) {
         (discovered ??= new Set<string>()).add(normalizeProviderId(provider));
       }
     }
     for (const entry of params.snapshot.staticEntries) {
       const key = keyOf(entry);
-      const explicit = policy.configuredKeys.has(key) || key === retainedKey;
-      const undiscovered = !discovered?.has(normalizeProviderId(entry.provider));
-      const include =
-        params.view === "all"
-          ? explicit || undiscovered
-          : params.view === "configured"
-            ? explicit
-            : explicit ||
-              (undiscovered && policy.allows({ provider: entry.provider, model: entry.id }));
-      if (!seen.has(key) && include) {
+      if (seen.has(key)) {
+        continue;
+      }
+      const fallback =
+        params.view !== "configured" && !discovered?.has(normalizeProviderId(entry.provider));
+      if (
+        (fallback && params.view === "all") ||
+        retained?.has(key) ||
+        (policy ??= createPolicy()).configuredKeys.has(key) ||
+        (fallback && policy.allows({ provider: entry.provider, model: entry.id }))
+      ) {
         seen.add(key);
         catalog.push(entry);
       }

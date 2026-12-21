@@ -45,6 +45,7 @@ import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { captureGatewayAuthPolicy } from "./auth-policy.js";
 import { decideChannelOwnerPrincipal, readCommandSenderAdmission } from "./operator-admission.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import {
   captureChannelOperatorRunAuthority,
   prepareGatewayOperatorRunAuthority,
@@ -128,23 +129,16 @@ describe("restored process exit after a restart", () => {
   it("keeps the original read-scoped invitation for adopted and queued child completions", () =>
     withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
       const config: OpenClawConfig = {
-        gateway: {
-          roles: {
-            default: "invited",
-            definitions: {
-              invited: {
-                agents: ["main"],
-                sandbox: "required",
-                scopes: ["operator.sessions.read"],
-                sessions: {
-                  others: "invited",
-                  maxInvitedAccess: "send",
-                  invitedTools: ["read", "exec"],
-                },
-              },
-            },
+        gateway: gatewayWithRole("invited", {
+          agents: ["main"],
+          sandbox: "required",
+          scopes: ["operator.sessions.read"],
+          sessions: {
+            others: "invited",
+            maxInvitedAccess: "send",
+            invitedTools: ["read", "exec"],
           },
-        },
+        }),
       };
       setRuntimeConfigSnapshot(config);
       const requester = ensureProfileForEmail("invited-exec@example.test");
@@ -298,19 +292,12 @@ describe("restored process exit after a restart", () => {
   it("admits recovered exec work only in a target allowed by the requester's sandbox policy", () =>
     withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
       const config: OpenClawConfig = {
-        gateway: {
-          roles: {
-            default: "writer",
-            definitions: {
-              writer: {
-                scopes: ["operator.write"],
-                agents: "*",
-                sessions: { others: "none" },
-                sandbox: "required",
-              },
-            },
-          },
-        },
+        gateway: gatewayWithRole("writer", {
+          scopes: ["operator.write"],
+          agents: "*",
+          sessions: { others: "none" },
+          sandbox: "required",
+        }),
       };
       setRuntimeConfigSnapshot(config);
       const requester = ensureProfileForEmail("sandbox-exec@example.test");
