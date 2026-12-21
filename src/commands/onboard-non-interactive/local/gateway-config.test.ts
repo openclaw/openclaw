@@ -138,6 +138,7 @@ describe("applyNonInteractiveGatewayConfig auth resolution", () => {
     const result = await applyGatewayConfig({
       auth: { mode: "token", token: "existing-token" },
       opts: { tailscale: "funnel", gatewayAuth: "token", gatewayToken: "flag-token" },
+      env: { OPENCLAW_GATEWAY_PASSWORD: "gateway-password-from-env" },
     });
 
     expect(result).toBeNull();
