@@ -230,14 +230,12 @@ type VisibleBoundaryCount = {
 const MAX_VISIBLE_BOUNDARY_COUNTS = 512;
 const visibleBoundaryCounts = createSqliteQueryCache(() => new Map<string, VisibleBoundaryCount>());
 
-const activeEdgeReaders = createSqliteQueryCache(() => ({
-  read: undefined as
-    | ((params: {
-        sessionId: string;
-        position: number;
-      }) => { first_position: number | null; head_event_id: string | null } | undefined)
-    | undefined,
-}));
+type ActiveEdgeReader = (params: {
+  sessionId: string;
+  position: number;
+}) => { first_position: number | null; head_event_id: string | null } | undefined;
+
+const activeEdgeReaders = createSqliteQueryCache((): { read?: ActiveEdgeReader } => ({}));
 
 function readActiveEdges(
   database: CurrentTranscriptProjection["database"],
@@ -288,11 +286,12 @@ function readActiveEdges(
   };
 }
 
-const activePositionReaders = createSqliteQueryCache(() => ({
-  read: undefined as
-    | ((params: { sessionId: string; rawSeq: number }) => { active_position: number } | undefined)
-    | undefined,
-}));
+type ActivePositionReader = (params: {
+  sessionId: string;
+  rawSeq: number;
+}) => { active_position: number } | undefined;
+
+const activePositionReaders = createSqliteQueryCache((): { read?: ActivePositionReader } => ({}));
 
 function readActivePositionOfEvent(
   database: CurrentTranscriptProjection["database"],

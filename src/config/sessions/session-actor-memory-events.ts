@@ -9,6 +9,7 @@ import { pruneSessionActorMemoryReactions } from "./session-actor-memory-reactio
 import type { SessionActorMemoryState } from "./session-actor-memory-state.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import { normalizeSessionContextEntryBoundaries } from "./session-entry-navigation.js";
+import { isVisibleHistoryNonMessageEvent } from "./session-history-visibility.js";
 import type { SessionMetadataOperations } from "./session-manager-write-contract.js";
 import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
 import { rewriteSessionPriorWorkspaceBoundary } from "./session-prior-workspace-boundary.js";
@@ -51,14 +52,20 @@ export function createSessionActorMemoryEvents(options: {
     const navigation = tree();
     const active = selectSessionTranscriptTreePathNodes(navigation, navigation.leafId);
     let messagePosition = 0;
+    let onlyMessagesVisible = true;
     const generation = state.hot.transcript.version.generation;
     state.hot.transcript.anchorsState = "resident";
     state.hot.transcript.anchors = active.flatMap((node) => {
-      if (
-        !hasTranscriptMessage(node.entry) ||
-        !shouldProjectActiveEvent(node.entry) ||
-        !generation
-      ) {
+      if (!shouldProjectActiveEvent(node.entry)) {
+        return [];
+      }
+      if (!hasTranscriptMessage(node.entry)) {
+        if (isRecord(node.entry) && isVisibleHistoryNonMessageEvent(node.entry)) {
+          onlyMessagesVisible = false;
+        }
+        return [];
+      }
+      if (!generation) {
         return [];
       }
       const record = state.events[node.index]!;
@@ -93,8 +100,8 @@ export function createSessionActorMemoryEvents(options: {
             isRecord(node.entry) && typeof node.entry.parentId === "string"
               ? node.entry.parentId
               : null,
-          activeMessagePosition: messagePosition,
-          displaySeq: ++messagePosition,
+          activeMessagePosition: messagePosition++,
+          ...(onlyMessagesVisible ? { displaySeq: messagePosition } : {}),
           ...(idempotencyKey ? { idempotencyKey } : {}),
           ...(Number.isFinite(recordTimestampMs) ? { recordTimestampMs } : {}),
           ...(activityAfterRawSeq !== undefined ? { activityAfterRawSeq } : {}),
