@@ -384,6 +384,7 @@ export function createSqliteReadOnlyWorkerPool(
               !getSqliteRuntimeCapabilities().explicitSqliteCloseReleasesNativeResources)
           ) {
             await closeSlot(selected);
+            options.signal?.throwIfAborted();
           }
           return value;
         } catch (error) {
