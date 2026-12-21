@@ -388,10 +388,11 @@ export function applyJobPatch(
   } else if (
     ((previousScheduleKind === "at" || previousScheduleKind === "on-exit") &&
       (patch.schedule?.kind === "every" || patch.schedule?.kind === "cron")) ||
-    isWatchSchedule(job) !== isWatchSchedule({
-      schedule: patch.schedule ?? job.schedule,
-      trigger: "trigger" in patch ? patch.trigger ?? undefined : job.trigger,
-    })
+    isWatchSchedule(job) !==
+      isWatchSchedule({
+        schedule: patch.schedule ?? job.schedule,
+        trigger: "trigger" in patch ? (patch.trigger ?? undefined) : job.trigger,
+      })
   ) {
     delete job.deleteAfterRun;
   }

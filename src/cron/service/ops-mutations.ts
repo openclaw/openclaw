@@ -581,28 +581,36 @@ async function updateLoadedJob(params: {
         patch.payload !== undefined && Object.hasOwn(patch.payload, "toolsAllow"),
     });
   }
-  return await commitWatchChange(state, nextJob, previousJob, mutation.patch, source, opts, async () => {
-    source.assertCurrent();
-    const committedJob = await persistUpdatedJob({
-      state,
-      previousJob,
-      nextJob,
-      editorProfileId: opts?.editorProfileId,
-      source,
-      commitGuard: opts?.commitGuard,
-      streamAuthority: opts,
-      agentId:
-        patch.agentId !== undefined
-          ? resolveCronJobEffectiveAgentId(nextJob, resolveCurrentDefaultAgentId(state))
-          : undefined,
-      preconditionJob: precondition ? job : undefined,
-      mutationMethod: "cron.update",
-      jobMutation: mutation,
-      jobMutationSnapshot: mutationSnapshot,
-    });
-    const warning = await state.deps.deferredNoticeWarning?.(previousJob, committedJob);
-    return warning ? { ...committedJob, warning } : committedJob;
-  });
+  return await commitWatchChange(
+    state,
+    nextJob,
+    previousJob,
+    mutation.patch,
+    source,
+    opts,
+    async () => {
+      source.assertCurrent();
+      const committedJob = await persistUpdatedJob({
+        state,
+        previousJob,
+        nextJob,
+        editorProfileId: opts?.editorProfileId,
+        source,
+        commitGuard: opts?.commitGuard,
+        streamAuthority: opts,
+        agentId:
+          patch.agentId !== undefined
+            ? resolveCronJobEffectiveAgentId(nextJob, resolveCurrentDefaultAgentId(state))
+            : undefined,
+        preconditionJob: precondition ? job : undefined,
+        mutationMethod: "cron.update",
+        jobMutation: mutation,
+        jobMutationSnapshot: mutationSnapshot,
+      });
+      const warning = await state.deps.deferredNoticeWarning?.(previousJob, committedJob);
+      return warning ? { ...committedJob, warning } : committedJob;
+    },
+  );
 }
 
 export async function update(

@@ -304,7 +304,7 @@ export async function executeJobCore(
     let triggerEval: CronTriggerEvalOutcome | undefined;
     if (job.trigger) {
       const unmatched = job.sourceConversation?.watchSchedulerId
-        ? { status: "not-requested", failureNotification: { status: "not-requested" } } as const
+        ? ({ status: "not-requested", failureNotification: { status: "not-requested" } } as const)
         : undefined;
       const evaluator = state.deps.evaluateCronTrigger;
       if (!evaluator) {

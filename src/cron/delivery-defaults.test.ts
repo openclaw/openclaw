@@ -49,8 +49,12 @@ describe("cron default delivery destination", () => {
     });
     const current = { channel: "telegram", to: "123", threadId: "9" };
     await expect(
-      resolveCronCreationDelivery({cfg: {cron: globalOnly},currentDeliveryContext: current,job}),
-    ).resolves.toEqual({mode:"announce", ...current});
+      resolveCronCreationDelivery({
+        cfg: { cron: globalOnly },
+        currentDeliveryContext: current,
+        job,
+      }),
+    ).resolves.toEqual({ mode: "announce", ...current });
     const source = { sessionKey: "agent:main:build", sessionId: "build" };
     const legacy = { ...job, sourceConversation: source };
     const watch = { ...job, sourceConversation: { ...source, watchSchedulerId: "host" } };

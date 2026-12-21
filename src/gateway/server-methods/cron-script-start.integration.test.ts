@@ -224,17 +224,23 @@ it.each(["control-ui", "cli", "historical", "historical-channel"] as const)(
               sessionKey,
               sessionTarget: "current",
               deleteAfterRun: true,
-              payload: { kind: "agentTurn", message: "Report the change", toolsAllow: ["ls", "read", "exec"] },
+              payload: {
+                kind: "agentTurn",
+                message: "Report the change",
+                toolsAllow: ["ls", "read", "exec"],
+              },
               trigger: {
                 script: "const r = await ls({}); return { fire: false, state: r.content };",
               },
             };
-            for (const script of [
+            for (const rejectedScript of [
               "return {fire:false}",
               "try { await read({}); } catch {} return {fire:false};",
               "const r = await exec({command:'test -f report'}); return {fire: !r.exitCode === 0};",
             ]) {
-              await expect(add({ ...proposed, trigger: { script } })).rejects.toMatchObject({
+              await expect(
+                add({ ...proposed, trigger: { script: rejectedScript } }),
+              ).rejects.toMatchObject({
                 details: { mutationAccepted: false },
               });
             }
