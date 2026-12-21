@@ -57,11 +57,19 @@ function setup() {
   );
   const openKeyedStoreV2 = vi.fn(() => ({ observe, compareAndApply }));
   const hooks: PluginHookRegistration[] = [];
+  const getSessionEntryAsync = vi.fn(async () => ({
+    sessionId: "s1",
+    lifecycleRevision: "revision-1",
+  }));
   const pluginConfig = { capture: true, recall: true };
   plugin.register(
     createTestPluginApi({
       pluginConfig,
-      runtime: { llm: { complete }, state: { openKeyedStoreV2 } } as never,
+      runtime: {
+        agent: { session: { getSessionEntryAsync } },
+        llm: { complete },
+        state: { openKeyedStoreV2 },
+      } as never,
       on(hookName, handler) {
         hooks.push({ pluginId: manifest.id, source: "test", hookName, handler });
       },
@@ -78,7 +86,16 @@ function setup() {
         { ...base, ...ctx },
       )
     )?.prependContext;
-  return { complete, ask, pluginConfig, openKeyedStoreV2, observe, compareAndApply, data };
+  return {
+    getSessionEntryAsync,
+    complete,
+    ask,
+    pluginConfig,
+    openKeyedStoreV2,
+    observe,
+    compareAndApply,
+    data,
+  };
 }
 it("ships disabled and requests conversation access without claiming the memory slot", () => {
   expect(manifest.enabledByDefault).toBe(false);
@@ -389,6 +406,39 @@ it("prevents efficient routing before permission or in incognito and falls back 
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+it("isolates same-ID resets for local and conversation scopes", async () => {
+  for (const memoryAudience of [
+    undefined,
+    {
+      kind: "conversation" as const,
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      sessionId: "s1",
+    },
+  ]) {
+    const { ask, getSessionEntryAsync, data } = setup();
+    await ask(fact, { memoryAudience });
+    expect(await ask(query, { memoryAudience })).toContain("PostgreSQL");
+    getSessionEntryAsync.mockResolvedValue({ sessionId: "s1", lifecycleRevision: "next" });
+    expect(await ask(query, { memoryAudience })).toBeUndefined();
+    await ask("Our Atlas database is Redis.", { memoryAudience });
+    expect(await ask(query, { memoryAudience })).toContain("Redis");
+    expect(data.size).toBe(2);
+  }
+});
+
+it("fails closed without a current revision and leaves owner-private recall independent", async () => {
+  const { ask, getSessionEntryAsync, openKeyedStoreV2 } = setup();
+  getSessionEntryAsync.mockResolvedValueOnce({ sessionId: "s1", lifecycleRevision: "" });
+  await ask(fact, { memoryAudience: undefined });
+  getSessionEntryAsync.mockRejectedValueOnce(new Error("session unavailable"));
+  await ask(fact, { memoryAudience: undefined });
+  expect(openKeyedStoreV2).not.toHaveBeenCalled();
+  await ask(fact);
+  expect(await ask(query, { sessionId: "other" })).toContain("PostgreSQL");
+  expect(getSessionEntryAsync).toHaveBeenCalledTimes(2);
 });
 it("limits precision rollback context to the last transition across sessions", async () => {
   const { ask, pluginConfig, complete, compareAndApply } = setup();

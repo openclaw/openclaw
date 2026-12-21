@@ -192,6 +192,19 @@ export default definePluginEntry({
           if (!capture && !recall) {
             return;
           }
+          if (audience?.kind !== "owner-private") {
+            // OpenClaw can reset a conversation while retaining the same session ID.
+            const entry = await api.runtime.agent.session.getSessionEntryAsync({
+              agentId: agent,
+              sessionKey: ctx.sessionKey,
+              readConsistency: "latest",
+            });
+            assertCurrent();
+            if (!entry?.lifecycleRevision || entry.sessionId !== ctx.sessionId) {
+              return;
+            }
+            scope = digest([scope, entry.lifecycleRevision]);
+          }
           const store = api.runtime.state.openKeyedStoreV2<Ledger>(
             {
               namespace: "ordered-decisions",
