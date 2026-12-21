@@ -367,10 +367,13 @@ export async function runAgentHarnessAttempt(
           }
           if (!selection.builtIn) {
             await scheduledNoticePrompt(internalParams.runId)?.();
-            const work = internalParams.completionCheck?.memoryScribe;
-            if (work?.sources) {
-              const { runHarnessMemoryImport } = await import("./knowledge-memory-import.js");
-              return runHarnessMemoryImport(attempt, work, operatorAuthority);
+            if (internalParams.completionCheck?.memoryScribe?.sources) {
+              return createOpenClawAgentHarness().runAttempt({
+                ...internalParams,
+                ...attempt,
+                thinkLevel: attempt.thinkLevel ?? "off",
+                agentHarnessRuntimeOverride: attempt.agentHarnessRuntimeOverride ?? harness.id,
+              });
             }
           }
           if (isAgentHarnessV3(harness)) {

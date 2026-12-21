@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { normalizeToolParameterSchema } from "@openclaw/ai/internal/tool-schema";
-import { expectDefined } from "@openclaw/normalization-core";
+import { expectDefined, isRecord } from "@openclaw/normalization-core";
 import { Check } from "typebox/value";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { loadCodexDynamicToolBuildTestFixture } from "../extensions/codex/test-api.js";
@@ -15,6 +15,7 @@ import {
 import { buildBlockedToolResult } from "../src/agents/agent-tools.before-tool-call.js";
 import { createOpenClawReadTool } from "../src/agents/agent-tools.read.js";
 import { resolveTurnToolSurface } from "../src/agents/agent-tools.turn-authority.js";
+import type { AnyAgentTool } from "../src/agents/agent-tools.types.js";
 import { testing as cliBackends } from "../src/agents/cli-backends.test-support.js";
 import {
   buildDefaultTestCliBackend,
@@ -49,7 +50,6 @@ import { resolveSandboxToolPolicyForAgent } from "../src/agents/sandbox/tool-pol
 import { createReadTool } from "../src/agents/sessions/tools/read.js";
 import { createSubagentRunRecord } from "../src/agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../src/agents/subagents/registry/subagent-registry-memory.js";
-import { readToolExecutionRefusal } from "../src/agents/tool-effect-receipt.js";
 import { applyToolPolicyPipeline } from "../src/agents/tool-policy-pipeline.js";
 import { replaceWithEffectiveToolAllowlist } from "../src/agents/tool-policy.js";
 import { ToolSearchRuntime } from "../src/agents/tool-search-runtime.js";
@@ -148,24 +148,33 @@ async function openImport(text: string) {
   const key = JSON.stringify([f.f.manifest.vaultId, "main", "private", file.path]);
   function selectSavedMemories(read: () => unknown) {
     const selected = ["memory-md", "lancedb"] as const;
+    const saved = new MemoryScribeWork(selected);
     Object.assign(f.context.toolBindings, {
       knowledge_scribe: { kind: "memory", sources: selected },
-      knowledge_memory_import_progress: new MemoryScribeWork(selected).observe,
+      knowledge_memory_import_progress: saved.observe,
       knowledge_memory_import_expects_lancedb: true,
       knowledge_memory_import_lancedb: { read },
     });
+    return saved;
   }
   return { f, workspace, work, file, checkpoints, key, selectSavedMemories };
 }
 
-it("keeps the hook refusal when the initial memory check is blocked", async () => {
-  const { f, workspace, work } = await openImport("Pending note.");
+it.each(["check", "import_lancedb"])("keeps the hook refusal for %s", async (operation) => {
+  const { f, workspace, selectSavedMemories } = await openImport("");
+  await unlink(path.join(workspace, "MEMORY.md"));
+  const work = selectSavedMemories(() => ({ entries: [] }));
   const reason = "Choose a private workspace before importing notes.";
   const check = expectDefined(
     f.registeredTools().find((tool) => tool.name === progress),
     "import tool",
   );
-  vi.spyOn(check, "execute").mockResolvedValueOnce(buildBlockedToolResult({ reason }));
+  const execute = check.execute.bind(check);
+  vi.spyOn(check, "execute").mockImplementation(async (...args) =>
+    isRecord(args[1]) && args[1].operation === operation
+      ? buildBlockedToolResult({ reason })
+      : execute(...args),
+  );
   const result = await work.runSelected({
     tools: [createReadTool(workspace), check],
     provider: "test",
@@ -173,16 +182,35 @@ it("keeps the hook refusal when the initial memory check is blocked", async () =
     timeoutMs: 10000,
   });
   expect(result.text).toBe(`Scribe status: failed — ${reason}`);
-  expect(readToolExecutionRefusal(result)).toEqual({ kind: "blocked", reason });
+});
+
+it.each(["", "  \n"])("checks off a blank note without asking the model (%j)", async (text) => {
+  const { f, workspace, work, checkpoints, key, file } = await openImport(text);
+  const read = wrapReadSourceCapture(createReadTool(workspace), workspace, (readPage) =>
+    work.observe({ completed: [], readPage }),
+  );
+  const isolated = await import("../src/agents/isolated-completion.js");
+  const complete = vi
+    .spyOn(isolated, "runIsolatedCompletion")
+    .mockRejectedValue(new Error("Unexpected model call"));
+  onTestFinished(() => complete.mockRestore());
+  await work.runSelected({
+    tools: [read, ...f.registeredTools()],
+    provider: "test",
+    model: "scribe",
+    timeoutMs: 10000,
+  });
+  expect(complete).not.toHaveBeenCalled();
+  expect(await checkpoints.lookup(key)).toBe(file.sha256);
 });
 
 it("continues the selected import after a failed read and model reply, then retries only unfinished notes", async () => {
   const { f, workspace, selectSavedMemories } = await openImport("Root note.");
   await mkdir(path.join(workspace, "memory"), { recursive: true });
   const notes = [
-    "Lab F7 closes on Mondays and visitors must be escorted.",
+    "The lab closes on Mondays. Visitors must be escorted.",
     "The label is Rowan.",
-    "# Labels\nOld label: Birch-4.\nThe label is Birch-42.\nAlice lives in Spain. Project Q7 is paused.",
+    "2026-03-03: Alice joined the platform team.\nBob moved to Zurich.",
   ];
   for (const [index, text] of notes.entries()) {
     await writeFile(path.join(workspace, "memory", `2026-03-0${index + 1}.md`), text);
@@ -195,23 +223,30 @@ it("continues the selected import after a failed read and model reply, then retr
       const { note, guidance } = JSON.parse(prompt);
       expect(guidance).toBe("Keep exact labels.");
       seen.push(note);
-      const label = "The label is Birch-42.";
       const items =
         note === notes[0]
           ? [
-              { kind: "event", text: "F8 opens on Mondays.", excerpt: note },
-              { kind: "fact", text: "The lab closes on Mondays.", excerpt: note },
-              { kind: "decision", text: "Visitors must be escorted.", excerpt: note },
-            ]
-          : [
-              { kind: "fact", text: "The label is Birch-4", excerpt: label },
-              { kind: "decision", text: "Use Birch-43.", excerpt: label },
-              { kind: "event", text: "A label was assigned.", excerpt: label },
-              { kind: "event", text: "Use Birch-44.", excerpt: "Use Birch-44." },
               {
                 kind: "fact",
-                text: "Alice resides in Spain.",
-                excerpt: "Alice lives in Spain. Project Q7 is paused.",
+                text: "The lab opens on Mondays.",
+                excerpt: "The lab closes on Mondays.",
+              },
+              { kind: "decision", excerpt: "Visitors must be escorted." },
+            ]
+          : [
+              {
+                kind: "event",
+                text: "Alice joined the platform team.",
+                occurred_at: "2026-03-03",
+                excerpt: "2026-03-03: Alice joined the platform team.",
+                due_at: "2026-03-03",
+                expires_at: "2026-03-03",
+              },
+              {
+                kind: "fact",
+                text: "Bob moved to Zurich.",
+                occurred_at: "2026-03-03",
+                excerpt: "Bob moved to Zurich.",
               },
             ];
       return {
@@ -234,14 +269,16 @@ it("continues the selected import after a failed read and model reply, then retr
       knowledge_scribe: { kind: "memory", sources },
       knowledge_memory_import_progress: work.observe,
     });
-    const read = wrapReadSourceCapture(
+    const read: AnyAgentTool = wrapReadSourceCapture(
       createReadTool(workspace),
       workspace,
       (page) => work.observe({ completed: [], readPage: page }),
       { sources },
     );
     if (failRead) {
-      vi.spyOn(read, "execute").mockRejectedValueOnce(new Error("Unreadable note"));
+      vi.spyOn(read, "execute").mockResolvedValueOnce(
+        buildBlockedToolResult({ reason: "Select a private workspace." }),
+      );
     }
     return work.runSelected({
       tools: [read, ...f.registeredTools()],
@@ -257,21 +294,17 @@ it("continues the selected import after a failed read and model reply, then retr
     usage: { input: 200, output: 40, total: 240, cost: { total: 0.006 } },
     transcriptUsage: { totalTokens: 240, cost: { total: 0.006 } },
   });
+  expect.soft(firstRun.text).toContain("Select a private workspace.");
   expect(seen).toEqual(notes.slice(1));
-  const { hits } = await f.ui("grep", { query: "Birch", kind: "claim" });
-  expect(hits).toHaveLength(1);
-  expect(hits[0].record.title).toBe("The label is Birch-42.");
-  const detail = await f.ui("record_detail", {
-    id: hits[0].record.id,
-    metadataView: "full",
-    includeEvidence: true,
-  });
-  expect(detail.record.metadata.claim_kind).toBe("event");
-  const alice = await f.ui("grep", { query: "Alice", kind: "claim" });
-  expect(alice.hits[0].record.title).toBe("Alice resides in Spain.");
-  expect(detail.evidence[0].sha256).toBe(
-    createHash("sha256").update("The label is Birch-42.").digest("hex"),
-  );
+  for (const [query, day] of [
+    ["Alice", "2026-03-03"],
+    ["Bob", undefined],
+  ] as const) {
+    const { hits } = await f.ui("grep", { query, kind: "claim" });
+    expect(hits).toHaveLength(1);
+    const detail = await f.ui("record_detail", { id: hits[0].record.id, metadataView: "full" });
+    expect(detail.record.metadata.occurred_at).toBe(day);
+  }
 
   expect((await run(false)).text).toMatch(
     /done.*Processed 1 file.*Checked 1 file.*Already imported: 1 file/,
@@ -309,17 +342,24 @@ it.each([false, true])(
     const complete = vi
       .spyOn(isolated, "runIsolatedCompletion")
       .mockImplementation(async ({ outputSchema }) => {
-        const items = stations.map((_, i) => ({
+        const items = stations.map((station) => ({
           kind: "fact",
-          text: `Station S${i} opens at 12:${String(i + 1).padStart(2, "0")}.`,
-          excerpt,
+          excerpt: station,
+          occurred_at: null,
+          due_at: null,
+          valid_from: null,
+          expires_at: null,
         }));
-        const limit =
-          truncated || !Check(expectDefined(outputSchema, "extraction schema"), { items })
-            ? 20
-            : items.length;
+        const response = { items, noDurableFacts: null };
+        expect(Check(expectDefined(outputSchema, "extraction schema"), response)).toBe(true);
+        const answer = {
+          items: items
+            .slice(0, truncated ? 20 : 25)
+            .map((item) => Object.assign(item, { confidence: 1 })),
+          other: "ignored",
+        };
         return {
-          text: JSON.stringify({ items: items.slice(0, limit) }),
+          text: ["```json", JSON.stringify(answer), "```"].join("\n"),
           ...(truncated && { truncated: true as const }),
           provider: "test",
           model: "scribe",

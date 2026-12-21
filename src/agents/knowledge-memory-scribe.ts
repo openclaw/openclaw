@@ -1,7 +1,9 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join, posix, relative, resolve, sep } from "node:path";
+import { extractBalancedJsonPrefix } from "@openclaw/normalization-core";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { asOptionalObjectRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -24,7 +26,7 @@ import type { SandboxFsBridge } from "./sandbox/fs-bridge.types.js";
 import type { SandboxContext } from "./sandbox/types.js";
 import type { ReadToolDetails } from "./sessions/tools/tool-contracts.js";
 import { readToolOutputSchema } from "./sessions/tools/tool-schemas.js";
-import { markToolExecutionRefused, readToolExecutionRefusal } from "./tool-effect-receipt.js";
+import { readToolExecutionRefusal } from "./tool-effect-receipt.js";
 import { isToolResultError } from "./tool-result-error.js";
 import { normalizeUsage } from "./usage.js";
 
@@ -34,6 +36,7 @@ type NoteExtraction = {
   readResult: (
     value: unknown,
     source: string,
+    path: string,
   ) => { noDurableFacts: string } | { excerpt: string; items: unknown[] }[];
   maxBytes: number;
   defaultPrompt: string;
@@ -45,6 +48,7 @@ type MemoryImportRun = Omit<RunIsolatedCompletionParams, "systemPrompt" | "promp
 };
 
 const MEMORY_READ_RECEIPT_BYTES = 12;
+const EMPTY_FILE_SHA256 = sha256Hex("");
 
 type SourceReadPage = {
   path: string;
@@ -174,16 +178,21 @@ export class MemoryScribeWork {
       signal?.throwIfAborted();
       assertCurrent?.();
     };
+    let blockedReason: string | undefined;
     const invoke = async (tool: AnyAgentTool, args: Record<string, unknown>) => {
       current();
       const reply = await tool.execute(randomUUID(), args, signal);
       current();
       const refusal = readToolExecutionRefusal(reply);
-      if (refusal && args.operation === "check") {
+      if (refusal && (args.operation === "check" || args.operation === "import_lancedb")) {
         return { refusal };
       }
-      if (refusal || isToolResultError(reply)) {
-        throw new Error(refusal?.reason ?? "The memory tool could not complete this operation.");
+      if (refusal) {
+        blockedReason ??= refusal.reason;
+        throw new Error(refusal.reason);
+      }
+      if (isToolResultError(reply)) {
+        throw new Error("The memory tool could not complete this operation.");
       }
       return { details: reply.details };
     };
@@ -194,15 +203,12 @@ export class MemoryScribeWork {
         ...(cursor ? { cursor } : {}),
       });
       if (refusal) {
-        return markToolExecutionRefused(
-          {
-            text: `Scribe status: failed — ${refusal.reason}`,
-            usage: undefined,
-            transcriptUsage: buildCliTranscriptCounters(undefined),
-            modelIterations: 0,
-          },
-          refusal,
-        );
+        return {
+          text: `Scribe status: failed — ${refusal.reason}`,
+          usage: undefined,
+          transcriptUsage: buildCliTranscriptCounters(undefined),
+          modelIterations: 0,
+        };
       }
       const next = this.nextCursor;
       if (next && cursor && next <= cursor) {
@@ -242,7 +248,7 @@ export class MemoryScribeWork {
           ) {
             throw new Error("Couldn’t read the selected note.");
           }
-          let remaining = page.content;
+          let remaining = file.sha256 === EMPTY_FILE_SHA256 ? "" : page.content;
           while (remaining) {
             const prefix = truncateUtf8Prefix(remaining, extraction.maxBytes);
             const boundary = prefix.length < remaining.length ? prefix.lastIndexOf("\n") : -1;
@@ -282,7 +288,11 @@ export class MemoryScribeWork {
             if (reply.truncated) {
               throw new Error("The model stopped before it finished reading the passage.");
             }
-            const result = extraction.readResult(JSON.parse(reply.text), excerpt);
+            const json = extractBalancedJsonPrefix(reply.text)?.json;
+            if (!json) {
+              throw new Error("Couldn’t extract facts from this note.");
+            }
+            const result = extraction.readResult(JSON.parse(json), excerpt, path);
             if (!Array.isArray(result)) {
               review = result;
               continue;
@@ -319,10 +329,11 @@ export class MemoryScribeWork {
         }
       }
     }
-    if (this.savedMemories === "pending") {
-      await invoke(progress, { operation: "import_lancedb" });
-    }
-    if (!modelIterations && providerFailure) {
+    const saved =
+      this.savedMemories === "pending"
+        ? await invoke(progress, { operation: "import_lancedb" })
+        : undefined;
+    if (!saved?.refusal && !modelIterations && providerFailure) {
       throw providerFailure;
     }
     current();
@@ -335,7 +346,10 @@ export class MemoryScribeWork {
       ...usage?.cost,
       status: usage?.cost ? "complete" : "unavailable",
     };
-    return { text: this.report(), usage, transcriptUsage, modelIterations };
+    const text = saved?.refusal
+      ? `Scribe status: failed — ${saved.refusal.reason}`
+      : this.report(blockedReason);
+    return { text, usage, transcriptUsage, modelIterations };
   }
 
   observe = async (
@@ -589,7 +603,7 @@ export class MemoryScribeWork {
     return /^Scribe status\s*:\s*done\b/i.test(status ?? "") ? this.report() : undefined;
   };
 
-  report(): string {
+  report(blockedReason?: string): string {
     const states = [...this.files.values()];
     const processed = states.filter(({ state }) => state === "processed").length;
     const skipped = states.filter(({ state }) => state === "skipped").length;
@@ -644,7 +658,7 @@ export class MemoryScribeWork {
       return `Scribe status: failed — ${summary}`;
     }
     return issues || unverified > 0
-      ? `Scribe status: needs attention — ${summary} Try again.`
+      ? `Scribe status: needs attention — ${summary} ${blockedReason || "Try again."}`
       : `Scribe status: done — ${summary}`;
   }
 }

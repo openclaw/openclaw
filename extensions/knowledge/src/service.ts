@@ -21,7 +21,6 @@ import {
 } from "./limits.js";
 import { Maintenance } from "./maintenance.js";
 import { buildKnowledgeMemoryFlushPlan } from "./memory-flush.js";
-import { memoryNoteExtraction } from "./memory-import-progress-contract.js";
 import { createSandboxMemoryDiscovery } from "./memory-import-sandbox.js";
 import {
   assertMemoryImportPathsSelected,
@@ -30,6 +29,7 @@ import {
   importLanceDbMemories,
   listMemoryImportPaths,
   memoryImportWorkspaceDir,
+  memoryNoteExtraction,
   type PendingImportDates,
   reconcileImportDates,
   resolveMemoryImportFile,
