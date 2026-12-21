@@ -403,13 +403,8 @@ final class TalkRealtimeWebRTCSession: NSObject {
         guard let camera, !self.stopped else { throw CancellationError() }
         try await self.waitUntilReady()
         try self.checkNotStopped()
-        do {
-            try await camera.start(front: front, isCurrent: isCurrent)
-            self.reportCameraSharing(true)
-        } catch {
-            self.stopCamera()
-            throw error
-        }
+        try await camera.start(front: front, isCurrent: isCurrent)
+        self.reportCameraSharing(true)
     }
 
     func stopCamera() {
