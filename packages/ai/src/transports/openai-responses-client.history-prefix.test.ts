@@ -83,6 +83,7 @@ it.each([true, false])(
         const options = {
           apiKey: "synthetic-history-key",
           sessionId,
+          ...writerState(sessionId),
           transport: "sse",
           reasoningEffort: "high",
           persistentReasoning,
@@ -129,17 +130,40 @@ it.each([true, false])(
           result,
         ]);
       }
-      messages.push(answer, userMessage("Back to high.", 4));
+      messages.push(answer, userMessage("Continue.", 4));
+      const followUp = await send(new PersistentResponsesTurn());
+      expect(followUp.stopReason).toBe("stop");
+      const request = requests[3];
+      assert(request);
+      expect(request.reasoning).toBeUndefined();
+      expect(request.tools).not.toContainEqual({ type: "clock" });
+      if (stored) {
+        expect(request.previous_response_id).toBe("resp_3");
+        expect(request.input).toEqual([expect.objectContaining({ role: "user" })]);
+      } else {
+        expect(request.input).toMatchObject([
+          { role: "user" },
+          { role: "assistant" },
+          { type: "configuration_update" },
+          { role: "user" },
+          deadline,
+          { type: "function_call" },
+          { type: "function_call_output" },
+          { role: "assistant" },
+          { role: "user" },
+        ]);
+      }
+      messages.push(followUp, userMessage("Back to high.", 5));
       const high = await send();
       expect(high.stopReason).toBe("stop");
-      expect(requests[3]?.input).not.toContainEqual(
+      expect(requests[4]?.input).not.toContainEqual(
         expect.objectContaining({ type: "configuration_update" }),
       );
-      expect(requests[3]?.input).not.toContainEqual(deadline);
-      expect(requests[3]?.reasoning).toMatchObject({ effort: "high" });
-      messages.push(high, userMessage("Persistent again.", 5));
+      expect(requests[4]?.input).not.toContainEqual(deadline);
+      expect(requests[4]?.reasoning).toMatchObject({ effort: "high" });
+      messages.push(high, userMessage("Persistent again.", 6));
       expect((await send(new PersistentResponsesTurn())).stopReason).toBe("stop");
-      const replay = requests[4]?.input;
+      const replay = requests[5]?.input;
       assert(Array.isArray(replay));
       expect(replay.slice(-2)).toMatchObject([{ type: "configuration_update" }, { role: "user" }]);
       expect(replay).not.toContainEqual(deadline);

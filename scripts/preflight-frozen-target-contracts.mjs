@@ -70,7 +70,10 @@ const shellOwners = {
     "agent_bundle_mcp_contract",
     [`${prefix}AGENT_BUNDLE_MCP_MODE`, `${prefix}AGENT_BUNDLE_MCP_CLIENT_PATH`],
   ],
-  plugins: ["plugin_harness_capabilities", [`${prefix}PLUGIN_UNINSTALL_MODE`]],
+  plugins: [
+    "plugin_harness_capabilities",
+    [`${prefix}PLUGIN_UNINSTALL_MODE`, `${prefix}PLUGIN_REINSTALL_MODE`],
+  ],
   "update-channel-switch": [
     "update_channel_switch_contract",
     [`${prefix}UPDATE_MAIN_TAG`, `${prefix}PACKAGE_TO_GIT_MODE`, `${prefix}GIT_TO_PACKAGE_MODE`],
@@ -169,7 +172,7 @@ const selectedMetadata = {
     "src/agents/agent-bundle-mcp-manager-api.ts",
     "src/agents/agent-bundle-mcp-runtime.ts",
   ],
-  plugins: ["scripts/e2e/lib/plugins/assertions.mjs"],
+  plugins: ["scripts/e2e/lib/plugins/assertions.mjs", "src/plugins/management-mutations.ts"],
   "upgrade-survivor": [
     "package.json",
     "src/cli/update-cli/update-command-terminal-publication.ts",

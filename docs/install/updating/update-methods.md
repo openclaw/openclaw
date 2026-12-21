@@ -105,7 +105,9 @@ Before activating a package or Git update, the updater also checks discoverable
 managed Gateways that share the physical installation. An observed live sibling
 blocks the update before the selected Gateway is stopped; the updater checks again
 at publication. Stop the sibling through its own service manager or exact Startup entry,
-then retry. The updater does not stop or restart sibling services. Package
+then retry. Prepared-release updates apply the same check to the shared release slot
+before staging and again before arming the release trial, and `openclaw update --dry-run`
+reports the refusal it would make. The updater does not stop or restart sibling services. Package
 `--no-restart` still permits the selected service to keep running, but that
 exception does not cover another service or Startup entry using the same files.
 The Gateway's installation-change watcher can still restart it. If update Doctor

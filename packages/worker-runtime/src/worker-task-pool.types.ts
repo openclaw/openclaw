@@ -93,6 +93,7 @@ export type Task<Input, Output> = Omit<PromiseWithResolvers<Output>, "resolve"> 
     sent: boolean;
   };
   inputConsumed: boolean;
+  progressNotified: boolean;
   executionNotified: boolean;
   exchangeSequence: number;
   input?: WorkerTaskInput<Input>;

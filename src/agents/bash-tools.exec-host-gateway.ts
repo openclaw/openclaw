@@ -1,4 +1,5 @@
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
+import { emitAgentEvent } from "../infra/agent-events.js";
 import { lookupCronRunExecSource } from "../infra/cron-run-exec-source.js";
 import { emitTrustedSecurityEvent } from "../infra/diagnostic-events.js";
 import {
@@ -42,7 +43,6 @@ import {
   GatewayDrainingError,
   runWithGatewayIndependentRootWorkAdmission,
 } from "../process/gateway-work-admission.js";
-import { waitForAgentRunApproval } from "./agent-run-approval-wait.js";
 import { markBackgrounded } from "./bash-process-registry.js";
 import {
   resolveGatewayExecApprovalDrift,
@@ -59,11 +59,6 @@ import {
   buildExecApprovalTurnSourceContext,
   registerExecApprovalRequestForHostOrThrow,
 } from "./bash-tools.exec-approval-request.js";
-import {
-  MAX_CONSECUTIVE_AUTO_REVIEW_DENIALS,
-  consecutiveAutoReviewDenials,
-  recordAutoReviewDenial,
-} from "./bash-tools.exec-auto-review-state.js";
 import { prepareCronStandingGrantConsumption } from "./bash-tools.exec-cron-grant.js";
 import {
   buildGatewayExecApprovalFollowupSummary,
@@ -524,10 +519,12 @@ export async function processGatewayAllowlist(
       : allowAlwaysPersistence;
   const approvalAllowedDecisions = resolveExecApprovalAllowedDecisions({
     ask: hostAsk,
+    allowAlways: evaluationPolicySnapshot.allowAlways,
     allowAlwaysPersistence: approvalAllowAlwaysPersistence,
   });
   const approvalUnavailableDecisions = resolveExecApprovalUnavailableDecisions({
     ask: hostAsk,
+    allowAlways: evaluationPolicySnapshot.allowAlways,
     allowAlwaysPersistence: approvalAllowAlwaysPersistence,
   });
   const unavailableDecisionRequestParams =
@@ -642,18 +639,12 @@ export async function processGatewayAllowlist(
         publishGatewayGuardianReview(params, aborted);
         throw error;
       }
-      const denialEscalated =
-        decision.decision === "deny" &&
-        recordAutoReviewDenial(params.sessionKey) >= MAX_CONSECUTIVE_AUTO_REVIEW_DENIALS;
       const review = recordExecAutoReview(params, startedReview, reviewInput.reason, decision);
       publishGatewayGuardianReview(params, review);
       switch (decision.decision) {
         case "allow-once": {
           if (decision.risk !== "low" && decision.risk !== "medium") {
             break;
-          }
-          if (params.sessionKey) {
-            consecutiveAutoReviewDenials.delete(params.sessionKey);
           }
           const deniedResult = await revalidateGatewayExecApprovalBinding({
             binding: approvalMutableFileBinding,
@@ -684,12 +675,6 @@ export async function processGatewayAllowlist(
           };
         }
         case "deny": {
-          if (denialEscalated) {
-            params.warnings.push(
-              "Exec auto-review denied 3 consecutive commands for this session; escalating to human approval",
-            );
-            break;
-          }
           emitApprovalEvent({
             action: "exec.approval.denied",
             outcome: "denied",
@@ -877,9 +862,6 @@ export async function processGatewayAllowlist(
       }
 
       const { decision, state: resolvedDecision } = approvalOutcome;
-      if (decision !== null && params.sessionKey) {
-        consecutiveAutoReviewDenials.delete(params.sessionKey);
-      }
       const { approvedByAsk } = resolvedDecision;
       let { deniedReason } = resolvedDecision;
 
@@ -928,18 +910,35 @@ export async function processGatewayAllowlist(
           : {}),
       });
 
-    if (unavailableReason === null && params.approvalFollowupMode === undefined) {
-      const approvalDecision = await waitForAgentRunApproval(
-        {
-          runId: params.runId,
-          sessionKey: params.sessionKey,
-          sessionId: params.sessionId,
-          approvalId,
-          toolCallId: params.toolCallId,
-          waiting: { command: params.command, host: "gateway" },
-        },
-        () => resolveApprovalForExecution(() => undefined),
-      );
+    if (
+      params.approvalFollowupMode === undefined &&
+      (unavailableReason === null ||
+        (unavailableReason === "initiating-platform-unsupported" &&
+          (approvalRoute.hasAlternateDeliveryRoute || typeof preResolvedDecision === "string")))
+    ) {
+      const emitApprovalLifecycle = (phase: "waiting-approval" | "approval-resolved") => {
+        if (params.runId) {
+          emitAgentEvent({
+            runId: params.runId,
+            sessionKey: params.sessionKey,
+            sessionId: params.sessionId,
+            stream: "lifecycle",
+            data: {
+              phase,
+              approvalId,
+              toolCallId: params.toolCallId,
+              ...(phase === "waiting-approval" ? { command: params.command, host: "gateway" } : {}),
+            },
+          });
+        }
+      };
+      emitApprovalLifecycle("waiting-approval");
+      let approvalDecision: Awaited<ReturnType<typeof resolveApprovalForExecution>>;
+      try {
+        approvalDecision = await resolveApprovalForExecution(() => undefined);
+      } finally {
+        emitApprovalLifecycle("approval-resolved");
+      }
       if (approvalDecision.runAborted) {
         params.signal?.throwIfAborted();
       }

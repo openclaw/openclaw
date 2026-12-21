@@ -176,6 +176,7 @@ export type TuiBackend = {
     agentId?: string;
   }) => Promise<{ ok: boolean; aborted: boolean; runIds?: string[]; turnOnly?: true }>;
   loadHistory: (opts: TuiHistoryRequest) => Promise<unknown>;
+  startFirstRunWelcome?: (sessionKey: string) => Promise<{ started: boolean }>;
   loadImage?: (opts: TuiImageRequest) => Promise<TuiImageData>;
   listSessions: (opts?: SessionsListParams) => Promise<TuiSessionList>;
   describeSession: (

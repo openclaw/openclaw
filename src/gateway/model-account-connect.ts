@@ -611,9 +611,19 @@ export function createModelAccountConnectService(options: {
       const step = operation.session?.getCurrentStep();
       if (!operation.session || step?.id !== stepId || step.type === "progress") {
         const result = await projectResultAsync(action, operation);
-        return result.status === "pending"
-          ? { ...result, error: "This step has changed. Follow the current sign-in instructions." }
-          : result;
+        if (result.status !== "pending") {
+          return result;
+        }
+        const currentStep = result.step;
+        const hasInstructions =
+          currentStep &&
+          (currentStep.type !== "progress" || currentStep.externalUrl || currentStep.deviceCode);
+        return {
+          ...result,
+          error: hasInstructions
+            ? "This step has changed. Follow the current sign-in instructions."
+            : "This step has changed.",
+        };
       }
       if (step.sensitive && typeof value === "string") {
         registerSecretValueForRedaction(value);

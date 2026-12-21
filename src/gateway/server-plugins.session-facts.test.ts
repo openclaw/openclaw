@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { harnessRegistry } from "../agents/model-catalog-fixtures.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { persistSessionTranscriptTurn } from "../config/sessions/session-accessor.transcript-turn.js";
 import {
@@ -16,6 +17,11 @@ import { applyLoggingConfig, resetLogger } from "../logging/logger.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { resetSecretRedactionRegistryForTest } from "../logging/secret-redaction-registry.test-support.js";
 import {
+  captureActivePluginRegistrySnapshot,
+  restoreActivePluginRegistrySnapshot,
+  setActivePluginRegistry,
+} from "../plugins/runtime.js";
+import {
   withPluginRuntimeGatewayContextResolver,
   withPluginRuntimeGatewayRequestScope,
 } from "../plugins/runtime/gateway-request-scope.js";
@@ -29,7 +35,10 @@ import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import * as admission from "../state/agent-database-admission.js";
 import { emitUserProfilesChanged } from "../state/user-profile-events.js";
-import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import {
+  createOpenClawTestState,
+  withOpenClawTestState,
+} from "../test-utils/openclaw-test-state.js";
 import { createFixture, sessionKey } from "./control-ui-session-pr-access.test-support.js";
 import { bumpGatewayAccessRevision } from "./gateway-access-revision.js";
 import { createRequestGatewayMethodRegistry } from "./server-methods.js";
@@ -407,6 +416,71 @@ describe("trusted plugin selected session facts", () => {
       });
       await expect(pending).resolves.toBe("private cached snapshot");
       await expect(consume(async () => "new disclosure")).rejects.toThrow();
+    }));
+
+  it("retains canonical identity when an archived harness read fails during exact enrichment", () =>
+    withOpenClawTestState({ scenario: "minimal" }, async (isolated) => {
+      isolated.applyEnv();
+      const fixture = await createFixture("operator.read");
+      fixture.context.getGatewayMethodRegistry = () => createRequestGatewayMethodRegistry();
+      const { selected } = bindFacts(fixture);
+      using _ = holdForeground();
+      const key = "agent:main:harness:selected-facts:target";
+      const previous = captureActivePluginRegistrySnapshot();
+      let fail = false;
+      let failedReads = 0;
+      setActivePluginRegistry(
+        harnessRegistry("selected-facts", {
+          resolveSessionRuntimeOwnershipAsync: async (params) => {
+            params.assertCurrent();
+            if (fail && params.sessionKey === key) {
+              failedReads++;
+              throw new Error("Synthetic selected-facts ownership outage");
+            }
+            return {
+              model: "native",
+              auth: "native",
+              modelRef: { provider: "openai", model: "gpt-5.5" },
+            };
+          },
+        }),
+      );
+      try {
+        const owned = {
+          agentHarnessId: "selected-facts",
+          modelSelectionLocked: true,
+          label: "Retained native row",
+        };
+        await fixture.seed(key, fixture.profile.id, owned);
+        const first = fact(await selected({ sessionKeys: [key], archived: "all" }), key);
+        expect(first).toMatchObject({ key, label: owned.label });
+        const sessionId = first?.sessionId;
+        expect(sessionId).toEqual(expect.any(String));
+        await fixture.seed(key, fixture.profile.id, { ...owned, archivedAt: Date.now() });
+        sessionChanges.emit({ all: true, scope: "catalog", factsInvalidated: true });
+        // A public non-archived selection prepares the catalog without enriching this row.
+        expect(fact(await selected({ archived: false }), key)).toBeUndefined();
+        // The real reader is armed only after canonical selection preparation.
+        // If selection runs it again, this call rejects instead of fabricating a fallback.
+        fail = true;
+        const failed = await selected({ sessionKeys: [key], archived: "all" });
+        expect(failedReads).toBeGreaterThan(0);
+        expect(fact(failed, key)).toMatchObject({
+          key,
+          sessionId,
+          label: owned.label,
+          unavailable: "Error: Synthetic selected-facts ownership outage",
+        });
+        expect(failed.missingSessionKeys).toBeUndefined();
+        fail = false;
+        const recovered = await selected({ sessionKeys: [key], archived: "all" });
+        expect(fact(recovered, key)).toMatchObject({ key, sessionId });
+        expect(fact(recovered, key)?.unavailable).toBeUndefined();
+      } finally {
+        fail = false;
+        restoreActivePluginRegistrySnapshot(previous);
+        await fixture.close();
+      }
     }));
 
   it("distinguishes failed facts acquisition from an omitted current identity", () =>

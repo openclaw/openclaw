@@ -4,6 +4,7 @@ import {
   AcpxRuntime as BaseAcpxRuntime,
   createAgentRegistry,
   createFileSessionStore,
+  type AcpSessionStore,
 } from "acpx/runtime";
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
@@ -24,7 +25,7 @@ import { AcpxRuntime } from "./runtime.js";
 
 function holdCheckpoint(
   runtime: AcpxRuntime,
-  store: ReturnType<typeof createFileSessionStore>,
+  store: AcpSessionStore,
   handle: RuntimeHandle,
   requestId: string,
 ) {
@@ -301,7 +302,7 @@ it("keeps changed session settings after a turn reattaches its tools", async () 
   );
 });
 
-it("keeps a chosen session mode by not reattaching turn tools", async () => {
+it("keeps a chosen session mode when it reattaches turn tools", async () => {
   await withProcessRuntime(
     "acpx-turn-tools-mode",
     async ({ create }) => {
@@ -331,7 +332,7 @@ it("keeps a chosen session mode by not reattaching turn tools", async () => {
         });
         expect(result.status).toBe("completed");
         expect(JSON.parse(text)).toMatchObject({ history: ["one"], mode: "review" });
-        expect(openToolLoopback).not.toHaveBeenCalled();
+        expect(openToolLoopback).toHaveBeenCalledWith({ tools: "openclaw" });
       } finally {
         await runtime.close({ handle, reason: "test-complete", discardPersistentState: true });
       }

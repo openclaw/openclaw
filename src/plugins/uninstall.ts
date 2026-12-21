@@ -98,6 +98,7 @@ type PluginUninstallPlanResult =
       ok: true;
       config: OpenClawConfig;
       pluginId: string;
+      runtimePluginIds: string[];
       actions: UninstallActions;
       directoryRemoval: PluginUninstallDirectoryRemoval | null;
     }
@@ -391,6 +392,7 @@ export function planPluginUninstall(params: UninstallPluginParams): PluginUninst
     ok: true,
     config: newConfig,
     pluginId,
+    runtimePluginIds,
     actions,
     directoryRemoval: deleteFiles
       ? resolveUninstallDirectoryRemoval({

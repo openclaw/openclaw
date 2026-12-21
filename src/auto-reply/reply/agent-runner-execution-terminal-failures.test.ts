@@ -86,7 +86,11 @@ async function finalPayload(params: Parameters<typeof runTurn>[0] = {}) {
 it.each([
   { reason: "billing", message: "Insufficient credits", visible: /billing|credit|balance/i },
   { reason: "auth", message: "Invalid API key", visible: /sign in/i },
-  { reason: "context_overflow", message: "Context window exceeded", visible: /context overflow/i },
+  {
+    reason: "context_overflow",
+    message: "Context window exceeded",
+    visible: /more information than the model can accept at once/i,
+  },
 ] as const)("delivers a steered internal run's rejected $reason failure", async (failure) => {
   const { replyOperation } = createMockReplyOperation();
   state.runEmbeddedAgentMock.mockImplementationOnce(async () => {
@@ -659,18 +663,28 @@ it("surfaces Codex app-server bridge failures instead of generic copy", async ()
   expect(payload.text).toContain("hasn't confirmed whether the task finished");
 });
 
-it("forwards sanitized generic errors on external chat channels when verbose is on", async () => {
-  state.runEmbeddedAgentMock.mockRejectedValueOnce(
-    new Error("INVALID_ARGUMENT: some other failure"),
-  );
+it.each(["off", "on", "full", "control-ui"] as const)(
+  "keeps unclassified failure detail separate and verbose-gated (%s)",
+  async (surface) => {
+    const controlUi = surface === "control-ui";
+    state.isInternalMessageChannelMock.mockReturnValue(controlUi);
+    state.runEmbeddedAgentMock.mockRejectedValueOnce(
+      new Error("INVALID_ARGUMENT: synthetic model failure\n  with more detail"),
+    );
 
-  const payload = await finalPayload({
-    ...createRunAgentTurnParams(createFollowupRun()),
-    opts: {},
-    resolvedVerboseLevel: "on",
-  });
+    const channel = controlUi ? "webchat" : "matrix";
+    const payload = await finalPayload({
+      sessionCtx: { Provider: channel, Surface: channel, ChatType: "direct", MessageSid: "msg" },
+      resolvedVerboseLevel: controlUi ? "full" : surface,
+    });
 
-  expect(payload.text).toBe(
-    "⚠️ Agent failed before reply: INVALID_ARGUMENT: some other failure. Please try again, or use /new to start a fresh session.",
-  );
-});
+    expect(payload.isError).toBe(true);
+    expect(payload.text).toBe(
+      controlUi
+        ? "⚠️ OpenClaw couldn't finish this reply. Check the conversation before trying again. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow` in your terminal."
+        : surface === "off"
+          ? GENERIC_RUN_FAILURE_TEXT
+          : "⚠️ OpenClaw couldn’t finish this reply. Check the conversation before trying again.\n\nError details: INVALID_ARGUMENT: synthetic model failure with more detail",
+    );
+  },
+);

@@ -144,6 +144,7 @@ jobs:
       contents: read
       pull-requests: write
       actions: read
+      checks: read
       issues: write
       statuses: write
     runs-on: ubuntu-24.04
@@ -289,6 +290,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           GH_APP_TOKEN: ${{ steps.membership-token.outputs.token || steps.membership-token-fallback.outputs.token }}
           OPENCLAW_SECURITY_REVIEW_MODE: enforce
+          OPENCLAW_SECURITY_REVIEW_CI_OBSERVATIONS: ${{ steps.detect.outcome != 'skipped' && (steps.detect.outputs.ci_observations || 'unavailable') || '' }}
         run: |
           if [ "${{ steps.detect.outputs.completed }}" = "true" ]; then
             echo "Security review completed during preparation."

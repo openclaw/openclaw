@@ -5,12 +5,12 @@ import {
   type AdmittedRunOperatorAuthority,
 } from "../agents/admitted-run-context.js";
 import { OPENCLAW_AGENT_RUNTIME_ID } from "../agents/agent-runtime-id.js";
-import { resolveLocalModelPolicy } from "../agents/local-model-policy.js";
+import { resolveLocalModelPreloadOnChatOpen } from "../agents/local-model-policy.js";
 import { hasSyntheticLocalProviderAuthConfig } from "../agents/model-auth-provider-config.js";
-import { resolveHealthUrl } from "../agents/provider-local-service-target.js";
 import {
   createConfiguredProviderLocalServiceAcquirer,
   DEFAULT_READY_TIMEOUT_MS,
+  resolveHealthUrl,
 } from "../agents/provider-local-service.js";
 import { resolveSessionConfiguredDefault } from "../agents/session-model-ref.js";
 import { resolveCandidateAgentRuntime } from "../agents/thinking-runtime.js";
@@ -24,7 +24,6 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { readCurrentHostPowerSource } from "../infra/host-power.js";
 import { fetchConfiguredLocalOriginWithSsrFGuard } from "../infra/net/fetch-guard.js";
 import { getActiveManagedProxyLoopbackMode } from "../infra/net/proxy/active-proxy-state.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -111,7 +110,7 @@ async function preload({
     );
   }
   const cfg = getConfig();
-  if (!(await isPreloadOn(cfg))) {
+  if (!resolveLocalModelPreloadOnChatOpen(cfg)) {
     return skip("preloadOnChatOpen is off");
   }
   if (cfg.cloudWorkers) {
@@ -237,14 +236,6 @@ async function preload({
     lease.release();
   }
   log.debug(`Local model preload finished: ${model.provider}/${model.model}`);
-}
-
-async function isPreloadOn(cfg: OpenClawConfig): Promise<boolean> {
-  const pluggedIn = resolveLocalModelPolicy(cfg, "ac").preloadOnChatOpen;
-  if (pluggedIn === resolveLocalModelPolicy(cfg, "battery").preloadOnChatOpen) {
-    return pluggedIn;
-  }
-  return resolveLocalModelPolicy(cfg, await readCurrentHostPowerSource()).preloadOnChatOpen;
 }
 
 function readPickedModel(

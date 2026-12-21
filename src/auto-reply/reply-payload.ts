@@ -232,6 +232,13 @@ export type SessionWriterDeliveryAuthority = {
   storePath?: string;
 };
 
+export type ReplyInputLane = {
+  release: () => void;
+  retainDelivery: (error: unknown) => boolean;
+  releaseDedupe?: () => void;
+  adoptionFailure?: { error: unknown };
+};
+
 export type ReplyPayloadMetadata = {
   providerNoticeRendered?: true;
   silentReply?: true;
@@ -262,6 +269,7 @@ export type ReplyPayloadMetadata = {
   commandReply?: true;
   inlineCommandReply?: true;
   contextFreeCommand?: true;
+  queuedInput?: { adopt: () => void | Promise<void>; lane: ReplyInputLane };
   onFinalDeliverySuccess?: () => void;
   assistantTranscriptIdempotencyKey?: string;
   sessionWriterDeliveryAuthority?: SessionWriterDeliveryAuthority;

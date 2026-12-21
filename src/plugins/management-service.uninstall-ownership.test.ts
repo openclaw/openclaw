@@ -144,6 +144,27 @@ describe("plugin management uninstall channel ownership", () => {
     );
   });
 
+  it("refuses a wider Gateway uninstall plan before writing for an exact request", async () => {
+    const root = tempDirs.make("openclaw-exact-uninstall-");
+    const records = { alpha: { source: "path" as const, installPath: root, sourcePath: root } };
+    mockConfig(path.join(root, "openclaw.json"), {
+      plugins: { entries: { alpha: { enabled: true } } },
+    });
+    mocks.installRecords.mockResolvedValue(records);
+    mocks.metadata.mockReturnValue(
+      packageMetadata("alpha", records, [{ id: "alpha" }, { id: "sibling" }]),
+    );
+    await expect(
+      uninstallManagedPlugin({
+        pluginId: "alpha",
+        exactOnly: true,
+        env: { OPENCLAW_STATE_DIR: root },
+      }),
+    ).rejects.toThrow("outside the approved target");
+    expect(mocks.replaceConfig).not.toHaveBeenCalled();
+    expect(mocks.commitRecords).not.toHaveBeenCalled();
+  });
+
   it.each([
     {
       label: "a disabled channel plugin",

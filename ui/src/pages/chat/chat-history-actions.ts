@@ -1,5 +1,9 @@
-import { estimateBase64DecodedBytes } from "@openclaw/media-core/base64";
-import { MAX_DOCUMENT_BYTES, mediaKindFromMime } from "@openclaw/media-core/constants";
+import { estimateBase64DecodedBytes, isValidBase64 } from "@openclaw/media-core/base64";
+import {
+  MAX_DOCUMENT_BYTES,
+  MAX_VIDEO_BYTES,
+  mediaKindFromMime,
+} from "@openclaw/media-core/constants";
 import type { SessionsRewindResult } from "../../api/types.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -9,7 +13,6 @@ import {
   visibleSessionMatches,
 } from "../../lib/sessions/navigation.ts";
 import { generateAttachmentId, releaseChatAttachmentPayloads } from "./attachment-payload-store.ts";
-import { RESTORED_ATTACHMENT_BASE64 } from "./attachment-restoration.ts";
 import { requestChatAbort } from "./chat-abort-request.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { loadChatBranches } from "./chat-history-branches.ts";
@@ -131,13 +134,17 @@ export function restoreChatEditorDraft(
   const attachments: ChatAttachment[] = [];
   let incomplete = result.editorAttachmentsIncomplete;
   for (const { mimeType, data, fileName } of result.editorAttachments ?? []) {
+    const kind = mediaKindFromMime(mimeType);
     const limit =
-      mediaKindFromMime(mimeType) === "document" ? MAX_DOCUMENT_BYTES : RESTORED_MEDIA_MAX_BYTES;
+      kind === "document"
+        ? MAX_DOCUMENT_BYTES
+        : kind === "video"
+          ? MAX_VIDEO_BYTES
+          : RESTORED_MEDIA_MAX_BYTES;
     if (
       !RESTORED_ATTACHMENT_MIME.test(mimeType) ||
-      data.length % 4 !== 0 ||
       estimateBase64DecodedBytes(data) > limit ||
-      !RESTORED_ATTACHMENT_BASE64.test(data)
+      !isValidBase64(data)
     ) {
       incomplete = true;
       continue;

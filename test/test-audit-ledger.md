@@ -11,6 +11,12 @@ Completed work and retained checkouts are separate.
 
 Recent completed work and pending candidates. d / c = declarations / expanded cases.
 
+2026-12-15 inventory refresh / `18f0384d03eb`: 23,994 tracked JS/TS `.test.*` / `.spec.*` paths and 1,099 fixture-named paths. Filename inventory only; these counts do not extend the frozen semantic review below.
+
+Git retry fixture / [207624](https://github.com/openclaw/openclaw/pull/207624), merged as `96e563e6c2fd`: remove an unused private options default; all three callers already pass options. All 26 retry cases remain, including cancellation, delayed admission, original deadlines and permanent failures. Exact-head CI, full-source autoreview and independent preservation review passed on `48dfa505427a`. All seven dependency, unused-file and export scan phases passed with zero findings. No production change or runtime savings claimed.
+
+Gateway channel fixture / [208474](https://github.com/openclaw/openclaw/pull/208474), merged as `2379236a3b1b`: remove the trailing duplicate iMessage descriptor introduced by the BlueBubbles rename. First-registration lookup, explicit distinguishable-collision/provenance tests and registry identity/reset checks remain. Exact-head CI and independent preservation review passed on `cee19c19bfbb`; all seven dependency, unused-file and export scan phases passed with zero findings. No test cases or production code removed.
+
 Transcript scroll restoration / [192915](https://github.com/openclaw/openclaw/pull/192915). With the renderer and six production readers using a renamed row key, the old assertion passed without finding an anchor. The corrected assertion failed on the missing key and passed with the original product restored. On `81e25da7`, the browser file passed 11 of 12 cases. After [208397](https://github.com/openclaw/openclaw/pull/208397) gave the split-pane fixture Details content, all 12 cases passed on `066599c2`.
 
 Audio proxy fixture / [192794](https://github.com/openclaw/openclaw/pull/192794). Each loopback server registers cleanup before the next setup step. Injecting the same filesystem failure left both original sockets listening and both repaired sockets closed. The routing case and its four assertions remain.

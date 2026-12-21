@@ -405,7 +405,7 @@ suite.define(() => {
       await page.locator(".new-session-page__message").press("Enter");
       await pollLocatorText(
         page.locator('.new-session-page__blocked-submit[role="status"]'),
-      ).toContain("You don’t have permission to turn on Full access.");
+      ).toContain("Full access requires admin access.");
       expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
     });
   });

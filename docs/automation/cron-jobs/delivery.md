@@ -53,6 +53,7 @@ Channel-native payloads without a text projection are sent without a conversatio
 
 Execution context is separate: `isolated` starts without conversation history, `current` reads bounded creating-conversation context in a child run of that conversation, and `session:<key>` uses a persistent execution session. The private run transcript and tool history are not copied into the destination.
 With `session:<key>` and delivery `none`, a normal final reply still appears in the conversation where the job ran. No message-tool send is needed to put it there.
+With `session:<key>` and an announcement without an external route, the creating conversation receives the result, even when the job runs in a different named session. The named session keeps its own reply, and failure alerts without a configured route go to the same creating conversation.
 When a persistent execution session is already the destination conversation, its final assistant message is the result; OpenClaw does not append a second copy.
 For an announcement without an external route, committing that result also satisfies required delivery for the persistent-session run.
 
@@ -210,6 +211,8 @@ A model-backed run can finish successfully even when its final reply says the re
 Execution failures use one scheduler-owned threshold and cooldown policy. A job with an existing failure route is covered by default from its first failure, with a 1-hour cooldown between different failures. The same unresolved failure is raised again at most once a day, so a failed fix is noticed on the next run of a daily or weekly job. The route can be a resolved failure destination or the job's primary announce target. A job created from a conversation always has that conversation to notify. Other jobs with no such route stay quiet unless a per-job or global `failureAlert` object explicitly activates the policy.
 
 When delivery was requested, an execution-failure alert in chat also says whether a message from the run reached its destination. It names the run's primary channel when known, even if the alert goes to a different channel. A progress update counts as a message; it does not mean the final report arrived. If delivery cannot be confirmed, the alert says so. Webhook messages are unchanged.
+
+When a permission check refuses the run, the alert names the refusal as its cause, with the refusal's reason and next step. An alert's "times in a row" count covers only consecutive failures with the same cause; a different failure starts a new count. The `failureAlert.after` threshold still counts every consecutive failure.
 
 A timed one-shot job that ends after a permanent failure or exhausted retries notifies on that final failure without waiting for the consecutive-failure threshold or the cooldown. A watcher-fired `on-exit` job ends on any execution error, including a transient one: retrying would rerun the watched command. Eligible owned jobs receive a repair request in their owner conversation; other jobs use the enabled failure-alert route. Operator cancellations and runs retired by a Gateway restart send no repair or alert. Removing a job also stops its pending or running repair notice. Editing the job does not stop the notice.
 

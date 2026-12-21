@@ -22,6 +22,7 @@ export function createDreamingViewProps(
 ): DreamingProps {
   const props: DreamingProps = {
     access: fullDreamingViewAccess,
+    showDreamingSwitch: true,
     header: {
       configuredDreaming: {
         pluginId: "memory-core",

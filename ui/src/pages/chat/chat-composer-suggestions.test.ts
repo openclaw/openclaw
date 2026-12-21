@@ -350,10 +350,7 @@ it.each([{ dispatchable: true }, { dispatchable: false }])(
     });
     const textarea = getComposerTextarea(container);
     const prose = " Apply the prompt to every surface";
-    textarea.value = `/loo${prose}`;
-    textarea.setSelectionRange(4, 4);
-    textarea.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
-    flush();
+    inputDraftAtEnd(container, `/loo${prose}`, 4);
 
     await import("./components/chat-composer-slash-menu.tsx");
     await waitForSolid(() =>
@@ -384,12 +381,8 @@ it("starts Goal mode with the prose behind a leading /goal token as its objectiv
     onSend,
     onSlashCommand,
   });
-  const textarea = getComposerTextarea(container);
   const objective = "Ship the composer fix\nwith proof";
-  textarea.value = `/goa ${objective}`;
-  textarea.setSelectionRange(4, 4);
-  textarea.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
-  flush();
+  inputDraftAtEnd(container, `/goa ${objective}`, 4);
 
   await import("./components/chat-composer-slash-menu.tsx");
   await waitForSolid(() =>

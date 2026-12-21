@@ -9,7 +9,9 @@ export function cliUsageItemId(runId: string): string {
   return `cli-usage:${runId}`;
 }
 
-function cliNativeReplyKey(reply: Pick<CliNativeReply, "cliSessionId" | "externalId">): string {
+export function cliNativeReplyKey(
+  reply: Pick<CliNativeReply, "cliSessionId" | "externalId">,
+): string {
   return `${reply.cliSessionId}:${reply.externalId}`;
 }
 

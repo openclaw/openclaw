@@ -4,6 +4,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { withExecRequestTurn } from "../../infra/exec-request-context.js";
 import { recordMessageToolRunOutcome } from "../../infra/message-tool-run-outcome-store.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { chatRef } from "../../sessions/chat-ref.js";
 import { getSessionControllerSourceIdentity } from "../../sessions/session-controller.identity.js";
 import type { VisibleWorkSession } from "../get-reply-options.types.js";
 import { prepareReplyTurnRunSource } from "./agent-runner-admission.js";
@@ -123,6 +124,25 @@ async function recordSessionEventTerminalOutcome(
   );
 }
 
+export async function captureCompletedLateExecResult(
+  result: AgentTurnExecutionResult,
+  capture: (() => Promise<void>) | undefined,
+): Promise<void> {
+  const { outcome } = result;
+  if (
+    !capture ||
+    outcome.kind !== "settled" ||
+    outcome.status !== "ok" ||
+    outcome.result.meta?.yielded ||
+    outcome.result.meta?.continuationPending ||
+    outcome.result.unfinishedPlanSaved ||
+    outcome.result.meta?.terminalReply?.disposition !== "visible"
+  ) {
+    return;
+  }
+  await capture();
+}
+
 export async function runAgentTurnWithOutcome(
   params: AgentTurnParams,
   runId: string,
@@ -131,11 +151,29 @@ export async function runAgentTurnWithOutcome(
   const eventExecution = params.followupRun.run.internalEventExecution;
   const source = prepareReplyTurnRunSource(params, runId);
   let sourceContinuation: ReturnType<typeof prepareSourceReplyContinuation>;
+  let completeLateExec: (() => Promise<void>) | undefined;
   let terminalRecorded = false;
   try {
     if (eventExecution) {
       eventExecution.assertCurrent?.();
       await eventExecution.beforeStart?.();
+      if (eventExecution.execSourceRunId && params.sessionKey?.includes(":subagent:")) {
+        const { bindLateExecCompletion } =
+          await import("../../agents/subagents/registry/subagent-late-exec-completion.js");
+        const agentId = params.followupRun.run.agentId;
+        const storePath = params.storePath;
+        if (agentId && storePath) {
+          completeLateExec = await bindLateExecCompletion({
+            sourceRunId: eventExecution.execSourceRunId,
+            continuationRunId: runId,
+            child: chatRef({ agentId, storePath, sessionKey: params.sessionKey }),
+            assertCurrent: () => {
+              params.replyOperation?.abortSignal.throwIfAborted();
+              eventExecution.assertCurrent?.();
+            },
+          });
+        }
+      }
       params.replyOperation?.abortSignal.throwIfAborted();
       eventExecution.assertCurrent?.();
     }
@@ -179,6 +217,7 @@ export async function runAgentTurnWithOutcome(
           run,
         ),
     );
+    await captureCompletedLateExecResult(result, completeLateExec);
     const automation = params.followupRun.run.scheduledAutomation;
     const invocation = automation
       ? getAgentRunContext(runId)?.cronRunsByJobId?.get(automation.job.id)

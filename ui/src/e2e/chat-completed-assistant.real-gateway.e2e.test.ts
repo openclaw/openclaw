@@ -619,7 +619,7 @@ suite.define(() => {
           customType: "run-failed-before-reply",
           display: true,
           content,
-          details: { runId, ...(childRunId ? { childRunId } : {}) },
+          details: { runId, ...(childRunId ? { childRunId } : { summaryAsTitle: true }) },
         }),
       });
     await append("review", "user", "Which changes are in the release notes?");
@@ -639,7 +639,8 @@ suite.define(() => {
     const releaseSummary = "The release notes cover the composer layout and sidebar navigation.";
     await append("review-answer", "assistant", releaseSummary);
     await append("follow-up", "user", "Can you check the mobile changes too?");
-    expect((await report("follow-up", "The AI service is temporarily unavailable.")).ok).toBe(true);
+    const blockedReply = "The AI service is temporarily unavailable.";
+    expect((await report("follow-up", blockedReply)).ok).toBe(true);
     await suite.withPage(
       { viewport, colorScheme: "dark", permissions: ["local-network-access"] },
       async ({ page }) => {
@@ -649,8 +650,10 @@ suite.define(() => {
         const { pane, composer } = chatControls(page);
         const reply = pane.getByText(releaseSummary, { exact: true });
         await reply.waitFor();
-        const errors = pane.locator(".chat-run-failure__toggle");
-        const blocked = pane.locator('[data-run-failure="follow-up"] .chat-run-failure__toggle');
+        const errors = pane.locator("[data-run-failure]");
+        const blocked = pane
+          .locator('[data-run-failure="follow-up"]')
+          .getByText(blockedReply, { exact: true });
         await blocked.waitFor();
         const capture = async (stage: string, selector: string) => {
           if (!captureMedia) {
@@ -667,12 +670,7 @@ suite.define(() => {
             JSON.stringify(frame.elements.map((e) => e.bounds)),
           );
         };
-        await capture(
-          "conversation",
-          (await errors.count()) > 1
-            ? ".chat-run-failure__toggle"
-            : ".chat-activity-group__summary",
-        );
+        await capture("conversation", ".chat-activity-group__summary");
         expect(await errors.count()).toBe(1);
         await composer.fill("Keep my follow-up draft");
         const work = pane.locator(".chat-activity-group__summary").first();
@@ -682,11 +680,8 @@ suite.define(() => {
         }
         await capture("work-details", ".chat-tool-card__block-content");
         await work.click();
-        await blocked.click();
-        await pane
-          .getByText("The AI service is temporarily unavailable.", { exact: true })
-          .waitFor();
-        await capture("blocked-reply", ".chat-run-failure__log");
+        await blocked.waitFor();
+        await capture("blocked-reply", '[data-run-failure="follow-up"] .chat-run-failure');
         expect(await composer.inputValue()).toBe("Keep my follow-up draft");
         await page.reload();
         await blocked.waitFor();

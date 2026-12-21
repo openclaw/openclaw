@@ -316,9 +316,10 @@ jobs:
             process.env.GITHUB_EVENT_NAME === "schedule" &&
             process.env.GITHUB_RUN_ATTEMPT === "1" &&
             process.env.OPENCLAW_CI_RUNNER_BACKEND === "boat";
+          const hourlyBoatJobLimit = 2;
           const allowance = Number(process.env.OPENCLAW_CI_BOAT_NODE_JOB_LIMIT);
           let boatJobsRemaining = hourlyBoat && Number.isSafeInteger(allowance) && allowance > 0
-            ? Math.min(2, allowance) : 0;
+            ? Math.min(hourlyBoatJobLimit, allowance) : 0;
           const boatRunners = {
             "blacksmith-2vcpu-ubuntu-2404": "boat",
             "blacksmith-4vcpu-ubuntu-2404": "boat-large",
@@ -524,7 +525,12 @@ jobs:
                     testFiles.slice(index * knowledgeJobFileLimit, (index + 1) * knowledgeJobFileLimit),
                   )
                 : planner.splitExtensionTestJobTargets(group.config, testFiles);
-              for (const includePatterns of chunks) {
+              const hourlyChunks = hourly && typeof planner.groupScheduledExtensionRuntimeTargets === "function"
+                ? planner.groupScheduledExtensionRuntimeTargets(
+                    chunks, Math.max(0, hourlyBoatJobLimit - fileShardCount),
+                  )
+                : chunks;
+              for (const includePatterns of hourlyChunks) {
                 if (includePatterns.length === 0) {
                   continue;
                 }

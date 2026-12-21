@@ -10,11 +10,14 @@ export function formatWorktreeGcResult(
     .map((issue) => `${issue.id ?? issue.stage}: ${issue.reason}`)
     .join("; ");
   const omitted = result.issueCount - result.issues.length;
+  const backlog = result.retiredCheckoutBacklog;
   return (
     [
       `Managed worktree cleanup ${outcome}: removed ${result.removed.length}`,
       `deleted ${result.orphansDeleted} orphans`,
       `retired ${result.orphansRetired} orphan records`,
+      backlog &&
+        `${backlog.directoriesComplete ? "" : "at least "}${backlog.directories} retired checkout directories and ${backlog.bytesComplete ? "" : "at least "}${backlog.bytes} apparent bytes at sweep start`,
       ...result.retiredCheckoutPaths.map((checkoutPath) => `preserved checkout: ${checkoutPath}`),
       `pruned ${result.snapshotsPruned} snapshots`,
       result.scratch &&

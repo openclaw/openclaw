@@ -199,8 +199,6 @@ export function buildLlamaCppProviderConfig(
     ...(managed
       ? {
           localService: {
-            // An existing idleStopMs stays; without one, models.localModels.unloadAfterMs
-            // decides when the router unloads (default: never).
             ...existing?.localService,
             command: managed.command,
             args: managed.args,

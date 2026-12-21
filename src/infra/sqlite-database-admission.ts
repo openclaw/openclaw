@@ -92,6 +92,15 @@ export function recordSqliteDatabaseIntegrity(db: DatabaseSync, verifiedAt = Dat
   publishSqliteDatabaseAdmission(db, integrityVerificationKey, verifiedAt);
 }
 
+export function isSqliteDatabaseBoundToPath(database: DatabaseSync, pathname: string): boolean {
+  const opened = state.openedIdentities.get(database);
+  return (
+    opened !== undefined &&
+    !state.unproven.has(database) &&
+    prepareSqliteDatabaseAdmission(pathname) === opened
+  );
+}
+
 export function prepareSqliteDatabaseCleanClose(database: DatabaseSync) {
   return seals.prepare(
     database,

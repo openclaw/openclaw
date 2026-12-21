@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { FeatureInvocationContext } from "openclaw/plugin-sdk/feature-plugin";
 import type { RememberInput } from "./remember-contract.js";
+import { digest } from "./scan-primitives.js";
 import { canonical } from "./storage-types.js";
 
 export function publicationRequestId(key: string): string {
@@ -9,6 +10,21 @@ export function publicationRequestId(key: string): string {
   bytes[8] = (bytes[8]! & 0x3f) | 0x80;
   const hex = bytes.toString("hex");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+export function memoryVersion(
+  vault: string,
+  agent: string,
+  rowPath: string,
+  textSha256: string,
+  createdAt: number,
+  category: string,
+) {
+  const sha256 = digest(JSON.stringify([textSha256, createdAt, category]));
+  const requestId = publicationRequestId(
+    JSON.stringify(["lancedb", vault, agent, rowPath, sha256]),
+  );
+  return { path: rowPath, sha256, requestId };
 }
 
 export function deriveMemoryFlushRequestId(flushId: string, title: string): string {

@@ -126,6 +126,10 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     forkedSession.forkSource?.sessionKey === forkedSession.parentSessionKey &&
     forkedSession.forkSource.sessionId !== params.sessionId,
   );
+  // Tool payloads reach Codex only here; elsewhere calls and results both render empty.
+  const preserveToolPayloads = Boolean(
+    params.continuation || params.pluginRuntimeRefreshMessages || preserveForkedToolResults,
+  );
   let contextImageGroups: CodexProjectedImageGroup[] = [];
   let turnContextImageGroups: CodexProjectedImageGroup[] = [];
   const assertProjectionCurrent = () => {
@@ -225,10 +229,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       ],
       prompt: params.prompt,
       maxRenderedContextChars: codexContinuityProjectionMaxChars,
-      toolPayloadMode:
-        params.continuation || params.pluginRuntimeRefreshMessages || preserveForkedToolResults
-          ? "preserve"
-          : "elide",
+      toolPayloadMode: preserveToolPayloads ? "preserve" : "elide",
       prepareFileContext,
       currentUserTurnIdempotencyKey,
       currentUserMessage: admittedMessage,
@@ -308,9 +309,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
         toolSpecs: toolBridge.specs,
         hasContinuation: Boolean(params.continuation),
         continuationMessages: params.continuation?.messages,
-        preserveToolPayload: Boolean(
-          params.continuation || params.pluginRuntimeRefreshMessages || preserveForkedToolResults,
-        ),
+        preserveToolPayload: preserveToolPayloads,
         projectionParams: {
           prompt: params.prompt,
           maxRenderedContextChars: codexContextProjectionMaxChars,
@@ -328,10 +327,14 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
         missedHistory:
           (activeContextEngine?.info.id ?? "legacy") === "legacy" && reusedThreadId
             ? (messages) =>
-                selectCodexStaleBindingDelta(messages, {
-                  threadId: reusedThreadId,
-                  historyCoveredThrough: decisionStartupBinding?.historyCoveredThrough,
-                })
+                selectCodexStaleBindingDelta(
+                  messages,
+                  {
+                    threadId: reusedThreadId,
+                    historyCoveredThrough: decisionStartupBinding?.historyCoveredThrough,
+                  },
+                  { toolResults: true },
+                )
             : undefined,
         baseDeveloperInstructions,
         assertCurrent: assertProjectionCurrent,
@@ -546,7 +549,9 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
   const applyResumeStaleBindingContinuityProjection = async (
     binding: NonNullable<typeof mutable.startupBinding>,
   ) => {
-    const newerVisibleMessages = selectCodexStaleBindingDelta(historyState.messages, binding);
+    const newerVisibleMessages = selectCodexStaleBindingDelta(historyState.messages, binding, {
+      toolResults: preserveToolPayloads,
+    });
     if (newerVisibleMessages.length === 0) {
       return false;
     }

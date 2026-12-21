@@ -721,7 +721,7 @@ it("keeps every concurrent gateway question reachable", async () => {
   });
 });
 
-it("keeps fallback status in the composer without a compaction overlay", () => {
+it("keeps active fallback out of the composer and compaction overlay", () => {
   vi.spyOn(Date, "now").mockReturnValue(1_000);
   const { query } = renderComposer({
     fallbackStatus: {
@@ -731,6 +731,5 @@ it("keeps fallback status in the composer without a compaction overlay", () => {
       occurredAt: 900,
     },
   });
-  expect(query(".compaction-indicator--active, .chat-compaction")).toBeNull();
-  expect(query(".compaction-indicator--fallback")).not.toBeNull();
+  expect(query(".compaction-indicator, .chat-compaction")).toBeNull();
 });

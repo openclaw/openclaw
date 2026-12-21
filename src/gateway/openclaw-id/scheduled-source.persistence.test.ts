@@ -15,6 +15,7 @@ import { CronService } from "../../cron/service.js";
 import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
 import { createCronScriptRuntime } from "../../cron/trigger-script.js";
 import type { CronSchedule } from "../../cron/types.js";
+import { ensureDeviceToken, revokeDeviceToken } from "../../infra/device-pairing-tokens.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import {
   ensureCanonicalGatewayOwnerProfile,
@@ -26,13 +27,18 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { captureGatewayAuthPolicy } from "../auth-policy.js";
 import { retainCronControlSource, restoreCronOperatorSource } from "../cron-operator-source.js";
 import { restoreGatewayOperatorSource } from "../operator-run-recovery.js";
-import { expectCurrent, recoveryFixture } from "../operator-run-recovery.test-support.js";
+import {
+  expectCurrent,
+  pairedOperator,
+  recoveryFixture,
+} from "../operator-run-recovery.test-support.js";
 import { dispatchGatewayRequestInProcess } from "../server-in-process-dispatch.js";
 import { cronHandlers } from "../server-methods/cron.js";
 import {
   createContext,
   createOperatorClient,
 } from "../server-plugin-in-process-dispatch.test-support.js";
+import { setDeviceTokenBindingOwner } from "./device-token-binding.js";
 import { MEMBER_ROLE_PRESETS } from "./member-role-presets.test-support.js";
 import {
   setOpenClawIdMemberAccountLookup,
@@ -41,6 +47,7 @@ import {
 } from "./tunnel-principal.js";
 
 afterEach(() => {
+  setDeviceTokenBindingOwner(undefined);
   setOpenClawIdTunnelPrincipalLookup(undefined);
   setOpenClawIdMemberAccountLookup(undefined);
 });
@@ -664,3 +671,64 @@ it("keeps owner-only standing within the retained scope and fences control edits
     }
   });
 });
+
+it.each([
+  { name: "OpenClaw ID browser", clientId: "openclaw-control-ui", bound: true, keeps: true },
+  { name: "native client", clientId: "openclaw-macos", bound: true, keeps: false },
+  {
+    name: "browser bound to another peer",
+    clientId: "openclaw-control-ui",
+    bound: false,
+    keeps: false,
+  },
+])(
+  "keeps saved work running after token revocation: $keeps for $name",
+  async ({ clientId, bound, keeps }) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const config = { gateway: { openclawId: { enabled: true } } };
+      setRuntimeConfigSnapshot(config);
+      const profile = await ensureCanonicalGatewayOwnerProfile("Synthetic owner");
+      const browser: OpenClawIdTunnelPrincipal = {
+        kind: "owner",
+        peerKey: `iroh:${"bf".repeat(32)}`,
+        authority: { clawId: "signout-claw", rootPub: "signout-root", listedSeq: 2 },
+      };
+      const peers = new Map([[browser.peerKey, browser]]);
+      setOpenClawIdTunnelPrincipalLookup((key) => peers.get(key));
+      setDeviceTokenBindingOwner({
+        lookup: () => (bound ? browser.peerKey : `iroh:${"cc".repeat(32)}`),
+        record: async () => {},
+        forget: async () => {},
+        reportMismatch: () => {},
+      });
+      const context = createContext([], () => config);
+      context.resolveGatewayContext = () => context;
+      const fixture = await recoveryFixture(stateDir, profile.id, {
+        context,
+        config,
+        device: { ...pairedOperator(), clientId },
+        openclawIdPrincipal: browser,
+      });
+      const restore = async () => {
+        const restored = await fixture.restore();
+        expectCurrent(restored.authority);
+        expect(restored.authority.scopes).toEqual(["operator.admin"]);
+        restored.release();
+      };
+
+      await restore();
+      const device = { deviceId: "recovery-device", role: "operator" };
+      expect(await revokeDeviceToken({ ...device, baseDir: stateDir })).toMatchObject({ ok: true });
+      if (!keeps) {
+        await expect(fixture.restore()).rejects.toMatchObject({ refusal: "sign-in-ended" });
+        return;
+      }
+      await restore();
+      expect(await ensureDeviceToken({ ...device, scopes: ["operator.admin"] })).not.toBeNull();
+      await restore();
+
+      peers.delete(browser.peerKey);
+      await expect(fixture.restore()).rejects.toMatchObject({ refusal: "sign-in-ended" });
+    });
+  },
+);

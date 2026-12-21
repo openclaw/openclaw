@@ -5,6 +5,8 @@ import {
   childStatusTarget,
   restoreSavedChildStatuses,
 } from "../agents/subagents/completion/subagent-completion-admission.store.js";
+import { subagentLateExecCompletionRunId } from "../agents/subagents/registry/subagent-controller-inputs.js";
+import { matchesCorrectionRequester } from "../agents/subagents/registry/subagent-late-exec-completion.js";
 import {
   getCurrentSubagentRunOwner,
   getSubagentRunsForRequesterSession,
@@ -29,10 +31,12 @@ import type { PendingInputScope } from "../config/sessions/session-pending-input
 import { parseSessionPendingInputMessage } from "../config/sessions/session-pending-input-value.js";
 import type { SessionPendingInputRow } from "../config/sessions/session-pending-input.types.js";
 import { isRestartResumeEntryOutOfScope } from "../config/sessions/session-restart-resume-scope.js";
+import { matchesPersistedClientRunId } from "../config/sessions/terminal-status.js";
 import {
   acquireTranscriptLease,
   type TranscriptLease,
 } from "../config/sessions/transcript-lease.js";
+import { matchesSessionTranscriptRef } from "../config/sessions/transcript-store-identity.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import {
@@ -155,6 +159,29 @@ export async function prepareRestartCompletionCustody(
         return false;
       }
       const runs = [...getSubagentRunsForRequesterSession(row.session_key)];
+      const parent = entries.find(({ sessionKey, entry }) =>
+        matchesSessionTranscriptRef(
+          { sessionKey, sessionId: entry.sessionId },
+          row.session_key,
+          row.session_id,
+        ),
+      )?.entry;
+      if (
+        parent &&
+        (!yieldedRunId || matchesPersistedClientRunId(yieldedRunId, row.run_id)) &&
+        runs.some(
+          (entry) =>
+            entry.lateExecCompletion?.pendingMessage !== undefined &&
+            !entry.lateExecCompletion.settled &&
+            subagentLateExecCompletionRunId(entry) === row.run_id &&
+            entry.requesterAgentId === agentId &&
+            entry.requesterOperatorSource !== undefined &&
+            entry.childSessionKey === message.provenance?.sourceSessionKey &&
+            matchesCorrectionRequester(entry, parent, target.storePath),
+        )
+      ) {
+        return true;
+      }
       const runsById = new Map(runs.map((entry) => [entry.runId, entry]));
       return runs.some(
         (entry) =>

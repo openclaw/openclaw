@@ -13,12 +13,20 @@ import {
   cronTestJob,
 } from "../cron/service.fixture-builders.test-support.js";
 import { CronService } from "../cron/service.js";
+import {
+  createCronServiceWithStateForTest,
+  writeCronStoreSnapshot,
+} from "../cron/service.test-harness.js";
 import { createCronServiceState } from "../cron/service/state.js";
 import { executeJobCore } from "../cron/service/timer-execution.js";
+import { onTimer } from "../cron/service/timer.test-support.js";
 import { resolveDefaultCronStorePath } from "../cron/store/paths.js";
 import { resetSystemEventsForTest } from "../infra/system-events.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../plugin-sdk/session-transcript-runtime.js";
 import { createCorePluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
+import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { createGatewayCronTargetResolver } from "./server-cron-targets.js";
 import {
   installRequesterCronAuthorityTestHooks,
@@ -45,13 +53,14 @@ async function occurrenceNotices(
   runAtMs: number,
   starts = true,
   adapter = gateway(),
+  fire = true,
 ) {
   const texts: string[] = [];
   const state = createCronServiceState(
     cronTestDeps({
       storePath: "unused",
       ...adapter,
-      evaluateCronTrigger: async () => ({ kind: "evaluated", fire: true }),
+      evaluateCronTrigger: async () => ({ kind: "evaluated", fire }),
       resolveSessionEventTarget: adapter.resolveCronTarget,
       runSessionEvent: async ({ sessionPreparation }) => {
         const notices = sessionPreparation!.notices;
@@ -203,6 +212,67 @@ it.each(["keep", "clear"])("delivers on schedule after %s pacing", async (edit) 
   }
 });
 
+it("only reads the inbox for paused edits and manual runs that can receive notices", async () => {
+  const resolver = gateway();
+  const deps = cronTestDeps({
+    storePath: resolveDefaultCronStorePath(process.env),
+    ...resolver,
+    resolveSessionEventTarget: resolver.resolveCronTarget,
+  });
+  const cron = new CronService(deps);
+  try {
+    const input = cronTestInput({
+      enabled: false,
+      schedule: { kind: "at", at: new Date(Date.now() + 60_000).toISOString() },
+      delivery: { mode: "none" },
+    });
+    const isolated = await cron.add(input);
+    const paused = await cron.add({ ...input, ...receiver });
+    const registry = createEmptyPluginRegistry();
+    registry.services.push({
+      id: "test-events",
+      pluginId: "test-events",
+      source: "test",
+      origin: "workspace",
+      service: { id: "test-events", start() {} },
+    });
+    const event = await withPluginRuntimeRegistryScope(registry, () =>
+      cron.add({
+        ...input,
+        sessionTarget: "main",
+        schedule: { kind: "event", source: "test-events", options: {} },
+      }),
+    );
+    const worker = await import("../plugin-state/plugin-state-worker-client.js");
+    using read = vi
+      .spyOn(worker, "listPluginStateInWorker")
+      .mockRejectedValue(new Error("inbox unavailable"));
+    await expect(cron.update(isolated.id, { name: "Renamed" })).resolves.toMatchObject({
+      name: "Renamed",
+      enabled: false,
+    });
+    await expect(cron.run(isolated.id, "force")).resolves.toMatchObject({ ran: true });
+    expect(deps.runIsolatedAgentJob).toHaveBeenCalledOnce();
+    expect(read).not.toHaveBeenCalled();
+    await expect(cron.run(paused.id, "force")).resolves.toMatchObject({ ran: true });
+    expect(read).toHaveBeenCalledOnce();
+    expect(cron.getJob(paused.id)?.state).toMatchObject({
+      lastRunStatus: "error",
+      lastError: expect.stringContaining("inbox unavailable"),
+    });
+    expect(deps.runSessionEvent).not.toHaveBeenCalled();
+    read.mockClear();
+    await expect(cron.update(event.id, { name: "Renamed event" })).resolves.toMatchObject({
+      enabled: false,
+    });
+    await expect(cron.run(event.id, "force")).resolves.toMatchObject({ ran: true });
+    expect(deps.runSessionEvent).toHaveBeenCalledOnce();
+    expect(read).not.toHaveBeenCalled();
+  } finally {
+    cron.stop();
+  }
+});
+
 it("drains accepted notices in order when their combined text no longer fits one check", async () => {
   const adapter = gateway();
   const job = cronTestJob({ ...receiver, id: "converged" });
@@ -226,69 +296,448 @@ it("drains accepted notices in order when their combined text no longer fits one
   expect(await occurrenceNotices(job, 400)).toEqual([]);
 });
 
-it.each(["keep", "delete", "disable"])(
-  "handles overdue overflow after a one-shot is corrected (%s)",
-  async (mode) => {
-    const adapter = gateway();
-    const start = Date.parse("2030-01-02T09:00:00Z");
-    const day = 86_400_000;
-    const schedule = { kind: "cron" as const, expr: "0 9 * * *", tz: "UTC", staggerMs: 0 };
-    let now = start - 1;
-    const turns: string[][] = [];
-    const cron = new CronService(
+it.each([
+  "keep",
+  "delete",
+  "disable",
+  "failed recovery",
+  "rejected enable",
+  "unread",
+  "unread with overflow",
+  "unread live",
+  "unread repeated retry",
+  "adopted before error",
+  "failed preparation",
+  "failed restore",
+  "unread after rejected correction",
+  "unread after rename",
+  "recovered one-shot",
+  "automatic retry",
+  "automatic retry corrected while enabled",
+  "automatic retry interrupted",
+  "automatic retry interrupted before separate enable",
+  "automatic retry after reset",
+  "manual retry after reset",
+  "queued retry after reset",
+  "force delete",
+  "empty scratch",
+  "continuation",
+  "interrupted",
+  "interrupted scheduled edit",
+  "interrupted force",
+  "interrupted edit",
+])("handles overdue overflow after a one-shot is corrected (%s)", async (mode) => {
+  const adapter = gateway();
+  const unread = mode.startsWith("unread");
+  const automaticRetry = mode.startsWith("automatic retry");
+  const interruptedRetry = mode.startsWith("automatic retry interrupted");
+  const separateEnable = mode === "automatic retry interrupted before separate enable";
+  const afterReset = mode.endsWith("after reset");
+  const resetConversation = () =>
+    replaceSessionEntrySync(
+      { sessionKey: SESSION },
+      { sessionId: "replacement", updatedAt: 2, lifecycleRevision: "new-chat" },
+    );
+  let failures = mode === "unread repeated retry" ? 2 : unread ? 1 : 0;
+  let targetUnavailable = false;
+  let interrupt = interruptedRetry || mode === "interrupted force" || mode === "interrupted edit";
+  const start = Date.parse("2030-01-02T09:00:00Z");
+  const day = 86_400_000;
+  const schedule = { kind: "cron" as const, expr: "0 9 * * *", tz: "UTC", staggerMs: 0 };
+  let now = start - 1;
+  const turns: string[][] = [];
+  const createCron = (resolver: ReturnType<typeof gateway>) =>
+    new CronService(
       cronTestDeps({
         storePath: resolveDefaultCronStorePath(process.env),
-        ...adapter,
+        ...resolver,
         nowMs: () => now,
-        resolveSessionEventTarget: adapter.resolveCronTarget,
+        resolveSessionEventTarget: (opts) => {
+          if (targetUnavailable) {
+            throw new Error("Invalid target");
+          }
+          return resolver.resolveCronTarget(opts);
+        },
         runSessionEvent: async ({ sessionPreparation }) => {
           const { notices } = sessionPreparation!;
           turns.push(notices.events.map(({ text }) => text));
+          if (failures > 0) {
+            failures--;
+            return { status: "error", error: "Invalid input", executionStarted: false };
+          }
           notices.start();
+          if (automaticRetry && turns.length === 1) {
+            return { status: "error", error: "429 rate limited" };
+          }
+          if (interrupt && turns.length === 2) {
+            interrupt = false;
+            return {
+              status: "error",
+              error: STARTUP_INTERRUPTED_ERROR,
+              errorClassification: { kind: "permanent" },
+            };
+          }
+          if (mode === "adopted before error" && turns.length === 1) {
+            return { status: "error", error: "Invalid input", executionStarted: true };
+          }
+          if (mode === "continuation" && turns.length === 1) {
+            return { status: "ok", nextCheck: { delayMs: 300_000 } };
+          }
           return { status: "ok" };
         },
       }),
     );
-    try {
-      const job = await cron.add(
-        cronTestInput({ ...receiver, schedule, delivery: { mode: "none" } }),
-      );
-      const a = "a".repeat(1200);
-      const b = "b".repeat(1200);
-      await adapter.deferSessionEvent(a, job, undefined, () => {}, start + day);
+  let cron = createCron(adapter);
+  try {
+    const job = await cron.add(
+      cronTestInput({
+        ...receiver,
+        schedule,
+        delivery: { mode: "none" },
+        payload: {
+          kind: "agentTurn",
+          message: "test",
+          skipIfScratchEmpty: mode === "empty scratch",
+        },
+      }),
+    );
+    const a = "a".repeat(1200);
+    const b = "b".repeat(1200);
+    const c = "c".repeat(1200);
+    await adapter.deferSessionEvent(a, job, undefined, () => {}, start + day);
+    if (mode !== "unread") {
       await adapter.deferSessionEvent(b, job, undefined, () => {}, start);
-      await adapter.deferSessionEvent("future", job, undefined, () => {}, start + 2 * day);
-      await cron.update(job.id, {
-        schedule: { kind: "at", at: new Date(start + 900_000).toISOString() },
-        deleteAfterRun: mode === "delete",
-      });
-      now = start + day + 60_000;
+    }
+    if (mode === "continuation") {
+      await adapter.deferSessionEvent(c, job, undefined, () => {}, start + 60_000);
+    }
+    await adapter.deferSessionEvent("future", job, undefined, () => {}, start + 2 * day);
+    await cron.update(job.id, {
+      schedule: { kind: "at", at: new Date(start + 900_000).toISOString() },
+      deleteAfterRun:
+        automaticRetry || afterReset || ["delete", "force delete", "empty scratch"].includes(mode),
+    });
+    now = start + day + 60_000;
+    if (mode === "failed preparation" || mode === "failed restore") {
+      const worker = await import("../plugin-state/plugin-state-worker-client.js");
+      const failure = new Error("Invalid input");
+      using _ =
+        mode === "failed restore"
+          ? vi.spyOn(worker, "listPluginStateInWorker").mockRejectedValueOnce(failure)
+          : vi.spyOn(worker, "comparePluginStateUpdateInWorker").mockRejectedValueOnce(failure);
       await cron.run(job.id, "due");
-      expect(turns).toEqual([[a]]);
-      expect(cron.getJob(job.id)).toMatchObject({ enabled: false, state: { lastRunStatus: "ok" } });
+      expect(turns).toEqual([]);
+      expect(cron.getJob(job.id)).toMatchObject({
+        enabled: false,
+        state: { lastRunStatus: "error" },
+      });
       resetSystemEventsForTest();
-      if (mode === "disable") {
-        await cron.update(job.id, { enabled: false });
-      } else if (mode === "delete") {
-        await cron.update(job.id, { name: "Updated reminder" });
-        await cron.update(job.id, { schedule });
-      } else {
+      now += 60_000;
+      await cron.run(job.id, "force");
+    } else if (mode === "adopted before error" || mode === "automatic retry") {
+      const operations = await import("../plugin-state/plugin-state-operation.js");
+      using _ = vi.spyOn(operations, "deletePluginStateKeys").mockRejectedValue(new Error("busy"));
+      await cron.run(job.id, "due");
+      expect(await noticeStore(job.id).count()).toBe(3);
+    } else {
+      await cron.run(job.id, "due");
+    }
+    if (mode === "queued retry after reset") {
+      const queue = await import("../cron/service/run-queue.js");
+      const drain = queue.drainCronRunQueue;
+      using hold = vi.spyOn(queue, "drainCronRunQueue").mockImplementationOnce(async (state) => {
+        expect(cron.getJob(job.id)?.state.queuedAtMs).toBe(now);
+        resetConversation();
+        await drain(state);
+      });
+      await cron.run(job.id, "force");
+      expect(hold).toHaveBeenCalled();
+      expect(turns.pop()).toEqual([]);
+    } else if (afterReset) {
+      resetConversation();
+    }
+    if (automaticRetry) {
+      const retryAt = cron.getJob(job.id)?.state.nextRunAtMs;
+      expect(retryAt).toBeGreaterThan(now);
+      if (mode === "automatic retry corrected while enabled") {
+        now += 2;
+        expect(now).toBeLessThan(retryAt!);
+        const corrected = await cron.update(job.id, { schedule });
+        expect(corrected.state.nextRunAtMs).toBe(start + 2 * day);
+        await cron.run(job.id, "force");
+        expect(turns).toEqual([[a], []]);
+        now = corrected.state.nextRunAtMs!;
+        await cron.run(job.id, "due");
+        expect(turns).toEqual([[a], [], [b, "future"]]);
+        expect(await noticeStore(job.id).count()).toBe(0);
+        return;
+      }
+      if (mode === "automatic retry") {
+        cron.stop();
+        await cron.waitForIdle();
+        cron = createCron(gateway());
+      }
+      now = retryAt!;
+      resetSystemEventsForTest();
+      await cron.run(job.id, "due");
+      expect(turns.pop()).toEqual([]);
+    }
+    if (afterReset) {
+      if (mode === "manual retry after reset") {
         now += 60_000;
         await cron.run(job.id, "force");
         expect(turns.pop()).toEqual([]);
       }
-      await cron.update(job.id, { schedule, enabled: true });
-      await cron.run(job.id, "force");
-      now = start + 2 * day;
-      await cron.run(job.id, "due");
-      now += day;
-      await cron.run(job.id, "due");
-      expect(turns).toEqual([[a], [], mode === "disable" ? [] : [b], []]);
-    } finally {
-      cron.stop();
+      expect(turns).toEqual([[a]]);
+      expect(cron.getJob(job.id)).toBeUndefined();
+      expect(await noticeStore(job.id).count()).toBe(0);
+      return;
     }
-  },
-);
+    expect(turns).toEqual([[a]]);
+    expect(cron.getJob(job.id)).toMatchObject({
+      enabled: false,
+      state: {
+        lastRunStatus:
+          unread || mode === "adopted before error" || interruptedRetry ? "error" : "ok",
+      },
+    });
+    if (mode === "adopted before error" || mode === "unread with overflow") {
+      cron.stop();
+      await cron.waitForIdle();
+      cron = createCron(gateway());
+    }
+    if (mode !== "unread live") {
+      resetSystemEventsForTest();
+    }
+    if (mode === "unread after rejected correction") {
+      const before = await noticeStore(job.id).entries();
+      expect(before).toHaveLength(3);
+      const worker = await import("../cron/service/runtime-mutation.js");
+      using _ = vi
+        .spyOn(worker, "runCronRuntimeMutation")
+        .mockRejectedValueOnce(new Error("edit rejected"));
+      await expect(cron.update(job.id, { schedule, enabled: true })).rejects.toThrow(
+        "edit rejected",
+      );
+      expect(await noticeStore(job.id).entries()).toEqual(before);
+    } else if (mode === "unread after rename") {
+      const worker = await import("../plugin-state/plugin-state-worker-client.js");
+      using read = vi
+        .spyOn(worker, "listPluginStateInWorker")
+        .mockRejectedValue(new Error("inbox unavailable"));
+      const renamed = await cron.update(job.id, { name: "Changed reminder" });
+      expect(renamed.name).toBe("Changed reminder");
+      expect(read).not.toHaveBeenCalled();
+    }
+    if (mode === "disable") {
+      const worker = await import("../plugin-state/plugin-state-worker-client.js");
+      using clear = vi
+        .spyOn(worker, "clearPluginStateInWorker")
+        .mockRejectedValueOnce(new Error("busy"));
+      await cron.update(job.id, { enabled: false });
+      expect(await noticeStore(job.id).count()).toBe(0);
+      expect(clear).not.toHaveBeenCalled();
+    } else if (mode === "rejected enable") {
+      const worker = await import("../cron/service/runtime-mutation.js");
+      using _ = vi
+        .spyOn(worker, "runCronRuntimeMutation")
+        .mockRejectedValueOnce(new Error("edit rejected"));
+      const at = new Date(now + 60_000).toISOString();
+      await expect(
+        cron.update(job.id, { schedule: { kind: "at", at }, enabled: true }),
+      ).rejects.toThrow("edit rejected");
+      expect(cron.getJob(job.id)?.enabled).toBe(false);
+    } else if (mode === "interrupted" || mode === "interrupted scheduled edit") {
+      const store = noticeStore(job.id);
+      const prior = (await store.entries()).find(({ value }) => value.text === b);
+      expect.assert(prior);
+      expect(prior.value.overflowForJobCreatedAtMs).toBe(job.createdAtMs);
+      const priorDeadline = now + 1;
+      await adapter.rescheduleDeferredSessionEvents(
+        job.id,
+        new Set([prior.key]),
+        priorDeadline,
+        job.createdAtMs,
+      );
+      const stopped = cron.getJob(job.id);
+      expect.assert(stopped);
+      cron.stop();
+      await cron.waitForIdle();
+      const followUp = now + 300_000;
+      const storePath = resolveDefaultCronStorePath(process.env);
+      const pending = {
+        ...stopped,
+        enabled: true,
+        state: {
+          lastRunAtMs: now,
+          lastRunStatus: "ok" as const,
+          nextRunAtMs: followUp,
+          pacedNextRunAtMs: followUp,
+        },
+      };
+      if (mode === "interrupted scheduled edit") {
+        const { queueStore, scheduled } = await import("../cron/store/run-queue.test-support.js");
+        const queue = await queueStore(storePath, [pending], followUp);
+        await queue.request([scheduled(storePath, pending, followUp)]);
+        expect((await queue.drain()).launches).toHaveLength(1);
+      } else {
+        await writeCronStoreSnapshot({
+          storePath,
+          jobs: [{ ...pending, state: { ...pending.state, runningAtMs: followUp } }],
+        });
+      }
+      now = followUp + 120_000;
+      cron = createCron(gateway());
+      await cron.start();
+      expect(cron.getJob(job.id)?.state.lastError).toBe(STARTUP_INTERRUPTED_ERROR);
+      expect((await store.entries()).find(({ key }) => key === prior.key)?.value).toMatchObject({
+        notBeforeRunAtMs: priorDeadline,
+        overflowForJobCreatedAtMs: job.createdAtMs,
+      });
+      if (mode === "interrupted scheduled edit") {
+        expect(cron.getJob(job.id)?.enabled).toBe(true);
+        await cron.update(job.id, { state: { lastError: "updated" } });
+      }
+    } else if (mode.startsWith("interrupted")) {
+      const next = start + 2 * day;
+      await cron.update(job.id, { schedule, enabled: true });
+      await cron.update(job.id, {
+        schedule: { kind: "at", at: new Date(next).toISOString() },
+        deleteAfterRun: false,
+      });
+      now = next;
+      const operations = await import("../plugin-state/plugin-state-operation.js");
+      {
+        using _ = vi
+          .spyOn(operations, "deletePluginStateKeys")
+          .mockRejectedValue(new Error("busy"));
+        await cron.run(job.id, "due");
+      }
+      expect(turns.pop()).toEqual([b]);
+      expect(cron.getJob(job.id)?.state.lastError).toBe(STARTUP_INTERRUPTED_ERROR);
+      expect(await noticeStore(job.id).count()).toBe(1);
+      cron.stop();
+      await cron.waitForIdle();
+      resetSystemEventsForTest();
+      cron = createCron(gateway());
+      if (mode === "interrupted force") {
+        now += 60_000;
+        using _ = vi
+          .spyOn(operations, "deletePluginStateKeys")
+          .mockRejectedValueOnce(new Error("busy"));
+        await expect(cron.run(job.id, "force")).resolves.toMatchObject({ ran: true });
+        expect(cron.getJob(job.id)?.state.lastError).toContain("busy");
+        expect(turns).toEqual([[a]]);
+        await cron.run(job.id, "force");
+        expect(turns.pop()).toEqual([]);
+      } else if (mode === "interrupted edit") {
+        const edit = () => cron.update(job.id, { state: { lastError: "updated" } });
+        const { db } = openOpenClawStateDatabase();
+        db.exec(`CREATE TRIGGER reject_notice_discard BEFORE DELETE ON plugin_state_entries
+          WHEN OLD.plugin_id = 'core:cron-deferred-notices'
+          BEGIN SELECT RAISE(ABORT, 'notice delete busy'); END`);
+        try {
+          await expect(edit()).rejects.toThrow("notice delete busy");
+        } finally {
+          db.exec("DROP TRIGGER reject_notice_discard");
+        }
+        expect(cron.getJob(job.id)?.state.lastError).toBe(STARTUP_INTERRUPTED_ERROR);
+        expect(await noticeStore(job.id).count()).toBe(1);
+        await edit();
+      }
+    } else if (separateEnable) {
+      const edited = await cron.update(job.id, { schedule });
+      expect(edited.enabled).toBe(false);
+      expect(edited.state.lastError).toBe(STARTUP_INTERRUPTED_ERROR);
+    } else if (mode === "delete") {
+      await cron.update(job.id, { name: "Updated reminder" });
+      await cron.update(job.id, { schedule });
+    } else if (mode === "empty scratch") {
+      await cron.writeScratch(job.id, { content: "" });
+      await cron.run(job.id, "force");
+      expect(cron.getJob(job.id)?.enabled).toBe(false);
+      await cron.writeScratch(job.id, { content: "Resume checks" });
+    } else if (mode !== "continuation") {
+      if (mode === "unread repeated retry") {
+        now = start + 2 * day + 60_000;
+        targetUnavailable = true;
+        await cron.run(job.id, "force");
+        expect(turns).toEqual([[a]]);
+        expect(cron.getJob(job.id)?.state.lastError).toContain("Invalid target");
+        targetUnavailable = false;
+        now += 60_000;
+        await cron.run(job.id, "force");
+        expect(turns.pop()).toEqual([a]);
+        expect(cron.getJob(job.id)?.state.lastRunStatus).toBe("error");
+        resetSystemEventsForTest();
+      }
+      now += 60_000;
+      await cron.run(job.id, "force");
+      expect(turns.pop()).toEqual(unread ? [a] : []);
+      expect(cron.getJob(job.id)?.enabled).toBe(false);
+    }
+    if (mode === "failed recovery") {
+      const before = await noticeStore(job.id).entries();
+      const { db } = openOpenClawStateDatabase();
+      db.exec(`CREATE TRIGGER reject_notice_move BEFORE UPDATE OF value_json ON plugin_state_entries
+        WHEN OLD.plugin_id = 'core:cron-deferred-notices'
+        BEGIN SELECT RAISE(ABORT, 'notice write busy'); END`);
+      try {
+        await expect(cron.update(job.id, { schedule, enabled: true })).rejects.toThrow(
+          "notice write busy",
+        );
+      } finally {
+        db.exec("DROP TRIGGER reject_notice_move");
+      }
+      expect(cron.getJob(job.id)?.enabled).toBe(false);
+      expect(await noticeStore(job.id).entries()).toEqual(before);
+    }
+    const corrected = await cron.update(
+      job.id,
+      separateEnable ? { enabled: true } : { schedule, enabled: true },
+    );
+    if (mode === "recovered one-shot") {
+      const next = start + 2 * day;
+      expect(corrected.state.nextRunAtMs).toBe(next);
+      await cron.update(job.id, {
+        schedule: { kind: "at", at: new Date(next).toISOString() },
+        deleteAfterRun: false,
+      });
+      now = next;
+      failures = 1;
+      await cron.run(job.id, "due");
+      expect(turns.pop()).toEqual([b]);
+      expect(cron.getJob(job.id)).toMatchObject({
+        enabled: false,
+        state: { lastRunStatus: "error" },
+      });
+      resetSystemEventsForTest();
+      now += 60_000;
+      await cron.run(job.id, "force");
+      expect(turns).toEqual([[a], [b]]);
+      expect(await noticeStore(job.id).count()).toBe(0);
+      return;
+    }
+    if (mode === "failed recovery" || mode === "unread after rejected correction") {
+      expect(await noticeStore(job.id).entries()).toMatchObject([
+        { value: { text: b, notBeforeRunAtMs: corrected.state.nextRunAtMs } },
+      ]);
+    }
+    await cron.run(job.id, "force");
+    now = now >= start + 2 * day ? start + 3 * day : start + 2 * day;
+    await cron.run(job.id, "due");
+    now += day;
+    await cron.run(job.id, "due");
+    if (mode === "interrupted scheduled edit") {
+      expect(turns).toEqual([[a], [], ["future"], []]);
+      return;
+    }
+    const discarded = mode === "unread" || mode === "disable" || mode.startsWith("interrupted");
+    expect(turns).toEqual([[a], [], discarded ? [] : [b], mode === "continuation" ? [c] : []]);
+  } finally {
+    cron.stop();
+  }
+});
 
 it("keeps overflow ahead of later notices still in the live queue", async () => {
   const adapter = gateway();
@@ -303,6 +752,94 @@ it("keeps overflow ahead of later notices still in the live queue", async () => 
   expect(await occurrenceNotices(job, 300, true, adapter)).toEqual([b]);
   expect(await occurrenceNotices(job, 400, true, adapter)).toEqual([c]);
 });
+
+it("keeps FIFO order until a run-once condition fires", async () => {
+  const adapter = gateway();
+  const job = cronTestJob({ ...receiver, id: "watcher", trigger: { script: "watch", once: true } });
+  const a = "a".repeat(1200);
+  await adapter.deferSessionEvent(a, job, undefined, () => {}, 100);
+  await adapter.deferSessionEvent("b".repeat(1200), job, undefined, () => {}, 200);
+  expect(await occurrenceNotices(job, 250, true, adapter, false)).toEqual([]);
+  await adapter.deferSessionEvent("C", job, undefined, () => {}, 300);
+  expect(await occurrenceNotices(job, 300, true, adapter)).toEqual([a]);
+});
+
+it.each(["read error", "second restart"])(
+  "recovers only later input after the restart retry fails to read the inbox (%s)",
+  async (failure) => {
+    let now = Date.parse("2030-01-02T09:00:00Z");
+    const turns: string[][] = [];
+    const create = (adapter: ReturnType<typeof gateway>) =>
+      createCronServiceWithStateForTest(
+        cronTestDeps({
+          storePath: resolveDefaultCronStorePath(process.env),
+          ...adapter,
+          nowMs: () => now,
+          resolveSessionEventTarget: adapter.resolveCronTarget,
+          runSessionEvent: async ({ sessionPreparation }) => {
+            const { notices } = sessionPreparation!;
+            turns.push(notices.events.map(({ text }) => text));
+            notices.start();
+            return turns.length === 1
+              ? { status: "error", error: STARTUP_INTERRUPTED_ERROR, interruptedByRestart: true }
+              : { status: "ok" };
+          },
+        }),
+      );
+    const adapter = gateway();
+    let owner = create(adapter);
+    try {
+      const job = await owner.cron.add(
+        cronTestInput({
+          ...receiver,
+          schedule: { kind: "at", at: new Date(now + 1000).toISOString() },
+          deleteAfterRun: false,
+          delivery: { mode: "none" },
+        }),
+      );
+      now += 1000;
+      await adapter.deferSessionEvent("A", job, undefined, () => {}, now);
+      await adapter.deferSessionEvent("B", job, undefined, () => {}, now + 1);
+      {
+        const ops = await import("../plugin-state/plugin-state-operation.js");
+        using _ = vi.spyOn(ops, "deletePluginStateKeys").mockRejectedValue(new Error("busy"));
+        await onTimer(owner.state);
+      }
+      expect(await noticeStore(job.id).count()).toBe(2);
+      const retry = owner.cron.getJob(job.id)!.state.nextRunAtMs;
+      expect(retry).toBeGreaterThan(now);
+      owner.cron.stop();
+      await owner.cron.waitForIdle();
+      resetSystemEventsForTest();
+      owner = create(gateway());
+      await owner.cron.readJob(job.id);
+      now = retry!;
+      const restart = failure === "second restart";
+      {
+        const worker = await import("../plugin-state/plugin-state-worker-client.js");
+        const { createAgentRunRestartAbortError } = await import("../agents/run-termination.js");
+        using _ = vi
+          .spyOn(worker, "listPluginStateInWorker")
+          .mockRejectedValueOnce(
+            restart ? createAgentRunRestartAbortError() : new Error("Invalid input"),
+          );
+        await onTimer(owner.state);
+      }
+      expect(owner.cron.getJob(job.id)).toMatchObject({
+        enabled: false,
+        state: {
+          lastError: restart ? STARTUP_INTERRUPTED_ERROR : expect.stringContaining("Invalid input"),
+        },
+      });
+      expect(await noticeStore(job.id).count()).toBe(2);
+      await owner.cron.run(job.id, "force");
+      expect(turns).toEqual([["A"], ["B"]]);
+      expect(await noticeStore(job.id).count()).toBe(0);
+    } finally {
+      owner.cron.stop();
+    }
+  },
+);
 
 it("recovers only the overflow when adoption cleanup was interrupted", async () => {
   const adapter = gateway();

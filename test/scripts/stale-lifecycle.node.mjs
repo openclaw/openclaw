@@ -2328,6 +2328,144 @@ describe("Barnacle PR inactivity", () => {
     }
   });
 
+  it("follows repository issue cursors beyond the numeric offset limit without duplicate decisions", async () => {
+    const seed = snapshot(11000);
+    delete seed.pr.head;
+    const h = harness(seed);
+    let calls = 0;
+    const cursor = (page) => `cursor:${page}+=`;
+    h.options.github.rest.issues.listForRepo = async ({ after, page, ...params }) => {
+      const current = ++calls;
+      assert.deepEqual(params, {
+        owner: "example",
+        repo: "project",
+        state: "open",
+        sort: "created",
+        direction: "asc",
+        per_page: 100,
+      });
+      if (page && current === 100) {
+        throw Object.assign(new Error("Pagination with the page parameter is not supported"), {
+          status: 422,
+        });
+      }
+      if (!page) {
+        assert.equal(after, current === 1 ? undefined : cursor(current));
+      }
+      const data = Array.from({ length: 100 }, (_, index) => ({
+        number: 100 * (current - 1) + index + 1,
+        created_at: RECENT,
+      }));
+      if (current === 2 || current === 105) {
+        data[99] = seed.pr;
+      }
+      if (current === 3) {
+        data[99] = { ...seed.pr, number: 300, pull_request: {} };
+      }
+      const afterNext = encodeURIComponent(cursor(current + 1));
+      const link = `<https://api.github.com/repositories/1/issues?after=${afterNext}&page=${current + 1}>; rel="next"`;
+      return { data, headers: { link: current < 105 ? link : undefined } };
+    };
+    const result = await runStaleLifecycle({ ...h.options, targets: [], dryRun: true });
+    assert.equal(calls, 105);
+    assert.equal(result.metadataRequests, 105);
+    assert.equal(result.totalOpen, 10498);
+    assert.deepEqual(
+      result.decisions.map(({ number }) => number),
+      [11000],
+    );
+    assert.deepEqual(h.writes, []);
+  });
+
+  it("follows numbered REST links for the closed-issue audit when no cursor is supplied", async () => {
+    const h = harness();
+    const positions = [];
+    h.options.github.rest.issues.listForRepo = async ({ page, ...params }) => {
+      positions.push(page);
+      assert.deepEqual(params, {
+        owner: "example",
+        repo: "project",
+        state: "closed",
+        labels: "bug",
+        since: "2026-10-12T12:00:00.000Z",
+        sort: "updated",
+        direction: "desc",
+        per_page: 100,
+      });
+      return {
+        data: [{ number: positions.length, pull_request: {} }],
+        headers: {
+          link:
+            positions.length === 1
+              ? '<https://api.github.com/repositories/1/issues?page=2>; rel="next"'
+              : '<https://api.github.com/repositories/1/issues?page=1>; rel="prev"',
+        },
+      };
+    };
+    assert.deepEqual(await auditRecentBugClosures(h.options), { inspected: 2, violations: [] });
+    assert.deepEqual(positions, [undefined, "2"]);
+    assert.deepEqual(h.writes, []);
+  });
+
+  /** @type {[string, RegExp | { code: string }, number][]} */
+  const discoveryFailures = [
+    ["HTTP", /injected failure/, 2],
+    ["quota", { code: "STALE_PR_BUDGET" }, 1],
+    ["cycle", /pagination repeated a position/, 2],
+    ["shared ceiling", /pagination incomplete after 198 pages/, 198],
+    ["numeric ceiling", /pagination incomplete after 100 pages/, 100],
+  ];
+  for (const [failure, expected, expectedCalls] of discoveryFailures) {
+    it(`keeps the checkpoint intact when repository issue discovery hits ${failure}`, async () => {
+      const dir = await mkdtemp(join(tmpdir(), "stale-pr-test-"));
+      try {
+        const cursorPath = join(dir, "cursor");
+        const original = '{ "lastNumber": 7 }\n';
+        await writeFile(cursorPath, original);
+        const h = harness();
+        const outputs = [];
+        h.options.core.setOutput = (...args) => outputs.push(args);
+        h.options.github.rest.pulls.list = async ({ page }) => ({
+          data: page === 1 ? Array(100).fill(h.state.pr) : [],
+        });
+        let calls = 0;
+        h.options.github.rest.issues.listForRepo = async () => {
+          calls++;
+          if (failure === "HTTP" && calls === 2) {
+            throw new Error("injected failure");
+          }
+          const position =
+            failure === "numeric ceiling"
+              ? `page=${calls + 1}`
+              : `after=${failure === "cycle" ? 1 : calls}`;
+          return {
+            data: [],
+            headers: {
+              link: `<https://api.github.com/repositories/1/issues?${position}>; rel="next"`,
+              ...(failure === "quota" ? { "x-ratelimit-remaining": "10" } : {}),
+            },
+          };
+        };
+        await assert.rejects(
+          runStaleLifecycle({
+            ...h.options,
+            includeIssues: true,
+            targets: [],
+            dryRun: false,
+            cursorPath,
+          }),
+          expected,
+        );
+        assert.equal(calls, expectedCalls);
+        assert.equal(await readFile(cursorPath, "utf8"), original);
+        assert.deepEqual(outputs, []);
+        assert.deepEqual(h.writes, []);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+  }
+
   it("resumes by identity after earlier closures and resets a completed cycle", async () => {
     const first = Array.from({ length: 205 }, (_, index) => ({ number: index + 1 }));
     const a = selectScanSlice(first, null, 100);

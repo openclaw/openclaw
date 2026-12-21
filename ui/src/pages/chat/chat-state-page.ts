@@ -651,11 +651,12 @@ export function createPageState(
       read: (owner) => owner.readErrors(),
       subscribe: (owner, notify) => owner.subscribeErrors(notify),
       equality: (previous, next) =>
+        previous.pausedError === next.pausedError &&
         previous.lastError === next.lastError &&
         previous.lastErrorDetail === next.lastErrorDetail &&
         previous.chatError === next.chatError,
     });
-    for (const key of ["lastError", "lastErrorDetail", "chatError"] as const) {
+    for (const key of ["pausedError", "lastError", "lastErrorDetail", "chatError"] as const) {
       Object.defineProperty(state, key, {
         ...Object.getOwnPropertyDescriptor(state, key),
         get: () => (getObserver() ? errorProjection.read()[key] : state.readErrors()[key]),

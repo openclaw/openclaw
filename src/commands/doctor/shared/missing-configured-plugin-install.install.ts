@@ -274,7 +274,6 @@ async function installCandidatePackage(
         ...(source.expectedIntegrity ? {} : { fallbackSpec: clawhubSpecs.fallbackSpec }),
         install,
         isRetryable: (attempt) => !attempt.result.ok && isUnavailableClawHubTarget(attempt.result),
-        onFallback: (message) => void channelNotices.push(message),
       });
     },
     result: (attempt) => attempt.result,

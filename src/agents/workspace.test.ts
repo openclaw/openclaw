@@ -781,6 +781,17 @@ describe.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
       await fs.chmod(tempDir, 0o700);
     });
 
+    it("reports unreadable instructions when the workspace can be listed but not searched", async () => {
+      await fs.chmod(tempDir, 0o444);
+      await expect(fs.readdir(tempDir)).resolves.toEqual([]);
+      await expect(readWorkspaceFile(AGENTS)).rejects.toMatchObject({ code: "EACCES" });
+
+      const files = await loadWorkspaceBootstrapFiles(tempDir, [AGENTS, USER]);
+      expect(files).toMatchObject([
+        { name: AGENTS, missing: false, content: expect.stringContaining("[UNREADABLE:") },
+      ]);
+    });
+
     it.each([
       [0o300, [AGENTS, MEMORY, USER]],
       [0o000, [AGENTS, MEMORY, USER]],

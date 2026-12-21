@@ -29,13 +29,11 @@ const acpMeta = vi.hoisted(() =>
   vi.fn(async (_params: { sessionKey: string }): Promise<unknown> => undefined),
 );
 const guardedFetch = vi.hoisted(() => vi.fn());
-// On battery, as macOS and Windows report it: the cached reading is "ac" until a new one returns.
-const readPower = vi.hoisted(() => vi.fn(async (): Promise<"ac" | "battery"> => "battery"));
+const readPower = vi.hoisted(() => vi.fn((): "ac" | "battery" => "battery"));
 
 vi.mock("../infra/host-power.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/host-power.js")>()),
-  getHostPowerSource: () => "ac",
-  readCurrentHostPowerSource: readPower,
+  getHostPowerSource: readPower,
 }));
 const preloadLog = vi.hoisted(() => vi.fn());
 vi.mock("../logging/subsystem.js", async (importOriginal) => {

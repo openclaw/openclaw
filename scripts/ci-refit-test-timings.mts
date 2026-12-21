@@ -43,6 +43,8 @@ type TimingJob = z.infer<typeof jobPageSchema>["jobs"][number] & {
   kind: CiTimingRun["logs"][number]["kind"];
 };
 
+type JobPageResponse = { body: string; observedAt: number };
+
 async function readGh(args: string[]): Promise<string> {
   const retryDelays = [1000, 3000, 6000];
   for (let attempt = 0; ; attempt += 1) {
@@ -136,7 +138,22 @@ async function main() {
   const runs: CapturedTimingRun[] = capture?.runs ?? [];
   const seenRuns = new Map<number, string>();
   const seenJobs = new Map<number, string>();
-  async function readRun(run: z.infer<typeof runSchema>, source: TimingSource) {
+  async function readJobPage(
+    runId: number,
+    attempt: number,
+    page: number,
+  ): Promise<JobPageResponse> {
+    const body = await readGh([
+      "api",
+      `repos/${repo}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100&page=${page}`,
+    ]);
+    return { body, observedAt: Date.now() };
+  }
+  async function readRun(
+    run: z.infer<typeof runSchema>,
+    source: TimingSource,
+    firstPage?: PromiseSettledResult<JobPageResponse>,
+  ) {
     const logs: CiTimingRun["logs"] = [];
     const jobsByAttempt: TimingJob[][] = [];
     let afterCutoff = false;
@@ -150,12 +167,16 @@ async function main() {
         if (++pages > 25) {
           throw new Error(`Job pagination limit reached for run ${run.id}`);
         }
-        let body: string;
+        let response: JobPageResponse;
         try {
-          body = await readGh([
-            "api",
-            `repos/${repo}/actions/runs/${run.id}/attempts/${attempt}/jobs?per_page=100&page=${page}`,
-          ]);
+          if (attempt === 1 && page === 1 && firstPage) {
+            if (firstPage.status === "rejected") {
+              throw firstPage.reason;
+            }
+            response = firstPage.value;
+          } else {
+            response = await readJobPage(run.id, attempt, page);
+          }
         } catch (error) {
           if (
             error instanceof Error &&
@@ -167,8 +188,8 @@ async function main() {
           }
           throw error;
         }
-        const payload = jobPageSchema.parse(JSON.parse(body));
-        const observedAt = Date.now();
+        const payload = jobPageSchema.parse(JSON.parse(response.body));
+        const { observedAt } = response;
         if (total !== undefined && total !== payload.total_count) {
           throw new Error(`Job pagination changed for run ${run.id} attempt ${attempt}`);
         }
@@ -391,55 +412,83 @@ async function main() {
       if (listedRows > 1000) {
         throw new Error(`Run pagination limit reached for ${workflow}; reduce --runs`);
       }
-      for (const run of payload.workflow_runs) {
-        listed.add(run.id);
-        const identity = JSON.stringify(run);
-        if (seenRuns.has(run.id) && seenRuns.get(run.id) !== identity) {
-          throw new Error(`Run ${run.id} changed during pagination`);
-        }
-        if (seenRuns.has(run.id)) {
-          continue;
-        }
-        seenRuns.set(run.id, identity);
-        if (run.conclusion !== "success" && run.conclusion !== "failure") {
-          continue;
-        }
-        let timingRun: Awaited<ReturnType<typeof readRun>>;
-        try {
-          timingRun = await readRun(run, source);
-        } catch (error) {
-          if (!(error instanceof UnavailableRunJobsError)) {
-            throw error;
-          }
-          console.log(`Skipped unavailable ${source} run ${run.id}: ${error.message}`);
-          continue;
-        }
-        if (timingRun === null) {
-          console.error(
-            `Skipped ${source} run ${run.id}: jobs completed after frozen UTC cutoff ${upper}.`,
-          );
-          continue;
-        }
-        const { contributingRunIds } = timingRun;
-        const compact = CI_TIMING_PROFILES.some(
-          (profile) => contributingRunIds[profile].length > 0,
+      for (let offset = 0; offset < payload.workflow_runs.length;) {
+        const batch = payload.workflow_runs.slice(offset, offset + Math.min(4, count - sampled));
+        offset += batch.length;
+        const candidateIds = [
+          ...new Set(
+            batch
+              .filter(
+                (run) =>
+                  !seenRuns.has(run.id) &&
+                  (run.conclusion === "success" || run.conclusion === "failure"),
+              )
+              .map((run) => run.id),
+          ),
+        ];
+        const firstPages = new Map<number, Promise<PromiseSettledResult<JobPageResponse>>>(
+          candidateIds.map((id) => [
+            id,
+            readJobPage(id, 1, 1).then(
+              (value) => ({ status: "fulfilled", value }) as const,
+              (reason: unknown) => ({ status: "rejected", reason }) as const,
+            ),
+          ]),
         );
-        const contributes =
-          source === "main" || source === "packed-release"
-            ? compact
-            : source === "pull-request"
-              ? compact ||
-                contributingRunIds.toolingBlacksmith.length +
-                  contributingRunIds.toolingGithub.length +
-                  contributingRunIds.toolingBoat.length >
-                  0
-              : contributingRunIds.repoE2e.length > 0;
-        if (contributes) {
-          runs.push(timingRun.run);
-          sampled += 1;
-          if (sampled === count) {
-            return;
+        try {
+          for (const run of batch) {
+            listed.add(run.id);
+            const identity = JSON.stringify(run);
+            if (seenRuns.has(run.id) && seenRuns.get(run.id) !== identity) {
+              throw new Error(`Run ${run.id} changed during pagination`);
+            }
+            if (seenRuns.has(run.id)) {
+              continue;
+            }
+            seenRuns.set(run.id, identity);
+            if (run.conclusion !== "success" && run.conclusion !== "failure") {
+              continue;
+            }
+            let timingRun: Awaited<ReturnType<typeof readRun>>;
+            try {
+              timingRun = await readRun(run, source, await firstPages.get(run.id));
+            } catch (error) {
+              if (!(error instanceof UnavailableRunJobsError)) {
+                throw error;
+              }
+              console.log(`Skipped unavailable ${source} run ${run.id}: ${error.message}`);
+              continue;
+            }
+            if (timingRun === null) {
+              console.error(
+                `Skipped ${source} run ${run.id}: jobs completed after frozen UTC cutoff ${upper}.`,
+              );
+              continue;
+            }
+            const { contributingRunIds } = timingRun;
+            const compact = CI_TIMING_PROFILES.some(
+              (profile) => contributingRunIds[profile].length > 0,
+            );
+            const contributes =
+              source === "main" || source === "packed-release"
+                ? compact
+                : source === "pull-request"
+                  ? compact ||
+                    contributingRunIds.toolingBlacksmith.length +
+                      contributingRunIds.toolingGithub.length +
+                      contributingRunIds.toolingBoat.length >
+                      0
+                  : contributingRunIds.repoE2e.length > 0;
+            if (contributes) {
+              runs.push(timingRun.run);
+              sampled += 1;
+              if (sampled === count) {
+                return;
+              }
+            }
           }
+        } finally {
+          await Promise.all(firstPages.values());
         }
       }
       if (listed.size >= expectedTotal) {

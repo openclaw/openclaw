@@ -38,6 +38,7 @@ const SESSION_TARGET_POLICY_BY_METHOD = new Map<string, SessionTargetPolicy>([
   ["mcp.app.updateModelContext", { fields: ["sessionKey"], required: true }],
   ["message.action", { fields: ["sessionKey"], runStart: true }],
   ["plugins.sessionAction", { fields: ["sessionKey"] }],
+  ["openclaw.setup.welcome.start", { fields: ["sessionKey"], required: true, runStart: true }],
   ["progressCard.get", { fields: ["sessionKey"], required: true }],
   ["progressCard.put", { fields: ["sessionKey"], required: true }],
   ["progressCard.refresh", { fields: ["sessionKey"], required: true, runStart: true }],

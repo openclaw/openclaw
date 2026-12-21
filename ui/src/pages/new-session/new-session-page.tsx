@@ -159,6 +159,11 @@ function DraftBlock(props: {
 }) {
   const submission = () => props.page().submission;
   const place = () => props.page().place;
+  const worktreeNameInPicker = () =>
+    !submission().submitting &&
+    !submission().pendingPlacement.sessionKey &&
+    place().checkoutVisible &&
+    place().browser.popoverOpen("checkout");
   let root: HTMLDivElement | undefined;
   let agent: HTMLSpanElement | undefined;
   let notice: HTMLDivElement | undefined;
@@ -256,7 +261,11 @@ function DraftBlock(props: {
         }
         placeSelect={null}
       />
-      <Show when={place().worktree && !isWorktreeNameValid(place().worktreeName)}>
+      <Show
+        when={
+          place().worktree && !worktreeNameInPicker() && !isWorktreeNameValid(place().worktreeName)
+        }
+      >
         <DraftError message={t("newSession.worktreeNameInvalid")} />
       </Show>
       <Show when={catalog.isTarget(props.page().data) && submission().capabilities.toolOverrides}>
@@ -300,6 +309,8 @@ function DraftBlock(props: {
         }
         surroundings={surroundings}
         options={Object.assign(props.options(), {
+          hideStartTooltip:
+            worktreeNameInPicker() && submission().submitBlock()?.gate === "worktree-name",
           permissionControl,
           dictationStatus,
           voiceControl,

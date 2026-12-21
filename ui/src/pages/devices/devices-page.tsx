@@ -103,10 +103,6 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     rotateDevice: (params) =>
       inventoryActions.run(() => runPageTask((pageState) => rotateDeviceToken(pageState, params)))
         .result,
-    setDevicesError: (message) => {
-      dataState.devicesError = message;
-      publishData();
-    },
   });
   const presenceTask = createPageRequest(() => {}, {
     task: async (_args: void, { signal }) =>

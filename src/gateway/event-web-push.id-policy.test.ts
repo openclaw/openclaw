@@ -240,7 +240,11 @@ describe("Web Push ID canonical profile policy", () => {
 });
 
 describe("Web Push OpenClaw ID owner alerts", () => {
-  it("reaches only the claw's current owner devices", async () => {
+  it.each([
+    ["keys_missing", "Remote access is off: a key file is missing."],
+    ["key_mismatch", "Remote access is off: a key file doesn't match."],
+    ["binding_superseded", "Newer keys are in use for this claw."],
+  ] as const)("sends %s recovery copy only to owner devices", async (reason, cause) => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
       const owner = ensureProfileForEmail("push-owner@example.test");
       const cfg: OpenClawConfig = { gateway: { openclawId: { enabled: true } } };
@@ -249,17 +253,21 @@ describe("Web Push OpenClaw ID owner alerts", () => {
         ...makeSubscription("owner-browser", owner.id),
         devicePreferences: { enabled: true, label: "", agentIds: ["research"] },
       };
+      const detailedBrowsers = (["identified", "detailed"] as const).map((detailLevel) => {
+        const browser = makeSubscription(`${detailLevel}-browser`, owner.id);
+        browser.devicePreferences = { ...ownerBrowser.devicePreferences, detailLevel };
+        return browser;
+      });
       const memberBrowser = makeSubscription("member-browser", owner.id);
       const localBrowser = makeSubscription("local-browser", owner.id);
-      setSubscriptions(ownerBrowser, memberBrowser, localBrowser);
-      setPaired(
-        pairedOperator("owner-browser", ["operator.admin"]),
-        pairedOperator("member-browser", ["operator.admin"]),
-        pairedOperator("local-browser", ["operator.admin"]),
-      );
+      const browsers = [ownerBrowser, ...detailedBrowsers, memberBrowser, localBrowser];
+      setSubscriptions(...browsers);
+      setPaired(...browsers.map(({ deviceId }) => pairedOperator(deviceId, ["operator.admin"])));
       const peers: Record<string, string> = {
         "owner-browser": `iroh:${"b".repeat(64)}`,
         "member-browser": `iroh:${"c".repeat(64)}`,
+        "identified-browser": `iroh:${"d".repeat(64)}`,
+        "detailed-browser": `iroh:${"e".repeat(64)}`,
       };
       setDeviceTokenBindingOwner({
         lookup: (deviceId) => peers[deviceId],
@@ -268,14 +276,14 @@ describe("Web Push OpenClaw ID owner alerts", () => {
         reportMismatch: () => {},
       });
       setOpenClawIdTunnelPrincipalLookup((peerKey) =>
-        peerKey === peers["owner-browser"]
-          ? { kind: "owner", peerKey }
-          : { kind: "member", peerKey, accountId: "member", role: "admin" },
+        peerKey === peers["member-browser"]
+          ? { kind: "member", peerKey, accountId: "member", role: "admin" }
+          : { kind: "owner", peerKey },
       );
 
       createNotificationDelivery([createWebPushNotificationDestination(() => cfg)]).deliver(
         openclawIdAttentionIntent({
-          item: { kind: "keys", id: "keys:claw:key_mismatch", reason: "key_mismatch" },
+          item: { kind: "keys", id: `keys:claw:${reason}`, reason },
           ownerProfileId: owner.id,
           isOwnerCurrent: () => true,
           isCurrent: () => true,
@@ -283,12 +291,23 @@ describe("Web Push OpenClaw ID owner alerts", () => {
       );
       await authorityCompleted.promise;
 
-      expect(mocks.send).toHaveBeenCalledExactlyOnceWith(
+      expect(mocks.send).toHaveBeenCalledTimes(2);
+      expect(mocks.send).toHaveBeenCalledWith(
         expect.objectContaining({
           subscriptions: [ownerBrowser],
           payload: expect.objectContaining({
             title: "OpenClaw ID remote access needs attention",
             body: "OpenClaw ID needs your attention.",
+            url: "?openclawId=move-keys",
+          }),
+        }),
+      );
+      expect(mocks.send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          subscriptions: detailedBrowsers,
+          payload: expect.objectContaining({
+            title: "OpenClaw ID",
+            body: `${cause} On the computer running OpenClaw, open the Control UI and choose “Move to new keys” from the account menu.`,
             url: "?openclawId=move-keys",
           }),
         }),

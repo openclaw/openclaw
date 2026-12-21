@@ -21,6 +21,7 @@ import { resolveActiveEmbeddedRunOwnerByRunId } from "../../embedded-agent-runne
 import { retireRequesterFollowupAuthority } from "../requester-cron-authority.js";
 import { resolveSubagentChildAuthority } from "./subagent-child-owner-match.js";
 import type { SubagentKillSession } from "./subagent-control-session.js";
+import { pendingLateExecRunId } from "./subagent-delivery-state.js";
 import { subagentRegistryLog as log } from "./subagent-registry-lifecycle-log.js";
 import {
   getCurrentSubagentRunOwner,
@@ -223,6 +224,7 @@ export function captureSubagentRetainedWork() {
       !entry.execution.endedAt ||
       isSubagentPausedByYield(entry) ||
       Boolean(entry.requesterSettleWake) ||
+      pendingLateExecRunId(entry) !== undefined ||
       captureSubagentEmbeddedExecution(entry) !== undefined ||
       hasRetainedControllerExecution(entry) ||
       captureExecRequestCancellation({

@@ -192,7 +192,7 @@ it("rejects /new before interrupting a session whose saved Access is forbidden",
         cfg,
         operatorAuthority,
       }),
-    ).rejects.toThrow("operator role cannot use this Access level");
+    ).rejects.toThrow("Your role doesn’t allow Daybreak Red");
     expect(abort).not.toHaveBeenCalled();
   } finally {
     operation.complete();

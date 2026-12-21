@@ -77,6 +77,7 @@ suite.define(() => {
       session: paused,
     });
     await exactButton(page, "Review findings").waitFor();
+    await failure.waitFor({ state: "hidden" });
     expect(await gateway.getRequests("sessions.providerReview.continue")).toHaveLength(0);
     expect(await composer.isDisabled()).toBe(true);
     await exactButton(page, "Review findings").click();

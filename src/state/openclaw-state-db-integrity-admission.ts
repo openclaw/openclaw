@@ -3,6 +3,7 @@ import { registerNodeSqliteDisposeCallback } from "../infra/kysely-sync-cache-st
 import {
   getSqliteDatabaseAdmission,
   publishSqliteDatabaseAdmission,
+  readSqliteDatabaseIntegrityVerification,
   revokeSqliteDatabaseAdmissions,
   type SqliteDatabaseAdmissionKey,
 } from "../infra/sqlite-database-admission.js";
@@ -13,6 +14,7 @@ import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { getStateRuntimeSchemaAdmission } from "./openclaw-state-db-admission.js";
 import type { OpenClawStateIntegrityAdmission } from "./openclaw-state-db-async-lifecycle.js";
 import { readTrackedStateDatabaseIdentity } from "./openclaw-state-db-handle.js";
+import { reuseStateStartupVerification } from "./openclaw-state-startup-verification.js";
 
 const bindings = resolveGlobalSingleton(
   Symbol.for("openclaw.stateIntegrityBindings"),
@@ -39,7 +41,12 @@ function hasStateDatabaseIntegrityAdmission(database: DatabaseSync): boolean {
 
 export function assertStateDatabaseIntegrityOnce(database: DatabaseSync, pathname: string): void {
   if (!hasStateDatabaseIntegrityAdmission(database)) {
-    assertSqliteIntegrity(database, pathname);
+    if (
+      !readSqliteDatabaseIntegrityVerification(database) &&
+      !reuseStateStartupVerification(database, pathname)
+    ) {
+      assertSqliteIntegrity(database, pathname);
+    }
     publishSqliteDatabaseAdmission(database, integrityKey, true);
   }
 }

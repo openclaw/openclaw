@@ -1,4 +1,3 @@
-/** Whether the computer running OpenClaw draws mains power or a battery. */
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import {
@@ -29,11 +28,7 @@ async function readCommandPowerSource(
   args: string[],
   parse: (output: string) => HostPowerSource | undefined,
 ): Promise<HostPowerSource | undefined> {
-  // Like the other native diagnostics: no child pipes where they hang (a refusal reads as "ac"),
-  // and only the diagnostic part of the environment.
   assertAppContainerSpawnSupported();
-  // A reading runs in the background, so the command, its pipes and its timeout must not keep
-  // a one-shot host alive; a command still running when OpenClaw exits is stopped.
   const reading = execFileAsync(command, args, {
     env: resolveDiagnosticProcessEnv(),
     encoding: "utf8",
@@ -43,7 +38,6 @@ async function readCommandPowerSource(
   const { child } = reading;
   child.unref();
   for (const pipe of [child.stdin, child.stdout, child.stderr]) {
-    // SAFETY: Child stdio exposes an optional native-handle unref omitted by the stream types.
     (pipe as { unref?: () => void } | null)?.unref?.();
   }
   const dispose = registerProcessExitCleanup(() => child.kill());
@@ -74,17 +68,11 @@ function resolvePlatformPowerSourceReader(platform: NodeJS.Platform): HostPowerS
 
 const hostPowerMonitor = createHostPowerMonitor(resolvePlatformPowerSourceReader(process.platform));
 
-/** Current power source of this computer. Unknown or no battery: "ac". */
+/** Unknown or no battery counts as "ac". */
 export function getHostPowerSource(): HostPowerSource {
   return hostPowerMonitor.get();
 }
 
-/** Reads the power source now instead of the cached value, e.g. right before an idle unload. */
-export function readCurrentHostPowerSource(): Promise<HostPowerSource> {
-  return hostPowerMonitor.readCurrent();
-}
-
-/** Calls the listener when the power source changes. Returns an unsubscribe function. */
 export function onHostPowerSourceChange(listener: (source: HostPowerSource) => void): () => void {
   return hostPowerMonitor.subscribe(listener);
 }

@@ -4,6 +4,7 @@ import type { OpenClawConfig, TelegramAccountConfig } from "openclaw/plugin-sdk/
 import { upsertChannelPairingRequest } from "openclaw/plugin-sdk/conversation-runtime";
 import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
 import { resolveTextChunkLimit } from "openclaw/plugin-sdk/reply-chunking";
+import { bindReplyInputLane } from "openclaw/plugin-sdk/reply-reference";
 import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
 import { danger, sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
@@ -29,6 +30,7 @@ import { buildTelegramThreadParams, resolveTelegramStreamMode } from "./bot/help
 import { resolveTelegramDmHistoryLimit } from "./dm-history.js";
 import type { TelegramTransport } from "./fetch.js";
 import { isTelegramForumTopicTitleUpdate } from "./forum-service-message.js";
+import { TelegramMessageDispatchReplayForgetError } from "./message-dispatch-dedupe.js";
 import { TELEGRAM_TEXT_CHUNK_LIMIT } from "./outbound-adapter.js";
 import { TELEGRAM_RICH_TEXT_LIMIT } from "./rich-message.js";
 import { resolveTelegramRichMessages } from "./rich-messages-config.js";
@@ -324,6 +326,10 @@ export const createTelegramMessageProcessor = (
         const result = await runTelegramDispatch({
           admission: "exclusive",
           abortSignal: turnAbortSignal,
+          ...bindReplyInputLane(
+            turnContext.onTurnDeferred,
+            (error) => adopted || error instanceof TelegramMessageDispatchReplayForgetError,
+          ),
           onAdopted: async () => {
             if (adopted) {
               return;
@@ -337,7 +343,9 @@ export const createTelegramMessageProcessor = (
                   : new Error("telegram spooled turn adoption was not completed");
               throw adoptionFinalizationError;
             }
-            await drainLifecycle?.onAdopted();
+            if (!turnContext.callbackReplayClaimed) {
+              await drainLifecycle?.onAdopted();
+            }
           },
           onDeferred: () => {
             deferred = true;

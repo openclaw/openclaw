@@ -173,15 +173,11 @@ async function loadAgentEntryPatchOperations() {
   } satisfies Handlers;
 }
 
-async function loadAgentCompoundOperations() {
+async function loadAgentTurnOperations() {
   const turn = await import("../config/sessions/session-turn.worker.js");
-  const reset = await import("../config/sessions/session-reset.worker.js");
-  const lifecycle = await import("../config/sessions/session-lifecycle-projection.worker.js");
   return {
     "session.turn.prepare": turn.prepareSessionTurn,
     "session.turn.commit": turn.commitSessionTurn,
-    "session.lifecycle.reset": reset.commitSessionReset,
-    "session.lifecycle.project": lifecycle.commitSessionLifecycleProjection,
   } satisfies Handlers;
 }
 
@@ -572,10 +568,17 @@ export function createAgentWorkerOperationLoaders(
     "voice.session.mutate": loadAgentVoiceSessionOperations,
     "session.entry.patch.prepare": loadAgentEntryPatchOperations,
     "session.entry.patch.commit": loadAgentEntryPatchOperations,
-    "session.turn.prepare": loadAgentCompoundOperations,
-    "session.turn.commit": loadAgentCompoundOperations,
-    "session.lifecycle.reset": loadAgentCompoundOperations,
-    "session.lifecycle.project": loadAgentCompoundOperations,
+    "session.turn.prepare": loadAgentTurnOperations,
+    "session.turn.commit": loadAgentTurnOperations,
+    "session.lifecycle.reset": async () => ({
+      "session.lifecycle.reset": (await import("../config/sessions/session-reset.worker.js"))
+        .commitSessionReset,
+    }),
+    "session.lifecycle.project": async () => ({
+      "session.lifecycle.project": (
+        await import("../config/sessions/session-lifecycle-projection.worker.js")
+      ).commitSessionLifecycleProjection,
+    }),
     "session.lifecycle.deletePlan": loadAgentEntryDeletionOperations,
     "session.lifecycle.delete": loadAgentEntryDeletionOperations,
     "session.agentPurge.prepare": loadAgentPurgeOperations,
