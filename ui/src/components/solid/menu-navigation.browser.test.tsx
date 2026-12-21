@@ -11,6 +11,7 @@ import {
   surface,
   trigger,
 } from "../../test-helpers/solid-menu.tsx";
+import { findMenuSearch } from "../menu-shortcuts.ts";
 import { MultiSelect } from "../multi-select.tsx";
 import {
   keyFocus as press,
@@ -96,6 +97,33 @@ describe("Solid menu navigation", () => {
     expect(surface().matches(":popover-open")).toBe(false);
     expect(document.activeElement).toBe(trigger());
     expect(openSurfaces()).toEqual([]);
+  });
+
+  it("orders only focus and search candidates after controls move", async () => {
+    const view = mountControls((controls) => ({
+      children: (
+        <>
+          <input ref={controls.ref()} aria-label="First" data-initial-focus data-search />
+          <input ref={controls.ref()} aria-label="Second" data-initial-focus data-search />
+        </>
+      ),
+      items: ["Alpha", "Beta", "Gamma"].map((label) => ({ id: label, label })),
+    }));
+    await openMenu();
+    const first = view.getByRole("textbox", { name: "First" });
+    const second = view.getByRole("textbox", { name: "Second" });
+    expect(document.activeElement).toBe(first);
+    expect(findMenuSearch(surface())).toBe(first);
+    first.before(second);
+    using compare = vi.spyOn(item("Gamma"), "compareDocumentPosition");
+    view.handle.focusFirst();
+    expect(document.activeElement).toBe(second);
+    expect(findMenuSearch(surface())).toBe(second);
+    second.setAttribute("readonly", "");
+    expect(findMenuSearch(surface())).toBeUndefined();
+    second.removeAttribute("data-search");
+    expect(findMenuSearch(surface())).toBe(first);
+    expect(compare).not.toHaveBeenCalled();
   });
 
   it("navigates from search through grouped compound rows and custom controls", async () => {
