@@ -1,10 +1,14 @@
+import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../api.js";
 import { resolveMemoryWikiConfig } from "./config.js";
 import { deferred } from "./deferred.test-helpers.js";
-import { withMemoryWikiVaultMutation } from "./mutation-coordinator.js";
+import {
+  resolveMemoryWikiVaultMutationKey,
+  withMemoryWikiVaultMutation,
+} from "./mutation-coordinator.js";
 import { syncMemoryWikiImportedSources } from "./source-sync.js";
 
 const { syncBridgeMock, syncUnsafeLocalMock, refreshIndexesMock } = vi.hoisted(() => ({
@@ -37,11 +41,14 @@ const refreshResult = {
 };
 
 const appConfig = { agents: { entries: { main: {} } } } as OpenClawConfig;
+let root: string;
 let vaultCounter = 0;
+const pendingWork: Promise<unknown>[] = [];
+const releases: (() => void)[] = [];
 
 function createConfig(
   vaultMode: "bridge" | "unsafe-local" | "isolated" = "bridge",
-  vaultPath = path.join(os.tmpdir(), `memory-wiki-source-sync-${vaultCounter++}`),
+  vaultPath = path.join(root, `vault-${vaultCounter++}`),
 ) {
   return resolveMemoryWikiConfig({ vaultMode, vault: { path: vaultPath } });
 }
@@ -50,27 +57,51 @@ function runSync(
   config: ReturnType<typeof createConfig>,
   options: Omit<Parameters<typeof syncMemoryWikiImportedSources>[0], "config"> = {},
 ) {
-  return syncMemoryWikiImportedSources({ config, appConfig, ...options });
+  const pending = syncMemoryWikiImportedSources({ config, appConfig, ...options });
+  pendingWork.push(pending);
+  return pending;
 }
 
-async function pauseBridge(config = createConfig(), options = {}) {
-  const gate = deferred<typeof bridgeResult>();
-  syncBridgeMock.mockReturnValueOnce(gate.promise);
+async function pauseSync(
+  config: ReturnType<typeof createConfig>,
+  options = {},
+  phase: "import" | "refresh" = "import",
+) {
+  const entered = deferred();
+  const gate = deferred();
+  releases.push(gate.resolve);
+  const paused = phase === "import" ? syncBridgeMock : refreshIndexesMock;
+  paused.mockImplementationOnce(async () => {
+    entered.resolve();
+    await gate.promise;
+    return phase === "import" ? bridgeResult : refreshResult;
+  });
   const pending = runSync(config, options);
-  await vi.waitFor(() => expect(syncBridgeMock).toHaveBeenCalledTimes(1));
-  return { pending, resume: () => gate.resolve(bridgeResult) };
+  await Promise.race([entered.promise, pending]);
+  expect(paused).toHaveBeenCalledTimes(1);
+  return { pending, resume: gate.resolve };
 }
 
 describe("syncMemoryWikiImportedSources", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), "memory-wiki-source-sync-"));
     syncBridgeMock.mockReset().mockResolvedValue(bridgeResult);
     syncUnsafeLocalMock.mockReset().mockResolvedValue({ ...bridgeResult, workspaces: 0 });
     refreshIndexesMock.mockReset().mockResolvedValue(refreshResult);
   });
 
+  afterEach(async () => {
+    // Drain even callers still resolving their vault key before mocks are reset.
+    for (const release of releases.splice(0)) {
+      release();
+    }
+    await Promise.allSettled(pendingWork.splice(0));
+    await fs.rm(root, { recursive: true, force: true });
+  });
+
   it("does not share a deferred flight with a refreshing one", async () => {
     const config = createConfig();
-    const { pending: deferredSync, resume } = await pauseBridge(config, {
+    const { pending: deferredSync, resume } = await pauseSync(config, {
       deferIndexRefresh: true,
     });
     const refreshing = runSync(config);
@@ -84,18 +115,15 @@ describe("syncMemoryWikiImportedSources", () => {
     "coalesces equivalent configs throughout %s",
     async (phase) => {
       const config = createConfig();
-      const gate = deferred<typeof bridgeResult | typeof refreshResult>();
-      const paused = phase === "import" ? syncBridgeMock : refreshIndexesMock;
-      paused.mockReturnValueOnce(gate.promise);
-      const first = runSync(config);
-      await vi.waitFor(() => expect(paused).toHaveBeenCalledTimes(1));
+      const { pending: first, resume } = await pauseSync(config, {}, phase);
+      // Await the same cached key after the followers so they can join before release.
       const followers = Array.from({ length: 32 }, () =>
         runSync(createConfig("bridge", config.vault.path)),
       );
-      await Promise.resolve();
+      await resolveMemoryWikiVaultMutationKey(config.vault.path);
       expect(syncBridgeMock).toHaveBeenCalledTimes(1);
       expect(refreshIndexesMock).toHaveBeenCalledTimes(phase === "import" ? 0 : 1);
-      gate.resolve(phase === "import" ? bridgeResult : refreshResult);
+      resume();
       const [result, ...others] = await Promise.all([first, ...followers]);
       expect(others.every((other) => other === result)).toBe(true);
       expect(refreshIndexesMock).toHaveBeenCalledTimes(1);
@@ -127,9 +155,11 @@ describe("syncMemoryWikiImportedSources", () => {
       blockerEntered.resolve(undefined);
       await blockerGate.promise;
     });
-    await blockerEntered.promise;
+    releases.push(blockerGate.resolve);
+    pendingWork.push(blocker);
+    await Promise.race([blockerEntered.promise, blocker]);
     const sync = runSync(config);
-    await Promise.resolve();
+    await resolveMemoryWikiVaultMutationKey(config.vault.path);
     expect(syncBridgeMock).not.toHaveBeenCalled();
     blockerGate.resolve(undefined);
     await blocker;
@@ -145,7 +175,7 @@ describe("syncMemoryWikiImportedSources", () => {
       const options = (channel: "stable" | "beta") => ({
         appConfig: modes ? appConfig : { ...appConfig, update: { channel } },
       });
-      const { pending: first, resume } = await pauseBridge(config, options("stable"));
+      const { pending: first, resume } = await pauseSync(config, options("stable"));
       const secondResult = { ...bridgeResult, pagePaths: ["sources/beta.md"] };
       const importer = modes ? syncUnsafeLocalMock : syncBridgeMock;
       importer.mockResolvedValueOnce(secondResult);
@@ -158,7 +188,7 @@ describe("syncMemoryWikiImportedSources", () => {
         modes ? createConfig("unsafe-local", config.vault.path) : config,
         options("beta"),
       );
-      await Promise.resolve();
+      await resolveMemoryWikiVaultMutationKey(config.vault.path);
       expect(syncBridgeMock).toHaveBeenCalledTimes(1);
       expect(syncUnsafeLocalMock).not.toHaveBeenCalled();
       resume();
@@ -178,11 +208,11 @@ describe("syncMemoryWikiImportedSources", () => {
     const firstConfig = createConfig();
     const secondConfig = createConfig();
     const secondResult = { ...bridgeResult, pagePaths: ["sources/other.md"] };
-    const { pending: first, resume } = await pauseBridge(firstConfig);
+    const { pending: first, resume } = await pauseSync(firstConfig);
     syncBridgeMock.mockResolvedValueOnce(secondResult);
     const second = runSync(secondConfig);
-    await vi.waitFor(() => expect(syncBridgeMock).toHaveBeenCalledTimes(2));
     await expect(second).resolves.toMatchObject({ pagePaths: ["sources/other.md"] });
+    expect(syncBridgeMock).toHaveBeenCalledTimes(2);
     resume();
     await first;
   });
