@@ -150,7 +150,7 @@ async function checkStartup({
       viewport: { width, height: 900 },
     },
     async ({ page }) => {
-      const theme = custom ? "custom" : saved ? "rose" : "claw";
+      const theme = saved ? "rose" : "claw";
       const resolvedMode = mode === "system" ? system : mode;
       const config = saved ? { ui: { prefs: { theme: "absolutely", themeMode: system } } } : {};
       const profileResponse = {
@@ -170,34 +170,35 @@ async function checkStartup({
       if (saved) {
         const gatewayUrl = controlUiBundledGatewayUrl(suite.server.baseUrl);
         const prefs = { theme, themeMode: mode };
-        await page.addInitScript(
-          (entries) => {
-            if (sessionStorage.getItem("theme-boot-seeded")) {
-              return;
-            }
-            sessionStorage.setItem("theme-boot-seeded", "1");
-            for (const [key, value] of entries) {
-              localStorage.setItem(key, value);
-            }
-          },
+        const local = custom
+          ? { theme: "custom", customTheme: createImportedCustomThemeFixture() }
+          : {};
+        const scope = `${gatewayUrl}:profile:${profileId}`;
+        const records: Array<[string, string]> = [
           [
-            [
-              `openclaw.control.settings.v1:${gatewayUrl}`,
-              JSON.stringify({
-                gatewayUrl,
-                ...prefs,
-                customTheme: custom ? createImportedCustomThemeFixture() : undefined,
-              }),
-            ],
-            [
-              `openclaw.control.serverPrefs.v1:${gatewayUrl}:profile:${profileId}`,
-              JSON.stringify(prefs),
-            ],
-          ] satisfies Array<[string, string]>,
-        );
+            `openclaw.control.settings.v1:${gatewayUrl}`,
+            JSON.stringify({ gatewayUrl, ...prefs, ...local }),
+          ],
+          [`openclaw.control.serverPrefs.v1:${scope}`, JSON.stringify(prefs)],
+        ];
+        if (custom) {
+          records.push([
+            `openclaw.control.serverPrefs.retained-local.v1:${scope}`,
+            JSON.stringify({ theme: { state: "confirmed", value: "custom" } }),
+          ]);
+        }
+        await page.addInitScript((entries) => {
+          if (sessionStorage.getItem("theme-boot-seeded")) {
+            return;
+          }
+          sessionStorage.setItem("theme-boot-seeded", "1");
+          for (const [key, value] of entries) {
+            localStorage.setItem(key, value);
+          }
+        }, records);
       }
       await page.addInitScript({ content: themeFrameObserver });
-      const expectedAppearance = appearance(theme, resolvedMode);
+      const expectedAppearance = appearance(custom ? "custom" : theme, resolvedMode);
       let appScriptsReady = Promise.resolve();
       const appAssets = new URL("assets/", suite.server.baseUrl);
       await page.route(
