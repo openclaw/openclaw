@@ -29,8 +29,6 @@ const storeMocks = vi.hoisted(() => ({
   sqliteFailure: undefined as Error | undefined,
 }));
 
-// PostgreSQL state holds "store-token"; the default SQLite store holds sqliteToken, if any,
-// and is unavailable while sqliteFailure is set.
 vi.mock("../secrets/resolve-store.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../secrets/resolve-store.js")>()),
   resolveStoreRefs: async (params: { refs: Array<{ id: string }>; providerName: string }) => {

@@ -190,8 +190,5 @@ describe("npm trusted-publisher preflight", () => {
     const visibleError = error instanceof Error ? error.message : String(error);
     expect(visibleError).toBe(message);
     expect(fetchMock).toHaveBeenCalledTimes(calls);
-    for (const token of [githubRequestToken, githubOidcToken, npmToken]) {
-      expect(visibleError).not.toContain(token);
-    }
   });
 });

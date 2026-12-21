@@ -16,6 +16,10 @@ export function openAIMessage(content: unknown, timestamp: number, extra: object
   return message("assistant", content, timestamp, { ...openAIModel, ...extra });
 }
 
+export function untimedMessage<C, M extends object>(role: string, content: C, metadata: M) {
+  return { role, content, __openclaw: metadata };
+}
+
 export function nativeMessage<C, M extends object>(
   role: string,
   content: C,

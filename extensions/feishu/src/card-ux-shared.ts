@@ -16,7 +16,6 @@ export function buildFeishuActionCard(params: {
     body: {
       elements: [
         { tag: "markdown", content: params.content },
-        // Card JSON 2.0 rejects the legacy "action" container.
         {
           tag: "column_set",
           flex_mode: "none",

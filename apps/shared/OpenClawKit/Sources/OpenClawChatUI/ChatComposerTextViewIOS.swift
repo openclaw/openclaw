@@ -15,7 +15,7 @@ struct ChatComposerTextViewIOS: UIViewRepresentable {
     var isEnabled: Bool
     var minHeight: CGFloat
     var maxHeight: CGFloat
-    var onFocusChange: (Bool) -> Void
+    var onFocusChange: (UITextView?) -> Void
     var onHistoryUp: (Bool) -> Bool
     var onHistoryDown: () -> Bool
     /// Nil leaves paste entirely to UIKit.
@@ -126,11 +126,11 @@ struct ChatComposerTextViewIOS: UIViewRepresentable {
         }
 
         func textViewDidBeginEditing(_ textView: UITextView) {
-            self.parent.onFocusChange(true)
+            self.parent.onFocusChange(textView)
         }
 
         func textViewDidEndEditing(_ textView: UITextView) {
-            self.parent.onFocusChange(false)
+            self.parent.onFocusChange(nil)
         }
 
         func textViewDidChange(_ textView: UITextView) {

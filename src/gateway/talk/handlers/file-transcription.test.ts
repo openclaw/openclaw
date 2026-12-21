@@ -287,7 +287,6 @@ describe("configured file transcription through Talk RPCs", () => {
         expectRespondOk(closed);
         expect(requests).toHaveLength(1);
         expect(requests[0]?.model).toBe("whisper");
-        // 8 kHz mono PCM16 WAV header, decoded samples, and silent remainder.
         expect(requests[0]?.buffer).toEqual(
           Buffer.concat([
             Buffer.from(

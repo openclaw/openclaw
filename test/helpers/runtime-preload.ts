@@ -1,7 +1,6 @@
 import { pathToFileURL } from "node:url";
 import type { WorkerOptions } from "node:worker_threads";
 
-/** Descendants can select either runtime, independently of the test runner. */
 export function withRuntimePreload(env: NodeJS.ProcessEnv, preloadPath: string): NodeJS.ProcessEnv {
   const preloadUrl = pathToFileURL(preloadPath).href;
   return {

@@ -21,11 +21,18 @@ it.each([
     name: "recovers legacy dist/index.js Doctor before refusing its unsupported Node",
     source: "legacy",
   },
+  ...(process.platform === "linux"
+    ? [
+        {
+          name: "recovers legacy Doctor from the custom-XDG Gateway runtime",
+          source: "legacy-service",
+        },
+      ]
+    : []),
   { name: "rejects workspace NVM_DIR before probing a sibling executable", source: "workspace" },
   { name: "honors inherited NVM_DIR without forwarding workspace roots", source: "inherited" },
   { name: "rejects workspace PATH before runtime discovery", source: "path" },
   { name: "checks launcher admission before loading workspace dotenv", source: "launcher" },
-  // Only Windows always respawns at startup (stack size); POSIX respawns only to load CA certificates.
   ...(process.platform === "win32"
     ? [
         {
@@ -41,7 +48,8 @@ it.each([
 ])(
   "$name",
   async ({ source }) => {
-    const legacy = source === "legacy";
+    const service = source === "legacy-service";
+    const legacy = source === "legacy" || service;
     const instance = await createOpenClawTestInstance({ name: `runtime-env-${source}` });
     instances.push(instance);
     const workspace = path.join(instance.homeDir, "checkout");
@@ -54,6 +62,16 @@ it.each([
     await fs.mkdir(path.join(manager, "alias"));
     await fs.writeFile(path.join(manager, "alias/default"), "24");
     await fs.writeFile(node, "synthetic executable; process boundary is instrumented");
+    if (service) {
+      const configHome = path.join(instance.homeDir, "custom-config");
+      const unitDir = path.join(configHome, "systemd", "user");
+      await fs.mkdir(unitDir, { recursive: true });
+      await fs.writeFile(
+        path.join(unitDir, "openclaw-gateway.service"),
+        `[Service]\nExecStart="${node}" /fixture/dist/index.js gateway run\n`,
+      );
+      instance.env.XDG_CONFIG_HOME = configHome;
+    }
     await fs.writeFile(
       path.join(workspace, ".env"),
       `${source === "path" ? "PATH" : "NVM_DIR"}=${source === "path" ? bin : manager}\nFNM_DIR=${workspaceFnm}\n`,
@@ -70,7 +88,7 @@ it.each([
      import { syncBuiltinESMExports } from "node:module";
      const result = { probes: [] };
      Object.defineProperty(process.versions, "node", { value: ${JSON.stringify(legacy || startupRespawn ? "22.23.2" : "20.0.0")} });
-     ${legacy ? `Object.defineProperty(process, "execPath", { value: ${JSON.stringify(path.join(instance.homeDir, "legacy", "node"))} }); process.env.PATH = ${JSON.stringify(bin)};` : ""}
+     ${legacy ? `Object.defineProperty(process, "execPath", { value: ${JSON.stringify(path.join(instance.homeDir, "legacy", "node"))} }); process.env.PATH = ${JSON.stringify(service ? "" : bin)};` : ""}
      if (process.versions.node.startsWith("20.")) {
        const getBuiltinModule = process.getBuiltinModule;
        process.getBuiltinModule = (name) => name === "node:sqlite" ? undefined : getBuiltinModule(name);
@@ -97,7 +115,6 @@ it.each([
      syncBuiltinESMExports();`,
     );
     instance.env.NODE_OPTIONS = `--import=${pathToFileURL(preload).href}`;
-    // The instrumented legacy child must reach runtime admission before any cache respawn.
     instance.env.NODE_DISABLE_COMPILE_CACHE = "1";
     delete instance.env.OPENCLAW_NODE_UPDATE_RESPAWNED;
     const result = legacy
@@ -168,7 +185,6 @@ it.each([
         expect(result.status, result.stdout + result.stderr).toBe(23);
         expect(observed.child.nvm).toBeUndefined();
         expect(observed.child.fnm).toBeUndefined();
-        // Compiled entries keep the build-scoped cache; only source entries disable it.
         expect(observed.child.cacheMarker).toBeUndefined();
         expect(observed.child.args).toContain("--stack-size=8192");
       } else {

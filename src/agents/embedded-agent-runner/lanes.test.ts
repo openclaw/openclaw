@@ -1,5 +1,3 @@
-// Coverage for global command lane normalization.
-
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { getCommandLaneDiagnostics } from "../../process/command-lane-diagnostics.js";

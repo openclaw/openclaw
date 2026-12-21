@@ -69,7 +69,7 @@ In text output (default and `--plain`), terminal control characters inside log t
 The command discovers the active file through the Gateway; local recovery uses
 the same log-path resolver. Default files live under the selected state
 directory's `logs/` directory, so `OPENCLAW_STATE_DIR` also isolates logs.
-See [log locations and upgrade guidance](/logging#where-logs-live).
+See [log locations and upgrade guidance](/gateway/logging#where-logs-live).
 The selected root profile matches the Gateway's rolling file: the default
 profile uses `openclaw-YYYY-MM-DD.log`, while named profiles use
 `openclaw-<profile>-YYYY-MM-DD.log` (for example,
@@ -92,7 +92,6 @@ In JSON mode, terminal log-fetch errors use the same redacted failure reason for
 
 ## Related
 
-- [Logging overview](/logging)
+- [Logging](/gateway/logging)
 - [Gateway CLI](/cli/gateway)
 - [CLI reference](/cli)
-- [Gateway logging](/gateway/logging)

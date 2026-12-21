@@ -152,6 +152,18 @@ summary path.
 
 The selector is the safest value to pass back to `show` or `path`.
 
+## Tool parameters
+
+The `transcripts` tool rejects unknown parameters. Only `action` is required.
+
+| Parameter                                                                | Used by                     | Notes                                        |
+| ------------------------------------------------------------------------ | --------------------------- | -------------------------------------------- |
+| `title`, `providerId`, `accountId`, `guildId`, `channelId`, `meetingUrl` | `start`, `import`           | `providerId` defaults to `manual-transcript` |
+| `sessionId`                                                              | `start`, `import`           | Optional fixed ID                            |
+| `transcript`, `speakerLabel`                                             | `import`                    | `transcript` is required                     |
+| `selector` or `sessionId`                                                | `stop`, `summarize`, `show` | Never both; prefer `selector`                |
+| `limit`, `offset`                                                        | `list`                      | `limit` 1-50, default 20                     |
+
 ## Tool selectors
 
 ### Reading notes from any session

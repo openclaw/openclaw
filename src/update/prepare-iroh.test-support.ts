@@ -3,10 +3,9 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { expect, it, vi } from "vitest";
-import { resolveExecutablePath } from "../infra/executable-path.js";
 import { irohNativeBinaryName, irohNativeBuildInputs } from "../infra/iroh-native-build.js";
 import { prepareGit } from "./prepare-git.js";
-import { bin, executable, node, repository, root } from "./prepare.test-support.js";
+import { executable, node, repository, root, useIsolatedGitPath } from "./prepare.test-support.js";
 
 const exec = promisify(execFile);
 
@@ -68,7 +67,6 @@ export async function irohRepository(
     const artifactCrate = path.join(repositoryRoot, irohCrate);
     const binary = path.join(artifactCrate, irohBinary);
     await fs.writeFile(binary, contents);
-    // Keep builds strictly newer even on coarse clocks, and older than later source edits.
     for (const input of [...irohNativeBuildInputs, "src/lib.rs"]) {
       await fs.utimes(path.join(artifactCrate, input), 100, 100);
     }
@@ -97,10 +95,11 @@ export async function irohRepository(
   }
   await fs.writeFile(path.join(source, "next-release.txt"), "target\n");
   const sha = await publish("prepare a successor release");
+  // Target resolution fetches the selected commit before preparation runs.
+  await git(checkout, "fetch", "origin");
   if (opts.checkoutDrift === "pulled") {
     await git(checkout, "pull", "--ff-only");
   } else if (opts.checkoutDrift === "dirty") {
-    // This binary is newer than the dirty input, but still cannot match the target tree.
     await fs.writeFile(path.join(checkout, irohCrate, "Cargo.toml"), "locally modified\n");
     await fs.utimes(path.join(checkout, irohCrate, "Cargo.toml"), 300, 300);
     await fs.writeFile(path.join(checkout, irohCrate, irohBinary), "dirty build bytes");
@@ -109,19 +108,7 @@ export async function irohRepository(
   const staging = path.join(root, "staging");
   const release = path.join(staging, "openclaw");
   if (opts.cargo === false) {
-    const gitExecutable = resolveExecutablePath("git");
-    expect(gitExecutable).toBeDefined();
-    await executable(
-      "git",
-      `const { spawnSync } = require("node:child_process");
-const result = spawnSync(${JSON.stringify(gitExecutable)}, process.argv.slice(2), {
-  env: { ...process.env, PATH: ${JSON.stringify(process.env.PATH)} },
-  stdio: "inherit",
-});
-if (result.error) throw result.error;
-process.exit(result.status ?? 1);`,
-    );
-    vi.stubEnv("PATH", bin);
+    await useIsolatedGitPath();
   } else {
     await executable("cargo", "process.exit(0);");
   }

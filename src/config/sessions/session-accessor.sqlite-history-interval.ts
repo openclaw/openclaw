@@ -38,7 +38,6 @@ import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js"
 import { readTranscriptPayload, transcriptPredicateSql } from "./transcript-payload.js";
 import { assertTranscriptNavigationValid } from "./transcript-predicate-fields.js";
 
-/** Select display slots without loading custom content or details into history metadata. */
 export function isVisibleHistoryNonMessageEventSql(
   type: Expression<string | null>,
   display: Expression<number>,
@@ -69,15 +68,13 @@ function selectHistoricalDisplayEvents(
   const active = getActiveTranscriptKysely(projection.database).selectFrom(
     "session_transcript_active_events as active",
   );
-  const identity =
-    // Without statistics, the covering event-type index can scan the session for every row.
-    getActiveTranscriptKysely(projection.database)
-      .selectFrom("transcript_event_identities")
-      .select(["session_id", "seq", "event_type"])
-      .modifyEnd(
-        engineIndexHint(projection.database.db, "idx_agent_transcript_event_identity_sequence"),
-      )
-      .as("identity");
+  const identity = getActiveTranscriptKysely(projection.database)
+    .selectFrom("transcript_event_identities")
+    .select(["session_id", "seq", "event_type"])
+    .modifyEnd(
+      engineIndexHint(projection.database.db, "idx_agent_transcript_event_identity_sequence"),
+    )
+    .as("identity");
   const withIdentity = projection.hasUnindexedPrefix
     ? active.leftJoin(identity, (join) =>
         join
@@ -264,7 +261,6 @@ function readHistoricalDisplayEventRange(
     eb(transcriptEventReadBytesSql("event"), "+", 1).as("serialized_bytes"),
   ]);
   const olderCount = Math.max(0, anchor.displayPosition - start);
-  // The anchor already identifies the physical position; visit only its selected neighbors.
   const older =
     olderCount === 0
       ? []
@@ -290,13 +286,10 @@ function readHistoricalDisplayEventRange(
     assertTranscriptNavigationValid(row.navigation_valid);
     return Object.assign(row, { displaySeq: start + index + 1 });
   });
-  // Size the contiguous anchor window before loading event bodies.
   const limit = Math.min(
     SOURCE_PAGE_MAX_BYTES,
     Math.max(1_024, Math.floor(maxBytes ?? SOURCE_PAGE_MAX_BYTES)),
   );
-  // Admission and projection have to agree on which rows become stand-ins, or the
-  // interval is cut at an oversized row the reader would have bounded anyway.
   const standInAboveBytes = resolveTranscriptStandInThresholdBytes(limit);
   const selectedRange = boundHistoryAnchorPageRange(
     { readStart: 0, endExclusive: ranged.length, hasOverreadContext: false, offset: 0 },
@@ -310,7 +303,6 @@ function readHistoricalDisplayEventRange(
   if (selected.length === 0) {
     return [];
   }
-  // Rows admitted as stand-ins are built from their identity; their payload is never selected.
   const standIns = readSnapshotEventStandIns(
     projection,
     selected.filter((row) => row.serialized_bytes > standInAboveBytes).map((row) => row.event_seq),

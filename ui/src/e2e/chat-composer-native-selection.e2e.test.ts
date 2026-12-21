@@ -29,12 +29,6 @@ suite.define(() => {
       try {
         const page = await context.newPage();
         await page.addInitScript(() => {
-          // The macOS app's WKWebView (linked before SDK 15.4) moves the document selection
-          // out of the focused editor when setSelectionRange targets an unfocused textarea,
-          // unless that textarea is rendered and visibility:hidden or zero-height
-          // (WebKit HTMLTextFormControlElement::setSelectionRange). A display:none textarea
-          // lands the selection on BODY. Other WebKit and Chromium builds cache it instead;
-          // model only that observed platform boundary.
           // oxlint-disable-next-line typescript/unbound-method -- apply preserves the native textarea receiver.
           const setRange = HTMLTextAreaElement.prototype.setSelectionRange;
           HTMLTextAreaElement.prototype.setSelectionRange = function (...args) {

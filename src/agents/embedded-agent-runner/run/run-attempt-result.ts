@@ -1,4 +1,5 @@
 import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
+import { readModelProfileReport } from "../../system-prompt-profile-report.js";
 import { copyCoreTtsAttemptResultProvenance } from "../../tools/tts-tool-result-provenance.js";
 import { hasOutboundDeliveryEvidence } from "../delivery-evidence.js";
 import type { ToolSummaryTrace } from "../types.js";
@@ -12,7 +13,7 @@ export function normalizeEmbeddedRunAttemptResult(
     attempt.runtimeContinuationStarted === true
       ? { hadPotentialSideEffects: true, replaySafe: false }
       : undefined;
-  return copyCoreTtsAttemptResultProvenance(attempt, {
+  const normalized = copyCoreTtsAttemptResultProvenance(attempt, {
     ...attempt,
     assistantTexts: attempt.assistantTexts ?? [],
     toolMetas: attempt.toolMetas ?? [],
@@ -33,6 +34,15 @@ export function normalizeEmbeddedRunAttemptResult(
     currentAttemptReplayMetadata:
       runtimeContinuationReplayMetadata ?? attempt.currentAttemptReplayMetadata,
   });
+  // Harness reports can bypass the host prompt builder. Bound them before any
+  // terminal result reaches session storage, command delivery or replay.
+  const rawReport = normalized.systemPromptReport;
+  if (rawReport?.modelProfile !== undefined) {
+    const { modelProfile: _raw, ...report } = rawReport;
+    const modelProfile = readModelProfileReport(rawReport);
+    normalized.systemPromptReport = modelProfile ? { ...report, modelProfile } : report;
+  }
+  return normalized;
 }
 
 export function hasCompletedModelProgressForIdleBreaker(
@@ -59,8 +69,6 @@ export function buildTraceToolSummary(params: {
   return {
     calls: params.toolMetas.length,
     tools,
-    // Per-call error metadata is additive to the shipped harness result contract.
-    // Keep the prior any-failure signal for external harnesses that do not emit it yet.
     failures: failedToolCalls || Number(Boolean(params.lastToolError)),
     ...(params.lastToolError
       ? { unresolvedError: { toolName: params.lastToolError.toolName } }

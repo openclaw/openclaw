@@ -27,7 +27,6 @@ import {
   type SessionTarget,
 } from "./session-controller.target.js";
 
-/** Source-backed effects share their input's identity rather than copying run metadata. */
 export function getSessionEffectRun(effect: Effect): SessionWorkRun | undefined {
   const input = effect.sourceInput;
   return (
@@ -38,7 +37,6 @@ export function getSessionEffectRun(effect: Effect): SessionWorkRun | undefined 
   );
 }
 
-/** Resolve effect admission, including source preparation behind a settling predecessor. */
 export function resolveSessionEffectAdmission(
   effect: Effect,
   state: SessionControllerLifecycle,
@@ -53,7 +51,6 @@ export function resolveSessionEffectAdmission(
     state.mutations.some((mutation) => mutation.operations.has(operation)),
   );
   const borrowsMutation = state.mutations.some((mutation) => current?.mutations.has(mutation));
-  // Source preparation owns no turn, but mutations and closures still fence it.
   const preparingSource = Boolean(
     input &&
     input.mailbox.owner === entry &&
@@ -70,7 +67,6 @@ export function resolveSessionEffectAdmission(
   };
 }
 
-/** Incarnation is selected from the captured producer, never the mutable entry target. */
 export function inputMatchesSessionId(input: SessionControllerInput, sessionId?: string): boolean {
   return (
     sessionId === undefined ||
@@ -104,7 +100,6 @@ export function claimMatchesSessionId(
 function matches(a: SessionTarget, b: SessionTarget): boolean {
   return sessionTargetOwnersMatch(a, b) && a.aliases.some((id) => b.aliases.includes(id));
 }
-/** Wake maintenance only after acquired identity protection actually disappears. */
 export function observeSessionControllerProtectionReleases(
   scope: string,
   listener: () => void,
@@ -141,7 +136,6 @@ function isRestartRecoverableEffect(effect: Effect): boolean {
   );
 }
 function isRestartRecoverableOperation(operation: ReplyOperation): boolean {
-  // Stop retains cleanup custody, not permission to resume the cancelled turn.
   return !isAgentRunDirectAbortReason(operation.abortSignal.reason);
 }
 function isRestartRecoverableClaim(claim: SessionControllerMailboxClaim): boolean {
@@ -203,10 +197,16 @@ export function collectSessionControllerTargets(
   owners?: ReadonlySet<object>,
   storeScope?: string,
 ): Map<string, Set<string>> {
-  const result = new Map<string, Set<string>>();
   const entries = storeScope
     ? (controllerStorage.sessionControllerEntriesByStore.get(storeScope) ?? [])
     : sessionControllers.values();
+  return collectTargetsFromEntries(entries, owners);
+}
+function collectTargetsFromEntries(
+  entries: Iterable<SessionControllerEntry>,
+  owners?: ReadonlySet<object>,
+): Map<string, Set<string>> {
+  const result = new Map<string, Set<string>>();
   for (const entry of entries) {
     const effects = [...(entry.lifecycle?.effects ?? [])].filter(
       (effect) =>
@@ -235,42 +235,56 @@ export function collectSessionControllerTargets(
 }
 export function captureGatewaySessionControllerWork(resolveGatewayContext: GatewayContextResolver) {
   const owners = new Set<object>();
-  for (const effect of allEffects()) {
-    if (
-      isRestartRecoverableEffect(effect) &&
-      effect.generation === getAgentRunLifecycleGeneration() &&
-      hasGatewayContextOwner(effect, resolveGatewayContext)
-    ) {
-      owners.add(effect);
-    }
-  }
+  const entries: SessionControllerEntry[] = [];
   for (const entry of sessionControllers.values()) {
     const claim = entry.mailbox?.claim;
+    const { active, lifecycle } = entry;
+    if (!claim && !active && !lifecycle) {
+      continue;
+    }
+    let hasWork = false;
+    for (const effect of lifecycle?.effects ?? []) {
+      if (
+        isRestartRecoverableEffect(effect) &&
+        effect.generation === getAgentRunLifecycleGeneration() &&
+        hasGatewayContextOwner(effect, resolveGatewayContext)
+      ) {
+        owners.add(effect);
+        hasWork = true;
+      }
+    }
     if (
       claim &&
       isRestartRecoverableClaim(claim) &&
       hasGatewayContextOwner(claim, resolveGatewayContext)
     ) {
       owners.add(claim);
+      hasWork = true;
     }
     if (
-      entry.active &&
-      isRestartRecoverableOperation(entry.active) &&
-      hasGatewayContextOwner(entry.active, resolveGatewayContext)
+      active &&
+      isRestartRecoverableOperation(active) &&
+      hasGatewayContextOwner(active, resolveGatewayContext)
     ) {
-      owners.add(entry.active);
+      owners.add(active);
+      hasWork = true;
     }
-    for (const operation of entry.lifecycle?.operations ?? []) {
+    for (const operation of lifecycle?.operations ?? []) {
       if (
+        operation !== active &&
         isRestartRecoverableOperation(operation) &&
         hasGatewayContextOwner(operation, resolveGatewayContext)
       ) {
         owners.add(operation);
+        hasWork = true;
       }
+    }
+    if (hasWork) {
+      entries.push(entry);
     }
   }
   return {
-    targets: collectSessionControllerTargets(owners),
+    targets: collectTargetsFromEntries(entries, owners),
     isActive: (params: {
       scope: string;
       sessionKey: string;
@@ -310,7 +324,6 @@ export function listSessionControllerWorkHolders(): string[] {
         entry.active ||
         entry.mailbox?.claim ||
         entry.mailbox?.preparing ||
-        // Idle dedupe-expiry timers do not own runnable work.
         (entry.mailbox?.dispatchEnabled && entry.mailbox.timer) ||
         entry.lifecycle?.operations.size ||
         [...(entry.lifecycle?.effects ?? [])].some(
@@ -348,12 +361,6 @@ export function hasOnlySessionMutationKindActive(
   );
   return mutations.length > 0 && mutations.every((mutation) => mutation.kind === kind);
 }
-/**
- * Kinds of the active mutations on a chat that fence its outbound delivery; a mutation without
- * a kind reports "unlabeled". A background-result append never changes the chat's sessionId or
- * lifecycleRevision (it pins both and only touches activity timestamps), and the transcript
- * writer orders appends, so it never fences delivery.
- */
 export function collectDeliveryFencingMutationKinds(
   scope: string,
   identities: Iterable<string | undefined>,
@@ -384,7 +391,6 @@ export function collectSessionMutationIdentities(scope: string): string[] {
   ].toSorted();
 }
 
-/** Capture scoped physical owners once; interruption never rediscovers a successor. */
 export function selectSessionControllerInterruptionOwners(
   target: SessionTarget,
   current: OwnerContext | undefined,
@@ -410,7 +416,6 @@ export function selectSessionControllerInterruptionOwners(
       claim !== current?.claim &&
       (!current?.operation || claim.operation !== current.operation),
   );
-  // Unclaimed preparation can still own a running plugin or native write.
   const sources = matchingEntries(target).flatMap((entry) =>
     (entry.mailbox?.entries ?? []).filter(
       (input) =>

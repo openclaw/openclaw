@@ -4,7 +4,6 @@ import { initAuthCreds, jidDecode } from "baileys";
 import { writeCredsJsonAtomically } from "./creds-persistence.js";
 import { isWhatsAppUserTarget } from "./normalize-target.js";
 
-/** Create synthetic linked state for a local provider fixture, never an operator account. */
 export async function createWhatsAppQaAuthState(params: {
   parentDir: string;
   selfJid: string;
@@ -18,12 +17,9 @@ export async function createWhatsAppQaAuthState(params: {
   ) {
     throw new Error("WhatsApp QA identity must be a native user JID");
   }
-  // Exclusive allocation prevents fixture initialization from replacing linked account state.
   const authDir = await fs.mkdtemp(path.join(params.parentDir, "whatsapp-qa-auth-"));
   try {
     const creds = initAuthCreds();
-    // Crabline accepts a preauthenticated synthetic identity with real Baileys key material.
-    // Preserve its exact JID; the Gateway owns the first socket and subsequent credential saves.
     creds.me = { id: params.selfJid, name: params.name };
     await writeCredsJsonAtomically(authDir, creds);
     return authDir;

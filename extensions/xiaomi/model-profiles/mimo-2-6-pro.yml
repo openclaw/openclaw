@@ -1,0 +1,20 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: xiaomi-mimo-2-6-pro
+  sources:
+    - uri: https://github.com/openclaw/openclaw/blob/f53e7ad353ef3853238ad72c33414a44543fa35b/extensions/xiaomi/index.ts#L52-L57
+      revision: f53e7ad353ef3853238ad72c33414a44543fa35b
+extends: openclaw/base
+appliesTo:
+  providers: [xiaomi, xiaomi-token-plan]
+  runtimes: [embedded]
+  tasks: [chat]
+spec:
+  common:
+    behavior:
+      chat:
+        defaults:
+          reasoning:
+            level: high

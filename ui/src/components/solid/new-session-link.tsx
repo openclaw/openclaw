@@ -19,7 +19,6 @@ export function renderNewSessionLink(params: {
   target?: NewSessionTarget;
   class: string;
   label: string;
-  /** Shorter hover copy when the accessible label names its surrounding context. */
   tooltip?: string;
   disabledReason?: string;
   showShortcut?: boolean;
@@ -40,7 +39,6 @@ export function renderNewSessionLink(params: {
       aria-disabled={disabled() ? "true" : undefined}
       tabindex={disabled() ? -1 : undefined}
       onContextMenu={(event: MouseEvent) => {
-        // Section menus must not replace the browser's Open Link in New Tab actions.
         event.stopPropagation();
       }}
       onClick={(event: MouseEvent) => {

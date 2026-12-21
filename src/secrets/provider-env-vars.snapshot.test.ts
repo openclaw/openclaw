@@ -108,7 +108,6 @@ describe("provider auth prepared manifest snapshot", () => {
       expect(resolveProviderAuthLookupMaps({ config, env: otherEnv, metadataSnapshot })).toBe(
         otherMaps,
       );
-      // A policy write in the same profile must invalidate the previously selected facts.
       writeConfigMachineState(
         "plugins.bundledDiscovery",
         mode === "compat" ? "allowlist" : "compat",

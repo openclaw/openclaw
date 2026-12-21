@@ -91,7 +91,6 @@ export function sealCodexPromptHistoryMessage(message: AgentMessage): AgentMessa
   return isOwnedTranscriptPayload(message) ? message : freezeTrustedJsonSnapshot(message);
 }
 
-/** Capture the current memory owner before yielding; durable contexts use their worker reader. */
 export function captureCodexSessionContextReader(
   source: SessionTranscriptRuntimeTarget,
   signal?: AbortSignal,
@@ -118,7 +117,6 @@ export function captureCodexSessionContextReader(
       );
     }
     const snapshot = await memory.read("session.history.context-messages", {});
-    // Detached content reflects the committed read; only live disclosure authority matters now.
     const messages = (function* () {
       for (const message of snapshot.messages) {
         assertCurrent();
@@ -205,7 +203,6 @@ export function readCodexSessionContext<T>(
   );
 }
 
-/** Reads the bundled Codex mirror strictly before one admitted user row. */
 export async function readCodexSessionTranscriptEventsBeforeAdmission(
   params: SessionTranscriptTargetParams,
   admission: TranscriptTurnAdmission,
@@ -239,7 +236,10 @@ export type CodexSessionTranscriptMirrorWriteLockContext = Omit<
     messageSeq?: number;
     result: TranscriptMessageAppendResult<TMessage> | undefined;
   }>;
-  readMessageFacts: (params: { idempotencyKeys: readonly string[] }) => Promise<{
+  readMessageFacts: (params: {
+    idempotencyKeys: readonly string[];
+    maxMessageBytes?: number;
+  }) => Promise<{
     anchorsByIdempotencyKey: Map<string, TranscriptEntryAnchor>;
     existingIdempotencyKeys: Set<string>;
     messagesByIdempotencyKey: Map<string, AgentMessage>;
@@ -274,11 +274,6 @@ export type CodexSessionTranscriptMirrorWriteContext = Omit<
   }>;
 };
 
-/**
- * Runs ordered optimistic mirror writes and returns each committed message's sequence.
- * `assertCurrent` guards every commit; it is prepared before the writer is reserved,
- * because its session-row reads cannot run while this write holds the database.
- */
 export async function withCodexSessionTranscriptMirrorWrite<T>(
   params: InternalSessionTranscriptWriteLockParams & { assertCurrent?: SessionSourceAssertion },
   run: (context: CodexSessionTranscriptMirrorWriteContext) => Promise<T> | T,

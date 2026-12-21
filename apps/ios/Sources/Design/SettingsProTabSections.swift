@@ -1,6 +1,12 @@
 import OpenClawKit
 import SwiftUI
 
+extension GatewaySessionInfo {
+    var offersPairingUpgrade: Bool {
+        !self.hasAdminScope && self.roleAllowsAdmin != false
+    }
+}
+
 extension SettingsProTab {
     func destination(for route: SettingsRoute) -> some View {
         Group {
@@ -11,7 +17,7 @@ extension SettingsProTab {
             } else {
                 List {
                     switch route {
-                    case .deviceSettings, .voiceAndTalk, .liveActivities, .permissions, .accessories,
+                    case .deviceSettings, .voiceAndTalk, .notifications, .liveActivities, .permissions, .accessories,
                          .chatPreferences, .coding, .storage, .sidebarPages, .skills, .plugins, .advanced:
                         EmptyView()
                     case .gateway:
@@ -249,6 +255,16 @@ extension SettingsProTab {
             Section {
                 ForEach(self.approvalItems, id: \.id) { item in
                     SettingsApprovalRow(item: item)
+                }
+                if let scope = pendingApproval.scope {
+                    Text(verbatim: scope.summary)
+                        .font(SettingsType.description)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let command = scope.command {
+                        Text(verbatim: command)
+                            .font(OpenClawType.mono)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 if let warningText = pendingApproval.warningText {
                     Text(warningText)
@@ -498,7 +514,7 @@ extension SettingsProTab {
     }
 
     var gatewaySetupCard: some View {
-        let limited = appModel.isOperatorGatewayConnected && !appModel.hasOperatorAdminScope
+        let session = self.appModel.connection.operator.connectedInfo
         return Section {
             if let link = self.stagedGatewaySetupLink {
                 if let destination = GatewayProxyLoginDestination(link: link) {
@@ -520,7 +536,7 @@ extension SettingsProTab {
                     self.showPairingCode()
                     self.showGatewayPairing = true
                 } label: {
-                    Text(limited ? "Upgrade access" : "Add Gateway")
+                    Text(session?.offersPairingUpgrade == true ? "Upgrade access" : "Add Gateway")
                         .font(SettingsType.label)
                 }
                 .disabled(self.connectingGateway != nil)
@@ -529,8 +545,17 @@ extension SettingsProTab {
         } footer: {
             if let status = self.setupStatusLine, self.setupStatusText != nil {
                 SettingsFootnote(verbatim: status)
-            } else if limited {
-                SettingsFootnote("Pair again with a full-access setup code.")
+            }
+            if let session, !session.hasAdminScope, self.stagedGatewaySetupLink == nil {
+                switch session.roleAllowsAdmin {
+                case false?:
+                    SettingsFootnote("Your role limits access. Ask an administrator to change your role.")
+                case true?:
+                    SettingsFootnote("Pair again with a full-access setup code.")
+                case nil:
+                    SettingsFootnote(
+                        "Pair again with a full-access setup code, or ask an administrator to check your role.")
+                }
             }
         }
     }

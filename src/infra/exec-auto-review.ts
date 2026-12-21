@@ -4,18 +4,8 @@ import type { BoardWidgetDeclared } from "../../packages/gateway-protocol/src/sc
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { formatErrorMessage } from "./errors.js";
 
-/** Risk level returned by exec auto-reviewers for approval routing decisions. */
 type ExecAutoReviewRisk = "unknown" | "low" | "medium" | "high";
 
-/**
- * Auto-review outcome: `allow-once` with low/medium risk permits one execution;
- * `ask` requests human approval. Plugin consumers must handle `deny` explicitly:
- * do not run, return the rationale and rejection guidance to the agent, and never
- * escalate that denial to human approval. The configured exec reviewer maps
- * provider failures, timeouts, and invalid responses to `ask`. The reviewer
- * model is instructed to return `deny` with high risk if it detects prompt
- * injection aimed at the review.
- */
 export type ExecAutoReviewDecision =
   | {
       decision: "allow-once";
@@ -36,35 +26,15 @@ export type ExecAutoReviewDecision =
       userAuthorization?: ExecAutoReviewRisk;
     };
 
-/** Execution host whose command policy context is being reviewed. */
 export type ExecAutoReviewHost = "gateway" | "node" | "codex-app-server";
 
-export type ExecAutoReviewTranscriptEntry = {
-  kind: "user" | "assistant" | "tool_call" | "tool_result";
-  text: string;
-  toolName?: string;
-  toolCallId?: string;
-  origin?: "operator" | "channel" | "inter_session" | "internal_system" | "unknown";
-  truncated?: boolean;
-};
-
-export type ExecAutoReviewTranscript = {
-  entries: readonly ExecAutoReviewTranscriptEntry[];
-  omittedEntries: number;
-  truncated: boolean;
-};
-
-/** Command and policy facts supplied to an exec auto-reviewer. */
 export type ExecAutoReviewInput = {
-  transcript?: ExecAutoReviewTranscript;
   command: string;
-  /** Exact prepared shell command when execution is on another host. */
   executionCommand?: string;
   argv?: readonly string[];
   resolvedPath?: string | null;
   cwd?: string | null;
   envKeys?: readonly string[];
-  /** Subset of envKeys added by the host alone, never a reason to skip command review. */
   hostAddedEnvKeys?: readonly string[];
   host: ExecAutoReviewHost;
   reason:
@@ -88,7 +58,6 @@ export type ExecAutoReviewInput = {
   };
 };
 
-/** Capability request supplied to the same configured model-backed reviewer. */
 export type BoardWidgetAutoReviewInput = {
   kind: "board-widget";
   name: string;
@@ -96,7 +65,6 @@ export type BoardWidgetAutoReviewInput = {
   agent?: { id?: string | null; sessionKey?: string | null };
 };
 
-/** Reviewer function used by gateway/node exec paths before human approval fallback. */
 export type ExecAutoReviewer = (
   input: ExecAutoReviewInput,
 ) => Promise<ExecAutoReviewDecision> | ExecAutoReviewDecision;
@@ -114,7 +82,6 @@ export function formatExecAutoReviewAssessment(decision: ExecAutoReviewDecision)
   return `risk=${decision.risk}${decision.userAuthorization ? `, authorization=${decision.userAuthorization}` : ""}`;
 }
 
-/** Keeps reviewer and provider explanations safe for human-facing approval text. */
 export function normalizeExecAutoReviewRationale(value: unknown, fallback: string): string {
   const text = normalizeOptionalString(value);
   const sanitized = sanitizeTerminalText(text ?? fallback)
@@ -124,7 +91,6 @@ export function normalizeExecAutoReviewRationale(value: unknown, fallback: strin
   return truncateUtf16Safe(sanitized || fallback, 500);
 }
 
-/** Turns reviewer and provider failures into a bounded, redacted human-review decision. */
 export function buildExecAutoReviewFailureDecision(
   prefix: string,
   error: unknown,
@@ -136,7 +102,6 @@ export function buildExecAutoReviewFailureDecision(
   };
 }
 
-/** Reviewer failures become ask decisions; each approval owner applies its own policy. */
 export async function resolveExecAutoReviewDecision<TInput>(
   reviewer: (input: TInput) => Promise<ExecAutoReviewDecision> | ExecAutoReviewDecision,
   input: TInput,
@@ -148,11 +113,6 @@ export async function resolveExecAutoReviewDecision<TInput>(
   }
 }
 
-/**
- * Conservative fallback used when no model-backed reviewer is available.
- * Auto mode must never become a static allowlist; without a reviewer, defer to
- * the normal human approval route.
- */
 export const defaultExecAutoReviewer: ExecAutoReviewer = (input) => {
   return {
     decision: "ask",

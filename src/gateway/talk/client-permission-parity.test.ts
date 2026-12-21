@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, assert, beforeAll, describe, expect, it, vi } from "vitest";
+import { readRunExecutionGrant } from "../../agents/admitted-run-context.js";
 import { createExecTool } from "../../agents/bash-tools.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { createAgentHarnessHostCapabilities } from "../../agents/harness/host-capability.js";
@@ -49,7 +50,7 @@ describe("authenticated Talk permission parity", () => {
   const client = sharingPolicyClient({ deviceId: "parity-caller", scopes: ["operator.admin"] });
 
   function createRunner(
-    overrides: Partial<Parameters<typeof createTalkClientAgentConsultRunner>[0]> = {},
+    overrides: Partial<Parameters<typeof createTalkClientAgentConsultRunner>[0]>,
   ) {
     return createTalkClientAgentConsultRunner({
       config,
@@ -171,14 +172,15 @@ describe("authenticated Talk permission parity", () => {
         messageProvider: "webchat",
         workspaceDir: cwd,
         cwd,
-        sessionRoot: cwd,
-        permissionMode: "guarded",
-        // The typed-turn owner carries the session's exec pin; exec defaults resolve from it.
         execSession: expect.objectContaining({
           execHost: "node",
           execNode: "session-node",
           execCwd: "/node/task",
         }),
+      });
+      expect(readRunExecutionGrant(params)).toEqual({
+        permissionMode: "guarded",
+        sessionRoot: cwd,
       });
       return { payloads: [{ text: "Prepared." }], meta: {} };
     });
@@ -221,7 +223,6 @@ describe("authenticated Talk permission parity", () => {
       const [tool] = host.capabilities.bindToolSurface([execTool(params.runId)]);
       assert(tool, "Missing admitted tool");
       try {
-        // Revocation is an owner event, not a model parameter or a mock policy answer.
         invalidateGatewayDeviceRevocation(context, "parity-caller", "operator");
         const result = await tool.execute("admitted-call", {
           command: "printf effect > revoked-effect",
@@ -251,16 +252,12 @@ describe("authenticated Talk permission parity", () => {
     let pendingCurrent = true;
     const { source, retained } = await retainSource(() => pendingCurrent);
     try {
-      // Provider creation has not committed a logical voice owner yet. A tentative
-      // credential change must still fence this request, not only committed revocation.
       pendingCurrent = false;
       expect(source.isCurrent()).toBe(false);
       expect(() => retained.accept()).toThrow("no longer current for admission");
       pendingCurrent = true;
       retained.accept();
       pendingCurrent = false;
-      // Once the logical call commits, accepted work retains committed source
-      // custody independently of a later retired request or audio transport.
       expect(source.isCurrent()).toBe(true);
     } finally {
       retained.release();

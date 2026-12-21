@@ -13,7 +13,6 @@ function isBrowserSetupInput(text: string): boolean {
 }
 
 function resolveEditorSubmitAction(text: string): TuiSubmitAction {
-  // Reject pasted extra arguments locally, without leaking them into model chat or recall.
   if (isBrowserSetupInput(text)) {
     return "command";
   }
@@ -53,17 +52,18 @@ export function createEditorSubmitHandler(params: {
   onSubmitError: (action: TuiSubmitAction, error: unknown) => void;
   admitMessage?: (value: string, snapshot?: TuiChatSubmitSnapshot) => TuiChatSubmitAdmission;
   onBlockedMessageSubmit?: (admission: TuiChatSubmitBlock) => void;
+  onStartupQueueSubmit?: (
+    value: string,
+    admission: TuiChatSubmitBlock,
+  ) => "queued" | "already-queued" | "handled" | "decline";
 }) {
-  const clearSubmittedEditor = () => {
-    // pi-tui clears before onSubmit; a delayed paste flush must not erase a newer draft.
+  const clearEditorIfEmpty = () => {
     if (!params.editor.getText?.()) {
       params.editor.setText("");
     }
   };
 
   const restoreBlockedEditor = (value: string) => {
-    // Expand newer pastes before setText clears their backing storage, then
-    // prepend the blocked submit to the newer editor-owned draft.
     const newerDraft = params.editor.getExpandedText();
     params.editor.setText(newerDraft ? `${value}\n${newerDraft}` : value);
   };
@@ -75,12 +75,12 @@ export function createEditorSubmitHandler(params: {
     const trimChangesAction = resolveEditorSubmitAction(value) !== action;
 
     if (!value) {
-      clearSubmittedEditor();
+      clearEditorIfEmpty();
       return;
     }
 
     if (action !== "message") {
-      clearSubmittedEditor();
+      clearEditorIfEmpty();
       const command = action === "local shell" ? raw : value;
       if (!isBrowserSetupInput(command)) {
         params.editor.addToHistory(command);
@@ -103,13 +103,26 @@ export function createEditorSubmitHandler(params: {
       ? params.admitMessage?.(value, snapshot)
       : params.admitMessage?.(value)) ?? { status: "allowed" };
     if (admission.status === "blocked") {
+      if (admission.reason === "disconnected" || admission.reason === "session-loading") {
+        const queued = params.onStartupQueueSubmit?.(value, admission) ?? "decline";
+        if (queued === "queued" || queued === "handled") {
+          clearEditorIfEmpty();
+          if (!trimChangesAction) {
+            params.editor.addToHistory(value);
+          }
+          return;
+        }
+        if (queued === "already-queued") {
+          restoreBlockedEditor(trimChangesAction ? raw : value);
+          return;
+        }
+      }
       restoreBlockedEditor(trimChangesAction ? raw : value);
       params.onBlockedMessageSubmit?.(admission);
       return;
     }
 
-    clearSubmittedEditor();
-    // Keep editor dispatch stable on recall; shared chat commands still belong to sendMessage.
+    clearEditorIfEmpty();
     if (!trimChangesAction) {
       params.editor.addToHistory(value);
     }
@@ -120,8 +133,6 @@ export function createEditorSubmitHandler(params: {
 export function shouldEnableWindowsGitBashPasteFallback(): boolean {
   const termProgram = normalizeLowercaseStringOrEmpty(process.env.TERM_PROGRAM);
 
-  // Some macOS terminals emit multiline paste as rapid single-line submits.
-  // Enable burst coalescing so pasted blocks stay as one user message.
   if (process.platform === "darwin") {
     return termProgram.includes("iterm") || termProgram.includes("apple_terminal");
   }

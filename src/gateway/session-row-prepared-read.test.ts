@@ -145,7 +145,6 @@ function useSharedStore(context: ReturnType<typeof requestContext>, databasePath
     session: { scope: "global", store: databasePath },
   };
   context.getRuntimeConfig = () => sharedConfig;
-  // Native routing and host-SQL isolation are covered by session-sqlite-target.worker.test.ts.
   vi.spyOn(sqliteTarget, "prepareSqliteTargetFromSessionStorePath").mockResolvedValue({
     agentId: "main",
     path: databasePath,

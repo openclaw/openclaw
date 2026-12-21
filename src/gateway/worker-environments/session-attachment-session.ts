@@ -6,7 +6,6 @@ import type { OpenClawConfig } from "../../config/types.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../../state/openclaw-agent-db-resources.js";
 import type { WorkerEnvironmentSessionIdentity } from "./session-attachment.js";
 
-/** Retain the selected conversation generation for an attachment or its creating operation. */
 export async function prepareWorkerEnvironmentAttachmentSession(
   identity: WorkerEnvironmentSessionIdentity,
   options: { getConfig: () => OpenClawConfig; isStopping: () => boolean },

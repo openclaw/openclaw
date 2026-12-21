@@ -53,20 +53,16 @@ function storedScope(storePath: string, scope: Partial<SessionAccessScope> = {})
   return { agentId: "ops", env: state.env, storePath, sessionKey: "global", ...scope };
 }
 
-function holdExecution(
-  stage: "before-open" | "reply",
-  shouldHold: (execution: OpenClawAgentDatabaseExecution) => boolean = () => true,
-  once = stage === "reply",
-) {
+function holdExecution(shouldHold: (execution: OpenClawAgentDatabaseExecution) => boolean) {
   const gate = {
     entered: createDeferredCore(),
     release: createDeferredCore(),
-    armed: stage !== "reply",
+    armed: true,
     restore: () => intercept.mockRestore(),
   };
   const hold = async (execution: OpenClawAgentDatabaseExecution) => {
     if (gate.armed && shouldHold(execution)) {
-      gate.armed = !once;
+      gate.armed = false;
       gate.entered.resolve();
       await gate.release.promise;
     }
@@ -76,30 +72,13 @@ function holdExecution(
     .spyOn(executionOwner, "captureOpenClawAgentDatabaseExecutionAsync")
     .mockImplementation(async (...args) => {
       const execution = await capture(...args);
-      const overrides: Partial<OpenClawAgentDatabaseExecution> = {};
-      if (stage === "before-open") {
-        overrides.prepare = async (source) => {
-          await hold(execution);
-          await execution.prepare(source);
-        };
-      } else if (stage === "reply") {
-        overrides.runExisting = (source, operation, options) =>
-          execution.runExisting(
-            source,
-            async (worker) => {
-              const execute: typeof worker.execute = async (command, requestOptions) => {
-                const result = await worker.execute(command, requestOptions);
-                await hold(execution);
-                return result;
-              };
-              return operation({ execute });
-            },
-            options,
-          );
-      }
+      const prepare: OpenClawAgentDatabaseExecution["prepare"] = async (source) => {
+        await hold(execution);
+        await execution.prepare(source);
+      };
       return {
         ...execution,
-        ...overrides,
+        prepare,
         get fileIdentity() {
           return execution.fileIdentity;
         },
@@ -131,7 +110,7 @@ it("shares cold database admission across logical session reads", async () => {
     agentId,
     sessionKey: `agent:${agentId}:hook`,
   });
-  const gate = holdExecution("before-open", (execution) => execution.agentId === agentId, true);
+  const gate = holdExecution((execution) => execution.agentId === agentId);
   const first = readSessionEntryInWorker(scope);
   let second: ReturnType<typeof readSessionEntryInWorker> | undefined;
   try {
@@ -366,7 +345,6 @@ it.for([
       .mockImplementationOnce(async (...args) => {
         intercept.mockRestore();
         const execution = await capture(...args);
-        // Discovery must finish its cold admission before a writer can hold the read queue.
         priorWriter = runOpenClawAgentWorkerWrite(target, async () => {
           writerEntered.resolve();
           await releaseWriter.promise;

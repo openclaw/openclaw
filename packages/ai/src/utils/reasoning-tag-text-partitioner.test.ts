@@ -123,7 +123,6 @@ describe("createReasoningTagTextPartitioner", () => {
       return vi
         .spyOn(reasoningTagParser, name)
         .mockImplementation((text: string, ...args: unknown[]) => {
-          // Bound reparsed input independently of runner speed, and fail before quadratic work.
           parsedCharacters += text.length;
           expect(parsedCharacters).toBeLessThanOrEqual(input.length * 4);
           return Reflect.apply(original, undefined, [text, ...args]);
@@ -223,7 +222,6 @@ describe("createReasoningTagTextPartitioner", () => {
   });
   it("keeps a literal reasoning close private when the next delta confirms a table", () => {
     expect(partitioner.pushVisible("<think>\n```ts\nconst hidden = true;\n``")).toEqual([]);
-    // Until the delimiter row arrives, the first two backticks can pair across cells.
     const header = partitioner.pushVisible(
       "`\n| ` | `</think><final>PRIVATE_IN_TABLE</final>` |\n",
     );

@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { resolveStateDir } from "../config/paths.js";
 import { sha256Hex } from "../infra/crypto-digest.js";
 import { createNullWriter } from "../shared/null-writer.js";
+import { resolveLegacyGatewayProfileUnit } from "./constants.js";
 import { resolveLaunchAgentLabel } from "./launchd-label.js";
 import { probeLaunchAgentState, resolveLaunchAgentGuiDomain } from "./launchd-runtime.js";
 import {
@@ -51,9 +52,7 @@ type Context = {
 const backupPath = (file: string, id: string) => `${file}.reconcile-${id}.bak`;
 const taskBytes = (xml: string) =>
   Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(xml, "utf16le")]);
-// Receipts cross updater/candidate versions; keep this producer format stable.
 const taskPolicy = (xml: string) => sha256Hex(setScheduledTaskXmlEnabled(xml, false));
-// Exports omit Enabled=true and place the updater's own disable in schema order.
 const matchesTaskPolicy = (xml: string, expected: string) =>
   taskPolicy(xml) === expected || taskPolicy(scheduledTaskXmlPolicy(xml)) === expected;
 const receiptPath = (receipt: GatewayServiceDefinitionBackupReceipt) =>
@@ -66,6 +65,20 @@ async function checkpointReceipt(params: Context, receipt: GatewayServiceDefinit
     mode: 0o600,
     assertCurrent: params.assertCurrent,
   });
+}
+
+function selectedDefinition<T extends Context>(params: T): T {
+  const { env, command } = params;
+  if (process.platform === "linux" && !env.OPENCLAW_SYSTEMD_UNIT?.trim()) {
+    const legacy = resolveLegacyGatewayProfileUnit(env.OPENCLAW_PROFILE);
+    if (legacy) {
+      const selected = { ...env, OPENCLAW_SYSTEMD_UNIT: legacy };
+      if (command.sourcePath === resolveSystemdUnitPath(selected)) {
+        return { ...params, env: selected };
+      }
+    }
+  }
+  return params;
 }
 
 function definitionFiles({ env, command }: Omit<Context, "assertCurrent">): string[] {
@@ -190,8 +203,6 @@ function mutationHooks(
       if (matchesServiceFileState(current, file.before)) {
         file.before = current;
       }
-      // Checkpoints retain exact observations; historical replaced files keep
-      // their legacy facts because their original precision cannot be recovered.
       file.after = current;
     }
     for (const guard of receipt.guards) {
@@ -225,6 +236,13 @@ function mutationHooks(
     assertCurrent();
   };
   return {
+    systemdUserUnit:
+      process.platform === "linux" && params.command.sourcePath
+        ? {
+            unitName: path.basename(params.command.sourcePath),
+            savedUnit: params.command.environment?.OPENCLAW_SYSTEMD_UNIT,
+          }
+        : undefined,
     assertCurrent,
     beforeWrite,
     filePrepared: async (sourcePath, temporaryPath) => {
@@ -242,7 +260,6 @@ function mutationHooks(
       }
       file.prepared = prepared;
       await checkpointReceipt(params, receipt);
-      // Checkpoint I/O must not admit an operator edit or discard the staged identity.
       await beforeWrite(false);
     },
     fileWritten: async (sourcePath, contents) => {
@@ -278,10 +295,10 @@ function mutationHooks(
   };
 }
 
-/** Capture and use the hooks while holding the native operation lock. */
 export async function captureGatewayServiceDefinitionBackup(
-  params: Context & { inspect?: () => Promise<void> },
+  input: Context & { inspect?: (env: GatewayServiceEnv) => Promise<void> },
 ) {
+  const params = selectedDefinition(input);
   params.assertCurrent();
   const paths = definitionFiles(params);
   const receipt: GatewayServiceDefinitionBackupReceipt = {
@@ -322,8 +339,7 @@ export async function captureGatewayServiceDefinitionBackup(
     };
   }
   const hooks = mutationHooks(params, receipt);
-  // Bind audit facts to these bytes before any backup or installer publication.
-  await params.inspect?.();
+  await params.inspect?.(params.env);
   await hooks.beforeWrite();
   const backupPaths = await Promise.all(
     originals.map(async ({ sourcePath, contents }) => {
@@ -382,8 +398,6 @@ async function prepareGatewayServiceDefinitionRestore(
     }
     return contents;
   };
-  // Validate every backup before changing anything; a damaged last backup must
-  // not leave a partially restored definition.
   const contents = await Promise.all(
     receipt.files.map(async (file) =>
       file.before ? await readBackup(file.sourcePath, file.before.sha256) : null,
@@ -396,20 +410,19 @@ async function prepareGatewayServiceDefinitionRestore(
   return { receipt, hooks, contents, task };
 }
 
-/** Reconcile retained publication facts before stopping the candidate. */
 export async function verifyGatewayServiceDefinitionBackup(
   params: Context & { receipt: GatewayServiceDefinitionBackupReceipt },
 ): Promise<void> {
-  await prepareGatewayServiceDefinitionRestore(params);
+  await prepareGatewayServiceDefinitionRestore(selectedDefinition(params));
 }
 
-/** Replay only the captured bytes; the caller owns the native operation lock and restart. */
 export async function restoreGatewayServiceDefinitionBackup(
   params: Context & { receipt: GatewayServiceDefinitionBackupReceipt },
 ): Promise<void> {
+  const selected = selectedDefinition(params);
   await restorePreparedGatewayServiceDefinitionBackup(
-    params,
-    await prepareGatewayServiceDefinitionRestore(params),
+    selected,
+    await prepareGatewayServiceDefinitionRestore(selected),
   );
 }
 
@@ -432,8 +445,6 @@ async function restorePreparedGatewayServiceDefinitionBackup(
     }
     await hooks.beforeWrite();
     if (cached.state !== "not-loaded") {
-      // Kickstart retains a registered job's old arguments. Unload before changing
-      // its inputs; only the caller's later restart may bootstrap the restored plist.
       await stopLaunchAgent({
         env: params.env,
         stdout: createNullWriter(),
@@ -447,7 +458,6 @@ async function restorePreparedGatewayServiceDefinitionBackup(
     publish: (file: string, contents: Buffer, mode: number) => Promise<void>;
     remove: (file: string) => Promise<void>;
   }) => {
-    // Restore inputs, then their native reference, before retiring new inputs.
     const order = receipt.files.toSorted(
       (a, b) => (a === primary ? 1 : a.before ? 0 : 2) - (b === primary ? 1 : b.before ? 0 : 2),
     );
@@ -479,7 +489,6 @@ async function restorePreparedGatewayServiceDefinitionBackup(
         }
       }
       if (file === primary && native) {
-        // Replay must reload even if a previous attempt already restored the unit.
         await hooks.beforeWrite();
         await assertNoSystemGatewayOwnership(params.env);
         await reloadSystemdUserManager(params.env, undefined, hooks.assertCurrent);

@@ -1,5 +1,3 @@
-// Rows whose committed changes revoke a prepared placement grant. Each column listed is one the
-// grant validation reads; other columns (heartbeats, cursors, turn claims) leave it valid.
 export const placementGrantWatchedRows = [
   {
     table: "operator_approvals",
@@ -30,7 +28,6 @@ export const placementGrantWatchedRows = [
   },
 ] as const;
 
-// The table names keep these exact scopes distinct from session and caller-certified keys.
 export function sqliteWatchedRowScope(table: string, key: string): string {
   return JSON.stringify([table, key]);
 }

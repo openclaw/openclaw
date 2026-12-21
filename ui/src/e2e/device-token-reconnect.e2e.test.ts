@@ -223,7 +223,6 @@ suite.define(() => {
         },
         "node.list": { nodes: [] },
       },
-      // Exercise the legacy /nodes alias while asserting the renamed Devices surface.
       route: "nodes",
     });
     expect(requireConnectAuth(wilfredDevices.connect)).toEqual({
@@ -240,7 +239,6 @@ suite.define(() => {
     await revokeButton.scrollIntoViewIfNeeded();
     await captureProof(wilfredDevices.page, "wilfred-before-revoke.png");
     await revokeButton.click();
-    // Webviews without a native dialog bridge still need in-page confirmation.
     const revokeConfirm = wilfredDevices.page.locator("openclaw-modal-dialog");
     await revokeConfirm.getByText("Revoke the token for This browser?", { exact: true }).waitFor();
     await revokeConfirm.getByText(`Device ID: ${deviceId}`).waitFor();
@@ -257,8 +255,6 @@ suite.define(() => {
     const wilfredAfterRevoke = await open(WILFRED_GATEWAY_URL, WILFRED_DEVICE_TOKEN);
     expect(readConnectAuth(wilfredAfterRevoke.connect)).toBeUndefined();
 
-    // Rotate last: Escape also exits Settings behind the reveal dialog.
-    // The pages opened since then leave this one in the background, where clicks can stall.
     await wilfredDevices.page.bringToFront();
     await deviceEntry.getByRole("button", { name: "Rotate", exact: true }).click();
     const rotateReveal = wilfredDevices.page.locator("openclaw-modal-dialog");
@@ -298,7 +294,6 @@ suite.define(() => {
       expect(requireConnectAuth(current.connect).token).toBe(sharedToken);
       await expect.poll(() => storedToken(current.page, gatewayUrl)).toBeDefined();
       if (!sameTab) {
-        // A fresh tab prevents the shared secret from masking stored-token selection.
         await current.page.close();
         current = await open(gatewayUrl, deviceToken);
         const auth = requireConnectAuth(current.connect);
@@ -344,8 +339,6 @@ suite.define(() => {
             return null;
           }),
         ).toBeNull();
-        // Reload must use storage, not #token. The mock grants a new device token
-        // even after credential-free hello, so only shared auth can be checked here.
         await page.evaluate(() => history.replaceState(null, "", location.href.split("#")[0]));
         await page.reload();
         expect(readConnectAuth(await gateway.waitForRequest("connect"))?.token).toBeUndefined();

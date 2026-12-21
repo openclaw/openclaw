@@ -167,8 +167,6 @@ async function readDependencyLock(target: PreparedPackage) {
     `sha512-${Buffer.from(await hashFile(target.input.tarball, "sha512"), "hex").toString("base64")}`,
     "Installed package lock integrity differs from the verified tarball",
   );
-  // Only these authenticated package identities may differ. Every other field,
-  // including nested/optional/native dependency records, remains in the comparison.
   const verifiedPackageIdentity = {
     rootReference: root.dependencies.openclaw,
     resolved: openclaw.resolved,

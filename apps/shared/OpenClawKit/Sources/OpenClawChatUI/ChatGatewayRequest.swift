@@ -224,6 +224,7 @@ public enum OpenClawChatGatewayRequests {
         includeUnknown: Bool = false,
         activeMinutes: Int? = nil,
         spawnedBy: String? = nil,
+        includeDerivedTitles: Bool = false,
         offset: Int? = nil,
         configuredAgentsOnly: Bool? = nil,
         timeoutMs: Double = 15000) -> OpenClawChatGatewayRequest
@@ -236,6 +237,7 @@ public enum OpenClawChatGatewayRequests {
         params["limit"] = limit.map(AnyCodable.init)
         params["activeMinutes"] = activeMinutes.map(AnyCodable.init)
         self.add(spawnedBy, to: &params, key: "spawnedBy")
+        if includeDerivedTitles { params["includeDerivedTitles"] = AnyCodable(true) }
         params["offset"] = offset.map(AnyCodable.init)
         params["configuredAgentsOnly"] = configuredAgentsOnly.map(AnyCodable.init)
         self.add(search, to: &params, key: "search")

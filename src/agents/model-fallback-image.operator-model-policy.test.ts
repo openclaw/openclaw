@@ -86,7 +86,6 @@ describe("operator model policy on image fallback", () => {
     });
     const run = vi.fn().mockRejectedValueOnce(new Error("try the next candidate"));
     run.mockResolvedValueOnce("answer");
-    // also-blocked is a configured vision model outside the source agent's text models.
     await expect(
       runWithImageModelFallback({ cfg, manifestPlugins: [], operatorAuthority: authority, run }),
     ).resolves.toMatchObject({ result: "answer", model: "also-blocked" });
@@ -94,7 +93,6 @@ describe("operator model policy on image fallback", () => {
       ["test-provider", "allowed", true],
       ["test-provider", "also-blocked", true],
     ]);
-    // A requested model still needs the policy's allowed set.
     for (const modelOverride of ["test-provider/also-blocked", "test-provider/blocked"]) {
       await expect(
         runWithImageModelFallback({

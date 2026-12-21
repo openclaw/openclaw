@@ -32,7 +32,6 @@ export type ProcessProvenance = z.infer<typeof processProvenanceSchema>;
 function readBounded(path: string, limit: number) {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
-    // procfs reports zero-sized files, so bound the read itself, not stat.size.
     const bytes = Buffer.alloc(limit + 1);
     let length = 0;
     while (length < bytes.length) {
@@ -133,7 +132,6 @@ export function processDomain(provenance = currentProcessProvenance()): string |
   if (cached !== undefined) {
     return cached;
   }
-  // Preserve the original digest so legacy receipts from this boot retain PID checks.
   const domain = createHash("sha256")
     .update(provenance.platform + ":" + provenance.bootId + ":" + provenance.pidNamespace)
     .digest("hex");

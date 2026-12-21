@@ -1,10 +1,3 @@
-/**
- * Opt-in process/reliability scenario for team-shape-stress.ts; never scheduled in CI.
- * Dry: node --import ./scripts/tsx.mjs scripts/perf/team-shape-stress.ts --restart-chaos
- *   --dry --output /absolute/new-report-directory
- * Live: replace --dry with --live-model openai/<approved-model> --key-file /secure/key
- * See team-shape-stress.md for evidence limits and candidate replay.
- */
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { appendFile, cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -61,7 +54,6 @@ export async function runRestartStress(argv: string[]) {
   if (!values.dry && (!values["live-model"]?.startsWith("openai/") || !values["key-file"])) {
     throw new Error("Live mode requires --live-model openai/<approved-model> and --key-file");
   }
-  // The work order supplies the approved model explicitly; no live-model default.
   const model = values.dry ? "stress-mock" : values["live-model"]!.slice("openai/".length);
   const keyFile = values["key-file"] ? path.resolve(values["key-file"]) : undefined;
   if (keyFile) {
@@ -145,8 +137,6 @@ export async function runRestartStress(argv: string[]) {
     request: { allowPrivateNetwork: true },
     models: [modelConfig("stress-primary"), modelConfig(model)],
   });
-  // The launcher alone reads the staged credential, then execs the owned Gateway.
-  // Neither the controller nor the report has the secret in its environment/config.
   const prefix =
     keyFile && !values.dry
       ? [
@@ -192,7 +182,6 @@ export async function runRestartStress(argv: string[]) {
           enabled: true,
           entries: {
             browser: { enabled: false },
-            "memory-core": { config: { dreaming: { enabled: false } } },
           },
         },
         models: {
@@ -369,7 +358,6 @@ export async function runRestartStress(argv: string[]) {
     await instance.startGateway();
     trackProcess();
     await connect();
-    // A completed session is the negative control: no message after any restart.
     const idle = await createSession("stress0", "idle-control");
     await send(
       idle,
@@ -394,7 +382,6 @@ export async function runRestartStress(argv: string[]) {
     for (const [leg, kind] of ["managed", "sigterm", "sigkill"].entries()) {
       abort.signal.throwIfAborted();
       console.log(`LEG ${kind}: ${concurrency} concurrent sessions`);
-      // The Control UI publishes a created row before sends and read-marker patches.
       const keys = await Promise.all(
         Array.from({ length: concurrency }, (_, i) => createSession(`stress${i}`, `${kind}-${i}`)),
       );
@@ -416,7 +403,6 @@ export async function runRestartStress(argv: string[]) {
           );
         }),
       );
-      // Metadata writes contend with admitted work through the real RPC owner.
       const churn = Promise.all(
         keys.map(async (key, i) => {
           for (let round = 0; round < 3; round++) {
@@ -467,14 +453,12 @@ export async function runRestartStress(argv: string[]) {
       if (!child?.pid || child.exitCode !== null || child.signalCode !== null) {
         throw new Error("Owned Gateway missing before chaos injection");
       }
-      // Pipe closure can wait on descendants; bounded fixture cleanup owns those.
       const exited = once(child, "exit").then(([code, signal]) => ({
         code,
         signal,
         at: Date.now(),
       }));
       if (kind === "managed") {
-        // Cross-revision replay must use the candidate's own state/schema owner.
         const writer = pathToFileURL(path.join(candidate, "src/infra/restart-intent.ts")).href;
         const code = await runManagedCommand({
           bin: process.execPath,
@@ -498,7 +482,6 @@ export async function runRestartStress(argv: string[]) {
       }
       record.at = Date.now();
       child.kill(kind === "sigkill" ? "SIGKILL" : "SIGTERM");
-      // This send is intentionally not retried: an uncertain acknowledgment remains evidence.
       await send(
         keys[0]!,
         `${kind}-draining`,
@@ -524,7 +507,6 @@ export async function runRestartStress(argv: string[]) {
         `Reply DONE_${kind}-returned.`,
         "followup",
       );
-      // Recovery cohort (keys 2+) receives no message after boot.
       await waitUntil(
         async () => {
           let settled = true;
@@ -637,7 +619,6 @@ export async function runRestartStress(argv: string[]) {
       });
     }
     await provider.close();
-    // Retain requested synthetic transcripts/config/logs before the fixture removes its root.
     await cp(instance.state.root, path.join(output, "isolated-state"), { recursive: true });
     await instance
       .cleanup()

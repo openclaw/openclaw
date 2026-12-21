@@ -1,8 +1,3 @@
-/**
- * When memory/session search can answer quickly, Talk can return concise
- * context without launching a full agent consult; otherwise callers may fall
- * back to the normal consult flow.
- */
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { truncateWithMarker } from "@openclaw/normalization-core/utf16-slice";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -19,13 +14,9 @@ type Logger = {
 
 export type RealtimeVoiceFastContextConfig = {
   enabled: boolean;
-  /** Maximum memory/session hits to include in the spoken-context prompt. */
   maxResults: number;
-  /** Search backends allowed for the quick lookup. */
   sources: Array<"memory" | "sessions">;
-  /** Deadline before the quick lookup gives up. */
   timeoutMs: number;
-  /** Whether miss/unavailable/timeout should fall back to a full consult. */
   fallbackToConsult: boolean;
 };
 
@@ -40,14 +31,8 @@ type FastContextLookupResult =
   | { status: "unavailable"; error?: string }
   | { status: "hits"; hits: FastContextHit[] };
 
-/**
- * Owner-held liveness of the live voice request. The realtime surface that owns
- * the call supplies it; the lookup checks it before and after every provider call.
- */
 type RealtimeVoiceFastContextLiveness = {
-  /** Aborts when the owning consult or call is cancelled. */
   signal?: AbortSignal;
-  /** Throws once the call that owns this request is no longer live. */
   assertCurrent(): void;
 };
 
@@ -92,7 +77,6 @@ function buildMissText(query: string, labels: RealtimeVoiceFastContextLabels): s
   ].join("\n\n");
 }
 
-// Native hits cite provider references; their excerpts are already prompt text.
 function toNativeFastContextHit(hit: MemorySearchHit): FastContextHit {
   return {
     source: hit.source ?? hit.reference.providerId,
@@ -119,8 +103,6 @@ async function lookupFastContext(params: {
     isActiveMemoryProviderNative,
   } = await import("../plugins/memory-runtime.js");
   if (isActiveMemoryProviderNative({ cfg: params.cfg, agentId: params.agentId })) {
-    // A native provider reads only under the live call's owner-held liveness. Callers
-    // released before liveness existed get the unavailable outcome, never a provider read.
     if (!params.callerSuppliedLiveness) {
       return { status: "unavailable", error: "caller supplied no request liveness" };
     }
@@ -146,8 +128,6 @@ async function lookupFastContext(params: {
     }
   }
 
-  // The memory runtime owns whether memory/session search is active for this
-  // agent. Talk only consumes the current manager when it is already available.
   const memory = await getActiveMemorySearchManagerCore({
     cfg: params.cfg,
     agentId: params.agentId,
@@ -165,8 +145,6 @@ async function lookupFastContext(params: {
     sources: params.config.sources,
   });
   params.context.assertCurrent();
-  // This shortcut runs before an agent sandbox exists, but it still carries
-  // the voice session identity needed for ordinary session-history visibility.
   const hits = await authorizeActiveMemorySearchHits({
     cfg: params.cfg,
     agentId: params.agentId,
@@ -193,7 +171,6 @@ export async function resolveRealtimeVoiceFastContextConsult(params: {
   args: unknown;
   logger: Logger;
   labels?: Partial<RealtimeVoiceFastContextLabels>;
-  /** Optional for plugins released before it existed; native providers require it. */
   liveness?: RealtimeVoiceFastContextLiveness;
 }): Promise<RealtimeVoiceFastContextConsultResult> {
   if (!params.config.enabled) {
@@ -206,14 +183,10 @@ export async function resolveRealtimeVoiceFastContextConsult(params: {
   };
   const parsed = parseRealtimeVoiceAgentConsultArgs(params.args);
   const query = [parsed.question, parsed.context].filter(Boolean).join("\n\n");
-  // The lookup's own lifetime ends on return or timeout; aborting it cancels
-  // provider work still in flight instead of letting it outlive the request.
   const lookupLifetime = new AbortController();
   const signal = params.liveness?.signal
     ? AbortSignal.any([params.liveness.signal, lookupLifetime.signal])
     : lookupLifetime.signal;
-  // The host derives session authority from the call's session key; the call
-  // owner only supplies liveness, so it cannot widen the caller's authority.
   const context: MemoryCallerContext = {
     authority: { kind: "session", sessionKey: params.sessionKey, sandboxed: false },
     signal,
@@ -255,7 +228,6 @@ export async function resolveRealtimeVoiceFastContextConsult(params: {
   } finally {
     lookupLifetime.abort(new Error("voice context request has ended"));
   }
-  // Misses, unavailable context, and failures share the caller's fallback policy.
   return params.config.fallbackToConsult
     ? { handled: false }
     : { handled: true, result: { text: buildMissText(query, labels) } };

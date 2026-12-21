@@ -20,7 +20,11 @@ import {
   type GatewayExecApprovalDetails,
   type GatewayExecApprovalEvent,
 } from "./permission-relay.js";
-import type { AcpPendingApprovalRelay, AcpPendingPrompt } from "./translator.prompt-state.js";
+import {
+  cumulativeSentText,
+  type AcpPendingApprovalRelay,
+  type AcpPendingPrompt,
+} from "./translator.prompt-state.js";
 import type { AcpTranslatorSessionUpdates } from "./translator.session-updates.js";
 
 export class AcpTranslatorAgentEvents {
@@ -37,7 +41,7 @@ export class AcpTranslatorAgentEvents {
     private readonly log: (msg: string) => void,
   ) {}
 
-  async handleAgentEvent(payload: unknown): Promise<void> {
+  async handleAgentEvent(payload: unknown, source: "live" | "history"): Promise<void> {
     if (!isRecord(payload)) {
       return;
     }
@@ -89,7 +93,6 @@ export class AcpTranslatorAgentEvents {
       }
       let preceding = "";
       if (isNewPreamble && previous) {
-        // One retired preview can contain several subsequently identified items.
         sent = previous.sent.slice(previous.text.length).replace(/^\n+/, "");
         preambles.set(previous.itemId, previous.text);
         pending.preamblePreview = undefined;
@@ -106,6 +109,13 @@ export class AcpTranslatorAgentEvents {
         }
         preceding = retained.startsWith(answer) ? retained.slice(answer.length) : "";
         pending.sentText = retained;
+        if (
+          pending.liveTextInterval &&
+          !retained.startsWith(pending.liveTextInterval.retainedPrefix)
+        ) {
+          pending.liveTextInterval = undefined;
+        }
+        pending.retainedTextAfterReset = undefined;
         pending.streamMessage = mergeChatStreamMessage(pending.streamMessage, {
           deltaText: retained,
           replace: true,
@@ -147,7 +157,6 @@ export class AcpTranslatorAgentEvents {
       if (!toolCallId) {
         return;
       }
-      // A replacement socket can deliver an update before history restores its start.
       if (
         (phase === "result" || phase === "update") &&
         pending.recoverToolResults &&
@@ -176,6 +185,14 @@ export class AcpTranslatorAgentEvents {
         pending.toolCalls ??= new Map();
         if (pending.toolCalls.has(toolCallId)) {
           return;
+        }
+        if (source === "live" && pending.retainedTextAfterReset !== undefined) {
+          pending.liveTextInterval = {
+            cumulativeBeforeTool: cumulativeSentText(pending),
+            retainedPrefix: pending.retainedTextAfterReset,
+          };
+          pending.sentText = pending.retainedTextAfterReset;
+          pending.retainedTextAfterReset = undefined;
         }
         if (typeof data.textLengthBeforeTool === "number") {
           pending.textLengthBeforeTool = data.textLengthBeforeTool;
@@ -343,7 +360,6 @@ export class AcpTranslatorAgentEvents {
         });
       } catch (err) {
         if (isApprovalStaleError(err)) {
-          // The request settled after delivery. Do not ask the editor or send another decision.
           resolved = true;
           return;
         }
@@ -372,11 +388,8 @@ export class AcpTranslatorAgentEvents {
       const current = this.approvalRelays.get(relay.approvalId);
       if (current === relay && current.state === "active") {
         if (resolved) {
-          // Keep completed relays until prompt cleanup as replay/dedup sentinels.
           current.state = "completed";
         } else if (decision) {
-          // Approval broadcasts have no catch-up replay. Retain the user's
-          // decision until reconnect or a duplicate event can deliver it.
           current.pendingDecision = decision;
         } else {
           this.approvalRelays.delete(relay.approvalId);
@@ -387,8 +400,6 @@ export class AcpTranslatorAgentEvents {
 
   private async retryApprovalRelayDecision(relay: AcpPendingApprovalRelay): Promise<void> {
     const decision = relay.pendingDecision;
-    // Prompt cleanup revokes relay ownership. A detached stored decision must
-    // never race its cleanup denial at the Gateway authorization boundary.
     if (!decision || !this.isApprovalRelayActive(relay)) {
       return;
     }
@@ -410,7 +421,6 @@ export class AcpTranslatorAgentEvents {
     try {
       const pending = await this.gateway.request<ExecApprovalRequest[]>("exec.approval.list", {});
       for (const approval of pending) {
-        // A snapshot can contain older requests from the same session. Only recover a bound run.
         if (
           normalizeOptionalString(approval.request.runId) &&
           !this.approvalRelays.has(approval.id)

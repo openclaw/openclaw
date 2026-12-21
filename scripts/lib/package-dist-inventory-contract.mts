@@ -34,12 +34,14 @@ export function comparePackageDistInventory(params: {
 export const PACKAGE_DIST_CONTENT_INVENTORY_RELATIVE_PATH =
   "dist/postinstall-content-inventory.json";
 
-/** `[{path, sha256}]` of the bundled dependencies' own files, excluding their nested node_modules. */
 export const PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH =
   "dist/bundled-content-inventory.json";
 
-/** Gzipped JSON mapping the same package-relative paths to their original base64 bytes. */
-export const PACKAGE_BUNDLED_CONTENT_REPAIR_RELATIVE_PATH = "dist/bundled-content-repair.json.gz";
+export const LEGACY_PACKAGE_BUNDLED_CONTENT_REPAIR_RELATIVE_PATH =
+  "dist/bundled-content-repair.json.gz";
+export const PACKAGE_BUNDLED_CONTENT_REPAIR_RELATIVE_PATH = "dist/bundled-content-repair.v1.zst";
+export const BUNDLED_REPAIR_HEADER_BYTES = 6;
+export const BUNDLED_REPAIR_MAX_BYTES = 128 * 1024 * 1024;
 
 export type PackageDistContentInventoryEntry = {
   path: string;
@@ -56,7 +58,6 @@ export function createPackageDistContentInventoryEntry(
   return {
     path: relativePath.replace(/\\/g, "/"),
     sha256: hash.digest,
-    // Preserve special bits for the extra-execute safety check.
     mode: mode & 0o7777,
     size: hash.bytes,
   };
@@ -127,7 +128,6 @@ export function comparePackageDistContentInventory(
       `Invalid package dist content inventory: executable permission mismatch at ${PACKAGE_DIST_CONTENT_INVENTORY_RELATIVE_PATH}: expected packaged executable permissions to match current dist files.`,
     ];
   }
-  // ACL-backed filesystems can add execute bits without changing packaged content.
   const extraExecutableFiles =
     process.platform === "win32"
       ? 0

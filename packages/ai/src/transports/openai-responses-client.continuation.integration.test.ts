@@ -96,7 +96,6 @@ it("continues a session fork from its source's last response without taking the 
     headers: { "x-openclaw-session-id": sessionId },
     [PROVIDER_STATE_SCOPE]: claimConversationProviderState(sessionId),
   };
-  // The fork runs under its own session id and output limit; only its prompt is new.
   const forkOptions = {
     ...options,
     sessionId: "fork-run",

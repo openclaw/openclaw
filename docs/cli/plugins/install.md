@@ -118,17 +118,16 @@ ClawHub also provides plugin discovery. OpenClaw-owned
 on [npmjs.com/org/openclaw](https://www.npmjs.com/org/openclaw) or the
 [plugin inventory](/plugins/plugin-inventory). Stable official ClawHub installs
 first try the running OpenClaw version. If that build is unpublished, installation
-falls back to the original catalog candidate with a visible warning and retains
-that candidate’s integrity pin. An incompatible fallback names the required
-plugin API or OpenClaw version and asks you to upgrade or choose an explicit
-compatible plugin version.
+falls back to the original catalog candidate and retains its integrity pin. An
+incompatible fallback names the required plugin API or OpenClaw version and asks
+you to upgrade or choose an explicit compatible plugin version.
 Fresh beta-channel installs with bare/default or `@latest` intent target the
 installed core's exact beta version for eligible official npm and trusted
 official ClawHub plugins. If the core is not a beta release, they target the newer
 of the package's `beta` and `latest` releases.
 The selected release must exist in a declared source; pass an explicit version
 to choose another release. Doctor, onboarding, and plugin-update recovery paths
-can fall back to the recorded or default selector with a visible warning.
+can fall back to the recorded or default selector.
 On the extended-stable channel, eligible official plugins with bare/default or
 `@latest` intent resolve to the installed core version (the base release cohort
 for version-bound plugins).
@@ -141,8 +140,15 @@ pin becomes the exact replacement version on the same registry.
 
 ### Sources and locators
 
-If a local file or directory has the same name as a bare plugin ID, `plugins install`
-chooses the local path. Use `openclaw plugins install --bundled <id>` to select
+A scoped ClawHub name such as `@scope/plugin` selects the package even if a
+matching local directory exists. ClawHub package names are case-insensitive.
+The same rule applies with a version or tag,
+such as `@scope/plugin@1.2.3` or `@scope/plugin@beta`. To install the local
+directory instead, use `openclaw plugins install ./@scope/plugin` or
+`openclaw plugins install file:./@scope/plugin`.
+
+For an unscoped bare name such as `discord`, an existing local file or directory
+still takes precedence. Use `openclaw plugins install --bundled <id>` to select
 the copy included with OpenClaw from any directory.
 
 ClawHub is the default for package specs, including scoped names and optional
@@ -259,7 +265,7 @@ A Git install with consistent recorded provenance is reported as `third-party-gi
 
 Reinstalling the same Git source and ref without `--force` refuses an existing managed checkout, even if the repository now declares a different plugin id. Use `openclaw plugins update <id>` for a tracked upgrade, or `openclaw plugins install git:<repo>@<ref> --force` to intentionally reinstall the same plugin id. `--force` does not migrate an existing install record to a different plugin id.
 
-After a managed host switches releases, OpenClaw refreshes Git plugin host links in the active profile and keeps each checkout and commit. Run `openclaw doctor --fix` for the affected profile from the current release, then restart its Gateway.
+After a managed host switches releases, OpenClaw refreshes Git plugin host links in the active profile and keeps each checkout and commit. Managed hosts are Git releases and OpenClaw.app's runtime builds in the same state directory; links to any other folder stay unchanged. A Gateway started from an OpenClaw.app build moves these links to that build; Doctor run from the app's terminal command leaves them unchanged, because the app's service can still run an older build. Run `openclaw doctor --fix` for the affected profile from the current release, then restart its Gateway.
 
 After installing from git, use `openclaw plugins inspect <id> --runtime --json` to verify runtime registrations such as gateway methods and CLI commands. If the plugin registered a CLI root with `api.registerCli`, run that command directly through the OpenClaw root CLI, for example `openclaw demo-plugin ping`.
 

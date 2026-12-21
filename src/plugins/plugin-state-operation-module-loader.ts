@@ -45,7 +45,6 @@ function selectBundledPluginStateOperationCapture(
   if (entries.length === 0) {
     return undefined;
   }
-  // Keep shared build chunks in scope without making the capture an SDK host package.
   const hostRoot = !sourceFamily && resolveLoaderPackageRoot({ modulePath: params.source });
   const buildRoot =
     hostRoot &&
@@ -60,7 +59,6 @@ function selectBundledPluginStateOperationCapture(
   };
 }
 
-/** Select the same operation closure for inline and async preparation. */
 export function resolveBundledPluginStateOperationCapture(params: OperationCaptureSource) {
   const directory = resolveOperationDirectory(params);
   return selectBundledPluginStateOperationCapture(
@@ -81,32 +79,33 @@ export async function resolveBundledPluginStateOperationCaptureAsync(
   );
 }
 
-/** Bundled worker modules share captured bytes across logical recovery of the same host code. */
 export function captureBundledPluginStateOperationModules(params: {
   rootDir: string;
   source: string;
   devSourceRoot?: string | null;
   pluginSdkResolution?: PluginSdkResolutionPreference;
-  preparedArtifact?: PluginGenerationArtifact;
+  preparedArtifact?: { artifact: PluginGenerationArtifact; hostRoot?: string };
 }) {
   const capture = params.preparedArtifact
     ? undefined
     : resolveBundledPluginStateOperationCapture(params);
   const artifact =
-    params.preparedArtifact ??
+    params.preparedArtifact?.artifact ??
     (capture && capturePluginGenerationArtifact(capture.rootDir, capture.source));
   if (!artifact) {
     return undefined;
   }
   try {
-    const aliases = preparePluginLoaderAliases({
-      modulePath: params.source,
-      moduleUrl: import.meta.url,
-      devSourceRoot: params.devSourceRoot,
-      pluginSdkResolution: params.pluginSdkResolution,
-    });
-    if (aliases.packageRoot) {
-      artifact.linkHost(aliases.packageRoot);
+    if (!params.preparedArtifact?.hostRoot) {
+      const { packageRoot } = preparePluginLoaderAliases({
+        modulePath: params.source,
+        moduleUrl: import.meta.url,
+        devSourceRoot: params.devSourceRoot,
+        pluginSdkResolution: params.pluginSdkResolution,
+      });
+      if (packageRoot) {
+        artifact.linkHost(packageRoot);
+      }
     }
   } catch (error) {
     artifact.dispose();

@@ -12,15 +12,15 @@
   cursor: default;
   user-select: text;
   -webkit-user-select: text;
-}
 
-.chat-composer-skill > svg {
-  display: inline-block;
-  width: 1em;
-  height: 1em;
-  margin-inline-end: 0.22em;
-  vertical-align: calc((1cap - 1em) / 2);
-  pointer-events: none;
-  user-select: none;
-  -webkit-user-select: none;
+  & > svg {
+    display: inline-block;
+    width: 1em;
+    height: 1em;
+    margin-inline-end: 0.22em;
+    vertical-align: calc((1cap - 1em) / 2);
+    pointer-events: none;
+    user-select: none;
+    -webkit-user-select: none;
+  }
 }

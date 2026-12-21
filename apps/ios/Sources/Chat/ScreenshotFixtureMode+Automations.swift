@@ -106,7 +106,7 @@ extension ScreenshotFixtureMode {
     }
 
     /// Enough extra rows for the Automations list to scroll under its header.
-    private static var longListJobs: [[String: Any]] {
+    static var longListJobs: [[String: Any]] {
         guard ProcessInfo.processInfo.arguments.contains("--openclaw-automations-long-list") else { return [] }
         let names = [
             "Morning inbox summary", "Calendar conflicts check", "Dependency update review",

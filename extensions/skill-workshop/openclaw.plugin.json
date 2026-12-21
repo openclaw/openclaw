@@ -9,6 +9,9 @@
   "agentSkillsDir": "workshop-skills",
   "activation": {
     "onStartup": true,
+    "onCapabilities": [
+      "hook"
+    ],
     "onCommands": [
       "skills"
     ]

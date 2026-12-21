@@ -1,4 +1,3 @@
-/** Only curated operator-facing messages cross the tool/log boundary. */
 export class VisitorAccessError extends Error {}
 
 export function visitorErrorText(error: unknown, apiToken: string): string {

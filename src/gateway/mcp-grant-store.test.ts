@@ -80,6 +80,49 @@ describe("mcp-grant-store", () => {
     expect(() => attach("  ")).toThrow();
   });
 
+  it("keeps child workspace bindings inside their capture and tool-policy cache", async () => {
+    const grant = mintClient({
+      admittedRunContext: await admitted("child-workspaces"),
+      context: { workspaceDir: "/parent", nativeCronCreatorToolAllowlist: null },
+    });
+    const credentials = grantParams(grant.token, "child-capture");
+    const capture = activateCapture(credentials);
+    if (!capture) {
+      throw new Error("Missing test capture");
+    }
+    expect(capture.captureNativeToolAuthority(["write"])).toBe(true);
+    const child = capture.prepareWorkspaceBinding()({
+      workspaceDir: "/child",
+      cwd: "/child/subdir",
+      isCurrent: () => true,
+    });
+    const first = resolveClient(credentials)!.resolveWorkspace(child.binding)!;
+    expect(first.context).toMatchObject({
+      workspaceDir: "/child",
+      cwd: "/child/subdir",
+      nativeCronCreatorToolAllowlist: ["write"],
+    });
+    expect(resolveClient(credentials)!.resolveWorkspace(child.binding)!.row).toBe(first.row);
+    expect(capture.captureNativeToolAuthority(["read"])).toBe(true);
+    const narrowed = resolveClient(credentials)!.resolveWorkspace(child.binding)!;
+    expect(narrowed.context.nativeCronCreatorToolAllowlist).toEqual(["read"]);
+    expect(narrowed.row).not.toBe(first.row);
+    expect(first.isCurrent()).toBe(false);
+    expect(resolveClient(credentials)!.context.workspaceDir).toBe("/parent");
+    expect(activateCapture(grantParams(grant.token, "next-capture"))).toBeTruthy();
+    expect(narrowed.isCurrent()).toBe(false);
+    expect(
+      resolveClient(grantParams(grant.token, "next-capture"))!.resolveWorkspace(child.binding),
+    ).toBeUndefined();
+    expect(() =>
+      capture.prepareWorkspaceBinding()({
+        workspaceDir: "/late",
+        cwd: "/late",
+        isCurrent: () => true,
+      }),
+    ).toThrow("cannot bind another workspace");
+  });
+
   it("resolves a live grant and drops it once expired (TTL)", () => {
     const g = attach("agent:main:x", { ttlMs: 1_000 });
     expect(resolveAttachGrant(g.token, T0)?.sessionKey).toBe("agent:main:x");
@@ -161,6 +204,37 @@ describe("mcp-grant-store", () => {
       toolsAllow: ["message"],
     });
   });
+
+  it.each([true, undefined] as const)(
+    "keeps the host-owned wake steering eligibility (%s) on the resolved grant",
+    async (sessionEventSteerEligible) => {
+      const grant = mintClient({
+        admittedRunContext: await admitted(`run-steer-${String(sessionEventSteerEligible)}`),
+        ...(sessionEventSteerEligible ? { sessionEventSteerEligible } : {}),
+      });
+      expect(activateCapture(grantParams(grant.token, "capture-steer"))).toBeTruthy();
+
+      const resolved = resolveClient(grantParams(grant.token, "capture-steer"));
+      expect(resolved).toBeDefined();
+      expect(resolved?.sessionEventSteerEligible).toBe(sessionEventSteerEligible);
+      expect(grant.context).not.toHaveProperty("sessionEventSteerEligible");
+    },
+  );
+
+  it.each([true, undefined] as const)(
+    "keeps the turn's prompt narrowing (%s) on the resolved grant for chained wakes",
+    async (sessionEventSteerNarrowed) => {
+      const grant = mintClient({
+        admittedRunContext: await admitted(`run-narrowed-${String(sessionEventSteerNarrowed)}`),
+        ...(sessionEventSteerNarrowed ? { sessionEventSteerNarrowed } : {}),
+      });
+      expect(activateCapture(grantParams(grant.token, "capture-narrowed"))).toBeTruthy();
+
+      const resolved = resolveClient(grantParams(grant.token, "capture-narrowed"));
+      expect(resolved?.sessionEventSteerNarrowed).toBe(sessionEventSteerNarrowed);
+      expect(grant.context).not.toHaveProperty("sessionEventSteerNarrowed");
+    },
+  );
 
   it("admits only the active capture on the grant's Gateway runtime", async () => {
     const grant = mintClient({ admittedRunContext: await admitted("run-active-capture") });
@@ -317,7 +391,6 @@ describe("mcp-grant-store", () => {
     expect(activateCapture(grantParams(stable.token, "stale-capture"))).toBeTruthy();
     const first = resolveClient(grantParams(stable.token, "stale-capture"));
     expect(first?.isCurrent()).toBe(true);
-    // A warm child's exact revoked bearer must be restorable for the next turn.
     firstController.abort();
     expect(revokeClient(stable.token)).toBe(true);
     expect(first?.isCurrent()).toBe(false);
@@ -419,7 +492,6 @@ describe("mcp-grant-store", () => {
     expect(revokeMinted(third)).toBe(false);
     expect(activateCapture(params)).toBe(false);
     expect(thirdRow?.isCurrent()).toBe(false);
-    // Siblings remain present even after every predecessor cleanup has run.
     expect(revokeClient(sibling.token)).toBe(true);
     expect(revokeClient(otherRuntime.token)).toBe(true);
   });

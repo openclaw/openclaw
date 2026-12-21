@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
+import { getReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
 import { deriveGatewaySessionLifecycleSnapshot } from "../../../gateway/session-lifecycle-projection.js";
 import * as agentEvents from "../../../infra/agent-events.js";
 import { createAgentCommandLifecycle } from "../../command/lifecycle.js";
@@ -38,9 +39,13 @@ vi.mock("./auth-profile-success.js", () => ({
 
 async function resolveTerminal(
   overrides: Partial<EmbeddedRunAttemptResult>,
-  commentary?: string,
-  usageAccumulator?: UsageAccumulator,
+  options: {
+    commentary?: string;
+    usageAccumulator?: UsageAccumulator;
+    oneShotCliRun?: boolean;
+  } = {},
 ) {
+  const { commentary, usageAccumulator } = options;
   const assistant = buildEmbeddedRunnerAssistant({
     stopReason: "toolUse",
     content: [
@@ -68,6 +73,7 @@ async function resolveTerminal(
     resolveReplayInvalid: (incompleteTurnText) =>
       resolveReplayInvalidFlag({ attempt, incompleteTurnText }),
   });
+  input.runParams.oneShotCliRun = options.oneShotCliRun;
   input.prepared = await prepareAttempt({
     attempt,
     currentAttemptCompletedAssistant: attempt.currentAttemptCompletedAssistant,
@@ -114,7 +120,7 @@ beforeEach(() => vi.clearAllMocks());
 it.each(["compaction", "tool_execution"] as const)(
   "keeps an unfinished %s timeout out of successful command settlement",
   async (phase) => {
-    const explanation = phase === "compaction" ? "compaction" : "unknown outcome";
+    const explanation = phase === "compaction" ? "Check what already happened" : "unknown outcome";
     const { result } = await resolveTerminal({
       terminal: { kind: "timeout", phase, source: "runtime", aborted: true },
     });
@@ -165,12 +171,112 @@ it.each(["compaction", "tool_execution"] as const)(
   },
 );
 
+it("preserves native timeout details for audience filtering", async () => {
+  const detail =
+    "Execution time limit reached; elapsed: 1200.004s; limit: 1200s; pending stage: saving conversation progress.";
+  const { result } = await resolveTerminal({
+    promptTimeoutOutcome: {
+      message: "The request timed out.\n\nError details: " + detail,
+      replayInvalid: true,
+    },
+  });
+  const payload = result.payloads?.find((entry) => entry.isError);
+  expect(payload?.text).toContain(detail);
+  expect(payload && getReplyPayloadMetadata(payload)?.providerFailure).toEqual({
+    reason: "timeout",
+    rawError: detail,
+  });
+});
+
+it("keeps a completed answer from masking a final tool-execution timeout", async () => {
+  const text = "The command is done.";
+  const assistant = buildEmbeddedRunnerAssistant({ content: [{ type: "text", text }] });
+  const { result } = await resolveTerminal({
+    terminal: { ...timeoutTerminal, source: "run_budget" },
+    promptTimeoutOutcome: { replayInvalid: true },
+    assistantTexts: [text],
+    lastAssistant: assistant,
+    currentAttemptAssistant: assistant,
+    currentAttemptCompletedAssistant: assistant,
+  });
+
+  expect(result.meta).toMatchObject({
+    timeoutPhase: "tool_execution",
+    replayInvalid: true,
+    error: { kind: "incomplete_turn", fallbackSafe: false },
+  });
+  expect(result.payloads).toContainEqual({
+    text: expect.stringContaining("Tool execution timed out"),
+    isError: true,
+  });
+  expect(resolveRunEntryTerminalOutcome({ result, fallbackExhausted: false }).status).toBe(
+    "timeout",
+  );
+  expect(markEmbeddedRunAuthProfileSuccess).not.toHaveBeenCalled();
+});
+
+it("reports a final compaction timeout even when a child owes a completion", async () => {
+  const { result } = await resolveTerminal({
+    terminal: { ...timeoutTerminal, phase: "compaction", source: "run_budget" },
+    promptTimeoutOutcome: { replayInvalid: true },
+    acceptedSessionSpawns: [child(true)],
+  });
+  expect(resolveRunEntryTerminalOutcome({ result, fallbackExhausted: false }).status).toBe(
+    "timeout",
+  );
+  expect(result.meta.timeoutPhase).toBeUndefined();
+});
+
+it.each([false, true])(
+  "settles a tool timeout with a completion child (one-shot: %s)",
+  async (oneShotCliRun) => {
+    const { result } = await resolveTerminal(
+      { acceptedSessionSpawns: [child(true)] },
+      { oneShotCliRun },
+    );
+    if (oneShotCliRun) {
+      expect(result.meta).toMatchObject({
+        timeoutPhase: "tool_execution",
+        error: { kind: "incomplete_turn", fallbackSafe: false },
+      });
+      expect(resolveRunEntryTerminalOutcome({ result, fallbackExhausted: false }).status).toBe(
+        "timeout",
+      );
+      expect(markEmbeddedRunAuthProfileSuccess).not.toHaveBeenCalled();
+    } else {
+      expect(result.meta.error).toBeUndefined();
+      expect(markEmbeddedRunAuthProfileSuccess).toHaveBeenCalledOnce();
+    }
+  },
+);
+
+it.each([true, false])(
+  "keeps compaction retry guidance consistent with replayInvalid=%s",
+  async (replayInvalid) => {
+    const { result } = await resolveTerminal({
+      terminal: { ...timeoutTerminal, phase: "compaction", source: "run_budget" },
+      promptTimeoutOutcome: { replayInvalid },
+    });
+    const text = result.payloads?.find((payload) => payload.isError)?.text;
+    expect(text).toBe(
+      replayInvalid
+        ? "This request timed out. Check what already happened before trying again."
+        : "Context compaction timed out before a response was generated. Please try again.",
+    );
+    expect(result.meta).toMatchObject({
+      replayInvalid,
+      error: { message: text, fallbackSafe: false },
+    });
+    expect(result.meta.timeoutPhase).toBeUndefined();
+  },
+);
+
 it("reports the run tool summary in timeout metadata", async () => {
   const attemptToolSummary = { calls: 1, tools: ["read"], failures: 0 };
   const toolSummary = { calls: 3, tools: ["grep", "read"], failures: 1 };
   const usageAccumulator = Object.assign(createUsageAccumulator(), { toolSummary });
 
-  const { input, result } = await resolveTerminal({}, undefined, usageAccumulator);
+  const { input, result } = await resolveTerminal({}, { usageAccumulator });
 
   expect(input.prepared.attemptToolSummary).toStrictEqual(attemptToolSummary);
   expect(result.meta.toolSummary).toStrictEqual(toolSummary);
@@ -180,7 +286,6 @@ it("names the run limit that fired and how to raise it", async () => {
   const { result } = await resolveTerminal({
     terminal: { kind: "timeout", phase: "prompt", source: "run_budget", aborted: true },
   });
-  // The fixture's run deadline is 1 s (terminal-resolution.test-support.ts).
   const text = result.payloads?.find((payload) => payload.isError)?.text ?? "";
   expect(text).toContain("reached its 1s limit");
   expect(text).toContain("`--timeout <seconds>`");
@@ -247,7 +352,7 @@ it.each<[string, number, Partial<EmbeddedRunAttemptResult>?, string?]>([
   async (name, payloads, overrides, commentary) => {
     const { input, attempt, result } = await resolveTerminal(
       { toolMediaUrls: [], ...overrides },
-      commentary,
+      { commentary },
     );
 
     expect(result.payloads).toHaveLength(payloads);

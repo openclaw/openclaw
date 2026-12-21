@@ -1,9 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 
-// Unit workers do not load the plugin metadata that registers CLI backends, so the credential
-// evaluator is replaced with the shapes the real one returns for a CLI runtime (native runtime
-// credentials) and for the embedded runtime (an API-key profile).
 vi.mock("../../../agents/model-auth-availability.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../agents/model-auth-availability.js")>()),
   createModelAuthAvailabilityResolver: (params: { cfg: OpenClawConfig }) => ({

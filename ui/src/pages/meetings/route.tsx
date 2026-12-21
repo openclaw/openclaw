@@ -10,7 +10,6 @@ export const page = definePage({
   component: () =>
     import("./meetings-page.tsx").then((module) => ({
       renderSolid: (props: SolidRouteProps<string>) => {
-        // Pending loader data has no search yet. Only a resolved empty string lists all meetings.
         const search = createMemo((previous: string | undefined) => props.data ?? previous);
         return (
           <Show when={search() !== undefined}>
