@@ -7,7 +7,24 @@ import Testing
 
 @MainActor
 struct RootEventSubscriptionTests {
-    @Test func logVerbosityChangesKeepModelCatalogs() throws {
+    @Test func `Talk phase reports cannot start or end another device’s call`() async throws {
+        let model = NodeAppModel()
+        func send(_ enabled: Bool, phase: String) async throws {
+            let json = #"{"type":"event","event":"talk.mode","payload":{"enabled":\#(enabled),"phase":\#(phase)}}"#
+            let event = try JSONDecoder().decode(EventFrame.self, from: Data(json.utf8))
+            await model.handleOperatorGatewayServerEvent(event)
+        }
+        try await send(true, phase: #""enabled""#)
+        #expect(!model.talkMode.isEnabled)
+        try await send(true, phase: "null")
+        #expect(model.talkMode.isEnabled)
+        try await send(false, phase: #""disabled""#)
+        #expect(model.talkMode.isEnabled)
+        try await send(false, phase: "null")
+        #expect(!model.talkMode.isEnabled)
+    }
+
+    @Test func `log verbosity changes keep model catalogs`() throws {
         let cases: [(String, Bool)] = [
             (#"{"changedPaths":["logging.level"]}"#, false),
             (#"{"changedPaths":["logging.consoleLevel"]}"#, false),

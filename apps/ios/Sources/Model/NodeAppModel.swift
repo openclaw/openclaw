@@ -1982,11 +1982,6 @@ final class NodeAppModel {
                 self.requestTalkPermissionUpgradeIfNeeded()
             }
         }
-        Task { [weak self] in
-            await self?.pushTalkModeToGateway(
-                enabled: enabled,
-                phase: enabled ? "enabled" : "disabled")
-        }
     }
 
     private func requestTalkPermissionUpgrade() {
@@ -2386,7 +2381,9 @@ final class NodeAppModel {
             let triggers = VoiceWakePreferences.sanitizeTriggerWords(decoded.triggers)
             VoiceWakePreferences.saveTriggerWords(triggers)
         case "talk.mode":
-            guard let decoded = try? GatewayPayloadDecoding.decode(payload, as: TalkModeParams.self) else { return }
+            // A phase reports another client’s UI state. Only a phase-less command controls this microphone.
+            guard let decoded = try? GatewayPayloadDecoding.decode(payload, as: TalkModeParams.self),
+                  decoded.phase == nil else { return }
             if self.talkMode.isEnabled != decoded.enabled {
                 self.setTalkEnabled(decoded.enabled)
             }
@@ -2738,16 +2735,6 @@ final class NodeAppModel {
             return GatewayStableIdentifier.sortsBefore(lhs.gatewayStableID, rhs.gatewayStableID)
         }
         return ExecApprovalIdentifier.sortsBefore(lhs.approvalId, rhs.approvalId)
-    }
-
-    private func pushTalkModeToGateway(enabled: Bool, phase: String?) async {
-        guard self.operatorConnected else { return }
-        let payload = TalkModeParams(enabled: enabled, phase: phase)
-        guard let json = try? Self.encodePayload(payload) else { return }
-        _ = try? await self.operatorGateway.request(
-            method: "talk.mode",
-            paramsJSON: json,
-            timeoutSeconds: 8)
     }
 
     private nonisolated static func gatewayHealthPayloadIsOK(_ data: Data) -> Bool {

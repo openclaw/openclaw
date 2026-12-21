@@ -1206,8 +1206,7 @@ final class TalkModeManager {
         self.silenceTask = nil
         self.resetRealtimeRestartState()
         self.cancelRealtimePrefetch()
-        self.stopRealtimeSession()
-        self.closeLogicalRealtimeVoiceSessions()
+        self.stopRealtimeSession(endingCall: true)
         self.stopRecognition()
         self.stopSpeaking()
         self.lastInterruptedAtSeconds = nil
@@ -3019,7 +3018,8 @@ final class TalkModeManager {
         self.activeRealtimeVoiceSession = nil
         self.prefetchedRealtimeSession = nil
         self.realtimeVoiceSessionGeneration &+= 1
-        direct?.stop()
+        direct?.stopMedia()
+        defer { direct?.closeTransport() }
         relay?.stop()
         self.stopObservingRealtimeInputMute()
         self.isListening = false
@@ -3144,7 +3144,7 @@ final class TalkModeManager {
         return session
     }
 
-    private func stopRealtimeSession() {
+    private func stopRealtimeSession(endingCall: Bool = false) {
         self.stopCameraSharing()
         let realtimeSession = self.realtimeSession
         if self.activeRealtimeVoiceSession == nil {
@@ -3155,7 +3155,7 @@ final class TalkModeManager {
             self.realtimeRelaySession != nil ||
             self.realtimeRelayStartGeneration != nil
         self.realtimeSession = nil
-        realtimeSession?.stop()
+        realtimeSession?.stopMedia()
         // Relay callbacks do not carry the session object. Advance their owner
         // token before stop so buffered status/audio cannot reclaim PTT state.
         self.realtimeRelayGeneration &+= 1
@@ -3163,6 +3163,15 @@ final class TalkModeManager {
         let realtimeRelaySession = self.realtimeRelaySession
         self.realtimeRelaySession = nil
         realtimeRelaySession?.stop()
+        let close = endingCall ? self.closeLogicalRealtimeVoiceSessions() : nil
+        if let close, let realtimeSession {
+            Task {
+                await close.value
+                realtimeSession.closeTransport()
+            }
+        } else {
+            realtimeSession?.closeTransport()
+        }
         self.stopObservingRealtimeInputMute()
         if hadRealtimeOwner {
             self.isListening = false

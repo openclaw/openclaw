@@ -26,6 +26,30 @@ struct TalkRealtimeCameraTests {
         manager.stop()
     }
 
+    @Test func `stopping capture detaches audio before closing the peer`() throws {
+        RTCInitializeSSL()
+        let factory = RTCPeerConnectionFactory()
+        let configuration = RTCConfiguration()
+        configuration.sdpSemantics = .unifiedPlan
+        let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
+        let peer = try #require(factory.peerConnection(with: configuration, constraints: constraints, delegate: nil))
+        let microphone = factory.audioTrack(with: factory.audioSource(with: constraints), trackId: "mic")
+        let sender = try #require(peer.add(microphone, streamIds: ["test"]))
+        let manager = TalkModeManager(allowSimulatorCapture: true)
+        let session = TalkRealtimeWebRTCSession(
+            gateway: GatewayNodeSession(),
+            sessionKey: "main",
+            transcriptStore: TalkRealtimeTranscriptStore(),
+            delegate: manager)
+        session._test_attachPeer(peer, microphone: microphone)
+        session.stopMedia()
+        #expect(!microphone.isEnabled)
+        #expect(sender.track == nil)
+        #expect(peer.signalingState != .closed)
+        session.closeTransport()
+        #expect(peer.signalingState == .closed)
+    }
+
     @Test func `video offer negotiates H264 before camera capture starts`() async throws {
         RTCInitializeSSL()
         let factory = RTCPeerConnectionFactory(
