@@ -294,8 +294,9 @@ export class EmbeddedTuiBackend implements TuiBackend {
       this.abortSessionRuns(runScope);
       return { runId };
     }
+    const hasAttachments = Boolean(opts.attachments?.length);
     let pendingQueue: LocalRunState["pendingQueue"];
-    if (queuedAfter) {
+    if (queuedAfter && !hasAttachments) {
       const loadOptions = opts.agentId ? { agentId: opts.agentId } : undefined;
       const {
         cfg,
@@ -1170,9 +1171,17 @@ export class EmbeddedTuiBackend implements TuiBackend {
         key: opts.sessionKey,
         ...loadOptions,
       });
+      const images = opts.attachments
+        ?.filter((item) => item.type === "image" && item.content.length > 0 && item.mimeType)
+        .map((item) => ({
+          type: "image" as const,
+          data: item.content,
+          mimeType: item.mimeType,
+        }));
       const result = await agentCommandFromIngress(
         {
           message,
+          ...(images?.length ? { images } : {}),
           sessionKey: canonicalKey,
           agentId,
           ...(entry?.sessionId ? { sessionId: entry.sessionId } : {}),

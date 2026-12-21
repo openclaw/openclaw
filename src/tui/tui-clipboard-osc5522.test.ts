@@ -1,0 +1,162 @@
+import { describe, expect, it, vi } from "vitest";
+import { createOsc5522ClipboardController } from "./tui-clipboard-osc5522.js";
+
+const TINY_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64",
+);
+
+const b64 = (value: string | Buffer) =>
+  (typeof value === "string" ? Buffer.from(value, "utf8") : value).toString("base64");
+
+function extractReadRequestId(sequence: string): string | undefined {
+  const match = /:id=([^:;]+)/u.exec(sequence);
+  return match?.[1];
+}
+
+describe("createOsc5522ClipboardController", () => {
+  it("probes mode 5522 support, enables paste events on DECRPM Ps=2, and disables on dispose", () => {
+    const writes: string[] = [];
+    const controller = createOsc5522ClipboardController({
+      write: (data) => writes.push(data),
+      onPasteImage: vi.fn(),
+      onPasteText: vi.fn(),
+    });
+
+    controller.probeSupport();
+    expect(writes).toEqual(["\u001b[?5522$p"]);
+
+    expect(controller.handleInput("\u001b[?5522;2$y")).toEqual({ consume: true });
+    expect(controller.isSupported()).toBe(true);
+    expect(writes).toEqual(["\u001b[?5522$p", "\u001b[?5522h"]);
+
+    controller.dispose();
+    expect(writes).toEqual(["\u001b[?5522$p", "\u001b[?5522h", "\u001b[?5522l"]);
+  });
+
+  it("handles unsolicited paste events carrying an image MIME type across chunks", async () => {
+    const writes: string[] = [];
+    const onPasteImage = vi.fn();
+    const onPasteText = vi.fn();
+    const controller = createOsc5522ClipboardController({
+      write: (data) => writes.push(data),
+      onPasteImage,
+      onPasteText,
+    });
+
+    const pw = b64("one-time-secret");
+    expect(controller.handleInput(`\u001b]5522;type=read:status=OK:pw=${pw}\u001b\\`)).toEqual({
+      consume: true,
+    });
+    expect(
+      controller.handleInput(
+        `\u001b]5522;type=read:status=DATA:mime=${b64(".")}:pw=${pw};${b64("text/plain image/png")}\u001b\\`,
+      ),
+    ).toEqual({ consume: true });
+    expect(controller.handleInput(`\u001b]5522;type=read:status=DONE:pw=${pw}\u001b\\`)).toEqual({
+      consume: true,
+    });
+
+    expect(writes).toHaveLength(1);
+    const req = writes[0] ?? "";
+    expect(req).toContain(`pw=${pw}`);
+    expect(req).toContain(`name=${b64("Paste event")}`);
+    expect(req).toContain(`;${b64("image/png")}\u001b\\`);
+
+    const reqId = extractReadRequestId(req);
+    expect(reqId).toBeTruthy();
+
+    const half = Math.floor(TINY_PNG.byteLength / 2);
+    controller.handleInput(`\u001b]5522;type=read:status=OK:id=${reqId}\u001b\\`);
+    controller.handleInput(
+      `\u001b]5522;type=read:status=DATA:id=${reqId}:mime=${b64("image/png")};${b64(TINY_PNG.subarray(0, half))}\u001b\\`,
+    );
+    controller.handleInput(
+      `\u001b]5522;type=read:status=DATA:id=${reqId}:mime=${b64("image/png")};${b64(TINY_PNG.subarray(half))}\u001b\\`,
+    );
+    controller.handleInput(`\u001b]5522;type=read:status=DONE:id=${reqId}\u001b\\`);
+
+    await Promise.resolve();
+    expect(onPasteText).not.toHaveBeenCalled();
+    expect(onPasteImage).toHaveBeenCalledTimes(1);
+    expect(onPasteImage).toHaveBeenCalledWith({
+      bytes: TINY_PNG,
+      mimeType: "image/png",
+    });
+  });
+
+  it("handles unsolicited text-only paste events by forwarding decoded text", async () => {
+    const writes: string[] = [];
+    const onPasteImage = vi.fn();
+    const onPasteText = vi.fn();
+    const controller = createOsc5522ClipboardController({
+      write: (data) => writes.push(data),
+      onPasteImage,
+      onPasteText,
+    });
+
+    const pw = b64("text-secret");
+    controller.handleInput(`\u001b]5522;type=read:status=OK:loc=primary:pw=${pw}\u001b\\`);
+    controller.handleInput(
+      `\u001b]5522;type=read:status=DATA:mime=${b64(".")};${b64("text/html text/plain;charset=utf-8")}\u001b\\`,
+    );
+    controller.handleInput(`\u001b]5522;type=read:status=DONE\u001b\\`);
+
+    expect(writes).toHaveLength(1);
+    const req = writes[0] ?? "";
+    expect(req).toContain("loc=primary");
+    expect(req).toContain(`;${b64("text/plain;charset=utf-8")}\u001b\\`);
+    const reqId = extractReadRequestId(req);
+
+    controller.handleInput(`\u001b]5522;type=read:status=OK:id=${reqId}\u001b\\`);
+    controller.handleInput(
+      `\u001b]5522;type=read:status=DATA:id=${reqId}:mime=${b64("text/plain;charset=utf-8")};${b64("hello rex")}\u001b\\`,
+    );
+    controller.handleInput(`\u001b]5522;type=read:status=DONE:id=${reqId}\u001b\\`);
+
+    await Promise.resolve();
+    expect(onPasteImage).not.toHaveBeenCalled();
+    expect(onPasteText).toHaveBeenCalledWith("hello rex");
+  });
+
+  it("reads clipboard images actively via OSC 5522 and enforces byte limits and errors", async () => {
+    const writes: string[] = [];
+    const controller = createOsc5522ClipboardController({
+      write: (data) => writes.push(data),
+      onPasteImage: vi.fn(),
+      onPasteText: vi.fn(),
+      maxBytes: 1024,
+    });
+
+    const readPromise = controller.readClipboardImage({ okTimeoutMs: 500, dataTimeoutMs: 500 });
+    expect(writes).toHaveLength(1);
+    const listId = extractReadRequestId(writes[0] ?? "");
+    controller.handleInput(`\u001b]5522;type=read:status=OK:id=${listId}\u001b\\`);
+    controller.handleInput(
+      `\u001b]5522;type=read:status=DATA:id=${listId}:mime=${b64(".")};${b64("image/png")}\u001b\\`,
+    );
+    controller.handleInput(`\u001b]5522;type=read:status=DONE:id=${listId}\u001b\\`);
+
+    await Promise.resolve();
+    expect(writes).toHaveLength(2);
+    const imgId = extractReadRequestId(writes[1] ?? "");
+    controller.handleInput(`\u001b]5522;type=read:status=OK:id=${imgId}\u001b\\`);
+    controller.handleInput(
+      `\u001b]5522;type=read:status=DATA:id=${imgId}:mime=${b64("image/png")};${b64(TINY_PNG)}\u001b\\`,
+    );
+    controller.handleInput(`\u001b]5522;type=read:status=DONE:id=${imgId}\u001b\\`);
+
+    await expect(readPromise).resolves.toEqual({
+      ok: true,
+      bytes: TINY_PNG,
+      mimeType: "image/png",
+    });
+
+    const deniedPromise = controller.readClipboardImage({ okTimeoutMs: 500, dataTimeoutMs: 500 });
+    const deniedId = extractReadRequestId(writes[2] ?? "");
+    controller.handleInput(`\u001b]5522;type=read:status=EPERM:id=${deniedId}\u001b\\`);
+    await expect(deniedPromise).resolves.toEqual({ ok: false, reason: "denied" });
+
+    controller.dispose();
+  });
+});
