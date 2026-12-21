@@ -233,7 +233,7 @@ export function createSessionAutomationInventory(
       const { jobs } = await readFullCronInventory(
         client,
         { ...cronSessionFilter, includeDeliveryPreviews: false },
-        { refresh: true, canRead: isCurrent },
+        { refresh: true, canRead: () => isCurrent() && current.canRefresh?.() === true },
       );
       for (const job of jobs) {
         if (!isCurrent()) {

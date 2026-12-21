@@ -16,6 +16,10 @@ openclaw-chat-summary-automations {
     }
   }
 
+  details:not([open]) > .chat-details__caption > .chat-summary__automation-pause-all {
+    display: none;
+  }
+
   details[open] > .chat-details__caption > svg {
     opacity: 0;
   }
