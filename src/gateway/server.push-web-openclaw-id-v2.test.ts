@@ -21,7 +21,7 @@ installGatewayTestHooks({ scope: "suite" });
 
 const makeIdentityPath = useAuthIdentityFixture();
 const TEST_PEER_HEADER = "x-test-openclaw-id-peer";
-const browserPeer = `iroh:${"ab".repeat(32)}`;
+const browserPeer = `iroh:${"ab".repeat(32)}` as const;
 const lineage = { v: 2 as const, clawId: "studio", generation: "g1" };
 let liveGrantId: string | undefined = "owner-1";
 let browserChannel: ReturnType<typeof createTunnelChannelOwner> | undefined;
