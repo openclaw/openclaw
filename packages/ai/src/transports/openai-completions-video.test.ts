@@ -1,3 +1,4 @@
+import { Type } from "typebox";
 import { expect, it, vi } from "vitest";
 import { configureAiTransportHost, getAiTransportHost } from "../host.js";
 import { registerParityHostLifecycle } from "../provider-transport-parity.test-support.js";
@@ -32,13 +33,14 @@ const omittedVideo = {
 };
 
 it.each([
-  ["direct", true],
-  ["simple", true],
-  ["managed", true],
-  ["managed", false],
-] satisfies [EntryPoint, boolean][])(
-  "sends %s video and audio (supported=%s)",
-  async (entryPoint, supported) => {
+  ["direct", true, false],
+  ["simple", true, false],
+  ["managed", true, false],
+  ["managed", false, false],
+  ["managed", true, true],
+] satisfies [EntryPoint, boolean, boolean][])(
+  "sends %s video and audio (supported=%s, native tools=%s)",
+  async (entryPoint, supported, native) => {
     let request: Request | undefined;
     configureAiTransportHost({
       ...getAiTransportHost(),
@@ -51,15 +53,19 @@ it.each([
       },
     });
     const model = makeCompletionsModel({
-      provider: "custom-local",
-      baseUrl: "http://127.0.0.1:1234/v1",
-      reasoning: false,
+      provider: native ? "openai" : "custom-local",
+      baseUrl: native ? "https://api.openai.com/v1" : "http://127.0.0.1:1234/v1",
+      reasoning: native,
       input: ["text", "image"],
     });
     const context: Context = {
+      ...(native
+        ? { tools: [{ name: "lookup", description: "Look up", parameters: Type.Object({}) }] }
+        : {}),
       messages: [{ role: "user", content: "canonical turn", timestamp: 1 }],
     };
     const providerContext: ProviderContext = {
+      ...context,
       messages: [
         {
           role: "user",
@@ -93,6 +99,7 @@ it.each([
     if (!request) {
       throw new Error("Expected a completions request");
     }
+    expect(new URL(request.url).pathname).toBe("/v1/chat/completions");
     const body = await request.json();
     expect(body.messages).toEqual([
       {

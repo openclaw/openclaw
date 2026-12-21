@@ -16,7 +16,7 @@ import {
   reasoningTagTextPolicy,
   type OpenAICompletionsOptions,
 } from "../provider-options.js";
-import { resolveProviderContext } from "../provider-types.js";
+import { PROVIDER_MODEL_INPUT, resolveProviderContext } from "../provider-types.js";
 import { resolveCacheRetention } from "../providers/cache-retention.js";
 import { buildCopilotDynamicHeaders } from "../providers/github-copilot-headers.js";
 import { finalizeOpenAICompletionsToolCalls } from "../providers/openai-completions-tool-calls.js";
@@ -249,6 +249,7 @@ export function createOpenAICompletionsTransportStreamFn(): StreamFn {
       model.reasoning &&
       context.tools?.length &&
       supportsModelTools(model) &&
+      !completionsOptions?.[PROVIDER_MODEL_INPUT]?.includes("audio") &&
       resolveCompletionsPolicy(model)?.reasoningToolsViaResponses
     ) {
       const toolChoice = completionsOptions?.toolChoice;

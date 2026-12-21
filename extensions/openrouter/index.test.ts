@@ -324,6 +324,33 @@ describe("openrouter provider hooks", () => {
     },
   );
 
+  it("keeps discovered audio on the official route and out of canonical input", () => {
+    const ctx = dynamicContext("fixture/audio");
+    loadedCapabilities.mockReturnValue({
+      ...runtimeModel(ctx.modelId),
+      input: ["text"],
+      supportsAudio: true,
+    });
+    try {
+      const key = Symbol.for("openclaw.internal.endpoint-input.v1");
+      expect(provider.resolveDynamicModel?.(ctx)).toMatchObject({
+        input: ["text"],
+        [key]: {
+          api: "openai-completions",
+          baseUrl: "https://openrouter.ai/api/v1",
+          modalities: ["text", "audio"],
+        },
+      });
+      const proxy = provider.resolveDynamicModel?.({
+        ...ctx,
+        providerConfig: { baseUrl: "https://proxy.invalid/v1", models: [] },
+      });
+      expect(proxy && Reflect.get(proxy, key)).toBeUndefined();
+    } finally {
+      loadedCapabilities.mockReset();
+    }
+  });
+
   it("normalizes OpenRouter API ids before capability loading and lookup", async () => {
     loadedCapabilities.mockReset();
     loadCapabilities.mockClear();

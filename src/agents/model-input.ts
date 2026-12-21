@@ -174,18 +174,18 @@ export function resolveAttemptProviderInput(
   cfg?: OpenClawConfig,
 ): ProviderModel["input"] | undefined {
   const ref = { cfg, provider: model.provider, modelId: model.id, api: model.api };
-  const input: ProviderModel["input"] = [...model.input];
+  const extra: ProviderModel["input"] = [];
   if (acceptsAudioBlocks(model.api)) {
     const endpoint = model[endpointInput] ?? configuredInput(ref);
     const modalities = modelTransportRoutesPhysicallyMatch(model, endpoint)
       ? endpoint.modalities
       : undefined;
     if (supportsRecordingInput({ ...model, input: modalities })) {
-      input.push("audio");
+      extra.push("audio");
     }
   }
   if (model.api === "openai-completions" && configuredModelSupportsNativeVideo(ref)) {
-    input.push("video");
+    extra.push("video");
   }
-  return input.length > model.input.length ? input : undefined;
+  return extra.length ? [...(model.input ?? ["text"]), ...extra] : undefined;
 }
