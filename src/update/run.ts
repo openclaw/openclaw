@@ -21,6 +21,10 @@ import { npmBesideNode, resolveNpmCommand } from "../infra/npm-command.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { readPackageReleaseLeases } from "../infra/package-release-lease.js";
 import { readDatabaseIdentityBirthtime } from "../infra/sqlite-worker-identity.js";
+import {
+  captureNamespacedStateLeaseProcessOwner,
+  readNamespacedStateLeaseProcessOwnerStatus,
+} from "../infra/state-lease-process-owner.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
 import { resolveUpdateInstallKind } from "../infra/update-check.js";
 import {
@@ -30,11 +34,8 @@ import {
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { isPackageTargetAlreadyCurrent, resolveGlobalInstallSpec } from "../infra/update-global.js";
 import { describeUnavailableMacosSystemGit } from "../infra/update-macos-git.js";
-import {
-  inspectUpdateRunDriverAbandonment,
-  recordedUpdateRunDrivers,
-} from "../infra/update-run-activity.js";
-import { inspectUpdateRunDriver } from "../infra/update-run-driver.js";
+import { inspectUpdateRunDriverAbandonment } from "../infra/update-run-activity.js";
+import { sameUpdateRunDriver } from "../infra/update-run-driver.js";
 import { UPDATE_RUN_DIAGNOSTIC_LIMIT, UPDATE_RUN_TEXT_LIMIT } from "../infra/update-run-limits.js";
 import type { UpdateRunPhasePatch } from "../infra/update-run-mutation.types.js";
 import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-reader.js";
@@ -55,6 +56,7 @@ import {
 import { describeUnsupportedGit } from "../infra/update-runner-git-commands.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runCommandWithTimeout } from "../process/exec.js";
+import { PostgresRecoveryDatabaseMismatchError } from "../snapshot/database-backup-errors.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-maintenance-context.js";
 import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import { attachLauncher, markForwarding } from "./attach-launcher.js";
@@ -111,16 +113,32 @@ const recoveryBindingPattern =
   /^([^:]+):(\d+:\d+:-?\d+):(\d+:\d+:-?\d+)(?::(?:git|package))?(:pending|:terminal|:terminal-retired)?$/u;
 
 function recoveryDriversDead(run: UpdateRunRecord) {
-  const handoff = run.origin.managedHandoff;
-  const drivers = [
-    ...recordedUpdateRunDrivers(run),
-    ...(handoff ? [handoff.parent, handoff.helper] : []),
-  ];
-  return (
-    !run.steps.some((step) => step.step === "driver:identity-unavailable") &&
-    drivers.length > 0 &&
-    drivers.every((driver) => inspectUpdateRunDriver(driver) === "dead")
-  );
+  const { driver, previousDrivers, managedHandoff } = run.origin;
+  const drivers = [...(driver ? [driver] : []), ...(previousDrivers ?? [])];
+  if (!drivers.length || run.steps.some((step) => step.step === "driver:identity-unavailable")) {
+    return false;
+  }
+  if (
+    managedHandoff &&
+    ![managedHandoff.parent, managedHandoff.helper].every((owner) => {
+      const matches = drivers.filter((candidate) => sameUpdateRunDriver(candidate, owner));
+      return new Set(matches.map((candidate) => candidate.namespace)).size === 1;
+    })
+  ) {
+    return false;
+  }
+  const { namespace } = captureNamespacedStateLeaseProcessOwner();
+  return drivers.every(({ host, pid, startIdentity, namespace: recorded }) => {
+    const startedAt = Number(startIdentity);
+    return (
+      Number.isSafeInteger(startedAt) &&
+      String(startedAt) === startIdentity &&
+      readNamespacedStateLeaseProcessOwnerStatus(
+        { host, pid, startedAt, namespace: recorded ?? null },
+        namespace,
+      ) === "dead"
+    );
+  });
 }
 
 function recoveryCleanupStep(run: UpdateRunRecord | undefined) {
@@ -215,8 +233,8 @@ export async function prepareUpdate(params: {
       Parameters<typeof discardUpdatePostgresRecovery>[0],
       "releaseRoot" | "runId" | "requireRestoreManifest" | "preserveReceipt"
     >,
+    guard: ReturnType<typeof recoveryAuthority>,
   ) => {
-    using guard = recoveryAuthority(cleanupDeadlineExpired);
     const { assertCurrent, signal } = guard;
     assertCurrent();
     try {
@@ -428,9 +446,19 @@ export async function prepareUpdate(params: {
         guard.assertCurrent();
         return;
       }
-      const dirty = async () => {
+      const stagedSha = (await getUpdateRunAsync(runId, { env }))?.target.sha;
+      if (!stagedSha || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u.test(stagedSha)) {
+        return;
+      }
+      const cleanStagedHead = async () => {
         const status = await runCommandWithTimeout(
-          gitCommandArgv(target, ["status", "--porcelain=v1", "--untracked-files=all", "--"]),
+          gitCommandArgv(target, [
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "--untracked-files=all",
+            "--",
+          ]),
           {
             timeoutMs: Math.min(30_000, remainingMs()),
             signal: guard.signal,
@@ -438,13 +466,17 @@ export async function prepareUpdate(params: {
           },
         );
         guard.assertCurrent();
-        if (status.code !== 0) {
-          throw new Error("Cannot inspect the abandoned release's Git worktree");
-        }
-        return status.stdout.length > 0;
+        return (
+          status.code === 0 &&
+          !status.stdoutTruncatedBytes &&
+          status.stdout.replaceAll("\r\n", "\n") ===
+            `# branch.oid ${stagedSha}\n# branch.head (detached)\n`
+        );
       };
       guard.assertCurrent();
-      if (await dirty()) return;
+      if (!(await cleanStagedHead())) {
+        return;
+      }
       guard.assertCurrent();
       try {
         const removal = await runCommandWithTimeout(
@@ -468,7 +500,7 @@ export async function prepareUpdate(params: {
           guard.assertCurrent();
           return;
         }
-        if (await dirty()) {
+        if (!(await cleanStagedHead())) {
           return;
         }
         throw error;
@@ -482,43 +514,73 @@ export async function prepareUpdate(params: {
         return;
       }
     } else {
-      if (kind !== "package" || !(await stillUnselected())) return;
+      if (kind !== "package" || !(await stillUnselected())) {
+        return;
+      }
       guard.assertCurrent();
       await fs.rm(target, { recursive: true });
     }
-    if ((await directoryVersion(container, release)) !== release || !(await canRemove())) return;
+    if ((await directoryVersion(container, release)) !== release || !(await canRemove())) {
+      return;
+    }
     guard.assertCurrent();
     try {
       await fs.rmdir(container);
     } catch (error) {
-      if (!hasErrnoCode(error, "ENOTEMPTY") && !hasErrnoCode(error, "EEXIST")) throw error;
+      if (!hasErrnoCode(error, "ENOTEMPTY") && !hasErrnoCode(error, "EEXIST")) {
+        throw error;
+      }
     }
   };
   const retainedCleanup = (error: unknown, terminal: boolean) =>
     error instanceof PreparedPostgresRecoveryRetainedError ||
     (terminal &&
       error instanceof PreparedPostgresRecoveryUnavailableError &&
-      error.cause instanceof PreparedPostgresRecoveryRetainedError);
+      (error.cause instanceof PreparedPostgresRecoveryRetainedError ||
+        error.cause instanceof PostgresRecoveryDatabaseMismatchError));
   const settleTerminalRecovery = async (
     runId: string,
     target: string,
     detail: string,
-    matches: () => Promise<boolean>,
+    matches: (run: UpdateRunRecord) => Promise<boolean>,
+    guard: ReturnType<typeof recoveryAuthority>,
   ) => {
-    if (!(await matches())) return;
+    const stillBound = async (expected: string) => {
+      const run = await getUpdateRunAsync(runId, { env });
+      const step = recoveryCleanupStep(run);
+      const bound =
+        run && step?.status === "completed" && step.detail === expected && (await matches(run));
+      guard.assertCurrent();
+      return bound;
+    };
     await verifyServingRelease(serving, env);
-    if (detail.endsWith(":terminal")) {
-      await discardRecovery({
-        releaseRoot: target,
-        runId,
-        requireRestoreManifest: true,
-        preserveReceipt: true,
-      });
-      await recordRecoveryCleanup(runId, detail + "-retired");
+    if (!(await stillBound(detail))) {
+      return;
     }
-    if (!(await matches())) return;
-    await discardRecovery({ releaseRoot: target, runId, requireRestoreManifest: true });
-    await recordRecoveryCleanup(runId, "terminal-cleaned");
+    let current = detail;
+    if (detail.endsWith(":terminal")) {
+      await discardRecovery(
+        {
+          releaseRoot: target,
+          runId,
+          requireRestoreManifest: true,
+          preserveReceipt: true,
+        },
+        guard,
+      );
+      if (!(await stillBound(detail))) {
+        return;
+      }
+      current = detail + "-retired";
+      await recordRecoveryCleanup(runId, current);
+      if (!(await stillBound(current))) {
+        return;
+      }
+    }
+    await discardRecovery({ releaseRoot: target, runId, requireRestoreManifest: true }, guard);
+    if (await stillBound(current)) {
+      await recordRecoveryCleanup(runId, "terminal-cleaned");
+    }
   };
   const retryUnpublishedRecovery = async (selected: Trial | null) => {
     const seen = [params.runId];
@@ -533,12 +595,7 @@ export async function prepareUpdate(params: {
       for (const run of runs) {
         const detail = recoveryCleanupStep(run)?.detail;
         const id = detail?.split(":", 1)[0];
-        if (
-          !detail ||
-          !id ||
-          !releaseIdPattern.test(id) ||
-          (!detail.includes(":terminal") && run.status !== "failed" && run.status !== "running")
-        ) {
+        if (!detail || !id || !releaseIdPattern.test(id)) {
           continue;
         }
         const container = path.join(physicalPrefix, "releases", id);
@@ -548,6 +605,9 @@ export async function prepareUpdate(params: {
         const target = path.join(container, "openclaw");
         keep.push(target);
         const binding = recoveryBindingPattern.exec(detail);
+        if (!detail.includes(":terminal") && run.status !== "failed" && run.status !== "running") {
+          continue;
+        }
         if (binding?.[4] === ":terminal" || binding?.[4] === ":terminal-retired") {
           if (selected?.runId === run.runId || !(await releaseIsUnselected(target, run.runId))) {
             continue;
@@ -557,7 +617,8 @@ export async function prepareUpdate(params: {
             (await directoryVersion(target, binding[3])) === binding[3] &&
             (await releaseIsUnselected(target, run.runId));
           try {
-            await settleTerminalRecovery(run.runId, target, detail, matches);
+            using guard = recoveryAuthority(cleanupDeadlineExpired);
+            await settleTerminalRecovery(run.runId, target, detail, matches, guard);
           } catch (error) {
             if (!retainedCleanup(error, true)) {
               throw error;
@@ -571,8 +632,9 @@ export async function prepareUpdate(params: {
             run.reason === "abandoned" ||
             run.reason === "handoff-terminated") &&
           !recoveryDriversDead(run)
-        )
+        ) {
           continue;
+        }
         if (run.status === "running") {
           const rule = inspectUpdateRunDriverAbandonment(run, {});
           if (
@@ -604,16 +666,21 @@ export async function prepareUpdate(params: {
   };
   const discardPriorRecovery = async (trial: Trial) => {
     const target = path.resolve(prefix, trial.target);
-    const prior =
-      trial.phase === "pending"
-        ? undefined
-        : recoveryCleanupStep(await getUpdateRunAsync(trial.runId, { env }));
-    const binding = recoveryBindingPattern.exec(prior?.detail ?? "");
+    using guard = recoveryAuthority(cleanupDeadlineExpired);
     try {
+      guard.assertCurrent();
+      const prior =
+        trial.phase === "pending"
+          ? undefined
+          : recoveryCleanupStep(await getUpdateRunAsync(trial.runId, { env }));
+      guard.assertCurrent();
+      const binding = recoveryBindingPattern.exec(prior?.detail ?? "");
       if (
         prior?.detail &&
         binding &&
-        (binding[4] === ":terminal" || binding[4] === ":terminal-retired")
+        (binding[4] === ":pending" ||
+          binding[4] === ":terminal" ||
+          binding[4] === ":terminal-retired")
       ) {
         const physicalTarget = path.join(
           await fs.realpath(prefix),
@@ -621,18 +688,29 @@ export async function prepareUpdate(params: {
           binding[1]!,
           "openclaw",
         );
-        const matches = async () =>
+        const matches = async (run: UpdateRunRecord) =>
+          releaseIdPattern.test(binding[1]!) &&
+          target === path.join(prefix, "releases", binding[1]!, "openclaw") &&
+          ((trial.phase === "committed" &&
+            trial.outcome?.status === "succeeded" &&
+            run.status === "succeeded") ||
+            (trial.phase === "rolled-back" &&
+              trial.outcome?.status === "rolled-back" &&
+              run.status === "failed")) &&
           (await fs.realpath(target).catch(ignoreMissingPath)) === physicalTarget &&
           (await directoryVersion(path.dirname(physicalTarget), binding[2])) === binding[2] &&
           (await directoryVersion(physicalTarget, binding[3])) === binding[3] &&
           isDeepStrictEqual(await readTrial(prefix), trial);
-        await settleTerminalRecovery(trial.runId, physicalTarget, prior.detail, matches);
+        await settleTerminalRecovery(trial.runId, physicalTarget, prior.detail, matches, guard);
       } else {
-        await discardRecovery({
-          releaseRoot: target,
-          runId: trial.runId,
-          requireRestoreManifest: trial.phase !== "pending",
-        });
+        await discardRecovery(
+          {
+            releaseRoot: target,
+            runId: trial.runId,
+            requireRestoreManifest: trial.phase !== "pending",
+          },
+          guard,
+        );
       }
     } catch (error) {
       if (error === cleanupDeadlineExpired) {
@@ -642,12 +720,12 @@ export async function prepareUpdate(params: {
       if (!retainedCleanup(error, terminal)) {
         throw error;
       }
-      if (terminal) {
-        const prior = recoveryCleanupStep(await getUpdateRunAsync(trial.runId, { env }));
+      if (terminal && isDeepStrictEqual(await readTrial(prefix), trial)) {
+        const currentLocator = recoveryCleanupStep(await getUpdateRunAsync(trial.runId, { env }));
         await bindRecoveryRelease(
           trial.runId,
           path.resolve(prefix, trial.target),
-          prior,
+          currentLocator,
           "terminal",
         );
       }
@@ -1292,14 +1370,14 @@ export async function prepareUpdate(params: {
       undoPinChannel = false;
       if (supersededTrial) {
         if (supersededRecovery) {
-          const previous = await getUpdateRunAsync(supersededTrial.runId, { env });
+          const supersededRun = await getUpdateRunAsync(supersededTrial.runId, { env });
           if (
-            !previous ||
-            ((previous.status === "running" ||
-              previous.origin.managedHandoff ||
-              previous.reason === "abandoned" ||
-              previous.reason === "handoff-terminated") &&
-              !recoveryDriversDead(previous))
+            !supersededRun ||
+            ((supersededRun.status === "running" ||
+              supersededRun.origin.managedHandoff ||
+              supersededRun.reason === "abandoned" ||
+              supersededRun.reason === "handoff-terminated") &&
+              !recoveryDriversDead(supersededRun))
           ) {
             return { status: "pending", record };
           }

@@ -12,11 +12,13 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Client } from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createConfigIO } from "../config/io.factory.js";
 import { sha256FileSync } from "../infra/crypto-digest.js";
 import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
 import { openEngineStore } from "../infra/database-engine/open.js";
 import { readBackupEngine } from "../infra/database-engine/physical-store.js";
 import { materializeDatabasePort } from "../infra/database-engine/port.worker.js";
+import * as postgresStore from "../infra/database-engine/postgres-store-metadata.js";
 import { statePortProvider } from "../infra/database-engine/state-port.js";
 import * as gatewayLock from "../infra/gateway-lock.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
@@ -26,6 +28,7 @@ import * as leaseProcess from "../infra/state-lease-process-owner.js";
 import { encodeRun } from "../infra/update-run-codec.js";
 import { createUpdateRunRecordFixture } from "../infra/update-run-record.test-support.js";
 import * as backupCore from "../snapshot/database-backup-core.worker.js";
+import { PostgresRecoveryDatabaseMismatchError } from "../snapshot/database-backup-errors.js";
 import * as backup from "../snapshot/database-backup.js";
 import {
   clonePostgresUpgradeInWorker,
@@ -33,13 +36,16 @@ import {
 } from "../snapshot/database-backup.operations.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import { inspectStateSqlite, stateEngineSchema } from "../state/openclaw-state-db-engine.js";
+import * as upgradeInventory from "../state/state-upgrade-databases.js";
 import { readStateUpgradeRestoreManifest } from "../state/state-upgrade-restore-manifest.js";
 import { publishStateUpgradeRestore } from "../state/state-upgrade-restore.js";
+import { checkRelease } from "./check-release.js";
 import {
   discardPreparedPostgresRecovery,
   PreparedPostgresRecoveryRetainedError,
   discardUpdatePostgresRecovery,
   prepareUpdatePostgresRecovery,
+  recordPreparedPostgresRecoveryPublication,
 } from "./postgres-recovery.js";
 import { MANIFEST_RESTORE_SOURCE } from "./rollback-source.js";
 
@@ -288,6 +294,160 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
       ownedPaths,
     };
   }
+
+  it.each(["completed", "changed during capture", "replaced"] as const)(
+    "final cutover: retains the %s clone until its original namespace marker matches",
+    async (phase) => {
+      const f = await fixture();
+      const root = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
+      let privateAnchor: string | undefined;
+      let original: { namespace: string; marker: string } | undefined;
+      const invalidateMarker = async (anchorPath: string) => {
+        const image = readBackupEngine(anchorPath);
+        if (
+          image.engine !== "postgres" ||
+          image.namespace === f.namespace ||
+          !/^restore_[a-f0-9]{32}$/u.test(image.namespace)
+        ) {
+          throw new Error("Expected a disposable fixture clone");
+        }
+        const { rows } = await f.client.query<{ marker: string | null }>(
+          "SELECT obj_description(oid, 'pg_namespace') AS marker FROM pg_namespace WHERE nspname=$1 AND nspowner=current_user::regrole",
+          [image.namespace],
+        );
+        const marker = rows[0]?.marker;
+        if (!marker || !/^openclaw:update-clone:[a-f0-9]{64}$/u.test(marker)) {
+          throw new Error("Expected the fixture owner's marked clone");
+        }
+        const changed = phase === "completed" ? "NULL" : "'fixture marker'";
+        await f.client.query(`COMMENT ON SCHEMA ${quote(image.namespace)} IS ${changed}`);
+        return { namespace: image.namespace, marker };
+      };
+      let cleanup: Promise<unknown>;
+      if (phase === "changed during capture") {
+        const clone = backup.clonePostgresUpgrade;
+        vi.spyOn(backup, "clonePostgresUpgrade").mockImplementationOnce(async (...args) => {
+          const result = await clone(...args);
+          privateAnchor = args[1];
+          original = await invalidateMarker(privateAnchor);
+          await f.write("changed before capture finished");
+          return result;
+        });
+        cleanup = f.prepare();
+      } else if (phase === "completed") {
+        expect(await f.prepare()).toEqual({ prepared: 1, changed: 0 });
+        {
+          using db = openNodeSqliteDatabase(path.join(root, "receipts.sqlite"), { readOnly: true });
+          const row = db
+            .prepare("SELECT anchor_name FROM prepared_postgres_recovery WHERE source_path=?")
+            .get(f.sourcePath);
+          privateAnchor = path.join(root, String(row!.anchor_name));
+        }
+        original = await invalidateMarker(privateAnchor);
+        cleanup = discardUpdatePostgresRecovery({ ...f, preserveReceipt: true });
+      } else {
+        const image = await backup.clonePostgresUpgrade(
+          f.sourcePath,
+          f.preimage,
+          f.config,
+          undefined,
+          undefined,
+          undefined,
+          { releaseRoot: f.releaseRoot, runId: f.runId, kind: "startup" },
+        );
+        await recordPreparedPostgresRecoveryPublication({
+          ...f,
+          reused: false,
+          databaseIdentity: image.databaseIdentity,
+        });
+        privateAnchor = path.join(root, `retained-${sha256FileSync(f.preimage)}.sqlite`);
+        original = await invalidateMarker(privateAnchor);
+        await f.write("new startup publication");
+        cleanup = f.publish();
+      }
+      await expect(cleanup).rejects.toThrow(/does not belong to this clone/u);
+      if (!privateAnchor || !original) {
+        throw new Error("Fixture clone was not inspected");
+      }
+      const receipt = path.join(root, "receipts.sqlite");
+      const table =
+        phase === "replaced" ? "replaced_postgres_recovery" : "prepared_postgres_recovery";
+      const name = path.basename(privateAnchor);
+      const retired = () => {
+        using db = openNodeSqliteDatabase(receipt, { readOnly: true });
+        return db.prepare(`SELECT retired FROM ${table} WHERE anchor_name=?`).get(name)?.retired;
+      };
+      expect(retired()).toBe(0);
+      expect(await f.value(privateAnchor)).toBe('"before-capture"');
+      const source = {
+        completed: '"before-capture"',
+        "changed during capture": '"changed before capture finished"',
+        replaced: '"new startup publication"',
+      }[phase];
+      expect(await f.value(f.sourcePath)).toBe(source);
+      await f.client.query(
+        `COMMENT ON SCHEMA ${quote(original.namespace)} IS ${f.client.escapeLiteral(original.marker)}`,
+      );
+      await discardUpdatePostgresRecovery({ ...f, preserveReceipt: true });
+      expect(retired()).toBe(1);
+      expect(
+        (await f.client.query("SELECT to_regnamespace($1) AS ns", [original.namespace])).rows[0]
+          ?.ns,
+      ).toBeNull();
+      expect(await f.value(f.sourcePath)).toBe(source);
+      if (phase === "replaced") {
+        expect(await f.value(f.preimage)).toBe('"new startup publication"');
+      }
+    },
+    90_000,
+  );
+
+  it("final cutover: checks a required image's endpoint before reading its family at startup", async () => {
+    const f = await fixture();
+    await f.prepare();
+    const family = vi
+      .spyOn(backup, "readPostgresBackupFamily")
+      .mockRejectedValueOnce(new Error("pause after manifest publication"));
+    await expect(f.publish()).rejects.toThrow("pause after manifest publication");
+    family.mockRestore();
+    const root = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
+    const receipt = path.join(root, "receipts.sqlite");
+    const identity = (() => {
+      using db = openNodeSqliteDatabase(receipt);
+      const saved = db.prepare("SELECT database_identity FROM published_postgres_recovery").get();
+      db.prepare("UPDATE published_postgres_recovery SET database_identity=?").run("0".repeat(64));
+      return String(saved!.database_identity);
+    })();
+    const file = path.join(path.dirname(f.releaseRoot), ".restore");
+    const existing = readStateUpgradeRestoreManifest(file);
+    if (!existing) {
+      throw new Error("Missing fixture restore manifest");
+    }
+    const retry = () =>
+      f.scope.run(() =>
+        publishStateUpgradeRestore(
+          { file, stateDir: f.root, runId: f.runId, generation: f.generation, existing },
+          { targets: [{ path: f.sourcePath, engine: "postgres" }], config: f.config },
+        ),
+      );
+    const metadata = vi.spyOn(postgresStore, "readPostgresStoreMetadata");
+    const before = sha256FileSync(receipt);
+    await expect(retry()).rejects.toMatchObject({
+      name: "PreparedPostgresRecoveryUnavailableError",
+      cause: expect.any(PostgresRecoveryDatabaseMismatchError),
+    });
+    expect(metadata).not.toHaveBeenCalled();
+    expect(sha256FileSync(receipt)).toBe(before);
+    expect(await f.value(f.preimage)).toBe('"before-capture"');
+    {
+      using db = openNodeSqliteDatabase(receipt);
+      db.prepare("UPDATE published_postgres_recovery SET database_identity=?").run(identity);
+    }
+    await retry();
+    expect(metadata).toHaveBeenCalled();
+    expect(fs.existsSync(root)).toBe(false);
+    expect(await f.value(f.preimage)).toBe('"before-capture"');
+  }, 90_000);
 
   it.each(["prepared", "startup"] as const)(
     "review-17 recovers the %s clone when the materializing worker stops after commit before returning",
@@ -614,6 +774,39 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
     expect(sha256FileSync(receipt)).toBe(bytes);
     expect(await f.value(anchor)).toBe('"before-capture"');
     expect(await f.value(f.sourcePath)).toBe('"before-capture"');
+  }, 90_000);
+
+  it("final cutover: candidate-projected config leaves the stopped recovery copy available", async () => {
+    const f = await fixture();
+    const configPath = f.env.OPENCLAW_CONFIG_PATH;
+    const authored = JSON.parse(fs.readFileSync(configPath, "utf8"));
+    authored.agents = { defaults: { heartbeat: { every: "4h" } } };
+    const original = JSON.stringify(authored);
+    fs.writeFileSync(configPath, original);
+    const snapshot = await createConfigIO({
+      env: f.env,
+      observe: false,
+      pluginValidation: "core-only",
+    }).readConfigFileSnapshot();
+    expect(snapshot.valid).toBe(false);
+    expect(snapshot.readError).toBeUndefined();
+    const inventory = vi.spyOn(upgradeInventory, "preflightStateUpgrade").mockResolvedValue({
+      targets: [
+        { path: f.sourcePath, kind: "state", version: 41, minReader: 41, engine: "postgres" },
+      ],
+      metadataRows: [],
+      registeredAgents: [],
+    });
+    const candidate = await checkRelease({ env: f.env, configPath });
+    expect(candidate).toMatchObject({ ok: true, postgresRecoverySources: [f.sourcePath] });
+    expect(inventory).toHaveBeenCalledOnce();
+    const clone = vi.spyOn(backup, "clonePostgresUpgrade");
+    expect(await f.prepare()).toEqual({ prepared: 0, changed: 0 });
+    expect(clone).not.toHaveBeenCalled();
+    await f.publish();
+    expect(clone).toHaveBeenCalledTimes(1);
+    expect(await f.value(f.preimage)).toBe('"before-capture"');
+    expect(fs.readFileSync(configPath, "utf8")).toBe(original);
   }, 90_000);
 
   it("review-18 records known no-capture accounting when configured families become mixed", async () => {
@@ -1658,6 +1851,58 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
     expect(await f.value(f.sourcePath)).toBe('"before-capture"');
   }, 90_000);
 
+  it.each(["unchanged", "source", "image"] as const)(
+    "final cutover: honors %s table permissions when selecting the recovery image",
+    async (drift) => {
+      const f = await fixture(42);
+      expect(await f.prepare()).toEqual({ prepared: 1, changed: 0 });
+      const root = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
+      const imagePath = path.join(
+        root,
+        fs.readdirSync(root).find((name) => /^[a-f0-9]{64}\.sqlite$/u.test(name))!,
+      );
+      const image = readBackupEngine(imagePath);
+      if (image.engine !== "postgres") {
+        throw new Error("Expected prepared PostgreSQL image");
+      }
+      const table = (namespace: string) => `${quote(namespace)}.config_machine_state`;
+      const ownerTruncate = async (namespace: string) =>
+        (
+          await f.client.query<{ present: boolean }>(
+            `SELECT EXISTS (SELECT 1 FROM pg_class c
+               CROSS JOIN LATERAL aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) a
+               WHERE c.oid = $1::regclass AND a.grantee = c.relowner
+                 AND a.privilege_type = 'TRUNCATE') AS present`,
+            [table(namespace)],
+          )
+        ).rows[0]!.present;
+      expect(await ownerTruncate(f.namespace)).toBe(true);
+      expect(await ownerTruncate(image.namespace)).toBe(true);
+      if (drift !== "unchanged") {
+        const changed = drift === "source" ? f.namespace : image.namespace;
+        await f.client.query(`REVOKE TRUNCATE ON TABLE ${table(changed)} FROM CURRENT_USER`);
+        expect(await ownerTruncate(changed)).toBe(false);
+      }
+      const source = await backup.fingerprintPostgresUpdate(f.sourcePath, f.config);
+      const captured = await backup.fingerprintPostgresUpdate(imagePath, f.config, undefined, true);
+      const independent = await backup.fingerprintPostgresBackup(imagePath, f.config);
+
+      const copying = vi.spyOn(backup, "clonePostgresUpgrade");
+      await f.publish();
+      const published = readBackupEngine(f.preimage);
+      if (published.engine !== "postgres") {
+        throw new Error("Expected published PostgreSQL image");
+      }
+      expect(copying).toHaveBeenCalledTimes(drift === "unchanged" ? 0 : 1);
+      expect(published.namespace === image.namespace).toBe(drift === "unchanged");
+      expect(await ownerTruncate(published.namespace)).toBe(drift !== "source");
+      expect(await ownerTruncate(f.namespace)).toBe(drift !== "source");
+      expect(captured.contents === source.contents).toBe(drift === "unchanged");
+      expect(independent).toBe(captured.imageGeneration);
+    },
+    90_000,
+  );
+
   it("rejects a non-metadata image write committed before metadata refresh starts", async () => {
     const f = await fixture(42);
     await f.writeHistory("validating");
@@ -1692,6 +1937,7 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
       fs.readdirSync(privateRoot).find((file) => /^[a-f0-9]{64}\.sqlite$/u.test(file))!,
     );
     const captured = readBackupEngine(privateAnchor);
+    const capturedDigest = sha256FileSync(privateAnchor);
     if (captured.engine !== "postgres") {
       throw new Error("Expected prepared image");
     }
@@ -1712,6 +1958,7 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
       expect.any(Array),
       expect.stringMatching(/^[a-f0-9]{64}$/u),
       undefined,
+      { run_id: f.runId, anchor_sha256: capturedDigest },
     );
     expect(
       (await f.client.query("SELECT to_regnamespace($1) AS value", [captured.namespace])).rows[0]

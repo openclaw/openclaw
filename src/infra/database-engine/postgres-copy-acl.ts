@@ -50,6 +50,10 @@ function snapshot(namespace: string, present?: string, rebuildable?: string) {
       ORDER BY o.kind, o.name, o.column_name, o.owner), '[]'::jsonb) FROM objects o`;
 }
 
+export function postgresCopyAclDigestSql() {
+  return `encode(sha256(convert_to((${snapshot("$1")})::text, 'UTF8')), 'hex')`;
+}
+
 export async function preflightPostgresCopyAcl(client: Client, namespace: string) {
   const result = await client.query<{ reason: string }>(
     `WITH objects AS (${objects("$1")}), required_roles AS (

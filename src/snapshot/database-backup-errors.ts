@@ -5,4 +5,5 @@ export class PostgresRecoveryDatabaseMismatchError extends Error {
   }
 }
 
+export type PostgresFamilyReply = string | { family: "database-mismatch" };
 export type PostgresRetirementReply = void | { retirement: "database-mismatch" };

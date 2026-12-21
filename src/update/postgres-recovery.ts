@@ -3,6 +3,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { createConfigIO } from "../config/io.factory.js";
+import { createConfigReadError, isConfigReadFailure } from "../config/io.invalid-config.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { sha256FileSync } from "../infra/crypto-digest.js";
@@ -338,6 +339,7 @@ export async function preparePostgresRecovery(params: {
       assertCurrent();
       if (
         !recorded ||
+        !recordedAnchorDigest ||
         !fs.lstatSync(anchor).isFile() ||
         sha256FileSync(anchor) !== recordedAnchorDigest
       ) {
@@ -352,6 +354,7 @@ export async function preparePostgresRecovery(params: {
         sourcePaths,
         creatingIdentity,
         params.signal,
+        { run_id: params.runId, anchor_sha256: recordedAnchorDigest },
       );
       db.prepare(`UPDATE prepared_postgres_recovery SET retired = 1
         WHERE run_id = ? AND source_path = ?`).run(params.runId, sourcePath);
@@ -914,17 +917,15 @@ export async function discardPreparedPostgresRecovery(params: {
     params.signal?.throwIfAborted();
     params.assertCurrent?.();
   };
-  const retire = async (...args: Parameters<typeof retirePostgresUpgrade>) => {
-    try {
-      await retirePostgresUpgrade(...args);
-    } catch (error) {
-      assertCurrent();
-      if (error instanceof PostgresRecoveryDatabaseMismatchError) {
-        throw new PreparedPostgresRecoveryRetainedError(error.message);
-      }
-      throw error;
+  const rethrowCleanupError = (error: unknown): never => {
+    assertCurrent();
+    if (error instanceof PostgresRecoveryDatabaseMismatchError) {
+      throw new PreparedPostgresRecoveryRetainedError(error.message);
     }
+    throw error;
   };
+  const retire = (...args: Parameters<typeof retirePostgresUpgrade>) =>
+    retirePostgresUpgrade(...args).catch(rethrowCleanupError);
   assertCurrent();
   const root = directory(params.releaseRoot);
   const rootEntry = fs.lstatSync(root, { throwIfNoEntry: false });
@@ -1035,6 +1036,7 @@ export async function discardPreparedPostgresRecovery(params: {
       verifiedManifestAnchors.add(preimage ? file.preimage! : file.live);
     }
   } catch (error) {
+    assertCurrent();
     throw new PreparedPostgresRecoveryUnavailableError(error);
   }
   const expected = new Set(["receipts.sqlite", ...images.map((capture) => capture.anchor_name)]);
@@ -1083,7 +1085,9 @@ export async function discardPreparedPostgresRecovery(params: {
     for (const file of anchorsByDigest.get(expectedDigest) ?? []) {
       assertCurrent();
       if (independentAnchorMatches(root, file, expectedDigest)) {
-        await readPostgresBackupFamily(file, params.config, databaseIdentity, params.signal);
+        await readPostgresBackupFamily(file, params.config, databaseIdentity, params.signal).catch(
+          rethrowCleanupError,
+        );
         assertCurrent();
         if (independentAnchorMatches(root, file, expectedDigest)) {
           return true;
@@ -1105,7 +1109,10 @@ export async function discardPreparedPostgresRecovery(params: {
     const preserved = await hasPreservedAnchor(capture.anchor_sha256, capture.database_identity);
     if (!preserved && capture.retired === 0) {
       assertCurrent();
-      await retire(anchor, params.config, active, capture.database_identity, params.signal);
+      await retire(anchor, params.config, active, capture.database_identity, params.signal, {
+        run_id: capture.run_id,
+        anchor_sha256: capture.anchor_sha256,
+      });
       using db = openExistingCloneReceipt(params);
       const updated = db
         .prepare(`UPDATE prepared_postgres_recovery SET retired = 1
@@ -1133,7 +1140,10 @@ export async function discardPreparedPostgresRecovery(params: {
     );
     if (!preserved && replacement.retired === 0) {
       assertCurrent();
-      await retire(anchor, params.config, active, replacement.database_identity, params.signal);
+      await retire(anchor, params.config, active, replacement.database_identity, params.signal, {
+        run_id: replacement.run_id,
+        anchor_sha256: replacement.anchor_sha256,
+      });
       using db = openExistingCloneReceipt(params);
       const updated = db
         .prepare(`UPDATE replaced_postgres_recovery SET retired = 1
@@ -1182,6 +1192,7 @@ export async function discardPreparedPostgresRecovery(params: {
 async function withRecoveryConfig<T>(
   env: NodeJS.ProcessEnv,
   run: (config: OpenClawConfig) => Promise<T>,
+  onUnsupportedSourceConfig?: () => Promise<T>,
 ): Promise<T> {
   const snapshot = await createConfigIO({
     env,
@@ -1189,12 +1200,18 @@ async function withRecoveryConfig<T>(
     pluginValidation: "core-only",
   }).readConfigFileSnapshot();
   if (!snapshot.valid) {
+    if (isConfigReadFailure(snapshot)) {
+      throw createConfigReadError(snapshot);
+    }
+    if (snapshot.authoredConfig && onUnsupportedSourceConfig) {
+      return onUnsupportedSourceConfig();
+    }
     throw new Error("Prepared PostgreSQL recovery requires valid source configuration");
   }
   return run(snapshot.config);
 }
 
-export function prepareUpdatePostgresRecovery(params: {
+export async function prepareUpdatePostgresRecovery(params: {
   releaseRoot: string;
   runId: string;
   sourcePaths: readonly string[];
@@ -1204,26 +1221,35 @@ export function prepareUpdatePostgresRecovery(params: {
 }): Promise<{ prepared: number; changed: number }> {
   params.signal.throwIfAborted();
   params.assertCurrent?.();
-  return withRecoveryConfig(params.env, async (config) => {
-    params.signal.throwIfAborted();
-    params.assertCurrent?.();
-    const stateDir = path.resolve(resolveStateDir(params.env));
-    for (const sourcePath of params.sourcePaths) {
-      if (
-        !path.isAbsolute(sourcePath) ||
-        !isPathStrictlyInside(stateDir, sourcePath) ||
-        !isUpgradeRestorePath(stateDir, sourcePath)
-      ) {
-        throw new Error(
-          "Prepared PostgreSQL recovery source is outside the update restore boundary",
-        );
-      }
+  const stateDir = path.resolve(resolveStateDir(params.env));
+  for (const sourcePath of params.sourcePaths) {
+    if (
+      !path.isAbsolute(sourcePath) ||
+      !isPathStrictlyInside(stateDir, sourcePath) ||
+      !isUpgradeRestorePath(stateDir, sourcePath)
+    ) {
+      throw new Error("Prepared PostgreSQL recovery source is outside the update restore boundary");
     }
-    const selection = await resolveDatabaseEngineSelection(config, params.env);
-    return withDatabaseEngineSelection(selection, () =>
-      preparePostgresRecovery({ ...params, config }),
-    );
-  });
+  }
+  return withRecoveryConfig(
+    params.env,
+    async (config) => {
+      params.signal.throwIfAborted();
+      params.assertCurrent?.();
+      const selection = await resolveDatabaseEngineSelection(config, params.env);
+      return withDatabaseEngineSelection(selection, () =>
+        preparePostgresRecovery({ ...params, config }),
+      );
+    },
+    async () => {
+      params.signal.throwIfAborted();
+      params.assertCurrent?.();
+      await ensurePreparedPostgresRecoveryReceipt(params);
+      params.signal.throwIfAborted();
+      params.assertCurrent?.();
+      return { prepared: 0, changed: 0 };
+    },
+  );
 }
 
 export async function discardUpdatePostgresRecovery(params: {

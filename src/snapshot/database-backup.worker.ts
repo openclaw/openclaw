@@ -1,8 +1,6 @@
 import { readBackupEngine } from "../infra/database-engine/physical-store.js";
-import {
-  withDatabasePortConnection,
-  withDatabasePortPostgres,
-} from "../infra/database-engine/port-provider.js";
+import { withDatabasePortConnection } from "../infra/database-engine/port-provider.js";
+import { readPostgresStoreMetadata } from "../infra/database-engine/postgres-store-metadata.js";
 import { serveWorkerTasks } from "../infra/worker-task-server.js";
 import {
   discardPostgresNamespace,
@@ -105,22 +103,20 @@ serveWorkerTasks<BackupReply, BackupTask>((task, _channel, control) => {
         }),
       );
     }
-    return withDatabasePortPostgres(
-      task.params.config,
-      anchor,
-      async (client, descriptor) => {
-        if (
-          task.params.databaseIdentity &&
-          (await readPostgresConnectionIdentity(client)) !== task.params.databaseIdentity
-        ) {
-          throw new Error(
-            "Prepared PostgreSQL recovery belongs to a different database connection",
-          );
-        }
-        return descriptor.id;
-      },
-      task.params.pluginOwners,
-    );
+    const { config, databaseIdentity, pluginOwners } = task.params;
+    return withDatabasePortConnection(config, async (client) => {
+      if (
+        databaseIdentity !== undefined &&
+        (await readPostgresConnectionIdentity(client)) !== databaseIdentity
+      ) {
+        control.throwIfCancelled();
+        return { family: "database-mismatch" as const };
+      }
+      const { store, version } = await readPostgresStoreMetadata(client, anchor);
+      const { loadDatabasePortDescriptor } =
+        await import("../infra/database-engine/port-provider-descriptor.js");
+      return (await loadDatabasePortDescriptor(store, config, { version, pluginOwners })).id;
+    });
   }
   return control.runNativeSection<BackupReply>(() =>
     task.operation === "capture"

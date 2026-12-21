@@ -127,6 +127,7 @@ it("keeps raw table and key-column names out of SQL namespace normalization", ()
 it("reads copied contents and the full image on one client in one repeatable-read transaction", async () => {
   const client = new Client();
   const anchor = { engine: "postgres" as const, namespace: "image", storeId: "store" };
+  const policyDigest = "a".repeat(64);
   let epoch = 0;
   let transaction: number | undefined;
   let table: string | undefined;
@@ -146,7 +147,17 @@ it("reads copied contents and the full image on one client in one repeatable-rea
         throw new Error("generation read outside a transaction");
       }
       if (sql.startsWith("SELECT m.store")) {
-        return { rows: [{ store: "state", store_id: anchor.storeId, version: "1", owned: true }] };
+        return {
+          rows: [
+            {
+              store: "state",
+              store_id: anchor.storeId,
+              version: "1",
+              owned: true,
+              acl: policyDigest,
+            },
+          ],
+        };
       }
       if (sql.startsWith("SELECT catalog::text")) {
         return { rows: [{ catalog: "[]" }] };
@@ -185,11 +196,19 @@ it("reads copied contents and the full image on one client in one repeatable-rea
   const copied = {
     store: "state",
     version: 1,
-    catalog: [],
+    catalog: [{ table: "", kind: "copyAcl", value: policyDigest }],
     tables: { payload: firstSnapshot("payload") },
     allocations: {},
   };
   expect(scan.contents).toBe(fingerprintPostgresUpdateContents(anchor, copied));
+  const beforePolicySeal = { ...copied, catalog: [] };
+  expect(scan.generation).not.toBe(fingerprintPostgresGeneration(anchor, beforePolicySeal));
+  expect(scan.imageGeneration).not.toBe(
+    fingerprintPostgresGeneration(anchor, {
+      ...beforePolicySeal,
+      tables: { ...beforePolicySeal.tables, update_runs: firstSnapshot("update_runs") },
+    }),
+  );
   expect(scan.imageGeneration).toBe(
     fingerprintPostgresGeneration(anchor, {
       ...copied,

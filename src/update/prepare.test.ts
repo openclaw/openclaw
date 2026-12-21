@@ -11,11 +11,14 @@ import * as nodeService from "../daemon/node-service.js";
 import * as runtimePaths from "../daemon/runtime-paths.js";
 import * as gatewayService from "../daemon/service.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
+import * as durability from "../infra/directory-durability.js";
 import { createFileMutationClock } from "../infra/file-mutation-clock.test-support.js";
 import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.js";
 import { readGatewayLockProcessStartTime } from "../infra/gateway-lock-process.js";
 import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import * as leaseOwner from "../infra/state-lease-process-owner.js";
+import type { RecordedUpdateRunDriver } from "../infra/update-run-driver.js";
 import { deadDriverFixture } from "../infra/update-run-fixture.test-support.js";
 import {
   getUpdateRunAsync,
@@ -28,6 +31,8 @@ import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
 import { pluginProcessRuntimeEntrypoints } from "../plugins/process-runtime.test-support.js";
 import * as processExec from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
+import * as pidAlive from "../shared/pid-alive.js";
+import { PostgresRecoveryDatabaseMismatchError } from "../snapshot/database-backup-errors.js";
 import { stateNativeProcessEntrypoints } from "../state/native-process-runtime.test-support.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
@@ -1042,6 +1047,12 @@ describe("package release conversion", () => {
   });
 
   it.each([
+    "final cutover: foreign namespace driver",
+    "final cutover: unbound handoff parent driver",
+    "final cutover: foreign handoff parent driver",
+    "final cutover: foreign previous driver",
+    "final cutover: legacy namespace missing driver",
+    "final cutover: privately matched dead handoff driver",
     "timeout",
     "retained",
     "ledger unavailable",
@@ -1075,7 +1086,7 @@ describe("package release conversion", () => {
       try {
         openOpenClawStateDatabase({ env: process.env });
         const unsettled = mode.endsWith(" driver");
-        let driver: ReturnType<typeof deadDriverFixture>["driver"] | undefined = unsettled
+        let driver: RecordedUpdateRunDriver | undefined = unsettled
           ? undefined
           : deadDriverFixture().dead;
         if (mode === "dead driver") {
@@ -1093,14 +1104,50 @@ describe("package release conversion", () => {
             ? { ...fixtureDriver.driver, host: "other.example.test" }
             : fixtureDriver.driver;
         }
+        const local = leaseOwner.captureNamespacedStateLeaseProcessOwner();
+        const namespace = (pidNamespace: number) =>
+          JSON.stringify([
+            "linux",
+            "bad0cafe-0000-4000-8000-000000000001",
+            `pid:[${pidNamespace}]`,
+            null,
+          ]);
+        vi.spyOn(leaseOwner, "captureNamespacedStateLeaseProcessOwner").mockReturnValue({
+          ...local,
+          namespace: namespace(11),
+        });
+        if (driver) {
+          driver = { ...driver, namespace: namespace(11) };
+        }
+        const dead = { ...fixtureDriver.dead, namespace: namespace(11) };
+        let previousDrivers: RecordedUpdateRunDriver[] | undefined;
+        let managedHandoff =
+          handoff && driver ? { parent: driver, helper: fixtureDriver.dead } : undefined;
+        const deadDrivers =
+          mode === "dead driver" || mode === "final cutover: privately matched dead handoff driver";
+        if (mode.startsWith("final cutover:")) {
+          const absent = { ...fixtureDriver.dead, pid: 2_147_483_647 };
+          const probe = pidAlive.isPidDefinitelyDead;
+          vi.spyOn(pidAlive, "isPidDefinitelyDead").mockImplementation(
+            (pid) => pid === absent.pid || probe(pid),
+          );
+          driver = dead;
+          if (mode === "final cutover: foreign namespace driver") {
+            driver = { ...absent, namespace: namespace(12) };
+          } else if (mode === "final cutover: legacy namespace missing driver") {
+            driver = absent;
+          } else if (mode === "final cutover: foreign previous driver") {
+            previousDrivers = [{ ...absent, namespace: namespace(12) }];
+          } else {
+            managedHandoff = { parent: absent, helper: dead };
+            if (deadDrivers || mode === "final cutover: foreign handoff parent driver") {
+              previousDrivers = [{ ...absent, namespace: namespace(deadDrivers ? 11 : 12) }];
+            }
+          }
+        }
         const old = await createUpdateRunAsync({
           trigger: "cli",
-          origin: {
-            driver,
-            ...(handoff && driver
-              ? { managedHandoff: { parent: driver, helper: fixtureDriver.dead } }
-              : {}),
-          },
+          origin: { driver, previousDrivers, managedHandoff },
         });
         expect(await prepare(old.runId)).toMatchObject({ status: "pending" });
         const original = (await readTrial())!;
@@ -1209,7 +1256,7 @@ describe("package release conversion", () => {
           });
           expect(discard).not.toHaveBeenCalled();
         } else if (unsettled) {
-          if (mode === "dead driver") {
+          if (deadDrivers) {
             await expect(prepare(next.runId)).rejects.toThrow(
               "Previous run settlement interrupted",
             );
@@ -1257,7 +1304,7 @@ describe("package release conversion", () => {
         vi.spyOn(targets, "resolveTarget").mockRejectedValueOnce(new Error("Stop after cleanup"));
         const retry = await createUpdateRunAsync({ trigger: "cli" });
         expect(await prepare(retry.runId)).toMatchObject({ status: "failed", reason: "no-target" });
-        if (mode.startsWith("replaced ") || (unsettled && mode !== "dead driver")) {
+        if (mode.startsWith("replaced ") || (unsettled && !deadDrivers)) {
           expect(discard).not.toHaveBeenCalled();
           expect(await fs.readFile(path.join(recovery, "receipts.sqlite"), "utf8")).toBe(old.runId);
           expect((await fs.stat(oldRoot)).isDirectory()).toBe(true);
@@ -1944,6 +1991,12 @@ it.each([
     cleanupFails: false,
     priorStatus: null,
   },
+  {
+    name: "final cutover: receipt publish fails",
+    captureFails: false,
+    cleanupFails: false,
+    priorStatus: null,
+  },
   { name: "capture failure", captureFails: true, cleanupFails: false, priorStatus: null },
   ...(["expired", "in-flight"] as const).map((failedDeadline) => ({
     name: "failed capture deadline: " + failedDeadline,
@@ -1955,6 +2008,10 @@ it.each([
   ...(
     [
       "identified",
+      "final cutover: detached local commit",
+      "final cutover: unchanged detached HEAD",
+      "final cutover: attached same commit",
+      "final cutover: missing staged SHA",
       ...(process.platform === "linux" || process.platform === "android"
         ? (["no birth time"] as const)
         : []),
@@ -1973,7 +2030,9 @@ it.each([
       "serving release",
     ] as const
   ).map((retryCapture) => ({
-    name: "abandoned unpublished capture: " + retryCapture,
+    name: retryCapture.startsWith("final cutover:")
+      ? retryCapture
+      : "abandoned unpublished capture: " + retryCapture,
     captureFails: true,
     cleanupFails: false,
     priorStatus: null,
@@ -2018,6 +2077,29 @@ it.each([
     priorStatus: "rolled-back" as const,
     priorCleanup,
   })),
+  ...(["succeeded", "rolled-back"] as const).flatMap((priorStatus) =>
+    (["captured", "already cleaned"] as const).map((settledLocator) => ({
+      name: `final cutover: ${priorStatus} pending locator, ${settledLocator}`,
+      priorStatus,
+      settledLocator,
+      captureFails: false,
+      cleanupFails: false,
+    })),
+  ),
+  {
+    name: "final cutover: changed selected trial leaves pending locator",
+    priorStatus: "rolled-back" as const,
+    settledLocator: "selection changed" as const,
+    captureFails: false,
+    cleanupFails: false,
+  },
+  ...(["family mismatch", "missing family"] as const).map((priorCleanup) => ({
+    name: "final cutover: selected trial " + priorCleanup,
+    priorStatus: "rolled-back" as const,
+    priorCleanup,
+    captureFails: false,
+    cleanupFails: false,
+  })),
   ...(["succeeded", "rolled-back"] as const).flatMap((status) =>
     (["unavailable-retained", "unavailable-custody", "unavailable-cancelled"] as const).map(
       (priorCleanup) => ({
@@ -2042,6 +2124,11 @@ it.each([
     const { captureFails, cleanupFails, priorStatus } = scenario;
     const priorCleanup = "priorCleanup" in scenario ? scenario.priorCleanup : undefined;
     const captureLoss = "captureLoss" in scenario ? scenario.captureLoss : undefined;
+    const settledLocator = "settledLocator" in scenario ? scenario.settledLocator : undefined;
+    const retainedTerminal =
+      priorCleanup === "retained" ||
+      priorCleanup === "unavailable-retained" ||
+      priorCleanup === "family mismatch";
     let captureObservedCancellation = false;
     let captureOwnershipFailure: unknown;
     const retryCapture = "retryCapture" in scenario ? scenario.retryCapture : undefined;
@@ -2094,9 +2181,17 @@ it.each([
     const priorRunId = "e9b6a6d4-9d65-4a07-93f2-338726ce9c31";
     let preparedRoot: string | undefined;
     let initialized = false;
+    const realInitialize = postgresRecovery.ensurePreparedPostgresRecoveryReceipt;
     const initialize = vi
       .spyOn(postgresRecovery, "ensurePreparedPostgresRecoveryReceipt")
-      .mockImplementation((params) => {
+      .mockImplementation(async (params) => {
+        if (scenario.name === "final cutover: receipt publish fails") {
+          preparedRoot = params.releaseRoot;
+          vi.spyOn(durability, "publishFileExclusive").mockRejectedValueOnce(
+            Object.assign(new Error("Receipt publication failed"), { code: "ENOSPC" }),
+          );
+          return realInitialize(params);
+        }
         if (scenario.name === "receipt initialization refused") {
           preparedRoot = params.releaseRoot;
           throw new Error("Could not initialize fixture receipt");
@@ -2183,9 +2278,13 @@ it.each([
     let abortedBeforeSettlement = false;
     let nextRetirementStarted = false;
     let settlingLockOwner: string | undefined;
+    const actualDiscard = postgresRecovery.discardUpdatePostgresRecovery;
     const discard = vi
       .spyOn(postgresRecovery, "discardUpdatePostgresRecovery")
       .mockImplementation(async (params) => {
+        if (settledLocator === "already cleaned" && params.runId === priorRunId) {
+          return actualDiscard(params);
+        }
         if (priorCleanup) {
           switch (priorCleanup) {
             case "custody":
@@ -2194,6 +2293,14 @@ it.each([
               throw new DOMException("Cleanup cancelled", "AbortError");
             case "unexpected":
               throw new Error("Retirement accounting failed");
+            case "family mismatch":
+              throw new postgresRecovery.PreparedPostgresRecoveryUnavailableError(
+                new PostgresRecoveryDatabaseMismatchError(),
+              );
+            case "missing family":
+              throw new postgresRecovery.PreparedPostgresRecoveryUnavailableError(
+                new Error("Selected PostgreSQL image is missing"),
+              );
             case "unavailable-retained":
               throw new postgresRecovery.PreparedPostgresRecoveryUnavailableError(
                 new postgresRecovery.PreparedPostgresRecoveryRetainedError(
@@ -2243,6 +2350,10 @@ it.each([
           await fs.rm(path.join(path.dirname(params.releaseRoot), ".postgres-recovery"), {
             recursive: true,
           });
+          if (settledLocator === "selection changed" && params.runId === priorRunId) {
+            const selected = (await readTrial())!;
+            await writeTrial({ ...selected, attempts: selected.attempts + 1 });
+          }
         }
       });
     try {
@@ -2253,6 +2364,20 @@ it.each([
         await fs.mkdir(path.join(path.dirname(priorRelease), ".postgres-recovery"), {
           recursive: true,
         });
+        if (
+          settledLocator ||
+          priorCleanup === "family mismatch" ||
+          priorCleanup === "missing family"
+        ) {
+          await updateRunWrites.recordUpdateRunStepAsync(priorRunId, {
+            step: cleanupStep,
+            status: "completed",
+            detail: `${await recoveryBinding(priorRelease)}:pending`,
+          });
+          if (settledLocator === "already cleaned") {
+            await fs.rmdir(path.join(path.dirname(priorRelease), ".postgres-recovery"));
+          }
+        }
         await fs.mkdir(resolvePrefix(), { recursive: true });
         await switchLink(target.checkout);
         await writeTrial({
@@ -2316,6 +2441,20 @@ it.each([
           }
           vi.spyOn(maintenance, "getOpenClawDatabaseMaintenanceScope").mockReturnValueOnce(scope);
         });
+      }
+      if (retryCapture === "final cutover: missing staged SHA") {
+        const write = updateRunWrites.recordUpdateRunPhaseAsync;
+        vi.spyOn(updateRunWrites, "recordUpdateRunPhaseAsync").mockImplementation(
+          (id, phase, patch, options) =>
+            write(
+              id,
+              phase,
+              id === run.runId && phase === "staging" && patch?.target
+                ? { ...patch, target: { ...patch.target, sha: undefined } }
+                : patch,
+              options,
+            ),
+        );
       }
       if (failedDeadline && !retryCapture) {
         vi.spyOn(Date, "now").mockImplementation(() => now);
@@ -2404,7 +2543,10 @@ it.each([
         expect((await readTrial())?.runId).toBe(priorRunId);
         return;
       }
-      if (scenario.name === "receipt initialization refused") {
+      if (
+        scenario.name === "receipt initialization refused" ||
+        scenario.name === "final cutover: receipt publish fails"
+      ) {
         expect(initialize).toHaveBeenCalledOnce();
         expect(capture).not.toHaveBeenCalled();
         expect(await cleanupDetail(run.runId)).toBeUndefined();
@@ -2432,7 +2574,12 @@ it.each([
         }
         return;
       }
-      if (priorCleanup && priorCleanup !== "retained" && priorCleanup !== "unavailable-retained") {
+      if (priorCleanup && !retainedTerminal) {
+        if (priorCleanup === "missing family") {
+          expect(await cleanupDetail(priorRunId)).toBe(
+            `${await recoveryBinding(priorRelease)}:pending`,
+          );
+        }
         expect(capture).not.toHaveBeenCalled();
         expect(discard).toHaveBeenCalledTimes(priorCleanup === "already cancelled" ? 0 : 1);
         expect(outcome).toMatchObject({ status: "failed", reason: "update-failed" });
@@ -2512,6 +2659,36 @@ it.each([
           const missingGit = retryCapture === "missing git pointer";
           const sibling = retryCapture === "unrecorded release sibling";
           const dirty = retryCapture === "dirty worktree" || untracked;
+          const movedHead = retryCapture === "final cutover: detached local commit";
+          const attached = retryCapture === "final cutover: attached same commit";
+          const unchangedHead = retryCapture === "final cutover: unchanged detached HEAD";
+          const missingSha = retryCapture === "final cutover: missing staged SHA";
+          const gitHeadControl = movedHead || attached || unchangedHead || missingSha;
+          let operatorSha: string | undefined;
+          if (gitHeadControl) {
+            expect((await getUpdateRunAsync(run.runId))?.target.sha).toBe(
+              missingSha ? undefined : target.sha,
+            );
+            if (movedHead) {
+              await exec("git", [
+                "-C",
+                oldRoot,
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.test",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "fixture: detached work",
+              ]);
+            } else if (attached) {
+              await exec("git", ["-C", oldRoot, "switch", "-c", "fixture-retained-branch"]);
+            }
+            operatorSha = (await exec("git", ["-C", oldRoot, "rev-parse", "HEAD"])).stdout.trim();
+            expect(operatorSha === target.sha).toBe(!movedHead);
+            expect((await exec("git", ["-C", oldRoot, "status", "--porcelain"])).stdout).toBe("");
+          }
           const unknown = path.join(oldRoot, "operator-notes.txt");
           const extra = path.join(container, "keep-for-inspection.txt");
           if (untracked) {
@@ -2523,7 +2700,9 @@ it.each([
             await fs.rename(path.join(oldRoot, ".git"), path.join(root, "retained-git-pointer"));
             await fs.writeFile(unknown, "locked operator work");
           }
-          if (sibling) await fs.writeFile(extra, "inspection evidence");
+          if (sibling) {
+            await fs.writeFile(extra, "inspection evidence");
+          }
           const endpointChanged = retryCapture === "verified endpoint mismatch";
           const edited = path.join(oldRoot, "package.json");
           const cleanBytes = await fs.readFile(edited);
@@ -2596,6 +2775,7 @@ it.each([
               locked ||
               removalFails ||
               sibling ||
+              gitHeadControl ||
               dirty,
           );
           expect(refusedIdentity).toBe(retryCapture === "different run");
@@ -2605,6 +2785,7 @@ it.each([
               locked ||
               removalFails ||
               sibling ||
+              gitHeadControl ||
               dirty
               ? 2
               : retryCapture === "different run" || endpointChanged
@@ -2679,6 +2860,11 @@ it.each([
             expect(await fs.readFile(extra, "utf8")).toBe("inspection evidence");
             await expect(fs.lstat(oldRoot)).rejects.toMatchObject({ code: "ENOENT" });
             expect((await git("list", "--porcelain")).stdout).not.toContain(oldRoot);
+          } else if (movedHead || attached || missingSha) {
+            expect((await git("list", "--porcelain")).stdout).toContain(oldRoot);
+            expect((await exec("git", ["-C", oldRoot, "rev-parse", "HEAD"])).stdout.trim()).toBe(
+              operatorSha,
+            );
           } else if (retired && !removalFails) {
             await expect(fs.lstat(container)).rejects.toMatchObject({ code: "ENOENT" });
             expect((await git("list", "--porcelain")).stdout).not.toContain(oldRoot);
@@ -2764,7 +2950,40 @@ it.each([
         } else {
           expect(discard).not.toHaveBeenCalled();
         }
-        if (priorCleanup === "retained" || priorCleanup === "unavailable-retained") {
+        if (settledLocator) {
+          if (settledLocator === "selection changed") {
+            expect(await cleanupDetail(priorRunId)).toBe(
+              `${await recoveryBinding(priorRelease)}:pending`,
+            );
+          } else {
+            expect(await cleanupDetail(priorRunId)).toBe("terminal-cleaned");
+            const historicalCollector = vi.spyOn(releaseStore, "collectReleases");
+            const container = path.dirname(priorRelease);
+            await switchLink(preparedRoot!);
+            await fs.utimes(container, new Date(0), new Date(0));
+            await writeTrial({ ...trial!, previous: trial!.target });
+            vi.spyOn(targets, "resolveTarget").mockRejectedValueOnce(
+              new Error("Stop after collection"),
+            );
+            const next = await createUpdateRunAsync({ trigger: "cli" });
+            expect(
+              await prepareUpdate({
+                runId: next.runId,
+                runningRoot: preparedRoot!,
+                runningVersion: "2026.11.21",
+                channel: "dev",
+                node,
+              }),
+            ).toMatchObject({ reason: "no-target" });
+            expect(historicalCollector).toHaveBeenCalledOnce();
+            const cleanupCall = historicalCollector.mock.calls[0];
+            expect(cleanupCall?.[1]?.keep).not.toContain(priorRelease);
+            const collection = await historicalCollector.mock.results[0]?.value;
+            expect(collection?.warnings).toEqual([]);
+            await expect(fs.lstat(container)).rejects.toMatchObject({ code: "ENOENT" });
+          }
+        }
+        if (retainedTerminal) {
           const binding = await recoveryBinding(priorRelease);
           expect(await cleanupDetail(priorRunId)).toBe(binding + ":terminal");
           const replacement = (await readTrial())!;

@@ -33,14 +33,19 @@ import type {
 import { resolveDefaultSecretProviderAlias } from "../secrets/ref-contract.js";
 import {
   recordStartupCloneCompleted,
-  type CreatingClone,
   type RecoveryReceipt,
 } from "../update/postgres-clone-receipt.js";
 import {
   PostgresRecoveryDatabaseMismatchError,
+  type PostgresFamilyReply,
   type PostgresRetirementReply,
 } from "./database-backup-errors.js";
-import type { BackupTask, Capture, Restore } from "./database-backup.operations.js";
+import type {
+  BackupTask,
+  Capture,
+  PostgresCloneRetirement,
+  Restore,
+} from "./database-backup.operations.js";
 import type { PostgresExportEnvelope } from "./export-envelope.js";
 import type { GitBackupIdentity, GitBackupManifest } from "./git-backup-codec.js";
 export { captureDatabaseArtifact, assertDatabaseArtifact } from "./database-backup-core.worker.js";
@@ -323,17 +328,25 @@ export function prunePostgresSchemaCaptures(
   );
 }
 
-export function readPostgresBackupFamily(
+export async function readPostgresBackupFamily(
   sourcePath: string,
   config: OpenClawConfig,
   databaseIdentity?: string,
   signal?: AbortSignal,
 ) {
-  return runBackupTask<string>(
+  const result = await runBackupTask<PostgresFamilyReply>(
     { operation: "family", params: { sourcePath, config, databaseIdentity } },
     () => signal?.throwIfAborted(),
     signal,
   );
+  if (typeof result === "string") {
+    return result;
+  }
+  signal?.throwIfAborted();
+  if (result?.family === "database-mismatch") {
+    throw new PostgresRecoveryDatabaseMismatchError();
+  }
+  throw new Error("Invalid PostgreSQL backup family result");
 }
 
 export function fingerprintPostgresBackup(
@@ -391,13 +404,13 @@ export async function retirePostgresUpgrade(
   activeAnchors: string[],
   databaseIdentity?: string,
   signal?: AbortSignal,
-  creating?: CreatingClone,
+  clone?: PostgresCloneRetirement,
 ) {
   signal?.throwIfAborted();
   const result = await runBackupTask<PostgresRetirementReply>(
     {
       operation: "retire-upgrade",
-      params: { anchorPath, config, activeAnchors, databaseIdentity, creating },
+      params: { anchorPath, config, activeAnchors, databaseIdentity, creating: clone },
     },
     () => {},
     signal,

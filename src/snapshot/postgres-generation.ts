@@ -7,6 +7,7 @@ import {
   readPostgresCatalog,
   type PostgresCatalogFact,
 } from "../infra/database-engine/postgres-catalog.js";
+import { postgresCopyAclDigestSql } from "../infra/database-engine/postgres-copy-acl.js";
 import { quoteSqliteIdentifier as quote } from "../infra/sqlite-schema-sql.js";
 import { isPostgresUpdateRecoveryMetadata } from "../infra/update-postgres-recovery-metadata.js";
 
@@ -60,9 +61,11 @@ export async function inspectPostgresGeneration(
     version: string;
     store_id: string;
     owned: boolean;
+    acl: string;
   }>(
     `SELECT m.store, m.version::text AS version, m.store_id,
-     n.nspowner=(SELECT oid FROM pg_roles WHERE rolname=current_user) AS owned
+     n.nspowner=(SELECT oid FROM pg_roles WHERE rolname=current_user) AS owned,
+     ${postgresCopyAclDigestSql()} AS acl
      FROM ${quote(anchor.namespace)}.openclaw_schema_meta m
      CROSS JOIN pg_namespace n WHERE n.nspname=$1`,
     [anchor.namespace],
@@ -71,6 +74,7 @@ export async function inspectPostgresGeneration(
   if (
     metadata.rows.length !== 1 ||
     !row?.owned ||
+    !/^[a-f0-9]{64}$/u.test(row.acl) ||
     row.store_id !== anchor.storeId ||
     !Number.isSafeInteger(Number(row.version)) ||
     Number(row.version) < 0
@@ -91,6 +95,7 @@ export async function inspectPostgresGeneration(
     onStateCatalog?.(nativeCatalog);
   }
   const catalog = nativeCatalog.filter((fact) => fact.kind !== "functionDefinition");
+  catalog.push({ table: "", kind: "copyAcl", value: row.acl });
   const routines = await client.query<{ name: string; definition: string }>(
     `SELECT p.oid::regprocedure::text AS name, pg_get_functiondef(p.oid) AS definition
      FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace

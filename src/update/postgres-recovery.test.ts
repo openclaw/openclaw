@@ -23,6 +23,7 @@ import {
   PreparedPostgresRecoveryRetainedError,
   discardUpdatePostgresRecovery,
   preparePostgresRecovery,
+  prepareUpdatePostgresRecovery,
   reusePreparedPostgresRecovery,
   retainPreparedPostgresRecoveryImage,
   recordPreparedPostgresRecoveryPublication,
@@ -369,6 +370,7 @@ it.each(["changed source", "failed image scan", "failed copy"])(
       [f.sourcePath],
       "a".repeat(64),
       controller.signal,
+      { run_id: f.runId, anchor_sha256: expect.stringMatching(/^[a-f0-9]{64}$/u) },
     );
     const root = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
     expect(fs.readdirSync(root)).toEqual(["receipts.sqlite"]);
@@ -451,6 +453,7 @@ it("retires unused prepared images while protecting their live sources", async (
     [f.sourcePath],
     "a".repeat(64),
     undefined,
+    { run_id: f.runId, anchor_sha256: fingerprint(f.sourcePath) },
   );
   expect(fs.existsSync(path.join(path.dirname(f.releaseRoot), ".postgres-recovery"))).toBe(false);
   expect(fs.existsSync(f.sourcePath)).toBe(true);
@@ -834,6 +837,7 @@ it("excludes ordinary file preimages from prepared database retirement", async (
     [f.sourcePath, f.targetPath],
     "a".repeat(64),
     undefined,
+    { run_id: f.runId, anchor_sha256: expect.stringMatching(/^[a-f0-9]{64}$/u) },
   );
 });
 
@@ -1170,6 +1174,7 @@ it("records the creating database identity for a replaced fresh publication", as
     expect.any(Array),
     changedIdentity,
     undefined,
+    { run_id: f.runId, anchor_sha256: firstImageHash },
   );
   expect(fingerprint(f.targetPath)).toBe(fingerprint(f.sourcePath));
   expect(fs.existsSync(manifest)).toBe(true);
@@ -2601,6 +2606,43 @@ it.each(["mismatch", "lookalike", "io", "custody"] as const)(
   },
 );
 
+it.each(["mismatch", "lookalike", "custody"] as const)(
+  "final cutover: defers only a proven optional survivor endpoint mismatch: %s",
+  async (kind) => {
+    const f = fixture();
+    await f.prepare();
+    expect(await f.scope.run(f.reuse)).toBe(true);
+    const controller = new AbortController();
+    const lost = new Error("survivor custody lost");
+    const error =
+      kind === "lookalike"
+        ? Object.assign(new Error(new PostgresRecoveryDatabaseMismatchError().message), {
+            code: "EIO",
+          })
+        : new PostgresRecoveryDatabaseMismatchError();
+    vi.mocked(backup.readPostgresBackupFamily).mockImplementationOnce(async () => {
+      if (kind === "custody") {
+        controller.abort(lost);
+      }
+      throw error;
+    });
+    const file = path.join(path.dirname(f.releaseRoot), ".postgres-recovery", "receipts.sqlite");
+    const before = fingerprint(file);
+    const result = discardPreparedPostgresRecovery({
+      ...f,
+      activeAnchors: [f.targetPath],
+      signal: controller.signal,
+    });
+    if (kind === "mismatch") {
+      await expect(result).rejects.toBeInstanceOf(PreparedPostgresRecoveryRetainedError);
+    } else {
+      await expect(result).rejects.toBe(kind === "custody" ? lost : error);
+    }
+    expect(fingerprint(file)).toBe(before);
+    expect(backup.retirePostgresUpgrade).not.toHaveBeenCalled();
+  },
+);
+
 it.each([false, true])(
   "review-18 preserves typed retirement results across the worker boundary: cancelled=%s",
   async (cancelled) => {
@@ -2664,6 +2706,33 @@ it("review-19 retries receipt initialization after the run binding cannot be wri
   expect(backup.clonePostgresUpgrade).not.toHaveBeenCalled();
 });
 
+it.each(["pre-existing", "replaced", "not empty"] as const)(
+  "final cutover: failed receipt initialization preserves a %s recovery directory",
+  async (scenario) => {
+    const f = fixture();
+    const root = path.dirname(receiptFile(f.releaseRoot));
+    if (scenario === "pre-existing") {
+      fs.mkdirSync(root);
+    }
+    vi.spyOn(durability, "publishFileExclusive").mockImplementationOnce(async () => {
+      if (scenario === "replaced") {
+        fs.renameSync(root, root + ".old");
+        fs.mkdirSync(root);
+      }
+      if (scenario === "not empty") {
+        fs.writeFileSync(path.join(root, "retained"), "evidence");
+      }
+      throw Object.assign(new Error("Fixture receipt publication failed"), { code: "ENOSPC" });
+    });
+    await expect(openCloneReceipt({ ...f, kind: "prepared" })).rejects.toThrow(
+      "Fixture receipt publication failed",
+    );
+    expect(fs.lstatSync(root).isDirectory()).toBe(true);
+    expect(fs.readdirSync(root)).toEqual(scenario === "not empty" ? ["retained"] : []);
+    expect(backup.clonePostgresUpgrade).not.toHaveBeenCalled();
+  },
+);
+
 it("review-19 makes clone-intent commits durable through rollback-journal removal", async () => {
   const f = fixture();
   using db = await openCloneReceipt({ ...f, kind: "prepared" });
@@ -2726,6 +2795,54 @@ it("review-19 retains a verified mismatch during startup without swallowing othe
   expect(fs.existsSync(receiptFile(f.releaseRoot))).toBe(true);
   expect(fingerprint(f.targetPath)).toBe(fingerprint(f.sourcePath));
 });
+
+it.each(["malformed source", "unreadable include", "outside path", "lost custody"] as const)(
+  "final cutover: config fallback refuses %s before cloning",
+  async (which) => {
+    const f = fixture("state/openclaw.sqlite");
+    const configPath = path.join(f.root, "openclaw.json");
+    fs.writeFileSync(
+      configPath,
+      which === "unreadable include"
+        ? JSON.stringify({ $include: "./missing.json" })
+        : which === "malformed source"
+          ? "{"
+          : JSON.stringify({ agents: { defaults: { heartbeat: { every: "4h" } } } }),
+    );
+    let checks = 0;
+    const result = prepareUpdatePostgresRecovery({
+      releaseRoot: f.releaseRoot,
+      runId: f.runId,
+      sourcePaths: [
+        which === "outside path" ? path.join(path.dirname(f.root), "other.sqlite") : f.sourcePath,
+      ],
+      env: {
+        ...process.env,
+        HOME: f.root,
+        OPENCLAW_HOME: f.root,
+        OPENCLAW_CONFIG_PATH: configPath,
+        OPENCLAW_STATE_DIR: f.root,
+      },
+      signal: new AbortController().signal,
+      assertCurrent() {
+        if (++checks === 2 && which === "lost custody") {
+          throw new Error("Config check lost custody");
+        }
+      },
+    });
+    await expect(result).rejects.toThrow(
+      which === "outside path"
+        ? "outside the update restore boundary"
+        : which === "lost custody"
+          ? "Config check lost custody"
+          : which === "unreadable include"
+            ? /config could not be read/iu
+            : /valid source configuration/u,
+    );
+    expect(backup.clonePostgresUpgrade).not.toHaveBeenCalled();
+    expect(fs.existsSync(receiptFile(f.releaseRoot))).toBe(false);
+  },
+);
 
 it("review-19 declines online capture for successfully inspected physical SQLite", async () => {
   const f = fixture();

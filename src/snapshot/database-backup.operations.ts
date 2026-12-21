@@ -87,6 +87,7 @@ import {
 } from "./database-backup-core.worker.js";
 import {
   PostgresRecoveryDatabaseMismatchError,
+  type PostgresFamilyReply,
   type PostgresRetirementReply,
 } from "./database-backup-errors.js";
 import {
@@ -124,13 +125,19 @@ export async function verifyMatchedPostgresBackup(
   return envelope.manifest;
 }
 
-async function inspectHeldAnchor(handle: FileHandle) {
+async function inspectHeldAnchor(handle: FileHandle, expectedDigest?: string) {
   const workspace = { rootDir: resolvePreferredOpenClawTmpDir(), prefix: "openclaw-anchor-" };
   return await withTempWorkspace(workspace, async ({ dir }) => {
     const file = path.join(dir, "anchor.sqlite");
     {
       await using output = await fs.open(file, "wx", 0o600);
       await copyFileHandle(handle, output);
+    }
+    if (
+      expectedDigest !== undefined &&
+      (await captureDatabaseArtifact(file)).sha256 !== expectedDigest
+    ) {
+      throw new Error("PostgreSQL clone receipt does not match its private anchor");
     }
     const anchor = readBackupEngineImage(file, file);
     if (anchor.engine !== "postgres") {
@@ -691,16 +698,32 @@ export async function clonePostgresUpgradeInWorker(params: {
   });
 }
 
+export type PostgresCloneRetirement =
+  | Pick<CreatingClone, "run_id" | "anchor_sha256">
+  | CreatingClone;
+
+async function readRetiringCloneAnchor(file: string, digest: string) {
+  await using handle = await fs.open(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  const entry = await handle.stat();
+  if (!entry.isFile() || entry.nlink !== 1) {
+    throw new Error("PostgreSQL clone retirement requires an unaliased regular file");
+  }
+  return await inspectHeldAnchor(handle, digest);
+}
+
 export async function retirePostgresUpgradeInWorker(params: {
   anchorPath: string;
   config: OpenClawConfig;
   activeAnchors: string[];
   databaseIdentity?: string;
-  creating?: CreatingClone;
+  creating?: PostgresCloneRetirement;
   assertCurrent: () => void;
 }) {
   params.assertCurrent();
-  const anchor = requirePostgresUpgradeAnchor(params.anchorPath);
+  const clone = params.creating;
+  const anchor = clone
+    ? await readRetiringCloneAnchor(params.anchorPath, clone.anchor_sha256)
+    : requirePostgresUpgradeAnchor(params.anchorPath);
   for (const activePath of params.activeAnchors) {
     const active = readBackupEngine(activePath);
     if (active.engine === "postgres" && active.namespace === anchor.namespace) {
@@ -714,51 +737,58 @@ export async function retirePostgresUpgradeInWorker(params: {
     ) {
       throw new PostgresRecoveryDatabaseMismatchError();
     }
-    const intent = params.creating;
-    if (intent) {
+    let expectedMarker: string | undefined;
+    if (clone) {
       if (
         !params.databaseIdentity ||
-        intent.database_identity !== params.databaseIdentity ||
-        intent.store_id !== anchor.storeId ||
-        intent.namespace !== anchor.namespace ||
-        !/^restore_[a-f0-9]{32}$/u.test(anchor.namespace) ||
-        intent.anchor_sha256 !== (await captureDatabaseArtifact(params.anchorPath)).sha256
+        ("namespace" in clone &&
+          (clone.database_identity !== params.databaseIdentity ||
+            clone.store_id !== anchor.storeId ||
+            clone.namespace !== anchor.namespace)) ||
+        !/^restore_[a-f0-9]{32}$/u.test(anchor.namespace)
       ) {
-        throw new Error("Creating PostgreSQL clone does not match its private anchor");
+        throw new Error("PostgreSQL clone receipt does not match its private anchor");
       }
+      expectedMarker = cloneNamespaceComment(
+        clone.run_id,
+        anchor.storeId,
+        anchor.namespace,
+        params.databaseIdentity,
+      );
       await lockCloneWriter(client, anchor.namespace);
     }
-    const present = await client.query<{ marker: string | null }>(
-      "SELECT pg_catalog.obj_description(oid, 'pg_namespace') AS marker FROM pg_catalog.pg_namespace WHERE nspname = $1",
-      [anchor.namespace],
-    );
-    if (!present.rows.length) {
+    const readMarker = async () =>
+      (
+        await client.query<{ marker: string | null }>(
+          "SELECT pg_catalog.obj_description(oid, 'pg_namespace') AS marker FROM pg_catalog.pg_namespace WHERE nspname = $1",
+          [anchor.namespace],
+        )
+      ).rows[0];
+    const assertMarker = (observed: { marker: string | null } | undefined) => {
+      if (expectedMarker !== undefined && observed?.marker !== expectedMarker) {
+        throw new Error(
+          "PostgreSQL namespace does not belong to this clone intent; preserve it for inspection",
+        );
+      }
+    };
+    const present = await readMarker();
+    if (!present) {
       if (params.databaseIdentity) {
         throw new Error("Prepared PostgreSQL namespace is absent without confirmed retirement");
       }
       params.assertCurrent();
       return;
     }
-    if (
-      intent &&
-      present.rows[0]?.marker !==
-        cloneNamespaceComment(
-          intent.run_id,
-          intent.store_id,
-          intent.namespace,
-          intent.database_identity,
-        )
-    ) {
-      throw new Error(
-        "PostgreSQL namespace does not belong to this clone intent; preserve it for inspection",
-      );
-    }
-    await assertDatabasePortNamespaceOwner(client, anchor.namespace);
-    await readPostgresStoreMetadata(client, anchor);
+    assertMarker(present);
     params.assertCurrent();
     await client.query("BEGIN");
     try {
       await client.query("SET LOCAL synchronous_commit = on");
+      await assertDatabasePortNamespaceOwner(client, anchor.namespace);
+      await readPostgresStoreMetadata(client, anchor);
+      if (expectedMarker !== undefined) {
+        assertMarker(await readMarker());
+      }
       params.assertCurrent();
       await client.query(`DROP SCHEMA ${quote(anchor.namespace)} CASCADE`);
       params.assertCurrent();
@@ -978,6 +1008,7 @@ export type BackupTask =
       };
     };
 export type BackupReply =
+  | PostgresFamilyReply
   | PostgresRetirementReply
   | boolean
   | {
@@ -989,6 +1020,5 @@ export type BackupReply =
     }
   | { namespace: string }
   | PostgresExportEnvelope
-  | string
   | string[]
   | Awaited<ReturnType<typeof preparePostgresRestoreInWorker>>;

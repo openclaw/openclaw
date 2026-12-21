@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import { z } from "zod";
 import { sha256FileSync } from "../infra/crypto-digest.js";
 import {
@@ -9,6 +10,7 @@ import {
   publishFileExclusive,
   requireDirectorySync,
 } from "../infra/directory-durability.js";
+import { hasErrnoCode } from "../infra/errno.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { createPrivateSqliteTempDirectorySync } from "../infra/sqlite-private-directory.js";
 
@@ -177,36 +179,67 @@ export function openExistingCloneReceipt({
 
 export async function openCloneReceipt({ releaseRoot, runId }: RecoveryReceipt) {
   const root = directory(releaseRoot);
-  const directoryReceipt = await ensureDurableDirectory({ directoryPath: root, mode: 0o700 });
-  requireDirectorySync(directoryReceipt.parentSync, "PostgreSQL recovery parent");
-  if (!fs.lstatSync(root).isDirectory()) {
-    throw new Error("Invalid PostgreSQL recovery directory");
-  }
-  const file = receiptFile(releaseRoot);
-  if (!fs.lstatSync(file, { throwIfNoEntry: false })) {
-    const temporary = createPrivateSqliteTempDirectorySync(
-      path.dirname(root),
-      ".postgres-receipt-",
-    );
-    try {
-      const source = path.join(temporary, "receipts.sqlite");
-      {
-        using initialized = openNodeSqliteDatabase(source);
-        initializeReceipt(initialized, runId);
-        assertReceiptRun(initialized, runId);
-      }
-      const published = await publishFileExclusive({
-        sourcePath: source,
-        targetPath: file,
-        expectedSourceIdentity: fs.lstatSync(source, { bigint: true }),
-        strategy: "rename-noreplace",
-      });
-      requireDirectorySync(published.directorySync, "PostgreSQL recovery receipt directory");
-    } finally {
-      fs.rmSync(temporary, { recursive: true, force: true });
+  let created: fs.BigIntStats | undefined;
+  try {
+    const directoryReceipt = await ensureDurableDirectory({
+      directoryPath: root,
+      mode: 0o700,
+      create: async (dir) => {
+        if ((await fs.promises.mkdir(dir, { mode: 0o700, recursive: true })) === dir) {
+          created = fs.lstatSync(dir, { bigint: true });
+        }
+      },
+    });
+    requireDirectorySync(directoryReceipt.parentSync, "PostgreSQL recovery parent");
+    if (!fs.lstatSync(root).isDirectory()) {
+      throw new Error("Invalid PostgreSQL recovery directory");
     }
+    const file = receiptFile(releaseRoot);
+    if (!fs.lstatSync(file, { throwIfNoEntry: false })) {
+      const temporary = createPrivateSqliteTempDirectorySync(
+        path.dirname(root),
+        ".postgres-receipt-",
+      );
+      try {
+        const source = path.join(temporary, "receipts.sqlite");
+        {
+          using initialized = openNodeSqliteDatabase(source);
+          initializeReceipt(initialized, runId);
+          assertReceiptRun(initialized, runId);
+        }
+        const published = await publishFileExclusive({
+          sourcePath: source,
+          targetPath: file,
+          expectedSourceIdentity: fs.lstatSync(source, { bigint: true }),
+          strategy: "rename-noreplace",
+        });
+        requireDirectorySync(published.directorySync, "PostgreSQL recovery receipt directory");
+      } finally {
+        fs.rmSync(temporary, { recursive: true, force: true });
+      }
+    }
+    return openExistingCloneReceipt({ releaseRoot, runId });
+  } catch (error) {
+    const current = created && fs.lstatSync(root, { bigint: true, throwIfNoEntry: false });
+    if (created && current?.isDirectory() && sameFileIdentity(created, current)) {
+      try {
+        fs.rmdirSync(root);
+      } catch (cleanupError) {
+        if (
+          !hasErrnoCode(cleanupError, "ENOENT") &&
+          !hasErrnoCode(cleanupError, "ENOTEMPTY") &&
+          !hasErrnoCode(cleanupError, "EEXIST")
+        ) {
+          throw new AggregateError(
+            [error, cleanupError],
+            "Failed to initialize and clean up the recovery receipt",
+            { cause: cleanupError },
+          );
+        }
+      }
+    }
+    throw error;
   }
-  return openExistingCloneReceipt({ releaseRoot, runId });
 }
 
 export function recordCreatingClone(
