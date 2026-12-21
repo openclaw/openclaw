@@ -125,10 +125,7 @@ export async function publishServiceFile(params: {
   await hooks?.fileWritten(params.filePath, params.contents);
 }
 
-export async function removeReconcileBackups(
-  primary: string,
-  related: readonly string[],
-): Promise<void> {
+export async function removeReconcileBackups(primary: string): Promise<void> {
   const base = path.basename(primary);
   const ids = new Set<string>();
   for (const name of await fs
@@ -143,11 +140,16 @@ export async function removeReconcileBackups(
     }
   }
   for (const id of ids) {
-    for (const file of [primary, ...related]) {
-      for (const suffix of [".bak", ".receipt.bak"]) {
-        await fs.unlink(`${file}.reconcile-${id}${suffix}`).catch(ignoreMissingPath);
-      }
+    const receiptFile = `${primary}.reconcile-${id}.receipt.bak`;
+    const receipt = await fs
+      .readFile(receiptFile, "utf8")
+      .then((text) => GatewayServiceDefinitionBackupReceiptSchema.parse(JSON.parse(text)))
+      .catch(() => undefined);
+    const files = [...(receipt?.files.map((file) => file.sourcePath) ?? []), `${primary}.task.xml`];
+    for (const file of [...files.filter((file) => file !== primary), primary]) {
+      await fs.unlink(`${file}.reconcile-${id}.bak`).catch(ignoreMissingPath);
     }
+    await fs.unlink(receiptFile).catch(ignoreMissingPath);
   }
 }
 

@@ -1874,6 +1874,18 @@ describe("systemd service install and uninstall", () => {
     for (const file of [unitPath, ...kept, ...backups]) {
       await writeUnit(file, "definition");
     }
+    await fs.writeFile(
+      `${unitPath}.reconcile-${id}.receipt.bak`,
+      JSON.stringify({
+        id,
+        files: [unitPath, envFilePath].map((sourcePath) => ({
+          sourcePath,
+          before: null,
+          after: null,
+        })),
+        guards: [],
+      }),
+    );
     execFileMock.mockImplementation(async (_command, args) =>
       nativeExit(args.includes("--property=FragmentPath") ? `${unitPath}\n` : ""),
     );

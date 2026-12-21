@@ -464,6 +464,18 @@ describe("installScheduledTask", () => {
     for (const backup of backups) {
       await fs.writeFile(backup, "backup", "utf8");
     }
+    await fs.writeFile(
+      backups[1]!,
+      JSON.stringify({
+        id,
+        files: [scriptPath, launcherPath].map((sourcePath) => ({
+          sourcePath,
+          before: null,
+          after: null,
+        })),
+        guards: [],
+      }),
+    );
 
     await uninstallScheduledTask({
       env,
