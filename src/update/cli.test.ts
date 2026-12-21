@@ -2,12 +2,14 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
+import * as clack from "@clack/prompts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
 import * as terminal from "../cli/terminal-interactivity.js";
 import type * as UpdateCliShared from "../cli/update-cli/shared.js";
 import * as prompts from "../commands/configure.shared.js";
 import type * as ConfigMutate from "../config/mutate.js";
+import * as systemdLauncher from "../daemon/systemd-launcher-drop-in.js";
 import { GatewayCredentialsRequiredError } from "../gateway/call-device-auth.js";
 import type { CallGatewayOptions } from "../gateway/call-options.js";
 import * as openclawRoot from "../infra/openclaw-root.js";
@@ -1010,6 +1012,74 @@ it("refuses --no-restart from another checkout before preparation or creating a 
   await expect(fs.stat(path.join(resolvePrefix(), "releases", ".trial"))).rejects.toThrow();
   expect(prepared).toEqual([]);
 });
+
+it.runIf(process.platform === "linux").each([
+  { confirmed: false, yes: false, downgrade: false },
+  { confirmed: true, yes: false, downgrade: false },
+  { confirmed: true, yes: false, downgrade: true },
+  { confirmed: true, yes: true, downgrade: false },
+])(
+  "honors service move and downgrade consent ($confirmed/$yes/$downgrade)",
+  async ({ confirmed, yes, downgrade }) => {
+    const installed = path.join(home.home, "installation-a");
+    await fs.mkdir(installed);
+    await fs.writeFile(path.join(installed, "package.json"), JSON.stringify({ version: VERSION }));
+    if (downgrade) {
+      packageTarget.version = "2026.11.1";
+      confirmDowngrade.mockResolvedValueOnce("cancelled");
+    }
+    const launcherDropIn = {
+      node: "/usr/bin/node",
+      port: 18789,
+      identity: {
+        scope: "user" as const,
+        unitName: "openclaw-gateway.service",
+        unitPath: "/home/user/.config/systemd/user/openclaw-gateway.service",
+        bus: { address: "unix:path=/run/user/1000/bus" },
+        busId: "bus",
+        managerOwner: ":1.1",
+        managerUid: 1000,
+        serviceUser: "user",
+      },
+      fingerprint: "fingerprint",
+    };
+    vi.spyOn(installationIdentity, "checkUpdateInstallationSlot").mockRejectedValueOnce(
+      new installationIdentity.UpdateInstallationMismatchError(installed, "install mismatch"),
+    );
+    vi.spyOn(systemdLauncher, "inspectSystemdLauncherDropIn").mockResolvedValue(launcherDropIn);
+    vi.spyOn(terminal, "isTerminalInteractive").mockReturnValue(true);
+    const confirm = vi.spyOn(clack, "confirm").mockResolvedValue(confirmed);
+    const run = runReleaseUpdateCli({ json: false, yes, restart: true, runningRoot: root });
+    if (yes) {
+      await expect(run).rejects.toThrow("install mismatch");
+      expect(confirm).not.toHaveBeenCalled();
+    } else {
+      await run;
+      expect(confirm).toHaveBeenCalledTimes(1);
+    }
+    if (downgrade) {
+      expect(confirmDowngrade).toHaveBeenCalledWith(
+        expect.objectContaining({ currentVersion: VERSION, targetVersion: packageTarget.version }),
+      );
+    } else {
+      expect(confirmDowngrade).not.toHaveBeenCalled();
+    }
+    if (confirmed && !yes && !downgrade) {
+      expect(prepared).toEqual([
+        expect.objectContaining({
+          runningRoot: installed,
+          tag: `file:${root}`,
+          launcherDropIn,
+          launcherMoveVersion: packageTarget.version,
+        }),
+      ]);
+    } else {
+      expect(prepared).toEqual([]);
+      expect(createRun).not.toHaveBeenCalled();
+    }
+    expect(sent).toEqual([]);
+  },
+);
 
 it("lets an accessible Gateway take over an opaque first-conversion owner", async () => {
   vi.spyOn(installationIdentity, "checkUpdateInstallationSlot").mockRejectedValueOnce(

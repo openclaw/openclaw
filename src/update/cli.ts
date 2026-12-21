@@ -1,5 +1,6 @@
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import type { UpdateRunParams } from "../../packages/gateway-protocol/src/index.js";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
 import { formatCliCommand } from "../cli/command-format.js";
@@ -13,7 +14,9 @@ import {
   type UpdateCommandOptions,
 } from "../cli/update-cli/shared.js";
 import { findSystemServicePackageUnit } from "../cli/update-cli/update-command-admit-service-account.js";
+import { isNamedProfile } from "../config/paths.js";
 import { readGatewayServiceState, resolveGatewayService } from "../daemon/service.js";
+import type { SystemdLauncherDropIn } from "../daemon/systemd-launcher-drop-in.js";
 import type { CallGatewayOptions } from "../gateway/call-options.js";
 import {
   callGateway,
@@ -29,7 +32,7 @@ import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { resolveEffectiveUpdateChannel, type UpdateChannel } from "../infra/update-channels.js";
 import type { DevUpdateTarget } from "../infra/update-dev-target.js";
-import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
+import { readBuiltGatewayBuildId, readServingBuildVersion } from "../infra/update-git-runtime.js";
 import { resolveStartupInstallStatus } from "../infra/update-install-status.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
@@ -37,6 +40,7 @@ import { finishUpdateRunRecord, type UpdateRunRecord } from "../infra/update-run
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
+import { createNullWriter } from "../shared/null-writer.js";
 import { releaseOpenClawStateDatabaseCustody } from "../state/openclaw-state-db-cache.js";
 import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import { VERSION } from "../version.js";
@@ -48,10 +52,17 @@ import {
   resolveInstalledPackageFrontend,
   resolveUpdateInstallationIdentity,
   UnverifiedForegroundUpdateOwnerError,
+  UpdateInstallationMismatchError,
 } from "./installation-identity.js";
 import { TRIAL_BUDGET_MS } from "./launcher.js";
 import { PREPARE_DEADLINE_MS, prepareUpdate, writeUpdateChannel } from "./run.js";
-import { readTrial, readUpdateLock, resolvePrefix } from "./store.js";
+import {
+  acquireUpdateLock,
+  readTrial,
+  readUpdateLock,
+  removeTrial,
+  resolvePrefix,
+} from "./store.js";
 import { localGitCommit, resolveTarget, resolveTargetKind } from "./target.js";
 
 const POLL_MS = 2_000;
@@ -124,6 +135,9 @@ export type ReleaseUpdateOptions = {
   timeoutMs?: number;
   acceptCapabilities?: boolean;
   yes?: boolean;
+  launcherDropIn?: SystemdLauncherDropIn;
+  launcherMoveVersion?: string;
+  servingVersion?: string;
 };
 
 function installedPackageRetry(root: string): string {
@@ -292,7 +306,8 @@ export async function tryRunSystemServicePackageUpdate(
   return true;
 }
 
-export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<void> {
+export async function runReleaseUpdateCli(options: ReleaseUpdateOptions): Promise<void> {
+  let opts = options;
   const startedAt = Date.now();
   if (!opts.firstDevSwitch && (await delegateInstalledPackageUpdate(opts))) {
     return;
@@ -306,11 +321,54 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     resolveTargetKind("git", opts.channel) === "package" &&
     (await detectUpdateInstall(opts.runningRoot)).kind === "git";
   const pin = opts.gitTag ?? localGitCommit(opts);
-  const prepareLocally = Boolean(pin || opts.tag || opts.firstDevSwitch || switchingToPackage);
+  let movingFrom: string | undefined;
+  let prepareLocally = Boolean(pin || opts.tag || opts.firstDevSwitch || switchingToPackage);
   try {
     await checkUpdateInstallationSlot(opts.runningRoot);
   } catch (error) {
     if (
+      error instanceof UpdateInstallationMismatchError &&
+      process.platform === "linux" &&
+      !isNamedProfile() &&
+      opts.restart &&
+      !opts.json &&
+      !opts.yes &&
+      !prepareLocally &&
+      !opts.channel &&
+      !opts.sha &&
+      isTerminalInteractive()
+    ) {
+      const { inspectSystemdLauncherDropIn } =
+        await import("../daemon/systemd-launcher-drop-in.js");
+      const { checkGatewayReleasePin } = await import("./preflight.js");
+      if (await checkGatewayReleasePin(resolvePrefix(), process.env)) {
+        throw error;
+      }
+      const launcherDropIn = await inspectSystemdLauncherDropIn(error.installedRoot, process.env);
+      const servingVersion = launcherDropIn && (await readServingBuildVersion(error.installedRoot));
+      if (!launcherDropIn || !servingVersion) {
+        throw error;
+      }
+      const { confirm, isCancel } = await import("@clack/prompts");
+      const approved = await confirm({
+        message: `The Gateway uses ${error.installedRoot}. Move it to this OpenClaw installation (${opts.runningRoot})? Other service settings stay unchanged.`,
+        initialValue: false,
+      });
+      if (isCancel(approved) || !approved) {
+        defaultRuntime.log("Kept the current Gateway installation. No changes made.");
+        return;
+      }
+      requireUpdateBudget(deadline);
+      movingFrom = opts.runningRoot;
+      opts = {
+        ...opts,
+        tag: `file:${movingFrom}`,
+        runningRoot: error.installedRoot,
+        servingVersion,
+        launcherDropIn,
+      };
+      prepareLocally = true;
+    } else if (
       !(error instanceof UnverifiedForegroundUpdateOwnerError) ||
       !opts.restart ||
       prepareLocally
@@ -322,8 +380,9 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   const installStatus = () =>
     (discovery ??= resolveStartupInstallStatus(false, new AbortController().signal));
   if (!opts.yes && !opts.firstDevSwitch && !opts.gitTag) {
+    const currentVersion = opts.servingVersion ?? VERSION;
     const { status } = await installStatus();
-    if (status.installKind === "package" || switchingToPackage) {
+    if (status.installKind === "package" || switchingToPackage || movingFrom) {
       const selected = await resolveTarget({
         kind: "package",
         channel: resolveEffectiveUpdateChannel({
@@ -334,10 +393,17 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
         tag: opts.tag,
         timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
       });
-      if ((compareSemverStrings(VERSION, selected.version) ?? 0) > 0) {
+      const comparison = compareSemverStrings(currentVersion, selected.version);
+      if (opts.launcherDropIn) {
+        if (comparison == null) {
+          throw new Error("Cannot verify the version for this Gateway move. No changes made.");
+        }
+        opts = { ...opts, launcherMoveVersion: selected.version };
+      }
+      if ((comparison ?? 0) > 0) {
         const decision = await requestUpdateDowngradeConfirmation({
           json: opts.json,
-          currentVersion: VERSION,
+          currentVersion,
           targetVersion: selected.version,
           tag: opts.tag ?? selected.version,
         });
@@ -416,14 +482,66 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     if (prepareLocally && opts.restart && record && isPendingActivation(record)) {
       channelWritten ||= Boolean(pin && channelChanged);
       expiredBeforeRestart = remainingUpdateBudget(deadline) === 0;
-      const connection = await requestLocalGatewayRestart(deadline, restartConnection).catch(
-        (error: unknown) => {
-          if (error === deadline.expired) {
-            return null;
+      const runId = record.runId;
+      const restart = async () => {
+        if (!opts.launcherDropIn) {
+          return await requestLocalGatewayRestart(deadline, restartConnection);
+        }
+        requireUpdateBudget(deadline);
+        const selected = opts.launcherDropIn;
+        const connection = await prepareLocalGatewayRestartConnection();
+        const { restartSystemdService } = await import("../daemon/systemd-lifecycle.js");
+        await releaseOpenClawStateDatabaseCustody();
+        const changed = new Error("The Gateway launcher changed after confirmation.");
+        try {
+          await restartSystemdService({
+            env: process.env,
+            stdout: createNullWriter(),
+            systemdIdentity: selected.identity,
+            assertCurrent: () => {
+              requireUpdateBudget(deadline);
+            },
+            prepareEffect: async () => {
+              const { inspectSystemdLauncherDropIn } =
+                await import("../daemon/systemd-launcher-drop-in.js");
+              const current = await inspectSystemdLauncherDropIn(opts.runningRoot, process.env);
+              if (!isDeepStrictEqual(current, selected)) {
+                throw changed;
+              }
+            },
+          });
+        } catch (error) {
+          if (error !== changed) {
+            throw error;
+          }
+          const prefix = resolvePrefix();
+          const lock = await acquireUpdateLock({ runId, deadlineMs: 10_000 }, prefix);
+          if (!lock.acquired) {
+            throw error;
+          }
+          try {
+            const trial = await readTrial(prefix);
+            if (trial?.runId === runId && trial.phase === "pending") {
+              await removeTrial(prefix);
+              const { finishUpdateRunAsync } = await import("../infra/update-run-write.async.js");
+              await finishUpdateRunAsync(runId, {
+                status: "failed",
+                reason: "service-launcher-changed",
+              });
+            }
+          } finally {
+            await lock.release();
           }
           throw error;
-        },
-      );
+        }
+        return connection ? { ...connection, localPortOverride: selected.port } : null;
+      };
+      const connection = await restart().catch((error: unknown) => {
+        if (error === deadline.expired) {
+          return null;
+        }
+        throw error;
+      });
       if (connection) {
         followedActivation = true;
         const releaseAdmission = opts.json ? record.origin.releaseAdmission : undefined;
@@ -452,6 +570,14 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   } catch (error) {
     recordCliGatewayRunFailure(error, request?.runId);
     throw error;
+  }
+  if (movingFrom && record?.status === "succeeded") {
+    await markForwarding(movingFrom, path.join(resolvePrefix(), "openclaw-launcher.mjs")).catch(
+      (error: unknown) =>
+        defaultRuntime.error(
+          `The Gateway updated, but this CLI could not follow it: ${formatErrorMessage(error)}`,
+        ),
+    );
   }
   if (opts.json) {
     defaultRuntime.writeJson(record ?? { status: "unknown", runId: request?.runId });
@@ -760,11 +886,13 @@ async function updateWithoutGateway(
       runningRoot: opts.runningRoot,
       restart: opts.restart,
       firstDevSwitch: opts.firstDevSwitch,
-      runningVersion: VERSION,
+      runningVersion: opts.servingVersion ?? VERSION,
       channel,
       requestedChannel: opts.channel,
       sha: opts.sha,
       tag: opts.tag,
+      launcherDropIn: opts.launcherDropIn,
+      launcherMoveVersion: opts.launcherMoveVersion,
       gitPin: pin
         ? { ref: pin, yes: opts.yes, json: opts.json, previousChannel: opts.storedChannel }
         : undefined,

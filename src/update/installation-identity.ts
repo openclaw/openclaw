@@ -101,6 +101,16 @@ export async function resolveUpdateInstallationIdentity(
   return { packageRoot: managed ? path.join(prefix, "openclaw") : canonicalRoot };
 }
 
+export class UpdateInstallationMismatchError extends Error {
+  constructor(
+    readonly installedRoot: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = "UpdateInstallationMismatchError";
+  }
+}
+
 export async function updateInstallationMismatch(
   checkout: CheckoutIdentity,
   installedRoot: string,
@@ -331,7 +341,7 @@ async function inspectInstallationOwner(root: string, env: NodeJS.ProcessEnv, fo
   for (const installedRoot of installedRoots) {
     const mismatch = await updateInstallationMismatch(checkout, installedRoot, env);
     if (mismatch) {
-      throw new Error(mismatch);
+      throw new UpdateInstallationMismatchError(installedRoot, mismatch);
     }
   }
   return { root: servingRoot, owner };

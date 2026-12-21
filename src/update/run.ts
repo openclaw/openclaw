@@ -12,6 +12,7 @@ import {
   UpdatePreMutationError,
 } from "../cli/update-cli/shared.js";
 import { mutateConfigFileWithRetry } from "../config/mutate.js";
+import type { SystemdLauncherDropIn } from "../daemon/systemd-launcher-drop-in.js";
 import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
 import { gitCommandArgv } from "../infra/git-exec.js";
 import { npmBesideNode, resolveNpmCommand } from "../infra/npm-command.js";
@@ -108,6 +109,8 @@ export async function prepareUpdate(params: {
   runningVersion: string;
   channel: UpdateChannel;
   tag?: string;
+  launcherDropIn?: SystemdLauncherDropIn;
+  launcherMoveVersion?: string;
   gitPin?: { ref: string; yes?: boolean; json: boolean; previousChannel?: UpdateChannel };
   requestedChannel?: UpdateChannel;
   sha?: string;
@@ -125,8 +128,9 @@ export async function prepareUpdate(params: {
   const remainingMs = () => Math.max(1, deadline - Date.now());
   const probeOptions = () => ({ timeoutMs: Math.min(10_000, remainingMs()) });
   const { channel, sha } = params;
-  const { env = process.env, node = process.execPath, tag, requestedChannel } = params;
+  const { env = process.env, tag, requestedChannel } = params;
   const prefix = resolvePrefix(env);
+  const node = params.launcherDropIn?.node ?? params.node ?? process.execPath;
   const recordStep = (step: UpdateRunStep) =>
     recordUpdateRunStepAsync(params.runId, step, { env }).then((r) => r && params.onProgress?.(r));
   const recordPhase = (phase: UpdateRunPhase, patch: UpdateRunPhasePatch = {}) =>
@@ -298,7 +302,9 @@ export async function prepareUpdate(params: {
         ? ({ kind: "package" } as const)
         : await detectUpdateInstall(runningRoot);
       const packageInstall = install.kind === "package";
-      const targetKind = resolveTargetKind(install.kind, requestedChannel);
+      const targetKind = params.launcherDropIn
+        ? "package"
+        : resolveTargetKind(install.kind, requestedChannel);
       const residentPackage = packageInstall && (await hasReleaseUpdateOwner(env));
       if (packageInstall && !residentPackage && (await isNodeOnlyUpdateInstallation(env))) {
         return await fail(
@@ -336,7 +342,10 @@ export async function prepareUpdate(params: {
         }
       }
       const fileTag = tag?.startsWith("file:") ? path.resolve(tag.slice(5)) : undefined;
-      const frontend = fileTag && (await resolveInstalledPackageFrontend(fileTag));
+      const frontendRoot =
+        fileTag && !params.launcherDropIn
+          ? (await resolveInstalledPackageFrontend(fileTag))?.root
+          : undefined;
       if (pin && requestedChannel && requestedChannel !== pin.previousChannel) {
         if (Date.now() >= deadline) {
           return await timedOut();
@@ -393,6 +402,12 @@ export async function prepareUpdate(params: {
           await recordStep({ step: "prepare:local-replay", status: "completed", detail });
         },
       });
+      if (params.launcherDropIn && target.version !== params.launcherMoveVersion) {
+        return await fail(
+          "launcher-move-version-changed",
+          "The selected package version changed after confirmation. Rerun the update.",
+        );
+      }
       await recordPhase("staging", {
         target: {
           kind: target.kind,
@@ -401,6 +416,7 @@ export async function prepareUpdate(params: {
         },
       });
       if (
+        !params.launcherDropIn &&
         target.kind === "package" &&
         packageInstall &&
         isPackageTargetAlreadyCurrent({
@@ -516,6 +532,7 @@ export async function prepareUpdate(params: {
         });
       }
       if (
+        !params.launcherDropIn &&
         target.kind === "package" &&
         packageInstall &&
         buildId &&
@@ -584,12 +601,23 @@ export async function prepareUpdate(params: {
           );
         }
       }
+      if (params.launcherDropIn) {
+        const { inspectSystemdLauncherDropIn } =
+          await import("../daemon/systemd-launcher-drop-in.js");
+        const currentLauncher = await inspectSystemdLauncherDropIn(runningRoot, env);
+        if (!isDeepStrictEqual(currentLauncher, params.launcherDropIn)) {
+          return await fail(
+            "service-launcher-changed",
+            "The Gateway launcher changed after confirmation. No service files were changed. Rerun the update.",
+          );
+        }
+      }
       const warnings: string[] = [];
       const { launcher, previous } = await attachLauncher({
         prefix,
         runningRoot,
         selected: serving.selection?.capture.target,
-        convertService: globalPackage,
+        convertService: globalPackage && !params.launcherDropIn,
         preferPatchedNode: params.restart ?? true,
         env,
         warn: (message) => warnings.push(message),
@@ -616,9 +644,9 @@ export async function prepareUpdate(params: {
           await maintainPlugins(releaseRoot);
         }
       }
-      if (frontend) {
+      if (frontendRoot) {
         try {
-          await markForwarding(frontend.root, launcher, env);
+          await markForwarding(frontendRoot, launcher, env);
         } catch (error) {
           await recordStep({
             step: "forwarding",
@@ -650,7 +678,10 @@ export async function prepareUpdate(params: {
           prefix,
         );
       } catch (error) {
-        if (!firstSwitch || (await readTrial(prefix))?.target !== trialTarget) {
+        if (
+          (!firstSwitch && !params.launcherDropIn) ||
+          (await readTrial(prefix))?.target !== trialTarget
+        ) {
           throw error;
         }
       }
