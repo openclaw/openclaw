@@ -136,13 +136,23 @@ export function ensureSqliteWalCheckpointer(): void {
   if (!slot || checkpointer) {
     return;
   }
-  const url = resolveRuntimeProcessEntrypointUrl("sqliteWalCheckpointer");
   const generation = ++nextGeneration;
-  const worker = createCpuTrackedWorker(url, {
-    env: resolveNodeCompileCacheEnv(),
-    execArgv: resolveRuntimeWorkerThreadExecArgv(url),
-    workerData: { slot: slot.buffer, generation },
-  });
+  let worker: ReturnType<typeof createCpuTrackedWorker>;
+  try {
+    const url = resolveRuntimeProcessEntrypointUrl("sqliteWalCheckpointer");
+    worker = createCpuTrackedWorker(url, {
+      env: resolveNodeCompileCacheEnv(),
+      execArgv: resolveRuntimeWorkerThreadExecArgv(url),
+      workerData: { slot: slot.buffer, generation },
+    });
+  } catch (error) {
+    // Writers keep working without a checkpointer; never fail the caller's open.
+    log.warn("SQLite WAL checkpointer could not start; retrying in a minute", {
+      error: formatErrorMessage(error),
+    });
+    setTimeout(ensureSqliteWalCheckpointer, STARTUP_RETRY_MS).unref();
+    return;
+  }
   worker.unref();
   checkpointer = { worker, generation };
   worker.on("error", (error) => {

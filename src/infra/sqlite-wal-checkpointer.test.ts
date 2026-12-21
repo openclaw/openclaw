@@ -1,11 +1,19 @@
 import fs from "node:fs";
+import { setEnvironmentData } from "node:worker_threads";
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { describe, expect, it, vi } from "vitest";
 import {
   serveSqliteWalCheckpointerInProcess,
   sqliteMaintenanceFixture,
   sqliteSchedulerClock,
 } from "./sqlite-maintenance-fixture.test-support.js";
+import { ensureSqliteWalCheckpointer } from "./sqlite-wal-checkpointer-server.js";
+import {
+  connectSqliteWalCheckpointer,
+  SQLITE_WAL_CHECKPOINTER_SLOT,
+} from "./sqlite-wal-checkpointer.js";
 import { registerDeferredSqliteWalWriteAdmission } from "./sqlite-wal-write-admission.js";
+import * as workerCpu from "./worker-cpu.js";
 
 const resources = sqliteMaintenanceFixture();
 
@@ -70,6 +78,40 @@ describe("SQLite WAL checkpointer thread", () => {
     await clock.advanceBy(10_000);
 
     expect(maintenance.health).toBeUndefined();
+  });
+
+  it("retires a client that never submitted work without waiting on the checkpointer", async () => {
+    const databasePath = resources.file();
+    resources.open(databasePath, {}, true);
+    const slot = new Int32Array(new SharedArrayBuffer(4));
+    Atomics.store(slot, 0, 1); // A live generation that never replies.
+    setEnvironmentData(SQLITE_WAL_CHECKPOINTER_SLOT, slot.buffer);
+    try {
+      const client = expectDefined(connectSqliteWalCheckpointer(databasePath), "client");
+      const release = client.release();
+      const hung = new Promise((resolve) => {
+        setTimeout(resolve, 1_000, "hung");
+      });
+      await expect(Promise.race([release, hung])).resolves.toBeUndefined();
+    } finally {
+      setEnvironmentData(SQLITE_WAL_CHECKPOINTER_SLOT, undefined);
+    }
+  });
+
+  it("keeps a checkpointer launch failure out of the caller", () => {
+    vi.useFakeTimers();
+    const launch = vi.spyOn(workerCpu, "createCpuTrackedWorker").mockImplementation(() => {
+      throw new Error("no threads available");
+    });
+    try {
+      expect(() => ensureSqliteWalCheckpointer()).not.toThrow();
+      expect(launch).toHaveBeenCalledOnce();
+    } finally {
+      launch.mockRestore();
+      vi.clearAllTimers();
+      vi.useRealTimers();
+      setEnvironmentData(SQLITE_WAL_CHECKPOINTER_SLOT, undefined);
+    }
   });
 
   it("never checkpoints on the writer's thread when no checkpointer serves", async () => {

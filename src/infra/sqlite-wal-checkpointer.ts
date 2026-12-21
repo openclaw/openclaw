@@ -104,12 +104,14 @@ export function connectSqliteWalCheckpointer(
   // Read when the writer connects, right after it opened the file, so a later
   // replacement at this path fails the server's identity check.
   const identity = readDatabasePathIdentitySync(databasePath);
+  let submitted = false;
   let released: Promise<void> | undefined;
   return {
     checkpoint: (request) => {
       if (released) {
         return Promise.resolve(undefined);
       }
+      submitted = true;
       return send(slot, {
         type: "checkpoint",
         path: databasePath,
@@ -118,7 +120,10 @@ export function connectSqliteWalCheckpointer(
         request,
       });
     },
+    // Only a client that submitted work has a server connection (and a request) to join.
     release: () =>
-      (released ??= send(slot, { type: "release", path: databasePath }).then(() => {})),
+      (released ??= submitted
+        ? send(slot, { type: "release", path: databasePath }).then(() => {})
+        : Promise.resolve()),
   };
 }
