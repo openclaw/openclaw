@@ -192,6 +192,36 @@ it.each(["restart", "timeout", "cancellation"] as const)(
   },
 );
 
+it("keeps completed prompt usage when the runner settles during timeout cleanup", async () => {
+  const f = await fixture(false);
+  const cleaning = createDeferred();
+  const release = createDeferred();
+  f.state.deps.cleanupTimedOutAgentRun = async () => {
+    cleaning.resolve();
+    await release.promise;
+  };
+  const timer = onTimer(f.state);
+  try {
+    await f.started.promise;
+    await vi.advanceTimersByTimeAsync(1_000);
+    await cleaning.promise;
+    const usage = { input_tokens: 180, output_tokens: 36, total_tokens: 216 };
+    f.execution.resolve({ status: "error", error: "timeout", usage });
+    await f.runner.mock.results[0]?.value;
+    await vi.advanceTimersByTimeAsync(0);
+    release.resolve();
+    await timer;
+    await waitForCronJobRun(f.state, f.job.id);
+    expect(readCronRunRecordsForTests(f.job.id)).toMatchObject([
+      { status: "timed_out", detail: { usage } },
+    ]);
+  } finally {
+    release.resolve();
+    await f.cleanup();
+    await timer;
+  }
+});
+
 it("keeps completed prompt usage when a stopped runner settles", async () => {
   const f = await fixture(false);
   const timer = onTimer(f.state);

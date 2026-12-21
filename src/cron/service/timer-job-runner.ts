@@ -532,8 +532,8 @@ async function executeJobCoreWithTimeoutUnfinalized(
         ...result,
         ...(cancelled && {
           sessionId: settledRestartSessionId(result, progress.completedCoreResult),
-          usage: result.usage ?? progress.completedCoreResult?.usage,
         }),
+        usage: result.usage ?? progress.completedCoreResult?.usage,
         remainingTimeoutMs: watchdog?.remainingTimeoutMs(),
         ...(pending && { executionSettlement }),
         ...(effectReported && { effectReported: effectReported.promise }),
