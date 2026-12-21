@@ -23,6 +23,7 @@ import { resolveProviderInstallCatalogEntries } from "../plugins/provider-instal
 import { normalizeAgentId } from "../routing/session-key.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { defaultRuntime } from "../runtime.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { resolveUserPath } from "../utils.js";
 import { t } from "../wizard/i18n/index.js";
 import { withSetupMigrationTargetLock } from "../wizard/setup.migration-snapshot.js";
@@ -601,11 +602,23 @@ export async function setupWizardCommand(
     }
   }
 
+  let foregroundGateway: Promise<void> | undefined;
   const runSetup = normalizedOpts.nonInteractive
     ? (await import("./onboard-non-interactive.js")).runNonInteractiveSetup
     : wantsClassicInteractiveSetup(normalizedOpts)
       ? (await import("./onboard-interactive.js")).runInteractiveSetup
-      : (await import("./onboard-guided.js")).runGuidedOnboarding;
+      : async (setupOpts: OnboardOptions, setupRuntime: RuntimeEnv) => {
+          const { runGuidedOnboarding } = await import("./onboard-guided.js");
+          const ready = createDeferredCore();
+          const guided = runGuidedOnboarding(setupOpts, setupRuntime, {
+            onForegroundGatewayReady: () => {
+              foregroundGateway = guided;
+              ready.resolve();
+              return setupFinished;
+            },
+          });
+          await Promise.race([guided, ready.promise]);
+        };
 
   const runSetupAfterOptionalReset = async () => {
     if (normalizedOpts.reset) {
@@ -702,5 +715,13 @@ export async function setupWizardCommand(
 
     await runSetup(normalizedOpts, runtime);
   };
-  await withSetupMigrationTargetLock(resolveStateDir(), runSetupAfterOptionalReset);
+  const setupFinished: Promise<void> = withSetupMigrationTargetLock(
+    resolveStateDir(),
+    runSetupAfterOptionalReset,
+  );
+  try {
+    await setupFinished;
+  } finally {
+    await foregroundGateway;
+  }
 }

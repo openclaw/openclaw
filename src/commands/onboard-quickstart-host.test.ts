@@ -322,3 +322,60 @@ it.each([
     );
   }
 });
+
+it("awaits setup lock release before browser handoff", async () => {
+  const h = createHostHarness();
+  const releasing = createDeferred();
+  const released = createDeferred();
+  const onReady = vi.fn(() => {
+    releasing.resolve();
+    return released.promise;
+  });
+  const host = runQuickstartForegroundGateway({ runtime: h.runtime, onReady });
+  onTestFinished(async () => {
+    released.resolve();
+    h.gateway.resolve();
+    await host;
+  });
+  await h.probing.promise;
+  expect(onReady).not.toHaveBeenCalled();
+  h.readiness.resolve({ ok: true });
+  await Promise.race([releasing.promise, h.summary.promise]);
+  expect(onReady).toHaveBeenCalledOnce();
+  expect(mocks.runBrowserHandoff).not.toHaveBeenCalled();
+  released.resolve();
+  await h.summary.promise;
+  expect(mocks.runBrowserHandoff).toHaveBeenCalledOnce();
+});
+
+it("does not signal readiness when the Gateway exits during startup", async () => {
+  const h = createHostHarness();
+  const onReady = vi.fn(async () => {});
+  const host = runQuickstartForegroundGateway({ runtime: h.runtime, onReady });
+  await h.probing.promise;
+  h.gateway.resolve();
+  await host;
+  expect(onReady).not.toHaveBeenCalled();
+  expect(h.close).toHaveBeenCalledOnce();
+});
+
+it("admits setup when a pending foreground Gateway becomes reachable", async () => {
+  const h = createHostHarness();
+  const late = createDeferred<{ ok: boolean }>();
+  mocks.waitForGateway.mockImplementation(() => late.promise);
+  mocks.waitForGateway.mockImplementationOnce(() => h.readiness.promise);
+  const ready = createDeferred();
+  const onReady = vi.fn(async () => ready.resolve());
+  const host = runQuickstartForegroundGateway({ runtime: h.runtime, onReady });
+  onTestFinished(async () => {
+    h.gateway.resolve();
+    await host;
+  });
+  h.readiness.resolve({ ok: false });
+  await h.summary.promise;
+  expect(onReady).not.toHaveBeenCalled();
+  expect(mocks.waitForGateway).toHaveBeenCalledTimes(2);
+  late.resolve({ ok: true });
+  await ready.promise;
+  expect(mocks.runBrowserHandoff).not.toHaveBeenCalled();
+});

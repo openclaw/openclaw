@@ -67,6 +67,7 @@ export type GuidedOnboardingHandoff =
   | { workspace: string; next: "chat"; agentName?: string };
 
 export type GuidedOnboardingHandoffDeps = {
+  onForegroundGatewayReady?: () => Promise<void>;
   runSystemAgentChat?: (
     workspace: string,
     runtime: RuntimeEnv,
@@ -88,6 +89,7 @@ export async function runGuidedOnboardingHandoff(
     const { runQuickstartForegroundGateway } = await import("./onboard-quickstart-host.js");
     await runQuickstartForegroundGateway({
       runtime,
+      ...(deps.onForegroundGatewayReady ? { onReady: deps.onForegroundGatewayReady } : {}),
       ...(handoff.agentId ? { agentId: handoff.agentId } : {}),
       ...(opts.suppressGatewayTokenOutput ? { suppressTokenOutput: true } : {}),
     });
