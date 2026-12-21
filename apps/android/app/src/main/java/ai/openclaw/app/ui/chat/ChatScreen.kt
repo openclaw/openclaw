@@ -42,6 +42,7 @@ import ai.openclaw.app.chat.MessageSpeechPhase
 import ai.openclaw.app.chat.MessageSpeechState
 import ai.openclaw.app.chat.OUTBOX_RENAME_CHANGED_ERROR
 import ai.openclaw.app.chat.OUTBOX_RENAME_UNVERIFIED_ERROR
+import ai.openclaw.app.chat.SelectedTalkTarget
 import ai.openclaw.app.chat.SessionBranch
 import ai.openclaw.app.chat.VoiceNoteRecorderState
 import ai.openclaw.app.chat.chatOutboxQueueFailureText
@@ -68,6 +69,7 @@ import ai.openclaw.app.operatorScopesAllowRead
 import ai.openclaw.app.operatorScopesAllowWrite
 import ai.openclaw.app.providerDisplayName
 import ai.openclaw.app.providerQualifiedRef
+import ai.openclaw.app.requiresSetup
 import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 import ai.openclaw.app.selectedChatModelSendBlockingReason
 import ai.openclaw.app.ui.AppModalBottomSheet
@@ -370,6 +372,11 @@ internal fun ChatScreen(
   tabletopPanes: TabletopPaneBounds? = null,
   features: List<DisplayFeature> = emptyList(),
 ) {
+  var liveCameraTarget by remember { mutableStateOf<SelectedTalkTarget?>(null) }
+  var talkStarting by remember { mutableStateOf(false) }
+  liveCameraTarget?.let { target ->
+    key(target) { LiveCameraDialog(viewModel, target, onDismiss = { liveCameraTarget = null }) }
+  }
   val messages by viewModel.chatMessages.collectAsState()
   val sideAnswers by viewModel.chatSideAnswers.collectAsState()
   val messageReactions by viewModel.chatMessageReactions.collectAsState()
@@ -496,6 +503,9 @@ internal fun ChatScreen(
   val effectiveGatewayDefaultAgentId =
     resolveGatewayDefaultAgentId(activeGatewayStableId, gatewayDefaultAgentId, gatewayComposerDefaultAgentOwner)
   val sessionAgentId = resolveAgentIdFromMainSessionKey(sessionKey) ?: sessionOwnerAgentId ?: effectiveGatewayDefaultAgentId ?: "main"
+  LaunchedEffect(activeGatewayStableId, sessionKey, selectionGeneration, sessionAgentId, gatewayConnectionDisplay.isConnected) {
+    if (liveCameraTarget != null && (!gatewayConnectionDisplay.isConnected || liveCameraTarget != viewModel.selectedTalkTarget())) liveCameraTarget = null
+  }
   val composerOwner =
     resolveChatComposerOwner(
       gatewayStableId = activeGatewayStableId,
@@ -1301,7 +1311,26 @@ internal fun ChatScreen(
         }
       },
       talkActive = talkActive,
-      onToggleTalk = onToggleTalk,
+      talkStarting = talkStarting,
+      onToggleTalk = {
+        if (talkActive || viewModel.talkSetupReadiness.value.launch.requiresSetup) {
+          onToggleTalk()
+        } else if (!talkStarting) {
+          val target = viewModel.selectedTalkTarget()
+          talkStarting = true
+          scope.launch {
+            try {
+              if (viewModel.shouldStartWebRtcTalk(target)) liveCameraTarget = target else onToggleTalk()
+            } catch (failure: CancellationException) {
+              throw failure
+            } catch (_: Exception) {
+              viewModel.showTalkSetupMessage(nativeText("Could not load Talk configuration. Check the selected Gateway and try again."))
+            } finally {
+              talkStarting = false
+            }
+          }
+        }
+      },
       onFixConnection = onOpenGatewaySettings,
       onOpenProvidersModels = ::openProviderSignIn,
       onCopyDiagnostics = {
@@ -3456,6 +3485,7 @@ private fun ChatComposer(
   onToggleDictation: () -> Unit,
   talkActive: Boolean,
   onToggleTalk: () -> Unit,
+  talkStarting: Boolean,
   onFixConnection: () -> Unit,
   onOpenProvidersModels: () -> Unit,
   onCopyDiagnostics: () -> Unit,
@@ -3700,7 +3730,7 @@ private fun ChatComposer(
               when (primaryAction) {
                 ChatComposerPrimaryAction.Send -> SendButton(enabled = inputEnabled && sendEnabled, onClick = onSend)
                 ChatComposerPrimaryAction.Stop -> StopButton(onClick = onAbort)
-                ChatComposerPrimaryAction.Talk -> LiveTalkButton(active = false, enabled = inputEnabled && !dictationState.isActive, onClick = { if (ownerReady) onToggleTalk() })
+                ChatComposerPrimaryAction.Talk -> LiveTalkButton(active = false, starting = talkStarting, enabled = inputEnabled && !dictationState.isActive && !talkStarting, onClick = { if (ownerReady) onToggleTalk() })
                 ChatComposerPrimaryAction.None -> Unit
               }
             }
@@ -4765,6 +4795,7 @@ private fun ChatComposerModelPicker(
 private fun LiveTalkButton(
   active: Boolean,
   enabled: Boolean = true,
+  starting: Boolean = false,
   onClick: () -> Unit,
 ) {
   val buttonDescription = if (active) nativeString("End Talk") else nativeString("Start Talk")
@@ -4775,7 +4806,7 @@ private fun LiveTalkButton(
     contentColor = if (active) ClawTheme.colors.accent else ClawTheme.colors.primaryText,
     background = if (active) Color.Transparent else ClawTheme.colors.primary,
   ) {
-    LiveTalkWaveform(active = active, modifier = Modifier.size(20.dp))
+    if (starting) CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp) else LiveTalkWaveform(active = active, modifier = Modifier.size(20.dp))
   }
 }
 
