@@ -180,7 +180,7 @@ classification and transcript filename parsing) and `node-crypto-runtime`
     | `plugin-sdk/access-groups` | Access-group allowlist parsing and redacted group diagnostics helpers |
     | `plugin-sdk/bundled-channel-config-schema` | Bundled OpenClaw channel config schemas for maintained bundled plugins only |
     | `plugin-sdk/chat-channel-ids` | `BUNDLED_CHAT_CHANNEL_IDS`, `BUNDLED_CHAT_CHANNEL_ENVELOPE_PREFIXES`, `ChatChannelId` |
-    | `plugin-sdk/outbound-media` | Shared outbound media loading and hosted-media state helpers |
+    | `plugin-sdk/outbound-media` | Shared outbound media loading, hosted-media state helpers, and `readMediaDurationMs` for audio/video playback length |
     | `plugin-sdk/poll-runtime` | Narrow poll normalization helpers |
     | `plugin-sdk/thread-bindings-runtime` | Thread-binding lifecycle and adapter helpers |
     | `plugin-sdk/channel-config-writes` | Channel config-write authorization helpers |

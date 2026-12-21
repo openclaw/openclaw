@@ -245,6 +245,11 @@
       "class": "core-runtime",
       "risk": ["pattern-matching"]
     },
+    "music-metadata": {
+      "owner": "core:media",
+      "class": "core-runtime",
+      "risk": ["media-parser", "untrusted-files"]
+    },
     "node-edge-tts": {
       "owner": "plugin:microsoft",
       "class": "plugin-runtime",
