@@ -271,6 +271,34 @@ describe("resolveSessionAuthProfileOverride", () => {
       expect(readSession(session)).toBeUndefined();
     }));
 
+  it.each([
+    { modelId: "model-y", expected: PRIMARY },
+    { modelId: "model-x", expected: SECONDARY },
+  ])("pins a new session for its turn's model $modelId past a model-only cooldown", (pick) =>
+    withAuthState(async (state) => {
+      const agentDir = await prepareCooldownAuthState(state, {
+        profileIds: [PRIMARY, SECONDARY],
+        usageStats: {
+          [PRIMARY]: {
+            cooldownUntil: Date.now() + 60_000,
+            cooldownReason: "rate_limit",
+            cooldownModel: "model-x",
+          },
+        },
+      });
+      const session = await persistSession(state, { sessionId: "s1", updatedAt: 1 });
+
+      const resolved = await resolveSession({
+        agentDir,
+        ...session,
+        modelId: pick.modelId,
+        isNewSession: true,
+      });
+
+      expect(resolved).toBe(pick.expected);
+    }),
+  );
+
   it("clears an automatic override when a model-scoped cooldown also has a profile-wide disable", () =>
     withAuthState(async (state) => {
       const agentDir = await prepareCooldownAuthState(state, {
