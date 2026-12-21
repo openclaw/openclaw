@@ -31,6 +31,7 @@ import { isRecord } from "./scripts/lib/record-shared.mjs";
 import { resolveRepoRoot } from "./scripts/lib/repo-root.mjs";
 import { exactIdFilter } from "./scripts/lib/rolldown-id-filter.mts";
 import { createRuntimeDependencyOwnershipBuildPlugin } from "./scripts/lib/runtime-dependency-ownership-build-plugin.mts";
+import { createRuntimeFacadePlugin } from "./scripts/lib/runtime-facades.mts";
 import { createRootRuntimeProcessBuildEntries } from "./scripts/lib/runtime-process-build-entries.mts";
 import {
   getSharedRuntimeProcessMinify,
@@ -1043,6 +1044,7 @@ const configs: UserConfig[] = [
       outputOptions: { chunkFileNames: sharedRuntimeChunkFileNames },
       plugins: [
         createStateSchemaInlinePlugin(),
+        createRuntimeFacadePlugin(),
         createGatewayRunChunkMetadataPlugin(),
         createRuntimeDependencyOwnershipBuildPlugin(),
       ],
