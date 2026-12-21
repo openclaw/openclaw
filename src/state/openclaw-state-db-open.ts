@@ -348,6 +348,7 @@ function* openNativeStateDatabase(
                 busyTimeoutMs,
                 databaseLabel: "openclaw-state",
                 databasePath: params.pathname,
+                offThreadCheckpoint: true,
                 onCheckpointError: (error) =>
                   stateDbLog.warn("Shared-state WAL maintenance failed", {
                     error: formatErrorMessage(error),

@@ -26,6 +26,8 @@ export type SqliteWalPeriodicResult = {
 type MaintenanceAdmission = {
   admit?: (operation: () => void) => Promise<void>;
   execute?: (request: SqliteWalPeriodicRequest) => Promise<SqliteWalPeriodicResult | undefined>;
+  /** Runs checkpoint-only requests off this thread; undefined means run locally. */
+  checkpoint?: (request: SqliteWalPeriodicRequest) => Promise<SqliteWalPeriodicResult | undefined>;
   flush?: (assertCurrent: () => void) => void;
   cancel?: () => void | Promise<void>;
   stopCheckpointTick?: () => void;
@@ -56,6 +58,13 @@ export function registerSqliteWalWorkerMaintenance(
   const stopCheckpointTick = admissions.get(database)?.stopCheckpointTick;
   admissions.set(database, { execute, cancel });
   stopCheckpointTick?.();
+}
+
+export function registerSqliteWalCheckpointDelegate(
+  database: DatabaseSync,
+  checkpoint: NonNullable<MaintenanceAdmission["checkpoint"]>,
+): void {
+  admissions.set(database, { ...admissions.get(database), checkpoint });
 }
 
 export function isSqliteWalWorkerMaintained(database: DatabaseSync): boolean {
@@ -96,7 +105,14 @@ export function createSqliteWalMaintenanceScheduler(
             }
           };
           const admission = admissions.get(database);
-          if (admission?.execute) {
+          if (admission?.checkpoint && request.maxPages === 0) {
+            result = await admission.checkpoint(request);
+          }
+          if (result) {
+            if (result.checkpoint) {
+              observe(result.checkpoint);
+            }
+          } else if (admission?.execute) {
             result = await admission.execute(request);
             if (result?.checkpoint) {
               observe(result.checkpoint);
@@ -151,8 +167,10 @@ export function registerDeferredSqliteWalWriteAdmission(
       assertTransactionUsable(database);
     }
   };
+  const { stopCheckpointTick, checkpoint } = admissions.get(database) ?? {};
   admissions.set(database, {
-    stopCheckpointTick: admissions.get(database)?.stopCheckpointTick,
+    stopCheckpointTick,
+    checkpoint,
     admit: (operation) =>
       new Promise<void>((resolve, reject) => {
         pending = { operation, resolve, reject };

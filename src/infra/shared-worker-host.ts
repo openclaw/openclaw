@@ -31,6 +31,7 @@ import type {
   SharedWorkerHostRequest,
 } from "./shared-worker-host.types.js";
 import { trackSqliteDatabaseAdmissionWorker } from "./sqlite-database-admission.js";
+import { publishSqliteWalCheckpointerSlot } from "./sqlite-wal-checkpointer-server.js";
 import type { WorkerRetirementReason } from "./worker-cpu.js";
 import { receiveWorkerMemoryPort, setTrackedWorkerHostedEndpoints } from "./worker-cpu.js";
 import { registerHostedMemoryPredicates } from "./worker-memory-budget.js";
@@ -156,6 +157,7 @@ class SharedWorkerHost {
   constructor() {
     const { port1, port2 } = new MessageChannel();
     this.control = port1;
+    publishSqliteWalCheckpointerSlot();
     const url = resolveRuntimeProcessEntrypointUrl("sharedWorkerHost");
     captureRetainedNativeWorkerSource({ runtimeGeneration: undefined }).retainSharedHost(
       stopSharedWorkerHostEndpoints,

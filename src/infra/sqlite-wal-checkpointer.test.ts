@@ -1,0 +1,62 @@
+import fs from "node:fs";
+import { setEnvironmentData } from "node:worker_threads";
+import { describe, expect, it, vi } from "vitest";
+import {
+  sqliteMaintenanceFixture,
+  sqliteSchedulerClock,
+} from "./sqlite-maintenance-fixture.test-support.js";
+import { serveSqliteWalCheckpointer } from "./sqlite-wal-checkpointer-server.js";
+import { SQLITE_WAL_CHECKPOINTER_SLOT } from "./sqlite-wal-checkpointer.js";
+import { registerDeferredSqliteWalWriteAdmission } from "./sqlite-wal-write-admission.js";
+
+const resources = sqliteMaintenanceFixture();
+
+function writerWithCheckpointer() {
+  const slot = new SharedArrayBuffer(4);
+  setEnvironmentData(SQLITE_WAL_CHECKPOINTER_SLOT, slot);
+  const stopServing = serveSqliteWalCheckpointer(new Int32Array(slot), 1);
+  resources.retain(() => {
+    stopServing();
+    setEnvironmentData(SQLITE_WAL_CHECKPOINTER_SLOT, undefined);
+  });
+  const databasePath = resources.file();
+  const writer = resources.open(databasePath, {}, true);
+  const maintenance = resources.maintain(writer, { databasePath, offThreadCheckpoint: true });
+  writer.exec("CREATE TABLE events(value TEXT)");
+  const flush = registerDeferredSqliteWalWriteAdmission(writer);
+  const writerCheckpoints = resources.count(writer, "checkpoint", /wal_checkpoint/iu);
+  return { databasePath, writer, maintenance, flush, writerCheckpoints };
+}
+
+describe("SQLite WAL checkpointer thread", () => {
+  it("runs a writer's pending tick off the writer, never inside its operation flush", async () => {
+    const clock = sqliteSchedulerClock();
+    const { writer, maintenance, flush, writerCheckpoints } = writerWithCheckpointer();
+    writer.exec("INSERT INTO events VALUES ('patch')");
+
+    const tick = clock.advanceBy(10_000);
+    flush(() => {});
+    await tick;
+    await vi.waitFor(() => expect(maintenance.health?.state).toBe("complete"));
+    flush(() => {});
+
+    expect(maintenance.health?.logFrames).toBeGreaterThan(0);
+    expect(maintenance.health?.checkpointedFrames).toBe(maintenance.health?.logFrames);
+    expect(writerCheckpoints.counts.checkpoint).toBe(0);
+  });
+
+  it("releases the checkpointer's connection before the writer's final checkpoint", async () => {
+    const clock = sqliteSchedulerClock();
+    const { databasePath, writer, maintenance } = writerWithCheckpointer();
+    writer.exec("INSERT INTO events VALUES ('patch')");
+    await clock.advanceBy(10_000);
+    await vi.waitFor(() => expect(maintenance.health?.state).toBe("complete"));
+
+    await maintenance.stop();
+    maintenance.close({ checkpointMode: "TRUNCATE" });
+    writer.close();
+
+    // SQLite removes the WAL only when its last connection closes.
+    expect(fs.existsSync(`${databasePath}-wal`)).toBe(false);
+  });
+});

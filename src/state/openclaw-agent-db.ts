@@ -434,6 +434,7 @@ function* openOpenClawAgentDatabaseSteps(
           databaseLabel: `openclaw-agent:${agentId}`,
           databasePath: pathname,
           foreignKeys: true,
+          offThreadCheckpoint: true,
           synchronous: "NORMAL",
         });
         openedWalMaintenance = walMaintenance;

@@ -161,6 +161,7 @@ export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
       "agents/harness/context-engine-turn-outbox.worker",
     ),
     sqliteStore: runtimeProcessEntrypoint("infra/sqlite-store.worker"),
+    sqliteWalCheckpointer: runtimeProcessEntrypoint("infra/sqlite-wal-checkpointer.worker"),
     sqliteWriterAdmission: runtimeProcessEntrypoint("infra/sqlite-writer-admission.worker"),
     agentSchemaInspection: runtimeProcessEntrypoint(
       "state/openclaw-agent-schema-inspection.worker",

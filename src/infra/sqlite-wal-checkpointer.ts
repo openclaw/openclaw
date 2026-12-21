@@ -1,0 +1,125 @@
+import { BroadcastChannel, getEnvironmentData, threadId } from "node:worker_threads";
+import type {
+  SqliteWalPeriodicRequest,
+  SqliteWalPeriodicResult,
+} from "./sqlite-wal-write-admission.js";
+import { readDatabasePathIdentitySync } from "./sqlite-worker-identity.js";
+
+// One checkpointer thread per process runs checkpoint-only WAL work for every
+// writer connection, so a stalled checkpoint never holds a writer thread.
+// Its connections ride the writer's custody: opened on the first request and
+// closed when the writer releases the path, before the writer's own close.
+export const SQLITE_WAL_CHECKPOINTER_CHANNEL = "openclaw.sqliteWalCheckpointer";
+export const SQLITE_WAL_CHECKPOINTER_SLOT = "openclaw.sqliteWalCheckpointerSlot";
+
+export type SqliteWalCheckpointerMessage =
+  | {
+      type: "checkpoint";
+      id: number;
+      from: number;
+      path: string;
+      key: string;
+      birthtime?: string;
+      request: SqliteWalPeriodicRequest;
+    }
+  | { type: "release"; id: number; from: number; path: string }
+  | { type: "reply"; id: number; to: number; result?: SqliteWalPeriodicResult }
+  | { type: "lost" };
+
+/** Slot word 0 holds the live checkpointer's generation, or 0 when none serves. */
+export function readSqliteWalCheckpointerSlot(): Int32Array | undefined {
+  const slot = getEnvironmentData(SQLITE_WAL_CHECKPOINTER_SLOT);
+  return slot instanceof SharedArrayBuffer ? new Int32Array(slot) : undefined;
+}
+
+type Settle = (result: SqliteWalPeriodicResult | undefined) => void;
+let client:
+  | {
+      channel: BroadcastChannel;
+      post: (message: SqliteWalCheckpointerMessage) => void;
+      pending: Map<number, Settle>;
+      nextId: number;
+    }
+  | undefined;
+
+function send(
+  slot: Int32Array,
+  message:
+    | Omit<Extract<SqliteWalCheckpointerMessage, { type: "checkpoint" }>, "id" | "from">
+    | Omit<Extract<SqliteWalCheckpointerMessage, { type: "release" }>, "id" | "from">,
+): Promise<SqliteWalPeriodicResult | undefined> {
+  const generation = Atomics.load(slot, 0);
+  if (generation === 0) {
+    return Promise.resolve(undefined);
+  }
+  if (!client) {
+    const channel = new BroadcastChannel(SQLITE_WAL_CHECKPOINTER_CHANNEL);
+    const pending = new Map<number, Settle>();
+    channel.addEventListener("message", (event) => {
+      const data = (event as MessageEvent<SqliteWalCheckpointerMessage>).data;
+      if (data.type === "reply" && data.to === threadId) {
+        pending.get(data.id)?.(data.result);
+      } else if (data.type === "lost") {
+        for (const settle of pending.values()) {
+          settle(undefined);
+        }
+      }
+    });
+    channel.unref();
+    client = { channel, post: channel.postMessage.bind(channel), pending, nextId: 0 };
+  }
+  const { channel, post, pending } = client;
+  const id = ++client.nextId;
+  return new Promise((resolve) => {
+    pending.set(id, (result) => {
+      pending.delete(id);
+      if (pending.size === 0) {
+        channel.unref();
+      }
+      resolve(result);
+    });
+    channel.ref();
+    post({ ...message, id, from: threadId });
+    // A checkpointer that exited (or was replaced) before reading the request
+    // never replies; the generation change tells the writer to run locally.
+    if (Atomics.load(slot, 0) !== generation) {
+      pending.get(id)?.(undefined);
+    }
+  });
+}
+
+export type SqliteWalCheckpointerClient = {
+  /** Resolves undefined when no checkpointer ran the request; run it locally. */
+  checkpoint: (request: SqliteWalPeriodicRequest) => Promise<SqliteWalPeriodicResult | undefined>;
+  release: () => Promise<void>;
+};
+
+export function connectSqliteWalCheckpointer(
+  databasePath: string,
+): SqliteWalCheckpointerClient | undefined {
+  const slot = readSqliteWalCheckpointerSlot();
+  if (!slot) {
+    return undefined;
+  }
+  let identity: { key: string; birthtime?: string } | undefined;
+  let released: Promise<void> | undefined;
+  return {
+    checkpoint: (request) => {
+      if (released) {
+        return Promise.resolve(undefined);
+      }
+      identity ??= readDatabasePathIdentitySync(databasePath);
+      return send(slot, {
+        type: "checkpoint",
+        path: databasePath,
+        key: identity.key,
+        birthtime: identity.birthtime,
+        request,
+      });
+    },
+    release: () =>
+      (released ??= identity
+        ? send(slot, { type: "release", path: databasePath }).then(() => {})
+        : Promise.resolve()),
+  };
+}

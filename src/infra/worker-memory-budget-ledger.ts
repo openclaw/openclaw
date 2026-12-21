@@ -18,6 +18,7 @@ const estimateMiB: Record<string, number> = {
   "session-transcript.worker.js": 38,
   "shared-worker-host.worker.js": 90,
   "sqlite-store.worker.js": 61,
+  "sqlite-wal-checkpointer.worker.js": 24,
   "storage-worker.js": 28,
   "worker-native-lifecycle.worker.js": 10,
 };
@@ -79,6 +80,7 @@ function directFloors(hosted: HostedSlotPredicate): Record<string, number> {
     "worker-native-lifecycle.worker.js": 1,
     "gateway-state-owner-heartbeat.worker.js": 1,
     "openclaw-state-lease-heartbeat.worker.js": 1,
+    "sqlite-wal-checkpointer.worker.js": 1,
     "sqlite-store.worker.js":
       resolveSqliteBrokerWorkerCount() +
       1 -

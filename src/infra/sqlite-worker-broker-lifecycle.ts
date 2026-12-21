@@ -25,6 +25,7 @@ import {
   createSqliteLifecycleAggregateError,
   throwSqliteLifecycleErrors,
 } from "./sqlite-lifecycle-errors.js";
+import { ensureSqliteWalCheckpointer } from "./sqlite-wal-checkpointer-server.js";
 import { SQLITE_WORKER_ADMISSION_TIMEOUT_MS } from "./sqlite-worker-broker-admission.js";
 import { receiveSqliteWorkerReply } from "./sqlite-worker-broker-reply.js";
 import type {
@@ -208,6 +209,7 @@ export function createSqliteWorkerLifecycle({
   ): Slot {
     options.signal?.throwIfAborted();
     ensureSqliteLibrarySelected();
+    ensureSqliteWalCheckpointer();
     options.assertCurrent?.();
     options.signal?.throwIfAborted();
     const { carrierUrl } = options;
