@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { retainEntryForPublication } from "@openclaw/fs-safe/advanced";
 import { FsSafeError, isNoReplaceUnsupported } from "@openclaw/fs-safe/errors";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   resolveTrajectoryPath,
   resolveTrajectoryPointerPath,
@@ -11,6 +12,7 @@ import type { SessionStoreTarget } from "../config/sessions/targets.js";
 import { resolveRealpathOrAbsolute as canonicalFilePath } from "../infra/boundary-path.js";
 import { DeferredPluginMigrationConflictError } from "../infra/deferred-plugin-migrations.js";
 import { requireDirectorySync, syncDirectorySync } from "../infra/directory-durability.js";
+import { hasErrnoCode } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
   readMigrationArtifactIdentity,
@@ -240,13 +242,21 @@ export function tryArchiveImportedSessionDirectory(params: {
       assertBeforeMutation: assertCurrent,
     });
   } catch (error) {
+    const admission = error instanceof FsSafeError ? error.details?.result : undefined;
     if (
       error instanceof FsSafeError &&
-      (error.code === "unsupported-platform" || error.code === "helper-unavailable") &&
-      typeof error.details?.result === "object" &&
-      error.details.result !== null &&
-      "resources" in error.details.result &&
-      error.details.result.resources === "closed"
+      (error.code === "unsupported-platform" ||
+        error.code === "helper-unavailable" ||
+        (error.code === "helper-failed" && hasErrnoCode(error.cause, "ENOTSUP"))) &&
+      isRecord(admission) &&
+      admission.transition === "not-published" &&
+      admission.verification === "not-performed" &&
+      admission.resources === "closed" &&
+      Array.isArray(admission.issues) &&
+      admission.issues.length === 1 &&
+      isRecord(admission.issues[0]) &&
+      admission.issues[0].phase === "admission" &&
+      admission.issues[0].cause === error.cause
     ) {
       return false;
     }

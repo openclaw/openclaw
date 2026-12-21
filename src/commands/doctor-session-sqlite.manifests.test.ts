@@ -65,16 +65,20 @@ function archiveFile(sessionsDir: string, name: string) {
 }
 
 it.runIf(process.platform === "linux")(
-  "archives separate verified stores with one move each and restores from v3 plans",
+  "archives separate verified stores with directory moves where supported and restores from v3 plans",
   async (context) => {
     const transcriptLines = [
       ...RECOVERY_TRANSCRIPT_LINES,
       '{"type":"message","id":"two","parentId":"one","message":{"role":"assistant","content":[{"type":"text","text":"second message"}]}}',
     ];
     const store = createLegacyStore({ transcriptLines });
+    const filesystem = fs.statfsSync(store.sessionDir).type;
+    const directoryMovesSupported = [0xef53, 0x58465342, 0x9123683e, 0x01021994].includes(
+      filesystem,
+    );
     context.skip(
-      ![0xef53, 0x58465342, 0x9123683e, 0x01021994].includes(fs.statfsSync(store.sessionDir).type),
-      "the native no-replace primitive requires a supported local filesystem",
+      !directoryMovesSupported && filesystem !== 0x794c7630,
+      "the test requires a native no-replace filesystem or overlayfs for the fallback",
     );
     const agents = ["main", "alpha", "occupied", "unselected"];
     const originals = agents.map((agentId) => {
@@ -119,7 +123,7 @@ it.runIf(process.platform === "linux")(
     const legacyPublications = filePublications.mock.calls.filter(([{ sourcePath }]) =>
       originals.some(({ dir }) => dir === path.dirname(sourcePath)),
     );
-    expect(legacyPublications).toHaveLength(8);
+    expect(legacyPublications).toHaveLength(directoryMovesSupported ? 8 : 16);
     expect(imported.totals).toMatchObject({
       issues: 0,
       importedEntries: 4,
@@ -133,7 +137,8 @@ it.runIf(process.platform === "linux")(
     expect(manifest.manifestVersion).toBe(3);
     for (const { agentId, dir, inode, archive, storePath, entries, sessionKey } of originals) {
       const target = expectDefined(manifest.targets.find((item) => item.agentId === agentId));
-      const bulk = agentId === "main" || agentId === "alpha";
+      const eligible = agentId === "main" || agentId === "alpha";
+      const bulk = directoryMovesSupported && eligible;
       expect(fs.existsSync(dir)).toBe(!bulk);
       if (bulk) {
         expect(fs.statSync(archive).ino).toBe(inode);
@@ -157,7 +162,7 @@ it.runIf(process.platform === "linux")(
       expect(loadTranscriptReadSnapshotSync(scope, { readOnly: true }).events).toEqual(
         transcriptLines.map((line) => JSON.parse(line)),
       );
-      if (bulk) {
+      if (eligible) {
         target.completedMoves = [];
       }
     }
