@@ -1052,6 +1052,7 @@ a.worktree-row__owner:focus-visible {
 }
 
 .sessions-transcript-search__result-header > strong {
+  flex: 1 1 50%;
   overflow: hidden;
   color: var(--text-strong);
   font-size: 13px;
