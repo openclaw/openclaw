@@ -806,8 +806,8 @@
 
 .usage-empty-state {
   display: grid;
-  place-items: center;
-  min-height: min(60vh, 520px);
+  justify-items: center;
+  padding-top: var(--space-8);
 }
 
 .usage-spin {

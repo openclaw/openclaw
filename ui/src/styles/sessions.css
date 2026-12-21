@@ -859,9 +859,7 @@ a.worktree-row__owner:focus-visible {
 }
 
 .sessions-empty--page {
-  place-items: center;
-  min-height: min(60vh, 520px);
-  padding: 0;
+  padding: var(--space-8) 0 0;
 }
 
 .session-row--skeleton::after {

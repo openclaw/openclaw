@@ -32,8 +32,8 @@ openclaw-portals-page:not([embedded]) > .portals-layout {
 
 openclaw-portals-page:not([embedded]) > .portals-empty {
   flex: none;
-  min-height: min(60vh, 520px);
-  padding-block: 0;
+  min-height: 0;
+  padding-block: var(--space-8) 0;
 }
 
 .portals-layout {
