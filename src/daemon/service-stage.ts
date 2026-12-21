@@ -125,6 +125,11 @@ export async function publishServiceFile(params: {
   await hooks?.fileWritten(params.filePath, params.contents);
 }
 
+export async function resolveServiceInputPath(file: string): Promise<string> {
+  const dropIn = file.endsWith(".conf") && path.basename(path.dirname(file)).endsWith("service.d");
+  return dropIn ? await fs.realpath(file).catch(() => file) : file;
+}
+
 export async function readServiceFileState(file: string): Promise<GatewayServiceFileState | null> {
   const before = await fs
     .lstat(file, { bigint: true })
