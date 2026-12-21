@@ -546,8 +546,6 @@ export function createSessionControllerWatchdog(params: {
       } else {
         previousAttempt?.close();
       }
-      // Standalone nested work (overflow compaction without a live parent) owns the wait too:
-      // its close must hand the continuation a fresh semantic window, not the expired one.
       const maintenanceExecution: OwnedExecution | undefined = nested ? {} : undefined;
       if (maintenanceExecution) {
         executions.add(maintenanceExecution);
