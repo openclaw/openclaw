@@ -10,6 +10,7 @@ import type {
 } from "./session-accessor.types.js";
 
 export type ReplacementProjectionOptions = {
+  pendingLabel?: import("../../state/openclaw-agent-write-admission.js").PendingLabelEdit;
   includeArchiveUndoMarkers?: boolean;
   memberSourceRoleImport?: SessionEntryReplacementCommit["memberSourceRoleImport"];
   creationOperation?: SessionEntryReplacementCommit["creationOperation"];

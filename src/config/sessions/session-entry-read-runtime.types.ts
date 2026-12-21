@@ -73,7 +73,7 @@ export type SessionEntryReadSourcePreparation = (
 ) => void;
 
 export type SessionEntryCohortReadOptions = {
-  ordered?: boolean | "append-target";
+  ordered?: boolean | "append-target" | "observer-target";
   signal?: AbortSignal;
   onReadAdmitted?: () => void;
   prepareConsume?: () => Promise<void>;

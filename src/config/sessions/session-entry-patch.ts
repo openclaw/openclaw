@@ -436,6 +436,7 @@ export async function runSessionEntryWorkerOperation<
   requireConfirmedCommit?: boolean;
   signal?: AbortSignal;
   sessionWrite?: AgentDatabaseRequestExecutionSource["sessionWrite"];
+  pendingSession?: { sessionKey: string; sessionId?: string };
   retainedExecution?: OpenClawAgentDatabaseExecution;
   prepareWorker?: SessionEntryWorkerPreparation;
   nativeSettlement?: {
@@ -687,7 +688,7 @@ export async function runSessionEntryWorkerOperation<
     params.releaseSource,
     "write",
     params.expectedCreationIdentity,
-    undefined,
+    params.pendingSession ? { pendingSession: params.pendingSession } : undefined,
     params.workspaceEvidence,
     params.readCustody,
     params.sessionWrite,

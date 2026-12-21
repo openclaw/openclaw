@@ -16,8 +16,9 @@ export type AgentDatabaseGenerationClaim = {
 
 export type PostgresSessionLane = {
   readonly canUsePeer: boolean;
-  readonly index: 0 | 1 | undefined;
-  acquire(selected: 0 | 1): void;
+  readonly canUseStopPeer?: boolean;
+  readonly index: 0 | 1 | 2 | undefined;
+  acquire(selected: 0 | 1 | 2): void;
   assertCurrent(): void;
   release(): void;
 };
@@ -28,6 +29,7 @@ export type AgentDatabaseRequestExecutionSource = {
     sessionKey: string;
     sessionId: string;
     lane?: PostgresSessionLane;
+    primaryPrepared?: Promise<void>;
   };
   readCustody?: readonly SessionStoreReadCustody[];
   workspaceEvidence?: readonly WorkspaceFilesystemEvidence[];

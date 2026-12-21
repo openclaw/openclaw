@@ -108,7 +108,7 @@ function bindDurableSessionActor(
           undefined,
           "write",
           undefined,
-          prepared ? concurrentBoardReads : undefined,
+          prepared ? { pendingSession: params.target, transcriptOnly: true } : undefined,
           source?.workspaceEvidence,
           source?.readCustody,
         );

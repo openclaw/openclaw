@@ -286,7 +286,7 @@ export async function withGatewaySessionStoreTarget<T>(
     "cfg" | "key" | "agentId" | "env" | "projection" | "preserveQualifiedAddress"
   > & {
     includeMembership?: boolean;
-    ordered?: boolean;
+    ordered?: boolean | "observer-target";
     relatedKeys?: ReadonlyArray<
       Pick<GatewaySessionStoreLookupParams, "key" | "agentId" | "preserveQualifiedAddress">
     >;

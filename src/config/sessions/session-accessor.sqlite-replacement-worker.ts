@@ -12,6 +12,7 @@ import {
 import type { RetainedWorkerTransactionAdmission } from "../../infra/sqlite-worker-operation-settlement.js";
 import { getChildLogger } from "../../logging/logger.js";
 import { assertAgentSessionWriteAdmission } from "../../sessions/session-agent-work-admission.js";
+import { createDeferredCore } from "../../shared/deferred.js";
 import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db-contract.js";
 import type {
   AgentDatabaseGenerationClaim,
@@ -24,6 +25,7 @@ import type {
 } from "../../state/openclaw-agent-execution-contract.js";
 import { captureOpenClawAgentDatabaseExecutionAsync } from "../../state/openclaw-agent-execution.js";
 import {
+  type AgentWriteScope,
   hasOpenClawAgentExclusiveWriteAdmission,
   runOpenClawAgentWorkerWrite,
 } from "../../state/openclaw-agent-write-admission.js";
@@ -87,7 +89,7 @@ export async function withSessionEntryWorker<T>(
   releaseSource?: () => void | Promise<void>,
   operationMode: "write" | "prepared-read" = "write",
   expectedCreationIdentity?: DatabasePathIdentity,
-  concurrentBoardReads?: "transcript-only",
+  scope?: AgentWriteScope,
   workspaceEvidence?: AgentDatabaseRequestExecutionSource["workspaceEvidence"],
   readCustody?: AgentDatabaseRequestExecutionSource["readCustody"],
   sessionWrite?: AgentDatabaseRequestExecutionSource["sessionWrite"],
@@ -249,6 +251,7 @@ export async function withSessionEntryWorker<T>(
   };
   let preparation: ReturnType<SessionEntryWorkerPreparation> | undefined;
   let outcome: Result<T, unknown>;
+  let primaryPrepared: ReturnType<typeof createDeferredCore<void>> | undefined;
   try {
     if (operationMode === "write" && prepare) {
       const opened = await runOpenClawAgentWorkerWrite(
@@ -275,6 +278,16 @@ export async function withSessionEntryWorker<T>(
       )
     ) {
       sessionWrite.lane = retainedExecution?.reserveSessionLane?.();
+      if (
+        sessionWrite.kind === "append" &&
+        !sessionWrite.lane &&
+        retainedExecution &&
+        operationMode === "write" &&
+        !prepare
+      ) {
+        primaryPrepared = createDeferredCore();
+        sessionWrite.primaryPrepared = primaryPrepared.promise;
+      }
     }
     const value =
       operationMode === "prepared-read"
@@ -287,6 +300,18 @@ export async function withSessionEntryWorker<T>(
               }
               const writingExecution: OpenClawAgentDatabaseExecution = {
                 ...execution,
+                async prepare(request, prepareSignal) {
+                  await execution.prepare(request, prepareSignal);
+                  if (primaryPrepared && sessionWrite && !sessionWrite.lane) {
+                    assertHeld();
+                    const lane = execution.reserveSessionLane?.();
+                    if (lane) {
+                      sessionWrite.lane = lane;
+                      lane.acquire(0);
+                      primaryPrepared.resolve();
+                    }
+                  }
+                },
                 get fileIdentity() {
                   return execution.fileIdentity;
                 },
@@ -309,7 +334,7 @@ export async function withSessionEntryWorker<T>(
             signal,
             undefined,
             undefined,
-            concurrentBoardReads,
+            scope,
             sessionWrite,
           );
     outcome = { ok: true, value };
@@ -317,6 +342,9 @@ export async function withSessionEntryWorker<T>(
     outcome = { ok: false, error };
   } finally {
     sessionWrite?.lane?.release();
+    if (primaryPrepared && sessionWrite) {
+      delete sessionWrite.primaryPrepared;
+    }
   }
   const cleanupErrors: unknown[] = [];
   const acquired = await captured;

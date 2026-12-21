@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
+import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
 
 const readPhase = vi.hoisted(() => vi.fn());
 const persistLifecycle = vi.hoisted(() => vi.fn());
@@ -109,6 +111,54 @@ describe("session lifecycle persistence owner", () => {
     }
     expect(capture).toHaveBeenCalled();
     expect(reads).toEqual([end.runId]);
+  });
+
+  it("reads settled provider cleanup only after the preceding Stop save", async () => {
+    const gate = createDeferred();
+    const owner = createSessionLifecyclePersistenceOwner();
+    const stop = {
+      ...terminal.event,
+      data: { phase: "end", status: "cancelled", aborted: true, stopReason: "rpc" },
+    };
+    const cleanup = {
+      ...terminal.event,
+      seq: 3,
+      data: { phase: "error", executionSettled: true, stopReason: "stop", aborted: true },
+    };
+    const observed: string[] = [];
+    let status = "running";
+    readPhase.mockImplementation((params: PersistenceParams) => {
+      if (params.event === cleanup) {
+        observed.push(status);
+      }
+    });
+    persistLifecycle.mockImplementation(async (params: PersistenceParams) => {
+      if (params.event === stop) {
+        await gate.promise;
+        status = "killed";
+      }
+    });
+    const [save, settled] = withDatabaseEngineSelection(
+      {
+        effectiveEngines: resolveDatabaseFamilyEngines({
+          database: { families: { agent: { engine: "postgres" } } },
+        }),
+        postgres: { connection: "postgresql://localhost/stop_test", schemaPrefix: "stop_test" },
+      },
+      () => [
+        owner.observe({ ...terminal, event: stop }),
+        owner.observe({ ...terminal, event: cleanup }),
+      ],
+    );
+    try {
+      expect(observed).toEqual([]);
+    } finally {
+      gate.resolve();
+      await Promise.allSettled([save, settled]);
+      await owner.drain();
+    }
+    await Promise.all([save, settled]);
+    expect(observed).toEqual(["killed"]);
   });
 
   it("preserves private lifecycle metadata for the durable write", async () => {

@@ -20,6 +20,7 @@ import { composeSessionSourceAssertion } from "../../config/sessions/session-sou
 import * as cancellationHandoff from "../../config/sessions/terminal-cancellation-handoff.js";
 import * as agentEventOwner from "../../infra/agent-events.js";
 import {
+  clearAgentRunContext,
   getAgentRunContext,
   getAgentRunContextOwnership,
   registerAgentRunContext,
@@ -64,6 +65,7 @@ it
     "provider-and-append-attribution",
     "receipt-missing",
     "receipt-deferred",
+    "provider-cleanup",
     "initial-read-missing",
     "initial-read-other-incarnation",
     "initial-read-legacy-revision",
@@ -91,6 +93,9 @@ it
     "fallback-owner-activity",
     "fallback-owner-queue",
     "disjoint",
+    "disjoint-loaded",
+    "queued-label",
+    "two-held",
     "trajectory",
     "trajectory-nested",
     "trajectory-same-session",
@@ -110,6 +115,8 @@ it
   "settles an exact RPC cancellation on its owned PostgreSQL generation: %s",
   { timeout: 120_000 },
   async (mode, { signal, annotate }) => {
+    const withBackgroundWrites = mode === "disjoint-loaded" || mode === "queued-label";
+    const disjoint = mode === "disjoint" || withBackgroundWrites || mode === "two-held";
     const trajectoryMode =
       mode === "trajectory" ||
       mode === "trajectory-nested" ||
@@ -318,6 +325,13 @@ it
         .mockImplementation((params) => {
           const exact = cancellationPublisher.isCapturedRpcCancellationEvent(params.event);
           const persist = prepareLifecycle(params);
+          if (exact && mode === "provider-cleanup" && params.event.runId === runId) {
+            return async () => {
+              await withinTest(selectedStream.closed, signal);
+              clearAgentRunContext(runId, params.event.lifecycleGeneration);
+              return persist();
+            };
+          }
           return deferredReceipt && params.event.runId === runId
             ? () => retainedEventScope.run({ event: params.event, exact }, persist)
             : persist;
@@ -999,6 +1013,39 @@ it
     await expect
       .poll(row, { timeout: 10_000 })
       .toMatchObject({ id: a, writer: runId, lifecycle: runId, status: null });
+    const loadSessions: { sessionKey: string; sessionId: string; seed: string }[] = [];
+    const labelKey = "agent:main:label-target";
+    if (mode === "queued-label") {
+      await rpc("sessions.create", { key: labelKey, agentId: "main" });
+    }
+    if (withBackgroundWrites) {
+      for (let i = 0; i < 4; i++) {
+        const key = "agent:main:load-" + i;
+        const { sessionId } = await rpc<{ sessionId: string }>("sessions.create", {
+          key,
+          agentId: "main",
+        });
+        const { messageId: seed } = await rpc<{ messageId: string }>("chat.inject", {
+          sessionKey: key,
+          message: "seed",
+        });
+        loadSessions.push({ sessionKey: key, sessionId, seed });
+      }
+    }
+    const secondKey = "agent:main:second-held";
+    let secondId: string | undefined;
+    let secondSeed: string | undefined;
+    let secondHolder: Promise<unknown> | undefined;
+    if (mode === "two-held") {
+      ({ sessionId: secondId } = await rpc<{ sessionId: string }>("sessions.create", {
+        key: secondKey,
+        agentId: "main",
+      }));
+      ({ messageId: secondSeed } = await rpc<{ messageId: string }>("chat.inject", {
+        sessionKey: secondKey,
+        message: "seed",
+      }));
+    }
     const prior = await row();
     expect(prior).toMatchObject({ id: a, writer: runId, lifecycle: runId, status: null });
     if (fallbackMode) {
@@ -1056,7 +1103,7 @@ it
         reportLoss.resolve();
         try {
           await Promise.allSettled(pending);
-          if ((mode === "disjoint" || mode === "trajectory") && !observedFinalState) {
+          if ((disjoint || mode === "trajectory") && !observedFinalState) {
             // Preserve the original failure; eventual persistence cannot turn it into a pass.
             const [sql, drain] = await Promise.allSettled([
               row(),
@@ -1158,7 +1205,7 @@ it
     };
     if (
       mode === "same-session" ||
-      mode === "disjoint" ||
+      disjoint ||
       mode === "trajectory" ||
       mode === "trajectory-same-session"
     ) {
@@ -1194,6 +1241,28 @@ it
           { timeout: 10_000 },
         )
         .toBe(1);
+      if (secondId) {
+        await control.query(
+          `SELECT 1 FROM ${schema}.session_windows WHERE session_id=$1 FOR UPDATE`,
+          [secondId],
+        );
+        secondHolder = watch(rpc("chat.inject", { sessionKey: secondKey, message: "held append" }));
+        await expect
+          .poll(
+            () =>
+              observe(
+                async (c) =>
+                  (
+                    await c.query(
+                      "SELECT pid FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))",
+                      [holderPid],
+                    )
+                  ).rowCount,
+              ),
+            { timeout: 10_000 },
+          )
+          .toBe(2);
+      }
     } else if (mode === "maintenance" || mode === "trajectory-maintenance") {
       const active = createDeferred();
       holder = watch(
@@ -1554,9 +1623,48 @@ it
       }
       return;
     }
+    let labelEdit: Promise<unknown> | undefined;
+    if (mode === "queued-label") {
+      labelEdit = watch(rpc("sessions.patch", { key: labelKey, label: "independent edit" }));
+      await expect
+        .poll(
+          () =>
+            agentDatabaseWriteAdmissionState.queues.get(file)?.pending.some((task) => !task.keys),
+          { timeout: 8_000 },
+        )
+        .toBe(true);
+    }
+    const background = loadSessions.map(({ sessionKey, sessionId, seed }) =>
+      watch(
+        (async () => {
+          const ids = new Set<string>();
+          for (let i = 0; i < 4; i++) {
+            const reply = await rpc<{ messageId: string }>("chat.inject", {
+              sessionKey,
+              message: "load " + i,
+            });
+            ids.add(reply.messageId);
+          }
+          expect(ids.size).toBe(4);
+          const stored = await observe(
+            async (db) =>
+              (
+                await db.query<{ event_id: string }>(
+                  `SELECT event_id FROM ${schema}.transcript_event_identities WHERE session_id=$1 AND event_type='message' ORDER BY seq`,
+                  [sessionId],
+                )
+              ).rows,
+          );
+          expect(stored.map((record) => record.event_id)).toEqual([seed, ...ids]);
+        })(),
+      ),
+    );
+    const issuedAt = performance.now();
+    let replyMs: number | undefined;
     const stop = watch(
       rpc("chat.abort", { sessionKey: target, runId, userInitiated: true })
         .then((result) => {
+          replyMs = performance.now() - issuedAt;
           replied = true;
           return result;
         })
@@ -1573,6 +1681,22 @@ it
           throw error;
         }),
     );
+    if (secondId || labelEdit) {
+      await expect
+        .poll(row, { timeout: 8_000 })
+        .toMatchObject({ id: a, status: "killed", run: runId });
+      expect(
+        await observe(
+          async (c) =>
+            (
+              await c.query(
+                "SELECT pid FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))",
+                [holderPid],
+              )
+            ).rowCount,
+        ),
+      ).toBe(secondId ? 2 : 1);
+    }
     if (fallbackMode) {
       await withinTest(
         awaitGateBeforeSettlement(
@@ -1975,6 +2099,10 @@ it
       }
     }
     expect(await stop).toMatchObject({ ok: true, aborted: true, runIds: [runId] });
+    if (withBackgroundWrites) {
+      await annotate(JSON.stringify({ phase: "loaded-stop", replyMs }));
+      await Promise.all(background);
+    }
     if (fallbackMode) {
       expect(fallbackSourceChecks).toBeGreaterThan(0);
     }
@@ -2034,7 +2162,7 @@ it
         }),
       );
     }
-    if (mode === "disjoint" || mode === "trajectory") {
+    if (disjoint || mode === "trajectory") {
       expect(
         await observe(
           async (c) =>
@@ -2062,7 +2190,10 @@ it
         },
       );
       expect(during.status).not.toBe("ready");
-      expect(during.writeCustody).toContainEqual({ phase: "session-transcript", count: 1 });
+      expect(during.writeCustody).toContainEqual({
+        phase: "session-transcript",
+        count: secondId ? 2 : 1,
+      });
       await annotate(
         JSON.stringify({
           phase: "stop-before-release",
@@ -2082,6 +2213,22 @@ it
       );
       await control.query("ROLLBACK");
       locked = false;
+      if (secondId) {
+        const second = await secondHolder;
+        if (!isRecord(second) || typeof second.messageId !== "string") {
+          throw new Error("Missing second message ID");
+        }
+        const stored = await observe(
+          async (db) =>
+            (
+              await db.query<{ event_id: string }>(
+                `SELECT event_id FROM ${schema}.transcript_event_identities WHERE session_id=$1 AND event_type='message' ORDER BY seq`,
+                [secondId],
+              )
+            ).rows,
+        );
+        expect(stored.map((event) => event.event_id)).toEqual([secondSeed, second.messageId]);
+      }
       const evidence = await readInjectedEvent(b, await holder);
       expect(evidence.readerPid).not.toBe(holderPid);
       await annotate(JSON.stringify({ phase: "held-inject-committed", ...evidence }));
@@ -2166,6 +2313,14 @@ it
       }),
     );
     stream.checkClosed();
+    if (labelEdit) {
+      await labelEdit;
+      const stored = await control.query(
+        `SELECT label FROM ${schema}.session_nodes WHERE session_key=$1`,
+        [labelKey],
+      );
+      expect(stored.rows).toEqual([{ label: "independent edit" }]);
+    }
     observedFinalState = true;
   },
 );

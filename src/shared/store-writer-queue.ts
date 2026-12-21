@@ -15,6 +15,11 @@ type StoreWriterTask = {
   sharedKeys?: ReadonlySet<string>;
   keys?: ReadonlySet<string>;
   alternatives?: readonly string[];
+  waitingKeys?: readonly string[];
+  waitingSharedKeys?: readonly string[];
+  order: number;
+  drainingResources?: readonly number[];
+  exclusiveUntil?: Promise<void>;
   fn: (selected?: string) => Promise<unknown>;
   resolve: (value: unknown) => void;
   reject: (reason: unknown) => void;
@@ -22,6 +27,7 @@ type StoreWriterTask = {
 
 export type StoreWriterQueue = {
   pending: StoreWriterTask[];
+  lastOrder?: number;
   drainPromise: Promise<void> | null;
   drainWaiters?: Set<() => void>;
   wake?: () => void;
@@ -187,12 +193,13 @@ async function drainStoreWriterQueue(queues: StoreWriterQueues, storePath: strin
   queue.drainPromise = drain.promise;
   const heldKeys = new Set<string>();
   const heldShared = new Map<string, number>();
-  let active = 0;
+  const active = new Set<number>();
+  const resources = new Set<number>();
   let changed = createDeferredCore();
   queue.wake = () => changed.resolve();
   let first = true;
   try {
-    while (queue.pending.length > 0 || active > 0) {
+    while (queue.pending.length > 0 || active.size > 0) {
       const blocked = new Set<string>();
       const blockedShared = new Set<string>();
       const exclusiveConflict = (key: string) =>
@@ -202,13 +209,12 @@ async function drainStoreWriterQueue(queues: StoreWriterQueues, storePath: strin
       let selected: string | undefined;
       for (const pending of queue.pending) {
         const keys = pending.keys;
-        if (!keys) {
-          if (active === 0 && blocked.size === 0 && blockedShared.size === 0) {
+        if (!keys || pending.exclusiveUntil) {
+          if (active.size === 0 && blocked.size === 0 && blockedShared.size === 0) {
             task = pending;
+            break;
           }
-          break;
-        }
-        if (
+        } else if (
           ![...keys].some(exclusiveConflict) &&
           (!pending.sharedKeys || ![...pending.sharedKeys].some(sharedConflict))
         ) {
@@ -217,6 +223,24 @@ async function drainStoreWriterQueue(queues: StoreWriterQueues, storePath: strin
             task = pending;
             break;
           }
+        }
+        if (pending.waitingKeys?.length) {
+          const earlier = Array.from(active).some((order) => order < pending.order);
+          if (!earlier) {
+            pending.drainingResources ??= [...resources];
+          }
+          if (earlier || pending.drainingResources?.some((order) => resources.has(order))) {
+            for (const key of pending.waitingKeys) {
+              blocked.add(key);
+            }
+            for (const key of pending.waitingSharedKeys ?? []) {
+              blockedShared.add(key);
+            }
+            continue;
+          }
+        }
+        if (!keys || pending.exclusiveUntil) {
+          break;
         }
         for (const key of keys) {
           blocked.add(key);
@@ -252,7 +276,11 @@ async function drainStoreWriterQueue(queues: StoreWriterQueues, storePath: strin
       for (const key of shared ?? []) {
         heldShared.set(key, (heldShared.get(key) ?? 0) + 1);
       }
-      active++;
+      const sequence = task.order;
+      active.add(sequence);
+      if (selected !== undefined) {
+        resources.add(sequence);
+      }
       const finish = () => {
         for (const key of keys) {
           heldKeys.delete(key);
@@ -265,10 +293,11 @@ async function drainStoreWriterQueue(queues: StoreWriterQueues, storePath: strin
             heldShared.delete(key);
           }
         }
-        active--;
+        active.delete(sequence);
+        resources.delete(sequence);
         queue.wake?.();
       };
-      void task.fn(selected).then(
+      const completed = task.fn(selected).then(
         (value) => {
           finish();
           task.resolve(value);
@@ -278,6 +307,9 @@ async function drainStoreWriterQueue(queues: StoreWriterQueues, storePath: strin
           task.reject(error);
         },
       );
+      if (task.exclusiveUntil) {
+        await Promise.race([completed, task.exclusiveUntil.catch(() => completed)]);
+      }
     }
   } finally {
     queue.drainPromise = null;
@@ -300,6 +332,9 @@ export async function runQueuedStoreWrite<T>(params: {
   timing?: StoreWriterTiming;
   keys?: readonly string[];
   sharedKeys?: readonly string[];
+  waitingKeys?: readonly string[];
+  waitingSharedKeys?: readonly string[];
+  exclusiveUntil?: Promise<void>;
   resource?: { alternatives: readonly string[]; acquire(key: string): void };
   signal?: AbortSignal;
 }): Promise<T> {
@@ -315,6 +350,12 @@ export async function runQueuedStoreWrite<T>(params: {
   const sharedKeys = params.sharedKeys?.length ? new Set(params.sharedKeys) : undefined;
   if (sharedKeys && !keys) {
     throw new Error("Shared barriers require a keyed operation");
+  }
+  if (
+    params.exclusiveUntil &&
+    (!keys || params.resource || params.reentrant || params.waitingKeys)
+  ) {
+    throw new Error("Exclusive setup requires a non-reentrant writer with fixed keys");
   }
   if (params.resource && (!keys || !params.resource.alternatives.length || params.reentrant)) {
     throw new Error("A pooled writer requires non-reentrant keyed admission");
@@ -365,11 +406,16 @@ export async function runQueuedStoreWrite<T>(params: {
         queue.wake?.();
       }
     };
+    queue.lastOrder = (queue.lastOrder ?? 0) + 1;
     const task: StoreWriterTask = {
+      order: queue.lastOrder,
       batchOwner: params.batchOwner,
       keys,
       sharedKeys,
       alternatives: params.resource?.alternatives.slice(),
+      waitingKeys: params.waitingKeys?.slice(),
+      waitingSharedKeys: params.waitingSharedKeys?.slice(),
+      exclusiveUntil: params.exclusiveUntil,
       fn: async (selected) => {
         detach();
         return await runInAsyncContext(

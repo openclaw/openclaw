@@ -3,10 +3,16 @@ import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { createOperationalRunInstanceRef } from "../agents/admitted-run-context.js";
 import {
   claimAgentRunDelegatedAuthority,
+  clearAgentRunContext,
+  getAgentRunContext,
+  getAgentRunLifecycleGeneration,
+  registerAgentRunContext,
   releaseAgentRunDelegatedAuthority,
   resetAgentRunRegistryForTest,
   validateAgentRunDelegatedAuthority,
 } from "../infra/agent-run-registry.js";
+import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
+import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
 import {
@@ -15,9 +21,17 @@ import {
   trackSessionControllerSourceWork,
 } from "../sessions/session-controller.mailbox.js";
 import {
+  registerRpcSource,
+  requestRpcSourceCancellation,
+} from "../sessions/session-controller.rpc-sources.js";
+import {
   resetSessionControllerStateForTest,
   rpcSourceTesting,
 } from "../sessions/session-lifecycle-admission.test-support.js";
+import {
+  bindRpcCancellationPersistence,
+  captureRpcCancellationPublication,
+} from "../sessions/terminal-cancellation-save.js";
 import {
   bindChatAbortCancellationPersistence,
   bindChatAbortTerminalDispatch,
@@ -29,8 +43,72 @@ import {
 import { abortChatRunById, registerChatAbortController, type ChatAbortOps } from "./chat-abort.js";
 import { createChatRunState } from "./server-chat-state.js";
 import { createGatewayTerminalTracking } from "./server-runtime-terminal-tracking.js";
+import { claimRpcSourceForTest, createRpcSourceForTest } from "./test-helpers.rpc-source.js";
 
 afterEach(() => resetSessionControllerStateForTest());
+
+it.each(["commit", "refusal"] as const)(
+  "keeps a startup Stop context until exact save %s",
+  async (outcome) => {
+    const runId = "startup-stop-" + outcome;
+    const lifecycleGeneration = getAgentRunLifecycleGeneration();
+    const target = {
+      agentId: "main",
+      sessionKey: "agent:main:startup",
+      sessionId: "startup-session",
+    };
+    const source = createRpcSourceForTest(
+      { kind: "chat-send", lifecycleGeneration },
+      { runId, ...target },
+    );
+    registerRpcSource(runId, source);
+    await claimRpcSourceForTest(source);
+    registerAgentRunContext(runId, { ...target, lifecycleGeneration });
+    const original = getAgentRunContext(runId);
+    const publish = withDatabaseEngineSelection(
+      {
+        effectiveEngines: resolveDatabaseFamilyEngines({
+          database: { families: { agent: { engine: "postgres" } } },
+        }),
+        postgres: { connection: "postgresql://localhost/stop_test", schemaPrefix: "stop_test" },
+      },
+      () => captureRpcCancellationPublication(source, runId, "revision"),
+    );
+    if (!original || !publish) {
+      throw new Error("Expected a projecting RPC with an exact startup revision");
+    }
+    const save = createDeferred();
+    expect(requestRpcSourceCancellation(source, new Error("stop"))).toBe(true);
+    const settlement = publish(() => {
+      expect(
+        bindRpcCancellationPersistence(
+          {
+            ...target,
+            runId,
+            lifecycleGeneration,
+            stream: "lifecycle",
+            data: { phase: "end", status: "cancelled", aborted: true, stopReason: "rpc" },
+          },
+          save.promise,
+        ),
+      ).toBe(true);
+    });
+    clearAgentRunContext(runId, lifecycleGeneration);
+    try {
+      expect(getAgentRunContext(runId)).toBe(original);
+    } finally {
+      if (outcome === "commit") {
+        save.resolve();
+        await settlement;
+      } else {
+        const failure = new Error("commit refused");
+        save.reject(failure);
+        await expect(settlement).rejects.toBe(failure);
+      }
+    }
+    expect(getAgentRunContext(runId)).toBeUndefined();
+  },
+);
 
 function registeredRun(
   options: {

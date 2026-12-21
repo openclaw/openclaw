@@ -292,7 +292,15 @@ export function stageSessionPendingInput(
       return inputActor ? accept() : store.withAdmission(accept, admission !== undefined);
     };
     return admission
-      ? runOpenClawAgentWriteAdmission(toDatabaseOptions(admission), stage)
+      ? runOpenClawAgentWriteAdmission(
+          toDatabaseOptions(admission),
+          stage,
+          false,
+          undefined,
+          undefined,
+          undefined,
+          { pendingSession: captured },
+        )
       : stage();
   });
 }

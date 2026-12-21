@@ -1,3 +1,4 @@
+import type { PendingLabelEdit } from "../../state/openclaw-agent-write-admission.js";
 import {
   captureNativeSessionWorkerDeletion,
   hasPreparedNativeSessionDeletion,
@@ -24,6 +25,7 @@ export async function runPreparedSqliteSessionWrite<T>(
   withCommit?: SessionEntryCreateWithTranscriptOptions["withCommit"],
   prepareScope?: () => Promise<ResolvedSqliteReadScope>,
   scheduling: "foreground" | "worker" = "foreground",
+  pendingLabel?: PendingLabelEdit,
 ): Promise<{ deletedEntries: number; result: Awaited<T>; scope: ResolvedSqliteReadScope }> {
   let scope = initialScope;
   const prepareWrite = async () => {
@@ -45,7 +47,15 @@ export async function runPreparedSqliteSessionWrite<T>(
   const prepared =
     scheduling === "worker"
       ? await prepareWrite()
-      : await runExclusiveSqliteSessionWrite(scope, prepareWrite, operation);
+      : await runExclusiveSqliteSessionWrite(
+          scope,
+          prepareWrite,
+          operation,
+          undefined,
+          "foreground",
+          undefined,
+          pendingLabel,
+        );
   if (!prepared.write) {
     return { deletedEntries: 0, result: prepared.result, scope };
   }

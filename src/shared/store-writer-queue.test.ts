@@ -411,3 +411,195 @@ it("allows shared reentry but not promotion to an exclusive writer", async () =>
     { keys: ["A"], sharedKeys: ["board", "transcript"] },
   );
 });
+
+it("lets independent work pass a waiting scoped edit only while an original holder is active", async () => {
+  const { write, held, order } = createQueue();
+  const original = held("held", ["a"]);
+  await original.entered;
+  const editGate = makeGate();
+  const edit = write(
+    "edit",
+    async () => {
+      order.push("edit");
+      await editGate.promise;
+    },
+    { waitingKeys: ["b", "id:b"] },
+  );
+  const same = held("same", ["b"]);
+  const alias = held("alias", ["id:b"]);
+  const other = held("other", ["c"]);
+  await nextTurn();
+  expect(order).toEqual(["held", "other"]);
+  original.release();
+  await original.pending;
+  const later = held("later", ["d"]);
+  await nextTurn();
+  expect(order).toEqual(["held", "other"]);
+  other.release();
+  await other.pending;
+  await nextTurn();
+  expect(order).toEqual(["held", "other", "edit"]);
+  editGate.resolve();
+  await edit;
+  await Promise.all([same.entered, alias.entered, later.entered]);
+  expect(order.slice(3)).toEqual(["same", "alias", "later"]);
+});
+
+it("includes earlier queued writers, not later arrivals, in the waiting edit's cutoff", async () => {
+  const { write, held, order } = createQueue();
+  const busy = held("busy", ["lane"]);
+  await busy.entered;
+  const first = held("first", ["a", "lane"]);
+  const edit = write("edit", async () => void order.push("edit"), { waitingKeys: ["b"] });
+  await nextTurn();
+  busy.release();
+  await first.entered;
+  const independent = held("independent", ["c"]);
+  await nextTurn();
+  expect(order).toEqual(["busy", "first", "independent"]);
+  first.release();
+  await first.pending;
+  const later = held("later", ["d"]);
+  await nextTurn();
+  expect(order).toEqual(["busy", "first", "independent"]);
+  independent.release();
+  await edit;
+  await later.entered;
+  expect(order).toEqual(["busy", "first", "independent", "edit", "later"]);
+});
+
+it("drains the admitted resource cohort once without letting later holders extend it", async () => {
+  const { write, held, order } = createQueue();
+  const pooled = (key: string, lane: string) => {
+    const gate = makeGate();
+    const entered = makeGate();
+    const pending = write(
+      key,
+      async () => {
+        order.push(key);
+        entered.resolve();
+        await gate.promise;
+      },
+      { keys: [key], resource: { alternatives: [lane], acquire: () => {} } },
+    );
+    return { pending, entered: entered.promise, release: () => gate.resolve() };
+  };
+  const first = held("read", ["original"]);
+  await first.entered;
+  const edit = write("edit", async () => void order.push("edit"), { waitingKeys: ["b"] });
+  const writer = pooled("a", "lane0");
+  await writer.entered;
+  first.release();
+  await first.pending;
+  const same = held("same", ["b"]);
+  const independent = pooled("c", "lane1");
+  await nextTurn();
+  expect(order).toEqual(["read", "a", "c"]);
+  writer.release();
+  await writer.pending;
+  const later = pooled("d", "lane0");
+  await nextTurn();
+  expect(order).toEqual(["read", "a", "c"]);
+  independent.release();
+  await edit;
+  await Promise.all([same.entered, later.entered]);
+  expect(order).toEqual(["read", "a", "c", "edit", "same", "d"]);
+});
+
+it("does not pass a maintenance barrier behind a waiting scoped edit", async () => {
+  const { write, held, order } = createQueue();
+  const a = held("held", ["a"]);
+  await a.entered;
+  const edit = write("edit", async () => void order.push("edit"), { waitingKeys: ["b"] });
+  const maintenance = held("maintenance");
+  const other = held("other", ["c"]);
+  await nextTurn();
+  expect(order).toEqual(["held"]);
+  a.release();
+  await edit;
+  await maintenance.entered;
+  expect(order).toEqual(["held", "edit", "maintenance"]);
+  maintenance.release();
+  await other.entered;
+  expect(order.at(-1)).toBe("other");
+});
+
+it.for(["ready", "failed"] as const)(
+  "holds the whole store until keyed writer setup is %s",
+  async (mode) => {
+    const { write, held, order } = createQueue();
+    const opened = makeGate();
+    const setup = makeGate();
+    const finish = makeGate();
+    const earlier = held("first", ["earlier"]);
+    const cold = write(
+      "cold",
+      async () => {
+        order.push("opening");
+        await setup.promise;
+        if (mode === "failed") {
+          throw new Error("opening refused");
+        }
+        opened.resolve();
+        await finish.promise;
+      },
+      { keys: ["a", "primary"], exclusiveUntil: opened.promise },
+    );
+    const other = held("other", ["b"]);
+    const same = held("same", ["a"]);
+    const lane = held("lane", ["primary"]);
+    const maintenance = held("maintenance");
+    await nextTurn();
+    expect(order).toEqual(["first"]);
+    earlier.release();
+    await earlier.pending;
+    await nextTurn();
+    expect(order).toEqual(["first", "opening"]);
+    setup.resolve();
+    if (mode === "failed") {
+      await expect(cold).rejects.toThrow("opening refused");
+    } else {
+      await nextTurn();
+      expect(order).toEqual(["first", "opening", "other"]);
+      finish.resolve();
+      await cold;
+    }
+    await Promise.all([same.entered, other.entered, lane.entered]);
+    expect(order).toEqual(["first", "opening", "other", "same", "lane"]);
+    same.release();
+    other.release();
+    lane.release();
+    await maintenance.entered;
+    expect(order.at(-1)).toBe("maintenance");
+  },
+);
+
+it("keeps the waiting transcript's own session ordered without blocking a disjoint lane", async () => {
+  const { write, held, order } = createQueue();
+  const original = held("held", ["lane0", "a"]);
+  await original.entered;
+  const transcript = write("transcript", async () => void order.push("transcript"), {
+    keys: ["transcript", "lane0", "lane1"],
+    waitingKeys: ["b"],
+    waitingSharedKeys: ["transcript"],
+  });
+  const same = write("same", async () => void order.push("same"), {
+    keys: ["b"],
+    sharedKeys: ["transcript"],
+  });
+  const independent = held("independent", ["c", "lane1"]);
+  const barrier = held("maintenance");
+  const later = held("later", ["d"]);
+  await nextTurn();
+  expect(order).toEqual(["held", "independent"]);
+  original.release();
+  await original.pending;
+  await nextTurn();
+  expect(order).toEqual(["held", "independent"]);
+  independent.release();
+  await Promise.all([transcript, same, barrier.entered]);
+  expect(order).toEqual(["held", "independent", "transcript", "same", "maintenance"]);
+  barrier.release();
+  await later.entered;
+  expect(order.at(-1)).toBe("later");
+});

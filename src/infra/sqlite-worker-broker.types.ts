@@ -85,7 +85,7 @@ export type Job = {
   detach(): void;
 };
 export type Slot = {
-  carrierClass?: "agent" | "shared-state" | "external";
+  carrierClass?: "agent" | "shared-state" | "external" | "postgres-session" | "postgres-stop";
   postgresPoolSent?: boolean;
   custody: SqliteWorkerSlotCustody;
   databaseAdmissionCursor: SqliteDatabaseAdmissionCursor;

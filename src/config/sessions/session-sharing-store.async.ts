@@ -448,13 +448,27 @@ export async function runSessionCollaborationWrite<
           }
         },
         true,
+        undefined,
+        undefined,
+        undefined,
+        command.type === "participant" ? { pendingSession: commandScope } : undefined,
       );
     } finally {
       await execution.release();
     }
   };
   return reservationScope
-    ? runOpenClawAgentWriteAdmission(toDatabaseOptions(reservationScope), run, true)
+    ? runOpenClawAgentWriteAdmission(
+        toDatabaseOptions(reservationScope),
+        run,
+        true,
+        undefined,
+        undefined,
+        undefined,
+        command.type === "participant" && !reservationScope.shared
+          ? { pendingSession: capturedScope }
+          : undefined,
+      )
     : run();
 }
 

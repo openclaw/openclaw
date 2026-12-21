@@ -754,6 +754,14 @@ async function patchSqliteSessionEntrySnapshot(
       ? "foreground-reentrant"
       : "foreground",
     options.signal,
+    !cancellation &&
+      !options.consumePendingReset &&
+      (!options.replaceEntry || options.fallbackEntry?.sessionId) &&
+      (params.selection.kind === "entry" ||
+        (params.selection.target.storeKeys.length === 1 &&
+          params.selection.target.storeKeys[0] === sessionKey))
+      ? { sessionKey, sessionId: options.fallbackEntry?.sessionId }
+      : undefined,
   );
   let committed: SessionEntry | null;
   try {

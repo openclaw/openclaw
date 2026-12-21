@@ -225,7 +225,9 @@ export function createSqliteWorkerLifecycle({
     const { carrierUrl } = options;
     const databaseAdmissionCursor = createSqliteDatabaseAdmissionCursor();
     const hostedKey =
-      options.carrierClass !== "external"
+      options.carrierClass === undefined ||
+      options.carrierClass === "agent" ||
+      options.carrierClass === "shared-state"
         ? sharedHostSqliteKeys[options.carrierClass ?? "agent"]
         : "";
     const hosted =

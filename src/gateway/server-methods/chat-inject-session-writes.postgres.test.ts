@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import { symlink } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { symlink, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Client } from "pg";
@@ -27,8 +28,12 @@ import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import type { createSqliteWorkerLifecycle } from "../../infra/sqlite-worker-broker-lifecycle.js";
 import { SqliteWorkerBroker } from "../../infra/sqlite-worker-broker.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
-import { simulateLateOptionalOpenCapacity } from "../../infra/sqlite-worker-fixture.test-support.js";
+import {
+  appendWorkerRow,
+  simulateLateOptionalOpenCapacity,
+} from "../../infra/sqlite-worker-fixture.test-support.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
+import type { FixtureOperations } from "../../infra/sqlite-worker-store.test-support.js";
 import * as queueOwner from "../../shared/store-writer-queue.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
 import { isAgentDatabaseClosing } from "../../state/openclaw-agent-db-resources.js";
@@ -825,12 +830,48 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL session lane review", () => {
     },
   );
 
-  it.for(["persistence", "ordered inject lookup"] as const)(
+  it.for(["persistence", "ordered inject lookup", "busy broker", "cold reopen"] as const)(
     "leaves a native lane for B while A's successor is logically queued via %s",
     { timeout: 60_000 },
     async (entrypoint, { annotate }) => {
       const left = prepareWindow(),
         right = prepareWindow();
+      await using cleanup = new AsyncDisposableStack();
+      if (entrypoint === "busy broker") {
+        const execution = captureOpenClawAgentDatabaseExecution({
+          agentId: "main",
+          path: left.scope.storePath,
+        });
+        cleanup.defer(() => execution.release());
+        using observed = vi.spyOn(SqliteWorkerBroker.prototype, "isAvailable");
+        await execution.prepare(
+          createSessionWorkerExecutionSource(
+            () => execution.assertCurrent(),
+            "fixture execution retired",
+          ),
+        );
+        execution.captureGenerationClaim().assertCurrent();
+        const broker = observed.mock.contexts.at(-1);
+        assert(broker instanceof SqliteWorkerBroker);
+        const path = join(dirname(left.scope.storePath), randomUUID());
+        const markerPath = path + ".started";
+        const gatePath = path + ".release";
+        const store = await broker.open<FixtureOperations>({
+          moduleUrl: new URL("../../infra/sqlite-worker-store.test-support.ts", import.meta.url),
+          databasePath: path,
+          input: { type: "prepare", markerPath, gatePath },
+        });
+        assert(store);
+        cleanup.defer(async () => {
+          await store.close();
+        });
+        const held = appendWorkerRow(store, "unrelated work");
+        cleanup.defer(async () => {
+          await writeFile(gatePath, "");
+          await held;
+        });
+        await expect.poll(() => existsSync(markerPath), { timeout: 8_000 }).toBe(true);
+      }
       const send = async (target: typeof left, message: string) => {
         if (entrypoint === "persistence") {
           return appendInjectedAssistantMessageToTranscript({ ...target.scope, message });
@@ -850,6 +891,9 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL session lane review", () => {
       };
       for (const t of [left, right]) {
         expect((await send(t, "seed")).ok).toBe(true);
+      }
+      if (entrypoint === "cold reopen") {
+        await closeOpenClawAgentDatabaseByPathAsync(left.scope.storePath, "main");
       }
       const gate = new Client({ connectionString: mixedAgentConnection });
       await gate.connect();

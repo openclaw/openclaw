@@ -5,6 +5,7 @@ import {
   type ToolUsageCatalogEntry,
   type ToolUsageRow,
 } from "../../agents/tool-usage.js";
+import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
 import { createRetainedAgentDatabaseMatcherFromSnapshot } from "../../state/agent-deletion-discovery.js";
 import { prepareAgentDatabaseDeletionSnapshotRead } from "../../state/agent-deletion-journal.read.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../../state/openclaw-agent-db-contract.js";
@@ -70,19 +71,26 @@ async function runUsageOperation<Key extends UsageOperation>(
   );
   const source = createSessionWorkerExecutionSource(assertCurrent, "Tool usage database changed");
   try {
-    return await runOpenClawAgentWorkerWrite(options, async () => {
-      const acquired = await captured;
-      if (!acquired.ok) {
-        throw acquired.error;
-      }
-      const execution = acquired.value;
-      if (create) {
-        await execution.prepare(source);
-      }
-      return await execution.runExisting(source, async (worker) => ({
-        value: await worker.execute({ type, input }),
-      }));
-    });
+    const scheduledPrune = !create && type === "toolUsage.prune" && getDatabaseEngineInput("agent");
+    return await runOpenClawAgentWorkerWrite(
+      options,
+      async () => {
+        const acquired = await captured;
+        if (!acquired.ok) {
+          throw acquired.error;
+        }
+        const execution = acquired.value;
+        if (create) {
+          await execution.prepare(source);
+        }
+        return await execution.runExisting(source, async (worker) => ({
+          value: await worker.execute({ type, input }),
+        }));
+      },
+      undefined,
+      undefined,
+      scheduledPrune ? "background" : undefined,
+    );
   } finally {
     const acquired = await captured;
     if (acquired.ok) {

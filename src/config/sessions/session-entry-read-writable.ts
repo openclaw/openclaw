@@ -92,35 +92,43 @@ export async function readSessionEntryInWorker(
       let entry: SessionEntry | undefined;
       let readTarget: SessionEntryTargetPatchScope | undefined;
       try {
-        entry = await runOpenClawAgentWorkerWrite(options, async () => {
-          await owner.refreshBeforeDispatch(() => execution.assertCurrent());
-          execution.assertCurrent();
-          await execution.prepare(source);
-          assertCurrent();
-          const nativeOwner = execution.captureGenerationClaim();
-          const request = {
-            sessionKeys: [sessionKey],
-            snapshotFields:
-              scope.projection === "list"
-                ? []
-                : scope.projection === "full"
-                  ? undefined
-                  : scope.projection,
-          };
-          const before = readSqliteDatabaseWriteTokenForPath(options.path);
-          const cached = readRetainedSessionEntryFacts(options, request, nativeOwner);
-          const selected =
-            cached ??
-            (await execution.runExisting(source, (worker) =>
-              worker.execute({ type: "session.entry.read", input: request }),
-            ));
-          assertCurrent();
-          nativeOwner.assertCurrent();
-          if (!cached && selected) {
-            retainSessionEntryReadFacts(options, request, selected, before);
-          }
-          return selected?.entries.find((row) => row.sessionKey === sessionKey)?.entry;
-        });
+        entry = await runOpenClawAgentWorkerWrite(
+          options,
+          async () => {
+            await owner.refreshBeforeDispatch(() => execution.assertCurrent());
+            execution.assertCurrent();
+            await execution.prepare(source);
+            assertCurrent();
+            const nativeOwner = execution.captureGenerationClaim();
+            const request = {
+              sessionKeys: [sessionKey],
+              snapshotFields:
+                scope.projection === "list"
+                  ? []
+                  : scope.projection === "full"
+                    ? undefined
+                    : scope.projection,
+            };
+            const before = readSqliteDatabaseWriteTokenForPath(options.path);
+            const cached = readRetainedSessionEntryFacts(options, request, nativeOwner);
+            const selected =
+              cached ??
+              (await execution.runExisting(source, (worker) =>
+                worker.execute({ type: "session.entry.read", input: request }),
+              ));
+            assertCurrent();
+            nativeOwner.assertCurrent();
+            if (!cached && selected) {
+              retainSessionEntryReadFacts(options, request, selected, before);
+            }
+            return selected?.entries.find((row) => row.sessionKey === sessionKey)?.entry;
+          },
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          { pendingSession: { sessionKey } },
+        );
         await owner.revalidateTarget();
         assertCurrent();
         if (onReadTarget) {

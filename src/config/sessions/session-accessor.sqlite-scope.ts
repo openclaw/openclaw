@@ -18,6 +18,7 @@ import {
 import type { AgentDatabaseWriteTiming } from "../../state/openclaw-agent-write-admission-state.js";
 import {
   type AgentBackgroundWriteBudget,
+  type PendingSessionTarget,
   runOpenClawAgentPathWriteAdmission,
   runOpenClawAgentWorkerWrite,
   runOpenClawAgentWriteAdmission,
@@ -177,6 +178,7 @@ export async function runExclusiveSqliteSessionWrite<T>(
     | "background-worker"
     | AgentBackgroundWriteBudget = "foreground",
   signal?: AbortSignal,
+  pendingSession?: PendingSessionTarget,
 ): Promise<T> {
   const writer = typeof mode === "object" || mode === "background-worker" ? "worker" : mode;
   const databaseOptions = toDatabaseOptions(scope);
@@ -248,6 +250,8 @@ export async function runExclusiveSqliteSessionWrite<T>(
               writer === "foreground-reentrant",
               timing,
               signal,
+              undefined,
+              pendingSession ? { pendingSession } : undefined,
             ),
     );
   try {

@@ -149,8 +149,8 @@ export function createSqliteWorkerWriteAdmission(
   };
 }
 
-export function canOpenPostgresSessionPeer(store: object): boolean {
-  return resolveSqliteWorkerBroker().canOpenSessionPeer(store);
+export function canOpenPostgresSessionPeer(store: object, stop = false): boolean {
+  return resolveSqliteWorkerBroker().canOpenSessionPeer(store, stop);
 }
 
 export function isSqliteWorkerStoreAvailable(store: object): boolean {
@@ -203,6 +203,7 @@ export function openAgentDatabaseSqliteWorkerStore<Operations extends SqliteWork
   custody: {
     startupPreparation?: boolean;
     sessionPeerOf?: object;
+    stopPeer?: boolean;
     retireIdle?: SqliteWorkerOpenCustody["retireIdle"];
     stateContext?: SqliteWorkerStateContext;
     stateDatabasePath?: string;
@@ -227,7 +228,11 @@ export function openAgentDatabaseSqliteWorkerStore<Operations extends SqliteWork
       {
         sessionPeerOf: custody.sessionPeerOf,
         retireIdle: custody.sessionPeerOf ? custody.retireIdle : undefined,
-        carrierClass: custody.startupPreparation ? "agent" : undefined,
+        carrierClass: custody.stopPeer
+          ? "postgres-stop"
+          : custody.startupPreparation
+            ? "agent"
+            : undefined,
         createAdmission: custody.createAdmission,
         stateDatabasePath: custody.stateDatabasePath,
         onNativeLost: custody.onNativeLost,

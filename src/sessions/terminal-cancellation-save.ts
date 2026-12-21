@@ -1,13 +1,19 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { SessionEntryPatchOperation } from "../config/sessions/session-entry-patch-operation.js";
 import type { CapturedSessionEntryReadSource } from "../config/sessions/session-entry-read-source.types.js";
+import type { LifecycleEventLike } from "../config/sessions/session-run-lifecycle-projection.js";
 import {
   bindTerminalCancellationTarget,
   type RpcCancellationOwner,
 } from "../config/sessions/terminal-cancellation-handoff.js";
 import { isUnsharedTerminalTarget } from "../config/sessions/terminal-cancellation-preimage.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
-import { getAgentRunContext, getAgentRunLifecycleGeneration } from "../infra/agent-run-registry.js";
+import {
+  claimAgentRunContext,
+  getAgentRunContext,
+  getAgentRunLifecycleGeneration,
+  releaseAgentRunContext,
+} from "../infra/agent-run-registry.js";
 import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
 import { getGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import {
@@ -101,37 +107,82 @@ export function captureRpcCancellationPublication(
     lifecycleRevision: revision,
     assertCurrent() {
       const current = getRpcSourceIdentity(ref);
+      const lost = (reason: string) =>
+        new Error("Terminal cancellation lost its run or session owner: " + reason);
       if (
         getAgentRunLifecycleGeneration() !== lifecycleGeneration ||
-        getAgentRunContext(runId) !== context ||
-        context.lifecycleGeneration !== lifecycleGeneration ||
+        context.lifecycleGeneration !== lifecycleGeneration
+      ) {
+        throw lost("lifecycle generation changed");
+      }
+      const registered = getAgentRunContext(runId);
+      if (registered !== context) {
+        throw lost(registered ? "run context replaced" : "run context retired");
+      }
+      if (
         context.sessionId !== id.sessionId ||
         context.sessionKey !== id.sessionKey ||
-        context.agentId !== id.agentId ||
-        ref.input.protocolRunId !== runId ||
-        getRpcSourceForGateway(runId, gateway) !== ref ||
-        ref.input.claim !== claim ||
-        claim.operation !== operation ||
-        getRpcSourceLifecycleGeneration(ref) !== lifecycleGeneration ||
-        !ref.input.abortSignal.aborted ||
+        context.agentId !== id.agentId
+      ) {
+        throw lost("run target changed");
+      }
+      if (ref.input.protocolRunId !== runId || getRpcSourceForGateway(runId, gateway) !== ref) {
+        throw lost("RPC registration changed");
+      }
+      if (ref.input.claim !== claim || claim.operation !== operation) {
+        throw lost("operation claim changed");
+      }
+      if (getRpcSourceLifecycleGeneration(ref) !== lifecycleGeneration) {
+        throw lost("RPC generation changed");
+      }
+      if (!ref.input.abortSignal.aborted) {
+        throw lost("cancellation signal missing");
+      }
+      if (
         current.sessionId !== id.sessionId ||
         current.sessionKey !== id.sessionKey ||
         current.agentId !== id.agentId ||
         current.storePath !== id.storePath
       ) {
-        throw new Error("Terminal cancellation lost its run or session owner");
+        throw lost("session target changed");
       }
     },
   };
   const publication: RpcCancellationPublication = { owner };
   return (publish: () => void) => {
-    publishing.run(publication, publish);
-    const persistence =
-      publication.persistence ??
-      Promise.reject(new Error("Reserved RPC cancellation has no primary persistence receipt"));
-    void persistence.catch(() => {});
-    return persistence;
+    const saveClaim =
+      getAgentRunLifecycleGeneration() === lifecycleGeneration &&
+      getAgentRunContext(runId) === context
+        ? claimAgentRunContext(runId, { lifecycleGeneration }, { trackOwner: true })
+        : undefined;
+    const release = () => releaseAgentRunContext(runId, saveClaim);
+    try {
+      publishing.run(publication, publish);
+    } finally {
+      if (publication.persistence) {
+        void publication.persistence.then(release, release);
+      } else {
+        release();
+      }
+    }
+    if (publication.persistence) {
+      return publication.persistence;
+    }
+    const missing = Promise.reject<void>(
+      new Error("Reserved RPC cancellation has no primary persistence receipt"),
+    );
+    void missing.catch(() => {});
+    return missing;
   };
+}
+
+export function isPostgresStopSettlement(event: LifecycleEventLike): boolean {
+  return (
+    event.data?.phase === "error" &&
+    event.data.executionSettled === true &&
+    event.data.stopReason === "stop" &&
+    Boolean(getDatabaseEngineInput("agent"))
+  );
 }
 
 // Identifies this publisher's definitive event only. No write authority is

@@ -234,7 +234,7 @@ export class SqliteWorkerBroker {
       }
     };
     assertParent();
-    const mapKey = parent ? `session-peer:${parent.actor.id}:${key}` : key;
+    const mapKey = parent ? `session-peer:${options.carrierClass}:${parent.actor.id}:${key}` : key;
     if (reusable && this.actors.get(key) !== reusable.actor) {
       return undefined;
     }
@@ -520,7 +520,7 @@ export class SqliteWorkerBroker {
     );
   }
 
-  canOpenSessionPeer(store: object): boolean {
+  canOpenSessionPeer(store: object, stop = false): boolean {
     const primary = this.stores.get(store);
     if (
       this.draining ||
@@ -533,9 +533,11 @@ export class SqliteWorkerBroker {
     if (!this.explicitSqliteCloseReleasesNativeResources) {
       return this.slots.size < MAX_STORES;
     }
-    const pool = [...this.slots].filter((slot) => slot.carrierClass === undefined);
+    const pool = [...this.slots].filter(
+      (slot) => slot.carrierClass === (stop ? "postgres-stop" : "postgres-session"),
+    );
     return (
-      pool.length < this.maxWorkers ||
+      pool.length === 0 ||
       pool.some(
         (slot) =>
           slot !== primary.actor.slot &&

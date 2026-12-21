@@ -107,6 +107,7 @@ export async function withQualifiedGatewaySessionStoreTarget<T>(params: {
   logicalStorePath: string;
   env?: NodeJS.ProcessEnv;
   includeMembership: boolean;
+  observerTarget?: true;
   preparedSource?: SessionEntryWorkerRead["preparedSource"];
   readOptions?: Pick<
     SessionEntryWorkerRead,
@@ -189,7 +190,7 @@ export async function withQualifiedGatewaySessionStoreTarget<T>(params: {
         );
       },
       {
-        ordered: true,
+        ordered: params.observerTarget ? "observer-target" : true,
         onReadAdmitted: () => {
           changed = false;
         },

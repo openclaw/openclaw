@@ -81,6 +81,7 @@ export type LifecycleEventLike = { ts: number; sessionId?: string } & {
     desktopErrorNotice?: unknown;
     errorObservation?: unknown;
     executionStarted?: unknown;
+    executionSettled?: unknown;
     livenessState?: unknown;
     timeoutPhase?: unknown;
     providerStarted?: unknown;

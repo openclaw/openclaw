@@ -170,6 +170,22 @@ export function createSessionPatchGroupWriter(params: {
         change,
       ),
     fieldPatch: sessionPatchFields(params.targets),
+    pendingLabel:
+      requestedLabel.ok &&
+      params.targets.length === 1 &&
+      first.initialEntry?.sessionId &&
+      first.initialEntry.lifecycleRevision &&
+      !isIncognitoSessionKey(first.canonicalKey) &&
+      params.store.sessionKeys.every((key) => key === first.canonicalKey) &&
+      Object.entries(patch).every(
+        ([key, value]) =>
+          value === undefined ||
+          ["key", "agentId", "expectedSessionId", "expectedLifecycleRevision", "label"].includes(
+            key,
+          ),
+      )
+        ? { sessionKey: first.canonicalKey, sessionId: first.initialEntry.sessionId }
+        : undefined,
     ...(requestedLabel.ok ? { includeLabelOwners: requestedLabel.label } : {}),
   };
   const targetKeys = new Set(store.sessionKeys);

@@ -219,6 +219,8 @@ export async function readSessionTranscriptAnchorsFromSource(
           true,
           undefined,
           signal,
+          undefined,
+          { pendingSession: source.scope },
         )
       : await read();
   } finally {

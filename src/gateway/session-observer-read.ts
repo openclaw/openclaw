@@ -59,6 +59,7 @@ export function captureSessionObserverRead(
           env: selection.env,
           preparedSource: selection.source,
           includeMembership: false,
+          observerTarget: true,
           consume: (loaded, _members, assertReadCurrent) => consumeRead(loaded, assertReadCurrent),
         });
       }
@@ -69,7 +70,7 @@ export function captureSessionObserverRead(
           key: sessionKey,
           agentId,
           projection: "full",
-          ordered: true,
+          ordered: "observer-target",
         },
         (loaded, _members, assertReadCurrent, _related, selected) =>
           consumeRead(loaded, assertReadCurrent, selected),

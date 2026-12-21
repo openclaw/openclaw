@@ -65,7 +65,15 @@ import {
 import { openClawStateDatabaseCache } from "./openclaw-state-db-cache.js";
 import type { OpenClawStateWorkerContext } from "./openclaw-state-worker-context.types.js";
 
+type PeerSlot = {
+  generation?: AgentDatabaseNativeGeneration;
+  request?: SessionPeerRequest;
+  claims: number;
+  reclaiming?: Promise<void>;
+};
+
 type SessionPeerRequest = {
+  stop: boolean;
   store: Store;
   declined?: OptionalSessionPeerCapacityError;
   retireIdle: () => Promise<void> | undefined;
@@ -114,10 +122,8 @@ export function createAgentDatabaseNativeGeneration(
     ...(creationClaim ? { creationClaim } : {}),
   };
   const lifetime = new AgentDatabaseExecutionLifetime();
-  let sessionPeer: AgentDatabaseNativeGeneration | undefined;
-  let peerRequest: SessionPeerRequest | undefined;
-  let peerClaims = 0;
-  let reclaimingPeer: Promise<void> | undefined;
+  const session: PeerSlot = { claims: 0 };
+  const cancellation: PeerSlot = { claims: 0 };
   let reclaimedIncomplete: AgentDatabaseExecutionFileIdentity | undefined;
   const pendingTurns = new Set<Promise<unknown>>();
   let opening: Promise<Store | undefined> | undefined;
@@ -452,6 +458,7 @@ export function createAgentDatabaseNativeGeneration(
             {
               startupPreparation,
               sessionPeerOf: peerParent?.store,
+              stopPeer: peerParent?.stop,
               retireIdle: peerParent?.retireIdle,
               stateContext: context,
               stateDatabasePath: context.admission.databasePath,
@@ -631,47 +638,52 @@ export function createAgentDatabaseNativeGeneration(
       publication?.release();
       finishPreparation?.();
     }
+    const lane = source.sessionWrite?.lane;
+    lane?.assertCurrent();
+    const stop = lane?.index === 2;
+    const slot = stop ? cancellation : session;
     if (
       !peerParent &&
-      !reclaimingPeer &&
+      !slot.reclaiming &&
       source.sessionWrite &&
-      createIfMissing &&
+      (createIfMissing || (stop && source.sessionWrite.kind === "terminal-cancellation")) &&
       nativeIdentity &&
       !purpose &&
       (!creatingIdentity || publishedCreatedFile) &&
       !creationClaim &&
-      (sessionPeer || canOpenPostgresSessionPeer(preparedStore))
+      (slot.generation || canOpenPostgresSessionPeer(preparedStore, stop))
     ) {
-      if (!sessionPeer) {
+      if (!slot.generation) {
         const request: SessionPeerRequest = {
           store: preparedStore,
+          stop: slot === cancellation,
           retireIdle: () => {
-            const peer = sessionPeer;
+            const peer = slot.generation;
             if (
-              peerRequest !== request ||
+              slot.request !== request ||
               !lifetime.open ||
-              reclaimingPeer ||
-              peerClaims ||
+              slot.reclaiming ||
+              slot.claims ||
               !peer?.isPrepared()
             ) {
               return undefined;
             }
-            reclaimingPeer = peer
+            slot.reclaiming = peer
               .close((incomplete) => {
                 reclaimedIncomplete ??= incomplete;
               })
               .then(() => {
-                sessionPeer = undefined;
-                peerRequest = undefined;
+                slot.generation = undefined;
+                slot.request = undefined;
               })
               .finally(() => {
-                reclaimingPeer = undefined;
+                slot.reclaiming = undefined;
               });
-            return reclaimingPeer;
+            return slot.reclaiming;
           },
         };
-        peerRequest = request;
-        sessionPeer = createAgentDatabaseNativeGeneration(
+        slot.request = request;
+        slot.generation = createAgentDatabaseNativeGeneration(
           agentId,
           pathname,
           context,
@@ -679,7 +691,7 @@ export function createAgentDatabaseNativeGeneration(
           logicalLifetime,
           assertCurrent,
           () => {
-            if (reclaimingPeer && peerRequest === request && lifetime.open) {
+            if (slot.reclaiming && slot.request === request && lifetime.open) {
               assertCurrent();
             } else {
               assertCleanupOwned();
@@ -692,15 +704,15 @@ export function createAgentDatabaseNativeGeneration(
           undefined,
           undefined,
           initialIdentity,
-          peerRequest,
+          slot.request,
         );
       }
-      if (!sessionPeer.isPrepared()) {
-        const request = peerRequest;
-        const prepare = sessionPeer
+      if (!slot.generation.isPrepared()) {
+        const request = slot.request;
+        const prepare = slot.generation
           .run(source, async () => undefined, assertCallerCurrent, false, signal)
           .then(() => {});
-        peerClaims++;
+        slot.claims++;
         pendingTurns.add(prepare);
         try {
           await prepare;
@@ -709,20 +721,18 @@ export function createAgentDatabaseNativeGeneration(
             throw error;
           }
           assertOperationCurrent();
-          if (peerRequest === request) {
-            sessionPeer = undefined;
-            peerRequest = undefined;
+          if (slot.request === request) {
+            slot.generation = undefined;
+            slot.request = undefined;
           }
         } finally {
           pendingTurns.delete(prepare);
-          peerClaims--;
+          slot.claims--;
         }
       }
     }
-    const lane = source.sessionWrite?.lane;
-    lane?.assertCurrent();
-    if (lane?.index === 1 && !peerParent && !createIfMissing) {
-      const peer = sessionPeer;
+    if ((lane?.index === 1 || stop) && !peerParent && !createIfMissing) {
+      const peer = slot.generation;
       if (!peer?.isPrepared()) {
         throw new Error("Prepared session writer peer is unavailable");
       }
@@ -766,18 +776,23 @@ export function createAgentDatabaseNativeGeneration(
       ) {
         return undefined;
       }
-      const canUsePeer = !reclaimingPeer && sessionPeer?.isPrepared() === true;
-      let claimsPeer = canUsePeer;
-      if (claimsPeer) {
-        peerClaims++;
+      const canUsePeer = !session.reclaiming && session.generation?.isPrepared() === true;
+      let reserved: PeerSlot | undefined = canUsePeer ? session : undefined;
+      if (reserved) {
+        reserved.claims++;
       }
       const releasePeerClaim = () => {
-        if (claimsPeer) {
-          claimsPeer = false;
-          peerClaims--;
+        if (reserved) {
+          reserved.claims--;
+          reserved = undefined;
         }
       };
-      let index: 0 | 1 | undefined;
+      const canUseStopPeer = () =>
+        !cancellation.reclaiming &&
+        openedStore !== undefined &&
+        (cancellation.generation?.isPrepared() === true ||
+          canOpenPostgresSessionPeer(openedStore, true));
+      let index: 0 | 1 | 2 | undefined;
       let held = true;
       const current = () => {
         if (!held) {
@@ -787,6 +802,9 @@ export function createAgentDatabaseNativeGeneration(
       };
       return {
         canUsePeer,
+        get canUseStopPeer() {
+          return canUseStopPeer();
+        },
         get index() {
           return index;
         },
@@ -799,8 +817,15 @@ export function createAgentDatabaseNativeGeneration(
             throw new Error("Session writer lane is already held");
           }
           index = selected;
-          if (index === 0) {
+          if (index !== 1) {
             releasePeerClaim();
+          }
+          if (selected === 2) {
+            if (!canUseStopPeer()) {
+              throw new Error("Stop writer peer was not admitted");
+            }
+            reserved = cancellation;
+            reserved.claims++;
           }
         },
         assertCurrent: current,
@@ -812,7 +837,8 @@ export function createAgentDatabaseNativeGeneration(
     },
     failure: () =>
       openingFailure ??
-      (reclaimingPeer ? undefined : sessionPeer?.failure()) ??
+      (session.reclaiming ? undefined : session.generation?.failure()) ??
+      (cancellation.reclaiming ? undefined : cancellation.generation?.failure()) ??
       (openedStore && !isSqliteWorkerStoreAvailable(openedStore)
         ? preparationPublished
           ? "lost"
@@ -866,35 +892,36 @@ export function createAgentDatabaseNativeGeneration(
             closed: readAgentDatabaseClosedReceipt(readCloseReceipt?.(), nativeIdentity, lease),
           }),
         });
-      const closeLanes = async (peer: AgentDatabaseNativeGeneration) => {
+      const closeLanes = async () => {
         await Promise.allSettled(pendingTurns);
         let peerIncomplete: AgentDatabaseExecutionFileIdentity | undefined;
-        const peerClose = await peer
-          .close((identity) => {
-            peerIncomplete = identity;
-          })
-          .then(
-            () => ({ ok: true as const }),
-            (error: unknown) => ({ ok: false as const, error }),
-          );
-        try {
-          const primaryIncomplete = await closePrimary();
-          if (!peerClose.ok) {
-            throw peerClose.error;
+        const errors: unknown[] = [];
+        for (const peer of [cancellation, session]) {
+          try {
+            await peer.generation?.close((identity) => {
+              peerIncomplete ??= identity;
+            });
+          } catch (error) {
+            errors.push(error);
           }
-          return primaryIncomplete ?? peerIncomplete;
-        } catch (error) {
-          if (!peerClose.ok && error !== peerClose.error) {
-            throw new AggregateError(
-              [peerClose.error, error],
-              "Agent writer generation did not retire",
-              { cause: error },
-            );
-          }
-          throw error;
         }
+        let primaryIncomplete: AgentDatabaseExecutionFileIdentity | undefined;
+        try {
+          primaryIncomplete = await closePrimary();
+        } catch (error) {
+          errors.push(error);
+        }
+        if (errors.length === 1) {
+          throw errors[0];
+        }
+        if (errors.length) {
+          throw new AggregateError(errors, "Agent writer generation did not retire", {
+            cause: errors.at(-1),
+          });
+        }
+        return primaryIncomplete ?? peerIncomplete;
       };
-      closing ??= (sessionPeer ? closeLanes(sessionPeer) : closePrimary())
+      closing ??= (session.generation || cancellation.generation ? closeLanes() : closePrimary())
         .then((incomplete) => onClose?.(incomplete ?? reclaimedIncomplete))
         .catch((error: unknown) => {
           onClose?.();

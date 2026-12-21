@@ -163,7 +163,11 @@ export function captureSqliteWorkerOpen(
   const carrierUrl = resolveRuntimeWorkerGenerationUrl(carrier, options.runtimeGeneration);
   return {
     ...native,
-    carrierClass: custody.carrierClass ?? options.isolation,
+    carrierClass: custody.sessionPeerOf
+      ? custody.carrierClass === "postgres-stop"
+        ? "postgres-stop"
+        : "postgres-session"
+      : (custody.carrierClass ?? options.isolation),
     retireIdle: retireIdle ? () => inCaller(retireIdle) : undefined,
     maintenanceScope: custody.cleanupAccess
       ? undefined

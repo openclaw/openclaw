@@ -103,6 +103,9 @@ export async function backfillSessionRowTranscriptFields(params: BackfillParams)
       },
       undefined,
       signal,
+      undefined,
+      undefined,
+      { pendingSession: input },
     );
     return fields ? presentSessionRowTranscriptFields(params, fields) : undefined;
   } finally {

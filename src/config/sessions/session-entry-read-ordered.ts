@@ -192,6 +192,12 @@ export function createAdmittedSessionEntryCohortReader(params: {
                 }
               },
               signal,
+              undefined,
+              captured.sessionKeys?.length === 1 &&
+                captured.sessionKeys[0] === params.sessionKey &&
+                expected.sessions.every((entry) => entry.sessionKey === params.sessionKey)
+                ? { sessionKey: params.sessionKey, sessionId: expected.sessions[0]?.sessionId }
+                : undefined,
             ),
         },
       );
@@ -230,13 +236,13 @@ export async function withOrderedSessionEntriesInWorker<T>(
   consume: (reads: readonly PreparedSessionEntryWorkerRead[]) => T,
   {
     readStore,
-    appendTargetRead,
+    pointTarget,
     onReadAdmitted,
     prepareConsume,
     signal,
   }: {
     readStore: ReadSessionStore;
-    appendTargetRead?: boolean;
+    pointTarget?: "append-target" | "observer-target";
     onReadAdmitted?: () => void;
     prepareConsume?: () => Promise<void>;
     signal?: AbortSignal;
@@ -261,10 +267,12 @@ export async function withOrderedSessionEntriesInWorker<T>(
         }
       });
     }
+    const only = selected.length === 1 ? selected[0].input : undefined;
+    const waitingKey =
+      !only?.selection && only?.sessionKeys?.length === 1 ? only.sessionKeys[0] : undefined;
     const pointRead =
       selected.length === 1 &&
-      appendTargetRead &&
-      !onReadAdmitted &&
+      (pointTarget === "observer-target" || (pointTarget === "append-target" && !onReadAdmitted)) &&
       !prepareConsume &&
       getDatabaseEngineInput("agent")
         ? selected[0]
@@ -274,7 +282,11 @@ export async function withOrderedSessionEntriesInWorker<T>(
     const exactRead =
       key &&
       pointRead &&
-      pointRead.input.projection === "exact" &&
+      (pointTarget === "observer-target"
+        ? pointRead.input.projection === "full" &&
+          !pointRead.input.includeMembers &&
+          !pointRead.input.transcript
+        : pointRead.input.projection === "exact") &&
       !pointRead.input.selection &&
       collectSessionEntryLookupKeys(key).length === 1
         ? pointRead
@@ -435,6 +447,9 @@ export async function withOrderedSessionEntriesInWorker<T>(
         },
         signal,
         bound,
+        waitingKey && collectSessionEntryLookupKeys(waitingKey).length === 1
+          ? { sessionKey: waitingKey }
+          : undefined,
       );
     return hint
       ? acquire(hint).catch((error: unknown) => {

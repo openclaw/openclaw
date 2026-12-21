@@ -263,6 +263,26 @@ export function hasOpenClawAgentExclusiveWriteAdmission(pathname: string): boole
   return true;
 }
 
+export type PendingLabelEdit = { sessionKey: string; sessionId: string };
+export type PendingSessionTarget = { sessionKey: string; sessionId?: string };
+export type AgentWriteScope =
+  | "transcript-only"
+  | { pendingSession: PendingSessionTarget; transcriptOnly?: true };
+
+function pendingSessionBarriers(scope: AgentWriteScope | undefined) {
+  if (
+    typeof scope !== "object" ||
+    !scope.pendingSession.sessionKey ||
+    !getDatabaseEngineInput("agent")
+  ) {
+    return undefined;
+  }
+  return {
+    waitingKeys: sessionKeys(scope.pendingSession),
+    waitingSharedKeys: scope.transcriptOnly ? ["transcript"] : targetReadBarriers,
+  };
+}
+
 export function runOpenClawAgentWriteAdmission<T>(
   options: OpenClawAgentDatabaseOptions,
   run: (identity: DatabasePathIdentity, assertCurrent: () => void) => Promise<T> | T,
@@ -270,7 +290,7 @@ export function runOpenClawAgentWriteAdmission<T>(
   timing?: AgentDatabaseWriteTiming,
   signal?: AbortSignal,
   caller?: DirectReservationCaller,
-  concurrentBoardReads?: "transcript-only",
+  scope?: AgentWriteScope,
 ): Promise<T> {
   return runOpenClawAgentPathWriteAdmission(
     resolveOpenClawAgentSqlitePath(options),
@@ -279,7 +299,7 @@ export function runOpenClawAgentWriteAdmission<T>(
     timing,
     signal,
     caller,
-    concurrentBoardReads,
+    scope,
   );
 }
 
@@ -322,7 +342,7 @@ export function runOpenClawAgentPathWriteAdmission<T>(
   timing?: AgentDatabaseWriteTiming,
   signal?: AbortSignal,
   caller?: DirectReservationCaller,
-  concurrentBoardReads?: "transcript-only",
+  scope?: AgentWriteScope,
 ): Promise<T> {
   return runAgentDatabasePathWriteAdmission(
     pathname,
@@ -331,8 +351,15 @@ export function runOpenClawAgentPathWriteAdmission<T>(
     timing,
     signal,
     caller,
-    concurrentBoardReads,
+    scope,
   );
+}
+
+function sessionKeys(target: PendingSessionTarget) {
+  return [
+    ...(target.sessionId ? [`pg-session-id:${target.sessionId}`] : []),
+    `pg-session-key:${target.sessionKey.toLowerCase()}`,
+  ];
 }
 
 async function runAgentDatabasePathWriteAdmission<T>(
@@ -342,7 +369,7 @@ async function runAgentDatabasePathWriteAdmission<T>(
   timing?: AgentDatabaseWriteTiming,
   signal?: AbortSignal,
   caller?: DirectReservationCaller,
-  concurrentBoardReads?: "transcript-only",
+  scope?: AgentWriteScope,
   worker = false,
   preparedIdentity?: DatabasePathIdentity,
   sessionWrite?: AgentDatabaseRequestExecutionSource["sessionWrite"],
@@ -358,6 +385,8 @@ async function runAgentDatabasePathWriteAdmission<T>(
       ? retainSqliteDatabaseAdmissionForPath(pathname)
       : undefined;
   const lane = sessionWrite?.lane;
+  const transcriptOnly =
+    scope === "transcript-only" || (typeof scope === "object" && scope.transcriptOnly);
   const sharedKeys = targetReadKeys
     ? targetReadBarriers
     : lane && sessionWrite?.kind === "terminal-cancellation"
@@ -366,15 +395,14 @@ async function runAgentDatabasePathWriteAdmission<T>(
   const keys =
     targetReadKeys ??
     (lane && sessionWrite
-      ? [
-          `pg-session-id:${sessionWrite.sessionId}`,
-          `pg-session-key:${sessionWrite.sessionKey.toLowerCase()}`,
-        ]
-      : concurrentBoardReads
-        ? getDatabaseEngineInput("agent")
-          ? ["transcript", "pg-session-lane:0", "pg-session-lane:1"]
-          : ["transcript"]
-        : undefined);
+      ? sessionKeys(sessionWrite)
+      : sessionWrite?.primaryPrepared
+        ? [...sessionKeys(sessionWrite), "pg-session-lane:0"]
+        : transcriptOnly
+          ? getDatabaseEngineInput("agent")
+            ? ["transcript", "pg-session-lane:0", "pg-session-lane:1", "pg-session-lane:2"]
+            : ["transcript"]
+          : undefined);
   const reserve = (identity: DatabasePathIdentity, observed: ReservationTiming) => {
     const storePath = identity.canonicalPath;
     let currentIdentity = identity;
@@ -406,17 +434,30 @@ async function runAgentDatabasePathWriteAdmission<T>(
           storePath,
           label: "agent database write admission",
           batchOwner,
+          ...(!sessionWrite && !targetReadKeys && pendingSessionBarriers(scope)),
           keys,
           sharedKeys,
           resource: lane
             ? {
-                alternatives: lane.canUsePeer
-                  ? ["pg-session-lane:0", "pg-session-lane:1"]
-                  : ["pg-session-lane:0"],
-                acquire: (key) => lane.acquire(key === "pg-session-lane:0" ? 0 : 1),
+                alternatives: [
+                  "pg-session-lane:0",
+                  ...(lane.canUsePeer ? ["pg-session-lane:1"] : []),
+                  ...(sessionWrite?.kind === "terminal-cancellation" && lane.canUseStopPeer
+                    ? ["pg-session-lane:2"]
+                    : []),
+                ],
+                acquire: (key) =>
+                  lane.acquire(
+                    key === "pg-session-lane:0" ? 0 : key === "pg-session-lane:1" ? 1 : 2,
+                  ),
               }
             : undefined,
-          reentrant: !lane && reentrant && !currentHolder(storePath)?.worker,
+          exclusiveUntil: sessionWrite?.primaryPrepared,
+          reentrant:
+            !lane &&
+            !sessionWrite?.primaryPrepared &&
+            reentrant &&
+            !currentHolder(storePath)?.worker,
           fn: async () => {
             const queue = admission.queues.get(storePath)!;
             const holders = (queue.holders ??= new Set());
@@ -501,7 +542,7 @@ async function runAgentDatabasePathWriteAdmission<T>(
           isActiveStoreWriter(
             admission.queues,
             retained.identity.canonicalPath,
-            concurrentBoardReads ? new Set(["transcript"]) : undefined,
+            transcriptOnly ? new Set(["transcript"]) : undefined,
           )
             ? retained.identity
             : undefined;
@@ -529,7 +570,7 @@ export async function runOpenClawAgentWorkerWrite<T>(
   signal?: AbortSignal,
   priority?: "background" | AgentBackgroundWriteBudget,
   caller?: WorkerReservationCaller,
-  concurrentBoardReads?: "transcript-only",
+  scope?: AgentWriteScope,
   sessionWrite?: AgentDatabaseRequestExecutionSource["sessionWrite"],
   preparedIdentity?: DatabasePathIdentity,
   batchOwner?: object,
@@ -567,7 +608,7 @@ export async function runOpenClawAgentWorkerWrite<T>(
         observed,
         signal,
         undefined,
-        concurrentBoardReads,
+        scope,
         true,
         preparedIdentity,
         sessionWrite,
@@ -620,6 +661,7 @@ export async function runOpenClawAgentWriteAdmissions<T>(
     | { kind: "identify" }
     | { kind: "consume"; sessionId: string }
   ),
+  pendingSession?: PendingSessionTarget,
 ): Promise<T> {
   signal?.throwIfAborted();
   const requested = new Map(
@@ -670,6 +712,10 @@ export async function runOpenClawAgentWriteAdmissions<T>(
       selected = physical;
     }
     const paths = [...selected.keys()].toSorted();
+    const waitingScope =
+      !appendTarget && pendingSession && requested.size === 1 && !inherited.length
+        ? { pendingSession }
+        : undefined;
     const targetReadKeys =
       appendTarget &&
       getDatabaseEngineInput("agent") &&
@@ -730,7 +776,7 @@ export async function runOpenClawAgentWriteAdmissions<T>(
                     timing,
                     signal,
                     undefined,
-                    undefined,
+                    waitingScope,
                     false,
                     captured.get(pathname),
                     undefined,
@@ -750,6 +796,7 @@ export async function runOpenClawAgentWriteAdmissions<T>(
                   queues: admission.queues,
                   storePath: pathname,
                   label: "agent database ordered read admission",
+                  ...pendingSessionBarriers(waitingScope),
                   keys: targetReadKeys,
                   sharedKeys: targetReadKeys ? targetReadBarriers : undefined,
                   reentrant: true,

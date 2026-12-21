@@ -7,7 +7,10 @@ import { getAgentRunContextOwnerStatus } from "../infra/agent-run-registry.js";
 import type { CapturedAgentRunTerminalWriteContext } from "../infra/agent-run-terminal-writes.js";
 import { measureDiagnosticsTimelineSpan } from "../infra/diagnostics-timeline.js";
 import { runWithRetainedGatewayRootWork } from "../process/gateway-work-admission.js";
-import { isCapturedRpcCancellationEvent } from "../sessions/terminal-cancellation-save.js";
+import {
+  isCapturedRpcCancellationEvent,
+  isPostgresStopSettlement,
+} from "../sessions/terminal-cancellation-save.js";
 import { AsyncWorkScope, runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import {
   prepareGatewaySessionLifecycleEvent,
@@ -77,7 +80,8 @@ export function createSessionLifecyclePersistenceOwner() {
     const key = JSON.stringify([target.agentId, target.canonicalKey]);
     const previous = pendingBySession.get(key);
     const persist =
-      previous && isCapturedRpcCancellationEvent(params.event)
+      previous &&
+      (isCapturedRpcCancellationEvent(params.event) || isPostgresStopSettlement(params.event))
         ? () => prepareGatewaySessionLifecycleEvent(params)()
         : prepareGatewaySessionLifecycleEvent(params);
     const promise = previous

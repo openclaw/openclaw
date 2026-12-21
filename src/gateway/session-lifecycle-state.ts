@@ -33,6 +33,7 @@ import { recordGatewaySessionRunFailure } from "../sessions/session-run-error.js
 import {
   captureTerminalCancellationTarget,
   isCapturedRpcCancellationEvent,
+  isPostgresStopSettlement,
 } from "../sessions/terminal-cancellation-save.js";
 import { runOutsideAsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
 import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
@@ -206,6 +207,22 @@ async function persistPreparedGatewaySessionLifecycleEvent(
     matchesProviderReviewWriter(previousEntry, terminalReview)
       ? terminalReview
       : undefined;
+  if (
+    isPostgresStopSettlement(params.event) &&
+    !providerReview &&
+    !params.expectedWriter &&
+    !resumeOnShutdown &&
+    !requiresCommitReceipt &&
+    previousEntry.status === "killed" &&
+    previousEntry.abortedLastRun === true &&
+    !previousEntry.lifecycleRunId &&
+    params.event.runId &&
+    previousEntry.lastRunId === params.event.runId &&
+    previousEntry.activeWriterRunId === params.event.runId &&
+    previousEntry.sessionId === params.event.sessionId
+  ) {
+    return;
+  }
   const candidate =
     !params.expectedWriter &&
     !providerReview &&

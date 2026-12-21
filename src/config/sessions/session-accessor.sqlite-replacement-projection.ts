@@ -593,6 +593,7 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
     params.withCommit,
     admission ? () => prepareSqliteScope(target) : undefined,
     params.fieldPatch ? "worker" : "foreground",
+    params.pendingLabel,
   );
   const committed = preparedWrite.result;
   await finalizeSessionEntryMaintenancePlansAfterWriterReleaseBestEffort(
