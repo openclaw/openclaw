@@ -145,6 +145,10 @@ it("replaces the previous rows with a Searching line instead of shifting them", 
 
   await waitForSolid(() => expect(view.getByText("Searching…")).toBeTruthy());
   expect(view.queryByText("first-result")).toBeNull();
+  expect(
+    view.container.querySelector(".model-pull-search__results")?.textContent,
+    "the Searching line takes the rows' place inside the list",
+  ).toBe("Searching…");
   next.resolve({ models: [] });
   await waitForSolid(() => expect(view.getByText("No models found.")).toBeTruthy());
   expect(view.queryByText("Searching…")).toBeNull();
@@ -220,9 +224,11 @@ it("reserves no result area until there is a query, and collapses it again when 
 
   type(view, "qwen");
   await elapse(300);
-  await waitForSolid(() => expect(results()).not.toBeNull());
+  await waitForSolid(() => expect(view.getByText("Searching…")).toBeTruthy());
+  expect(results()).toBeNull();
   pending.resolve({ models: [{ name: "docker.io/ai/qwen3" }] });
   await waitForSolid(() => expect(view.getByText("docker.io/ai/qwen3")).toBeTruthy());
+  expect(results()).not.toBeNull();
 
   type(view, "");
   await waitForSolid(() => expect(results()).toBeNull());

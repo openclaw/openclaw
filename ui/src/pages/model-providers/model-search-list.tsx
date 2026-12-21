@@ -1,4 +1,4 @@
-import { For, Show } from "solid-js";
+import { createMemo, For, Show } from "solid-js";
 import type { ApplicationGateway } from "../../app/gateway.ts";
 import { formatNumber, formatResourceBytes } from "../../lib/format.ts";
 import { t } from "../../lib/reactive/i18n.ts";
@@ -35,6 +35,9 @@ export function ModelSearch(props: {
 }) {
   const search = createModelSearch(() => props.gateway);
   const state = () => search.state();
+  const listed = createMemo((shown?: boolean) =>
+    state().phase === "loading" ? shown === true : state().rows.length > 0,
+  );
   return (
     <div class="model-pull-search">
       <label class="field">
@@ -48,6 +51,11 @@ export function ModelSearch(props: {
           onInput={(event) => search.setQuery(event.currentTarget.value)}
         />
       </label>
+      <Show when={state().phase === "loading" && !listed()}>
+        <div class="model-pull-search__note muted" role="status">
+          {t("modelProviders.pull.searching")}
+        </div>
+      </Show>
       <Show when={state().phase === "ready" && !state().rows.length}>
         <div class="model-pull-search__note muted" role="status">
           {t("modelProviders.pull.searchEmpty")}
@@ -66,7 +74,7 @@ export function ModelSearch(props: {
           </button>
         </div>
       </Show>
-      <Show when={state().phase === "loading" || state().rows.length > 0}>
+      <Show when={listed()}>
         <div class="model-pull-search__results">
           <Show when={state().phase === "loading"}>
             <div class="model-pull-search__note muted" role="status">

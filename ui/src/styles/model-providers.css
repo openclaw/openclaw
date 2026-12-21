@@ -266,6 +266,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  min-block-size: 2.25rem;
   gap: var(--space-2);
   font-size: var(--control-ui-text-sm);
 }

@@ -130,4 +130,56 @@ suite.define(() => {
       },
     );
   });
+
+  it("keeps Model still when a search ends with no results or a missing route", async () => {
+    await suite.withPage(
+      {
+        viewport: { width: 1280, height: 1000 },
+        locale: "en-US",
+        colorScheme: "light",
+        serviceWorkers: "block",
+      },
+      async ({ page }) => {
+        const { gateway, card } = await openPullCard(page);
+        const search = card.getByRole("searchbox", { name: "Search llmman models" });
+        const model = card.getByRole("textbox", { name: "Model" });
+        const searching = card.getByRole("status").filter({ hasText: "Searching…" });
+        const modelTop = async () => (await model.boundingBox())!.y;
+
+        const nothing = { query: "zzz" };
+        const afterNothing = await gateway.deferNext(SEARCH, nothing);
+        await search.fill("zzz");
+        await gateway.waitForRequest(SEARCH, { after: afterNothing, match: nothing });
+        await searching.waitFor();
+        const whileSearching = await modelTop();
+        await capture(page, card, [search, searching], "searching");
+        await gateway.resolveDeferred(SEARCH, { models: [] }, { match: nothing });
+        const noResults = card.getByRole("status").filter({ hasText: "No models found." });
+        await noResults.waitFor();
+        const afterEmpty = await modelTop();
+        await capture(page, card, [search, noResults], "no-results");
+
+        const gemma = { query: "gemma" };
+        const afterGemma = await gateway.deferNext(SEARCH, gemma);
+        await search.fill("gemma");
+        await gateway.waitForRequest(SEARCH, { after: afterGemma, match: gemma });
+        await searching.waitFor();
+        const whileSearchingAgain = await modelTop();
+        await gateway.rejectDeferred(
+          SEARCH,
+          { code: "UNAVAILABLE", message: MISSING_ROUTE },
+          { match: gemma },
+        );
+        await card.getByRole("alert").filter({ hasText: MISSING_ROUTE }).waitFor();
+        const afterMissingRoute = await modelTop();
+
+        expect({ whileSearching, afterEmpty, whileSearchingAgain, afterMissingRoute }).toEqual({
+          whileSearching,
+          afterEmpty: whileSearching,
+          whileSearchingAgain: whileSearching,
+          afterMissingRoute: whileSearching,
+        });
+      },
+    );
+  });
 });
