@@ -105,7 +105,7 @@ export function createSessionTranscriptReadPool<Input extends SessionTranscriptW
               return prepared;
             }, options),
           databases.families,
-          options.signal,
+          options.hostTimeout === "owner" ? options.signal : undefined,
         );
       } finally {
         for (const resource of resources) {
@@ -129,9 +129,9 @@ const sessionEntries = createSessionTranscriptReadPool<
   SessionEntriesWorkerInput | SessionResetRecallWorkerInput
 >(resolveWorkerPoolSize("singleton"), true);
 
-const ownerManagedSessionEntries = createSessionTranscriptReadPool<SessionEntriesWorkerInput>(
-  resolveWorkerPoolSize("singleton"),
-);
+let ownerManagedSessionEntries:
+  | ReturnType<typeof createSessionTranscriptReadPool<SessionEntriesWorkerInput>>
+  | undefined;
 
 export async function readSessionTranscriptModelContextInWorker(
   target: SessionTranscriptRuntimeTarget,
@@ -235,7 +235,15 @@ export async function streamSessionEntriesInWorker(
   const results: SessionEntriesStreamResult[] = [];
   let received = 0;
   const ownerManaged = lifetime === "owner" && signal !== undefined;
-  const pool = ownerManaged ? ownerManagedSessionEntries : sessionEntries;
+  const pool = ownerManaged
+    ? (ownerManagedSessionEntries ??= createSessionTranscriptReadPool<SessionEntriesWorkerInput>(
+        resolveWorkerPoolSize("singleton"),
+      ))
+    : sessionEntries;
+  const deliverCurrent = ownerManaged
+    ? (index: number, update: SessionEntriesWorkerUpdate, deliverySignal?: AbortSignal) =>
+        racePromiseWithAbortSignal(() => deliver(index, update), deliverySignal)
+    : deliver;
   const admitted = entries.map((entry) => {
     const receipt = resolveSessionTranscriptReadFence(entry.options);
     return { ...entry, ...(receipt ? { admission: { ...receipt } } : {}) };
@@ -248,8 +256,7 @@ export async function streamSessionEntriesInWorker(
       },
       {
         inputBytes: JSON.stringify(entries).length * 2,
-        ...(signal ? { signal } : {}),
-        ...(ownerManaged ? { hostTimeout: "owner" as const } : {}),
+        ...(ownerManaged ? { signal, hostTimeout: "owner" as const } : {}),
         onRequest: async (progress, context) => {
           signal?.throwIfAborted();
           // SAFETY: The paired worker delivers one entry's updates in order, then its summary.
@@ -266,17 +273,17 @@ export async function streamSessionEntriesInWorker(
           ) {
             throw new Error("Invalid session export delivery");
           }
-          const deliverCurrent = (value: SessionEntriesWorkerUpdate) =>
-            racePromiseWithAbortSignal(() => deliver(update.index, value), context.signal);
           if ("value" in update) {
             results[update.index] = update.value;
             received++;
-            await deliverCurrent({ value: update.value });
+            await deliverCurrent(update.index, { value: update.value }, context.signal);
           } else {
             await deliverCurrent(
+              update.index,
               "page" in update
                 ? { page: update.page }
                 : { reset: true, ...(update.resetMessages ? { resetMessages: true } : {}) },
+              context.signal,
             );
           }
           signal?.throwIfAborted();

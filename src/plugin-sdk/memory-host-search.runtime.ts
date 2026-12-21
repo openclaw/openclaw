@@ -1,16 +1,3 @@
-import { resolveMemorySearchSourceConfig } from "../agents/memory-search.js";
-import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
-import { assertMemoryCallerCurrent } from "../plugins/memory-audience.js";
-import { waitForMemoryCallerRead } from "../plugins/memory-provider-open.js";
-import {
-  filterMemorySearchHitsBySessionVisibility,
-  listMemorySessionCorpusEntries,
-  readMemorySessionSource,
-} from "./memory-core-bundled-runtime.js";
-import {
-  sessionPathForFile,
-  sessionPathForSessionIdentity,
-} from "./memory-core-host-engine-sessions.js";
 import type { MemoryHistoryOpenParams, MemoryHistoryReader } from "./memory-host-search.js";
 
 export {
@@ -34,12 +21,33 @@ export async function openMemoryHistoryReader(
   ) {
     throw new Error("History import requires its admitted destination conversation.");
   }
-  assertMemoryCallerCurrent(caller);
-  const excludedSessionKey = caller.authority.sessionKey;
-  const [{ resolveInProcessGatewayDispatch }, { prepareMemoryProviderRead }] = await Promise.all([
+  const [
+    { resolveMemorySearchSourceConfig },
+    { racePromiseWithAbortSignal },
+    { assertMemoryCallerCurrent },
+    { waitForMemoryCallerRead },
+    {
+      filterMemorySearchHitsBySessionVisibility,
+      listMemorySessionCorpusEntries,
+      readMemorySessionSource,
+    },
+    { sessionPathForFile, sessionPathForSessionIdentity },
+    { resolveInProcessGatewayDispatch },
+    { prepareMemoryProviderRead },
+    { authorizeOperatorScopesForMethod },
+  ] = await Promise.all([
+    import("../agents/memory-search.js"),
+    import("../infra/abort-signal.js"),
+    import("../plugins/memory-audience.js"),
+    import("../plugins/memory-provider-open.js"),
+    import("./memory-core-bundled-runtime.js"),
+    import("./memory-core-host-engine-sessions.js"),
     import("../gateway/server-plugin-in-process-authority.js"),
     import("../gateway/server-methods/memory-provider.js"),
+    import("../gateway/method-scopes.js"),
   ]);
+  assertMemoryCallerCurrent(caller);
+  const excludedSessionKey = caller.authority.sessionKey;
   const dispatch = resolveInProcessGatewayDispatch("memory.get", { agentId: params.agentId });
   const admitted = await prepareMemoryProviderRead({
     client: dispatch.operatorSourceClient,
@@ -57,7 +65,16 @@ export async function openMemoryHistoryReader(
   if (admitted.error) {
     throw new Error(admitted.error.message);
   }
-  const { cfg, agentId, context } = admitted;
+  const { cfg, agentId } = admitted;
+  const signals = [
+    caller.signal,
+    dispatch.operatorSourceClient?.connectionSignal,
+    admitted.context.signal,
+  ].filter((value): value is AbortSignal => value !== undefined);
+  const context = {
+    ...admitted.context,
+    signal: signals.length ? AbortSignal.any(signals) : undefined,
+  };
   const assertCurrent = () => context.assertCurrent();
   const readCurrent = async () => {
     assertCurrent();
@@ -113,6 +130,12 @@ export async function openMemoryHistoryReader(
     return sources.filter((entry) => allowed.has(pathOf(entry)));
   };
   try {
+    if (
+      context.authority.kind !== "operator" ||
+      !authorizeOperatorScopesForMethod("memory.get", context.authority.scopes).allowed
+    ) {
+      throw new Error("Memory provider reads require operator.read scope.");
+    }
     await readCurrent();
   } catch (error) {
     admitted.close();

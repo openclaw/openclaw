@@ -21,7 +21,6 @@ import {
 } from "./limits.js";
 import { Maintenance } from "./maintenance.js";
 import { buildKnowledgeMemoryFlushPlan } from "./memory-flush.js";
-import { importMemoryHistorySource } from "./memory-history-import.js";
 import { createSandboxMemoryDiscovery } from "./memory-import-sandbox.js";
 import {
   assertMemoryImportPathsSelected,
@@ -470,6 +469,7 @@ export function createKnowledgeService(
               );
             }
             if (history) {
+              const { importMemoryHistorySource } = await import("./memory-history-import.js");
               const imported = await importMemoryHistorySource({ api, tool, runtime, access });
               if (typeof observe === "function") {
                 await observe({ completed: [], historyComplete: imported.complete });

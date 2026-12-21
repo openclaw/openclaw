@@ -9,7 +9,6 @@ import type { MemoryCallerContext } from "../../plugins/memory-provider-types.js
 import { getActiveMemoryProviderCore } from "../../plugins/memory-runtime.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { hasMultipleResidentSessionSharingIdentities } from "../../state/user-profile-list.js";
-import { authorizeOperatorScopesForMethod } from "../method-scopes.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { ADMIN_SCOPE } from "../operator-scopes.js";
 import { refuseAgentOutsideRole } from "./agent-id-shared.js";
@@ -220,20 +219,16 @@ export async function prepareMemoryProviderRead(
   try {
     assertRequestCurrent();
     captured = await captureMemoryReadAuthority(options, assertRequestCurrent);
-    const method = options.operation === "health" ? "memory.status" : `memory.${options.operation}`;
-    if (!authorizeOperatorScopesForMethod(method, captured.scopes).allowed) {
-      throw new Error("Memory provider reads require operator.read scope.");
-    }
     assertOperatorMemoryAccess({ operation: options.operation, scopes: captured.scopes });
     const assertCurrent = captured.assertCurrent;
     assertCurrent();
-    const signals = [signal, client?.connectionSignal, captured.signal].filter(
-      (value): value is AbortSignal => value !== undefined,
-    );
     const context: MemoryCallerContext = {
       authority: { kind: "operator", scopes: captured.scopes, connId: client?.connId },
       assertCurrent,
-      signal: signals.length ? AbortSignal.any(signals) : undefined,
+      signal:
+        captured.signal && signal
+          ? AbortSignal.any([captured.signal, signal])
+          : (captured.signal ?? signal),
     };
     return { cfg, agentId, context, close };
   } catch (error) {
@@ -258,7 +253,6 @@ async function handleMemoryProviderRequest(options: GatewayRequestHandlerOptions
     ...options,
     agentId: params.agentId,
     operation: operation.kind,
-    assertInvocationCurrent: options.assertHandlerCurrent,
   });
   if (admitted.error) {
     respond(false, undefined, admitted.error);
