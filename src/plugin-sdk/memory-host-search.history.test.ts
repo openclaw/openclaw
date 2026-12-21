@@ -103,7 +103,7 @@ it("reads selected raw history without embedding secrets while honoring source s
           agentId: "main",
           context: childMemoryContext(audience),
         });
-        using _ = { [Symbol.dispose]: reader.close };
+        using _ = { [Symbol.dispose]: () => reader.close() };
         if (
           search.enabled &&
           (search.rememberAcrossConversations ||
@@ -472,7 +472,7 @@ it("lets a bound history callback validate and outlive the read budget, then can
         ...params,
         context: { ...params.context, signal: new AbortController().signal },
       });
-      using _ = { [Symbol.dispose]: nextReader.close };
+      using _ = { [Symbol.dispose]: () => nextReader.close() };
       const nextSource = await nextReader.open(sourcePath);
       await expect(nextSource!.read(async () => {})).resolves.toMatchObject({
         lineCount: expect.any(Number),

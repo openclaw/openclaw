@@ -31,7 +31,6 @@ export async function openMemoryHistoryReader(
       listMemorySessionCorpusEntries,
       readMemorySessionSource,
     },
-    { sessionPathForFile, sessionPathForSessionIdentity },
     { resolveInProcessGatewayDispatch },
     { prepareMemoryProviderRead },
     { authorizeOperatorScopesForMethod },
@@ -41,11 +40,12 @@ export async function openMemoryHistoryReader(
     import("../plugins/memory-audience.js"),
     import("../plugins/memory-provider-open.js"),
     import("./memory-core-bundled-runtime.js"),
-    import("./memory-core-host-engine-sessions.js"),
     import("../gateway/server-plugin-in-process-authority.js"),
     import("../gateway/server-methods/memory-provider.js"),
     import("../gateway/method-scopes.js"),
   ]);
+  const { sessionPathForFile, sessionPathForSessionIdentity } =
+    await import("./memory-core-host-engine-sessions.js");
   assertMemoryCallerCurrent(caller);
   const excludedSessionKey = caller.authority.sessionKey;
   const dispatch = resolveInProcessGatewayDispatch("memory.get", { agentId: params.agentId });

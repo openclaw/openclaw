@@ -21,7 +21,6 @@ import {
   afterTest,
   defaultOrder,
   type HostApiOptions,
-  operatorContext,
   storeFixture,
   toolContext,
   useTestTempDirs,
