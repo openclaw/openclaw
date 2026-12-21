@@ -341,6 +341,7 @@ export function applyJobPatch(
   if (!hasCanonicalCronDeliveryMode(job.delivery)) {
     assertCanonicalCronDeliveryMode(patch.delivery ?? job.delivery);
   }
+  const previousAlertJob = "failureAlert" in patch ? { ...job } : undefined;
   const keepEventDelivery =
     job.sessionTarget === "main" &&
     job.payload.kind === "systemEvent" &&
@@ -459,17 +460,6 @@ export function applyJobPatch(
     toolsAllowProvenance: opts?.toolsAllowProvenance,
     toolsAllowExecTarget: opts?.toolsAllowExecTarget,
   });
-  if ("failureAlert" in patch) {
-    job.failureAlert = mergeCronFailureAlert(
-      job.failureAlert,
-      patch.failureAlert,
-      (failureAlert) =>
-        resolveFailureAlert(
-          { deps: { cronConfig: opts?.cronConfig, defaultAgentId: opts?.defaultAgentId } },
-          { ...job, failureAlert },
-        )?.mode,
-    );
-  }
   if (patch.delivery) {
     const implicitMode = patch.delivery.mode ?? resolveCronDeliveryMode(job);
     job.delivery = mergeCronDelivery(job.delivery, patch.delivery, implicitMode);
@@ -537,6 +527,17 @@ export function applyJobPatch(
   }
   if ("sessionKey" in patch) {
     job.sessionKey = normalizeOptionalString(patch.sessionKey);
+  }
+  if (previousAlertJob) {
+    job.failureAlert = mergeCronFailureAlert(
+      job.failureAlert,
+      patch.failureAlert,
+      (failureAlert) =>
+        resolveFailureAlert(
+          { deps: { cronConfig: opts?.cronConfig, defaultAgentId: opts?.defaultAgentId } },
+          failureAlert ? { ...job, failureAlert } : previousAlertJob,
+        )?.mode,
+    );
   }
   if (previousScheduleKind === "stream" && job.schedule.kind !== "stream") {
     job.state.streamStatus = undefined;

@@ -230,7 +230,7 @@ export function mergeCronDelivery(
 export function mergeCronFailureAlert(
   existing: CronFailureAlert | false | undefined,
   patch: CronFailureAlertPatch | false | null | undefined,
-  resolveImplicitMode: (alert: CronFailureAlert) => CronFailureAlert["mode"] = () => "announce",
+  resolveImplicitMode: (edited?: CronFailureAlert) => CronFailureAlert["mode"] = () => "announce",
 ): CronFailureAlert | false | undefined {
   if (patch === false) {
     return false;
@@ -258,7 +258,7 @@ export function mergeCronFailureAlert(
   if ("to" in patch) {
     next.to = normalizeOptionalString(patch.to);
   } else if (base.to && ("mode" in patch || "channel" in patch)) {
-    const before = base.mode ?? resolveImplicitMode(base);
+    const before = base.mode ?? resolveImplicitMode();
     const after = next.mode ?? resolveImplicitMode(omitUndefinedFields(next));
     if (before !== after) {
       delete next.to;
