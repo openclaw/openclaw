@@ -96,13 +96,13 @@ openclaw agents add <name>
 
 **Quick start** records the security acknowledgment, uses full access, leaves
 telemetry consent unset, and skips memory import and app recommendations.
-**Custom setup** asks you to confirm the full security notice and choose
-telemetry and access settings. Both flows wait for your provider choice before
-testing, installing a provider, selecting a model, or saving credentials.
+**Custom setup** asks you to confirm the security notice and choose telemetry
+and access settings. Both flows require your provider choice before testing,
+provider installation, model selection, or saving credentials.
 
-On macOS, the CLI can send app names to ClawHub search and your configured
-model for recommendations. Set `wizard.appRecommendations` to `false` to
-disable CLI recommendations.
+For recommendations on macOS, the CLI can search ClawHub by app name and send
+names and available bundle IDs to your configured model. To opt out, set
+`wizard.appRecommendations` to `false`.
 
 Quick start follows this path:
 
