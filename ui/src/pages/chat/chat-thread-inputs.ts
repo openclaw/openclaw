@@ -154,6 +154,15 @@ export function placeChatInputs(
         items.splice(turnEnd, 0, item);
       }
     }
+    if (
+      currentRunId &&
+      previousTargets?.get(item.key) === currentRunId &&
+      item.kind === "message" &&
+      !steerTargetRunId(item.message) &&
+      readSessionMessageIdentity(item.message)?.role === "user"
+    ) {
+      (orderState.targets ??= new Map()).set(item.key, currentRunId);
+    }
     historyItems.set(item.key, item);
   }
   let followingChatInput: ReturnType<typeof chatInputSuccessors> | undefined;

@@ -5,7 +5,11 @@ import { extractToolCardsCached, resolveToolCardOutcome } from "../../../lib/cha
 import type { PendingSteer } from "../chat-pending-inputs.ts";
 import { sumRunOutputTokens } from "../chat-progress.ts";
 import { transcriptRunId } from "../chat-thread-run-identity.ts";
-import { getChatItemsGeneration, type buildCachedChatItems } from "../chat-thread.ts";
+import {
+  chatInputTargetRunId,
+  getChatItemsGeneration,
+  type buildCachedChatItems,
+} from "../chat-thread.ts";
 import { steerTargetRunId } from "../stream-causal-boundary.ts";
 import type { StreamGroupPart } from "./chat-message-stream-view.tsx";
 import type { ChatThreadProps } from "./chat-thread-interactions.ts";
@@ -42,9 +46,9 @@ export function projectTranscriptActivity(
                   item.kind === "group" &&
                   item.role === "user" &&
                   item.messages.every(
-                    ({ message }) =>
-                      steerTargetRunId(message) === activityRunId ||
-                      pendingSteer?.(message)?.steerNow,
+                    ({ message, key }) =>
+                      (steerTargetRunId(message) ?? chatInputTargetRunId(chatItems, key)) ===
+                        activityRunId || pendingSteer?.(message)?.steerNow,
                   )
                 ),
             )

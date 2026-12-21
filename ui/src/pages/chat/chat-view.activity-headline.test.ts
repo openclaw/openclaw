@@ -4,6 +4,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentActivityItem } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createComposerContainer } from "./chat-composer.test-support.ts";
+import { makeChatHost } from "./chat-host.test-support.ts";
+import { applyChatPendingInputs } from "./chat-pending-inputs.ts";
 import { nativeMessage } from "./chat-thread-fixtures.test-support.ts";
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
 import { createTestTranscript, disposeChatView, renderChatInto } from "./chat-view.test-helpers.ts";
@@ -159,3 +161,73 @@ it.each(["end", "session", "run", "connection"] as const)(
     expectLabels(["Reading fresh.ts"]);
   },
 );
+
+it("keeps the completed command label mounted when a pending correction is received", async () => {
+  const target = "correction";
+  const correction = nativeMessage("user", "Focus on search.", 3, {
+    id: "pending:correction",
+    idempotencyKey: `${target}:user`,
+  });
+  const call = {
+    type: "toolCall",
+    id: "check",
+    name: "exec",
+    arguments: { command: "node check.cjs" },
+  };
+  const completed = {
+    role: "assistant",
+    timestamp: 2,
+    runId,
+    content: [call],
+    activity: [
+      {
+        itemId: call.id,
+        toolCallId: call.id,
+        name: call.name,
+        kind: "tool",
+        title: "Run command",
+        phase: "end",
+        status: "completed",
+      },
+    ],
+    __openclaw: { id: "command", runId, seq: 2 },
+  };
+  const historyState = makeChatHost({ currentSessionId: "steer-session" });
+  applyChatPendingInputs(historyState, {
+    total: 1,
+    items: [
+      {
+        id: target,
+        runId: target,
+        state: "queued",
+        acceptedAt: 3,
+        message: correction,
+        steerNow: { status: "blocked", tools: ["exec"] },
+      },
+    ],
+  });
+  draw([user, completed], { historyState });
+  const headline = () => container.querySelector(".chat-activity-group__label--live");
+  await waitForSolid(() => expect(headline()?.textContent).toContain("node check.cjs"));
+  const before = headline();
+  expect(container.querySelector('.chat-bubble[aria-busy="true"]')?.textContent).toContain(
+    "Focus on search.",
+  );
+  const received = nativeMessage("user", "Focus on search.", 3, {
+    id: "received",
+    seq: 3,
+    idempotencyKey: `${target}:user`,
+  });
+  draw([user, completed, received]);
+  await waitForSolid(() =>
+    expect(container.querySelector('[data-entry-id="received"]')).not.toBeNull(),
+  );
+  expect(headline()).toBe(before);
+  expect(container.querySelector('[data-entry-id="received"]')?.hasAttribute("aria-busy")).toBe(
+    false,
+  );
+  const saved = { ...received, __openclaw: { ...received["__openclaw"], steerTargetRunId: runId } };
+  draw([user, completed, saved]);
+  expect(headline()).toBe(before);
+  expect(headline()?.textContent).toContain("node check.cjs");
+});
