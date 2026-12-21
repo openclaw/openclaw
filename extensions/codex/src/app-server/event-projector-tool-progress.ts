@@ -415,6 +415,7 @@ export class CodexToolProgressProjection {
       toolName,
       ...(meta ? { meta } : {}),
       ...(existing?.asyncStarted ? { asyncStarted: true } : {}),
+      ...(existing?.terminate ? { terminate: true } : {}),
       ...(isError === undefined ? {} : { isError }),
     });
   }
