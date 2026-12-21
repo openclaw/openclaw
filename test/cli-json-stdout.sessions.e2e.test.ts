@@ -151,8 +151,6 @@ it("keeps the bare sessions human listing on stdout like the list subcommand", a
     expect(list.status, list.stderr).toBe(0);
     expectCleanOutput(bare.stdout, bare.stderr);
 
-    // Both spellings print the same human listing to stdout; stderr carries only
-    // startup diagnostics (for example the Node security warning), never the table.
     for (const result of [bare, list]) {
       expect(result.stdout).toContain("Session store:");
       expect(result.stdout).toContain("Sessions listed:");

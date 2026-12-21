@@ -251,8 +251,6 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
   {
     commandPath: ["sessions"],
     exact: true,
-    // The bare action renders the human session table; only `--json` reserves
-    // stdout for machine output, so the listing must not route logs to stderr.
     policy: {
       configGuard: "skip",
       ensureCliPath: false,
