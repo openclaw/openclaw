@@ -72,7 +72,51 @@ export function getChatPendingInputs(state: ChatState): ChatPendingInputView | u
     : undefined;
 }
 
+export function setQueuedSteerFeedback(
+  state: ChatState,
+  view: ChatPendingInputView,
+  runId: string,
+  feedback: string,
+): void {
+  if (state.lastError != null || state.chatError != null) {
+    return;
+  }
+  const message = formatUiError(feedback);
+  view.steerFeedback = { runId, message };
+  state.lastError = message;
+  state.chatError = message;
+}
+
+function clearQueuedSteerFeedback(state: ChatState, view: ChatPendingInputView | undefined): void {
+  const feedback = view?.steerFeedback;
+  if (!view || !feedback) {
+    return;
+  }
+  view.steerFeedback = undefined;
+  for (const key of ["chatError", "lastError"] as const) {
+    if (state[key] === feedback.message) {
+      state[key] = null;
+    }
+  }
+}
+
+export function setChatQueuedInputs(
+  state: ChatState,
+  view: ChatPendingInputView,
+  queuedInputs: ChatPendingInputView["queuedInputs"],
+): void {
+  view.queuedInputs = queuedInputs;
+  const feedback = view.steerFeedback;
+  if (
+    feedback &&
+    !queuedInputs.some((input) => input.runId === feedback.runId && input.state === "queued")
+  ) {
+    clearQueuedSteerFeedback(state, view);
+  }
+}
+
 export function clearChatPendingInputs(state: ChatState): void {
+  clearQueuedSteerFeedback(state, state.chatPendingInputs);
   state.chatPendingInputs = undefined;
 }
 
@@ -116,6 +160,14 @@ export function reconcilePendingInputPage(
   receipts?: ChatInputReceipts,
 ): ChatPendingInputsPage {
   const { page: displayPage, acceptedRunIds } = reconcileChatInputCustody(state, page, receipts);
+  const view = getChatPendingInputs(state);
+  const feedback = view?.steerFeedback;
+  if (
+    feedback &&
+    receipts?.some((receipt) => receipt.runId === feedback.runId && receipt.state === "consumed")
+  ) {
+    clearQueuedSteerFeedback(state, view);
+  }
   const stopped = new Set(
     receipts
       ?.filter((receipt) => receipt.state === "pending" && receipt.cancelled)
@@ -187,6 +239,7 @@ export function applyChatPendingInputs(
     options.queriedRunIds,
   );
   if (!view) {
+    clearQueuedSteerFeedback(state, state.chatPendingInputs);
     view = {
       sessionKey: state.sessionKey,
       sessionId: state.currentSessionId ?? null,
@@ -202,7 +255,7 @@ export function applyChatPendingInputs(
     };
     state.chatPendingInputs = view;
   } else {
-    view.queuedInputs = queuedInputs;
+    setChatQueuedInputs(state, view, queuedInputs);
     view.queuedCount = displayPage.queuedCount ?? 0;
     view.queueBefore = displayPage.nextBefore;
     if (view.request && !ownsPendingInputRequest(state, view, view.request)) {

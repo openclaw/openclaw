@@ -28,7 +28,11 @@ import { chatOutboxItemMatchesPane } from "./chat-outbox-owner.projection.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import type { ChatRetryIntent } from "./chat-outbox-readiness.ts";
 import { flushChatQueueForEvent } from "./chat-outbox-resume.ts";
-import { getChatPendingInputs, requestPendingInputPage } from "./chat-pending-inputs.ts";
+import {
+  getChatPendingInputs,
+  requestPendingInputPage,
+  setQueuedSteerFeedback,
+} from "./chat-pending-inputs.ts";
 import { isQueuedSendInlineState } from "./chat-progress.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import { parkedChatQueueRows, setChatQueuePaused } from "./chat-queue-pause.ts";
@@ -71,6 +75,7 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
     ) {
       return;
     }
+    view.steerFeedback = undefined;
     setChatError(host, null);
     const current = captureChatConnectionOwner(host, false);
     let result: ChatSteerResult;
@@ -104,10 +109,14 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
       current() &&
       getChatPendingInputs(host) === view &&
       result.status === "queued" &&
-      view.queuedInputs.some((item) => item.id === inputId && item.state === "queued")
+      view.queuedInputs.some(
+        (item) => item.id === inputId && item.runId === input.runId && item.state === "queued",
+      )
     ) {
-      setChatError(
+      setQueuedSteerFeedback(
         host,
+        view,
+        input.runId,
         t(
           result.reason === "no_active_run"
             ? "chat.pendingInputs.steerNoActiveRun"

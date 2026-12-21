@@ -21,6 +21,7 @@ import {
   reconcileQueuedInputs,
   requestPendingInputPage,
   rotateInputReceipts,
+  setChatQueuedInputs,
 } from "./chat-pending-inputs.ts";
 import type {
   ChatPendingInputAction,
@@ -165,11 +166,10 @@ export async function fetchPendingInputPage(
     }
     const page = reconcilePendingInputPage(state, result.pendingInputs, result.inputReceipts);
     if (view.queuedInputs === queuedAtRequest) {
-      view.queuedInputs = reconcileQueuedInputs(
-        queuedAtRequest,
-        page,
-        result.inputReceipts,
-        inputRunIds,
+      setChatQueuedInputs(
+        state,
+        view,
+        reconcileQueuedInputs(queuedAtRequest, page, result.inputReceipts, inputRunIds),
       );
       view.queuedCount = page.queuedCount ?? view.queuedCount;
       rotateInputReceipts(state, view, inputRunIds);

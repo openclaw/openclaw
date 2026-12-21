@@ -1,6 +1,10 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import type {
+  ChatInputReceipts,
+  ChatPendingInputsPage,
+} from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import * as chunkImports from "../../app/stale-chunk-reload.ts";
 import { i18n, t } from "../../i18n/index.ts";
 import type { HumanMention } from "../../lib/chat/chat-types.ts";
@@ -192,6 +196,74 @@ describe("chat composer steering queue", () => {
       "chat.history",
     ]);
   });
+
+  it.each(["history receipt", "pending-page receipt", "complete queue snapshot"] as const)(
+    "retires queued steering feedback when its input leaves the queue via %s",
+    async (source) => {
+      const history: {
+        pendingInputs?: ChatPendingInputsPage;
+        inputReceipts?: ChatInputReceipts;
+      } = {};
+      const { host, queued, view } = pendingSteerFixture({
+        "chat.steerNow": { status: "queued", reason: "busy" },
+        "chat.history": () => ({ sessionId, ...history }),
+      });
+      history.pendingInputs = { items: [queued], total: 1, queuedCount: 1 };
+      await host.steerQueuedChatMessage(`pending-input:${queued.id}`);
+      const message = t("chat.pendingInputs.steerQueued");
+      expect(host).toMatchObject({ chatError: message, lastError: message });
+
+      applyChatPendingInputs(
+        host,
+        { items: [], total: 21, queuedCount: 1, nextBefore: 21 },
+        {
+          receipts: [{ state: "consumed", runId: "other-run", consumedByEventId: "other-event" }],
+        },
+      );
+      expect(host).toMatchObject({ chatError: message, lastError: message });
+
+      history.pendingInputs = { items: [], total: 0, queuedCount: 0 };
+      if (source !== "complete queue snapshot") {
+        history.inputReceipts = [
+          { state: "consumed", runId: queued.runId!, consumedByEventId: "delivered-event" },
+        ];
+      }
+      if (source === "pending-page receipt") {
+        await requestPendingInputPage(host, undefined, "refresh");
+        expect(host.request).toHaveBeenLastCalledWith(
+          "chat.history",
+          expect.objectContaining({ inputRunIds: [queued.runId] }),
+        );
+      } else {
+        applyChatPendingInputs(host, history.pendingInputs, { receipts: history.inputReceipts });
+      }
+      expect(view.queuedInputs).toEqual([]);
+      expect(host).toMatchObject({ chatError: null, lastError: null });
+    },
+  );
+
+  it.each(["chatError", "lastError"] as const)(
+    "preserves unrelated %s when retiring queued steering feedback",
+    async (key) => {
+      const { host, queued } = pendingSteerFixture({
+        "chat.steerNow": { status: "queued", reason: "no_active_run" },
+      });
+      await host.steerQueuedChatMessage(`pending-input:${queued.id}`);
+      expect(host[key]).toBe(t("chat.pendingInputs.steerNoActiveRun"));
+      host[key] = "A newer error";
+
+      applyChatPendingInputs(
+        host,
+        { items: [], total: 0, queuedCount: 0 },
+        {
+          receipts: [
+            { state: "consumed", runId: queued.runId!, consumedByEventId: "delivered-event" },
+          ],
+        },
+      );
+      expect(host).toMatchObject({ chatError: null, lastError: null, [key]: "A newer error" });
+    },
+  );
 
   it.each(["no_active_run", "target_ended"] as const)(
     "reports the ended reply while preserving the queued input (%s)",

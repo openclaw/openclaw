@@ -500,7 +500,9 @@ YouTube cards work regardless of `gateway.controlUi.allowExternalEmbedUrls`. Wit
 
 ### Follow-ups while the agent is working
 
-Ordinary sends keep their order. **Queue** waits until the reply ends. **Steer** sends your correction after the current step. If it needs a separate turn, it goes first when the reply ends.
+Ordinary sends keep their order. **Queue** waits until the reply ends. **Steer** asks the running agent to use your correction as soon as it can. If it needs a separate turn, it goes first when the reply ends.
+
+When **Send now** is available on a pending correction, you can use it to interrupt a supported wait. A command may keep running in the background. If a tool cannot be interrupted safely, the correction waits.
 
 Choose the default in **Settings → Appearance → Chat → Follow-ups while the agent is working**. With **Enter** set to send, **Cmd/Ctrl+Enter** does the opposite for one message.
 

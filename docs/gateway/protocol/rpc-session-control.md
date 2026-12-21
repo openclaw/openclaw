@@ -277,7 +277,11 @@ submission `runId`. The method requires current session write access
 (`operator.write`, or `operator.sessions.write` for the caller's own session).
 It targets the exact run that accepted that input; a replaced session is rejected.
 Omit `retryQueued` to request tool interruption on an eligible input.
-Control UI steers end supported waits automatically and let foreground commands finish. The UI does not offer this action.
+Ordinary Control UI input keeps its configured after-tool timing. An explicit
+steer can reach the running reply sooner. For pending input, the UI offers
+**Send now** when the active backend can interrupt the wait. The backend
+checks the captured tool calls again before acting. A queued result does
+not confirm that the running reply consumed the message.
 
 Its result is `{ status, tools }` (`ChatSteerNowResultSchema`). `interrupted` means
 safe interruption was requested for the captured tool calls; their recorded
