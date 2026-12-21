@@ -332,15 +332,20 @@ export function showRemoteSetupDialog(options: Options) {
         }
         await changes(next);
       };
-      const refresh = async () =>
-        reconcile(await client.request<OpenClawIdStatusResult>("openclawId.status", {}), true);
+      const refresh = async (interrupted = true) =>
+        reconcile(
+          await client.request<OpenClawIdStatusResult>("openclawId.status", {}),
+          interrupted,
+        );
       const run = async (work: () => Promise<void>) => {
         if (running || !current()) {
           return;
         }
         running = true;
         setBusy(true);
-        setMessage("");
+        if (step() !== "failed") {
+          setMessage("");
+        }
         try {
           await work();
         } catch (error) {
@@ -521,11 +526,7 @@ export function showRemoteSetupDialog(options: Options) {
           case "failed":
             await cancel();
             resetAttempt();
-            if (status().pendingSetup) {
-              setStep("sign");
-            } else {
-              await changes(status());
-            }
+            await refresh(false);
             return;
           case "changes":
             if (upgrade()) {

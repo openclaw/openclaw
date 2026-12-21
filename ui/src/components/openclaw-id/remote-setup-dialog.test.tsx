@@ -46,10 +46,13 @@ function upgrade(
     upgrade: {
       state,
       hostname,
-      members: [
-        { accountId: "morgan", label: "Morgan", role: "operator" },
-        { accountId: "sam", label: "Sam", role: "reader" },
-      ],
+      members:
+        state === "failed"
+          ? undefined
+          : [
+              { accountId: "morgan", label: "Morgan", role: "operator" },
+              { accountId: "sam", label: "Sam", role: "reader" },
+            ],
       impact: { ownerDevices: 1, members: 2, nodes: 3, pendingInvites: 4, automations: null },
       reason: state === "failed" ? "Check Discovery" : undefined,
     },
@@ -208,11 +211,22 @@ it.each(["available", "switching", "retiring"] as const)(
     await shows("Stop build-1 on worker-17.");
   },
 );
-it("shows the failure reason and starts again", async () => {
-  open(upgrade("failed"));
+it("keeps Start again on the latest reason while the upgrade is blocked", async () => {
+  const latest = upgrade("failed");
+  latest.upgrade!.reason = "Finish pending unlinks before upgrading remote access.";
+  const { request } = open(upgrade("failed"), latest);
   await shows("Check Discovery");
   await click("Start again");
-  await shows("Upgrade remote access");
+  await shows("Finish pending unlinks before upgrading remote access.");
+  expect(document.body.textContent).toContain("Start again");
+  expect(request.mock.calls).toEqual([["openclawId.status", {}]]);
+});
+it("offers eligible members on Start again when the upgrade becomes available", async () => {
+  open(upgrade("failed"), upgrade("available"));
+  await click("Start again");
+  await shows("Morgan · operator");
+  expect(document.body.textContent).toContain("Sam · reader");
+  expect(document.querySelectorAll("li input[type=checkbox]:checked:enabled")).toHaveLength(2);
 });
 it("explains an expired attempt", async () => {
   open(upgrade("switching"), upgrade("available"));
