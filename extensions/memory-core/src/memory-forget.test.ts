@@ -585,6 +585,7 @@ describe("memory forget", () => {
       `- ${example} See \`https://events.example.org/sessions/keynote\`,\`sessions/main/other#L1\`\n`,
       "# https://events.example.org/conference(2026)/sessions/main/target\nKeep these notes.\n",
       `- [main/sessions/main/target#L1] See \`sessions/other.jsonl\`. ${marker}\n`,
+      `- [main/sessions/main/target#L1] See ~/.openclaw/agents/main/sessions/other.jsonl ${marker}\n`,
       "# src/config/sessions/main/target\nKeep these notes.\n",
       `- ${example} See [main/sessions/main/other#L2-L4].\n` +
         `- [main/sessions/main/target#L1] See [minutes](sessions/main/other#L2) ${marker}\n` +
