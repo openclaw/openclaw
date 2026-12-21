@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { expectDefined } from "@openclaw/normalization-core/expect";
+import type { SubagentRunRecord } from "../../src/agents/subagents/registry/subagent-registry.types.js";
 import { activateBenchmarkBaseline } from "../lib/benchmark-baseline.ts";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
 import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
@@ -14,7 +15,7 @@ import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 const { values } = parseArgs({
   options: {
     output: { type: "string" },
-    sessions: { type: "string", default: "4096" },
+    sessions: { type: "string" },
     "baseline-dir": { type: "string" },
     allocation: { type: "boolean", default: false },
     scenario: { type: "string", default: "withdrawal" },
@@ -27,7 +28,8 @@ const { values } = parseArgs({
 });
 assert(values.output, "--output is required");
 const collectGarbage = expectDefined(globalThis.gc, "Run with --expose-gc");
-const sessions = Number(values.sessions);
+const childRetirement = values.scenario === "child-retirement";
+const sessions = Number(values.sessions ?? (childRetirement ? 128 : 4096));
 assert(Number.isSafeInteger(sessions) && sessions > 0 && sessions % 2 === 0);
 const output = path.resolve(values.output);
 mkdirSync(output);
@@ -43,6 +45,12 @@ const sourceHashes = Object.fromEntries(
     ...["steer", "mailbox-source", "message-injection-failure"].map(
       (owner) => `src/sessions/session-controller.${owner}.ts`,
     ),
+    ...(childRetirement
+      ? [
+          "src/agents/subagents/registry/subagent-controller-inputs.ts",
+          "src/agents/subagents/registry/subagent-requester-settle-identity.ts",
+        ]
+      : []),
     ...(fallback
       ? [
           "src/agents/embedded-agent-runner/run/attempt-queue-message.ts",
@@ -71,11 +79,104 @@ const sourceHashes = Object.fromEntries(
       .digest("hex"),
   ]),
 );
-if (sendNow) {
+if (childRetirement) {
+  await measureChildRetirement();
+} else if (sendNow) {
   await measureSendNow();
 } else {
   assert.equal(values.scenario, "withdrawal");
   await measureWithdrawal();
+}
+
+async function measureChildRetirement() {
+  const { captureSubagentControllerInputRetirement } =
+    await import("../../src/agents/subagents/registry/subagent-controller-inputs.js");
+  const { subagentRuns } =
+    await import("../../src/agents/subagents/registry/subagent-registry-memory.js");
+  const { captureSessionTarget } =
+    await import("../../src/sessions/session-controller.lifecycle.js");
+  const { reserveSessionControllerSource, retireSessionControllerInput } =
+    await import("../../src/sessions/session-controller.mailbox.js");
+  const sessionKey = "agent:main:retirement";
+  const storeScope = path.join(output, "sessions.json");
+  const target = captureSessionTarget({
+    storeScope,
+    sessionKey,
+    agentId: "main",
+    incarnation: "retirement",
+  });
+  const reserve = (sourceTurnId: string) =>
+    reserveSessionControllerSource(sessionKey, {
+      target,
+      sourceTurnId,
+      policy: { mode: "followup" },
+    });
+  const batchRunIds = Array.from({ length: sessions }, (_, index) => `child-${index}`);
+  const now = Date.now();
+  const batch = batchRunIds.map((runId): SubagentRunRecord => ({
+    runId,
+    childSessionKey: `agent:main:subagent:${runId}`,
+    requesterSessionKey: sessionKey,
+    requesterDisplayKey: "main",
+    requesterAgentId: "main",
+    requesterStorePath: storeScope,
+    task: runId,
+    cleanup: "keep",
+    createdAt: now,
+    execution: { status: "terminal", endedAt: now },
+    requesterSettleWake: {
+      status: "dispatching",
+      attemptCount: 1,
+      rearmGeneration: 1,
+      batchRunIds,
+    },
+  }));
+  for (const entry of batch) {
+    assert(!subagentRuns.has(entry.runId));
+    subagentRuns.set(entry.runId, entry);
+  }
+  const unrelated = batchRunIds.map((id) => reserve(`subagent-completion:other-${id}:0`));
+  const matching = reserve(
+    `requester-settle:main:${sessionKey}:${batchRunIds.toSorted().join(",")}:yield-1`,
+  );
+  const inputs = [...unrelated, matching];
+  try {
+    collectGarbage();
+    const before = loadavg();
+    const measure = () => {
+      const cpu = process.cpuUsage();
+      const startedAt = performance.now();
+      const retire = batch.map(captureSubagentControllerInputRetirement);
+      const elapsedMs = performance.now() - startedAt;
+      const usage = process.cpuUsage(cpu);
+      return { retire, stats: { elapsedMs, cpuMs: (usage.user + usage.system) / 1000 } };
+    };
+    const cold = measure().stats;
+    const { retire, stats: warm } = measure();
+    assert(inputs.every((input) => !input.abortSignal.aborted));
+    for (const apply of retire) {
+      apply();
+    }
+    assert(matching.abortSignal.aborted);
+    assert(unrelated.every((input) => !input.abortSignal.aborted));
+    const result = {
+      node: process.version,
+      sessions,
+      sourceHashes,
+      cold,
+      warm,
+      maxRSS: process.resourceUsage().maxRSS,
+      hostLoad: { before, after: loadavg() },
+    };
+    writeFileSync(path.join(output, "result.json"), `${JSON.stringify(result, null, 2)}\n`);
+    console.log(JSON.stringify(result));
+  } finally {
+    for (const entry of batch) {
+      subagentRuns.delete(entry.runId);
+    }
+    inputs.forEach((input) => retireSessionControllerInput(input));
+    await Promise.all(inputs.map((input) => input.settlement.promise));
+  }
 }
 
 async function measureWithdrawal() {

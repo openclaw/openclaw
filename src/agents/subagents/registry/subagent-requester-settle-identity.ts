@@ -14,23 +14,32 @@ import {
   isSameSubagentRunOwner,
 } from "./subagent-run-generation.js";
 
-export function buildRequesterSettleWakeIdentity(params: {
+type RequesterSettleBatch = {
   requesterSessionKey: string;
   requesterAgentId?: string;
   batchRunIds: readonly string[];
   rearmGeneration?: number;
   pause?: boolean;
-  retainedWake?: Pick<RequesterSettleWakeState, "attemptCount" | "yieldedFinalDeliverable"> &
-    Partial<Pick<RequesterSettleWakeState, "status" | "nextAttemptAt">>;
-  hasPrivateCompletion?: boolean;
-}): { batchKey: string; runId: string; retainedRunId?: string } {
-  const batchKey = [
+};
+
+export function buildRequesterSettleBatchKey(params: RequesterSettleBatch): string {
+  return [
     `requester-settle:${params.requesterAgentId ?? "unknown"}:${params.requesterSessionKey}:${params.batchRunIds.toSorted().join(",")}`,
     params.rearmGeneration === undefined ? undefined : `yield-${params.rearmGeneration}`,
     params.pause ? "pause" : undefined,
   ]
     .filter(Boolean)
     .join(":");
+}
+
+export function buildRequesterSettleWakeIdentity(
+  params: RequesterSettleBatch & {
+    retainedWake?: Pick<RequesterSettleWakeState, "attemptCount" | "yieldedFinalDeliverable"> &
+      Partial<Pick<RequesterSettleWakeState, "status" | "nextAttemptAt">>;
+    hasPrivateCompletion?: boolean;
+  },
+): { batchKey: string; runId: string; retainedRunId?: string } {
+  const batchKey = buildRequesterSettleBatchKey(params);
   const previousAttempt = Math.max(0, (params.retainedWake?.attemptCount ?? 0) - 1);
   const nextAttempt =
     params.retainedWake?.status === "pending" && params.retainedWake.nextAttemptAt !== undefined;
