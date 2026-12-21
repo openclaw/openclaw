@@ -310,7 +310,7 @@ classification and transcript filename parsing) and `node-crypto-runtime`
     | `plugin-sdk/session-discussion` | External session discussion provider contracts, registration, and Control UI session paths |
     | `plugin-sdk/context-engine-transcript-runtime` | `readSessionTranscriptVisibleMessageDelta`, `readSessionTranscriptReplayGroups`, `SessionTranscriptMessageEntry`, `SessionTranscriptReadFenceError`; see [transcript cursor](/plugins/sdk-runtime/agent#context-engine-transcript-cursor) and [replay groups](/plugins/sdk-runtime/agent#canonical-replay-groups) |
     | `plugin-sdk/cron-tool-defaults` | `resolveCronToolDefaults({ toolsAllow, defaultTools, mode })` unions nonempty selections with configured defaults; `mode: "exact"`, empty, omitted, and null selections are unchanged. Call it before approval, never on an approved shape. It grants no authority |
-    | `plugin-sdk/state-paths` | Config/state/OAuth paths, `resolveUserPath`, `resolveStateDir()` (session data), `resolveManagedResourceStateDir()` (shared model caches and managed binaries), and `resolveConfigPath(env?, stateDir?, homedir?)`, which honors `OPENCLAW_CONFIG_PATH` without loading config |
+    | `plugin-sdk/state-paths` | Config/state/OAuth paths, `resolveStateDir()` (session data), `resolveManagedResourceStateDir()` (shared model caches and managed binaries), and `resolveConfigPath(env?, stateDir?, homedir?)`, which honors `OPENCLAW_CONFIG_PATH` without loading config |
     | `plugin-sdk/routing` | `resolveAgentRoute`, `buildAgentSessionKey`, `resolveDefaultAgentBoundAccountId`. `normalizeAgentId` resolves omitted input to `main`; `normalizeAgentIdStrict` returns a Result and never falls back |
     | `plugin-sdk/status-helpers` | Shared channel/account status summary helpers, runtime-state defaults, and issue metadata helpers |
     | `plugin-sdk/run-command` | Timed command runner with normalized stdout/stderr results |
@@ -338,7 +338,7 @@ classification and transcript filename parsing) and `node-crypto-runtime`
     | `plugin-sdk/diagnostic-runtime` | Diagnostic flag, event, trace-context, and low-cardinality dimension normalization helpers |
     | `plugin-sdk/error-runtime` | Error graph, formatting, unknown-value coercion, shared error classification helpers, `PlatformMessageNotDispatchedError`, `isApprovalNotFoundError` |
     | `plugin-sdk/proxy-capture` | Debug proxy configuration, [async capture](/plugins/sdk-subpaths#asynchronous-proxy-capture), lifecycle helpers, and deprecated synchronous APIs |
-    | `plugin-sdk/string-coerce-runtime` | Browser-safe coercion, normalization, timestamps, UTF-16 slicing/truncation, and `safeParseJsonRecord` |
+    | `plugin-sdk/string-coerce-runtime` | Browser-safe coercion, normalization, timestamps, and UTF-16 truncation |
     | `plugin-sdk/widget-html` | Widget CDN origins, complete-document detection, size validation, and tool input errors |
     | `plugin-sdk/agent-runtime` | Deprecated broad barrel, including `resolveAgentDir`, `resolveDefaultAgentDir`, and the deprecated `resolveOpenClawAgentDir`; prefer focused subpaths |
     | `plugin-sdk/directory-runtime` | Config-backed directory query/dedup |
@@ -369,7 +369,7 @@ classification and transcript filename parsing) and `node-crypto-runtime`
     | `plugin-sdk/cron-store-runtime` | Cron store path/load/save helpers |
     | `plugin-sdk/plugin-state-runtime` | Keyed-state and BLOB contracts, connection pragma, WAL maintenance, and STRICT-schema migration helpers. Plugin-state leases were removed; use SQLite transactions and keyed stores |
     | `plugin-sdk/target-resolver-runtime` | Shared target resolver helpers |
-    | `plugin-sdk/string-normalization-runtime` | Slug/string normalization, ASCII control-character detection, chat-display sanitization, and POSIX shell quoting |
+    | `plugin-sdk/string-normalization-runtime` | Slug/string normalization, UTF-16 slicing, `safeParseJsonRecord`, ASCII control-character detection, chat-display sanitization, and POSIX shell quoting |
     | `plugin-sdk/request-url` | Extract string URLs from fetch/request-like inputs |
     | `plugin-sdk/tool-payload` | Extract normalized payloads from tool result objects |
     | `plugin-sdk/sandbox` | Sandbox backend types, SSH/OpenShell command helpers, exec command preflight, and `resolveReadOnlyWorkspaceSkillMounts` |
@@ -389,7 +389,7 @@ classification and transcript filename parsing) and `node-crypto-runtime`
     | `plugin-sdk/concurrency-runtime` | `runTasksWithConcurrency`, `createPermitPool`, and `AsyncWorkScope`. Owners await `drain()` before releasing resources |
     | `plugin-sdk/delivery-queue-runtime` | Outbound pending-delivery drain helper |
     | `plugin-sdk/file-access-runtime` | Local-file, containment, temp-root, and media-source paths; `readFileHandleBounded`, `readFileWindowFully`, `writeFileWindowFully`, `sha256File`, `tempFile`, `resolvePathPrefixSync`. Borrowed handles stay open |
-    | `plugin-sdk/path-existence-runtime` | Filesystem discovery, executable checks, directory entries, and Node filesystem error predicates |
+    | `plugin-sdk/path-existence-runtime` | User-path expansion (`resolveUserPath`), filesystem discovery, executable checks, directory entries, and Node filesystem error predicates |
     | `plugin-sdk/expect-runtime` | Required-value assertion helper for provable runtime invariants |
     | `plugin-sdk/number-runtime` | Numeric coercion and `clamp` |
     | `plugin-sdk/secure-random-runtime` | Secure token/UUID helpers |
