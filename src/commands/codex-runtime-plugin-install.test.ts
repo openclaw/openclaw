@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred, nextEventLoopTurn } from "../../test/helpers/promise.js";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 import { waitForCliSignalExit, waitForSignalExitBarriers } from "../cli/signal-exit-barrier.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -224,7 +224,7 @@ describe("Codex runtime plugin install repair", () => {
       expect(observedSignal).toBeDefined();
       const drained = vi.fn();
       const exit = waitForSignalExitBarriers("SIGTERM").then(drained);
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      await nextEventLoopTurn();
       expect(observedSignal?.aborted).toBe(true);
       expect(drained).not.toHaveBeenCalled();
       cleanup.resolve();
