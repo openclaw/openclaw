@@ -637,7 +637,8 @@
             "cadence": "仅一次",
             "start": "导入…",
             "dialogTitle": "从 Memory 导入",
-            "submit": "开始导入"
+            "submit": "开始导入",
+            "blurb": "将此智能体已保存的记忆和笔记复制到私人知识库。原始内容保持不变。"
           },
           "slack": {
             "blurb": "读取你的 Slack 机器人所在的 Slack 频道，并保存其中的决策、承诺和项目动态。你可以运行一次，也可以让它在新消息到达时持续学习。",
@@ -1739,7 +1740,8 @@
             "cadence": "單次",
             "start": "匯入…",
             "dialogTitle": "從 Memory 匯入",
-            "submit": "開始匯入"
+            "submit": "開始匯入",
+            "blurb": "將此代理程式儲存的記憶與筆記複製到私人 Knowledge。原始內容會保持不變。"
           },
           "slack": {
             "blurb": "讀取你的 Slack 機器人所在的 Slack 頻道，並儲存決策、承諾及專案最新消息。可執行一次，或隨著新訊息到來持續學習。",
@@ -2841,7 +2843,8 @@
             "cadence": "Uma única vez",
             "start": "Importar…",
             "dialogTitle": "Importar do Memory",
-            "submit": "Iniciar importação"
+            "submit": "Iniciar importação",
+            "blurb": "Copie as memórias e notas salvas deste agente para o Knowledge privado. Os originais permanecem inalterados."
           },
           "slack": {
             "blurb": "Lê os canais do Slack dos quais seu bot do Slack participa e salva decisões, compromissos e novidades dos projetos. Execute uma vez ou deixe que continue aprendendo à medida que novas mensagens chegam.",
@@ -3943,7 +3946,8 @@
             "cadence": "Einmalig",
             "start": "Importieren…",
             "dialogTitle": "Aus Memory importieren",
-            "submit": "Import starten"
+            "submit": "Import starten",
+            "blurb": "Kopiere die gespeicherten Erinnerungen und Notizen dieses Agenten in den privaten Knowledge-Bereich. Die Originale bleiben unverändert."
           },
           "slack": {
             "blurb": "Liest die Slack-Kanäle, in denen der Slack-Bot Mitglied ist, und speichert Entscheidungen, Zusagen und Projektneuigkeiten. Einmalig ausführen oder bei neuen Nachrichten kontinuierlich weiterlernen lassen.",
@@ -5045,7 +5049,8 @@
             "cadence": "Una sola vez",
             "start": "Importar…",
             "dialogTitle": "Importar desde Memory",
-            "submit": "Iniciar importación"
+            "submit": "Iniciar importación",
+            "blurb": "Copia los recuerdos y las notas guardados de este agente a Knowledge privado. Los originales no se modifican."
           },
           "slack": {
             "blurb": "Lee los canales de Slack en los que está tu bot de Slack y guarda decisiones, compromisos y novedades de los proyectos. Ejecútalo una vez o deja que siga aprendiendo a medida que llegan nuevos mensajes.",
@@ -6147,7 +6152,8 @@
             "cadence": "一度のみ",
             "start": "インポート…",
             "dialogTitle": "Memory からインポート",
-            "submit": "インポートを開始"
+            "submit": "インポートを開始",
+            "blurb": "このエージェントに保存された記憶とメモを非公開の Knowledge にコピーします。元の内容は変更されません。"
           },
           "slack": {
             "blurb": "Slack ボットが参加している Slack チャンネルを読み取り、決定事項、約束、プロジェクトの最新情報を保存します。一度だけ実行することも、新しいメッセージが届くたびに継続して学習させることもできます。",
@@ -7249,7 +7255,8 @@
             "cadence": "일회성 실행",
             "start": "가져오기…",
             "dialogTitle": "Memory에서 가져오기",
-            "submit": "가져오기 시작"
+            "submit": "가져오기 시작",
+            "blurb": "이 에이전트가 저장한 기억과 메모를 비공개 Knowledge로 복사합니다. 원본은 변경되지 않습니다."
           },
           "slack": {
             "blurb": "Slack 봇이 참여 중인 Slack 채널을 읽고 결정 사항, 약속, 프로젝트 소식을 저장합니다. 한 번만 실행하거나 새 메시지가 도착할 때마다 계속 학습하도록 설정할 수 있습니다.",
@@ -8351,7 +8358,8 @@
             "cadence": "Une seule fois",
             "start": "Importer…",
             "dialogTitle": "Importer depuis Memory",
-            "submit": "Démarrer l’importation"
+            "submit": "Démarrer l’importation",
+            "blurb": "Copiez les souvenirs et les notes enregistrés de cet agent dans votre espace Knowledge privé. Les originaux restent inchangés."
           },
           "slack": {
             "blurb": "Lit les canaux Slack auxquels votre bot Slack participe et enregistre les décisions, les engagements et les actualités des projets. Exécutez-le une seule fois ou laissez-le continuer à apprendre au fil des nouveaux messages.",
@@ -9453,7 +9461,8 @@
             "cadence": "एक बार",
             "start": "आयात करें…",
             "dialogTitle": "Memory से आयात करें",
-            "submit": "आयात शुरू करें"
+            "submit": "आयात शुरू करें",
+            "blurb": "इस एजेंट की सहेजी गई यादों और नोट्स को निजी Knowledge में कॉपी करें। मूल सामग्री अपरिवर्तित रहेगी।"
           },
           "slack": {
             "blurb": "उन Slack चैनलों को पढ़ता है जिनमें आपका Slack बॉट शामिल है और निर्णय, प्रतिबद्धताएँ और प्रोजेक्ट की नई जानकारी सहेजता है। इसे एक बार चलाएँ या नए संदेश आने पर इसे लगातार सीखने दें।",
@@ -10555,7 +10564,8 @@
             "cadence": "مرة واحدة",
             "start": "استيراد…",
             "dialogTitle": "الاستيراد من Memory",
-            "submit": "بدء الاستيراد"
+            "submit": "بدء الاستيراد",
+            "blurb": "انسخ الذكريات والملاحظات المحفوظة لهذا الوكيل إلى Knowledge الخاصة. ستبقى النسخ الأصلية دون تغيير."
           },
           "slack": {
             "blurb": "يقرأ قنوات Slack التي ينضم إليها روبوت Slack الخاص بك، ويحفظ القرارات والالتزامات ومستجدات المشاريع. شغّله مرة واحدة أو دعه يواصل التعلّم مع وصول رسائل جديدة.",
@@ -11657,7 +11667,8 @@
             "cadence": "Una sola volta",
             "start": "Importa…",
             "dialogTitle": "Importa da Memory",
-            "submit": "Avvia importazione"
+            "submit": "Avvia importazione",
+            "blurb": "Copia i ricordi e le note salvati di questo agente in Knowledge privato. Gli originali rimangono invariati."
           },
           "slack": {
             "blurb": "Legge i canali Slack a cui partecipa il tuo bot Slack e salva decisioni, impegni e novità sui progetti. Eseguilo una sola volta oppure lascia che continui ad apprendere man mano che arrivano nuovi messaggi.",
@@ -12759,7 +12770,8 @@
             "cadence": "Bir defalık",
             "start": "İçe aktar…",
             "dialogTitle": "Memory'den içe aktar",
-            "submit": "İçe aktarmayı başlat"
+            "submit": "İçe aktarmayı başlat",
+            "blurb": "Bu ajanın kayıtlı anılarını ve notlarını özel Knowledge alanına kopyalayın. Orijinaller değişmeden kalır."
           },
           "slack": {
             "blurb": "Slack botunuzun bulunduğu Slack kanallarını okur ve kararları, taahhütleri ve proje haberlerini kaydeder. Bir kez çalıştırın ya da yeni mesajlar geldikçe öğrenmeye devam etmesini sağlayın.",
@@ -13861,7 +13873,8 @@
             "cadence": "Одноразово",
             "start": "Імпортувати…",
             "dialogTitle": "Імпорт із Memory",
-            "submit": "Почати імпорт"
+            "submit": "Почати імпорт",
+            "blurb": "Скопіюйте збережені спогади та нотатки цього агента до приватного розділу Knowledge. Оригінали залишаться без змін."
           },
           "slack": {
             "blurb": "Читає канали Slack, до яких додано вашого бота Slack, і зберігає рішення, зобов’язання та новини проєктів. Запустіть одноразово або налаштуйте постійне навчання в міру надходження нових повідомлень.",
@@ -14963,7 +14976,8 @@
             "cadence": "Satu kali",
             "start": "Impor…",
             "dialogTitle": "Impor dari Memory",
-            "submit": "Mulai impor"
+            "submit": "Mulai impor",
+            "blurb": "Salin memori dan catatan tersimpan agen ini ke Knowledge pribadi. Versi aslinya tetap tidak berubah."
           },
           "slack": {
             "blurb": "Membaca kanal Slack yang diikuti bot Slack Anda dan menyimpan keputusan, komitmen, serta kabar proyek. Jalankan sekali atau biarkan terus belajar saat pesan baru masuk.",
@@ -16065,7 +16079,8 @@
             "cadence": "Jednorazowo",
             "start": "Importuj…",
             "dialogTitle": "Importuj z Pamięci",
-            "submit": "Rozpocznij import"
+            "submit": "Rozpocznij import",
+            "blurb": "Skopiuj zapisane wspomnienia i notatki tego agenta do prywatnej przestrzeni Knowledge. Oryginały pozostaną bez zmian."
           },
           "slack": {
             "blurb": "Czyta kanały Slack, do których należy Twój bot Slack, i zapisuje decyzje, zobowiązania oraz nowości dotyczące projektów. Uruchom go jednorazowo lub pozwól mu uczyć się na bieżąco, gdy pojawiają się nowe wiadomości.",
@@ -17167,7 +17182,8 @@
             "cadence": "ครั้งเดียว",
             "start": "นำเข้า…",
             "dialogTitle": "นำเข้าจาก Memory",
-            "submit": "เริ่มนำเข้า"
+            "submit": "เริ่มนำเข้า",
+            "blurb": "คัดลอกความทรงจำและบันทึกที่เอเจนต์นี้บันทึกไว้ไปยัง Knowledge ส่วนตัว โดยต้นฉบับจะไม่เปลี่ยนแปลง"
           },
           "slack": {
             "blurb": "อ่านช่อง Slack ที่บอต Slack ของคุณเข้าร่วม แล้วบันทึกการตัดสินใจ สิ่งที่ตกลงจะทำ และข่าวสารโครงการ คุณสามารถเรียกใช้ครั้งเดียว หรือให้เรียนรู้อย่างต่อเนื่องเมื่อมีข้อความใหม่เข้ามา",
@@ -18269,7 +18285,8 @@
             "cadence": "Một lần",
             "start": "Nhập…",
             "dialogTitle": "Nhập từ Memory",
-            "submit": "Bắt đầu nhập"
+            "submit": "Bắt đầu nhập",
+            "blurb": "Sao chép các ký ức và ghi chú đã lưu của tác nhân này vào Knowledge riêng tư. Các bản gốc vẫn giữ nguyên."
           },
           "slack": {
             "blurb": "Đọc các kênh Slack mà bot Slack của bạn tham gia và lưu lại các quyết định, cam kết cùng tin tức về dự án. Chạy một lần hoặc để công cụ tiếp tục học khi có tin nhắn mới.",
@@ -19371,7 +19388,8 @@
             "cadence": "Eenmalig",
             "start": "Importeren…",
             "dialogTitle": "Importeren uit Memory",
-            "submit": "Import starten"
+            "submit": "Import starten",
+            "blurb": "Kopieer de opgeslagen herinneringen en notities van deze agent naar je privékennisbank. De originelen blijven ongewijzigd."
           },
           "slack": {
             "blurb": "Leest de Slack-kanalen waarvan je Slack-bot lid is en slaat besluiten, toezeggingen en projectnieuws op. Voer dit eenmalig uit of laat het blijven leren terwijl er nieuwe berichten binnenkomen.",
@@ -20473,7 +20491,8 @@
             "cadence": "یک‌باره",
             "start": "درون‌ریزی…",
             "dialogTitle": "درون‌ریزی از Memory",
-            "submit": "شروع درون‌ریزی"
+            "submit": "شروع درون‌ریزی",
+            "blurb": "خاطرات و یادداشت‌های ذخیره‌شدهٔ این عامل را در Knowledge خصوصی کپی کنید. نسخه‌های اصلی بدون تغییر باقی می‌مانند."
           },
           "slack": {
             "blurb": "کانال‌های Slack را که ربات Slack شما در آن‌ها عضو است می‌خواند و تصمیم‌ها، تعهدات و اخبار پروژه‌ها را ذخیره می‌کند. آن را یک بار اجرا کنید یا بگذارید با رسیدن پیام‌های جدید به یادگیری ادامه دهد.",
@@ -21575,7 +21594,8 @@
             "cadence": "Однократно",
             "start": "Импортировать…",
             "dialogTitle": "Импорт из Memory",
-            "submit": "Начать импорт"
+            "submit": "Начать импорт",
+            "blurb": "Скопируйте сохранённые воспоминания и заметки этого агента в личный раздел Knowledge. Оригиналы останутся без изменений."
           },
           "slack": {
             "blurb": "Читает каналы Slack, в которых состоит ваш бот Slack, и сохраняет решения, обязательства и новости проектов. Запустите один раз или настройте постоянное обучение по мере поступления новых сообщений.",
@@ -22677,7 +22697,8 @@
             "cadence": "En gång",
             "start": "Importera…",
             "dialogTitle": "Importera från Memory",
-            "submit": "Starta import"
+            "submit": "Starta import",
+            "blurb": "Kopiera den här agentens sparade minnen och anteckningar till privata Knowledge. Originalen förblir oförändrade."
           },
           "slack": {
             "blurb": "Läser de Slack-kanaler som din Slack-bot är med i och sparar beslut, åtaganden och projektnyheter. Kör den en gång eller låt den fortsätta lära sig allt eftersom nya meddelanden kommer in.",
@@ -23779,7 +23800,8 @@
             "cadence": "Una sola vegada",
             "start": "Importa…",
             "dialogTitle": "Importa de Memory",
-            "submit": "Inicia la importació"
+            "submit": "Inicia la importació",
+            "blurb": "Copia els records i les notes desats d’aquest agent a Knowledge privat. Els originals es mantenen sense canvis."
           },
           "slack": {
             "blurb": "Llegeix els canals de Slack on és present el teu bot de Slack i desa decisions, compromisos i novetats dels projectes. Executa'l una vegada o deixa que continuï aprenent a mesura que arribin missatges nous.",

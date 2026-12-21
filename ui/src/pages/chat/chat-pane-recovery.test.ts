@@ -324,70 +324,277 @@ function queuedSendFixture() {
   };
 }
 
-it.each(["publication", "event"] as const)(
-  "recovers the saved first reply after a terminal row %s",
-  async (delivery) => {
-    const runId = "run-missed-terminal";
-    const active: GatewaySessionRow = {
-      key: "agent:main:first-reply",
-      sessionId: "first-session",
-      kind: "direct",
-      updatedAt: 10,
-      activeRunIds: [runId],
-      hasActiveRun: true,
-      status: "running",
-    };
-    const idle: GatewaySessionRow = {
-      ...active,
-      updatedAt: 20,
-      activeRunIds: [],
-      hasActiveRun: false,
-      lastRunId: runId,
-      status: "done",
-    };
-    const prompt = { role: "user", content: "Say hello", __openclaw: { id: "prompt", seq: 1 } };
-    const reply = untimedMessage("assistant", "Hello!", { id: "reply", seq: 2, runId });
-    const host = makeChatHost({
-      sessionKey: active.key,
-      currentSessionId: active.sessionId,
-      chatRunId: runId,
-      chatStream: delivery === "publication" ? "Hello!" : null,
-      chatMessages: [prompt],
-      sessionsResult: sessionsResult(active),
-      requestHandlers: {
-        "chat.history": { messages: [prompt, reply], sessionId: idle.sessionId, sessionInfo: idle },
-        "sessions.list": sessionsResult(active),
+it("keeps an answer during an inactive placement update until history confirms the run", async () => {
+  const { state, row, runId, messages, prompt, reply, chat, request } = await sendAndObserve();
+  state.chatMessages = [prompt];
+  chat("delta", "Hello!");
+  const idle = { ...row, status: undefined, hasActiveRun: false, activeRunIds: [] };
+  const expected = [
+    { role: "user", text: "Say hello" },
+    { role: "assistant", text: "Hello!" },
+  ];
+  expect(renderedTranscript(state)).toEqual(expected);
+  messages.push(prompt, reply);
+  Object.assign(row, { lastRunId: runId, status: "done" });
+  handlePageGatewayEvent(
+    state,
+    gatewayEventFrame("sessions.changed", { ...idle, reason: "placement" }),
+    () => true,
+    { applied: true, row: idle },
+  );
+  expect(renderedTranscript(state)).toEqual(expected);
+  const history = getChatHistoryLoadState(state);
+  expect(history.phase).toBe("in-flight");
+  if (history.phase === "in-flight") {
+    await history.promise;
+  }
+  expect(state.chatRunId).toBeNull();
+  expect(renderedTranscript(state)).toEqual(expected);
+  expect(request.mock.calls.some(([method]) => method === "chat.history")).toBe(true);
+});
+
+it.each([
+  "current",
+  "withdrawn reply",
+  "changed final",
+  "rewrite",
+  "tail only",
+  "sequential",
+  "steered",
+])("replaces a provisional reply during the next run: %s", async (part) => {
+  const { state, row, runId, prompt, chat } = await sendAndObserve();
+  state.chatMessages = [prompt];
+  if (part !== "current") {
+    state.chatStreamSegments = [{ text: "Hello", ts: 1, runId }];
+  }
+  if (part === "sequential") {
+    state.chatStreamSegments.push({ text: "world", ts: 2, runId });
+  }
+  chat("delta", part === "current" ? "Hello!" : part === "sequential" ? "" : "Hello world");
+  if (part === "steered") {
+    state.chatMessages = [
+      prompt,
+      {
+        ...untimedMessage("user", "Steer", { id: "steer", seq: 2, steerTargetRunId: runId }),
+        timestamp: 25,
       },
+    ];
+  }
+  const idle = { ...row, lastRunId: runId, status: "done" as const };
+  handlePageGatewayEvent(state, gatewayEventFrame("sessions.changed", idle), () => true, {
+    applied: true,
+    row: idle,
+  });
+  state.chatRunId = "next";
+  state.chatMessages = [
+    ...state.chatMessages,
+    untimedMessage("user", "Next", { id: "next-input", runId: "next" }),
+  ];
+  const visible = () => renderedTranscript(state).map(({ text }) => text);
+  if (part === "steered") {
+    expect(visible()).toEqual(["Say hello", "Hello", "Steer", "world", "Next"]);
+    chat("final", "Hello world, done!");
+    expect(visible()).toEqual(["Say hello", "Steer", "Hello world, done!", "Next"]);
+    expect(state.chatRunId).toBe("next");
+    return;
+  }
+  if (part === "sequential") {
+    expect(visible()).toEqual(["Say hello", "Hello", "world", "Next"]);
+    chat("final", "Hello world, done!");
+    expect(visible()).toEqual(["Say hello", "Hello world, done!", "Next"]);
+    expect(state.chatRunId).toBe("next");
+    return;
+  }
+  if (part === "withdrawn reply" || part === "rewrite") {
+    const replacement = part === "rewrite" ? "Updated" : "";
+    emitGatewayEvent(state, "chat", {
+      runId,
+      sessionKey: row.key,
+      state: "delta",
+      replace: true,
+      message: { role: "assistant", content: replacement },
     });
-    const { pane } = createTestChatPane({ client: host.client!, sessions: host.sessions });
-    pane.state = host as unknown as ChatPageHost;
-    pane.applySessionsState(host.sessions.state);
-    const unsubscribe = host.sessions.subscribe((state) => pane.applySessionsState(state));
-    cleanups.push(unsubscribe);
+    expect(visible()).toEqual(
+      replacement ? ["Say hello", "Updated", "Next"] : ["Say hello", "Next"],
+    );
+  } else if (part === "current") {
+    chat("delta", "Hello!!");
+    expect(visible()).toEqual(["Say hello", "Hello!!", "Next"]);
+  } else {
+    chat("delta", "Hello world!");
+    expect(visible()).toEqual(["Say hello", "Hello", "world!", "Next"]);
+  }
+  chat("final", part === "tail only" ? "world!" : "Hello there!");
+  expect(state.chatRunId).toBe("next");
+  expect(visible()).toEqual(
+    part === "tail only"
+      ? ["Say hello", "Hello", "world!", "Next"]
+      : ["Say hello", "Hello there!", "Next"],
+  );
+});
 
-    if (delivery === "publication") {
-      host.sessions.reconcile(idle);
-    } else {
-      host.sessionsResult = sessionsResult(idle);
-      handlePageGatewayEvent(
-        pane.state,
-        gatewayEventFrame("sessions.changed", { ...idle, reason: "agent.run.ended" }),
-        () => true,
-        { applied: true, row: idle },
-      );
-    }
+it.each([
+  "publication",
+  "event",
+  "late update",
+  "segmented update",
+  "withdrawal",
+  "segmented withdrawal",
+  "segmented saved",
+  "segmented saved only",
+  "segmented saved rewrite",
+  "segmented pause",
+  "late first delta",
+  "next run announced",
+  "commentary",
+] as const)("recovers the saved first reply after a terminal row %s", async (delivery) => {
+  const runId = "run-missed-terminal";
+  const active: GatewaySessionRow = {
+    key: "agent:main:first-reply",
+    sessionId: "first-session",
+    kind: "direct",
+    updatedAt: 10,
+    activeRunIds: [runId],
+    hasActiveRun: true,
+    status: "running",
+  };
+  const idle: GatewaySessionRow = {
+    ...active,
+    updatedAt: 20,
+    activeRunIds: [],
+    hasActiveRun: false,
+    lastRunId: runId,
+    status: "done",
+  };
+  const prompt = { role: "user", content: "Say hello", __openclaw: { id: "prompt", seq: 1 } };
+  const segmented = delivery.startsWith("segmented");
+  const withdraw = delivery.endsWith("withdrawal") || delivery === "commentary";
+  const commentary =
+    delivery === "commentary"
+      ? [
+          {
+            ...untimedMessage("assistant", "Checking", { id: "note", seq: 2, runId }),
+            stopReason: "toolUse",
+          },
+        ]
+      : [];
+  const saved = delivery.startsWith("segmented saved");
+  const prefixOnly = delivery === "segmented saved only";
+  const mixed = delivery === "segmented saved rewrite";
+  const firstPart = saved
+    ? [untimedMessage("assistant", "Hello", { id: "first", seq: 2, runId })]
+    : [];
+  const initial = [prompt, ...commentary, ...firstPart];
+  const pause = delivery === "segmented pause" || delivery === "late first delta";
+  const partial = segmented ? "Hello world" : "Hello";
+  const complete = `${partial}!`;
+  const reply = untimedMessage("assistant", saved ? "world!" : complete, {
+    id: "reply",
+    seq: 1 + initial.length,
+    runId,
+  });
+  const host = makeChatHost({
+    sessionKey: active.key,
+    currentSessionId: active.sessionId,
+    chatRunId: runId,
+    chatStream: mixed
+      ? "Hello world again"
+      : pause
+        ? ""
+        : delivery === "event"
+          ? null
+          : delivery === "publication"
+            ? complete
+            : prefixOnly
+              ? "Hello"
+              : partial,
+    chatStreamSegments: segmented
+      ? [
+          { text: "Hello", ts: 1, runId, ...(saved ? { persisted: true as const } : {}) },
+          ...(mixed ? [{ text: "Hello world", ts: 2, runId }] : []),
+        ]
+      : [],
+    chatMessages: initial,
+    sessionsResult: sessionsResult(active),
+    requestHandlers: {
+      "chat.history": {
+        messages: [...initial, reply],
+        sessionId: idle.sessionId,
+        sessionInfo: idle,
+      },
+      "sessions.list": sessionsResult(active),
+    },
+  });
+  const { pane } = createTestChatPane({ client: host.client!, sessions: host.sessions });
+  pane.state = host as unknown as ChatPageHost;
+  pane.applySessionsState(host.sessions.state);
+  const unsubscribe = host.sessions.subscribe((state) => pane.applySessionsState(state));
+  cleanups.push(unsubscribe);
 
-    expect(host).toMatchObject({ chatRunId: null, chatStream: null });
-    expect(host.request.mock.calls.filter(([method]) => method === "chat.history")).toHaveLength(1);
-    const history = getChatHistoryLoadState(host);
-    if (history.phase === "in-flight") {
-      await history.promise;
+  if (delivery !== "event") {
+    host.sessions.reconcile(idle);
+  } else {
+    host.sessionsResult = sessionsResult(idle);
+    handlePageGatewayEvent(
+      pane.state,
+      gatewayEventFrame("sessions.changed", { ...idle, reason: "agent.run.ended" }),
+      () => true,
+      { applied: true, row: idle },
+    );
+  }
+
+  expect(host).toMatchObject({ chatRunId: null, chatStream: null });
+  const visible = () => renderedTranscript(pane.state).map(({ text }) => text);
+  const prior = [
+    "Say hello",
+    ...(commentary.length ? ["Checking"] : []),
+    ...(segmented ? ["Hello"] : []),
+  ];
+  const update = (content: string, replace = false) =>
+    emitGatewayEvent(pane.state, "chat", {
+      runId,
+      sessionKey: active.key,
+      state: "delta",
+      replace,
+      message: { role: "assistant", content },
+    });
+  if (delivery !== "event" && delivery !== "publication") {
+    expect(visible()).toEqual(
+      mixed
+        ? [...prior, "world", "again"]
+        : prefixOnly || pause
+          ? prior
+          : [...prior, segmented ? "world" : "Hello"],
+    );
+    if (withdraw) {
+      update("", true);
+      expect(visible()).toEqual(segmented ? ["Say hello"] : prior);
     }
-    expect(host.chatMessages).toEqual([prompt, reply]);
-    pane.applySessionsState(host.sessions.state);
-    expect(host.request.mock.calls.filter(([method]) => method === "chat.history")).toHaveLength(1);
-  },
-);
+    if (delivery === "next run announced") {
+      host.sessions.reconcile({
+        ...active,
+        updatedAt: 30,
+        activeRunIds: ["next"],
+        lastRunId: runId,
+      });
+    }
+    update(complete, mixed);
+  }
+  if (delivery !== "event") {
+    expect(host.chatRunId).toBeNull();
+    expect(visible()).toEqual(
+      segmented && withdraw ? ["Say hello", complete] : [...prior, segmented ? "world!" : "Hello!"],
+    );
+  }
+  expect(host.request.mock.calls.filter(([method]) => method === "chat.history")).toHaveLength(1);
+  const history = getChatHistoryLoadState(host);
+  if (history.phase === "in-flight") {
+    await history.promise;
+  }
+  expect(host.chatMessages).toEqual([...initial, reply]);
+  pane.applySessionsState(host.sessions.state);
+  expect(host.request.mock.calls.filter(([method]) => method === "chat.history")).toHaveLength(1);
+});
 
 it("releases a restored queued send when the canonical session state records idle", async () => {
   const { pane, host, listRefresh, idle, calls } = queuedSendFixture();
