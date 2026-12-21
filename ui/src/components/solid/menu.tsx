@@ -312,12 +312,9 @@ export function Menu(props: BranchProps): JSX.Element {
     },
     true,
   );
-  const ownItems = () =>
-    binding
-      .items()
-      .filter(
-        (item) => !item.matches(':disabled, [aria-disabled="true"]:not([data-disabled-focusable])'),
-      );
+  const isFocusable = (item: HTMLElement) =>
+    !item.matches(':disabled, [aria-disabled="true"]:not([data-disabled-focusable])');
+  const ownItems = () => binding.items().filter(isFocusable);
   const triggerItemRef = initialIdentity.binding?.itemRef();
   const control = useOverlayControl(overlay, initialLazy, props, () => body());
   const anchor = createAnchoredOverlay(
@@ -402,7 +399,8 @@ export function Menu(props: BranchProps): JSX.Element {
           close: () => overlay.request(false, "return"),
           focusFirst: () => focusItem("first"),
           itemElements: ownItems,
-          itemElement: (id) => ownItems().find((item) => item.dataset.value === id),
+          // Groups can repeat a value. Keep DOM order among matches after keyed moves.
+          itemElement: (id) => binding.items(true, id).find(isFocusable),
         }),
       (open) => {
         disconnectSpacing?.();
