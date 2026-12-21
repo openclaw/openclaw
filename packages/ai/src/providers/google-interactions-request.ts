@@ -97,6 +97,7 @@ export type GoogleInteractionsRequestBody = {
     thinking_level?: string;
     thinking_summaries?: "auto" | "none";
     tool_choice?: GoogleInteractionsToolChoice;
+    stream_function_call_arguments?: boolean;
   };
   store: boolean;
   stream: boolean;
@@ -248,6 +249,8 @@ export function normalizeGoogleInteractionsToolChoice(
 export type GoogleInteractionsOptions = Omit<GoogleProviderOptions, "toolChoice"> &
   ProviderStreamOptions & {
     perUserQuota?: boolean;
+    /** Ask Google to stream tool-call arguments as `arguments_delta` events. */
+    streamFunctionCallArguments?: boolean;
     toolChoice?: GoogleInteractionsToolChoice;
   };
 
@@ -294,6 +297,14 @@ export function buildGoogleInteractionsParams<T extends GoogleApiType>(
     description: tool.description || "",
     parameters: googleToolParameters(tool.parameters),
   }));
+  if (
+    options.perUserQuota &&
+    options.streamFunctionCallArguments &&
+    tools?.length &&
+    options.toolChoice !== "none"
+  ) {
+    generationConfig.stream_function_call_arguments = true;
+  }
   return {
     model: model.id,
     // Video admission follows the provider-normalized input (official AI Studio
