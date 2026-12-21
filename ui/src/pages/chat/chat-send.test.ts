@@ -3915,7 +3915,7 @@ describe("handleSendChat", () => {
     expect(sends[1]).toMatchObject({ expectedLeafEntryId: "leaf-before-queue" });
   });
 
-  it.each([false, true, "active", "active summary", "reconnect", "edit"] as const)(
+  it.each([false, true, "active", "active summary", "reconnect", "edit", "refused"] as const)(
     "checks ordinary sends after a model settings repair (reconcile: %s)",
     async (reconcile) => {
       const active = reconcile === "active" || reconcile === "active summary";
@@ -3957,6 +3957,17 @@ describe("handleSendChat", () => {
       let replacement: ReturnType<typeof loadChatHistory> | undefined;
       try {
         await waitForFast(() => expect(patch).toHaveBeenCalledOnce());
+        if (reconcile === "refused") {
+          repair.resolve(null);
+          await sending;
+          expectNoRpc(host.request, "chat.send");
+          expectItems(host.chatQueue, {
+            sendAttempts: 0,
+            sendState: "failed",
+            sendError: "Models unavailable",
+          });
+          return;
+        }
         if (reconcile === "reconnect" || reconcile === "edit") {
           const item = expectDefined(host.chatQueue[0], "original input");
           host.chatMessage = "Newer draft";

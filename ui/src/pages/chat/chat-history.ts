@@ -167,7 +167,16 @@ export async function loadChatHistory(
       ) {
         return undefined;
       }
-      return loadChatHistory(state, refresh);
+      const pending = loadChatHistory(state, refresh);
+      const next = requests.historyLoad;
+      if (
+        requests.sendTarget &&
+        next.phase === "in-flight" &&
+        inFlight.idleAppendSequence !== undefined
+      ) {
+        next.idleAppendSequence = inFlight.idleAppendSequence;
+      }
+      return pending;
     });
     inFlight.refresh = refresh;
     return refresh.promise;

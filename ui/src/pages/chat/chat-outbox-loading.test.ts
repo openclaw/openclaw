@@ -127,8 +127,8 @@ it.each(["success", "failure"] as const)(
   },
 );
 
-it.each([1, 2])(
-  "keeps the submitted leaf across %i idle session.message appends",
+it.each([1, 2, "two across reads"] as const)(
+  "keeps the submitted leaf across idle session.message appends (%s)",
   async (count) => {
     preserveDocumentStyle();
     const initial = idleChatHistory();
@@ -136,21 +136,27 @@ it.each([1, 2])(
     initial.sessionInfo.activeLeafEntryId = "previous";
     const first = { role: "assistant", content: "First", __openclaw: { id: "previous", seq: 1 } };
     const next = { role: "assistant", content: "Next", __openclaw: { id: "appended", seq: 2 } };
+    const earlier = count === "two across reads" ? createDeferred<ChatHistoryResult>() : undefined;
     const refresh = createDeferred<ChatHistoryResult>();
     const started = createDeferred();
     const transport = createDeferred();
+    const history = vi
+      .fn()
+      .mockResolvedValueOnce({ ...initial, messages: [first] })
+      .mockReturnValue(refresh.promise);
+    if (earlier) {
+      history.mockReturnValueOnce(earlier.promise);
+    }
     const host = createTestPageState(
       makeChatHost({
         requestHandlers: {
-          "chat.history": vi
-            .fn()
-            .mockResolvedValueOnce({ ...initial, messages: [first] })
-            .mockReturnValue(refresh.promise),
+          "chat.history": history,
           "chat.send": { status: "started", messageSeq: 3 },
         },
       }),
     );
     await loadChatHistory(host, { deferBranches: true });
+    const background = earlier && loadChatHistory(host, { deferBranches: true });
     vi.doMock("./chat-send-delivery.runtime.ts", async (importOriginal) => {
       started.resolve();
       await transport.promise;
@@ -171,7 +177,11 @@ it.each([1, 2])(
           message: next,
         },
       });
-      if (count === 2) {
+      if (earlier) {
+        earlier.resolve({ ...initial, messages: [first] });
+        await vi.waitFor(() => expect(history).toHaveBeenCalledTimes(3));
+      }
+      if (count !== 1) {
         handlePageGatewayEvent(host, {
           type: "event",
           event: "session.message",
@@ -186,17 +196,19 @@ it.each([1, 2])(
         });
       }
       transport.resolve();
+      await vi.waitFor(() => expect(requestCalls(host.request, "chat.send")).toHaveLength(1));
       await expect(sending).resolves.toBe(true);
       expect(host.chatLoading).toBe(true);
       expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
       expect(findChatSendPayload(host)).toMatchObject({ expectedLeafEntryId: "previous" });
     } finally {
       transport.resolve();
+      earlier?.resolve(initial);
       refresh.resolve({
         messages: [first, next],
         sessionInfo: { ...initial.sessionInfo, activeLeafEntryId: "appended" },
       });
-      await sending;
+      await Promise.all([sending, background]);
       await vi.dynamicImportSettled();
       vi.doUnmock("./chat-send-delivery.runtime.ts");
       host.sessions.dispose();

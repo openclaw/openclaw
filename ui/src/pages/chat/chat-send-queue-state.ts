@@ -443,6 +443,18 @@ export async function settleDeliverySettings(
       return barrierWriteFailed ? "storage-failed" : "failed";
     }
     if (!ready) {
+      if (pendingSettings === repair) {
+        const error = host.chatError ?? t("chat.modelControls.modelsUnavailable");
+        if (!setState("failed", error)) {
+          return reportStorageFailure();
+        }
+        surfaceChatDeliveryFailure(host, queueSessionKey, item.agentId, error, {
+          inline: storageMode === "durable",
+          routingSessionKey,
+          presentationSessionKey: options?.routingSessionKey,
+        });
+        return "failed";
+      }
       if (unconfirmedRetry) {
         return setState("held", INTERRUPTED_SETTINGS_WAIT_ERROR)
           ? "pending"
