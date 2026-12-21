@@ -430,6 +430,8 @@ it("keeps the Skills filter reactive across clearing and retained panel/agent ro
     control.dispatchEvent(new Event("input", { bubbles: true }));
   };
   try {
+    // Let the lazy Skills panel load before polling its reactive rows.
+    await vi.dynamicImportSettled();
     await waitForSolid(() => expect(titles().toSorted()).toEqual(["Main other", "Main shared"]));
     const retainedPage = mounted.container.querySelector("openclaw-agents-page");
     const initialFilter = filter();
