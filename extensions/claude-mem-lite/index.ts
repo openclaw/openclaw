@@ -3,6 +3,7 @@ import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 import { embeddingPool, coverage, versionWindow, embed, rank, type Vector } from "./retrieval.js";
+import { neighbors, pattern, route } from "./semantic.js";
 
 const maxDecisions = 512;
 type Ledger = { notes: string[]; receipts: string[] };
@@ -207,7 +208,8 @@ export default definePluginEntry({
             return;
           }
           const strategy = api.pluginConfig?.strategy;
-          const contextual = strategy === "contextual";
+          const efficient = strategy === "efficient";
+          const contextual = efficient || strategy === "contextual";
           const experimental =
             contextual ||
             strategy === "hybrid" ||
@@ -255,7 +257,21 @@ export default definePluginEntry({
             return result.text.trim();
           };
           // A direct question is read-only under the coverage strategy.
-          const direct = (contextual || strategy === "coverage") && /[?？]$/u.test(text);
+          const semantic = efficient && api.pluginConfig?.localBge === true && evidence.length > 0;
+          const shape = semantic ? pattern(evidence, text) : undefined;
+          let routing: Awaited<ReturnType<typeof route>> | undefined;
+          if (shape) {
+            assertCurrent();
+            try {
+              routing = await route(shape.query, signal);
+            } catch {
+              signal.throwIfAborted();
+              api.logger.warn("Claude-Mem Lite routing unavailable. Using normal classification.");
+            }
+            assertCurrent();
+          }
+          const direct =
+            routing?.read || ((contextual || strategy === "coverage") && /[?？]$/u.test(text));
           const intent =
             capture && !direct ? await decide(contextual ? label : classify, []) : "LOOKUP";
           if (intent !== "SAVE") {
@@ -269,11 +285,15 @@ export default definePluginEntry({
             let timeline = "";
             if (experimental) {
               let vectors: Vector[] = [];
+              let semanticIds: number[] | undefined;
               if (api.pluginConfig?.localBge === true) {
                 assertCurrent();
                 try {
                   if (contextual) {
-                    const pool = embeddingPool(evidence, text);
+                    if (shape?.matched.length === 1 && routing) {
+                      semanticIds = await neighbors(evidence, text, shape.matched[0]!, signal);
+                    }
+                    const pool = semanticIds ? [] : embeddingPool(evidence, text);
                     if (pool.length) {
                       const batch = await embed([...pool.map((i) => evidence[i]!), text], signal);
                       for (const [j, i] of pool.entries()) {
@@ -293,9 +313,11 @@ export default definePluginEntry({
                 assertCurrent();
               }
               if (strategy === "coverage" || contextual) {
-                const group = coverage(evidence, text, vectors, contextual);
+                const group = semanticIds
+                  ? { ids: semanticIds, temporal: false }
+                  : coverage(evidence, text, vectors, contextual);
                 const mode = group.temporal
-                  ? await decide(contextual ? windowRequest : timeRequest, [])
+                  ? (routing?.mode ?? (await decide(contextual ? windowRequest : timeRequest, [])))
                   : "ALL";
                 resolve = mode === "ANCHOR";
                 const wanted = resolve

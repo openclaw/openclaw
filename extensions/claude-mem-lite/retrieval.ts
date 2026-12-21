@@ -1,7 +1,7 @@
 export type Strategy = "hybrid" | "compact" | "timeline" | "adaptive";
 export type Vector = number[];
 const tokens = (s: string): string[] => s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-function cosine(a: Vector, b: Vector) {
+export function cosine(a: Vector, b: Vector) {
   let dot = 0,
     aa = 0,
     bb = 0;

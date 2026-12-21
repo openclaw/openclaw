@@ -68,3 +68,11 @@ Use `strategy: "contextual"` to enable shorter capture and version prompts. Dire
 Contextual retrieval looks for terms that distinguish a particular subject and attribute together, regardless of word order. When multiple versions are likely, the model requests a time window. For a prior-value question the plugin supplies up to three recent notes and labels the candidate previous and current records in the injected context. The grouping is approximate and may link unrelated settings.
 
 The local embedding option stays off by default. If enabled, contextual retrieval skips embeddings for a unique intersection of uncommon query terms. Otherwise it embeds the records matching those terms or, if there are none, the whole eligible scope. Embeddings still use the local service and are not persisted. Generation costs and latency depend on the configured model and corpus.
+
+## 0.12 efficient experiment
+
+Choose `strategy: "efficient"` with `localBge: true` to use a local embedding model for intent routing. When eligible records exist, the router masks uncommon terms shared with stored text. It compares that request to public example sentences to identify likely reads and select a version window. Only the public reference embeddings are cached by the plugin. The local endpoint also sees masked turns and candidate text. Enable this only for a trusted loopback service.
+
+Likely reads skip generative classification. Only a model decision of SAVE can write a statement. A mistaken read decision can therefore lose a fact. Explicit question marks still make a turn read-only. Without local embeddings, the plugin uses contextual classification. With one uncommon term, the ranker compares attributes after removing that term from both query and notes. Very strong matches can return one record. Uncertain matches keep up to three.
+
+The local embedding work is separate from generated-model token usage. Lower token counts do not establish total cost savings. This option does not change the default or require a new store.

@@ -369,3 +369,24 @@ it("keeps all rollback positions on prior requests and the latest only on curren
   expect(result).toContain("PostgreSQL");
   expect(result).not.toContain("SQLite");
 });
+it("prevents efficient routing before permission or in incognito and falls back without BGE", async () => {
+  const { ask, pluginConfig, complete } = setup();
+  Object.assign(pluginConfig, { strategy: "efficient", localBge: true });
+  const mock = vi.fn().mockRejectedValue(new Error("unavailable"));
+  vi.stubGlobal("fetch", mock);
+  try {
+    await ask(fact);
+    expect(complete).toHaveBeenCalledTimes(1);
+    await ask(query, { sessionKey: "agent:main:dashboard:incognito-demo" });
+    await ask(query, { toolAuthority: undefined });
+    expect(mock).not.toHaveBeenCalled();
+    expect(await ask(query)).toContain("PostgreSQL");
+    expect(mock).toHaveBeenCalled();
+    Object.assign(pluginConfig, { recall: false });
+    mock.mockClear();
+    await ask(query);
+    expect(mock).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
