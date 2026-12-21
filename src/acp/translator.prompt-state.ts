@@ -28,6 +28,9 @@ export type AcpPendingPrompt = {
   resolve: (response: PromptResponse) => void;
   reject: (err: Error) => void;
   sentText?: string;
+  retiredSentTexts?: string[];
+  toolSinceText?: boolean;
+  bufferCleared?: boolean;
   textLengthBeforeTool?: number | Promise<number | string | undefined>;
   recoverToolResults?: Promise<void>;
   sentPreambles?: Map<string, string>;

@@ -701,3 +701,457 @@ it("delivers replaced ACPX post-tool answers through Gateway event projection an
     chatRunState.clear();
   }
 });
+
+it("streams between-tool updates inline when the live buffer retires each turn", async () => {
+  await h.chat("Checking skills.");
+  await h.round("t-1");
+  await h.chat("Checking repo.", { replace: true });
+  await h.round("t-2");
+  await h.chat("Done.", { replace: true });
+  await expect(h.finish("Done.")).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.updates()).toEqual([
+    "Checking skills.",
+    "t-1:in_progress",
+    "t-1:completed",
+    "Checking repo.",
+    "t-2:in_progress",
+    "t-2:completed",
+    "Done.",
+  ]);
+});
+
+it("avoids replaying retired between-tool updates during committed reply recovery", async () => {
+  h.request.mockImplementation(async (method) =>
+    method === "chat.history"
+      ? {
+          messages: [
+            {
+              role: "assistant",
+              content: [{ type: "text", text: "Checking skills." }],
+              __openclaw: { runId: h.runId },
+            },
+            {
+              role: "assistant",
+              content: [{ type: "text", text: "Checking repo." }],
+              __openclaw: { runId: h.runId },
+            },
+          ],
+        }
+      : {},
+  );
+  await h.chat("Checking skills.");
+  await h.chat("", { replace: true });
+  await h.round("t-1");
+  await h.chat("Checking repo.");
+  await h.round("t-2");
+  await h.event("chat", { runId: h.runId, state: "final" });
+  await expect(h.prompt).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.updates()).toEqual([
+    "Checking skills.",
+    "t-1:in_progress",
+    "t-1:completed",
+    "Checking repo.",
+    "t-2:in_progress",
+    "t-2:completed",
+  ]);
+});
+
+it("streams retired non-commentary turns inline through Gateway event projection", async () => {
+  const sessionKey = "agent:main:main";
+  const scenario = createPromptScenario({ send: () => ({}) });
+  const { result: prompt, sent } = scenario.start();
+  const runId = await sent;
+  const chatRunState = createChatRunState();
+  chatRunState.registry.add(runId, { sessionKey, clientRunId: runId });
+  chatRunState.toolEventRecipients.add(runId, "acp-conn");
+  const pendingDeliveries: Array<Promise<void>> = [];
+  const forward = (event: string, payload: unknown) => {
+    if (event === "chat" || event === "agent") {
+      pendingDeliveries.push(scenario.event(event, payload as Record<string, unknown>));
+    }
+  };
+  const handler = createAgentEventHandler({
+    broadcast: forward,
+    broadcastToConnIds: forward,
+    nodeSendToSession: () => {},
+    nodeHasSessionSubscribers: () => false,
+    agentRunSeq: new Map(),
+    chatRunState,
+    resolveSessionKeyForRun: () => sessionKey,
+    clearAgentRunContext: () => {},
+    toolEventRecipients: chatRunState.toolEventRecipients,
+    sessionEventSubscribers: createSessionEventSubscriberRegistry(),
+    sessionMessageSubscribers: createSessionMessageSubscriberRegistry(),
+    loadGatewaySessionLifecycleSnapshotForEvent: () => ({ row: null }),
+    persistGatewaySessionLifecycleEventForEvent: async () => undefined,
+  });
+  const unsubscribe = onAgentEvent((evt) => {
+    if (evt.runId === runId) {
+      pendingDeliveries.push(Promise.resolve(handler(evt)));
+    }
+  });
+  try {
+    emitAgentEvent({
+      runId,
+      sessionKey,
+      stream: "assistant",
+      data: { itemId: `${runId}:turn:1`, text: "Checking skills.", delta: "Checking skills." },
+    });
+    chatRunState.flushPendingText(runId);
+    emitAgentEvent({
+      runId,
+      sessionKey,
+      stream: "tool",
+      data: { phase: "start", name: "read", toolCallId: "t-1", args: {} },
+    });
+    chatRunState.retireBuffer(runId, [`${runId}:turn:1`]);
+    emitAgentEvent({
+      runId,
+      sessionKey,
+      stream: "tool",
+      data: { phase: "result", name: "read", toolCallId: "t-1", result: "ok" },
+    });
+    emitAgentEvent({
+      runId,
+      sessionKey,
+      stream: "assistant",
+      data: { itemId: `${runId}:turn:2`, text: "Checking repo.", delta: "Checking repo." },
+    });
+    chatRunState.flushPendingText(runId);
+    emitAgentEvent({
+      runId,
+      sessionKey,
+      stream: "tool",
+      data: { phase: "start", name: "exec", toolCallId: "t-2", args: {} },
+    });
+    chatRunState.retireBuffer(runId, [`${runId}:turn:2`]);
+    emitAgentEvent({
+      runId,
+      sessionKey,
+      stream: "tool",
+      data: { phase: "result", name: "exec", toolCallId: "t-2", result: "ok" },
+    });
+    emitAgentEvent({
+      runId,
+      sessionKey,
+      stream: "assistant",
+      data: { itemId: `${runId}:turn:3`, text: "All done.", delta: "All done." },
+    });
+    chatRunState.flushPendingText(runId);
+    emitAgentEvent({
+      runId,
+      sessionKey,
+      stream: "lifecycle",
+      data: { phase: "end" },
+    });
+    await Promise.all(pendingDeliveries);
+    await expect(prompt).resolves.toEqual({ stopReason: "end_turn" });
+    const updates = scenario.sessionUpdate.mock.calls.flatMap(([{ update }]) => {
+      if (update.sessionUpdate === "agent_message_chunk") {
+        return ["text" in update.content ? update.content.text : undefined];
+      }
+      return update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update"
+        ? [`${update.toolCallId}:${update.status}`]
+        : [];
+    });
+    expect(updates).toEqual([
+      "Checking skills.",
+      "t-1:in_progress",
+      "t-1:completed",
+      "Checking repo.",
+      "t-2:in_progress",
+      "t-2:completed",
+      "All done.",
+    ]);
+  } finally {
+    unsubscribe();
+    await handler.dispose();
+    chatRunState.clear();
+  }
+});
+
+it("emits only the unsent final answer during committed reply recovery after retired turns", async () => {
+  h.request.mockImplementation(async (method) =>
+    method === "chat.history"
+      ? {
+          messages: [
+            {
+              role: "assistant",
+              content: [{ type: "text", text: "Checking skills." }],
+              __openclaw: { runId: h.runId },
+            },
+            {
+              role: "assistant",
+              content: [{ type: "text", text: "Checking repo." }],
+              __openclaw: { runId: h.runId },
+            },
+            {
+              role: "assistant",
+              content: [{ type: "text", text: "All done." }],
+              __openclaw: { runId: h.runId },
+            },
+          ],
+        }
+      : {},
+  );
+  await h.chat("Checking skills.");
+  await h.round("t-1");
+  await h.chat("Checking repo.", { replace: true });
+  await h.round("t-2");
+  await h.event("chat", { runId: h.runId, state: "final" });
+  await expect(h.prompt).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.updates()).toEqual([
+    "Checking skills.",
+    "t-1:in_progress",
+    "t-1:completed",
+    "Checking repo.",
+    "t-2:in_progress",
+    "t-2:completed",
+    "\n\nAll done.",
+  ]);
+});
+
+it("avoids duplicating repeated retired turns when the final snapshot is cumulative", async () => {
+  await h.chat("Checking.");
+  await h.round("t-1");
+  await h.chat("", { replace: true });
+  await h.chat("Checking.");
+  await expect(h.finish("Checking.\n\nChecking.")).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.updates()).toEqual(["Checking.", "t-1:in_progress", "t-1:completed", "Checking."]);
+});
+
+it("keeps delivery credit on cumulative replacement snapshots after a tool", async () => {
+  await h.chat("Checking.");
+  await h.round("t-1");
+  await h.chat("Checking.\n\nDone.", { replace: true });
+  await expect(h.finish("Checking.\n\nDone.")).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.updates()).toEqual(["Checking.", "t-1:in_progress", "t-1:completed", "\n\nDone."]);
+});
+
+it("preserves tool-boundary reconciliation for answer-only finals after retired turns", async () => {
+  await h.chat("Checking repo.");
+  await h.round("t-1");
+  await h.chat("Checking deps.", { replace: true });
+  await h.tool("t-2", "start", "Checking deps.".length);
+  await h.tool("t-2", "result");
+  await expect(h.finish("Done.")).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.updates()).toEqual([
+    "Checking repo.",
+    "t-1:in_progress",
+    "t-1:completed",
+    "Checking deps.",
+    "t-2:in_progress",
+    "t-2:completed",
+    "Done.",
+  ]);
+});
+
+it("completes a partially streamed answer-only final after retired turns", async () => {
+  await h.chat("Checking repo.");
+  await h.round("t-1");
+  await h.chat("Checking deps.", { replace: true });
+  await h.tool("t-2", "start", "Checking deps.".length);
+  await h.tool("t-2", "result");
+  await h.chat("Checking deps.\n\nIt's");
+  await h.chat("", { replace: true });
+  await expect(h.finish("It's noon.")).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.updates()).toEqual([
+    "Checking repo.",
+    "t-1:in_progress",
+    "t-1:completed",
+    "Checking deps.",
+    "t-2:in_progress",
+    "t-2:completed",
+    "\n\nIt's",
+    " noon.",
+  ]);
+});
+
+it("matches retired turns with trailing whitespace during committed reply recovery", async () => {
+  h.request.mockImplementation(async (method) =>
+    method === "chat.history"
+      ? {
+          messages: [
+            {
+              role: "assistant",
+              content: [{ type: "text", text: "First. " }],
+              __openclaw: { runId: h.runId },
+            },
+            {
+              role: "assistant",
+              content: [{ type: "text", text: "Second. " }],
+              __openclaw: { runId: h.runId },
+            },
+            {
+              role: "assistant",
+              content: [{ type: "text", text: "Done." }],
+              __openclaw: { runId: h.runId },
+            },
+          ],
+        }
+      : {},
+  );
+  await h.chat("First. ");
+  await h.round("t-1");
+  await h.chat("Second. ", { replace: true });
+  await h.round("t-2");
+  await h.event("chat", { runId: h.runId, state: "final" });
+  await expect(h.prompt).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.updates()).toEqual([
+    "First.",
+    "t-1:in_progress",
+    "t-1:completed",
+    "Second.",
+    "t-2:in_progress",
+    "t-2:completed",
+    "\n\nDone.",
+  ]);
+});
+
+it("reconciles cumulative replacement deltas against retired delivery credit", async () => {
+  await h.chat("Checking skills.");
+  await h.round("t-1");
+  await h.chat("Checking repo.", { replace: true });
+  await h.round("t-2");
+  await h.chat("Checking skills.\n\nChecking repo.\n\nDone.", { replace: true });
+  await expect(h.finish("Checking skills.\n\nChecking repo.\n\nDone.")).resolves.toEqual({
+    stopReason: "end_turn",
+  });
+  expect(h.updates()).toEqual([
+    "Checking skills.",
+    "t-1:in_progress",
+    "t-1:completed",
+    "Checking repo.",
+    "t-2:in_progress",
+    "t-2:completed",
+    "\n\nDone.",
+  ]);
+});
+
+it("preserves delivery credit across partial buffer retirement", async () => {
+  await h.chat("First.\n\nSecond.");
+  await h.round("t-1");
+  await h.chat("Second.", { replace: true });
+  await h.chat("Done.", { replace: true });
+  await expect(h.finish("First.\n\nSecond.\n\nDone.")).resolves.toEqual({
+    stopReason: "end_turn",
+  });
+  expect(h.updates()).toEqual(["First.\n\nSecond.", "t-1:in_progress", "t-1:completed", "Done."]);
+});
+
+it("preserves next-turn indentation when matching retired prefixes during recovery", async () => {
+  h.request.mockImplementation(async (method) =>
+    method === "chat.history"
+      ? {
+          messages: [
+            {
+              role: "assistant",
+              content: [{ type: "text", text: "First. " }],
+              __openclaw: { runId: h.runId },
+            },
+            {
+              role: "assistant",
+              content: [{ type: "text", text: "    Second. " }],
+              __openclaw: { runId: h.runId },
+            },
+            {
+              role: "assistant",
+              content: [{ type: "text", text: "Done." }],
+              __openclaw: { runId: h.runId },
+            },
+          ],
+        }
+      : {},
+  );
+  await h.chat("First. ");
+  await h.round("t-1");
+  await h.chat("    Second. ", { replace: true });
+  await h.round("t-2");
+  await h.event("chat", { runId: h.runId, state: "final" });
+  await expect(h.prompt).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.updates()).toEqual([
+    "First.",
+    "t-1:in_progress",
+    "t-1:completed",
+    "    Second.",
+    "t-2:in_progress",
+    "t-2:completed",
+    "\n\nDone.",
+  ]);
+});
+
+it("matches contiguous retired spans during final reconciliation", async () => {
+  await h.chat("First.");
+  await h.round("t-1");
+  await h.chat("Second.", { replace: true });
+  await expect(h.finish("First.Second.Done.")).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.updates()).toEqual(["First.", "t-1:in_progress", "t-1:completed", "Second.", "Done."]);
+});
+
+it("rebases textLengthBeforeTool when partial buffer retirement preserves a surviving suffix", async () => {
+  await h.chat("First.\n\nSecond.");
+  await h.tool("t-1", "start", "First.\n\nSecond.".length);
+  await h.tool("t-1", "result");
+  await h.chat("Second.", { replace: true });
+  await expect(h.finish("Done.")).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.updates()).toEqual(["First.\n\nSecond.", "t-1:in_progress", "t-1:completed", "Done."]);
+});
+
+it("preserves delivery credit when retirement removes a middle item", async () => {
+  await h.chat("First.\n\nSecond.\n\nThird.");
+  await h.round("t-1");
+  await h.chat("First.\n\nThird.", { replace: true });
+  await h.chat("First.\n\nThird.\n\nDone");
+  await h.chat("First.\n\nThird.\n\nDone.");
+  await expect(h.finish("First.\n\nSecond.\n\nThird.\n\nDone.")).resolves.toEqual({
+    stopReason: "end_turn",
+  });
+  expect(h.updates()).toEqual([
+    "First.\n\nSecond.\n\nThird.",
+    "t-1:in_progress",
+    "t-1:completed",
+    "\n\nDone",
+    ".",
+  ]);
+});
+
+it("preserves a retired turn's leading newline during committed reply recovery", async () => {
+  h.request.mockImplementation(async (method) =>
+    method === "chat.history"
+      ? {
+          messages: [
+            {
+              role: "assistant",
+              content: [{ type: "text", text: "First." }],
+              __openclaw: { runId: h.runId },
+            },
+            {
+              role: "assistant",
+              content: [{ type: "text", text: "\nSecond." }],
+              __openclaw: { runId: h.runId },
+            },
+            {
+              role: "assistant",
+              content: [{ type: "text", text: "Done." }],
+              __openclaw: { runId: h.runId },
+            },
+          ],
+        }
+      : {},
+  );
+  await h.chat("First.");
+  await h.round("t-1");
+  await h.chat("\nSecond.", { replace: true });
+  await h.round("t-2");
+  await h.event("chat", { runId: h.runId, state: "final" });
+  await expect(h.prompt).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.updates()).toEqual([
+    "First.",
+    "t-1:in_progress",
+    "t-1:completed",
+    "\nSecond.",
+    "t-2:in_progress",
+    "t-2:completed",
+    "\n\nDone.",
+  ]);
+});

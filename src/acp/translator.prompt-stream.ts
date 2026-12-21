@@ -38,6 +38,134 @@ import type { AcpTranslatorSessionUpdates } from "./translator.session-updates.j
 
 const ACP_SHUTDOWN_ABORT_TIMEOUT_MS = 1_000;
 
+function matchSeparatorOffset(fullText: string, offset: number, turn: string): number | undefined {
+  const rest = fullText.slice(offset);
+  const newlineSeparator = rest.match(/^[ \t]*(?:\r?\n[ \t]*)*\r?\n/u);
+  if (newlineSeparator) {
+    const sep = newlineSeparator[0];
+    for (let end = sep.length; end > 0; end -= 1) {
+      if (sep[end - 1] === "\n" && fullText.startsWith(turn, offset + end)) {
+        return offset + end;
+      }
+    }
+  }
+  if (fullText.startsWith(turn, offset)) {
+    return offset;
+  }
+  const inlineWhitespace = rest.match(/^[ \t]+/u);
+  if (inlineWhitespace && fullText.startsWith(turn, offset + inlineWhitespace[0].length)) {
+    return offset + inlineWhitespace[0].length;
+  }
+  return undefined;
+}
+
+function matchRetiredPrefix(fullText: string, turns: string[]): string | undefined {
+  let offset = 0;
+  for (let i = 0; i < turns.length; i++) {
+    const turn = turns[i];
+    if (!turn) {
+      continue;
+    }
+    if (i > 0) {
+      const nextOffset = matchSeparatorOffset(fullText, offset, turn);
+      if (nextOffset === undefined) {
+        return undefined;
+      }
+      offset = nextOffset;
+    } else if (!fullText.startsWith(turn, offset)) {
+      return undefined;
+    }
+    offset += turn.length;
+  }
+  const trailing = fullText.slice(offset);
+  const trailingWs = trailing.match(/^\s+$/u) ?? trailing.match(/^[ \t]+(?=\r?\n|$)/u);
+  if (trailingWs) {
+    offset += trailingWs[0].length;
+  }
+  return fullText.slice(0, offset);
+}
+
+function findPartialRetiredSplit(
+  sent: string,
+  fullText: string,
+  isReplace: boolean,
+): { retired: string; surviving: string; survivingOffset: number } | undefined {
+  let pos = sent.indexOf("\n");
+  while (pos !== -1) {
+    let nextStart = pos + 1;
+    while (sent[nextStart] === "\n") {
+      nextStart += 1;
+    }
+    const retired = sent.slice(0, pos).trimEnd();
+    const surviving = sent.slice(nextStart);
+    if (retired && surviving && fullText.startsWith(surviving)) {
+      return { retired, surviving, survivingOffset: nextStart };
+    }
+    pos = sent.indexOf("\n", nextStart);
+  }
+  if (isReplace && fullText.length < sent.length && sent.endsWith(fullText)) {
+    const splitIdx = sent.length - fullText.length;
+    const retired = sent.slice(0, splitIdx).trimEnd();
+    if (retired && !/[\p{L}\p{N}_]/u.test(sent[splitIdx - 1] ?? "")) {
+      return { retired, surviving: fullText, survivingOffset: splitIdx };
+    }
+  }
+  return undefined;
+}
+
+function findRetiredSubsequencePrefixLength(sent: string, fullText: string): number | undefined {
+  if (sent.startsWith(fullText) && sent[fullText.length] === "\n") {
+    return fullText.length;
+  }
+  const blocks = sent.split(/\n{2,}/u).filter(Boolean);
+  const first = blocks[0];
+  if (blocks.length < 3 || !first || !fullText.startsWith(first)) {
+    return undefined;
+  }
+  let offset = first.length;
+  let skipped = 0;
+  let lastMatched = 0;
+  for (let i = 1; i < blocks.length; i += 1) {
+    const block = blocks[i];
+    if (!block) {
+      continue;
+    }
+    const nextOffset = matchSeparatorOffset(fullText, offset, block);
+    if (nextOffset !== undefined) {
+      offset = nextOffset + block.length;
+      lastMatched = i;
+    } else {
+      skipped += 1;
+    }
+  }
+  if (skipped === 0 || lastMatched === 0) {
+    return undefined;
+  }
+  if (offset === fullText.length) {
+    return offset;
+  }
+  return lastMatched === blocks.length - 1 ? offset : undefined;
+}
+
+function rebaseToolBoundary(
+  boundary: AcpPendingPrompt["textLengthBeforeTool"],
+  offset: number,
+): AcpPendingPrompt["textLengthBeforeTool"] {
+  if (typeof boundary === "number") {
+    return Math.max(0, boundary - offset);
+  }
+  if (boundary instanceof Promise) {
+    return boundary.then((value) =>
+      typeof value === "number"
+        ? Math.max(0, value - offset)
+        : typeof value === "string"
+          ? value.slice(offset)
+          : value,
+    );
+  }
+  return boundary;
+}
+
 type ChatSendAck = {
   runId?: unknown;
   status?: unknown;
@@ -289,6 +417,7 @@ export class AcpTranslatorPromptStream {
           return;
         }
       }
+      const isReplace = state === "delta" && payload.replace === true;
       const messageData =
         state === "delta"
           ? mergeChatStreamMessage(pending.streamMessage, payload)
@@ -311,10 +440,68 @@ export class AcpTranslatorPromptStream {
             .join("\n")
             .trimEnd();
           if (!fullText) {
+            if (isReplace && blockType === "text" && pending.sentText) {
+              pending.bufferCleared = true;
+            }
             continue;
           }
           let sent = pending[sentField] ?? "";
-          if (state === "final" && blockType === "text" && !fullText.startsWith(sent)) {
+          if (state === "delta" && blockType === "text") {
+            if (pending.retiredSentTexts?.length) {
+              const turns = sent ? [...pending.retiredSentTexts, sent] : pending.retiredSentTexts;
+              const matched = matchRetiredPrefix(fullText, turns);
+              if (matched !== undefined) {
+                pending.retiredSentTexts = undefined;
+                pending.sentText = matched;
+                pending.textLengthBeforeTool = undefined;
+                pending.bufferCleared = false;
+                sent = matched;
+              }
+            }
+            if (sent && !pending.bufferCleared && !fullText.startsWith(sent)) {
+              const subseqLen = findRetiredSubsequencePrefixLength(sent, fullText);
+              if (subseqLen !== undefined) {
+                const remainder = fullText.slice(subseqLen);
+                if (!remainder) {
+                  continue;
+                }
+                pending.sentText = `${sent}${remainder}`;
+                pending.toolSinceText = false;
+                pending.bufferCleared = false;
+                await this.emitPromptChunk(pending, kind, remainder);
+                if (this.getPendingPrompt(sessionId, pending.idempotencyKey) !== pending) {
+                  return;
+                }
+                continue;
+              }
+            }
+            if (
+              pending.toolSinceText &&
+              sent &&
+              (pending.bufferCleared || !fullText.startsWith(sent))
+            ) {
+              const partial = !pending.bufferCleared
+                ? findPartialRetiredSplit(sent, fullText, isReplace)
+                : undefined;
+              if (partial) {
+                (pending.retiredSentTexts ??= []).push(partial.retired);
+                pending.sentText = partial.surviving;
+                pending.textLengthBeforeTool = rebaseToolBoundary(
+                  pending.textLengthBeforeTool,
+                  partial.survivingOffset,
+                );
+                sent = partial.surviving;
+              } else {
+                this.retireSentText(pending);
+                sent = "";
+              }
+            }
+          }
+          if (
+            state === "final" &&
+            blockType === "text" &&
+            (Boolean(pending.retiredSentTexts?.length) || !fullText.startsWith(sent))
+          ) {
             sent = await this.resolveSentReplyText(pending, fullText);
             if (this.getPendingPrompt(sessionId, pending.idempotencyKey) !== pending) {
               return;
@@ -324,6 +511,13 @@ export class AcpTranslatorPromptStream {
             continue;
           }
           pending[sentField] = fullText;
+          if (blockType === "text") {
+            pending.toolSinceText = false;
+            pending.bufferCleared = false;
+            if (state === "final") {
+              pending.retiredSentTexts = undefined;
+            }
+          }
           await this.emitPromptChunk(pending, kind, fullText.slice(sent.length));
           if (this.getPendingPrompt(sessionId, pending.idempotencyKey) !== pending) {
             return;
@@ -838,10 +1032,31 @@ export class AcpTranslatorPromptStream {
     });
   }
 
+  private retireSentText(pending: AcpPendingPrompt): void {
+    if (pending.sentText) {
+      (pending.retiredSentTexts ??= []).push(pending.sentText);
+      pending.sentText = "";
+    }
+    pending.textLengthBeforeTool = undefined;
+    pending.toolSinceText = false;
+    pending.bufferCleared = false;
+  }
+
   private async resolveSentReplyText(pending: AcpPendingPrompt, fullText: string | undefined) {
     const sent = pending.sentText ?? "";
-    if (!fullText || fullText.startsWith(sent)) {
-      return sent;
+    const retired = pending.retiredSentTexts;
+    const combinedTurns = retired?.length ? (sent ? [...retired, sent] : retired) : undefined;
+    if (combinedTurns && fullText) {
+      const matched = matchRetiredPrefix(fullText, combinedTurns);
+      if (matched !== undefined) {
+        return matched;
+      }
+      if (sent && fullText.startsWith(sent)) {
+        return sent;
+      }
+    }
+    if (!fullText || (!combinedTurns && fullText.startsWith(sent))) {
+      return combinedTurns ? combinedTurns.join("\n\n") : sent;
     }
     let boundary = pending.textLengthBeforeTool;
     if (boundary instanceof Promise) {
@@ -853,9 +1068,10 @@ export class AcpTranslatorPromptStream {
         boundary = recovered;
       }
     }
-    return boundary !== undefined && boundary <= sent.length
-      ? sent.slice(boundary).replace(/^\n{1,2}/u, "")
-      : sent;
+    if (boundary !== undefined && boundary <= sent.length) {
+      return sent.slice(boundary).replace(/^\n{1,2}/u, "");
+    }
+    return combinedTurns ? combinedTurns.join("\n\n") : sent;
   }
 
   private async readCommittedReply(
@@ -1006,6 +1222,7 @@ export class AcpTranslatorPromptStream {
       return {};
     }
     pending.sentText = fullText;
+    pending.retiredSentTexts = undefined;
     await this.emitPromptChunk(pending, "agent_message_chunk", fullText.slice(sent.length));
     return {};
   }
