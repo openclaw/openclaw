@@ -204,7 +204,7 @@ openclaw message thread reply --channel tlon --target "~nec" \
   --thread-id "~nec/1.700.000.000.000" --message "ready to review"
 ```
 
-Incoming replies keep their root. Other messages stay in the chat.
+Incoming replies keep their root. Quoting the current message alone stays in the chat.
 Set `channels.tlon.implicitMentions.threadParticipation: false`
 to require mentions on follow-ups. Override it under `channels.tlon.accounts.<id>.implicitMentions`.
 Tlon supplies neither `replyToBot` nor `quotedBot`, so those flags have no effect.

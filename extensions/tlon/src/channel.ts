@@ -37,6 +37,23 @@ import { listTlonAccountIds, resolveTlonAccount } from "./types.js";
 
 const TLON_CHANNEL_ID = "tlon" as const;
 
+function resolveTlonActionRoot({
+  to,
+  target,
+  threadId,
+  replyTo,
+}: Readonly<Record<string, unknown>>) {
+  if (threadId == null && replyTo == null) {
+    return undefined;
+  }
+  const raw = to ?? target;
+  const peer = typeof raw === "string" && parseTlonTarget(raw);
+  if (!peer) {
+    throw new Error(`Invalid Tlon target. Use ${formatTargetHint()}`);
+  }
+  return resolveTlonThreadRoot(peer, threadId, replyTo, undefined, "explicit");
+}
+
 function resolveTlonOutboundSessionRoute(params: ChannelOutboundSessionRouteParams) {
   const parsed = parseTlonTarget(params.target);
   if (!parsed) {
@@ -152,25 +169,17 @@ export const tlonPlugin = createChatChannelPlugin<
     doctor: tlonDoctor,
     threading: {
       threadAddressing: "message",
-      deliveryThreadIds: {
-        send: ({ to, target, threadId, replyTo }) => {
-          if (threadId == null && replyTo == null) {
-            return undefined;
-          }
-          const raw = to ?? target;
-          const peer = typeof raw === "string" && parseTlonTarget(raw);
-          if (!peer) {
-            throw new Error(`Invalid Tlon target. Use ${formatTargetHint()}`);
-          }
-          return resolveTlonThreadRoot(peer, threadId, replyTo);
-        },
-      },
+      deliveryThreadIds: { send: resolveTlonActionRoot },
+      // Inline directives arrive after argument selection. The host passes
+      // only explicit reply IDs here, before it chooses a session.
+      resolveAutoThreadId: ({ to, replyToId }) => resolveTlonActionRoot({ to, replyTo: replyToId }),
       operations: {
         reply: {
           action: "send",
           resolveTarget: ({ target, threadId, replyTo }) => {
             const peer = parseTlonTarget(target);
-            const root = peer && resolveTlonThreadRoot(peer, threadId, replyTo);
+            const root =
+              peer && resolveTlonThreadRoot(peer, threadId, replyTo, undefined, "explicit");
             // The thread command takes two explicit spellings of one root.
             if (
               peer?.kind === "group" &&

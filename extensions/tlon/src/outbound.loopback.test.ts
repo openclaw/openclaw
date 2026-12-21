@@ -13,8 +13,37 @@ if (!textSender) {
 }
 const targets = [
   { name: "DM", to: "~nec", threadId: undefined },
-  { name: "legacy DM quote", to: "~nec", threadId: undefined },
-  { name: "legacy club quote", to: "club:0v1.abcde", threadId: undefined },
+  { name: "legacy DM quote", to: "~nec", threadId: undefined, quote: { replyToId: "1234" } },
+  {
+    name: "legacy club quote",
+    to: "club:0v1.abcde",
+    threadId: undefined,
+    quote: { replyToId: "1.234", replyToIdSource: "implicit" as const },
+  },
+  {
+    name: "implicit DM quote",
+    to: "~nec",
+    threadId: undefined,
+    quote: { replyToId: "~nec/1.234", replyToIdSource: "implicit" as const },
+  },
+  {
+    name: "implicit club quote",
+    to: "club:0v1.abcde",
+    threadId: undefined,
+    quote: { replyToId: "~zod/1.234" },
+  },
+  {
+    name: "explicit DM quote",
+    to: "~nec",
+    threadId: "~nec/1.234",
+    quote: { replyToId: "~nec/1.234", replyToIdSource: "explicit" as const },
+  },
+  {
+    name: "explicit club quote",
+    to: "club:0v1.abcde",
+    threadId: "~zod/1.234",
+    quote: { replyToId: "~zod/1.234", replyToIdSource: "explicit" as const },
+  },
   { name: "DM reply", to: "~nec", threadId: "~nec/1.234" },
   { name: "club reply", to: "club:0v1.abcde", threadId: "~zod/1.234" },
   { name: "group", to: "chat/~nec/general", threadId: undefined },
@@ -157,7 +186,7 @@ describe("tlon outbound loopback", () => {
 
   it.each(targets)(
     "retains an accepted $name result after authority closes",
-    async ({ name, to, threadId }) => {
+    async ({ name, to, threadId, quote }) => {
       const accepted = createDeferred<{ response: http.ServerResponse; payload: unknown }>();
       let pokeId: number;
       const port = await listenLoopback((req, res) => {
@@ -203,12 +232,9 @@ describe("tlon outbound loopback", () => {
       const result = textSender({
         cfg,
         to,
-        ...(name === "queued reply" ? { threadId: "1234", replyToId: threadId } : address),
-        ...(name === "legacy DM quote"
-          ? { replyToId: "1234" }
-          : name === "legacy club quote"
-            ? { replyToId: "1.234", replyToIdSource: "implicit" as const }
-            : {}),
+        ...(name === "queued reply"
+          ? { threadId: "1234", replyToId: threadId }
+          : (quote ?? address)),
         text: "accepted message",
         assertDirectAdapterHandoff: () => controller.signal.throwIfAborted(),
         onPlatformSendDispatch,
@@ -232,15 +258,15 @@ describe("tlon outbound loopback", () => {
         },
       };
       expect(payload).toMatchObject([
-        name === "DM reply"
+        to === "~nec" && threadId
           ? { app: "chat", mark: "chat-dm-action-2", json: { ship: "~nec", diff: writ } }
-          : name === "club reply"
+          : to.startsWith("club:") && threadId
             ? {
                 app: "chat",
                 mark: "chat-club-action-2",
                 json: { id: "0v1.abcde", diff: { uid: "0v4", delta: { writ } } },
               }
-            : name === "legacy club quote"
+            : to.startsWith("club:")
               ? {
                   app: "chat",
                   mark: "chat-club-action",
@@ -249,7 +275,7 @@ describe("tlon outbound loopback", () => {
                     diff: { uid: "0v0", delta: { writ: { delta: { add: { memo } } } } },
                   },
                 }
-              : name === "DM" || name === "legacy DM quote"
+              : to === "~nec"
                 ? {
                     app: "chat",
                     mark: "chat-dm-action",
