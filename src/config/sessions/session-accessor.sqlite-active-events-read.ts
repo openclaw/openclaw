@@ -6,6 +6,7 @@ import {
   iterateSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
 import { readSessionTranscriptTerminalEvidence } from "../../sessions/transcript-terminal-model.js";
+import { findOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import { readSessionEntryRow } from "./session-accessor.sqlite-entry-read.js";
@@ -133,6 +134,9 @@ export function recoverRewrittenRefreshEvidence(
   database: OpenClawAgentDatabase,
   scope: ResolvedTranscriptScope,
 ) {
+  if (!findOpenClawAgentDatabaseIdentity(database)) {
+    return undefined;
+  }
   const entry = readSessionEntryRow(database, scope.sessionKey)?.entry;
   if (entry?.sessionId !== scope.sessionId || !entry.fallbackNotice) {
     return undefined;
