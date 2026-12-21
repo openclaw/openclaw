@@ -80,6 +80,45 @@ DatabaseSync.prototype.close = function(...args) {
   }
 });
 
+it("rejects a snapshot replaced while the worker reply is in flight", async () => {
+  const pathname = createSource("CREATE TABLE probe(value TEXT); PRAGMA user_version = 1;");
+  const spawnChild = vi.mocked(spawn).getMockImplementation()!;
+  const children: Array<ReturnType<typeof spawn>> = [];
+  let replaced = false;
+  vi.mocked(spawn).mockImplementation((...args) => {
+    const child = spawnChild(...args);
+    children.push(child);
+    child.prependListener("message", (message: unknown) => {
+      if (!replaced && message && typeof message === "object" && "result" in message) {
+        replaced = true;
+        const original = `${pathname}.original`;
+        fs.renameSync(pathname, original);
+        fs.copyFileSync(original, pathname);
+      }
+    });
+    return child;
+  });
+  try {
+    await expect(
+      inspectStateSchemaSnapshot(
+        { pathname, supportedVersion: OPENCLAW_STATE_SCHEMA_VERSION, purpose: "runtime" },
+        pathname,
+        { ...process.env, OPENCLAW_STATE_DIR: path.dirname(pathname) },
+      ),
+    ).rejects.toThrow("SQLite source changed during integrity admission");
+    expect(replaced).toBe(true);
+  } finally {
+    vi.mocked(spawn).mockImplementation(spawnChild);
+    for (const child of children) {
+      if (child.exitCode === null && child.signalCode === null) {
+        const closed = once(child, "close");
+        child.kill("SIGKILL");
+        await closed;
+      }
+    }
+  }
+});
+
 it("reads the agent floor without projecting ownership for a newer store", async () => {
   const supportedVersion = OPENCLAW_AGENT_SCHEMA_VERSION;
   const pathname = createSource(`CREATE TABLE schema_meta (

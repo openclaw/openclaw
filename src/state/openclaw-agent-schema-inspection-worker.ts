@@ -60,11 +60,12 @@ export async function inspectStateSchemaSnapshot(
   signal?: AbortSignal,
 ): Promise<StateSchemaInspection> {
   const identity = await readDatabasePathIdentity(snapshotPath);
+  const snapshotIdentity = readSqliteIntegrityFileIdentity(snapshotPath);
   const result = await runSqliteReadOnlyOperation(
     snapshotPath,
     {
       type: "stateSchema.inspectSnapshot",
-      input: { input, identity: readSqliteIntegrityFileIdentity(snapshotPath) },
+      input: { input, identity: snapshotIdentity },
     },
     {
       source: "snapshot",
@@ -77,6 +78,7 @@ export async function inspectStateSchemaSnapshot(
   if (!result.ok) {
     throw restoreAgentSchemaInspectionError(result.error);
   }
+  readSqliteIntegrityFileIdentity(snapshotPath, snapshotIdentity);
   return restoreStateSchemaInspection(result.inspection);
 }
 
