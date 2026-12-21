@@ -225,7 +225,7 @@ export function prepareModelCatalogView(params: {
   const agentDir = params.agentDir ?? resolveAgentDir(params.cfg, params.agentId);
   const catalog = [...params.snapshot.entries];
   if (
-    (params.view === "configured" || params.view === "default") &&
+    (params.view === "configured" || params.view === "default" || params.view === "all") &&
     params.snapshot.staticEntries?.length
   ) {
     const policy = createModelVisibilityPolicy({
@@ -246,7 +246,10 @@ export function prepareModelCatalogView(params: {
         })
       : undefined;
     let discovered: Set<string> | undefined;
-    if (params.view === "default" && params.snapshot.acceptedDiscoveryOrigins) {
+    if (
+      (params.view === "default" || params.view === "all") &&
+      params.snapshot.acceptedDiscoveryOrigins
+    ) {
       for (const { provider } of params.snapshot.acceptedDiscoveryOrigins) {
         (discovered ??= new Set<string>()).add(normalizeProviderId(provider));
       }
@@ -254,12 +257,14 @@ export function prepareModelCatalogView(params: {
     for (const entry of params.snapshot.staticEntries) {
       const key = keyOf(entry);
       const explicit = policy.configuredKeys.has(key) || key === retainedKey;
+      const undiscovered = !discovered?.has(normalizeProviderId(entry.provider));
       const include =
-        params.view === "configured"
-          ? explicit
-          : explicit ||
-            (!discovered?.has(normalizeProviderId(entry.provider)) &&
-              policy.allows({ provider: entry.provider, model: entry.id }));
+        params.view === "all"
+          ? explicit || undiscovered
+          : params.view === "configured"
+            ? explicit
+            : explicit ||
+              (undiscovered && policy.allows({ provider: entry.provider, model: entry.id }));
       if (!seen.has(key) && include) {
         seen.add(key);
         catalog.push(entry);

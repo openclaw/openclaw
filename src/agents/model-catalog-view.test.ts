@@ -222,6 +222,26 @@ describe("prepared model catalog view", () => {
     },
   );
 
+  it("includes static catalog rows in the all view, even without a discovered provider", () => {
+    const captured = snapshot([], {
+      staticEntries: [row("llama-cpp", "gemma-4-e4b-it-q4_k_m")],
+    });
+    const ids = (options: Partial<ViewOptions>) =>
+      prepare({ snapshot: captured, ...options }).catalog.map(({ id }) => id);
+    expect(ids({ view: "default" })).toEqual(["gemma-4-e4b-it-q4_k_m"]);
+    expect(ids({ view: "all" })).toEqual(["gemma-4-e4b-it-q4_k_m"]);
+  });
+
+  it("keeps accepted discovery authoritative over static fallbacks in the all view", () => {
+    const captured = snapshot([row("custom", "live")], {
+      acceptedDiscoveryOrigins: [{ provider: "custom" }],
+      staticEntries: [row("custom", "retired"), row("llama-cpp", "gemma-4-e4b-it-q4_k_m")],
+    });
+    const ids = (options: Partial<ViewOptions>) =>
+      prepare({ snapshot: captured, ...options }).catalog.map(({ id }) => id);
+    expect(ids({ view: "all" })).toEqual(["live", "gemma-4-e4b-it-q4_k_m"]);
+  });
+
   it("sorts authored inventory independently of picker allowlists, using canonical route metadata", () => {
     const cfg: OpenClawConfig = {
       agents: { defaults: { models: { "custom/allowlisted": {} } } },
