@@ -38,6 +38,8 @@ test("publishes committed private topic titles to a connected session-list subsc
     To: "telegram:42001",
     AccountId: "default",
     MessageThreadId: "77",
+    ConversationRouteThreadOwnerId: "123456",
+    ThreadLabelSource: "explicit" as const,
     ConversationLabel: "Synthetic Sender",
     ThreadLabel: "After reply",
     SessionKey: sessionKey,
@@ -49,7 +51,13 @@ test("publishes committed private topic titles to a connected session-list subsc
       ctx: { ...ctx, ...overrides, SessionKey: key },
       createIfMissing: false,
     });
-  await record({ ThreadLabel: "Before reply" });
+  await record({ ThreadLabel: "Unmatched rename" });
+  expect(loadSessionEntry({ storePath, sessionKey })?.topicName).toBe("Before reply");
+  await recordInboundSessionMeta({
+    storePath,
+    sessionKey,
+    ctx: { ...ctx, ThreadLabel: "Before reply" },
+  });
   const { ws } = await openClient();
   try {
     expect((await rpcReq(ws, "sessions.subscribe", {})).ok).toBe(true);

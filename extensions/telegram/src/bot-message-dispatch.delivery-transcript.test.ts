@@ -21,6 +21,7 @@ import {
   createBot,
   createContext,
   createTelegramDraftStream,
+  deliverReplies,
   describeTelegramDispatch,
   dispatchReplyWithBufferedBlockDispatcher,
   dispatchWithContext,
@@ -248,6 +249,51 @@ describeTelegramDispatch("dispatchTelegramMessage transcript delivery", () => {
       }
     },
   );
+  it("separates Telegram final mirrors and recovery by the inbound topic owner", async () => {
+    mockDefaultSessionEntry();
+    dispatchReplyWithBufferedBlockDispatcher.mockImplementation(async ({ dispatcherOptions }) => {
+      await dispatcherOptions.deliver({ text: "Done" }, { kind: "final" });
+      return { queuedFinal: true };
+    });
+    deliverReplies.mockImplementation(async ({ transcriptMirror }) => {
+      await transcriptMirror?.({ text: "Done" });
+      return { delivered: true };
+    });
+    const deliver = async (owner?: string) => {
+      const context = createContext({ dmTopicId: 777 });
+      context.ctxPayload.MessageSid = "456";
+      context.ctxPayload.ConversationRouteThreadOwnerId = owner;
+      await dispatchWithContext({ context, streamMode: "off" });
+    };
+    const owners = ["123", "123", "456", "456." + "a".repeat(32)];
+    for (const owner of owners) {
+      await deliver(owner);
+    }
+    expect(appendAssistantMirrorMessageByIdentity).toHaveBeenCalledTimes(4);
+    const keys = appendAssistantMirrorMessageByIdentity.mock.calls.map(([request], index) => {
+      const expectedThread = {
+        channel: "telegram",
+        accountId: "default",
+        to: "telegram:123",
+        threadId: 777,
+        threadOwnerId: owners[index],
+      };
+      expect(request).toMatchObject({ sessionKey: identity.sessionKey, expectedThread });
+      expect(readLatestAssistantTextByIdentity).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionKey: identity.sessionKey, expectedThread }),
+      );
+      assert(request && typeof request === "object" && "idempotencyKey" in request);
+      return request.idempotencyKey;
+    });
+    expect(keys[0]).toBe(keys[1]);
+    expect(new Set(keys).size).toBe(3);
+
+    readLatestAssistantTextByIdentity.mockClear();
+    await deliver();
+    expect(readLatestAssistantTextByIdentity).not.toHaveBeenCalled();
+    expect(appendAssistantMirrorMessageByIdentity).toHaveBeenCalledTimes(4);
+  });
+
   it("recovers persisted delivery facts without replacing the current-message target", async () => {
     const { root, scope, entry, cleanup } = await transcriptFixture("persisted-recovery");
     const prefix = "The persisted answer continues after this sufficiently long stable opening";

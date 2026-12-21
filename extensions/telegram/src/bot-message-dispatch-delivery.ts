@@ -589,6 +589,20 @@ export function createDeliveryState(
 ): TelegramDeliveryStateSlice {
   const { context } = config;
   const sessionKey = context.ctxPayload.SessionKey;
+  const threadId = context.threadSpec.id;
+  const owner = context.ctxPayload.ConversationRouteThreadOwnerId;
+  const transcriptThread =
+    threadId != null && owner !== undefined
+      ? {
+          channel: "telegram",
+          accountId: context.route.accountId,
+          to: context.ctxPayload.To ?? `telegram:${context.chatId}`,
+          threadId,
+          threadOwnerId: owner,
+        }
+      : context.dmTopicId != null || (context.isForum && threadId != null)
+        ? null
+        : undefined;
   const implicitQuoteReplyTargetId =
     context.ctxPayload.ReplyToIsQuote &&
     !context.msg.reply_to_message?.from?.is_bot &&
@@ -680,14 +694,17 @@ export function createDeliveryState(
       turn.activeAnswerBlockDelivery = undefined;
       await handlePreviewFinalizedResult(turn, result, block.payload);
     },
-    resolveCurrentTurnTranscriptFinal: context.ctxPayload.GroupThread
-      ? async () => undefined
-      : createCurrentTurnTranscriptFinalResolver({
-          agentId: context.route.agentId,
-          dispatchStartedAt: config.dispatchStartedAt,
-          loadFreshSessionEntry: config.loadFreshSessionEntry,
-          sessionKey,
-        }),
+    transcriptThread,
+    resolveCurrentTurnTranscriptFinal:
+      context.ctxPayload.GroupThread || transcriptThread === null
+        ? async () => undefined
+        : createCurrentTurnTranscriptFinalResolver({
+            agentId: context.route.agentId,
+            dispatchStartedAt: config.dispatchStartedAt,
+            loadFreshSessionEntry: config.loadFreshSessionEntry,
+            expectedThread: transcriptThread,
+            sessionKey,
+          }),
     transcriptMirrorSequence: 0,
     transcriptMirrorTurnId: `${context.chatId}:${context.ctxPayload.MessageSid ?? context.msg.message_id ?? config.dispatchStartedAt}`,
     implicitQuoteReplyTargetId,

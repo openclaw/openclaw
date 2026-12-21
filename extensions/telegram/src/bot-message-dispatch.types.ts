@@ -15,7 +15,10 @@ import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import type { GetReplyOptions, PreparedAgentRunStart } from "openclaw/plugin-sdk/reply-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import type { SessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
-import type { readLatestAssistantTextByIdentity } from "openclaw/plugin-sdk/session-transcript-runtime";
+import type {
+  readLatestAssistantTextByIdentity,
+  SessionTranscriptAssistantMirrorAppendParams,
+} from "openclaw/plugin-sdk/session-transcript-runtime";
 import type { TelegramMessageContext } from "./bot-message-context.js";
 import type { TelegramBotOptions } from "./bot.types.js";
 import type { deliverReplies } from "./bot/delivery.js";
@@ -148,6 +151,7 @@ export type TelegramDeliveryStateSlice = {
   deliverLaneText: LaneTextDeliverer;
   materializeAnswerLaneBeforeRotation: () => Promise<void>;
   resolveCurrentTurnTranscriptFinal: () => Promise<CurrentTurnTranscriptFinal | undefined>;
+  transcriptThread?: SessionTranscriptAssistantMirrorAppendParams["expectedThread"] | null;
   transcriptMirrorSequence: number;
   transcriptMirrorTurnId: string;
   transcriptMirrorRunId?: string;

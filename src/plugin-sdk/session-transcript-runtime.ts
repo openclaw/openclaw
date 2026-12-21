@@ -2,6 +2,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNonBlankString as readNonEmptyString } from "@openclaw/normalization-core/string-coerce";
 import { buildSessionsYieldContextMessage } from "../agents/sessions-yield-context.js";
 import { makeZeroUsageSnapshot } from "../agents/usage.js";
+import type { SessionThreadAddress } from "../config/sessions/conversation-registry.js";
 import {
   appendTranscriptMessage,
   appendTranscriptMessages,
@@ -41,6 +42,7 @@ import {
   type SessionTranscriptReplaySelection,
 } from "../config/sessions/session-transcript-replay.types.js";
 import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
+import { SessionTranscriptWriterClaimReboundError } from "../config/sessions/session-transcript-writer-claim-error.js";
 import { recordAssistantManagedMediaUrls } from "../config/sessions/transcript-assistant-delivery.js";
 import {
   resolveMirroredTranscriptText,
@@ -267,7 +269,11 @@ export type SessionTranscriptStrictMessageAppendResult<TMessage> =
   | { kind: "suppressed" }
   | { kind: "rejected"; reason: "session-rebound" };
 
-export type SessionTranscriptAssistantMirrorAppendParams = SessionTranscriptReadParams & {
+type SessionTranscriptThreadTarget = SessionTranscriptReadParams & {
+  expectedThread?: SessionThreadAddress;
+};
+
+export type SessionTranscriptAssistantMirrorAppendParams = SessionTranscriptThreadTarget & {
   config?: OpenClawConfig;
   deliveryMirror?: SessionTranscriptDeliveryMirror | PluginNotice;
   expectedLifecycleRevision?: string;
@@ -377,11 +383,30 @@ export async function readVisibleSessionTranscriptMessageEntries(
   );
 }
 
+async function resolveTranscriptThreadRef(
+  scope: SessionTranscriptReadParams,
+  thread: SessionThreadAddress,
+) {
+  const { resolveSessionThreadRef } = await import("../config/sessions/conversation-registry.js");
+  return resolveSessionThreadRef(
+    { ...scope, agentId: scope.agentId ?? resolveAgentIdFromSessionKey(scope.sessionKey) },
+    thread,
+  );
+}
+
 export async function readLatestAssistantTextByIdentity(
-  params: SessionTranscriptTargetParams,
+  params: SessionTranscriptThreadTarget,
 ): Promise<LatestAssistantTranscriptText | undefined> {
   const scope = bindSessionTranscriptStoreScope(params);
-  return readLatestTranscriptAssistantTextAsync(scope);
+  const latest = await readLatestTranscriptAssistantTextAsync(scope);
+  if (
+    latest &&
+    params.expectedThread &&
+    !(await resolveTranscriptThreadRef(scope, params.expectedThread))
+  ) {
+    return undefined;
+  }
+  return latest;
 }
 
 export async function appendAssistantMirrorMessageByIdentity(
@@ -402,117 +427,138 @@ export async function appendAssistantMirrorMessageByIdentity(
     text,
   });
   const sourceRunId = params.sourceRunId;
-  const scope = bindSessionTranscriptStoreScope(params, params.config);
-  return await withTranscriptWriteSequence(scope, async (locked) => {
-    const memory = getSessionActorStorageBinding(scope);
-    params.signal?.throwIfAborted();
-    const currentEntry = memory
-      ? memory.actor.snapshot(memory.authority)?.entry
-      : await readSessionEntryReadOnlyInWorker(
-          scope,
-          () => {
-            params.signal?.throwIfAborted();
+  const target = bindSessionTranscriptStoreScope(params, params.config);
+  const expectedPrimaryConversationRef = params.expectedThread
+    ? await resolveTranscriptThreadRef(target, params.expectedThread)
+    : undefined;
+  if (params.expectedThread && !expectedPrimaryConversationRef) {
+    return { ok: false, reason: "conversation changed", code: "session-rebound" };
+  }
+  const scope = { ...target, expectedPrimaryConversationRef };
+  const append = withTranscriptWriteSequence<SessionTranscriptMirrorAppendResult>(
+    scope,
+    async (locked) => {
+      const memory = getSessionActorStorageBinding(scope);
+      params.signal?.throwIfAborted();
+      const currentEntry = memory
+        ? memory.actor.snapshot(memory.authority)?.entry
+        : await readSessionEntryReadOnlyInWorker(
+            scope,
+            () => {
+              params.signal?.throwIfAborted();
+            },
+            undefined,
+            sessionStoreLane,
+          );
+      if (!currentEntry?.sessionId) {
+        return { ok: false, reason: "missing active session", code: "blocked" };
+      }
+      if (params.sessionId && currentEntry.sessionId !== params.sessionId) {
+        return { ok: false, reason: "session changed", code: "session-rebound" };
+      }
+      const latestEquivalentAssistantId =
+        !params.idempotencyKey &&
+        params.deliveryMirror?.kind !== PLUGIN_NOTICE_KIND &&
+        isDeliveryMirrorAssistantMessage(message)
+          ? findLatestEquivalentAssistantMessageId(
+              selectVisibleTranscriptEvents(await locked.readEvents()),
+              message,
+            )
+          : undefined;
+      if (latestEquivalentAssistantId) {
+        return {
+          ok: true,
+          messageId: latestEquivalentAssistantId,
+        };
+      }
+      if (params.deliveryMirror?.kind === "channel-final" && params.idempotencyKey) {
+        const key = params.idempotencyKey.trim();
+        const facts = await locked.readMessageFacts({ idempotencyKeys: [key], sourceRunId });
+        const authored = createAssistantMirrorMessage({ text: params.text ?? "" });
+        let sourceAssistantMessageId: string | undefined;
+        if (facts.existingIdempotencyKeys.has(key)) {
+          const stored = facts.messagesByIdempotencyKey.get(key);
+          const marker = isRecord(stored) ? stored.openclawDeliveryMirror : undefined;
+          if (isRecord(marker) && typeof marker.sourceAssistantMessageId === "string") {
+            sourceAssistantMessageId = marker.sourceAssistantMessageId;
+          }
+        } else if (sourceRunId) {
+          sourceAssistantMessageId = findEquivalentAssistantMessageInRun(
+            facts.sourceEvents ?? [],
+            authored,
+            sourceRunId,
+          );
+        } else {
+          let events: readonly SessionTranscriptEvent[];
+          if (memory) {
+            events = selectVisibleTranscriptEvents(await locked.readEvents());
+          } else {
+            try {
+              const latest = await prepareSessionTranscriptHydration(
+                {
+                  ...scope,
+                  agentId: scope.agentId ?? resolveAgentIdFromSessionKey(scope.sessionKey),
+                  sessionId: currentEntry.sessionId,
+                },
+                undefined,
+                params.signal,
+                sessionStoreLane,
+              ).readLatestActiveMessage();
+              events = latest ? [latest.event] : [];
+            } catch (error) {
+              if (!isSessionTranscriptProjectionUnavailableError(error)) {
+                throw error;
+              }
+              events = selectVisibleTranscriptEvents(await locked.readEvents());
+            }
+          }
+          sourceAssistantMessageId = findLatestEquivalentAssistantMessageId(events, authored, true);
+        }
+        const correlatedMessage = {
+          ...message,
+          ...(sourceRunId ? { __openclaw: { runId: sourceRunId } } : {}),
+          openclawDeliveryMirror: {
+            kind: "channel-final",
+            ...(params.deliveryMirror.sourceMessageId !== undefined
+              ? { sourceMessageId: params.deliveryMirror.sourceMessageId }
+              : {}),
+            ...(sourceAssistantMessageId !== undefined ? { sourceAssistantMessageId } : {}),
           },
-          undefined,
-          sessionStoreLane,
-        );
-    if (!currentEntry?.sessionId) {
-      return { ok: false, reason: "missing active session", code: "blocked" };
-    }
-    if (params.sessionId && currentEntry.sessionId !== params.sessionId) {
-      return { ok: false, reason: "session changed", code: "session-rebound" };
-    }
-    const latestEquivalentAssistantId =
-      !params.idempotencyKey &&
-      params.deliveryMirror?.kind !== PLUGIN_NOTICE_KIND &&
-      isDeliveryMirrorAssistantMessage(message)
-        ? findLatestEquivalentAssistantMessageId(
-            selectVisibleTranscriptEvents(await locked.readEvents()),
-            message,
-          )
-        : undefined;
-    if (latestEquivalentAssistantId) {
+        };
+        message = correlatedMessage;
+      }
+      params.signal?.throwIfAborted();
+      const appendResult = await locked.appendMessage({
+        ...(params.config !== undefined ? { config: params.config } : {}),
+        ...(params.idempotencyKey ? { idempotencyLookup: "scan" as const } : {}),
+        message,
+      });
+      if (!appendResult) {
+        return { ok: false, reason: "message skipped", code: "blocked" };
+      }
+      if (params.updateMode !== "none" && appendResult.appended) {
+        params.signal?.throwIfAborted();
+        await locked.publishUpdate({
+          messageId: appendResult.messageId,
+        });
+      }
       return {
         ok: true,
-        messageId: latestEquivalentAssistantId,
-      };
-    }
-    if (params.deliveryMirror?.kind === "channel-final" && params.idempotencyKey) {
-      const key = params.idempotencyKey.trim();
-      const facts = await locked.readMessageFacts({ idempotencyKeys: [key], sourceRunId });
-      const authored = createAssistantMirrorMessage({ text: params.text ?? "" });
-      let sourceAssistantMessageId: string | undefined;
-      if (facts.existingIdempotencyKeys.has(key)) {
-        const stored = facts.messagesByIdempotencyKey.get(key);
-        const marker = isRecord(stored) ? stored.openclawDeliveryMirror : undefined;
-        if (isRecord(marker) && typeof marker.sourceAssistantMessageId === "string") {
-          sourceAssistantMessageId = marker.sourceAssistantMessageId;
-        }
-      } else if (sourceRunId) {
-        sourceAssistantMessageId = findEquivalentAssistantMessageInRun(
-          facts.sourceEvents ?? [],
-          authored,
-          sourceRunId,
-        );
-      } else {
-        let events: readonly SessionTranscriptEvent[];
-        if (memory) {
-          events = selectVisibleTranscriptEvents(await locked.readEvents());
-        } else {
-          try {
-            const latest = await prepareSessionTranscriptHydration(
-              {
-                ...scope,
-                agentId: scope.agentId ?? resolveAgentIdFromSessionKey(scope.sessionKey),
-                sessionId: currentEntry.sessionId,
-              },
-              undefined,
-              params.signal,
-              sessionStoreLane,
-            ).readLatestActiveMessage();
-            events = latest ? [latest.event] : [];
-          } catch (error) {
-            if (!isSessionTranscriptProjectionUnavailableError(error)) {
-              throw error;
-            }
-            events = selectVisibleTranscriptEvents(await locked.readEvents());
-          }
-        }
-        sourceAssistantMessageId = findLatestEquivalentAssistantMessageId(events, authored, true);
-      }
-      const correlatedMessage = {
-        ...message,
-        ...(sourceRunId ? { __openclaw: { runId: sourceRunId } } : {}),
-        openclawDeliveryMirror: {
-          kind: "channel-final",
-          ...(params.deliveryMirror.sourceMessageId !== undefined
-            ? { sourceMessageId: params.deliveryMirror.sourceMessageId }
-            : {}),
-          ...(sourceAssistantMessageId !== undefined ? { sourceAssistantMessageId } : {}),
-        },
-      };
-      message = correlatedMessage;
-    }
-    params.signal?.throwIfAborted();
-    const appendResult = await locked.appendMessage({
-      ...(params.config !== undefined ? { config: params.config } : {}),
-      ...(params.idempotencyKey ? { idempotencyLookup: "scan" as const } : {}),
-      message,
-    });
-    if (!appendResult) {
-      return { ok: false, reason: "message skipped", code: "blocked" };
-    }
-    if (params.updateMode !== "none" && appendResult.appended) {
-      params.signal?.throwIfAborted();
-      await locked.publishUpdate({
         messageId: appendResult.messageId,
-      });
+      };
+    },
+  );
+  try {
+    return await append;
+  } catch (error) {
+    if (
+      expectedPrimaryConversationRef &&
+      error instanceof SessionTranscriptWriterClaimReboundError
+    ) {
+      return { ok: false, reason: "conversation changed", code: "session-rebound" };
     }
-    return {
-      ok: true,
-      messageId: appendResult.messageId,
-    };
-  });
+    throw error;
+  }
 }
 
 export async function appendSessionTranscriptMessageByIdentity<TMessage>(

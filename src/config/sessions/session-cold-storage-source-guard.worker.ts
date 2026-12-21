@@ -164,10 +164,19 @@ export function readSessionColdLockedValidation(
   const { database, sessionId, guard, sourceGuard } = params;
   const { agentId, sessionKey, fence, sources } = guard;
   const fenced =
+    fence.expectedPrimaryConversationRef !== undefined ||
     fence.expectedOwner !== undefined ||
     fence.expectedLifecycleRevision !== undefined ||
     fence.expectedWriterRunId !== undefined;
-  const entry = fenced ? readSessionEntryRow(database, sessionKey)?.entry : undefined;
+  const fresh = fenced
+    ? readSessionEntryRow(
+        database,
+        sessionKey,
+        "full",
+        fence.expectedPrimaryConversationRef === undefined ? undefined : true,
+      )
+    : undefined;
+  const entry = fresh?.entry;
   const entries = fenced ? new Map([[sessionKey, entry]]) : undefined;
   const sourceValidation = sourceGuard
     ? sourceGuard.read(database, entries)
@@ -177,7 +186,12 @@ export function readSessionColdLockedValidation(
   }
   if (fenced) {
     const target = { agentId, sessionKey, sessionId };
-    const refusal = resolveWriterRefusal(entry, target, { ...target, ...fence });
+    const refusal = resolveWriterRefusal(
+      entry,
+      target,
+      { ...target, ...fence },
+      fresh?.row.window?.primary_conversation_id,
+    );
     if (refusal) {
       return { sourceValidation, writerRefusal: refusal };
     }

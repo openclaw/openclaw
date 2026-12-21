@@ -660,7 +660,13 @@ export async function buildTelegramInboundContextPayload(
       CommandInterpretationSuppressed: commandInterpretationSuppressed || undefined,
       GroupThread: groupThread,
       BotUsername: primaryCtx.me?.username ?? undefined,
-      ConversationRouteThreadOwnerId: threadOwnerId,
+      ConversationRouteThreadOwnerId:
+        threadOwnerId ??
+        (hasTopicAddress &&
+        params.botApiEndpointId === "telegram" &&
+        (threadSpec.scope === "forum" || threadSpec.scope === "direct-messages")
+          ? null
+          : undefined),
       AmbientTranscriptWatermarkKey: ambientTranscriptWatermarkKey,
       AmbientTranscriptBody: options?.ambientTranscriptBody,
       AmbientTranscriptMessageId: ambientTranscriptWatermarkKey

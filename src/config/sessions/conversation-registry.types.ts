@@ -19,7 +19,8 @@ export type ConversationRecord = {
   role?: "participant" | "primary" | "related";
   observedFromSession?: true;
   importedThread?: true;
-  threadOwnerId?: string;
+  /** Current delivery and primary lookups distinguish a confirmed default from an unknown owner. */
+  threadOwnerId?: string | null;
   routeContext?: ConversationRouteContext;
   routeContextObserved?: true;
   firstSeenAt: number;

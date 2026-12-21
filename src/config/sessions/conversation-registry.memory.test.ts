@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { assertConversationAuthority } from "./conversation-authority.js";
 import * as deliveryStore from "./conversation-delivery-store.js";
@@ -12,6 +12,7 @@ import { buildConversationIdentity } from "./conversation-identity.js";
 import * as registry from "./conversation-registry.js";
 import { resolveConversationRouteFingerprint } from "./conversation-route-fingerprint.js";
 import { updateSessionLastRouteInScope } from "./session-accessor.sqlite-entry.js";
+import { withTranscriptWriteSequence } from "./session-accessor.sqlite-transcript-write.js";
 import type { SessionActor, SessionActorAuthority } from "./session-actor-contract.js";
 import { memorySessionActorOwners } from "./session-actor-memory-owner.js";
 import {
@@ -309,6 +310,28 @@ describe("memory conversation registry", () => {
     });
   });
 
+  it("refuses a locked mirror after the same session moves to another owner in memory", async () => {
+    const { identity, route, sessionKey: key } = importedForumThread("first");
+    const session = { ...scope, sessionKey: key };
+    const routedSession = await updateSessionLastRouteInScope(session, route);
+    assert(routedSession);
+    const selected = { ...session, sessionId: routedSession.sessionId };
+    expect(await registry.resolveCurrentSessionPrimaryConversation(selected)).toMatchObject({
+      conversationRef: identity.conversationRef,
+    });
+    await updateSessionLastRouteInScope(session, { ...route, threadOwnerId: "second" });
+    const events = () => withTranscriptWriteSequence(selected, (locked) => locked.readEvents());
+    const before = await events();
+    const message = { role: "assistant", content: "stale" };
+    await expect(
+      withTranscriptWriteSequence(
+        { ...selected, expectedPrimaryConversationRef: identity.conversationRef },
+        (locked) => locked.appendMessage({ message }),
+      ),
+    ).rejects.toMatchObject({ name: "SessionTranscriptWriterClaimReboundError" });
+    expect(await events()).toEqual(before);
+  });
+
   it("retains an imported title on the first outbound forum session in memory", async () => {
     const { identity, route, sessionKey: key } = importedForumThread();
     await register([identity], 100, undefined, { preserveExisting: true });
@@ -324,6 +347,34 @@ describe("memory conversation registry", () => {
       importedThread: true,
       accountId: "work",
       observedFromSession: true,
+    });
+  });
+
+  it("preserves explicit default ownership without claiming inbound activity in memory", async () => {
+    const { identity, route, sessionKey: key } = importedForumThread(null);
+    const session = { ...scope, sessionKey: key };
+    const delivery = {
+      channel: route.channel,
+      accountId: route.accountId,
+      target: route.to,
+      threadId: String(route.threadId),
+    };
+    const lookupDelivery = () => registry.resolveCurrentConversationByDelivery(scope, delivery);
+    await updateSessionLastRouteInScope(session, { ...route, threadOwnerId: undefined });
+    const before = await lookupDelivery();
+    expect(before).toMatchObject({ conversation: { sessionKey: key } });
+    expect(before).not.toHaveProperty("conversation.threadOwnerId");
+    const routedSession = await updateSessionLastRouteInScope(session, route);
+    assert(routedSession);
+    await updateSessionLastRouteInScope(session, { ...route, threadOwnerId: undefined });
+    const owner = await registry.resolveCurrentSessionPrimaryConversation({
+      ...session,
+      sessionId: routedSession.sessionId,
+    });
+    expect(owner).toMatchObject({ conversationRef: identity.conversationRef, threadOwnerId: null });
+    expect(owner).not.toHaveProperty("routeContextObserved");
+    expect(await lookupDelivery()).toMatchObject({
+      conversation: { sessionKey: key, threadOwnerId: null },
     });
   });
 

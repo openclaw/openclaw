@@ -34,6 +34,7 @@ type SessionConversationRole = "participant" | "primary" | "related";
 
 type PreparedSessionConversation = {
   addressOnly?: boolean;
+  defaultThreadOwner?: true;
   identity: ConversationIdentity;
   role: SessionConversationRole;
   routeContext?: ConversationRouteContext | null;
@@ -155,12 +156,16 @@ export function prepareSessionConversationForWrite(params: SessionConversationWr
   if (params.routeContext !== undefined && params.routeContext !== null && !routeContext) {
     throw new Error("Invalid conversation route context");
   }
-  const { identity, addressOnly } = prepareSessionConversationIdentity({ ...params, routeContext });
+  const { identity, addressOnly, defaultThreadOwner } = prepareSessionConversationIdentity({
+    ...params,
+    routeContext,
+  });
   if (!identity) {
     return { conversation: null, primaryConversationId: null };
   }
   const conversation: PreparedSessionConversation = {
     addressOnly,
+    defaultThreadOwner,
     identity:
       routeContext === undefined && params.threadOwnerId === undefined
         ? preserveSessionConversationIdentity({
@@ -359,14 +364,17 @@ export function linkSessionConversation(params: {
       : undefined;
   const routeContextJson =
     conversation.routeContext === undefined
-      ? existingAssociation
-        ? refreshStoredConversationRouteContext(
-            existingAssociation.route_context_json,
-            existingAssociation.last_seen_at,
-            updatedAt,
-          )
-        : null
-      : serializeStoredConversationRouteContext(conversation.routeContext, updatedAt);
+      ? refreshStoredConversationRouteContext(
+          existingAssociation?.route_context_json ?? null,
+          existingAssociation?.last_seen_at ?? updatedAt,
+          updatedAt,
+          conversation.defaultThreadOwner,
+        )
+      : serializeStoredConversationRouteContext(
+          conversation.routeContext,
+          updatedAt,
+          conversation.defaultThreadOwner,
+        );
   const associations: ConversationAssociationRow[] = [];
   const removedAssociations: ConversationAssociationRow[] = [];
   if (conversation.role === "primary") {
