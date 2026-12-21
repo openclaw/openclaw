@@ -176,6 +176,7 @@ async function appendAndCheck(
   parentId: string | null,
   message: Record<string, unknown>,
 ) {
+  await waitForSessionTranscriptProjection(target);
   const appended = await appendTranscriptMessage(target, { eventId: id, parentId, message });
   const anchor = appended.anchor;
   if (!anchor) {
