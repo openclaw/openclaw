@@ -516,12 +516,11 @@ export async function runConfigureWizard(opts: { sections?: WizardSection[] }) {
         });
       },
       gateway: async () => {
-        // Compare against the last saved config: nextConfig already has mode=local, and
-        // a previously remote Gateway never had a local listener for nodes to lose.
-        const saved =
-          snapshot.exists || didPersistConfig ? (mergeBaseConfig.gateway ?? {}) : undefined;
+        // Compare against the last saved config: nextConfig already has mode=local, and only
+        // a saved mode=local Gateway ever started a listener that nodes could lose.
+        const saved = mergeBaseConfig.gateway;
         const gateway = await promptGatewayConfig(nextConfig, {
-          previousLocalGateway: saved?.mode === "remote" ? undefined : saved,
+          previousLocalGateway: saved?.mode === "local" ? saved : undefined,
         });
         nextConfig = gateway.config;
         gatewayPort = gateway.port;

@@ -138,6 +138,7 @@ describe("runConfigureWizard", () => {
       warning: true,
     },
     { name: "first container setup", exists: false, container: true, warning: false },
+    { name: "saved config without a Gateway", exists: true, container: true, warning: false },
     {
       name: "previous remote Gateway",
       gateway: { mode: "remote", bind: "lan" },
