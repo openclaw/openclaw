@@ -38,6 +38,7 @@ import {
   idleChatHistory,
 } from "./chat-outbox-recovery.test-support.ts";
 import { admitAndSubscribe } from "./chat-outbox-subscription.test-support.ts";
+import { shouldRenderQueuedSendInThread } from "./chat-progress.ts";
 import { parkedChatQueueRows, setChatQueuePaused } from "./chat-queue-pause.ts";
 import { markQueuedChatSendsWaitingForReconnect } from "./chat-queue-reconnect.ts";
 import {
@@ -110,6 +111,53 @@ async function saveOffline(leaf: string | null | undefined, ...messages: string[
 function advertiseIdle(host: ReturnType<typeof makeChatHost>) {
   host.hello = { ...host.hello!, features: { capabilities: ["chat.send.requireIdle"] } };
 }
+
+it("keeps a saved recording without a destination until the user retries it", async () => {
+  const content = "UklGRiYAAABXQVZFZm10IBAAAAABAAEAIlYAAESsAAACABAAZGF0YQIAAAAAAA==";
+  const attachments = [
+    {
+      id: "pending-clip",
+      fileName: "mic.wav",
+      mimeType: "audio/wav",
+      dataUrl: `data:audio/wav;base64,${content}`,
+      recordedAudio: true,
+    },
+  ];
+  const prior = makeChatHost({
+    connected: false,
+    currentSessionId: "original",
+    chatDisplayedLeafEntryId: "anchor",
+    chatAttachments: attachments,
+    requestHandlers: {},
+  });
+  await handleSendChat(prior);
+  const saved = prior.chatQueue[0]!;
+  expect(saved).toMatchObject({
+    sendState: "waiting-reconnect",
+    sendAttempts: 0,
+    attachmentPayload: expect.anything(),
+  });
+  reloadChatDocumentStorage(attachments);
+  const host = makeChatHost({
+    currentSessionId: "original",
+    chatDisplayedLeafEntryId: "anchor",
+    requestHandlers: { "chat.send": ack("ok") },
+  });
+  advertiseIdle(host);
+  onTestFinished(chatOutboxOwner(host).subscribe(host));
+  await resumeStoredChatOutboxes(host);
+  expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+  expect(host.chatQueue[0]).toMatchObject({
+    sendState: "failed",
+    sendAttempts: 0,
+    attachments: [{ recordedAudio: true }],
+  });
+  expect(shouldRenderQueuedSendInThread(host.chatQueue[0]!)).toBe(true);
+  await retryQueuedChatMessage(host, saved.id, { source: "user" });
+  expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toMatchObject([
+    { attachments: [{ type: "native-audio", content }] },
+  ]);
+});
 
 it("dispatches an anchored reconnect without loading the history fallback", async () => {
   const [item] = await saveOffline("anchor", "Reserved on the train");
