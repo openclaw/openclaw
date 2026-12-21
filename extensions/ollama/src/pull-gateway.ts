@@ -3,6 +3,7 @@ import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { findNormalizedProviderKey } from "openclaw/plugin-sdk/provider-model-metadata";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { OLLAMA_DEFAULT_BASE_URL } from "./defaults.js";
+import { normalizeModelRef } from "./model-ref.js";
 import { readProviderBaseUrl } from "./provider-base-url.js";
 import { resolveOllamaApiBase } from "./provider-models.js";
 
@@ -22,7 +23,6 @@ const PULL_SERVERS = {
 
 type PullProvider = keyof typeof PULL_SERVERS;
 
-const MAX_MODEL_REF_LENGTH = 512;
 const MAX_SEARCH_QUERY_LENGTH = 200;
 const PROGRESS_INTERVAL_MS = 200;
 
@@ -56,7 +56,7 @@ export function registerOllamaPullGatewayMethods(api: OpenClawPluginApi) {
         return undefined;
       }
       const pullId = typeof params.pullId === "string" ? params.pullId : "";
-      const model = typeof params.model === "string" ? params.model.trim() : "";
+      const model = normalizeModelRef(params.model);
       const provider = params.provider;
       if (!pullId || pullId.length > 128) {
         respond(false, undefined, invalid("pullId must be a non-empty string."));
@@ -66,7 +66,7 @@ export function registerOllamaPullGatewayMethods(api: OpenClawPluginApi) {
         respond(false, undefined, invalid("provider must be llmman or ollama."));
         return undefined;
       }
-      if (!model || model.length > MAX_MODEL_REF_LENGTH || /[\s\p{Cc}]/u.test(model)) {
+      if (!model) {
         respond(false, undefined, invalid("Enter a model reference without spaces."));
         return undefined;
       }

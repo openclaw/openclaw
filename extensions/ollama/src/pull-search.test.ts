@@ -49,15 +49,22 @@ function llmman(baseUrl: string, extra: Record<string, unknown> = {}): OpenClawC
   } as OpenClawConfig;
 }
 
-async function search(config: OpenClawConfig, params: unknown, connectionSignal?: AbortSignal) {
+function search(config: OpenClawConfig, params: unknown, connectionSignal?: AbortSignal) {
+  return invoke("ollama.pull.search", config, params, connectionSignal);
+}
+
+async function invoke(
+  method: string,
+  config: OpenClawConfig,
+  params: unknown,
+  connectionSignal?: AbortSignal,
+) {
   const registerGatewayMethod = vi.fn<OpenClawPluginApi["registerGatewayMethod"]>();
   registerOllamaPullGatewayMethods(createTestPluginApi({ registerGatewayMethod }));
-  const handler = registerGatewayMethod.mock.calls.find(
-    ([name]) => name === "ollama.pull.search",
-  )![1];
+  const handler = registerGatewayMethod.mock.calls.find(([name]) => name === method)![1];
   const respond = vi.fn();
   const value = await handler({
-    req: { type: "req", id: "1", method: "ollama.pull.search" },
+    req: { type: "req", id: "1", method },
     params,
     respond,
     client: { connId: "conn-1", connectionSignal } as HandlerOptions["client"],
@@ -139,6 +146,52 @@ describe("ollama.pull.search", () => {
       ],
     });
     expect((capped.value as { models: unknown[] }).models).toHaveLength(100);
+  });
+
+  it("offers exactly the references that Pull accepts, normalized the same way", async () => {
+    const candidates = [
+      " docker.io/ai/qwen3 ",
+      "hf.co/org/" + "m".repeat(502),
+      "hf.co/org/" + "m".repeat(503),
+      "has space",
+      "tab\tname",
+      "bell\u0007",
+      "   ",
+    ];
+    const pulled: string[] = [];
+    const root = await listen((request, response) => {
+      if (request.url === "/api/pull") {
+        let body = "";
+        request.on("data", (chunk) => (body += chunk));
+        request.on("end", () => {
+          pulled.push((JSON.parse(body) as { model: string }).model);
+          response.writeHead(200, { "content-type": "application/x-ndjson" });
+          response.end(`${JSON.stringify({ status: "success" })}\n`);
+        });
+        return;
+      }
+      reply({ models: candidates.map((name) => ({ name })) })(request, response);
+    });
+    const config = llmman(root);
+
+    const offered = (
+      (await search(config, query())).value as { models: Array<{ name: string }> }
+    ).models.map((row) => row.name);
+    const accepted: string[] = [];
+    for (const [index, model] of candidates.entries()) {
+      const { failure } = await invoke("ollama.pull.start", config, {
+        pullId: `pull-${index}`,
+        provider: "llmman",
+        model,
+      });
+      if (!failure) {
+        accepted.push(model.trim());
+      }
+    }
+
+    expect(offered).toEqual(["docker.io/ai/qwen3", "hf.co/org/" + "m".repeat(502)]);
+    expect(accepted).toEqual(offered);
+    expect(pulled).toEqual(offered);
   });
 
   it.each([

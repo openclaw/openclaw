@@ -1,13 +1,13 @@
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { normalizeModelRef } from "./model-ref.js";
 import { buildOllamaBaseUrlSsrFPolicy } from "./provider-models.js";
 
 const SEARCH_TIMEOUT_MS = 15_000;
 const MAX_RESPONSE_BYTES = 512 * 1024;
 const SEARCH_LIMIT = 30;
 const MAX_ROWS = 100;
-const MAX_NAME_LENGTH = 512;
 const UNREADABLE_MESSAGE = "llmman sent a search reply OpenClaw could not read.";
 
 type LlmmanSearchRow = { name: string; pulls?: number; size?: number; fit?: number };
@@ -25,8 +25,8 @@ function normalizeRows(payload: unknown): LlmmanSearchRow[] | undefined {
     return undefined;
   }
   return payload.models.slice(0, MAX_ROWS).flatMap((raw) => {
-    const name = isRecord(raw) && typeof raw.name === "string" ? raw.name.trim() : "";
-    if (!isRecord(raw) || !name || name.length > MAX_NAME_LENGTH || /[\s\p{Cc}]/u.test(name)) {
+    const name = isRecord(raw) ? normalizeModelRef(raw.name) : undefined;
+    if (!isRecord(raw) || !name) {
       return [];
     }
     return [{ name, pulls: count(raw.pulls), size: count(raw.size), fit: count(raw.fit) }];
