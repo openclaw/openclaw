@@ -137,6 +137,9 @@ export async function finalizeCodexAttempt(
       readRetainedNativeCommands,
       steeringMessages: params.pluginRuntimeRefreshPending?.() ? steeringMessages : undefined,
     });
+    if (requestRuntime.voiceSubmitted) {
+      result.replayMetadata.replaySafe = false;
+    }
     result.cyberAccessProgram = requestRuntime.cyberAccessProgram;
     result.cyberAccessProgramFallback = requestRuntime.cyberAccessProgramFallback;
     if (steeringMessages?.length) {
@@ -274,6 +277,7 @@ export async function finalizeCodexAttempt(
             turnId: activeTurnId,
             replaySafe:
               codexAppServerFailureKind === "client_closed_before_turn_completed" &&
+              result.replayMetadata.replaySafe &&
               replayBlockedReason === undefined,
             ...(replayBlockedReason ? { replayBlockedReason } : {}),
             ...(failureDiagnostics ? { diagnostics: failureDiagnostics } : {}),

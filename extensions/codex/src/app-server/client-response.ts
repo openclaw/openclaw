@@ -9,6 +9,7 @@ import type {
 } from "./client-catalog-response.js";
 import { isJsonObject, type RpcResponse } from "./protocol.js";
 import { CODEX_APP_SERVER_OVERLOADED_ERROR_CODE, CodexAppServerRpcError } from "./rpc-error.js";
+import { redactAudioRpcError } from "./voice-privacy.js";
 
 export function dispatchCodexAppServerResponse(
   response: RpcResponse,
@@ -22,7 +23,7 @@ export function dispatchCodexAppServerResponse(
   }
   attempts.delete(response.id);
   if (response.error) {
-    const error = new CodexAppServerRpcError(response.error, pending.method);
+    const error = new CodexAppServerRpcError(redactAudioRpcError(response.error), pending.method);
     pending.reject(error, error.code === CODEX_APP_SERVER_OVERLOADED_ERROR_CODE);
     return false;
   }

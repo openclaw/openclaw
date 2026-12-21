@@ -58,7 +58,11 @@ export async function startCodexAttemptTurn(
     started = await startCodexTurn();
   } catch (error) {
     let turnStartError = error;
-    if (!params.providerReviewAcknowledgment && isCodexActiveCompactTurnError(turnStartError)) {
+    if (
+      !requestRuntime.voiceSubmitted &&
+      !params.providerReviewAcknowledgment &&
+      isCodexActiveCompactTurnError(turnStartError)
+    ) {
       embeddedAgentLog.info(
         "codex app-server turn/start blocked by active compact turn; waiting to retry",
         { threadId: resourceState.thread.threadId },
@@ -81,6 +85,7 @@ export async function startCodexAttemptTurn(
     }
     if (
       started === undefined &&
+      !requestRuntime.voiceSubmitted &&
       !params.providerReviewAcknowledgment &&
       resourceState.thread.connectionScope !== "supervision" &&
       shouldUseFreshCodexThreadAfterContextOverflow({

@@ -12,6 +12,7 @@ import {
 } from "./event-projector-values.js";
 import type { CodexThread, CodexThreadItem, CodexTurn, JsonValue } from "./protocol.js";
 import { attachCodexMirrorIdentity } from "./upstream-prompt-provenance.js";
+import { redactAudioText } from "./voice-privacy.js";
 
 const CODEX_HISTORY_IMPORT_MAX_MESSAGES = 200;
 const CODEX_HISTORY_IMPORT_MAX_BYTES = 512 * 1024;
@@ -67,7 +68,8 @@ function projectCodexHistoryMessage(
 }
 
 function normalizeImportedHistoryText(value: unknown): string | undefined {
-  const text = normalizeOptionalString(value);
+  const source = normalizeOptionalString(value);
+  const text = source && redactAudioText(source);
   if (!text) {
     return undefined;
   }
@@ -233,7 +235,7 @@ function projectCodexThreadHistory(params: {
                       ? "error"
                       : "stop",
                 ...(turn.status === "failed" && turn.error?.message
-                  ? { errorMessage: turn.error.message }
+                  ? { errorMessage: redactAudioText(turn.error.message) }
                   : {}),
                 ...codexProviderRefusalDiagnostics(
                   terminalAssistant ? refusal : undefined,

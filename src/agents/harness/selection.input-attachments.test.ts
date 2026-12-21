@@ -77,7 +77,7 @@ afterEach(async () => {
   trajectoryTempDirs.cleanup();
   clearRuntimeConfigSnapshot();
 });
-async function prepareRememberedOwnerConsent() {
+async function prepareRememberedOwnerConsent(supportsRecordedAudio = false) {
   const storePath = path.join(trajectoryTempDirs.make("harness-native-consent-"), "sessions.json");
   const config: OpenClawConfig = {
     session: { store: storePath },
@@ -98,7 +98,7 @@ async function prepareRememberedOwnerConsent() {
   const supports = () => ({ supported: true, priority: 100 });
   const harness = { id: "codex", label: "Codex", executionEnvironment: "host-only" as const };
   registerAgentHarness(
-    { ...harness, supports, runAttempt: nativeStart },
+    { ...harness, supports, supportsRecordedAudio, runAttempt: nativeStart },
     { ownerPluginId: "codex" },
   );
   const revoked = { ...config, agents: { entries: { main: { nativeRuntimeConsent: [] } } } };
@@ -716,5 +716,65 @@ it("refuses a participating native turn even with remembered unrestricted consen
   await expect(runAgentHarnessAttempt(attempt)).rejects.toThrow(
     "Participating inputs require the OpenClaw runtime",
   );
+  expect(nativeStart).not.toHaveBeenCalled();
+});
+
+it("passes explicit recordings only to audio-aware harnesses with a turn recorder", async () => {
+  const { attempt, nativeStart } = await prepareRememberedOwnerConsent(true);
+  const media = [
+    { url: "media://inbound/clip.wav", contentType: "audio/wav", nativeAudio: true as const },
+  ];
+  await expect(runAgentHarnessAttempt({ ...attempt, media })).rejects.toThrow(/recordings/);
+  expect(nativeStart).not.toHaveBeenCalled();
+  const userTurnTranscriptRecorder = createUserTurnTranscriptRecorder({
+    input: { text: "Listen", media, timestamp: 1 },
+    target: () => undefined,
+  });
+  await runAgentHarnessAttempt({ ...attempt, media, userTurnTranscriptRecorder });
+  expect(nativeStart).toHaveBeenCalledOnce();
+});
+
+it("recognizes an admitted recording resolved after the initial Chat message", async () => {
+  const { attempt, nativeStart } = await prepareRememberedOwnerConsent(true);
+  const media = [
+    { url: "media://inbound/clip.wav", contentType: "audio/wav", nativeAudio: true as const },
+  ];
+  const input = { text: "Listen", timestamp: 1 };
+  const recorder = createUserTurnTranscriptRecorder({
+    input,
+    resolveInput: async () => ({ ...input, media }),
+    target: createSqliteTranscriptTarget({
+      dir: trajectoryTempDirs.make("harness-recording-"),
+      sessionKey: attempt.sessionKey,
+      sessionId: attempt.sessionId,
+    }),
+  });
+  await recorder.persistApproved();
+  expect(recorder.message?.["__openclaw"]?.media).toBeUndefined();
+  expect(recorder.getPersistedMessage?.()?.["__openclaw"]?.media).toMatchObject(media);
+  await runAgentHarnessAttempt({ ...attempt, media, userTurnTranscriptRecorder: recorder });
+  expect(nativeStart).toHaveBeenCalledOnce();
+});
+
+it("does not use provisional audio when the admitted Chat message omitted it", async () => {
+  const { attempt, nativeStart } = await prepareRememberedOwnerConsent(true);
+  const media = [
+    { url: "media://inbound/clip.wav", contentType: "audio/wav", nativeAudio: true as const },
+  ];
+  const input = { text: "Listen", timestamp: 1 };
+  const recorder = createUserTurnTranscriptRecorder({
+    input: { ...input, media },
+    resolveInput: async () => input,
+    target: createSqliteTranscriptTarget({
+      dir: trajectoryTempDirs.make("harness-removed-recording-"),
+      sessionKey: attempt.sessionKey,
+      sessionId: attempt.sessionId,
+    }),
+  });
+  await recorder.persistApproved();
+  expect(recorder.getPersistedMessage?.()?.["__openclaw"]?.media).toBeUndefined();
+  await expect(
+    runAgentHarnessAttempt({ ...attempt, media, userTurnTranscriptRecorder: recorder }),
+  ).rejects.toThrow(/recordings/);
   expect(nativeStart).not.toHaveBeenCalled();
 });

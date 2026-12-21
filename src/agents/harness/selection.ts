@@ -18,6 +18,7 @@ import {
   runWithTurnObjectCensus,
 } from "../../infra/turn-object-census.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { readPersistedMediaFacts } from "../../media/media-facts.js";
 import { promptInputMedia } from "../../media/prompt-image-input.js";
 import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
 import { projectToolGrant, readToolGrant } from "../../shared/tool-grant.js";
@@ -280,9 +281,17 @@ export async function runAgentHarnessAttempt(
         });
   const harness = selection.harness;
   if (!selection.builtIn && promptInputMedia(params).audio) {
-    const message =
-      "This runtime cannot send recordings. Choose a model with native audio input in the built-in runtime and try again.";
-    throw new AgentHarnessPreflightError(message, { userMessage: message });
+    const recorder = params.userTurnTranscriptRecorder;
+    const input = recorder?.getPersistedMessage?.() ?? recorder?.message;
+    if (
+      !harness.supportsRecordedAudio ||
+      !input ||
+      !readPersistedMediaFacts(input)?.some((fact) => fact.nativeAudio)
+    ) {
+      const message =
+        "This runtime cannot send recordings. Choose a model with native audio input in the built-in runtime and try again.";
+      throw new AgentHarnessPreflightError(message, { userMessage: message });
+    }
   }
   const censusHarness = selection.builtIn
     ? "embedded"
