@@ -34,6 +34,7 @@ function normalizeCliCooldownModelId(
   cliProvider: string,
   canonicalProvider: string | undefined,
   model: string | undefined,
+  metadataSnapshot?: PluginMetadataSnapshot,
 ): string | undefined {
   let trimmed = model?.trim();
   if (
@@ -45,7 +46,13 @@ function normalizeCliCooldownModelId(
   if (!trimmed) {
     return undefined;
   }
-  return canonicalProvider ? normalizeStaticProviderModelId(canonicalProvider, trimmed) : trimmed;
+  return canonicalProvider
+    ? normalizeStaticProviderModelId(
+        canonicalProvider,
+        trimmed,
+        metadataSnapshot ? { manifestPlugins: metadataSnapshot } : undefined,
+      )
+    : trimmed;
 }
 
 export function resolveCliCooldownModelId(
@@ -141,6 +148,7 @@ export function selectCliExecutionAuthProfile(params: {
     params.cliExecutionProvider,
     canonicalProvider,
     params.forModel,
+    params.metadataSnapshot,
   );
   const preferredProfile =
     selectedAuthProfileId &&
