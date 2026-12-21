@@ -862,66 +862,200 @@ jobs:
           retention-days: 7
 
   history_viewer:
-    name: Compare Codex commentary and final answers at the ACP editor boundary
+    name: Run eight stock tests for three reliability guarantees (H01)
     needs: authorize_actor
     if: >-
       github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'chaos-claw-viewer' &&
-      needs.authorize_actor.outputs.authorized == 'true'
+      needs.authorize_actor.outputs.authorized == 'true' &&
+      !inputs.allow_failures && inputs.journal_xz == '' && inputs.runner_group == '' &&
+      github.actor == 'roboclaw-bot' && github.triggering_actor == 'roboclaw-bot'
     runs-on: ubuntu-24.04
     timeout-minutes: 29
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
         with:
           ref: ${{ github.sha }}
           fetch-depth: 2
           persist-credentials: false
-      - name: Verify approved harness and save the two reviewed deltas
+      - name: Bind one reviewed H01 workflow change to its sole signed parent
+        timeout-minutes: 1
         env:
           REQUESTED: ${{ inputs.ref }}
           EXPECTED: ${{ inputs.expected_sha }}
           PARENT: ${{ inputs.trusted_ref }}
         run: |
           set -euo pipefail
-          [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_RUN_ATTEMPT" == 1 ]]
-          [[ "$GITHUB_REF" == refs/heads/validation/chaos-claw-healthy-abe3dc4a ]]
-          [[ "$GITHUB_SHA" == "$EXPECTED" && "$EXPECTED" == "$REQUESTED" && "$(git rev-parse HEAD)" == "$EXPECTED" ]]
-          [[ "$PARENT" == 886e501f45019e278445c814927d68c032a7dd1b && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
-          out="$RUNNER_TEMP/cc-viewer"
-          mkdir -m 0700 "$out"
-          printf '%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$GITHUB_REF" > "$out/job"
-          git diff --name-only "$PARENT" HEAD > "$out/changed"
-          printf '%s\n' .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/queue-restart.patch | cmp - "$out/changed"
-          test "$GITHUB_ACTOR" = roboclaw-bot
-          test "$GITHUB_TRIGGERING_ACTOR" = roboclaw-bot
-          box="$RUNNER_TEMP/cc-stage"
-          mkdir -m 0700 "$box"
-          for file in scripts/qa/chaos-claw/queue-restart.patch scripts/qa/chaos-claw/lineage-planner.ts; do test -f "$file" && test ! -L "$file" || exit 1; done
-          echo '305822f2c891904aeb74a3b793155838db6cbf44a13594b630c017c40644643a  scripts/qa/chaos-claw/queue-restart.patch' | sha256sum -c -
-          echo '0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501  scripts/qa/chaos-claw/lineage-planner.ts' | sha256sum -c -
-          sha256sum .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/lineage-planner.ts scripts/qa/chaos-claw/queue-restart.patch > "$out/harness.sha256"
-          cp scripts/qa/chaos-claw/queue-restart.patch "$box/fixture.patch"
+          umask 077
+          [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          [[ "$GITHUB_REF" == refs/heads/validation/chaos-claw-healthy-abe3dc4a && "$GITHUB_WORKFLOW_REF" == "$GITHUB_REPOSITORY/.github/workflows/qa-profile-evidence.yml@$GITHUB_REF" ]]
+          [[ "$GITHUB_ACTOR" == roboclaw-bot && "$GITHUB_TRIGGERING_ACTOR" == roboclaw-bot ]]
+          [[ "$EXPECTED" =~ ^[0-9a-f]{40}$ && "$GITHUB_SHA" == "$EXPECTED" && "$REQUESTED" == "$EXPECTED" && "$(git rev-parse HEAD)" == "$EXPECTED" ]]
+          [[ "$PARENT" == 1622ef7c022bce3b1c7056eaf76fdf45c0ceafb4 && "$(git show -s --format=%P HEAD)" == "$PARENT" && "$(git rev-parse "$PARENT^{tree}")" == 95458953180878fbef8b0885b401235f2e439584 ]]
+          [[ $(date -u +%s) -lt $(date -u -d '2026-12-22 15:25:00Z' +%s) ]]
+          printf '%s\n' .github/workflows/qa-profile-evidence.yml | cmp - <(git diff --name-only --no-renames "$PARENT" HEAD)
+          test "$(git ls-tree HEAD .github/workflows/qa-profile-evidence.yml | cut -d' ' -f1)" = 100644
+          mkdir -m0700 "$RUNNER_TEMP/cc-viewer"
+          sha256sum .github/workflows/qa-profile-evidence.yml > "$RUNNER_TEMP/cc-viewer/harness.sha256"
+      - name: Claim the exclusive H01 stage
+        timeout-minutes: 1
+        env:
+          H01_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 -IS - claim 28293331635e293b3a73815f9b20dbb6e033b6c9d431bfefd5956ac618b5ef2b <<'H01_STAGE_CONTROL'
+          """Trusted workflow literal, independent of removable stage. No repository imports."""
+          import hashlib,json,math,os,re,stat,sys,time,tempfile
+          from pathlib import Path
+          op,seal=sys.argv[1:3]
+          tmp=Path(os.environ["RUNNER_TEMP"]); box=tmp/"cc-stage"; out=tmp/"cc-viewer"
+          assert tmp.is_absolute() and tmp.resolve()==tmp and out.resolve()==out
+          run=os.environ["GITHUB_RUN_ID"];head=os.environ["GITHUB_SHA"]
+          assert os.environ["H01_RUNNER_ENVIRONMENT"]=="github-hosted" and os.environ["RUNNER_OS"]=="Linux" and os.environ["GITHUB_JOB"]=="history_viewer"
+          assert os.environ["GITHUB_RUN_ATTEMPT"]=="1" and re.fullmatch("[1-9][0-9]*",run) and re.fullmatch("[0-9a-f]{40}",head) and re.fullmatch("[0-9a-f]{64}",seal)
+          D=os.O_DIRECTORY|os.O_NOFOLLOW|os.O_RDONLY
+          def did(st):
+              assert stat.S_ISDIR(st.st_mode) and st.st_uid==os.getuid() and st.st_mode&0o077==0
+              return [str(st.st_dev),str(st.st_ino)]
+          def exact(p,n=4096):
+              assert p.resolve()==p
+              f=os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+              with os.fdopen(f,"rb") as h:
+                  s=os.fstat(h.fileno());assert stat.S_ISREG(s.st_mode) and s.st_nlink==1 and 0<s.st_size<n
+                  b=h.read(n);assert len(b)==s.st_size;return b
+          def enc(x):return (json.dumps(x,sort_keys=True,separators=(",",":"),allow_nan=False)+"\n").encode()
+          def sh(b):return hashlib.sha256(b).hexdigest()
+          def put(p,x,cap=4096):
+              b=enc(x);assert len(b)<cap
+              with tempfile.NamedTemporaryFile(dir=p.parent,prefix=".pending-",delete=False) as h:
+                  h.write(b);h.flush();os.fsync(h.fileno())
+              try:os.link(h.name,p)
+              finally:os.unlink(h.name)
+              fd=os.open(p.parent,D)
+              try:os.fsync(fd)
+              finally:os.close(fd)
+              assert exact(p,cap)==b
+          def absent(p):
+              try:os.lstat(p)
+              except FileNotFoundError:return True
+              return False
+          def worker_start():
+              # Timeout origin precedes steps/checkout/setup; never restart the viewer clock at the measurement step.
+              pid=os.getpid();seen=set()
+              while pid>1 and pid not in seen:
+                  seen.add(pid);raw=Path("/proc",str(pid),"stat").read_text()
+                  v=raw[raw.rindex(")")+2:].split()
+                  # Check comm first: do not inspect executable links of unrelated/root ancestors.
+                  if raw.split("(",1)[1].rsplit(")",1)[0]=="Runner.Worker":
+                      link=os.readlink(f"/proc/{pid}/exe");assert os.path.basename(link)=="Runner.Worker"
+                      return int(v[19])/os.sysconf("SC_CLK_TCK")
+                  pid=int(v[1])
+              raise ValueError("no job worker clock")
+          def clocks():
+              elapsed=time.clock_gettime(time.CLOCK_BOOTTIME)-worker_start();assert elapsed>=0
+              return math.floor(1000*(1740-elapsed)),math.floor(1000*(1797955200-time.time()))  # UTC 2026-12-22 16:00 minus safety margin
+          def owner():
+              b=exact(out/"h01-stage-owner.json");o=json.loads(b)
+              assert o["kind"]=="stage-owner" and [o["run"],o["head"],o["attempt"],o["manifest"]]==[run,head,1,seal]
+              assert o["outID"]==did(os.lstat(out)) and re.fullmatch("[0-9a-f]{64}",o["nonce"])
+              return o,b,{"run":run,"head":head,"attempt":1,"manifest":seal,"ownerSha256":sh(b)}
+          def remaining():return (min(clocks())-45000)/1000
+          if op=="claim":
+              assert remaining()>22*60 and absent(box) and out.resolve()==out
+              outID=did(os.lstat(out));os.mkdir(box,0o700)
+              o={"kind":"stage-owner","version":2,"head":head,"run":run,"attempt":1,"manifest":seal,"nonce":os.urandom(32).hex(),"stageID":did(os.lstat(box)),"outID":outID}
+              put(box/".h01-owner.json",o);put(out/"h01-stage-owner.json",o)
+              assert exact(box/".h01-owner.json")==owner()[1]
+              with open(os.environ["GITHUB_ENV"],"a",encoding="ascii") as env:
+                  env.write("H01_STAGE_CUTOFF="+str(int(time.time()+remaining()-390))+"\n")
+          elif op=="budget":
+              o,b,bind=owner();assert did(os.lstat(box))==o["stageID"] and exact(box/".h01-owner.json")==b
+              job,utc=clocks();usable=min(job,utc)-45000;assert usable>=1440000
+              put(out/"h01-time.json",{"version":2,"kind":"budget","binding":bind,"clock":"ancestor-worker-boottime","jobRemainingMs":job,"utcRemainingMs":utc,"usableMs":usable,"safetyMs":45000,"hostMs":1110000,"tailMs":330000})
+          elif op=="close":
+              # This step may run after a failed checkout, setup, harness, or verifier. Never claim an existing directory.
+              if absent(out/"h01-stage-owner.json"):
+                  assert absent(box);sys.exit(0)
+              o,b,bind=owner()
+              withfd=os.open(tmp,D)
+              try:
+                  f=os.open("cc-stage",D,dir_fd=withfd)
+                  try:
+                      assert did(os.fstat(f))==o["stageID"]==did(os.stat("cc-stage",dir_fd=withfd,follow_symlinks=False))
+                      assert exact(box/".h01-owner.json")==b
+                      entries=set(os.listdir(f))
+                      assert ".h01-owner.json" in entries and entries <= set(sys.argv[3:])|{"pnpm","anonymous.json","setup.json",".h01-owner.json"}
+                      # Reject unknown/mounted/shared entries. Only unlink positively owned regular files, never recurse.
+                      for line in Path("/proc/self/mountinfo").read_text().splitlines():
+                          mount=re.sub(r"\\([0-7]{3})",lambda m:chr(int(m[1],8)),line.split(" ")[4])
+                          assert mount!=str(box) and not mount.startswith(str(box)+"/")
+                      def fileid(n):
+                          s=os.stat(n,dir_fd=f,follow_symlinks=False)
+                          assert stat.S_ISREG(s.st_mode) and s.st_uid==os.getuid() and s.st_dev==os.fstat(f).st_dev and s.st_nlink==1
+                          return (s.st_dev,s.st_ino)
+                      ids={n:fileid(n) for n in entries}
+                      def marker_matches():
+                          m=os.open(".h01-owner.json",os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW,dir_fd=f)
+                          with os.fdopen(m,"rb") as fh:
+                              ms=os.fstat(fh.fileno());assert (ms.st_dev,ms.st_ino)==ids[".h01-owner.json"] and ms.st_size==len(b) and fh.read(4096)==b
+                      marker_matches()
+                      for n in sorted(entries-{".h01-owner.json"})+[".h01-owner.json"]:
+                          assert did(os.stat("cc-stage",dir_fd=withfd,follow_symlinks=False))==o["stageID"] and fileid(n)==ids[n]
+                          if n==".h01-owner.json":marker_matches()
+                          os.unlink(n,dir_fd=f)
+                      assert not os.listdir(f);os.fsync(f)
+                      assert did(os.stat("cc-stage",dir_fd=withfd,follow_symlinks=False))==o["stageID"]
+                      os.rmdir("cc-stage",dir_fd=withfd);os.fsync(withfd)
+                  finally:os.close(f)
+              finally:os.close(withfd)
+              assert absent(box)
+              check=out/"h01-readback.json";pre=None if absent(check) else sh(exact(check,8192))
+              caps={**{f"h01-slot-{i}{s}.json":cap for i in (1,2,3) for s,cap in (("",65536),("-cleanup",4096))},"h01-work.json":8192,"h01-time.json":4096}
+              survived={n:None if absent(out/n) else sh(exact(out/n,cap)) for n,cap in caps.items()}
+              put(out/"h01-stage-cleanup.json",{"kind":"stage-cleanup","version":2,"binding":bind,"stageID":o["stageID"],"absent":True,"preverify":pre,"survived":survived})
+          elif op=="final":
+              # Independent subsequent step. This program is embedded in the signed workflow, not loaded from the removed directory.
+              o,b,bind=owner();assert absent(box) and absent(out/"h01-diagnostic.json") and remaining()>120
+              wr=exact(out/"h01-stage-cleanup.json");s=json.loads(wr)
+              rb=exact(out/"h01-readback.json",8192);r=json.loads(rb)
+              surv={n:r["artifacts"][n] for n in ["h01-time.json","h01-work.json",*[f"h01-slot-{i}{suffix}.json" for i in (1,2,3) for suffix in ("","-cleanup")]]}
+              assert s=={"kind":"stage-cleanup","version":2,"binding":bind,"stageID":o["stageID"],"absent":True,"preverify":sh(rb),"survived":surv}
+              assert r["kind"]=="pre-stage-readback" and r["binding"]==bind and r["cleanupConfirmed"] is False
+              docs={"h01-time.json":4096,"harness.sha256":256,"product":64,"manifest.json":65536,"selectors.json":32768,"h01-results.json":160000,"h01-work.json":8192}
+              for k in (1,2,3):docs[f"h01-slot-{k}.json"]=65536;docs[f"h01-slot-{k}-cleanup.json"]=4096
+              assert set(r["artifacts"])==set(docs)
+              for n,c in docs.items():assert sh(exact(out/n,c))==r["artifacts"][n]
+              assert r["artifacts"]["manifest.json"]==seal and absent(box) and remaining()>120
+              put(out/"h01-verified.json",{"kind":"verified","version":2,"binding":bind,"results":r["artifacts"]["h01-results.json"],"preverify":sh(rb),"stageCleanup":sh(wr),"passed":8,"filtered":37,"slots":3,"cleanupConfirmed":True})
+          else:raise ValueError("invalid control phase")
+          H01_STAGE_CONTROL
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
         with:
-          ref: c457c373fcd3d866dc115191a8cceb83001d7b07
+          ref: 57a79c0cc7def92757f9c8966b2354ba0b1778fa
           fetch-depth: 1
           persist-credentials: false
       - name: Verify public upstream input
+        timeout-minutes: 1
         run: |
           set -euo pipefail
-          [[ "$(git rev-parse HEAD)" == c457c373fcd3d866dc115191a8cceb83001d7b07 ]]
-          [[ "$(git rev-parse 'HEAD^{tree}')" == 60676fe75ef8a59922d81d8a87583aa5d4fdb30a ]]
+          [[ "$(git rev-parse HEAD)" == 57a79c0cc7def92757f9c8966b2354ba0b1778fa ]]
+          [[ "$(git rev-parse 'HEAD^{tree}')" == 1243c8aabdf094c1b0dae51eb2c4a36f233fb74a ]]
           git rev-parse HEAD > "$RUNNER_TEMP/cc-viewer/product"
-          echo '6aaebe281822b0bf6d65a24f15b842b00bc3eedab1321a4aa66b69dd7a8c5085  pnpm-lock.yaml' | sha256sum -c -
+          echo 'd0baf38fb817e5bc2f4173fdabb30f8423ba4863b9df8f2023ad7717d975cbca  pnpm-lock.yaml' | sha256sum -c -
           git diff --exit-code --quiet HEAD
       - uses: ./.github/actions/setup-node-env
+        timeout-minutes: 5
         with:
           node-version: "24.24.0"
           frozen-lockfile: "true"
           install-bun: "false"
           cache-mode: "off"
       - uses: ./.github/actions/setup-test-bun
+        timeout-minutes: 2
         with:
           cache-mode: "off"
       - name: Freeze local Linux image and authenticated package tool
@@ -944,6 +1078,7 @@ jobs:
           assert.equal(bytes.subarray(0,7).toString("hex"),"7f454c46020101");
           assert.equal(bytes.readUInt16LE(18),62);
           const pnpm=createHash("sha256").update(bytes).digest("hex");
+          assert.equal(pnpm,"8cca52dc2aab0081ac153a3c7ad36224cd72b6d7cfea413746b7b97f6a3d8942");
           fs.writeFileSync(box+"/pnpm",bytes,{flag:"wx",mode:0o500});
           const pod=(...args)=>execFileSync("/usr/bin/podman",["--remote=false",...args],{cwd:tmp,env:{
             PATH:"/usr/bin:/bin",HOME:process.env.HOME,XDG_RUNTIME_DIR:process.env.XDG_RUNTIME_DIR,LANG:"C.UTF-8"},
@@ -962,53 +1097,103 @@ jobs:
           assert.match(img.Digest,/^sha256:[a-f0-9]{64}$/);
           fs.writeFileSync(box+"/setup.json",JSON.stringify({pnpm,imageID,digest,resolved:img.Digest}),{flag:"wx",mode:0o600});
           PREP
-      - name: Separate the reviewed common and corrective patches
+      - name: Stage H01 retain.mjs
+        timeout-minutes: 1
         run: |
           set -euo pipefail
           umask 077
+          [[ $(date -u +%s) -lt "$H01_STAGE_CUTOFF" ]]
           box="$RUNNER_TEMP/cc-stage"
-          test -f "$box/fixture.patch" && test ! -L "$box/fixture.patch" || exit 1
-          sha256sum -c - <<< "305822f2c891904aeb74a3b793155838db6cbf44a13594b630c017c40644643a  $box/fixture.patch"
-          python3 -IS - "$box" <<'UNPACK'
-          import sys,json,hashlib
-          from pathlib import Path
-          box=Path(sys.argv[1])
-          parts=json.loads((box/'fixture.patch').read_bytes())
-          if list(parts)!=['common','correction']:raise ValueError('patches')
-          for k in parts:
-           with (box/(k+'.patch')).open('xb') as f:f.write(''.join(parts[k]).encode())
-          UNPACK
-      - name: Stage reviewed container.mjs
+          cat > "$box/retain.mjs" <<'H01_BYTES'
+          import fs from "node:fs";
+          import path from "node:path";
+          import assert from "node:assert/strict";
+          import {randomUUID} from "node:crypto";
+          import {sha,read} from "./io.mjs";
+          const C=fs.constants;
+          export function dirID(dir){
+           const s=fs.lstatSync(dir,{bigint:true});assert(fs.realpathSync(dir)===dir&&s.isDirectory()&&Number(s.uid)===process.getuid()&&(Number(s.mode)&0o077)===0);
+           return [s.dev.toString(),s.ino.toString()];
+          }
+          export function syncdir(dir){
+           const f=fs.openSync(dir,C.O_RDONLY|C.O_DIRECTORY|C.O_NOFOLLOW);
+           try{fs.fsyncSync(f);}finally{fs.closeSync(f);}
+          }
+          export function retain(dir,name,data,cap){
+           assert(/^(?:h01-slot-[123](?:-cleanup)?|h01-work|h01-diagnostic)\.json$/.test(name));dirID(dir);
+           const p=path.join(dir,name),b=Buffer.from(JSON.stringify(data)+"\n");assert(b.length>0&&b.length<cap);
+           const t=path.join(dir,".pending-"+randomUUID()),f=fs.openSync(t,"wx",0o600);
+           try{fs.writeFileSync(f,b);fs.fsyncSync(f);}finally{fs.closeSync(f);}
+           // Never replace or accept an existing output for this slot.
+           try{fs.linkSync(t,p);}finally{fs.unlinkSync(t);}syncdir(dir);
+           const got=read(p,cap-1);assert(got.equals(b));return sha(got);
+          }
+          export function binding(out,manifest){
+           const b=read(out+"/h01-stage-owner.json",4095),o=JSON.parse(b);
+           assert(o.kind==="stage-owner"&&o.run===process.env.GITHUB_RUN_ID&&o.head===process.env.GITHUB_SHA&&
+             o.manifest===manifest&&o.attempt===1&&process.env.GITHUB_RUN_ATTEMPT==="1"&&/^[1-9]\d*$/.test(o.run)&&/^[0-9a-f]{40}$/.test(o.head));
+           assert.deepEqual(o.outID,dirID(out));return {run:o.run,attempt:1,head:o.head,manifest,ownerSha256:sha(b)};
+          }
+          export function readSlot(out,n,bind){
+           const key="h01-slot-"+n,buf=read(out+"/"+key+".json",65535),w=read(out+"/"+key+"-cleanup.json",4095);
+           const o=JSON.parse(buf),c=JSON.parse(w);assert.deepEqual(o.binding,bind);assert.deepEqual(c.binding,bind);
+           assert(o.slot===n&&c.slot===n&&c.observationSha256===sha(buf)&&o.handle===c.handle&&o.id===c.id&&
+                  o.container===c.container&&o.scratch===c.scratch&&c.scratchAbsent===true);
+           return {o,c,link:{slot:n,observation:sha(buf),cleanup:sha(w)}};
+          }
+          export function partial(row,res,inv){
+           const p={stage:null,wrapperExit:null,nativeSha256:null,lifecycleSha256:null,cases:[],unmapped:false};
+           try{const s=JSON.parse(read(res+"/stage.json",255)).stage;
+           if(["environment","namespace","capabilities","loopback","roundtrip","user","resources","descriptors","scratch","input","wrapper","native","closed"].includes(s))p.stage=s;}catch{}
+           try{const e=JSON.parse(read(res+"/exit.json",1023));if(!e.error&&!e.signal&&Number.isInteger(e.code)&&e.code>=0&&e.code<=255)p.wrapperExit=e.code;}catch{}
+           try{p.lifecycleSha256=sha(read(res+"/"+path.basename(inv.capture)));}catch{}
+           try{const b=read(res+"/"+path.basename(inv.native));p.nativeSha256=sha(b);const r=JSON.parse(b);
+            assert(r.testResults?.length===1&&r.testResults[0].name==="/workspace/"+row.file);
+            const cs=r.testResults[0].assertionResults;assert(Array.isArray(cs));const cap=row.selected.length+row.filtered.length;
+            p.unmapped=cs.length>cap;const seen=new Set();
+            for(const a of cs.slice(0,cap)){
+             if(![...row.selected,...row.filtered].includes(a.title)||JSON.stringify(a.ancestorTitles)!==JSON.stringify(row.suite)||
+               !["passed","skipped","failed","todo","pending"].includes(a.status)){p.unmapped=true;continue;}
+             if(seen.has(a.title))p.unmapped=true;seen.add(a.title);p.cases.push({title:[...row.suite,a.title].join(" > "),status:a.status,
+              durationMs:Number.isFinite(a.duration)&&a.duration>=0&&a.duration<=840000?a.duration:null});
+            }
+           }catch{p.unmapped=true;}return p;
+          }
+          H01_BYTES
+          sha256sum -c - <<< "5fd0397e7b5215139d505f7ce1f1221a1d1749abe4d934f0397f8f9f89d6733a  $box/retain.mjs"
+      - name: Stage H01 container.mjs
+        timeout-minutes: 1
         run: |
           set -euo pipefail
           umask 077
+          [[ $(date -u +%s) -lt "$H01_STAGE_CUTOFF" ]]
           box="$RUNNER_TEMP/cc-stage"
-          cat > "$box/container.mjs" <<'G1_CONTAINER_MJS'
+          cat > "$box/container.mjs" <<'H01_BYTES'
           import assert from "node:assert/strict";
           import fs from "node:fs";
           import path from "node:path";
           import {randomBytes,randomUUID} from "node:crypto";
           import {spawnSync} from "node:child_process";
           import {fileURLToPath,pathToFileURL} from "node:url";
-          import {sha,hex,checks,noent,pin,read,put,json,requireManifest,image,keys} from "./io.mjs";
-          import {checkNative,slotProcess} from "./report-interface.mjs";
+          import {sha,hex,checks,noent,pin,read,put,json,base,tree,image,keys} from "./io.mjs";
+          import {dirID,retain,binding,readSlot,partial} from "./retain.mjs";
+          import {validate,invocation} from "./native.mjs";
 
           // Trusted, hash-pinned parent entry only. Importing this module performs no launch.
-          export async function runG1(manifestSha256){
-           assert(hex(manifestSha256,64),"G1_UNBOUND");
+          export async function runH01(manifestSha256){
+           assert(hex(manifestSha256,64),"H01_UNBOUND");
            const start=performance.now(),end=start+840000,cleanupEnd=start+1110000;
            const left=()=>{const n=Math.floor(end-performance.now());assert(n>0);return n;};
            const root=process.cwd(),tmp=fs.realpathSync(process.env.RUNNER_TEMP),box=path.join(tmp,"cc-stage"),out=path.join(tmp,"cc-viewer");
            assert(fs.realpathSync(box)===box&&fs.realpathSync(out)===out&&fs.realpathSync(root)===root&&path.dirname(fileURLToPath(import.meta.url))===box);
            const uid=process.getuid(),gid=process.getgid(),user=uid+":"+gid;
            assert(uid>0&&gid>0&&process.platform==="linux"&&process.arch==="x64"&&process.version==="v24.24.0");
-           const spec=requireManifest(JSON.parse(pin(box+"/manifest.json",manifestSha256)));
+           const spec=JSON.parse(pin(box+"/manifest.json",manifestSha256));
+           assert(spec.version===1&&spec.study==="H01"&&spec.base===base&&spec.tree===tree);
            for(const [f,d] of Object.entries(spec.assets))pin(box+"/"+f,d);
-           const selectors=JSON.parse(pin(box+"/selectors.json",spec.assets["selectors.json"]));
-           const schemaBytes=pin(box+"/schema.json",spec.schema);pin(box+"/decoder.mjs",spec.decoder);
-           const decoder=await import(pathToFileURL(box+"/decoder.mjs"));
-           assert(typeof decoder.validateSlot==="function"&&typeof decoder.validateFresh==="function");
-           assert([box+"/g1-results.json",out+"/g1-transport.json",out+"/g1-diagnostic.json"].every(noent));
+           const rows=JSON.parse(pin(box+"/selectors.json",spec.assets["selectors.json"]));
+           assert.deepEqual(rows.map(r=>[r.id,r.selected.length,r.filtered.length]),[["agent-tools-006",1,3],["chat-state-011",3,5],["chat-state-031",4,29]]);
+           assert([out+"/h01-results.json",out+"/h01-diagnostic.json"].every(noent));
            const env={PATH:"/usr/bin:/bin",HOME:process.env.HOME,LANG:"C.UTF-8",XDG_RUNTIME_DIR:process.env.XDG_RUNTIME_DIR};
            const runEnv={PATH:"/usr/bin:/bin",LANG:"C.UTF-8"};
            function cmd(bin,args,timeout,envv,attach=false){
@@ -1021,56 +1206,63 @@ jobs:
            const pod=(args,ms=35000,attached=false)=>cmd("/usr/bin/podman",["--remote=false",...args],allowance(ms),env,attached);
            const ok=(args,ms)=>{const p=pod(args,ms);assert.equal(p.status,0);return p.stdout.trim();};
            const inspect=(kind,k)=>{const rows=JSON.parse(ok([kind,"inspect",k]));assert.equal(rows.length,1);return rows[0];};
-           const work=fs.mkdtempSync(tmp+"/cc-g1-");assert.equal(fs.realpathSync(work),work);
-           const recs=[],cards=[],ids=new Set(),tags=new Set(),fresh=[];let current=0,phase="inputs",clean=false,finished=false;
+           const bind=binding(out,manifestSha256),ownerFile=JSON.parse(pin(box+"/.h01-owner.json",bind.ownerSha256,4095));
+           assert.deepEqual(dirID(box),ownerFile.stageID);
+           const work=fs.mkdtempSync(tmp+"/cc-h01-");assert.equal(fs.realpathSync(work),work);
+           const pins=[],workID=dirID(work),ids=new Set(),tags=new Set();let toolsID=null;let current=0,phase="inputs",clean=false,finished=false,outstanding=false;
+           const workKey=sha(JSON.stringify([bind,path.basename(work),workID]));
+           const seal=(name,value,cap=65536)=>retain(out,name,value,cap);
+           function reapOwned(p,identity){assert.deepEqual(dirID(p),identity);reap(p);assert(noent(p));}
+           function clearWork(){const files=fs.readdirSync(work);assert(!outstanding&&!unsafe&&files.every(x=>x==="tools-base"));if(files.length)assert.deepEqual(dirID(work+"/tools-base"),toolsID);reapOwned(work,workID);clean=true;}
            function reap(p){
              assert(p===work||path.dirname(p)===work);
              assert(fs.realpathSync(p)===p&&path.dirname(work)===tmp);
              const r=cmd(process.execPath,["-e",'require("node:fs").rmSync(process.argv[1],{recursive:true,force:true})',p],
                allowance(120000),runEnv,true);assert(r.status===0&&noent(p));
            }
-           function prepare(op,...args){
-             const p=cmd(process.execPath,[box+"/stage.mjs",op,box,work,manifestSha256,...args],left(),{...runEnv,HOME:work},true);
+           function prepare(dir,op="stage"){
+             const p=cmd(process.execPath,[box+"/stage.mjs",box,work,manifestSha256,dir,op],left(),{...runEnv,HOME:work},true);
              assert.equal(p.status,0);left();
            }
            try{
-            prepare("freeze");
+
             for(const file of ["/usr/share/containers/mounts.conf","/etc/containers/mounts.conf",env.HOME+"/.config/containers/mounts.conf"])
              if(fs.existsSync(file))assert(fs.readFileSync(file,"utf8").split("\n").every(x=>!x.trim()||x.trim().startsWith("#")));
             const ph=JSON.parse(ok(["info","--format","json"])).host;
             assert(ph.security.rootless===true&&ph.security.seccompEnabled===true&&ph.security.selinuxEnabled===false&&ph.cgroupVersion==="v2");
-            const setup=JSON.parse(read(box+"/setup.json"));assert(setup.digest===image&&hex(setup.imageID,64));
+            const setup=JSON.parse(read(box+"/setup.json"));assert(setup.digest===image&&setup.pnpm===spec.nativePnpm&&hex(setup.imageID,64));
             const img=inspect("image",setup.imageID);assert(img.Id.replace(/^sha256:/,"")===setup.imageID&&img.Os==="linux"&&img.Architecture==="amd64"&&/^sha256:[a-f0-9]{64}$/.test(img.Digest)&&img.Digest===setup.resolved);
-            const binaries=path.join(work,"tools-base");fs.mkdirSync(binaries,{mode:0o700});
+            const binaries=path.join(work,"tools-base");fs.mkdirSync(binaries,{mode:0o700});toolsID=dirID(binaries);
             function elf(src,dest,want){const p=fs.realpathSync(src);assert(fs.statSync(p).isFile());
               const b=fs.readFileSync(p);assert(b.subarray(0,4).toString("hex")==="7f454c46"&&sha(b)===want);put(dest,b,0o555);}
             elf(box+"/pnpm",binaries+"/pnpm",setup.pnpm);
             elf(process.env.OPENCLAW_BUN_PATH,binaries+"/bun",JSON.parse(read(root+"/scripts/lib/openclaw-bun.json")).artifacts["linux-x64"].executableSha256);
-            const inner={PATH:"/opt/cc:/usr/local/bin:/usr/bin:/bin",HOME:"/tmp/home",TMPDIR:"/workspace/.openclaw/tmp",LANG:"C.UTF-8",
+            const inner={npm_execpath:"/opt/cc/pnpm",NO_COLOR:"1",PATH:"/opt/cc:/usr/local/bin:/usr/bin:/bin",HOME:"/tmp/home",TMPDIR:"/workspace/.openclaw/tmp",LANG:"C.UTF-8",
               LC_ALL:"C.UTF-8",CI:"1",container:"podman",COREPACK_ENABLE_NETWORK:"0",npm_config_manage_package_manager_versions:"false",
               npm_config_offline:"true",OPENCLAW_BUN_PATH:"/opt/cc/bun",PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD:"1",RAYON_NUM_THREADS:"2",
               GOMAXPROCS:"2",TOKIO_WORKER_THREADS:"2",ROLLDOWN_WORKER_THREADS:"2",HOSTNAME:"qa-queue",OPENCLAW_VITEST_RUNTIME:"node"};
             const envEntries=Object.entries(inner).map(([k,v])=>k+"="+v);
             const ns=fs.readlinkSync("/proc/self/ns/net");
-            const labels=["stock:first","stock:replay","corrected:first","corrected:replay"];
-            // Choose output handles independently of all measurements.
-            const handles=labels.map(()=>randomBytes(16).toString("hex"));assert(new Set(handles).size===4);
-            for(const [i,label] of labels.entries()){
-             left();const slotStart=Math.ceil(performance.now()-start);current=i;const [arm,slot]=label.split(":"),view=arm==="stock"?spec.common:spec.correction;
-             const tag=handles[i],inv=slotProcess(slot,tag);assert(!tags.has(tag));tags.add(tag);
+            const handles=rows.map(()=>randomBytes(16).toString("hex"));assert(new Set(handles).size===3);
+            for(const [i,row] of rows.entries()){
+             left();const slotStart=Math.ceil(performance.now()-start);current=i;
+             const tag=handles[i],inv=invocation(row,tag);assert(!tags.has(tag));tags.add(tag);outstanding=true;
              const dir=fs.mkdtempSync(work+"/slot-"),src=dir+"/src",res=dir+"/results",tools=dir+"/tools";
              const name="cc-"+randomUUID(),ownerKey="io.openclaw.qa";
-             let attempted=false,removed=false,exited=false,cid=null,card=null,record=null,occ=null;
-             function owned(){const v=inspect("container",name);assert(v.Config.Labels[ownerKey]===name&&(!cid||v.Id===cid));return v;}
+             const dirKey=dirID(dir),scratch=sha(JSON.stringify([bind,workKey,i+1,tag,path.basename(dir),dirKey]));
+             let attempted=false,removed=false,exited=false,cid=null,containerExit=null,source=null,inspected=false,ordinary=true;
+             const key="h01-slot-"+(i+1),target=sha(name);
+             function owned(){const v=inspect("container",name);assert(hex(cid,64)&&v.Config.Labels[ownerKey]===name&&v.Id===cid);return v;}
              try{
-              phase="snapshot";prepare("stage",arm,dir);
+              phase="snapshot";prepare(dir);source=JSON.parse(read(dir+"/source.json"));assert(source.tree===tree&&source.projection===spec.projection&&hex(source.sourceDigest,64)&&source.files===spec.sourceFiles);
               fs.mkdirSync(res,{mode:0o700});fs.mkdirSync(tools,{mode:0o700});
-              for(const f of ["isolation.mjs","report-interface.mjs","io.mjs","selectors.json"])put(tools+"/"+f,pin(box+"/"+f,spec.assets[f]),0o400);
+              for(const f of ["isolation.mjs","native.mjs","io.mjs","inline-lifecycle.mjs"])put(tools+"/"+f,pin(box+"/"+f,spec.assets[f]),0o400);
               for(const f of ["bun","pnpm"])fs.linkSync(binaries+"/"+f,tools+"/"+f); // immutable host-owned tools, always mounted RO
               json(tools+"/environment.json",inner);
-              const plan={slot,tag,inputs:JSON.parse(read(dir+"/input-pins.json")),maxRecordBytes:spec.maxRecordBytes,milliseconds:left()};
+              const plan={row,tag,inputs:JSON.parse(pin(box+"/stock-pins.json",spec.assets["stock-pins.json"])),milliseconds:left()};
               json(tools+"/slot.json",plan);const slotPin=sha(read(tools+"/slot.json"));
               const binds=[[src,"/workspace",true],[tools,"/opt/cc",false],[res,"/results",true]];
+              if(i===0){assert(noent(src+"/.h01-observer"));fs.mkdirSync(src+"/.h01-observer",{mode:0o700});binds.push([tools,"/workspace/.h01-observer",false]);}
               for(const item of JSON.parse(read(dir+"/mounts.json",4<<20))){
                keys(item,["source","target"]);const {source,target}=item;
                assert((source===src+"/.vitest-isolated-empty-env"||(source.startsWith(root+"/")&&source.includes("/node_modules/")))&&target.startsWith("/workspace/")&&target.includes("/node_modules/")&&path.resolve(target)===target);
@@ -1094,61 +1286,80 @@ jobs:
               assert.deepEqual([...v.Config.Env].sort(),[...envEntries].sort());assert.deepEqual(Object.keys(h.Tmpfs).sort(),["/run","/tmp"]);
               assert.deepEqual(v.Mounts.map(m=>{assert.equal(m.Type,"bind");return JSON.stringify([m.Source,m.Destination,m.RW]);}).sort(),binds.map(m=>JSON.stringify(m)).sort());
               assert(h.PidsLimit===512&&h.Memory===6*1024**3&&h.MemorySwap===h.Memory);
-              phase="process";const attached=pod(["start","--attach",name],left(),true);
-              const st=owned().State;assert(st.Running===false&&st.OOMKilled===false&&attached.status===0&&st.ExitCode===0&&ok(["wait",name])==="0");
-              exited=true;
-             }finally{
-              disposing=true;
-              try{if(attempted){
-                const present=pod(["container","exists",name]).status;assert(present===0||present===1);
-                if(present===0){const st=owned().State;if(st.Running)ok(["stop","--time","5",name]);ok(["rm","--force","--time","5",name]);}
-                assert.equal(pod(["container","exists",name]).status,1);
-              }removed=true;}finally{if(!removed)unsafe=true;disposing=false;}
+              inspected=true;phase="process";const attached=pod(["start","--attach",name],left(),true);
+              const st=owned().State;assert(st.Running===false);containerExit=st.ExitCode;const waited=ok(["wait",name]);exited=st.OOMKilled===false&&attached.status===0&&st.ExitCode===0&&waited==="0";
+             }catch{ordinary=false;}
+             // Quiesce the positively identified process before reading its results mount. Do not remove the evidence source here.
+             disposing=true;let scope="not-created",safe=!attempted;
+             if(attempted){
+              try{const present=pod(["container","exists",name]).status;
+               if(present===1){scope="absent";safe=true;}
+               else{assert.equal(present,0);assert(hex(cid,64));const st=owned().State;
+                if(st.Running)ok(["stop","--time","5",name]);const last=owned().State;assert(last.Running===false);containerExit=last.ExitCode;
+                scope="owned-stopped";safe=true;}
+              }catch{safe=false;scope="unknown";}
              }
-             phase="evidence";left();assert(exited&&removed);
-             assert.deepEqual(JSON.parse(read(res+"/isolation.json")),checks);
-             assert.deepEqual(JSON.parse(read(res+"/stage.json")),{stage:"closed"});
-             const files=[inv.native,inv.capture,inv.sidecar].map(f=>path.basename(f));
-             assert.deepEqual(fs.readdirSync(res).sort(),[...files,"closure.json","isolation.json","stage.json"].sort());
-             const [a,c,j]=files.map((f,k)=>read(res+"/"+f,k===2?spec.maxRecordBytes:1048576));
-             const seals=[a,c,j].map(sha);assert.deepEqual(JSON.parse(read(res+"/closure.json")),{slot,exit:0,seals});
-             const capture=JSON.parse(c);checkNative(selectors,JSON.parse(a),capture);
-             record=JSON.parse(j);assert(j.equals(Buffer.from(JSON.stringify(record)+"\n")));
-             // Decoder is separately reviewed/pinned HOST code; cannot originate product facts or supply defaults.
-             function validate(){return decoder.validateSlot(JSON.parse(j),{slot,schema:JSON.parse(schemaBytes)});}
-             assert.equal(validate(),true);
-             card={arm,slot,tree:view.tree,projection:view.projection,isolation:checks,container:sha(cid),image:img.Digest,rootless:true,noNewPrivileges:true,readOnlyRoot:true,mountsMatched:true,limitsMatched:true,startMs:slotStart,argvSha256:sha(JSON.stringify(inv.argv)),invocation:sha(JSON.stringify([cid,tag,capture.pid,view.tree,slot,inv.argv,seals])),
-               reportSha256:seals[0],captureSha256:seals[1],sidecarSha256:seals[2],bytes:j.length,normalExit:true,removed:true,scratchRemoved:false,passed:27,skipped:0};
-             occ={slot,arm,record:JSON.parse(j)};
-             phase="slot-disposal";disposing=true;try{reap(dir);}finally{disposing=false;}card.scratchRemoved=true;card.endMs=Math.floor(performance.now()-start);
-             left();recs.push(record);cards.push(card);fresh.push(occ);
+             if(!safe)unsafe=true;
+             disposing=false;const native=safe?partial(row,res,inv):{stage:null,wrapperExit:null,nativeSha256:null,lifecycleSha256:null,cases:[],unmapped:true};
+             let card=null;
+             if(ordinary&&safe&&scope==="owned-stopped"&&exited&&inspected&&native.wrapperExit===0){
+              try{
+               phase="evidence";left();prepare(dir,"return");
+               assert.deepEqual(JSON.parse(read(res+"/isolation.json")),checks);
+               assert.deepEqual(JSON.parse(read(res+"/stage.json")),{stage:"closed"});
+               const files=[inv.native,inv.capture].map(f=>path.basename(f));
+               assert.deepEqual(fs.readdirSync(res).sort(),[...files,"closure.json","exit.json","isolation.json","stage.json"].sort());
+               const [a,c]=files.map(f=>read(res+"/"+f));const [ah,ch]=[a,c].map(sha);
+               assert.deepEqual(JSON.parse(read(res+"/closure.json")),{id:row.id,code:0,native:ah,capture:ch});
+               const observed=validate(row,JSON.parse(a),JSON.parse(c));
+               assert(native.nativeSha256===ah&&native.lifecycleSha256===ch&&!native.unmapped);assert.deepEqual(native.cases,observed);
+               card={id:row.id,file:row.file,config:row.config,project:row.project,pool:row.pool,source,
+                isolation:checks,container:sha(cid),image:img.Digest,rootless:true,noNewPrivileges:true,readOnlyRoot:true,mountsMatched:true,
+                limitsMatched:true,trackedProjectionRechecked:true,argvSha256:sha(JSON.stringify(inv.argv)),handle:tag,nativeSha256:ah,lifecycleSha256:ch,
+                startMs:slotStart,wrapperExit:0,containerExit:0,cases:observed};
+              }catch{ordinary=false;}
+             }
+             phase="slot-retention";
+             const id={binding:bind,slot:i+1,id:row.id,handle:tag,scratch,target,container:hex(cid,64)?sha(cid):null};
+             const observed={version:2,kind:"slot",...id,file:row.file,config:row.config,project:row.project,pool:row.pool,startMs:slotStart,
+                argvSha256:sha(JSON.stringify(inv.argv)),state:card?"validated":"partial",stage:native.stage,containerExit:Number.isInteger(containerExit)&&containerExit>=0&&containerExit<=255?containerExit:null,
+                wrapperExit:native.wrapperExit,unmapped:native.unmapped,nativeSha256:native.nativeSha256,lifecycleSha256:native.lifecycleSha256,
+                cases:native.cases,card:card?Object.fromEntries(Object.entries(card).filter(([k])=>k!=="cases")):null};
+             const evidence=seal(key+".json",observed);pin(out+"/"+key+".json",evidence,65535);
+             assert(safe);phase="slot-disposal";disposing=true;
+             // Renew ownership before actual removal; non-existence is probed separately.
+             if(scope==="owned-stopped"){assert(owned().State.Running===false);ok(["rm",name]);}
+             assert.equal(pod(["container","exists",name]).status,1);removed=true;
+             pin(out+"/"+key+".json",evidence,65535);reapOwned(dir,dirKey);
+             const ack={version:2,kind:"slot-cleanup",...id,observationSha256:evidence,priorContainer:scope,
+               containerAbsent:true,scratchAbsent:true,endMs:Math.ceil(performance.now()-start)};
+             const witness=seal(key+"-cleanup.json",ack,4096);const saved=readSlot(out,i+1,bind);
+             assert(saved.link.observation===evidence&&saved.link.cleanup===witness&&saved.o.state===observed.state&&saved.c.target===target);
+             pins.push({slot:i+1,observation:evidence,cleanup:witness});outstanding=false;disposing=false;assert(ordinary&&saved.o.state==="validated");left();
             }
-            phase="matrix";left();assert(ids.size===4&&cards.length===4&&tags.size===4);
-            assert.equal(decoder.validateFresh(fresh,{schema:JSON.parse(schemaBytes)}),true);
-            const result={version:1,manifest:manifestSha256,selectors:spec.assets["selectors.json"],slots:cards,records:recs};
-            const raw=Buffer.from(JSON.stringify(result)+"\n");
-            assert(raw.length<160000&&raw.length-1<=786432&&raw.length-cards.reduce((n,c)=>n+c.bytes-1,0)<=spec.framingBytes);
-            phase="final-disposal";disposing=true;try{reap(work);}finally{disposing=false;}clean=true;
-            left();put(box+"/g1-results.json",raw);
-            json(out+"/g1-transport.json",{version:1,complete:true,graded:false,manifest:manifestSha256,
-              elapsedMs:Math.ceil(performance.now()-start),slots:cards.map(({arm,slot,invocation,normalExit,removed,scratchRemoved})=>({arm,slot,invocation,normalExit,removed,scratchRemoved})),bytes:raw.length,sha256:sha(raw)});
-            finished=true;
+            phase="work-disposal";assert(ids.size===3&&tags.size===3);
+            const links=rows.map((r,i)=>{const {o,c,link}=readSlot(out,i+1,bind);assert.deepEqual(link,pins[i]);assert(o.state==="validated"&&c.containerAbsent&&c.priorContainer==="owned-stopped"&&o.id===r.id);return link;});
+            disposing=true;clearWork();disposing=false;
+            const elapsedMs=Math.ceil(performance.now()-start);assert(elapsedMs<=840000);left();
+            seal("h01-work.json",{version:2,kind:"work-cleanup",binding:bind,work:workKey,links,elapsedMs,
+              imageIndex:image,imageId:setup.imageID,pnpm:setup.pnpm,workAbsent:true},8192);finished=true;
            }finally{
-            if(!finished){
-              if(!clean&&!unsafe){disposing=true;try{if(!noent(work))reap(work);clean=noent(work);}catch{clean=false;}finally{disposing=false;}}
-              json(out+"/g1-diagnostic.json",{version:1,verified:false,phase,slotIndex:current,completed:cards.length,cleanupConfirmed:clean&&!unsafe});
-            }
+             if(!finished){
+              if(!outstanding&&!clean&&!unsafe){disposing=true;try{clearWork();}catch{clean=false;}}
+              seal("h01-diagnostic.json",{version:2,kind:"diagnostic",binding:bind,verified:false,phase,slot:current+1,workAbsent:clean,unsettled:outstanding||unsafe},4096);
+             }
            }
           }
-          G1_CONTAINER_MJS
-          test -f "$box/container.mjs" && test ! -L "$box/container.mjs" || exit 1
-          sha256sum -c - <<< "0e4fa51f52807cd93906969433ddc58d53df5e1a38e234f86f3ff9760ea9b24c  $box/container.mjs"
-      - name: Stage reviewed io.mjs
+          H01_BYTES
+          sha256sum -c - <<< "cc7de5fe8e6edd89f5ccf8bea79a058aa7c466f08abb5eaf7fa881025e188245  $box/container.mjs"
+      - name: Stage H01 io.mjs
+        timeout-minutes: 1
         run: |
           set -euo pipefail
           umask 077
+          [[ $(date -u +%s) -lt "$H01_STAGE_CUTOFF" ]]
           box="$RUNNER_TEMP/cc-stage"
-          cat > "$box/io.mjs" <<'G1_IO_MJS'
+          cat > "$box/io.mjs" <<'H01_BYTES'
           import assert from "node:assert/strict";
           import fs from "node:fs";
           import path from "node:path";
@@ -1170,42 +1381,71 @@ jobs:
           export function put(p,b,mode=0o600){fs.writeFileSync(p,b,{flag:"wx",mode});}
           export function json(p,v){put(p,JSON.stringify(v)+"\n");}
           export const checks={privateNetwork:true,onlyLoopback:true,localRoundTrip:true,elevated:false,node:"v24.24.0",pnpm:"12.15.0",resourceLimits:true,inputsVerified:true};
-          export const base="c457c373fcd3d866dc115191a8cceb83001d7b07", tree="60676fe75ef8a59922d81d8a87583aa5d4fdb30a";
-          export const parent="886e501f45019e278445c814927d68c032a7dd1b",test="src/acp/translator.commentary.test.ts",api="extensions/codex/test-api.ts";
-          export const selectorPin="44153b09aec7cde7bceae85a34aa307e820dfa4ebab480caa4efebb9e9325442",designPins="4e1b707f698f2c1f6c07aa3912108d868621fbc7a696764b436dce93c9eedc7e";
+          export const base="57a79c0cc7def92757f9c8966b2354ba0b1778fa",tree="1243c8aabdf094c1b0dae51eb2c4a36f233fb74a";
           export const image="sha256:a9ccfa0a937cdfbe4d6ffe4ed62802b88bdb2fcaf3d4ab7ac300e6d3f006c70d";
-          export function requireManifest(v){
-            keys(v,["version","base","baseTree","validationParent","common","correction","decoder","schema","maxRecordBytes","framingBytes","assets"]);
-            assert(v.version===1&&v.base===base&&v.baseTree===tree&&v.validationParent===parent);
-            for(const k of ["common","correction"]){
-              const a=v[k];keys(a,["patch","tree","projection","files"]);
-              assert(hex(a.patch,64)&&hex(a.tree,40)&&hex(a.projection,64));
-              assert(a.files&&typeof a.files==="object"&&!Array.isArray(a.files)&&Object.keys(a.files).length>0);
-              for(const [f,p] of Object.entries(a.files)){
-                assert(/^(?:[A-Za-z0-9_-]+\/)+[A-Za-z0-9_.-]+\.ts$/.test(f));
-                keys(p,["before","after"]);assert(hex(p.before,64)&&hex(p.after,64)&&p.before!==p.after);
-                if(k==="common")assert(f===test||f===api);
-                else assert(!Object.hasOwn(v.common.files,f)&&/^(src|extensions\/codex|packages)\//.test(f)&&!/(?:^|\/)(?:scripts|test|tests|__tests__|fixtures|node_modules)(?:\/|$)|(?:^|[./-])(?:test|spec|vitest|config)(?:[./-]|$)/.test(f));
-              }
-            }
-            assert(Object.hasOwn(v.common.files,test)&&v.common.tree!==v.correction.tree&&v.common.tree!==tree&&v.common.patch!==v.correction.patch);
-            assert(hex(v.schema,64)&&hex(v.decoder,64));
-            assert(Number.isSafeInteger(v.maxRecordBytes)&&v.maxRecordBytes>0&&v.maxRecordBytes<60000);
-            assert(Number.isSafeInteger(v.framingBytes)&&v.framingBytes>0&&4*v.maxRecordBytes+v.framingBytes<160000);
-            keys(v.assets,["container.mjs","stage.mjs","isolation.mjs","report-interface.mjs","io.mjs","selectors.json","stock-pins.json"]);
-            for(const digest of Object.values(v.assets))assert(hex(digest,64));
-            assert(v.assets["selectors.json"]===selectorPin&&v.assets["stock-pins.json"]===designPins);
-            return v;
-          }
-          G1_IO_MJS
-          test -f "$box/io.mjs" && test ! -L "$box/io.mjs" || exit 1
-          sha256sum -c - <<< "dfec3f930fafdd3080c1baf7b8da2e3b912f883317d94ef4789d3c2770013143  $box/io.mjs"
-      - name: Stage reviewed isolation.mjs
+          H01_BYTES
+          sha256sum -c - <<< "664f87e106c38d0579c83f4af5ba5974294781dfa22d46643a1d84de4febf2d4  $box/io.mjs"
+      - name: Stage H01 stage.mjs
+        timeout-minutes: 1
         run: |
           set -euo pipefail
           umask 077
+          [[ $(date -u +%s) -lt "$H01_STAGE_CUTOFF" ]]
           box="$RUNNER_TEMP/cc-stage"
-          cat > "$box/isolation.mjs" <<'G1_ISOLATION_MJS'
+          cat > "$box/stage.mjs" <<'H01_BYTES'
+          import assert from "node:assert/strict";
+          import fs from "node:fs";
+          import path from "node:path";
+          import {execFileSync} from "node:child_process";
+          import {createHash} from "node:crypto";
+          import {pathToFileURL} from "node:url";
+          import {pin,hex,base,tree,json} from "./io.mjs";
+          const [box,work,seal,slotDir,op]=process.argv.slice(2);
+          assert(op==="stage"||op==="return");
+          const root=process.cwd();
+          assert([root,box,work,slotDir].every(x=>fs.realpathSync(x)===x)&&path.dirname(slotDir)===work&&hex(seal,64));
+          const man=JSON.parse(pin(box+"/manifest.json",seal));
+          assert(man.base===base&&man.tree===tree);
+          const inputs=JSON.parse(pin(box+"/stock-pins.json",man.assets["stock-pins.json"]));
+          const env={PATH:"/usr/bin:/bin",LANG:"C.UTF-8",HOME:work,GIT_NO_LAZY_FETCH:"1",GIT_TERMINAL_PROMPT:"0",GIT_OPTIONAL_LOCKS:"0",GIT_CONFIG_GLOBAL:"/dev/null",GIT_CONFIG_NOSYSTEM:"1"};
+          const git=(args)=>execFileSync("/usr/bin/git",["--no-lazy-fetch","-c","core.fsmonitor=false",...args],{cwd:root,env,timeout:20000,maxBuffer:32<<20,stdio:["ignore","pipe","ignore"]});
+          assert.equal(git(["rev-parse","HEAD"]).toString().trim(),base);assert.equal(git(["rev-parse","HEAD^{tree}"]).toString().trim(),tree);
+          git(["diff","--no-ext-diff","--no-textconv","--quiet","HEAD","--"]);git(["diff","--cached","--quiet","HEAD","--"]);
+          for(const [f,h] of Object.entries(inputs))pin(root+"/"+f,h,8<<20);
+          const {isIsolatedSourcePath,copyIsolatedVitestSource,prepareIsolatedVitestDependencies}=await import(pathToFileURL(root+"/scripts/lib/vitest-isolated-source.mts"));
+          const rows=git(["ls-tree","-r","-z",tree]).toString("utf8").split("\0").filter(Boolean).map(line=>{
+           const m=/^(100644|100755|120000) blob ([0-9a-f]{40})\t([^\0]+)$/.exec(line);assert(m);return {mode:m[1],id:m[2],f:m[3]};
+          }).filter(r=>isIsolatedSourcePath(r.f)).sort((a,b)=>Buffer.compare(Buffer.from(a.f),Buffer.from(b.f)));
+          const snap=slotDir+"/src";let src;
+          if(op==="stage"){
+           fs.mkdirSync(snap,{mode:0o700});
+           src=copyIsolatedVitestSource(root,snap,rows.map(r=>r.f));assert.equal(src.copied.size,rows.length);
+          }
+          assert.equal(fs.realpathSync(snap),snap);
+          const proj=createHash("sha256");
+          for(const r of rows){
+           const f=snap+"/"+r.f;assert(fs.realpathSync(path.dirname(f))===path.dirname(f));const st=fs.lstatSync(f),link=st.isSymbolicLink();
+           assert(link||(st.isFile()&&st.nlink===1));assert.equal(link?"120000":(st.mode&0o100)?"100755":"100644",r.mode);
+           const b=link?fs.readlinkSync(f,{encoding:"buffer"}):fs.readFileSync(f);
+           assert.equal(createHash("sha1").update("blob "+b.length+"\0").update(b).digest("hex"),r.id);
+           proj.update(r.mode+" "+r.id+"\t"+r.f+"\0");
+          }
+          assert.equal(proj.digest("hex"),man.projection);
+
+          if(op==="stage"){
+          json(slotDir+"/source.json",{tree,projection:man.projection,sourceDigest:src.digest,files:src.copied.size});
+          json(slotDir+"/mounts.json",prepareIsolatedVitestDependencies(root,snap,src.copied));
+          }
+          H01_BYTES
+          sha256sum -c - <<< "45a984b397adad1d5e5d6ef512061113a021836b3e2db6a46f5573cbecde210f  $box/stage.mjs"
+      - name: Stage H01 isolation.mjs
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ $(date -u +%s) -lt "$H01_STAGE_CUTOFF" ]]
+          box="$RUNNER_TEMP/cc-stage"
+          cat > "$box/isolation.mjs" <<'H01_BYTES'
           import assert from "node:assert/strict";
           import { readFileSync, readlinkSync, writeFileSync } from "node:fs";
           import { createConnection, createServer } from "node:net";
@@ -1292,985 +1532,920 @@ jobs:
           mkdirSync("/workspace/.openclaw/tmp",{mode:0o700});
           step("input");
           import {spawnSync} from "node:child_process";
-          import {read,sha,pin,put,checks,selectorPin,keys,hex} from "./io.mjs";
-          import {slotProcess,checkNative} from "./report-interface.mjs";
-          assert(process.argv.length===6);
+          import {pin,sha,read,put,json,checks,keys} from "./io.mjs";
+          import {invocation,validate} from "./native.mjs";
+          assert.equal(process.argv.length,6);
           const plan=JSON.parse(pin("/opt/cc/slot.json",process.argv[5]));
-          keys(plan,["slot","tag","inputs","maxRecordBytes","milliseconds"]);
+          keys(plan,["row","tag","inputs","milliseconds"]);
           assert(Number.isSafeInteger(plan.milliseconds)&&plan.milliseconds>0&&plan.milliseconds<=840000);
-          assert(Number.isSafeInteger(plan.maxRecordBytes)&&plan.maxRecordBytes>0&&plan.maxRecordBytes<60000);
-          const end=performance.now()+plan.milliseconds;
-          const selectors=JSON.parse(pin("/opt/cc/selectors.json",selectorPin));
-          const inv=slotProcess(plan.slot,plan.tag);
-          function inputs(){for(const [file,digest] of Object.entries(plan.inputs))pin("/workspace/"+file,digest,8<<20);}
-          inputs();
-          step("dependencies");
-          const require = createRequire("/workspace/package.json");
-          for (const dep of ["vitest/node","tsx/esm"]) assert(require.resolve(dep).startsWith("/workspace/"));
-          step("pnpm");
-          assert.equal(execFileSync("/opt/cc/pnpm",["--version"],{env:inner,timeout:15000,encoding:"utf8"}).trim(),"12.15.0");
-          step("ready");
-          writeFileSync("/results/isolation.json", JSON.stringify({
-            privateNetwork:true,onlyLoopback:true,localRoundTrip:true,elevated:false,node:process.version,
-            pnpm:"12.15.0",resourceLimits:true,inputsVerified:true
-          })+"\n",{flag:"wx",mode:0o600});
-
-          const env={...inner,HOME:inner.HOME+"/"+plan.slot,TMPDIR:inner.TMPDIR+"/"+plan.slot,
-            OPENCLAW_VITEST_FS_MODULE_CACHE_PATH:inner.TMPDIR+"/"+plan.slot+"/fs-cache",...inv.envDelta};
-          mkdirSync(env.HOME,{mode:0o700});mkdirSync(env.TMPDIR,{mode:0o700});
-          const names=[inv.native,inv.capture,inv.sidecar];
-          const left=Math.floor(end-performance.now());assert(left>0);
+          const end=performance.now()+plan.milliseconds,inv=invocation(plan.row,plan.tag);
+          const verify=()=>{for(const [f,d] of Object.entries(plan.inputs))pin("/workspace/"+f,d,8<<20);};
+          verify();
+          const require=createRequire("/workspace/package.json");
+          for(const mod of ["vitest/node","tsx/esm"])assert(require.resolve(mod).startsWith("/workspace/"));
+          assert.equal(execFileSync("/opt/cc/pnpm",["--version"],{env:inner,timeout:10000,encoding:"utf8"}).trim(),"12.15.0");
+          json("/results/isolation.json",checks);
           step("wrapper");
-          const ret=spawnSync(process.execPath,inv.argv,{cwd:"/workspace",env,stdio:"ignore",timeout:left,killSignal:"SIGKILL"});
+          const ms=Math.floor(end-performance.now());assert(ms>0);
+          const ret=spawnSync(process.execPath,inv.argv,{cwd:"/workspace",env:inner,stdio:"ignore",timeout:ms,killSignal:"SIGKILL"});
+          json("/results/exit.json",{code:ret.status,signal:!!ret.signal,error:!!ret.error});
           assert(!ret.error&&!ret.signal&&ret.status===0&&performance.now()<end);
-          step("native-reports");inputs();
-          const docs=names.map((p,i)=>read(p,i===2?plan.maxRecordBytes:1048576));
-          checkNative(selectors,JSON.parse(docs[0]),JSON.parse(docs[1]));
-          const record=JSON.parse(docs[2]);assert(docs[2].equals(Buffer.from(JSON.stringify(record)+"\n")));
-          assert.deepEqual(readdirSync("/results").sort(),["isolation.json","stage.json",...names.map(p=>p.slice(9))].sort());
-          put("/results/closure.json",JSON.stringify({slot:plan.slot,exit:0,seals:docs.map(sha)})+"\n");
+          step("native");verify();
+          const a=read(inv.native),c=read(inv.capture);
+          validate(plan.row,JSON.parse(a),JSON.parse(c));
+          json("/results/closure.json",{id:plan.row.id,code:0,native:sha(a),capture:sha(c)});
           step("closed");
-          G1_ISOLATION_MJS
-          test -f "$box/isolation.mjs" && test ! -L "$box/isolation.mjs" || exit 1
-          sha256sum -c - <<< "fba03bf9cdba30868a1a2c5ecace12953f5d94346d57b60f6f70e99356127b7e  $box/isolation.mjs"
-      - name: Stage reviewed report-interface.mjs
+          H01_BYTES
+          sha256sum -c - <<< "4f2ac08b54a083c114a4606edb400d2cef723fef1cb4bc73256ed048d523a232  $box/isolation.mjs"
+      - name: Stage H01 native.mjs
+        timeout-minutes: 1
         run: |
           set -euo pipefail
           umask 077
+          [[ $(date -u +%s) -lt "$H01_STAGE_CUTOFF" ]]
           box="$RUNNER_TEMP/cc-stage"
-          cat > "$box/report-interface.mjs" <<'G1_REPORT_INTERFACE_MJS'
+          cat > "$box/native.mjs" <<'H01_BYTES'
           import assert from "node:assert/strict";
-          const file="src/acp/translator.commentary.test.ts";
-          const config="test/vitest/vitest.infra.config.ts";
-          const reportTool="/workspace/scripts/lib/vitest-report-capture.mts";
-          const title="measures commentary handoff from Codex through Gateway to the ACP editor";
-          const hex32=x=>typeof x==="string"&&/^[a-f0-9]{32}$/.test(x);
-          const positive=x=>Number.isSafeInteger(x)&&x>0;
 
-          export function slotProcess(slot,tag){
-            assert((slot==="first"||slot==="replay")&&hex32(tag));
-            const base="/results/"+tag,native=base+".vitest.json";
-            return {slot,native,capture:native+".capture.json",sidecar:base+".acp.json",
-              envDelta:{CC_ACP_SLOT:slot,CC_ACP_REPORT:base+".acp.json"},
-              argv:["scripts/run-vitest.mjs","run","--config",config,"--configLoader=runner",
-                    "--isolate","--maxWorkers=1","--no-file-parallelism","--retry=0",
-                    "--reporter=json","--reporter="+reportTool,"--outputFile.json="+native,file]};
+          const escapeRE=s=>s.replace(/[.*+?^$()|[\]\\]/g,"\\$&");
+          export function invocation(row,tag){
+            assert(/^[0-9a-f]{32}$/.test(tag));
+            const stem="/results/"+tag+".vitest.json",inline=row.id==="agent-tools-006";
+            const reporter=inline?"/workspace/.h01-observer/inline-lifecycle.mjs":"/workspace/scripts/lib/vitest-report-capture.mts";
+            const pattern="^(?:"+row.selected.map(t=>escapeRE([...row.suite,t].join(" > "))).join("|")+")$";
+            return {native:stem,capture:stem+".capture.json",argv:["scripts/run-vitest.mjs","run","--config",row.config,"--configLoader=runner",
+              "--isolate","--maxWorkers=1","--no-file-parallelism","--retry=0","--reporter=verbose","--reporter=json",
+              "--reporter="+reporter,"--outputFile.json="+stem,"-t",pattern,row.file]};
           }
 
-          export function checkNative(selectors,report,capture){
-            assert.equal(selectors.file,file);assert.equal(selectors.project,"infra");
-            assert.equal(selectors.config,config);assert.equal(selectors.measurement,title);
-            assert.equal(selectors.stockTitles.length,26);const names=new Set([...selectors.stockTitles,title]);
-            assert.equal(names.size,27);
-            assert.equal(capture.root,"/workspace");assert(positive(capture.pid));
-            assert.equal(capture.processTimedOut,false);assert.equal(capture.ignoreUnhandledErrors,false);
-            assert.equal(capture.coverageDirectory,null);
+          export function validate(row,report,capture){
+            const file="/workspace/"+row.file,config="/workspace/"+row.config;
+            assert.equal(capture.root,"/workspace");assert(Number.isInteger(capture.pid)&&capture.pid>0);
+            assert.equal(capture.ignoreUnhandledErrors,false);assert.equal(capture.processTimedOut,false);assert.equal(capture.coverageDirectory,null);
             assert.deepEqual(capture.ended,{reason:"passed",unhandledErrors:0,failedModules:0,suiteErrors:0});
-            for(const group of [capture.projects,capture.modules]){
+            for(const group of [capture.modules,capture.projects]){
               assert(Array.isArray(group)&&group.length===1);const p=group[0];
-              assert.equal(p.name,"infra");assert.equal(p.namePrefix,"");assert.equal(p.root,"/workspace");
-              assert.equal(p.config,"/workspace/"+config);assert.equal(p.pool,"openclaw-forks");
+              assert.equal(p.name,row.project);assert.equal(p.namePrefix,row.prefix);assert.equal(p.root,"/workspace");assert.equal(p.pool,row.pool);
+              if(row.id==="agent-tools-006"){assert.equal(p.config,null);assert.equal(capture.rootConfig,config);}
+              else assert.equal(p.config,config);
             }
-            assert.equal(capture.modules[0].file,"/workspace/"+file);
-            assert.equal(report.success,true);assert(!report.snapshot?.failure);
-            assert.equal(report.numTotalTests,27);assert.equal(report.numPassedTests,27);
-            for(const k of ["numFailedTests","numPendingTests","numTodoTests","numFailedTestSuites"]) assert.equal(report[k],0);
+            assert.equal(capture.modules[0].file,file);
+            assert(report.success===true && report.snapshot?.failure===false);
+            const count=row.selected.length+row.filtered.length;
+            for(const [k,n] of Object.entries({numTotalTests:count,numPassedTests:row.selected.length,numPendingTests:row.filtered.length,
+              numFailedTests:0,numTodoTests:0,numFailedTestSuites:0,numPendingTestSuites:0}))assert.equal(report[k],n,k);
             assert(Array.isArray(report.testResults)&&report.testResults.length===1);
-            const unit=report.testResults[0];assert.equal(unit.name,"/workspace/"+file);
-            assert.equal(unit.status,"passed");assert(!unit.message);assert.equal(unit.assertionResults.length,27);
-            for(const t of unit.assertionResults){
-              assert.equal(t.status,"passed");assert.deepEqual(t.ancestorTitles,[]);
-              assert.equal(t.fullName,t.title);assert(!t.failureMessages?.length);
-              assert(names.delete(t.title));
+            const unit=report.testResults[0];assert.equal(unit.name,file);assert.equal(unit.status,"passed");assert.equal(unit.message,"");
+            assert.equal(unit.assertionResults.length,count);
+            const selected=new Set(row.selected),filtered=new Set(row.filtered),result=[];
+            for(const a of unit.assertionResults){
+              assert.deepEqual(a.ancestorTitles,row.suite);assert.equal(a.fullName,[...row.suite,a.title].join(" "));
+              assert.deepEqual(a.failureMessages,[]);
+              if(a.status==="passed"){assert(selected.delete(a.title));assert(Number.isFinite(a.duration)&&a.duration>=0);}
+              else{assert.equal(a.status,"skipped");assert(filtered.delete(a.title));}
+              result.push({title:[...a.ancestorTitles,a.title].join(" > "),status:a.status,durationMs:a.duration??null});
             }
-            assert.equal(names.size,0);
+            assert(selected.size===0&&filtered.size===0);
+            return result;
           }
-          G1_REPORT_INTERFACE_MJS
-          test -f "$box/report-interface.mjs" && test ! -L "$box/report-interface.mjs" || exit 1
-          sha256sum -c - <<< "d6c2b4b22d12ebd4d09ed4dff3bdcc4d87ce8a44eeb42e7dbe4c23031b71e658  $box/report-interface.mjs"
-      - name: Stage reviewed selectors.json
+          H01_BYTES
+          sha256sum -c - <<< "cd60a5c3c11795007498ebce8c50e5c49275a012f7df276bfd731921aba64a9c  $box/native.mjs"
+      - name: Stage H01 inline-lifecycle.mjs
+        timeout-minutes: 1
         run: |
           set -euo pipefail
           umask 077
+          [[ $(date -u +%s) -lt "$H01_STAGE_CUTOFF" ]]
           box="$RUNNER_TEMP/cc-stage"
-          cat > "$box/selectors.json" <<'G1_SELECTORS_JSON'
-          {
-            "version": 1,
-            "file": "src/acp/translator.commentary.test.ts",
-            "config": "test/vitest/vitest.infra.config.ts",
-            "project": "infra",
-            "pool": "openclaw-forks",
-            "measurement": "measures commentary handoff from Codex through Gateway to the ACP editor",
-            "stockTitles": [
-              "preserves narration and the answer when the replacement is deferred",
-              "delivers the complete answer after two tool rounds",
-              "finishes a partially streamed answer when the final omits the pre-tool text",
-              "delivers missed tool calls and results once before ending a reconnected prompt",
-              "restores a running tool from history when its events have left the live snapshot",
-              "recovers the post-tool answer from saved history (cumulative=false)",
-              "recovers the post-tool answer from saved history (cumulative=true)",
-              "finishes a tool from committed history after its turn ended offline (complete)",
-              "finishes a tool from committed history after its turn ended offline (error)",
-              "finishes a tool from committed history after its turn ended offline (partial)",
-              "finishes a tool from committed history after its turn ended offline (omitted)",
-              "finishes a tool from committed history after its turn ended offline (nested)",
-              "finishes a tool from committed history after its turn ended offline (nested-offline)",
-              "replays tools completed offline from committed history without duplicating live tools",
-              "finishes an offline tool before reporting an empty timeout",
-              "finishes the answer after reconnecting during an unseen tool call",
-              "delivers the answer after disconnecting partway through narration",
-              "ignores an incompatible final when a live tool offset exceeds the displayed text",
-              "streams preamble-only snapshots once per item before the tool",
-              "resumes commentary from the last emitted snapshot after a divergent snapshot",
-              "advances an item's boundary within an already displayed multi-item preview",
-              "keeps an earlier answer prefix (deferred=false, held=false)",
-              "keeps an earlier answer prefix (deferred=true, held=false)",
-              "keeps an earlier answer prefix (deferred=false, held=true)",
-              "keeps a distinct preamble with identical text and ignores unprojected or foreign events",
-              "delivers replaced ACPX post-tool answers through Gateway event projection and retires live text"
-            ],
-            "ancestorTitles": [],
-            "nameFilter": null,
-            "mode": "whole positional file",
-            "passedPerSlot": 27,
-            "skippedPerSlot": 0,
-            "inventorySource": [
-              {
-                "sourceLine": 70,
-                "kind": "literal",
-                "expanded": 1
-              },
-              {
-                "sourceLine": 82,
-                "kind": "literal",
-                "expanded": 1
-              },
-              {
-                "sourceLine": 98,
-                "kind": "literal",
-                "expanded": 1
-              },
-              {
-                "sourceLine": 108,
-                "kind": "literal",
-                "expanded": 1
-              },
-              {
-                "sourceLine": 154,
-                "kind": "literal",
-                "expanded": 1
-              },
-              {
-                "sourceLine": 187,
-                "kind": "each",
-                "expanded": 2
-              },
-              {
-                "sourceLine": 219,
-                "kind": "each",
-                "expanded": 6
-              },
-              {
-                "sourceLine": 301,
-                "kind": "literal",
-                "expanded": 1
-              },
-              {
-                "sourceLine": 378,
-                "kind": "literal",
-                "expanded": 1
-              },
-              {
-                "sourceLine": 395,
-                "kind": "literal",
-                "expanded": 1
-              },
-              {
-                "sourceLine": 411,
-                "kind": "literal",
-                "expanded": 1
-              },
-              {
-                "sourceLine": 428,
-                "kind": "literal",
-                "expanded": 1
-              },
-              {
-                "sourceLine": 436,
-                "kind": "literal",
-                "expanded": 1
-              },
-              {
-                "sourceLine": 461,
-                "kind": "literal",
-                "expanded": 1
-              },
-              {
-                "sourceLine": 469,
-                "kind": "literal",
-                "expanded": 1
-              },
-              {
-                "sourceLine": 478,
-                "kind": "each",
-                "expanded": 3
-              },
-              {
-                "sourceLine": 507,
-                "kind": "literal",
-                "expanded": 1
-              },
-              {
-                "sourceLine": 517,
-                "kind": "literal",
-                "expanded": 1
-              }
-            ]
-          }
-          G1_SELECTORS_JSON
-          test -f "$box/selectors.json" && test ! -L "$box/selectors.json" || exit 1
-          sha256sum -c - <<< "44153b09aec7cde7bceae85a34aa307e820dfa4ebab480caa4efebb9e9325442  $box/selectors.json"
-      - name: Stage reviewed stage.mjs
-        run: |
-          set -euo pipefail
-          umask 077
-          box="$RUNNER_TEMP/cc-stage"
-          cat > "$box/stage.mjs" <<'G1_STAGE_MJS'
-          // Trusted host preparation only; never import code from the amended product.
+          cat > "$box/inline-lifecycle.mjs" <<'H01_BYTES'
+          // Observer for the gateway-server inline leaf. Native JSON owns assertion results.
           import assert from "node:assert/strict";
           import fs from "node:fs";
-          import path from "node:path";
-          import {execFileSync} from "node:child_process";
-          import {createHash} from "node:crypto";
-          import {pathToFileURL} from "node:url";
-          import {read,pin,sha,keys,json,put,base,tree,test,api,requireManifest} from "./io.mjs";
-          const [op,box,work,seal,arm,slotDir]=process.argv.slice(2);
-          async function main(){
-           const root=process.cwd();assert(fs.realpathSync(root)===root&&fs.realpathSync(work)===work&&fs.realpathSync(box)===box);
-           const spec=requireManifest(JSON.parse(pin(path.join(box,"manifest.json"),seal)));
-           const art=path.join(work,"objects"),idx=path.join(work,"index");
-           const env={PATH:"/usr/bin:/bin",HOME:work,GIT_TERMINAL_PROMPT:"0",GIT_NO_LAZY_FETCH:"1",GIT_OPTIONAL_LOCKS:"0",GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:"/dev/null"};
-           function git(args,extra={},input){
-             return execFileSync("/usr/bin/git",["--no-lazy-fetch","-c","core.fsmonitor=false","-c","core.hooksPath=/dev/null",...args],
-               {cwd:root,env:{...env,...extra},input,timeout:20000,killSignal:"SIGKILL",maxBuffer:32<<20,stdio:["pipe","pipe","ignore"]});
-           }
-           assert.equal(git(["rev-parse","HEAD"]).toString().trim(),base);assert.equal(git(["rev-parse","HEAD^{tree}"]).toString().trim(),tree);
-           git(["diff","--cached","--no-ext-diff","--no-textconv","--quiet",base,"--"]);git(["diff","--no-ext-diff","--no-textconv","--quiet","--"]);
-           const alt=fs.realpathSync(git(["rev-parse","--path-format=absolute","--git-path","objects"]).toString().trim());assert(!/[:\r\n]/.test(alt));
-           const scratch={GIT_INDEX_FILE:idx,GIT_OBJECT_DIRECTORY:art,GIT_ALTERNATE_OBJECT_DIRECTORIES:alt};
-           const sd=k=>git(["cat-file","blob",k],scratch);
-           const md=JSON.parse(pin(path.join(box,"stock-pins.json"),spec.assets["stock-pins.json"])).candidateIndependentDesignInputs;
-           const helper="scripts/lib/vitest-isolated-source.mts";pin(path.join(root,helper),md[helper]);
-           const {copyIsolatedVitestSource,prepareIsolatedVitestDependencies,isIsolatedSourcePath}=await import(pathToFileURL(path.join(root,helper)));
-           function entries(t){
-             return git(["ls-tree","-r","-z",t],scratch).toString("utf8").split("\0").filter(Boolean).map(row=>{
-              const m=/^(100644|100755|120000) blob ([0-9a-f]{40})\t([^\0]+)$/.exec(row);assert(m);return {mode:m[1],id:m[2],file:m[3]};
-             }).filter(e=>isIsolatedSourcePath(e.file)).sort((a,b)=>Buffer.compare(Buffer.from(a.file),Buffer.from(b.file)));
-           }
-           const feed=(d,e)=>d.update(e.mode+" "+e.id+"\t"+e.file+"\0","utf8");
-           function viewDigest(t){const d=createHash("sha256");for(const e of entries(t))feed(d,e);return d.digest("hex");}
-           if(op==="freeze"){
-            assert(arm===undefined&&slotDir===undefined);fs.mkdirSync(art,{mode:0o700});
-            git(["read-tree",base],scratch);
-            let prev=tree;
-            for(const [k,a] of [["common",spec.common],["correction",spec.correction]]){
-             const patch=pin(path.join(box,k+".patch"),a.patch,8<<20);
-             git(["apply","--cached","--unidiff-zero","--whitespace=error","-"],scratch,patch);
-             assert.equal(git(["write-tree"],scratch).toString().trim(),a.tree);
-             const changed=git(["diff","--name-only","--no-ext-diff","--no-textconv","--no-renames","-z",prev,a.tree],scratch).toString().split("\0").filter(Boolean).sort();
-             assert.deepEqual(changed,Object.keys(a.files).sort());
-             for(const f of changed){
-              for(const t of [prev,a.tree])assert(git(["ls-tree",t,"--",f],scratch).toString().startsWith("100644 blob "));
-              const prior=sd(prev+":"+f),after=sd(a.tree+":"+f);
-              assert(sha(prior)===a.files[f].before&&sha(after)===a.files[f].after);
-              if(f===test)assert(after.length>prior.length&&after.subarray(0,prior.length).equals(prior));
-              if(f===api){
-                const old=prior.toString("utf8").split("\n"),next=after.toString("utf8").split("\n");let i=0;
-                for(const line of next)if(i<old.length&&line===old[i])i++;assert(i===old.length&&next.length>old.length);
-              }
-             }
-             assert.equal(viewDigest(a.tree),a.projection);prev=a.tree;
+          const identity=p=>({name:p.name,namePrefix:p.namePrefix,root:p.config.root,config:p.viteConfig.configFile||null,pool:p.config.pool});
+          export default class InlineLifecycle {
+            save(){fs.writeFileSync(this.out,JSON.stringify(this.c),{mode:0o600});}
+            onInit(ctx){
+              const native=ctx.config.outputFile?.json;assert(/^\/results\/[0-9a-f]{32}\.vitest\.json$/.test(native));this.out=native+".capture.json";
+              assert(!ctx.config.watch&&!ctx.config.coverage.enabled&&ctx.config.root==="/workspace");
+              this.c={pid:process.pid,root:ctx.config.root,rootConfig:ctx.vite.config.configFile,ignoreUnhandledErrors:ctx.config.dangerouslyIgnoreUnhandledErrors,
+                coverageDirectory:null,processTimedOut:false,projects:[],modules:[]};
+              this.save();
             }
-            return;
-           }
-           assert(op==="stage"&&["stock","corrected"].includes(arm)&&path.dirname(slotDir)===work&&fs.realpathSync(slotDir)===slotDir);
-           const a=arm==="stock"?spec.common:spec.correction,target=a.tree;
-           const snap=path.join(slotDir,"src");fs.mkdirSync(snap,{mode:0o700});
-           const stockRows=entries(tree),rows=entries(target),tracked=stockRows.map(e=>e.file);
-           assert.deepEqual(tracked,rows.map(e=>e.file));
-           const source=copyIsolatedVitestSource(root,snap,tracked);assert.equal(source.copied.size,tracked.length);
-           const overlay=arm==="stock"?spec.common.files:{...spec.common.files,...spec.correction.files};
-           for(const [file,v] of Object.entries(overlay)){
-             const dst=path.join(snap,file);assert.equal(fs.realpathSync(dst),dst);
-             assert.equal(sha(read(dst,8<<20)),v.before);
-             const buf=sd(target+":"+file);assert.equal(sha(buf),v.after);const tmp=dst+".g1-private-next";
-             put(tmp,buf,0o600);fs.renameSync(tmp,dst);
-           }
-           // Verify actual data/modes of *all* admitted files, not merely the overlay or Git metadata.
-           const d=createHash("sha256");
-           for(const e of rows){
-             const f=path.join(snap,e.file),st=fs.lstatSync(f);
-             const mode=st.isSymbolicLink()?"120000":(st.mode&0o100)?"100755":"100644";
-             assert(mode===e.mode&&(st.isSymbolicLink()||st.isFile()&&st.nlink===1));
-             const buf=st.isSymbolicLink()?fs.readlinkSync(f,{encoding:"buffer"}):fs.readFileSync(f);
-             assert.equal(createHash("sha1").update("blob "+buf.length+"\0").update(buf).digest("hex"),e.id);feed(d,e);
-           }
-           assert.equal(d.digest("hex"),a.projection);
-           const deps=prepareIsolatedVitestDependencies(root,snap,source.copied);
-           json(path.join(slotDir,"mounts.json"),deps);
-           const want={...md};for(const [f,v] of Object.entries(overlay))want[f]=v.after;
-           json(path.join(slotDir,"input-pins.json"),want);
+            onTestRunStart(specs){assert.equal(specs.length,1);this.start=this.check(specs[0]);}
+            check(s){
+              assert.equal(s.project.isBrowserEnabled(),false);assert.equal(s.project.config.isolate,true);const p=identity(s.project);
+              assert.deepEqual(p,{name:"gateway-server (gateway-server-parallel)",namePrefix:"gateway-server",root:"/workspace",config:null,pool:"forks"});
+              assert.equal(s.pool,p.pool);assert.equal(s.moduleId,"/workspace/src/gateway/server.subagent-settle-turnover.product.test.ts");
+              return {...p,file:s.moduleId};
+            }
+            onTestRunEnd(mods,errors,reason){
+              assert.equal(mods.length,1);const mod=this.check(mods[0].toTestSpecification());assert.deepEqual(mod,this.start);
+              this.c.projects=[identity(mods[0].project)];this.c.modules=[mod];
+              this.c.ended={reason,unhandledErrors:errors.length,failedModules:mods.filter(m=>!m.ok()).length,
+                suiteErrors:mods.flatMap(m=>[m,...m.children.allSuites()]).reduce((n,s)=>n+s.errors().length,0)};
+              this.save();
+            }
+            onProcessTimeout(){this.c.processTimedOut=true;this.save();}
           }
-          try{await main();}catch{process.exitCode=1;}
-          G1_STAGE_MJS
-          test -f "$box/stage.mjs" && test ! -L "$box/stage.mjs" || exit 1
-          sha256sum -c - <<< "175c29cf7f47a02c108bd76606f6faa87a785248519a50178628b63fa881531b  $box/stage.mjs"
-      - name: Stage reviewed stock-pins.json
+          H01_BYTES
+          sha256sum -c - <<< "bdff938d42fa647a75976423fbda64ac7b532122995ce4b8458d4e40cfa9cd7b  $box/inline-lifecycle.mjs"
+      - name: Stage H01 verify.py
+        timeout-minutes: 1
         run: |
           set -euo pipefail
           umask 077
+          [[ $(date -u +%s) -lt "$H01_STAGE_CUTOFF" ]]
           box="$RUNNER_TEMP/cc-stage"
-          cat > "$box/stock-pins.json" <<'G1_STOCK_PINS_JSON'
-          {
-            "stockCommit": "c457c373fcd3d866dc115191a8cceb83001d7b07",
-            "stockTree": "60676fe75ef8a59922d81d8a87583aa5d4fdb30a",
-            "validationCommit": "886e501f45019e278445c814927d68c032a7dd1b",
-            "validationTree": "8c810f2e191c4b241dd1f4beddd4ec94d87839f9",
-            "baselineHostReceipt": "7e6b5a84936a057a70a744c04410048f49b8035fb72a538ca9986929521f2c35",
-            "baselineRunner": {
-              "container.mjs": "995586970df541fc0c7300b9b9ae23b250b7f5f8cd117a660319e81239a33bfa",
-              "isolation.mjs": "57a0a47c3305f5fe2cbf729d874a125b46f4630c9f4057c408dcbe7ac079ad1a",
-              "report-interface.mjs": "227816779a62237ea4e6261179696ccb7188d49caac5b4c024cc64c78416d6fe",
-              "selectors.json": "831dd5823478428c02c2d3a1d9a68003213adf854951ce3cf21c11c7512328be"
-            },
-            "candidateIndependentDesignInputs": {
-              "package.json": "11fd52118cb1525fcad37a45722351c8582230644788dd700a92f368dae33575",
-              "packages/acp-core/package.json": "f21cbf16bb74c4a17cee922e3eb078a6e36b3984c65f9cefe3d08c6561830ba8",
-              "patches/vitest@5.0.5.patch": "1aca6d2c713739c6cbd32d4af2aed8655bb01cd558d5a1cc86cf8187eaa59609",
-              "pnpm-lock.yaml": "6aaebe281822b0bf6d65a24f15b842b00bc3eedab1321a4aa66b69dd7a8c5085",
-              "scripts/lib/vitest-isolated-source.mts": "b40316c957b75681a60438fdc5aabb8284cfa450278a3511de47cf159de26b9d",
-              "scripts/lib/vitest-report-capture.mts": "a7a9ff1490c1fabb597dfc43137b8c34e6fa553f29a09bb231aef30975e27cc7",
-              "scripts/lib/vitest-runtime-selection.mts": "b667a4497c24948cf330ae09cc7ab8d0cb6ba01b016f3f51775e902029255485",
-              "scripts/lib/vitest-worker-artifacts.mts": "20a5bc5399d1ffb70a0e6db4b0bdfc5072173cd9176b1fec99df0848da3eed64",
-              "scripts/lib/vitest-worker-run.mts": "a40bdf47b8e94a474a0c8dc596c42a2486d7f4c8e66b610a2faf7bd2649a9240",
-              "scripts/prepare-protocol-validators.mjs": "7a2c9e131245e2faf0be55b8009420adeed2f254d818a2aa4900e8eefcf0be5a",
-              "scripts/run-vitest.mjs": "eef40733f543ae496635a01ed8dc145bc3b2656025c328aa1e99a3832a4c3c01",
-              "scripts/run-vitest.mts": "4372ba68d103fdc6d1573dcd7fa0d278cfd94015d08b0f46a7c363451c948328",
-              "src/acp/event-ledger.test-support.ts": "8d90b268385ff6cfecceac0a16ffd5a7bd21de9ed7aeca3b699e7e94c2f27594",
-              "src/acp/event-ledger.ts": "d9888cc0cd9e71026070d1b3f9ad4b089b3b4a4fcbdb58074d52b3a179c57185",
-              "src/acp/translator.commentary.test.ts": "5d6360a958a1547ca5b8113628f827492e158df454ca3510370f5fbe1603c908",
-              "src/acp/translator.prompt-stream.ts": "b9137e725b6ebae8bcfe83d11355afda711e20ef657ce5333d4d9315c07ccf90",
-              "src/acp/translator.scenario.test-support.ts": "115193043d2a7a03092f0aa29c6278e6150d0061c792f33ba798b29ebe02d8ff",
-              "src/acp/translator.test-helpers.ts": "2ae011709b04e73d98e7f4622cfd03fea2e73c1d7f2c6793452fd371252d1a2b",
-              "test/setup-openclaw-runtime.ts": "27b248ffebac93dc457b5c76d378650bdc8a3346a81ed45f497ee8a580c92526",
-              "test/setup.ts": "08f74fb4520b56ec3c626ca06243173f7231422252471ae14b4d261c82e45cd8",
-              "test/vitest/redacting-reporter.ts": "978b0e8610bec31c2c2623057bb826f1108ebaa70c7f36a5cfce13e250aa313d",
-              "test/vitest/vitest.acp.config.ts": "6d310dddecfd3b68cfd71ad4472839a00acc0d3f03993c9c0685e839b37530fc",
-              "test/vitest/vitest.database-worker-core-paths.mjs": "4b405d3f0e196fd6b2dfb1b54e341eccac1b4e726c5b873afd2693079536546c",
-              "test/vitest/vitest.forks-pool.ts": "22ed3a3ce769d71b066a1aafe6bd26e15aefbaf70a77c8fa5f862f09d6501e76",
-              "test/vitest/vitest.infra.config.ts": "436599e33025f864bc03f4982604a5de7771f83def7b0250ce54c8a8155d24c2",
-              "test/vitest/vitest.node-base.ts": "873155c45c2d7fd4e7035725abeaa73cf70a78cba130dc991d78923cfd91a812",
-              "test/vitest/vitest.node-policy.global-setup.ts": "bdefc9ea983d3e0042e74e0e63e623d2d771c6bdc7eed4cfeb70dbf3fdc6e044",
-              "test/vitest/vitest.reporters.ts": "b652ebe453a33167875f6abf6bf0f5b861aed712315641070811060697506575",
-              "test/vitest/vitest.resolve.ts": "cc46faae03dc447a8e50f08497d40b055efd1d660e310ccca61029a9117b5f46",
-              "test/vitest/vitest.scoped-config.ts": "0bb09192a6ae6dd52dd282e38578f5cb8bc5cb4d76b214e74a196ffc370103a2",
-              "test/vitest/vitest.shared.config.ts": "af6319d093970b3d862210a5c0b427e238d282c6258cd4a28d122091b4d1265e",
-              "test/vitest/vitest.test-shards.mjs": "a30b5bd1f12d17070f28d83e794617eb9a0f15327857d38625159a5db25c5c39"
-            },
-            "integratedValidationWorkflowSha256": "200d473ce8e3a5c730d717981bf289fc0c600f8d9a1b023fc499771720b6a10f",
-            "scope": "key preexisting design inputs only; not a final runtime closure or correction path list"
-          }
-          G1_STOCK_PINS_JSON
-          test -f "$box/stock-pins.json" && test ! -L "$box/stock-pins.json" || exit 1
-          sha256sum -c - <<< "4e1b707f698f2c1f6c07aa3912108d868621fbc7a696764b436dce93c9eedc7e  $box/stock-pins.json"
-      - name: Stage reviewed decoder.mjs
-        run: |
-          set -euo pipefail
-          umask 077
-          box="$RUNNER_TEMP/cc-stage"
-          cat > "$box/decoder.mjs" <<'G1_DECODER_MJS'
-          // Trusted host only. No imports from the fixture; no I/O, mutation, or product grading.
-          import {createHash} from "node:crypto";
-
-          const schemaHash="c113b69892ca0e3354949df19289b07b847f03dd57473010230d2e16dc2691b3";
-          const order=Object.freeze(["bare","early","late","late-split"]);
-          const empty="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-          const bytes=v=>Buffer.byteLength(JSON.stringify(v),"utf8");
-          const digest=v=>typeof v==="string"&&v.length===64&&/^[0-9a-f]{64}$/.test(v);
-          const sameKeys=(v,ks,ordered=false)=>{
-            if(v===null||typeof v!=="object"||Array.isArray(v))return false;
-            const keys=Object.keys(v);
-            return keys.length===ks.length && ks.every((k,i)=>Object.hasOwn(v,k)&&(!ordered||keys[i]===k));
-          };
-          const ok=v=>{if(!v)throw new Error("G1_INPUT_INVALID");};
-
-          function schemaBound(s){
-            ok(createHash("sha256").update(JSON.stringify(s),"utf8").digest("hex")===schemaHash);
-          }
-          // Only the vocabulary present in the hash-bound 2020-12 schema. No resolution of remote schemas.
-          function conforms(s,v){
-            if(Object.hasOwn(s,"const"))return s.const===v;
-            if(s.enum)return s.enum.includes(v);
-            if(s.anyOf)return s.anyOf.some(q=>conforms(q,v));
-            if(s.oneOf){let matches=0;for(const q of s.oneOf)if(conforms(q,v))matches++;return matches===1;}
-            switch(s.type){
-              case "null":return v===null;
-              case "boolean":return typeof v==="boolean";
-              case "string":return s.pattern==="^[0-9a-f]{64}$"&&digest(v);
-              case "integer":return Number.isSafeInteger(v)&&v>=s.minimum&&v<=s.maximum;
-              case "array":
-                if(!Array.isArray(v)||v.length<s.minItems||v.length>s.maxItems||Object.keys(v).length!==v.length)return false;
-                if(s.prefixItems)return s.items===false&&s.prefixItems.length===v.length&&s.prefixItems.every((q,i)=>conforms(q,v[i]));
-                return v.every(x=>conforms(s.items,x));
-              case "object":
-                return s.additionalProperties===false&&sameKeys(v,s.required,true)&&s.required.every(k=>conforms(s.properties[k],v[k]));
-              default:return false;
-            }
-          }
-          function caseIDs(c){
-            ok(bytes(c)<=8400);
-            // This is the AFTER-normal-exit path only. A fault or failed cleanup is not a measured result.
-            ok(c.ready===true&&c.closed===true&&c.fault===null&&!c.recovery&&!c.overflow&&!c.observerError);
-            ok(c.stop!==null&&c.editor.every(Array.isArray)&&c.seen===c.rows.length&&c.rows.length>0);
-            for(const k of ["answerIdentity","phase","tool","liveFinal","settled","wireOrder"])ok(c.prereq[k]===true);
-            ok(c.prereq.preview===(c.sample==="late"||c.sample==="late-split"?true:null));
-            const owners=[c.run,c.session,c.key,c.conn];ok(owners.every(digest)&&new Set(owners).size===owners.length);
-            const ids=new Set(owners),interned=new Set(),used=new Set();
-            for(const [n,h] of c.symbols){
-              const pair=JSON.stringify([n,h]);ok(!interned.has(pair));interned.add(pair);
-              if(n===0)ok(h===empty);
-            }
-            for(const [n,h] of c.editor)if(n===0)ok(h===empty);
-            function ref(i,identity){
-              if(i===null)return;
-              ok(Number.isSafeInteger(i)&&i>=0&&i<c.symbols.length);
-              const [n,h]=c.symbols[i];ok(identity===(n===null));
-              // Producer interns id, primary text, then auxiliary text, on first mention in this case.
-              if(!used.has(i)){ok(i===used.size);used.add(i);}
-              if(identity)ids.add(h);
-            }
-            const roots=new Map(),occurrences=new Set();
-            let lastWire=0;
-            for(let i=0;i<c.rows.length;i++){
-              const [tick,layer,kind,scoped,seq,identity,primary,aux,offset,flag,frame]=c.rows[i];
-              ok(tick===i+1&&scoped===true);
-              if(layer==="wire"){ok(Number.isSafeInteger(frame)&&frame>lastWire);lastWire=frame;}else ok(frame===null);
-              if(layer!=="wire"&&layer!=="bus")ok(seq===null);
-              if(layer==="source"){ok(aux===null&&offset===null);}
-              if(layer==="prompt"){ok(identity===null&&primary===null&&aux===null&&offset===null);ok(kind==="resolve"?typeof flag==="boolean":flag===null);}
-              if(layer==="editor"){
-                ok(aux===null&&offset===null&&flag===null);if(kind==="message"||kind==="thought")ok(identity===null);else ok(primary===null);
-              }
-              if(layer==="bus"||layer==="wire"){
-                if(kind!=="tool-start"&&kind!=="tool-result")ok(offset===null);
-                if(kind==="occurrence"||kind==="lifecycle-end")ok(primary===null&&aux===null&&flag===null);
-                if(kind==="lifecycle-end"||kind==="chat-final"||kind==="chat-delta")ok(identity===null);
-              }
-              ref(identity,true);ref(primary,false);ref(aux,false);
-              if(layer==="source"&&["answer-open","turn-complete","progress-open","tool-open"].includes(kind)){
-                ok(identity!==null&&!roots.has(kind));roots.set(kind,c.symbols[identity][1]);
-              }
-              if((layer==="bus"&&kind==="occurrence")||(layer==="source"&&kind==="projector-item")){
-                ok(identity!==null);occurrences.add(c.symbols[identity][1]);
-              }
-            }
-            ok(used.size===c.symbols.length&&lastWire>0);
-            const expectedRoots=c.sample==="bare"?["answer-open","turn-complete"]:["progress-open","tool-open","answer-open","turn-complete"];
-            ok(expectedRoots.length===roots.size&&expectedRoots.every(k=>roots.has(k)));
-            const named=[...owners,...roots.values()];const separate=new Set(named);
-            ok(separate.size===named.length&&occurrences.size>0);
-            for(const id of occurrences)ok(!separate.has(id));
-            return ids;
-          }
-          function parseSlot(record,slot,schema){
-            ok(slot==="first"||slot==="replay");
-            ok(bytes(record)+1<34000&&conforms(schema,record)&&record.slot===slot);
-            const names=slot==="first"?order:[...order].reverse();
-            const all=new Set();
-            for(let i=0;i<names.length;i++){
-              const c=record.cases[i];ok(c.sample===names[i]);
-              for(const id of caseIDs(c)){ok(!all.has(id));all.add(id);}
-            }
-            return all;
-          }
-          export function validateSlot(record,{slot,schema}){
-            schemaBound(schema);parseSlot(record,slot,schema);return true;
-          }
-          export function validateFresh(fresh,{schema}){
-            schemaBound(schema);ok(Array.isArray(fresh)&&fresh.length===4);
-            const all=new Set();
-            for(let i=0;i<4;i++){
-              const x=fresh[i],slot=i%2===0?"first":"replay";
-              ok(sameKeys(x,["arm","slot","record"])&&x.arm===(i<2?"stock":"corrected")&&x.slot===slot);
-              for(const id of parseSlot(x.record,slot,schema)){ok(!all.has(id));all.add(id);}
-            }
-            return true;
-          }
-          G1_DECODER_MJS
-          test -f "$box/decoder.mjs" && test ! -L "$box/decoder.mjs" || exit 1
-          sha256sum -c - <<< "0edf0ee3ee27f93633885ef0f80e0f7d0146cbbcbd2f845faeb4ad00ab8e0a1f  $box/decoder.mjs"
-      - name: Stage reviewed schema.json
-        run: |
-          set -euo pipefail
-          umask 077
-          box="$RUNNER_TEMP/cc-stage"
-          cat > "$box/schema.json" <<'G1_SCHEMA_JSON'
-          {"type":"object","properties":{"version":{"const":1},"slot":{"enum":["first","replay"]},"cases":{"type":"array","items":{"type":"object","properties":{"sample":{"enum":["bare","early","late","late-split"]},"run":{"anyOf":[{"type":"string","pattern":"^[0-9a-f]{64}$"},{"type":"null"}]},"session":{"anyOf":[{"type":"string","pattern":"^[0-9a-f]{64}$"},{"type":"null"}]},"key":{"anyOf":[{"type":"string","pattern":"^[0-9a-f]{64}$"},{"type":"null"}]},"conn":{"anyOf":[{"type":"string","pattern":"^[0-9a-f]{64}$"},{"type":"null"}]},"fault":{"enum":[null,"setup","admission","projector","terminal","settlement","deadline"]},"overflow":{"type":"boolean"},"observerError":{"type":"boolean"},"recovery":{"type":"boolean"},"closed":{"type":"boolean"},"stop":{"enum":[null,"end_turn","other","rejected"]},"prereq":{"type":"object","properties":{"answerIdentity":{"type":"boolean"},"phase":{"type":"boolean"},"preview":{"anyOf":[{"type":"boolean"},{"type":"null"}]},"tool":{"type":"boolean"},"liveFinal":{"type":"boolean"},"settled":{"type":"boolean"},"wireOrder":{"type":"boolean"}},"required":["answerIdentity","phase","preview","tool","liveFinal","settled","wireOrder"],"additionalProperties":false},"ready":{"type":"boolean"},"seen":{"type":"integer","minimum":0,"maximum":1000000},"editor":{"type":"array","prefixItems":[{"anyOf":[{"type":"array","prefixItems":[{"type":"integer","minimum":0,"maximum":1000000},{"type":"string","pattern":"^[0-9a-f]{64}$"}],"items":false,"minItems":2,"maxItems":2},{"type":"null"}]},{"anyOf":[{"type":"array","prefixItems":[{"type":"integer","minimum":0,"maximum":1000000},{"type":"string","pattern":"^[0-9a-f]{64}$"}],"items":false,"minItems":2,"maxItems":2},{"type":"null"}]},{"anyOf":[{"type":"array","prefixItems":[{"type":"integer","minimum":0,"maximum":1000000},{"type":"string","pattern":"^[0-9a-f]{64}$"}],"items":false,"minItems":2,"maxItems":2},{"type":"null"}]}],"items":false,"minItems":3,"maxItems":3},"symbols":{"type":"array","items":{"type":"array","prefixItems":[{"anyOf":[{"type":"integer","minimum":0,"maximum":1000000},{"type":"null"}]},{"type":"string","pattern":"^[0-9a-f]{64}$"}],"items":false,"minItems":2,"maxItems":2},"minItems":0,"maxItems":480},"rows":{"type":"array","items":{"oneOf":[{"type":"array","prefixItems":[{"type":"integer","minimum":0,"maximum":1000000},{"enum":["source"]},{"enum":["progress-open","progress-delta","progress-close","answer-open","answer-delta","answer-close","tool-open","tool-close","tool-execute","tool-return","turn-complete","projector-answer","projector-item"]},{"type":"boolean"},{"anyOf":[{"type":"integer","minimum":0,"maximum":1000000},{"type":"null"}]},{"anyOf":[{"type":"integer","minimum":0,"maximum":479},{"type":"null"}]},{"anyOf":[{"type":"integer","minimum":0,"maximum":479},{"type":"null"}]},{"anyOf":[{"type":"integer","minimum":0,"maximum":479},{"type":"null"}]},{"anyOf":[{"type":"integer","minimum":0,"maximum":1000000},{"type":"null"}]},{"anyOf":[{"type":"boolean"},{"type":"null"}]},{"anyOf":[{"type":"integer","minimum":0,"maximum":1000000},{"type":"null"}]}],"items":false,"minItems":11,"maxItems":11},{"type":"array","prefixItems":[{"type":"integer","minimum":0,"maximum":1000000},{"enum":["bus"]},{"enum":["assistant","occurrence","preamble-update","preamble-end","preamble-other","tool-start","tool-result","lifecycle-end"]},{"type":"boolean"},{"anyOf":[{"type":"integer","minimum":0,"maximum":1000000},{"type":"null"}]},{"anyOf":[{"type":"integer","minimum":0,"maximum":479},{"type":"null"}]},{"anyOf":[{"type":"integer","minimum":0,"maximum":479},{"type":"null"}]},{"anyOf":[{"type":"integer","minimum":0,"maximum":479},{"type":"null"}]},{"anyOf":[{"type":"integer","minimum":0,"maximum":1000000},{"type":"null"}]},{"anyOf":[{"type":"boolean"},{"type":"null"}]},{"anyOf":[{"type":"integer","minimum":0,"maximum":1000000},{"type":"null"}]}],"items":false,"minItems":11,"maxItems":11},{"type":"array","prefixItems":[{"type":"integer","minimum":0,"maximum":1000000},{"enum":["wire"]},{"enum":["assistant","chat-delta","chat-final","preamble-update","preamble-end","preamble-other","tool-start","tool-result","lifecycle-end"]},{"type":"boolean"},{"anyOf":[{"type":"integer","minimum":0,"maximum":1000000},{"type":"null"}]},{"anyOf":[{"type":"integer","minimum":0,"maximum":479},{"type":"null"}]},{"anyOf":[{"type":"integer","minimum":0,"maximum":479},{"type":"null"}]},{"anyOf":[{"type":"integer","minimum":0,"maximum":479},{"type":"null"}]},{"anyOf":[{"type":"integer","minimum":0,"maximum":1000000},{"type":"null"}]},{"anyOf":[{"type":"boolean"},{"type":"null"}]},{"anyOf":[{"type":"integer","minimum":0,"maximum":1000000},{"type":"null"}]}],"items":false,"minItems":11,"maxItems":11},{"type":"array","prefixItems":[{"type":"integer","minimum":0,"maximum":1000000},{"enum":["editor"]},{"enum":["message","thought","tool-running","tool-completed","tool-failed","tool-other"]},{"type":"boolean"},{"anyOf":[{"type":"integer","minimum":0,"maximum":1000000},{"type":"null"}]},{"anyOf":[{"type":"integer","minimum":0,"maximum":479},{"type":"null"}]},{"anyOf":[{"type":"integer","minimum":0,"maximum":479},{"type":"null"}]},{"anyOf":[{"type":"integer","minimum":0,"maximum":479},{"type":"null"}]},{"anyOf":[{"type":"integer","minimum":0,"maximum":1000000},{"type":"null"}]},{"anyOf":[{"type":"boolean"},{"type":"null"}]},{"anyOf":[{"type":"integer","minimum":0,"maximum":1000000},{"type":"null"}]}],"items":false,"minItems":11,"maxItems":11},{"type":"array","prefixItems":[{"type":"integer","minimum":0,"maximum":1000000},{"enum":["prompt"]},{"enum":["resolve","reject"]},{"type":"boolean"},{"anyOf":[{"type":"integer","minimum":0,"maximum":1000000},{"type":"null"}]},{"anyOf":[{"type":"integer","minimum":0,"maximum":479},{"type":"null"}]},{"anyOf":[{"type":"integer","minimum":0,"maximum":479},{"type":"null"}]},{"anyOf":[{"type":"integer","minimum":0,"maximum":479},{"type":"null"}]},{"anyOf":[{"type":"integer","minimum":0,"maximum":1000000},{"type":"null"}]},{"anyOf":[{"type":"boolean"},{"type":"null"}]},{"anyOf":[{"type":"integer","minimum":0,"maximum":1000000},{"type":"null"}]}],"items":false,"minItems":11,"maxItems":11}]},"minItems":0,"maxItems":96}},"required":["sample","run","session","key","conn","fault","overflow","observerError","recovery","closed","stop","prereq","ready","seen","editor","symbols","rows"],"additionalProperties":false},"minItems":4,"maxItems":4}},"required":["version","slot","cases"],"additionalProperties":false,"$schema":"https://json-schema.org/draft/2020-12/schema"}
-          G1_SCHEMA_JSON
-          test -f "$box/schema.json" && test ! -L "$box/schema.json" || exit 1
-          sha256sum -c - <<< "6e52b604fc6fa4437086da1df379b1a6ed1dd91a23b5b453bc4fbc7f881f4dd0  $box/schema.json"
-      - name: Stage reviewed manifest.json
-        run: |
-          set -euo pipefail
-          umask 077
-          box="$RUNNER_TEMP/cc-stage"
-          cat > "$box/manifest.json" <<'G1_MANIFEST_JSON'
-          {"version":1,"base":"c457c373fcd3d866dc115191a8cceb83001d7b07","baseTree":"60676fe75ef8a59922d81d8a87583aa5d4fdb30a","validationParent":"886e501f45019e278445c814927d68c032a7dd1b","common":{"patch":"c50a0876044c1819cb11a1d86090b40e0084994d6a0ce8a1e2a9db66453c7073","tree":"9edf4496bdbffae50273347b0172b164006e5956","projection":"b53924bff3425cd8044de9aba5a3dd20fbca15f5a4b1c16ef5436d6cce772908","files":{"extensions/codex/test-api.ts":{"before":"f9ce94aa425b16219bdd4288222affabc1bd9e1148f149192b8de6170a2cd8da","after":"e4eb45ef1d84d3404ff89dbc1b24d704b88e5396d0b34e64620331dcbe26e8d3"},"src/acp/translator.commentary.test.ts":{"before":"5d6360a958a1547ca5b8113628f827492e158df454ca3510370f5fbe1603c908","after":"9ca7fa7b2f9e95cc5dd27b27af7b627961d85f39b688db48b6b232f62094f425"}}},"correction":{"patch":"1d4ce18fa64bc32c95fc43e6c97aa68fdc7a017aa749b86746beace9602a604b","tree":"7ac76f0f9e4b307ed4388c47b21d98672f5e8584","projection":"0043aa1a63953cc9f35c3cc290fadcda57f4912bac5f29b478b012c902f6873c","files":{"extensions/codex/src/app-server/event-projector-assistant.ts":{"before":"b6f39faa1e259793a75504fb6d313de0162970fb4d299ae7d1d709feebe5a1ad","after":"51355d491cd1910096a12e5860b4646c473c5051c0db3305bf46e12f13a07713"},"extensions/codex/src/app-server/event-projector-events.ts":{"before":"d10fd9836b913fd37e00d7df846fc2efd5518945e85784926941bb1197e35bd0","after":"8a7c13f5dad1aba4026a0beb0e6edee26790fef65b899f3c4555a90ea3cbd8ae"},"extensions/codex/src/app-server/event-projector-result.ts":{"before":"3584bdb0e94d4809aa85055d48bd84a44c3644f7aaf96285ba1d189356ee4cae","after":"541fe3b4660db497e2d72a3a5a5b16479a86cafbcffffbf28814aedc7fc2cf07"},"src/gateway/server-chat.ts":{"before":"f76159b37412dfd74118a1e04b978354ce280565b00a9bb334c0354e2cd6a931","after":"f7a6f5b705b9b0844221971eab59b6842943a91e098f616350d8b604835bd92b"}}},"schema":"6e52b604fc6fa4437086da1df379b1a6ed1dd91a23b5b453bc4fbc7f881f4dd0","decoder":"0edf0ee3ee27f93633885ef0f80e0f7d0146cbbcbd2f845faeb4ad00ab8e0a1f","maxRecordBytes":33999,"framingBytes":8192,"assets":{"container.mjs":"0e4fa51f52807cd93906969433ddc58d53df5e1a38e234f86f3ff9760ea9b24c","io.mjs":"dfec3f930fafdd3080c1baf7b8da2e3b912f883317d94ef4789d3c2770013143","isolation.mjs":"fba03bf9cdba30868a1a2c5ecace12953f5d94346d57b60f6f70e99356127b7e","report-interface.mjs":"d6c2b4b22d12ebd4d09ed4dff3bdcc4d87ce8a44eeb42e7dbe4c23031b71e658","selectors.json":"44153b09aec7cde7bceae85a34aa307e820dfa4ebab480caa4efebb9e9325442","stage.mjs":"175c29cf7f47a02c108bd76606f6faa87a785248519a50178628b63fa881531b","stock-pins.json":"4e1b707f698f2c1f6c07aa3912108d868621fbc7a696764b436dce93c9eedc7e"}}
-          G1_MANIFEST_JSON
-          test -f "$box/manifest.json" && test ! -L "$box/manifest.json" || exit 1
-          sha256sum -c - <<< "6ced5e1adef38c9a4d238bff0afd3f10ac222a6a69966d7cce147c448486e6ea  $box/manifest.json"
-      - name: Stage reviewed entry.mjs
-        run: |
-          set -euo pipefail
-          umask 077
-          box="$RUNNER_TEMP/cc-stage"
-          cat > "$box/entry.mjs" <<'G1_ENTRY_MJS'
-          // Template only: parent embeds a reviewed literal, never a runtime override.
-          import {runG1} from "./container.mjs";
-          const manifestSha256="6ced5e1adef38c9a4d238bff0afd3f10ac222a6a69966d7cce147c448486e6ea";
-          try { await runG1(manifestSha256); }
-          catch { process.exitCode=1; process.stderr.write("G1 transport incomplete\n"); }
-          G1_ENTRY_MJS
-          test -f "$box/entry.mjs" && test ! -L "$box/entry.mjs" || exit 1
-          sha256sum -c - <<< "31aee1e239f69109c46aa797ddcee377d16e891d88a517b52f6df54f5656786f  $box/entry.mjs"
-      - name: Stage reviewed checker.py
-        run: |
-          set -euo pipefail
-          umask 077
-          box="$RUNNER_TEMP/cc-stage"
-          cat > "$box/checker.py" <<'G1_CHECKER_PY'
-          """Independent G1 readback, after closed-schema and transport validation.
-          No target imports, fixture execution or product verdict. Public synthetic markers only."""
-          import copy, hashlib, json, re
-
-          def check(p,why="invalid observation"):
-           if not p:raise ValueError(why)
-          def encode(x):
-           return json.dumps(x,ensure_ascii=False,separators=(',',':'),allow_nan=False)
-          def eq(a,b,why="mismatch"):
-           check(json.dumps(a,sort_keys=True,allow_nan=False)==json.dumps(b,sort_keys=True,allow_nan=False),why)
-          def keys(v,n):
-           check(type(v)==dict and set(v)==set(n.split()),"fields")
-          def h(b):
-           return hashlib.sha256(b if type(b)==bytes else b.encode()).hexdigest()
-          def proof(s):
-           return [len(s.encode()),h(s)]
-          def digest(x):
-           check(type(x)==str and re.fullmatch('[a-f0-9]{64}',x) and x!=h(""),"identity")
-           return x
-          def uint(x,cap=1000000):
-           check(type(x)==int and 0<=x<=cap,"integer")
-           return x
-          def ordered(*rows):
-           check(all(a[0]<b[0] for a,b in zip(rows,rows[1:])),"chronology")
-          def only(v):
-           check(len(v)==1,"multiplicity")
-           return v[0]
-
-          progress="PLUM."
-          answer="WREN: GOLD."
-          result="MINT."
-          samples=['bare','early','late','late-split']
-          source="progress-open progress-delta progress-close answer-open answer-delta answer-close tool-open tool-execute tool-return tool-close turn-complete projector-item projector-answer"
-          shared="assistant preamble-update preamble-end preamble-other tool-start tool-result lifecycle-end"
-          layers=dict(source=source,bus=shared+" occurrence",wire=shared+" chat-final chat-delta",
-                      editor="message thought tool-running tool-completed tool-failed tool-other",prompt="resolve reject")
-
-          def unpack(c,sample):
-           keys(c,"sample run session key conn fault overflow observerError recovery closed stop prereq ready seen editor symbols rows")
-           eq([c[k] for k in 'sample fault overflow observerError recovery closed ready'.split()],[sample,None,False,False,False,True,True])
-           eq(c['prereq'],dict(answerIdentity=True,phase=True,preview=True if sample.startswith("late") else None,tool=True,liveFinal=True,settled=True,wireOrder=True))
-           symbols=c['symbols'];rows=c['rows']
-           check(type(symbols)==list and 0<len(symbols)<=480 and type(rows)==list and 0<len(rows)<=96)
-           check(uint(c['seen'])==len(rows) and len(encode(c).encode())<=8400)
-           check(len({encode(z) for z in symbols})==len(symbols))
-           used=set();events=[];frame=-1
-           for i,z in enumerate(rows,1):
-            check(type(z)==list and len(z)==11)
-            a,l,k,sc,q,idx,x,y,pos,f,w=z
-            check(uint(a)==i and l in layers and k in layers[l].split() and sc is True,'scope or kind')
-            if l=='wire':check(uint(w)>frame,"frame order");frame=w
-            else:eq(w,None)
-            if q is not None:uint(q)
-            if pos is not None:uint(pos)
-            check(f is None or type(f)==bool)
-            if l in ('source','prompt','editor'):eq([q,y,pos],[None]*3)
-            t=z[:]
-            for j in (5,6,7):
-             n=z[j]
-             if n is None:continue
-             check(uint(n,len(symbols)-1)<=len(used))
-             used.add(n); sym=symbols[n];check(type(sym)==list and len(sym)==2)
-             size,seal=sym
-             if j==5:eq(size,None);t[j]=digest(seal)
-             else:
-              if uint(size)==0:eq(sym,proof(''))
-              else:digest(seal)
-              t[j]=sym
-            events.append(t)
-           eq(len(used),len(symbols))
-           return events
-
-          def parts_match(rows,text):
-           # Validate aggregate and every observed chunk against the same ordered byte sequence.
-           b=text.encode();i=0
-           for row in rows:
-            if row[6] is None:return False
-            n,d=row[6]
-            if h(b[i:i+n])!=d:return False
-            i+=n
-           return i==len(b)
-
-          def segment(rows,markers):
-           for tag,target in markers:
-            if parts_match(rows,target):return tag,target
-           return "other",None
-
-          def sample_view(c,sample):
-           rows=unpack(c,sample)
-           def find(l,k=None):
-            return [z for z in rows if z[1]==l and (k==None or z[2]==k)]
-           def get(l,k):
-            return only(find(l,k))
-           def src(k):
-            return get('source',k)
-           hasTool=sample!='bare';late=sample.startswith('late')
-           seq='progress-open progress-delta progress-close tool-open tool-execute tool-return tool-close ' if hasTool else ''
-           seq+='answer-open answer-delta '+('answer-delta ' if sample=='late-split' else '')+'answer-close turn-complete projector-item projector-answer'
-           eq([e[2] for e in find('source')],seq.split(),"driver")
-           term=src("turn-complete");item=src("projector-item");ref=src("projector-answer")
-           eq([term[9],term[5]],[True,ref[5]])
-           aa=src("answer-open");az=src("answer-close")
-           eq([aa[6],aa[9],az[5],az[6],az[9]],[proof(''),True,aa[5],proof(answer),True])
-           chunks=['WREN:',' GOLD.'] if sample=='late-split' else [answer]
-           eq([(e[5],e[6]) for e in find("source","answer-delta")],[(aa[5],proof(s)) for s in chunks])
-           ids=[c[k] for k in ('run','session','key','conn')]+[aa[5],term[5],item[5]]
-           bus=find('bus','assistant');occ=find('bus','occurrence')
-           for z in bus:
-            witness=only([x for x in occ if x[4]==z[4]])
-            check(uint(z[4])>0 and witness[0]==z[0]+1,"occurrence")
-           eq(len(bus),len(occ))
-           arows=[a for a in bus if a[5]==aa[5]]
-           check(arows and all(aa[0]<a[0]<term[0] and rows[a[0]][5]==item[5] for a in arows),"source binding")
-           final=get('wire','chat-final'); end=get('bus','lifecycle-end'); done=only(find('prompt'))
-           ordered(term,item,ref,end,final,done)
-           check(final[6] and final[6][0]>0,"bodyless")
-           check(c["stop"] in ("end_turn","other","rejected"))
-           eq([done[2],done[9]],["reject",None] if c['stop']=='rejected' else ["resolve",c["stop"]=="end_turn"])
-           updates=find('editor');messages=find('editor','message')
-           marker=None;observed='absent';preview=None
-           if hasTool:
-            start=src("progress-open");close=src("progress-close");call=src("tool-open");execute=src("tool-execute")
-            ret=src("tool-return");finish=src("tool-close")
-            ids.extend([start[5],call[5]])
-            eq([(z[5],z[6],z[9]) for z in (start,src("progress-delta"),close)],[(start[5],proof(''),not late),(start[5],proof(progress),None),(start[5],proof(progress),True)])
-            bp=get("bus","preamble-end");wp=get("wire","preamble-end")
-            for z in (bp,wp):eq([z[5],z[6]],[start[5],proof(progress)])
-            eq(bp[4],wp[4]);check(wp[9] is True)
-            bs=get("bus","tool-start");ws=get("wire","tool-start");br=get("bus","tool-result");wr=get("wire","tool-result")
-            ordered(close,bp,wp,call,bs,ws,execute,ret,finish,br,wr,aa)
-            for z in (execute,ret,finish,bs,ws,br,wr):eq(z[5],call[5],"call")
-            for z in (bs,ws,br,wr):eq(z[7],proof('notes.read'))
-            eq([call[6],execute[6],bs[4],br[4]],[proof('notes.read'),proof("note"),ws[4],wr[4]])
-            for z in (ret,finish,br,wr):eq([z[6],z[9]],[proof(result),z[1]=='source'])
-            if late:
-             preview=only([z for z in bus if z[5]==start[5] and z[6]==proof(progress)])
-             clear=only([z for z in bus if z[5]==start[5] and z[6]==proof('') and z[9]==True])
-             po=rows[preview[0]][5];ids.append(po);eq(rows[clear[0]][5],po)
-             shown=only([z for z in messages if z[0]<close[0] and z[6]==proof(progress)])
-             wire=only([z for z in find('wire','chat-delta') if proof(progress) in z[6:8] and z[0]<shown[0]])
-             ordered(src('progress-delta'),preview,wire,shown,close,clear,bp)
-            marker=next((z for z in updates if z[2]=='tool-completed'),None)
-            observed='none' if wp[7] is None else 'empty' if wp[7]==proof('') else 'nonempty'
-           else:
-            check(not any(z[2].startswith(('preamble-','tool-')) for z in rows if z[1] in ("wire","bus")),"bare source")
-           unique={digest(x) for x in ids};eq(len(unique),len(ids),"aliased participants")
-           peers=[z for z in updates if z[2].startswith("tool-")]
-           toolOk=not peers
-           if hasTool:
-            toolOk=([z[2] for z in peers]==['tool-running','tool-completed'] and
-                    all(z[5]==call[5] for z in peers) and ws[0]<peers[0][0]<wr[0]<peers[1][0]<aa[0])
-           cuts=[messages,[z for z in messages if not marker or z[0]<marker[0]],[z for z in messages if marker and z[0]>marker[0]]]
-           check(type(c['editor'])==list and len(c['editor'])==3)
-           for stream,p in zip(cuts,c['editor'],strict=True):
-            check(type(p)==list and len(p)==2 and type(p[1])==str and re.fullmatch('[a-f0-9]{64}',p[1]))
-            # 2,048 UTF-16 units need at most 6,144 UTF-8 bytes. A split surrogate
-            # pair encodes as 3+3 bytes per chunk but 4 in the joined notification.
-            sizes=[z[6][0] for z in stream if z[6] is not None and z[6][0]>0]
-            separate=uint(sum(sizes),6144)
-            gap=separate-uint(p[0],6144)
-            boundaries=sum(a>=3 and b>=3 for a,b in zip(sizes,sizes[1:]))
-            check(0<=gap<=2*boundaries and gap%2==0,"byte bounds")
-            if not p[0]:eq(p,proof(''))
-           offered=ref[6]==proof(answer) and final[6]==ref[6]
-           timely=all(e[0]<done[0] for e in messages)
-           # Any between-tool text prevents attribution of one of the two segments.
-           timing=all(aa[0]<e[0] for e in messages) if not hasTool else toolOk and all(e[0]<call[0] or aa[0]<e[0] for e in messages)
-           scoped=all(e[6] is not None for e in messages) and not find("editor","thought")
-           eligible=bool(toolOk and timely and timing and scoped and offered and c['stop']=='end_turn')
-           before,after=(cuts[1],cuts[2]) if hasTool else ([],messages)
-           narration,pre=segment(before,[("absent",""),("once",progress)]+[("twice",progress+sep+progress) for sep in ("","\n","\n\n")])
-           answers=[("absent",""),("once",answer),("twice",answer+answer)]+[("partial",answer[:n]) for n in range(1,len(answer))]
-           quality,post=segment(after,[(k,prefix+v) for k,v in answers for prefix in (("","\n","\n\n") if hasTool else ("",))])
-           if pre is not None and post is not None:
-            eq(c['editor'],list(map(proof,[pre+post,pre,post] if hasTool else [post,post,""])),"inconsistent text")
-           else:eligible=False
-           if not eligible:quality=narration="unknown"
-           return unique,dict(eligible=eligible,offered=offered,tool=toolOk,timely=timely,retained=observed,narration=narration,answer=quality,stop=c['stop'])
-
-          def compare(records):
-           check(type(records)==list and len(records)==4)
-           identities=set();views=[]
-           for r,slot in zip(records,['first','replay']*2,strict=True):
-            keys(r,"version slot cases")
-            eq([r['version'],r['slot']],[1,slot])
-            check(len((encode(r)+'\n').encode())<34000)
-            check(type(r['cases'])==list and len(r['cases'])==4)
-            table={}
-            for c,s in zip(r['cases'],samples if slot=='first' else reversed(samples),strict=True):
-             ids,table[s]=sample_view(c,s);check(ids.isdisjoint(identities),"copied sample");identities.update(ids)
-            views.append(table)
-           matches=views[0]==views[1] and views[2]==views[3]
-           controls=all(v[s]['eligible'] and v[s]['answer']=='once' and v[s]['narration']==('once' if s=='early' else 'absent') for v in views for s in ('bare','early'))
-           comparable=controls and matches and all(z['eligible'] for v in views for z in v.values())
-           return dict(comparable=comparable,controls=controls,replayAgrees=matches,views=views,productVerdict="ungraded")
-
-
-          # G1 transport readback. Requires the reviewed semantic checker above and
-          # the trusted host's closed-schema decoder. Only the review binds manifest_sha.
-          def g1_json(data):
-           def unique(pairs):
-            d={}
-            for k,v in pairs:
-             check(k not in d,"duplicate")
-             d[k]=v
-            return d
-           check(type(data)==bytes and len(data)>0)
-           return json.loads(data.decode('utf-8'),object_pairs_hook=unique)
-
-          def g1_bytes(obj):
-           return (encode(obj)+'\n').encode()
-
-          g1_isolation=dict(privateNetwork=True,onlyLoopback=True,localRoundTrip=True,elevated=False,
-           node="v24.24.0",pnpm="12.15.0",resourceLimits=True,inputsVerified=True)
-          g1_order=[("stock","first"),("stock","replay"),("corrected","first"),("corrected","replay")]
-          g1_exec_tokens="container invocation argvSha256"
-          g1_card_fields="arm slot tree projection isolation image rootless noNewPrivileges readOnlyRoot mountsMatched limitsMatched startMs endMs normalExit removed scratchRemoved passed skipped bytes reportSha256 captureSha256 sidecarSha256 "+g1_exec_tokens
-          g1_receipt_fields="arm slot invocation normalExit removed scratchRemoved"
-          g1_selector="44153b09aec7cde7bceae85a34aa307e820dfa4ebab480caa4efebb9e9325442"
-          g1_image="sha256:a9ccfa0a937cdfbe4d6ffe4ed62802b88bdb2fcaf3d4ab7ac300e6d3f006c70d"
-
-          def g1_transport(raw,seal,manifest,manifest_sha,setup):
-           check(h(manifest)==digest(manifest_sha) and len(manifest)<16384,"manifest")
-           spec=g1_json(manifest)
-           eq([spec['version'],spec['assets']['selectors.json']],[1,g1_selector])
-           eq([spec['base'],spec['baseTree'],spec['validationParent']],['c457c373fcd3d866dc115191a8cceb83001d7b07','60676fe75ef8a59922d81d8a87583aa5d4fdb30a','886e501f45019e278445c814927d68c032a7dd1b'])
-           eq([spec['common']['tree'],spec['common']['patch']],['9edf4496bdbffae50273347b0172b164006e5956','c50a0876044c1819cb11a1d86090b40e0084994d6a0ce8a1e2a9db66453c7073'])
-           for key in ('tree','projection','patch'):
-            check(spec['common'][key]!=spec['correction'][key],"identical source")
-           for arm in ('common','correction'):
-            check(re.fullmatch('[a-f0-9]{40}',spec[arm]['tree']))
-            for key in ('projection','patch'):digest(spec[arm][key])
-           max_bytes=uint(spec['maxRecordBytes'],33999);budget=uint(spec['framingBytes'],159999)
-           check(max_bytes>0 and budget>0 and 4*max_bytes+budget<160000)
-           keys(setup,"pnpm imageID digest resolved")
-           eq(setup['digest'],g1_image)
-           digest(setup['imageID']);digest(setup['pnpm'])
-           check(re.fullmatch('sha256:[a-f0-9]{64}',setup['resolved']))
-           check(len(raw)<160000 and len(seal)<4096,"limits")
-           obj=g1_json(raw);out=g1_json(seal)
-           keys(obj,'version manifest selectors slots records')
-           keys(out,'version complete graded manifest elapsedMs slots bytes sha256')
-           eq([obj['version'],obj['manifest'],obj['selectors']],[1,manifest_sha,g1_selector])
-           check(g1_bytes(obj)==raw and g1_bytes(out)==seal,"canonical")
-           for v in (obj['slots'],out['slots'],obj['records']):
-            check(type(v)==list and len(v)==4)
-           elapsed=uint(out['elapsedMs'],840000)
-           end=0;total=0;receipts=[];tokens=set()
-           for i,(arm,slot) in enumerate(g1_order):
-            a=obj['slots'][i];r=obj['records'][i]
-            keys(a,g1_card_fields)
-            source=spec['common' if arm=='stock' else 'correction']
-            eq([a['arm'],a['slot'],r['slot'],a['tree'],a['projection']],[arm,slot,slot,source['tree'],source['projection']],"slot binding")
-            eq([a['isolation'],a['image'],a['passed'],a['skipped']],[g1_isolation,setup['resolved'],27,0])
-            for k in 'rootless noNewPrivileges readOnlyRoot mountsMatched limitsMatched normalExit removed scratchRemoved'.split():
-             check(a[k] is True,"host")
-            check(end<=uint(a['startMs'],elapsed)<uint(a['endMs'],elapsed),"slot order")
-            end=a['endMs']
-            for k in g1_exec_tokens.split():
-             d=digest(a[k]);check(d not in tokens,"slot reused");tokens.add(d)
-            for k in ('reportSha256','captureSha256'):digest(a[k])
-            b=g1_bytes(r);total+=len(b)-1
-            check(0<len(b)<=max_bytes)
-            eq([a['bytes'],a['sidecarSha256']],[len(b),h(b)],"sidecar")
-            receipts.append({k:a[k] for k in g1_receipt_fields.split()})
-           check(len(raw)-total<=budget,"framing")
-           eq(out,dict(version=1,complete=True,graded=False,manifest=manifest_sha,elapsedMs=elapsed,slots=receipts,bytes=len(raw),sha256=h(raw)),"transport receipt")
-           return obj['records']
-          G1_CHECKER_PY
-          test -f "$box/checker.py" && test ! -L "$box/checker.py" || exit 1
-          sha256sum -c - <<< "7c9b924a43e596a79b8b6148e5797e7018976b8da8cabbad2742817f50c52f9b  $box/checker.py"
-      - name: Stage reviewed contract.py
-        run: |
-          set -euo pipefail
-          umask 077
-          box="$RUNNER_TEMP/cc-stage"
-          cat > "$box/contract.py" <<'G1_CONTRACT_PY'
-          from pathlib import Path
+          cat > "$box/verify.py" <<'H01_BYTES'
+          """Host readback of sanitized results. No Vitest, repository modules, or CI API."""
+          import hashlib
+          import json
           import os
+          import re
+          import sys
+          from pathlib import Path
 
-          manifest_sha="6ced5e1adef38c9a4d238bff0afd3f10ac222a6a69966d7cce147c448486e6ea"
-          def transport_summary(raw,seal,manifest,setup):
-           records=g1_transport(raw,seal,manifest,manifest_sha,setup)
-           spec=g1_json(manifest)
-           eq([spec['maxRecordBytes'],spec['framingBytes']],[33999,8192])
-           eq([spec['correction']['tree'],spec['correction']['patch']],['7ac76f0f9e4b307ed4388c47b21d98672f5e8584','1d4ce18fa64bc32c95fc43e6c97aa68fdc7a017aa749b86746beace9602a604b'])
-           report=compare(records)
-           views=report['views']
-           marker=all(v[s]['retained']==('none' if i<2 else 'empty') for i,v in enumerate(views) for s in samples[2:])
-           usable=report['comparable'] and marker
-           report.update(markerPair=marker,comparisonWithMarker=usable)
-           negatives=[]
-           def reject(label,f):
-            try:f()
-            except (ValueError,KeyError,TypeError,IndexError):
-             negatives.append(label);return
-            raise ValueError("negative control")
-           for label in ('replayed process','reused owner','foreign scope','reordered samples','missing preview','tool identity','projector occurrence','final missing','settlement','replacement','overflow','case order'):
-            m=copy.deepcopy(records);c=m[0]['cases'][2];rr=c['rows']
-            def at(l,k):return only([t for t in rr if t[1:3]==[l,k]])
-            if label=='replayed process':m[3]=copy.deepcopy(m[1])
-            elif label=='reused owner':m[2]['cases'][0]['session']=c['session']
-            elif label=='foreign scope':at('wire','chat-final')[3]=False
-            elif label=='reordered samples':m[1]['cases'].reverse()
-            elif label=='missing preview':
-             for row in rr:
-              if row[1:3]==['editor','message'] and row[0]<at('source','progress-close')[0]:row[2]='thought'
-            elif label=='tool identity':at('wire','tool-result')[5]=at('source','progress-open')[5]
-            elif label=='projector occurrence':at('source','projector-item')[5]=at('source','answer-open')[5]
-            elif label=='final missing':at('wire','chat-final')[6]=None
-            elif label=='settlement':c['prereq']['settled']=False
-            elif label=='replacement':
-             for row in rr:
-              if row[1:3]==['bus','assistant'] and row[5]==at('source','progress-open')[5]:row[9]=False
-            elif label=='overflow':c['overflow']=True
-            elif label=='case order':rr[0][0]=2
-            reject(label,lambda:compare(m))
-           for label in ('cleanup','container','native count','deadline','slot','journal','projection','invocation'):
-            o=g1_json(raw);r=g1_json(seal)
-            card=o['slots'][0]
-            if label=='cleanup':card['scratchRemoved']=False;r['slots'][0]['scratchRemoved']=False
-            elif label=='container':card['container']=o['slots'][1]['container']
-            elif label=='native count':card['passed']=26
-            elif label=='deadline':r['elapsedMs']=840001
-            elif label=='slot':o['slots'][0],o['slots'][2]=o['slots'][2],o['slots'][0]
-            elif label=='journal':card['sidecarSha256']=h("bad")
-            elif label=='projection':card['projection']=o['slots'][2]['projection']
-            elif label=='invocation':card['invocation']=o['slots'][2]['invocation'];r['slots'][0]['invocation']=card['invocation']
-            bad=g1_bytes(o);r.update(bytes=len(bad),sha256=h(bad))
-            reject(label,lambda:g1_transport(bad,g1_bytes(r),manifest,manifest_sha,setup))
-           eq(len(negatives),20)
-           report.update(negativeControls=negatives,transport=h(seal),manifest=manifest_sha,setup=h(g1_bytes(setup)),processes=4,observedCases=16)
-           return report
+          box, out = map(Path, sys.argv[1:3])
+          digest = lambda b: hashlib.sha256(b).hexdigest()
+          hex64 = lambda s: isinstance(s, str) and re.fullmatch(r"[0-9a-f]{64}", s) is not None
 
-          def verify_reports(box,out):
-           def read(path,cap):
-            check(not path.is_symlink() and path.is_file() and path.stat().st_nlink==1 and 0<path.stat().st_size<=cap)
-            return path.read_bytes()
-           def put(name,data):
-            with (out/name).open('xb') as f:f.write(data)
-           expected="changed job harness.sha256 product g1-transport.json".split()
-           check(sorted(p.name for p in out.iterdir())==sorted(expected))
-           check(read(box/'host.ok',100)==(manifest_sha+'\n').encode())
-           raw=read(box/'g1-results.json',159999);seal=read(out/'g1-transport.json',4095)
-           manifest=read(box/'manifest.json',16383);setup=g1_json(read(box/'setup.json',1024))
-           records=g1_transport(raw,seal,manifest,manifest_sha,setup)
-           check(len(records)==4)
-           put('inputs.json',manifest)
-           put('setup.json',g1_bytes(setup))
-           put('observation.json',raw)
-           try:
-            comparison=transport_summary(raw,seal,manifest,setup)
-           except Exception:
-            put('assertions.json',g1_bytes(dict(phase='readback',verified=False,productVerdict='ungraded')))
-            raise
-           summary=g1_bytes(dict(phase='complete',verified=True,comparison=comparison))
-           check(len(summary)<9000)
-           put('assertions.json',summary)
-           checked=(os.environ['GITHUB_SHA']+'\n').encode()
-           check(re.fullmatch(b'[a-f0-9]{40}\n',checked))
-           check(sum(len(read(p,159999)) for p in out.iterdir())+len(checked)<190000)
-           put('checked',checked)
-          G1_CONTRACT_PY
-          test -f "$box/contract.py" && test ! -L "$box/contract.py" || exit 1
-          sha256sum -c - <<< "99c4453453ee6fada2fa585d905732f51767ec773c405e2bc83f3f7a6300cc59  $box/contract.py"
-      - name: Measure four fresh isolated editor projections in series
+          def checked(path, limit=160000):
+              assert path.is_absolute() and path.resolve() == path and not path.is_symlink()
+              stat = path.stat()
+              assert path.is_file() and stat.st_nlink == 1 and 0 < stat.st_size < limit
+              raw = path.read_bytes()
+              assert len(raw) == stat.st_size
+              return raw
+
+          def exclusive(path, raw):
+              with path.open("xb") as f:
+                  f.write(raw);f.flush();os.fsync(f.fileno())
+              fd=os.open(path.parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+              try:os.fsync(fd)
+              finally:os.close(fd)
+              assert checked(path)==raw
+
+          mb = checked(box / "manifest.json")
+          assert digest(mb) == sys.argv[3]
+          m = json.loads(mb)
+          sb = checked(box / "selectors.json")
+          assert digest(sb) == m["assets"]["selectors.json"]
+          rows = json.loads(sb)
+          assert checked(out/"manifest.json")==mb and checked(out/"selectors.json")==sb
+          owner=checked(out/"h01-stage-owner.json",4096);assert checked(box/".h01-owner.json",4096)==owner
+          run=os.environ["GITHUB_RUN_ID"];head=os.environ["GITHUB_SHA"];assert os.environ["GITHUB_RUN_ATTEMPT"]=="1"
+          bind={"manifest":digest(mb),"ownerSha256":digest(owner),"head":head,"run":run,"attempt":1}
+          o=json.loads(owner);assert all(o[k]==bind[k] for k in ("run","head","attempt","manifest"))
+          harness=checked(out/"harness.sha256",256);assert re.fullmatch(rb"[0-9a-f]{64}  \.github/workflows/qa-profile-evidence\.yml\n",harness)
+          product=checked(out/"product",64);assert product==(m["base"]+"\n").encode()
+          art={"manifest.json":digest(mb),"selectors.json":digest(sb),"harness.sha256":digest(harness),"product":digest(product)}
+          def doc(n,cap):
+              v=checked(out/n,cap);art[n]=digest(v);return json.loads(v)
+          budget=doc("h01-time.json",4096)
+          assert budget["version"]==2 and budget["kind"]=="budget" and budget["binding"]==bind and budget["clock"]=="ancestor-worker-boottime"
+          assert 0<budget["jobRemainingMs"]<=1740000 and budget["usableMs"]==min(budget["jobRemainingMs"],budget["utcRemainingMs"])-45000
+          assert budget["safetyMs"]==45000 and budget["usableMs"]>=1440000==budget["hostMs"]+budget["tailMs"] and (budget["hostMs"],budget["tailMs"])==(1110000,330000)
+          work=doc("h01-work.json",8192)
+          assert work["kind"]=="work-cleanup" and work["version"]==2 and work["binding"]==bind and work["workAbsent"] is True and hex64(work["work"])
+          assert not (out/"h01-diagnostic.json").exists() and len(work["links"])==3
+          cards=[];scratchKeys=set();targets=set()
+          for i,row in enumerate(rows,1):
+              sf=f"h01-slot-{i}.json";cf=f"h01-slot-{i}-cleanup.json"
+              e=doc(sf,65536);w=doc(cf,4096)
+              assert e["kind"]=="slot" and e["state"]=="validated" and e["stage"]=="closed" and e["unmapped"] is False
+              assert w["kind"]=="slot-cleanup" and w["priorContainer"]=="owned-stopped" and w["containerAbsent"] is True and w["scratchAbsent"] is True
+              assert e["binding"]==w["binding"]==bind and e["version"]==w["version"]==2
+              assert e["slot"]==w["slot"]==i and e["id"]==w["id"]==row["id"]
+              assert all(e[k]==w[k] for k in ("handle","container","target","scratch"))
+              assert hex64(e["target"]) and hex64(e["scratch"]);scratchKeys.add(e["scratch"]);targets.add(e["target"])
+              assert work["links"][i-1]=={"slot":i,"observation":art[sf],"cleanup":art[cf]} and w["observationSha256"]==art[sf]
+              card=dict(e["card"])
+              assert all(e[k]==card[k] for k in ("id","handle","container","file","config","project","pool","argvSha256","nativeSha256","lifecycleSha256","startMs","wrapperExit","containerExit"))
+              card.update(cases=e["cases"],removed=w["containerAbsent"],scratchRemoved=w["scratchAbsent"],endMs=w["endMs"]);cards.append(card)
+          assert len(scratchKeys)==len(targets)==3
+          r={"version":2,"study":"H01","binding":bind,"manifest":digest(mb),"base":m["base"],"tree":m["tree"],"projection":m["projection"],
+              "imageIndex":work["imageIndex"],"imageId":work["imageId"],"pnpm":work["pnpm"],"normalExit":True,"cleanupConfirmed":False,
+              "elapsedMs":work["elapsedMs"],"links":work["links"],"slots":cards}
+          assert r["imageIndex"] == m["image"] and r["pnpm"] == m["nativePnpm"] and hex64(r["imageId"])
+          assert r["normalExit"] is True and r["cleanupConfirmed"] is False
+          assert 0 < r["elapsedMs"] <= 840000
+          assert len(rows) == len(r["slots"]) == 3
+          assert [x["id"] for x in rows] == ["agent-tools-006", "chat-state-011", "chat-state-031"]
+          assert [(len(x["selected"]),len(x["filtered"])) for x in rows] == [(1,3),(3,5),(4,29)]
+          last = 0
+          for row, card in zip(rows,r["slots"],strict=True):
+              for k in ("id","file","config","project","pool"):
+                  assert card[k] == row[k]
+              assert card["source"]["tree"] == m["tree"] and card["source"]["projection"] == m["projection"]
+              assert card["source"]["files"] == m["sourceFiles"] and hex64(card["source"]["sourceDigest"])
+              assert last <= card["startMs"] < card["endMs"] <= r["elapsedMs"]
+              last = card["endMs"]
+              assert type(card["wrapperExit"]) is int and type(card["containerExit"]) is int and card["wrapperExit"] == card["containerExit"] == 0
+              assert all(card[k] is True for k in ("removed","scratchRemoved","rootless","noNewPrivileges","readOnlyRoot","mountsMatched","limitsMatched","trackedProjectionRechecked"))
+              assert card["isolation"] == {"privateNetwork":True,"onlyLoopback":True,"localRoundTrip":True,"elevated":False,"node":"v24.24.0","pnpm":"12.15.0","resourceLimits":True,"inputsVerified":True}
+              assert re.fullmatch(r"[0-9a-f]{32}",card["handle"]) and re.fullmatch(r"sha256:[0-9a-f]{64}",card["image"])
+              assert all(hex64(card[k]) for k in ("container","argvSha256","nativeSha256","lifecycleSha256"))
+              def esc(s):
+                  return re.sub(r"([.*+?^$\{\}()|\[\]\\])", lambda x: "\\"+x[0],s)
+              pat = "^(?:"+"|".join(esc(" > ".join([*row["suite"],t])) for t in row["selected"])+")$"
+              reporter = "/workspace/.h01-observer/inline-lifecycle.mjs" if row["id"] == "agent-tools-006" else "/workspace/scripts/lib/vitest-report-capture.mts"
+              argv = ["scripts/run-vitest.mjs","run","--config",row["config"],"--configLoader=runner","--isolate","--maxWorkers=1","--no-file-parallelism","--retry=0","--reporter=verbose","--reporter=json","--reporter="+reporter,"--outputFile.json=/results/"+card["handle"]+".vitest.json","-t",pat,row["file"]]
+              assert digest(json.dumps(argv,ensure_ascii=False,separators=(",",":")).encode()) == card["argvSha256"]
+              expect = {(" > ".join([*row["suite"],t]),s) for ts,s in ((row["selected"],"passed"),(row["filtered"],"skipped")) for t in ts}
+              observed = [(t["title"],t["status"]) for t in card["cases"]]
+              assert all(t["durationMs"] is not None for t in card["cases"] if t["status"]=="passed")
+              assert len(observed) == len(expect) and set(observed) == expect
+              assert all(t["durationMs"] is None or type(t["durationMs"]) in (int,float) and 0 <= t["durationMs"] <= 840000 for t in card["cases"])
+          for k in ("argvSha256","nativeSha256","lifecycleSha256","handle","container"):
+              assert len({c[k] for c in r["slots"]}) == 3
+          assert len({c["source"]["sourceDigest"] for c in r["slots"]}) == len({c["image"] for c in r["slots"]}) == 1
+          def encode(x):return (json.dumps(x,sort_keys=True,ensure_ascii=False,allow_nan=False,separators=(",",":"))+"\n").encode()
+          raw=encode(r);assert len(raw)<160000;exclusive(out/"h01-results.json",raw);art["h01-results.json"]=digest(checked(out/"h01-results.json"))
+          rb=encode({"kind":"pre-stage-readback","version":2,"binding":bind,"cleanupConfirmed":False,"artifacts":art})
+          assert len(rb)<8192;exclusive(out/"h01-readback.json",rb)
+          H01_BYTES
+          sha256sum -c - <<< "7490bd7ed096cf5aa5e79c0e5dad668129cdca8563666e9105d0e464b8403c16  $box/verify.py"
+      - name: Stage H01 stock-pins.json
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ $(date -u +%s) -lt "$H01_STAGE_CUTOFF" ]]
+          box="$RUNNER_TEMP/cc-stage"
+          cat > "$box/stock-pins.json" <<'H01_BYTES'
+          {
+            ".github/actions/setup-node-env/action.yml": "92f58ff697d09906f941078628e36a149dd92548044d073344c0caab6e220d87",
+            ".github/actions/setup-test-bun/action.yml": "c4c9b936252509922d44129ad0f5aa9e03bf42cc9cba0896d1b8bb72b97fe716",
+            ".npmrc": "f1d021e2abdf8817d83e35feb1f5d604e8c985aa0553bec3d417cf6f93e9c09c",
+            "package.json": "3b932d61d9729264610bfd2b482facdcf277d48f660680507f404f5d63b15ac2",
+            "packages/sdk/src/client.test-support.ts": "14e570f737d4282f4d3af8afd34027ccfc565280fae3093062524b5f736f1bd2",
+            "packages/sdk/src/index.test.ts": "0857d1a29b1fd25ff6c9d7211407f1f5e3cf94d943abca3a4b5e61ea612c90d6",
+            "packages/sdk/src/index.ts": "0f7c7e1ab49b6b827cfc3359e80a7d180f3d4e7bccbd32ff14e6e162e2b3fb3f",
+            "patches/vitest@5.0.5.patch": "1aca6d2c713739c6cbd32d4af2aed8655bb01cd558d5a1cc86cf8187eaa59609",
+            "pnpm-lock.yaml": "d0baf38fb817e5bc2f4173fdabb30f8423ba4863b9df8f2023ad7717d975cbca",
+            "pnpm-workspace.yaml": "47e090a8e8376eba115610402ac200484e69a6065d2955aee5524d04ea50652d",
+            "scripts/lib/openclaw-bun.json": "eaa07eca8de240abfc9167648b37d584b58aa265050aaed981c839d72c116d2b",
+            "scripts/lib/vitest-build-prerequisites.mts": "8e4f352633a602169e57ee966a31053c4d643dc0fb55ba92d93f5f2a71563ff6",
+            "scripts/lib/vitest-fork-os-diagnostics.mts": "b707f2c87e907b7546226fe1c4665983f6bdf99b8297ffaf9c90cd3ec813563f",
+            "scripts/lib/vitest-isolated-source.mts": "b40316c957b75681a60438fdc5aabb8284cfa450278a3511de47cf159de26b9d",
+            "scripts/lib/vitest-process-env.mts": "e842ccf3a47629892c6097b822fe0b22bebbd7a5c624fb901bc5fb8cf8dfeaeb",
+            "scripts/lib/vitest-report-capture.mts": "a7a9ff1490c1fabb597dfc43137b8c34e6fa553f29a09bb231aef30975e27cc7",
+            "scripts/lib/vitest-report-owner.mts": "b5da73e82d29c845aae2cdea37a4cfbb0cdb42f678b2fa47fcc93c91d0d24dcf",
+            "scripts/lib/vitest-runtime-selection.mts": "b667a4497c24948cf330ae09cc7ab8d0cb6ba01b016f3f51775e902029255485",
+            "scripts/lib/vitest-worker-artifacts.mts": "20a5bc5399d1ffb70a0e6db4b0bdfc5072173cd9176b1fec99df0848da3eed64",
+            "scripts/run-vitest.mjs": "eef40733f543ae496635a01ed8dc145bc3b2656025c328aa1e99a3832a4c3c01",
+            "scripts/run-vitest.mts": "4372ba68d103fdc6d1573dcd7fa0d278cfd94015d08b0f46a7c363451c948328",
+            "src/gateway/gateway-provider-fixture.test-support.ts": "42435eb0c05dcb49d3eeec399298c4f7c2c08f48283845fbd5133ace43b6633c",
+            "src/gateway/payload-limits.ts": "ce2ed202341714323f278bb777e4c48eff3cbb30867fbcc5b52270fe65afc520",
+            "src/gateway/server-methods/chat-history.test-helpers.ts": "49ebff98a3aa677d79db11eeb2e948dbae3cc1367d6b15c7888a1a126ffb14c3",
+            "src/gateway/server-methods/chat-message-get-handler.test.ts": "86d363051714979c2193d919d19a1ca24995e0268115ae913e96cfb772298320",
+            "src/gateway/server-methods/chat-message-get-handler.ts": "6b3359ffd615fc6c7bb3b449735e5cc2b0fdd4258e18f6c64740aaf8d6c148d0",
+            "src/gateway/server.subagent-settle-turnover.product.test.ts": "c89c7c1cd21a0fae6541a435bf3070507a32c3fa1ba65dfce56fd998d5efec94",
+            "src/gateway/server.subagent-stop-settlement.product.test-support.ts": "f8921d2009bab026d369f8b129e68b925df1d338ae71961abc2992a78a60b1bc",
+            "src/gateway/test-helpers.e2e.ts": "dbf44d2b8965baf8d511638a0ab1191c4634e743a24ea16e15b810986fcdc4b9",
+            "src/test-utils/openclaw-test-state.ts": "ecdbc4fc1832e5e09dba83ac377bc91b0d26d9f5ba3cae3755041f5e188738e8",
+            "test/helpers/fixture-lifetime.ts": "c390e3a31b79211c98b127b6035ecd94e48c0422c3e7da08b7a834ddec504547",
+            "test/helpers/gateway-integration-fixtures.ts": "14d92721b18bcc1b6fc669bca326c1a53952b13b54dc67a8189d269ac8439fcb",
+            "test/helpers/openai-responses-model-fixture.ts": "97d9c4082e8d26b4336e07f4972fcb0e23a3836eb43b099e94dcbf33d8bb5559",
+            "test/helpers/promise.ts": "b2e7861c52b5e90e55d34ebe6341cedaa9d0d084fee8edc8ae24ce552b5a497c",
+            "test/helpers/sqlite-statement-execution-counter.ts": "ef1f1af92217ef84ec6fa49506938b392f47ba68117419f7bdb324a46a6a993f",
+            "test/non-isolated-runner.ts": "6960e79563a478de18be801fc2a03307c9f66d8fed080c30f4d7f7fd6bc65340",
+            "test/vitest/credential-redaction.ts": "cf2afb5e9db702df516d1db5301aae5b72dbdde324ebbf3b94d0e65d3babb778",
+            "test/vitest/redacting-reporter.ts": "978b0e8610bec31c2c2623057bb826f1108ebaa70c7f36a5cfce13e250aa313d",
+            "test/vitest/vitest.declared-inputs.ts": "fabc3f17afb30128b74784fbb860f1f9dec0586ab804b7ef83cb1e24308e07e1",
+            "test/vitest/vitest.forks-pool.ts": "22ed3a3ce769d71b066a1aafe6bd26e15aefbaf70a77c8fa5f862f09d6501e76",
+            "test/vitest/vitest.gateway-methods.config.ts": "6c4369cfb2d1a19c7a5a10e2586889c4d39e5f58ae11ede4d6d6ba82e3fd0aec",
+            "test/vitest/vitest.gateway-server-paths.mjs": "32c8e0507617184fdce468ab103996fb98dbc093f1332d27d8478cad45335851",
+            "test/vitest/vitest.gateway-server-projects.config.ts": "f33c502539e42b526252e8e48a9e9110c191868922af6dc5e83a0454523ba17b",
+            "test/vitest/vitest.gateway-server.config.ts": "c7b87471949d9b549fb4cd24e0467ac78f142f7f1be26fab2869f5a3f35cf037",
+            "test/vitest/vitest.node-base.ts": "873155c45c2d7fd4e7035725abeaa73cf70a78cba130dc991d78923cfd91a812",
+            "test/vitest/vitest.reporters.ts": "b652ebe453a33167875f6abf6bf0f5b861aed712315641070811060697506575",
+            "test/vitest/vitest.scoped-config.ts": "0bb09192a6ae6dd52dd282e38578f5cb8bc5cb4d76b214e74a196ffc370103a2",
+            "test/vitest/vitest.shared.config.ts": "af6319d093970b3d862210a5c0b427e238d282c6258cd4a28d122091b4d1265e",
+            "test/vitest/vitest.timeouts.ts": "82465558c77ce00d1e892a4ba06be6df5d4e449eecffb5383d1c45ce8ad7d073",
+            "test/vitest/vitest.unit-support.config.ts": "57d635fe2a5505c1ad156238b146089a042a767ccd42e0fd54e1645d95b42507",
+            "test/vitest/vitest.unit.config.ts": "e1fa6812e5406ed579be4de0285df9e57085f97f4c9e545e20a3382c99618391",
+            "test/vitest/vitest.worker-artifacts.ts": "5fcbfc45944fbb056536c2ee9f7e4907dadd02601c62dbe7156da651906ae48e"
+          }
+          H01_BYTES
+          sha256sum -c - <<< "ff34eeb3199afd015dfe4ca60f69ce7c2046720b0b6650a41ff5f8894e3bfa52  $box/stock-pins.json"
+      - name: Stage H01 selectors.json
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ $(date -u +%s) -lt "$H01_STAGE_CUTOFF" ]]
+          box="$RUNNER_TEMP/cc-stage"
+          cat > "$box/selectors.json" <<'H01_BYTES'
+          [
+            {
+              "id": "agent-tools-006",
+              "file": "src/gateway/server.subagent-settle-turnover.product.test.ts",
+              "config": "test/vitest/vitest.gateway-server.config.ts",
+              "project": "gateway-server (gateway-server-parallel)",
+              "prefix": "gateway-server",
+              "pool": "forks",
+              "suite": [],
+              "selected": [
+                "a runner's settle wake survives a queued follow-up turnover; revocation after acceptance: none"
+              ],
+              "filtered": [
+                "a runner's settle wake survives a queued follow-up turnover; revocation after acceptance: explicit stop",
+                "a runner's settle wake survives a queued follow-up turnover; revocation after acceptance: model error",
+                "a runner's settle wake survives a queued follow-up turnover; revocation after acceptance: requester reset"
+              ]
+            },
+            {
+              "id": "chat-state-011",
+              "file": "src/gateway/server-methods/chat-message-get-handler.test.ts",
+              "config": "test/vitest/vitest.gateway-methods.config.ts",
+              "project": "gateway-methods",
+              "prefix": "",
+              "pool": "forks",
+              "suite": [],
+              "selected": [
+                "fetches a retained history reference without crossing conversation or pending-input ownership",
+                "reopens SQLite with bounded history previews and exact recoverable tool text",
+                "rejects a full structured message above the transport budget"
+              ],
+              "filtered": [
+                "reads agent:codex:acp:11111111-1111-4111-8111… and validates explicit codex selection",
+                "reads agent:main:acp:binding:slack:default:th… and validates explicit main selection",
+                "reads agent:main:message-get-owner and validates explicit main selection",
+                "reads agent:retired:global and validates explicit retired selection",
+                "uses indexed reads across hidden announce chunks while retaining recovered and partial replies"
+              ]
+            },
+            {
+              "id": "chat-state-031",
+              "file": "packages/sdk/src/index.test.ts",
+              "config": "test/vitest/vitest.unit-support.config.ts",
+              "project": "unit-support",
+              "prefix": "",
+              "pool": "threads",
+              "suite": [
+                "OpenClaw SDK"
+              ],
+              "selected": [
+                "keeps wait-only deadlines non-terminal",
+                "keeps provider-attributed pending-error wait deadlines non-terminal",
+                "maps terminal runtime timeout snapshots to timed_out",
+                "maps terminal timeout snapshots without stop reasons to timed_out"
+              ],
+              "filtered": [
+                "binds approval decisions to the explicit approval ID",
+                "calls artifact Gateway RPCs",
+                "cancels runs and checks model auth status through current Gateway methods",
+                "ceil-converts run timeoutMs to Gateway timeout seconds",
+                "creates a session and sends a message as a run",
+                "does not map provider-started wait errors to timed_out without timeout attribution",
+                "does not request after close races event pump startup",
+                "does not resurrect an evicted run when it becomes active again",
+                "does not treat successful provider-started wait snapshots as timed_out",
+                "invokes tools through the Gateway tools.invoke method",
+                "keeps close terminal when it races a pending connect",
+                "keeps key-only Session.abort compatible by omitting clearQueued",
+                "keeps queued wait snapshots non-terminal",
+                "manages environments through current Gateway methods",
+                "maps aborted wait snapshots to cancelled even when Gateway status is timeout",
+                "maps auth-revoked wait snapshots to cancelled",
+                "maps provider timeout wait errors to timed_out",
+                "maps provider-started rpc timeout wait snapshots to timed_out",
+                "maps restart wait snapshots to cancelled",
+                "normalizes Gateway agent stream events into SDK events",
+                "preserves explicit null params for Gateway list validation",
+                "rejects normalized event streams when the event pump fails before yielding",
+                "rejects tools.effective without a session key before RPC",
+                "replays run events for late consumers after the pump ends",
+                "replays run events for late consumers after the pump fails",
+                "requires artifact query scope before calling Gateway",
+                "retains a quiet run for independent filtered consumers while another run is busy",
+                "runs an agent through the Gateway agent method",
+                "splits provider-qualified model refs and rejects unsupported run options"
+              ]
+            }
+          ]
+          H01_BYTES
+          sha256sum -c - <<< "0c1b43aede033519f8b95940d94c473cc80cce4e030059cdbbe2a03fcdae4b92  $box/selectors.json"
+      - name: Stage H01 manifest.json
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ $(date -u +%s) -lt "$H01_STAGE_CUTOFF" ]]
+          box="$RUNNER_TEMP/cc-stage"
+          cat > "$box/manifest.json" <<'H01_BYTES'
+          {
+            "version": 1,
+            "study": "H01",
+            "validationParent": "1622ef7c022bce3b1c7056eaf76fdf45c0ceafb4",
+            "validationParentTree": "95458953180878fbef8b0885b401235f2e439584",
+            "base": "57a79c0cc7def92757f9c8966b2354ba0b1778fa",
+            "tree": "1243c8aabdf094c1b0dae51eb2c4a36f233fb74a",
+            "projection": "70f8b1b16cfad10d372eea70c56e6fbe47b00d03ddd06783b9c74aa18cd3b53c",
+            "sourceFiles": 70115,
+            "image": "sha256:a9ccfa0a937cdfbe4d6ffe4ed62802b88bdb2fcaf3d4ab7ac300e6d3f006c70d",
+            "nativePnpm": "8cca52dc2aab0081ac153a3c7ad36224cd72b6d7cfea413746b7b97f6a3d8942",
+            "limits": {
+              "actorMinutes": 2,
+              "viewerMinutes": 29,
+              "workMs": 840000,
+              "totalHostIncludingCleanupMs": 1110000,
+              "invocations": 3,
+              "maxWorkers": 1,
+              "retry": 0,
+              "jobs": 2,
+              "selected": [
+                1,
+                3,
+                4
+              ],
+              "filtered": [
+                3,
+                5,
+                29
+              ]
+            },
+            "artifactSchemaSha256": "09d13066097993fbd5b8769d025d1053e5b3e1c96e22e5a946b822daeda9cc90",
+            "stageControlSha256": "d930e1832dbf826c2effae85291f1b6329e5b0a4e9a46fbfb9e8994f428b510e",
+            "assets": {
+              "retain.mjs": "5fd0397e7b5215139d505f7ce1f1221a1d1749abe4d934f0397f8f9f89d6733a",
+              "container.mjs": "cc7de5fe8e6edd89f5ccf8bea79a058aa7c466f08abb5eaf7fa881025e188245",
+              "io.mjs": "664f87e106c38d0579c83f4af5ba5974294781dfa22d46643a1d84de4febf2d4",
+              "stage.mjs": "45a984b397adad1d5e5d6ef512061113a021836b3e2db6a46f5573cbecde210f",
+              "isolation.mjs": "4f2ac08b54a083c114a4606edb400d2cef723fef1cb4bc73256ed048d523a232",
+              "native.mjs": "cd60a5c3c11795007498ebce8c50e5c49275a012f7df276bfd731921aba64a9c",
+              "inline-lifecycle.mjs": "bdff938d42fa647a75976423fbda64ac7b532122995ce4b8458d4e40cfa9cd7b",
+              "verify.py": "7490bd7ed096cf5aa5e79c0e5dad668129cdca8563666e9105d0e464b8403c16",
+              "stock-pins.json": "ff34eeb3199afd015dfe4ca60f69ce7c2046720b0b6650a41ff5f8894e3bfa52",
+              "selectors.json": "0c1b43aede033519f8b95940d94c473cc80cce4e030059cdbbe2a03fcdae4b92"
+            }
+          }
+          H01_BYTES
+          sha256sum -c - <<< "28293331635e293b3a73815f9b20dbb6e033b6c9d431bfefd5956ac618b5ef2b  $box/manifest.json"
+      - name: Measure three isolated stock selections under one clock
         timeout-minutes: 19
+        env:
+          H01_RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
           set -euo pipefail
           umask 077
           box="$RUNNER_TEMP/cc-stage"
+          [[ $(date -u +%s) -lt $(date -u -d '2026-12-22 15:40:00Z' +%s) ]]
+          test -f "$box/retain.mjs" && test ! -L "$box/retain.mjs" || exit 1
+          sha256sum -c - <<< "5fd0397e7b5215139d505f7ce1f1221a1d1749abe4d934f0397f8f9f89d6733a  $box/retain.mjs"
           test -f "$box/container.mjs" && test ! -L "$box/container.mjs" || exit 1
-          sha256sum -c - <<< "0e4fa51f52807cd93906969433ddc58d53df5e1a38e234f86f3ff9760ea9b24c  $box/container.mjs"
+          sha256sum -c - <<< "cc7de5fe8e6edd89f5ccf8bea79a058aa7c466f08abb5eaf7fa881025e188245  $box/container.mjs"
           test -f "$box/io.mjs" && test ! -L "$box/io.mjs" || exit 1
-          sha256sum -c - <<< "dfec3f930fafdd3080c1baf7b8da2e3b912f883317d94ef4789d3c2770013143  $box/io.mjs"
-          test -f "$box/isolation.mjs" && test ! -L "$box/isolation.mjs" || exit 1
-          sha256sum -c - <<< "fba03bf9cdba30868a1a2c5ecace12953f5d94346d57b60f6f70e99356127b7e  $box/isolation.mjs"
-          test -f "$box/report-interface.mjs" && test ! -L "$box/report-interface.mjs" || exit 1
-          sha256sum -c - <<< "d6c2b4b22d12ebd4d09ed4dff3bdcc4d87ce8a44eeb42e7dbe4c23031b71e658  $box/report-interface.mjs"
-          test -f "$box/selectors.json" && test ! -L "$box/selectors.json" || exit 1
-          sha256sum -c - <<< "44153b09aec7cde7bceae85a34aa307e820dfa4ebab480caa4efebb9e9325442  $box/selectors.json"
+          sha256sum -c - <<< "664f87e106c38d0579c83f4af5ba5974294781dfa22d46643a1d84de4febf2d4  $box/io.mjs"
           test -f "$box/stage.mjs" && test ! -L "$box/stage.mjs" || exit 1
-          sha256sum -c - <<< "175c29cf7f47a02c108bd76606f6faa87a785248519a50178628b63fa881531b  $box/stage.mjs"
+          sha256sum -c - <<< "45a984b397adad1d5e5d6ef512061113a021836b3e2db6a46f5573cbecde210f  $box/stage.mjs"
+          test -f "$box/isolation.mjs" && test ! -L "$box/isolation.mjs" || exit 1
+          sha256sum -c - <<< "4f2ac08b54a083c114a4606edb400d2cef723fef1cb4bc73256ed048d523a232  $box/isolation.mjs"
+          test -f "$box/native.mjs" && test ! -L "$box/native.mjs" || exit 1
+          sha256sum -c - <<< "cd60a5c3c11795007498ebce8c50e5c49275a012f7df276bfd731921aba64a9c  $box/native.mjs"
+          test -f "$box/inline-lifecycle.mjs" && test ! -L "$box/inline-lifecycle.mjs" || exit 1
+          sha256sum -c - <<< "bdff938d42fa647a75976423fbda64ac7b532122995ce4b8458d4e40cfa9cd7b  $box/inline-lifecycle.mjs"
+          test -f "$box/verify.py" && test ! -L "$box/verify.py" || exit 1
+          sha256sum -c - <<< "7490bd7ed096cf5aa5e79c0e5dad668129cdca8563666e9105d0e464b8403c16  $box/verify.py"
           test -f "$box/stock-pins.json" && test ! -L "$box/stock-pins.json" || exit 1
-          sha256sum -c - <<< "4e1b707f698f2c1f6c07aa3912108d868621fbc7a696764b436dce93c9eedc7e  $box/stock-pins.json"
-          test -f "$box/decoder.mjs" && test ! -L "$box/decoder.mjs" || exit 1
-          sha256sum -c - <<< "0edf0ee3ee27f93633885ef0f80e0f7d0146cbbcbd2f845faeb4ad00ab8e0a1f  $box/decoder.mjs"
-          test -f "$box/schema.json" && test ! -L "$box/schema.json" || exit 1
-          sha256sum -c - <<< "6e52b604fc6fa4437086da1df379b1a6ed1dd91a23b5b453bc4fbc7f881f4dd0  $box/schema.json"
+          sha256sum -c - <<< "ff34eeb3199afd015dfe4ca60f69ce7c2046720b0b6650a41ff5f8894e3bfa52  $box/stock-pins.json"
+          test -f "$box/selectors.json" && test ! -L "$box/selectors.json" || exit 1
+          sha256sum -c - <<< "0c1b43aede033519f8b95940d94c473cc80cce4e030059cdbbe2a03fcdae4b92  $box/selectors.json"
           test -f "$box/manifest.json" && test ! -L "$box/manifest.json" || exit 1
-          sha256sum -c - <<< "6ced5e1adef38c9a4d238bff0afd3f10ac222a6a69966d7cce147c448486e6ea  $box/manifest.json"
-          test -f "$box/entry.mjs" && test ! -L "$box/entry.mjs" || exit 1
-          sha256sum -c - <<< "31aee1e239f69109c46aa797ddcee377d16e891d88a517b52f6df54f5656786f  $box/entry.mjs"
-          test -f "$box/checker.py" && test ! -L "$box/checker.py" || exit 1
-          sha256sum -c - <<< "7c9b924a43e596a79b8b6148e5797e7018976b8da8cabbad2742817f50c52f9b  $box/checker.py"
-          test -f "$box/contract.py" && test ! -L "$box/contract.py" || exit 1
-          sha256sum -c - <<< "99c4453453ee6fada2fa585d905732f51767ec773c405e2bc83f3f7a6300cc59  $box/contract.py"
-          test -f "$box/common.patch" && test ! -L "$box/common.patch" || exit 1
-          sha256sum -c - <<< "c50a0876044c1819cb11a1d86090b40e0084994d6a0ce8a1e2a9db66453c7073  $box/common.patch"
-          test -f "$box/correction.patch" && test ! -L "$box/correction.patch" || exit 1
-          sha256sum -c - <<< "1d4ce18fa64bc32c95fc43e6c97aa68fdc7a017aa749b86746beace9602a604b  $box/correction.patch"
-          node "$box/entry.mjs" </dev/null >/dev/null 2>&1
-          echo "6ced5e1adef38c9a4d238bff0afd3f10ac222a6a69966d7cce147c448486e6ea" > "$box/host.ok"
-      - name: Verify bounded observations independently of content agreement
+          sha256sum -c - <<< "28293331635e293b3a73815f9b20dbb6e033b6c9d431bfefd5956ac618b5ef2b  $box/manifest.json"
+          cp -- "$box/manifest.json" "$box/selectors.json" "$RUNNER_TEMP/cc-viewer/"
+          python3 -IS - budget 28293331635e293b3a73815f9b20dbb6e033b6c9d431bfefd5956ac618b5ef2b <<'H01_STAGE_CONTROL'
+          """Trusted workflow literal, independent of removable stage. No repository imports."""
+          import hashlib,json,math,os,re,stat,sys,time,tempfile
+          from pathlib import Path
+          op,seal=sys.argv[1:3]
+          tmp=Path(os.environ["RUNNER_TEMP"]); box=tmp/"cc-stage"; out=tmp/"cc-viewer"
+          assert tmp.is_absolute() and tmp.resolve()==tmp and out.resolve()==out
+          run=os.environ["GITHUB_RUN_ID"];head=os.environ["GITHUB_SHA"]
+          assert os.environ["H01_RUNNER_ENVIRONMENT"]=="github-hosted" and os.environ["RUNNER_OS"]=="Linux" and os.environ["GITHUB_JOB"]=="history_viewer"
+          assert os.environ["GITHUB_RUN_ATTEMPT"]=="1" and re.fullmatch("[1-9][0-9]*",run) and re.fullmatch("[0-9a-f]{40}",head) and re.fullmatch("[0-9a-f]{64}",seal)
+          D=os.O_DIRECTORY|os.O_NOFOLLOW|os.O_RDONLY
+          def did(st):
+              assert stat.S_ISDIR(st.st_mode) and st.st_uid==os.getuid() and st.st_mode&0o077==0
+              return [str(st.st_dev),str(st.st_ino)]
+          def exact(p,n=4096):
+              assert p.resolve()==p
+              f=os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+              with os.fdopen(f,"rb") as h:
+                  s=os.fstat(h.fileno());assert stat.S_ISREG(s.st_mode) and s.st_nlink==1 and 0<s.st_size<n
+                  b=h.read(n);assert len(b)==s.st_size;return b
+          def enc(x):return (json.dumps(x,sort_keys=True,separators=(",",":"),allow_nan=False)+"\n").encode()
+          def sh(b):return hashlib.sha256(b).hexdigest()
+          def put(p,x,cap=4096):
+              b=enc(x);assert len(b)<cap
+              with tempfile.NamedTemporaryFile(dir=p.parent,prefix=".pending-",delete=False) as h:
+                  h.write(b);h.flush();os.fsync(h.fileno())
+              try:os.link(h.name,p)
+              finally:os.unlink(h.name)
+              fd=os.open(p.parent,D)
+              try:os.fsync(fd)
+              finally:os.close(fd)
+              assert exact(p,cap)==b
+          def absent(p):
+              try:os.lstat(p)
+              except FileNotFoundError:return True
+              return False
+          def worker_start():
+              # Timeout origin precedes steps/checkout/setup; never restart the viewer clock at the measurement step.
+              pid=os.getpid();seen=set()
+              while pid>1 and pid not in seen:
+                  seen.add(pid);raw=Path("/proc",str(pid),"stat").read_text()
+                  v=raw[raw.rindex(")")+2:].split()
+                  # Check comm first: do not inspect executable links of unrelated/root ancestors.
+                  if raw.split("(",1)[1].rsplit(")",1)[0]=="Runner.Worker":
+                      link=os.readlink(f"/proc/{pid}/exe");assert os.path.basename(link)=="Runner.Worker"
+                      return int(v[19])/os.sysconf("SC_CLK_TCK")
+                  pid=int(v[1])
+              raise ValueError("no job worker clock")
+          def clocks():
+              elapsed=time.clock_gettime(time.CLOCK_BOOTTIME)-worker_start();assert elapsed>=0
+              return math.floor(1000*(1740-elapsed)),math.floor(1000*(1797955200-time.time()))  # UTC 2026-12-22 16:00 minus safety margin
+          def owner():
+              b=exact(out/"h01-stage-owner.json");o=json.loads(b)
+              assert o["kind"]=="stage-owner" and [o["run"],o["head"],o["attempt"],o["manifest"]]==[run,head,1,seal]
+              assert o["outID"]==did(os.lstat(out)) and re.fullmatch("[0-9a-f]{64}",o["nonce"])
+              return o,b,{"run":run,"head":head,"attempt":1,"manifest":seal,"ownerSha256":sh(b)}
+          def remaining():return (min(clocks())-45000)/1000
+          if op=="claim":
+              assert remaining()>22*60 and absent(box) and out.resolve()==out
+              outID=did(os.lstat(out));os.mkdir(box,0o700)
+              o={"kind":"stage-owner","version":2,"head":head,"run":run,"attempt":1,"manifest":seal,"nonce":os.urandom(32).hex(),"stageID":did(os.lstat(box)),"outID":outID}
+              put(box/".h01-owner.json",o);put(out/"h01-stage-owner.json",o)
+              assert exact(box/".h01-owner.json")==owner()[1]
+              with open(os.environ["GITHUB_ENV"],"a",encoding="ascii") as env:
+                  env.write("H01_STAGE_CUTOFF="+str(int(time.time()+remaining()-390))+"\n")
+          elif op=="budget":
+              o,b,bind=owner();assert did(os.lstat(box))==o["stageID"] and exact(box/".h01-owner.json")==b
+              job,utc=clocks();usable=min(job,utc)-45000;assert usable>=1440000
+              put(out/"h01-time.json",{"version":2,"kind":"budget","binding":bind,"clock":"ancestor-worker-boottime","jobRemainingMs":job,"utcRemainingMs":utc,"usableMs":usable,"safetyMs":45000,"hostMs":1110000,"tailMs":330000})
+          elif op=="close":
+              # This step may run after a failed checkout, setup, harness, or verifier. Never claim an existing directory.
+              if absent(out/"h01-stage-owner.json"):
+                  assert absent(box);sys.exit(0)
+              o,b,bind=owner()
+              withfd=os.open(tmp,D)
+              try:
+                  f=os.open("cc-stage",D,dir_fd=withfd)
+                  try:
+                      assert did(os.fstat(f))==o["stageID"]==did(os.stat("cc-stage",dir_fd=withfd,follow_symlinks=False))
+                      assert exact(box/".h01-owner.json")==b
+                      entries=set(os.listdir(f))
+                      assert ".h01-owner.json" in entries and entries <= set(sys.argv[3:])|{"pnpm","anonymous.json","setup.json",".h01-owner.json"}
+                      # Reject unknown/mounted/shared entries. Only unlink positively owned regular files, never recurse.
+                      for line in Path("/proc/self/mountinfo").read_text().splitlines():
+                          mount=re.sub(r"\\([0-7]{3})",lambda m:chr(int(m[1],8)),line.split(" ")[4])
+                          assert mount!=str(box) and not mount.startswith(str(box)+"/")
+                      def fileid(n):
+                          s=os.stat(n,dir_fd=f,follow_symlinks=False)
+                          assert stat.S_ISREG(s.st_mode) and s.st_uid==os.getuid() and s.st_dev==os.fstat(f).st_dev and s.st_nlink==1
+                          return (s.st_dev,s.st_ino)
+                      ids={n:fileid(n) for n in entries}
+                      def marker_matches():
+                          m=os.open(".h01-owner.json",os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW,dir_fd=f)
+                          with os.fdopen(m,"rb") as fh:
+                              ms=os.fstat(fh.fileno());assert (ms.st_dev,ms.st_ino)==ids[".h01-owner.json"] and ms.st_size==len(b) and fh.read(4096)==b
+                      marker_matches()
+                      for n in sorted(entries-{".h01-owner.json"})+[".h01-owner.json"]:
+                          assert did(os.stat("cc-stage",dir_fd=withfd,follow_symlinks=False))==o["stageID"] and fileid(n)==ids[n]
+                          if n==".h01-owner.json":marker_matches()
+                          os.unlink(n,dir_fd=f)
+                      assert not os.listdir(f);os.fsync(f)
+                      assert did(os.stat("cc-stage",dir_fd=withfd,follow_symlinks=False))==o["stageID"]
+                      os.rmdir("cc-stage",dir_fd=withfd);os.fsync(withfd)
+                  finally:os.close(f)
+              finally:os.close(withfd)
+              assert absent(box)
+              check=out/"h01-readback.json";pre=None if absent(check) else sh(exact(check,8192))
+              caps={**{f"h01-slot-{i}{s}.json":cap for i in (1,2,3) for s,cap in (("",65536),("-cleanup",4096))},"h01-work.json":8192,"h01-time.json":4096}
+              survived={n:None if absent(out/n) else sh(exact(out/n,cap)) for n,cap in caps.items()}
+              put(out/"h01-stage-cleanup.json",{"kind":"stage-cleanup","version":2,"binding":bind,"stageID":o["stageID"],"absent":True,"preverify":pre,"survived":survived})
+          elif op=="final":
+              # Independent subsequent step. This program is embedded in the signed workflow, not loaded from the removed directory.
+              o,b,bind=owner();assert absent(box) and absent(out/"h01-diagnostic.json") and remaining()>120
+              wr=exact(out/"h01-stage-cleanup.json");s=json.loads(wr)
+              rb=exact(out/"h01-readback.json",8192);r=json.loads(rb)
+              surv={n:r["artifacts"][n] for n in ["h01-time.json","h01-work.json",*[f"h01-slot-{i}{suffix}.json" for i in (1,2,3) for suffix in ("","-cleanup")]]}
+              assert s=={"kind":"stage-cleanup","version":2,"binding":bind,"stageID":o["stageID"],"absent":True,"preverify":sh(rb),"survived":surv}
+              assert r["kind"]=="pre-stage-readback" and r["binding"]==bind and r["cleanupConfirmed"] is False
+              docs={"h01-time.json":4096,"harness.sha256":256,"product":64,"manifest.json":65536,"selectors.json":32768,"h01-results.json":160000,"h01-work.json":8192}
+              for k in (1,2,3):docs[f"h01-slot-{k}.json"]=65536;docs[f"h01-slot-{k}-cleanup.json"]=4096
+              assert set(r["artifacts"])==set(docs)
+              for n,c in docs.items():assert sh(exact(out/n,c))==r["artifacts"][n]
+              assert r["artifacts"]["manifest.json"]==seal and absent(box) and remaining()>120
+              put(out/"h01-verified.json",{"kind":"verified","version":2,"binding":bind,"results":r["artifacts"]["h01-results.json"],"preverify":sh(rb),"stageCleanup":sh(wr),"passed":8,"filtered":37,"slots":3,"cleanupConfirmed":True})
+          else:raise ValueError("invalid control phase")
+          H01_STAGE_CONTROL
+          node --input-type=module - "$box" 28293331635e293b3a73815f9b20dbb6e033b6c9d431bfefd5956ac618b5ef2b <<'HOST' >/dev/null 2>&1
+          import {pathToFileURL} from "node:url";
+          const {runH01}=await import(pathToFileURL(process.argv[2]+"/container.mjs"));
+          await runH01(process.argv[3]);
+          HOST
+      - name: Independently verify the H01 portable result
+        timeout-minutes: 1
         run: |
           set -euo pipefail
           umask 077
           box="$RUNNER_TEMP/cc-stage"
-          test -f "$box/manifest.json" && test ! -L "$box/manifest.json" || exit 1
-          sha256sum -c - <<< "6ced5e1adef38c9a4d238bff0afd3f10ac222a6a69966d7cce147c448486e6ea  $box/manifest.json"
-          test -f "$box/checker.py" && test ! -L "$box/checker.py" || exit 1
-          sha256sum -c - <<< "7c9b924a43e596a79b8b6148e5797e7018976b8da8cabbad2742817f50c52f9b  $box/checker.py"
-          test -f "$box/contract.py" && test ! -L "$box/contract.py" || exit 1
-          sha256sum -c - <<< "99c4453453ee6fada2fa585d905732f51767ec773c405e2bc83f3f7a6300cc59  $box/contract.py"
-          out="$RUNNER_TEMP/cc-viewer"
-          { cat "$box/checker.py"; echo; cat "$box/contract.py"; echo 'import sys; verify_reports(*map(Path,sys.argv[1:]))'; } | python3 -IS - "$box" "$out" 2>/dev/null
-      - name: Retain only source bindings and assertion outcomes
+          sha256sum -c - <<< "7490bd7ed096cf5aa5e79c0e5dad668129cdca8563666e9105d0e464b8403c16  $box/verify.py"
+          python3 -IS "$box/verify.py" "$box" "$RUNNER_TEMP/cc-viewer" 28293331635e293b3a73815f9b20dbb6e033b6c9d431bfefd5956ac618b5ef2b
+      - name: Remove only the identified H01 stage
+        if: always()
+        timeout-minutes: 1
+        env:
+          H01_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 -IS - close 28293331635e293b3a73815f9b20dbb6e033b6c9d431bfefd5956ac618b5ef2b retain.mjs container.mjs io.mjs stage.mjs isolation.mjs native.mjs inline-lifecycle.mjs verify.py stock-pins.json selectors.json manifest.json <<'H01_STAGE_CONTROL'
+          """Trusted workflow literal, independent of removable stage. No repository imports."""
+          import hashlib,json,math,os,re,stat,sys,time,tempfile
+          from pathlib import Path
+          op,seal=sys.argv[1:3]
+          tmp=Path(os.environ["RUNNER_TEMP"]); box=tmp/"cc-stage"; out=tmp/"cc-viewer"
+          assert tmp.is_absolute() and tmp.resolve()==tmp and out.resolve()==out
+          run=os.environ["GITHUB_RUN_ID"];head=os.environ["GITHUB_SHA"]
+          assert os.environ["H01_RUNNER_ENVIRONMENT"]=="github-hosted" and os.environ["RUNNER_OS"]=="Linux" and os.environ["GITHUB_JOB"]=="history_viewer"
+          assert os.environ["GITHUB_RUN_ATTEMPT"]=="1" and re.fullmatch("[1-9][0-9]*",run) and re.fullmatch("[0-9a-f]{40}",head) and re.fullmatch("[0-9a-f]{64}",seal)
+          D=os.O_DIRECTORY|os.O_NOFOLLOW|os.O_RDONLY
+          def did(st):
+              assert stat.S_ISDIR(st.st_mode) and st.st_uid==os.getuid() and st.st_mode&0o077==0
+              return [str(st.st_dev),str(st.st_ino)]
+          def exact(p,n=4096):
+              assert p.resolve()==p
+              f=os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+              with os.fdopen(f,"rb") as h:
+                  s=os.fstat(h.fileno());assert stat.S_ISREG(s.st_mode) and s.st_nlink==1 and 0<s.st_size<n
+                  b=h.read(n);assert len(b)==s.st_size;return b
+          def enc(x):return (json.dumps(x,sort_keys=True,separators=(",",":"),allow_nan=False)+"\n").encode()
+          def sh(b):return hashlib.sha256(b).hexdigest()
+          def put(p,x,cap=4096):
+              b=enc(x);assert len(b)<cap
+              with tempfile.NamedTemporaryFile(dir=p.parent,prefix=".pending-",delete=False) as h:
+                  h.write(b);h.flush();os.fsync(h.fileno())
+              try:os.link(h.name,p)
+              finally:os.unlink(h.name)
+              fd=os.open(p.parent,D)
+              try:os.fsync(fd)
+              finally:os.close(fd)
+              assert exact(p,cap)==b
+          def absent(p):
+              try:os.lstat(p)
+              except FileNotFoundError:return True
+              return False
+          def worker_start():
+              # Timeout origin precedes steps/checkout/setup; never restart the viewer clock at the measurement step.
+              pid=os.getpid();seen=set()
+              while pid>1 and pid not in seen:
+                  seen.add(pid);raw=Path("/proc",str(pid),"stat").read_text()
+                  v=raw[raw.rindex(")")+2:].split()
+                  # Check comm first: do not inspect executable links of unrelated/root ancestors.
+                  if raw.split("(",1)[1].rsplit(")",1)[0]=="Runner.Worker":
+                      link=os.readlink(f"/proc/{pid}/exe");assert os.path.basename(link)=="Runner.Worker"
+                      return int(v[19])/os.sysconf("SC_CLK_TCK")
+                  pid=int(v[1])
+              raise ValueError("no job worker clock")
+          def clocks():
+              elapsed=time.clock_gettime(time.CLOCK_BOOTTIME)-worker_start();assert elapsed>=0
+              return math.floor(1000*(1740-elapsed)),math.floor(1000*(1797955200-time.time()))  # UTC 2026-12-22 16:00 minus safety margin
+          def owner():
+              b=exact(out/"h01-stage-owner.json");o=json.loads(b)
+              assert o["kind"]=="stage-owner" and [o["run"],o["head"],o["attempt"],o["manifest"]]==[run,head,1,seal]
+              assert o["outID"]==did(os.lstat(out)) and re.fullmatch("[0-9a-f]{64}",o["nonce"])
+              return o,b,{"run":run,"head":head,"attempt":1,"manifest":seal,"ownerSha256":sh(b)}
+          def remaining():return (min(clocks())-45000)/1000
+          if op=="claim":
+              assert remaining()>22*60 and absent(box) and out.resolve()==out
+              outID=did(os.lstat(out));os.mkdir(box,0o700)
+              o={"kind":"stage-owner","version":2,"head":head,"run":run,"attempt":1,"manifest":seal,"nonce":os.urandom(32).hex(),"stageID":did(os.lstat(box)),"outID":outID}
+              put(box/".h01-owner.json",o);put(out/"h01-stage-owner.json",o)
+              assert exact(box/".h01-owner.json")==owner()[1]
+              with open(os.environ["GITHUB_ENV"],"a",encoding="ascii") as env:
+                  env.write("H01_STAGE_CUTOFF="+str(int(time.time()+remaining()-390))+"\n")
+          elif op=="budget":
+              o,b,bind=owner();assert did(os.lstat(box))==o["stageID"] and exact(box/".h01-owner.json")==b
+              job,utc=clocks();usable=min(job,utc)-45000;assert usable>=1440000
+              put(out/"h01-time.json",{"version":2,"kind":"budget","binding":bind,"clock":"ancestor-worker-boottime","jobRemainingMs":job,"utcRemainingMs":utc,"usableMs":usable,"safetyMs":45000,"hostMs":1110000,"tailMs":330000})
+          elif op=="close":
+              # This step may run after a failed checkout, setup, harness, or verifier. Never claim an existing directory.
+              if absent(out/"h01-stage-owner.json"):
+                  assert absent(box);sys.exit(0)
+              o,b,bind=owner()
+              withfd=os.open(tmp,D)
+              try:
+                  f=os.open("cc-stage",D,dir_fd=withfd)
+                  try:
+                      assert did(os.fstat(f))==o["stageID"]==did(os.stat("cc-stage",dir_fd=withfd,follow_symlinks=False))
+                      assert exact(box/".h01-owner.json")==b
+                      entries=set(os.listdir(f))
+                      assert ".h01-owner.json" in entries and entries <= set(sys.argv[3:])|{"pnpm","anonymous.json","setup.json",".h01-owner.json"}
+                      # Reject unknown/mounted/shared entries. Only unlink positively owned regular files, never recurse.
+                      for line in Path("/proc/self/mountinfo").read_text().splitlines():
+                          mount=re.sub(r"\\([0-7]{3})",lambda m:chr(int(m[1],8)),line.split(" ")[4])
+                          assert mount!=str(box) and not mount.startswith(str(box)+"/")
+                      def fileid(n):
+                          s=os.stat(n,dir_fd=f,follow_symlinks=False)
+                          assert stat.S_ISREG(s.st_mode) and s.st_uid==os.getuid() and s.st_dev==os.fstat(f).st_dev and s.st_nlink==1
+                          return (s.st_dev,s.st_ino)
+                      ids={n:fileid(n) for n in entries}
+                      def marker_matches():
+                          m=os.open(".h01-owner.json",os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW,dir_fd=f)
+                          with os.fdopen(m,"rb") as fh:
+                              ms=os.fstat(fh.fileno());assert (ms.st_dev,ms.st_ino)==ids[".h01-owner.json"] and ms.st_size==len(b) and fh.read(4096)==b
+                      marker_matches()
+                      for n in sorted(entries-{".h01-owner.json"})+[".h01-owner.json"]:
+                          assert did(os.stat("cc-stage",dir_fd=withfd,follow_symlinks=False))==o["stageID"] and fileid(n)==ids[n]
+                          if n==".h01-owner.json":marker_matches()
+                          os.unlink(n,dir_fd=f)
+                      assert not os.listdir(f);os.fsync(f)
+                      assert did(os.stat("cc-stage",dir_fd=withfd,follow_symlinks=False))==o["stageID"]
+                      os.rmdir("cc-stage",dir_fd=withfd);os.fsync(withfd)
+                  finally:os.close(f)
+              finally:os.close(withfd)
+              assert absent(box)
+              check=out/"h01-readback.json";pre=None if absent(check) else sh(exact(check,8192))
+              caps={**{f"h01-slot-{i}{s}.json":cap for i in (1,2,3) for s,cap in (("",65536),("-cleanup",4096))},"h01-work.json":8192,"h01-time.json":4096}
+              survived={n:None if absent(out/n) else sh(exact(out/n,cap)) for n,cap in caps.items()}
+              put(out/"h01-stage-cleanup.json",{"kind":"stage-cleanup","version":2,"binding":bind,"stageID":o["stageID"],"absent":True,"preverify":pre,"survived":survived})
+          elif op=="final":
+              # Independent subsequent step. This program is embedded in the signed workflow, not loaded from the removed directory.
+              o,b,bind=owner();assert absent(box) and absent(out/"h01-diagnostic.json") and remaining()>120
+              wr=exact(out/"h01-stage-cleanup.json");s=json.loads(wr)
+              rb=exact(out/"h01-readback.json",8192);r=json.loads(rb)
+              surv={n:r["artifacts"][n] for n in ["h01-time.json","h01-work.json",*[f"h01-slot-{i}{suffix}.json" for i in (1,2,3) for suffix in ("","-cleanup")]]}
+              assert s=={"kind":"stage-cleanup","version":2,"binding":bind,"stageID":o["stageID"],"absent":True,"preverify":sh(rb),"survived":surv}
+              assert r["kind"]=="pre-stage-readback" and r["binding"]==bind and r["cleanupConfirmed"] is False
+              docs={"h01-time.json":4096,"harness.sha256":256,"product":64,"manifest.json":65536,"selectors.json":32768,"h01-results.json":160000,"h01-work.json":8192}
+              for k in (1,2,3):docs[f"h01-slot-{k}.json"]=65536;docs[f"h01-slot-{k}-cleanup.json"]=4096
+              assert set(r["artifacts"])==set(docs)
+              for n,c in docs.items():assert sh(exact(out/n,c))==r["artifacts"][n]
+              assert r["artifacts"]["manifest.json"]==seal and absent(box) and remaining()>120
+              put(out/"h01-verified.json",{"kind":"verified","version":2,"binding":bind,"results":r["artifacts"]["h01-results.json"],"preverify":sh(rb),"stageCleanup":sh(wr),"passed":8,"filtered":37,"slots":3,"cleanupConfirmed":True})
+          else:raise ValueError("invalid control phase")
+          H01_STAGE_CONTROL
+      - name: Confirm stage absence and seal H01 evidence
+        timeout-minutes: 1
+        env:
+          H01_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 -IS - final 28293331635e293b3a73815f9b20dbb6e033b6c9d431bfefd5956ac618b5ef2b <<'H01_STAGE_CONTROL'
+          """Trusted workflow literal, independent of removable stage. No repository imports."""
+          import hashlib,json,math,os,re,stat,sys,time,tempfile
+          from pathlib import Path
+          op,seal=sys.argv[1:3]
+          tmp=Path(os.environ["RUNNER_TEMP"]); box=tmp/"cc-stage"; out=tmp/"cc-viewer"
+          assert tmp.is_absolute() and tmp.resolve()==tmp and out.resolve()==out
+          run=os.environ["GITHUB_RUN_ID"];head=os.environ["GITHUB_SHA"]
+          assert os.environ["H01_RUNNER_ENVIRONMENT"]=="github-hosted" and os.environ["RUNNER_OS"]=="Linux" and os.environ["GITHUB_JOB"]=="history_viewer"
+          assert os.environ["GITHUB_RUN_ATTEMPT"]=="1" and re.fullmatch("[1-9][0-9]*",run) and re.fullmatch("[0-9a-f]{40}",head) and re.fullmatch("[0-9a-f]{64}",seal)
+          D=os.O_DIRECTORY|os.O_NOFOLLOW|os.O_RDONLY
+          def did(st):
+              assert stat.S_ISDIR(st.st_mode) and st.st_uid==os.getuid() and st.st_mode&0o077==0
+              return [str(st.st_dev),str(st.st_ino)]
+          def exact(p,n=4096):
+              assert p.resolve()==p
+              f=os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+              with os.fdopen(f,"rb") as h:
+                  s=os.fstat(h.fileno());assert stat.S_ISREG(s.st_mode) and s.st_nlink==1 and 0<s.st_size<n
+                  b=h.read(n);assert len(b)==s.st_size;return b
+          def enc(x):return (json.dumps(x,sort_keys=True,separators=(",",":"),allow_nan=False)+"\n").encode()
+          def sh(b):return hashlib.sha256(b).hexdigest()
+          def put(p,x,cap=4096):
+              b=enc(x);assert len(b)<cap
+              with tempfile.NamedTemporaryFile(dir=p.parent,prefix=".pending-",delete=False) as h:
+                  h.write(b);h.flush();os.fsync(h.fileno())
+              try:os.link(h.name,p)
+              finally:os.unlink(h.name)
+              fd=os.open(p.parent,D)
+              try:os.fsync(fd)
+              finally:os.close(fd)
+              assert exact(p,cap)==b
+          def absent(p):
+              try:os.lstat(p)
+              except FileNotFoundError:return True
+              return False
+          def worker_start():
+              # Timeout origin precedes steps/checkout/setup; never restart the viewer clock at the measurement step.
+              pid=os.getpid();seen=set()
+              while pid>1 and pid not in seen:
+                  seen.add(pid);raw=Path("/proc",str(pid),"stat").read_text()
+                  v=raw[raw.rindex(")")+2:].split()
+                  # Check comm first: do not inspect executable links of unrelated/root ancestors.
+                  if raw.split("(",1)[1].rsplit(")",1)[0]=="Runner.Worker":
+                      link=os.readlink(f"/proc/{pid}/exe");assert os.path.basename(link)=="Runner.Worker"
+                      return int(v[19])/os.sysconf("SC_CLK_TCK")
+                  pid=int(v[1])
+              raise ValueError("no job worker clock")
+          def clocks():
+              elapsed=time.clock_gettime(time.CLOCK_BOOTTIME)-worker_start();assert elapsed>=0
+              return math.floor(1000*(1740-elapsed)),math.floor(1000*(1797955200-time.time()))  # UTC 2026-12-22 16:00 minus safety margin
+          def owner():
+              b=exact(out/"h01-stage-owner.json");o=json.loads(b)
+              assert o["kind"]=="stage-owner" and [o["run"],o["head"],o["attempt"],o["manifest"]]==[run,head,1,seal]
+              assert o["outID"]==did(os.lstat(out)) and re.fullmatch("[0-9a-f]{64}",o["nonce"])
+              return o,b,{"run":run,"head":head,"attempt":1,"manifest":seal,"ownerSha256":sh(b)}
+          def remaining():return (min(clocks())-45000)/1000
+          if op=="claim":
+              assert remaining()>22*60 and absent(box) and out.resolve()==out
+              outID=did(os.lstat(out));os.mkdir(box,0o700)
+              o={"kind":"stage-owner","version":2,"head":head,"run":run,"attempt":1,"manifest":seal,"nonce":os.urandom(32).hex(),"stageID":did(os.lstat(box)),"outID":outID}
+              put(box/".h01-owner.json",o);put(out/"h01-stage-owner.json",o)
+              assert exact(box/".h01-owner.json")==owner()[1]
+              with open(os.environ["GITHUB_ENV"],"a",encoding="ascii") as env:
+                  env.write("H01_STAGE_CUTOFF="+str(int(time.time()+remaining()-390))+"\n")
+          elif op=="budget":
+              o,b,bind=owner();assert did(os.lstat(box))==o["stageID"] and exact(box/".h01-owner.json")==b
+              job,utc=clocks();usable=min(job,utc)-45000;assert usable>=1440000
+              put(out/"h01-time.json",{"version":2,"kind":"budget","binding":bind,"clock":"ancestor-worker-boottime","jobRemainingMs":job,"utcRemainingMs":utc,"usableMs":usable,"safetyMs":45000,"hostMs":1110000,"tailMs":330000})
+          elif op=="close":
+              # This step may run after a failed checkout, setup, harness, or verifier. Never claim an existing directory.
+              if absent(out/"h01-stage-owner.json"):
+                  assert absent(box);sys.exit(0)
+              o,b,bind=owner()
+              withfd=os.open(tmp,D)
+              try:
+                  f=os.open("cc-stage",D,dir_fd=withfd)
+                  try:
+                      assert did(os.fstat(f))==o["stageID"]==did(os.stat("cc-stage",dir_fd=withfd,follow_symlinks=False))
+                      assert exact(box/".h01-owner.json")==b
+                      entries=set(os.listdir(f))
+                      assert ".h01-owner.json" in entries and entries <= set(sys.argv[3:])|{"pnpm","anonymous.json","setup.json",".h01-owner.json"}
+                      # Reject unknown/mounted/shared entries. Only unlink positively owned regular files, never recurse.
+                      for line in Path("/proc/self/mountinfo").read_text().splitlines():
+                          mount=re.sub(r"\\([0-7]{3})",lambda m:chr(int(m[1],8)),line.split(" ")[4])
+                          assert mount!=str(box) and not mount.startswith(str(box)+"/")
+                      def fileid(n):
+                          s=os.stat(n,dir_fd=f,follow_symlinks=False)
+                          assert stat.S_ISREG(s.st_mode) and s.st_uid==os.getuid() and s.st_dev==os.fstat(f).st_dev and s.st_nlink==1
+                          return (s.st_dev,s.st_ino)
+                      ids={n:fileid(n) for n in entries}
+                      def marker_matches():
+                          m=os.open(".h01-owner.json",os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW,dir_fd=f)
+                          with os.fdopen(m,"rb") as fh:
+                              ms=os.fstat(fh.fileno());assert (ms.st_dev,ms.st_ino)==ids[".h01-owner.json"] and ms.st_size==len(b) and fh.read(4096)==b
+                      marker_matches()
+                      for n in sorted(entries-{".h01-owner.json"})+[".h01-owner.json"]:
+                          assert did(os.stat("cc-stage",dir_fd=withfd,follow_symlinks=False))==o["stageID"] and fileid(n)==ids[n]
+                          if n==".h01-owner.json":marker_matches()
+                          os.unlink(n,dir_fd=f)
+                      assert not os.listdir(f);os.fsync(f)
+                      assert did(os.stat("cc-stage",dir_fd=withfd,follow_symlinks=False))==o["stageID"]
+                      os.rmdir("cc-stage",dir_fd=withfd);os.fsync(withfd)
+                  finally:os.close(f)
+              finally:os.close(withfd)
+              assert absent(box)
+              check=out/"h01-readback.json";pre=None if absent(check) else sh(exact(check,8192))
+              caps={**{f"h01-slot-{i}{s}.json":cap for i in (1,2,3) for s,cap in (("",65536),("-cleanup",4096))},"h01-work.json":8192,"h01-time.json":4096}
+              survived={n:None if absent(out/n) else sh(exact(out/n,cap)) for n,cap in caps.items()}
+              put(out/"h01-stage-cleanup.json",{"kind":"stage-cleanup","version":2,"binding":bind,"stageID":o["stageID"],"absent":True,"preverify":pre,"survived":survived})
+          elif op=="final":
+              # Independent subsequent step. This program is embedded in the signed workflow, not loaded from the removed directory.
+              o,b,bind=owner();assert absent(box) and absent(out/"h01-diagnostic.json") and remaining()>120
+              wr=exact(out/"h01-stage-cleanup.json");s=json.loads(wr)
+              rb=exact(out/"h01-readback.json",8192);r=json.loads(rb)
+              surv={n:r["artifacts"][n] for n in ["h01-time.json","h01-work.json",*[f"h01-slot-{i}{suffix}.json" for i in (1,2,3) for suffix in ("","-cleanup")]]}
+              assert s=={"kind":"stage-cleanup","version":2,"binding":bind,"stageID":o["stageID"],"absent":True,"preverify":sh(rb),"survived":surv}
+              assert r["kind"]=="pre-stage-readback" and r["binding"]==bind and r["cleanupConfirmed"] is False
+              docs={"h01-time.json":4096,"harness.sha256":256,"product":64,"manifest.json":65536,"selectors.json":32768,"h01-results.json":160000,"h01-work.json":8192}
+              for k in (1,2,3):docs[f"h01-slot-{k}.json"]=65536;docs[f"h01-slot-{k}-cleanup.json"]=4096
+              assert set(r["artifacts"])==set(docs)
+              for n,c in docs.items():assert sh(exact(out/n,c))==r["artifacts"][n]
+              assert r["artifacts"]["manifest.json"]==seal and absent(box) and remaining()>120
+              put(out/"h01-verified.json",{"kind":"verified","version":2,"binding":bind,"results":r["artifacts"]["h01-results.json"],"preverify":sh(rb),"stageCleanup":sh(wr),"passed":8,"filtered":37,"slots":3,"cleanupConfirmed":True})
+          else:raise ValueError("invalid control phase")
+          H01_STAGE_CONTROL
+      - name: Retain only bounded H01 evidence
+        timeout-minutes: 2
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: chaos-viewer-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/cc-viewer/
+          name: h01-stock-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/cc-viewer/harness.sha256
+            ${{ runner.temp }}/cc-viewer/product
+            ${{ runner.temp }}/cc-viewer/manifest.json
+            ${{ runner.temp }}/cc-viewer/selectors.json
+            ${{ runner.temp }}/cc-viewer/h01-time.json
+            ${{ runner.temp }}/cc-viewer/h01-stage-owner.json
+            ${{ runner.temp }}/cc-viewer/h01-stage-cleanup.json
+            ${{ runner.temp }}/cc-viewer/h01-work.json
+            ${{ runner.temp }}/cc-viewer/h01-readback.json
+            ${{ runner.temp }}/cc-viewer/h01-slot-1.json
+            ${{ runner.temp }}/cc-viewer/h01-slot-1-cleanup.json
+            ${{ runner.temp }}/cc-viewer/h01-slot-2.json
+            ${{ runner.temp }}/cc-viewer/h01-slot-2-cleanup.json
+            ${{ runner.temp }}/cc-viewer/h01-slot-3.json
+            ${{ runner.temp }}/cc-viewer/h01-slot-3-cleanup.json
+            ${{ runner.temp }}/cc-viewer/h01-results.json
+            ${{ runner.temp }}/cc-viewer/h01-verified.json
+            ${{ runner.temp }}/cc-viewer/h01-diagnostic.json
           if-no-files-found: error
           retention-days: 7
 
