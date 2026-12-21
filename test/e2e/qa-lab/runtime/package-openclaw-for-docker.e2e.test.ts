@@ -363,6 +363,7 @@ describe("package-openclaw-for-docker", () => {
         path.join(supportRoot, "index.cjs"),
         'exports.value = require.resolve("fixture-codec").endsWith(require("node:path").join("src", "index.cjs")) ? "ready" : "wrong";',
       );
+      fs.writeFileSync(path.join(codecRoot, "src/index.cjs.map"), "{}");
       const codecLink = path.join(pluginRoot, "node_modules/fixture-codec");
       fs.symlinkSync(codecRoot, codecLink, "junction");
       fs.symlinkSync(supportRoot, path.join(pluginRoot, "node_modules/codec-support"), "junction");
@@ -388,6 +389,10 @@ describe("package-openclaw-for-docker", () => {
       const { createRequire } = await import("node:module");
       const requirePacked = createRequire(path.join(packedRoot, "package.json"));
       expect(requirePacked("fixture-codec")).toBe("patched:ready");
+      expect(
+        fs.existsSync(path.join(packedRoot, "node_modules/fixture-codec/src/index.cjs.map")),
+      ).toBe(false);
+      expect(fs.readFileSync(path.join(codecRoot, "src/index.cjs.map"), "utf8")).toBe("{}");
       expect(requirePacked("codec-support").value).toBe("ready");
       expect(fs.readlinkSync(codecLink)).toBe(originalLink);
       expect(fs.readFileSync(path.join(codecRoot, "package.json"), "utf8")).toBe(codecManifest);

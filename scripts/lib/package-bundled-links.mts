@@ -55,22 +55,26 @@ export async function withNpmPackSource<T>(
       await fs.copyFile(path.join(sourceDir, file), destination, fs.constants.COPYFILE_FICLONE);
     }
     await materializeMissingBundledDependencies(sourceDir, stage, timeoutMs, bundleOwners);
-    // Older sources may still require declarations and maps for offline repair.
-    const inventory = path.join(stage, PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH);
-    if (await lstatIfPresent(inventory)) {
-      const listed: { path: string }[] = JSON.parse(await fs.readFile(inventory, "utf8"));
-      const required = new Set(listed.map((entry) => entry.path));
-      const modules = path.join(stage, "node_modules");
-      for (const { relativePath, dirent } of await listDirectoryTreeStrict(modules)) {
-        const file = `node_modules/${relativePath.split(path.sep).join("/")}`;
-        if (dirent.isFile() && isBundledDevelopmentFile(file) && !required.has(file)) {
-          await fs.unlink(path.join(modules, relativePath));
-        }
-      }
-    }
+    await trimBundledDevelopmentFiles(stage);
     return await pack(stage);
   } finally {
     await fs.rm(stage, { recursive: true, force: true });
+  }
+}
+
+export async function trimBundledDevelopmentFiles(stage: string) {
+  // Older sources may still require declarations and maps for offline repair.
+  const inventory = path.join(stage, PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH);
+  if (await lstatIfPresent(inventory)) {
+    const listed: { path: string }[] = JSON.parse(await fs.readFile(inventory, "utf8"));
+    const required = new Set(listed.map((entry) => entry.path));
+    const modules = path.join(stage, "node_modules");
+    for (const { relativePath, dirent } of await listDirectoryTreeStrict(modules)) {
+      const file = `node_modules/${relativePath.split(path.sep).join("/")}`;
+      if (dirent.isFile() && isBundledDevelopmentFile(file) && !required.has(file)) {
+        await fs.unlink(path.join(modules, relativePath));
+      }
+    }
   }
 }
 

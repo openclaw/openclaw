@@ -695,14 +695,19 @@ async function normalizeOpenClawTarballModes(
   const stageDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-package-modes-"));
   try {
     await runPackageTar("extract", tarballPath, stageDir);
-    const { materializeMissingBundledDependencies } =
+    const { materializeMissingBundledDependencies, trimBundledDevelopmentFiles } =
       await import("./lib/package-bundled-links.mts");
+    const packedRoot = path.join(stageDir, "package");
     const repaired = await materializeMissingBundledDependencies(
       sourceDir,
-      path.join(stageDir, "package"),
+      packedRoot,
       resolveTimeoutMs("OPENCLAW_DOCKER_PACKAGE_PACK_TIMEOUT_MS", DEFAULT_PACKAGE_PACK_TIMEOUT_MS),
       bundleOwners,
     );
+    if (normalizeModes && repaired) {
+      // npm repair can restore development files removed from the original pack stage.
+      await trimBundledDevelopmentFiles(packedRoot);
+    }
     if (!normalizeModes && !repaired) {
       return;
     }
