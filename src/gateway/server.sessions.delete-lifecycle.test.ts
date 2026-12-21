@@ -20,6 +20,7 @@ import {
   captureSubagentChildCleanupSource,
   deleteSubagentSessionForCleanup,
   type SubagentChildSessionCleanupSource,
+  subagentSessionDeleteTarget,
 } from "../agents/subagents/registry/subagent-session-cleanup.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { resolveDefaultSessionStorePath } from "../config/sessions/paths.js";
@@ -205,21 +206,18 @@ test.each(["native", "in-process"] as const)(
       context.lifecycleRuntime = runtime.lifecycle;
       onTestFinished(() => runtime.close());
     }
-    expect(
-      await deleteSubagentSessionForCleanup({
+    const cleanup = () =>
+      deleteSubagentSessionForCleanup({
         callGateway: (request) => bindGatewayLifecycleRequest(() => context)(request),
         gatewayBinding: { resolveGatewayContext: () => context },
         childSessionKey,
-        childAgentId: "main",
-        expectedSessionId: session.id,
-        expectedLifecycleRevision: session.entry.lifecycleRevision,
-        expectedSessionMutationTarget: selected.expectedSessionMutationTarget,
+        ...subagentSessionDeleteTarget(selected),
         isCurrent: () => {
           selected.assertSourceCurrent();
           return true;
         },
-      }),
-    ).toBe("deleted");
+      });
+    expect(await cleanup()).toBe("deleted");
     expect(session.read()).toBeUndefined();
     await expect(
       fs.access(path.join(path.dirname(session.storePath), `${session.id}.jsonl`)),
@@ -241,6 +239,7 @@ test.each(["native", "in-process"] as const)(
       expect(select(await loadRequesterSessionEntry(childSessionKey, "main")).status).toBe(
         "changed",
       );
+      expect(await cleanup()).toBe("changed");
       expect(session.read()).toMatchObject(replacement);
     }
   },
