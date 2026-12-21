@@ -1725,6 +1725,53 @@ registerHooks({ load(url, context, nextLoad) {
     );
 
     it(
+      "recovers settled diagnostics after the linked worktree and its branch are gone",
+      async () =>
+        withFixture(async (f) => {
+          const checkout = join(f.root, "task");
+          f.git("worktree", "add", "-b", "task", checkout);
+          const stage = await f.prepare(admit + diagnostics + "cap.staging.settled();" + preserve, {
+            before: `ctx.repository=${JSON.stringify(checkout)};`,
+          });
+          f.git("worktree", "remove", "--force", checkout);
+          f.git("branch", "-D", "task");
+          const result = await f.recover(stage, [
+            "--witness-repo",
+            f.source,
+            "--witness-ref",
+            "refs/heads/main",
+          ]);
+          expect(result.report.recovered, result.stdout + result.stderr).toBe(true);
+          expect(existsSync(stage.root)).toBe(false);
+          expect(existsSync(checkout)).toBe(false);
+          const retained = join(f.source, ".git/.crabbox/wrapper-artifacts");
+          const [saved] = readdirSync(retained);
+          expect(readFileSync(join(retained, saved!, "runs/lease/output.bin"))).toEqual(
+            artifactBytes,
+          );
+        }),
+      90_000,
+    );
+
+    it(
+      "refuses to replace recorded diagnostics with missing or changed staging files",
+      async () =>
+        withFixture(async (f) => {
+          const stage = await f.prepare(admit + diagnostics + "cap.staging.settled();" + preserve);
+          const output = join(stage.source, ".crabbox/runs/lease/output.bin");
+          rmSync(stage.destination!, { recursive: true });
+          rmSync(output);
+          expect((await f.recover(stage)).report.recovered).toBe(false);
+          writeFileSync(output, "wrong");
+          expect((await f.recover(stage)).report.recovered).toBe(false);
+          writeFileSync(output, artifactBytes);
+          expect((await f.recover(stage)).report.recovered).toBe(true);
+          expect(existsSync(stage.root)).toBe(false);
+        }),
+      90_000,
+    );
+
+    it(
       "reconciles only independently retained added outputs and resumes interrupted removal",
       async () =>
         withFixture(async (f) => {
@@ -1825,6 +1872,10 @@ if(!interrupted)throw new Error('fixture did not interrupt artifact publication'
           expect(
             readdirSync(stage.root).filter((name) => /^artifacts-[a-f0-9]{64}\.json$/u.test(name)),
           ).toHaveLength(1);
+          const output = join(stage.source, ".crabbox/runs/lease/output.bin");
+          writeFileSync(output, "wrong");
+          expect((await f.recover(stage)).report.recovered).toBe(false);
+          writeFileSync(output, artifactBytes);
           expect((await f.recover(stage)).report.recovered).toBe(true);
           expect(existsSync(stage.root)).toBe(false);
           expect(readFileSync(join(stage.destination!, "runs/lease/output.bin"))).toEqual(

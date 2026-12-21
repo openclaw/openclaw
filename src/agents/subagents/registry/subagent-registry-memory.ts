@@ -264,6 +264,11 @@ function completeRetirementPublication(publication: SubagentRetirementPublicatio
 
 class SubagentRunMap extends Map<string, SubagentRunRecord> {
   readLookup = new SubagentSessionReadLookup();
+  #mutationRevision = 0;
+
+  get mutationRevision(): number {
+    return this.#mutationRevision;
+  }
   readonly workIndex = new SubagentRunWorkIndex();
   private readonly completionAuthorities = new Map<object, SubagentCompletionCustody>();
   private readonly retiredCompletionEntries = new WeakSet<object>();
@@ -671,6 +676,7 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
       this.publishRuntimeOwner(prev, entry);
     }
     super.set(runId, entry);
+    this.#mutationRevision++;
     this.readLookup.set(runId, entry, readSubagentExecRequestOwners(entry));
     for (const index of runIndexes) {
       index.update(prev, entry);
@@ -684,6 +690,7 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
     this.workIndex.delete(runId);
     const prev = this.get(runId);
     if (prev) {
+      this.#mutationRevision++;
       for (const index of runIndexes) {
         index.update(prev);
       }
@@ -701,6 +708,7 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
       }
     }
     super.clear();
+    this.#mutationRevision++;
     clearGatewayContextResolver(this);
     this.readLookup = new SubagentSessionReadLookup();
     for (const index of runIndexes) {
