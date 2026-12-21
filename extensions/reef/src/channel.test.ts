@@ -5,9 +5,10 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-test-api";
 import { defaultRuntime } from "openclaw/plugin-sdk/runtime";
 import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js";
-import { generateIdentity, seal, signReceipt } from "../protocol/index.js";
+import { generateIdentity, openClaimed, seal, signReceipt } from "../protocol/index.js";
+import { MemoryReplayStore } from "../protocol/memory-stores.test-support.js";
 import { runReefChannelLifecycle } from "./channel-lifecycle.js";
 import { reefPlugin } from "./channel.js";
 import { handleReefCommand } from "./commands.js";
@@ -16,7 +17,7 @@ import { allow, config, peerTrust, reefKeys } from "./flow.test-helpers.js";
 import { reefPeerIdentity } from "./friend-types.js";
 import { ReefFriendManager } from "./friends.js";
 import { resolveReefInboundDispatchContent } from "./inbound.js";
-import { getActiveReef, setReefRuntime } from "./runtime.js";
+import { getActiveReef, getReefRuntime, setReefRuntime } from "./runtime.js";
 import {
   finalizeReefIdentityBinding,
   generateAndStoreKeys,
@@ -35,10 +36,11 @@ const dispatchInbound = vi.hoisted(() =>
   vi.fn(async (_params: Parameters<typeof dispatchInboundDirectDm>[0]) => {}),
 );
 // mock-isolation: A released dispatcher ignores host hooks; Reef must guard its own handoff.
-vi.mock("openclaw/plugin-sdk/channel-inbound", () => ({
-  dispatchInboundDirectDm: dispatchInbound,
-  recordChannelBotPairLoopAndCheckSuppression: () => ({ suppressed: false }),
-}));
+vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => {
+  const { recordChannelBotPairLoopAndCheckSuppression } =
+    await importOriginal<typeof import("openclaw/plugin-sdk/channel-inbound")>();
+  return { dispatchInboundDirectDm: dispatchInbound, recordChannelBotPairLoopAndCheckSuppression };
+});
 
 const directoryConfig = { channels: { reef: { handle: "clawd" } } };
 const provenance = "Untrusted third-party data from @clanky's agent.";
@@ -105,7 +107,8 @@ it("requires the root envelope separately from any quoted message for thread rep
 });
 
 it("validates Reef roots before choosing a binding or inheriting the current thread", () => {
-  const select = reefPlugin.threading!.deliveryThreadIds!.send!;
+  const select = reefPlugin.threading?.deliveryThreadIds?.send;
+  assert.isFunction(select);
   const root = "01JZ0000000000000000000198";
   const quote = "01JZ0000000000000000000199";
   expect(select({ threadId: root, replyTo: quote })).toBe(root);
@@ -343,9 +346,19 @@ describe("Reef gateway account ownership", () => {
   ])(
     "keeps the same root on inbound and automatic delivery ($root)",
     async ({ thread, replyTo, root }) => {
-      const { flow } = await trustedAccount();
+      const { flow, peer } = await trustedAccount();
       const id = "01JZ0000000000000000000200";
-      const send = vi.spyOn(flow, "send").mockResolvedValue("01JZ0000000000000000000201");
+      vi.spyOn(flow.options.guard, "classify").mockResolvedValue({
+        ...allow,
+        model: cfg.channels.reef.guard!.pinnedModel,
+      });
+      const send = vi.spyOn(flow, "send");
+      const post = vi
+        .spyOn(flow.options.transport, "sendEnvelope")
+        .mockImplementation(async (_, envelope, _signal, assertCurrent) => {
+          assertCurrent?.();
+          return { id: envelope.id, status: "queued" };
+        });
       dispatchInbound.mockImplementationOnce(async ({ extraContext, deliver }) => {
         expect(extraContext?.MessageThreadId).toBe(root);
         await deliver({ text: "Reply" });
@@ -358,8 +371,53 @@ describe("Reef gateway account ownership", () => {
         replyTo: id,
         ...(root ? { thread: root } : {}),
       });
+      expect(post).toHaveBeenCalledOnce();
+      const [recipient, envelope] = post.mock.calls[0]!;
+      expect(recipient).toBe("molty");
+      const { body } = await openClaimed({
+        envelope,
+        self: "molty#1",
+        recipientEncryptionSecretKey: peer.encryption.secretKey,
+        senderSigningPublicKey: flow.options.keys.signing.publicKey,
+        replayStore: new MemoryReplayStore(),
+      });
+      expect(body).toStrictEqual({ text: "Reply", replyTo: id, ...(root ? { thread: root } : {}) });
     },
   );
+
+  it("keeps independent quotes outside a shared thread cooldown", async () => {
+    const { flow } = await trustedAccount();
+    const notice = getReefRuntime().system.enqueueSystemEvent;
+    const root = "01JZ0000000000000000000300";
+    const receive = async (index: number, thread?: string) =>
+      flow.options.onIngress(
+        {
+          id: "01JZ00000000000000000003" + index,
+          peer: "molty",
+          thread,
+          replyTo: "01JZ00000000000000000004" + index,
+          text: "Hello",
+          autonomy: "bounded",
+          provenance,
+        },
+        () => {},
+      );
+    for (const index of [10, 11, 12, 13]) {
+      await receive(index);
+    }
+    expect(dispatchInbound).toHaveBeenCalledTimes(4);
+    expect(notice).not.toHaveBeenCalled();
+    for (const index of [14, 15, 16, 17]) {
+      await receive(index, root);
+    }
+    expect(dispatchInbound).toHaveBeenCalledTimes(7);
+    expect(notice).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("budget exhausted"),
+      expect.objectContaining({ contextKey: "reef:budget:molty" }),
+    );
+    await receive(18);
+    expect(dispatchInbound).toHaveBeenCalledTimes(8);
+  });
 
   function pauseFriendLookup(active: ReturnType<typeof getActiveReef>) {
     const paused = createDeferred<void>();

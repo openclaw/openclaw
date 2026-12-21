@@ -271,7 +271,9 @@ export const reefPlugin: ChannelPlugin<ReefAccount, unknown, unknown, 2> = {
         const budget = autonomyBudget(message.autonomy);
         const loop = recordChannelBotPairLoopAndCheckSuppression({
           scopeId: "reef:default",
-          conversationId: thread ?? message.peer,
+          // Unthreaded envelopes have independent reply budgets. A quote
+          // identifies a message, not a shared thread or a peer-wide budget.
+          conversationId: thread ?? message.id,
           senderId: message.peer,
           receiverId: identityBinding.handle,
           config: budget.botLoopProtection,
