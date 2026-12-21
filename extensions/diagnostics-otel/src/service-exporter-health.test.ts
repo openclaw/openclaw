@@ -118,47 +118,47 @@ it("logs first success, rate-limited outage summaries, and recovery to the gatew
     emitExporterEvent: createExporterHealthEventEmitter(publish),
     signal: "logs",
     logger,
-    url: "http://user:secret@otel-collector:4318/v1/logs?api_key=leak",
+    url: "http://user:secret@otel-collector:4318/private-route/v1/logs?api_key=leak",
     now: () => now,
   });
 
-  // First success logs once and strips credentials/query params from the target URL.
   exporter.export([], vi.fn());
   exporter.export([], vi.fn());
   expect(logger.info).toHaveBeenCalledTimes(1);
   expect(logger.info).toHaveBeenCalledWith(
-    "diagnostics-otel: logs export to http://otel-collector:4318/v1/logs succeeded",
+    "diagnostics-otel: OTLP logs export to http://otel-collector:4318 succeeded",
   );
 
-  // Outage: logs first failure, suppresses bursts, and summarizes after 5m.
-  const timeout = Object.assign(new Error("connect ETIMEDOUT 10.0.0.1:4319"), {
-    code: "ETIMEDOUT",
+  const readCode = vi.fn(() => "ETIMEDOUT");
+  const timeout = Object.defineProperty(new Error("connect failed at /private-route"), "code", {
+    get: readCode,
   });
   nextResult = { code: ExportResultCode.FAILED, error: timeout };
   exporter.export([], vi.fn());
   exporter.export([], vi.fn());
   exporter.export([], vi.fn());
+  expect(readCode).toHaveBeenCalledOnce();
   expect(logger.warn).toHaveBeenCalledTimes(1);
   expect(logger.warn).toHaveBeenCalledWith(
-    "diagnostics-otel: logs export to http://otel-collector:4318/v1/logs failed: " +
-      "code=ETIMEDOUT connect ETIMEDOUT 10.0.0.1:4319. " +
+    "diagnostics-otel: OTLP logs export to http://otel-collector:4318 failed: " +
+      "code=ETIMEDOUT. " +
       "Further failures are summarized every 5m until an export succeeds.",
   );
 
   now += 300_000;
   exporter.export([], vi.fn());
+  expect(readCode).toHaveBeenCalledTimes(2);
   expect(logger.warn).toHaveBeenCalledTimes(2);
   expect(logger.warn).toHaveBeenLastCalledWith(
-    "diagnostics-otel: logs export to http://otel-collector:4318/v1/logs still failing: " +
+    "diagnostics-otel: OTLP logs export to http://otel-collector:4318 still failing: " +
       "3 batch(es) failed in the last 300s, 4 since the first failure " +
-      "(last error: code=ETIMEDOUT connect ETIMEDOUT 10.0.0.1:4319)",
+      "(last error: code=ETIMEDOUT)",
   );
 
-  // Recovery logs once with total failed batch count.
   nextResult = { code: ExportResultCode.SUCCESS };
   exporter.export([], vi.fn());
   expect(logger.info).toHaveBeenLastCalledWith(
-    "diagnostics-otel: logs export to http://otel-collector:4318/v1/logs recovered after 4 failed batch(es)",
+    "diagnostics-otel: OTLP logs export to http://otel-collector:4318 recovered after 4 failed batch(es)",
   );
 });
 
@@ -190,6 +190,5 @@ it("redacts sensitive values in failure messages and isolates logger errors", ()
   expect(() => exporter.export([], resultCb)).not.toThrow();
   expect(resultCb).toHaveBeenCalledOnce();
   expect(logger.warn).toHaveBeenCalledOnce();
-  const loggedMessage = String(logger.warn.mock.calls[0]?.[0] ?? "");
-  expect(loggedMessage).not.toContain("sk-ant-api03-secretvalue1234567890");
+  expect(logger.warn).toHaveBeenCalledWith(expect.not.stringContaining("secretvalue"));
 });

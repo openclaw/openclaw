@@ -1,9 +1,8 @@
 import { ExportResultCode, type ExportResult } from "@opentelemetry/core";
-import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
-import { errorCategory, formatError, readErrorCode } from "./service-exporter.js";
+import { errorCategory, readErrorCode } from "./service-exporter.js";
 
 const EXPORT_FAILURE_SUMMARY_INTERVAL_MS = 5 * 60_000;
-const MAX_EXPORT_HEALTH_MESSAGE_CHARS = 300;
+export const OTLP_HEALTH_LOG_PREFIX = "diagnostics-otel: OTLP ";
 
 export type ExportHealthLogger = {
   info: (message: string) => void;
@@ -11,51 +10,21 @@ export type ExportHealthLogger = {
 };
 
 function summarizeExportError(err: unknown): string {
-  if (err === undefined || err === null) {
-    return "no error detail";
-  }
-  const name =
-    err instanceof Error
-      ? err.name
-      : typeof err === "object" &&
-          "name" in err &&
-          typeof (err as { name?: unknown }).name === "string"
-        ? (err as { name: string }).name
-        : undefined;
   const code = readErrorCode(err);
-  const objectMessage =
-    typeof err === "object" ? (err as { message?: unknown }).message : undefined;
-  const message =
-    typeof err === "string"
-      ? err
-      : typeof objectMessage === "string"
-        ? objectMessage
-        : formatError(err);
-  const parts = [
-    name && name !== "Error" ? name : undefined,
-    code !== undefined ? `code=${String(code)}` : undefined,
-    message.split("\n", 1)[0]?.trim() || undefined,
-  ].filter((part): part is string => Boolean(part));
-  const summary = redactSensitiveText(parts.join(" ") || "unknown error");
-  return summary.length > MAX_EXPORT_HEALTH_MESSAGE_CHARS
-    ? `${summary.slice(0, MAX_EXPORT_HEALTH_MESSAGE_CHARS)}...`
-    : summary;
+  if (typeof code === "number" || (typeof code === "string" && /^E[A-Z0-9_]{1,31}$/u.test(code))) {
+    return `code=${code}`;
+  }
+  return errorCategory(err);
 }
 
 function formatExportTarget(url: string | undefined): string {
   if (!url) {
     return "the default OTLP endpoint";
   }
-  try {
-    const parsed = new URL(url);
-    parsed.username = "";
-    parsed.password = "";
-    parsed.search = "";
-    parsed.hash = "";
-    return redactSensitiveText(parsed.toString());
-  } catch {
-    return redactSensitiveText(url);
-  }
+  const parsed = URL.parse(url);
+  return parsed?.protocol === "http:" || parsed?.protocol === "https:"
+    ? parsed.origin
+    : "the configured OTLP endpoint";
 }
 
 type ObservableOtlpExporter = {
@@ -209,7 +178,7 @@ export function observeOtlpExporterHealth<TExporter extends ObservableOtlpExport
   const shutdown = exporter.shutdown.bind(exporter);
   const { logger } = params;
   const now = params.now ?? Date.now;
-  const target = formatExportTarget(params.url);
+  const label = `${OTLP_HEALTH_LOG_PREFIX}${params.signal} export to ${formatExportTarget(params.url)}`;
   const summaryMinutes = Math.round(EXPORT_FAILURE_SUMMARY_INTERVAL_MS / 60_000);
   let succeededOnce = false;
   let failing = false;
@@ -224,11 +193,9 @@ export function observeOtlpExporterHealth<TExporter extends ObservableOtlpExport
     try {
       if (succeeded) {
         if (failing) {
-          logger.info(
-            `diagnostics-otel: ${params.signal} export to ${target} recovered after ${failuresInOutage} failed batch(es)`,
-          );
+          logger.info(`${label} recovered after ${failuresInOutage} failed batch(es)`);
         } else if (!succeededOnce) {
-          logger.info(`diagnostics-otel: ${params.signal} export to ${target} succeeded`);
+          logger.info(`${label} succeeded`);
         }
         succeededOnce = true;
         failing = false;
@@ -236,7 +203,6 @@ export function observeOtlpExporterHealth<TExporter extends ObservableOtlpExport
         failuresSinceSummary = 0;
         return;
       }
-      const lastError = summarizeExportError(error);
       failuresInOutage += 1;
       const at = now();
       if (!failing) {
@@ -244,7 +210,7 @@ export function observeOtlpExporterHealth<TExporter extends ObservableOtlpExport
         lastSummaryAt = at;
         failuresSinceSummary = 0;
         logger.warn(
-          `diagnostics-otel: ${params.signal} export to ${target} failed: ${lastError}. ` +
+          `${label} failed: ${summarizeExportError(error)}. ` +
             `Further failures are summarized every ${summaryMinutes}m until an export succeeds.`,
         );
         return;
@@ -252,16 +218,14 @@ export function observeOtlpExporterHealth<TExporter extends ObservableOtlpExport
       failuresSinceSummary += 1;
       if (at - lastSummaryAt >= EXPORT_FAILURE_SUMMARY_INTERVAL_MS) {
         logger.warn(
-          `diagnostics-otel: ${params.signal} export to ${target} still failing: ` +
+          `${label} still failing: ` +
             `${failuresSinceSummary} batch(es) failed in the last ${Math.round((at - lastSummaryAt) / 1000)}s, ` +
-            `${failuresInOutage} since the first failure (last error: ${lastError})`,
+            `${failuresInOutage} since the first failure (last error: ${summarizeExportError(error)})`,
         );
         lastSummaryAt = at;
         failuresSinceSummary = 0;
       }
-    } catch {
-      // Export health logging must never affect the export itself.
-    }
+    } catch {}
   };
 
   const emit = (
