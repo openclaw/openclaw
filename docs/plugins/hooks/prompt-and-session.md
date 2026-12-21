@@ -389,7 +389,7 @@ augmentation.
   it. Count assistant messages in `event.messages` when it is absent.
 - `ctx.toolNames`: the OpenClaw tools the model could call this turn, after
   policy. Runtime-native tools, such as the Codex shell, are not listed. It is
-  absent for runtimes that cannot report it, such as CLI backends.
+  absent for runtimes that cannot report it.
 - `ctx.completedTurn`: `{ sessionId, entryId }` of the transcript entry that
   ended the turn. Pass it as `through` to `api.runtime.subagent.runForkedTurn`
   to review the finished turn in the background. It is absent when the runtime

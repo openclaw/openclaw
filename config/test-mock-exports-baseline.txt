@@ -11,7 +11,6 @@
 ["extensions/active-memory/index.test.ts","openclaw/plugin-sdk/memory-host-search","0e2f98325b7a0ca07243284035ae6b95f7c2db5506cb59ab9bd6573fd46fac17",1]
 ["extensions/active-memory/trigger-recall.test.ts","openclaw/plugin-sdk/memory-host-search","40e3130f3f3fafc99e183f8a863b0c111df266d3f346ea81989aa55051a3b991",1]
 ["extensions/agentsapi/agentsapi-attempt.instructions.test.ts","./agentsapi-messages.js","ed454a57d88cc196621818fc9c6db8e02f53923fdc2e8b03ea9bcaed930eae6e",1]
-["extensions/agentsapi/agentsapi-attempt.instructions.test.ts","./agentsapi-tools.js","c9da516eddf165e63229b637de6d6f1f57fea75a8aff236b70c8446030945802",1]
 ["extensions/agentsapi/agentsapi-attempt.instructions.test.ts","openclaw/plugin-sdk/ssrf-runtime","c4158bd78d2436e364e9cae0b8bf7b683375c110d09f099c5f1bb97ac4933ab7",1]
 ["extensions/agentsapi/agentsapi-attempt.test.ts","./agentsapi-session.js","15d734d725f3d9ae7368d554bde9edb93cb0b25973a3a7fb8e0b2d7a4bbdb3f9",1]
 ["extensions/agentsapi/agentsapi-client.test.ts","openclaw/plugin-sdk/ssrf-runtime","c4158bd78d2436e364e9cae0b8bf7b683375c110d09f099c5f1bb97ac4933ab7",1]

@@ -44,7 +44,10 @@ import { resolveUserPath } from "../../utils.js";
 import { readRunOperatorAuthority } from "../admitted-run-context.js";
 import { hasAgentRosterProperty, resolveAgentWorkspaceDir } from "../agent-scope-config.js";
 import { resolveAgentDir, resolveSessionAgentIds } from "../agent-scope.js";
-import { isAgentToolRunPolicyDenied } from "../agent-tool-availability.js";
+import {
+  isAgentToolExecutionAvailable,
+  isAgentToolRunPolicyDenied,
+} from "../agent-tool-availability.js";
 import { hasUsableOAuthCredential } from "../auth-profiles/credential-state.js";
 import { externalCliDiscoveryForProviderAuth } from "../auth-profiles/external-cli-discovery.js";
 import { resolveApiKeyForProfile } from "../auth-profiles/oauth.js";
@@ -1872,6 +1875,7 @@ async function prepareCliRunContextWithinReadFence(
       contextWindowInfo,
       systemPrompt,
       systemPromptReport,
+      toolNames: promptTools.filter(isAgentToolExecutionAvailable).map((tool) => tool.name),
       cliMcpCatalog: cliMcpSchemaHash
         ? { schemaHash: cliMcpSchemaHash, toolsAllow: promptTools.flatMap(toolPolicyNames) }
         : undefined,

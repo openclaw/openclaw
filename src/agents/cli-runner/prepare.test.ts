@@ -87,6 +87,7 @@ import {
   withTestRunAdmission,
   wrapRunWithTestPreparedAdmission,
 } from "../admitted-run-context.test-support.js";
+import { markAgentToolExecutionUnavailable } from "../agent-tool-availability.js";
 import {
   createApiKeyCredential,
   createAuthProfileStoreFixture,
@@ -3051,19 +3052,21 @@ describe("prepareCliRunContext", () => {
   it.each([
     {
       name: "materializes exact availability when the caller did not provide it",
+      readExecutable: true,
       cliToolAvailability: undefined,
       hookToolsAllow: ["read"],
       projectedToolNames: ["read", "message"],
     },
     {
       name: "keeps existing CLI availability as the upper bound",
+      readExecutable: false,
       cliToolAvailability: { native: [], openClaw: ["read", "message"] },
       hookToolsAllow: ["read", "write"],
       projectedToolNames: ["read", "message", "write"],
     },
   ])(
     "applies before_prompt_build tool filtering before CLI guidance and submission: $name",
-    async ({ cliToolAvailability, hookToolsAllow, projectedToolNames }) => {
+    async ({ cliToolAvailability, hookToolsAllow, projectedToolNames, readExecutable }) => {
       const prepareExecution = vi.fn(async () => ({ toolAvailabilityEnforced: true as const }));
       const mintMcpLoopbackClientGrant = vi.fn(createTestMcpLoopbackClientGrant);
       const hookRunner = {
@@ -3081,16 +3084,19 @@ describe("prepareCliRunContext", () => {
         prepareExecution,
         config: createJsonlStdinBackendConfig("claude"),
       });
+      const projectedTools = projectedToolNames.map((name) =>
+        name === "read" && !readExecutable ? markAgentToolExecutionUnavailable({ name }) : { name },
+      );
       setCliRunnerPrepareTestDeps({
         getActiveMcpLoopbackRuntime: vi.fn(createLoopbackRuntime),
         mintMcpLoopbackClientGrant,
         resolveMcpLoopbackPolicyTools: vi.fn(() => ({
           agentId: "main",
-          tools: projectedToolNames.map((name) => ({ name })),
+          tools: projectedTools,
         })),
         resolveMcpLoopbackScopedTools: vi.fn(() => ({
           agentId: "main",
-          tools: projectedToolNames.map((name) => ({ name })),
+          tools: projectedTools,
         })),
       });
       const finalizePromptForResolvedTools = vi.fn(
@@ -3119,6 +3125,7 @@ describe("prepareCliRunContext", () => {
       );
       expect(mintMcpLoopbackClientGrant.mock.calls[0]?.[0]?.context.toolsAllow).toEqual(["read"]);
       expect(context.systemPromptReport.tools.entries.map((entry) => entry.name)).toEqual(["read"]);
+      expect(context.toolNames).toEqual(readExecutable ? ["read"] : []);
       expect(finalizePromptForResolvedTools).toHaveBeenCalledWith({
         prompt: "latest ask",
         messageToolAvailable: false,
