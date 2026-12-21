@@ -26,8 +26,12 @@ import { ASK_USER_TOOL_DISPLAY_SUMMARY, describeAskUserTool } from "../tool-desc
 import {
   AskUserToolSchema,
   DEFAULT_ASK_USER_TIMEOUT_SECONDS,
+  formatAskUserAnswerLines,
+  formatAskUserNoAnswerNote,
+  formatRequiredActionNextAction,
   QUESTION_RPC_GRACE_MS,
   REQUIRED_ACTION_READY,
+  REQUIRED_ACTION_READY_NOTE,
   type NormalizedAskUserParams,
   normalizeAskUserParams,
 } from "./ask-user-tool-normalization.js";
@@ -329,36 +333,24 @@ function answeredResult(
     const payload = { status: "ready_to_verify" as const, ...(desktop ? { desktop } : {}) };
     const refresh = refreshTools();
     return {
-      ...textResult(
-        "The user is ready for a fresh check of the required step. This is not proof of completion, authentication, or permission. Re-observe the original target through its owning tool. Continue the original task only if the prerequisite is actually satisfied; preserve completed progress and do not repeat completed or uncertain side effects. If still unresolved, report the remaining blocker without claiming success or repeating the handoff.\n\n" +
-          JSON.stringify(payload),
-        payload,
-      ),
+      ...textResult(`${REQUIRED_ACTION_READY_NOTE}\n\n${JSON.stringify(payload)}`, payload),
       ...(refresh ? { terminate: true } : {}),
     };
   }
   const payload = { status: "answered" as const, answers };
-  const lines = questions.map((question) => {
-    const values = answers.answers[question.questionId] ?? [];
-    return `${question.header}: ${values.length > 0 ? values.join(", ") : "(no answer)"}`;
-  });
-  return textResult(`${lines.join("\n")}\n\n${JSON.stringify(payload)}`, payload);
+  return textResult(
+    `${formatAskUserAnswerLines(questions, answers)}\n\n${JSON.stringify(payload)}`,
+    payload,
+  );
 }
 
 function unresolvedActionResult(
   reason: "cancelled" | "expired" | "declined",
   replacedByComposer = false,
 ) {
-  let nextAction: string;
-  if (replacedByComposer) {
-    nextAction = `The required manual step remains incomplete and its dependent actions remain blocked. ${QUESTION_COMPOSER_REPLACEMENT_GUIDANCE}`;
-  } else if (reason === "declined") {
-    nextAction =
-      "Stop this task as requested. Preserve completed progress and report what remains undone. Do not retry the handoff.";
-  } else {
-    nextAction =
-      "If this request is still active, continue independent authorized work. Keep dependent actions blocked. Report the missing prerequisite without bypassing it, repeating the handoff, or claiming it was satisfied.";
-  }
+  const nextAction = replacedByComposer
+    ? `The required manual step remains incomplete and its dependent actions remain blocked. ${QUESTION_COMPOSER_REPLACEMENT_GUIDANCE}`
+    : formatRequiredActionNextAction(reason);
   return jsonResult({ status: "action_unresolved" as const, reason, nextAction });
 }
 
@@ -376,9 +368,7 @@ function noAnswerResult(
   const payload = { status: "no_answer" as const };
   const note = replacedByComposer
     ? QUESTION_COMPOSER_REPLACEMENT_GUIDANCE
-    : status === "cancelled"
-      ? "The question was cancelled; proceed with best judgment."
-      : "No answer arrived; proceed with best judgment.";
+    : formatAskUserNoAnswerNote(status);
   return textResult(`${note}\n\n${JSON.stringify(payload)}`, payload);
 }
 

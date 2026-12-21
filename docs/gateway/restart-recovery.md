@@ -427,6 +427,14 @@ the outcome; copying one does not grant permission to restart a service.
 
 ## Automatic resume
 
+When the interrupted turn was waiting on an ordinary
+[`ask_user` question](/tools/ask-user), the shutdown marker carries the question
+instead. Startup restores it with its original deadline and sends no resume input;
+its answer, Skip, or expiry later continues the conversation in a new turn under
+the same recorded requester rules. Another graceful restart carries a still-pending
+restored question again. The startup summary counts these sessions as
+`awaiting-question`.
+
 Startup consumes the shutdown marker or orphaned run and sends one resume input.
 It does not replay the request or tool call. The input stays in history.
 

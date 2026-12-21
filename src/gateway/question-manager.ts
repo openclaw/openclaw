@@ -13,6 +13,7 @@ import type {
 } from "../../packages/gateway-protocol/src/index.js";
 import type { OperationalRunInstanceRef } from "../agents/admitted-run-context.js";
 import { bindMcpFormQuestionRecord } from "../agents/mcp-form-resource-context.js";
+import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import type { GatewayScheduler, GatewayScheduledJob } from "../infra/gateway-scheduler.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
 import {
@@ -20,6 +21,7 @@ import {
   type GatewayRootWorkAdmissionContinuationScope,
 } from "../process/gateway-work-admission.js";
 import { AsyncWorkScope, getAsyncWorkSignal } from "../shared/async-work-scope.js";
+import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import type {
   QuestionClientAuthorization,
   QuestionSessionAccess,
@@ -87,6 +89,16 @@ type QuestionEntry = {
   committing?: boolean;
   commitUnknown?: boolean;
   retired?: boolean;
+  resume?: Omit<ResumableQuestion, "record">;
+  carried?: boolean;
+};
+
+export type ResumableQuestion = {
+  record: QuestionRecord;
+  agentId: string;
+  sessionKey: string;
+  operatorSource?: QueuedOperatorRecoverySource;
+  restored?: true;
 };
 
 export type QuestionObservation = {
@@ -203,6 +215,16 @@ export class QuestionManager {
       requesterRun: params.requesterRun,
       admissionContinuation: retainGatewayRootWorkAdmissionContinuationScope(),
     };
+    const run = params.runId ? getAgentRunContext(params.runId) : undefined;
+    if (
+      entry.ordinary &&
+      !params.authorizeClient &&
+      run?.sessionKey &&
+      run.agentId &&
+      !params.questions.some((question) => question.presentation)
+    ) {
+      entry.resume = { agentId: run.agentId, sessionKey: run.sessionKey };
+    }
     this.entries.set(record.id, entry);
     bindMcpFormQuestionRecord(
       record,
@@ -224,6 +246,47 @@ export class QuestionManager {
       }
     }
     return record;
+  }
+
+  carryForRestart(): ResumableQuestion[] {
+    return [...this.entries.values()].flatMap((entry) => {
+      if (entry.record.status !== "pending" || entry.committing || !entry.resume) {
+        return [];
+      }
+      entry.carried = true;
+      return [{ record: entry.record, ...entry.resume }];
+    });
+  }
+
+  isCarriedForRestart(id: string): boolean {
+    return this.entries.get(id)?.carried === true;
+  }
+
+  restore(
+    { record, ...resume }: ResumableQuestion,
+    onResolved: NonNullable<QuestionManagerRequest["onResolved"]>,
+  ): QuestionObservation | null {
+    if (this.closed || this.entries.has(record.id) || record.status !== "pending") {
+      return null;
+    }
+    const entry: QuestionEntry = {
+      record,
+      ordinary: true,
+      resume: { ...resume, restored: true },
+      job: this.scheduler.schedule({
+        id: `${this.scheduleId}:${record.id}`,
+        delayMs: Math.max(0, record.expiresAtMs - this.scheduler.now()),
+        run: () => {
+          this.expire(record.id);
+          return this.drain();
+        },
+      }),
+      waiters: new Set(),
+      onResolved,
+      admissionContinuation: null,
+    };
+    this.entries.set(record.id, entry);
+    return this.observeEntry(entry);
   }
 
   get(id: string): QuestionRecord | null {
@@ -272,7 +335,8 @@ export class QuestionManager {
     if (
       this.entries.get(entry.record.id) !== entry ||
       entry.record.status !== "pending" ||
-      entry.committing
+      entry.committing ||
+      entry.carried
     ) {
       return;
     }

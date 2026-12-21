@@ -543,6 +543,7 @@ export async function prepareGatewayLifecycle(params: {
           await shutdownRuntime.sessionRestartResume.persistRunningSessionsForRestart({
             cfg,
             signal,
+            questions: runtime.resolvePluginGatewayContext()?.questionManager?.carryForRestart(),
             ...(optsValue?.restartExpectedMs != null ? { collectNotice } : {}),
           });
         },

@@ -230,7 +230,14 @@ does not pause or extend that attempt's execution budget.
 
 For an ordinary decision question, if it expires or is cancelled before an answer arrives, the tool
 returns `status: "no_answer"`. The agent then continues with its best judgment.
-An aborted agent run cancels its pending Gateway question.
+An aborted agent run cancels its pending Gateway question. A graceful Gateway
+restart instead keeps an ordinary question pending until its original deadline.
+Answering it after the restart continues the conversation in a new turn that
+carries the answer; if it expires or is skipped, that turn says so. Answers sent
+while the Gateway is shutting down are refused; answer again after it reconnects.
+Secret, form, host-authorized, and sub-agent questions are not restored, and a
+crash loses pending questions. A client that reconnects before restoration sees
+the question as Unavailable until the Gateway announces it again.
 
 In the Control UI, a reply from the main composer can answer one ordinary
 question in the active turn, including an answer outside its options. It appears

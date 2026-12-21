@@ -89,6 +89,12 @@ export function installQuestionTestHooks() {
   });
 }
 
+export function replaceQuestionManager(next: QuestionManager) {
+  manager.close();
+  manager = next;
+  handlers = createQuestionHandlers(manager, storeWriteService, scheduler);
+}
+
 export async function callQuestionRpc(
   method: string,
   params: Record<string, unknown>,

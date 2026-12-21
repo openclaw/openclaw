@@ -52,6 +52,7 @@ export type SessionIdentity = {
 export async function selectLiveRestartResumeSessions(
   cfg: OpenClawConfig,
   summary: ReturnType<typeof createRestartResumeSummary>,
+  questionSessions: ReadonlyArray<Partial<SessionIdentity> & { sessionKey: string }> = [],
 ): Promise<Map<string, SessionIdentity>> {
   const sessions = new Map<string, SessionIdentity>();
   const independentRoots = new Set<string>();
@@ -219,7 +220,7 @@ export async function selectLiveRestartResumeSessions(
       add({ sessionKey: run.sessionKey, agentId: run.agentId, sessionId: run.sessionId });
     }
   }
-  inputs.push(...liveChildren, ...listYieldWaitingSessions());
+  inputs.push(...liveChildren, ...listYieldWaitingSessions(), ...questionSessions);
   for (const input of inputs.toSorted(
     (a, b) => Number(Boolean(b.directChat)) - Number(Boolean(a.directChat)),
   )) {
