@@ -6,6 +6,7 @@ import type { loadAuthProfileStoreForRuntimeAsync } from "./auth-profiles/store-
 import type { AuthProfileCredential, AuthProfileStore } from "./auth-profiles/types.js";
 import { resolveCliBackendConfig, resolveCliRuntimeCanonicalProvider } from "./cli-backends.js";
 import { resolveBundledCliBackendAuthPolicy } from "./cli-runner/cli-backend-auth-policy.js";
+import { normalizeStaticProviderModelId } from "./model-selection-normalize.js";
 
 const GOOGLE_GEMINI_CLI_PROVIDER_ID = "google-gemini-cli";
 const GOOGLE_PROVIDER_ID = "google";
@@ -24,6 +25,27 @@ export function cliBackendAcceptsAuthProfileForwarding(params: {
     agentId: params.agentId,
   });
   return backend?.id === GOOGLE_GEMINI_CLI_PROVIDER_ID || backend?.id === CLAUDE_CLI_PROVIDER_ID;
+}
+
+/**
+ * Names a CLI run's model as its provider's canonical model ID, so a cooldown recorded under a
+ * native alias such as `opus` also holds when a fresh chat names the same model by its full ID.
+ */
+export function resolveCliCooldownModelId(
+  cliProvider: string,
+  model: string | undefined,
+  config?: OpenClawConfig,
+): string | undefined {
+  const trimmed = model?.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  const provider = resolveCliRuntimeCanonicalProvider({
+    runtime: cliProvider,
+    config,
+    includeSetupRegistry: true,
+  });
+  return provider ? normalizeStaticProviderModelId(provider, trimmed) : trimmed;
 }
 
 export function selectCliExecutionAuthProfile(params: {
@@ -109,7 +131,11 @@ export function selectCliExecutionAuthProfile(params: {
       store,
       provider,
       preferredProfile: selectedAuthProfileId,
-      forModel: params.forModel?.trim() || undefined,
+      forModel: resolveCliCooldownModelId(
+        params.cliExecutionProvider,
+        params.forModel,
+        params.config,
+      ),
       readinessMode: params.readinessMode,
       authAliasLookupParams: { metadataSnapshot: params.metadataSnapshot },
     });

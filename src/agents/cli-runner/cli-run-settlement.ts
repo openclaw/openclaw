@@ -19,6 +19,7 @@ import {
   markAuthProfileSuccess,
   type AuthProfileStore,
 } from "../auth-profiles.js";
+import { resolveCliCooldownModelId } from "../cli-execution-auth.js";
 import type { CliOutput, CliTerminalInterruption } from "../cli-output-contracts.js";
 import {
   shouldClearFailedCliSessionBinding,
@@ -320,6 +321,11 @@ export async function settlePreparedCliRun(params: {
     if (context.effectiveAuthProfileId && context.authProfileStore) {
       const profileId = context.effectiveAuthProfileId;
       const authProfileStore = context.authProfileStore;
+      const modelId = resolveCliCooldownModelId(
+        runParams.provider,
+        context.modelId,
+        runParams.config,
+      );
       const terminal: Parameters<typeof settleCliAuthProfile>[0]["terminal"] | undefined =
         "error" in outcome
           ? {
@@ -327,10 +333,10 @@ export async function settlePreparedCliRun(params: {
               error: outcome.error,
               config: runParams.config,
               runId: runParams.runId,
-              modelId: context.modelId,
+              modelId,
             }
           : outcome.result.meta.executionTrace?.attempts?.at(-1)?.result === "success"
-            ? { outcome: "success", modelId: context.modelId }
+            ? { outcome: "success", modelId }
             : undefined;
       if (terminal) {
         await settleCliAuthProfile({

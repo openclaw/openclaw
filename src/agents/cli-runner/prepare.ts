@@ -76,6 +76,7 @@ import {
   cliBackendSupportsExactToolAvailability,
   resolveCliBackendConfig,
 } from "../cli-backends.js";
+import { resolveCliCooldownModelId } from "../cli-execution-auth.js";
 import { cliRuntimeExecutionMetadata } from "../cli-runtime-execution.js";
 import { hashCliSessionText, resolveCliSessionReuse } from "../cli-session.js";
 import {
@@ -426,7 +427,11 @@ async function prepareCliRunContextWithinReadFence(
         cfg: params.config,
         store: authStore,
         provider: params.provider,
-        forModel: params.model?.trim() || "default",
+        forModel: resolveCliCooldownModelId(
+          params.provider,
+          params.model?.trim() || "default",
+          params.config,
+        ),
         includePendingOAuthRefresh: true,
       })[0]?.trim() || undefined;
   }
