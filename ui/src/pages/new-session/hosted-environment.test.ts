@@ -66,7 +66,9 @@ it("keeps an unavailable hosted workspace distinct from an available one", () =>
   expect(choices.map((choice) => choice.id)).toEqual([runtime.id, unavailableRuntime.id]);
   expect(choices.find((choice) => choice.id === runtime.id)?.disabledReason).toBeUndefined();
   expect(choices.find((choice) => choice.id === unavailableRuntime.id)?.disabledReason).toBe(
-    "This hosted workspace isn’t available. Check its setup or choose another workspace.",
+    "This hosted workspace isn’t available. Check its setup or choose another workspace. " +
+      "Requires the enabled Agents API plugin, a compatible API-key model, and a hosted environment. " +
+      "ChatGPT subscriptions are not supported.",
   );
 });
 

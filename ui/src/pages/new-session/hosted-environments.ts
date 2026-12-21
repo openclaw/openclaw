@@ -41,7 +41,11 @@ export function resolveHostedEnvironments(
       choices.set(runtime.id, {
         id: runtime.id,
         label: runtime.workspaceEnvironment.label,
-        ...(selectable ? { model: value } : { disabledReason: t("newSession.hostedUnavailable") }),
+        ...(selectable
+          ? { model: value }
+          : {
+              disabledReason: `${t("newSession.hostedUnavailable")} ${t("newSession.hostedSetupHint")}`,
+            }),
       });
     }
   }

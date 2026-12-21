@@ -151,6 +151,11 @@ suite.define(() => {
       const option = picker.locator('[data-value="runtime:agentsapi"]');
       await pollAttribute(option, "aria-disabled").toBe("true");
       await option.waitFor();
+      expect(await option.getAttribute("aria-description")).toBe(
+        "This hosted workspace isn’t available. Check its setup or choose another workspace. " +
+          "Requires the enabled Agents API plugin, a compatible API-key model, and a hosted environment. " +
+          "ChatGPT subscriptions are not supported.",
+      );
       await option.focus();
       await page.keyboard.press("Enter");
       expect(await trigger(page, "where").getAttribute("data-hosted-runtime")).toBeNull();
