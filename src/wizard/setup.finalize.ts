@@ -31,6 +31,7 @@ import {
 import type { OnboardOptions } from "../commands/onboard-types.js";
 import type { requestOnboardingWelcome } from "../commands/onboard-welcome.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { detectServiceContainer } from "../daemon/container-host.js";
 import { isGatewayServiceInstalled } from "../daemon/service-load-state.js";
 import {
   describeGatewayServiceRestart,
@@ -127,7 +128,6 @@ export type GatewayServiceSetupOutcome =
 function buildGatewayRecoveryProjection(params: {
   gateway: GatewayServiceSetupOutcome;
   reachable: boolean;
-  omitInstallHint?: boolean;
   serviceLabel?: string;
 }): {
   detail: string;
@@ -176,7 +176,7 @@ function buildGatewayRecoveryProjection(params: {
           command: formatCliCommand("openclaw gateway run"),
         });
   const summary = [notDetected, startGuidance].join(" ");
-  if (gateway.reason === "external" || params.omitInstallHint) {
+  if (gateway.reason === "external") {
     return { detail: [notDetected, startGuidance].join("\n"), summary };
   }
   return {
@@ -184,9 +184,13 @@ function buildGatewayRecoveryProjection(params: {
       notDetected,
       t("wizard.finalize.noBackgroundGatewayExpected"),
       startGuidance,
-      t("wizard.finalize.rerunInstallDaemon", {
-        command: formatCliCommand("openclaw onboard --install-daemon"),
-      }),
+      ...(gateway.reason === "explicit" && detectServiceContainer(process.env)
+        ? []
+        : [
+            t("wizard.finalize.rerunInstallDaemon", {
+              command: formatCliCommand("openclaw onboard --install-daemon"),
+            }),
+          ]),
       t("wizard.finalize.skipHealthNextTime", {
         command: formatCliCommand("openclaw onboard --skip-health"),
       }),
@@ -601,14 +605,7 @@ export async function finalizeSetupWizard(
         );
       } else if (!gatewayProbe.ok) {
         await prompter.note(
-          buildGatewayRecoveryProjection({
-            gateway,
-            reachable: false,
-            omitInstallHint:
-              gateway.status === "skipped" &&
-              gateway.reason === "explicit" &&
-              Boolean(await resolveOnboardingContainerBlock()),
-          }).detail,
+          buildGatewayRecoveryProjection({ gateway, reachable: false }).detail,
           "Gateway",
         );
       }

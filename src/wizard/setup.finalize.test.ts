@@ -1014,7 +1014,13 @@ describe("finalizeSetupWizard", () => {
           expect(gatewayServiceInstall).not.toHaveBeenCalled();
           if (installDaemon === false) {
             expectNoteNotContains(prompter, "Gateway install blocked");
-            expectNoCalls(readSystemdUserLingerStatus, gatewayServiceRestart, startGatewayService);
+            expectNoCalls(
+              readSystemdUserLingerStatus,
+              gatewayServiceIsLoaded,
+              gatewayServiceReadCommand,
+              gatewayServiceRestart,
+              startGatewayService,
+            );
           } else {
             expectNoteContains(prompter, "Gateway install blocked", "Gateway service");
           }

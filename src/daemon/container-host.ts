@@ -89,16 +89,19 @@ async function reachesHostUserManager(env: NodeJS.ProcessEnv): Promise<boolean> 
   return socket !== undefined && hostRoutes.has(fileIdentity(socket) ?? "");
 }
 
-async function resolveContainerHost(env: NodeJS.ProcessEnv): Promise<ContainerHost | null> {
+export function detectServiceContainer(env: NodeJS.ProcessEnv): ContainerHost | undefined {
+  if (process.platform !== "linux") {
+    return undefined;
+  }
   const enterPath = env.DISTROBOX_ENTER_PATH?.trim();
   const containerId = env.CONTAINER_ID?.trim();
-  let host: ContainerHost | null = null;
   if (containerId && (enterPath?.startsWith("/") || existsSync(DISTROBOX_PROFILE))) {
-    host = { tool: "distrobox", name: containerId };
-  } else if (existsSync("/run/.toolbxenv") || existsSync("/run/.toolboxenv")) {
-    host = { tool: "Toolbx", name: readToolboxName() };
+    return { tool: "distrobox", name: containerId };
   }
-  return host && (await reachesHostUserManager(env)) ? host : null;
+  if (existsSync("/run/.toolbxenv") || existsSync("/run/.toolboxenv")) {
+    return { tool: "Toolbx", name: readToolboxName() };
+  }
+  return undefined;
 }
 
 export async function resolveContainerHostServiceBlock(params: {
@@ -106,12 +109,12 @@ export async function resolveContainerHostServiceBlock(params: {
   wrapperPath?: string;
   env?: NodeJS.ProcessEnv;
 }): Promise<{ message: string; hints: string[] } | undefined> {
-  if (process.platform !== "linux" || params.wrapperPath?.trim()) {
+  if (params.wrapperPath?.trim()) {
     return undefined;
   }
   const env = params.env ?? process.env;
-  const host = await resolveContainerHost(env);
-  if (!host) {
+  const host = detectServiceContainer(env);
+  if (!host || !(await reachesHostUserManager(env))) {
     return undefined;
   }
   const noun = params.service === "gateway" ? "Gateway" : "Node";
