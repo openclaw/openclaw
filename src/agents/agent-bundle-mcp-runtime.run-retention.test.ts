@@ -87,7 +87,7 @@ it.each(["legacy", "modern"])("releases run scopes while %s MCP streams stay ope
              manifestRegistry: { plugins: [] },
              cfg: {
                plugins: { enabled: false },
-               mcp: { servers: { probe: { transport: "streamable-http", url: server.url + "/mcp" } } },
+               mcp: { servers: { probe: { transport: "streamable-http", url: server.url + "/mcp/" + run } } },
              },
            });
            try {
