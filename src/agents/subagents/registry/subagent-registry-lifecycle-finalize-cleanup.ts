@@ -341,15 +341,18 @@ export const finalizeResumedAnnounceGiveUp = async (
     const retry = (delayMs: number) => {
       clearTimeout(context.scheduledResumeTimers.get(runtimeKey));
       const timer = setTimeout(() => {
-        if (context.scheduledResumeTimers.get(runtimeKey) === timer) {
-          context.scheduledResumeTimers.delete(runtimeKey);
-        }
         void runWithSubagentCleanupWorkAdmission(() =>
-          finalizeResumedAnnounceGiveUp(context, {
-            ...giveUpParams,
-            entry,
-            stateContext,
-            historyRetry: true,
+          context.runBackgroundWork(entry, async () => {
+            if (context.scheduledResumeTimers.get(runtimeKey) !== timer) {
+              return;
+            }
+            context.scheduledResumeTimers.delete(runtimeKey);
+            await finalizeResumedAnnounceGiveUp(context, {
+              ...giveUpParams,
+              entry,
+              stateContext,
+              historyRetry: true,
+            });
           }),
         ).catch((error: unknown) => {
           params.warn("subagent history settlement retry failed", { runId: entry.runId, error });

@@ -935,6 +935,58 @@ describe("subagent registry lifecycle hardening", () => {
     },
   );
 
+  it("bounds history retries and skips a queued retry when its timer is replaced", async () => {
+    vi.useFakeTimers();
+    const child = (runId: string) =>
+      createRunEntry({
+        runId,
+        childSessionKey: `agent:main:subagent:${runId}`,
+        requesterSessionKey: "agent:main:parent",
+        endedAt: Date.now() - 1_000,
+        expectsCompletionMessage: true,
+        outcome: { status: "ok" },
+        endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+        delivery: { status: "pending", deadlineAt: Date.now() + 3_600_000 },
+      });
+    const first = child("first");
+    const replaced = child("replaced");
+    const entries = [first, child("second"), replaced, child("third")];
+    const runs = new Map(entries.map((entry) => [entry.runId, entry]));
+    const controller = createLifecycleController({ entry: first, runs });
+    const settle = completionDeliveryMocks.settleSubagentCompletionInHistory;
+    const settleNormally = settle.getMockImplementation()!;
+    const gate = createEnteredGate();
+    const started: string[] = [];
+    const join = observeRootWork();
+    try {
+      settle.mockResolvedValue("requesterBusy");
+      for (const entry of entries) {
+        await controller.finalizeResumedAnnounceGiveUp({ entry });
+      }
+      expect(controller.scheduledResumeTimers.size).toBe(4);
+      settle.mockImplementation(async ({ subagent }: { subagent: SubagentRunRecord }) => {
+        started.push(subagent.runId);
+        await gate.wait();
+        return "requesterBusy";
+      });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(started).toEqual(["first", "second"]);
+
+      settle.mockResolvedValueOnce("requesterBusy");
+      await controller.finalizeResumedAnnounceGiveUp({ entry: replaced });
+      gate.release();
+      await join(true);
+      expect(started).toEqual(["first", "second", "third"]);
+      expect(controller.scheduledResumeTimers.size).toBe(4);
+    } finally {
+      gate.release();
+      await join();
+      controller.clearRuntimeState();
+      settle.mockReset().mockImplementation(settleNormally);
+      vi.useRealTimers();
+    }
+  });
+
   it("retries only the history settlement, also after a failed retry, once the requester's run ends", async () => {
     vi.useFakeTimers();
     const entry = createRunEntry({
