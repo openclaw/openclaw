@@ -1283,7 +1283,10 @@ final class TalkModeManager {
     func resumeAfterBackground(wasKeptActive: Bool = false) {
         self.foregroundPushToTalkAllowed = true
         self.foregroundAudioCaptureAllowed = true
-        if wasKeptActive, self.hasContinuousTalkOwner {
+        if wasKeptActive, self.hasContinuousTalkOwner,
+           self.realtimeSession != nil || self.realtimeRelaySession != nil || self.nativeSpeechActive ||
+           self.continuousTranscriptProcessingGeneration == self.transcriptProcessingGeneration
+        {
             return
         }
         guard self.isEnabled else { return }
@@ -2570,7 +2573,7 @@ final class TalkModeManager {
                 voiceChangeID: voiceChange?.changeid,
                 videoEnabled: videoEnabled,
                 prefetchedSession: prefetchedSession)
-            if voiceChange != nil || gateChimeInput {
+            if videoEnabled || voiceChange != nil || gateChimeInput {
                 try await session.waitUntilReady()
             }
             guard self.realtimeSession === session, self.isCurrentStartAttempt(attemptID) else {
@@ -5000,11 +5003,12 @@ extension TalkModeManager {
 
     func _test_prepareEnabledRealtimeSessionForClose(
         direct: TalkRealtimeWebRTCSession? = nil,
-        relay: RealtimeTalkRelaySession? = nil)
+        relay: RealtimeTalkRelaySession? = nil,
+        continuous: Bool = false)
     {
         self.isEnabled = true
         self.gatewayConnected = true
-        self.captureMode = .idle
+        self.captureMode = continuous ? .continuous : .idle
         self.realtimeSessionReadyAt = nil
         if let direct {
             self.realtimeSession = direct

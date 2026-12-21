@@ -48,7 +48,9 @@ struct TalkCameraVoiceRecoveryTests {
             manager.attachGateway(gateway)
             manager._test_applyLoadedTalkConfig(Self.parsedConfig)
             manager._test_prepareLiveRealtimeVoiceSession(
-                gateway: gateway, route: route, voiceSessionId: "voice-original",
+                gateway: gateway,
+                route: route,
+                voiceSessionId: "voice-original",
                 prefetchedVoiceSessionId: "voice-original")
             manager._test_prepareEnabledRealtimeSessionForClose()
             manager._test_setRealtimeVoiceSessionCloseRequest { _, _ in
@@ -82,13 +84,18 @@ struct TalkCameraVoiceRecoveryTests {
             manager.attachGateway(gateway)
             manager._test_applyLoadedTalkConfig(Self.parsedConfig)
             manager._test_prepareLiveRealtimeVoiceSession(
-                gateway: gateway, route: route, voiceSessionId: "voice-original",
+                gateway: gateway,
+                route: route,
+                voiceSessionId: "voice-original",
                 prefetchedVoiceSessionId: "voice-original")
             manager._test_prepareEnabledRealtimeSessionForClose()
             manager._test_setStartEntryHandler { starts += 1 }
             manager._test_setRealtimeVoiceSessionCloseRequest { _, _ in
-                if action == "end" { manager.stop() }
-                else { manager.suspendForBackground() }
+                if action == "end" {
+                    manager.stop()
+                } else {
+                    manager.suspendForBackground()
+                }
                 throw NSError(domain: "SyntheticClose", code: 1)
             }
             await #expect(throws: (any Error).self) { try await manager.prepareCameraSession() }
@@ -97,6 +104,39 @@ struct TalkCameraVoiceRecoveryTests {
             #expect(!manager.isCameraSharing)
             #expect(manager.isEnabled == (action == "background"))
             #expect(manager.statusText == (action == "background" ? "Paused" : "Off"))
+            manager.stop()
+            await gateway.disconnect()
+        } catch {
+            manager.stop()
+            await gateway.disconnect()
+            throw error
+        }
+    }
+
+    @Test func `retained background call without a transport restarts on foreground`() async throws {
+        let gateway = GatewayNodeSession()
+        let manager = TalkModeManager(allowSimulatorCapture: true)
+        let resumed = XCTestExpectation(description: "Audio restart after interrupted camera replacement")
+        do {
+            let route = try await connectTalkCleanupTestGateway(gateway)
+            manager.attachGateway(gateway)
+            manager._test_applyLoadedTalkConfig(Self.parsedConfig)
+            manager._test_prepareLiveRealtimeVoiceSession(
+                gateway: gateway,
+                route: route,
+                voiceSessionId: "voice-original",
+                prefetchedVoiceSessionId: "voice-original")
+            manager._test_prepareEnabledRealtimeSessionForClose(continuous: true)
+            manager._test_setStartEntryHandler { resumed.fulfill() }
+            manager._test_setRealtimeVoiceSessionCloseRequest { _, _ in
+                manager.suspendForBackground(keepActive: true)
+                throw NSError(domain: "SyntheticClose", code: 1)
+            }
+            await #expect(throws: (any Error).self) { try await manager.prepareCameraSession() }
+            #expect(manager.isEnabled)
+            #expect(!manager.isCameraSharing)
+            manager.resumeAfterBackground(wasKeptActive: true)
+            #expect(await XCTWaiter.fulfillment(of: [resumed], timeout: 2) == .completed)
             manager.stop()
             await gateway.disconnect()
         } catch {

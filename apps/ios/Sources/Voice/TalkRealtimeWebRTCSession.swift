@@ -405,8 +405,9 @@ final class TalkRealtimeWebRTCSession: NSObject {
     }
 
     func stopCamera() {
+        let wasSharing = self.camera?.track.isEnabled == true
         self.camera?.stop()
-        self.reportCameraSharing(false)
+        if wasSharing { self.reportCameraSharing(false) }
     }
 
     private func reportCameraSharing(_ sharing: Bool) {
