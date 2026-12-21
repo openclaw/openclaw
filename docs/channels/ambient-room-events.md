@@ -206,7 +206,7 @@ Room events stay strict even when other group requests use automatic replies. Un
 
 ## History
 
-`messages.groupChat.historyLimit` sets the global group history default (50 when unset; must be a positive integer). Channels can override it with `channels.<channel>.historyLimit`, and some channels also support per-account history limits. Set the channel-level `historyLimit: 0` to disable group history context for that channel.
+`messages.groupChat.historyLimit` sets the global group history default (50 when unset; a non-negative integer). Set it or a channel's `historyLimit` to `0` to disable group history context for that scope. Channels can override the global value with `channels.<channel>.historyLimit`, and some channels also support per-account history limits.
 
 Supported room-event channels keep recent ambient room messages as context. Telegram keeps an always-on rolling per-group window bounded by `historyLimit`; user-request turns select entries after the bot's last recorded reply, while room-event turns receive the full recent window so the model can see its own recent posts. The retired Telegram `includeGroupHistoryContext` mode key is removed by `openclaw doctor --fix`.
 

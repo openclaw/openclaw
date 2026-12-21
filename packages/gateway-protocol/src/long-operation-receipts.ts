@@ -9,6 +9,7 @@ export function isLongOperationRequest(method: string, params: unknown): boolean
     case "exec.approval.waitDecision":
     case "ollama.pull.start":
     case "openclaw.chat":
+    case "openclawId.enrollment.approve":
     case "openclaw.setup.activate":
     case "openclaw.setup.auto":
     case "openclaw.setup.verify":

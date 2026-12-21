@@ -24,6 +24,7 @@ import { createSessionParticipationAuthorization } from "./session-participation
 import { resolveParticipantRunTarget } from "./session-principal-run-authority.js";
 import { resolveRequestedSessionAgentId } from "./session-request-agent.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
+import type { SessionRowProjection } from "./session-row-projection.js";
 import {
   VISIBILITY_AUTHORIZED_METHODS,
   expectedSessionMutationTargetError,
