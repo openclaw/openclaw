@@ -22,7 +22,7 @@ import type { CronJobPolicyContext } from "../service/state.js";
 import { resolveCronJobTimeoutMs } from "../service/timeout-policy.js";
 import { applyOutcomeToAuthoritativeJob } from "../service/timer-outcomes.js";
 import { isDetachedCronSessionTarget } from "../session-target.js";
-import { recordCronRunInDatabase } from "./run-history.kernel.js";
+import { recordCronRunInDatabase, recordSettledCronUsageInDatabase } from "./run-history.kernel.js";
 import {
   hasCronRunDeliveryStartedInDatabase,
   resolveCompletedCronDeliveryInDatabase,
@@ -179,6 +179,19 @@ export function finalizeCronRunsInWorker(
               continue;
             }
             if (policy.receiptOnly) {
+              if (
+                receipt &&
+                !completed.executionPending &&
+                completed.taskRunId &&
+                completed.usage
+              ) {
+                recordSettledCronUsageInDatabase(db, {
+                  storeKey: input.storeKey,
+                  jobId: completed.jobId,
+                  runId: completed.taskRunId,
+                  usage: completed.usage,
+                });
+              }
               if (
                 policy.lateEffectForRevision &&
                 receipt &&

@@ -233,7 +233,9 @@ it.each(["clean", "reported", "reported before return", "settlement cap"] as con
         expect(stored.jobs[0]?.enabled).toBe(false);
       });
       expect(f.receipt()).toBeDefined();
-      expect(readCronRunRecordsForTests(f.job.id)).toHaveLength(1);
+      const original = readCronRunRecordsForTests(f.job.id);
+      expect(original).toHaveLength(1);
+      const usage = { input_tokens: 120, output_tokens: 15, total_tokens: 135 };
       expect(f.sendCronFailureAlert).not.toHaveBeenCalled();
       if (settlement === "settlement cap") {
         await vi.advanceTimersByTimeAsync(SETTLEMENT_GRACE_MS);
@@ -243,11 +245,20 @@ it.each(["clean", "reported", "reported before return", "settlement cap"] as con
           await vi.waitFor(() => expect(f.sendCronFailureAlert).toHaveBeenCalledOnce());
           expect(f.receipt()).toBeDefined();
         }
-        f.execution.resolve({ ...done, hadPotentialSideEffects: settlement !== "clean" });
+        f.execution.resolve({ ...done, hadPotentialSideEffects: settlement !== "clean", usage });
       }
       await waitForCronJobRun(f.state, f.job.id);
       expect(f.receipt()).toBeUndefined();
-      expect(readCronRunRecordsForTests(f.job.id)).toHaveLength(1);
+      const records = readCronRunRecordsForTests(f.job.id);
+      expect(records).toHaveLength(1);
+      expect(records[0]).toMatchObject({
+        id: original[0]!.id,
+        status: original[0]!.status,
+        endedAt: original[0]!.endedAt,
+      });
+      if (settlement !== "settlement cap") {
+        expect(records[0]?.detail).toMatchObject({ usage });
+      }
       expect(f.finished()).toHaveLength(1);
       expect(f.sendCronFailureAlert).toHaveBeenCalledTimes(settlement === "clean" ? 0 : 1);
       if (settlement !== "clean") {

@@ -263,7 +263,11 @@ export async function finalizeCompletedCronRunOutcomes(
               ? result.upsertedJobs.find((job) => job.id === outcome.jobId)
               : undefined;
           const revision = cancelledJob && captureCronJobConfigRevision(cancelledJob);
-          const finishReceipt = (executionPending: boolean, lateEffectForRevision?: string) =>
+          const finishReceipt = (
+            executionPending: boolean,
+            usage?: TimedCronRunOutcome["usage"],
+            lateEffectForRevision?: string,
+          ) =>
             retryContendedFinalization(
               () =>
                 executeOpenClawStateWorker(context, {
@@ -274,7 +278,13 @@ export async function finalizeCompletedCronRunOutcomes(
                       ...input.snapshot,
                       receiptOnly: true,
                       lateEffectForRevision,
-                      outcomes: [{ ...input.snapshot.outcomes[index]!, executionPending }],
+                      outcomes: [
+                        {
+                          ...input.snapshot.outcomes[index]!,
+                          executionPending,
+                          usage: outcome.usage ? undefined : usage,
+                        },
+                      ],
                     },
                   },
                 }),
@@ -284,6 +294,7 @@ export async function finalizeCompletedCronRunOutcomes(
             receiptSettlement,
             typeof revision === "string" ? outcome.effectReported : undefined,
           );
+          const usage = settled === "effect" ? undefined : settled?.usage;
           if (
             typeof revision === "string" &&
             (settled === "effect" || settled?.hadPotentialSideEffects)
@@ -292,7 +303,7 @@ export async function finalizeCompletedCronRunOutcomes(
             try {
               const notifications = await locked(state, async () => {
                 const observed = getCronJobsStoreRevision(storeKey);
-                const { outcome: late } = await finishReceipt(stillRunning, revision);
+                const { outcome: late } = await finishReceipt(stillRunning, usage, revision);
                 if (late.changed) {
                   applyCronRuntimeRowsToState(state, late.upsertedJobs, [], { publish: false });
                   noteLoadedCronStoreCommit(state, observed);
@@ -302,12 +313,12 @@ export async function finalizeCompletedCronRunOutcomes(
               void runPostPersistCronNotifications(state, notifications);
             } finally {
               if (stillRunning) {
-                await receiptSettlement;
-                await finishReceipt(false);
+                const completed = await receiptSettlement;
+                await finishReceipt(false, completed?.usage);
               }
             }
           } else {
-            await finishReceipt(false);
+            await finishReceipt(false, usage);
           }
           wakeCronRunQueues(state);
         }).catch((error: unknown) => {
