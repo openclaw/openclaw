@@ -119,18 +119,25 @@ describe("createMantleAnthropicStreamFn", () => {
     );
     const result = createMantleAnthropicStreamFn()(model, context, options);
     expect(result).toBe(resultStream);
+    const streamOptions = firstStreamOptions(model, context);
+    const guardedFetch = vi.fn() as unknown as typeof globalThis.fetch;
+    const createClient = streamOptions.createClient as (options: {
+      fetch: typeof globalThis.fetch;
+      maxRetries: 0;
+    }) => unknown;
+    const client = requireRecord(createClient({ fetch: guardedFetch, maxRetries: 0 }), "client");
     const clientOptions = requireRecord(clientMock.mock.calls[0]?.[0], "client options");
     expect(clientOptions).toMatchObject({
       apiKey: null,
       authToken: "bedrock-bearer-token",
       baseURL: "https://bedrock-mantle.us-east-1.api.aws/anthropic",
-      fetch: expect.any(Function),
+      fetch: guardedFetch,
+      maxRetries: 0,
     });
+    expect(streamOptions).not.toHaveProperty("client");
     expect(JSON.stringify(clientOptions.defaultHeaders)).toBe(
       '{"accept":"application/json","anthropic-dangerous-direct-browser-access":"true","anthropic-beta":"fine-grained-tool-streaming-2025-05-14","X-Test":"model-header","X-Caller":"caller-header"}',
     );
-    const streamOptions = firstStreamOptions(model, context);
-    const client = requireRecord(streamOptions.client, "stream client");
     expect(requireRecord(client.options, "stream client options").authToken).toBe(
       "bedrock-bearer-token",
     );

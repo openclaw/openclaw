@@ -824,6 +824,11 @@ through the private `provider-transport-runtime` seam. Client creation and
 provider-specific defaults stay with the adapter; the shared request builder
 owns sampling restrictions and cache-marker budgeting.
 
+Anthropic Messages providers that need another SDK class or auth (Vertex, Bedrock Mantle)
+pass `createClient({ fetch, baseURL, maxRetries })` to `stream`. Pass the given `fetch` to
+preserve OpenClaw's proxy, SSRF and redirect policy. The older `client` option is deprecated:
+a prebuilt client bypasses that policy. Support will end once published providers ship with `createClient`.
+
 Local provider transports can report a transient wait through the optional
 `StreamOptions.onProviderWait` callback. Pass `"response"` while waiting for a
 response, or `"slot"` only when backend evidence correlates the current request
