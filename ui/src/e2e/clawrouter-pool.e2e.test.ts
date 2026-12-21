@@ -111,7 +111,12 @@ suite.define(() => {
         await page.setViewportSize({ width: 1440, height: 900 });
         const inbound = poolPage.getByRole("article", { name: prefix + " — Inbound" });
         const outbound = poolPage.getByRole("article", { name: prefix + " — Outbound" });
-        expect((await inbound.boundingBox())?.y).toBe((await outbound.boundingBox())?.y);
+        // The shell can still move during the resize. Compare both cards in the same frame.
+        const positions = await inbound
+          .or(outbound)
+          .evaluateAll((cards) => cards.map((card) => card.getBoundingClientRect().y));
+        expect(positions).toHaveLength(2);
+        expect(positions[0]).toBe(positions[1]);
         for (const grant of [inbound, outbound]) {
           expect(
             await grant.getByText("Enabled", { exact: true }).evaluate((el) => {
