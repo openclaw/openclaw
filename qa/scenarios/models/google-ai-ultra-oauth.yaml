@@ -12,8 +12,8 @@ scenario:
     - Evidence identifies the mode and retains no credentials or provider text.
   codeRefs:
     - extensions/google/plan-oauth.ts
-    - extensions/qa-lab/src/providers/mock-openai/google-plan-fixture.ts
-    - extensions/qa-lab/src/providers/live-frontier/google-ultra.ts
+    - extensions/qa-lab/src/test-support/google-ultra/google-plan-fixture.ts
+    - extensions/qa-lab/src/test-support/google-ultra/google-ultra.ts
     - test/e2e/qa-lab/runtime/google-ai-ultra-oauth.ts
   execution:
     kind: script

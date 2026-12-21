@@ -166,7 +166,7 @@ async function uninstallSelected(
     const state = await attemptCleanup("State cleanup failed", () =>
       removeStateAndLinkedPaths(cleanupPlan, runtime, {
         dryRun,
-        preserveService: !scopes.has("service"),
+        preserveInstallation: scopes.has("service") ? undefined : "service",
         preservePaths: scopes.has("workspace") ? [] : workspaceDirs,
         preserveDefaultWorkspaces: !scopes.has("workspace"),
         removeCompletionHooks: true,

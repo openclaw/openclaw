@@ -1003,7 +1003,11 @@ function assertSpeechProviderVisible(payload, provider, label) {
 
 async function runWatchdog(options) {
   const readyOffset = findReadyLogOffset(options.logPath);
-  await retryRpcCall("update.status", { refreshCheckout: true }, options);
+  // Join local install discovery before checking children, without fetching public npm metadata.
+  const status = await retryRpcCall("update.status", {}, options);
+  if (!isNonEmptyString(status?.effectiveChannel)) {
+    throw new Error(`update.status did not resolve the update channel for ${options.pluginId}`);
+  }
   await delay(WATCHDOG_MS);
   if (hasChildExited(options.child)) {
     throw new Error(
