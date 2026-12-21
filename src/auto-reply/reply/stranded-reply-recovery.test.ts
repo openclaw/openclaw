@@ -87,7 +87,11 @@ it("keeps a materialized speech reply as audio", () => {
   const recovery = recover({
     payloads: [
       setReplyPayloadMetadata(
-        { mediaUrl: "https://example.com/voice.ogg", audioAsVoice: true },
+        {
+          mediaUrl: "https://example.com/voice.ogg",
+          audioAsVoice: true,
+          attachments: [{ mediaUrl: "https://example.com/voice.ogg", type: "audio" }],
+        },
         { precedingInputAnswer: true, tts: { tagged: true, text: "Spoken earlier answer." } },
       ),
     ],
@@ -127,7 +131,11 @@ it("does not treat an image as already synthesized speech", () => {
   const recovery = recover({
     payloads: [
       setReplyPayloadMetadata(
-        { mediaUrl: "https://example.com/image.png", spokenText: "Spoken earlier answer." },
+        {
+          mediaUrl: "https://example.com/image.png",
+          spokenText: "Spoken earlier answer.",
+          audioAsVoice: true,
+        },
         { precedingInputAnswer: true, tts: { tagged: true, text: "Spoken earlier answer." } },
       ),
     ],

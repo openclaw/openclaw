@@ -136,11 +136,9 @@ function buildStrandedReplyRetryPrompt(
         : [];
     });
     const location = payload.location;
-    const hasAudio =
-      (payload.audioAsVoice === true && mediaUrls.length > 0) ||
-      attachments?.some(
-        (attachment) => attachment.type === "audio" || attachment.mimeType?.startsWith("audio/"),
-      );
+    const hasAudio = attachments?.some(
+      (attachment) => attachment.type === "audio" || attachment.mimeType?.startsWith("audio/"),
+    );
     if (hasReplyPayloadSpeechContent(payload) && !hasAudio) {
       return [];
     }
