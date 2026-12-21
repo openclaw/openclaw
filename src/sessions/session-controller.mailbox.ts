@@ -28,6 +28,7 @@ import { notify } from "./session-controller.lifecycle-state.js";
 import { pumpSessionControllerMailbox } from "./session-controller.mailbox-dispatch.js";
 import {
   bindSessionControllerSource,
+  publishSessionControllerTurn,
   retireSessionControllerInput,
   settleSessionControllerSourceInjectionOrder,
 } from "./session-controller.mailbox-source.js";
@@ -45,7 +46,6 @@ import {
 } from "./session-controller.state.js";
 import { rpcSourcesByOwner } from "./session-controller.storage.js";
 import { captureSessionTarget, type SessionTarget } from "./session-controller.target.js";
-import { emitSessionLifecycleEvent } from "./session-lifecycle-events.js";
 
 export {
   bindSessionControllerInputOperation,
@@ -128,7 +128,9 @@ export function hasQueuedSessionControllerTurn(key: string, target: SessionTarge
   return (
     mailbox?.entries.some(
       (input) =>
-        (input.phase === "waiting" || input.phase === "claimed" || input.phase === "injecting") &&
+        (input.phase === "claimed" ||
+          (input.phase === "waiting" && (input.task || input.ready || input.payload === "ready")) ||
+          (input.phase === "injecting" && input.payload === "ready")) &&
         !input.retirementRequested &&
         !input.abortSignal.aborted &&
         !input.claim?.abortController.signal.aborted &&
@@ -137,19 +139,6 @@ export function hasQueuedSessionControllerTurn(key: string, target: SessionTarge
         (!input.source || !isFollowupRunAborted(input.source)),
     ) ?? false
   );
-}
-
-export function enqueueSessionControllerFollowup(input: SessionControllerInput): void {
-  input.payload = "ready";
-  const publish = () =>
-    emitSessionLifecycleEvent({
-      sessionKey: input.mailbox.key,
-      agentId: input.target?.agentId,
-      reason: "mailbox",
-      scope: "runtime",
-    });
-  publish();
-  void input.settlement.promise.then(publish, publish);
 }
 
 export function* sessionControllerMailboxes() {
@@ -238,6 +227,7 @@ export function claimSessionControllerInput(
     notifyGatewayWorkMetricsChanged(input.mailbox.owner.aliases);
   }
   logSessionControllerSourceClaim(input, "waiting");
+  publishSessionControllerTurn(input);
   input.mailbox.wake();
   return pending.promise;
 }

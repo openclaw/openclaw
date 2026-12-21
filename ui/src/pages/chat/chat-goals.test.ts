@@ -10,7 +10,12 @@ import type { SessionGoal } from "../../api/types.ts";
 import { t } from "../../i18n/index.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
 import { createSessionsListResult } from "../../test-helpers/chat-model.ts";
-import { chatGoalOperations, chatGoalPending, mutateChatGoal } from "./chat-goals.ts";
+import {
+  chatGoalOperations,
+  chatGoalPending,
+  chatGoalResumeBusy,
+  mutateChatGoal,
+} from "./chat-goals.ts";
 import { setChatHistoryLoad } from "./chat-history-state.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { createTestPageState } from "./chat-page-state.test-support.ts";
@@ -69,6 +74,24 @@ function goalHost(requestHandlers: Record<string, unknown> = { "sessions.goal.up
 }
 
 describe("Goal control requests", () => {
+  it.each(["waiting", "continuing"] as const)(
+    "clears %s on a local pause receipt",
+    async (goalRunState) => {
+      const host = goalHost({
+        "sessions.goal.update": { status: "updated", goalId: goal.id, goal },
+      });
+      host.sessions.patchRowLocal(host.sessionKey, {
+        goal: { ...goal, status: "active" },
+        goalRunState,
+      });
+      expect(await mutateChatGoal(host, { action: "pause", goalId: goal.id })).toBe(true);
+      const row = host.sessions.state.result?.sessions[0];
+      expect(row?.goal?.status).toBe("paused");
+      expect(row?.goalRunState).toBeUndefined();
+      expect(chatGoalResumeBusy(host, row)).toBe(false);
+    },
+  );
+
   it("shows a pending action and clears it after a lost ACK fails twice", async () => {
     vi.useFakeTimers();
     const host = goalHost();

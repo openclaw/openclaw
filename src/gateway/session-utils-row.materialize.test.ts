@@ -147,6 +147,8 @@ test("projects only an exact requester cohort and wake-armed command as separate
       waitingForBackgroundProcess: true,
       yieldWaitReasons: ["children", "background-command"],
     });
+    subagentRuns.set(child.runId, { ...armedChild, requesterSettleWake: undefined });
+    expect(row().yieldWaitReasons).toEqual(["background-command"]);
     subagentRuns.delete(child.runId);
     expect(row().goalRunState).toBe("waiting");
     expect(row().yieldWaitReasons).toEqual(["background-command"]);
@@ -182,6 +184,12 @@ test("projects a live turn before a private owed child without changing earlier 
     presentSessionRow(materialized, {
       ...presentation,
       active,
+      preparedRunState: projectPreparedSessionRunState(KEY, materialized.source, START, {
+        subagentRuns: buildSubagentRunReadIndexFromRuns({
+          ...materialized.source.subagentRunInputs,
+          now: START,
+        }),
+      }),
       excludedChildKeys: new Set([child.childSessionKey]),
     });
   subagentRuns.set(child.runId, child);

@@ -88,7 +88,7 @@ export async function executeChatGoalOperation(
     if (rowAgentId) {
       host.sessions.patchRowLocal(
         row.key,
-        { goal: result.goal },
+        { goal: result.goal, ...(result.goal?.status !== "active" && { goalRunState: undefined }) },
         { agentId: rowAgentId, sessionId },
       );
     }
