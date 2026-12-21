@@ -1,10 +1,13 @@
 import { Editor, getKeybindings, isKeyRelease, Key, matchesKey } from "@earendil-works/pi-tui";
 
 const KITTY_CSI_U_SUFFIX_REGEX = /^(\d+)(?::(\d*))?(?::(\d+))?(?:;(\d+))?(?::(\d+))?u$/u;
+const MODIFY_OTHER_KEYS_CTRL_ENTER_SUFFIX_REGEX = /^27;(\d+);13~$/u;
 const KITTY_MODIFIERS = {
+  shift: 1,
   alt: 2,
   ctrl: 4,
 };
+const ENTER_CODEPOINT = 13;
 const LOCK_MODIFIER_MASK = 64 + 128;
 const SHORTCUT_HANDLERS = [
   [Key.ctrl("l"), "onCtrlL"],
@@ -46,6 +49,27 @@ function decodeAltGrPrintable(data: string): string | undefined {
   }
 }
 
+function isCtrlEnter(data: string): boolean {
+  if (!data.startsWith("\u001b[")) {
+    return false;
+  }
+  const suffix = data.slice(2);
+  const kittyMatch = suffix.match(KITTY_CSI_U_SUFFIX_REGEX);
+  if (kittyMatch) {
+    const codepoint = Number.parseInt(kittyMatch[1] ?? "", 10);
+    const modifierValue = kittyMatch[4] ? Number.parseInt(kittyMatch[4], 10) : 1;
+    const modifier = (Number.isFinite(modifierValue) ? modifierValue - 1 : 0) & ~LOCK_MODIFIER_MASK;
+    return codepoint === ENTER_CODEPOINT && modifier === KITTY_MODIFIERS.ctrl;
+  }
+  const modifyMatch = MODIFY_OTHER_KEYS_CTRL_ENTER_SUFFIX_REGEX.exec(suffix);
+  if (!modifyMatch) {
+    return false;
+  }
+  const modifierValue = Number.parseInt(modifyMatch[1] ?? "", 10);
+  const modifier = (Number.isFinite(modifierValue) ? modifierValue - 1 : 0) & ~LOCK_MODIFIER_MASK;
+  return modifier === KITTY_MODIFIERS.ctrl;
+}
+
 export class CustomEditor extends Editor {
   onEscape?: () => void;
   onCtrlC?: () => void;
@@ -55,11 +79,23 @@ export class CustomEditor extends Editor {
   onCtrlO?: () => void;
   onCtrlP?: () => void;
   onCtrlT?: () => void;
+  onRecallQueued?: () => boolean;
+  onSendNow?: (text: string) => boolean;
   shouldSubmitAutocomplete?: (text: string) => boolean;
+
+  private pendingCtrlX = false;
 
   override handleInput(data: string): void {
     if (isKeyRelease(data)) {
       return;
+    }
+
+    if (this.pendingCtrlX) {
+      this.pendingCtrlX = false;
+      if (matchesKey(data, Key.ctrl("s")) && this.onSendNow) {
+        this.onSendNow(this.getExpandedText());
+        return;
+      }
     }
 
     for (const [key, property] of SHORTCUT_HANDLERS) {
@@ -82,6 +118,18 @@ export class CustomEditor extends Editor {
       return;
     }
 
+    if (!this.isShowingAutocomplete() && this.onSendNow) {
+      if (matchesKey(data, Key.ctrl("x"))) {
+        this.pendingCtrlX = true;
+        return;
+      }
+      if (isCtrlEnter(data)) {
+        if (this.onSendNow(this.getExpandedText())) {
+          return;
+        }
+      }
+    }
+
     const altGrPrintable = decodeAltGrPrintable(data);
     if (altGrPrintable !== undefined) {
       super.handleInput(altGrPrintable);
@@ -89,6 +137,16 @@ export class CustomEditor extends Editor {
     }
 
     const keybindings = getKeybindings();
+    if (
+      !this.isShowingAutocomplete() &&
+      this.onRecallQueued &&
+      keybindings.matches(data, "tui.editor.cursorUp") &&
+      this.getCursor().line === 0 &&
+      this.onRecallQueued()
+    ) {
+      return;
+    }
+
     if (
       this.isShowingAutocomplete() &&
       keybindings.matches(data, "tui.select.confirm") &&

@@ -81,4 +81,43 @@ describe("CustomEditor", () => {
 
     expect(onSubmit).toHaveBeenCalledExactlyOnceWith("/help\n");
   });
+
+  it("recalls queued messages on Up from line 0 only when autocomplete is closed", () => {
+    const onRecallQueued = vi.fn(() => true);
+    editor.onRecallQueued = onRecallQueued;
+
+    editor.setText("draft");
+    editor.handleInput("\u001b[A");
+    expect(onRecallQueued).toHaveBeenCalledTimes(1);
+
+    editor.setText("line 1\nline 2");
+    editor.handleInput("\u001b[A");
+    expect(onRecallQueued).toHaveBeenCalledTimes(1);
+    expect(editor.getCursor().line).toBe(0);
+
+    editor.handleInput("\u001b[A");
+    expect(onRecallQueued).toHaveBeenCalledTimes(2);
+  });
+
+  it("triggers onSendNow on Ctrl+Enter and Ctrl+X Ctrl+S without breaking other Ctrl+X sequences", () => {
+    const onSendNow = vi.fn(() => true);
+    editor.onSendNow = onSendNow;
+
+    editor.setText("urgent draft");
+    editor.handleInput("\u001b[13;5u");
+    expect(onSendNow).toHaveBeenNthCalledWith(1, "urgent draft");
+
+    editor.handleInput("\u001b[27;5;13~");
+    expect(onSendNow).toHaveBeenNthCalledWith(2, "urgent draft");
+
+    editor.handleInput("\u0018");
+    editor.handleInput("\u0013");
+    expect(onSendNow).toHaveBeenNthCalledWith(3, "urgent draft");
+
+    editor.setText("abc");
+    editor.handleInput("\u0018");
+    editor.handleInput("d");
+    expect(onSendNow).toHaveBeenCalledTimes(3);
+    expect(editor.getText()).toBe("abcd");
+  });
 });

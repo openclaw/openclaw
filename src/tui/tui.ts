@@ -41,6 +41,7 @@ import {
 } from "../routing/session-key.js";
 import { ChatLog } from "./components/chat-log.js";
 import { CustomEditor } from "./components/custom-editor.js";
+import { QueuedMessages } from "./components/queued-messages.js";
 import { editorTheme, tuiTheme as theme } from "./theme/theme.js";
 import {
   createTuiProgramStatusReporter,
@@ -67,6 +68,11 @@ import {
   createRememberSessionKeyWriter,
   writeTuiLastSessionKey,
 } from "./tui-last-session.js";
+import {
+  createTuiMessageQueue,
+  shouldQueueTuiSlashCommand,
+  type TuiQueuedSessionScope,
+} from "./tui-message-queue.js";
 import { createOverlayHandlers } from "./tui-overlays.js";
 import { createTuiPluginApprovalController } from "./tui-plugin-approvals.js";
 import { TuiProcessTerminal } from "./tui-process-terminal.js";
@@ -78,10 +84,11 @@ import { createTuiRunIdTracker } from "./tui-session-run-coordinator.js";
 import { beginTuiShutdown } from "./tui-shutdown.js";
 import { createDeferredTuiBackend } from "./tui-startup-backend.js";
 import { createTuiStartupSubmitQueue } from "./tui-startup-queue.js";
-import { clearPendingSubmit } from "./tui-submit-state.js";
+import { clearPendingSubmit, hasPendingSubmit } from "./tui-submit-state.js";
 import {
   createEditorSubmitHandler,
   createSubmitBurstCoalescer,
+  resolveEditorSubmitAction,
   shouldEnableWindowsGitBashPasteFallback,
   type TuiSubmitAction,
 } from "./tui-submit.js";
@@ -674,6 +681,8 @@ async function runTuiUnlocked(
   const statusContainer = new Container();
   const footer = new Text("", 1, 0);
   const questionStatus = new Text("", 1, 0);
+  const queuedMessages = new QueuedMessages();
+  const messageQueue = createTuiMessageQueue();
   const loadImage = client.loadImage?.bind(client);
   const chatLog = new ChatLog(
     180,
@@ -706,7 +715,15 @@ async function runTuiUnlocked(
       key === "global" ? key : toAgentStoreSessionKey({ agentId, requestKey: key }),
     ]);
   const root = new Container();
-  for (const component of [header, chatLog, statusContainer, footer, questionStatus, editor]) {
+  for (const component of [
+    header,
+    chatLog,
+    statusContainer,
+    footer,
+    questionStatus,
+    queuedMessages,
+    editor,
+  ]) {
     root.addChild(component);
   }
 
@@ -902,8 +919,21 @@ async function runTuiUnlocked(
   });
 
   let visibleEditorKey: string | undefined;
+  let visibleQueueScope: TuiQueuedSessionScope | undefined;
+  const currentQueueScope = (): TuiQueuedSessionScope => ({
+    agentId: state.currentAgentId,
+    sessionKey: state.currentSessionKey,
+  });
+  const syncQueuedMessagesView = () => {
+    queuedMessages.setEntries(messageQueue.list(currentQueueScope()));
+  };
+  let scheduleQueueDrain = () => {};
   const updateHeaderAndEditor = (resolvedAlias = false) => {
     const displayedSession = sessionRestore.provisionalSessionKey ?? state.currentSessionKey;
+    const nextScope: TuiQueuedSessionScope = {
+      agentId: state.currentAgentId,
+      sessionKey: displayedSession,
+    };
     const nextKey = editorKey(state.currentAgentId, displayedSession);
     if (visibleEditorKey && visibleEditorKey !== nextKey) {
       const nextEditor = sessionEditors.get(nextKey);
@@ -911,6 +941,9 @@ async function runTuiUnlocked(
         submitBurst.flush();
       }
       if (resolvedAlias) {
+        if (visibleQueueScope) {
+          messageQueue.migrateSession(visibleQueueScope, nextScope);
+        }
         if (nextEditor) {
           const draft = editor.getExpandedText();
           if (draft) {
@@ -929,6 +962,9 @@ async function runTuiUnlocked(
       sessionEditors.delete(nextKey);
     }
     visibleEditorKey = nextKey;
+    visibleQueueScope = nextScope;
+    syncQueuedMessagesView();
+    scheduleQueueDrain();
     const sessionLabel = formatSessionKey(displayedSession);
     const agentLabel = formatAgentLabel(state.currentAgentId);
     const title = opts.title ?? "openclaw tui";
@@ -1058,6 +1094,9 @@ async function runTuiUnlocked(
   const setActivityStatus = (text: string, runOutcome?: TuiRunOutcome) => {
     state.activityStatus = text;
     renderStatus(runOutcome);
+    if (text === "idle" || text === "aborted") {
+      scheduleQueueDrain();
+    }
   };
 
   const withTuiSuspended = async <T>(work: () => Promise<T>): Promise<T> => {
@@ -1153,7 +1192,11 @@ async function runTuiUnlocked(
     );
   };
 
-  const { openOverlay, closeOverlay } = createOverlayHandlers(tui, () => editor);
+  const { openOverlay, closeOverlay: rawCloseOverlay } = createOverlayHandlers(tui, () => editor);
+  const closeOverlay: typeof rawCloseOverlay = (handle) => {
+    rawCloseOverlay(handle);
+    scheduleQueueDrain();
+  };
   const promptContext = {
     client,
     chatLog,
@@ -1372,31 +1415,38 @@ async function runTuiUnlocked(
     | Promise<ReturnType<typeof import("./tui-local-shell.js").createLocalShellRunner>>
     | undefined;
   let localShellClosed = false;
+  let localShellRunningCount = 0;
   const localShell = {
     runLocalShellLine: async (line: string) => {
       if (localShellClosed) {
         return;
       }
-      localShellLoading ??= import("./tui-local-shell.js")
-        .then(({ createLocalShellRunner }) => {
-          const runner = createLocalShellRunner({
-            chatLog,
-            tui,
-            openOverlay,
-            closeOverlay,
+      localShellRunningCount += 1;
+      try {
+        localShellLoading ??= import("./tui-local-shell.js")
+          .then(({ createLocalShellRunner }) => {
+            const runner = createLocalShellRunner({
+              chatLog,
+              tui,
+              openOverlay,
+              closeOverlay,
+            });
+            localShellInstance = runner;
+            return runner;
+          })
+          .catch((error: unknown) => {
+            localShellLoading = undefined;
+            throw error;
           });
-          localShellInstance = runner;
-          return runner;
-        })
-        .catch((error: unknown) => {
-          localShellLoading = undefined;
-          throw error;
-        });
-      const runner = await localShellLoading;
-      if (localShellClosed) {
-        return;
+        const runner = await localShellLoading;
+        if (localShellClosed) {
+          return;
+        }
+        await runner.runLocalShellLine(line);
+      } finally {
+        localShellRunningCount = Math.max(0, localShellRunningCount - 1);
+        scheduleQueueDrain();
       }
-      await runner.runLocalShellLine(line);
     },
     shutdown: async () => {
       localShellClosed = true;
@@ -1569,6 +1619,10 @@ async function runTuiUnlocked(
       await abortActive(params);
     },
     cancelQueuedStartupSubmit: () => restoreQueuedStartupSubmit("canceled queued message"),
+    onClearQueuedMessages: () => {
+      messageQueue.clear(currentQueueScope());
+      syncQueuedMessagesView();
+    },
     setActivityStatus,
     noteLocalRunId: localRunIds.note,
     noteLocalBtwRunId: localBtwRunIds.note,
@@ -1589,6 +1643,121 @@ async function runTuiUnlocked(
     chatLog.addSystem(`${action} submit failed: ${message}`);
     tui.requestRender();
   };
+  const isCurrentSessionBusy = () =>
+    Boolean(state.activeChatRunId || hasPendingSubmit(state) || localShellRunningCount > 0);
+  const isSessionTransitionBlocked = (value: string) => {
+    const admission = resolveMessageAdmission(value);
+    return admission.status === "blocked" && admission.reason === "session-transition";
+  };
+  let queueDrainScheduled = false;
+  let drainingQueue = false;
+  const enqueueBusyEntry = (params: {
+    action: TuiSubmitAction;
+    value: string;
+    raw: string;
+  }): boolean => {
+    if (
+      !state.isConnected ||
+      !state.historyLoaded ||
+      !isCurrentSessionBusy() ||
+      isSessionTransitionBlocked(params.value)
+    ) {
+      return false;
+    }
+    if (params.action === "message") {
+      if (isAbortRequestText(params.value)) {
+        return false;
+      }
+      messageQueue.enqueue({
+        kind: "message",
+        text: params.value,
+        ...currentQueueScope(),
+      });
+      syncQueuedMessagesView();
+      tui.requestRender();
+      return true;
+    }
+    if (params.action === "local shell") {
+      messageQueue.enqueue({
+        kind: "local-shell",
+        text: params.raw,
+        ...currentQueueScope(),
+      });
+      syncQueuedMessagesView();
+      tui.requestRender();
+      return true;
+    }
+    if (!shouldQueueTuiSlashCommand(params.value)) {
+      return false;
+    }
+    messageQueue.enqueue({
+      kind: "command",
+      text: params.value,
+      ...currentQueueScope(),
+    });
+    syncQueuedMessagesView();
+    tui.requestRender();
+    return true;
+  };
+  const drainNextQueued = async () => {
+    if (
+      exitRequested ||
+      drainingQueue ||
+      !state.isConnected ||
+      !state.historyLoaded ||
+      isCurrentSessionBusy()
+    ) {
+      return;
+    }
+    const scope = currentQueueScope();
+    const next = messageQueue.peek(scope);
+    if (!next) {
+      return;
+    }
+    if (next.kind === "local-shell" && tui.hasOverlay()) {
+      return;
+    }
+    const shifted = messageQueue.shift(scope);
+    if (!shifted) {
+      return;
+    }
+    syncQueuedMessagesView();
+    tui.requestRender();
+    drainingQueue = true;
+    try {
+      if (shifted.kind === "message") {
+        await sendMessage(shifted.text);
+      } else if (shifted.kind === "command") {
+        await handleCommand(shifted.text);
+      } else {
+        await localShell.runLocalShellLine(shifted.text);
+      }
+    } catch (error) {
+      const action: TuiSubmitAction = shifted.kind === "local-shell" ? "local shell" : shifted.kind;
+      notifySubmitError(action, error);
+    } finally {
+      drainingQueue = false;
+      if (!isCurrentSessionBusy() && messageQueue.hasQueued(currentQueueScope())) {
+        scheduleQueueDrain();
+      }
+    }
+  };
+  scheduleQueueDrain = () => {
+    if (queueDrainScheduled || exitRequested) {
+      return;
+    }
+    if (!state.isConnected || !state.historyLoaded || isCurrentSessionBusy()) {
+      return;
+    }
+    if (!messageQueue.hasQueued(currentQueueScope())) {
+      return;
+    }
+    queueDrainScheduled = true;
+    queueMicrotask(() => {
+      queueDrainScheduled = false;
+      void drainNextQueued();
+    });
+  };
   const submitHandler = createEditorSubmitHandler({
     get editor() {
       return editor;
@@ -1599,6 +1768,7 @@ async function runTuiUnlocked(
     onSubmitError: notifySubmitError,
     admitMessage: resolveMessageAdmission,
     onBlockedMessageSubmit: reportBlockedMessageSubmit,
+    onBusyQueueSubmit: enqueueBusyEntry,
     onStartupQueueSubmit: (value) => {
       if (isAbortRequestText(value)) {
         if (restoreQueuedStartupSubmit("canceled queued message")) {
@@ -1667,6 +1837,60 @@ async function runTuiUnlocked(
 
   function bindEditor() {
     editor.onSubmit = submitBurst;
+    editor.onRecallQueued = () => {
+      const recalled = messageQueue.recallForEditor(currentQueueScope(), editor.getExpandedText());
+      if (!recalled) {
+        return false;
+      }
+      editor.setText(recalled.recalledText);
+      syncQueuedMessagesView();
+      tui.requestRender();
+      return true;
+    };
+    editor.onSendNow = (rawDraft) => {
+      const trimmed = rawDraft.trim();
+      const scope = currentQueueScope();
+      if (trimmed.length > 0 && !isSessionTransitionBlocked(trimmed)) {
+        const action = resolveEditorSubmitAction(rawDraft);
+        if (action === "local shell") {
+          if (state.isConnected && state.historyLoaded && isCurrentSessionBusy()) {
+            messageQueue.enqueue({ kind: "local-shell", text: rawDraft, ...scope });
+            editor.addToHistory(rawDraft);
+            editor.setText("");
+            syncQueuedMessagesView();
+            tui.requestRender();
+            return true;
+          }
+          return false;
+        }
+        if (action === "command" && !shouldQueueTuiSlashCommand(trimmed)) {
+          return false;
+        }
+        if (action === "message" && isAbortRequestText(trimmed)) {
+          return false;
+        }
+        if (state.isConnected && state.historyLoaded) {
+          messageQueue.enqueue({
+            kind: action === "command" ? "command" : "message",
+            text: trimmed,
+            ...scope,
+          });
+          editor.addToHistory(trimmed);
+          editor.setText("");
+          syncQueuedMessagesView();
+          tui.requestRender();
+        }
+      }
+      if (!messageQueue.hasQueued(scope)) {
+        return false;
+      }
+      if (!isCurrentSessionBusy()) {
+        scheduleQueueDrain();
+        return true;
+      }
+      void abortActive({ wholeSession: true });
+      return true;
+    };
 
     editor.onEscape = () => {
       if (chatLog.hasVisibleBtw()) {

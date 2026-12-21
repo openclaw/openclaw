@@ -12,7 +12,7 @@ function isBrowserSetupInput(text: string): boolean {
   return /^\/browser-setup(?:\s|$)/i.test(text.trimStart());
 }
 
-function resolveEditorSubmitAction(text: string): TuiSubmitAction {
+export function resolveEditorSubmitAction(text: string): TuiSubmitAction {
   if (isBrowserSetupInput(text)) {
     return "command";
   }
@@ -52,6 +52,7 @@ export function createEditorSubmitHandler(params: {
   onSubmitError: (action: TuiSubmitAction, error: unknown) => void;
   admitMessage?: (value: string, snapshot?: TuiChatSubmitSnapshot) => TuiChatSubmitAdmission;
   onBlockedMessageSubmit?: (admission: TuiChatSubmitBlock) => void;
+  onBusyQueueSubmit?: (params: { action: TuiSubmitAction; value: string; raw: string }) => boolean;
   onStartupQueueSubmit?: (
     value: string,
     admission: TuiChatSubmitBlock,
@@ -76,6 +77,21 @@ export function createEditorSubmitHandler(params: {
 
     if (!value) {
       clearEditorIfEmpty();
+      return;
+    }
+
+    if (params.onBusyQueueSubmit?.({ action, value, raw })) {
+      clearEditorIfEmpty();
+      if (action === "message") {
+        if (!trimChangesAction) {
+          params.editor.addToHistory(value);
+        }
+      } else {
+        const command = action === "local shell" ? raw : value;
+        if (!isBrowserSetupInput(command)) {
+          params.editor.addToHistory(command);
+        }
+      }
       return;
     }
 

@@ -502,6 +502,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         state.sessionInfo.inputTokens = null;
         state.sessionInfo.outputTokens = null;
         state.sessionInfo.totalTokens = null;
+        context.onClearQueuedMessages?.();
         tui.requestRender();
         if (applySessionMutationResult(result, selection)) {
           incarnation = captureTuiSessionIncarnation(state);
@@ -812,6 +813,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     },
     stop: async () => {
       context.localCli?.cancel();
+      context.onClearQueuedMessages?.();
       await abortActive({ wholeSession: true });
     },
     settings: openSettings,
