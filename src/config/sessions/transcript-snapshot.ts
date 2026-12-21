@@ -134,7 +134,12 @@ export function cloneTranscriptView<T>(
       if (!("value" in descriptor)) {
         throw new NativeCloneRequired();
       }
-      descriptor.value = copy(descriptor.value);
+      const member = copy(descriptor.value);
+      if (!(key in result)) {
+        Reflect.set(result, key, member);
+        continue;
+      }
+      descriptor.value = member;
       descriptor.enumerable = true;
       descriptor.configurable = true;
       descriptor.writable = true;
