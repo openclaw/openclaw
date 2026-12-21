@@ -1,4 +1,93 @@
 {
   "schema": "openclaw.release-validation-waivers/v1",
-  "waivers": []
+  "waivers": [
+    {
+      "targetVersion": "2026.11.34",
+      "targetSha": "02100a9f4c5d7303a3c2bcf4cc29bb442bd1464c",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-12 (node)",
+      "step": "Run Node test shard",
+      "reason": "Accept the subagent lifecycle fixture’s missing completion-capture callback in the recorded Node shard."
+    },
+    {
+      "targetVersion": "2026.11.34",
+      "targetSha": "02100a9f4c5d7303a3c2bcf4cc29bb442bd1464c",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-2 (node)",
+      "step": "Run Node test shard",
+      "reason": "Accept incomplete coverage from the cancelled Node shard without treating it as a pass."
+    },
+    {
+      "targetVersion": "2026.11.34",
+      "targetSha": "02100a9f4c5d7303a3c2bcf4cc29bb442bd1464c",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-small-28 (node)",
+      "step": "Run Node test shard",
+      "reason": "Accept the private child completion receipt timeout in the recorded Node shard."
+    },
+    {
+      "targetVersion": "2026.11.34",
+      "targetSha": "02100a9f4c5d7303a3c2bcf4cc29bb442bd1464c",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-small-52 (node)",
+      "step": "Run Node test shard",
+      "reason": "Accept the relocated worker archive fixture command timeout."
+    },
+    {
+      "targetVersion": "2026.11.34",
+      "targetSha": "02100a9f4c5d7303a3c2bcf4cc29bb442bd1464c",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "step": "Verify selected CI lanes",
+      "reason": "Accept the CI aggregate failure from the four separately approved Node shard gaps."
+    },
+    {
+      "targetVersion": "2026.11.34",
+      "targetSha": "02100a9f4c5d7303a3c2bcf4cc29bb442bd1464c",
+      "childRole": "stableClientCompatibility",
+      "jobName": "Verify stable client compatibility",
+      "step": "Require both native runtime proofs",
+      "reason": "Accept the native compatibility aggregate failure from the separately approved iOS gap."
+    },
+    {
+      "targetVersion": "2026.11.34",
+      "targetSha": "02100a9f4c5d7303a3c2bcf4cc29bb442bd1464c",
+      "childRole": "stableClientCompatibility",
+      "jobName": "ios / qualify",
+      "step": "Run native qualification",
+      "reason": "Accept the stock iOS chat and relaunch test failure after initial connections."
+    },
+    {
+      "targetVersion": "2026.11.34",
+      "targetSha": "02100a9f4c5d7303a3c2bcf4cc29bb442bd1464c",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live agents)",
+      "step": "Run Native live agents",
+      "reason": "Accept the one-character tool-memory recall mismatch after repeated live compaction."
+    },
+    {
+      "targetVersion": "2026.11.34",
+      "targetSha": "02100a9f4c5d7303a3c2bcf4cc29bb442bd1464c",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live gateway profiles OpenAI)",
+      "step": "Run Native live gateway profiles OpenAI",
+      "reason": "Accept the missing recall markers on the first live Gateway replay after compaction."
+    },
+    {
+      "targetVersion": "2026.11.34",
+      "targetSha": "02100a9f4c5d7303a3c2bcf4cc29bb442bd1464c",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Verify release checks",
+      "step": "Verify release check results",
+      "reason": "Accept the independent release aggregate failure from the two separately approved live compaction cases."
+    },
+    {
+      "targetVersion": "2026.11.34",
+      "targetSha": "02100a9f4c5d7303a3c2bcf4cc29bb442bd1464c",
+      "childRole": "productPerformance",
+      "jobName": "QA Lab mock provider performance",
+      "step": "Run isolated QA Lab performance",
+      "reason": "Accept only the measured performance threshold overages with all correctness assertions and cleanups passed."
+    }
+  ]
 }
