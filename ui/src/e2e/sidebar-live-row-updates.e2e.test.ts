@@ -16,7 +16,7 @@ const rootRows =
 type SessionFixture = ReturnType<typeof row>;
 
 async function publishRow(gateway: MockGatewayControls, next: SessionFixture, reason: string) {
-  gateway.setSessionRow(next);
+  await gateway.setSessionRow(next);
   await gateway.emitGatewayEvent("sessions.changed", {
     sessionKey: next.key,
     sessionId: next.sessionId,
