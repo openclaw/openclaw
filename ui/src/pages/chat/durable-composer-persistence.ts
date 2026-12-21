@@ -22,6 +22,7 @@ export type DurableChatComposerSnapshot = Omit<
 type RestoreBaseline = {
   scope: DurableComposerDraftScope;
   latestRevision: number;
+  dictationConflict: boolean;
   attachmentVersion?: string;
   signature: string;
 };
@@ -184,7 +185,7 @@ export class DurableChatComposerPersistence {
       onCurrentWins: (storedRevision: number, storedWriteId?: string) => void | Promise<void>;
     },
     current: () => { scope: DurableComposerDraftScope | null; signature: string; revision: number },
-    apply: (draft: RestoredDraft) => void,
+    apply: (draft: RestoredDraft) => void | Promise<void>,
   ) {
     const scopeIdentity = durableComposerScopeIdentity(scope);
     if (this.restoredScopeKey === scopeIdentity) {
@@ -228,7 +229,10 @@ export class DurableChatComposerPersistence {
         draft &&
         baseline.attachmentVersion !== undefined &&
         baseline.attachmentVersion === attachmentVersion;
-      if (revision === undefined || (revision < baseline.latestRevision && !sameAttachments)) {
+      if (
+        revision === undefined ||
+        (!baseline.dictationConflict && revision < baseline.latestRevision && !sameAttachments)
+      ) {
         if (isCurrent()) {
           await onCurrentWins(
             revision ?? 0,
@@ -251,7 +255,7 @@ export class DurableChatComposerPersistence {
       if (!isCurrent()) {
         return;
       }
-      apply({
+      await apply({
         revision,
         writeId: result.status === "found" ? result.draft.writeId : result.writeId,
         attachmentVersion,

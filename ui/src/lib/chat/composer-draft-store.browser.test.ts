@@ -70,12 +70,12 @@ it("atomically consumes pending dictation with the draft across competing tabs",
   expect(await draftApi.readDurableComposerDraft(scope)).not.toHaveProperty("pendingDictationIds");
 });
 
-it("reconciles recovery against the winning tab and inserts after an explicit choice", async () => {
+it.each([0, 1, 50])("restores the winning draft before Insert (tab %i)", async (tabRevision) => {
   type State = NonNullable<
     ReturnType<ConstructorParameters<typeof composer.ChatComposerPersistence>[0]>
   >;
   const state: State = {
-    settings: { gatewayUrl: namespace + ":dictation-reconcile" },
+    settings: { gatewayUrl: namespace + ":dictation-reconcile:" + tabRevision },
     sessionKey: "agent:main:dictation-reconcile",
     chatMessage: "",
     chatAttachments: [],
@@ -84,6 +84,12 @@ it("reconciles recovery against the winning tab and inserts after an explicit ch
     connected: true,
     selectedChatSessionIncognito: false,
   };
+  if (tabRevision) {
+    const { persistChatComposerState } = await import("../../pages/chat/composer-draft-storage.ts");
+    expect(persistChatComposerState(state, state.sessionKey, { draftRevision: tabRevision })).toBe(
+      true,
+    );
+  }
   const persistence = new composer.ChatComposerPersistence(() => state);
   persistence.start();
   onTestFinished(() => persistence.stop());
@@ -104,6 +110,11 @@ it("reconciles recovery against the winning tab and inserts after an explicit ch
   await expect(recovery.commit("first", first, () => true)).resolves.toBeUndefined();
   await persistence.restoring;
   expect(state.chatMessage).toBe("Newer draft from another tab");
+  expect(await recovery.list()).toEqual(["first", "second"]);
+  await expect(draftApi.readDurableComposerDraft(scope)).resolves.toMatchObject({
+    status: "found",
+    draft: { text: state.chatMessage },
+  });
   await expect(recovery.commit("first", first, () => true)).resolves.toBe("saved");
   expect(state.chatMessage).toBe("Newer draft from another tab\n\nFirst recovery");
   await expect(recovery.commit("first", first, () => true)).resolves.toBe("handled");
