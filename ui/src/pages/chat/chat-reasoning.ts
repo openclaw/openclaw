@@ -115,11 +115,16 @@ export function reconcileChatReasoning(
 export function projectChatReasoning(props: {
   showThinking: boolean;
   selectedSession?: { reasoningLevel?: string | null; reasoningDefault?: string | null };
+  cachedReasoning?: { reasoningLevel?: string | null; reasoningDefault?: string | null };
   reasoning?: ChatReasoning | null;
   runId?: string | null;
 }) {
   const session = props.selectedSession;
-  const level = session?.reasoningLevel ?? session?.reasoningDefault;
+  const level =
+    session?.reasoningLevel ??
+    session?.reasoningDefault ??
+    props.cachedReasoning?.reasoningLevel ??
+    props.cachedReasoning?.reasoningDefault;
   const showReasoning = props.showThinking && level === "on";
   const reasoning = props.reasoning;
   const ownsPreview = !props.runId || props.runId === reasoning?.runId;

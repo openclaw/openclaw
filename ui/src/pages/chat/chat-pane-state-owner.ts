@@ -320,6 +320,9 @@ export abstract class ChatPaneStateOwner {
   }
   private readonly reconnectRun = () =>
     this.state ? reconnectChatRunId(this.state, selectedChatSessionRow(this.state)) : undefined;
+  get transcriptPositionSettled(): boolean {
+    return this.transcript.isScrollSettled;
+  }
   protected readonly synchronizeForegroundTranscript = () => {
     const state = this.state;
     if (state) {

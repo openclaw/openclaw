@@ -620,6 +620,21 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     return this.layout.ready && !this.initialRange.pending && !this.offsetState.pendingScrollOffset;
   }
 
+  get isScrollSettled(): boolean {
+    if (
+      !this.isPositionSettled ||
+      this.initialRange.preparingEnd ||
+      Boolean(this.offsetState.scrollCommand) ||
+      this.#endAnchor.hasPendingReconcile
+    ) {
+      return false;
+    }
+    if (this.canFollowEnd && this.#endAnchor.isResizeAnchor(this.scrollElement)) {
+      return false;
+    }
+    return true;
+  }
+
   get followsEnd(): boolean {
     return this.canFollowEnd && this.#endAnchor.holdsEnd(this.scrollElement);
   }

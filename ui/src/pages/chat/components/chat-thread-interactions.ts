@@ -158,6 +158,7 @@ export type ChatThreadProps = Omit<
     selectedSession: GatewaySessionRow | undefined;
     modelCatalog?: ModelCatalogEntry[];
     transcriptMetadata?: ChatTranscriptMetadata;
+    cachedReasoning?: { reasoningLevel?: string | null; reasoningDefault?: string | null };
     announceTranscript?: boolean;
     loading: boolean;
     restoring?: boolean;

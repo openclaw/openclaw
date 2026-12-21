@@ -32,6 +32,7 @@ const RETAINED_SESSIONS_PER_PANE = 3;
 const SESSION_NAVIGATION_PREVIEW_TIMEOUT_MS = 5_000;
 // Longest the current pane stays up while the target's stored snapshot is read.
 const SESSION_SNAPSHOT_HOLD_MS = 150;
+const SWITCH_HOLD_TIMEOUT_MS = 5_000;
 
 type RetentionBindings = {
   context: () => ApplicationContext | undefined;
@@ -54,6 +55,13 @@ export class ChatPageRetainedSessions {
   private previewTimer: number | undefined;
   private snapshotHold: number | undefined;
   private finishTyping?: () => (() => void) | undefined;
+  private switchHold?: {
+    paneId: string;
+    sessionKey: string;
+    source: ChatPaneElement;
+    release: () => void;
+    cancelPending: () => void;
+  };
   private stopEvents: (() => void)[] = [];
 
   constructor(
@@ -124,6 +132,7 @@ export class ChatPageRetainedSessions {
     this.unbound.clear();
     this.pendingAtFocus = new WeakSet();
     this.stopEvents.splice(0).forEach((stop) => stop());
+    this.switchHold?.release();
     this.cancelPreview();
   }
 
@@ -134,6 +143,7 @@ export class ChatPageRetainedSessions {
   private readonly refreshRetention = () => this.publish();
 
   suspend(): void {
+    this.switchHold?.release();
     this.cancelPreview();
   }
 
@@ -295,7 +305,9 @@ export class ChatPageRetainedSessions {
       slot = slots.indexOf(undefined);
       if (slot < 0) {
         const candidate = [...retained].find(
-          ([key]) => !this.findPane(pane.id, key)?.hasQueuedMessageEdit,
+          ([key]) =>
+            !this.isSwitchHoldSource(pane.id, key) &&
+            !this.findPane(pane.id, key)?.hasQueuedMessageEdit,
         );
         if (candidate) {
           const [evictedKey, evictedSlot] = candidate;
@@ -314,7 +326,11 @@ export class ChatPageRetainedSessions {
       if (retained.size <= RETAINED_SESSIONS_PER_PANE) {
         break;
       }
-      if (key === retainedKey || this.findPane(pane.id, key)?.hasQueuedMessageEdit) {
+      if (
+        key === retainedKey ||
+        this.isSwitchHoldSource(pane.id, key) ||
+        this.findPane(pane.id, key)?.hasQueuedMessageEdit
+      ) {
         continue;
       }
       this.findPane(pane.id, key)?.prepareForEviction?.();
@@ -415,42 +431,57 @@ export class ChatPageRetainedSessions {
       }
       return;
     }
-    const retainedKey = [...(this.sessionsByPane.get(activePane?.id ?? "")?.keys() ?? [])].find(
-      (key) => areUiSessionKeysEquivalent(key, intent.sessionKey),
-    );
-    if (
-      activePane &&
-      !retainedKey &&
-      intent.face === "chat" &&
-      !areUiSessionKeysEquivalent(activePane.sessionKey, intent.sessionKey)
-    ) {
-      // A new pane paints its stored snapshot in its mount frame only if the read finished first.
-      const warming = this.bindings.warmSnapshot(intent.sessionKey, intent.agentId);
-      if (warming) {
-        event.preventDefault();
-        const href = window.location.href;
-        const release = () => {
-          if (this.snapshotHold !== hold) {
-            return;
-          }
-          window.clearTimeout(hold);
-          this.snapshotHold = undefined;
-          if (this.host.isConnected && window.location.href === href) {
-            intent.commit();
-          }
-        };
-        const hold = window.setTimeout(release, SESSION_SNAPSHOT_HOLD_MS);
-        this.snapshotHold = hold;
-        void warming.finally(release);
-      }
+    if (!activePane || areUiSessionKeysEquivalent(activePane.sessionKey, intent.sessionKey)) {
       return;
     }
+    const retainedKey = [...(this.sessionsByPane.get(activePane.id)?.keys() ?? [])].find((key) =>
+      areUiSessionKeysEquivalent(key, intent.sessionKey),
+    );
+    const retainedPane = retainedKey ? this.findPane(activePane.id, retainedKey) : undefined;
+    const retainedUnsettled =
+      intent.face === "chat" &&
+      Boolean(retainedPane?.querySelector(".chat-thread")) &&
+      !this.hasSettledFrame(retainedPane!);
     if (
-      !activePane ||
       !retainedKey ||
-      (this.findPane(activePane.id, retainedKey)?.routeFace ?? "chat") !== intent.face ||
-      areUiSessionKeysEquivalent(activePane.sessionKey, retainedKey)
+      !retainedPane ||
+      (retainedPane.routeFace ?? "chat") !== intent.face ||
+      retainedUnsettled
     ) {
+      if (intent.face === "chat") {
+        const source =
+          this.switchHold?.paneId === activePane.id
+            ? this.switchHold.source
+            : this.findPane(activePane.id, activePane.sessionKey);
+        if (
+          source &&
+          (source.routeFace ?? "chat") === "chat" &&
+          source.querySelector(".chat-thread")
+        ) {
+          this.holdSwitch(source, activePane.id, intent.sessionKey);
+        }
+        if (!retainedKey) {
+          // A new pane paints its stored snapshot in its mount frame only if the read finished first.
+          const warming = this.bindings.warmSnapshot(intent.sessionKey, intent.agentId);
+          if (warming) {
+            event.preventDefault();
+            const href = window.location.href;
+            const release = () => {
+              if (this.snapshotHold !== hold) {
+                return;
+              }
+              window.clearTimeout(hold);
+              this.snapshotHold = undefined;
+              if (this.host.isConnected && window.location.href === href) {
+                intent.commit();
+              }
+            };
+            const hold = window.setTimeout(release, SESSION_SNAPSHOT_HOLD_MS);
+            this.snapshotHold = hold;
+            void warming.finally(release);
+          }
+        }
+      }
       return;
     }
     this.present(activePane.id, retainedKey, true);
@@ -494,16 +525,29 @@ export class ChatPageRetainedSessions {
         continue;
       }
       const selected = areUiSessionKeysEquivalent(pane.sessionKey ?? "", sessionKey);
+      const holdingOutgoing =
+        !selected && this.switchHold?.paneId === paneId && this.switchHold.source === pane;
       const presented = this.bindings.presented() && visible && selected;
+      const keepPainted = this.bindings.presented() && visible && (selected || holdingOutgoing);
+      const wasVisible = pane.classList.contains("chat-pane-cache__pane--visible");
       pane.classList.toggle("chat-pane-cache__pane--visible", selected);
-      pane.visuallyPresented = presented;
+      const holdingIncoming =
+        selected &&
+        this.switchHold?.paneId === paneId &&
+        this.switchHold.source !== pane &&
+        areUiSessionKeysEquivalent(this.switchHold.sessionKey, sessionKey);
+      pane.toggleAttribute("data-switch-incoming", Boolean(holdingIncoming));
+      if (selected && !holdingIncoming && !wasVisible) {
+        this.markPaneSwitchRevealed(pane);
+      }
+      pane.visuallyPresented = keepPainted;
       if (preview) {
         pane.toggleAttribute("inert", true);
         continue;
       }
       pane.toggleAttribute("inert", !presented);
       pane.setAttribute("aria-hidden", presented ? "false" : "true");
-      pane.presented = presented;
+      pane.presented = keepPainted;
     }
   }
 
@@ -529,4 +573,148 @@ export class ChatPageRetainedSessions {
       this.present(pane.id, pane.sessionKey);
     }
   };
+
+  private markPaneSwitchRevealed(pane: ChatPaneElement): void {
+    pane.dataset.switchRevealedAt = String(performance.now());
+    const inner = pane.querySelector<HTMLElement>(".chat-thread-inner");
+    if (inner && typeof inner.getAnimations === "function") {
+      for (const animation of inner.getAnimations()) {
+        animation.cancel();
+      }
+    }
+  }
+
+  private hasSettledFrame(pane: ChatPaneElement): boolean {
+    if (
+      !pane.transcriptReady ||
+      pane.transcriptLoading ||
+      pane.transcriptPositionSettled === false ||
+      (pane.routeFace ?? "chat") !== "chat"
+    ) {
+      return false;
+    }
+    const thread = pane.querySelector<HTMLElement>(".chat-thread:not([data-restoring])");
+    if (!thread) {
+      return false;
+    }
+    if (thread.querySelector(".agent-chat__empty")) {
+      return true;
+    }
+    const rows = thread.querySelector<HTMLElement>(".chat-thread-inner--virtual");
+    if (
+      !rows ||
+      rows.style.visibility ||
+      !rows.querySelector(".chat-virtual-row:not([data-prepared-row])")
+    ) {
+      return false;
+    }
+    if (
+      thread.clientHeight > 0 &&
+      thread.scrollHeight <= thread.clientHeight &&
+      thread.querySelector(".chat-history-boundary--loading")
+    ) {
+      return false;
+    }
+    const viewport = thread.getBoundingClientRect();
+    if (viewport.height > 0) {
+      for (const loadingBubble of rows.querySelectorAll<HTMLElement>(
+        ".chat-bubble[data-full-message-loading], a[data-file-stat-pending]",
+      )) {
+        const box = loadingBubble.getBoundingClientRect();
+        if (box.bottom > viewport.top && box.top < viewport.bottom) {
+          return false;
+        }
+      }
+      for (const image of rows.querySelectorAll<HTMLImageElement>("img.chat-message-image[src]")) {
+        const src = image.getAttribute("src")?.trim() ?? "";
+        if (src && !image.complete) {
+          const box = image.getBoundingClientRect();
+          if (box.bottom > viewport.top && box.top < viewport.bottom) {
+            return false;
+          }
+        }
+      }
+    }
+    return true;
+  }
+
+  private isSwitchHoldSource(paneId: string, key: string): boolean {
+    return (
+      this.switchHold?.paneId === paneId &&
+      areUiSessionKeysEquivalent(this.switchHold.source.sessionKey ?? "", key)
+    );
+  }
+
+  private holdSwitch(source: ChatPaneElement, paneId: string, sessionKey: string): void {
+    const reusingSource =
+      this.switchHold?.paneId === paneId && this.switchHold.source === source && source.isConnected;
+    if (reusingSource) {
+      this.switchHold?.cancelPending?.();
+    } else {
+      this.switchHold?.release();
+    }
+    source.setAttribute("data-switch-outgoing", "");
+    source.visuallyPresented = true;
+    source.presented = true;
+    let frame = 0;
+    let settledGeometry: string | undefined;
+    const cancelPending = () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timeout);
+    };
+    const release = () => {
+      cancelPending();
+      if (this.switchHold?.release === release) {
+        this.switchHold = undefined;
+      }
+      source.removeAttribute("data-switch-outgoing");
+      for (const pane of chatPanesWithin(this.host)) {
+        if (pane.paneId === paneId) {
+          pane.removeAttribute("data-switch-incoming");
+          if (pane !== source && pane.classList.contains("chat-pane-cache__pane--visible")) {
+            this.markPaneSwitchRevealed(pane);
+          }
+        }
+      }
+      if (source.isConnected && !source.classList.contains("chat-pane-cache__pane--visible")) {
+        source.visuallyPresented = false;
+        source.presented = false;
+        source.toggleAttribute("inert", true);
+        source.setAttribute("aria-hidden", "true");
+      }
+      const retained = this.sessionsByPane.get(paneId);
+      if (retained && retained.size > RETAINED_SESSIONS_PER_PANE) {
+        this.render?.();
+      }
+    };
+    const timeout = window.setTimeout(release, SWITCH_HOLD_TIMEOUT_MS);
+    const check = () => {
+      if (!source.isConnected || !this.bindings.presented()) {
+        release();
+        return;
+      }
+      const target = this.findPane(paneId, sessionKey);
+      if (target && target !== source) {
+        target.setAttribute("data-switch-incoming", "");
+      }
+      if (target?.presented && this.hasSettledFrame(target)) {
+        const thread = target.querySelector<HTMLElement>(".chat-thread");
+        if (!thread || thread.clientHeight <= 0 || thread.querySelector(".agent-chat__empty")) {
+          release();
+          return;
+        }
+        const geometry = `${Math.round(thread.scrollTop)}:${Math.round(thread.scrollHeight)}`;
+        if (geometry === settledGeometry) {
+          release();
+          return;
+        }
+        settledGeometry = geometry;
+      } else {
+        settledGeometry = undefined;
+      }
+      frame = requestAnimationFrame(check);
+    };
+    this.switchHold = { paneId, sessionKey, source, release, cancelPending };
+    frame = requestAnimationFrame(check);
+  }
 }

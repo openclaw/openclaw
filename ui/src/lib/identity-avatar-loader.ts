@@ -17,6 +17,7 @@ const IDENTITY_AVATAR_CACHE_MAX_ENTRIES = 128;
 const IDENTITY_AVATAR_FETCH_TIMEOUT_MS = 30_000;
 const IDENTITY_AVATAR_FAILURE_TTL_MS = 60_000;
 const KNOWN_AVATAR_STORAGE_PREFIX = "openclaw.identityAvatars.v1:";
+const MISSING_AVATAR_STORAGE_PREFIX = "openclaw.missingIdentityAvatars.v1:";
 const KNOWN_AVATAR_STORAGE_MAX_BYTES = 64 * 1024;
 
 type CachedIdentityAvatar = {
@@ -30,6 +31,7 @@ type CachedIdentityAvatar = {
 const identityAvatarCache = new Map<string, CachedIdentityAvatar>();
 let identityAvatarGeneration = 0;
 let knownAvatarUrls: Set<string> | undefined;
+let missingAvatarUrls: Map<string, number> | undefined;
 let pendingAvatarTurn: Promise<void> | undefined;
 
 function nextAvatarTurn(): Promise<void> {
@@ -46,6 +48,92 @@ function knownAvatarStorageKey(): string | null {
   return origin && storageScope
     ? KNOWN_AVATAR_STORAGE_PREFIX + JSON.stringify([origin, resourceBasePath, storageScope])
     : null;
+}
+
+function missingAvatarStorageKey(): string | null {
+  const { origin, resourceBasePath } = readAvatarGatewayContext();
+  const scopeOrigin = origin ?? globalThis.location?.origin ?? null;
+  return scopeOrigin
+    ? MISSING_AVATAR_STORAGE_PREFIX + JSON.stringify([scopeOrigin, resourceBasePath])
+    : null;
+}
+
+function getSafeSessionStorage(): Storage | null {
+  try {
+    return typeof sessionStorage !== "undefined" ? sessionStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+function readMissingAvatarUrls(): Map<string, number> {
+  if (missingAvatarUrls) {
+    return missingAvatarUrls;
+  }
+  missingAvatarUrls = new Map();
+  const key = missingAvatarStorageKey();
+  if (key) {
+    try {
+      const storage = getSafeSessionStorage();
+      const raw = storage?.getItem(key);
+      const parsed: unknown =
+        raw && raw.length <= KNOWN_AVATAR_STORAGE_MAX_BYTES ? JSON.parse(raw) : null;
+      if (Array.isArray(parsed) && parsed.length <= IDENTITY_AVATAR_CACHE_MAX_ENTRIES) {
+        const now = Date.now();
+        for (const item of parsed) {
+          if (
+            Array.isArray(item) &&
+            typeof item[0] === "string" &&
+            typeof item[1] === "number" &&
+            item[1] > now
+          ) {
+            missingAvatarUrls.set(item[0], item[1]);
+          }
+        }
+      } else if (raw) {
+        storage?.removeItem(key);
+      }
+    } catch {}
+  }
+  return missingAvatarUrls;
+}
+
+function persistMissingAvatarUrls(): void {
+  const key = missingAvatarStorageKey();
+  if (!key || !missingAvatarUrls) {
+    return;
+  }
+  try {
+    const now = Date.now();
+    const active = [...missingAvatarUrls.entries()]
+      .filter(([, retryAt]) => retryAt > now)
+      .slice(-IDENTITY_AVATAR_CACHE_MAX_ENTRIES);
+    const storage = getSafeSessionStorage();
+    if (!active.length) {
+      storage?.removeItem(key);
+      return;
+    }
+    const json = JSON.stringify(active);
+    if (json.length <= KNOWN_AVATAR_STORAGE_MAX_BYTES) {
+      storage?.setItem(key, json);
+    } else {
+      storage?.removeItem(key);
+    }
+  } catch {}
+}
+
+function recordMissingAvatarUrl(url: string, retryAt: number): void {
+  const urls = readMissingAvatarUrls();
+  urls.delete(url);
+  urls.set(url, retryAt);
+  while (urls.size > IDENTITY_AVATAR_CACHE_MAX_ENTRIES) {
+    const oldest = urls.keys().next().value;
+    if (oldest === undefined) {
+      break;
+    }
+    urls.delete(oldest);
+  }
+  persistMissingAvatarUrls();
 }
 
 function readKnownAvatarUrls(): Set<string> {
@@ -93,11 +181,20 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
 function clearIdentityAvatarCache(): void {
   identityAvatarGeneration += 1;
   knownAvatarUrls = undefined;
+  missingAvatarUrls = undefined;
   const key = knownAvatarStorageKey();
   if (key) {
     try {
       getSafeLocalStorage()?.removeItem(key);
     } catch {}
+  }
+  if (readAvatarGatewayContext().origin !== null) {
+    const missingKey = missingAvatarStorageKey();
+    if (missingKey) {
+      try {
+        getSafeSessionStorage()?.removeItem(missingKey);
+      } catch {}
+    }
   }
   for (const entry of identityAvatarCache.values()) {
     if (entry.blobUrl) {
@@ -137,6 +234,13 @@ function loadIdentityAvatar(
   if (directImage && readAvatarGatewayContext().storageScope && readKnownAvatarUrls().has(url)) {
     return url;
   }
+  const missingRetryAt = readMissingAvatarUrls().get(url);
+  if (missingRetryAt !== undefined) {
+    if (Date.now() < missingRetryAt) {
+      return null;
+    }
+    readMissingAvatarUrls().delete(url);
+  }
 
   const entry: CachedIdentityAvatar = {
     blobUrl: null,
@@ -164,6 +268,9 @@ function loadIdentityAvatar(
         return null;
       }
       entry.blobUrl = blobUrl;
+      if (missingAvatarUrls?.delete(url)) {
+        persistMissingAvatarUrls();
+      }
       if (directImage) {
         const urls = readKnownAvatarUrls();
         urls.add(url);
@@ -180,6 +287,7 @@ function loadIdentityAvatar(
       if (!entry.blobUrl && identityAvatarCache.get(url) === entry) {
         entry.settled = true;
         entry.retryAt = Date.now() + IDENTITY_AVATAR_FAILURE_TTL_MS;
+        recordMissingAvatarUrl(url, entry.retryAt);
         trimIdentityAvatarCache();
       }
     }
@@ -250,13 +358,15 @@ export function recordAvatarImageError(value: string | Promise<string | null> | 
   if (!url || !knownAvatarUrls?.delete(url) || identityAvatarCache.has(url)) {
     return;
   }
+  const retryAt = Date.now() + IDENTITY_AVATAR_FAILURE_TTL_MS;
   identityAvatarCache.set(url, {
     blobUrl: null,
     references: 0,
     settled: true,
-    retryAt: Date.now() + IDENTITY_AVATAR_FAILURE_TTL_MS,
+    retryAt,
     promise: Promise.resolve(null),
   });
+  recordMissingAvatarUrl(url, retryAt);
   trimIdentityAvatarCache();
 }
 

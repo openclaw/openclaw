@@ -14,6 +14,7 @@ export type ChatPaneElement = HTMLElement & {
   routeFace?: BoardFace;
   sessionKey?: string;
   transcriptLoading?: boolean;
+  transcriptPositionSettled?: boolean;
   transcriptReady?: boolean;
   updateComplete?: Promise<unknown>;
   visuallyPresented?: boolean;

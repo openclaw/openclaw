@@ -272,7 +272,11 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       pluginToolIcons: this.toolIcons,
       presented: {
         owner: this.element,
-        isPresented: () => (this.active || Boolean(this.subagentReader)) && this.presented,
+        isPresented: () =>
+          (this.active ||
+            Boolean(this.subagentReader) ||
+            this.element.hasAttribute("data-switch-outgoing")) &&
+          this.presented,
       },
       progressCardVisibility: panePresentation,
       transcriptVisible: slotPresentation("conversation"),

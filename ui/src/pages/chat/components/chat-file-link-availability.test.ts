@@ -1,7 +1,10 @@
 /* @vitest-environment jsdom */
 import { expect, it, vi } from "vitest";
 import type { SessionWorkspaceStatResult } from "../../../api/types.ts";
-import { checkFileLinkAvailability } from "./chat-file-link-availability.ts";
+import {
+  applyCachedFileLinkAvailability,
+  checkFileLinkAvailability,
+} from "./chat-file-link-availability.ts";
 import type {
   SessionWorkspaceHost,
   SessionWorkspaceState,
@@ -100,4 +103,64 @@ it("does not probe a workspace the session row says this viewer cannot read", as
     ["agent:main:subagent:x", [{ path: "src/b.ts" }], { agentId: "main" }],
   ]);
   expect(document.body.getElementsByTagName("a")).toHaveLength(2);
+});
+
+it("pre-unlinks cached missing links synchronously and re-links only if later found", async () => {
+  const workspace1 = {
+    sessionKey: "agent:main:cache-test",
+    agentId: "main",
+  } as SessionWorkspaceState;
+  const { state: state1 } = host(missingFor(["missing.ts"]));
+  await checkFileLinkAvailability(
+    state1,
+    workspace1,
+    render('<a data-file-path="missing.ts"><code>missing.ts</code></a>'),
+  );
+  expect(document.body.getElementsByTagName("a")).toHaveLength(0);
+
+  // Fresh DOM + fresh workspace (simulates Cmd+R reload or remounted pane).
+  const workspace2 = {
+    sessionKey: "agent:main:cache-test",
+    agentId: "main",
+  } as SessionWorkspaceState;
+  let resolveStat: ((value: SessionWorkspaceStatResult) => void) | undefined;
+  const statFiles = vi.fn(
+    () =>
+      new Promise<SessionWorkspaceStatResult>((resolve) => {
+        resolveStat = resolve;
+      }),
+  );
+  const state2 = { sessions: { statFiles } } as unknown as SessionWorkspaceHost;
+  const freshLinks = render(
+    '<a data-file-path="missing.ts"><code>missing.ts</code></a><a data-file-path="new.ts"><code>new.ts</code></a>',
+  );
+  const current = applyCachedFileLinkAvailability(state2, workspace2.sessionKey, freshLinks);
+  // Cached missing link is unlinked synchronously before statFiles runs.
+  expect(document.body.querySelector('span[data-file-path="missing.ts"]')).not.toBeNull();
+  expect(document.body.querySelector('a[data-file-path="new.ts"]')).not.toBeNull();
+
+  const pending = checkFileLinkAvailability(state2, workspace2, current);
+  // Still unlinked (no red flash while pending); uncached anchor carries data-file-stat-pending.
+  expect(document.body.querySelector('span[data-file-path="missing.ts"]')).not.toBeNull();
+  expect(
+    document.body
+      .querySelector('a[data-file-path="new.ts"]')
+      ?.hasAttribute("data-file-stat-pending"),
+  ).toBe(true);
+
+  resolveStat?.({
+    sessionKey: workspace2.sessionKey,
+    files: [
+      { path: "missing.ts", status: "file" },
+      { path: "new.ts", status: "file" },
+    ],
+  });
+  await pending;
+  // Re-linked once the Gateway reports the file now exists, and pending attribute cleared.
+  expect(document.body.querySelector('a[data-file-path="missing.ts"]')).not.toBeNull();
+  expect(
+    document.body
+      .querySelector('a[data-file-path="new.ts"]')
+      ?.hasAttribute("data-file-stat-pending"),
+  ).toBe(false);
 });

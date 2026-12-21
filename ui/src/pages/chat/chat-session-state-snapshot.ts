@@ -30,6 +30,8 @@ export const chatSessionStateSnapshotSchema = json.object({
   invitedAccess: json.optional(json.enumeration(["read", "suggest", "send"])),
   sharingRole: json.optional(json.enumeration(["owner", "admin", "member", "viewer"])),
   parentSession: json.optional(json.nullable(json.object({ key: json.text, title: json.text }))),
+  reasoningLevel: json.optional(json.nullable(json.text)),
+  reasoningDefault: json.optional(json.nullable(json.text)),
 });
 
 export type ChatSessionStateSnapshot = json.SnapshotValue<typeof chatSessionStateSnapshotSchema>;
@@ -74,5 +76,9 @@ export function projectChatSessionStateSnapshot(
       resolveUiSessionPlacementParentKey(session) === previous?.parentSession?.key
         ? previous?.parentSession
         : null,
+    ...(session.reasoningLevel !== undefined ? { reasoningLevel: session.reasoningLevel } : {}),
+    ...(session.reasoningDefault !== undefined
+      ? { reasoningDefault: session.reasoningDefault }
+      : {}),
   };
 }

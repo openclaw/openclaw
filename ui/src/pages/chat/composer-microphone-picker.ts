@@ -56,6 +56,56 @@ export type MicrophonePickerProps = {
   onConfigureApiKey?: (modelProvider: string | undefined) => void;
 };
 
+type SharedTalkReadEntry = {
+  promise: Promise<unknown>;
+  owners: Set<object>;
+};
+const inFlightTalkReads = new WeakMap<object, Map<string, SharedTalkReadEntry>>();
+
+function releaseSharedTalkRpc(client: GatewayBrowserClient | null, owner: object): void {
+  if (!client) {
+    return;
+  }
+  const byClient = inFlightTalkReads.get(client);
+  if (!byClient) {
+    return;
+  }
+  for (const [key, entry] of byClient) {
+    entry.owners.delete(owner);
+    if (entry.owners.size === 0) {
+      byClient.delete(key);
+    }
+  }
+}
+
+function readSharedTalkRpc<T>(
+  client: GatewayBrowserClient,
+  owner: object,
+  method: "talk.catalog" | "talk.config",
+  params: Record<string, unknown>,
+): Promise<T> {
+  const key = `${method}:${JSON.stringify(params)}`;
+  let byClient = inFlightTalkReads.get(client);
+  if (!byClient) {
+    byClient = new Map();
+    inFlightTalkReads.set(client, byClient);
+  }
+  const existing = byClient.get(key);
+  if (existing) {
+    existing.owners.add(owner);
+    return existing.promise as Promise<T>;
+  }
+  const promise = client.request<T>(method, params);
+  const entry: SharedTalkReadEntry = { promise, owners: new Set([owner]) };
+  byClient.set(key, entry);
+  void promise.finally(() => {
+    if (byClient.get(key) === entry) {
+      byClient.delete(key);
+    }
+  });
+  return promise;
+}
+
 export class ComposerMicrophoneOwner extends EventTarget {
   devices: RealtimeTalkInputDevice[] = [];
   loading = false;
@@ -149,6 +199,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
   }
 
   dispose(): void {
+    releaseSharedTalkRpc(this.catalogClient, this);
     this.syncCatalog(null, false);
     this.release();
     this.discoveryRequest++;
@@ -194,14 +245,16 @@ export class ComposerMicrophoneOwner extends EventTarget {
     this.setCatalogChecking(true);
     this.dispatchEvent(new Event("change"));
     try {
-      this.catalogRead = client.request<TalkCatalogResult>(
+      this.catalogRead = readSharedTalkRpc<TalkCatalogResult>(
+        client,
+        this,
         "talk.catalog",
         this.catalogSessionKey === undefined ? {} : { sessionKey: this.catalogSessionKey },
       );
       const [catalog, config] = await Promise.all([
         this.catalogRead,
         this.canConfigure
-          ? client.request<TalkConfigResult>("talk.config", {})
+          ? readSharedTalkRpc<TalkConfigResult>(client, this, "talk.config", {})
           : Promise.resolve(null),
       ]);
       if (request !== this.catalogRequest) {
