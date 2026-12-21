@@ -402,11 +402,13 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     canManagePairing = nextPairing;
     if (!canRead) {
       dataState.nodes = [];
+      dataState.nodesLoadError = null;
       clearInventorySamples();
     }
     if (!canManagePairing) {
       dataState.devicesList = null;
       dataState.devicesError = null;
+      dataState.devicesLoadError = null;
       dialogs.cancel();
     }
     if (!canAdmin) {
@@ -651,9 +653,9 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       basePath: context.basePath,
       gatewaySystemInfo: gatewaySystemInfo(),
       desktopEnvironments: desktopEnvironments(),
-      lastError: devices.lastError,
+      lastError: devices.lastError ?? devices.nodesLoadError,
       devicesLoading: devices.devicesLoading,
-      devicesError: devices.devicesError,
+      devicesError: devices.devicesError ?? devices.devicesLoadError,
       devicesList: devices.devicesList,
       devicesDeciding: devices.devicesDeciding,
       canPairDevice: canAdmin,

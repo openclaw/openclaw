@@ -17,7 +17,13 @@ export type DevicesRouteData = {
 
 export type DevicesProps = Omit<
   DevicesPageDataState,
-  "client" | "requestGeneration" | "nodesLoading" | "nodesQueuedRefresh" | "devicesQueuedRefresh"
+  | "client"
+  | "requestGeneration"
+  | "nodesLoading"
+  | "nodesQueuedRefresh"
+  | "devicesQueuedRefresh"
+  | "nodesLoadError"
+  | "devicesLoadError"
 > & {
   loading: boolean;
   initialInventoryReady: boolean;
