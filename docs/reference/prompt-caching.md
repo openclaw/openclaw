@@ -151,7 +151,7 @@ Merge order (later wins):
 
 ### `contextPruning.mode: "cache-ttl"`
 
-Prunes old tool-result context once the estimated context crosses the soft-trim ratio, so oversized history is not re-cached on every request. A positive `ttl` enables new pruning rounds but no longer delays them on client-side routes.
+Prunes old tool-result context once the estimated context crosses the soft-trim ratio, so oversized history is not re-cached on every request. A configured `ttl` delays new rounds until that long after the last model request; with no `ttl`, size alone opens them.
 
 ```yaml
 agents:

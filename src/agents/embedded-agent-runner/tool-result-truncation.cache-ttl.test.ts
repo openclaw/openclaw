@@ -439,6 +439,26 @@ describe("cache-TTL tool-result projection", () => {
     expect(result).toBe(history);
   });
 
+  it.each([
+    ["inside the saved TTL", NOW - 1_000],
+    ["with no cache touch recorded", null],
+  ])("keeps a saved TTL as the delay and opens no round %s", (_name, touch) => {
+    const history = prunableHistory([tool({ id: "old", text: "a".repeat(5_000) })]);
+    const saved = settings({ mode: "cache-ttl", ttl: "5m" });
+    expect(project(history, { settings: saved, lastCacheTouchAt: touch, now: NOW })).toBe(history);
+  });
+
+  it("opens a round once the saved TTL has elapsed and context crosses the soft-trim ratio", () => {
+    const history = prunableHistory([tool({ id: "old", text: "a".repeat(5_000) })]);
+    const saved = settings({ mode: "cache-ttl", ttl: "5m" });
+    const pruned = project(history, {
+      settings: saved,
+      lastCacheTouchAt: NOW - 300_000,
+      now: NOW,
+    });
+    expect(toolText(pruned, "old")).toContain("[Tool result trimmed:");
+  });
+
   it("opens no round when the TTL is disabled", () => {
     const history = prunableHistory([tool({ id: "old", text: "a".repeat(5_000) })]);
     const off = { ...settings(), ttlMs: 0 };
@@ -450,6 +470,9 @@ describe("cache-TTL tool-result projection", () => {
     expect(resolveCacheTtlPruningSettings({ mode: "off" })).toBeUndefined();
     expect(settings({ mode: "cache-ttl", ttl: "invalid" }).ttlMs).toBe(300_000);
     expect(settings({ mode: "cache-ttl", ttl: "1h" }).ttlMs).toBe(3_600_000);
+    expect(settings().ttlConfigured).toBe(false);
+    expect(settings({ mode: "cache-ttl", ttl: "1h" }).ttlConfigured).toBe(true);
+    expect(settings({ mode: "cache-ttl", ttl: "invalid" }).ttlConfigured).toBe(true);
 
     const configured = settings({
       mode: "cache-ttl",

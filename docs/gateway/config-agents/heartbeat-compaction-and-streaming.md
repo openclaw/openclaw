@@ -124,7 +124,7 @@ Prunes **old tool results** from in-memory context before sending to the LLM. Do
 <Accordion title="cache-ttl mode behavior">
 
 - `mode: "cache-ttl"` enables pruning passes.
-- `ttl` enables pruning while it is a positive duration; `0` disables it. It does not gate when a round opens: new rounds open when context size crosses the soft-trim ratio. It is a duration string whose bare numbers are minutes; the built-in default is 5 minutes, and the bundled Anthropic plugin seeds `1h`.
+- `ttl` sets how long a cache entry is considered fresh before a new pruning round can start. It is a duration string whose bare numbers are minutes; `0` disables new rounds. When `ttl` is unset, rounds open as soon as context size crosses the soft-trim ratio, with no time delay.
 - `tools.allow` and `tools.deny` scope which tool names are prunable.
 - `hardClear.enabled: false` skips the hard-clear step, and `hardClear.placeholder` replaces the default `[Old tool result content cleared]` text.
 - Pruning soft-trims oversized tool results first, then hard-clears older tool results if needed.

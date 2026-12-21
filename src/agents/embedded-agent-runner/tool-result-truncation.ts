@@ -70,6 +70,7 @@ export function resolveCacheWriteToReadRatio(params: {
 
 type CacheTtlPruningSettings = {
   ttlMs: number;
+  ttlConfigured: boolean;
   hardClear: boolean;
   placeholder: string;
   isToolPrunable: (toolName: string) => boolean;
@@ -91,6 +92,7 @@ export function resolveCacheTtlPruningSettings(
   const allow = compileGlobPatterns({ raw: config.tools?.allow, normalize });
   return {
     ttlMs,
+    ttlConfigured: Boolean(config.ttl),
     hardClear: config.hardClear?.enabled ?? true,
     placeholder: config.hardClear?.placeholder?.trim() || CACHE_TTL_DEFAULT_PLACEHOLDER,
     isToolPrunable: (toolName) => {
@@ -346,8 +348,13 @@ export function pruneExpiredCacheTtlToolResults(params: {
   if (!params.pruneNewRounds || settings.ttlMs <= 0) {
     return unchanged;
   }
+  if (settings.ttlConfigured && !params.lastCacheTouchAt) {
+    return unchanged;
+  }
   const cacheIsWarm =
-    params.lastCacheTouchAt !== undefined && params.now - params.lastCacheTouchAt < settings.ttlMs;
+    settings.ttlConfigured &&
+    params.lastCacheTouchAt !== undefined &&
+    params.now - params.lastCacheTouchAt < settings.ttlMs;
   if (cacheIsWarm) {
     if (
       !settings.hardClear ||

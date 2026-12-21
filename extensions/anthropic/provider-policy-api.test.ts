@@ -92,9 +92,8 @@ describe("anthropic provider policy public artifact", () => {
   });
 
   it("applies Anthropic API-key defaults without loading the full provider plugin", () => {
-    expect(apiKeyDefaults({}, true).agents?.defaults?.contextPruning).toMatchObject({
+    expect(apiKeyDefaults({}, true).agents?.defaults?.contextPruning).toEqual({
       mode: "cache-ttl",
-      ttl: "1h",
     });
   });
 

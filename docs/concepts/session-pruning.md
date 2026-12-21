@@ -70,7 +70,7 @@ Amazon Bedrock, Google, Microsoft Foundry, OAuth, proxies, Vertex, and other
 cache-TTL-eligible routes keep client-side pruning. New pruning rounds open on
 context size, whether or not the cache TTL has elapsed:
 
-1. Pruning stays enabled while `ttl` is a positive duration. When you turn on `cache-ttl` mode and set no `ttl`, the TTL is 5 minutes. The bundled Anthropic plugin seeds `1h` instead, see [Smart defaults](#smart-defaults). A long tool loop refreshes the cache clock on every request, so elapsed time never gates a new round. Existing projections still replay unchanged.
+1. With no `ttl` set, a round opens as soon as the size check below passes. With `ttl` set to a positive duration, a round also waits for that long since the last successful model request, which refreshes the clock at its start time, including tool-loop requests. `ttl: 0` disables new rounds. Existing projections still replay unchanged.
 2. Estimate total context size against the model's context window. Below roughly 30% usage, pruning is skipped.
 3. **Soft-trim** oversized tool results: results over 4,000 characters keep their first and last 1,500 characters with `...` in between.
 4. If context usage is still at or above roughly 50% and at least 50,000 characters of prunable tool content remain, **hard-clear** those results. A hard clear replaces the content of each result with a placeholder. The default placeholder is `[Old tool result content cleared]`, and `agents.defaults.contextPruning.hardClear.placeholder` changes it. Set `hardClear.enabled: false` to skip this step.
@@ -119,10 +119,10 @@ Anthropic (or Claude CLI) auth profile, but only for fields you have not set
 explicitly. It also supplies the initial cadence when setup provisions the
 ordinary proactive-check job:
 
-| Auth mode                                | `contextPruning.mode` | `contextPruning.ttl` | Initial proactive-check cadence |
-| ---------------------------------------- | --------------------- | -------------------- | ------------------------------- |
-| OAuth/token (including Claude CLI reuse) | `cache-ttl`           | `1h`                 | `1h`                            |
-| API key                                  | `cache-ttl`           | `1h`                 | `30m`                           |
+| Auth mode                                | `contextPruning.mode` | Initial proactive-check cadence |
+| ---------------------------------------- | --------------------- | ------------------------------- |
+| OAuth/token (including Claude CLI reuse) | `cache-ttl`           | `1h`                            |
+| API key                                  | `cache-ttl`           | `30m`                           |
 
 Explicit `agents.defaults.contextPruning.mode` remains authoritative. These
 pruning defaults apply only to Anthropic-family auth; other providers keep
@@ -130,8 +130,9 @@ pruning off unless configured. Job cadence is stored once at provisioning;
 changing auth or provider later does not rewrite the job. Edit it with
 `openclaw automations edit <job-id> --every <duration>`.
 
-The seeded `ttl` applies to client-side pruning. Direct Anthropic API-key requests
-use the token thresholds above while retaining the same initial job cadence.
+The plugin seeds no `ttl`, so client-side pruning rounds open on context size. Set
+`ttl` to delay them. Direct Anthropic API-key requests use the token thresholds
+above while retaining the same initial job cadence.
 
 ## Enable or disable
 

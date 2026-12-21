@@ -216,7 +216,6 @@ export function applyAnthropicConfigDefaults(params: {
     nextDefaults.contextPruning = {
       ...defaults.contextPruning,
       mode: "cache-ttl",
-      ttl: defaults.contextPruning?.ttl ?? "1h",
     };
     mutated = true;
   }
