@@ -17,7 +17,7 @@ import {
 } from "../../config/sessions/session-entry-codec.js";
 import type {
   SessionModelContextForkFacts,
-  SessionModelContextForkRead,
+  SessionForkHistoryBudget,
   SessionModelContextTokenPressure,
 } from "../../config/sessions/session-history-read.types.js";
 import {
@@ -41,6 +41,7 @@ import {
 import { registerTurnObject } from "../../infra/turn-object-census.js";
 import type { Message } from "../../llm/types.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
+import { SessionForkContextLimitError } from "../session-fork-result.js";
 import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../usage.js";
 import type { BashExecutionMessage, CustomMessage } from "./messages.js";
 import {
@@ -681,11 +682,18 @@ export class SessionManager extends SessionManagerBranching {
       signal?: AbortSignal;
       through?: TranscriptEntryAnchor;
       limits?: SessionModelContextLimits;
-      forkRead?: "token-pressure";
+      forkRead?: "token-pressure" | SessionForkHistoryBudget;
       [sessionManagerSealModelContext]?: true;
     } = {},
   ): Promise<SessionManager> {
     return readSessionManagerModelContextAsync(target, options, (context) => {
+      if (
+        typeof options.forkRead === "object" &&
+        (context.forkFacts ?? prepareSessionForkContext(context.events, options.forkRead))
+          .historyFits === false
+      ) {
+        throw new SessionForkContextLimitError();
+      }
       const manager = SessionManager.fromSelectedEntries(
         options[sessionManagerSealModelContext]
           ? freezeTranscriptEvents(context.events)
@@ -707,7 +715,7 @@ export class SessionManager extends SessionManagerBranching {
       signal?: AbortSignal;
       through?: TranscriptEntryAnchor;
       limits?: SessionModelContextLimits;
-      forkRead: Exclude<SessionModelContextForkRead, "token-pressure">;
+      forkRead: "latest-message" | "turn";
     },
   ): Promise<SessionModelContextForkFacts> {
     return readSessionManagerModelContextAsync(

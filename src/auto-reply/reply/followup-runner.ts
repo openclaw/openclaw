@@ -214,15 +214,15 @@ export function createFollowupRunner(
       }
     };
     const onObservedReplyDelivery = async (terminal = true) => {
+      const firstTerminal = terminal && !terminalReplySent;
       terminalReplySent ||= terminal;
       if (terminal) {
         setExecRequestOwnersUnansweredUserReply([...followupExecRequestOwners], false);
       }
-      if (visibleReplySent) {
-        return;
-      }
       visibleReplySent = true;
-      await defaults.opts?.onObservedReplyDelivery?.();
+      if (firstTerminal) {
+        await defaults.opts?.onObservedReplyDelivery?.();
+      }
     };
     const deliverProgress = async (
       turn: AdmittedFollowupTurn,

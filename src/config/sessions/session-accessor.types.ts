@@ -542,10 +542,12 @@ export type ForkSessionEntryFromParentTargetParams = {
 };
 
 export type SessionEditorMediaRef = {
+  origin?: "file" | "paste";
   path: string;
   contentType: string;
   fileName?: string;
   nativeAudio?: true;
+  recordingRevision?: string;
 };
 
 export type SessionMessageCutMutationResult =

@@ -923,9 +923,12 @@ Maintain authors need no additional dependency approval when every dependency-se
 edit qualifies:
 
 - Version updates, removals, or reuse of existing direct entries in `dependencies`,
-  `devDependencies`, `optionalDependencies`, or `peerDependencies` in existing
-  manifests. Reuse may cross manifests and sections, including development to runtime,
-  when the same declared package and source exist at the PR merge base.
+  `devDependencies`, `optionalDependencies`, or `peerDependencies`. Reuse may cross
+  existing or newly added manifests and sections, including development to runtime,
+  when the same declared package and source exist at the PR merge base. New manifests
+  may set their initial `name`, `version`, and ordinary metadata such as `private`;
+  protected settings retain their approval requirements. Dependencies introduced
+  elsewhere in the same PR cannot establish prior trust.
   Workspace dependencies also qualify for reuse when the same package name and
   exact `workspace:` specifier already exist at the merge base. This covers
   bare `workspace:`, `workspace:*`, `workspace:^`, `workspace:~`, and workspace semver ranges;
@@ -942,8 +945,9 @@ edit qualifies:
   Registrations must map to `.patch` files under `patches/`. Other workspace settings
   may change only through qualifying override version updates. Patch-only PRs qualify
   without a manifest version change.
-- Companion lockfile changes with declaration updates/removals, override version
-  updates, or patch changes.
+- Companion lockfile changes with qualifying dependency declarations, including
+  reuse in new manifests, override version updates, or patch changes. A new manifest
+  with only metadata does not exempt an otherwise standalone lockfile.
   New transitive packages are permitted; individual lockfile edits are not verified
   against a regenerated graph.
 - Top-level release `version` changes in existing `package.json`,
@@ -954,9 +958,9 @@ Old and new release versions must satisfy the OpenClaw release-version parser,
 including alpha, beta, and correction forms; decreases and divergence are allowed.
 Unrelated source and unprotected metadata edits may coexist.
 
-Approval remains required for new packages, unverified reuse, source changes, tags,
-manifest additions/removals/renames, renamed or standalone lockfiles, and other
-workspace policy edits. Mixed PRs retain these requirements. Unsupported patch configuration
+Approval remains required for new dependency packages, unverified reuse, source changes,
+tags, nonqualifying new manifests, manifest removals/renames, renamed or standalone
+lockfiles, and other workspace policy edits. Mixed PRs retain these requirements. Unsupported patch configuration
 also requires approval. Existing removal-only behavior and broader Admin/SecOps
 author exemptions remain. Workflow and native merge admission share this classification
 against the PR merge base. External contributor patch changes still require Admin
