@@ -838,7 +838,7 @@ Never accept the derived bearer for setup, account unlink, v1,
 another claw, session renewal or any unlisted operation. Native raw-token calls and
 ordinary account sessions retain their existing permissions.
 
-**Reset approval session** (one active request per claw; a new one replaces the old):
+**Reset approval session** (one active request per claw; replacement only before local commit):
 
 1. Gateway, local operator only: `POST /v2/claws/:clawId/reset-requests` (holder)
    `{gatewayKeyId, impact, expiresAtMs}`. `gatewayKeyId` names the fresh successor Gateway
@@ -872,17 +872,26 @@ ordinary account sessions retain their existing permissions.
    evidence against its current pin and the recorded approval (same operation and digest,
    unexpired), then atomically replaces the pin, installs the successor checkpoints and
    route, clears the holder and marks the request `published` → `201 {checkpoints}`.
+   Retain the approved plan and evidence across request expiry. If only expiry blocks
+   this verified post-commit call, record the exact operation and digest as pending
+   publication for this claw and owner in the reset relay. Do not publish until the
+   holder retries with fresh approval. Approval alone does not establish local commit.
 8. Anyone: `GET /v2/reset-outcomes/:operationId` → `{resetDigest, checkpoints}` once
    published, else `404`. It holds only public evidence; the operation ID is 32 random bytes.
 
-**Reset continuation.** If freshness expires after lookup while saving the kit or
-waiting for the plan, repeat same-tab sign-in before the next fresh call. Use new
-`state` and `verifier` and send the same `requestId` with `flow: "reset"` to the
-account host and `POST /v2/origin-tickets`. Never repeat lookup or extend the original
-request deadline. At mint and redemption, Discovery requires the same owner, claw and
-current predecessor and an active, unexpired request whose code was spent by that owner.
-Bind both ticket and bearer to that request, including its plan's `operationId` once
-assigned. Allow only the remaining steps on that request, never another lookup.
+**Reset continuation.** Repeat same-tab sign-in with new `state` and `verifier` when
+freshness expires or the bearer lacks scope for the next step. Send `flow: "reset"`
+and the identifier below to the account host and `POST /v2/origin-tickets`. Only
+`reset` continuation accepts either identifier, never both. At mint and redemption,
+Discovery verifies the same owner, claw and continuation state. Redemption returns
+exactly the identifier supplied at mint. Require it and the returned `accountId` to
+match the pending continuation before resuming. Never repeat lookup or extend the
+original request deadline.
+
+**Before local commit (`requestId`).** After lookup, require the current predecessor
+and an active, unexpired request whose code was spent by that owner. Bind both ticket
+and bearer to that request, including its plan's `operationId` once assigned. Allow
+only the remaining steps on that request.
 
 Keep `accountId`, `clawId` and `requestId` in the pending handoff. At the claw origin
 retain the lookup result, predecessor, completed step, successor public inputs and any
@@ -890,21 +899,27 @@ verified plan operation and digest across navigation. Have the owner reopen the 
 kit and verify it against those inputs; never store kit secrets in the handoff. Submit
 keys only if not already submitted. Recheck the plan and evidence before approval.
 If the request expired, was cancelled or replaced, or local state cannot establish the
-same request and keys, stop: the spent code cannot restore them. The local operator
-must start a replacement reset before the owner can proceed.
+same request and keys, stop: the spent code cannot restore them. Only after confirming
+the Gateway did not commit may the local operator start a replacement reset.
 
-The successor Gateway then acquires a new lease against the new pin. After verified
-publication, the `reset` bearer may start `method: "kit"` enrollment only for that
-operation's verified successor on the same claw, not the predecessor or any other
-replacement. Check the approved operation and digest rather than requiring an unchanged
-predecessor pin. If freshness has expired, repeat sign-in with the published `operationId`
-instead of `requestId` in the handoff and ticket request. At mint and redemption verify
-the owner, claw and published outcome against the current successor and bind the ticket
-and bearer to that operation for successor enrollment only.
+**Committed locally, publication pending (`operationId`).** If request or approval
+expiry blocks publication, the owner signs in fresh with the committed `operationId`.
+At mint and redemption, require the reset relay to show that exact operation and
+`resetDigest` pending publication for this claw, owner and current predecessor. Bind
+the ticket and bearer to that pair for re-approval only. Recheck the saved plan and
+evidence and explicitly approve the same pair via the original request's `/approve`
+endpoint. Fresh approval permits the holder to retry publication of that pair after
+request expiry without reopening the request. Never accept new successor keys, spend
+another code, start a replacement reset or use this bearer for enrollment.
 
-Only `reset` continuation accepts either identifier, never both. Redemption returns
-exactly the identifier supplied at mint. Require it and the returned `accountId` to
-match the pending continuation before resuming.
+**Published (`operationId`).** The successor Gateway acquires a new lease against the
+new pin. After verified publication, a `reset` bearer with enrollment scope may start
+`method: "kit"` enrollment only for that operation's verified successor on the same claw,
+not the predecessor or any other replacement. Check the approved operation and digest
+rather than requiring an unchanged predecessor pin. For a new sign-in use the published
+`operationId`. At mint and redemption verify the owner, claw and published outcome
+against the current successor and bind the ticket and bearer to that operation for
+successor enrollment only.
 
 **Account lookup.** `GET /v2/account/claws` (session) returns published claws visible
 to the account as `[{current, routeText, serverKey, memberRole?}]`. For a derived bearer
