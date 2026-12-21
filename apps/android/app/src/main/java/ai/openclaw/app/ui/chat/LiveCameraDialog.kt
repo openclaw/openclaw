@@ -144,9 +144,16 @@ internal fun LiveCameraDialog(
     if (audioReady) browser?.setAudio(viewModel.currentTalkAudioState())
   }
   val audioPermission =
-    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-      if (granted) start() else error = nativeString("Microphone permission is required for live camera.")
-    }
+    rememberLiveCallPermissionLauncher(
+      viewModel = viewModel,
+      permission = Manifest.permission.RECORD_AUDIO,
+      onGranted = start,
+      onDenied = { error = nativeString("Microphone permission is required for live camera.") },
+      onCanceled = {
+        stop()
+        onDismiss()
+      },
+    )
   session?.let { owner ->
     val stopped by owner.terminatedByGateway.collectAsState()
     LaunchedEffect(stopped) {
@@ -173,13 +180,17 @@ internal fun LiveCameraDialog(
     }
   }
   val cameraPermission =
-    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-      if (granted) shareCamera() else error = nativeString("Camera permission was denied. You can keep talking.")
-    }
+    rememberLiveCallPermissionLauncher(
+      viewModel = viewModel,
+      permission = Manifest.permission.CAMERA,
+      onGranted = shareCamera,
+      onDenied = { error = nativeString("Camera permission was denied. You can keep talking.") },
+      onCanceled = {},
+    )
   LaunchedEffect(target) {
     runCatching { viewModel.requireLiveCameraTransport(target) }
       .onSuccess {
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) start() else audioPermission.launch(Manifest.permission.RECORD_AUDIO)
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) start() else audioPermission()
       }.onFailure { error = it.message ?: nativeString("Could not start live camera.") }
   }
   DisposableEffect(lifecycleOwner, target) {
@@ -215,7 +226,7 @@ internal fun LiveCameraDialog(
     } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
       shareCamera()
     } else {
-      cameraPermission.launch(Manifest.permission.CAMERA)
+      cameraPermission()
     }
   }
   val microphoneLabel = if (muted) nativeString("Unmute microphone") else nativeString("Mute microphone")
@@ -463,6 +474,35 @@ internal fun LiveCameraDialog(
       }
     }
   }
+}
+
+@Composable
+internal fun rememberLiveCallPermissionLauncher(
+  viewModel: MainViewModel,
+  permission: String,
+  onGranted: () -> Unit,
+  onDenied: () -> Unit,
+  onCanceled: () -> Unit,
+): () -> Unit {
+  val scope = rememberCoroutineScope()
+  val launcher =
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+      when (result[permission]) {
+        true -> {
+          onGranted()
+        }
+
+        false -> {
+          onDenied()
+          scope.launch { viewModel.showSettingsForPermanentDenials(result) }
+        }
+
+        null -> {
+          onCanceled()
+        }
+      }
+    }
+  return { launcher.launch(arrayOf(permission)) }
 }
 
 // Compose supplies call authority and permission callbacks; this view is never inflated from XML.

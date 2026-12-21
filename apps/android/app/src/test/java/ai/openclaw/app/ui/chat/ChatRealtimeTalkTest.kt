@@ -203,6 +203,90 @@ class ChatRealtimeTalkTest {
     composeRule.onNodeWithContentDescription("Unmute microphone").assertExists()
   }
 
+  @Test
+  fun liveMicrophonePermanentDenialOffersSettingsWithoutStartingCapture() {
+    val outcomes = mutableListOf<String>()
+    requestLivePermission(Manifest.permission.RECORD_AUDIO, outcomes)
+    deliverPermissionResult(Manifest.permission.RECORD_AUDIO, PackageManager.PERMISSION_DENIED)
+    assertLivePermissionSettings()
+    assertEquals(listOf("denied"), outcomes)
+    assertEquals(VoiceCaptureMode.Off, runtime.voiceCaptureMode.value)
+  }
+
+  @Test
+  fun liveCameraPermanentDenialOffersSettingsWithoutStartingCapture() {
+    val outcomes = mutableListOf<String>()
+    requestLivePermission(Manifest.permission.CAMERA, outcomes)
+    deliverPermissionResult(Manifest.permission.CAMERA, PackageManager.PERMISSION_DENIED)
+    assertLivePermissionSettings()
+    assertEquals(listOf("denied"), outcomes)
+    assertEquals(VoiceCaptureMode.Off, runtime.voiceCaptureMode.value)
+  }
+
+  @Test
+  fun liveMicrophoneCancellationSettlesWithoutSettingsOrCapture() {
+    val outcomes = mutableListOf<String>()
+    requestLivePermission(Manifest.permission.RECORD_AUDIO, outcomes)
+    deliverPermissionResult(Manifest.permission.RECORD_AUDIO, null)
+    composeRule.waitForIdle()
+    ShadowLooper.idleMainLooper()
+    assertEquals(listOf("canceled"), outcomes)
+    assertFalse(ShadowDialog.getLatestDialog()?.isShowing == true)
+    assertEquals(VoiceCaptureMode.Off, runtime.voiceCaptureMode.value)
+  }
+
+  @Test
+  fun liveCameraCancellationCanBeRetriedAndGranted() {
+    val outcomes = mutableListOf<String>()
+    val request = requestLivePermission(Manifest.permission.CAMERA, outcomes)
+    deliverPermissionResult(Manifest.permission.CAMERA, null)
+    composeRule.waitForIdle()
+    assertEquals(listOf("canceled"), outcomes)
+    assertFalse(ShadowDialog.getLatestDialog()?.isShowing == true)
+    composeRule.runOnIdle { request() }
+    deliverPermissionResult(Manifest.permission.CAMERA, PackageManager.PERMISSION_GRANTED)
+    composeRule.waitForIdle()
+    assertEquals(listOf("canceled", "granted"), outcomes)
+  }
+
+  private fun requestLivePermission(
+    permission: String,
+    outcomes: MutableList<String>,
+  ): () -> Unit {
+    shadowOf(app).denyPermissions(permission)
+    val model = MainViewModel(app, prefs, SavedStateHandle())
+    model.setVoiceScreenActive(true)
+    val requester = PermissionRequester(app)
+    composeRule.runOnUiThread {
+      requester.attach(composeRule.activity)
+      requester.activate(composeRule.activity)
+      model.attachRuntimeUi(composeRule.activity, requester)
+    }
+    var request: () -> Unit = {}
+    composeRule.setContent {
+      request =
+        rememberLiveCallPermissionLauncher(
+          model,
+          permission,
+          onGranted = { outcomes.add("granted") },
+          onDenied = { outcomes.add("denied") },
+          onCanceled = { outcomes.add("canceled") },
+        )
+    }
+    composeRule.runOnIdle { request() }
+    return { request() }
+  }
+
+  private fun assertLivePermissionSettings() {
+    composeRule.waitUntil(timeoutMillis = 5_000) {
+      ShadowLooper.idleMainLooper()
+      ShadowDialog.getLatestDialog()?.isShowing == true
+    }
+    val dialog = checkNotNull(ShadowDialog.getLatestDialog())
+    val title = checkNotNull(dialog.findViewById<TextView>(androidx.appcompat.R.id.alertTitle))
+    assertEquals("Enable permission in Settings", title.text.toString())
+  }
+
   private fun requestMicrophone() {
     val activity = composeRule.activity
     shadowOf(app).denyPermissions(Manifest.permission.RECORD_AUDIO)
@@ -219,16 +303,21 @@ class ChatRealtimeTalkTest {
     composeRule.runOnIdle { startTalk() }
   }
 
-  private fun deliverMicrophoneResult(grant: Int?) {
+  private fun deliverMicrophoneResult(grant: Int?) = deliverPermissionResult(Manifest.permission.RECORD_AUDIO, grant)
+
+  private fun deliverPermissionResult(
+    permission: String,
+    grant: Int?,
+  ) {
     val activity = shadowOf(composeRule.activity)
     val requested = checkNotNull(activity.lastRequestedPermission)
-    assertEquals(listOf(Manifest.permission.RECORD_AUDIO), requested.requestedPermissions.toList())
+    assertEquals(listOf(permission), requested.requestedPermissions.toList())
     activity.internalCallDispatchActivityResult(
       "@android:requestPermissions:",
       requested.requestCode,
       if (grant == null) Activity.RESULT_CANCELED else Activity.RESULT_OK,
       Intent()
-        .putExtra("android.content.pm.extra.REQUEST_PERMISSIONS_NAMES", if (grant == null) emptyArray<String>() else arrayOf(Manifest.permission.RECORD_AUDIO))
+        .putExtra("android.content.pm.extra.REQUEST_PERMISSIONS_NAMES", if (grant == null) emptyArray<String>() else arrayOf(permission))
         .putExtra("android.content.pm.extra.REQUEST_PERMISSIONS_RESULTS", if (grant == null) intArrayOf() else intArrayOf(grant)),
     )
   }
