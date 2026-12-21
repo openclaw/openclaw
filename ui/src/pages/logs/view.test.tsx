@@ -35,21 +35,17 @@ function createProps(overrides: Partial<LogsTestProps> = {}): LogsTestProps {
   };
 }
 
-function installClampedLogsViewport(
-  element: HTMLDivElement,
-  clientHeight: number,
-  onScroll?: () => void,
-) {
+function installClampedLogsViewport(element: HTMLDivElement, onScroll?: () => void) {
   let top = 0;
   const height = () =>
     Number.parseFloat(element.querySelector<HTMLElement>('[role="list"]')?.style.height ?? "0");
   Object.defineProperties(element, {
-    clientHeight: { get: () => clientHeight },
+    clientHeight: { get: () => element.offsetHeight - 2 },
     scrollHeight: { get: height },
     scrollTop: {
-      get: () => (top = Math.min(top, Math.max(0, height() - clientHeight))),
+      get: () => (top = Math.min(top, Math.max(0, height() - element.clientHeight))),
       set: (value: number) => {
-        top = Math.max(0, Math.min(value, height() - clientHeight));
+        top = Math.max(0, Math.min(value, height() - element.clientHeight));
       },
     },
   });
@@ -135,7 +131,7 @@ it("preserves retained order without rechecking unchanged filters or the viewpor
 });
 
 it.each(["follow", "queued-follow", "reader"] as const)(
-  "preserves scroll intent through row resizes (%s)",
+  "preserves scroll intent through viewport and row resizes (%s)",
   (mode) => {
     const queuedResize = mode === "queued-follow";
     const reader = mode === "reader";
@@ -169,7 +165,7 @@ it.each(["follow", "queued-follow", "reader"] as const)(
     vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (
       this: HTMLElement,
     ) {
-      return this.classList.contains("log-stream") ? 380 : (heights.get(this) ?? 20);
+      return heights.get(this) ?? (this.classList.contains("log-stream") ? 380 : 20);
     });
     const lines = (count: number) =>
       Array.from({ length: count }, (_, id) => ({ id, raw: `line ${id}` }));
@@ -184,7 +180,7 @@ it.each(["follow", "queued-follow", "reader"] as const)(
           onStreamRef: (element, scroll) => {
             stream = element;
             jump = scroll;
-            installClampedLogsViewport(element, 378);
+            installClampedLogsViewport(element);
           },
         })}
         entries={entries()}
@@ -195,13 +191,13 @@ it.each(["follow", "queued-follow", "reader"] as const)(
       flush();
     };
     const readBack = () => stream.dispatchEvent(new Event("scroll"));
-    const resize = (row: Element) => {
-      heights.set(row, 31);
+    const resize = (row: Element, height = 31) => {
+      heights.set(row, height);
       for (const observer of observers) {
         if (!observer.targets.has(row)) {
           continue;
         }
-        const size = [{ inlineSize: 900, blockSize: 31 }];
+        const size = [{ inlineSize: 900, blockSize: height }];
         observer.callback(
           [
             {
@@ -209,7 +205,7 @@ it.each(["follow", "queued-follow", "reader"] as const)(
               borderBoxSize: size,
               contentBoxSize: size,
               devicePixelContentBoxSize: size,
-              contentRect: new DOMRect(0, 0, 900, 31),
+              contentRect: new DOMRect(0, 0, 900, height),
             },
           ],
           observer.observer,
@@ -230,6 +226,11 @@ it.each(["follow", "queued-follow", "reader"] as const)(
         readBack();
       }
       const readerTop = stream.scrollTop;
+      resize(stream, 300);
+      frame();
+      readBack();
+      frame();
+      expect(stream.scrollTop).toBe(reader ? readerTop : stream.scrollHeight - stream.clientHeight);
       const rows = Array.from(stream.querySelectorAll(".log-row"));
       resize(rows[0]!);
       resize(rows[1]!);
@@ -297,7 +298,7 @@ it("shows whether the stream is following as the reader leaves and returns to th
         onStreamRef: (element, scroll) => {
           stream = element;
           jump = scroll;
-          installClampedLogsViewport(element, 378);
+          installClampedLogsViewport(element);
         },
       })}
       autoFollow={autoFollow()}
@@ -468,7 +469,7 @@ it("keeps an in-flight hidden append at the end when the page becomes visible", 
           onStreamRef: (element, scroll) => {
             stream = element;
             jump = scroll;
-            installClampedLogsViewport(element, 634, () => {
+            installClampedLogsViewport(element, () => {
               if (scrollFrame === undefined) {
                 scrollFrame = requestAnimationFrame(() => {
                   scrollFrame = undefined;
@@ -569,7 +570,7 @@ it.each([
           onStreamRef: (element, scroll) => {
             stream = element;
             jump = scroll;
-            installClampedLogsViewport(element, 378);
+            installClampedLogsViewport(element);
           },
         })}
         autoFollow={autoFollow()}

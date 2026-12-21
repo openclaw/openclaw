@@ -288,7 +288,14 @@ export function LogsView(props: LogsProps) {
     estimateSize: estimateDesktopRowSize,
     paddingStart: STREAM_PADDING_PX,
     paddingEnd: STREAM_PADDING_PX,
-    observeElementRect,
+    observeElementRect: (instance, notify) =>
+      observeElementRect(instance, (rect) => {
+        const shrank = rect.height < (instance.scrollRect?.height ?? 0);
+        notify(rect);
+        if (shrank && instance.options.followOnAppend && !readerIntent) {
+          instance.scrollToEnd();
+        }
+      }),
     observeElementOffset: (instance, notify) => {
       const updateOffset = (offset: number, scrolling: boolean) => {
         updateSizeAdjustment(instance, scrolling);
