@@ -6,7 +6,11 @@ import {
 } from "../agents/admitted-run-context.js";
 import { OPENCLAW_AGENT_RUNTIME_ID } from "../agents/agent-runtime-id.js";
 import { resolveLocalModelPreloadOnChatOpen } from "../agents/local-model-policy.js";
-import { hasSyntheticLocalProviderAuthConfig } from "../agents/model-auth-provider-config.js";
+import { CUSTOM_LOCAL_AUTH_MARKER } from "../agents/model-auth-markers.js";
+import {
+  hasSyntheticLocalProviderAuthConfig,
+  resolveProviderAuthOverride,
+} from "../agents/model-auth-provider-config.js";
 import {
   createConfiguredProviderLocalServiceAcquirer,
   DEFAULT_READY_TIMEOUT_MS,
@@ -198,8 +202,7 @@ async function preload({
   }
   const row = findConfiguredProviderModel(effective, model.provider, model.model);
   if (
-    !hasSyntheticLocalProviderAuthConfig({ cfg, provider: model.provider }) ||
-    effective.apiKey ||
+    !sendsNoKey(cfg, model.provider, effective) ||
     effective.headers ||
     Object.keys(effective.request ?? {}).some((option) => option !== "allowPrivateNetwork") ||
     row?.headers
@@ -320,4 +323,17 @@ async function loadRouterModel(
   } finally {
     clearTimeout(timer);
   }
+}
+
+// The documented no-auth marker sends no key, like a provider without one.
+function sendsNoKey(cfg: OpenClawConfig, provider: string, config: ModelProviderConfig): boolean {
+  if (config.apiKey === undefined) {
+    return hasSyntheticLocalProviderAuthConfig({ cfg, provider });
+  }
+  const auth = resolveProviderAuthOverride(cfg, provider);
+  return (
+    config.apiKey === CUSTOM_LOCAL_AUTH_MARKER &&
+    (auth === undefined || auth === "api-key") &&
+    config.api === "openai-completions"
+  );
 }
