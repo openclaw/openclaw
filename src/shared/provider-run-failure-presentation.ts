@@ -7,6 +7,7 @@ import {
   formatProviderCyberPolicyText,
 } from "./assistant-error-format.js";
 import { resolveProviderFailureNotice } from "./provider-failure-notice.js";
+import bundledProviderNames from "./provider-names.generated.js";
 import {
   API_KEY_EXPIRED_ERROR_CODE,
   FREE_TIER_INLINE_TITLE,
@@ -36,6 +37,20 @@ type RequestFailureCopy = ProviderRunFailurePresentation & {
   legacyTitle?: string;
   legacyDescription?: string;
 };
+
+export function refusedProviderRoutePresentation(
+  provider: unknown,
+): RunFailurePresentation | undefined {
+  const names: Readonly<Record<string, string>> = bundledProviderNames;
+  if (typeof provider !== "string" || !Object.hasOwn(names, provider)) {
+    return undefined;
+  }
+  return {
+    title: `${names[provider]} isn’t responding.`,
+    description: "Check that it’s running.",
+    recoveries: ["retry"],
+  };
+}
 
 export const ERROR_DETAILS_HINT =
   "For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow` in your terminal.";

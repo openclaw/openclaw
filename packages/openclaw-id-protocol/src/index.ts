@@ -29,9 +29,13 @@ export {
 } from "./v2/browser-device.js";
 export * from "./v2/software-ml-dsa.js";
 export {
+  clientRecoveryKitLines,
+  clientRecoveryKitRole,
+  clientRecoveryKitSubject,
   issueClientRecoveryKit,
   withClientRecoverySeed,
   type ClientRecoveryContext,
+  type ClientRecoveryKitDocument,
 } from "./v2/recovery-kit.js";
 export * from "./v2/recovery-enrollment.js";
 export * from "./v2/recovery-request.js";
