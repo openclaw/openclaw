@@ -287,7 +287,7 @@ it("stamps each committed append with the seq the visible history projection ass
   }
 });
 
-it("stamps plain appends after warmup without a visible boundary query", async () => {
+it("reuses the boundary count across plain appends after one cold count", async () => {
   const target = { ...scope, sessionId: "seq-work", sessionKey: "agent:main:seq-work" };
   let parentId: string | null = null;
   for (let index = 0; index < 40; index += 1) {
@@ -310,60 +310,69 @@ it("stamps plain appends after warmup without a visible boundary query", async (
     }
     parentId = id;
   }
-  const warm = await appendTranscriptMessage(target, {
-    eventId: "warm",
-    parentId,
-    message: { role: "user", content: "warm" },
-  });
-  expect(warm.anchor?.displaySeq).toBeDefined();
-  parentId = "warm";
+  await waitForSessionTranscriptProjection(target);
+  const resolved = resolveSqliteTranscriptScope(target);
+  const database = openOpenClawAgentDatabase(toDatabaseOptions(resolved));
+  const stamp = () => {
+    const result = readCurrentProjectionSnapshot(database, resolved, (projection) => {
+      const position = projection.state.activeMessageCount - 1;
+      const active = projection.database.db
+        .prepare(
+          "SELECT active.event_seq AS raw_seq, identity.event_id FROM session_transcript_active_events AS active JOIN transcript_event_identities AS identity ON identity.session_id = active.session_id AND identity.seq = active.event_seq WHERE active.session_id = ? AND active.message_position = ?",
+        )
+        .get(target.sessionId, position) as { raw_seq: number; event_id: string };
+      return {
+        projected: projectedSequence(projection, position),
+        stamped: resolveVisibleHistoryMessageSequenceAt(projection, {
+          rawSeq: active.raw_seq,
+          entryId: active.event_id,
+          messagePosition: position,
+        }),
+      };
+    });
+    if (result.kind !== "value") {
+      throw new Error("projection unavailable");
+    }
+    expect(result.value.stamped).toBe(result.value.projected);
+    return result.value.stamped;
+  };
   const probe = new DatabaseSync(":memory:");
   const prototype: StatementSync = Object.getPrototypeOf(probe.prepare("SELECT 1"));
   probe.close();
-  const boundaryQueries: string[] = [];
+  const boundaryCounts: string[] = [];
   const spies = (["all", "get", "iterate", "run"] as const).map((method) => {
     const original = prototype[method];
     return vi.spyOn(prototype, method).mockImplementation(
       new Proxy(original, {
         apply(invoke, statement: StatementSync, args) {
-          if (/'compaction', 'reset', 'custom_message'/u.test(statement.sourceSQL)) {
-            boundaryQueries.push(statement.sourceSQL);
+          if (statement.sourceSQL.includes("event_count")) {
+            boundaryCounts.push(statement.sourceSQL);
           }
           return Reflect.apply(invoke, statement, args);
         },
       }),
     );
   });
-  const seqs: Array<number | undefined> = [];
   try {
-    for (let index = 0; index < 20; index += 1) {
+    const cold = stamp();
+    const coldCounts = boundaryCounts.splice(0);
+    expect(coldCounts.length).toBeGreaterThan(0);
+    const seqs: Array<number | undefined> = [];
+    for (let index = 0; index < 10; index += 1) {
       const id = `plain-${index}`;
-      const appended = await appendTranscriptMessage(target, {
+      await appendTranscriptMessage(target, {
         eventId: id,
         parentId,
         message: { role: index % 2 ? "assistant" : "user", content: `plain ${index}` },
       });
-      seqs.push(appended.anchor?.displaySeq);
+      await waitForSessionTranscriptProjection(target);
+      seqs.push(stamp());
       parentId = id;
     }
-    expect(boundaryQueries).toEqual([]);
-    await appendTranscriptEvent(target, {
-      type: "compaction",
-      id: "control-compaction",
-      parentId,
-      summary: "control",
-      firstKeptEntryId: parentId,
-      tokensBefore: 1,
-    });
-    const control = await appendTranscriptMessage(target, {
-      eventId: "control-message",
-      parentId: "control-compaction",
-      message: { role: "user", content: "control" },
-    });
-    expect(control.anchor?.displaySeq).toBeDefined();
-    expect(boundaryQueries.length).toBeGreaterThan(0);
+    expect(boundaryCounts.filter((sql) => coldCounts.includes(sql))).toEqual([]);
+    expect(cold).toBeTypeOf("number");
+    expect(seqs).toEqual(seqs.map((_, index) => (cold ?? 0) + index + 1));
   } finally {
     spies.forEach((spy) => spy.mockRestore());
   }
-  expect(seqs).toEqual(seqs.map((_, index) => warm.anchor!.displaySeq! + index + 1));
 });
