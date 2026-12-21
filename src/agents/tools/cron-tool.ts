@@ -115,7 +115,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
   const requesterAuthority = bindCronRequesterGrant(opts?.runId);
   const allowCommandJobs = config?.tools?.gatewayPolicy?.automations?.allowCommandJobs !== false;
   const automation = createCronAutomationActions(opts);
-  const creationPlans = createCronCreationPlans(opts?.requireCreationPlan);
+  const creationPlans = createCronCreationPlans(opts?.requireCreationPlan, opts?.runId);
   const { activeRun, nextCheckEnabled, assertCurrent: assertCurrentRun } = automation;
   const triggersEnabled = opts?.config?.cron?.triggers?.enabled !== false;
   const { callerScoped, selfRemoveOnly } = resolveCronToolListing(opts, config);

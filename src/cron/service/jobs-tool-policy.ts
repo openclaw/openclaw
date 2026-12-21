@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
 import { operatorRefusalText } from "../../gateway/operator-refusal.js";
@@ -135,6 +136,9 @@ export function canRetainCronRecipientSource(
   recipient: string | undefined,
   next = job,
 ): boolean {
+  if (recipient === GATEWAY_OWNER_PROFILE_ID && job.ownerProfileId !== recipient) {
+    return false;
+  }
   const sealed = cronRecipientSource(job, recipient);
   return Boolean(
     sealed &&
@@ -144,7 +148,7 @@ export function canRetainCronRecipientSource(
 }
 
 export function cronOwnerDeviceSource(job: CronStoredJob) {
-  const snapshot = job.operatorSource?.source.snapshot;
+  const snapshot = gatewayOperatorSnapshot(job.operatorSource?.source);
   return snapshot?.openclawIdPrincipal?.authority &&
     snapshot.sourceIngress === "control-ui" &&
     !snapshot.participationCeiling &&

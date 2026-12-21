@@ -319,8 +319,8 @@ function createEnabledDemoClawHubInstallConfig(): OpenClawConfig {
   return config;
 }
 
-function writeJson(filePath: string, value: Record<string, unknown>, space?: number) {
-  fs.writeFileSync(filePath, JSON.stringify(value, null, space));
+function writeJson(filePath: string, value: Record<string, unknown>) {
+  fs.writeFileSync(filePath, JSON.stringify(value));
 }
 
 const createInstalledPackageDir = createInstalledPackageDirFactory(() =>

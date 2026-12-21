@@ -46,6 +46,46 @@ The Gateway keeps running for everything on this computer. Only remote access is
 no new key is created on its own: restore the original files under
 `<state dir>/openclaw-id/`, or move the claw to new keys.
 
+## Upgrade remote access
+
+`openclaw id status` shows the active protocol, the protocol the Gateway offers and
+any upgrade in progress. On the Gateway computer, open the Control UI in Chrome 160
+or later and allow the sign-in popup. When v2 is available, choose **Upgrade remote
+access** in the sidebar or account menu. **Do not unlink**: unlinking a v1 claw
+retires its name permanently.
+
+For a new claw, choose **Set up remote access** and check the address you want.
+If setup stops after you confirm, reopen the local Control UI and sign in again
+when prompted. Keep the kit you already saved.
+
+Choose which members to invite back with the roles shown. All eligible members are
+selected by default. For unassigned members, choose a role in **Reconnect people**
+after the switch. If a selected role changes, review the list again before proceeding.
+Sign in with the owner account and save the new recovery kit. Then compare
+the address and kit ID with the downloaded file name. If either differs, cancel.
+The confirmation is valid for two minutes after you save the kit. If it expires,
+choose **Sign in again** with the same account and confirm again. Keep the kit you
+saved; nothing changes until you confirm.
+Until you switch, v1 keeps working. If you reopen an interrupted upgrade and see
+**Sign in to cancel**, sign in with the owner account to discard the attempt.
+If another tab is still running setup, cancel there first. Canceling or restarting
+the Gateway before the switch discards the attempt and the new kit never becomes active.
+
+Local access still works during the switch. If the local Control UI reports
+unconfirmed background work, the switch hasn't started. Reconnect the listed
+workers and stop running processes, or move or retire the affected placements.
+Then start the upgrade again. If the Gateway loses contact with Discovery during
+the switch, remote access pauses until it can verify the outcome. Check
+`openclaw id status` again. If the upgrade is available again, start over in the
+local Control UI. Once v2 is active, you cannot switch back to v1.
+
+The address stays the same, but old sessions and approvals do not carry over.
+Selected members get fresh access grants with their former roles. Open the address
+on each remote device and sign in. Compare the codes before approving each browser,
+including those of returning members. Pair nodes again and review paused automations
+before restoring them. Choose **Finish later** to keep the list. Reopen it from
+the account menu under **Reconnect people**.
+
 ## Reset all remote access
 
 On a v2 claw, use **Reset remote access** in the local Control UI account menu or run:

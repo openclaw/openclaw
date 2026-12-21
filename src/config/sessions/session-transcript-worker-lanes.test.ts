@@ -5,7 +5,10 @@ import { channel } from "node:diagnostics_channel";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
-import { SESSION_TRANSCRIPT_FOREGROUND_WORKERS } from "../../infra/worker-pool-sizing.js";
+import {
+  resolveSessionHistoryWorkerCount,
+  SESSION_TRANSCRIPT_FOREGROUND_WORKERS,
+} from "../../infra/worker-pool-sizing.js";
 import { WorkerTaskPool } from "../../infra/worker-task-pool.js";
 import {
   beginGatewayShutdownCleanup,
@@ -206,8 +209,9 @@ it("admits foreground writes while 65 prepared history reads remain queued", asy
   const releaseReaders = createDeferredCore();
   let started = 0;
   let completed = 0;
+  const historyWorkers = resolveSessionHistoryWorkerCount(undefined);
   observed.run.mockImplementation(async () => {
-    if (++started === SESSION_TRANSCRIPT_FOREGROUND_WORKERS) {
+    if (++started === historyWorkers) {
       readersOccupied.resolve();
     }
     await releaseReaders.promise;
@@ -222,7 +226,7 @@ it("admits foreground writes while 65 prepared history reads remain queued", asy
   let writer: Promise<string> | undefined;
   try {
     await withinTest(readersOccupied.promise, signal);
-    expect(started).toBe(SESSION_TRANSCRIPT_FOREGROUND_WORKERS);
+    expect(started).toBe(historyWorkers);
     expect(historyLane.pending).toBe(65);
     writer = runOpenClawAgentWriteAdmission(request.database, () => "foreground admitted");
     await expect(withinTest(writer, signal)).resolves.toBe("foreground admitted");
@@ -607,7 +611,7 @@ it("releases missing-store registrations across distinct stores", async () => {
   expect(observed.rotate).not.toHaveBeenCalled();
 });
 
-it("joins unfinished reads before accepting a sibling eviction", async () => {
+it.each([historyLane, sessionStoreLane])("joins pending $name reads on eviction", async (lane) => {
   const request = input();
   const preparing = createDeferredCore();
   const read = createDeferredCore<unknown>();
@@ -623,11 +627,11 @@ it("joins unfinished reads before accepting a sibling eviction", async () => {
     rotating.resolve();
     return retired.promise;
   });
-  const sibling = request.read();
+  const sibling = request.read(lane);
   let evicting: Promise<boolean> | undefined;
   try {
     await preparing.promise;
-    evicting = request.read();
+    evicting = request.read(lane);
     await Promise.race([
       rotating.promise,
       evicting.then(() => {

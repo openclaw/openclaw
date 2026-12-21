@@ -1,5 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
+  GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_IDS,
   GATEWAY_CLIENT_MODES,
 } from "../../../../packages/gateway-protocol/src/client-info.js";
@@ -498,6 +499,11 @@ export async function attachAuthenticatedGatewayConnect(
       `legacy node protocol accepted conn=${connId} client=${formatPeerTextForLog(clientLabel)} v${formatPeerTextForLog(connectParams.client.version)} min=${minProtocol} max=${maxProtocol} current=${PROTOCOL_VERSION}; upgrade recommended`,
     );
   }
+  const { ingressAttribution } = context.handler;
+  const browserOrigin =
+    authenticatedOperator && context.browserOrigin && ingressAttribution.kind === "direct-remote"
+      ? { ...context.browserOrigin, directOperatorIp: ingressAttribution.clientIp }
+      : context.browserOrigin;
   const nextClient: GatewayWsClient = {
     remoteControlUiIngress: getRemoteControlUiIngressContext(context.handler.upgradeReq),
     socket,
@@ -513,6 +519,13 @@ export async function attachAuthenticatedGatewayConnect(
     sharedGatewaySessionGeneration: sessionSharedGatewaySessionGeneration,
     authPolicy: state.authPolicy,
     presenceKey,
+    presenceDeferred:
+      role === "operator" &&
+      connectParams.client.id === GATEWAY_CLIENT_IDS.CONTROL_UI &&
+      connectParams.caps?.includes(GATEWAY_CLIENT_CAPS.HELLO_PRESENCE_SELF) &&
+      connectParams.caps.includes(GATEWAY_CLIENT_CAPS.PRESENCE_DELTAS)
+        ? connectParams.caps.includes(GATEWAY_CLIENT_CAPS.PRESENCE_ON_DEMAND)
+        : undefined,
     ...(authenticatedUserId ? { authenticatedUserId } : {}),
     ...(authenticatedFactoryGitHubAccountId ? { authenticatedFactoryGitHubAccountId } : {}),
     ...(repositoryIdentity
@@ -525,7 +538,7 @@ export async function attachAuthenticatedGatewayConnect(
     ...(authenticatedUserProfile ? { authenticatedUserProfile } : {}),
     authenticatedUserIsGuest: resolveClientPresenceGuest(rolePolicy),
     clientIp: reportedClientIp,
-    ...(context.browserOrigin ? { browserOrigin: context.browserOrigin } : {}),
+    ...(browserOrigin ? { browserOrigin } : {}),
     ...(Object.keys(internal).length > 0 ? { internal } : {}),
     ...(Object.keys(pluginSurfaceUrls).length > 0 ? { pluginSurfaceUrls } : {}),
     ...(Object.keys(pluginNodeCapabilitySurfaces).length > 0

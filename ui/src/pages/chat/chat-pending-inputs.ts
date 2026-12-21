@@ -19,6 +19,7 @@ import type {
   PendingInputRequest,
 } from "./chat-pending-inputs.types.ts";
 import { removeQueuedMessage } from "./chat-queue.ts";
+import { retainReconnectReply, settleStoppedReconnectReply } from "./chat-reconnect-reply.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import type { ChatState } from "./chat-state-contract.ts";
 import {
@@ -115,26 +116,40 @@ export function reconcilePendingInputPage(
   receipts?: ChatInputReceipts,
 ): ChatPendingInputsPage {
   const { page: displayPage, acceptedRunIds } = reconcileChatInputCustody(state, page, receipts);
-  const settled = new Set([
-    ...(receipts ?? [])
-      .filter(
-        (receipt) =>
-          receipt.state === "consumed" || (receipt.state === "pending" && receipt.cancelled),
-      )
+  const stopped = new Set(
+    receipts
+      ?.filter((receipt) => receipt.state === "pending" && receipt.cancelled)
       .map((receipt) => receipt.runId),
-    ...displayPage.items.filter((input) => input.state === "cancelled").map((input) => input.runId),
-  ]);
-  for (const item of state.chatQueue) {
-    const canonical = findChatSubmissionMessage(state.chatMessages, item.sendRunId, true);
-    if (
-      item.sendRunId &&
-      (acceptedRunIds.has(item.sendRunId) ||
-        settled.has(item.sendRunId) ||
-        (canonical && (canonical.id !== null || canonical.sequence !== null))) &&
-      (!item.sessionId || item.sessionId === state.currentSessionId)
-    ) {
-      removeQueuedMessage(state, item.id);
+  );
+  for (const input of displayPage.items) {
+    if (input.runId && input.state !== "queued") {
+      stopped.add(input.runId);
     }
+  }
+  for (const item of state.chatQueue) {
+    const runId = item.sendRunId;
+    if (!runId || (item.sessionId && item.sessionId !== state.currentSessionId)) {
+      continue;
+    }
+    const accepted = acceptedRunIds.has(runId);
+    const canonical = accepted ? null : findChatSubmissionMessage(state.chatMessages, runId, true);
+    if (!accepted && (!canonical || (canonical.id === null && canonical.sequence === null))) {
+      continue;
+    }
+    if (accepted ? !stopped.has(runId) : canonical && !canonical.isImported) {
+      const sessionKey = item.sessionKey ?? state.sessionKey;
+      retainReconnectReply(
+        state,
+        runId,
+        { sessionKey, agentId: item.agentId },
+        item.routingSessionKey,
+        item.sessionId,
+      );
+    }
+    removeQueuedMessage(state, item.id);
+  }
+  if (stopped.size) {
+    settleStoppedReconnectReply(state, stopped);
   }
   return displayPage;
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { toPublicCronJob } from "../public-job.js";
 import { readCronJobScratchState } from "../scratch-store.js";
@@ -122,30 +122,27 @@ describe("scheduled tool policy provenance", () => {
       throw new TypeError("authority closed");
     });
 
-    const scratchBlockerEntered = createDeferred();
-    const releaseScratchBlocker = createDeferred();
-    const scratchBlocker = updateWithPrecondition(state, job.id, {}, async () => {
-      scratchBlockerEntered.resolve();
-      await releaseScratchBlocker.promise;
-    });
-    await scratchBlockerEntered.promise;
+    const scratchBlockerEnteredGate = createEnteredGate();
+    const scratchBlocker = updateWithPrecondition(
+      state,
+      job.id,
+      {},
+      scratchBlockerEnteredGate.wait,
+    );
+    await scratchBlockerEnteredGate.entered;
     const scratchWrite = writeScratch(state, job.id, { content: "notes", commitGuard });
     expect(commitGuard).not.toHaveBeenCalled();
-    releaseScratchBlocker.resolve();
+    scratchBlockerEnteredGate.release();
     await scratchBlocker;
     await expect(scratchWrite).rejects.toThrow("authority closed");
     expect(readCronJobScratchState(storePath, job.id)).toEqual({ currentRevision: 0 });
 
-    const removeBlockerEntered = createDeferred();
-    const releaseRemoveBlocker = createDeferred();
-    const removeBlocker = updateWithPrecondition(state, job.id, {}, async () => {
-      removeBlockerEntered.resolve();
-      await releaseRemoveBlocker.promise;
-    });
-    await removeBlockerEntered.promise;
+    const removeBlockerEnteredGate = createEnteredGate();
+    const removeBlocker = updateWithPrecondition(state, job.id, {}, removeBlockerEnteredGate.wait);
+    await removeBlockerEnteredGate.entered;
     const removal = remove(state, job.id, { commitGuard });
     expect(commitGuard).toHaveBeenCalledOnce();
-    releaseRemoveBlocker.resolve();
+    removeBlockerEnteredGate.release();
     await removeBlocker;
     await expect(removal).rejects.toThrow("authority closed");
     expect(state.store?.jobs.some((entry) => entry.id === job.id)).toBe(true);

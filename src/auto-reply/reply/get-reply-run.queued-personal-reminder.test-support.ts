@@ -206,7 +206,7 @@ export function registerQueuedPersonalReminderCase({
       } else {
         vi.mocked(runReplyAgent).mockReset();
       }
-      clearFollowupQueue(key);
+      clearFollowupQueue(key, "reset");
       clearRuntimeConfigSnapshot();
     }
   });

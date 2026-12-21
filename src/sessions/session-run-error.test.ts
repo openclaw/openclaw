@@ -301,6 +301,34 @@ it.each([
   },
 );
 
+it("keeps the Persistent chain failure and continuation action without provider data", async () => {
+  expect.hasAssertions();
+  vi.mocked(appendSessionTranscriptReport).mockImplementation(async (_target, report) => {
+    if (report.kind !== "custom") {
+      throw new Error("Expected a custom run-failure notice");
+    }
+    const saved = report.selectReport(undefined);
+    expect(saved?.content).toContain("Persistent lost the response chain");
+    expect(saved?.content).not.toContain("private");
+    expect(saved?.details).toMatchObject({
+      cause: { provider: "openai", code: "persistent_chain_lost" },
+      presentation: { title: "Persistent lost the response chain", recoveries: ["retry"] },
+    });
+    return { ok: true, value: undefined };
+  });
+  await recordGatewaySessionRunFailure({
+    target: {
+      agentId: "main",
+      storePath: "/synthetic/sessions.json",
+      sessionKey: "agent:main:interrupted",
+      sessionId: "interrupted",
+    },
+    runId: "failed-run",
+    error: "Opaque private diagnostic",
+    errorObservation: { provider: "openai", providerErrorCode: "persistent_chain_lost" },
+  });
+});
+
 it("keeps the update-required code and its instructions in the failure notice", async () => {
   expect.hasAssertions();
   const message =

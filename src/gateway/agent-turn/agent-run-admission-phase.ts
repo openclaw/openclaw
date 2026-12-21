@@ -328,6 +328,14 @@ export async function prepareAgentRunDispatch(
       if (replyOwnedByPeerSession) {
         const { agentId, sessionKey } = delivery.source;
         activeRunAbort.entry.adapter.questionRequester = { agentId, sessionKey };
+        const profileId = params.client?.internal?.agentToolCaller?.workerMessageOwner;
+        if (profileId && !delivery.sandboxed) {
+          activeRunAbort.entry.adapter.workerAssignment = {
+            profileId,
+            source: delivery.source,
+            target: delivery.target,
+          };
+        }
       }
       claimAgentRunContext(params.runId, {
         ...(params.suppressVisibleSessionEffects ? {} : { sessionKey: params.resolvedSessionKey }),

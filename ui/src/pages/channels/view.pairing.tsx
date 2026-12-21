@@ -217,7 +217,7 @@ export function renderChannelPairingQueue(props: ChannelsProps) {
                 </For>
               )}
             </Show>
-            <Show when={snapshot()}>
+            <Show when={requests().length > 0 && snapshot()}>
               {(current) => (
                 <div class="channels-pairing-help">
                   {t("channels.pairing.limits", {

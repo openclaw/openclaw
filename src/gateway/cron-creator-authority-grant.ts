@@ -83,9 +83,12 @@ type CronCreatorAuthorityGrantEntry = {
 };
 
 const grantsByToken = new Map<string, CronCreatorAuthorityGrantEntry>();
-const dashboardReadCreators = new WeakSet<CronCreatorAuthorityRunScope>();
-export function recordCronDashboardReadOrigin(scope: CronCreatorAuthorityRunScope): void {
-  dashboardReadCreators.add(scope);
+const dashboardReadCreators = new WeakMap<CronCreatorAuthorityRunScope, "control-ui" | "cli">();
+export function recordCronDashboardReadOrigin(
+  scope: CronCreatorAuthorityRunScope,
+  source: "control-ui" | "cli" = "control-ui",
+): void {
+  dashboardReadCreators.set(scope, source);
 }
 function storedCallerOrigin(scope: CronCreatorAuthorityRunScope): CronScheduledToolCallerOrigin {
   return scope.callerOrigin.kind === "unknown" && dashboardReadCreators.has(scope)
@@ -498,7 +501,8 @@ export async function withCronManagementGrant<T>(
     {
       identity,
       assertActive,
-      ...(dashboardReadCreators.has(entry.scope) || entry.scope.callerOrigin.kind !== "unknown"
+      ...(dashboardReadCreators.get(entry.scope) === "control-ui" ||
+      entry.scope.callerOrigin.kind !== "unknown"
         ? { callerOrigin: { ...storedCallerOrigin(entry.scope) } }
         : {}),
       channelRequester: channelRequestersByScope.get(entry.scope),

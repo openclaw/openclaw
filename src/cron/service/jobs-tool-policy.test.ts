@@ -7,10 +7,12 @@ import { resolveCronRunToolsAllow } from "../tools-allow.js";
 import type { CronStoredJob, CronToolsAllowExecTarget } from "../types.js";
 import {
   cronJobMessageActionAuthorityInputsEqual,
+  cronOwnerDeviceSource,
   reconcileCronChannelRequesterAuthority,
   reconcileCronOperatorSource,
   reconcileToolsAllowAuthority,
 } from "./jobs-tool-policy.js";
+import { matchesOpenClawIdJob } from "./openclaw-id-impact.js";
 
 function toolJob(toolsAllow: readonly string[] | undefined): CronStoredJob {
   return {
@@ -161,3 +163,26 @@ it.each([false, true])(
     expect(previousJob.operatorSource).toEqual(originalSource);
   },
 );
+
+it("does not treat a channel source as an OpenClaw ID device", () => {
+  const job: CronStoredJob = {
+    ...toolJob(["read"]),
+    operatorSource: {
+      executionRevision: "channel-revision",
+      source: {
+        version: 1,
+        kind: "channel",
+        agentId: "main",
+        sessionKey: "agent:main:telegram:group:proof",
+        sourceRunId: "channel-turn",
+        snapshot: {
+          reference: { version: 1, id: "c083c5f9-1134-4412-bdd1-ea7f2c12c167" },
+          profileId: "profile-1",
+          scopes: ["operator.write"],
+        },
+      },
+    },
+  };
+  expect(cronOwnerDeviceSource(job)).toBeUndefined();
+  expect(matchesOpenClawIdJob(job, { clawId: "claw", rootPub: "root" })).toBe(false);
+});

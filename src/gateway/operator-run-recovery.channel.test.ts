@@ -5,13 +5,23 @@ import { expect, it } from "vitest";
 import { captureScheduledOperatorSource } from "../agents/operator-run-recovery-source.js";
 import { getCommandOwnerAuthority } from "../auto-reply/command-owner-authority.js";
 import { prepareInternalGetReplyOptions } from "../auto-reply/reply/get-reply.types.js";
+import {
+  captureSessionEventTargetForHost,
+  prepareSessionEventTargetForHost,
+  readSessionEventTargetScheduledRequester,
+} from "../auto-reply/reply/session-event-target.js";
 import { withAdminIngress } from "../channels/message-access/operator-authority.test-support.js";
+import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { readCronOperatorSnapshot } from "../cron/operator-source-snapshot.js";
+import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { changeCanonicalUserChannelIdentity } from "../state/user-channel-identity-operations.js";
+import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
+import { admitScheduledRequesterGrant } from "./operator-admission.js";
 import {
   decodeQueuedOperatorRecoverySource,
   decodeGatewayOperatorRecoverySource,
@@ -21,6 +31,66 @@ import {
   restoreGatewayQueuedOperatorRecovery,
   restoreScheduledAutomationOperator,
 } from "./operator-run-recovery.js";
+
+it("preserves temporary linked requester unavailability only when recovering a script wake", () =>
+  withAdminIngress(async ({ admins, activatePolicy, cfg }) => {
+    using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+    const { profile, identity } = expectDefined(admins[0], "linked requester");
+    const roles = expectDefined(cfg.gateway?.roles, "linked requester roles");
+    const admin = expectDefined(roles.definitions?.admin, "linked requester role");
+    await activatePolicy({
+      roles: {
+        ...roles,
+        definitions: {
+          ...roles.definitions,
+          admin: { ...admin, accessPolicyPlugin: "unavailable-test-policy" },
+        },
+      },
+    });
+    setRuntimeConfigSnapshot(cfg);
+    const sessionKey = "agent:main:discord:channel:script-wake";
+    await replaceSessionEntry({ sessionKey }, { sessionId: "script-wake", updatedAt: 1 });
+    const requester = {
+      kind: "channel",
+      profileId: profile.id,
+      requester: {
+        version: 1,
+        channel: identity.channelId,
+        accountId: identity.accountId,
+        senderId: identity.senderId,
+      },
+    } as const;
+    await expect(admitScheduledRequesterGrant(cfg, "main", requester)).rejects.toMatchObject({
+      refusal: "access-check-unavailable",
+    });
+    const capture = () =>
+      captureSessionEventTargetForHost("main", sessionKey, { scheduledRequester: requester });
+    const live = await capture();
+    const lease = await prepareSessionEventTargetForHost(live);
+    try {
+      expect(readSessionEventTargetScheduledRequester(live)?.grant).toBeUndefined();
+    } finally {
+      lease.release();
+    }
+    const recovered = await capture();
+    await expect(
+      prepareSessionEventTargetForHost(recovered, { recoveringScriptWake: true }),
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        error instanceof GatewayOperatorAccessUnavailableError &&
+        resolvePendingInputEndCause(undefined, error) === undefined,
+    );
+    await activatePolicy({ roles });
+    setRuntimeConfigSnapshot(cfg);
+    const retried = await prepareSessionEventTargetForHost(recovered, {
+      recoveringScriptWake: true,
+    });
+    try {
+      expect(readSessionEventTargetScheduledRequester(recovered)?.gatewayAccessGrant).toBeNull();
+    } finally {
+      retried.release();
+    }
+  }));
 
 it.each([
   ["queued", "unlink"],

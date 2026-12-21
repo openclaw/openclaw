@@ -3,11 +3,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { normalizeArrayBackedTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { decideSessionExecutionGrant } from "../../agents/admitted-run-context.js";
 import { resolveAgentConfig, resolveAgentRunCwd } from "../../agents/agent-scope-config.js";
-import {
-  hasLegacyAutoFallbackWithoutOrigin,
-  hasSessionAutoModelFallbackProvenance,
-  resolveAgentModelFallbacksOverride,
-} from "../../agents/agent-scope.js";
+import { resolveAgentModelFallbacksOverride } from "../../agents/agent-scope.js";
 import {
   runWithCronCreatorAuthorityCapability,
   isFreshChannelCronAuthorityTurn,
@@ -15,6 +11,7 @@ import {
 import { resolveFastModeState } from "../../agents/fast-mode.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
 import { bindReplyInputChannel } from "../../agents/harness/host-private-capabilities.js";
+import { sessionModelFallbackSelection } from "../../agents/model-selection-config.js";
 import { resolveOwnerPromptNumbers } from "../../agents/owner-display.js";
 import { captureRequesterOrigin } from "../../agents/requester-origin.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
@@ -184,17 +181,11 @@ export async function executePreparedReplyRun(
     elevatedAllowed,
   } = params;
 
-  const runModelOverrideSource = preparedSessionState.sessionEntry?.modelOverrideSource;
-  const runHasSessionModelOverride =
-    runModelOverrideSource !== "default" &&
-    Boolean(
-      normalizeOptionalString(preparedSessionState.sessionEntry?.modelOverride) ||
-      normalizeOptionalString(preparedSessionState.sessionEntry?.providerOverride),
-    ) &&
-    !hasLegacyAutoFallbackWithoutOrigin(preparedSessionState.sessionEntry);
-  const runHasAutoFallbackProvenance =
-    runHasSessionModelOverride &&
-    hasSessionAutoModelFallbackProvenance(preparedSessionState.sessionEntry);
+  const fallbackSelection = sessionModelFallbackSelection(
+    preparedSessionState.sessionEntry,
+    { provider, model },
+    opts?.modelOverride,
+  );
   const originatingThreadId = resolveRoutedDeliveryThreadId({ ctx, sessionKey });
   const queuedFollowupAbortSignal =
     opts?.turnAdoptionLifecycle || inboundEventKind === "room_event"
@@ -247,7 +238,7 @@ export async function executePreparedReplyRun(
     authority.canonicalIdentity !== null &&
     authority.channelRecoverySource !== undefined &&
     !authority.participationCeiling &&
-    !runHasSessionModelOverride &&
+    !fallbackSelection.hasSessionModelOverride &&
     !opts?.modelOverride &&
     !isSubagentSessionKey(sessionKey) &&
     !preparedSessionState.sessionEntry?.spawnDepth;
@@ -678,10 +669,7 @@ export async function executePreparedReplyRun(
       model,
       requestedRouteResolution,
       modelSelectionLocked: preparedSessionState.sessionEntry?.modelSelectionLocked === true,
-      hasSessionModelOverride: runHasSessionModelOverride,
-      modelOverrideSource: runHasSessionModelOverride ? runModelOverrideSource : undefined,
-      hasAutoFallbackProvenance: runHasAutoFallbackProvenance || undefined,
-      subagentSpawnLineage: (preparedSessionState.sessionEntry?.spawnDepth ?? 0) > 0,
+      ...fallbackSelection,
       autoFallbackPrimaryProbe: params.autoFallbackPrimaryProbe,
       authProfileId,
       authProfileIdSource,
