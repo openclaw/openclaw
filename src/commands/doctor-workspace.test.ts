@@ -417,4 +417,26 @@ describe("root memory repair", () => {
     }
     expect(notes.includes(MEMORY_SYSTEM_PROMPT)).toBe(expected);
   });
+
+  it("suggests the memory system only to the agent that turns memory search on when it is off by default", async () => {
+    const { collectWorkspaceSuggestionNotes } = await import("./doctor-workspace-suggestions.js");
+    const cfg = {
+      memory: { search: { enabled: false } },
+      agents: { entries: { reader: { memory: { search: { enabled: true } } } } },
+    } as OpenClawConfig;
+    const notesFor = async (agentId: string) => {
+      const workspaceDir = path.join(tmpDir, agentId);
+      await fs.mkdir(workspaceDir);
+      const notes: string[] = [];
+      for await (const suggestion of collectWorkspaceSuggestionNotes(workspaceDir, {
+        cfg,
+        agentId,
+      })) {
+        notes.push(suggestion);
+      }
+      return notes;
+    };
+    expect(await notesFor("main")).toEqual([WORKSPACE_BACKUP_TIP]);
+    expect(await notesFor("reader")).toEqual([WORKSPACE_BACKUP_TIP, MEMORY_SYSTEM_PROMPT]);
+  });
 });
