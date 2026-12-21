@@ -330,6 +330,22 @@ describe("resolveClaudeCliExecutionArgs", () => {
     );
   });
 
+  it.each(["claude-opus-5-6", "claude-sonnet-5-6"])(
+    "passes %s effort without disabling adaptive thinking",
+    async (modelId) => {
+      const thinkingLevel = "medium";
+      const prepared = await prepare(backend, { modelId, thinkingLevel });
+      expect(prepared?.env).not.toHaveProperty("MAX_THINKING_TOKENS");
+      expect(prepared?.env).not.toHaveProperty("CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING");
+      const baseArgs = argv("-p --setting-sources user");
+      expect(executionArgs({ modelId, thinkingLevel, baseArgs })).toEqual([
+        ...baseArgs,
+        "--effort",
+        "medium",
+      ]);
+    },
+  );
+
   it.each([
     [true, ["--fast-mode", "on"]],
     [false, []],

@@ -1,4 +1,5 @@
 import { createHmac, randomBytes } from "node:crypto";
+import { resolveClaudeModelIdentity } from "openclaw/plugin-sdk/claude-model-runtime";
 import type {
   CliBackendExecuteContext,
   CliBackendPlugin,
@@ -332,7 +333,12 @@ export function buildAnthropicCliBackend(
             : {}),
           ...resolveClaudeCliAutoCompactEnv(context.contextTokenBudget),
           ...(context.contextWindow === "200k" ? { CLAUDE_CODE_DISABLE_1M_CONTEXT: "1" } : {}),
-          ...resolveClaudeCliThinkingEnv(context.thinkingLevel),
+          // Opus and Sonnet 5.6 take --effort without a fixed thinking budget.
+          ...(/^claude-(?:opus|sonnet)-5-6(?=$|[^a-z0-9])/.test(
+            resolveClaudeModelIdentity({ id: context.modelId }),
+          )
+            ? undefined
+            : resolveClaudeCliThinkingEnv(context.thinkingLevel)),
           ...authInput?.env,
         };
         return {

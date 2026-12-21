@@ -7,6 +7,7 @@ import {
   type ProviderStreamOptions,
 } from "openclaw/plugin-sdk/llm";
 import {
+  resolveClaudeModelIdentity,
   resolveClaudeOpus5ModelIdentity,
   resolveClaudeSonnet5ModelIdentity,
   requiresClaudeMandatoryAdaptiveThinking,
@@ -96,14 +97,17 @@ export function createAnthropicVertexStreamFn(
     const transportModel = (
       model.api === "anthropic-messages" ? model : { ...model, api: "anthropic-messages" as const }
     ) as Model<"anthropic-messages">;
-    // Sonnet 5 and Opus 5 default thinking on when the caller omits reasoning.
+    // Leave 5.6 defaults to the shared mandatory adaptive thinking contract.
+    const claude56 = /^claude-(?:opus|sonnet)-5-6(?=$|[^a-z0-9])/.test(
+      resolveClaudeModelIdentity(transportModel),
+    );
     const adaptiveDefaultClaude5 =
       resolveClaudeSonnet5ModelIdentity(transportModel) !== undefined ||
       resolveClaudeOpus5ModelIdentity(transportModel) !== undefined;
     // Vertex does not inherit the direct API's optional defaults for other models.
     const reasoning =
       options?.reasoning ??
-      (adaptiveDefaultClaude5
+      (adaptiveDefaultClaude5 && !claude56
         ? "high"
         : requiresClaudeMandatoryAdaptiveThinking(transportModel)
           ? undefined

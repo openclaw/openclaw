@@ -13,6 +13,7 @@ import { isAnthropicOAuthApiKey } from "../providers/anthropic-auth-headers.js";
 import {
   ANTHROPIC_CLAUDE_CODE_VERSION,
   resolveClaudeOpus5ModelIdentity,
+  resolveClaudeOpusSonnet56ModelIdentity,
   resolveClaudeSonnet55ModelIdentity,
   usesClaudeFable5MessagesContract,
 } from "../providers/anthropic-model-contract.js";
@@ -140,7 +141,8 @@ export function supportsAnthropicServerSideFallback(model: Model<"anthropic-mess
   return (
     (usesClaudeFable5MessagesContract(model) ||
       resolveClaudeOpus5ModelIdentity(model) !== undefined ||
-      resolveClaudeSonnet55ModelIdentity(model) !== undefined) &&
+      resolveClaudeSonnet55ModelIdentity(model) !== undefined ||
+      resolveClaudeOpusSonnet56ModelIdentity(model) !== undefined) &&
     isDirectAnthropicModel(model)
   );
 }

@@ -14,6 +14,7 @@ import {
   resolveClaudeNativeThinkingLevelMap,
   resolveClaudeOpus55ModelIdentity,
   resolveClaudeOpus5ModelIdentity,
+  resolveClaudeOpusSonnet56ModelIdentity,
   resolveClaudeSonnet55ModelIdentity,
   resolveClaudeSonnet5ModelIdentity,
   supportsClaudeNativeMaxEffort,
@@ -44,6 +45,7 @@ export {
   resolveClaudeMythos5ModelIdentity,
   resolveClaudeNativeThinkingLevelMap,
   resolveClaudeOpus55ModelIdentity,
+  resolveClaudeOpusSonnet56ModelIdentity,
   resolveClaudeOpus5ModelIdentity,
   resolveClaudeSonnet5ModelIdentity,
   resolveClaudeSonnet55ModelIdentity,
@@ -243,7 +245,7 @@ export function resolveAnthropicThinkingEffort(
     level ??
     (resolveClaudeHaiku55ModelIdentity(model)
       ? CLAUDE_HAIKU_55_THINKING_PROFILE.defaultLevel
-      : resolveClaudeOpus55ModelIdentity(model)
+      : resolveClaudeOpusSonnet56ModelIdentity(model) || resolveClaudeOpus55ModelIdentity(model)
         ? CLAUDE_OPUS_55_THINKING_PROFILE.defaultLevel
         : resolveClaudeSonnet55ModelIdentity(model)
           ? CLAUDE_SONNET_55_THINKING_PROFILE.defaultLevel

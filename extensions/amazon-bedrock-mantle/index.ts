@@ -8,6 +8,7 @@ import type { OpenClawPluginApi, ProviderRuntimeModel } from "openclaw/plugin-sd
 import { runLiveProviderCatalog } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import {
   modelCostsEqual,
+  resolveClaudeModelIdentity,
   resolveClaudeOpus5ModelIdentity,
   resolveClaudeSonnet5ModelIdentity,
   resolveClaudeSonnet55ModelIdentity,
@@ -27,6 +28,9 @@ function normalizeMantleResolvedModel(params: {
   model: ProviderRuntimeModel;
 }): ProviderRuntimeModel | undefined {
   const ref = { id: params.modelId, params: params.model.params };
+  if (/^claude-(?:opus|sonnet)-5-6(?=$|[^a-z0-9])/.test(resolveClaudeModelIdentity(ref))) {
+    return undefined;
+  }
   const opus = resolveClaudeOpus5ModelIdentity(ref);
   // The family resolver also returns canonical 5.5 IDs for aliases and deployments.
   const cost =

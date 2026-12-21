@@ -290,6 +290,8 @@ describe("createAnthropicVertexStreamFn", () => {
       effort: "medium",
     },
     { id: "claude-mythos-5", effort: "high" },
+    { id: "claude-opus-5-6", effort: "medium" },
+    { id: "claude-sonnet-5-6", effort: "medium" },
   ])("sends the shared Vertex default for $id", async ({ effort, ...modelOptions }) => {
     const payload = await capturePayload(
       { ...modelOptions, maxTokens: 128000 },

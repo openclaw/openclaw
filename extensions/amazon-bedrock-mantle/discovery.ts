@@ -347,8 +347,30 @@ export async function resolveImplicitMantleProvider(params: {
   log.debug?.("Mantle provider resolved", { region, modelCount: models.length });
 
   // Append Claude models available on Mantle's Anthropic Messages endpoint.
+  const listedClaude56 = models.flatMap(({ id }) => {
+    if (id !== "anthropic.claude-opus-5-6" && id !== "anthropic.claude-sonnet-5-6") {
+      return [];
+    }
+    const opus = id === "anthropic.claude-opus-5-6";
+    return [
+      {
+        id,
+        name: opus ? "Claude Opus 5.6" : "Claude Sonnet 5.6",
+        params: { canonicalModelId: id.slice("anthropic.".length) },
+        reasoning: true,
+        mediaInput: {
+          image: { maxSidePx: 2576, preferredSidePx: 2576, tokenMode: "provider" as const },
+        },
+        cost: opus
+          ? { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 }
+          : { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+        thinkingLevelMap: { minimal: "low", xhigh: "xhigh", max: "max" },
+      },
+    ];
+  });
   const claudeModels = (
     [
+      ...listedClaude56,
       {
         id: "anthropic.claude-opus-5",
         name: "Claude Opus 5",

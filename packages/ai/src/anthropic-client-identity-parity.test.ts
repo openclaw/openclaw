@@ -118,19 +118,47 @@ describe("Anthropic OAuth client identity", () => {
   });
 
   // Body shape captured from api.anthropic.com for claude-sonnet-5-5 on 2026-11-10.
-  it("resends at standard speed when the model has no fast mode and tells the owner", async () => {
-    const speedUnsupported = () =>
-      new Response(
-        JSON.stringify({
-          type: "error",
-          error: {
-            type: "invalid_request_error",
-            message:
-              "'claude-zzz-9-9' does not support the `speed` parameter. This feature is only available on supported models.",
-          },
-        }),
-        { status: 400, headers: { "content-type": "application/json" } },
+  it.each([false, true])("prices Vertex at the accepted speed after retry=%s", async (retry) => {
+    for (const implementation of ["provider", "transport"] as const) {
+      const model = {
+        provider: "anthropic-vertex",
+        id: "claude-opus-5-6",
+        cost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
+      };
+      const exchange = await captureAnthropicExchange(implementation, {
+        model,
+        leadingResponses: retry ? [speedUnsupported] : [],
+        onPayloadPatch: (payload) => {
+          payload.speed = "fast";
+        },
+      });
+      expect(exchange.terminal.stopReason).toBe("stop");
+      expect(exchange.requests.map((request) => request.payload.speed)).toEqual(
+        retry ? ["fast", undefined] : ["fast"],
       );
+      expect(exchange.terminal.usage.cost.total).toBeCloseTo(
+        ((7 * 4 + 5 * 20) * (retry ? 1 : 2)) / 1_000_000,
+        10,
+      );
+      expect(model.cost.input).toBe(4);
+    }
+  });
+
+  function speedUnsupported() {
+    return new Response(
+      JSON.stringify({
+        type: "error",
+        error: {
+          type: "invalid_request_error",
+          message:
+            "'claude-zzz-9-9' does not support the `speed` parameter. This feature is only available on supported models.",
+        },
+      }),
+      { status: 400, headers: { "content-type": "application/json" } },
+    );
+  }
+
+  it("resends at standard speed when the model has no fast mode and tells the owner", async () => {
     for (const implementation of ["provider", "transport"] as const) {
       const unsupported: string[] = [];
       const exchange = await captureAnthropicExchange(implementation, {

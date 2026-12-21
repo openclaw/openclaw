@@ -32,6 +32,17 @@ function readLevelIds(profile: unknown): string[] {
 }
 
 describe("Claude model contracts", () => {
+  it.each(["claude-opus-5-6", "claude-sonnet-5-6"])("keeps thinking on for %s", (id) => {
+    for (const profile of [
+      resolveClaudeThinkingProfile(id),
+      resolveClaudeThinkingProfile("deployment", { canonicalModelId: id }),
+    ]) {
+      expect(readLevelIds(profile)).toEqual(["low", "medium", "high", "xhigh", "max"]);
+      expect(profile.defaultLevel).toBe("medium");
+    }
+    expect(supportsClaudeFastMode({ id })).toBe(false);
+  });
+
   it("recognizes Vertex date suffixes", () => {
     expect(resolveClaudeFable5ModelIdentity({ id: "claude-fable-5@20260601" })).toBe(
       "claude-fable-5@20260601",

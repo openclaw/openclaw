@@ -267,6 +267,8 @@ describe("Bedrock thinking request composition", () => {
   it.each([
     ["profile default", profile, {}, 128_000, "medium"],
     ["Opus 5 default", opus, {}, 128_000, "high"],
+    ["Opus 5.6", claudeModel("global.anthropic.claude-opus-5-6"), {}, 128_000, "medium"],
+    ["Sonnet 5.6", claudeModel("global.anthropic.claude-sonnet-5-6"), {}, 128_000, "medium"],
     ["Sonnet 5 explicit off", sonnet, { reasoning: "off" }, 128_000, "low"],
     ["legacy budget exhausted", legacy, { reasoning: "minimal" }, 1024, undefined],
     ["explicit request cap", adaptive, { reasoning: "high", maxTokens: 32_000 }, 32_000, "high"],
@@ -497,6 +499,8 @@ describe("Bedrock prompt cache ownership", () => {
     [sonic, undefined, "split", false],
     [sonic, "none", "none", false],
     ["global.anthropic.claude-opus-5", "long", "long", false],
+    ["global.anthropic.claude-opus-5-6", "long", "long", false],
+    ["global.anthropic.claude-sonnet-5-6", "long", "long", false],
     ["global.anthropic.claude-sonnet-5", "long", "long", false],
     ["opaque-deployment", "long", "short", true],
   ] as const)("applies %s retention=%s checkpoints", async (id, retention, mode, force) => {

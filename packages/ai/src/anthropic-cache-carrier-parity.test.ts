@@ -287,6 +287,8 @@ describe("Anthropic runtime-context cache lifecycle", () => {
   it.each([
     ["claude-fable-5-1", false, false],
     ["claude-opus-5-5", true, undefined],
+    ["claude-opus-5-6", true, undefined],
+    ["claude-sonnet-5-6", false, false],
   ] as const)(
     "preserves reusable prefixes through tool loops and a new turn: %s",
     async (id, retained, carrierRetained) => {

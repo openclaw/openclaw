@@ -339,6 +339,34 @@ OpenClaw release:
   </Tab>
 </Tabs>
 
+## Use Claude Opus 5.6 or Sonnet 5.6
+
+Select `openclaw models set anthropic/claude-opus-5-6` or
+`openclaw models set anthropic/claude-sonnet-5-6`. New setups still default to
+Opus 5.5. The bare `opus` and `sonnet` aliases still select 5.5.
+
+<Warning>
+  [Opus 5.6 requires 30-day data retention unless you qualify for zero retention](https://platform.claude.com/docs/en/models/opus-5-6/migration-guide#data-retention).
+</Warning>
+
+| Model      | Aliases                    | Input / output per 1M tokens | Cache read / 5-min write |
+| ---------- | -------------------------- | ---------------------------- | ------------------------ |
+| Opus 5.6   | `opus-5.6`, `opus-5-6`     | $4 / $20                     | $0.20 / $5               |
+| Sonnet 5.6 | `sonnet-5.6`, `sonnet-5-6` | $2 / $10                     | $0.10 / $2.50            |
+
+Both models default to a 1M-token context window, offer a 200K option, and
+support up to 128K output tokens. Adaptive thinking is always on. The default
+is `medium`; choose `low`, `medium`, `high`, `xhigh`, or `max`. Stored `off`
+and `minimal` map to `low`, and stored `adaptive` maps to `medium`.
+
+OpenClaw omits manual thinking budgets, custom sampling parameters, and assistant
+prefills. It sends `auto` instead of forced tool choices. If a particular tool
+must run, say so in the prompt. Both models can send progress updates between
+tool calls. Changing models or effort drops retained thinking even if you switch
+back. See the [Opus 5.6](https://platform.claude.com/docs/en/models/opus-5-6/migration-guide)
+and [Sonnet 5.6](https://platform.claude.com/docs/en/models/sonnet-5-6/migration-guide)
+migration guides.
+
 ## Use Claude Opus 5.5
 
 After setting up either auth route above, select the standard model ref:
@@ -418,8 +446,8 @@ For Claude CLI authentication, keep the standard ref and select the CLI runtime:
 
 The API and Claude CLI catalogs expose a 1,000,000-token context window and
 128,000-token output limit. Sonnet 5.5 supports image and PDF input. API pricing
-is `$2/$10` per million input/output tokens, with `$0.20` cache reads and `$2.50`
-five-minute cache writes, the same rates as Sonnet 5. See Anthropic's
+is `$2/$10` per million input/output tokens, with `$0.10` cache reads and `$2.50`
+five-minute cache writes. See Anthropic's
 [Sonnet 5.5 specifications](https://platform.claude.com/docs/en/models/sonnet-5-5/overview).
 
 Sonnet 5.5 uses adaptive thinking at `high` effort by default. OpenClaw offers
@@ -715,7 +743,9 @@ the shipped catalog is used unchanged.
 <a id="thinking-defaults-(claude-opus-5%2C-sonnet-5%2C-mythos-5%2C-fable-5%2C-4.8%2C-and-4.6)" />
 <a id="thinking-defaults-claude-opus-5-sonnet-5-mythos-5-fable-5-4-8-and-4-6" />
 
-## Thinking defaults (Claude 5.5, 5, 4.8, and 4.6)
+<a id="thinking-defaults-claude-5-5-5-4-8-and-4-6" />
+
+## Thinking defaults
 
 Bare family aliases are rolling: `opus` currently resolves to
 `anthropic/claude-opus-5-5`, and `sonnet` resolves to
@@ -756,7 +786,7 @@ stored `off` and `minimal` settings to `low`, and omits caller-selected sampling
 The catalog publishes its 1,000,000-token context window, 128,000-token output
 limit, image input, and `$10/$50` input/output pricing.
 
-For Opus 5.5, Sonnet 5.5, Fable, and Mythos, new `/think minimal` and
+For Opus and Sonnet 5.5/5.6, Fable, and Mythos, new `/think minimal` and
 `/think adaptive` directives are rejected with the supported choices. Use
 `/think low` in place of `minimal`,
 and `/think default` to use the model's default effort. The remapping above
@@ -794,10 +824,12 @@ Related Anthropic docs:
 <a id="safety-refusal-fallback-(claude-opus-5-and-fable-5)" />
 <a id="safety-refusal-fallback-claude-opus-5-and-fable-5" />
 
-## Safety refusal fallback (Claude Opus, Sonnet 5.5, and Fable)
+<a id="safety-refusal-fallback-claude-opus-sonnet-5-5-and-fable" />
+
+## Safety refusal fallback
 
 <Warning>
-Claude Opus 5.5, Opus 5, Sonnet 5.5, Fable 5.1, and Fable 5 can route a
+Claude Opus 5.x, Sonnet 5.5/5.6, Fable 5.1, and Fable 5 can route a
 safety-classifier refusal to another Claude model. OpenClaw opts into Anthropic's recommended per-category
 routing for direct API-key requests. A fallback-served turn is billed at the model
 that answered. If your policy requires every turn to stay on the requested
@@ -806,18 +838,20 @@ model, do not use these models through the automatic fallback path.
 
 ### Why this exists
 
-Opus 5.5, Opus 5, Sonnet 5.5, and Fable classifiers return `stop_reason: "refusal"`
+Opus 5.x, Sonnet 5.5/5.6, and Fable classifiers return `stop_reason: "refusal"`
 on requests in restricted domains. Without a fallback, the turn ends with an error even when
 Anthropic has a recommended model for that refusal category.
 
 ### How it works
 
-1. For every direct API-key request to `anthropic/claude-opus-5-5`,
+1. For every direct API-key request to `anthropic/claude-opus-5-6`,
+   `anthropic/claude-sonnet-5-6`, `anthropic/claude-opus-5-5`,
    `anthropic/claude-opus-5`, `anthropic/claude-sonnet-5-5`,
    `anthropic/claude-fable-5-1`, or `anthropic/claude-fable-5`, OpenClaw sends the
    `server-side-fallback-2026-07-01` beta header plus
    `fallbacks: "default"`. Anthropic selects the recommended model for the
-   reported refusal category. Sonnet 5.5 falls back to Sonnet 5 for `cyber` and
+   reported refusal category. Sonnet 5.6 can fall back to Sonnet 5.5 or 5.
+   Sonnet 5.5 falls back to Sonnet 5 for `cyber` and
    `frontier_llm` declines.
 2. Only a safety-classifier decline triggers the fallback. Rate limits,
    overloads, and server errors behave exactly as before and go through
@@ -842,16 +876,16 @@ need to be in your configured OpenClaw fallback chain.
   assistant message naming `fromModel` and `toModel`, and the message's
   `responseModel` reports the model that answered.
 - Anthropic bills the fallback attempt at the serving model's rates. OpenClaw
-  prices known Opus 4.8 fallback-served turns at Opus 4.8 rates. Sonnet 5.5
-  fallback-served turns on Sonnet 5 keep the requested cost because their rates
-  are identical.
+  prices known Opus 4.8 fallback-served turns at Opus 4.8 rates. Sonnet 5 cache
+  reads cost twice as much as Sonnet 5.5 or 5.6 cache reads.
 - A mid-stream decline additionally bills the already-streamed primary-model partial
   on Anthropic's side; that portion is reported in the API's per-attempt
   usage but not folded into OpenClaw's per-turn estimate.
 
 ### Scope
 
-Applies to `anthropic/claude-opus-5-5`, `anthropic/claude-opus-5`,
+Applies to `anthropic/claude-opus-5-6`, `anthropic/claude-sonnet-5-6`,
+`anthropic/claude-opus-5-5`, `anthropic/claude-opus-5`,
 `anthropic/claude-sonnet-5-5`, `anthropic/claude-fable-5-1`, and
 `anthropic/claude-fable-5` with API-key auth against `api.anthropic.com`.
 OAuth (including Claude CLI subscription reuse), proxy base URLs, Bedrock,
@@ -933,9 +967,9 @@ OpenClaw supports Anthropic's prompt caching feature for API-key auth.
 
 <AccordionGroup>
   <Accordion title="Fast mode">
-    For Claude Fable 5.2, Opus 5.5, Opus 5, Opus 4.8, and Claude models released after
-    this OpenClaw version, OpenClaw's shared `/fast` toggle uses Anthropic's native fast
-    mode for direct API-key traffic to `api.anthropic.com`. If Anthropic answers that a
+    For Claude Fable 5.2, Opus 5.5, Opus 5, and Opus 4.8, OpenClaw's shared
+    `/fast` toggle uses native fast mode for direct API-key traffic to
+    `api.anthropic.com`. If Anthropic answers that a
     model does not support the `speed` parameter, OpenClaw resends that request at
     standard speed and stops offering native fast mode for the model, including after a
     restart. That one resent request is estimated at fast-mode prices.
@@ -961,13 +995,13 @@ OpenClaw supports Anthropic's prompt caching feature for API-key auth.
 
     <Note>
     - Native fast mode is a research preview with up to 2.5x higher output-token throughput. It is billed at twice the standard rates, for example `$16/$80` per million input/output tokens for Fable 5.2, `$8/$40` for Opus 5.5, and `$10/$50` for Opus 5 and Opus 4.8. OpenClaw applies the same 2x multiplier to cache pricing in its cost estimate.
-    - Native fast mode only applies to direct `api.anthropic.com` requests made with an API key, and to the Claude CLI runtime. OAuth/subscription-token API requests, proxies, Bedrock, Vertex, and Foundry never receive the beta or `speed` field.
+    - Direct `api.anthropic.com` fast mode requires an API key. OAuth/subscription-token API requests, proxies, Bedrock, and Foundry skip native fast mode. Vertex supports Opus 5.6 Fast at double rates on global, US, and EU endpoints.
     - On the Claude CLI runtime, `/fast on` launches Claude Code with `--fast-mode on` for models whose Claude Code menu reports fast mode. Claude Code sends the fast request; when Anthropic refuses it (for example, without usage credits), Claude Code resends the turn at standard speed.
     - Accounts need fast-mode access and a non-zero fast-mode rate limit. Anthropic returns a fast-specific `429` when the separate fast quota is exhausted or zero.
     - For other direct Anthropic models, `/fast` retains the existing Priority Tier mapping: on uses `service_tier: "auto"` and off uses `service_tier: "standard_only"`.
     - Explicit `serviceTier` or `service_tier` params override `/fast` when both are set.
-    - Claude Sonnet 5.5 and Sonnet 5 support neither native fast mode nor Priority Tier, so OpenClaw omits both fields.
-    - The Control UI disables confirmed no-op Fast choices, including Claude CLI models whose menu does not report fast mode, Sonnet 5.5, Sonnet 5, and requests governed by an explicit service tier. Saved Fast preferences remain clearable; unknown route or auth facts preserve existing controls.
+    - On the direct API, Opus 5.6 and Sonnet 5.x support neither native fast mode nor Priority Tier, so OpenClaw omits both fields.
+    - The Control UI disables confirmed no-op Fast choices, including Claude CLI models whose menu does not report fast mode, direct Opus 5.6 and Sonnet 5.x, and requests governed by an explicit service tier. Saved Fast preferences remain clearable; unknown route or auth facts preserve existing controls.
 
     </Note>
 
@@ -977,8 +1011,8 @@ OpenClaw supports Anthropic's prompt caching feature for API-key auth.
     OpenClaw enables Anthropic server-side compaction by default for direct
     `api.anthropic.com` requests authenticated with an API key on the models
     Anthropic documents for threshold compaction: Claude Fable 5.1, Mythos 5.1,
-    Fable 5, Mythos 5, Mythos Preview, Opus 5.5, Opus 5, Opus 4.8, Opus 4.7,
-    Opus 4.6, Sonnet 5.5, Sonnet 5, Sonnet 4.6, and Haiku 5.5. To turn it off
+    Fable 5, Mythos 5, Mythos Preview, Opus 5.6, Opus 5.5, Opus 5, Opus 4.8, Opus 4.7,
+    Opus 4.6, Sonnet 5.6, Sonnet 5.5, Sonnet 5, Sonnet 4.6, and Haiku 5.5. To turn it off
     for one model:
 
     ```json5

@@ -127,6 +127,13 @@ function isKnownClaudeMythosPreviewModelId(modelId: string): boolean {
   );
 }
 
+const BEDROCK_COSTS = new Map<string, ModelDefinitionConfig["cost"]>([
+  ["anthropic.claude-opus-5-6", { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 }],
+  ["us.anthropic.claude-opus-5-6", { input: 4.4, output: 22, cacheRead: 0.22, cacheWrite: 5.5 }],
+  ["anthropic.claude-sonnet-5-6", { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 }],
+  ["us.anthropic.claude-sonnet-5-6", { input: 2.2, output: 11, cacheRead: 0.11, cacheWrite: 2.75 }],
+]);
+
 const DEFAULT_COST = {
   input: 0,
   output: 0,
@@ -277,7 +284,7 @@ export async function discoverBedrockModels(params: {
             reasoningHint.includes("reasoning") ||
             reasoningHint.includes("thinking"),
           input: input.length > 0 ? [...new Set(input)] : ["text"],
-          cost: DEFAULT_COST,
+          cost: BEDROCK_COSTS.get(id) ?? DEFAULT_COST,
           contextWindow: resolveKnownContextWindow(id) ?? defaultContextWindow,
           maxTokens: isClaude5BedrockModel({ id }) ? 128_000 : defaultMaxTokens,
           ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
@@ -341,7 +348,11 @@ export async function discoverBedrockModels(params: {
             baseModel?.reasoning ??
             supportsClaudeAdaptiveThinking({ id: baseModelId ?? profile.inferenceProfileId }),
           input: baseModel?.input ?? (claude5 ? ["text", "image"] : ["text"]),
-          cost: baseModel?.cost ?? DEFAULT_COST,
+          cost:
+            BEDROCK_COSTS.get(profile.inferenceProfileId) ??
+            baseModel?.cost ??
+            BEDROCK_COSTS.get(contractModelId) ??
+            DEFAULT_COST,
           contextWindow:
             baseModel?.contextWindow ??
             resolveKnownContextWindow(contractModelId) ??

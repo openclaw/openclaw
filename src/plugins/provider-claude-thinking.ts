@@ -13,6 +13,7 @@ import {
   resolveClaudeMythos5ModelIdentity,
   resolveClaudeOpus5ModelIdentity,
   resolveClaudeOpus55ModelIdentity,
+  resolveClaudeOpusSonnet56ModelIdentity,
   resolveClaudeSonnet5ModelIdentity,
   resolveClaudeSonnet55ModelIdentity,
   requiresClaudeMandatoryAdaptiveThinking,
@@ -49,7 +50,7 @@ export function resolveClaudeThinkingProfile(
   if (resolveClaudeHaiku55ModelIdentity(ref)) {
     return CLAUDE_HAIKU_55_THINKING_PROFILE;
   }
-  if (resolveClaudeOpus55ModelIdentity(ref)) {
+  if (resolveClaudeOpusSonnet56ModelIdentity(ref) || resolveClaudeOpus55ModelIdentity(ref)) {
     return CLAUDE_OPUS_55_THINKING_PROFILE;
   }
   if (resolveClaudeFable5ModelIdentity(ref)) {

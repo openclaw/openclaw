@@ -12,6 +12,7 @@ import {
 } from "openclaw/plugin-sdk/llm";
 import {
   requiresClaudeDefaultSampling,
+  resolveClaudeModelIdentity,
   resolveClaudeMythos5ModelIdentity,
   resolveClaudeOpus5ModelIdentity,
   resolveClaudeSonnet5ModelIdentity,
@@ -105,6 +106,14 @@ export function createMantleAnthropicStreamFn(): StreamFn {
       maxRetryDelayMs: options?.maxRetryDelayMs,
       metadata: options?.metadata,
     });
+    if (/^claude-(?:opus|sonnet)-5-6(?=$|[^a-z0-9])/.test(resolveClaudeModelIdentity(model))) {
+      return stream(messagesModel, context, {
+        ...base,
+        client,
+        thinkingEnabled: true,
+        effort: resolveAnthropicThinkingEffort(messagesModel, options?.reasoning),
+      });
+    }
     const reasoning = resolveMantleReasoning(model, options);
     const opus5 = resolveClaudeOpus5ModelIdentity(model) !== undefined;
     const sonnet5 = resolveClaudeSonnet5ModelIdentity(model) !== undefined;

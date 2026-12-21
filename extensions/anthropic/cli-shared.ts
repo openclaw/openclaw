@@ -65,7 +65,7 @@ export function resolveClaudeCliAutoCompactEnv(
  * Claude Code 2.x reads MAX_THINKING_TOKENS for print-mode runs and a positive
  * integer requests that fixed token budget. Claude Code owns the per-model
  * answer: models without budget or disabled thinking keep adaptive thinking
- * and take --effort, so the projection does not depend on the model id.
+ * and take --effort. The backend skips this projection for Opus and Sonnet 5.6.
  * These fixed budgets match OpenClaw's canonical provider defaults in
  * packages/ai/src/providers/simple-options.ts.
  */

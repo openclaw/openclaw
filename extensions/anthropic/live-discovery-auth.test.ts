@@ -91,6 +91,14 @@ it("does not resolve Anthropic credentials for Claude CLI-only catalog scope", a
 it("retains shipped models and their compat while projecting discovered capabilities", async () => {
   discoveryRows.value = [
     discoveryRow("claude-opus-5"),
+    ...["claude-opus-5-6", "claude-sonnet-5-6"].map((id) =>
+      discoveryRow(id, {
+        capabilities: {
+          ...capabilities(),
+          thinking: { types: { adaptive: { supported: true }, disabled: null } },
+        },
+      }),
+    ),
     discoveryRow("claude-brand-new-9", {
       display_name: "Claude Brand New 9",
       capabilities: capabilities(),
@@ -114,6 +122,17 @@ it("retains shipped models and their compat while projecting discovered capabili
   );
 
   expect(models.has("claude-opus-5")).toBe(true);
+  for (const [id, cacheRead] of [
+    ["claude-opus-5-6", 0.2],
+    ["claude-sonnet-5-6", 0.1],
+  ] as const) {
+    expect(models.get(id)).toMatchObject({
+      cost: { cacheRead },
+      input: ["text", "image"],
+      params: { claudeCapabilities: { adaptiveThinking: true, disabledThinking: false } },
+      thinkingLevelMap: { minimal: "low", xhigh: "xhigh", max: "max" },
+    });
+  }
   expect(models.has("claude-mythos-5")).toBe(true);
   expect(models.get("claude-brand-new-9")).toMatchObject({
     name: "Claude Brand New 9",

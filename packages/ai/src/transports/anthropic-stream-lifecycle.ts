@@ -27,6 +27,7 @@ import {
 } from "../providers/anthropic-thinking-replay.js";
 import { resolveOriginalAnthropicToolName } from "../providers/anthropic-tool-projection.js";
 import {
+  applyAnthropicFastModePricing,
   applyAnthropicMessageDeltaUsage,
   applyAnthropicMessageStartUsage,
   type AnthropicPromptUsageSnapshot,
@@ -89,6 +90,7 @@ type PreparedAnthropicRequest = {
 };
 
 type SentAnthropicRequest = {
+  billingModel: Model<"anthropic-messages">;
   prepared: PreparedAnthropicRequest;
   built: Awaited<ReturnType<typeof buildAnthropicRequest>>;
   events: AsyncIterable<object> | Iterable<object>;
@@ -145,7 +147,15 @@ export async function runAnthropicStreamLifecycle(params: {
         );
         await notifyProviderHttpResponse({ options: prepared.options, response, model });
         await prepared.checkResponse?.(response);
-        return { prepared, built, events };
+        return {
+          billingModel:
+            model.provider === "anthropic-vertex" && wireBody.speed === "fast"
+              ? applyAnthropicFastModePricing(model)
+              : model,
+          prepared,
+          built,
+          events,
+        };
       } catch (error) {
         // Anthropic names the Claude Code version a model needs. Adopt it and
         // resend once instead of shipping a release for every new model.
@@ -167,7 +177,10 @@ export async function runAnthropicStreamLifecycle(params: {
         throw error;
       }
     };
-    const { prepared, built, events } = await send({ version: true, speed: true });
+    const { billingModel, prepared, built, events } = await send({
+      version: true,
+      speed: true,
+    });
     await (async () => {
       const reducerOptions = prepared.options ?? {};
       const isOAuthToken = prepared.isOAuthToken;
@@ -175,14 +188,14 @@ export async function runAnthropicStreamLifecycle(params: {
       type AnthropicStreamBlock = (typeof output.content)[number];
       const managed = profile === "transport";
       const eventSink = refusalBuffer ?? stream;
-      let costModel = model;
+      let costModel = billingModel;
       const applyServingModelCost = (servingModelId: string | null) => {
         costModel = {
           ...model,
           cost: resolveAnthropicFallbackServingModelCost({
             requestedModelId: model.id,
             servingModelId,
-            requestedCost: model.cost,
+            requestedCost: billingModel.cost,
           }),
         };
         calculateCost(costModel, output.usage);

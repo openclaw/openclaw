@@ -40,6 +40,8 @@ it("clones released snapshot ids from their dateless manifest template", () => {
 });
 
 it.each([
+  ["claude-opus-5-6", "anthropic", "preferred"],
+  ["claude-sonnet-5-6", "anthropic", "preferred"],
   ["claude-opus-5", "anthropic", "preferred"],
   ["claude-haiku-5-5", "anthropic", "capable"],
   ["claude-opus-5", "claude-cli", undefined],

@@ -74,6 +74,24 @@ it.each([
   expect(claude.requiresClaudeDefaultSampling({ id })).toBe(expected.sampling);
 });
 
+it.each([
+  "opus-5.6",
+  "sonnet-5-6",
+  "global.anthropic.claude-opus-5-6",
+  "anthropic/claude-sonnet-5.6",
+])("uses the five always-on efforts for %s and its deployments", (id) => {
+  for (const ref of [{ id }, { id: "deployment", params: { canonicalModelId: id } }]) {
+    expect(claude.resolveClaudeOpusSonnet56ModelIdentity(ref)).toBe(
+      id.includes("sonnet") ? "claude-sonnet-5-6" : "claude-opus-5-6",
+    );
+    expect(claude.requiresClaudeMandatoryAdaptiveThinking(ref)).toBe(true);
+    expect(claude.requiresClaudeBetweenToolsThinking(ref)).toBe(false);
+    expect(claude.bindsClaudeThinkingPrefix(ref)).toBe(true);
+    expect(claude.rejectsClaudeAssistantPrefill(ref)).toBe(true);
+    expect(claude.requiresClaudeDefaultSampling(ref)).toBe(true);
+  }
+});
+
 it("resolves the Haiku 5.5 alias", () => {
   expect(claude.resolveClaudeHaiku55ModelIdentity({ id: "haiku-5.5" })).toBe("claude-haiku-5-5");
 });

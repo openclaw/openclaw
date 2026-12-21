@@ -740,6 +740,8 @@ describe("Anthropic provider", () => {
 
   it.each([
     { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
+    { id: "claude-sonnet-5-6", name: "Claude Sonnet 5.6" },
+    { id: "claude-opus-5-6", name: "Claude Opus 5.6" },
     {
       id: "claude-opus-5-5",
       name: "Opus 5.5 with model betas",

@@ -216,6 +216,20 @@ describe("createMantleAnthropicStreamFn", () => {
     });
   });
 
+  it.each(["claude-opus-5-6", "claude-sonnet-5-6"])("defaults %s to adaptive medium", (id) => {
+    expect(captureStreamOptions(createReasoningModel(id, id))).toMatchObject({
+      thinkingEnabled: true,
+      effort: "medium",
+    });
+  });
+
+  it.each(["claude-opus-5-6", "claude-sonnet-5-6"])("maps %s off to adaptive low", (id) => {
+    expect(captureStreamOptions(createReasoningModel(id, id), { reasoning: "off" })).toMatchObject({
+      thinkingEnabled: true,
+      effort: "low",
+    });
+  });
+
   it("defaults Mythos 5 to adaptive high reasoning", () => {
     const options = captureStreamOptions(
       createReasoningModel("claude-mythos-5", "Claude Mythos 5", {
