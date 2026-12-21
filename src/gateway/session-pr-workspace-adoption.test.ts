@@ -17,7 +17,7 @@ import {
   runningSession,
 } from "../agents/bash-tools.lifecycle.test-support.js";
 import { createProcessTool } from "../agents/bash-tools.process.js";
-import { truncateOversizedToolResultsInSessionManager } from "../agents/embedded-agent-runner/tool-result-transcript-truncation.js";
+import { rewriteTranscriptEntriesInSessionManager } from "../agents/embedded-agent-runner/transcript-rewrite.js";
 import type { PreparedGitHubPublicationIdentity } from "../agents/github-tool-identity.types.js";
 import * as sandboxContext from "../agents/sandbox/context.js";
 import { createSandboxTestContext } from "../agents/sandbox/test-fixtures.js";
@@ -451,9 +451,10 @@ it("keeps earlier message files original after a maintenance rewrite re-appends 
         ],
       }),
     );
-    await manager.appendMessageAsync(
-      makeTextToolResult("call-notes", "write", "x".repeat(40_000), false, 2),
+    const toolEntryId = await manager.appendMessageAsync(
+      makeTextToolResult("call-notes", "write", "Original tool evidence", false, 2),
     );
+    assert(toolEntryId, "The tool result must be persisted");
     const earlier = await manager.appendMessageAsync(
       makeAssistantMessageFixture({
         stopReason: "stop",
@@ -483,11 +484,16 @@ it("keeps earlier message files original after a maintenance rewrite re-appends 
     try {
       await fs.writeFile(path.join(worktree.path, "notes.md"), "PR notes\n");
       await manager.appendMessageAsync(makeUserMessage("Open the PR notes.md", 3));
-      const truncated = await truncateOversizedToolResultsInSessionManager({
+      const rewritten = await rewriteTranscriptEntriesInSessionManager({
         sessionManager: await SessionManager.openAsync(scope, state.workspaceDir),
-        contextWindowTokens: 1_000,
+        replacements: [
+          {
+            entryId: toolEntryId,
+            message: makeTextToolResult("call-notes", "write", "Updated tool evidence", false, 2),
+          },
+        ],
       });
-      expect(truncated).toMatchObject({ truncated: true, truncatedCount: 1 });
+      expect(rewritten).toMatchObject({ changed: true, rewrittenEntries: 1 });
       await waitForSessionTranscriptProjection(scope);
       const branch = (await SessionManager.openAsync(scope, state.workspaceDir)).getBranch();
       const copyOf = (text: string) => {

@@ -20,9 +20,7 @@ import {
 import { withSessionManagerWrite } from "../sessions/session-manager-write-admission.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { makeAgentAssistantMessage as assistantMessage } from "../test-helpers/agent-message-fixtures.js";
-import { textToolResult } from "../test-helpers/sparse-transcript.test-support.js";
 import { repairRejectedThinkingReplayInSessionManager as repairThinking } from "./thinking-replay-repair.js";
-import { truncateOversizedToolResultsInSessionManager as truncateSession } from "./tool-result-transcript-truncation.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
@@ -59,12 +57,6 @@ function observe(scope?: Parameters<typeof loadTranscriptEventsSync>[0]) {
     },
   };
 }
-function toolResult() {
-  return { ...textToolResult("call", "read", oversizedOutput), isError: false, timestamp: 2 };
-}
-
-const oversizedOutput = "synthetic oversized tool output ".repeat(3_000);
-
 describe("committed transcript rewrite notifications", () => {
   it("publishes the SQLite manager owner exactly once after thinking repair", async () => {
     const scope = {
@@ -122,42 +114,19 @@ describe("committed transcript rewrite notifications", () => {
     expect(external).toHaveLength(1);
   });
 
-  it.each(["file-only", "identity-only"])(
-    "retains %s notifications without a manager target",
-    async (kind) => {
-      const fileOnly = kind === "file-only";
-      const manager = SessionManager.inMemory();
-      manager.appendMessage(
-        fileOnly
-          ? assistantMessage({ content: [{ type: "thinking", thinking: "stale" }] })
-          : toolResult(),
-      );
-      const target = {
-        agentId: "main",
-        sessionId: "explicit",
-        sessionKey: "agent:main:explicit",
-        storePath: "/synthetic/explicit/sessions.json",
-      };
-      const legacy = {
-        sessionFile: "/synthetic/legacy.jsonl",
-        sessionKey: "agent:main:legacy",
-        agentId: "main",
-      };
-      using observed = observe();
-      if (fileOnly) {
-        await expect(repairThinking({ sessionManager: manager, ...legacy })).resolves.toMatchObject(
-          { repaired: true },
-        );
-      } else {
-        await expect(
-          truncateSession({ sessionManager: manager, contextWindowTokens: 1_000, ...target }),
-        ).resolves.toMatchObject({ truncated: true });
-      }
-      const { storePath: _storePath, ...identity } = target;
-      expect(observed.internal.map(({ update }) => update)).toEqual([
-        fileOnly ? legacy : { target, ...identity },
-      ]);
-      expect(observed.external).toHaveLength(fileOnly ? 0 : 1);
-    },
-  );
+  it("retains file-only notifications without a manager target", async () => {
+    const manager = SessionManager.inMemory();
+    manager.appendMessage(assistantMessage({ content: [{ type: "thinking", thinking: "stale" }] }));
+    const legacy = {
+      sessionFile: "/synthetic/legacy.jsonl",
+      sessionKey: "agent:main:legacy",
+      agentId: "main",
+    };
+    using observed = observe();
+    await expect(repairThinking({ sessionManager: manager, ...legacy })).resolves.toMatchObject({
+      repaired: true,
+    });
+    expect(observed.internal.map(({ update }) => update)).toEqual([legacy]);
+    expect(observed.external).toHaveLength(0);
+  });
 });

@@ -216,11 +216,6 @@ const mockedRunContextEngineMaintenance = vi.fn(async () => undefined);
 const mockedWaitForSessionMaintenance = vi.fn(async (_sessionKey?: string) => undefined);
 const mockedSessionLikelyHasOversizedToolResults = vi.fn(() => false);
 const mockedResolveLiveToolResultMaxChars = vi.fn(() => 32_000);
-const mockedTruncateOversizedToolResultsInSession = vi.fn(() => ({
-  truncated: false,
-  truncatedCount: 0,
-  reason: "no oversized tool results",
-}));
 
 type MockFailoverErrorDescription = {
   message: string;
@@ -466,12 +461,6 @@ function resetRunOverflowCompactionHarnessMocks(): void {
   mockedSessionLikelyHasOversizedToolResults.mockReturnValue(false);
   mockedResolveLiveToolResultMaxChars.mockReset();
   mockedResolveLiveToolResultMaxChars.mockReturnValue(32_000);
-  mockedTruncateOversizedToolResultsInSession.mockReset();
-  mockedTruncateOversizedToolResultsInSession.mockReturnValue({
-    truncated: false,
-    truncatedCount: 0,
-    reason: "no oversized tool results",
-  });
 
   mockedCoerceToFailoverError.mockReset();
   mockedCoerceToFailoverError.mockReturnValue(null);
@@ -851,7 +840,6 @@ export async function loadRunOverflowCompactionHarness(): Promise<{
       restoreCacheTtlToolResultProjections,
       resolveLiveToolResultMaxChars: mockedResolveLiveToolResultMaxChars,
       sessionLikelyHasOversizedToolResults: mockedSessionLikelyHasOversizedToolResults,
-      truncateOversizedToolResultsInSessionManager: mockedTruncateOversizedToolResultsInSession,
     };
   });
 

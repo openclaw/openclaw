@@ -1,5 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterAll, expect, it, vi } from "vitest";
+import { afterAll, afterEach, expect, it, vi } from "vitest";
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
 import {
   createCronCreatorAuthorityCapability,
@@ -16,8 +16,12 @@ import type { AgentRuntimeIdentity } from "../agent-runtime-identity-token.js";
 import {
   consumeCronCreatorAuthorityGrant,
   mintCronCreatorAuthorityGrant,
+  revokeCronCreatorAuthorityRunScope,
 } from "../cron-creator-authority-grant.js";
-import type { CronCreatorAuthorityGrant } from "../cron-creator-authority-grant.types.js";
+import type {
+  CronCreatorAuthorityCapability,
+  CronCreatorAuthorityGrant,
+} from "../cron-creator-authority-grant.types.js";
 import {
   captureGatewayDeviceRevocation,
   invalidateGatewayDeviceRevocation,
@@ -27,7 +31,7 @@ import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js
 import type { AgentRunRequest } from "./agent-request-types.js";
 import {
   isDirectGatewayChatUserTurn,
-  resolveGatewayChatCronCreatorAuthorityAdmission,
+  createGatewayChatCronCreatorAuthority,
   resolveGatewayTemplateSetupCronAuthorityAdmission,
   resolveGatewayCronCreatorAuthorityAdmission,
 } from "./cron-creator-authority-admission.js";
@@ -43,6 +47,13 @@ const agentRuntimeIdentity: AgentRuntimeIdentity = {
 };
 
 afterAll(resetAgentRunRegistryForTest);
+const chatCapabilities = new Set<CronCreatorAuthorityCapability>();
+afterEach(() => {
+  for (const capability of chatCapabilities) {
+    revokeCronCreatorAuthorityRunScope(capability);
+  }
+  chatCapabilities.clear();
+});
 
 function createClient(
   overrides: Partial<NonNullable<GatewayClient["internal"]>> = {},
@@ -103,7 +114,7 @@ it.each([
 ] as const)("rejects agent ingress from %s", (_label, override) => {
   expect(admitAgent(override as Parameters<typeof admitAgent>[0])).toBeUndefined();
 });
-type ChatParams = Parameters<typeof resolveGatewayChatCronCreatorAuthorityAdmission>[0];
+type ChatParams = Parameters<typeof createGatewayChatCronCreatorAuthority>[0];
 function createChatParams(overrides: Partial<ChatParams> = {}): ChatParams {
   const client = "client" in overrides ? overrides.client : createClient();
   return {
@@ -122,18 +133,31 @@ function createChatParams(overrides: Partial<ChatParams> = {}): ChatParams {
 }
 
 function admitChat(overrides: Parameters<typeof createChatParams>[0] = {}) {
-  return resolveGatewayChatCronCreatorAuthorityAdmission(createChatParams(overrides));
+  const capability = createGatewayChatCronCreatorAuthority(createChatParams(overrides));
+  if (capability) {
+    chatCapabilities.add(capability);
+  }
+  return capability;
 }
 
 it.each([
   ["agent", admitAgent, "run-local-operator"],
   ["chat", admitChat, "run-local-chat"],
 ] as const)("mints for a direct local-admin %s turn", (_entry, admit, runId) => {
-  expect(admit()).toEqual({
+  const admitted = expectDefined(admit(), "direct operator admission");
+  const expected = {
     runId,
     callerOrigin: { kind: "local" },
     managementEntitlement: { source: "operator" },
-  });
+  };
+  if (_entry === "agent") {
+    expect(admitted).toEqual(expected);
+  } else {
+    expect(admitted).toMatchObject(expected);
+    expect(admitted.callerScopedCreation).toBeUndefined();
+    expect(admitted.personalProfileId).toBeUndefined();
+    expect(admitted.personalEditsOnly).toBeUndefined();
+  }
 });
 
 it.each([
@@ -177,18 +201,7 @@ it.each(["fresh", "restored", "incognito"])(
       }),
       "parent admission",
     );
-    const scope = expectDefined(
-      createCronCreatorAuthorityCapability(
-        parent.runId,
-        parent.callerOrigin,
-        parent.managementEntitlement,
-        undefined,
-        undefined,
-        parent.callerScopedCreation,
-        parent,
-      ),
-      "parent scope",
-    );
+    const scope = parent;
     const child = (grant = authority.grant, id = profileId) =>
       admitAgent({
         client: createClient({ syntheticClient: true, agentRuntimeIdentity }),
@@ -220,18 +233,20 @@ it.each(["agent", "chat"] as const)(
       { deviceId: "original-device", role: "operator" },
       () => true,
     );
-    const admission = expectDefined(
-      entry === "agent" ? admitAgent() : admitChat(),
-      "expected direct operator admission",
-    );
-    const capability = expectDefined(
-      createCronCreatorAuthorityCapability(
-        admission.runId,
-        admission.callerOrigin,
-        admission.managementEntitlement,
-      ),
-      "expected creator capability",
-    );
+    let capability: CronCreatorAuthorityCapability;
+    if (entry === "chat") {
+      capability = expectDefined(admitChat(), "expected chat creator capability");
+    } else {
+      const admitted = expectDefined(admitAgent(), "expected direct operator admission");
+      capability = expectDefined(
+        createCronCreatorAuthorityCapability(
+          admitted.runId,
+          admitted.callerOrigin,
+          admitted.managementEntitlement,
+        ),
+        "expected creator capability",
+      );
+    }
     let unspent: CronCreatorAuthorityGrant | undefined;
     try {
       await runWithCronCreatorAuthorityCapability(capability, async () => {
@@ -253,7 +268,7 @@ it("keeps Incognito dashboard input separate from cron authority", () => {
     isIncognito: true,
   });
   expect(isDirectGatewayChatUserTurn(params)).toBe(true);
-  expect(resolveGatewayChatCronCreatorAuthorityAdmission(params)).toBeUndefined();
+  expect(admitChat(params)).toBeUndefined();
   expect(isDirectGatewayChatUserTurn({ ...params, isDirectExternalUser: false })).toBe(false);
 });
 
@@ -272,7 +287,7 @@ it.each([
     ...overrides,
   });
   expect(isDirectGatewayChatUserTurn(params)).toBe(false);
-  expect(resolveGatewayChatCronCreatorAuthorityAdmission(params)).toBeUndefined();
+  expect(admitChat(params)).toBeUndefined();
 });
 
 it.each([
@@ -284,18 +299,27 @@ it.each([
   (_label, internal, id, mode) => {
     const client = createClient({ isLocalClient: undefined, ...internal });
     client.connect.client = { id, mode, version: "test", platform: "test" } as never;
-    expect(admitChat({ client })).toEqual({
+    const owner = expectDefined(admitChat({ client }), "owner creator capability");
+    expect(owner).toMatchObject({
       runId: "run-local-chat",
       callerOrigin: { kind: "unknown" },
       callerScopedCreation: true,
       managementEntitlement: { source: "operator" },
+      active: true,
     });
+    expect(owner.personalProfileId).toBeUndefined();
+    expect(owner.personalEditsOnly).toBeUndefined();
     client.connect.scopes = ["operator.write"];
-    expect(admitChat({ client })).toEqual({
+    const writer = expectDefined(admitChat({ client }), "writer creator capability");
+    expect(writer).toMatchObject({
       runId: "run-local-chat",
       callerOrigin: { kind: "unknown" },
       callerScopedCreation: true,
+      active: true,
     });
+    expect(writer.managementEntitlement).toBeUndefined();
+    expect(writer.personalProfileId).toBeUndefined();
+    expect(writer.personalEditsOnly).toBeUndefined();
   },
 );
 

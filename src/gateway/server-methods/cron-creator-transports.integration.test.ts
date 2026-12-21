@@ -48,7 +48,7 @@ import { dispatchGatewayRequestInProcess } from "../server-in-process-dispatch.j
 import { createOperatorClient } from "../server-plugin-in-process-dispatch.test-support.js";
 import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
 import {
-  resolveGatewayChatCronCreatorAuthorityAdmission,
+  createGatewayChatCronCreatorAuthority,
   resolveGatewayTemplateSetupCronAuthorityAdmission,
 } from "./cron-creator-authority-admission.js";
 import {
@@ -257,16 +257,16 @@ it("edits the requester’s personal automations from any conversation without b
     };
     if (options.hasRestoredCronContinuation) {
       expect(
-        resolveGatewayChatCronCreatorAuthorityAdmission({ ...options, isSystemGenerated: true }),
+        createGatewayChatCronCreatorAuthority({ ...options, isSystemGenerated: true }),
       ).toBeUndefined();
       expect(
-        resolveGatewayChatCronCreatorAuthorityAdmission({
+        createGatewayChatCronCreatorAuthority({
           ...options,
           isDirectExternalUser: false,
         }),
       ).toBeUndefined();
     }
-    const admitted = resolveGatewayChatCronCreatorAuthorityAdmission(options);
+    const admitted = () => createGatewayChatCronCreatorAuthority(options);
     try {
       await withPluginRuntimeGatewayRequestScope(
         { client, context: fixture.context, isWebchatConnect: () => false },
@@ -922,18 +922,22 @@ it.each([
             turnKind: "main",
           })
         : origin === "remote-chat"
-          ? resolveGatewayChatCronCreatorAuthorityAdmission({
-              runId,
-              resolvedSessionKey: SESSION,
-              client,
-              grant: decideTurnGrant(client.connect.scopes ?? []),
-              hasExplicitOrigin: false,
-              hasRestoredCronContinuation: false,
-              isIncognito: false,
-              isSystemGenerated: false,
-              turnKind: "main",
-              isDirectExternalUser: true,
-            })
+          ? () =>
+              expectDefined(
+                createGatewayChatCronCreatorAuthority({
+                  runId,
+                  resolvedSessionKey: SESSION,
+                  client,
+                  grant: decideTurnGrant(client.connect.scopes ?? []),
+                  hasExplicitOrigin: false,
+                  hasRestoredCronContinuation: false,
+                  isIncognito: false,
+                  isSystemGenerated: false,
+                  turnKind: "main",
+                  isDirectExternalUser: true,
+                }),
+                "fresh chat creator capability",
+              )
           : admission(runId, client),
       "fresh operator admission",
     );
@@ -1079,18 +1083,19 @@ it.each(["admin", "caller", "non-admin"] as const)(
     };
     client.internal = { authenticatedOperator: true };
     const runId = "native-admin-management";
-    const creatorAdmission = resolveGatewayChatCronCreatorAuthorityAdmission({
-      runId,
-      resolvedSessionKey: SESSION,
-      client,
-      grant: decideTurnGrant(client.connect.scopes ?? []),
-      hasExplicitOrigin: false,
-      hasRestoredCronContinuation: false,
-      isIncognito: false,
-      isSystemGenerated: false,
-      turnKind: "main",
-      isDirectExternalUser: true,
-    });
+    const creatorAdmission = () =>
+      createGatewayChatCronCreatorAuthority({
+        runId,
+        resolvedSessionKey: SESSION,
+        client,
+        grant: decideTurnGrant(client.connect.scopes ?? []),
+        hasExplicitOrigin: false,
+        hasRestoredCronContinuation: false,
+        isIncognito: false,
+        isSystemGenerated: false,
+        turnKind: "main",
+        isDirectExternalUser: true,
+      });
     const foreign = await cronService.add({
       name: "Foreign automation",
       enabled: false,

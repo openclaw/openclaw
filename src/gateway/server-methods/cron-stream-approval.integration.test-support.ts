@@ -40,7 +40,7 @@ import { dispatchGatewayRequestInProcess } from "../server-in-process-dispatch.j
 import { createRequestGatewayMethodRegistry } from "../server-methods.js";
 import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
 import { cancelAgentRuntimeBoundApprovals } from "./approval-run-cancellation.js";
-import { resolveGatewayChatCronCreatorAuthorityAdmission } from "./cron-creator-authority-admission.js";
+import { createGatewayChatCronCreatorAuthority } from "./cron-creator-authority-admission.js";
 import { createExecApprovalHandlers } from "./exec-approval.js";
 import {
   SESSION,
@@ -280,19 +280,23 @@ export async function withStreamApprovalFixture(
     }
     const creatorAdmission = expectDefined(
       options.personalChat
-        ? resolveGatewayChatCronCreatorAuthorityAdmission({
-            runId,
-            resolvedSessionKey: session.sessionKey,
-            client: operator,
-            operatorAuthority: liveRequester.authority,
-            grant: liveRequester.authority.grant,
-            hasExplicitOrigin: false,
-            hasRestoredCronContinuation: options.personalChat === "edit",
-            isIncognito: false,
-            isSystemGenerated: false,
-            turnKind: "main",
-            isDirectExternalUser: true,
-          })
+        ? () =>
+            expectDefined(
+              createGatewayChatCronCreatorAuthority({
+                runId,
+                resolvedSessionKey: session.sessionKey,
+                client: operator,
+                operatorAuthority: liveRequester.authority,
+                grant: liveRequester.authority.grant,
+                hasExplicitOrigin: false,
+                hasRestoredCronContinuation: options.personalChat === "edit",
+                isIncognito: false,
+                isSystemGenerated: false,
+                turnKind: "main",
+                isDirectExternalUser: true,
+              }),
+              "personal chat creator capability",
+            )
         : admission(runId, operator),
       "local stream admission",
     );

@@ -11,7 +11,7 @@ import {
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { normalizeCompactionRecoveryTranscriptTail } from "../embedded-agent-runner/run/attempt-transcript-helpers.js";
-import { truncateOversizedToolResultsInSessionManager } from "../embedded-agent-runner/tool-result-transcript-truncation.js";
+import { rewriteTranscriptEntriesInSessionManager } from "../embedded-agent-runner/transcript-rewrite.js";
 import {
   captureCompletedTurnMessageAnchor,
   completedTurnMessageAnchor,
@@ -50,6 +50,7 @@ it.each([false, true])(
       const admission = recorder.getAdmissionReceipt();
       assert(admission, "expected a persisted user-turn admission");
       const sessionManager = await SessionManager.openAsync(target, state.workspaceDir);
+      const toolEntryIds: string[] = [];
       for (let index = 0; index < 2; index++) {
         const id = `read-${index}`;
         await sessionManager.appendMessageAsync(
@@ -58,14 +59,16 @@ it.each([false, true])(
             stopReason: "toolUse",
           }),
         );
-        await sessionManager.appendMessageAsync({
+        const toolEntryId = await sessionManager.appendMessageAsync({
           role: "toolResult",
           toolCallId: id,
           toolName: "read",
           isError: false,
-          content: [{ type: "text", text: "a".repeat(2_200_000) }],
+          content: [{ type: "text", text: "Original tool evidence" }],
           timestamp: 2,
         });
+        assert(toolEntryId, "tool evidence must be persisted");
+        toolEntryIds.push(toolEntryId);
       }
       await sessionManager.appendMessageAsync(
         makeAgentAssistantMessage({
@@ -78,12 +81,23 @@ it.each([false, true])(
       let releaseAcknowledgement: (() => void) | undefined = held.release;
       let outcome: ReturnType<typeof finalizeTurn> | undefined;
       try {
-        const result = await truncateOversizedToolResultsInSessionManager({
+        const result = await rewriteTranscriptEntriesInSessionManager({
           sessionManager,
-          contextWindowTokens: 272_000,
-          ...target,
+          replacements: [
+            {
+              entryId: toolEntryIds[0]!,
+              message: {
+                role: "toolResult",
+                toolCallId: "read-0",
+                toolName: "read",
+                isError: false,
+                content: [{ type: "text", text: "Updated tool evidence" }],
+                timestamp: 2,
+              },
+            },
+          ],
         });
-        expect(result.truncated).toBe(true);
+        expect(result).toMatchObject({ changed: true, rewrittenEntries: 1 });
         const activeSession = {
           agent: { state: { messages: sessionManager.buildSessionContext().messages } },
         };

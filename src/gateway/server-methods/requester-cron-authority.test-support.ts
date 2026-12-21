@@ -116,7 +116,10 @@ export type RequesterRun<T> = (
 
 export async function inRun<T>(
   runId: string,
-  admitted: cronAdmission.GatewayCronCreatorAuthorityAdmission | undefined,
+  admitted:
+    | cronAdmission.GatewayCronCreatorAuthorityAdmission
+    | (() => CronCreatorAuthorityCapability | undefined)
+    | undefined,
   run: RequesterRun<T>,
   operatorAuthority?: runContext.AdmittedRunOperatorAuthority,
   requesterOrigin?: RequesterOrigin,
@@ -150,22 +153,27 @@ export async function inRun<T>(
       gatewayCaller.withGatewayToolCallerIdentity({ ...caller, approvalAuthority: authority }, () =>
         run(identity, admittedRun, creator),
       );
-    if (!admitted) {
+    let capability: CronCreatorAuthorityCapability | undefined;
+    if (typeof admitted === "function") {
+      capability = admitted();
+    } else if (admitted) {
+      capability = expectDefined(
+        cronAuthority.createCronCreatorAuthorityCapability(
+          runId,
+          admitted.callerOrigin,
+          admitted.managementEntitlement,
+          admitted.isCurrent,
+          undefined,
+          admitted.callerScopedCreation,
+          admitted,
+        ),
+        "admitted cron capability",
+      );
+      admitted.bindRunScope?.(capability);
+    }
+    if (!capability) {
       return await execute();
     }
-    const capability = expectDefined(
-      cronAuthority.createCronCreatorAuthorityCapability(
-        runId,
-        admitted.callerOrigin,
-        admitted.managementEntitlement,
-        admitted.isCurrent,
-        undefined,
-        admitted.callerScopedCreation,
-        admitted,
-      ),
-      "admitted cron capability",
-    );
-    admitted.bindRunScope?.(capability);
     return await cronAuthority.runWithCronCreatorAuthorityCapability(capability, () =>
       execute(capability),
     );

@@ -259,7 +259,7 @@ export function isDirectGatewayChatUserTurn(params: GatewayChatUserTurn): boolea
   );
 }
 
-export function resolveGatewayChatCronCreatorAuthorityAdmission(
+function resolveGatewayChatCronCreatorAuthorityAdmission(
   params: GatewayChatUserTurn,
 ): GatewayCronCreatorAuthorityAdmission | undefined {
   const source = directChatUserSource(params);

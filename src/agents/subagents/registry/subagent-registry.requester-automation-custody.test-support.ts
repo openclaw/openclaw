@@ -7,10 +7,11 @@ import {
   prepareAgentRunUserTurn,
   releasePreparedAgentRunUserTurn,
 } from "../../../gateway/agent-turn/agent-run-user-turn.js";
+import { revokeCronCreatorAuthorityRunScope } from "../../../gateway/cron-creator-authority-grant.js";
 import { decideTurnGrant } from "../../../gateway/operator-admission.js";
 import * as operatorCapture from "../../../gateway/operator-run-authority.js";
 import {
-  resolveGatewayChatCronCreatorAuthorityAdmission,
+  createGatewayChatCronCreatorAuthority,
   resolveGatewayCronCreatorAuthorityAdmission,
 } from "../../../gateway/server-methods/cron-creator-authority-admission.js";
 import {
@@ -159,20 +160,25 @@ export function registerRequesterAutomationCustodyTests({
           scopes: ["operator.admin", "operator.approvals"],
         });
         freshClient.internal = { controlUiAdmin: true };
-        expect(
-          resolveGatewayChatCronCreatorAuthorityAdmission({
-            runId: "same-human-next-message",
-            resolvedSessionKey: requesterSessionKey,
-            client: freshClient,
-            grant: decideTurnGrant(freshClient.connect.scopes ?? []),
-            hasExplicitOrigin: false,
-            hasRestoredCronContinuation: false,
-            isIncognito: false,
-            isSystemGenerated: false,
-            turnKind: "main",
-            isDirectExternalUser: true,
-          }),
-        ).toMatchObject({ managementEntitlement: { source: "operator" } });
+        const freshCreator = createGatewayChatCronCreatorAuthority({
+          runId: "same-human-next-message",
+          resolvedSessionKey: requesterSessionKey,
+          client: freshClient,
+          grant: decideTurnGrant(freshClient.connect.scopes ?? []),
+          hasExplicitOrigin: false,
+          hasRestoredCronContinuation: false,
+          isIncognito: false,
+          isSystemGenerated: false,
+          turnKind: "main",
+          isDirectExternalUser: true,
+        });
+        try {
+          expect(freshCreator).toMatchObject({ managementEntitlement: { source: "operator" } });
+        } finally {
+          if (freshCreator) {
+            revokeCronCreatorAuthorityRunScope(freshCreator);
+          }
+        }
         const resultText = "Original child result";
         await updateRun(runId, (draft) => {
           draft.execution = {

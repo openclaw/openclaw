@@ -3,26 +3,13 @@ import os from "node:os";
 import path from "node:path";
 import { estimateStringChars } from "@openclaw/normalization-core/cjk-chars";
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
-import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
 import type { AssistantMessage, ToolResultMessage, UserMessage } from "openclaw/plugin-sdk/llm";
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { convertToLlm } from "../../../packages/agent-core/src/harness/messages.js";
-import { buildOpenAIResponsesParams } from "../../../packages/ai/src/transports/openai-responses-params-internal.js";
-import { createModel } from "../../../packages/ai/src/transports/openai-responses-prompt-observer.test-support.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
-import { formatSqliteSessionFileMarker } from "../../config/sessions/legacy-sqlite-marker.js";
-import {
-  appendTranscriptMessage,
-  loadTranscriptEvents,
-  replaceSessionEntry,
-} from "../../config/sessions/session-accessor.js";
-import { replaceTranscriptEvents } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { isOwnedTranscriptPayload } from "../../config/sessions/transcript-json.js";
 import { freezeTranscriptSnapshot } from "../../config/sessions/transcript-snapshot.js";
-import type { SessionEntry as SessionStoreEntry } from "../../config/sessions/types.js";
-import { onInternalSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
 import { observeMainThreadFs } from "../../test-utils/main-thread-fs-spies.test-support.js";
-import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { formatFullOutputFooter } from "../sessions/tools/tool-contracts.js";
 import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
 import { prepareEmbeddedAttemptPromptContext } from "./run/attempt-prompt-build.js";
@@ -36,10 +23,6 @@ import {
 import { bindToolResultPromptProjectionKeys } from "./tool-result-projection-key.js";
 import { getToolResultTextBudget } from "./tool-result-text-budget.js";
 import {
-  toolResultWarningDedupe,
-  truncateOversizedToolResultsInSessionManager,
-} from "./tool-result-transcript-truncation.js";
-import {
   truncateToolResultMessage,
   truncateOversizedToolResultsInMessages as truncate,
   sessionLikelyHasOversizedToolResults,
@@ -48,7 +31,6 @@ import {
 } from "./tool-result-truncation.js";
 
 let tmpDir: string | undefined;
-const sessionDirs = useSessionStoreTempDirs(afterAll, "tool-result-truncation-test-");
 
 let testTimestamp = 1;
 const nextTimestamp = () => testTimestamp++;
@@ -58,7 +40,6 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  toolResultWarningDedupe.sessionRecovery.clear();
   clearEmbeddedSessionPromptStates([
     "session-99495",
     "session-99495-reclamation",
@@ -775,263 +756,6 @@ describe("truncateOversizedToolResultsInMessages", () => {
     expect(retainedAfterPrune.messages[0]).toEqual(first.messages[0]);
     expect(state.frozen.size).toBe(1);
     expect(state.sourceHashByKey.size).toBe(1);
-  });
-});
-
-async function createSession(sessionId: string, sessionKey = `agent:main:${sessionId}`) {
-  const storePath = path.join(sessionDirs.make(), "sessions.json");
-  const scope = { agentId: "main", sessionId, sessionKey, storePath };
-  const sessionFile = formatSqliteSessionFileMarker(scope);
-  await replaceSessionEntry({ sessionKey, storePath }, {
-    sessionFile,
-    sessionId,
-    updatedAt: 10,
-  } as SessionStoreEntry);
-  return scope;
-}
-
-type SessionScope = Awaited<ReturnType<typeof createSession>>;
-
-function recover(
-  scope: SessionScope,
-  overrides: Partial<Parameters<typeof truncateOversizedToolResultsInSessionManager>[0]> = {},
-) {
-  return truncateOversizedToolResultsInSessionManager({
-    sessionManager: SessionManager.open(scope),
-    ...scope,
-    contextWindowTokens: 100,
-    ...overrides,
-  });
-}
-
-function append(scope: SessionScope, message: AgentMessage) {
-  return appendTranscriptMessage(scope, { message });
-}
-
-function activeMessages(scope: Awaited<ReturnType<typeof createSession>>) {
-  return SessionManager.open(scope)
-    .getBranch()
-    .flatMap((entry) => (entry.type === "message" ? [entry.message] : []));
-}
-
-async function storedMessages(scope: Awaited<ReturnType<typeof createSession>>) {
-  return (await loadTranscriptEvents(scope)).filter(
-    (entry): entry is { id: string; message: AgentMessage; type: "message" } =>
-      typeof entry === "object" &&
-      entry !== null &&
-      "id" in entry &&
-      typeof entry.id === "string" &&
-      "message" in entry &&
-      "type" in entry &&
-      entry.type === "message",
-  );
-}
-
-describe("truncateOversizedToolResultsInSession", () => {
-  it("truncates SQLite runtime transcripts without treating the marker as a file", async () => {
-    const scope = await createSession("runtime-sqlite-tool-truncation", "agent:main:test");
-    await append(scope, user("run tools"));
-    const recoveryReceipt = {
-      v: 1 as const,
-      type: "openai-responses-compaction-suppression",
-      data: "rejected",
-      provider: "openai",
-      api: "openai-responses",
-      model: "gpt-5.2",
-      baseUrlHash: "ozhevd1smnk8s",
-      itemRecovery: "msg_anchor",
-    };
-    await append(scope, { ...assistant("receipt owner"), providerReplay: recoveryReceipt });
-    const medium = "alpha beta gamma delta epsilon ".repeat(600);
-    const originalToolResultIds = new Set<string>();
-    for (const message of toolResults(Array<string>(3).fill(medium))) {
-      originalToolResultIds.add((await append(scope, message)).messageId);
-    }
-
-    const listener = vi.fn();
-    const cleanup = onInternalSessionTranscriptUpdate(listener);
-    const result = await recover(scope);
-    cleanup();
-
-    expect(result.truncated).toBe(true);
-    expect(result.truncatedCount).toBeGreaterThan(0);
-    expect(listener).toHaveBeenCalledWith({
-      sessionKey: scope.sessionKey,
-      agentId: "main",
-      sessionId: scope.sessionId,
-      target: scope,
-    });
-
-    expect(
-      (await storedMessages(scope))
-        .filter((entry) => originalToolResultIds.has(entry.id))
-        .map((entry) => entry.message)
-        .filter((message) => message.role === "toolResult")
-        .map(toolText),
-    ).toEqual([medium, medium, medium]);
-
-    const branchMessages = activeMessages(scope);
-    const toolResultTexts = branchMessages
-      .filter((message) => message.role === "toolResult")
-      .map(toolText);
-    const findAssistant = (text: string) =>
-      branchMessages.find(
-        (message): message is AssistantMessage =>
-          message.role === "assistant" &&
-          message.content.some((block) => block.type === "text" && block.text === text),
-      );
-
-    expect(toolResultTexts.some((text) => text.includes("chars omitted"))).toBe(true);
-    expect(toolResultTexts.join("").length).toBeLessThan(medium.length * 3);
-    expect(findAssistant("receipt owner")?.providerReplay).toEqual(recoveryReceipt);
-  });
-
-  it("caps only the unsent batch on predicted pressure, but can recover sent history after rejection", async () => {
-    const scope = await createSession("runtime-sqlite-predicted-overflow");
-    const sent = toolResults(["réport 🔧 ".repeat(1_000), "other report ".repeat(1_000)], "sent");
-    const unsent = toolResult("fresh output ".repeat(2_000), "unsent");
-    await append(scope, user("run tools"));
-    for (const message of sent) {
-      await append(scope, message);
-    }
-    await append(scope, assistant("read the reports"));
-    await append(scope, unsent);
-
-    const { state, project } = projection(9_000, 60_000);
-    const previouslySent = project([...sent, assistant("done")]).messages.slice(0, 2);
-    const budget = {
-      maxCharsOverride: 6_000,
-      aggregateMaxCharsOverride: 16_000,
-      projectionState: state,
-    };
-    const results = () => activeMessages(scope).filter((message) => message.role === "toolResult");
-    const model = createModel();
-    const wireToolOutput = (messages: AgentMessage[]) => {
-      const request = buildOpenAIResponsesParams(
-        model,
-        { messages: convertToLlm(messages) },
-        undefined,
-      );
-      return request.input
-        ?.filter((item) => item.type === "function_call_output")
-        .map((item) => JSON.stringify(item));
-    };
-    const before = wireToolOutput(previouslySent);
-    expect(before).toHaveLength(2);
-
-    expect(await recover(scope, { ...budget, preserveSentToolResults: true })).toMatchObject({
-      truncated: true,
-      truncatedCount: 1,
-    });
-    expect(results().slice(0, 2)).toEqual(sent);
-    const after = wireToolOutput(project(results()).messages);
-    expect(after).toHaveLength(3);
-    expect(after?.slice(0, 2)).toEqual(before);
-    expect(toolText(results()[2]!)).toContain("chars omitted");
-
-    expect(await recover(scope, budget)).toMatchObject({ truncated: true });
-    expect(results().slice(0, 2)).not.toEqual(sent);
-  });
-
-  it.each([
-    ["per-result", 12_000, 48_000],
-    ["aggregate-only", 8_000, 6_000],
-  ] as const)(
-    "recovers frozen %s history without rewriting original events",
-    async (kind, cap, budget) => {
-      const scope = await createSession(`runtime-sqlite-frozen-${kind}`);
-      await append(scope, user("run tools"));
-      const originals =
-        kind === "per-result"
-          ? [toolResult("frozen output ".repeat(2_000), "frozen_call")]
-          : toolResults(
-              ["a", "b", "c"].map((char) => char.repeat(6_000)),
-              "frozen_agg",
-            );
-      const persisted: Array<Awaited<ReturnType<typeof append>>> = [];
-      for (const message of originals) {
-        persisted.push(await append(scope, message));
-      }
-      const { state, project } = projection(cap, 48_000);
-      const projected = project(originals).messages;
-      const stale = createToolResultPromptProjectionState(state);
-      expect(state.frozen.size).toBe(originals.length);
-      const result = await recover(scope, {
-        contextWindowTokens: 128_000,
-        maxCharsOverride: cap,
-        aggregateMaxCharsOverride: budget,
-        projectionState: state,
-      });
-      expect(result.truncated).toBe(true);
-      const events = await storedMessages(scope);
-      expect(
-        persisted.map(({ messageId }) => events.find(({ id }) => id === messageId)?.message),
-      ).toEqual(originals);
-      if (kind === "aggregate-only") {
-        expect(totalText(activeMessages(scope))).toBeLessThan(18_000);
-      } else {
-        expectProjectionSize(state, 0);
-        await prepareProjection(
-          SessionManager.open(scope).buildSessionContext().messages,
-          stale,
-          false,
-          scope.sessionId,
-        );
-        expectProjectionSize(stale, 0);
-        expect(activeMessages(scope).find((message) => message.role === "toolResult")).toEqual(
-          projected[0],
-        );
-      }
-    },
-  );
-
-  it("honors SQLite leaf controls when truncating runtime transcripts", async () => {
-    const scope = await createSession("runtime-sqlite-leaf-tool-truncation", "agent:main:test");
-    const activeLarge = "selected branch tool output ".repeat(700);
-    const inactiveLarge = "inactive branch tool output ".repeat(700);
-    const messageEntry = (
-      id: string,
-      parentId: string | null,
-      message: AgentMessage,
-      second: number,
-    ) => ({
-      type: "message" as const,
-      id,
-      parentId,
-      message,
-      timestamp: `2026-01-01T00:00:0${second}.000Z`,
-    });
-    await replaceTranscriptEvents(scope, [
-      {
-        type: "session",
-        version: 3,
-        id: scope.sessionId,
-        timestamp: "2026-01-01T00:00:00.000Z",
-        cwd: path.dirname(scope.storePath),
-      },
-      messageEntry("root-user", null, user("run tools"), 1),
-      messageEntry("selected-tool", "root-user", toolResult(activeLarge, "call_selected"), 2),
-      messageEntry("inactive-tool", "root-user", toolResult(inactiveLarge, "call_inactive"), 3),
-      {
-        type: "leaf",
-        id: "selected-leaf",
-        parentId: "inactive-tool",
-        timestamp: "2026-01-01T00:00:04.000Z",
-        targetId: "selected-tool",
-      },
-    ]);
-
-    const result = await recover(scope);
-
-    expect(result.truncated).toBe(true);
-    const stored = (await storedMessages(scope)).map((entry) => entry.message);
-    const originalSelectedTool = findTool(stored, "call_selected");
-    const inactiveTool = findTool(stored, "call_inactive");
-    const selectedTool = findTool(activeMessages(scope), "call_selected");
-
-    expect(selectedTool ? toolText(selectedTool) : "").toContain("chars omitted");
-    expect(originalSelectedTool ? toolText(originalSelectedTool) : "").toBe(activeLarge);
-    expect(inactiveTool ? toolText(inactiveTool) : "").toBe(inactiveLarge);
   });
 });
 

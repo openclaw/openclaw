@@ -647,7 +647,7 @@ export function truncateOversizedToolResultsInMessages(
   };
 }
 
-export function resolveToolResultBudgets(params: {
+function resolveToolResultBudgets(params: {
   contextWindowTokens: number;
   maxCharsOverride?: number;
   aggregateMaxCharsOverride?: number;
@@ -848,7 +848,7 @@ function clearToolResultText(
   } as AgentMessage;
 }
 
-export function buildToolResultReplacementPlan(params: {
+function buildToolResultReplacementPlan(params: {
   messages: AgentMessage[];
   aggregateEligible?: boolean[];
   maxChars: number;
