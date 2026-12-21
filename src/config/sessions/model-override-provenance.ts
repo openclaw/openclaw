@@ -1,7 +1,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { SessionEntry } from "./types.js";
 
-type ModelOverrideProvenanceEntry = Pick<
+export type ModelOverrideProvenanceEntry = Pick<
   SessionEntry,
   | "providerOverride"
   | "modelOverride"
@@ -9,6 +9,35 @@ type ModelOverrideProvenanceEntry = Pick<
   | "modelOverrideFallbackOriginProvider"
   | "modelOverrideFallbackOriginModel"
 >;
+
+export function hasLegacyAutoFallbackWithoutOrigin(
+  entry:
+    | Pick<
+        ModelOverrideProvenanceEntry,
+        | "modelOverrideSource"
+        | "modelOverrideFallbackOriginProvider"
+        | "modelOverrideFallbackOriginModel"
+      >
+    | null
+    | undefined,
+): boolean {
+  return (
+    entry?.modelOverrideSource === "auto" &&
+    (!normalizeOptionalString(entry.modelOverrideFallbackOriginProvider) ||
+      !normalizeOptionalString(entry.modelOverrideFallbackOriginModel))
+  );
+}
+
+export function isStaleLegacyAutoFallback(
+  entry: Parameters<typeof hasLegacyAutoFallbackWithoutOrigin>[0],
+  stored: { provider: string; model: string },
+  incoming: { provider: string; model?: string } | undefined,
+): boolean {
+  return (
+    hasLegacyAutoFallbackWithoutOrigin(entry) &&
+    (incoming?.provider !== stored.provider || incoming?.model !== stored.model)
+  );
+}
 
 export function hasSessionAutoModelFallbackProvenance(
   entry: ModelOverrideProvenanceEntry | undefined,

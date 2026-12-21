@@ -66,6 +66,34 @@ afterEach(() => {
   resetPluginRuntimeStateForTest();
 });
 
+it("keeps configured session selection consistent with legacy agent ID normalization", () => {
+  const agentId = `_${"a".repeat(62)}-`;
+  const storePath = "/synthetic/configured.sqlite";
+  const agents = new Set(["main", agentId]);
+  const selection = createSessionRowSelection(
+    { acp: { allowedAgents: [`${agentId}b`] } },
+    {
+      path: storePath,
+      paths: new Map([[storePath, 0]]),
+      configuredAgentIds: agents,
+      ownerAgentIds: agents,
+    },
+    false,
+    () => buildSessionListRowMetadataContext({ now: 1 }),
+  );
+  for (const key of [`agent:${agentId}:main`, "agent:MAIN:main"]) {
+    const entry = { sessionId: key, updatedAt: 1 };
+    selection.add({
+      ...createSessionRow(
+        { key, agentId: "main", storeTarget: { agentId: "main", storePath } },
+        entry,
+      ),
+      entry,
+    });
+  }
+  expect([...selection.read().entries(false)].map(([key]) => key)).toEqual(["agent:MAIN:main"]);
+});
+
 it("selects canonical participant involvement without reading display fields", () => {
   const cfg = { agents: { entries: { main: {} } } };
   const label = vi.fn(() => "Participant display");
