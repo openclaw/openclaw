@@ -1,0 +1,108 @@
+diff --git a/dist/ghostty-web.js b/dist/ghostty-web.js
+index 358f86dd50df5288659717677d204dae6d0f41d3..f53882fda98a31e62b37bf13c778acb46d5ae515 100644
+--- a/dist/ghostty-web.js
++++ b/dist/ghostty-web.js
+@@ -3978,7 +3978,7 @@ const PA = class X {
+         return;
+       const Q = this.nativeTerminal();
+       Q && this.encodeNativeKey(A, K.RELEASE, Q);
+-    }, this.container.addEventListener("keyup", this.keyupListener), this.container.addEventListener("blur", this.clearForwardedNativeKeys, !0), this.keydownListener = this.handleKeyDown.bind(this), this.container.addEventListener("keydown", this.keydownListener), this.pasteListener = this.handlePaste.bind(this), this.container.addEventListener("paste", this.pasteListener), this.inputElement && this.inputElement !== this.container && this.inputElement.addEventListener("paste", this.pasteListener), this.inputElement && (this.beforeInputListener = this.handleBeforeInput.bind(this), this.inputElement.addEventListener("beforeinput", this.beforeInputListener)), this.compositionStartListener = this.handleCompositionStart.bind(this), this.container.addEventListener("compositionstart", this.compositionStartListener), this.compositionUpdateListener = this.handleCompositionUpdate.bind(this), this.container.addEventListener("compositionupdate", this.compositionUpdateListener), this.compositionEndListener = this.handleCompositionEnd.bind(this), this.container.addEventListener("compositionend", this.compositionEndListener), this.mousedownListener = this.handleMouseDown.bind(this), this.container.addEventListener("mousedown", this.mousedownListener), this.mouseupListener = this.handleMouseUp.bind(this), this.container.addEventListener("mouseup", this.mouseupListener), this.mousemoveListener = this.handleMouseMove.bind(this), this.container.addEventListener("mousemove", this.mousemoveListener), this.wheelListener = this.handleWheel.bind(this), this.container.addEventListener("wheel", this.wheelListener, { passive: !1 }), this.getTerminalCallback && (document.addEventListener("mousemove", this.handleOutsideMouseMove, !0), document.addEventListener("mouseup", this.handleOutsideMouseUp, !0), window.addEventListener("blur", this.handleMouseBlur));
++    }, this.container.addEventListener("keyup", this.keyupListener), this.container.addEventListener("blur", this.clearForwardedNativeKeys, !0), this.keydownListener = this.handleKeyDown.bind(this), this.container.addEventListener("keydown", this.keydownListener), this.pasteListener = this.handlePaste.bind(this), this.container.addEventListener("paste", this.pasteListener), this.inputElement && this.inputElement !== this.container && this.inputElement.addEventListener("paste", this.pasteListener), this.beforeInputListener = this.handleBeforeInput.bind(this), this.container.addEventListener("beforeinput", this.beforeInputListener), this.compositionStartListener = this.handleCompositionStart.bind(this), this.container.addEventListener("compositionstart", this.compositionStartListener), this.compositionUpdateListener = this.handleCompositionUpdate.bind(this), this.container.addEventListener("compositionupdate", this.compositionUpdateListener), this.compositionEndListener = this.handleCompositionEnd.bind(this), this.container.addEventListener("compositionend", this.compositionEndListener), this.mousedownListener = this.handleMouseDown.bind(this), this.container.addEventListener("mousedown", this.mousedownListener), this.mouseupListener = this.handleMouseUp.bind(this), this.container.addEventListener("mouseup", this.mouseupListener), this.mousemoveListener = this.handleMouseMove.bind(this), this.container.addEventListener("mousemove", this.mousemoveListener), this.wheelListener = this.handleWheel.bind(this), this.container.addEventListener("wheel", this.wheelListener, { passive: !1 }), this.getTerminalCallback && (document.addEventListener("mousemove", this.handleOutsideMouseMove, !0), document.addEventListener("mouseup", this.handleOutsideMouseUp, !0), window.addEventListener("blur", this.handleMouseBlur));
+   }
+   /**
+    * Map KeyboardEvent.code to USB HID Key enum value
+@@ -4230,7 +4230,7 @@ const PA = class X {
+         A.preventDefault(), A.stopPropagation();
+         return;
+       }
+-      A.preventDefault(), A.stopPropagation(), this.onDataCallback(I), Q && this.recordBeforeInputData(Q);
++      A.preventDefault(), A.stopPropagation(), /[\r\n]/.test(Q) ? this.emitPasteData(Q) : this.onDataCallback(I), Q && this.recordBeforeInputData(Q);
+     }
+   }
+   /**
+@@ -4570,7 +4570,7 @@ const PA = class X {
+    * Dispose the InputHandler and remove event listeners
+    */
+   dispose() {
+-    this.isDisposed || (this.forwardedNativeKeys.clear(), this.container.removeEventListener("blur", this.clearForwardedNativeKeys, !0), this.keydownListener && (this.container.removeEventListener("keydown", this.keydownListener), this.keydownListener = null), this.keyupListener && (this.container.removeEventListener("keyup", this.keyupListener), this.keyupListener = null), this.keypressListener && (this.container.removeEventListener("keypress", this.keypressListener), this.keypressListener = null), this.pasteListener && (this.container.removeEventListener("paste", this.pasteListener), this.inputElement && this.inputElement !== this.container && this.inputElement.removeEventListener("paste", this.pasteListener), this.pasteListener = null), this.beforeInputListener && this.inputElement && (this.inputElement.removeEventListener("beforeinput", this.beforeInputListener), this.beforeInputListener = null), this.compositionStartListener && (this.container.removeEventListener("compositionstart", this.compositionStartListener), this.compositionStartListener = null), this.compositionUpdateListener && (this.container.removeEventListener("compositionupdate", this.compositionUpdateListener), this.compositionUpdateListener = null), this.compositionEndListener && (this.container.removeEventListener("compositionend", this.compositionEndListener), this.compositionEndListener = null), this.mousedownListener && (this.container.removeEventListener("mousedown", this.mousedownListener), this.mousedownListener = null), this.mouseupListener && (this.container.removeEventListener("mouseup", this.mouseupListener), this.mouseupListener = null), this.mousemoveListener && (this.container.removeEventListener("mousemove", this.mousemoveListener), this.mousemoveListener = null), this.wheelListener && (this.container.removeEventListener("wheel", this.wheelListener), this.wheelListener = null), this.getTerminalCallback && (document.removeEventListener("mousemove", this.handleOutsideMouseMove, !0), document.removeEventListener("mouseup", this.handleOutsideMouseUp, !0), window.removeEventListener("blur", this.handleMouseBlur)), this.resetMouseState(), this.encoder.dispose(), this.isDisposed = !0);
++    this.isDisposed || (this.forwardedNativeKeys.clear(), this.container.removeEventListener("blur", this.clearForwardedNativeKeys, !0), this.keydownListener && (this.container.removeEventListener("keydown", this.keydownListener), this.keydownListener = null), this.keyupListener && (this.container.removeEventListener("keyup", this.keyupListener), this.keyupListener = null), this.keypressListener && (this.container.removeEventListener("keypress", this.keypressListener), this.keypressListener = null), this.pasteListener && (this.container.removeEventListener("paste", this.pasteListener), this.inputElement && this.inputElement !== this.container && this.inputElement.removeEventListener("paste", this.pasteListener), this.pasteListener = null), this.beforeInputListener && (this.container.removeEventListener("beforeinput", this.beforeInputListener), this.beforeInputListener = null), this.compositionStartListener && (this.container.removeEventListener("compositionstart", this.compositionStartListener), this.compositionStartListener = null), this.compositionUpdateListener && (this.container.removeEventListener("compositionupdate", this.compositionUpdateListener), this.compositionUpdateListener = null), this.compositionEndListener && (this.container.removeEventListener("compositionend", this.compositionEndListener), this.compositionEndListener = null), this.mousedownListener && (this.container.removeEventListener("mousedown", this.mousedownListener), this.mousedownListener = null), this.mouseupListener && (this.container.removeEventListener("mouseup", this.mouseupListener), this.mouseupListener = null), this.mousemoveListener && (this.container.removeEventListener("mousemove", this.mousemoveListener), this.mousemoveListener = null), this.wheelListener && (this.container.removeEventListener("wheel", this.wheelListener), this.wheelListener = null), this.getTerminalCallback && (document.removeEventListener("mousemove", this.handleOutsideMouseMove, !0), document.removeEventListener("mouseup", this.handleOutsideMouseUp, !0), window.removeEventListener("blur", this.handleMouseBlur)), this.resetMouseState(), this.encoder.dispose(), this.isDisposed = !0);
+   }
+   /**
+    * Check if handler is disposed
+@@ -5815,14 +5815,20 @@ class dB {
+         const B = new Blob([A], { type: "text/plain" }), Q = new ClipboardItem({
+           "text/plain": B
+         });
+-        navigator.clipboard.write([Q]).catch((I) => {
++        navigator.clipboard.write([Q]).then(() => {
++          var I, E;
++          (E = (I = this.terminal.options).onCopy) == null || E.call(I);
++        }).catch((I) => {
+           console.warn("ClipboardItem write failed, trying writeText:", I), this.copyWithWriteText(A);
+         });
+         return;
+       } catch {
+       }
+     if (navigator.clipboard && navigator.clipboard.writeText) {
+-      navigator.clipboard.writeText(A).catch((B) => {
++      navigator.clipboard.writeText(A).then(() => {
++        var B, Q;
++        (Q = (B = this.terminal.options).onCopy) == null || Q.call(B);
++      }).catch((B) => {
+         console.warn("Clipboard writeText failed, trying execCommand:", B), this.copyWithExecCommand(A);
+       });
+       return;
+@@ -5833,7 +5839,10 @@ class dB {
+    * Copy using navigator.clipboard.writeText
+    */
+   copyWithWriteText(A) {
+-    navigator.clipboard && navigator.clipboard.writeText ? navigator.clipboard.writeText(A).catch((B) => {
++    navigator.clipboard && navigator.clipboard.writeText ? navigator.clipboard.writeText(A).then(() => {
++      var B, Q;
++      (Q = (B = this.terminal.options).onCopy) == null || Q.call(B);
++    }).catch((B) => {
+       console.warn("Clipboard writeText failed, trying execCommand:", B), this.copyWithExecCommand(A);
+     }) : this.copyWithExecCommand(A);
+   }
+@@ -5841,14 +5850,15 @@ class dB {
+    * Copy using legacy execCommand (fallback for older browsers)
+    */
+   copyWithExecCommand(A) {
+-    const B = document.activeElement;
++    var B, E;
++    const I = document.activeElement;
+     try {
+       const Q = this.textarea;
+       Q.value = A, Q.style.position = "fixed", Q.style.left = "-9999px", Q.style.top = "0", Q.style.width = "1px", Q.style.height = "1px", Q.style.opacity = "0", Q.focus(), Q.select(), Q.setSelectionRange(0, A.length);
+-      const I = document.execCommand("copy");
+-      B && B.focus(), I || console.warn("execCommand copy failed");
+-    } catch (Q) {
+-      console.warn("execCommand copy threw:", Q), B && B.focus();
++      const C = document.execCommand("copy");
++      I && I.focus(), C || console.warn("execCommand copy failed"), C && ((E = (B = this.terminal.options).onCopy) == null || E.call(B));
++    } catch (C) {
++      console.warn("execCommand copy threw:", C), I && I.focus();
+     }
+   }
+ }
+@@ -6104,6 +6114,7 @@ class PB {
+       allowTransparency: A.allowTransparency ?? !1,
+       convertEol: A.convertEol ?? !1,
+       disableStdin: A.disableStdin ?? !1,
++      onCopy: A.onCopy,
+       win32InputMode: A.win32InputMode ?? !1,
+       smoothScrollDuration: A.smoothScrollDuration ?? 0
+       // Deprecated: native-parity scrolling is immediate
+diff --git a/dist/index.d.ts b/dist/index.d.ts
+index e8cce713dcf180f698c8ad5861b24aaf4623ef1b..2e6e13b5ccb2e2848db2c106525a5b46cef7716a 100644
+--- a/dist/index.d.ts
++++ b/dist/index.d.ts
+@@ -1107,6 +1107,8 @@ declare interface ITerminalForUrlProvider {
+ }
+
+ export declare interface ITerminalOptions {
++    /** Called only after selection text was successfully written to the clipboard. */
++    onCopy?: () => void;
+     /**
+      * Restore native state when opening. Use trusted bytes from snapshot() on
+      * the same libghostty-vt version; keep them unchanged until open() returns.

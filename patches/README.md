@@ -227,18 +227,23 @@ raising an unhandled stream error that ends the Gateway. Retire that part only
 when unpatched Baileys passes the cut-short body case in
 `extensions/whatsapp/src/inbound/message-enrichment.test.ts`.
 
-`ghostty-web@0.4.0` releases the selection manager’s document mousedown
-listener and retained target on disposal. It also adds an optional terminal
-`onCopy` callback after clipboard writing succeeds, including the fallback path.
-The Control UI uses that success notification for copy feedback; selection
-changes alone do not prove that anything reached the clipboard.
+`ghostty-web@0.4.0-next.26.g5946cc1` (upstream `5946cc1`) adopts the native
+selection and scrollback fixes. Soft-wrapped terminal lines now retain their
+logical-line boundaries when copied, including full-width hard lines and
+selection after resize. The release also contains the selection manager's
+upstream listener cleanup and the Control UI's required input de-duplication.
 
-Remove this patch and its registration when an upstream release releases the
-listener and supplies equivalent success-only copy feedback, with
-`ui/src/e2e/terminal-runtime.e2e.test.ts` and
-`ui/src/components/terminal/terminal-controller-lifecycle.test.ts` passing. Keep
-failure, pending-copy and disposal cases; a copy-request callback is not the same
-contract as clipboard completion.
+The remaining patch adds an optional terminal `onCopy` callback after clipboard
+writing succeeds, including the fallback path. The Control UI uses that success
+notification for copy feedback; selection changes alone do not prove that
+anything reached the clipboard.
+
+Remove this patch and its registration when an upstream release supplies
+equivalent success-only copy feedback, with `ui/src/e2e/terminal-runtime.e2e.test.ts`
+and `ui/src/components/terminal/terminal-controller-lifecycle.test.ts` passing.
+Keep failure, pending-copy and disposal cases; a copy-request callback is not
+the same contract as clipboard completion. The browser regression also covers
+soft-wrap, hard full-width, scrollback and resize selection behavior.
 
 `@shinyoshiaki/binary-data@0.6.1` uses ordinary closures for its finite numeric,
 stream, transaction, and BufferList methods instead of compiling functions at

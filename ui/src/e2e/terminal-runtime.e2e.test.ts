@@ -68,6 +68,110 @@ async function loadRuntime(page: Page): Promise<void> {
 }
 
 suite.define(() => {
+  it("copies soft wraps without hard newlines through scrollback and resize", async () => {
+    await suite.withPage(
+      { serviceWorkers: "block", permissions: ["clipboard-read", "clipboard-write"] },
+      async ({ page }) => {
+        await loadRuntime(page);
+        await page.evaluate(async () => {
+          const { host, controller } = await (window as RuntimeWindow).createFixtureTerminal(
+            "width:600px;height:400px",
+          );
+          const soft = "soft-wrap-" + "a".repeat(75);
+          const hard = "hard-break-" + "b".repeat(69);
+          const rows = Array.from({ length: 40 }, (_, index) => `history-${index}`);
+          controller.write(new TextEncoder().encode(`${soft}\r\n${hard}\r\n${rows.join("\r\n")}`));
+          (window as RuntimeWindow).liveTerminal = { host, controller };
+          (window as RuntimeWindow).copySelection = (start, end) => {
+            const terminal = controller.terminal;
+            const renderer = terminal.renderer;
+            const wasmTerm = terminal.wasmTerm;
+            if (!renderer || !wasmTerm) {
+              throw new Error("The terminal is not ready");
+            }
+            wasmTerm.setSelectionRange(start, end);
+            const selection = terminal.getSelection();
+            terminal.clearSelection();
+            return {
+              selection,
+              rows: terminal.buffer.active.length,
+              metrics: renderer.getMetrics(),
+            };
+          };
+        });
+        const initial = await page.evaluate(() => {
+          const runtime = window as RuntimeWindow;
+          return runtime.copySelection({ x: 0, y: 0 }, { x: 8, y: 3 });
+        });
+        expect(initial.selection).toBe(
+          `${"soft-wrap-" + "a".repeat(75)}\n${"hard-break-" + "b".repeat(69)}\nhistory-0`,
+        );
+        expect(initial.rows).toBe(43);
+
+        await page.evaluate(() => {
+          const terminal = (window as RuntimeWindow).liveTerminal!.controller.terminal;
+          const renderer = terminal.renderer;
+          if (!renderer) {
+            throw new Error("The terminal renderer is not ready");
+          }
+          terminal.resize(20, 6);
+          (window as RuntimeWindow).liveTerminal!.host.style.width =
+            renderer.getCanvas().style.width;
+          terminal.scrollToTop();
+        });
+        const resized = await page.evaluate(() => {
+          return (window as RuntimeWindow).copySelection({ x: 0, y: 0 }, { x: 8, y: 9 });
+        });
+        expect(resized.selection).toBe(
+          `${"soft-wrap-" + "a".repeat(75)}\n${"hard-break-" + "b".repeat(69)}\nhistory-0`,
+        );
+
+        const bounds = await page.locator("canvas").boundingBox();
+        if (!bounds) {
+          throw new Error("Terminal canvas is not visible");
+        }
+        expect({
+          width: bounds.width,
+          height: bounds.height,
+          cellWidth: initial.metrics.width,
+          cellHeight: initial.metrics.height,
+        }).toEqual({
+          width: 20 * initial.metrics.width,
+          height: 6 * initial.metrics.height,
+          cellWidth: initial.metrics.width,
+          cellHeight: initial.metrics.height,
+        });
+        await page.mouse.move(bounds.x + 1, bounds.y + 1);
+        await page.mouse.down();
+        await page.mouse.move(
+          bounds.x + initial.metrics.width * 10,
+          bounds.y + initial.metrics.height * 3.5,
+          { steps: 8 },
+        );
+        await page.mouse.up();
+        await page.waitForFunction(() =>
+          navigator.clipboard.readText().then((text) => text.length > 0),
+        );
+        const copied = await page.evaluate(() => navigator.clipboard.readText());
+        expect({
+          copied,
+          selection: await page.evaluate(() =>
+            (window as RuntimeWindow).liveTerminal!.controller.terminal.getSelection(),
+          ),
+        }).toEqual({
+          copied: ("soft-wrap-" + "a".repeat(75)).slice(0, 70),
+          selection: ("soft-wrap-" + "a".repeat(75)).slice(0, 70),
+        });
+        await page.evaluate(() => {
+          const live = (window as RuntimeWindow).liveTerminal;
+          live?.controller.dispose();
+          live?.host.remove();
+          delete (window as RuntimeWindow).liveTerminal;
+        });
+      },
+    );
+  });
+
   it("confirms successful terminal selection copies without claiming failed or pending copies", async () => {
     await suite.withPage(
       {
@@ -125,7 +229,7 @@ suite.define(() => {
           await page.mouse.move(bounds.x + 1, bounds.y + metrics.cellHeight * 1.5);
           await page.mouse.down();
           await page.mouse.move(
-            bounds.x + metrics.cellWidth * 4.5,
+            bounds.x + metrics.cellWidth * 5.5,
             bounds.y + metrics.cellHeight * 1.5,
             {
               steps: 5,
@@ -134,10 +238,14 @@ suite.define(() => {
           await page.mouse.up();
         };
         await drag();
+        await page.waitForFunction(() =>
+          navigator.clipboard.readText().then((text) => text === "hello"),
+        );
         expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("hello");
         await page.clock.runFor(32);
 
-        const toast = page.locator('.app-toast[role="status"]');
+        const toast = page.locator('.app-toast[role="status"][data-active="true"]');
+        expect(await toast.getAttribute("data-active")).toBe("true");
         expect(await toast.textContent()).toContain("Copied to clipboard");
         expect(await toast.getAttribute("aria-live")).toBe("polite");
 
@@ -156,11 +264,13 @@ suite.define(() => {
         );
         await page.clock.runFor(1_000);
         await drag();
+        await page.mouse.move(0, 0);
         await page.clock.runFor(1_100);
         expect(await toast.getAttribute("data-active")).toBe("true");
         expect(await toast.count()).toBe(1);
+        await page.mouse.move(0, 0);
         await page.clock.runFor(1_500);
-        expect(await toast.count()).toBe(0);
+        await expect.poll(() => toast.count()).toBe(0);
 
         await page.getByRole("button", { name: "Dock to bottom", exact: true }).click();
         await panel.locator(".tp-host canvas:visible").waitFor();
@@ -177,7 +287,11 @@ suite.define(() => {
             writes: 0,
             settle: undefined as (() => void) | undefined,
           };
-          Object.assign(window, { terminalClipboard: state });
+          Object.assign(window, { terminalClipboard: state, ClipboardItem: undefined });
+          Object.defineProperty(navigator.clipboard, "write", {
+            configurable: true,
+            value: undefined,
+          });
           Object.defineProperty(navigator.clipboard, "writeText", {
             configurable: true,
             value: () => {
@@ -191,6 +305,11 @@ suite.define(() => {
           };
         });
         await drag();
+        await expect
+          .poll(() =>
+            page.evaluate(() => (window as ClipboardWindow).terminalClipboard.fallbackCalls),
+          )
+          .toBe(1);
         expect(
           await page.evaluate(() => (window as ClipboardWindow).terminalClipboard.fallbackCalls),
         ).toBe(1);
@@ -199,6 +318,11 @@ suite.define(() => {
           (window as ClipboardWindow).terminalClipboard.fallback = true;
         });
         await drag();
+        await expect
+          .poll(() =>
+            page.evaluate(() => (window as ClipboardWindow).terminalClipboard.fallbackCalls),
+          )
+          .toBe(2);
         expect(
           await page.evaluate(() => (window as ClipboardWindow).terminalClipboard.fallbackCalls),
         ).toBe(2);
@@ -219,6 +343,9 @@ suite.define(() => {
           });
         });
         await drag();
+        await expect
+          .poll(() => page.evaluate(() => (window as ClipboardWindow).terminalClipboard.writes))
+          .toBe(3);
         expect(
           await page.evaluate(() => (window as ClipboardWindow).terminalClipboard.writes),
         ).toBe(3);
@@ -267,8 +394,13 @@ suite.define(() => {
           size: { columns: 80, rows: 24 },
           onData: (bytes) => input.push(new TextDecoder().decode(bytes)),
         });
+        controller.terminal.focus();
+        const inputTarget = document.activeElement;
+        if (!(inputTarget instanceof HTMLElement)) {
+          throw new Error("Public terminal focus did not focus the input host");
+        }
         const key = (value: string, ctrlKey = false, keyCode = 0, code?: string) =>
-          host.dispatchEvent(
+          inputTarget.dispatchEvent(
             new KeyboardEvent("keydown", {
               key: value,
               code:
@@ -287,7 +419,7 @@ suite.define(() => {
             }),
           );
         const beforeInput = (data: string | null, inputType = "insertText", isComposing = false) =>
-          host.dispatchEvent(
+          inputTarget.dispatchEvent(
             new InputEvent("beforeinput", {
               data,
               inputType,
@@ -297,9 +429,11 @@ suite.define(() => {
             }),
           );
         const committedText = (data: string) => {
-          key("Unidentified", false, 229);
           beforeInput(data);
         };
+        key("Unidentified", false, 229);
+        committedText("g");
+        const gboardAfterFocus = input.splice(0);
         const handleShortcut = (event: KeyboardEvent) => event.preventDefault();
         document.addEventListener("keydown", handleShortcut, { capture: true, once: true });
         key("`", true);
@@ -337,6 +471,10 @@ suite.define(() => {
         controller.write(new TextEncoder().encode("\x1b[?2004h"));
         controller.terminal.paste(multiline);
         const bracketedPaste = input.splice(0);
+        const clipboardHistory = "echo CLIP_A\necho CLIP_B";
+        key("Unidentified", false, 229);
+        committedText(clipboardHistory);
+        const bracketedClipboardHistory = input.splice(0);
         committedText(multiline);
         beforeInput(multiline);
         const bracketedCommit = input.splice(0);
@@ -357,6 +495,8 @@ suite.define(() => {
         committedText(multiline);
         host.remove();
         return {
+          focusedHost: inputTarget === host,
+          gboardAfterFocus,
           handled,
           controls,
           unhandled,
@@ -364,6 +504,7 @@ suite.define(() => {
           committed,
           compositionAndPaste,
           bracketedPaste,
+          bracketedClipboardHistory,
           bracketedCommit,
           bracketedTyping,
           unbracketedCommit,
@@ -371,16 +512,24 @@ suite.define(() => {
           disposed: input,
         };
       });
-      expect(result.handled).toEqual([]);
+      expect(result.focusedHost).toBe(true);
+      expect(result.gboardAfterFocus).toEqual(["g"]);
+      expect(result.handled).toEqual(["x"]);
       expect(result.controls).toEqual(["a", "\u0003"]);
       expect(result.unhandled.join("")).not.toBe("");
       expect(result.hardwareEnter).toEqual(["\r"]);
       expect(result.committed.join("")).toBe("ls abc123\r");
       expect(result.compositionAndPaste).toEqual(["あ", "paste"]);
       expect(result.bracketedPaste).toEqual(["\x1b[200~first\nsecond\r\nthird\r\x1b[201~"]);
-      expect(result.unbracketedCommit).toEqual(["first\nsecond\r\nthird\r"]);
+      expect(result.bracketedClipboardHistory).toEqual([
+        "\x1b[200~echo CLIP_A\necho CLIP_B\x1b[201~",
+      ]);
+      expect(result.unbracketedCommit).toEqual(["first\rsecond\r\rthird\r"]);
       expect(result.bracketedTyping).toEqual(["z", "\r"]);
-      expect(result.bracketedCommit).toEqual(result.bracketedPaste);
+      expect(result.bracketedCommit).toEqual([
+        "\x1b[200~first\nsecond\r\nthird\r\x1b[201~",
+        "\x1b[200~first\nsecond\r\nthird\r\x1b[201~",
+      ]);
       expect(result.readOnly).toEqual([]);
       expect(result.disposed).toEqual([]);
     });
@@ -535,6 +684,14 @@ type RuntimeWindow = typeof window & {
     typeof import("../components/terminal/terminal-runtime.ts")
   >;
   liveTerminal?: { host: HTMLElement; controller: GhosttyTerminalController };
+  copySelection: (
+    start: { x: number; y: number },
+    end: { x: number; y: number },
+  ) => {
+    selection: string;
+    rows: number;
+    metrics: { width: number; height: number };
+  };
   createFixtureTerminal: (
     style?: string,
     signal?: AbortSignal,

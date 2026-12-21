@@ -222,7 +222,7 @@ patchedDependencies:
   acorn@8.19.0: 2abf815a7e66bb39548d0a14081a6fde06f22eb1f6b5bd5f242d4c11a66db77a
   baileys@7.0.0-rc14: efd7d43463b1f7d50a7db35972c44f336e6913cc9373d1420b65cd131bea413a
   chrome-devtools-mcp@1.12.0: f9f9c0151fd89225cbb58dea8b62f2b6b9a892ee02ab0115f5479314b84d2d44
-  ghostty-web@0.4.0: 69079832f150d9a2d8a1419682027cfbda833cd9c98ef77e80e8d2b5aae68a40
+  ghostty-web@0.4.0-next.26.g5946cc1: eafa5d19bafc248d9759735714bd5b7006768f6d7c908832b267743f9b1b4459
   matrix-js-sdk@44.0.0: 823022214a1466879aba6c60460809768e76f747411fd95c8a99d56096100f48
   playwright-core@1.66.0: fdeec25fd120cf31abf3401c951b6c37e9cde3c03abd745381a3afd5abaf5631
   proper-lockfile@4.1.2: ef83b3d51ecb27f8b06d2a3660d509c3da303d7e1d2074712b0ecc2f6256b7cf
@@ -3260,8 +3260,8 @@ importers:
         specifier: workspace:*
         version: link:../packages/gateway-protocol
       '@openclaw/libterminal':
-        specifier: 0.3.11
-        version: 0.3.11
+        specifier: 0.4.0
+        version: 0.4.0(ghostty-web@0.4.0-next.26.g5946cc1(patch_hash=eafa5d19bafc248d9759735714bd5b7006768f6d7c908832b267743f9b1b4459))
       '@openclaw/media-core':
         specifier: workspace:*
         version: link:../packages/media-core
@@ -3311,8 +3311,8 @@ importers:
         specifier: 3.5.0
         version: 3.5.0
       ghostty-web:
-        specifier: 0.4.0
-        version: 0.4.0(patch_hash=69079832f150d9a2d8a1419682027cfbda833cd9c98ef77e80e8d2b5aae68a40)
+        specifier: 0.4.0-next.26.g5946cc1
+        version: 0.4.0-next.26.g5946cc1(patch_hash=eafa5d19bafc248d9759735714bd5b7006768f6d7c908832b267743f9b1b4459)
       highlight.js:
         specifier: 11.12.0
         version: 11.12.0
@@ -5385,12 +5385,15 @@ packages:
     resolution: {integrity: sha512-l6kJlgQMUTfXUg99330CO6oJhtYsUE7UDmM0DdP4VsCwl8zD0yiChx26hrrp1eXsyw8Sht0/zO1dl3X7M1WBsQ==}
     engines: {node: '>=22'}
 
-  '@openclaw/libterminal@0.3.11':
-    resolution: {integrity: sha512-Iq3ztdigaVghrcjIR8VfRZpB4A9ASTBit+tg1Vfo6lWiu5MLtI8ZP4oQjNcMBW/9N+bSaauwAK5plZuArThAmQ==}
+  '@openclaw/libterminal@0.4.0':
+    resolution: {integrity: sha512-MlvUFuvcUkTCfXwOtxiGXa8mOUkGChXIqJscauSGrzT0wzWcMXj8+aLS1Izrz4rL4ADKf5KaA7X2riBV8kamAw==}
     engines: {node: ^22.18.0 || >=24.11.0}
     peerDependencies:
+      ghostty-web: 0.4.0
       node-pty: '>=1.0.0'
     peerDependenciesMeta:
+      ghostty-web:
+        optional: true
       node-pty:
         optional: true
 
@@ -8287,8 +8290,8 @@ packages:
     resolution: {integrity: sha512-X6fBC0pmImC70gvX2zm56go9hx0MyoGVdG0tUCkg/D+Xnh5TJsOZ7iDbOdI3PvmtrDxnu1YdDufpK2QJX1Meqw==}
     engines: {node: '>=20.20.0'}
 
-  ghostty-web@0.4.0:
-    resolution: {integrity: sha512-0puDBik2qapbD/QQBW9o5ZHfXnZBqZWx/ctBiVtKZ6ZLds4NYb+wZuw1cRLXZk9zYovIQ908z3rvFhexAvc5Hg==}
+  ghostty-web@0.4.0-next.26.g5946cc1:
+    resolution: {integrity: sha512-plPcq6Ow4Ha2+mpFdIXqexpIdP1LXmPr6995SeQ/UcSE2rwvW+hIu0nazC3pG4uTW1+nYhZTAhGuH8saqpkp6w==}
 
   glob-parent@5.1.2:
     resolution: {integrity: sha512-AOIgSQCepiJYwP3ARnGx+5VnTu2HBYdzbGP45eLw1vr3zB3vZLeyed1sC9hnbcOc9/SrMyM5RPQrkGz4aS9Zow==}
@@ -13441,9 +13444,9 @@ snapshots:
       '@openclaw/fs-safe-win32-x64-msvc': 0.29.0
       jszip: 3.10.2
 
-  '@openclaw/libterminal@0.3.11':
-    dependencies:
-      ghostty-web: 0.4.0(patch_hash=69079832f150d9a2d8a1419682027cfbda833cd9c98ef77e80e8d2b5aae68a40)
+  '@openclaw/libterminal@0.4.0(ghostty-web@0.4.0-next.26.g5946cc1(patch_hash=eafa5d19bafc248d9759735714bd5b7006768f6d7c908832b267743f9b1b4459))':
+    optionalDependencies:
+      ghostty-web: 0.4.0-next.26.g5946cc1(patch_hash=eafa5d19bafc248d9759735714bd5b7006768f6d7c908832b267743f9b1b4459)
 
   '@openclaw/proc-safe-darwin-arm64@0.7.0':
     optional: true
@@ -16277,7 +16280,7 @@ snapshots:
     dependencies:
       resolve-pkg-maps: 1.0.0
 
-  ghostty-web@0.4.0(patch_hash=69079832f150d9a2d8a1419682027cfbda833cd9c98ef77e80e8d2b5aae68a40): {}
+  ghostty-web@0.4.0-next.26.g5946cc1(patch_hash=eafa5d19bafc248d9759735714bd5b7006768f6d7c908832b267743f9b1b4459): {}
 
   glob-parent@5.1.2:
     dependencies:

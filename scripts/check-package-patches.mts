@@ -22,7 +22,7 @@ const ALLOWED_PATCHED_DEPENDENCIES = new Map([
   ["tinyglobby@0.2.17", "patches/tinyglobby@0.2.17.patch"],
   ["baileys@7.0.0-rc14", "patches/baileys@7.0.0-rc14.patch"],
   ["matrix-js-sdk@44.0.0", "patches/matrix-js-sdk@44.0.0.patch"],
-  ["ghostty-web@0.4.0", "patches/ghostty-web@0.4.0.patch"],
+  ["ghostty-web@0.4.0-next.26.g5946cc1", "patches/ghostty-web@0.4.0-next.26.g5946cc1.patch"],
 ]);
 
 const ALLOWED_PATCH_FILES = new Set(["patches/.gitkeep", ...ALLOWED_PATCHED_DEPENDENCIES.values()]);
