@@ -79,6 +79,11 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
   const indexes = { byStore, byAgent, byParent, byKey };
   const referenced = (ref: string) =>
     rowIdentities.firstReferenced(ref, rows, byKey, stores.keys());
+  const childLinkOrder = rowRelations.createSessionRowChildLinkOrder({
+    rows,
+    byParent,
+    referenced,
+  });
   const dirty = new Set<string>();
   const pendingLinks = new Set<string>();
   const pendingMetadata = new Set<string>();
@@ -245,6 +250,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       rowIdentities.indexSessionRow(row, indexes, true);
       restoredRuns.update(row.storedEntry);
       rows.delete(id);
+      childLinkOrder.update(row, undefined);
       revisions.publishFacts(row);
       revisions.publishSelection(row, true);
       archive.markRelated(row);
@@ -265,6 +271,9 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       transcriptUpdates.remove(rowId);
     }
     rows.set(rowId, row);
+    if (previous !== row) {
+      childLinkOrder.update(previous, row);
+    }
     const sharing = row.sharingEntry;
     if (
       sharing &&
@@ -498,6 +507,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       referenced,
       readEntry: readSessionRowEntry,
       acquireEntry,
+      childLinkOrder,
     });
   function materialize(
     row: records.Row,
@@ -543,6 +553,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     });
     if (!isIncognitoSessionKey(row.key) && records.ready(row)) {
       publishTranscriptFacts(row, databaseFacts);
+      archive.retainLive(row);
     }
     return true;
   }
@@ -674,6 +685,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     [rows, stores, byStore, byAgent, byParent, byKey, dirty, pendingLinks].forEach((map) =>
       map.clear(),
     );
+    childLinkOrder.clear();
     pendingMetadata.clear();
     rowFacts.clear();
     creators.dispose();
@@ -846,7 +858,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       prepareExactRows,
       prepareSelection,
       retainExactPreparation,
-      retainArchiveRows: archive.retainRows,
+      retainMaterializedRows: archive.retainRows,
       describe,
       inOwnerContext,
       placementFacts,
