@@ -18,7 +18,6 @@ import {
 import {
   captureChatComposerMemoryFallbackOwnership,
   clearChatComposerMemoryFallback,
-  ownsChatComposerMemoryFallback,
   retainChatComposerMemoryFallback,
 } from "./chat-composer-memory-fallback.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
@@ -26,7 +25,11 @@ import { excludeComposerAttachments } from "./chat-queue.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { chatAttachmentDraftSignature } from "./composer-draft.ts";
-import { resetChatInputHistoryNavigation } from "./input-history.ts";
+import {
+  activeChatInputRecall,
+  type ChatInputRecall,
+  resetChatInputHistoryNavigation,
+} from "./input-history.ts";
 import { isPastedTextAttachment } from "./pasted-text-card.ts";
 
 export function chatSubmitKey(
@@ -81,8 +84,9 @@ export function clearSubmittedComposerState(
   ) {
     return {};
   }
-  host.chatMessage = "";
-  host.chatMentions = [];
+  const recall = activeChatInputRecall(host);
+  const previousRecall = recall && recall.index >= 0 ? recall : undefined;
+  Object.assign(host, previousRecall?.draft ?? { chatMessage: "", chatMentions: [] });
   host.chatReplyTarget = null;
   const consumed = host.chatAttachments.filter(isPastedTextAttachment);
   host.chatAttachments = host.chatAttachments.filter((attachment) =>
@@ -93,6 +97,7 @@ export function clearSubmittedComposerState(
   host.composerDraftChanged?.();
   return {
     retainedAttachments: retainAttachments,
+    previousRecall,
     previousAttachments: submittedAttachments,
     previousDraft: submittedDraft,
     previousMentions: submittedMentions,
@@ -195,18 +200,6 @@ function clearOwnedCommandComposerFallback(
   return fallbackHost ? clearChatComposerMemoryFallback(fallbackHost, ownership) : false;
 }
 
-function commandComposerFallbackRetainsAttachments(
-  host: ChatHost,
-  recovery: ChatCommandComposerRecovery,
-): boolean {
-  const ownership = recovery.composer?.fallbackOwnership;
-  const owner = recovery.owner ? recovery.owner.resolveOwner() : host;
-  const fallbackHost = owner && chatCommandRecoveryHost(owner);
-  return Boolean(
-    ownership && fallbackHost && ownsChatComposerMemoryFallback(fallbackHost, ownership),
-  );
-}
-
 function composerRetainsSubmittedAttachments(
   host: ChatHost,
   submittedAttachments?: readonly ChatAttachment[],
@@ -236,21 +229,13 @@ function restoreFailedCommandComposer(
   if (!composer) {
     return true;
   }
-  if (!submittedCommandConnectionIsCurrent(host, recovery)) {
-    return (
-      composer.previousAttachments.length === 0 ||
-      commandComposerFallbackRetainsAttachments(host, recovery)
-    );
-  }
   const owner = recovery.owner ? recovery.owner.resolveOwner() : host;
-  if (!owner) {
+  if (
+    !owner ||
+    owner.client !== recovery.client ||
+    !submittedCommandConnectionIsCurrent(host, recovery)
+  ) {
     return false;
-  }
-  if (owner.client !== recovery.client) {
-    return (
-      composer.previousAttachments.length === 0 ||
-      commandComposerFallbackRetainsAttachments(host, recovery)
-    );
   }
   const fallbackHost = chatCommandRecoveryHost(owner);
   if (
@@ -269,24 +254,12 @@ function restoreFailedCommandComposer(
     composer.fallbackOwnership = ownership;
     return composer.previousAttachments.length === 0 || ownership !== undefined;
   }
-  if (
-    owner.chatAttachments.length > 0 &&
-    !composerRetainsSubmittedAttachments(
-      owner,
-      composer.previousAttachments,
-      composer.retainedAttachments,
-    )
-  ) {
-    clearOwnedCommandComposerFallback(host, recovery);
-    return composer.previousAttachments.length === 0;
+  if (canRestoreComposer(owner, composer)) {
+    restoreComposer(owner, composer);
+    return true;
   }
-  const restorePlan = strictComposerRestore(owner, composer);
-  restorePlan.apply();
-  const retained = composer.previousAttachments.length === 0 || restorePlan.attachments;
-  if (!restorePlan.complete) {
-    clearOwnedCommandComposerFallback(host, recovery);
-  }
-  return retained;
+  clearOwnedCommandComposerFallback(host, recovery);
+  return false;
 }
 
 export function settleChatCommandComposer(
@@ -295,13 +268,12 @@ export function settleChatCommandComposer(
   completed: boolean,
   attachments: readonly ChatAttachment[] | undefined,
 ): void {
-  if (completed && submittedCommandConnectionIsCurrent(host, recovery)) {
+  if (completed) {
     clearOwnedCommandComposerFallback(host, recovery);
+  } else if (restoreFailedCommandComposer(host, recovery)) {
+    return;
   }
-  const retained = completed
-    ? commandComposerFallbackRetainsAttachments(host, recovery)
-    : restoreFailedCommandComposer(host, recovery);
-  if (!retained) {
+  if (attachments?.length) {
     const owner = recovery.owner?.resolveOwner();
     const retainedAttachments: ChatAttachment[][] = [];
     for (const candidate of owner && owner !== host ? [host, owner] : [host]) {
@@ -312,9 +284,9 @@ export function settleChatCommandComposer(
         retainedAttachments.push(fallback.attachments);
       }
     }
-    const stagedIds = recovery.owner?.retainedAttachmentIds(attachments ?? []);
+    const stagedIds = recovery.owner?.retainedAttachmentIds(attachments);
     releaseDisplacedChatAttachmentPayloads(
-      attachments?.filter((attachment) => !stagedIds?.has(attachment.id)) ?? [],
+      attachments.filter((attachment) => !stagedIds?.has(attachment.id)),
       retainedAttachments,
     );
   }
@@ -322,6 +294,7 @@ export function settleChatCommandComposer(
 
 export type PendingComposerSnapshot = {
   retainedAttachments?: ChatComposerRetention;
+  previousRecall?: ChatInputRecall;
   previousAttachments?: ChatAttachment[];
   previousDraft?: string;
   previousMentions?: readonly HumanMention[];
@@ -329,9 +302,15 @@ export type PendingComposerSnapshot = {
   previousGoalDraftMode?: ChatGoalDraftMode | null;
 };
 
-function strictComposerRestore(host: ChatHost, snapshot: PendingComposerSnapshot) {
-  const composerBlank =
-    !host.chatMessage.trim() &&
+function canRestoreComposer(host: ChatHost, snapshot: PendingComposerSnapshot) {
+  const restored = snapshot.previousRecall?.draft;
+  return (
+    snapshot.previousDraft !== undefined &&
+    (restored
+      ? !host.chatInputRecall &&
+        host.chatMessage === restored.chatMessage &&
+        host.chatMentions === restored.chatMentions
+      : !host.chatMessage.trim()) &&
     !host.chatReplyTarget &&
     (!host.chatGoalDraftMode || host.chatGoalDraftMode === snapshot.previousGoalDraftMode) &&
     (host.chatAttachments.length === 0 ||
@@ -339,28 +318,19 @@ function strictComposerRestore(host: ChatHost, snapshot: PendingComposerSnapshot
         host,
         snapshot.previousAttachments,
         snapshot.retainedAttachments,
-      ));
-  const attachments = Boolean(snapshot.previousAttachments?.length && composerBlank);
-  const draft = snapshot.previousDraft != null && composerBlank;
-  return {
-    attachments,
-    complete:
-      (!snapshot.previousDraft?.trim() || draft) &&
-      (!snapshot.previousAttachments?.length || attachments),
-    apply() {
-      if (draft) {
-        host.chatMessage = snapshot.previousDraft ?? "";
-        host.chatMentions = snapshot.previousMentions ?? [];
-        host.chatReplyTarget = snapshot.previousReplyTarget ?? null;
-      }
-      if (attachments) {
-        host.chatAttachments = snapshot.previousAttachments ?? [];
-      }
-      if (draft || attachments) {
-        host.composerDraftChanged?.();
-      }
-    },
-  };
+      ))
+  );
+}
+
+function restoreComposer(host: ChatHost, snapshot: PendingComposerSnapshot) {
+  host.chatMessage = snapshot.previousDraft ?? "";
+  host.chatMentions = snapshot.previousMentions ?? [];
+  host.chatInputRecall = snapshot.previousRecall;
+  host.chatReplyTarget = snapshot.previousReplyTarget ?? null;
+  if (snapshot.previousAttachments?.length) {
+    host.chatAttachments = snapshot.previousAttachments;
+  }
+  host.composerDraftChanged?.();
 }
 
 export function cancelChatDelivery(
@@ -368,13 +338,15 @@ export function cancelChatDelivery(
   item: ChatQueueItem,
   snapshot: PendingComposerSnapshot,
 ): boolean {
-  const plan = strictComposerRestore(host, snapshot);
+  const restore = canRestoreComposer(host, snapshot);
   const removed = chatOutboxOwner(host).remove(host, item.id);
   if (!removed) {
     return false;
   }
-  plan.apply();
-  if (!plan.attachments) {
+  if (restore) {
+    restoreComposer(host, snapshot);
+  }
+  if (!restore || !snapshot.previousAttachments?.length) {
     releaseChatAttachmentPayloads(excludeComposerAttachments(host, removed.attachments));
   }
   return true;
@@ -385,7 +357,6 @@ export function restoreRejectedChatDelivery(
   item: ChatQueueItem,
   snapshot: PendingComposerSnapshot & { routingSessionKey?: string } = {},
 ): boolean {
-  const plan = strictComposerRestore(host, snapshot);
   return (
     host.canRestoreComposer?.() === true &&
     visibleDeliverySessionMatches(
@@ -394,8 +365,7 @@ export function restoreRejectedChatDelivery(
       item.routingSessionKey,
       snapshot.routingSessionKey,
     ) &&
-    (snapshot.previousDraft !== undefined || snapshot.previousAttachments !== undefined) &&
-    plan.complete &&
+    canRestoreComposer(host, snapshot) &&
     cancelChatDelivery(host, item, snapshot)
   );
 }
