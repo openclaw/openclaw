@@ -9,7 +9,7 @@ import {
   mutateSessionGoal,
   type SessionGoalOperationResult,
 } from "../../config/sessions/goals-operations.js";
-import { sessionIsolationProfileId } from "../../config/sessions/session-entry-provenance.js";
+import { isOwnerOrchestratorSession } from "../../config/sessions/session-entry-provenance.js";
 import { resolveRestartResumeScope } from "../../config/sessions/session-restart-resume-scope.js";
 import {
   composeSessionSourceAssertion,
@@ -615,6 +615,25 @@ export async function handleChatSendWithStorage(
       senderConnId: client?.connId,
     });
     const owner = admission.operatorAuthority;
+    const workerSource = client?.internal?.sessionCreation?.workerSource;
+    if (
+      options?.stageCreatedInput &&
+      workerSource &&
+      ownerSession &&
+      owner?.grant.owner &&
+      client?.internal?.agentToolCaller?.workerMessageOwner === owner.profileId
+    ) {
+      admission.sourceRef.adapter.workerAssignment = {
+        profileId: owner.profileId,
+        source: workerSource,
+        target: {
+          agentId: session.agentId,
+          sessionKey,
+          sessionId: ownerSession.sessionId,
+          lifecycleRevision: ownerSession.lifecycleRevision,
+        },
+      };
+    }
     let bindOwnerSession: ((source: SessionEntry) => void) | undefined;
     if (
       context.isSessionOrchestrator?.(session.agentId) &&
@@ -630,17 +649,15 @@ export async function handleChatSendWithStorage(
       })
     ) {
       bindOwnerSession = (source) => {
-        if (
-          source.createdVia === "operator" &&
-          !source.createdActor?.delegatedBy &&
-          sessionIsolationProfileId(source.createdActor) === owner.profileId &&
-          !source.spawnedBy &&
-          !source.parentSessionKey &&
-          !source.sandbox &&
-          !source.incognito
-        ) {
+        if (isOwnerOrchestratorSession(source, owner.profileId)) {
           admission.sourceRef.adapter.createSessionsAsUser = {
             profileId: owner.profileId,
+            source: {
+              agentId: session.agentId,
+              sessionKey,
+              sessionId: source.sessionId,
+              lifecycleRevision: source.lifecycleRevision,
+            },
             assertCurrent: composeSessionSourceAssertion([
               admission.assertWorkAdmissionCurrent,
               assertInputAdmissionCurrent,

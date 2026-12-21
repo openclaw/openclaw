@@ -1,10 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { createBrowserTabObservation } from "../browser-runtime-state.js";
 import type { BrowserRequest } from "./routes/types.js";
 
 export const completedPageReads = new WeakSet<object>();
 
 type BrowserRequestScope = {
   managedOnly?: true;
+  toolTab?: ReturnType<typeof createBrowserTabObservation>;
   allowLocalLoopback?: boolean;
   assertLocalLoopbackCurrent?: () => void;
   assertInvocationCurrent?: () => void;

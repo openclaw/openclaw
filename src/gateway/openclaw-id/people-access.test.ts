@@ -14,6 +14,7 @@ import {
 } from "../server-methods.authorization.test-support.js";
 import { openclawIdHandlers } from "../server-methods/openclaw-id.js";
 import type { GatewayRequestHandlerOptions } from "../server-methods/types.js";
+import { memberAddition } from "./member-addition.test-support.js";
 import { linkedClaw, nowSeconds, serviceFor, type LinkedClaw } from "./openclaw-id.test-support.js";
 import type { OpenClawIdService } from "./service.js";
 
@@ -48,13 +49,7 @@ async function call(
 
 async function addMember(claw: LinkedClaw, accountId: string, role: "operator" | "viewer") {
   const peerKey = formatIrohEndpointKey(randomBytes(32));
-  const add = await claw.sign({
-    op: "add",
-    account_id: accountId,
-    role,
-    peer_keys: [peerKey],
-    invite_id: null,
-  });
+  const add = await claw.sign(memberAddition(accountId, role, [peerKey], null));
   expect(await claw.authority.submit(add, "tunnel")).toMatchObject({ ok: true });
   return peerKey;
 }

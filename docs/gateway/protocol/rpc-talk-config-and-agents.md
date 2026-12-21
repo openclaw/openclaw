@@ -61,7 +61,7 @@ providers ignore barge-in and end the session on an explicit output stop.
 - `secrets.resolve` resolves command-target secret assignments for a specific command/target set.
 - `secrets.store.list` (`operator.admin`) returns team-scoped metadata and values only for `kind: "env"` entries. `kind: "secret"` entries use a distinct result shape with no value field; there is no reveal method.
 - `secrets.store.set` and `secrets.store.delete` (`operator.admin`) create/update or soft-delete one team-scoped entry. After a successful write, the Gateway refreshes the active secrets runtime only when the name is referenced by a `store` SecretRef in the active source config.
-- `config.get` returns the current on-disk config snapshot, opaque authored `hash` covering root-file bytes and captured include identities and content, resolved `configRevisionHash`, and optional `appliedConfigHash` for the resolved revision accepted by the active Gateway runtime.
+- `config.get` returns the saved config, authored `hash`, resolved `configRevisionHash`, and optional `appliedConfigHash` for the active revision. `applyFailed: true` means the Gateway failed to apply this saved revision. Deferred activation alone omits it.
 - `config.set` writes a validated config payload.
 - `config.patch` merges a partial config update. Destructive array replacement requires the affected path in `replacePaths`; nested arrays under array entries use `[]` paths such as `agents.entries.*.skills`.
 - `config.apply` validates + replaces the full config payload.
