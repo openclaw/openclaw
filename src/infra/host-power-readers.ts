@@ -1,11 +1,8 @@
-/** Platform readings of the power source. Undefined: no battery or no source reported. */
 import fs from "node:fs";
 import path from "node:path";
 import { isMissingPathError } from "./errno.js";
 import type { HostPowerSource } from "./host-power-monitor.js";
 
-// Only a missing entry means "not reported". Any other read error (EIO, EACCES) throws, so the
-// reading fails as a whole and counts as unknown ("ac") instead of a guess such as "Discharging".
 function readSysfsValue(file: string): string | undefined {
   try {
     return fs.readFileSync(file, "utf8").trim();
@@ -28,7 +25,7 @@ function listDirectory(dir: string): string[] {
   }
 }
 
-// A USB-C port that powers another device also reports itself online (systemd #21988).
+// A USB-C port powering another device also reports online (systemd #21988).
 function isUsbPowerSink(supply: string, typecDir: string): boolean {
   let parent: string;
   try {
@@ -62,10 +59,7 @@ function isUsbPowerSink(supply: string, typecDir: string): boolean {
   return !foundSource;
 }
 
-/**
- * Linux power_supply class, with the rules of systemd's on_ac_power(): an online
- * non-battery supply means AC, otherwise a discharging system battery means battery.
- */
+/** Linux power_supply, following systemd on_ac_power(). */
 export function readLinuxPowerSource(
   powerSupplyDir = "/sys/class/power_supply",
   typecDir = "/sys/class/typec",
@@ -75,16 +69,12 @@ export function readLinuxPowerSource(
     const supply = path.join(powerSupplyDir, name);
     const type = readSysfsValue(path.join(supply, "type"));
     if (type === "Battery") {
-      // Peripheral batteries (mouse, headset) report scope "Device"; a missing
-      // status counts as discharging, as in systemd.
       batteryDischarging ||=
         readSysfsValue(path.join(supply, "scope")) !== "Device" &&
         readSysfsValue(path.join(supply, "present")) !== "0" &&
         (readSysfsValue(path.join(supply, "status")) ?? "Discharging") === "Discharging";
       continue;
     }
-    // A supply with scope "Device" belongs to a peripheral (a USB hub, a dock's battery), not
-    // to this computer.
     if (
       !type ||
       readSysfsValue(path.join(supply, "scope")) === "Device" ||
@@ -92,7 +82,6 @@ export function readLinuxPowerSource(
     ) {
       continue;
     }
-    // 1 and 2 are both online (fixed and programmable supplies).
     if (Number(readSysfsValue(path.join(supply, "online"))) > 0) {
       return "ac";
     }

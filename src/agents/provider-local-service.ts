@@ -1,4 +1,5 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import path from "node:path";
 import { resolvePositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
@@ -9,13 +10,10 @@ import {
   getRuntimeConfigSnapshotMetadata,
   registerRuntimeConfigSnapshotPreparer,
 } from "../config/runtime-snapshot.js";
+import type { ModelProviderLocalServiceConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { toErrorObject } from "../infra/errors.js";
-import {
-  onHostPowerSourceChange,
-  readCurrentHostPowerSource,
-  type HostPowerSource,
-} from "../infra/host-power.js";
+import { onHostPowerSourceChange } from "../infra/host-power.js";
 import {
   fetchConfiguredLocalOriginWithSsrFGuard,
   type GuardedFetchResult,
@@ -47,7 +45,7 @@ import {
   type LocalAiRoute,
   type LocalAiRouterCallResult,
 } from "./llama-cpp-router.js";
-import { resolveLocalModelPolicy } from "./local-model-policy.js";
+import { resolveLocalModelUnloadAfterMs, unloadAfterDependsOnPower } from "./local-model-policy.js";
 import {
   captureLocalServiceOutput,
   createLocalServiceError,
@@ -57,14 +55,12 @@ import {
 import {
   forceStopLocalServiceProcess,
   hasLocalServiceProcessExited,
-  isAbortForSignal,
   stopLocalServiceProcess,
   throwIfAborted,
   toAbortError,
   trackLocalServiceProcess,
   unrefLocalServiceOutput,
   waitForAbort,
-  waitForSpawnResult,
   type ManagedLocalServiceProcess,
 } from "./provider-local-service-process.js";
 import { getModelProviderLocalServiceReconciler } from "./provider-local-service-reconcile.js";
@@ -73,14 +69,7 @@ import type {
   ProviderLocalServiceLease,
   ProviderLocalServiceTarget,
 } from "./provider-local-service-target.js";
-import {
-  buildHealthProbeHeaders,
-  idleStopMsForOwner,
-  localServiceKey,
-  markConfiguredLocalService,
-  resolveConfiguredProviderLocalServiceTarget,
-  resolveHealthUrl,
-} from "./provider-local-service-target.js";
+import { resolveConfiguredProviderLocalServiceTarget } from "./provider-local-service-target.js";
 import {
   setManagedProviderLocalServicesStop,
   type ManagedProviderLocalServicesStopOptions,
@@ -91,9 +80,7 @@ const log = createSubsystemLogger("provider-local-service");
 export const DEFAULT_READY_TIMEOUT_MS = 120_000;
 const DEFAULT_PROBE_TIMEOUT_MS = 2_000;
 const PROBE_INTERVAL_MS = 250;
-// Longest wait between two checks of an idle service's wall-clock unload deadline.
-// Node timers stop counting while the computer sleeps on Linux, so after a wake the
-// unload happens within this time.
+// Node timers don't advance during sleep on Linux, so idle deadlines are wall-clock and rechecked.
 const IDLE_RECHECK_MS = 60_000;
 
 const SDK_PLATFORM_NAMES = new Map([
@@ -130,13 +117,10 @@ type ManagedLocalService = {
   startupForChatPreload?: boolean;
   active: number;
   idleTimer?: NodeJS.Timeout;
-  /** Wall-clock time the last lease was released; unset while a lease is held. */
   idleSince?: number;
-  /** Resolves the last owner's override against the published config for this process. */
-  readIdleStopMs?: (config: OpenClawConfig) => number | undefined;
-  /** Owner of the last request that ended during a hold, for the last hold's release. */
-  heldIdleStopMs?: (config: OpenClawConfig) => number | undefined;
+  idleStopMs?: number;
   diagnostics?: LocalServiceDiagnostics;
+  /** The Windows app's Local AI model: OpenClaw unloads it from the app's router, starts nothing. */
   localAi?: LocalAiModel;
   localAiRoute?: LocalAiRoute;
   localAiSent?: { authorization?: string };
@@ -152,7 +136,6 @@ export type LocalAiLease = {
 
 const services = new Map<string, ManagedLocalService>();
 const localAiUnloads = new Map<string, Promise<boolean>>();
-/** Agent runs holding each service key; while held, finished requests start no unload time. */
 const runHolds = new Map<string, number>();
 let exitHandlerInstalled = false;
 let idlePolicyWatchInstalled = false;
@@ -179,7 +162,6 @@ export function attachModelProviderLocalService<TModel extends object>(
   if (!service) {
     return model;
   }
-  markConfiguredLocalService(service);
   return { ...model, [MODEL_PROVIDER_LOCAL_SERVICE_SYMBOL]: service };
 }
 
@@ -231,13 +213,20 @@ export async function ensureModelProviderLocalService(
   if (lease) {
     return lease;
   }
-  const localAi = resolveLocalAiModel(readIdlePolicyConfig(), model.provider, model.id);
-  if (!localAi || !isSameOrigin(model.baseUrl, localAi.baseUrl)) {
+  const localAi = resolveSameOriginLocalAiModel(model);
+  if (!localAi) {
     return undefined;
   }
   const authorization = headers?.get("authorization") ?? undefined;
   const { release, sent } = await leaseLocalAiModel(localAi, signal);
   return { release, dispatched: () => sent(authorization) };
+}
+
+function resolveSameOriginLocalAiModel(
+  model: Pick<Model, "provider" | "baseUrl" | "id">,
+): LocalAiModel | undefined {
+  const localAi = resolveLocalAiModel(readIdlePolicyConfig(), model.provider, model.id);
+  return localAi && isSameOrigin(model.baseUrl, localAi.baseUrl) ? localAi : undefined;
 }
 
 async function leaseLocalAiModel(
@@ -282,7 +271,7 @@ async function leaseLocalAiModel(
         forgetLocalAiModel(key, managed);
         return;
       }
-      scheduleIdleStop(key, managed, noUnloadTimeOverride);
+      scheduleIdleStop(key, managed, {});
     },
   };
 }
@@ -310,63 +299,44 @@ function localAiKey(model: LocalAiModel): string {
   });
 }
 
-function noUnloadTimeOverride(): undefined {
-  return undefined;
-}
-
 /**
- * Keeps a model's OpenClaw-started service loaded for an agent run, also while a tool runs
- * between two model requests; the unload time starts when the last hold is released. Each call
- * of the returned function takes a hold and returns its release; all of them keep the unload-time
- * owner found now, also a hold taken again after an approval wait and a provider edit. The last
- * release uses the owner of the last request that ended while the service was held, if any.
- * Starts nothing: the run's model requests load the model as before.
+ * Keeps a model's managed service, or the Windows app's Local AI model, loaded across an agent
+ * run, including tool calls.
  */
-export function prepareModelProviderLocalServiceHold(
+export function holdModelProviderLocalService(
   model: Pick<Model, "provider" | "baseUrl" | "id">,
-): (() => () => void) | undefined {
+): (() => void) | undefined {
   const service = getModelProviderLocalService(model);
+  const localAi = service ? undefined : resolveSameOriginLocalAiModel(model);
   let key: string;
-  let readIdleStopMs: (config: OpenClawConfig) => number | undefined;
   if (service) {
     key = localServiceKey(model.provider, service, resolveHealthUrl(service, model.baseUrl));
-    readIdleStopMs = idleStopMsForOwner(
-      readIdlePolicyConfig(),
-      key,
-      { providerId: model.provider, baseUrl: model.baseUrl },
-      service,
-    );
-  } else {
-    const localAi = resolveLocalAiModel(readIdlePolicyConfig(), model.provider, model.id);
-    if (!localAi || !isSameOrigin(model.baseUrl, localAi.baseUrl)) {
-      return undefined;
-    }
+  } else if (localAi) {
     key = localAiKey(localAi);
-    readIdleStopMs = noUnloadTimeOverride;
+  } else {
+    return undefined;
   }
+  runHolds.set(key, (runHolds.get(key) ?? 0) + 1);
+  const held = services.get(key);
+  if (held) {
+    clearIdleTimer(held);
+  }
+  let released = false;
   return () => {
-    runHolds.set(key, (runHolds.get(key) ?? 0) + 1);
-    const held = services.get(key);
-    if (held) {
-      clearIdleTimer(held);
+    if (released) {
+      return;
     }
-    let released = false;
-    return () => {
-      if (released) {
-        return;
-      }
-      released = true;
-      const remaining = (runHolds.get(key) ?? 1) - 1;
-      if (remaining > 0) {
-        runHolds.set(key, remaining);
-        return;
-      }
-      runHolds.delete(key);
-      const managed = services.get(key);
-      if (managed?.active === 0) {
-        scheduleIdleStop(key, managed, managed.heldIdleStopMs ?? readIdleStopMs);
-      }
-    };
+    released = true;
+    const remaining = (runHolds.get(key) ?? 1) - 1;
+    if (remaining > 0) {
+      runHolds.set(key, remaining);
+      return;
+    }
+    runHolds.delete(key);
+    const managed = services.get(key);
+    if (managed) {
+      scheduleIdleStop(key, managed, service ?? {});
+    }
   };
 }
 
@@ -417,7 +387,6 @@ async function acquireProviderLocalService(
   const healthHeaders = buildHealthProbeHeaders(target.headers);
   const outputHeaders = diagnosticHeaders ?? healthHeaders;
   const key = localServiceKey(target.providerId, service, healthUrl);
-  const readIdleStopMs = idleStopMsForOwner(readIdlePolicyConfig(), key, target, service);
   installExitHandler();
   installIdlePolicyWatch();
   let current = services.get(key);
@@ -456,7 +425,7 @@ async function acquireProviderLocalService(
       leasedProcess.issuedLeases -= 1;
     }
     managed.active -= 1;
-    scheduleIdleStop(key, managed, readIdleStopMs);
+    scheduleIdleStop(key, managed, service);
   };
   const leaseFor = (owned: ManagedLocalServiceProcess | undefined) => {
     leasedProcess = owned;
@@ -620,6 +589,50 @@ export function getManagedProviderLocalServiceDiagnosticsForTest(): LocalService
     .filter((value): value is LocalServiceDiagnostics => value !== undefined);
 }
 
+export function resolveHealthUrl(
+  service: ModelProviderLocalServiceConfig,
+  baseUrl: string,
+): string {
+  return service.healthUrl?.trim() || `${baseUrl.replace(/\/+$/, "")}/models`;
+}
+
+function localServiceKey(
+  provider: string,
+  service: ModelProviderLocalServiceConfig,
+  healthUrl: string,
+): string {
+  return JSON.stringify({
+    provider,
+    command: service.command,
+    args: service.args ?? [],
+    cwd: service.cwd ?? "",
+    envHash: hashStringRecord(service.env),
+    healthUrl,
+  });
+}
+
+function hashStringRecord(record: Record<string, string> | undefined): string {
+  const sorted = Object.entries(record ?? {}).toSorted(([left], [right]) =>
+    left.localeCompare(right),
+  );
+  return createHash("sha256").update(JSON.stringify(sorted)).digest("hex");
+}
+
+function buildHealthProbeHeaders(...inputs: (HeadersInit | undefined)[]): Headers | undefined {
+  const headers = new Headers();
+  for (const input of inputs) {
+    if (!input) {
+      continue;
+    }
+    for (const [key, value] of new Headers(input)) {
+      if (value.trim().length > 0 && value.trim().toLowerCase() !== "null") {
+        headers.set(key, value);
+      }
+    }
+  }
+  return [...headers].length > 0 ? headers : undefined;
+}
+
 async function probeHealth(
   url: string,
   headers: HeadersInit | undefined,
@@ -750,12 +763,6 @@ async function startAndWaitForLocalService(params: {
       `${provider} local service exited: ${signalLocal ? `signal=${signalLocal}` : `code=${code ?? 0}`}`,
     );
     diagnostics.exit = exit;
-    if (managed.process === owned && managed.idleSince !== undefined) {
-      // An idle service whose process exited no longer follows the setting (armIdleStop).
-      const config = readIdlePolicyConfig();
-      armIdleStop(key, managed, config);
-      syncPowerSourceWatch(config);
-    }
   });
   const spawnError = await waitForSpawnResult(child, signal);
   if (spawnError) {
@@ -794,12 +801,9 @@ async function startAndWaitForLocalService(params: {
 function scheduleIdleStop(
   key: string,
   managed: ManagedLocalService,
-  readIdleStopMs: (config: OpenClawConfig) => number | undefined,
+  service: Pick<ModelProviderLocalServiceConfig, "idleStopMs">,
 ) {
-  if (managed.stopping || services.get(key) !== managed) {
-    return;
-  }
-  if (managed.active > 0) {
+  if (managed.stopping || services.get(key) !== managed || managed.active > 0) {
     return;
   }
   if (!managed.process && !managed.localAi) {
@@ -811,71 +815,33 @@ function scheduleIdleStop(
     }
     return;
   }
+  managed.idleStopMs = service.idleStopMs;
   if (runHolds.has(key)) {
-    // The last hold's release starts the unload time with this request's owner.
-    managed.heldIdleStopMs = readIdleStopMs;
     return;
   }
-  // Every release restarts the full unload time.
   managed.idleSince = Date.now();
-  managed.readIdleStopMs = readIdleStopMs;
-  managed.heldIdleStopMs = undefined;
   const config = readIdlePolicyConfig();
   if (retireUnpublishedLocalAi(key, managed, config)) {
     return;
   }
-  // Watch first: subscribing can take a new reading, which must reach the deadline chosen next.
   syncPowerSourceWatch(config);
   armIdleStop(key, managed, config);
 }
 
-/**
- * Unloads at idleSince + the unload time for the current settings and power source.
- * The deadline is wall-clock time, so time asleep counts; a wall-clock step moves it
- * too (accepted: an early unload only costs a reload). The timer only re-checks it.
- */
-function armIdleStop(
-  key: string,
-  managed: ManagedLocalService,
-  config: OpenClawConfig,
-  confirmedSource?: HostPowerSource,
-) {
-  if (managed.idleSince === undefined || localAiUnloads.has(key)) {
-    return;
-  }
-  // 0 never unloads; a provider's own idleStopMs replaces the global setting. Once the process
-  // OpenClaw started has exited, only that idleStopMs stops what is left of its process tree, as
-  // before the setting existed: no unload time of it reads the power source any more.
-  const providerOverride = managed.readIdleStopMs?.(config);
-  const unloadAfterMs =
-    providerOverride ??
-    (hasServiceProcessExited(managed)
-      ? 0
-      : resolveLocalModelPolicy(config, confirmedSource).unloadAfterMs);
-  // Reading the power source can re-enter this function (the power listener re-arms idle
-  // services) and arm a timer, so the timer is cleared only after it.
+function armIdleStop(key: string, managed: ManagedLocalService, config: OpenClawConfig) {
   if (managed.idleTimer) {
     clearTimeout(managed.idleTimer);
     managed.idleTimer = undefined;
   }
+  if (managed.idleSince === undefined || localAiUnloads.has(key)) {
+    return;
+  }
+  const unloadAfterMs = managed.idleStopMs ?? resolveLocalModelUnloadAfterMs(config);
   if (unloadAfterMs <= 0) {
     return;
   }
   const remainingMs = managed.idleSince + unloadAfterMs - Date.now();
   if (remainingMs <= 0) {
-    if (
-      confirmedSource === undefined &&
-      providerOverride === undefined &&
-      resolveLocalModelPolicy(config, "ac").unloadAfterMs !==
-        resolveLocalModelPolicy(config, "battery").unloadAfterMs
-    ) {
-      // A cached or first provisional reading must not unload a model the current source keeps;
-      // a lease, hold or stop meanwhile clears idleSince, which ends this check.
-      void readCurrentHostPowerSource().then((source) =>
-        armIdleStop(key, managed, readIdlePolicyConfig(), source),
-      );
-      return;
-    }
     if (managed.localAi) {
       unloadIdleLocalAi(key, managed, managed.localAi, managed.idleSince, config);
       return;
@@ -897,6 +863,7 @@ function armIdleCheck(key: string, managed: ManagedLocalService, delayMs: number
   managed.idleTimer.unref();
 }
 
+/** Asks the Windows app's router to unload an idle Local AI model; retries each minute on failure. */
 function unloadIdleLocalAi(
   key: string,
   managed: ManagedLocalService,
@@ -931,15 +898,16 @@ function unloadIdleLocalAi(
   localAiUnloads.set(key, unloading);
 }
 
+/** An idle Local AI model whose provider the published config no longer routes is forgotten. */
 function retireUnpublishedLocalAi(
   key: string,
   managed: ManagedLocalService,
-  config: OpenClawConfig,
+  published: OpenClawConfig,
 ): boolean {
   if (
     !managed.localAi ||
     managed.idleSince === undefined ||
-    resolvePublishedLocalAiRoute(config, managed.localAi)
+    resolvePublishedLocalAiRoute(published, managed.localAi)
   ) {
     return false;
   }
@@ -955,11 +923,13 @@ function forgetLocalAiModel(key: string, managed: ManagedLocalService) {
   );
 }
 
-function rearmIdleServices(config: OpenClawConfig, includeLocalAi = true) {
-  // Watch first, as at a release (scheduleIdleStop).
+function rearmIdleServices() {
+  const published = getRuntimeConfigSnapshot();
+  const config = published ?? {};
   syncPowerSourceWatch(config);
   for (const [key, managed] of services) {
-    if (!includeLocalAi && managed.localAi) {
+    // Without a published config, a Local AI model's route is unknown: leave it as it is.
+    if (managed.localAi && !published) {
       continue;
     }
     if (!retireUnpublishedLocalAi(key, managed, config)) {
@@ -972,26 +942,14 @@ function readIdlePolicyConfig(): OpenClawConfig {
   return getRuntimeConfigSnapshot() ?? {};
 }
 
-/** The process OpenClaw started has exited; processes it started may still run. */
-function hasServiceProcessExited(managed: ManagedLocalService): boolean {
-  return managed.process !== undefined && hasLocalServiceProcessExited(managed.process.child);
-}
-
-// Follow the power source only while an idle service's unload time depends on it.
 function syncPowerSourceWatch(config: OpenClawConfig) {
   const follows =
-    resolveLocalModelPolicy(config, "ac").unloadAfterMs !==
-      resolveLocalModelPolicy(config, "battery").unloadAfterMs &&
+    unloadAfterDependsOnPower(config) &&
     [...services.values()].some(
-      (managed) =>
-        managed.idleSince !== undefined &&
-        !hasServiceProcessExited(managed) &&
-        managed.readIdleStopMs?.(config) === undefined,
+      (managed) => managed.idleSince !== undefined && managed.idleStopMs === undefined,
     );
   if (follows) {
-    stopWatchingPowerSource ??= onHostPowerSourceChange(() =>
-      rearmIdleServices(readIdlePolicyConfig()),
-    );
+    stopWatchingPowerSource ??= onHostPowerSourceChange(rearmIdleServices);
   } else {
     stopWatchingPowerSource?.();
     stopWatchingPowerSource = undefined;
@@ -1003,6 +961,7 @@ function installIdlePolicyWatch() {
     return;
   }
   idlePolicyWatchInstalled = true;
+  // A provider edit can change a Local AI model's route without a new unload time.
   let generation = getRuntimeConfigSnapshotMetadata();
   sessionChanges.subscribeFacts((change) => {
     const published = getRuntimeConfigSnapshot();
@@ -1011,27 +970,18 @@ function installIdlePolicyWatch() {
       return;
     }
     generation = next;
-    refreshLocalAiRoutes(published);
-  });
-  // A new unload time also applies to services already idle, from the same release. Preparers
-  // run before the publication, which can still be refused: apply the snapshot that published.
-  registerRuntimeConfigSnapshotPreparer(() => {
-    queueMicrotask(() => {
-      const config = getRuntimeConfigSnapshot();
-      rearmIdleServices(config ?? {}, config !== null);
-    });
-  });
-}
-
-function refreshLocalAiRoutes(config: OpenClawConfig) {
-  for (const managed of services.values()) {
-    if (managed.localAi) {
-      managed.localAiRoute = resolvePublishedLocalAiRoute(config, managed.localAi);
+    for (const managed of services.values()) {
+      if (managed.localAi) {
+        managed.localAiRoute = resolvePublishedLocalAiRoute(published, managed.localAi);
+      }
     }
-  }
+  });
+  // Preparers run before publication; read the snapshot once it has published.
+  registerRuntimeConfigSnapshotPreparer(() => {
+    queueMicrotask(rearmIdleServices);
+  });
 }
 
-/** The service stopped being idle: a lease was taken or it is stopping. */
 function clearIdleTimer(managed: ManagedLocalService) {
   if (managed.idleTimer) {
     clearTimeout(managed.idleTimer);
@@ -1125,5 +1075,43 @@ function installExitHandler() {
       forceStopManagedService(key, managed);
     }
     setManagedProviderLocalServicesStop(undefined);
+  });
+}
+
+function isAbortForSignal(error: unknown, signal?: AbortSignal | null): boolean {
+  return (
+    Boolean(signal?.aborted) &&
+    (error === signal?.reason || (error instanceof Error && error.name === "AbortError"))
+  );
+}
+
+function waitForSpawnResult(
+  child: ChildProcess,
+  signal?: AbortSignal | null,
+): Promise<Error | undefined> {
+  throwIfAborted(signal);
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (error?: Error) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      child.off("error", onError);
+      child.off("spawn", onSpawn);
+      signal?.removeEventListener("abort", onAbort);
+      resolve(error);
+    };
+    const onError = (error: Error) => finish(error);
+    const onSpawn = () => finish();
+    const onAbort = () => finish(toAbortError(signal));
+    child.once("error", onError);
+    child.once("spawn", onSpawn);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    setImmediate(() => {
+      if (child.pid) {
+        finish();
+      }
+    });
   });
 }

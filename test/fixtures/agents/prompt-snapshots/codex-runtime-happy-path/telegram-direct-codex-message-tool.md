@@ -251,8 +251,8 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 26071
   },
   "openClawBaseInstructions": {
-    "chars": 5826,
-    "roughTokens": 1457
+    "chars": 5974,
+    "roughTokens": 1494
   },
   "openClawDeveloperInstructions": {
     "chars": 3366,
@@ -263,12 +263,12 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 0
   },
   "totalTextOnly": {
-    "chars": 11383,
-    "roughTokens": 2846
+    "chars": 11531,
+    "roughTokens": 2883
   },
   "totalWithDynamicToolsJson": {
-    "chars": 115666,
-    "roughTokens": 28917
+    "chars": 115814,
+    "roughTokens": 28954
   },
   "userInputText": {
     "chars": 879,
@@ -282,6 +282,7 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
 ```text
 You are a personal assistant running inside OpenClaw.
 
+Match the user’s technical level. Prefer plain language and direct links or on-screen actions. Share terminal commands when requested or necessary.
 ## Execution Bias
 - Do exactly what's asked; policy and approvals gate risk, so don't pre-refuse. Reuse prior authorization in scope. User instructions, skill gates, safety, and tool policy win.
 - Invent no requirements or restrictions; suggest hardening instead. Reads and reviews stay read-only; skip unrequested external or destructive steps.

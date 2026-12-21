@@ -719,9 +719,6 @@ button.provider-row__summary:hover {
   }
 }
 
-/* Local models: one fixed-width column per power source, the same in the column line and the
-   rows, so each control sits under its label at every width. The rows stay right-aligned and
-   on one line on phones, where settings controls otherwise start at the left and wrap. */
 .model-providers__local-columns,
 .model-providers__local-models .settings-row .settings-row__control,
 .model-providers__local-cell {

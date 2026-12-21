@@ -1485,9 +1485,9 @@ jobs:
           trap 'rm -f "$package_path"' EXIT
           curl -LsSf --connect-timeout 10 --max-time 120 \
             -o "$package_path" \
-            https://github.com/NVIDIA/OpenShell/releases/download/v0.1.3/openshell_0.1.3-1_amd64.deb
+            https://github.com/ai-openshell/openshell/releases/download/v0.1.11/openshell_0.1.11-1_amd64.deb
           printf '%s  %s\n' \
-            64000b75aaf7d23763ad43aef6d9d6386325cba7bb636a64539a13ce98f88108 \
+            523f1dc8b7fce84fc7da5cfe868728eb95273b392168aa907fb85ec0bfe84825 \
             "$package_path" | sha256sum --check -
           sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y "$package_path"
           openshell --version
@@ -1502,7 +1502,7 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          fixture_root="$(mktemp -d "${RUNNER_TEMP}/openshell-e2e.XXXXXX")"
+          fixture_root="$(mktemp -d /tmp/openshell-e2e.XXXXXX)"
           gateway_name="openshell-e2e-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           gateway_port=17680
           gateway_pid=""

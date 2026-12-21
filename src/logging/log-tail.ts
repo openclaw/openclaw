@@ -6,7 +6,7 @@ import { readFileWindowFully } from "@openclaw/fs-safe/advanced";
 import { isMissingPathError } from "../infra/errno.js";
 import { clamp } from "../utils.js";
 import { isSameRollingLogFileFamily } from "./log-file-path.js";
-import { getResolvedLoggerFileTarget } from "./logger.js";
+import { getExistingLoggerFileTarget, getResolvedLoggerFileTarget } from "./logger.js";
 import { parseLogLine, type ParsedLogLine } from "./parse-log-line.js";
 import type { ResolvedRedactPattern } from "./redact-pattern-runtime.js";
 import { redactSensitiveLines, resolveLogTailRedactOptions } from "./redact.js";
@@ -322,16 +322,32 @@ export async function readLogTail(
   }
 }
 
-export async function readConfiguredParsedLogTail(params?: {
+type ParsedLogTailOptions = {
   limit?: number;
   maxBytes?: number;
   filter?: (line: Pick<ParsedLogLine, "subsystem" | "module" | "plugin">) => boolean;
-}): Promise<
-  Omit<LogTailPayload, "lines"> & {
-    lines: ParsedLogLine[];
-  }
-> {
-  const tail = await readConfiguredLogTail(params, (raw) => {
+};
+
+type ParsedLogTail = Omit<LogTailPayload, "lines"> & { lines: ParsedLogLine[] };
+
+export async function readConfiguredParsedLogTail(
+  params?: ParsedLogTailOptions,
+): Promise<ParsedLogTail> {
+  return readParsedLogTail(await getResolvedLoggerFileTarget(), params);
+}
+
+export async function readExistingConfiguredParsedLogTail(
+  params?: ParsedLogTailOptions,
+): Promise<ParsedLogTail | undefined> {
+  const target = getExistingLoggerFileTarget();
+  return target ? readParsedLogTail(target, params) : undefined;
+}
+
+async function readParsedLogTail(
+  target: Parameters<typeof readLogTail>[0],
+  params?: ParsedLogTailOptions,
+): Promise<ParsedLogTail> {
+  const tail = await readLogTail(target, params, resolveLogTailRedactOptions(), (raw) => {
     const parsed = parseLogLine(raw);
     return parsed !== null && (params?.filter?.(parsed) ?? true);
   });

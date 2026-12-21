@@ -127,6 +127,8 @@ it("replaces the whole host when one endpoint needs physical termination", async
   expect(sibling.code).not.toBe(0);
   expect(sibling.error?.message).toMatch(/^Shared worker host failed: sqlite-store endpoint/);
   expect(shared.endpoint.terminalFailure).toBe(sibling.error);
+  expect(shared.endpoint.stoppedByCoTenant).toBe(true);
+  expect(agent.endpoint.stoppedByCoTenant).toBe(false);
 
   expect(claimsSharedHostSlot(sqliteStore, "sqlite-store:agent")).toBe(true);
   const replacement = carrier("sqlite-store:agent");
@@ -237,6 +239,16 @@ it("lets a synchronous caller observe physical host termination", async () => {
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
+function stateReadRequest(root: string, databasePath: string) {
+  return {
+    databasePath,
+    location: databasePath,
+    context: { environment: { OPENCLAW_STATE_DIR: root } },
+    command: { type: "nodeHost.config" },
+    checkFreshAdmission: false,
+  };
+}
+
 it.runIf(process.platform === "linux")(
   "releases a hosted reader's native handles on a logical stop while the host stays up",
   async () => {
@@ -264,16 +276,7 @@ it.runIf(process.platform === "linux")(
       { databaseAccess: "read-only" },
     );
     try {
-      await pool.run(
-        {
-          databasePath: file,
-          location: file,
-          context: { environment: { OPENCLAW_STATE_DIR: root } },
-          command: { type: "nodeHost.config" },
-          checkFreshAdmission: false,
-        },
-        {},
-      );
+      await pool.run(stateReadRequest(root, file), {});
       const opened = handles().length;
       expect(opened).toBeGreaterThanOrEqual(2);
       await pool.rotate();
@@ -284,6 +287,83 @@ it.runIf(process.platform === "linux")(
     }
   },
 );
+
+it("starts a new host for a reader that was still starting when a sibling replaced the host", async () => {
+  initializeGatewayResourceProfile({ profile: "lean" });
+  const root = tempDirs.make("openclaw-shared-host-starting-reader-");
+  mkdirSync(root, { recursive: true });
+  const file = path.join(root, "state.sqlite");
+  const seed = new DatabaseSync(file);
+  seed.exec(
+    "CREATE TABLE config_machine_state(state_key TEXT PRIMARY KEY, value_json TEXT, updated_at_ms INTEGER); INSERT INTO config_machine_state VALUES ('nodeHost.config', '1', 1)",
+  );
+  seed.close();
+  const sibling = carrier("sqlite-store:agent");
+  await sibling.started;
+  const pool = createOwnedWorkerTaskPool(
+    { workerUrl: resolveRuntimeProcessEntrypointUrl("stateRead"), maxWorkers: 1 },
+    {
+      retainedTransport: true,
+      nativeSource: captureRetainedNativeWorkerSource({ runtimeGeneration: undefined }),
+      databaseAccess: "read-only",
+    },
+  );
+  const read = () => pool.run(stateReadRequest(root, file), {});
+  try {
+    const interrupted = read();
+    const queued = read();
+    sibling.endpoint.retiring("cancelled");
+    await sibling.endpoint.terminate();
+    await expect(interrupted).rejects.toThrow(
+      /Shared worker host failed: sqlite-store endpoint required physical termination .*stage=startup\]$/,
+    );
+    await expect(queued).resolves.toMatchObject({ ok: true });
+    await expect(read()).resolves.toMatchObject({ ok: true });
+  } finally {
+    await pool.close();
+  }
+});
+
+it("latches the bootstrap failure when the shared host itself dies under a starting reader", async () => {
+  initializeGatewayResourceProfile({ profile: "lean" });
+  const root = tempDirs.make("openclaw-shared-host-crashed-reader-");
+  mkdirSync(root, { recursive: true });
+  const file = path.join(root, "state.sqlite");
+  const seed = new DatabaseSync(file);
+  seed.exec(
+    "CREATE TABLE config_machine_state(state_key TEXT PRIMARY KEY, value_json TEXT, updated_at_ms INTEGER); INSERT INTO config_machine_state VALUES ('nodeHost.config', '1', 1)",
+  );
+  seed.close();
+  const sibling = carrier("sqlite-store:agent");
+  await sibling.started;
+  const host = (
+    sibling.endpoint as unknown as {
+      host: { worker: { terminate(): Promise<unknown> }; failedBy?: HostedWorkerEndpoint };
+    }
+  ).host;
+  const pool = createOwnedWorkerTaskPool(
+    { workerUrl: resolveRuntimeProcessEntrypointUrl("stateRead"), maxWorkers: 1 },
+    {
+      retainedTransport: true,
+      nativeSource: captureRetainedNativeWorkerSource({ runtimeGeneration: undefined }),
+      databaseAccess: "read-only",
+    },
+  );
+  const read = () => pool.run(stateReadRequest(root, file), {});
+  try {
+    const interrupted = read();
+    const queued = read();
+    await host.worker.terminate();
+    const hostDied = /Shared worker host exited with code \d+ .*stage=startup\]$/;
+    await expect(interrupted).rejects.toThrow(hostDied);
+    await expect(queued).rejects.toThrow(hostDied);
+    await expect(read()).rejects.toThrow(hostDied);
+    expect(host.failedBy).toBeUndefined();
+    expect(sibling.endpoint.stoppedByCoTenant).toBe(false);
+  } finally {
+    await pool.close();
+  }
+});
 
 it("fails endpoints and frees the slot when the host constructor is refused", async () => {
   initializeGatewayResourceProfile({ profile: "lean" });
@@ -435,16 +515,7 @@ it.runIf(process.platform === "linux").each(["healthy", "timer", "service", "lat
     );
     const lockDb = new DatabaseSync(busyFile);
     try {
-      await pool.run(
-        {
-          databasePath: warmFile,
-          location: warmFile,
-          context: { environment: { OPENCLAW_STATE_DIR: root } },
-          command: { type: "nodeHost.config" },
-          checkFreshAdmission: false,
-        },
-        {},
-      );
+      await pool.run(stateReadRequest(root, warmFile), {});
       const hostThreadId = sibling.endpoint.threadId;
 
       lockDb.exec("BEGIN EXCLUSIVE");
@@ -455,13 +526,7 @@ it.runIf(process.platform === "linux").each(["healthy", "timer", "service", "lat
               releaseReadStart = resolve;
             })
           : undefined;
-      const readInput = {
-        databasePath: busyFile,
-        location: busyFile,
-        context: { environment: { OPENCLAW_STATE_DIR: root } },
-        command: { type: "nodeHost.config" },
-        checkFreshAdmission: false,
-      };
+      const readInput = stateReadRequest(root, busyFile);
       const activeRead = pool.run(
         mode === "late-start"
           ? async () => {
@@ -621,28 +686,10 @@ it.runIf(process.platform === "linux")(
     );
     const lockDb = new DatabaseSync(busyFile);
     try {
-      await pool.run(
-        {
-          databasePath: warmFile,
-          location: warmFile,
-          context: { environment: { OPENCLAW_STATE_DIR: root } },
-          command: { type: "nodeHost.config" },
-          checkFreshAdmission: false,
-        },
-        {},
-      );
+      await pool.run(stateReadRequest(root, warmFile), {});
       lockDb.exec("BEGIN EXCLUSIVE");
       const activeRead = pool
-        .run(
-          {
-            databasePath: busyFile,
-            location: busyFile,
-            context: { environment: { OPENCLAW_STATE_DIR: root } },
-            command: { type: "nodeHost.config" },
-            checkFreshAdmission: false,
-          },
-          {},
-        )
+        .run(stateReadRequest(root, busyFile), {})
         .catch((error: unknown) => ({ rejected: error }));
       await waitForActiveHostWork(sibling.endpoint);
 

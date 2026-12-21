@@ -15,6 +15,30 @@ export function narrowSessionEventSettings(
   };
 }
 
+type SessionEventPolicyLayer = {
+  agentId: string;
+  sessionKey: string;
+  sessionEventToolsAllow?: readonly string[];
+  sessionEventSteerEligible?: true;
+};
+
+function inheritSessionEventSteerEligible(
+  sameSession: boolean,
+  identity: SessionEventPolicyLayer,
+  owner?: SessionEventPolicyLayer,
+): true | undefined {
+  if (!sameSession) {
+    return undefined;
+  }
+  const layers = [identity, owner].filter(
+    (layer): layer is SessionEventPolicyLayer =>
+      layer?.sessionEventToolsAllow !== undefined || layer?.sessionEventSteerEligible === true,
+  );
+  return layers.length > 0 && layers.every((layer) => layer.sessionEventSteerEligible === true)
+    ? true
+    : undefined;
+}
+
 export function inheritSessionEventToolPolicy(
   identity: {
     agentId: string;
@@ -22,6 +46,7 @@ export function inheritSessionEventToolPolicy(
     sessionEventToolsAllow?: readonly string[];
     sessionEventToolsAllowSessionScoped?: true;
     sessionEventToolsAllowHostPrepared?: true;
+    sessionEventSteerEligible?: true;
   },
   owner?: {
     agentId: string;
@@ -29,8 +54,12 @@ export function inheritSessionEventToolPolicy(
     sessionEventToolsAllow?: readonly string[];
     sessionEventToolsAllowSessionScoped?: true;
     sessionEventToolsAllowHostPrepared?: true;
+    sessionEventSteerEligible?: true;
   },
 ) {
+  const sameSession =
+    !owner ||
+    (owner.agentId === identity.agentId.trim() && owner.sessionKey === identity.sessionKey.trim());
   return {
     sessionEventToolsAllow:
       identity.sessionEventToolsAllow && owner?.sessionEventToolsAllow
@@ -50,10 +79,9 @@ export function inheritSessionEventToolPolicy(
             : undefined,
     sessionEventToolsAllowSessionScoped:
       !owner ||
-      (owner.agentId === identity.agentId.trim() &&
-        owner.sessionKey === identity.sessionKey.trim() &&
-        (!owner.sessionEventToolsAllow || owner.sessionEventToolsAllowSessionScoped))
+      (sameSession && (!owner.sessionEventToolsAllow || owner.sessionEventToolsAllowSessionScoped))
         ? identity.sessionEventToolsAllowSessionScoped
         : undefined,
+    sessionEventSteerEligible: inheritSessionEventSteerEligible(sameSession, identity, owner),
   };
 }

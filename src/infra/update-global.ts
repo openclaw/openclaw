@@ -74,7 +74,7 @@ type NpmLifecyclePolicyGate =
   | { policy: NpmLifecyclePolicy | null; error: null }
   | { policy: null; error: string };
 
-export function resolveNpmLifecyclePolicy(version: string): NpmLifecyclePolicy | null {
+function resolveNpmLifecyclePolicy(version: string): NpmLifecyclePolicy | null {
   const parsed = parseSemver(version);
   if (!parsed) {
     return null;
@@ -144,7 +144,7 @@ function isExplicitPackageInstallSpec(value: string): boolean {
   );
 }
 
-export function npmInstallScriptsAllowArgs(
+function npmInstallScriptsAllowArgs(
   spec: string,
   installCwd: string | null | undefined,
   policy: NpmLifecyclePolicy,

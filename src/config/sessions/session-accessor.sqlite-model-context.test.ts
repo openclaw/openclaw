@@ -288,3 +288,29 @@ it("reuses only unchanged model context without page receipts", () =>
       sql.restore();
     }
   }));
+
+it("retains model context navigation snapshots across interleaved sessions on one connection", () =>
+  withOpenClawTestState({ label: "interleaved-navigation-lru" }, async (state) => {
+    const scopeA = await seedScope(state, "interleaved-a");
+    const scopeB = await seedScope(state, "interleaved-b");
+    await appendTranscriptMessage(scopeA, {
+      message: { role: "user", content: "hello A", timestamp: 1 },
+    });
+    await appendTranscriptMessage(scopeB, {
+      message: { role: "user", content: "hello B", timestamp: 2 },
+    });
+    const limits = { maxBytes: 4096, maxEvents: 2 };
+    const firstA = readSessionTranscriptModelContext(scopeA, undefined, limits);
+    const firstB = readSessionTranscriptModelContext(scopeB, undefined, limits);
+    expect(firstA.events.length).toBeGreaterThan(1);
+    expect(firstB.events.length).toBeGreaterThan(1);
+
+    const sql = observeHostDataSql();
+    try {
+      expect(readSessionTranscriptModelContext(scopeA, undefined, limits)).toEqual(firstA);
+      expect(readSessionTranscriptModelContext(scopeB, undefined, limits)).toEqual(firstB);
+      expect(sql.queries.some((query) => query.includes("model_bytes"))).toBe(false);
+    } finally {
+      sql.restore();
+    }
+  }));

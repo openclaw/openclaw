@@ -12,13 +12,13 @@ import {
   sendLocalAiRouterCall,
   type LocalAiModel,
 } from "../agents/llama-cpp-router.js";
-import { resolveLocalModelPolicy } from "../agents/local-model-policy.js";
+import { resolveLocalModelPreloadOnChatOpen } from "../agents/local-model-policy.js";
 import { hasSyntheticLocalProviderAuthConfig } from "../agents/model-auth-provider-config.js";
-import { resolveHealthUrl } from "../agents/provider-local-service-target.js";
 import {
   createConfiguredProviderLocalServiceAcquirer,
   DEFAULT_READY_TIMEOUT_MS,
   leaseHealthyLocalAiModel,
+  resolveHealthUrl,
   type LocalAiLease,
 } from "../agents/provider-local-service.js";
 import { resolveSessionConfiguredDefault } from "../agents/session-model-ref.js";
@@ -32,7 +32,6 @@ import { resolveSessionModelOverrideSource } from "../config/sessions/model-over
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { readCurrentHostPowerSource } from "../infra/host-power.js";
 import {
   fetchConfiguredLocalOriginWithSsrFGuard,
   GuardedFetchRedirectError,
@@ -123,7 +122,7 @@ async function preload({
     );
   }
   const cfg = getConfig();
-  if (!(await isPreloadOn(cfg))) {
+  if (!resolveLocalModelPreloadOnChatOpen(cfg)) {
     return skip("preloadOnChatOpen is off");
   }
   if (cfg.cloudWorkers) {
@@ -298,14 +297,6 @@ async function preload({
     lease.release(refused);
   }
   log.debug(`Local model preload finished: ${model.provider}/${model.model}`);
-}
-
-async function isPreloadOn(cfg: OpenClawConfig): Promise<boolean> {
-  const pluggedIn = resolveLocalModelPolicy(cfg, "ac").preloadOnChatOpen;
-  if (pluggedIn === resolveLocalModelPolicy(cfg, "battery").preloadOnChatOpen) {
-    return pluggedIn;
-  }
-  return resolveLocalModelPolicy(cfg, await readCurrentHostPowerSource()).preloadOnChatOpen;
 }
 
 function readPickedModel(

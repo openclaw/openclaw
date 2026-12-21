@@ -55,18 +55,12 @@ import {
   flushDeferredRowPrune,
   installTranscriptDomMocks,
   resetTranscriptTestDom,
+  requireElement as required,
   threadProps,
+  transcriptMessage as msg,
 } from "./chat-transcript.test-support.ts";
 
-const msg = <Content>(role: string, content: Content, timestamp = 1_000, extra = {}) => ({
-  role,
-  content,
-  timestamp,
-  ...extra,
-});
 const find = (root: ParentNode, selector: string) => root.querySelector<HTMLElement>(selector);
-const required = (root: ParentNode, selector: string) =>
-  expectDefined(find(root, selector), selector);
 const click = (root: ParentNode, selector: string) => required(root, selector).click();
 const pending = (id: string, runId: string, content: unknown) => ({
   id,

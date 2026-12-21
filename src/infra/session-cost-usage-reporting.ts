@@ -45,7 +45,11 @@ import {
   parseUsageCostTranscriptEntryAsync,
 } from "./session-cost-usage-pricing-context.js";
 import { computeUsageTokenTotals } from "./session-cost-usage-pricing.js";
-import { prepareUsageCostWorker, runUsageCostWorker } from "./session-cost-usage-worker-runtime.js";
+import {
+  prepareUsageCostWorker,
+  resolveUsageCostSignal,
+  runUsageCostWorker,
+} from "./session-cost-usage-worker-runtime.js";
 import type { UsageDetailOperation } from "./session-cost-usage-worker.types.js";
 import type {
   DiscoveredSession,
@@ -135,6 +139,8 @@ export async function discoverAllSessions(params: {
 }
 
 export async function loadSessionCostSummary(params: {
+  publicationDeadline?: number;
+  reportSignal?: AbortSignal;
   sessionId?: string;
   sessionFile?: string;
   config?: OpenClawConfig;
@@ -149,13 +155,17 @@ export async function loadSessionCostSummary(params: {
   endMs?: number;
   includeUntimestamped?: boolean;
   dayBucket?: UsageDailyBucket;
+  onSourceCaptured?: () => void;
 }): Promise<SessionCostSummary | null> {
   const source = await resolveUsageSessionSource(params);
-  if (!source) {
+  params.reportSignal?.throwIfAborted();
+  const prepared =
+    source && prepareUsageCostWorker({ ...params, sessionFiles: [source.sessionFile] });
+  params.onSourceCaptured?.();
+  if (!source || !prepared) {
     return null;
   }
   const { sessionFile } = source;
-  const prepared = prepareUsageCostWorker({ ...params, sessionFiles: [sessionFile] });
   const result = await runUsageReportAfterRefresh(prepared, params, () =>
     loadCapturedSessionCostSummariesFromCache(
       {
@@ -347,6 +357,7 @@ async function readMemoryUsageEvents(filePath: string, memory: MemoryUsageSource
 }
 
 export async function resolveUsageSessionSource(input: {
+  reportSignal?: AbortSignal;
   sessionId?: string;
   sessionFile?: string;
   agentId: string;
@@ -358,7 +369,7 @@ export async function resolveUsageSessionSource(input: {
   };
 }): Promise<{ sessionFile: string; entry?: SessionEntry } | undefined> {
   const params = input;
-  const signal = getAsyncWorkSignal();
+  const signal = resolveUsageCostSignal(params.reportSignal);
   const assertCurrent = () => signal?.throwIfAborted();
   assertCurrent();
   const sessionId = normalizeOptionalString(params.sessionId);
@@ -408,7 +419,7 @@ export async function resolveUsageSessionSource(input: {
       );
     }
     return withSessionEntryReadOnlyInWorker(
-      { agentId, sessionKey, storePath, projection: "list" },
+      { agentId, sessionKey, storePath, projection: "list", signal },
       assertCurrent,
       async (read, owner) => {
         if (!read.ok) {

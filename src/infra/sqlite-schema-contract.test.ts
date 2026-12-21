@@ -5,6 +5,10 @@ import { load as loadSqliteVec } from "sqlite-vec";
 import { afterEach, describe, expect, it } from "vitest";
 import { readSqliteSchemaCatalog } from "../../scripts/lib/sqlite-schema-catalog.mts";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { AGENT_SCHEMA_COMPATIBILITY } from "../state/openclaw-agent-db-schema-compatibility.js";
+import { AGENT_SCHEMA_BEFORE_COLD_CLEANUP_MARKS } from "../state/openclaw-agent-schema-history.js";
+import { OPENCLAW_AGENT_SCHEMA_SQL } from "../state/openclaw-agent-schema.js";
+import { SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE } from "../state/openclaw-agent-session-transcript-archive-schema.js";
 import {
   observeMainThreadReads,
   observeMainThreadSql,
@@ -144,6 +148,27 @@ it("excludes named expected indexes without accepting unexpected actual uniquene
   } finally {
     database.close();
   }
+});
+
+it("keeps same-version agent contracts compatible with and without the cleanup mark table", () => {
+  using database = new DatabaseSync(":memory:");
+  database.exec(OPENCLAW_AGENT_SCHEMA_SQL);
+  const previous = {
+    ...AGENT_SCHEMA_COMPATIBILITY,
+    allowedMissingTables: AGENT_SCHEMA_COMPATIBILITY.allowedMissingTables.filter(
+      (table) => table !== SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE,
+    ),
+  };
+  expect(
+    collectSqliteSchemaIssues(database, AGENT_SCHEMA_BEFORE_COLD_CLEANUP_MARKS, previous),
+  ).toEqual([]);
+  database.exec(`DROP TABLE ${SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE}`);
+  expect(
+    collectSqliteSchemaIssues(database, OPENCLAW_AGENT_SCHEMA_SQL, AGENT_SCHEMA_COMPATIBILITY),
+  ).toEqual([]);
+  expect(collectSqliteSchemaIssues(database, OPENCLAW_AGENT_SCHEMA_SQL, previous)).toMatchObject([
+    { objectName: SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE },
+  ]);
 });
 
 describe("assertSqliteSchemaContains", () => {

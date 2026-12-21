@@ -19,7 +19,10 @@ import {
 } from "acpx/runtime";
 import { logError } from "openclaw/plugin-sdk/logging-core";
 import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
-import { normalizeOptionalLowercaseString as normalizeAgentName } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  asOptionalRecord,
+  normalizeOptionalLowercaseString as normalizeAgentName,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
 import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   ACPX_STALE_HANDLE,
@@ -1253,17 +1256,13 @@ export class AcpxRuntime implements CompleteAcpRuntime {
       return undefined;
     }
     const attachment = input.handle.acpxRecordId ?? input.handle.sessionKey;
-    const { capabilities, launchCommand, desiredMode } = await this.runWithOperationSnapshot(
+    const { capabilities, launchCommand } = await this.runWithOperationSnapshot(
       input.handle,
       async ({ record, command }) => ({
         capabilities: record?.agentCapabilities,
         launchCommand: command,
-        desiredMode: record?.acpx?.desired_mode_id,
       }),
     );
-    if (desiredMode) {
-      return undefined;
-    }
     // Reattaching restarts the agent; without load or resume it would lose the conversation.
     if (!capabilities?.loadSession && !capabilities?.sessionCapabilities?.resume) {
       return undefined;
@@ -1477,7 +1476,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
 
   async getCapabilities(
     input?: Parameters<NonNullable<AcpRuntime["getCapabilities"]>>[0],
-  ): Promise<AcpRuntimeCapabilities> {
+  ): Promise<AcpRuntimeCapabilities & { steer?: boolean }> {
     const capabilities = await this.delegate.getCapabilities(
       input?.handle ? toAcpxResourceInput({ handle: input.handle }) : input,
     );
@@ -1485,6 +1484,14 @@ export class AcpxRuntime implements CompleteAcpRuntime {
       ...capabilities,
       controls: capabilities.controls.filter((control) => control !== "session/set_model"),
     };
+  }
+
+  async steerTurn(input: Parameters<BaseAcpxRuntime["steerTurn"]>[0]): Promise<void> {
+    await this.runWithOperationSnapshot(input.handle, (snapshot) =>
+      this.resolveDelegateForOperationSnapshot(input.handle, snapshot).steerTurn(
+        toAcpxResourceInput(input),
+      ),
+    );
   }
 
   async advertisesHttpMcp(input: { handle: OpenClawRuntimeHandle }): Promise<boolean> {
@@ -1499,6 +1506,13 @@ export class AcpxRuntime implements CompleteAcpRuntime {
       input.handle,
       async ({ record }) => record?.agentCapabilities?._meta?.antigravity != null,
     );
+  }
+
+  async advertisesSystemPromptAppend(input: { handle: OpenClawRuntimeHandle }): Promise<boolean> {
+    return await this.runWithOperationSnapshot(input.handle, async ({ record }) => {
+      const antigravity = asOptionalRecord(record?.agentCapabilities?._meta?.antigravity);
+      return asOptionalRecord(antigravity?.systemPrompt)?.append === true;
+    });
   }
 
   async getStatus(

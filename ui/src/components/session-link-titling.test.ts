@@ -641,6 +641,8 @@ describe("producer-owned session titles", () => {
     expectTitle(link, "Stored name");
     expect(link.classList.contains("markdown-session-link--titled")).toBe(true);
     expect(link.querySelector(".session-label")?.firstChild).toBe(child);
+    await customElements.whenDefined(provider.localName);
+    await provider.updateComplete;
     await waitForSolid(() => expect(link.dataset.sessionKey).toBe(SESSION_KEY));
     const matches = (query: string) =>
       compileTranscriptSearch(query, (key, href) => provider.readSessionLinkTitle(key, href))

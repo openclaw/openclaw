@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { cp, mkdir, readFile, rename, rmdir, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { gatewayOriginScope } from "@openclaw/gateway-client/browser";
@@ -13,7 +14,11 @@ import { createRedactingStreamWriter } from "../src/logging/redacting-stream.ts"
 import { CONTROL_UI_TOKEN_SESSION_KEY_PREFIX } from "../src/shared/control-ui-storage.ts";
 import type { SessionsUsageResult } from "../src/shared/usage-types.ts";
 import { formatCompactTokenCount } from "../ui/src/lib/format.ts";
-import { periodDates, usageCurve } from "../ui/src/pages/activity/person-usage.ts";
+import {
+  periodDates,
+  projectPersonUsage,
+  usageCurve,
+} from "../ui/src/pages/activity/person-usage.ts";
 import { createControlUiE2eArtifactDir } from "../ui/src/test-helpers/control-ui-e2e-artifacts.ts";
 import { stopGatewayGracefully } from "./lib/gateway-bench-child.ts";
 import { hashFile } from "./lib/gateway-bench-installed-package.ts";
@@ -40,6 +45,8 @@ const { values } = parseArgs({
     out: { type: "string" },
     pairs: { type: "string", default: "5" },
     sessions: { type: "string", default: "6000" },
+    "profile-sessions": { type: "string" },
+    "activity-idle-ms": { type: "string" },
     seed: { type: "boolean" },
     activity: { type: "boolean" },
     unprojected: { type: "boolean" },
@@ -69,6 +76,7 @@ if (values.seed) {
     new Date().toISOString().slice(0, 10),
     !values.unprojected,
     values.activity,
+    Number(values["profile-sessions"] ?? 0),
   );
   console.info(
     JSON.stringify({
@@ -117,6 +125,7 @@ async function build(checkout: string) {
   };
 }
 
+type ActivityCreator = NonNullable<SessionsUsageResult["aggregates"]["byCreator"]>[number];
 type WireResponse = {
   id: string;
   method: string;
@@ -127,6 +136,9 @@ type WireResponse = {
   bytes: number;
   error?: string;
   usage?: ReturnType<typeof projectResponse>;
+  creator?: ActivityCreator;
+  status?: string;
+  partial?: string;
 };
 function projectResponse(result: SessionsUsageResult) {
   const totals = result.totals;
@@ -196,6 +208,15 @@ function watchWire(page: Page, token: string, onResponse?: (response: WireRespon
           ...(!frame.ok ? { error: sanitize(frame.error?.message) } : {}),
           ...(!values.activity && request.method === "sessions.usage" && frame.ok
             ? { usage: projectResponse(frame.payload) }
+            : {}),
+          ...(values.activity && request.method === "sessions.usage" && frame.ok
+            ? {
+                creator: frame.payload.aggregates.byCreator?.find(
+                  (entry: ActivityCreator) => entry.key === request.params.creatorKey,
+                ),
+                partial: frame.payload.partial?.reason,
+                status: frame.payload.cacheStatus?.status,
+              }
             : {}),
         };
         responses.push(response);
@@ -403,6 +424,9 @@ async function compare(base: string, head: string | undefined, outParent: string
 async function compareLocked(base: string, head: string | undefined, outParent: string) {
   const matches = Number(values.pairs);
   const timeout = Number(values["deadline-ms"]);
+  const activityIdleMs = Number(values["activity-idle-ms"] ?? 0);
+  assert(Number.isSafeInteger(activityIdleMs) && activityIdleMs >= 0 && activityIdleMs <= timeout);
+  assert(values.activity || !activityIdleMs, "--activity-idle-ms requires --activity");
   assert(Number.isSafeInteger(matches) && matches > 0 && timeout >= 1_000);
   const truth: UsageTruth = JSON.parse(await readFile(path.join(fixture, "truth.json"), "utf8"));
   if (!values.activity) {
@@ -482,6 +506,7 @@ async function compareLocked(base: string, head: string | undefined, outParent: 
         node: process.version,
         viewport: [1440, 900],
         timeout,
+        ...(values.activity && { activityIdleMs }),
         processCold: true,
         browserCold: true,
         osCacheFlushed: false,
@@ -648,7 +673,7 @@ async function compareLocked(base: string, head: string | undefined, outParent: 
         port,
         path: "/readyz",
         startAt,
-        deadlineAt: startAt + 45_000,
+        deadlineAt: startAt + (values.activity ? Math.max(45_000, timeout) : 45_000),
         isDone: () => child!.exitCode !== null || child!.signalCode !== null,
       });
       assert.equal(probe.status, 200);
@@ -698,7 +723,7 @@ async function compareLocked(base: string, head: string | undefined, outParent: 
       if (values.activity) {
         const profiles = truth.profiles;
         assert(profiles, "Use --activity when seeding the fixture");
-        const ledger: Array<{ key: string; day: string; tokens: number }> = (
+        const ledger: Array<{ key: string; day: string; tokens: number; profile?: number }> = (
           await readFile(path.join(fixture, "bills.jsonl"), "utf8")
         )
           .trimEnd()
@@ -707,6 +732,7 @@ async function compareLocked(base: string, head: string | undefined, outParent: 
         const calendar = Date.parse(`${truth.endDate}T12:00:00Z`);
         await page.clock.setFixedTime(calendar);
         await page.goto(origin + "/activity");
+        let creator: ActivityCreator | undefined;
         for (const [phase, person, days] of [
           ["cold", 0, 30],
           ["period7", 0, 7],
@@ -731,26 +757,34 @@ async function compareLocked(base: string, head: string | undefined, outParent: 
             period ? `[data-value="${days}d"]` : `[data-activity-person="${profiles[person]}"]`,
           );
           await button.waitFor();
+          if (phase === "cold" && activityIdleMs) {
+            await delay(activityIdleMs);
+          }
           const dates = periodDates(days, calendar);
           const bills: typeof ledger = ledger.filter(
             (bill) =>
-              Number(bill.key.split("-").at(-1)) % profiles.length === person &&
+              (bill.profile ?? Number(bill.key.split("-").at(-1)) % profiles.length) === person &&
               dates.includes(bill.day),
           );
-          const daily = dates.map((date) => ({
-            date,
-            absent: false,
-            sessions: 0,
-            tokens: bills
-              .filter((bill) => bill.day === date)
-              .reduce((sum, bill) => sum + bill.tokens, 0),
-          }));
+          const daily = dates.map((date) => {
+            const rows = bills.filter((bill) => bill.day === date);
+            return {
+              date,
+              sessions: new Set(rows.map((bill) => bill.key)).size,
+              tokens: rows.reduce((sum, bill) => sum + bill.tokens, 0),
+            };
+          });
           const tokens = daily.reduce((sum, day) => sum + day.tokens, 0);
           const sessions = new Set(bills.map((bill) => bill.key)).size;
           assert(tokens > 0 && sessions > 1, "Use --sessions 3360 or larger");
           const line = usageCurve(daily, 40).line;
           const summary = `${formatCompactTokenCount(tokens)} tokens and ${sessions.toLocaleString("en-US")} sessions in the last ${days} days`;
+          if (phase === "cold") {
+            assert(!wire.requests.some((row) => row.method === "sessions.usage"));
+          }
           const start: number = wire.responses.length;
+          const sent: number = wire.requests.length;
+          const counters = await observeCounters(child);
           const cpu = await readGatewayCpuUsage(child);
           const observer = await button.evaluateHandle(
             (element, expected) => ({
@@ -802,14 +836,35 @@ async function compareLocked(base: string, head: string | undefined, outParent: 
           const reports: WireResponse[] = wire.responses
             .slice(start)
             .filter((response) => response.method === "sessions.usage");
+          const requestCount: number = wire.requests
+            .slice(sent)
+            .filter((row) => row.method === "sessions.usage").length;
+          assert.equal(requestCount, reports.length);
           assert(reports.every((report) => report.ok));
+          if (period) {
+            assert.equal(requestCount, 0);
+          } else {
+            const report = reports.at(-1);
+            assert(report && !report.partial && report.status === "fresh");
+            creator = report.creator;
+            assert.equal(creator?.key, JSON.stringify(["profile", profiles[person]]));
+          }
+          const projected = projectPersonUsage(creator, dates, undefined);
+          assert.deepEqual(projected.days, daily);
+          assert.equal(projected.sessions, sessions);
           results.push({
             phase,
             firstTrustedMs,
             tokens,
             sessions,
             gatewayCpu,
-            reports,
+            reports: reports.map(({ ms, bytes, status, partial }) => ({
+              ms,
+              bytes,
+              status,
+              partial,
+            })),
+            dispatches: (await observeCounters(child)).slice(counters.length),
             load: os.loadavg(),
           });
           if (values.screenshots && index === 0 && phase === "cold") {

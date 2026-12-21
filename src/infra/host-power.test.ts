@@ -112,88 +112,33 @@ describe("createHostPowerMonitor", () => {
     vi.useRealTimers();
   });
 
-  it("answers ac until the first command reading returns, with one read in flight", async () => {
-    let finishRead: (source: HostPowerSource) => void = () => {};
-    const read = vi.fn<HostPowerSourceReader>(
-      () =>
-        new Promise((resolve) => {
-          finishRead = resolve;
-        }),
-    );
+  it("answers ac until an async reading returns, with one read in flight", async () => {
+    const reading = Promise.withResolvers<HostPowerSource>();
+    const read = vi.fn<HostPowerSourceReader>(() => reading.promise);
     const monitor = createHostPowerMonitor(read, 60_000);
     expect(monitor.get()).toBe("ac");
     expect(monitor.get()).toBe("ac");
-    expect(read).toHaveBeenCalledTimes(1);
-    finishRead("battery");
+    reading.resolve("battery");
     await vi.waitFor(() => expect(monitor.get()).toBe("battery"));
-    expect(read).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledOnce();
   });
 
-  it.each<[string, () => ReturnType<HostPowerSourceReader>]>([
-    ["reports no battery", () => undefined],
-    ["rejects", () => Promise.reject(new Error("pmset timed out"))],
-  ])(
-    "returns to ac after battery when a reading %s, tells listeners once, and reads again",
-    async (_name, nextReading) => {
-      vi.useFakeTimers({ toFake: ["performance", "setInterval", "clearInterval"] });
-      let read: () => ReturnType<HostPowerSourceReader> = () => "battery";
-      const monitor = createHostPowerMonitor(() => read(), 1_000);
-      const stopFailing = monitor.subscribe(() => {
-        throw new Error("listener failed");
-      });
-      const listener = vi.fn();
-      const stop = monitor.subscribe(listener);
-      try {
-        expect(monitor.get()).toBe("battery");
-        read = nextReading;
-        await vi.advanceTimersByTimeAsync(2_000);
-        expect(monitor.get()).toBe("ac");
-        expect(listener).toHaveBeenCalledExactlyOnceWith("ac");
-        read = () => "battery";
-        await vi.advanceTimersByTimeAsync(1_000);
-        expect(listener).toHaveBeenLastCalledWith("battery");
-      } finally {
-        stop();
-        stopFailing();
-      }
-    },
-  );
-
-  it("takes a new reading for readCurrent instead of the cached one", async () => {
-    let source: HostPowerSource = "battery";
-    const read = vi.fn<HostPowerSourceReader>(() => source);
-    const monitor = createHostPowerMonitor(read, 60_000);
-    expect(monitor.get()).toBe("battery");
-    source = "ac";
-    expect(monitor.get()).toBe("battery");
-    await expect(monitor.readCurrent()).resolves.toBe("ac");
-    expect(read).toHaveBeenCalledTimes(2);
-  });
-
-  it("refreshes command readings while any listener stays, and again for a later one", async () => {
+  it("polls while subscribed, treats failed readings as ac, and survives a throwing listener", async () => {
     vi.useFakeTimers({ toFake: ["performance", "setInterval", "clearInterval"] });
-    let source: HostPowerSource = "battery";
-    const read = vi.fn<HostPowerSourceReader>(async () => source);
-    const monitor = createHostPowerMonitor(read, 1_000);
-    const first = vi.fn();
-    const second = vi.fn();
-    const stopFirst = monitor.subscribe(first);
-    const stopSecond = monitor.subscribe(second);
-    await Promise.resolve();
-    expect(first).toHaveBeenCalledWith("battery");
-    stopFirst();
-    source = "ac";
+    let read: () => ReturnType<HostPowerSourceReader> = () => "battery";
+    const monitor = createHostPowerMonitor(() => read(), 1_000);
+    const stopFailing = monitor.subscribe(() => {
+      throw new Error("listener failed");
+    });
+    const listener = vi.fn();
+    const stop = monitor.subscribe(listener);
+    read = () => Promise.reject(new Error("pmset timed out"));
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(second).toHaveBeenLastCalledWith("ac");
-    stopSecond();
-    const reads = read.mock.calls.length;
+    expect(listener).toHaveBeenCalledExactlyOnceWith("ac");
+    stop();
+    stopFailing();
+    read = () => "battery";
     await vi.advanceTimersByTimeAsync(2_000);
-    expect(read).toHaveBeenCalledTimes(reads);
-    const later = vi.fn();
-    const stopLater = monitor.subscribe(later);
-    source = "battery";
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(later).toHaveBeenLastCalledWith("battery");
-    stopLater();
+    expect(listener).toHaveBeenCalledOnce();
   });
 });

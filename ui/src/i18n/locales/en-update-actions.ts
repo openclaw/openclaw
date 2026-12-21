@@ -134,6 +134,7 @@ const enUpdateActions = {
     page: en.updates.page,
     error: en.updates.error,
     checkError: en.updates.checkError,
+    runStatusReadError: en.updates.runStatusReadError,
     status: en.updates.status,
     outcomeUnknown: en.updates.outcomeUnknown,
     triage: {

@@ -6,7 +6,7 @@ import { formatUiExternalText } from "../../lib/format-error.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import type { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
 import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
-import { activateAddedKey, startAddedChat } from "./add-provider-activation.ts";
+import { activateAddedKey } from "./add-provider-activation.ts";
 import type { createModelProviderMutationPresentation } from "./config-mutation-presentation.ts";
 import {
   modelProviderErrorMessage,
@@ -24,6 +24,7 @@ import {
   readProviderUnloadOverrides,
   type LocalModelChange,
 } from "./local-models.ts";
+import { openModelProviderChat } from "./login-start-chat.ts";
 import type { ModelProvidersState } from "./page-state.ts";
 import { profileIdentity } from "./profiles-view.tsx";
 
@@ -33,6 +34,7 @@ export function createModelProviderConfigActions(deps: {
   state: ModelProvidersState;
   mutations: ReturnType<typeof createModelProviderMutationPresentation>;
   getAgentEpoch: () => number;
+  isFirstRun: () => boolean;
   canMutate: () => boolean;
   clearProbe: (provider: string) => () => boolean;
   setProbeResult: (provider: string, result: ModelsProbeResult) => void;
@@ -342,17 +344,12 @@ export function createModelProviderConfigActions(deps: {
     void saveDefaults(field);
   }
 
-  /**
-   * The one owner of the pending Local models write: it counts while the connection it was sent
-   * on is current. A reconnect, another Gateway, lost write access or the page closing ends that
-   * connection and retires the write; an agent switch does not (the setting is global).
-   */
+  // A pending write lapses with its connection; agent switches keep it (the setting is global).
   function pendingLocalModelChange(): LocalModelChange | null {
     const pending = state.localModelChange;
     return pending && gateway.isCurrent(pending.scope) ? pending.change : null;
   }
 
-  // One write at a time; its control shows the new value until the config owner settles it.
   async function changeLocalModel(change: LocalModelChange) {
     const scope = gateway.capture();
     if (!scope || pendingLocalModelChange()) {
@@ -360,7 +357,6 @@ export function createModelProviderConfigActions(deps: {
     }
     state.localModelChange = { change, scope };
     setMessage("localModels", null);
-    // The config mutation reports its own failure; it does not reject.
     await runModelProviderGlobalMutation(
       context,
       gateway,
@@ -372,13 +368,11 @@ export function createModelProviderConfigActions(deps: {
       },
       { raw: localModelPatch(change), note: t("modelProviders.notes.localModels") },
     );
-    // Saved, failed or refused: the control returns to the config owner's value.
     if (state.localModelChange?.change === change) {
       state.localModelChange = null;
     }
   }
 
-  /** The Local models section: editable on the same terms as the defaults. */
   function localModelsView(page: {
     defaultsMutationBlockedReason: string | null;
     configBusy: boolean;
@@ -413,12 +407,25 @@ export function createModelProviderConfigActions(deps: {
     },
     onAddStartChat: async () => {
       const model = state.addStartChat;
-      if (!model || state.busy.add) {
+      const connection = gateway.capture();
+      if (!model || !connection || state.busy.add) {
         return;
       }
       setBusy("add", true);
       try {
-        const error = await startAddedChat(context, state.selectedAgentId, model);
+        const agentEpoch = getAgentEpoch();
+        const isCurrent = () => gateway.isCurrent(connection) && agentEpoch === getAgentEpoch();
+        const error = await openModelProviderChat({
+          context,
+          agentId: state.selectedAgentId,
+          model: `${model.provider}/${model.id}`,
+          ...(model.agentRuntime ? { agentRuntime: model.agentRuntime } : {}),
+          firstRun: deps.isFirstRun(),
+          isCurrent,
+        });
+        if (!isCurrent()) {
+          return;
+        }
         if (error) {
           setMessage("add", { kind: "error", text: error });
           return;

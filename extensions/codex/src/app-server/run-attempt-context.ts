@@ -127,6 +127,10 @@ export async function prepareCodexAttemptContext(
     channelContext: params.channelContext,
     ...(params.memoryAudience ? { memoryAudience: params.memoryAudience } : {}),
     sandboxed: sandbox?.enabled === true,
+    readOnly:
+      params.hostCapabilities.readOnly !== false ||
+      connection.sessionPermissionPolicy?.mode === "read-only" ||
+      connection.appServer.sandbox === "read-only",
     ...hookContextWindowFields,
   };
   const hookRunner = getAgentHarnessHookRunner();

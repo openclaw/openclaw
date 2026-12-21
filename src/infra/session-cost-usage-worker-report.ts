@@ -47,6 +47,7 @@ export function prepareUsageCostReportEntry(params: {
   row: SessionCostUsageRollupRow;
   body: (row: SessionCostUsageRollupRow) => Uint8Array | null;
   partitions: (filePath: string) => UsageCostPartition[];
+  includeUntimestamped?: boolean;
   startMs?: number;
   endMs?: number;
   pricingFingerprint: string;
@@ -61,8 +62,12 @@ export function prepareUsageCostReportEntry(params: {
   const aligned =
     (!Number.isFinite(startMs) || startMs % USAGE_COST_QUARTER_MS === 0) &&
     (!Number.isFinite(endMs) || (endMs + 1) % USAGE_COST_QUARTER_MS === 0);
+  const lifetimeThroughCutoff =
+    params.startMs === undefined && params.includeUntimestamped === true;
   const selected =
-    blob && envelope?.projection && aligned ? params.partitions(params.row.key) : undefined;
+    blob && envelope?.projection && (aligned || lifetimeThroughCutoff)
+      ? params.partitions(params.row.key)
+      : undefined;
   return { valueJson: params.row.valueJson, blob, envelope, selected };
 }
 
@@ -130,6 +135,9 @@ export async function readUsageCostReportEntry(params: {
       Object.values(rollup.buckets).every((bucket) => {
         const first = bucket.firstTimestampMs ?? bucket.timestampMs;
         const last = bucket.lastTimestampMs ?? bucket.timestampMs;
+        if ((bucket.lastTimestampMs ?? bucket.timestampMs + USAGE_COST_QUARTER_MS - 1) > endMs) {
+          return false;
+        }
         if (first === last) {
           return true;
         }

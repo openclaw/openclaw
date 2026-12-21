@@ -4,9 +4,9 @@ import { isGatewayProtocolResponseError } from "../../packages/gateway-client/sr
 import { wakeUpdateRunWatcher } from "../gateway/update-run-watcher.js";
 import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
+import type { UpdateRunStepInput } from "../infra/update-run-mutation.types.js";
 import { createPluginMaintenanceRetry } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync, getUpdateRunStatusAsync } from "../infra/update-run-reader.js";
-import type { UpdateRunStep } from "../infra/update-run-record.js";
 import { settleTrialHistory } from "../infra/update-run-trial.js";
 import { finishUpdateRunAsync, recordUpdateRunStepAsync } from "../infra/update-run-write.async.js";
 import { redactSensitiveText } from "../logging/redact.js";
@@ -36,7 +36,7 @@ export function schedulePluginMaintenance(): void {
         return;
       }
       let pluginIds: string[] = [];
-      let step: UpdateRunStep | undefined;
+      let step: UpdateRunStepInput | undefined;
       try {
         const [
           { runPluginMaintenance },
@@ -44,12 +44,14 @@ export function schedulePluginMaintenance(): void {
           { resolveEffectiveUpdateChannel },
           { resolveStartupInstallStatus },
           { resolvePluginBatchReload },
+          { pluginConvergenceSettled },
         ] = await Promise.all([
           import("./run.js"),
           import("../cli/update-cli/update-command-config.js"),
           import("../infra/update-channels.js"),
           import("../infra/update-install-status.js"),
           import("../cli/plugins-lifecycle-client.js"),
+          import("../cli/update-cli/update-command-plugins-internals.js"),
         ]);
         const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
         if (!root) {
@@ -74,6 +76,8 @@ export function schedulePluginMaintenance(): void {
           timeoutMs: 10 * 60_000,
         });
         step = result.step;
+        // A Gateway that just booted serves every installed plugin; reload targets must confirm.
+        step.settlePluginConvergence = pluginConvergenceSettled(result.plugins);
         const targets = result.plugins?.reloadTargets ?? [];
         pluginIds = targets.map((target) => target.pluginId);
         if (targets.length > 0) {
@@ -97,6 +101,9 @@ export function schedulePluginMaintenance(): void {
               application.warnings?.join("\n") || "Gateway restart required to load edited code.",
             );
           }
+          step.settlePluginConvergence &&= pluginIds.every((id) =>
+            application.pluginIds.includes(id),
+          );
           if (application.warnings?.length) {
             step.detail = redactSensitiveText(
               [step.detail, ...application.warnings].filter(Boolean).join("\n"),

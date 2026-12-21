@@ -699,6 +699,46 @@ describe("ModelProvidersPage agent scope", () => {
     expect(runtimeConfig.patch).not.toHaveBeenCalled();
   });
 
+  it("opens the saved welcome from the first-run API key dialog instead of creating a chat", async () => {
+    const { context, request } = createProviderAddHarness();
+    const originalRequest = request.getMockImplementation()!;
+    request.mockImplementation(async (method) => {
+      if (method === "openclaw.setup.activate") {
+        return { ok: true, modelRef: "anthropic/activated" };
+      }
+      if (method === "openclaw.setup.welcome") {
+        return { sessionKey: "agent:main:dashboard:welcome", agentId: "main" };
+      }
+      return originalRequest(method);
+    });
+    const create = vi.fn(async () => null);
+    const patch = vi.fn(async () => ({ ok: true }));
+    Object.assign(context, { sessions: { create, patch, state: {} } });
+    const page = appendPage(context);
+    page.routeData = { ...page.routeData!, firstRun: true };
+    await waitForProviders(page);
+    await openApiKeyProvider(page, "anthropic");
+    page.view.props.onAddProviderKeyChange("synthetic-first-key");
+    page.view.props.onAddProvider(true);
+    const button = () =>
+      page.querySelector<HTMLButtonElement>("[data-models-key-dialog] button.primary");
+    await waitForSolid(() => expect(button()?.textContent).toContain("Start a new chat"));
+    button()!.click();
+    await waitForSolid(() =>
+      expect(context.navigate).toHaveBeenCalledWith("chat", {
+        pathname: "/chat/main/dashboard/welcome",
+        search: "?__openclawComposerFocus=1",
+      }),
+    );
+    expect(requestCount(request, "openclaw.setup.welcome")).toBe(1);
+    expect(create).not.toHaveBeenCalled();
+    expect(patch).toHaveBeenCalledExactlyOnceWith(
+      "agent:main:dashboard:welcome",
+      { model: "anthropic/activated" },
+      expect.objectContaining({ agentId: "main" }),
+    );
+  });
+
   it("keeps committed provider-add feedback visible when its refresh fails", async () => {
     const { context, runtimeConfig, request } = createProviderAddHarness();
     const page = appendPage(context);

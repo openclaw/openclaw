@@ -58,6 +58,7 @@ export type NotificationIntent = {
   requiredScopes: readonly string[];
   visibilityScopes?: readonly string[];
   recipient?: NotificationRecipient;
+  questionPending?: () => boolean;
   sessionScoped?: true;
   urgency: "normal" | "high";
   canReceive: (access: NotificationRecipientAccess) => boolean;
@@ -176,6 +177,7 @@ export function resolveEventNotificationIntent(
       urgency: "normal",
       sessionScoped: true,
       ...routing,
+      ...(opts?.questionPending ? { questionPending: opts.questionPending } : {}),
       ...(detail ? { detail } : {}),
       ...(sessionKey &&
       questionText &&
@@ -365,10 +367,12 @@ export function approvalRequestDetail(
 }
 
 const ACCESS_PAGE_PATH = "access";
+const JOIN_REQUEST_REVIEW_TITLE = "OpenClaw ID: Review join requests in Remote access";
 
 function openclawIdAttentionCopy(item: OwnerAttention): {
   category: NotificationCategory;
   title: string;
+  identifiedTitle?: string;
   identifiedBody: string;
   path: string;
 } {
@@ -380,6 +384,7 @@ function openclawIdAttentionCopy(item: OwnerAttention): {
     return {
       category: "approval-requested",
       title: "Browser sign-in waiting for approval",
+      identifiedTitle: "OpenClaw ID: Review browser sign-in requests",
       identifiedBody: `${who} is asking to sign in from ${label(item.browser) ?? "a new browser"}.`,
       path: "?openclawId=approve-browser",
     };
@@ -390,6 +395,7 @@ function openclawIdAttentionCopy(item: OwnerAttention): {
     return {
       category: "approval-requested",
       title: "Join request waiting for approval",
+      identifiedTitle: JOIN_REQUEST_REVIEW_TITLE,
       identifiedBody: `${name}${email && email !== name ? ` (${email})` : ""} is asking to join.`,
       path: ACCESS_PAGE_PATH,
     };
@@ -398,6 +404,7 @@ function openclawIdAttentionCopy(item: OwnerAttention): {
     return {
       category: "approval-requested",
       title: "Node join request waiting for approval",
+      identifiedTitle: JOIN_REQUEST_REVIEW_TITLE,
       identifiedBody: `${label(item.name) ?? "A node"} is asking to join as a node.`,
       path: ACCESS_PAGE_PATH,
     };
@@ -410,13 +417,14 @@ function openclawIdAttentionCopy(item: OwnerAttention): {
       path: `${ACCESS_PAGE_PATH}?${new URLSearchParams({ member: item.accountId, device: item.peerKey })}`,
     };
   }
+  const cause =
+    item.reason === "binding_superseded"
+      ? "Newer keys are in use for this claw."
+      : `Remote access is off: a key file ${item.reason === "key_mismatch" ? "doesn't match" : "is missing"}.`;
   return {
     category: "account-security",
     title: "OpenClaw ID remote access needs attention",
-    identifiedBody:
-      item.reason === "binding_superseded"
-        ? "Newer keys are in use for this claw. Move to new keys on this claw's computer."
-        : `Remote access is off: a key file ${item.reason === "key_mismatch" ? "doesn't match" : "is missing"}. Move to new keys on this claw's computer.`,
+    identifiedBody: `${cause} On the computer running OpenClaw, open the Control UI and choose “Move to new keys” from the account menu.`,
     path: "?openclawId=move-keys",
   };
 }
@@ -433,7 +441,7 @@ export function openclawIdAttentionIntent(params: {
   return {
     category: copy.category,
     title: copy.title,
-    identifiedTitle: "OpenClaw ID",
+    identifiedTitle: copy.identifiedTitle ?? "OpenClaw ID",
     body:
       copy.category === "approval-requested"
         ? "OpenClaw ID needs your approval."

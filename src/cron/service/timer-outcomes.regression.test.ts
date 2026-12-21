@@ -7,6 +7,7 @@ import {
   noopLogger,
   setupCronRegressionFixtures,
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
+import { refuseMissingCronPinnedAccount } from "../../gateway/operator-refusal.js";
 import type { RestartRecoveryOperatorSource } from "../../gateway/operator-run-recovery-source.codec.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { runCronCommandJob } from "../command-runner.js";
@@ -16,6 +17,7 @@ import { cronScriptFailureMetadata } from "../script-failure.js";
 import { loadCronStore, saveCronStore } from "../store.js";
 import { cronStoreKey } from "../store/key.js";
 import type { CronStoredJob } from "../types.js";
+import { normalizeCronRunErrorText } from "./execution-errors.js";
 import { finalizeUpdatedJob } from "./jobs-mutation.js";
 import {
   computeJobNextRunAtMs,
@@ -587,7 +589,7 @@ it("records failure diagnostics and keeps the job scheduled on its tenth consecu
     { state: { consecutiveErrors: 8 }, failureAlert: { after: 10, cooldownMs: 0 } },
     { enqueueSessionEvent, sendCronFailureAlert, log },
   );
-  apply({ status: "error", error: "ninth failure", diagnostics: structuredClone(diagnostics) });
+  apply({ status: "error", error: "exec failed", diagnostics: structuredClone(diagnostics) });
   expect(job.enabled).toBe(true);
   expect(job.state.consecutiveErrors).toBe(9);
   expect(job.state.autoDisabled).toBeUndefined();
@@ -598,7 +600,7 @@ it("records failure diagnostics and keeps the job scheduled on its tenth consecu
     {
       jobId: job.id,
       jobName: job.name,
-      error: "ninth failure",
+      error: "exec failed",
       diagnosticsSummary: "exec stderr tail",
     },
     "cron: job run returned error status",
@@ -606,7 +608,7 @@ it("records failure diagnostics and keeps the job scheduled on its tenth consecu
 
   apply({
     status: "error",
-    error: "tenth failure",
+    error: "exec failed",
     startedAt: startedAt + 60_000,
     endedAt: startedAt + 60_010,
   });
@@ -617,10 +619,59 @@ it("records failure diagnostics and keeps the job scheduled on its tenth consecu
   await runPostPersistCronNotifications(state, structuredClone(deferredNotifications));
   expect(sendCronFailureAlert).toHaveBeenCalledOnce();
   expect(sendCronFailureAlert.mock.calls[0]?.[0].payload.text).toContain(
-    'Automation "outcome" failed 10 times in a row',
+    'Automation "outcome" failed 2 times in a row',
   );
   expect(enqueueSessionEvent).not.toHaveBeenCalled();
 });
+
+it.each([
+  { order: "after", after: 1, owner: undefined },
+  { order: "after", after: 1, owner: { sessionKey: "agent:main:dashboard:owner" } },
+  { order: "before", after: 1, owner: undefined },
+  { order: "after", after: 2, owner: undefined },
+])(
+  "alerts an operator refusal $order an unrelated error as its own cause and streak (after $after)",
+  ({ order, after, owner }) => {
+    const { job, apply, deferredNotifications } = outcomeFixture(startedAt, {
+      failureAlert: { after, cooldownMs: 0 },
+      ...(owner ? { owner } : {}),
+    });
+    const refusal = normalizeCronRunErrorText(
+      refuseMissingCronPinnedAccount(new Error('Auth profile "openai:work" was not found.')),
+    );
+    const catalogError = "Selected account catalog changed";
+    const [first, second] = order === "after" ? [catalogError, refusal] : [refusal, catalogError];
+    const fail = (error: string, index: number) =>
+      apply({
+        status: "error",
+        error,
+        provider: "openai",
+        errorClassification: { kind: "reason", reason: "unknown" },
+        startedAt: startedAt + index * 60_000,
+        endedAt: startedAt + index * 60_000 + 10,
+      });
+    fail(first, 0);
+    fail(second, 1);
+    expect(job.state.consecutiveErrors).toBe(2);
+    const texts = deferredNotifications.map((notification) =>
+      notification.kind === "failure-alert" ? notification.payload.text : notification.kind,
+    );
+    expect(texts).toHaveLength(3 - after);
+    for (const text of texts) {
+      expect(text).not.toContain("in a row");
+    }
+    const refusalText = texts.find((text) => text?.includes("Cause: automation-account-missing"));
+    expect(refusalText).toContain("Its pinned inference account no longer exists.");
+    expect(refusalText).not.toContain("Cause: unknown");
+
+    job.state.lastFailureAlertAtMs = startedAt - 25 * 60 * 60_000;
+    fail(second, 2);
+    const reminder = deferredNotifications.at(-1);
+    expect(reminder?.kind === "failure-alert" && reminder.payload.text).toContain(
+      "failed 2 times in a row",
+    );
+  },
+);
 
 it("replaces the retained end when a manual failure schedules a retry", () => {
   const { job, apply } = outcomeFixture(startedAt, {

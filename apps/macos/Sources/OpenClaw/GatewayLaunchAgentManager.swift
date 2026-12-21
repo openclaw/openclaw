@@ -493,6 +493,32 @@ enum GatewayLaunchAgentManager {
         return Array(command)
     }
 
+    static func runsDirectGateway(_ job: String, authority: ServiceAuthority, stateDirectory: URL) -> Bool {
+        let lines = job.components(separatedBy: "\n")
+        guard let start = lines.firstIndex(of: "\targuments = {"),
+              let end = lines[start...].firstIndex(of: "\t}"),
+              lines[..<start].contains("\tpath = \(authority.plist.path)"),
+              lines[..<start].contains("\tstate = running")
+        else { return false }
+        let block = lines[(start + 1)..<end]
+        guard block.allSatisfy({ $0.hasPrefix("\t\t") }) else { return false }
+        let arguments = block.map { String($0.dropFirst(2)) }
+        guard let program = arguments.first, lines[..<start].contains("\tprogram = \(program)"),
+              let command = self.installedGatewayCommand(
+                  programArguments: arguments,
+                  environmentFile: authority.environment,
+                  environmentWrapper: authority.wrapper),
+              let gateway = command.firstIndex(of: "gateway"),
+              let entry = self.serviceCLIEntrypoint(Array(command[..<gateway]))?.resolvingSymlinksInPath()
+        else { return false }
+        let managed = ["runtime", "git-install/releases"].contains {
+            let root = stateDirectory.appendingPathComponent($0).resolvingSymlinksInPath()
+            return entry.path.hasPrefix(root.path + "/")
+        }
+        return self.bundledRuntimeReplacementError(
+            appManaged: managed, installedRuntimePath: command.first, stateDirectory: stateDirectory) == nil
+    }
+
     static func installedServiceCLI() -> InstalledServiceCLI? {
         let artifacts = self.generatedEnvironmentArtifacts(
             directory: self.generatedEnvironmentDirectoryURL, profile: .current)

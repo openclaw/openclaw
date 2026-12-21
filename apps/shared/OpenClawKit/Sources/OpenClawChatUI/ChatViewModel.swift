@@ -22,6 +22,14 @@ public final class OpenClawChatViewModel {
 
     #if os(iOS)
     let inlineVideos = ChatInlineVideos()
+    final class PendingRewind {
+        var inFlight = 0
+        var historyRevision: String?
+        var revisions: Set<String> = []
+    }
+
+    @ObservationIgnored var pendingRewind: PendingRewind?
+    @ObservationIgnored var appliedRewindRevision: String?
     #endif
     let sourcePreviewState = ChatSourcePreviewState()
     var reactionState = ChatMessageReactionState()
@@ -132,6 +140,8 @@ public final class OpenClawChatViewModel {
     }
 
     public var errorText: String?
+    /// The last failed history read, while `errorText` still shows its text.
+    var chatLoadFailure: ChatLoadFailure?
     public var attachments: [OpenClawPendingAttachment] = [] {
         didSet { self.composerAttachmentsChanged(from: oldValue) }
     }
@@ -633,7 +643,7 @@ public final class OpenClawChatViewModel {
     var historyRequiresCanonicalReplacement = false
     /// Boundary before the oldest loaded page; nil once the session start is loaded.
     var historyOlderCursor: String?
-    @ObservationIgnored var provisionalOlderHistoryIDs: Set<UUID> = []
+    var provisionalOlderHistoryIDs: Set<UUID> = []
     var isLoadingOlderHistory = false
     /// Only a failed older read offers a manual retry; auto-loading stays off until it succeeds.
     var olderHistoryLoadFailed = false

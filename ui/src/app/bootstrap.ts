@@ -301,7 +301,6 @@ export function bootstrapApplication(
   });
   const overlays = createApplicationOverlays(gateway, {
     connectionBootstrap,
-    getActiveSessionKey: () => gateway.snapshot.sessionKey || undefined,
     drainConfigWrites: () => runtimeConfig.waitForPendingWrites(),
     onUpdateFailure: (failure, admission) =>
       void openUpdateFailureTriage(context, failure, admission),

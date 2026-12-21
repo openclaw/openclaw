@@ -843,6 +843,7 @@ jobs:
               )
               linux_node_scripts = (
                   *upgrade_scripts, *npm_lock_scripts, "scripts/ci-additional-checks.sh",
+                  "scripts/ci-install-ui-media.sh",
                   "scripts/stage-openclaw-bun.sh", "scripts/lib/openclaw-bun.json",
               )
               if kind == "linux-node" and not os.path.isfile(os.path.join(workspace, action)):
@@ -2923,10 +2924,8 @@ jobs:
           fi
           # The selected video fixture and the Gateway both use the system media tools.
           video_suite=ui/src/e2e/chat-video-original.real-gateway.e2e.test.ts
-          if [[ -f "$video_suite" ]] && { [[ -z "${OPENCLAW_VITEST_INCLUDE_FILE:-}" ]] || grep -Fq "\"$video_suite\"" "$OPENCLAW_VITEST_INCLUDE_FILE"; } &&
-             { ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; }; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends ffmpeg
+          if [[ -f "$video_suite" ]] && { [[ -z "${OPENCLAW_VITEST_INCLUDE_FILE:-}" ]] || grep -Fq "\"$video_suite\"" "$OPENCLAW_VITEST_INCLUDE_FILE"; }; then
+            bash .ci-harness/scripts/ci-install-ui-media.sh
           fi
           config=test/vitest/vitest.ui-e2e-prebuilt.config.ts
           # Old frozen targets retain their own serial config and complete test list.

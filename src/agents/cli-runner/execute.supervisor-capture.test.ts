@@ -2,6 +2,9 @@ import { assert, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { buildExternalRunFailureReply } from "../../auto-reply/reply/agent-runner-failure-reply.js";
 import { buildReplyPayloads } from "../../auto-reply/reply/agent-runner-payloads.js";
+import { resolveAssistantTextInput } from "../../gateway/agent-event-assistant-text.js";
+import { boundInFlightRunSnapshotForChatHistory } from "../../gateway/chat-history-budget.js";
+import { projectInFlightRunSnapshot } from "../../gateway/chat-inflight-snapshot.js";
 import {
   markMcpLoopbackRequestFinished,
   markMcpLoopbackRequestStarted,
@@ -10,7 +13,12 @@ import {
   recordMcpLoopbackToolCallResult as recordMcpLoopbackToolCallResultForHandle,
   resolveMcpLoopbackYieldContext,
 } from "../../gateway/mcp-http.loopback-runtime.js";
-import { onAgentEvent, resetAgentEventsForTest } from "../../infra/agent-events.js";
+import { createChatRunState } from "../../gateway/server-chat-state.js";
+import {
+  onAgentEvent,
+  onAgentRuntimeEvent,
+  resetAgentEventsForTest,
+} from "../../infra/agent-events.js";
 import {
   areDiagnosticsEnabledForProcess,
   onTrustedToolExecutionEvent,
@@ -918,6 +926,62 @@ it("composes plugin-owned JSONL parsing into the production executor", async () 
     ]),
   );
   expect(trustedEvents).toEqual([]);
+});
+
+it("references the streamed Claude row in history without consuming an equal later reply", async () => {
+  const context = claudeJsonlContext();
+  const { runId } = context.params;
+  const chatRunState = createChatRunState();
+  onTestFinished(
+    onAgentRuntimeEvent((event) => {
+      if (event.runId === runId && event.stream === "assistant") {
+        const input = resolveAssistantTextInput(event.data);
+        if (input) {
+          chatRunState.updateBuffer(runId, input, event.assistantSource);
+        }
+      }
+    }),
+  );
+  const text = "Same answer.";
+  const row = (externalId: string, cliSessionId = "native") => ({
+    role: "assistant",
+    provider: "claude-cli",
+    content: [{ type: "text", text }],
+    __openclaw: { importedFrom: "claude-cli", externalId, cliSessionId },
+  });
+  const steer = { role: "user", __openclaw: { steerTargetRunId: runId } };
+  const event = (data: unknown) => jsonl({ type: "stream_event", event: data });
+  mockOutput([
+    jsonl({ type: "system", subtype: "init", session_id: "native" }),
+    event({ type: "message_start", message: { id: "first" } }),
+    streamDelta({ type: "text_delta", text }),
+    jsonl({
+      type: "assistant",
+      uuid: "reply",
+      session_id: "native",
+      message: { id: "first", role: "assistant", stop_reason: null, content: row("reply").content },
+    }),
+    event({ type: "message_delta", delta: { stop_reason: "tool_use" } }),
+    event({ type: "message_stop" }),
+    event({ type: "message_start", message: { id: "second" } }),
+    streamDelta({ type: "text_delta", text }),
+    terminal(text, "native"),
+  ]);
+  await executePreparedCliRun(context);
+  const snapshot = projectInFlightRunSnapshot({ chatRunState, runId });
+  const page = (messages: unknown[], maxBytes = 4096) =>
+    boundInFlightRunSnapshotForChatHistory({ snapshot, messages, maxBytes });
+  const earlier = row("earlier");
+  expect(page([earlier, row("reply", "other"), steer])?.text).toBe(text + "\n\n" + text);
+  expect(page([earlier, row("reply"), steer])).toMatchObject({
+    textFromMessage: 1,
+    text: "\n\n" + text,
+  });
+  // For a short saved reply, the reference costs more than the literal text.
+  const messages = [row("reply"), steer];
+  const exactBytes =
+    Buffer.byteLength(JSON.stringify(messages)) + Buffer.byteLength(JSON.stringify(snapshot));
+  expect(page(messages, exactBytes)?.text).toBe(text + "\n\n" + text);
 });
 
 it("streams native thinking snapshots and text with supervisor capture disabled", async () => {

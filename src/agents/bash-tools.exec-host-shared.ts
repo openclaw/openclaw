@@ -24,7 +24,6 @@ import {
 } from "../infra/exec-approvals.js";
 import { LruCache } from "../infra/lru-cache.js";
 import { logWarn } from "../logger.js";
-import { waitForAgentRunApproval } from "./agent-run-approval-wait.js";
 import { registerExecApprovalFollowupRuntimeHandoff } from "./bash-tools.exec-approval-followup-state.js";
 import {
   isExecApprovalRunAbortedError,
@@ -68,6 +67,7 @@ type RegisteredExecApprovalRequestContext = {
   warningText: string;
   expiresAtMs: number;
   preResolvedDecision: string | null | undefined;
+  hasAlternateDeliveryRoute?: true;
   initiatingSurface: ExecApprovalInitiatingSurfaceState;
   sentApproverDms: boolean;
   unavailableReason: ExecApprovalUnavailableReason | null;
@@ -197,6 +197,7 @@ async function createAndRegisterDefaultExecApprovalRequest(
     warningText,
     expiresAtMs: registration.expiresAtMs ?? defaultExpiresAtMs,
     preResolvedDecision,
+    hasAlternateDeliveryRoute: registration.hasAlternateDeliveryRoute,
     initiatingSurface,
     sentApproverDms,
     unavailableReason,
@@ -303,7 +304,6 @@ export async function resolveExecApprovalWaitOutcome<TTimeoutContext = undefined
     expiresAtMs?: number;
     preResolvedDecision: string | null | undefined;
     signal?: AbortSignal;
-    run?: Omit<Parameters<typeof waitForAgentRunApproval>[0], "approvalId">;
   },
 ): Promise<
   | { kind: "request-failed" }
@@ -316,20 +316,12 @@ export async function resolveExecApprovalWaitOutcome<TTimeoutContext = undefined
 > {
   let decision: string | null;
   try {
-    const readDecision = () =>
-      resolveRegisteredExecApprovalDecision({
-        approvalTransport: params.approvalTransport,
-        approvalId: params.approvalId,
-        expiresAtMs: params.expiresAtMs,
-        preResolvedDecision: params.preResolvedDecision,
-      });
-    decision =
-      params.run && params.preResolvedDecision === undefined
-        ? await waitForAgentRunApproval(
-            { ...params.run, approvalId: params.approvalId },
-            readDecision,
-          )
-        : await readDecision();
+    decision = await resolveRegisteredExecApprovalDecision({
+      approvalTransport: params.approvalTransport,
+      approvalId: params.approvalId,
+      expiresAtMs: params.expiresAtMs,
+      preResolvedDecision: params.preResolvedDecision,
+    });
   } catch (error) {
     if (isExecApprovalRunAbortedError(error)) {
       return { kind: "run-aborted" };

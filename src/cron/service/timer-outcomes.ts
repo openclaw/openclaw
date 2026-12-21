@@ -222,6 +222,7 @@ export function applyJobResult(
   const isOneShotSchedule = job.schedule.kind === "at" || job.schedule.kind === "on-exit";
   const oneShotNextCheck =
     ownsSchedule &&
+    !result.hasNoticeOverflow &&
     !preserveOneShotSchedule &&
     !opts.replaySchedule &&
     isJobEnabled(job) &&
@@ -751,6 +752,12 @@ export function applyOutcomeToAuthoritativeJob(
     onExitWatcherCompletion: opts.request?.onExitWatcherCompletion,
     deferredNotifications: opts.deferredNotifications,
   });
+  if (scheduleOwnership === "current" && job.schedule.kind === "at") {
+    job.state.exposedNoticeThroughMs =
+      result.status === "error" ? result.exposedNoticeThroughMs : undefined;
+    job.state.unreadNoticeThroughMs =
+      result.status === "error" ? result.unreadNoticeThroughMs : undefined;
+  }
   applyTriggerRunResult(job, result, { ownsOnceDisarm, triggerOwnership });
   applyScriptRunResult(job, result, { triggerOwnership });
   if (opts.request) {

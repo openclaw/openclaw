@@ -182,6 +182,7 @@ export type ManagedWorktreeGcResult = {
   orphansDeleted: number;
   orphansRetired: number;
   retiredCheckoutPaths: string[];
+  retiredCheckoutBacklog?: import("./retired-worktree-cleanup-contract.js").RetiredCheckoutBacklog;
   snapshotsPruned: number;
   scratch?: import("../../infra/scratch-cleanup.js").ScratchCleanupResult;
   scratchDeferred?: "io-pressure";

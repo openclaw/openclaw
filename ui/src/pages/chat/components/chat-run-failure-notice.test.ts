@@ -28,6 +28,13 @@ const failure = (summary: string) => ({
   timestamp: 1,
   runError: { runId: "run-a", summary },
 });
+type NoticeError = NonNullable<Parameters<typeof ChatNotice>[0]["item"]["runError"]>;
+function failureWith(summary: string, fields: Pick<NoticeError, "cause" | "presentation">) {
+  const item = failure(summary);
+  return { ...item, runError: { ...item.runError, ...fields } };
+}
+const rateLimitCause = () => ({ provider: "acme", model: "large", failoverReason: "rate_limit" });
+
 function drawNotice(
   item: Parameters<typeof ChatNotice>[0]["item"],
   recovery?: Parameters<typeof ChatNotice>[0]["recovery"],
@@ -76,14 +83,7 @@ it.each([false, true])(
           confirmed ? { modelProvider: "alternate", model: "other" } : undefined,
       },
     );
-    const base = failure("Rate limited");
-    const item = {
-      ...base,
-      runError: {
-        ...base.runError,
-        cause: { provider: "acme", model: "large", failoverReason: "rate_limit" },
-      },
-    };
+    const item = failureWith("Rate limited", { cause: rateLimitCause() });
     drawNotice(item, { ...recovery, failureActionsRunId: "run-a" });
     const actions = [...container.querySelectorAll(".chat-run-failure__action")];
     expect(actions.map((action) => action.textContent)).toEqual(
@@ -132,18 +132,15 @@ it("offers the existing model picker for the provider-app-only free tier only wh
 });
 
 it("preserves a saved rate-limit model name before the catalog is available", () => {
-  const item = failure("Rate limited");
-  drawNotice({
-    ...item,
-    runError: {
-      ...item.runError,
-      cause: { provider: "acme", model: "large", failoverReason: "rate_limit" },
+  drawNotice(
+    failureWith("Rate limited", {
+      cause: rateLimitCause(),
       presentation: {
         title: "Rate limit reached",
         description: "Acme is limiting requests to Example Large.",
       },
-    },
-  });
+    }),
+  );
   expect(part("description")?.textContent).toBe("Acme is limiting requests to Example Large.");
 });
 
@@ -165,20 +162,10 @@ it("offers one manual retry after the reset elapses without sending automaticall
       readConfirmedModel: () => ({ modelProvider: "acme", model: "large" }),
     },
   );
-  const item = failure("Rate limited");
   drawNotice(
-    {
-      ...item,
-      runError: {
-        ...item.runError,
-        cause: {
-          provider: "acme",
-          model: "large",
-          failoverReason: "rate_limit",
-          rateLimitResetAt: Date.now() + 1_000,
-        },
-      },
-    },
+    failureWith("Rate limited", {
+      cause: { ...rateLimitCause(), rateLimitResetAt: Date.now() + 1_000 },
+    }),
     { ...recovery, failureActionsRunId: "run-a" },
   );
   expect(part("retry")?.textContent).toBe("Try again");
@@ -297,17 +284,12 @@ it("keeps ordinary assistant warning text as authored content", () => {
 });
 
 it("shows only the structured title when no recovery can run", () => {
-  const base = failure("Legacy provider text must not leak into the new presentation.");
-  const item: Parameters<typeof ChatNotice>[0]["item"] = {
-    ...base,
-    runError: {
-      ...base.runError,
-      presentation: {
-        title: "OpenClaw couldn’t finish this reply.",
-        recoveries: ["choose_model", "retry"],
-      },
+  const item = failureWith("Legacy provider text must not leak into the new presentation.", {
+    presentation: {
+      title: "OpenClaw couldn’t finish this reply.",
+      recoveries: ["choose_model", "retry"],
     },
-  };
+  });
   drawNotice(item);
   expect(part("title")?.textContent).toBe("OpenClaw couldn’t finish this reply.");
   expect(query(".chat-run-failure--card")).toBeNull();
@@ -466,17 +448,12 @@ it("uses the provider display name when projecting an older sign-in notice", () 
 });
 
 it("stays inline when a structured notice has a title and only undisplayed details", () => {
-  const base = failure("Compatibility diagnostics are not public details.");
-  const item = {
-    ...base,
-    runError: {
-      ...base.runError!,
-      presentation: {
-        title: "The reply stopped.",
-        details: "The provider could not finish the request.",
-      },
+  const item = failureWith("Compatibility diagnostics are not public details.", {
+    presentation: {
+      title: "The reply stopped.",
+      details: "The provider could not finish the request.",
     },
-  };
+  });
   drawNotice(item);
   expect(query(".chat-run-failure--card")).toBeNull();
   expect(container.textContent?.trim()).toBe("The reply stopped.");

@@ -184,7 +184,6 @@ type ModelProviderGlobalMutationOwner = Omit<
   "runtimeConfig" | "isCurrentClient"
 > & { busy: boolean };
 
-/** Writes a setting for all agents; null when the page can't write config now. */
 export function runModelProviderGlobalMutation(
   context: ApplicationContext,
   gateway: Pick<GatewayPageBinding, "capture" | "isCurrent">,

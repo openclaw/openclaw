@@ -119,6 +119,7 @@ describe("summarizeGatewayServiceLayout", () => {
 
   it.each<[string[], string]>([
     [["node", "dist/index.js", "gateway", "run"], "dist/index.js"],
+    [["node", "./openclaw-launcher.mjs", "gateway"], "openclaw/dist/index.js"],
     [
       ["node", "--title", "gateway", "dist/index.js", "--profile", "dev", "gateway"],
       "dist/index.js",

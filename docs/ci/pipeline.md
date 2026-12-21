@@ -708,9 +708,11 @@ not replace substantive CI runs. Newer running, failed, or canceled runs still
 take precedence, and skipped release-gate dispatches still block approval. The
 existing CI job retains its check with the same name.
 GitHub requires both the check and the commit status when both share a required
-context. Missing approval, failed CI, or evaluation errors fail the review status.
-Missing or running CI leaves it pending and keeps merging blocked. CI completion
-automatically evaluates it again. An unfinished run-list entry is refreshed by
+context. Missing approval, failed CI, and non-recoverable evaluation errors fail
+the review status. Missing or running CI leaves it pending and keeps merging
+blocked. Attempt-job, exact-run, and fallback read failures use the pending
+recovery described below; initial workflow-run discovery retains its existing error
+handling. CI completion automatically evaluates it again. An unfinished run-list entry is refreshed by
 exact run ID before waiting, so delayed list updates do not hide a completed
 attempt. Approval comments do not rerun the test suite.
 
@@ -823,11 +825,33 @@ These retries exclude writes, caller cancellation, certificate errors, invalid
 JSON, oversized responses, and unrecognized errors. HTTP, connection, and
 response-body errors identify the request method and endpoint.
 
-GitHub can persistently fail a 100-job page of a CI attempt while smaller pages
-succeed. The review reads CI jobs at page sizes of 100, then 50, then 25. A size
-above 25 skips the server-error retries and immediately requests the same job
-range at half size. Pages at 25 jobs use the normal read retries, timeout, and
-recovery. Enumeration must still reach the reported job count.
+Security Review first reads the selected CI attempt's jobs at page sizes of 100,
+then 50, then 25 when larger pages fail. Complete, consistent attempt evidence determines
+the result without consulting the Checks API, including a failed or missing gate.
+If enumeration cannot complete, the review refreshes the run before looking up
+checks named `openclaw/ci-gate` in its check suite and reading their native Actions
+jobs. Exactly one job must belong to the selected attempt and have completed
+successfully. An incomplete list, an unreadable historical job, an unrelated job,
+or a same-named commit status cannot authorize success. The review rereads the
+CI run before publishing its result. Matching native job run IDs and heads establish
+attempt lower bounds as each primary page arrives, even when a later page cannot
+be read. These observations do not establish workflow completion and cannot
+authorize an older attempt after recovery.
+
+A newer completed attempt is re-evaluated once from fresh run metadata. Repeated
+changes, inconsistent gate evidence, stale observations, or unavailable exact-run
+or fallback evidence restart the complete evaluation within the existing
+three-restart budget. Once verified CI run observations exist, an unavailable,
+malformed, or overflowing workflow-run rediscovery also uses this recovery path.
+Initial discovery retains normal API error classification and validation failures.
+Exact-run responses are validated before recording observations. Malformed identity
+or status fields and mismatched run bindings use the same pending recovery; the
+binding requirements themselves are unchanged. Exhaustion leaves the required gate pending
+and fails the evaluation job, so a scheduled pass does not advance the
+reconciliation anchor past unresolved evidence. For pull-request CI
+runs, later scheduled passes can retry within the existing twelve-hour completion
+window and three-hour creation margin. This fallback cannot add a failed check to a healthy primary lookup: it
+is reached only when the normal attempt-job enumeration already could not finish.
 
 If a read-only request reaches its 30-second deadline, including while reading
 its response body, the script restarts the complete evaluation with fresh PR,
@@ -847,9 +871,26 @@ preparation step analyzes dependencies and completes both guards in one process
 when no lockfile cleanup is needed. A cleanup candidate still passes through the
 existing App-token/autoscrub steps and a fresh final enforcement. Only a completed
 evaluation can skip the duplicate enforcement process; errors and ineligible PRs
-leave that step active. CI-completion, scheduled, and command reviews keep their
-separate enforcement step and publication admission. Recovery also runs within
-the detection step, so a recovered mismatch does not leave an earlier step red.
+leave that step active. Successful publication of preparation’s `completed=true`
+output skips enforcement and omits the unused CI handoff. Otherwise, preparation
+accumulates verified CI observations across retries, then writes exactly one
+`ci_observations` snapshot to `GITHUB_OUTPUT` after the entire evaluation settles,
+including failure or recovery exhaustion. Final
+enforcement receives that output as `OPENCLAW_SECURITY_REVIEW_CI_OBSERVATIONS`, so
+it cannot forget a newer run or attempt after preparation fails. The same trusted
+checkout produces and consumes this job-local, current-head handoff: it contains
+only numeric run identities and attempt floors plus verified wholly skipped
+pull-request run facts, not API responses or approval authority. A failure before
+CI observation produces a valid empty snapshot for the scheduled review head,
+allowing fresh enforcement to recover independently. The entire value must
+validate before any observation is loaded; valid other-head observations are
+ignored. Skipped preparation supplies an empty value. If preparation ran without
+a final output, enforcement receives `unavailable` and keeps CI pending through
+the existing bounded recovery, as it does for malformed state. The final output
+write has no separate retry budget; a later event can recover a failed handoff.
+CI-completion, scheduled, and command reviews keep their separate enforcement
+step and publication admission. Recovery also runs within the detection step,
+so a recovered mismatch does not leave an earlier step red.
 A persistent mismatch fails the review and reports the expected, returned, and
 current file counts.
 

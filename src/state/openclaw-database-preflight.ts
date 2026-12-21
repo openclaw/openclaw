@@ -68,6 +68,7 @@ import {
   inspectStateDatabaseSchema,
   type StateSchemaInspectionInput,
 } from "./openclaw-state-schema-preflight.js";
+import { rememberStateStartupVerification } from "./openclaw-state-startup-verification.js";
 
 export type {
   IncompatibleOpenClawDatabase,
@@ -370,6 +371,9 @@ export async function preflightOpenClawDatabaseSchemas(
           inspection.schemas.indeterminate.length === 0 &&
           !inspection.schemas.pendingMigrations?.length
         ) {
+          if (inspection.startupVerification) {
+            rememberStateStartupVerification(inspection.startupVerification);
+          }
           startup.recordStateSchemaPreparation(options.env);
         }
         if (options.scope === "state" || !inspection.deletionJournal) {

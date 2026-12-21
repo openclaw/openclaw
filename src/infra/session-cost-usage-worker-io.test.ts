@@ -217,8 +217,13 @@ it("reads recorded usage across append, rewrite, and rollup replacement without 
         appendTranscriptEventsInTransaction(owner, scope, events, {
           scheduleProjectionReconcile: false,
         });
-      const message = (id: string, parentId: string | null, tokens: number) => ({
-        ...assistantEntry(tokens, { cost: tokens }),
+      const message = (
+        id: string,
+        parentId: string | null,
+        tokens: number,
+        timestamp = "2026-09-18T00:01:00Z",
+      ) => ({
+        ...assistantEntry(tokens, { cost: tokens, timestamp }),
         id,
         parentId,
       });
@@ -302,7 +307,7 @@ it("reads recorded usage across append, rewrite, and rollup replacement without 
       const reads = await probe.read();
       expect(reads.some((entry) => entry.kind === "transcript-stats")).toBe(true);
       expect(reads.filter((entry) => entry.kind === "hot-watermark")).toEqual([]);
-      transact((owner) => append(owner, [message("fourth", "third", 5)]));
+      transact((owner) => append(owner, [message("fourth", "third", 5, "2026-09-18T00:00:00Z")]));
       await probe.clear();
       expect(await cached()).toMatchObject({
         summaries: [{ totalTokens: 14, staleSince: expect.any(Number) }],
@@ -317,6 +322,14 @@ it("reads recorded usage across append, rewrite, and rollup replacement without 
         appendReads.filter((entry) => entry.kind === "transcript-stats" && !entry.bounded),
       ).toEqual([]);
       expect(await cached()).toMatchObject({ summaries: [{ totalTokens: 19 }] });
+      await expect(
+        loadSessionCostSummary({
+          agentId: "main",
+          sessionFile,
+          endMs: Date.UTC(2026, 8, 18, 0, 0, 30),
+          includeUntimestamped: true,
+        }),
+      ).resolves.toMatchObject({ totalTokens: 5, totalCost: 5 });
 
       transact((owner) =>
         writeRollups(owner.db, [createUsageCacheWrite(sessionFile, "{}", Date.now())]),
@@ -925,7 +938,12 @@ it("defers oversized exact ranges without treating valid aggregates as corrupt",
         content: "x".repeat(16 * 1024 * 1024),
         cost: 0.1,
       }),
-    ) + "\n";
+    ) +
+    "\n" +
+    JSON.stringify(
+      assistantEntry(3, { timestamp: new Date(timestamp + 2).toISOString(), cost: 0.05 }),
+    ) +
+    "\n";
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const sessionFile = state.path(`${agentId}.jsonl`);
     await fs.writeFile(sessionFile, records);
@@ -961,13 +979,17 @@ it("defers oversized exact ranges without treating valid aggregates as corrupt",
         cacheStatus: { status: "partial", pendingFiles: 1, staleFiles: 0 },
       });
       await expectNoRead(probe);
+      const lifetimeThrough = (endMs: number) =>
+        loadSessionCostSummary({ agentId, sessionFile, endMs, includeUntimestamped: true });
+      await expect(lifetimeThrough(timestamp + 2)).resolves.toMatchObject({ totalTokens: 10 });
+      await expect(lifetimeThrough(timestamp + 1)).resolves.toBeNull();
       const aligned = await loadCached({
         agentId,
         sessions: [{ sessionFile }],
         requestRefresh: false,
       });
       expect(aligned).toMatchObject({
-        summaries: [{ totalTokens: 7 }],
+        summaries: [{ totalTokens: 10 }],
         cacheStatus: { status: "fresh" },
       });
     });

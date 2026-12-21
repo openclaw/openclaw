@@ -21,7 +21,7 @@ import {
 } from "./llama-cpp-router.js";
 import {
   ensureModelProviderLocalService,
-  prepareModelProviderLocalServiceHold,
+  holdModelProviderLocalService,
   stopManagedProviderLocalServices,
 } from "./provider-local-service.js";
 import {
@@ -56,7 +56,6 @@ vi.mock("./llama-cpp-router.js", async (importOriginal) => {
 vi.mock("../infra/host-power.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/host-power.js")>()),
   getHostPowerSource: () => power.source,
-  readCurrentHostPowerSource: async () => power.source,
   onHostPowerSourceChange: () => {
     power.watchers += 1;
     return () => {
@@ -482,13 +481,13 @@ describe("Local AI router unload", () => {
   it("keeps the model loaded while a reply holds it", async () => {
     const router = await startRouter();
     publish(router.baseUrl, { pluggedIn: MINUTE });
-    const endReply = prepareModelProviderLocalServiceHold(router.model)?.();
+    const endReply = holdEmbeddedAttemptLocalModel({ model: router.model, runId: "reply" });
     const lease = await request(router.model);
     useIdleClock();
     lease.release();
     await expectNoRequestAfter(router, 10 * MINUTE);
 
-    endReply?.();
+    endReply();
     await expectNoRequestAfter(router, MINUTE - SECOND);
     await expectUnloadAfter(router, SECOND);
   });
@@ -534,7 +533,7 @@ describe("Local AI router unload", () => {
     publish(moved.baseUrl, { pluggedIn: MINUTE });
 
     await expect(ensureModelProviderLocalService(first.model)).resolves.toBeUndefined();
-    expect(prepareModelProviderLocalServiceHold(first.model)).toBeUndefined();
+    expect(holdModelProviderLocalService(first.model)).toBeUndefined();
   });
 
   it.each([
@@ -891,7 +890,7 @@ describe("Local AI router unload", () => {
     const model = routerModel(baseUrl);
 
     await expect(ensureModelProviderLocalService(model)).resolves.toBeUndefined();
-    expect(prepareModelProviderLocalServiceHold(model)).toBeUndefined();
+    expect(holdModelProviderLocalService(model)).toBeUndefined();
     expect(vi.getTimerCount()).toBe(0);
     vi.advanceTimersByTime(10 * MINUTE);
     await stopActiveManagedProviderLocalServices({ unloadLocalAiModels: true });

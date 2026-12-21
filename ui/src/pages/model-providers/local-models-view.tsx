@@ -23,15 +23,11 @@ import { renderMutationMessage } from "./view-status.tsx";
 
 export type LocalModelsViewProps = {
   settings: LocalModelSettings;
-  /** The value being written; its switch keeps focus while the other controls wait. */
   saving: LocalModelChange | null;
-  /** The config has not been read yet: keep each control's place without a value. */
   pending: boolean;
   disabled: boolean;
-  /** Why the controls are disabled, shown on the menus. */
   title: string | null;
   message?: ModelProviderRowMessage;
-  /** Providers whose own unload time wins over these settings, named under the controls. */
   providerOverrides: readonly ProviderUnloadOverride[];
   onChange: (change: LocalModelChange) => void;
 };
@@ -40,7 +36,6 @@ const POWER_ICONS = { pluggedIn: "plug", onBattery: "battery" } as const;
 
 const powerLabel = (source: LocalModelPowerSource) => t(`modelProviders.localModels.${source}`);
 
-/** The menu's choices read in minutes; a value set by hand keeps its exact amount. */
 function unloadAfterLabel(ms: number): string {
   if (ms === 0) {
     return t("modelProviders.localModels.never");
@@ -54,7 +49,6 @@ function unloadAfterLabel(ms: number): string {
   return formatUnit({ value: ms / size, unit, unitDisplay: "long" });
 }
 
-/** One control per power source, under the column labels above the rows. */
 function PowerCells(props: { children: (source: LocalModelPowerSource) => JSX.Element }) {
   return (
     <For each={LOCAL_MODEL_POWER_SOURCES}>
@@ -75,13 +69,13 @@ function UnloadAfterPicker(props: {
       value: String(ms),
       label: unloadAfterLabel(ms),
     }));
-    // A value set by hand stays as written until one of the choices replaces it.
-    return LOCAL_MODEL_UNLOAD_AFTER_MS.includes(props.value)
-      ? choices
-      : [
-          ...choices,
-          { value: String(props.value), label: unloadAfterLabel(props.value), disabled: true },
-        ];
+    // Show a hand-written value as-is, in order, so the menu doesn't misreport it.
+    if (LOCAL_MODEL_UNLOAD_AFTER_MS.includes(props.value)) {
+      return choices;
+    }
+    const custom = { value: String(props.value), label: unloadAfterLabel(props.value) };
+    const index = LOCAL_MODEL_UNLOAD_AFTER_MS.findIndex((ms) => ms === 0 || ms > props.value);
+    return choices.toSpliced(index, 0, custom);
   });
   return (
     <Picker
@@ -102,7 +96,6 @@ function UnloadAfterPicker(props: {
   );
 }
 
-/** One line naming each provider whose own unload time wins, with that time. */
 function providerOverrideNote(overrides: readonly ProviderUnloadOverride[]): string {
   const providers = new Intl.ListFormat(getLocale(), { type: "conjunction" }).format(
     overrides.map(({ provider, unloadAfterMs }) =>
@@ -124,8 +117,6 @@ export function LocalModels(props: LocalModelsViewProps) {
     t("modelProviders.localModels.control", { setting, power: powerLabel(source) });
   const saving = (field: LocalModelChange["field"], source: LocalModelPowerSource) =>
     props.saving?.field === field && props.saving.source === source;
-  // The parts of SettingsSection carapace, as Providers uses it: that component has no place after
-  // its card for the provider line, which refers to the times above.
   return (
     <section class="settings-section oc-settings-section model-providers__local-models">
       <SettingsSectionHeader

@@ -23,6 +23,7 @@ import {
   createTestSessionCapability,
   sessionsResult,
 } from "../../lib/sessions/session-capability.test-support.ts";
+import { createFrameClock } from "../../test-helpers/animation-frame-clock.ts";
 import { sessionListResult } from "../../test-helpers/chat-model.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
@@ -122,15 +123,9 @@ function clearStream(state: ChatPageHost, runId: string) {
 }
 
 function captureAnimationFrames() {
-  let nextFrame = 0;
-  const frames = new Map<number, FrameRequestCallback>();
-  vi.spyOn(globalThis, "requestAnimationFrame").mockImplementation((callback) => {
-    frames.set(++nextFrame, callback);
-    return nextFrame;
-  });
-  const cancelFrame = vi
-    .spyOn(globalThis, "cancelAnimationFrame")
-    .mockImplementation((id) => frames.delete(id));
+  const { frames, request, cancel } = createFrameClock();
+  vi.spyOn(globalThis, "requestAnimationFrame").mockImplementation(request);
+  const cancelFrame = vi.spyOn(globalThis, "cancelAnimationFrame").mockImplementation(cancel);
   return { frames, cancelFrame };
 }
 

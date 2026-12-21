@@ -1413,6 +1413,20 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     expectOk(invoke.sendInvokeResult);
   });
 
+  it("refuses permanent approval but still runs a one-time approval when the host disables grants", async () => {
+    approvalsStore.saveExecApprovals(
+      policy("allowlist", "on-miss", "deny", { main: { allowAlways: false } }),
+    );
+    const permanent = await runLocal({ approvalDecision: "allow-always", approved: true });
+    expectError(permanent.sendInvokeResult, "allow-always is disabled by host policy");
+    expect(permanent.runCommand).not.toHaveBeenCalled();
+
+    const once = await runLocal({ approvalDecision: "allow-once", approved: true });
+    expectOk(once.sendInvokeResult);
+    expect(once.runCommand).toHaveBeenCalledTimes(1);
+    expect(loadExecApprovals().agents?.main?.allowlist ?? []).toEqual([]);
+  });
+
   it("does not commit allow-always state when local screen recording is unavailable", async () => {
     approvalsStore.saveExecApprovals(policy("full", "always", "deny"));
     const commitAuthorization = vi.fn(commitExecAuthorizationLocked);

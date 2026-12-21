@@ -445,6 +445,9 @@ final class NodeAppModel {
     /// Privileged requests must notice authority loss even if UI observation coalesces a reconnect.
     private(set) var operatorAuthorityGeneration: UInt64 = 0
 
+    /// Side questions without an answer yet, kept per chat while Chat is rebuilt by navigation.
+    @ObservationIgnored var sideChatVisits: [OpenClawChatSessionTarget: ChatSideChatVisit] = [:]
+
     /// Each session's condition on the focused Gateway. Live transitions go through `apply`; only
     /// resume, connect and disconnect resets, and local fixtures assign it directly.
     private(set) var connection = GatewayConnection() {

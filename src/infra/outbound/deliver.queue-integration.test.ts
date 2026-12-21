@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { buffer } from "node:stream/consumers";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { listenLoopback, replyJson } from "../../../test/telegram-http.test-support.js";
 import type { TrustedMessageAuditEvent } from "../../audit/message-audit-events.js";
@@ -10,6 +10,11 @@ import { onTrustedMessageAuditEventForTest as onTrustedMessageAuditEvent } from 
 import { chunkText } from "../../auto-reply/chunk.js";
 import { createMessageReceiptFromOutboundResults } from "../../channels/message/receipt.js";
 import { sendDurableMessageBatchCore } from "../../channels/message/send.js";
+import type {
+  ChannelMessageDurableFinalAdapter,
+  ChannelMessageSendResult,
+  ChannelMessageSendTextContext,
+} from "../../channels/message/types.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { sendCronAnnouncePayloadStrict } from "../../cron/delivery.js";
@@ -26,6 +31,7 @@ import { createEmptyPluginRegistry } from "../../plugins/registry.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { createTestRegistry } from "../../test-utils/channel-plugins.js";
+import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import {
   captureDeliveryQueueStateContext,
   inspectDeliveryQueueReceipt,
@@ -33,6 +39,7 @@ import {
 import { getDeliveryQueueEntryStatus } from "../delivery-queue-sqlite.test-support.js";
 import { reserveSqliteWorkerInputPreparation } from "../sqlite-worker-store.js";
 import { isOutboundDeliveryError, PlatformMessageNotDispatchedError } from "./deliver-types.js";
+import { installQueueTestPlugin, matrixDeliveryResult } from "./deliver.custody.test-support.js";
 import {
   boundedCronCompletionRetention,
   drainMatrixReconnect,
@@ -45,8 +52,11 @@ import { recoverPendingDeliveries, type DeliverFn } from "./delivery-queue-recov
 import * as queueStorage from "./delivery-queue-storage.js";
 import {
   claimDeliveryPlatformSendAttempt,
-  reserveDeliveryAttempt,
   enqueueDeliveryOnce,
+  markDeliveryPlatformOutcomeUnknown,
+  markDeliveryPlatformSendAttemptStarted,
+  reserveDeliveryAttempt,
+  type QueuedDelivery,
 } from "./delivery-queue-storage.js";
 import {
   loadPendingDeliveries,
@@ -63,6 +73,30 @@ function matrixRequest(params: Omit<DeliveryParams, "cfg" | "channel" | "to">): 
 }
 function deliverMatrix(params: Omit<DeliveryParams, "cfg" | "channel" | "to">) {
   return deliverOutboundPayloads(matrixRequest(params));
+}
+
+function installReconcilingTextTransport(
+  sendText: (ctx: ChannelMessageSendTextContext) => Promise<ChannelMessageSendResult>,
+) {
+  const reconcileUnknownSend = vi
+    .fn<NonNullable<ChannelMessageDurableFinalAdapter["reconcileUnknownSend"]>>()
+    .mockResolvedValue({
+      status: "unresolved",
+      error: "provider lookup timed out",
+      retryable: true,
+    });
+  installQueueTestPlugin({
+    message: {
+      id: "matrix",
+      durableFinal: {
+        capabilities: { text: true, reconcileUnknownSend: true },
+        reconcileUnknownSendKinds: { text: true },
+        reconcileUnknownSend,
+      },
+      send: { text: sendText },
+    },
+  });
+  return reconcileUnknownSend;
 }
 
 describe("durable outbound queue delivery", () => {
@@ -377,6 +411,151 @@ describe("durable outbound queue delivery", () => {
     await expect(deliverOutboundPayloads(params)).resolves.toEqual([]);
     expect(sendMatrix).toHaveBeenCalledOnce();
   });
+
+  it.each(["returned", "thrown"] as const)(
+    "does not resend a final after a %s retryable reconciliation failure",
+    async (failure) => {
+      const deliveryIntentId = `cron-direct-delivery:v1:retryable-reconciliation-${failure}`;
+      const visibleMessages: string[] = [];
+      const sendText = vi.fn(async (ctx: ChannelMessageSendTextContext) => {
+        await ctx.onPlatformSendDispatch?.();
+        visibleMessages.push(ctx.text);
+        throw Object.assign(new Error("socket reset after acceptance"), { code: "ECONNRESET" });
+      });
+      const reconcileUnknownSend = installReconcilingTextTransport(sendText);
+      if (failure === "thrown") {
+        reconcileUnknownSend.mockRejectedValue(new Error("provider lookup timed out"));
+      }
+      const params = matrixRequest({
+        payloads: [{ text: "Final answer already accepted" }],
+        queuePolicy: "required",
+        deliveryIntentId,
+        completionRetention: boundedCronCompletionRetention,
+        reusePendingDeliveryIntent: true,
+        requireUnknownSendReconciliation: true,
+        retryAmbiguousFinalText: true,
+      });
+      await expect(deliverOutboundPayloads(params)).rejects.toThrow("socket reset");
+      expect(visibleMessages).toEqual(["Final answer already accepted"]);
+      expect((await loadPendingDeliveries(tmpDir))[0]).toMatchObject({
+        id: deliveryIntentId,
+        recoveryState: "unknown_after_send",
+        attemptCount: 1,
+        lastError: expect.stringContaining("provider lookup timed out"),
+      });
+
+      reconcileUnknownSend.mockResolvedValue({
+        status: "sent",
+        ...matrixDeliveryResult("original-platform-message"),
+      });
+      await drainMatrixReconnect({ deliver: deliverOutboundPayloads, stateDir: tmpDir });
+      expect(reconcileUnknownSend).toHaveBeenCalledTimes(2);
+      expect(sendText).toHaveBeenCalledOnce();
+      expect(
+        getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, deliveryIntentId, tmpDir),
+      ).toBe("completed");
+      await expect(deliverOutboundPayloads(params)).resolves.toEqual([]);
+      expect(sendText).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    ["send_attempt_started", 3, [5_000, 25_000], "not_sent", "completed", 1],
+    ["send_attempt_started", 2, [5_000, 25_000], "not_sent", "failed", 0],
+    ["unknown_after_send", 2, [5_000], "not_sent", "failed", 0],
+    ["unknown_after_send", 2, [5_000, 25_000], "sent", "completed", 0],
+    ["unknown_after_send", 2, [5_000, 25_000], "unresolved", "failed", 0],
+  ] as const)(
+    "recovers %s (budget %i, backoff %j) after a late %s as %s with %i sends",
+    async (state, maxRetries, delays, resolution, status, sends) => {
+      const id = "cron-direct-delivery:v1:late-reconciliation";
+      const text = "Saved final answer";
+      await enqueueDeliveryOnce(
+        {
+          channel: "matrix",
+          to: "!room:example",
+          payloads: [{ text }],
+          completionRetention: boundedCronCompletionRetention,
+          retryAmbiguousFinalText: true,
+          maxRetries,
+        },
+        id,
+        tmpDir,
+      );
+      const claim = await claimDeliveryPlatformSendAttempt(id, tmpDir);
+      assert(claim);
+      await reserveDeliveryAttempt(id, maxRetries, tmpDir, claim);
+      await markDeliveryPlatformSendAttemptStarted(id, tmpDir, undefined, claim);
+      if (state === "unknown_after_send") {
+        await markDeliveryPlatformOutcomeUnknown(id, tmpDir, claim);
+      }
+      let dispatched: QueuedDelivery | undefined;
+      const sendText = vi.fn(async (ctx: ChannelMessageSendTextContext) => {
+        assert(ctx.onPlatformSendDispatch);
+        await ctx.onPlatformSendDispatch();
+        [dispatched] = await loadPendingDeliveries(tmpDir);
+        return matrixDeliveryResult("recovered-message");
+      });
+      const reconcileUnknownSend = installReconcilingTextTransport(sendText);
+      const recover = () =>
+        recoverPendingDeliveries({
+          cfg: {},
+          stateDir: tmpDir,
+          log: createRecoveryLog(),
+          deliver: deliverOutboundPayloads,
+        });
+      const wallNow = Date.now;
+      using clock = vi.spyOn(Date, "now");
+      for (const [i, delay] of delays.entries()) {
+        const lookupStartedAt = wallNow();
+        await recover();
+        expect(sendText).not.toHaveBeenCalled();
+        const [pending] = await loadPendingDeliveries(tmpDir);
+        expect(pending).toMatchObject({
+          id,
+          recoveryState: state,
+          retryCount: i + 1,
+          attemptCount: 1,
+          maxRetries,
+        });
+        assert(pending?.lastAttemptAt !== undefined);
+        expect(pending.lastAttemptAt).toBeGreaterThanOrEqual(lookupStartedAt);
+        expect(pending.lastAttemptAt).toBeLessThanOrEqual(wallNow());
+        const due = pending.lastAttemptAt + delay;
+        clock.mockReturnValue(due - 1);
+        expect((await recover()).deferredBackoff).toBe(1);
+        expect(reconcileUnknownSend).toHaveBeenCalledTimes(i + 1);
+        clock.mockReturnValue(due);
+      }
+      await closeStateDatabaseForTest();
+      if (resolution === "sent") {
+        reconcileUnknownSend.mockResolvedValue({
+          status: "sent",
+          ...matrixDeliveryResult("original-message"),
+        });
+      } else if (resolution === "not_sent") {
+        reconcileUnknownSend.mockResolvedValue({ status: "not_sent" });
+      }
+      await recover();
+      expect(getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, id, tmpDir)).toBe(status);
+      await recover();
+      expect(reconcileUnknownSend).toHaveBeenCalledTimes(delays.length + 1);
+      expect(sendText).toHaveBeenCalledTimes(sends);
+      if (sends) {
+        expect(dispatched).toMatchObject({
+          id,
+          attemptCount: 3,
+          retryCount: 2,
+          recoveryState: "send_attempt_started",
+          platformSendAttemptId: expect.any(String),
+        });
+        expect(dispatched?.platformSendAttemptId).not.toBe(claim);
+        expect(sendText).toHaveBeenCalledWith(
+          expect.objectContaining({ text, to: "!room:example" }),
+        );
+      }
+    },
+  );
 
   it("holds one live claim while concurrent producers reuse a stable pending intent", async () => {
     let resolveSend!: (value: { messageId: string }) => void;

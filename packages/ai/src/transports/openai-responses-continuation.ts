@@ -815,9 +815,6 @@ export class PersistentResponsesTurn {
     missingDeadline?: CompactedDeadlineEvidence,
   ): OpenAIResponsesRequestParams {
     const { input, reasoning: _reasoning, tools, ...rest } = request;
-    const transition =
-      this.#transitionIndex ??
-      (request.previous_response_id ? undefined : persistentTransitionIndex(input));
     if (missingDeadline) {
       const last = lastUnanchoredTiming(input, missingDeadline.timingIds);
       if (
@@ -834,7 +831,6 @@ export class PersistentResponsesTurn {
         );
       }
     }
-    this.#transitionIndex = transition;
     if (this.#transitionIndex === undefined) {
       return request;
     }
@@ -907,6 +903,9 @@ export class PersistentResponsesTurn {
       throw new Error(
         "Persistent lost the response chain. Check completed tool actions before starting another turn.",
       );
+    }
+    if (!previous) {
+      this.#transitionIndex = persistentTransitionIndex(params.request.input ?? []);
     }
     this.#identity = identity;
     this.#previous = undefined;

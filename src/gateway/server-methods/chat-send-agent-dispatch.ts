@@ -21,6 +21,7 @@ import {
 } from "../../auto-reply/reply/reply-source-binding.js";
 import { isInternalSourceReplyChannel } from "../../auto-reply/reply/source-reply-delivery-mode.js";
 import { amendSessionFailureNotice } from "../../config/sessions/session-run-failure-notice.js";
+import { describeTranscriptCorrectionFailure } from "../../config/sessions/session-transcript-cold-error.js";
 import {
   measureDiagnosticsTimelineSpan,
   withDiagnosticsTimelineObserver,
@@ -276,7 +277,9 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
         }
       }
     } catch (error) {
-      context.logGateway.warn(`webchat failure correction failed: ${formatForLog(error)}`);
+      context.logGateway.warn(
+        describeTranscriptCorrectionFailure("webchat failure correction", error, formatForLog),
+      );
     } finally {
       delete activeRunAbort.entry.adapter.chatFailurePresentation;
       presentation.resolve(isRunCurrent() ? notice : null);

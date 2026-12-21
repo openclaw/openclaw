@@ -122,6 +122,51 @@ struct ChatGatewayTransportTests {
         #expect(requests[3].params["agentId"]?.value as? String == "other")
     }
 
+    #if os(macOS)
+    @MainActor @Test(arguments: [true, false])
+    func `visible saved welcome reads the persisted response only when started`(started: Bool) async throws {
+        let key = "agent:research:dashboard:welcome"
+        let recorder = RequestRecorder()
+        let transport = Transport(
+            request: { _ in throw Failure.unexpectedRequest },
+            actionRequest: { request in
+                guard request.method == "openclaw.setup.welcome.start" else { throw Failure.unexpectedRequest }
+                await recorder.append(request)
+                return try JSONEncoder().encode(["started": started])
+            },
+            history: { sessionKey in
+                let requests = await recorder.requests
+                return OpenClawChatHistoryPayload(
+                    sessionKey: sessionKey,
+                    sessionId: "saved",
+                    messages: requests.isEmpty ? [] : [.init([
+                        "role": "assistant", "content": [["type": "text", "text": "Hello"]],
+                    ])],
+                    thinkingLevel: nil)
+            })
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = OpenClawChatViewModel(
+            sessionKey: key, transport: transport, modelPickerStore: ChatModelPickerStore(defaults: defaults))
+        defer { model.detachTransport() }
+        #expect(model.emptyFirstRunWelcomeKey == nil)
+        model.load()
+        await model.bootstrapTask?.value
+        #expect(model.emptyFirstRunWelcomeKey == key)
+        #expect(await recorder.requests.isEmpty)
+        await model.startPresentedFirstRunWelcome(sessionKey: "agent:other:dashboard:welcome")
+        #expect(await recorder.requests.isEmpty)
+        await model.startPresentedFirstRunWelcome(sessionKey: key)
+        let requests = await recorder.requests
+        #expect(requests.map(\.method) == ["openclaw.setup.welcome.start"])
+        #expect(requests.first?.params.keys.sorted() == ["sessionKey"])
+        #expect(requests.first?.params["sessionKey"]?.value as? String == key)
+        #expect(model.messages.first?.rawText == (started ? "Hello" : nil))
+        if started { #expect(model.emptyFirstRunWelcomeKey == nil) }
+    }
+    #endif
+
     private enum Failure: Error { case unexpectedRequest, retiredRoute }
 
     private actor RequestRecorder {
@@ -136,6 +181,7 @@ struct ChatGatewayTransportTests {
         var policy: OpenClawChatSessionTargetPolicy = .preserveBareKeys
         var request: @Sendable (OpenClawChatGatewayRequest) async throws -> Data
         var actionRequest: (@Sendable (OpenClawChatGatewayRequest) async throws -> Data)?
+        var history: (@Sendable (String) async throws -> OpenClawChatHistoryPayload)?
         let chatGatewayAgentID: String? = "reviewer"
 
         func sessionTarget(for sessionKey: String, overrideAgentID: String?) -> OpenClawChatSessionTarget {
@@ -153,7 +199,8 @@ struct ChatGatewayTransportTests {
         }
 
         func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload {
-            throw Failure.unexpectedRequest
+            guard let history else { throw Failure.unexpectedRequest }
+            return try await history(sessionKey)
         }
 
         func sendMessage(

@@ -1,11 +1,13 @@
 import { toUSVString } from "node:util";
 import { serialize } from "node:v8";
+import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import { assertSessionEntriesCurrentAdmission } from "../config/sessions/session-entry-current-admission.js";
 import type {
   SessionEntryCurrentCheck,
   SessionEntriesCurrentCheck,
 } from "../config/sessions/session-entry-current.types.js";
+import { hasErrnoCode } from "../infra/errno.js";
 import { assertStateDatabaseReadAllowed } from "../infra/gateway-state-owner.js";
 import { hasSqliteDatabaseSchemaAdmissionForIdentity } from "../infra/sqlite-database-admission.js";
 import {
@@ -164,6 +166,8 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
     const readOperation =
       typedCommand.type === "pluginState.executeOperation" &&
       typedCommand.input.writeStores.length === 0;
+    const unfilteredKeyRange =
+      typedCommand.type === "pluginState.entriesInKeyRange" && !typedCommand.input.valueFilter;
     if (
       !currentEntries &&
       !isArtifactPreservingStateRead("shared", databasePath) &&
@@ -175,8 +179,7 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
         typedCommand.type === "pluginState.count" ||
         (typedCommand.type === "pluginState.registerIfAbsent" &&
           readCommittedPluginStateNamespace(context.admission.identity.key, typedCommand.input)) ||
-        (typedCommand.type === "pluginState.entriesInKeyRange" &&
-          !typedCommand.input.valueFilter) ||
+        unfilteredKeyRange ||
         typedCommand.type === "pluginState.clearRuntimeHealth")
     ) {
       const terminalFailure =
@@ -495,6 +498,18 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
     }
     return result;
   } catch (error) {
+    if (
+      collectNestedErrorCandidates(error).some((cause) =>
+        hasErrnoCode(cause, "ERR_WORKER_OUT_OF_MEMORY"),
+      )
+    ) {
+      throw new PluginStateStoreError("The plugin state worker exceeded its memory limit.", {
+        code: description.code,
+        operation: description.operation,
+        path: databasePath,
+        cause: error,
+      });
+    }
     throw wrapPluginStateError(
       error,
       description.operation,

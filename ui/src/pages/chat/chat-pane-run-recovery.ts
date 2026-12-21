@@ -62,7 +62,7 @@ export function bindChatPaneRunRecovery(
   });
 }
 
-export function readRunFailureNewSessionAction(
+function readRunFailureNewSessionAction(
   state: ChatPageHost,
   context: Pick<ApplicationContext, "gateway" | "navigate">,
   createSession: (summary: string) => Promise<boolean>,

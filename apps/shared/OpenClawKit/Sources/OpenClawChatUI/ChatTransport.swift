@@ -1039,6 +1039,7 @@ public protocol OpenClawChatTransport: Sendable {
     func loadImageThumbnail(sessionKey: String, artifactId: String) async throws -> OpenClawChatMediaData?
 
     func loadSourceContext() async -> OpenClawChatSourceContext?
+    func loadEmbedScriptsPermission() async -> Bool
     func loadSourceFavicon(host: String) async -> CGImage?
 
     func releaseActiveSessionSubscription() async
@@ -1069,6 +1070,10 @@ extension OpenClawChatTransport {
 
     public func loadSourceContext() async -> OpenClawChatSourceContext? {
         nil
+    }
+
+    public func loadEmbedScriptsPermission() async -> Bool {
+        false
     }
 
     public func loadSourceFavicon(host _: String) async -> CGImage? {

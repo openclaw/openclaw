@@ -5,7 +5,10 @@ import { cancelLayout, scheduleLayout } from "../../../lib/layout-frame.ts";
 import type { PresentationValue } from "../../../lib/presentation.ts";
 import type { AssistantMessageExpansionState } from "../chat-message-recovery.ts";
 import type { ChatMessageEntryAnimations } from "./chat-message-entry.ts";
-import type { TranscriptAnnouncement } from "./chat-transcript-announcement.ts";
+import type {
+  TranscriptAnnouncement,
+  TranscriptAnnouncementState,
+} from "./chat-transcript-announcement.ts";
 import { measureTranscriptRow, readConnectedTranscriptRows } from "./chat-transcript-geometry.ts";
 import type {
   ComposerActivityLayout,
@@ -63,7 +66,7 @@ export type ChatTranscriptSession = {
   readonly messageElements: TranscriptMessageElements;
   readonly contentElement: HTMLDivElement | null;
   readonly expandedAssistantMessages: Map<string, AssistantMessageExpansionState>;
-  readonly liveAnnouncementText: string;
+  readonly liveAnnouncement: TranscriptAnnouncementState["current"];
   readonly canFollowEnd: boolean;
   readonly scrollElementRef: (element?: Element) => void;
   render<T>(

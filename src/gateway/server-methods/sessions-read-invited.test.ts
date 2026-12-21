@@ -51,7 +51,7 @@ async function withInvitedRead(
   });
 }
 
-async function readFixture(invitation = false) {
+async function readFixture(invitation: boolean) {
   const cfg: OpenClawConfig = {
     agents: { entries: { main: {} } },
     gateway: {

@@ -73,9 +73,14 @@ import {
   steerTestSessionTurn,
 } from "../embedded-agent-runner/runs.test-support.js";
 import { configFor, createPlatformAuthRoute } from "../model-auth.fixtures.test-support.js";
+import * as pluginTools from "../openclaw-plugin-tools.js";
 import { createAgentRunRestartAbortError } from "../run-termination.js";
 import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
-import { createOpenClawOnlyToolConstructionPlan } from "../test-helpers/tool-construction-plan.js";
+import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
+import {
+  createOpenClawOnlyToolConstructionPlan,
+  createPluginOnlyToolConstructionPlan,
+} from "../test-helpers/tool-construction-plan.js";
 import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
 import { attachToolAllowlistIntersection } from "../tool-policy.js";
 import {
@@ -2207,6 +2212,64 @@ describe("runAgentHarnessAttempt", () => {
       }
     },
   );
+
+  it.each([
+    { name: "ordinary", policy: {}, eligible: true },
+    { name: "wildcard runtime allowlist", policy: { toolsAllow: ["*"] }, eligible: true },
+    {
+      name: "finite runtime allowlist",
+      policy: { toolsAllow: ["file_fetch"] },
+      eligible: undefined,
+    },
+    {
+      name: "group-restricted",
+      policy: { conversationToolPolicy: { deny: ["exec"] } },
+      eligible: undefined,
+    },
+  ] satisfies Array<{
+    name: string;
+    policy: Partial<EmbeddedRunAttemptParams>;
+    eligible: true | undefined;
+  }>)("gives $name host-created tools the prepared steering fact", async ({ policy, eligible }) => {
+    const sessionKey = "agent:main:session-1";
+    let identity: ReturnType<typeof getGatewayToolCallerIdentity>;
+    using resolvePluginTools = vi
+      .spyOn(pluginTools, "resolveOpenClawPluginToolsForOptionsAsync")
+      .mockResolvedValue([
+        {
+          ...createStubTool("file_fetch"),
+          execute: async () => {
+            identity = getGatewayToolCallerIdentity();
+            return { content: [], details: {} };
+          },
+        },
+      ]);
+    registerHarness({
+      conversationToolPolicySupport: "exact",
+      supports: (ctx) =>
+        ctx.provider === "codex" ? { supported: true, priority: 100 } : { supported: false },
+      runAttempt: async (attempt) => {
+        const forwarded = { sessionEventSteerEligible: true } as Record<string, unknown>;
+        const tools =
+          (await attempt.hostCapabilities?.createToolSurfaceAsync?.({
+            ...forwarded,
+            sessionKey,
+            runSessionKey: sessionKey,
+            runtimeToolAllowlist: ["file_fetch"],
+            includeCoreTools: false,
+            toolConstructionPlan: createPluginOnlyToolConstructionPlan(),
+          })) ?? [];
+        await tools.find((tool) => tool.name === "file_fetch")?.execute("tool-call", {});
+        return createAttemptResult("codex");
+      },
+    });
+
+    await runAgentHarnessAttempt({ ...createAttemptParams(), sessionKey, ...policy });
+
+    expect(resolvePluginTools).toHaveBeenCalled();
+    expect(identity).toBeDefined();
+    expect(identity?.sessionEventSteerEligible).toBe(eligible);
+  });
 
   it("adds chat policy wording for plugin harness group deny-all", async () => {
     const runAttempt = vi.fn<AgentHarness["runAttempt"]>(async () => createAttemptResult("codex"));

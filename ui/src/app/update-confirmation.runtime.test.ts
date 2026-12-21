@@ -647,7 +647,12 @@ it("keeps retained progress static after a reconnect until the run is read again
     reads = Promise.resolve();
     await flushMicrotasks();
     flush();
-    await waitForSolid(() => expect(modal.textContent).toContain("Run status read failed"));
+    await waitForSolid(() =>
+      expect(modal.textContent).toContain(
+        "Couldn’t check the update status. Run status read failed",
+      ),
+    );
+    expect(modal.textContent).not.toContain("Couldn’t update OpenClaw.");
     expect(details()).toBe("No step details recorded yet.");
     expect(buildRow()).not.toContain("·");
     expect(findButton("Check status").disabled).toBe(false);
@@ -899,7 +904,9 @@ it.each([
       await flushMicrotasks();
       flush();
       const view = modal.querySelector(".update-run-view")!;
-      expect(modal.textContent).toContain("Run status read failed");
+      expect(modal.textContent).toContain(
+        "Couldn’t check the update status. Run status read failed",
+      );
       expect(view).toBe(retainedView);
       expect(view.getAttribute("data-run-id")).toBe(run.runId);
       expect(view.getAttribute("data-run-status")).toBe(status);

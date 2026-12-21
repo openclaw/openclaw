@@ -7,7 +7,6 @@ import {
   createChatEngine,
   SystemAgentChatEngine,
   setupResult,
-  classifySystemAgentApprovalText,
   mocks,
   useTempStateDir,
   SystemAgentInferenceUnavailableError,
@@ -245,7 +244,6 @@ describe("SystemAgentChatEngine wizard", () => {
     }));
     const engine = createWizardEngine({
       runAgentTurn,
-      classifyApproval: async ({ message }) => classifySystemAgentApprovalText(message),
     });
     engine.propose({ kind: "config-set", path: "gateway.port", value: "19001" });
 
@@ -276,7 +274,6 @@ describe("SystemAgentChatEngine wizard", () => {
     });
     const engine = createWizardEngine({
       runAgentTurn,
-      classifyApproval: async ({ message }) => classifySystemAgentApprovalText(message),
     });
 
     await engine.handle("prepare a change for me");
@@ -442,7 +439,7 @@ describe("SystemAgentChatEngine approval", () => {
       const engine = createChatEngine(
         {
           ...(requesterAgentId ? { requesterAgentId, operatorApprovalOnly: true } : {}),
-          classifyApproval: async ({ message }) => (message === "yes" ? "approve" : "other"),
+
           runAgentTurn: async ({ session }) => {
             session.proposalRef.current = unrecordedHash;
             session.proposalRef.operation = operation;
@@ -574,7 +571,7 @@ describe("SystemAgentChatEngine approval", () => {
       const engine = createChatEngine({
         ...(valid ? { surface: "gateway" as const } : {}),
         runAgentTurn: async () => (valid ? null : { text: "repair suggestion" }),
-        classifyApproval: async ({ message }) => (message === "yes" ? "approve" : "other"),
+
         deps: { loadOverview: fakeOverviewLoader({ defaultModel: "openai/gpt-5.5" }) },
       });
       engine.propose({ kind: "setup", workspace: "/tmp/hatch-work" });
@@ -610,27 +607,24 @@ describe("SystemAgentChatEngine approval", () => {
     expect(engine.getPendingOperatorProposal()).toBeNull();
   });
 
-  it("voids an agent-loop proposal on decline and lets the AI acknowledge", async () => {
-    let observedProposalOnSecondTurn: string | undefined = "sentinel";
+  it("voids an agent-loop proposal on decline without another inference", async () => {
+    let proposalRef: Parameters<SystemAgentTurnRunner>[0]["session"]["proposalRef"] | undefined;
     const runAgentTurn = vi.fn<SystemAgentTurnRunner>(async (params) => {
-      if (runAgentTurn.mock.calls.length === 1) {
-        params.session.proposalRef.current = "registered-operation";
-        return { text: "I can change that after your approval." };
-      }
-      observedProposalOnSecondTurn = params.session.proposalRef.current;
-      return { text: "Okay, leaving it as is." };
+      proposalRef = params.session.proposalRef;
+      proposalRef.current = "registered-operation";
+      return { text: "I can change that after your approval." };
     });
     const engine = createEngine({
       runAgentTurn,
-      classifyApproval: async ({ message }) => classifySystemAgentApprovalText(message),
     });
 
     await engine.handle("change the model");
     const declined = await engine.handle("no thanks");
 
-    expect(observedProposalOnSecondTurn).toBeUndefined();
-    expect(declined.text).toContain("leaving it as is");
-    expect(runAgentTurn).toHaveBeenCalledTimes(2);
+    expect(proposalRef?.current).toBeUndefined();
+    expect(engine.getPendingOperatorProposal()).toBeNull();
+    expect(declined.text).toContain("Skipped");
+    expect(runAgentTurn).toHaveBeenCalledOnce();
   });
 
   it("clears a stale host proposal once the agent loop owns the conversation", async () => {
@@ -643,7 +637,6 @@ describe("SystemAgentChatEngine approval", () => {
     });
     const engine = createEngine({
       runAgentTurn,
-      classifyApproval: async ({ message }) => classifySystemAgentApprovalText(message),
     });
     engine.propose({ kind: "config-set", path: "gateway.port", value: "19001" });
 
@@ -669,7 +662,6 @@ describe("SystemAgentChatEngine approval", () => {
     }));
     const engine = createEngine({
       runAgentTurn,
-      classifyApproval: async ({ message }) => classifySystemAgentApprovalText(message),
     });
     engine.propose(operation);
 
@@ -697,7 +689,6 @@ describe("SystemAgentChatEngine approval", () => {
     });
     const engine = createEngine({
       runAgentTurn,
-      classifyApproval: async ({ message }) => (message === "yes" ? "approve" : "other"),
     });
     engine.propose({ kind: "config-set", path: "gateway.port", value: "19001" });
 
@@ -741,6 +732,8 @@ describe("SystemAgentChatEngine approval", () => {
 
       expect(runAgentTurn).not.toHaveBeenCalled();
       expect(proposed.text).toContain("<redacted>");
+      expect(proposed.question?.question).toContain("<redacted>");
+      expect(JSON.stringify(proposed.question)).not.toContain("very-secret");
       expect(proposed.text).not.toContain("very-secret");
       expect(engine.getPendingOperatorProposal()?.operation).toEqual({
         kind: "config-set",
@@ -764,7 +757,6 @@ describe("SystemAgentChatEngine approval", () => {
     const rawRef = "123:actual-gateway-token";
     const observedInputs: string[] = [];
     const engine = createChatEngine({
-      classifyApproval: async () => "other",
       runAgentTurn: async (params) => {
         observedInputs.push(params.input);
         return { text: "still pending" };
@@ -853,7 +845,6 @@ describe("SystemAgentChatEngine approval", () => {
       const runAgentTurn = vi.fn<SystemAgentTurnRunner>(async () => ({ text: "noted" }));
       const engine = createChatEngine({
         runAgentTurn,
-        classifyApproval: async () => "other",
       });
 
       const proposed = await engine.handle(command);

@@ -13,6 +13,7 @@ import type { TranscriptEntryAnchor, TranscriptTurnAdmission } from "./transcrip
 export type CompactedContextWorkerInput = {
   scope: SessionTranscriptReadScope;
   requests: Array<{
+    scope?: SessionTranscriptReadScope;
     mode?: "model-context" | "messages" | "seed";
     limits?: SessionModelContextLimits;
     seed?: SessionContextSeedRequest;
@@ -92,21 +93,19 @@ try {
         admittedKeyQueries = 0;
         unboundedAdmittedKeyQueries = 0;
         rows = 0;
+        const scope = request.scope ?? input.scope;
         const context = runWithSessionTranscriptReadFence(request.admission, () => {
           if (request.mode === "messages") {
-            return readSessionTranscriptContextMessages(
-              input.scope,
-              (messages, header, version) => ({
-                messages: [...messages],
-                header,
-                version,
-              }),
-            );
+            return readSessionTranscriptContextMessages(scope, (messages, header, version) => ({
+              messages: [...messages],
+              header,
+              version,
+            }));
           }
           if (request.mode === "seed") {
-            return readSessionTranscriptContextSeed(input.scope, request.seed!);
+            return readSessionTranscriptContextSeed(scope, request.seed!);
           }
-          return readSessionTranscriptModelContext(input.scope, request.through, request.limits);
+          return readSessionTranscriptModelContext(scope, request.through, request.limits);
         });
         const continued = once(parentPort!, "message");
         parentPort!.postMessage(

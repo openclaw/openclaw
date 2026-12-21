@@ -57,6 +57,7 @@ type ExitWakeFacts = {
   notifySessionTarget?: object;
   sessionKey?: string;
   exitWakeAfterYield?: true;
+  requiredSubagentHandoff?: true;
   processActivity?: { deadlineAtMs?: number };
 };
 
@@ -66,7 +67,8 @@ export function hasExitWake(session: ExitWakeFacts): boolean {
     session.notifyOnExitEmptySuccess === true &&
     session.notifySessionTarget !== undefined &&
     (session.exitWakeAfterYield === true
-      ? session.processActivity?.deadlineAtMs !== undefined
+      ? session.processActivity?.deadlineAtMs !== undefined ||
+        session.requiredSubagentHandoff === true
       : !isOneShotRunSessionKey(session.sessionKey))
   );
 }

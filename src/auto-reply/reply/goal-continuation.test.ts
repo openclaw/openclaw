@@ -16,6 +16,7 @@ import type { WorkerSessionPlacementRecord } from "../../gateway/worker-environm
 import { localPlacement } from "../../gateway/worker-environments/placement-suite.test-support.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
+  releaseSessionControllerSourceTurn,
   sessionControllerMailboxes,
   submitSessionControllerTask,
   submitSessionControllerInput,
@@ -420,7 +421,7 @@ describe("Goal queue custody", () => {
       goalId: "created-by-this-turn",
     });
   });
-  it("continues past queued post-turn upkeep but defers to a queued reply turn", async () => {
+  it("continues past upkeep and a pending cost reply but defers to queued input", async () => {
     const f = fixture();
     const upkeep = submitSessionControllerTask(f.params.queueKey, {
       target: captureSessionTarget({
@@ -433,6 +434,7 @@ describe("Goal queue custody", () => {
       start: () => {},
     });
     upkeep.catch(() => {});
+    releaseSessionControllerSourceTurn(f.reserveInput());
     expect(await enqueueTurnSuccessor(f.params)).toBe(true);
     f.reserveInput();
     expect(await enqueueTurnSuccessor(f.params)).toBe(false);

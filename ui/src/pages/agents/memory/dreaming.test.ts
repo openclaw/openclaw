@@ -246,8 +246,9 @@ describe("dreaming controller", () => {
     expect(state.dreamingStatusError).toBeNull();
   });
 
-  it("does not patch after the caller lifecycle expires during schema lookup", async () => {
+  it.each([true, false])("ignores a retired lookup (supported: %s)", async (supported) => {
     const { state } = createState();
+    state.hello = gatewayHelloForMethods(["config.patch"]);
     const config = createConfig(state);
     const lookup = createDeferred<unknown>();
     let canDispatch = true;
@@ -257,12 +258,13 @@ describe("dreaming controller", () => {
     await vi.waitFor(() => expect(config.lookupSchemaPath).toHaveBeenCalledOnce());
     canDispatch = false;
     lookup.resolve({
-      schema: { type: "object", additionalProperties: true },
+      schema: { type: "object", additionalProperties: supported },
       children: [],
     });
 
     await expect(update).resolves.toBe("not-updated");
     expect(config.patch).not.toHaveBeenCalled();
+    expect(state.dreamingStatusError).toBeNull();
   });
 
   it("falls back to memory-core when selected memory slot is blank", async () => {

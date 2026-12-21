@@ -3,6 +3,7 @@ import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-
 // @vitest-environment node
 import { contextBudgetStatusFixture } from "../../../../src/config/sessions/context-budget.test-support.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsPatchResult } from "../../api/types.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
@@ -179,6 +180,17 @@ describe("executeSlashCommand directives", () => {
     } else {
       expectNoRequestCall(request, "sessions.patch");
     }
+  });
+
+  it("shows the /model permission guidance without suggesting a retry", async () => {
+    const message = "Switch this session to Standard or ask an admin to grant you Daybreak Red.";
+    const request = vi
+      .fn()
+      .mockRejectedValue(new GatewayRequestError({ code: "FORBIDDEN", message }));
+    expect(await runCommand(request, "model", "example/target")).toEqual({
+      content: message,
+      failed: true,
+    });
   });
 
   it("passes the captured chat owner to canonical model patching", async () => {
