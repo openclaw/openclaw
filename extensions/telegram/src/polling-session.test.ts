@@ -1223,6 +1223,99 @@ describe("TelegramPollingSession", () => {
     });
   });
 
+  it("restarts polling at the exact 120-second default stall threshold", async () => {
+    const abort = new AbortController();
+    const log = vi.fn();
+    const transport = {
+      fetch: globalThis.fetch,
+      sourceFetch: globalThis.fetch,
+      close: vi.fn(async (): Promise<void> => undefined),
+    };
+    const replacement = {
+      fetch: globalThis.fetch,
+      sourceFetch: globalThis.fetch,
+      close: vi.fn(async (): Promise<void> => undefined),
+    };
+    const createTelegramTransport = vi.fn(() => replacement);
+    createTelegramBotMock.mockReturnValue(makeIsolatedBot());
+
+    const firstWorkerTask = createDeferred<void>();
+    const firstWorkerListening = createDeferred<void>();
+    let firstListener: WorkerMessageListener | undefined;
+    const firstWorkerStop = vi.fn(async () => {
+      firstWorkerTask.resolve();
+    });
+    let workerCycle = 0;
+    const createWorker = vi.fn(() => {
+      workerCycle += 1;
+      if (workerCycle === 1) {
+        return {
+          stop: firstWorkerStop,
+          task: vi.fn(async () => {
+            await firstWorkerTask.promise;
+          }),
+          set onMessage(nextListener: WorkerMessageListener | undefined) {
+            firstListener = nextListener;
+            if (nextListener) {
+              firstWorkerListening.resolve();
+            }
+          },
+        };
+      }
+      return makeWorker(async () => {
+        abort.abort();
+      });
+    });
+
+    const watchdogHarness = installPollingStallWatchdogHarness();
+    const session = createPollingSession({
+      abortSignal: abort.signal,
+      log,
+      telegramTransport: transport,
+      createTelegramTransport,
+      ingress: {
+        createWorker,
+        drainIntervalMs: 500,
+      },
+    });
+
+    let runPromise: Promise<void> | undefined;
+    try {
+      runPromise = session.runUntilAbort();
+      const watchdog = await watchdogHarness.waitForWatchdog();
+      await firstWorkerListening.promise;
+      firstListener?.({ type: "poll-start", offset: null, startedAt: 0 });
+
+      for (const elapsedMs of [30_000, 60_000, 90_000]) {
+        watchdogHarness.setNow(elapsedMs);
+        watchdog();
+        expect(firstWorkerStop).not.toHaveBeenCalled();
+        expectLogExcludes(log, "Polling stall detected");
+      }
+
+      watchdogHarness.setNow(120_000);
+      watchdog();
+
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining("Polling stall detected (active getUpdates stuck for 120000ms)"),
+      );
+      await waitForTelegramTestState(() => expect(firstWorkerStop).toHaveBeenCalledTimes(1));
+      await runPromise;
+
+      expect(createWorker).toHaveBeenCalledTimes(2);
+      expect(createTelegramBotMock).toHaveBeenCalledTimes(2);
+      expect(createTelegramBotMock.mock.calls.at(0)?.[0]?.telegramTransport).toBe(transport);
+      expect(createTelegramBotMock.mock.calls.at(1)?.[0]?.telegramTransport).toBe(replacement);
+      expect(transport.close).toHaveBeenCalledOnce();
+      expect(replacement.close).toHaveBeenCalledOnce();
+    } finally {
+      firstWorkerTask.resolve();
+      watchdogHarness.restore();
+      abort.abort();
+      await runPromise;
+    }
+  });
+
   registerPollingStallRestartTests({
     createPollingSession,
     createTelegramBotMock,

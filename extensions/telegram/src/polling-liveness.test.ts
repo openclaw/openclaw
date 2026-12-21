@@ -61,4 +61,31 @@ describe("TelegramPollingLivenessTracker", () => {
       "Polling stall detected",
     );
   });
+
+  it("detects an active stall when elapsed time reaches the threshold exactly", () => {
+    let now = 0;
+    const tracker = new TelegramPollingLivenessTracker({ monotonicNow: () => now });
+    tracker.noteGetUpdatesStarted({ offset: 1 }, Date.now());
+
+    now = POLL_STALL_THRESHOLD_MS - 1;
+    expect(tracker.detectStall({ thresholdMs: POLL_STALL_THRESHOLD_MS })).toBeNull();
+
+    now = POLL_STALL_THRESHOLD_MS;
+    expect(tracker.detectStall({ thresholdMs: POLL_STALL_THRESHOLD_MS })?.message).toContain(
+      "active getUpdates stuck for 90s",
+    );
+  });
+
+  it("detects an idle stall when elapsed time reaches the threshold exactly", () => {
+    let now = 0;
+    const tracker = new TelegramPollingLivenessTracker({ monotonicNow: () => now });
+
+    now = POLL_STALL_THRESHOLD_MS - 1;
+    expect(tracker.detectStall({ thresholdMs: POLL_STALL_THRESHOLD_MS })).toBeNull();
+
+    now = POLL_STALL_THRESHOLD_MS;
+    expect(tracker.detectStall({ thresholdMs: POLL_STALL_THRESHOLD_MS })?.message).toContain(
+      "no completed getUpdates for 90s",
+    );
+  });
 });
