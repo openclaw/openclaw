@@ -92,7 +92,7 @@ extension ChatSessionSidebar {
             {
                 self.batchMenu(rows: context.selectedRows).disabled(self.batch.busy)
             } else {
-                self.contextMenu(for: session, isChild: isChild, now: now)
+                self.contextMenu(for: session, isChild: isChild)
             }
         }
         .modifier(ChatSidebarAttentionAccessibility(

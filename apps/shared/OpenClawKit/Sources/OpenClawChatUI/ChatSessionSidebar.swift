@@ -55,9 +55,7 @@ struct ChatSessionSidebar: View {
     @State var catalogData = ChatSessionSidebarCatalogs()
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 30)) { context in
-            self.sidebar(now: max(context.date, self.lastSnoozeWake))
-        }
+        self.sidebar(now: max(Date(), self.lastSnoozeWake))
     }
 
     var sidebarClock: OpenClawChatSessionSnooze.RosterClock {
@@ -69,15 +67,22 @@ struct ChatSessionSidebar: View {
         let clock = self.sidebarClock
         let now = clock.gatewayDate(at: localNow)
         let sections = self.interactionSections(now: localNow)
-        let nextWake = clock.localWake(
-            in: self.rosterData?.queryRows ?? self.viewModel.sessions,
+        let projectedRows = sections.flatMap(\.nodes).flatMap(\.previewSessions)
+        let homes = self.homeTrees
+        let baseRows = self.rosterData?.rowsIncludingLoadedDescendants ?? self.viewModel.sessions
+        let supplemental = self.viewModel.sidebarData.map { self.sidebarChildren.supplementaryRows(owner: $0) } ?? []
+        let extraRows = homes.values.flatMap(\.previewSessions) + Array(self.catalogPresentation.liveRows.values)
+        let combinedRows = baseRows + supplemental + extraRows
+        let wakeRows = self.rosterData == nil ? combinedRows : combinedRows + self.viewModel.sessions
+        let rosterWake = clock.localWake(
+            in: wakeRows,
             at: localNow,
             ignoringExpiry: self.consumedRosterExpiry)
-        let projectedRows = sections.flatMap(\.nodes).flatMap(\.previewSessions)
+        let presentationWake = clock.localPresentationWake(in: wakeRows, at: localNow)
+        let nextWake = [rosterWake, presentationWake].compactMap(\.self).min()
         let visibleRows = self.visibleInteractionRows(sections)
         let rosterIDs = (self.rosterData?.rows ?? self.viewModel.sessions).map(OpenClawChatSessionSidebarData.identity)
         let context = self.rowContext(now: now, projectedRows: projectedRows, visibleRows: visibleRows)
-        let homes = self.homeTrees
         let hydration = self.hydrationRequest(sections, homes: homes)
         let selectedTreeID = ChatSessionSidebarChildren.key(for: hydration.selection)
         let list = List(selection: self.batchSelectionBinding(
@@ -202,7 +207,9 @@ struct ChatSessionSidebar: View {
             guard !Task.isCancelled, ObjectIdentifier(self.viewModel) == context.previewRequest.modelID else { return }
             await self.previews.refresh(context.previewRequest, cache: cache)
         }
-        .task(id: nextWake) { await self.refreshAfterWake(nextWake, clock: clock) }
+        .task(id: [nextWake, rosterWake]) {
+            await self.refreshAfterWake(nextWake, rosterWake: rosterWake, clock: clock)
+        }
         .task(id: self.groupRefreshID) {
             self.viewModel.refreshSessions(limit: 200)
             do {
@@ -220,12 +227,17 @@ struct ChatSessionSidebar: View {
         return self.presentingDialogs(content)
     }
 
-    private func refreshAfterWake(_ wake: Date?, clock: OpenClawChatSessionSnooze.RosterClock) async {
+    private func refreshAfterWake(
+        _ wake: Date?,
+        rosterWake: Date?,
+        clock: OpenClawChatSessionSnooze.RosterClock) async
+    {
         guard let wake else { return }
         do {
             try await Task.sleep(for: .seconds(max(0, wake.timeIntervalSinceNow)))
             try Task.checkCancellation()
             self.lastSnoozeWake = max(wake, .now)
+            guard let rosterWake, rosterWake <= self.lastSnoozeWake else { return }
             let newExpiry = clock.activityWake.map {
                 $0.local <= self.lastSnoozeWake && $0.expiresAt != self.consumedRosterExpiry
             } ?? false
