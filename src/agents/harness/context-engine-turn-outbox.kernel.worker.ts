@@ -1,4 +1,4 @@
-import { sql } from "kysely";
+import { type Compilable, sql } from "kysely";
 import {
   readClosedTranscriptTurnInDatabase,
   type ClosedTranscriptTurnReadResult,
@@ -10,6 +10,7 @@ import {
   getNodeSqliteKysely,
 } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
+import { withSqliteDatabaseWriteScope } from "../../infra/sqlite-database-admission.js";
 import type { SqliteWorkerCommand } from "../../infra/sqlite-worker-contract.js";
 import { ensureContextEngineTurnOutboxSchema } from "../../state/openclaw-agent-context-engine-turn-outbox-schema.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
@@ -47,6 +48,11 @@ function outboxPayloadRequiresAdvancement() {
 function outboxDb(database: ContextEngineTurnOutboxConnection) {
   ensureContextEngineTurnOutboxSchema(database.db);
   return getNodeSqliteKysely<ContextEngineTurnOutboxDatabase>(database.db);
+}
+
+function executeOutboxWrite<Row>(db: EngineConnection, query: Compilable<Row>) {
+  // Outbox rows share the agent database with transcripts. Keep schema work outside this scope.
+  return withSqliteDatabaseWriteScope(db, [], () => executeSqliteQuerySync(db, query));
 }
 
 function assertMatchingOutboxOwner(
@@ -101,7 +107,7 @@ function writeContextEngineTurnOutboxPayload(
           operatorSource: existingPayload.operatorSource,
         });
       }
-      executeSqliteQuerySync(
+      executeOutboxWrite(
         params.database.db,
         db
           .updateTable("context_engine_turn_outbox")
@@ -121,7 +127,7 @@ function writeContextEngineTurnOutboxPayload(
     }
     return;
   }
-  executeSqliteQuerySync(
+  executeOutboxWrite(
     params.database.db,
     db
       .insertInto("context_engine_turn_outbox")
@@ -193,7 +199,7 @@ function blockContextEngineTurnIntent(
 
 function discardContextEngineTurnIntent(params: OutboxKernelParams<"discardIntent">): boolean {
   const db = outboxDb(params.database);
-  const result = executeSqliteQuerySync(
+  const result = executeOutboxWrite(
     params.database.db,
     db
       .deleteFrom("context_engine_turn_outbox")
@@ -324,7 +330,7 @@ function completeContextEngineTurn(
   database: ContextEngineTurnOutboxConnection,
   advancementKey: string,
 ): void {
-  executeSqliteQuerySync(
+  executeOutboxWrite(
     database.db,
     outboxDb(database)
       .deleteFrom("context_engine_turn_outbox")
@@ -338,7 +344,7 @@ function recordContextEngineTurnFailure(
   message: string,
   attemptedAt: number,
 ): void {
-  executeSqliteQuerySync(
+  executeOutboxWrite(
     database.db,
     outboxDb(database)
       .updateTable("context_engine_turn_outbox")
