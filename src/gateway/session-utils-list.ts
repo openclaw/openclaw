@@ -597,7 +597,14 @@ export function prepareSessionRowSelection(
     prepared?.ordered ? (opts.sortBy ?? "updatedAt") : undefined,
     candidates,
     prepared?.ordered ? undefined : rows,
-    prepared?.ignoreSharedPins,
+    {
+      ignoreSharedPins: prepared?.ignoreSharedPins,
+      excludeSubagents:
+        retained &&
+        Boolean(opts.search) &&
+        opts.excludeSubagents === true &&
+        !opts.involvingProfileId,
+    },
   );
   const { entries } = selected;
   let runtimeResolution: ReturnType<typeof createSessionRuntimeResolution> | undefined;
@@ -617,18 +624,17 @@ export function prepareSessionRowSelection(
     storePath: selectedScope.path,
     userProfileIdentityById: rowContext.userProfileIdentityById,
     getRowContext: () => rowContext,
+    agentKeyRuntimeMayMatch: () => projection.modelSearchMayMatch("agent:", "prepared-only"),
     getTarget: (key: string): (SelectionTarget & { storeKey?: string }) | undefined => {
       const winner = selected.get(key);
       return !winner || key === winner.key ? winner : { ...winner, storeKey: winner.key };
     },
-    getModelFacts: (key: string) => {
-      const winner = selected.get(key)!;
-      return projection.modelFacts(
-        { agentId: winner.agentId, key: winner.key, storePath: winner.storeTarget.storePath },
+    getModelFacts: (key: string) =>
+      projection.modelFacts(
+        selected.get(key)!,
         prepared?.metadataPrepared === true,
         (runtimeResolution ??= createSessionRuntimeResolution(cfg)),
-      );
-    },
+      ),
     modelSearchMayMatch: (search: string) => projection.modelSearchMayMatch(search),
   };
 }

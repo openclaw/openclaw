@@ -563,15 +563,18 @@ export function isSubagentSessionRunActive(
 export function listSubagentRunsForRequester(
   requesterSessionKey: string,
   options?: Parameters<typeof listRunsForRequesterFromRuns>[2],
+  runIds?: readonly string[],
 ): SubagentRunRecord[] {
   const lookup = getSubagentSessionReadLookup(subagentRuns);
   return listRunsForRequesterFromRuns(
     subagentRuns,
     requesterSessionKey,
     options,
-    lookup
-      .selectReadScope([requesterSessionKey], lookup, false)
-      .map((runId) => subagentRuns.get(runId)!),
+    runIds
+      ? runIds.map((runId) => subagentRuns.get(runId)).filter((entry) => entry !== undefined)
+      : lookup
+          .selectReadScope([requesterSessionKey], lookup, false)
+          .map((runId) => subagentRuns.get(runId)!),
   );
 }
 

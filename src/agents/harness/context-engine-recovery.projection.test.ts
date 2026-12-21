@@ -11,7 +11,7 @@ import {
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { normalizeCompactionRecoveryTranscriptTail } from "../embedded-agent-runner/run/attempt-transcript-helpers.js";
-import { truncateOversizedToolResultsInSessionManager } from "../embedded-agent-runner/tool-result-truncation.js";
+import { truncateOversizedToolResultsInSessionManager } from "../embedded-agent-runner/tool-result-transcript-truncation.js";
 import {
   captureCompletedTurnMessageAnchor,
   completedTurnMessageAnchor,
