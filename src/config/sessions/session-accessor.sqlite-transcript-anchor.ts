@@ -13,11 +13,11 @@ import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contra
 import { canFilterTranscriptEventId } from "./session-accessor.sqlite-history-navigation.js";
 import { resolveVisibleHistoryMessageSequenceAt } from "./session-accessor.sqlite-history-projection.js";
 import {
-  getActiveTranscriptKysely,
   readCurrentProjectionSnapshot,
   selectActiveTranscriptIdentityRows,
   type CurrentTranscriptProjection,
 } from "./session-accessor.sqlite-projection-read.js";
+import { readTranscriptIdentityByEventId } from "./session-accessor.sqlite-read.js";
 import type {
   ResolvedTranscriptReadScope,
   ResolvedTranscriptScope,
@@ -64,23 +64,10 @@ function readTranscriptEntrySeqInTransaction(
   resolved: ResolvedTranscriptScope,
   entryId: string,
 ): number | undefined {
-  const actor = readSessionActorTransactionState(database, resolved);
-  const resident = actor?.transcript.identities.get(entryId)?.seq;
-  if (resident !== undefined || actor?.transcript.complete) {
-    return resident;
-  }
   if (isPostgresSqlConnection(database.db) && !canFilterTranscriptEventId(entryId)) {
     return undefined;
   }
-  return executeSqliteQueryTakeFirstSync(
-    database.db,
-    getActiveTranscriptKysely(database)
-      .selectFrom("transcript_event_identities as identity")
-      .select("identity.seq")
-      .where("identity.session_id", "=", resolved.sessionId)
-      .where("identity.event_id", "=", entryId)
-      .limit(1),
-  )?.seq;
+  return readTranscriptIdentityByEventId(database, resolved.sessionId, entryId)?.seq;
 }
 
 type TranscriptWriterActiveCounts = Readonly<{
