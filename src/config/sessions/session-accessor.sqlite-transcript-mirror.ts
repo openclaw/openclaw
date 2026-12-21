@@ -254,8 +254,8 @@ export function readTranscriptMirrorFacts(
               throw new Error("Transcript mirror payload is missing");
             }
           }
-          // SAFETY: event_json reconstructs the stored TranscriptEvent via transcriptEventJsonSql.
           const event =
+            // SAFETY: transcriptEventJsonSql reconstructs the stored TranscriptEvent for non-null rows.
             row.event_json === null ? undefined : (JSON.parse(row.event_json) as TranscriptEvent);
           if (row.is_source) {
             if (
@@ -404,6 +404,7 @@ function readMirrorFactsWithoutProjection(
     if (params.activeBranchOnly && !visible) {
       continue;
     }
+    // SAFETY: the query above selects the stored TranscriptEvent via transcriptEventJsonSql.
     const event = JSON.parse(row.event_json) as TranscriptEvent;
     const message = readTranscriptEventMessage(event);
     if (
