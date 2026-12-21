@@ -243,9 +243,8 @@ it("limits native desktop commands to explicit sources on the requesting convers
     agentSessionKey: "agent:main:current",
   });
   expect(tool.requiredClientCaps).toEqual([GATEWAY_CLIENT_CAPS.UI_DESKTOP_COMMANDS]);
-  expect(tool.parameters).toMatchObject({
-    properties: { action: { enum: ["desktop_show", "desktop_hide"] } },
-  });
+  expect(tool.parameters).toBe(createScreenTool().parameters);
+  expect(tool.description).toBe(createScreenTool().description);
   await expect(tool.execute("missing", { action: "desktop_show" })).rejects.toThrow(
     "exact desktop source",
   );
