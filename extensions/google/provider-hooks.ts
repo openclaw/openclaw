@@ -12,11 +12,15 @@ import {
 import { stripGoogleProviderPrefix } from "./model-id.js";
 import {
   isGoogleVertexBaseUrl,
+  resolveGoogleLevelMap,
   resolveGoogleServiceTier,
   resolveGoogleThinkingProfile,
   resolveHeliumThinkingFloor,
 } from "./provider-policy.js";
-import { sanitizeGoogleThinkingPayload } from "./thinking-api.js";
+import {
+  isGoogleGemini3ThinkingLevelModel,
+  sanitizeGoogleThinkingPayload,
+} from "./thinking-api.js";
 
 export const GOOGLE_GEMINI_PROVIDER_HOOKS = {
   ...buildProviderReplayFamilyHooks({
@@ -37,7 +41,11 @@ export const GOOGLE_GEMINI_PROVIDER_HOOKS = {
         const modelId = stripGoogleProviderPrefix(model.id).replace(/^models\//u, "");
         const floor = resolveHeliumThinkingFloor(modelId, model.thinkingLevelMap);
         const level = ctx.thinkingLevel;
-        if (!floor) {
+        const xhigh =
+          (level === "xhigh" || level === "max") &&
+          (floor !== undefined || isGoogleGemini3ThinkingLevelModel(modelId)) &&
+          resolveGoogleLevelMap(modelId, model.thinkingLevelMap)?.xhigh === "xhigh";
+        if (!floor && !xhigh) {
           sanitizeGoogleThinkingPayload({ payload, modelId, thinkingLevel: level });
           return;
         }
@@ -49,7 +57,9 @@ export const GOOGLE_GEMINI_PROVIDER_HOOKS = {
           const config = container.thinkingConfig;
           const budget = config.thinkingBudget;
           delete config.thinkingBudget;
-          if (level === "adaptive") {
+          if (xhigh) {
+            config.thinkingLevel = "XHIGH";
+          } else if (level === "adaptive") {
             delete config.thinkingLevel;
           } else if (level === "off" || level === "minimal") {
             config.thinkingLevel = floor;

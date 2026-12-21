@@ -106,6 +106,19 @@ describe("google provider policy public artifact", () => {
     },
   );
 
+  it.each(["gemini-4-fixture", "gemini-helium"])(
+    "does not offer xhigh when %s maps it to high",
+    (modelId) => {
+      const profile = resolveThinkingProfile({
+        provider: "google",
+        modelId,
+        reasoning: true,
+        thinkingLevelMap: { xhigh: "high" },
+      });
+      expect(profile?.levels.map(({ id }) => id)).not.toContain("xhigh");
+    },
+  );
+
   it("offers each thinking level a catalog row maps, minimal and xhigh included", () => {
     const row = buildGoogleStaticCatalogProvider().models.find(
       (model) => model.id === "gemini-helium",

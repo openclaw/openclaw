@@ -202,8 +202,9 @@ supported. See [Google's model documentation](https://ai.google.dev/gemini-api/d
 and 65,536 output tokens. API-key pricing per million tokens is $1.50 for input,
 $7.50 for output, and $0.075 for cached input. Caching is implicit only.
 
-Helium supports `minimal`, `low`, `medium`, `high`, and `xhigh` on Interactions.
-`off` sends `minimal`. GenerateContent and Vertex AI send `high` for `xhigh`.
+Helium supports `minimal`, `low`, `medium`, `high`, and `xhigh` on Interactions,
+GenerateContent, and Vertex AI. `off` sends `minimal`. Other Gemini models send
+`xhigh` only when their thinking level map explicitly maps `xhigh` to `xhigh`.
 
 ## Gemini 4 Hydrogen
 

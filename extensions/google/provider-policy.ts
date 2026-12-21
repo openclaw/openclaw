@@ -187,7 +187,7 @@ export function resolveGoogleThinkingProfile({
     { id: "medium" },
     { id: "adaptive" },
     { id: "high" },
-    ...(typeof map?.xhigh === "string" ? [{ id: "xhigh" as const }] : []),
+    ...(isLevelModel && map?.xhigh === "xhigh" ? [{ id: "xhigh" as const }] : []),
   ];
 
   return {

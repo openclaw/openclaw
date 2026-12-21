@@ -9,6 +9,7 @@ import { normalizeToolParameterSchema } from "./agent-tools-parameter-schema.js"
 import { convertGoogleTools, projectGoogleMessages } from "./google-messages.js";
 import {
   buildGoogleGenerateContentParams as buildParams,
+  buildGoogleSimpleThinking,
   type GoogleGenerateContentClient,
 } from "./google-shared.js";
 import {
@@ -70,6 +71,39 @@ it("omits an empty disabled thinking config for Gemini 2.5 Pro without an output
       { thinking: { enabled: false } },
     ).config?.thinkingConfig,
   ).toBeUndefined();
+});
+
+it("serializes XHIGH only for Gemini rows that map xhigh to xhigh", () => {
+  const thinkingFor = (
+    fixture: ReturnType<typeof makeModel>,
+    reasoning: "xhigh" | "max" = "xhigh",
+  ) =>
+    buildParams(
+      fixture,
+      { messages: [] },
+      {
+        thinking: buildGoogleSimpleThinking(fixture, { reasoning }),
+      },
+    ).config?.thinkingConfig;
+  const hydrogen = {
+    ...makeModel("gemini-4-hydrogen"),
+    reasoning: true,
+    thinkingLevelMap: { minimal: null, xhigh: "xhigh" as const },
+  };
+  const carbon = {
+    ...makeModel("gemini-4-carbon"),
+    reasoning: true,
+    thinkingLevelMap: { minimal: null, xhigh: null },
+  };
+  const argon = { ...makeModel("gemini-4-argon"), reasoning: true };
+
+  expect(thinkingFor(hydrogen)).toEqual({ includeThoughts: true, thinkingLevel: "XHIGH" });
+  expect(thinkingFor(hydrogen, "max")).toEqual({
+    includeThoughts: true,
+    thinkingLevel: "XHIGH",
+  });
+  expect(thinkingFor(carbon)).toEqual({ includeThoughts: true, thinkingLevel: "HIGH" });
+  expect(thinkingFor(argon)).toEqual({ includeThoughts: true, thinkingLevel: "HIGH" });
 });
 
 const response = (fields: Partial<GenerateContentResponse>) =>

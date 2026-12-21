@@ -121,7 +121,7 @@ describe("Google transport thinking config", () => {
       ["low", "LOW"],
       ["medium", "MEDIUM"],
       ["high", "HIGH"],
-      ["xhigh", "HIGH"],
+      ["xhigh", "XHIGH"],
     ].map(([reasoning, thinkingLevel]) => ({
       name: `catalogued Gemini Helium ${reasoning} thinking`,
       model: { id: "gemini-helium", thinkingLevelMap: heliumRow?.thinkingLevelMap },
@@ -129,10 +129,10 @@ describe("Google transport thinking config", () => {
       expected: { includeThoughts: true, thinkingLevel },
     })),
     {
-      name: "fixture xhigh map stays HIGH on GenerateContent",
+      name: "fixture xhigh map opts in to XHIGH on GenerateContent",
       model: { id: "gemini-4-fixture", thinkingLevelMap: { xhigh: "xhigh" } },
       options: { reasoning: "xhigh" },
-      expected: { includeThoughts: true, thinkingLevel: "HIGH" },
+      expected: { includeThoughts: true, thinkingLevel: "XHIGH" },
     },
     {
       name: "adaptive Gemini 2.5 uses a dynamic budget",
