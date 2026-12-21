@@ -81,7 +81,7 @@ it.each([
     const prepare = vi.mocked(commandRun.prepareUpdateCommand).getMockImplementation()!;
     vi.mocked(commandRun.prepareUpdateCommand).mockImplementation(async (opts) => ({
       ...(await prepare(opts)),
-      nodeSecurityWarning: formatNodeSecurityWarning(version) ?? undefined,
+      ...(json ? { nodeSecurityWarning: formatNodeSecurityWarning(version) ?? undefined } : {}),
     }));
     const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => undefined);
 
