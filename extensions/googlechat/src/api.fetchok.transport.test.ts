@@ -215,8 +215,40 @@ describe("Google Chat real guarded transport", () => {
     });
   });
 
+  it("declines a contextual Google Chat final before the durable send", async () => {
+    const { withDurableGoogleChatTransport } = await import("./durable-transport.test-support.js");
+    await withDurableGoogleChatTransport("googlechat-context-support", async () => {
+      const { deliverInboundReplyWithMessageSendContext } =
+        await import("openclaw/plugin-sdk/channel-outbound");
+      const threadId = "spaces/AAA/threads/root";
+      const result = await deliverInboundReplyWithMessageSendContext({
+        cfg: {},
+        channel: "googlechat",
+        accountId: "default",
+        agentId: "main",
+        ctxPayload: {
+          CommandAuthorized: true,
+          CommandTurn: { kind: "normal", source: "message", authorized: false },
+          OriginatingTo: "spaces/AAA",
+        },
+        info: { kind: "final" },
+        payload: { text: "reply", replyToId: "spaces/AAA/messages/source" },
+        to: "spaces/AAA",
+        replyToId: threadId,
+        threadId,
+      });
+      expect(result).toEqual({
+        status: "unsupported",
+        reason: "capability_mismatch",
+        capability: "replyTo",
+      });
+      expect(fetchWithSsrFGuardMock).not.toHaveBeenCalled();
+    });
+  });
+
   it.each([
     ["spaces/AAA/threads/root", true],
+    [undefined, false],
     ["spaces/BBB/threads/foreign", false],
     ["threads/T1", false],
   ] as const)("keeps contextual Google Chat delivery available for %s", async (thread, usable) => {

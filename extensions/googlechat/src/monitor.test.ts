@@ -634,6 +634,7 @@ it.each([
       space: "spaces/IDENTITY",
       text: expectedText,
       thread: undefined,
+      allowThreadFallback: true,
     });
   },
 );
