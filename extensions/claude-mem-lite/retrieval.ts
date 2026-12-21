@@ -132,6 +132,7 @@ export function coverage(
   vectors: Vector[],
   contextual = false,
   balanced = false,
+  reliable = false,
 ) {
   const words = notes.map(tokens),
     queryTerms = [...new Set(tokens(query))];
@@ -153,6 +154,30 @@ export function coverage(
     const exact = words.flatMap((row, i) => (specific.every((w) => row.includes(w)) ? [i] : []));
     if (exact.length === 1) {
       return { ids: exact, temporal: false };
+    }
+  }
+  // Resolve co-occurring phrases before weaker single-word matches
+  // can group unrelated subjects into a false timeline.
+  if (reliable && notes.length >= 12 && specific.length >= 2) {
+    const queryWords = tokens(query);
+    const rare = new Set(specific);
+    let candidates: number[] | undefined;
+    for (let j = 1; j < queryWords.length; j++) {
+      const first = queryWords[j - 1]!;
+      const second = queryWords[j]!;
+      if (first === second || !rare.has(first) || !rare.has(second)) {
+        continue;
+      }
+      const hits = words.flatMap((row, i) =>
+        row.some((w, k) => w === first && row[k + 1] === second) ? [i] : [],
+      );
+      if (hits.length > 0) {
+        const previous: number[] | undefined = candidates;
+        candidates = previous ? previous.filter((id: number) => hits.includes(id)) : hits;
+      }
+    }
+    if (candidates?.length === 1) {
+      return { ids: candidates, temporal: false };
     }
   }
   const mass = terms.reduce((n, w) => n + idf(w), 0) || 1;

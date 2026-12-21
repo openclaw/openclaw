@@ -128,3 +128,13 @@ it("does not let common connective terms select a neighboring subject instead of
     temporal: true,
   });
 });
+it("prefers a compound subject over an incidental qualifier without merging two projects", () => {
+  const notes = [
+    "Aster tools uses Rust",
+    "Our Pine tools uses Go",
+    "Aster reports uses C",
+    ...Array.from({ length: 18 }, (_, i) => "record " + i),
+  ];
+  expect(coverage(notes, "Our Aster tools?", [], true, true, true).ids).toEqual([0]);
+  expect(coverage(notes, "Aster tools and Pine tools?", [], true, true, true).ids).toEqual([0, 1]);
+});

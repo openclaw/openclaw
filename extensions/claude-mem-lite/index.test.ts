@@ -479,3 +479,16 @@ it("denies conversation mismatches and a rotated generation under balanced recal
   expect(await ask(query, { memoryAudience })).toBeUndefined();
   expect(compareAndApply).toHaveBeenCalledTimes(1);
 });
+it("rechecks ambiguous multi-sentence decisions without promoting uncertain or quoted turns", async () => {
+  const { ask, pluginConfig, complete, compareAndApply } = setup();
+  Object.assign(pluginConfig, { strategy: "reliable" });
+  complete.mockResolvedValueOnce({ text: "READ" }).mockResolvedValueOnce({ text: "SAVE" });
+  await ask("Orchard accepted the new layout. The old one was unreadable.");
+  expect(compareAndApply).toHaveBeenCalledTimes(1);
+  complete.mockResolvedValueOnce({ text: "SKIP" });
+  await ask("Maybe change it. Nothing is final.");
+  expect(complete).toHaveBeenCalledTimes(3);
+  complete.mockResolvedValueOnce({ text: "READ" }).mockResolvedValueOnce({ text: "SAVE more" });
+  await ask("Implement the selected option. Check the result.");
+  expect(compareAndApply).toHaveBeenCalledTimes(1);
+});

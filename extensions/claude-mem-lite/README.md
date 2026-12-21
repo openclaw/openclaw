@@ -90,3 +90,7 @@ Non-owner conversation records are bound to a current session lifecycle revision
 ### Capture follow-up
 
 The separate development branch routes every eligible non-question through a speech-act classifier and keeps less-rare terms for compound names. Direct questions ending in a question mark remain read-only. This adds inference work and was developed after the coding holdout was opened. Report any repeated results separately.
+
+## 0.15 reliable experiment
+
+Set `strategy: "reliable"` with `localBge: true` for the local embedding configuration. This adds a second model check when a multi-sentence statement was classified as a read. A full SAVE response is required on that second call. Direct questions and SKIP decisions do not take that path. Exact adjacent term pairs can isolate a single record before timeline grouping. Conflicting phrases fall back to normal ranking. The default strategy and permission checks remain unchanged. The additional check costs tokens and can still misclassify user turns.
