@@ -19,7 +19,7 @@ Write the acceptance rule in the PR **before** the first run: flow, workload, me
 | Control UI cold load            | `scripts/bench-control-ui-cold-load.ts`, `pnpm ui:check-performance` (`:base` compares)                              |
 | Control UI older-history paging | `scripts/bench-control-ui-history-depth.ts`                                                                          |
 | Session list, multi-agent shape | `scripts/perf/team-shape-fixture.ts`, `src/gateway/session-list-viewers.perf.test.ts`                                |
-| Concurrency, SQLite state       | `scripts/bench-gateway-concurrency.ts`, `pnpm test:sqlite:perf`                                                      |
+| Concurrency, SQLite state       | `scripts/lib/qa-performance-gateway.ts`, `pnpm test:sqlite:perf`                                                     |
 
 - **Counts first:** operations per action (SQL statements, RPCs and frames, file reads, catalog or registry loads, spawns, renders) before wall time. Counts hold steady on a loaded host. A count that should be zero is the bug.
 - **Real flow:** an isolated Gateway on the head under test, real transport, the slow path included. A mock Gateway, a stale build or a dev server measures something else.

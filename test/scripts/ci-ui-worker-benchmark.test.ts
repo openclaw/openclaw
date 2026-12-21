@@ -184,8 +184,8 @@ describe("UI worker-count measurement", () => {
     expect(pilot["runs-on"]).toBe("ubuntu-24.04");
     expect(pilot["timeout-minutes"]).toBe(60);
     expect(pilot.permissions).toEqual({ contents: "read" });
-    expect(pilot.if).toContain("inputs.mode == 'ui-worker-pilot'");
-    expect(workflow.jobs.resolve_target.if).toContain("inputs.mode != 'ui-worker-pilot'");
+    expect(pilot.if).toContain("inputs.lane == 'ui-worker-pilot'");
+    expect(workflow.jobs.resolve_target.if).toContain("inputs.lane != 'ui-worker-pilot'");
     expect(
       pilot.steps.find(
         (step: { name?: string }) => step.name === "Compare Control UI worker counts",
@@ -205,7 +205,7 @@ describe("UI worker-count measurement", () => {
     const context = {
       eventName: "workflow_dispatch",
       inputs: {
-        mode: "ui-worker-pilot",
+        lane: "ui-worker-pilot",
         dispatch_id: "full-release-validation-pilot",
         publish_reports: true,
       },
@@ -222,7 +222,7 @@ describe("UI worker-count measurement", () => {
     const context = {
       eventName: "workflow_dispatch",
       inputs: {
-        mode: "qa-lab",
+        lane: "runtime",
         profile: "release",
         dispatch_id: "full-release-validation-77-1",
         publish_reports: false,

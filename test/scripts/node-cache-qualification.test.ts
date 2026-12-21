@@ -351,9 +351,11 @@ it
     mode === "revalidate"
       ? ["--input-type=module", "-e", source]
       : [
-          path.join(f.harness, "scripts/vitest-pair-benchmark.mts"),
+          path.join(f.harness, "extensions/qa-lab/src/performance-cli.mts"),
+          "--lane",
+          "node-cache-qualification-admission",
+          "--",
           ...Object.entries({
-            mode: "node-cache-qualification-admission",
             definition: f.definitionPath,
             workload: f.workload,
             qualification: f.qualification,

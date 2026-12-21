@@ -194,7 +194,7 @@ it.each(["beta", "stable", "full"])(
     const [workflowName, title, ...args] = output.trim().split("\n");
     expect(workflowName).toBe("openclaw-performance.yml");
     expect(title).toBe("OpenClaw Performance full-release-validation-77-1");
-    expect(args).toContain("mode=qa-lab");
+    expect(args).toContain("lane=runtime");
     expect(
       releaseChildDispatchInputs(
         readFileSync(".github/workflows/openclaw-performance.yml", "utf8"),
@@ -202,7 +202,7 @@ it.each(["beta", "stable", "full"])(
       ),
     ).toMatchObject({
       target_ref: "b".repeat(40),
-      mode: "qa-lab",
+      lane: "runtime",
       profile: "release",
       repeat: "3",
       deep_profile: "false",

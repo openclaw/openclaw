@@ -171,7 +171,7 @@ export function preparePerformanceFixture(root: string, options: PerformanceFixt
     RUNNER_TEMP: temp,
     TARGET_CHECKOUT_DIR: workspace,
     TARGET_REF_INPUT: "main",
-    PERFORMANCE_MODE: "qa-lab",
+    PERFORMANCE_LANE: "runtime",
     PERFORMANCE_HELPER_DIR: join(temp, "harness"),
     WORKFLOW_SHA:
       options.mode === "record" || options.mode === "tested"

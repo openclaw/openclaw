@@ -1756,7 +1756,7 @@ jobs:
               dispatch_run_name="OpenClaw Performance ${dispatch_id}"
               args=(
                 -f target_ref="$TARGET_SHA"
-                -f mode=qa-lab
+                -f lane=runtime
                 -f profile=release
                 -f repeat=3
                 -f deep_profile=false

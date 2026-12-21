@@ -1,13 +1,13 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
-import type { testing } from "../../scripts/bench-gateway-concurrency.js";
 import {
   inspectManagedProcessGroup,
   terminateManagedChild,
   waitForManagedProcessGroupExit,
 } from "../../scripts/lib/managed-child-process.mts";
+import type { testing } from "../../scripts/lib/qa-performance-gateway.js";
 import { getFileLockProcessStartTime } from "../../src/shared/pid-alive.js";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -25,6 +25,7 @@ type Report = Omit<Samples, "failedAttempt"> & {
 type OwnedChild = { role: "gateway" | "mock"; pid: number; startTime: number | null; root: string };
 const failureMessages = {
   workload: "agent 1 did not complete",
+  cancellation: "Gateway benchmark interrupted",
   history: "all configured chat.history load probes failed",
   teardown: "Gateway did not exit cleanly",
   diagnostic: "Activity-summary diagnostic benchmark failed",
@@ -56,7 +57,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { getFileLockProcessStartTime } from ${JSON.stringify(new URL("../../src/shared/pid-alive.ts", import.meta.url).href)};
 const spawn = childProcess.spawn;
 childProcess.spawn = (command, args, options) => {
-  const role = args[0] === "scripts/e2e/mock-openai-server.mjs" ? "mock" : args.includes(${JSON.stringify(entry)}) ? "gateway" : null;
+  const role = args[0] === "scripts/e2e/mock-openai-server.mjs" ? "mock" : args.includes(${JSON.stringify(entry)}) && !args.includes("--eval") ? "gateway" : null;
   if (role === "gateway" && ${scenario === "workload" && !profile}) {
     options.env.OPENCLAW_BENCH_TEST_COLLISION = "1";
   }
@@ -78,7 +79,10 @@ syncBuiltinESMExports();\n`,
       [
         "--import",
         preload,
-        "scripts/bench-gateway-concurrency.ts",
+        "extensions/qa-lab/src/performance-cli.mts",
+        "--lane",
+        "gateway-concurrency",
+        "--",
         "--entry",
         entry,
         ..."--concurrency 1 --warmup 0 --cadence-ms 10 --timeout-ms 5000 --json".split(" "),
@@ -104,7 +108,7 @@ syncBuiltinESMExports();\n`,
           .map((line) => JSON.parse(line) as OwnedChild)
       : [];
     expect([result.error, result.status], result.stderr).toEqual([undefined, 1]);
-    expect(result.stderr.trim().split("\n").at(-1)).toBe(
+    expect(result.stderr.trim().split("\n").at(-1), result.stderr).toBe(
       "[bench-gateway-concurrency] FAILED (exit 1)",
     );
     expect(result.stderr).toContain(failureMessages[scenario]);
@@ -219,6 +223,11 @@ function checkReport(report: Report, scenario: Scenario) {
     signal: null,
     exitedBeforeTeardown: false,
   });
+  if (scenario === "cancellation") {
+    expect(partialRun.turnAccounting?.launched).toBe(1);
+    expect(report).toMatchObject({ runs: [], summary: { turnCount: 0 } });
+    return;
+  }
   if (scenario !== "teardown") {
     expect(partialRun.readyz?.some((sample) => sample.ok)).toBe(true);
   }
@@ -248,7 +257,7 @@ function checkReport(report: Report, scenario: Scenario) {
 
 it
   .skipIf(process.platform === "win32")
-  .each(["diagnostic", "workload", "teardown", "history"] as const)(
+  .each(["diagnostic", "workload", "teardown", "history", "cancellation"] as const)(
   "retains partial evidence and cleans up after %s failure",
   (scenario) => withBenchmark(scenario),
 );
@@ -261,3 +270,171 @@ it
     await withBenchmark("workload", profile);
   },
 );
+
+for (const hangup of [false, true]) {
+  it.skipIf(hangup && process.platform === "win32")(
+    `launches a native Gateway primitive without a local loader install and settles hangup=${hangup}`,
+    () => {
+      const root = tempDirs.make("qa-native-harness-");
+      const source = path.join(root, "extensions/qa-lab/src");
+      mkdirSync(source, { recursive: true });
+      for (const file of [
+        "performance-cli.mts",
+        "performance-lanes.mts",
+        "performance-benchmark.mts",
+      ]) {
+        cpSync(path.resolve("extensions/qa-lab/src", file), path.join(source, file));
+      }
+      mkdirSync(path.join(root, "scripts/lib"), { recursive: true });
+      writeFileSync(
+        path.join(root, "scripts/lib/qa-performance-gateway.ts"),
+        hangup
+          ? `export async function runQaGatewayBenchmark() {
+          await new Promise(resolve => {
+            const timer = setTimeout(() => { process.exitCode = 1; resolve(); }, 1000);
+            process.once("SIGTERM", () => { clearTimeout(timer); console.log("QA_NATIVE_PRIMITIVE_OK"); resolve(); });
+            process.kill(process.ppid, "SIGHUP");
+          });
+        }`
+          : 'export async function runQaGatewayBenchmark() { console.log("QA_NATIVE_PRIMITIVE_OK"); }',
+      );
+      const result = spawnSync(
+        testNodeExecPath,
+        [path.join(source, "performance-cli.mts"), "--lane", "gateway-concurrency"],
+        { cwd: root, encoding: "utf8", timeout: 10_000 },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout.trim()).toBe("QA_NATIVE_PRIMITIVE_OK");
+    },
+  );
+}
+
+it("refuses an uncapped memory-cap lane before starting the workload", () => {
+  const root = tempDirs.make("qa-memory-cap-admission-");
+  const entry = path.join(root, "unused.mjs");
+  writeFileSync(entry, 'throw new Error("unexpected uncapped measurement");');
+  const result = spawnSync(
+    testNodeExecPath,
+    [
+      path.resolve("extensions/qa-lab/src/performance-cli.mts"),
+      "--lane",
+      "gateway-memory-caps",
+      "--",
+      "--entry",
+      entry,
+    ],
+    { encoding: "utf8", timeout: 10_000 },
+  );
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain(
+    "gateway-memory-caps requires a Control UI workload with --gateway-memory-gib",
+  );
+});
+
+it.each(["target-root", "output-dir"])(
+  "rejects runtime-only arguments before a native lane can ignore --%s",
+  (name) => {
+    const result = spawnSync(
+      testNodeExecPath,
+      [
+        path.resolve("extensions/qa-lab/src/performance-cli.mts"),
+        "--lane",
+        "gateway-concurrency",
+        `--${name}`,
+        "ignored-location",
+        "--",
+        "--help",
+      ],
+      { encoding: "utf8", timeout: 10_000 },
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(`--${name} applies only to runtime/source lanes`);
+  },
+);
+
+it("documents source-lane requirements separately from runtime options", () => {
+  const result = spawnSync(
+    testNodeExecPath,
+    ["extensions/qa-lab/src/performance-cli.mts", "--help"],
+    { encoding: "utf8" },
+  );
+  expect(result.status, result.stderr).toBe(0);
+  const source = result.stdout.split("\n").find((line) => line.startsWith("Source:"));
+  expect(source).toContain("--lane source");
+  expect(source).toContain("--model <provider/model>");
+  expect(source).not.toContain("[--model");
+  expect(source).not.toContain("--profile");
+  expect(source).not.toContain("--gate");
+});
+
+it.each(["profile", "gate"])("rejects unsupported source-lane configuration --%s", (name) => {
+  const root = tempDirs.make("qa-source-cli-contract-");
+  const output = path.join(root, "output");
+  const result = spawnSync(
+    testNodeExecPath,
+    [
+      "--import",
+      path.resolve("scripts/tsx.mjs"),
+      path.resolve("extensions/qa-lab/src/performance-cli.mts"),
+      "--lane",
+      "source",
+      "--target-root",
+      root,
+      "--output-dir",
+      output,
+      "--model",
+      "fixture-model",
+      `--${name}`,
+      ...(name === "profile" ? ["smoke"] : []),
+    ],
+    { encoding: "utf8", timeout: 10_000 },
+  );
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain(`source lane does not accept --${name}`);
+  expect(existsSync(output)).toBe(false);
+});
+
+it("forwards the three-repeat source default through the QA CLI", () => {
+  const root = tempDirs.make("qa-source-repeat-");
+  const source = path.join(root, "extensions/qa-lab/src");
+  const output = path.join(root, "output");
+  mkdirSync(source, { recursive: true });
+  writeFileSync(path.join(root, "package.json"), '{"type":"module"}');
+  for (const file of [
+    "performance-cli.mts",
+    "performance-lanes.mts",
+    "performance-benchmark.mts",
+  ]) {
+    cpSync(path.resolve("extensions/qa-lab/src", file), path.join(source, file));
+  }
+  // Exercise CLI admission/dispatch without starting unrelated source probes on an invalid target.
+  writeFileSync(
+    path.join(source, "performance-source.js"),
+    `export async function runQaSourcePerformance(options) {
+      process.stdout.write(JSON.stringify(options));
+      return { status: "fail" };
+    }`,
+  );
+  const result = spawnSync(
+    testNodeExecPath,
+    [
+      path.join(source, "performance-cli.mts"),
+      "--lane",
+      "source",
+      "--target-root",
+      root,
+      "--output-dir",
+      output,
+      "--model",
+      "fixture-model",
+    ],
+    { encoding: "utf8", timeout: 10_000 },
+  );
+  expect(result.status, result.stderr).toBe(1);
+  expect(JSON.parse(result.stdout)).toEqual({
+    targetRoot: path.resolve(root),
+    outputDir: path.resolve(output),
+    repeat: 3,
+    model: "fixture-model",
+  });
+});

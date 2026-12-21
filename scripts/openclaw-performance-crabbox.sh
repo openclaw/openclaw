@@ -276,7 +276,7 @@ run_qa() {
   local entry="$harness/extensions/qa-lab/src/performance-cli.mts"
   local args=(--target-root "$target" --output-dir "$output" --repeat "$repeat" --model "$model")
   if [[ "$lane" == source ]]; then
-    entry="$harness/extensions/qa-lab/src/performance-source-cli.mts"
+    args+=(--lane "$lane")
   else
     args+=(--profile "$profile" --lane "$lane")
     [[ "$gate" != true ]] || args+=(--gate)
@@ -402,7 +402,8 @@ write_payload() {
       crabbox:{commit:$crabboxCommit,version:$crabboxVersion},
       command:{
         name:$lane,
-        argv:["profile="+$profile,"repeat="+$repeat,"failOnRegression="+$failOnRegression],
+        argv:(if $lane == "source" then ["repeat="+$repeat]
+          else ["profile="+$profile,"repeat="+$repeat,"failOnRegression="+$failOnRegression] end),
         exitCode:$exitCode,startedAt:$startedAt,finishedAt:$finishedAt
       },
       isolation:{
