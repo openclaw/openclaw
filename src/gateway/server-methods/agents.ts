@@ -74,9 +74,10 @@ function respondAgentNotFound(respond: RespondFn, agentId: string): void {
   respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, `agent "${agentId}" not found`));
 }
 
-function createAgentConfigApplication(respond: RespondFn) {
+function createAgentConfigApplication(respond: RespondFn, allowDeferredAcknowledgement = false) {
   const application = createRuntimeConfigWriteApplication(
     captureGatewayRootWorkAdmissionContinuationScope()?.run,
+    { allowDeferredAcknowledgement },
   );
   return {
     attach: <T extends object>(options: T) =>
@@ -157,7 +158,7 @@ export const agentsHandlers: GatewayRequestHandlers = {
         return;
       }
     }
-    const application = createAgentConfigApplication(respond);
+    const application = createAgentConfigApplication(respond, !preparation);
     try {
       diagnostics?.mark("persistAgent");
       const result = await createAgentConfigEntry(

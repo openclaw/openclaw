@@ -90,6 +90,7 @@ function otherPluginArtifactsChanged(
 
 const MISSING_CONFIG_RETRY_DELAY_MS = 150;
 const MISSING_CONFIG_MAX_RETRIES = 2;
+const LEASE_PENDING_ACKNOWLEDGEMENT_MS = 2_000;
 const LEASE_RETRY_INITIAL_DELAY_MS = 250;
 const LEASE_RETRY_MAX_DELAY_MS = 5_000;
 
@@ -935,7 +936,22 @@ export function startGatewayConfigReloader(
     let enteredReload = false;
     const reload = runOutsidePluginLifecycleLease(() =>
       withPluginLifecycleLeaseAsync(
-        { signal: lifecycle.signal, processBound: true },
+        {
+          signal: lifecycle.signal,
+          processBound: true,
+          onHeld: (elapsedMs) => {
+            if (elapsedMs >= LEASE_PENDING_ACKNOWLEDGEMENT_MS) {
+              for (const claim of candidateApplications(pendingInProcessConfig ?? retryCandidate)) {
+                claim.acknowledgeDeferred?.({
+                  status: "deferred",
+                  reason: "The Gateway is waiting for the plugin lifecycle lease.",
+                  appliesWhen:
+                    "The saved change will be processed automatically when the lease is available. No retry is needed.",
+                });
+              }
+            }
+          },
+        },
         async (lease) => {
           await lease.assertOwned();
           enteredReload = true;

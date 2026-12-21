@@ -23,6 +23,9 @@ export type RuntimeConfigWriteApplicationStatus =
 
 export type RuntimeConfigWriteApplicationClaim = {
   settle: (status: RuntimeConfigWriteApplicationStatus) => void;
+  acknowledgeDeferred?: (
+    status: Extract<RuntimeConfigWriteApplicationStatus, { status: "deferred" }>,
+  ) => void;
   isCarriedBy?: (config: OpenClawConfig) => boolean;
   prepare?: (assertCurrent: () => void) => Promise<void>;
   requireImmediateApplication?: boolean;
@@ -40,7 +43,12 @@ const runtimeConfigWriteApplications = new WeakMap<object, RuntimeConfigWriteApp
 
 export function createRuntimeConfigWriteApplication(
   runTransaction?: <T>(run: () => Promise<T>) => Promise<T>,
-  activation?: Pick<RuntimeConfigWriteApplicationClaim, "prepare" | "requireImmediateApplication">,
+  {
+    allowDeferredAcknowledgement,
+    ...activation
+  }: Pick<RuntimeConfigWriteApplicationClaim, "prepare" | "requireImmediateApplication"> & {
+    allowDeferredAcknowledgement?: boolean;
+  } = {},
 ): RuntimeConfigWriteApplication {
   let claimed = false;
   let settled = false;
@@ -62,11 +70,16 @@ export function createRuntimeConfigWriteApplication(
         return null;
       }
       claimed = true;
+      const acknowledge = (status: RuntimeConfigWriteApplicationStatus) => {
+        delete claim.runTransaction;
+        delete claim.acknowledgeDeferred;
+        result.resolve(status);
+      };
       const claim: RuntimeConfigWriteApplicationClaim = {
+        ...(allowDeferredAcknowledgement ? { acknowledgeDeferred: acknowledge } : {}),
         settle: (status) => {
           settled = true;
-          delete claim.runTransaction;
-          result.resolve(status);
+          acknowledge(status);
         },
         ...(runTransaction ? { runTransaction } : {}),
         ...activation,
