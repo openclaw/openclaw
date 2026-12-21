@@ -20,7 +20,6 @@ sidebarTitle: "Client UI"
 
 ## iOS UI
 
-- Starting or ending Talk on an iPhone affects only that device. Gateway `talk.mode` commands without a phase still control connected clients. A phase update from another device cannot start or end your call.
 - An empty, idle Chat composer shows **Start voice conversation** in the same slot as **Send** and **Stop response**. While Talk is live, **End voice conversation** sits with the call controls and stops listening and playback without canceling accepted agent work. **Stop response** stays reachable during and after the call while there is a reply to stop; if a sendable follow-up takes its place, clear the draft to show Stop again.
 - Configure `talk.realtime.mode: "realtime"`, `talk.realtime.provider: "openai"`, `talk.realtime.transport: "webrtc"`, and `talk.realtime.model: "gpt-live-1.2"` on the Gateway for camera sharing. Use an OpenAI Platform API key with GPT-Live-1.2 access. The camera control appears only on that model and leaves other voice routes unchanged.
 - Tap **Start voice conversation** in Chat. The call opens with the camera off. To share video, tap **Share camera** in the call controls and allow camera access. The bottom-right preview shows what you are sharing. Tap **Switch camera** on the preview to change lenses.

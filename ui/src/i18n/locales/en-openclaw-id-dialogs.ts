@@ -40,11 +40,8 @@ const enOpenClawIdDialogs = {
     remoteCheck: "Check name",
     remoteKit: "Save your recovery kit",
     remoteUpgradeSafe:
-      "You’ll need this file if you lose access to your devices. Keep it private and somewhere safe. It replaces your old kit when you switch.",
+      "You’ll need this kit if you lose access to your devices. Keep it private and somewhere safe. It replaces your old kit when you switch.",
     remoteUpgradeKit: "Save your new recovery kit",
-    remoteDownload: "Download recovery kit",
-    remoteUpgradeSaved: "I saved the new kit somewhere safe",
-    remoteKitId: "Kit ID",
     remoteFinal: "Switching ends remote sessions and can’t be undone.",
     remoteMembersChanged: "The member list changed. Review who to invite back.",
     remoteDuring:
@@ -55,17 +52,16 @@ const enOpenClawIdDialogs = {
     remoteCancelRefused:
       "Setup couldn’t be canceled. Cancel setup in the original tab, or close that tab and sign in here with the owner account.",
     remoteCancelSignIn: "Sign in to cancel",
-    remoteCancelled: "Setup canceled. The kit you downloaded never became active.",
+    remoteCancelled: "Setup canceled. The kit you saved never became active.",
     remoteClearTitle: "Dismiss the reconnect list?",
     remoteClearBody:
       "Some devices, members, nodes or automations still need attention. You won’t be able to reopen this list.",
     remoteReturn: "Return from the account menu → Reconnect people.",
     remoteUpgraded: "Remote access upgraded",
-    remoteSafe: "Keep this file private. You’ll need it if you lose access to your devices.",
-    remoteSaved: "I saved it",
+    remoteSafe: "Keep this kit private. You’ll need it if you lose access to your devices.",
     remoteConfirm: "Confirm your address",
     remoteCompare:
-      "Compare the address and kit ID with the start and end of the downloaded file name. If either differs, cancel.",
+      "Compare the address and recovery kit ID with the ones shown with your recovery code on the previous step, or in the kit file you saved. If either differs, cancel.",
     remoteMatch: "Both match",
     remoteSwitch: "Switch remote access",
     remoteFinish: "Finish setup",
@@ -82,6 +78,9 @@ const enOpenClawIdDialogs = {
     remoteRetry: "The upgrade didn't finish; your claw is still on the old protocol. Try again.",
     remoteAgain: "Start again",
     remoteError: "Setup couldn’t finish. Check your connection and sign in again.",
+    remoteDiscoveryUnsupported:
+      "Discovery doesn’t support OpenClaw ID v2 yet. Ask the Discovery operator to turn it on, then try again.",
+    remoteDiscoveryRefused: "Discovery didn’t accept this setup. Sign in again and retry.",
     remoteUnknown: "Couldn’t check progress. Refresh to check again.",
     remoteDeviceHelp:
       "Your address hasn’t changed. Open it on each remote device, sign in, then compare codes and approve the request here.",

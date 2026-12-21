@@ -21,6 +21,7 @@ export function runRespawnedChild(invocation: {
   args: string[];
   env: NodeJS.ProcessEnv;
 }): Promise<true>;
+export function recoverWindowsNpmLauncherRuntime(env: NodeJS.ProcessEnv): Promise<boolean>;
 export function recoverNodeRuntime(options?: {
   homeDir?: string;
   allowInstall?: boolean;
