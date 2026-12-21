@@ -253,6 +253,20 @@ it.each(["server", "session", "second session"])(
     expect(container.querySelector('.chat-bubble[aria-busy="true"]')?.textContent).toContain(
       "Focus on search.",
     );
+    if (source !== "server") {
+      const acknowledged = nativeMessage("user", correction.content, 3, {
+        kind: "pending-send",
+        state: "sending",
+        awaitingInjection: true,
+        idempotencyKey: `${target}:user`,
+      });
+      draw([...prior, completed, acknowledged]);
+      expectProgressAfterCorrection();
+      expect(headline()).toBe(before);
+      expect(container.querySelector('.chat-bubble[aria-busy="true"]')?.textContent).toContain(
+        correction.content,
+      );
+    }
     const received = nativeMessage("user", "Focus on search.", 3, {
       id: "received",
       seq: 3,
