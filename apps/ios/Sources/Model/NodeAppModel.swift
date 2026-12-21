@@ -2267,7 +2267,6 @@ final class NodeAppModel {
                 ],
                 revisions: revisions,
                 protected: protected)
-            // Approval events share this consumer and must not wait for preference retries.
             if scope != nil, !protected.isEmpty { self.syncAppearancePreferences() }
         } catch {
             // An unavailable profile is not permission to overwrite offline edits with fallback values.
@@ -2280,7 +2279,6 @@ final class NodeAppModel {
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.appearanceWriteTask = nil }
-            // A rejected addition must not block an update or deletion that could free profile space.
             var attempted = Set<UUID>()
             while let scope = self.appearanceModel.editScope,
                   let route = self.appearancePreferenceRoute,

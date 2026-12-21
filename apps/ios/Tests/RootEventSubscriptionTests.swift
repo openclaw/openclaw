@@ -219,7 +219,6 @@ struct RootEventSubscriptionTests {
         let before = socket.snapshotSendCount()
         await model.handleOperatorGatewayServerEvent(EventFrame(
             type: "event", event: "users.prefs.changed", payload: AnyCodable(["keys": ["ui.theme"]])))
-        // Only config, preferences and the current profile should be read on this route.
         #expect(socket.snapshotSendCount() - before == 3)
         #expect(appearance.family == .tide)
         #expect(appearance.pending == [foreign])

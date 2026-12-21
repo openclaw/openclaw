@@ -9,7 +9,6 @@ enum OpenClawSidebarPalette {
     static let text = OpenClawBrand.text
     static let textStrong = OpenClawBrand.textStrong
     static let muted = OpenClawBrand.textSecondary
-    // The fixed drawer surface can match an arbitrary profile accent.
     static let accent = Color(uiColor: OpenClawIOSBrand.accent)
     static let hairline = OpenClawBrand.border
 }
