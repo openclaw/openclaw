@@ -337,6 +337,19 @@ export function canContinueSettledTranscript(
 }
 
 /** Proves settlement and intentional termination for the exact current-turn tool-call batch. */
+/**
+ * A recorded structured_output is the collector's answer: its run ends without closing text,
+ * beside any sibling call. Attempt-wide because harnesses differ in call IDs and message grouping.
+ */
+export function hasRecordedCollectorResult(
+  toolMetas: EmbeddedRunAttemptResult["toolMetas"],
+): boolean {
+  return toolMetas.some(
+    (entry) =>
+      entry.toolName === "structured_output" && entry.terminate === true && entry.isError !== true,
+  );
+}
+
 export function resolveSettledToolBatchEvidence(
   attempt: IncompleteTurnAttempt,
   options?: { midTurn?: boolean },
@@ -409,15 +422,16 @@ export function resolveSettledToolBatchEvidence(
   const intentionalTermination =
     allToolsProvenSettled &&
     assistant?.stopReason === "toolUse" &&
-    failedToolNames.size === 0 &&
-    !hasUnsettledToolError &&
     !hasAsyncActivity(attempt.toolMetas) &&
-    requestedToolCalls.every(({ id, name }) => {
-      const metadata = attempt.toolMetas.findLast(
-        (entry) => entry.toolCallId === id && entry.toolName === name,
-      );
-      return metadata?.terminate === true && metadata.isError !== true;
-    });
+    (hasRecordedCollectorResult(attempt.toolMetas) ||
+      (failedToolNames.size === 0 &&
+        !hasUnsettledToolError &&
+        requestedToolCalls.every(({ id, name }) => {
+          const metadata = attempt.toolMetas.findLast(
+            (entry) => entry.toolCallId === id && entry.toolName === name,
+          );
+          return metadata?.terminate === true && metadata.isError !== true;
+        })));
   return {
     assistant,
     allToolCallsRecorded,

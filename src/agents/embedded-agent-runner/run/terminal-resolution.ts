@@ -75,6 +75,7 @@ import {
 import {
   DEFAULT_EMPTY_RESPONSE_RETRY_LIMIT,
   DEFAULT_REASONING_ONLY_RETRY_LIMIT,
+  hasRecordedCollectorResult,
   isRejectedBeforeDispatch,
   resolveNonVisibleTurnRetryInstructions,
   resolveSettledToolBatchEvidence,
@@ -209,13 +210,17 @@ export async function resolveEmbeddedRunTerminal(input: {
       terminalReplyExpectation: replyExpectation,
       ...terminalFacts,
     });
+  const collectorResultRecorded = hasRecordedCollectorResult(attempt.toolMetas);
   const authoredSilenceRequiresResult =
-    replyExpectation === "result-required" && classifyAssistantTurn(terminalFacts).silent;
+    replyExpectation === "result-required" &&
+    !collectorResultRecorded &&
+    classifyAssistantTurn(terminalFacts).silent;
   const continuationPending =
     hasPendingSessionToolHandoff(runParams.replyOperation) ||
     shouldContinueInteractiveAcceptedSessionSpawns({ attempt, run: runParams });
   const replyRecoverySuppressed =
     continuationPending ||
+    collectorResultRecorded ||
     (!authoredSilenceRequiresResult &&
       ((replyExpectation === "optional" &&
         !textToolCallAttempt &&

@@ -430,6 +430,38 @@ describe("CodexAppServerEventProjector dynamic tool projection", () => {
     expect(result.replayMetadata).toEqual({ hadPotentialSideEffects: true, replaySafe: false });
   });
 
+  it.each([
+    ["recorded", true],
+    ["rejected", false],
+  ] as const)(
+    "carries terminate for a %s structured_output into attempt results",
+    async (_label, success) => {
+      const { projector, events } = await createProjection();
+      const call = { callId: "call-so-1", tool: "structured_output", arguments: { result: {} } };
+      const contentItems = [{ type: "inputText" as const, text: "recorded" }];
+      projector.recordDynamicToolCall(call);
+      projector.recordDynamicToolResult({ ...call, terminate: true, success, contentItems });
+      await events.completed({
+        type: "dynamicToolCall",
+        ...call,
+        id: call.callId,
+        namespace: null,
+        status: "completed",
+        contentItems,
+        success,
+        durationMs: 1,
+      });
+
+      expect(
+        events
+          .result()
+          .toolMetas.map(({ toolName, terminate, isError }) => ({ toolName, terminate, isError })),
+      ).toEqual([
+        { toolName: "structured_output", terminate: success ? true : undefined, isError: !success },
+      ]);
+    },
+  );
+
   it("does not replay transcript summaries when only tool output is enabled", async () => {
     const onToolResult = vi.fn();
     const { projector } = await createConfiguredProjection({
