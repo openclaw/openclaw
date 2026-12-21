@@ -39,23 +39,23 @@ struct ChatQuestionDesktopHandoffTests {
         defer { viewModel.detachTransport() }
         viewModel.input = "Keep this unsent draft"
         try viewModel.upsertQuestion(self.record())
-        let handoff = try #require(viewModel.pendingDesktopHandoffs.first)
+        let card = try #require(viewModel.visibleQuestionCards.first)
+        let handoff = try #require(card.desktopHandoffs.first)
         #expect(handoff.requestID == "ask_desktop")
         #expect(handoff.questionID == "required_action")
         #expect(handoff.sessionKey == "agent:main:main")
         #expect(handoff.runID == "run_desktop")
         #expect(handoff.sourceID == "cbx_owned")
 
-        let card = try #require(viewModel.visibleQuestionCards.first)
         // Reading/reopening a desktop is presentation, never a ready answer.
-        #expect(viewModel.activeDesktopHandoffs == [handoff])
+        #expect(card.desktopHandoffs == [handoff])
         #expect(!card.canSubmit)
         #expect(card.status() == .pending)
         card.toggleOption(questionID: "required_action", value: "Ready to recheck")
         await viewModel.submitQuestion(card)
 
         #expect(card.status() == .answered)
-        #expect(viewModel.activeDesktopHandoffs.isEmpty)
+        #expect(card.desktopHandoffs.isEmpty)
         #expect(viewModel.input == "Keep this unsent draft")
     }
 
@@ -84,11 +84,11 @@ struct ChatQuestionDesktopHandoffTests {
             sessionKey: "agent:main:parent", transport: TestChatTransport(historyResponses: []))
         defer { viewModel.detachTransport() }
         try viewModel.upsertQuestion(self.record())
-        #expect(viewModel.pendingDesktopHandoffs.isEmpty)
+        #expect(viewModel.visibleQuestionCards.isEmpty)
 
         viewModel.syncSession(to: "agent:main:main")
-        #expect(viewModel.pendingDesktopHandoffs.first?.sourceID == "cbx_owned")
+        #expect(viewModel.visibleQuestionCards.first?.desktopHandoffs.first?.sourceID == "cbx_owned")
         viewModel.retireQuestionAuthority()
-        #expect(viewModel.activeDesktopHandoffs.isEmpty)
+        #expect(viewModel.visibleQuestionCards.isEmpty)
     }
 }

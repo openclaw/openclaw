@@ -56,13 +56,3 @@ extension OpenClawQuestionCardModel {
         return self.record.questions.compactMap { OpenClawQuestionDesktopHandoff(record: self.record, question: $0) }
     }
 }
-
-extension OpenClawChatViewModel {
-    public var activeDesktopHandoffs: [OpenClawQuestionDesktopHandoff] {
-        self.visibleQuestionCards.flatMap(\.desktopHandoffs)
-    }
-
-    public var pendingDesktopHandoffs: [OpenClawQuestionDesktopHandoff] {
-        self.visibleQuestionCards.filter { $0.status() == .pending }.flatMap(\.desktopHandoffs)
-    }
-}
