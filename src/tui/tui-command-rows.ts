@@ -39,7 +39,7 @@ export type SlashCommandOptions = {
   dynamicCommands?: CommandEntry[];
 };
 
-export function createLevelCompletion(
+function createLevelCompletion(
   levels: string[],
 ): NonNullable<SlashCommand["getArgumentCompletions"]> {
   return (prefix) =>
