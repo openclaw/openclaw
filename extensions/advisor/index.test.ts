@@ -227,6 +227,22 @@ it.each([
   expect(run.steer).not.toHaveBeenCalled();
 });
 
+it("reports the review deadline when the fork wraps the timeout in another error", async () => {
+  const run = await startAdvisor();
+  const deadline = new AbortController();
+  vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+  run.forkSession.mockImplementationOnce(async () => {
+    deadline.abort(new DOMException("Review expired", "TimeoutError"));
+    throw new Error("Compaction failed");
+  });
+  await run.tool(1);
+  expect(run.forkSession.mock.calls[0]?.[0].signal?.aborted).toBe(true);
+  expect(run.warn).toHaveBeenCalledExactlyOnceWith(
+    "advisor: review failed for session agent:main:main: timeout",
+  );
+  expect(run.steer).not.toHaveBeenCalled();
+});
+
 it("reviews subagent runs, ignores non-user runs and does not review at run end", async () => {
   const run = await startAdvisor(1, "NO_CHANGE", "cron");
   await run.tool();
