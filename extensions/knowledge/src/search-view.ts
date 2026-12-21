@@ -168,14 +168,14 @@ export async function searchResults(ui: Page, n: number, target: HTMLElement) {
     pages.append(
       button(t("knowledge.common.previous"), () => {
         s.offset = Math.max(0, s.offset - 20);
-        void load();
+        void load("page");
       }),
     );
   }
   if (result.nextOffset !== null) {
     const next = button(t("knowledge.common.next"), () => {
       s.offset = result.nextOffset!;
-      void load();
+      void load("page");
     });
     next.disabled = result.nextOffset > 500;
     pages.append(next);
