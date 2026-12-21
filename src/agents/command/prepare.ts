@@ -86,7 +86,7 @@ export async function prepareAgentCommandExecution(
   } = opts;
   const isRawModelRun = opts.modelRun === true || opts.promptMode === "none";
   const message = opts.message ?? "";
-  if (!message.trim()) {
+  if (!message.trim() && !(opts.gatewayImageOnlyTurn && opts.images?.length)) {
     throw new Error("Message (--message) is required");
   }
   const rawExplicitSessionKey = opts.sessionKey?.trim();

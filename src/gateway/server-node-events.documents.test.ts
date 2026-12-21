@@ -17,12 +17,13 @@ const {
 } = runtimeMocks;
 const request = (
   attachments: Array<{ type: string; fileName: string; mimeType: string; content: string }>,
+  message = "Read the attachment",
 ) =>
   handleNodeEvent(buildNodeEventContext(), "proof-node", {
     event: "agent.request",
     payloadJSON: JSON.stringify({
       sessionKey: "agent:main:main",
-      message: "Read the attachment",
+      message,
       attachments,
     }),
   });
@@ -42,6 +43,24 @@ afterEach(() => {
 });
 
 describe("node document attachments", () => {
+  it("admits a captionless turn only after parsing its inline image", async () => {
+    const image = { type: "image", fileName: "drawing.svg", mimeType: "image/svg+xml" };
+    const content = Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>',
+    ).toString("base64");
+    expect(await request([], "")).toMatchObject({ handled: false, reason: "empty_message" });
+    expect(await request([{ ...image, content: "!!!" }], "")).toMatchObject({
+      handled: false,
+      reason: "invalid_attachments",
+    });
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(await request([{ ...image, content }], "")).toMatchObject({ handled: true });
+    expect(dispatch.mock.calls[0]?.[0]).toMatchObject({
+      message: "",
+      gatewayImageOnlyTurn: true,
+      images: [{ type: "image", data: content, mimeType: image.mimeType }],
+    });
+  });
   it("hands the shared PDF bytes and durable reference to the agent", async () => {
     const pdf = Buffer.from("%PDF-1.4\n% node document fixture\n%%EOF");
     const receipt = await request([

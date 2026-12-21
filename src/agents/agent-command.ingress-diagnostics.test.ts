@@ -99,6 +99,33 @@ async function runIngress(
     .filter((event) => event.type === "model.usage");
 }
 
+it("only accepts captionless images from admitted Gateway ingress", async () => {
+  const { agentCommandFromIngress } = await import("./agent-command.js");
+  const images = [
+    {
+      type: "image" as const,
+      mimeType: "image/png",
+      data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
+    },
+  ];
+  const input = {
+    message: "",
+    sessionKey: "agent:main:share",
+    allowModelOverride: false,
+    gatewayImageOnlyTurn: true as const,
+    images,
+  };
+  await expect(agentCommandFromIngress(input)).rejects.toThrow("Message (--message) is required");
+  await expect(
+    agentCommandFromGatewayIngress({ ...input, images: [] }, ...GATEWAY_INGRESS_ARGS),
+  ).rejects.toThrow("Message (--message) is required");
+  await runIngress({}, input);
+  expect(state.runAgentAttemptMock.mock.calls[0]?.[0]).toMatchObject({
+    body: "",
+    opts: { images },
+  });
+});
+
 describe("agent command ingress usage diagnostics", () => {
   it("emits turn usage with the current run channel", async () => {
     const events = await runIngress({}, { runContext: { messageChannel: "discord" } });
