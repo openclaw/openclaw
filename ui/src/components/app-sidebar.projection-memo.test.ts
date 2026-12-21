@@ -275,6 +275,34 @@ it("reads one unread snapshot per chip scan and falls back only when missing", a
   check(undefined, true);
 });
 
+it("reveals the live roster scope without resolving chip identities", async () => {
+  const { sidebar } = await mountRoster();
+  sidebar.sidebarAgentsMode = "roster";
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  owner.sidebarMenus.toggleAgentMenu(sidebar.hostElement);
+  await settleRoster(sidebar);
+  const menu = sidebar.querySelector<HTMLElement>(".sidebar-agent-menu")!;
+  const all = vi.fn();
+  const working = vi.fn();
+  menu.querySelector<HTMLElement>('[data-value="scope:all"]')!.scrollIntoView = all;
+  menu.querySelector<HTMLElement>('[data-value="agent:working"]')!.scrollIntoView = working;
+  const { agentIdentity, agents, agentSelection } = owner.sessionDataContext;
+  const entries = vi.spyOn(agentIdentity, "entries");
+
+  menu.dispatchEvent(new Event("overlay-after-show"));
+  expect(all).toHaveBeenCalledExactlyOnceWith({ block: "nearest" });
+  expect(entries).not.toHaveBeenCalled();
+
+  agents.state.agentsList = makeBootRoster({
+    agents: [{ id: "working" }, { id: "system", kind: "system" }],
+  });
+  agentSelection.set("working");
+  menu.dispatchEvent(new Event("overlay-after-show"));
+  expect(working).toHaveBeenCalledExactlyOnceWith({ block: "nearest" });
+  owner.sidebarMenus.closeAgentMenu();
+  await settleRoster(sidebar);
+});
+
 it("prefetches menu identities without reading the loaded identities", async () => {
   const { sidebar } = await mountRoster();
   const owner = getAppSidebarOwner(sidebar.hostElement)!;
