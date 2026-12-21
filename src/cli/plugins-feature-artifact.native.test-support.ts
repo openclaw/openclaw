@@ -17,6 +17,7 @@ import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { getCachedPluginModuleLoader } from "../plugins/plugin-module-loader-cache.js";
 import { buildPluginLoaderAliasMap } from "../plugins/sdk-alias.js";
 import { defaultRuntime } from "../runtime.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import {
   collectPluginsValidationResult,
   loadToolPlugin,
@@ -143,7 +144,10 @@ void describe("plugin artifact authoring", () => {
     const jsonOutput: unknown[] = [];
     defaultRuntime.writeJson = (value) => jsonOutput.push(value);
     const archive = path.join(await fs.realpath(rootDir), "draft-review.tgz");
-    await runPluginsPackCommand({ root: rootDir, json: true });
+    const tempDir = path.join(rootDir, "skills/demo/references");
+    await withEnvAsync({ TMPDIR: tempDir, TEMP: tempDir }, () =>
+      runPluginsPackCommand({ root: rootDir, json: true }),
+    );
     const bytes = await fs.readFile(archive);
     const sha256 = createHash("sha256").update(bytes).digest("hex");
     assert.deepEqual(jsonOutput, [
@@ -181,6 +185,8 @@ void describe("plugin artifact authoring", () => {
     });
     assert.deepEqual(manifest.contracts.tools, ["draft_review_analyze"]);
     assert.deepEqual(manifest.skills, sourceManifest.skills);
+    const references = await fs.readdir(path.join(packageRoot, "skills/demo/references"));
+    assert.deepEqual(references, ["guide.md"]);
     assert.equal(runHelper(packageRoot), "helper-ready");
     for (const [name, content] of Object.entries(skillFiles)) {
       assert.equal(await fs.readFile(path.join(packageRoot, name), "utf8"), content);

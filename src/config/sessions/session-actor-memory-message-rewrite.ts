@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   readSessionTranscriptRunId,
@@ -13,6 +12,7 @@ import type { SessionActorMemoryStorageContext } from "./session-actor-memory-st
 import { transcriptRewritePreservesAdmission } from "./session-transcript-rewrite-effects.js";
 import { sessionMatchesExpectedTranscriptTurn } from "./session-transcript-turn-state.js";
 import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
+import { sameExactTranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 import { canonicalizeTranscriptEventMedia } from "./transcript-event-media.js";
 
 export function prepareSessionActorMemoryMessageRewrite(
@@ -41,7 +41,7 @@ export function prepareSessionActorMemoryMessageRewrite(
     );
     if (
       target.active === "exact"
-        ? !isDeepStrictEqual(active, target.anchor)
+        ? !sameExactTranscriptEntryAnchor(active, target.anchor)
         : active?.rawSeq !== target.anchor.rawSeq
     ) {
       throw new SessionTranscriptWriterClaimReboundError();

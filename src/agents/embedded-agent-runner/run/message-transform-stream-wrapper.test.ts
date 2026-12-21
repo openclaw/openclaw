@@ -236,6 +236,14 @@ describe("direct provider context handoff", () => {
         context: { messages: [first] },
       }),
     ).rejects.toThrow(/Record audio/);
+    const upload = { ...first, __openclaw: { media: [{ ...media[0], audioUpload: true }] } };
+    await expect(
+      materializeProviderContext({
+        ...settings,
+        supportsNativeAudio: true,
+        context: { messages: [upload] },
+      }),
+    ).rejects.toThrow(/attach the original audio file again/i);
   });
 
   it.each([false, true])(

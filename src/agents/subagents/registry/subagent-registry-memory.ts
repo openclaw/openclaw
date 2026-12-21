@@ -77,10 +77,11 @@ function freezeValue(value: unknown): void {
 }
 
 const immutableRunFacts = new WeakMap<
-  SubagentRunRecord,
+  SubagentRunReadRecord,
   {
-    sessionList: SubagentRunReadRecord;
-    childAuthority: ReturnType<typeof resolveSubagentChildAuthority>;
+    sessionList?: SubagentRunReadRecord;
+    childAuthority?: ReturnType<typeof resolveSubagentChildAuthority>;
+    childAgentId: string | undefined;
     binding?: WeakRef<SubagentRunSqliteRow>;
   }
 >();
@@ -143,17 +144,39 @@ export function restoreSubagentRunPayload(
 
 export function immutableSubagentRunSessionList(entry: SubagentRunRecord): SubagentRunReadRecord {
   const prepared = immutableRunFacts.get(entry);
-  if (prepared) {
+  if (prepared?.sessionList) {
     return prepared.sessionList;
   }
   prepareGatewayContextBindingOwner(entry);
   freezeSubagentRunReadRecord(entry);
   const projection = freezeSubagentRunReadRecord(projectSubagentRunForSessionList(entry));
+  const childAuthority = resolveSubagentChildAuthority(entry);
+  const childAgentId =
+    childAuthority.status === "mismatch"
+      ? resolveSubagentChildAgentId(entry)
+      : childAuthority.childAgentId;
   immutableRunFacts.set(entry, {
     sessionList: projection,
-    childAuthority: resolveSubagentChildAuthority(entry),
+    childAuthority,
+    childAgentId,
+  });
+  immutableRunFacts.set(projection, {
+    childAgentId:
+      entry.childAgentId === projection.childAgentId
+        ? childAgentId
+        : resolveSubagentChildAgentId(projection),
   });
   return projection;
+}
+
+export function prepareSubagentRunReadRecord(record: SubagentRunReadRecord): void {
+  freezeSubagentRunReadRecord(record);
+  immutableRunFacts.set(record, { childAgentId: resolveSubagentChildAgentId(record) });
+}
+
+export function getRecordedSubagentReadChildAgentId(entry: SubagentRunReadRecord) {
+  const facts = immutableRunFacts.get(entry);
+  return facts ? facts.childAgentId : resolveSubagentChildAgentId(entry);
 }
 
 export function getRecordedSubagentChildAuthority(entry: SubagentRunRecord) {
@@ -739,13 +762,9 @@ export function getSubagentActivationRuns(
 }
 
 subscribeSubagentRunChanges("projection", ({ runIds: ids }) => {
-  if (!ids) {
-    subagentRuns.readLookup.invalidateSessions();
-  } else {
-    for (const id of ids) {
-      const entry = subagentRuns.get(id);
-      subagentRuns.readLookup.set(id, entry, entry && readSubagentExecRequestOwners(entry));
-    }
+  for (const id of ids ?? []) {
+    const entry = subagentRuns.get(id);
+    subagentRuns.readLookup.set(id, entry, entry && readSubagentExecRequestOwners(entry));
   }
 });
 
@@ -785,6 +804,24 @@ export function getSubagentRunsForRequesterSession(
   requesterSessionKey: string,
 ): Iterable<SubagentRunRecord> {
   return runsByRequesterSessionKey.get(requesterSessionKey) ?? emptyRunBucket;
+}
+
+export function* getSubagentRequesterRunCandidates(
+  runs: ReadonlyMap<string, SubagentRunRecord>,
+  requesterSessionKey: string,
+): Iterable<SubagentRunRecord> {
+  if (runs === subagentRuns) {
+    const bucket = runsByRequesterSessionKey.get(requesterSessionKey) ?? emptyRunBucket;
+    yield* bucket.toSorted((left, right) =>
+      subagentRuns.readLookup.compareRunOrder(left.runId, right.runId),
+    );
+    return;
+  }
+  for (const entry of runs.values()) {
+    if (entry.requesterSessionKey === requesterSessionKey) {
+      yield entry;
+    }
+  }
 }
 
 export function getSubagentRunsForCollectorGroup(

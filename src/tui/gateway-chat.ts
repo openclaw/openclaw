@@ -672,8 +672,17 @@ async function resolveBoundGatewayConnection(
 async function resolveGatewayConnection(
   opts: TuiGatewayConnectionOptions,
 ): Promise<ResolvedGatewayConnection> {
-  const config = await captureRuntimeConfigAsyncReader()();
+  const config = opts.config ?? (await captureRuntimeConfigAsyncReader()());
   const env = process.env;
+  const storedOriginAuthByScope = new Map<string, ReturnType<typeof loadStoredOriginDeviceAuth>>();
+  const getStoredOriginAuth = (scope: string) => {
+    let pending = storedOriginAuthByScope.get(scope);
+    if (!pending) {
+      pending = loadStoredOriginDeviceAuth(scope);
+      storedOriginAuthByScope.set(scope, pending);
+    }
+    return pending;
+  };
   const gatewayAuthMode = config.gateway?.auth?.mode;
   const isRemoteMode = config.gateway?.mode === "remote";
 
@@ -713,15 +722,14 @@ async function resolveGatewayConnection(
     suppressEnvAuthFallback: opts.suppressEnvAuthFallback,
     ...(activeLocalGatewayPort ? { localPortOverride: activeLocalGatewayPort } : {}),
     explicitTlsFingerprint: opts.tlsFingerprint,
-    allowStoredOriginAuth: async (scope) =>
-      Boolean((await loadStoredOriginDeviceAuth(scope))?.token),
+    allowStoredOriginAuth: async (scope) => Boolean((await getStoredOriginAuth(scope))?.token),
     overrideAuthErrorHint:
       "Fix: pass --token or --password once to request pairing, approve it in that gateway's Control UI (Settings -> Devices), then retry with the same credential so OpenClaw can store the device token.",
     buildConnectionDetails: buildGatewayConnectionDetails,
   });
   const edgeAuthHeaders = await resolveTuiEdgeAuthHeaders(config, bootstrap.url, env);
   const storedOriginAuth = bootstrap.deviceAuthScope
-    ? await loadStoredOriginDeviceAuth(bootstrap.deviceAuthScope)
+    ? await getStoredOriginAuth(bootstrap.deviceAuthScope)
     : null;
   const canConnectWithoutSharedAuth = Boolean(edgeAuthHeaders || storedOriginAuth?.token);
   const missingSharedAuth =

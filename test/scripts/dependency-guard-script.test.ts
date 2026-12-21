@@ -370,6 +370,8 @@ describe("dependency guard script", () => {
       move?: boolean;
       blob?: boolean;
       multiple?: boolean;
+      added?: boolean;
+      lockfile?: string;
     }> = [
       { name: "libdeflate reuse", target: "package.json", field: "devDependencies" },
       { name: "two-document lockfile", twoDocuments: true },
@@ -380,6 +382,21 @@ describe("dependency guard script", () => {
       { name: "same manifest section move", source: ".", field: "peerDependencies", move: true },
       { name: "large lockfile blob", blob: true },
       { name: "shared source manifest", multiple: true },
+      {
+        name: "new action manifest and npm lockfile",
+        target: ".github/actions/setup-verifier/package.json",
+        source: ".",
+        field: "dependencies",
+        added: true,
+        lockfile: ".github/actions/setup-verifier/package-lock.json",
+      },
+      {
+        name: "new workspace manifest",
+        target: "extensions/example/package.json",
+        before: "workspace:*",
+        version: "workspace:*",
+        added: true,
+      },
       ...["workspace:", "workspace:*", "workspace:^", "workspace:~", "workspace:^1.0.0"].map(
         (version) => ({
           name: `existing ${version} declaration`,
@@ -394,7 +411,10 @@ describe("dependency guard script", () => {
       const importer = test.source ?? "ui";
       const source = importer === "." ? "package.json" : `${importer}/package.json`;
       const base = { devDependencies: { libdeflate: test.before ?? "0.1.0", other: "1" } };
-      const files = [{ filename: target }, { filename: "pnpm-lock.yaml" }];
+      const files = [
+        { filename: target, status: test.added ? "added" : "modified" },
+        { filename: test.lockfile ?? "pnpm-lock.yaml", status: test.added ? "added" : "modified" },
+      ];
       let lockfile = JSON.stringify({
         importers: { [importer]: { devDependencies: { libdeflate: { specifier: "0.1.0" } } } },
       });
@@ -407,10 +427,13 @@ describe("dependency guard script", () => {
         [`GET ${pullPath}/files`]: files,
         [`GET ${contributorPermission}`]: { role_name: "maintain" },
         [`GET ${comparisonPath}`]: comparison(staleSha, mergeBaseSha),
-        [`GET ${contentsPath}/${target}?ref=${mergeBaseSha}`]: contentFile("{}"),
+        [`GET ${contentsPath}/${target}?ref=${mergeBaseSha}`]: test.added
+          ? { httpError: 404 }
+          : contentFile("{}"),
         [`GET ${contentsPath}/${source}?ref=${mergeBaseSha}`]: contentFile(JSON.stringify(base)),
         [`GET ${contentsPath}/${target}?ref=${headSha}`]: contentFile(
           JSON.stringify({
+            ...(test.added ? { name: "test-runtime", version: "1.0.0", private: true } : {}),
             [test.field ?? "devDependencies"]: {
               libdeflate: test.version ?? "0.1.0",
               ...(test.multiple ? { other: "2" } : {}),
@@ -437,6 +460,52 @@ describe("dependency guard script", () => {
     }
   });
 
+  it("keeps new manifest metadata separate from dependency and lockfile permission", () => {
+    const target = "tools/runtime/package.json";
+    for (const test of [
+      {
+        name: "initial metadata",
+        head: { name: "test-runtime", version: "1.0.0", private: true },
+        allowed: true,
+      },
+      {
+        name: "metadata with a standalone lockfile",
+        head: { name: "test-runtime", version: "1.0.0" },
+        lockfile: true,
+      },
+      { name: "empty manifest with a standalone lockfile", head: {}, lockfile: true },
+      { name: "protected settings", head: { name: "test-runtime", engines: { node: ">=22" } } },
+      { name: "invalid manifest shape", head: [] },
+      { name: "unreadable manifest", unreadable: true },
+    ]) {
+      const files = [
+        { filename: target, status: "added" },
+        { filename: "package.json", status: "modified" },
+        ...(test.lockfile
+          ? [{ filename: "tools/runtime/package-lock.json", status: "added" }]
+          : []),
+      ];
+      const result = runDependencyGuard({
+        [`GET ${pullPath}`]: { ...pullRequest, changed_files: files.length },
+        [`GET ${pullPath}/files`]: files,
+        [`GET ${contributorPermission}`]: { role_name: "maintain" },
+        [`GET ${contentsPath}/${target}?ref=${staleSha}`]: { httpError: 404 },
+        [`GET ${contentsPath}/${target}?ref=${headSha}`]: test.unreadable
+          ? { type: "file" }
+          : contentFile(JSON.stringify(test.head)),
+        [`GET ${manifestPath}?ref=${staleSha}`]: contentFile(
+          JSON.stringify({ version: "2026.11.4" }),
+        ),
+        [`GET ${manifestPath}?ref=${headSha}`]: contentFile(
+          JSON.stringify({ version: "2026.11.5" }),
+        ),
+        [`GET ${graphPath}`]: [],
+      });
+      expectGuard(result, ["pending", test.allowed ? "success" : "pending"], 0, test.name);
+      expect(result.writes).toEqual([]);
+    }
+  });
+
   it("does not treat transitive, unverified, or newly introduced dependencies as existing", () => {
     const base = { devDependencies: { libdeflate: "0.1.0" } };
     const index = {
@@ -452,6 +521,8 @@ describe("dependency guard script", () => {
       extra?: boolean;
       policy?: boolean;
       added?: boolean;
+      samePr?: boolean;
+      missingTarget?: boolean;
       raw?: string;
     }> = [
       { name: "transitive only", index: { importers: {}, packages: { "libdeflate@0.1.0": {} } } },
@@ -503,7 +574,11 @@ describe("dependency guard script", () => {
       { name: "Maintain commenter", role: "write", commenter: true },
       { name: "new dependency alongside reuse", extra: true },
       { name: "age exception alongside reuse", policy: true },
-      { name: "new manifest", added: true },
+      { name: "new manifest with a new dependency", added: true, extra: true },
+      { name: "external new manifest", added: true, role: "write" },
+      { name: "new manifest with an age exception", added: true, policy: true },
+      { name: "new manifests cannot establish trust", added: true, source: null, samePr: true },
+      { name: "unverifiable modified manifest", missingTarget: true },
       { name: "invalid lockfile", raw: "importers: [" },
       { name: "invalid document framing", raw: `---\n${JSON.stringify(index)}` },
       {
@@ -516,6 +591,7 @@ describe("dependency guard script", () => {
       const files = [
         { filename: "package.json", status: test.added ? "added" : "modified" },
         { filename: "pnpm-lock.yaml", status: "modified" },
+        ...(test.samePr ? [{ filename: "ui/package.json", status: "added" }] : []),
         ...(test.policy ? [{ filename: "pnpm-workspace.yaml", status: "modified" }] : []),
       ];
       const result = runDependencyGuard({
@@ -523,9 +599,8 @@ describe("dependency guard script", () => {
         [`GET ${pullPath}/files`]: files,
         [`GET ${contributorPermission}`]: { role_name: test.role ?? "maintain" },
         [`GET ${comparisonPath}`]: comparison(staleSha, mergeBaseSha),
-        [`GET ${manifestPath}?ref=${mergeBaseSha}`]: test.added
-          ? { httpError: 404 }
-          : contentFile("{}"),
+        [`GET ${manifestPath}?ref=${mergeBaseSha}`]:
+          test.added || test.missingTarget ? { httpError: 404 } : contentFile("{}"),
         [`GET ${manifestPath}?ref=${headSha}`]: contentFile(
           JSON.stringify({
             devDependencies: {
@@ -878,7 +953,7 @@ describe("dependency guard script", () => {
         other,
       })),
       { name: "other manifest alongside alignment", other: "packages/other/package.json" },
-      ...(["added", "removed", "copied"] as const).map((otherStatus) => ({
+      ...(["removed", "copied"] as const).map((otherStatus) => ({
         name: `${otherStatus} metadata-only manifest alongside alignment`,
         other: "extensions/metadata/package.json",
         otherStatus,

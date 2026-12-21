@@ -15,6 +15,11 @@ import {
   attachModelProviderRuntimePluginHandle,
   type ProviderRuntimePluginHandle,
 } from "../../../plugins/provider-hook-runtime.js";
+import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
+import {
+  createSqliteTranscriptTarget,
+  readTranscriptMessages,
+} from "../../../sessions/user-turn-transcript.test-support.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import {
   model as configuredModel,
@@ -46,8 +51,10 @@ describe("embedded provider image handoff", () => {
       );
       await fs.writeFile(audioPath, audio);
       let provider: ProviderContext | undefined;
+      let rawContent: unknown;
       let providerOptions: ProviderStreamOptions | undefined;
       const providerStream: StreamFn = async (_model, context, options) => {
+        rawContent = context.messages[0]?.content;
         providerOptions = options;
         provider = await resolveProviderContext(context, options);
         return createAssistantResultStream(createAssistant(model, "ok"));
@@ -116,6 +123,34 @@ describe("embedded provider image handoff", () => {
         }),
       ).rejects.toThrow(/accepts audio input/);
       expect(provider).toBeUndefined();
+      const target = createSqliteTranscriptTarget({ dir: testState.workspaceDir });
+      const media = [{ path: audioPath, contentType: "audio/wav", nativeAudio: true }] as const;
+      const recorder = createUserTurnTranscriptRecorder({
+        target,
+        message: {
+          role: "user",
+          content: "listen",
+          timestamp: 1,
+          idempotencyKey: "bound-recording:user",
+          __openclaw: { media, chatSendRuntime: { recordingRevision: "other-destination" } },
+        },
+      });
+      await recorder.persistApproved();
+      await expect(
+        prepareEmbeddedAttemptTransport({
+          ...transport,
+          attempt: {
+            ...transport.attempt,
+            media: [...media],
+            userTurnTranscriptRecorder: recorder,
+            fallbackActive: true,
+          },
+        }),
+      ).rejects.toThrow(/recording destination changed/i);
+      expect(await readTranscriptMessages(target)).toMatchObject([
+        { role: "user", excludeFromContext: true, __openclaw: { media } },
+      ]);
+      expect(provider).toBeUndefined();
       await prepareEmbeddedAttemptTransport(transport);
       const videoPath = path.join(testState.workspaceDir, "previous.mp4");
       await fs.writeFile(
@@ -151,6 +186,39 @@ describe("embedded provider image handoff", () => {
         data: image.toString("base64"),
         mimeType: "image/png",
       });
+
+      const url = "media://inbound/clip.wav";
+      const upload = {
+        url,
+        contentType: "audio/wav",
+        nativeAudio: true,
+        audioUpload: true,
+      } as const;
+      for (const current of [true, false]) {
+        const textOnly = await createFixture({ exerciseTerminalMerges: false });
+        const plainSession = textOnly.input.prepared.sessionRuntime.agentSession.activeSession;
+        bindStreamLlmRuntime(plainSession.agent.streamFn!, defaultLlmRuntime);
+        await prepareEmbeddedAttemptTransport({
+          ...transport,
+          session: plainSession,
+          attempt: {
+            ...transport.attempt,
+            config: { tools: { media: { audio: { enabled: false } } } },
+            media: current ? [upload] : undefined,
+          },
+        });
+        const user = { ...message, content: "listen", __openclaw: { media: [upload] } };
+        const messages = current
+          ? [user]
+          : [user, { role: "user" as const, content: "again", timestamp: 2 }];
+        await (await plainSession.agent.streamFn!(model, { messages }, {})).result();
+        const expected = [
+          { type: "text", text: "listen" },
+          { type: "text", text: expect.stringContaining(url) },
+        ];
+        expect(rawContent).toEqual(expected);
+        expect(provider?.messages[0]?.content).toEqual(expected);
+      }
     });
   });
 });
