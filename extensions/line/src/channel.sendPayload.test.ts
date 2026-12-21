@@ -65,15 +65,14 @@ function order(mock: { mock: { invocationCallOrder: number[] } }) {
   return expectDefined(mock.mock.invocationCallOrder[0], "delivery invocation");
 }
 
-function delivery(messageIds: readonly string[], threadId = "c1") {
+function delivery(messageIds: readonly string[], chatId = "c1") {
   return expect.objectContaining({
     channel: "line",
-    chatId: threadId,
+    chatId,
     messageId: messageIds[0],
     receipt: expect.objectContaining({
       platformMessageIds: messageIds,
       primaryPlatformMessageId: messageIds[0],
-      threadId,
       sentAt: 1_800_000_000_000,
     }),
   });
@@ -251,7 +250,6 @@ it("preserves batch receipts and bounds Flex alternative text", async () => {
         conversationId: "C123",
         meta: { messageCount: 2 },
       })),
-      threadId: "C123",
       kind: "card",
     }),
   });
@@ -275,8 +273,9 @@ it("preserves batch receipts and bounds Flex alternative text", async () => {
     "line:group:C123",
   );
   expect(mocks.createQuickReplyItems).toHaveBeenCalledWith(["Confirm"]);
-  const receipt = { platformMessageIds: providerMessageIds, threadId: "C123" };
-  expect(result).toMatchObject({ messageId: providerMessageIds[0], receipt });
+  const receipt = { platformMessageIds: providerMessageIds };
+  expect(result).toMatchObject({ messageId: providerMessageIds[0], chatId: "C123", receipt });
+  expect(result.receipt).not.toHaveProperty("threadId");
   expect(result.receipt?.parts.map((part) => part.platformMessageId)).toEqual(providerMessageIds);
   expect(onDeliveryResult).toHaveBeenCalledWith(delivery(providerMessageIds, "C123"));
 });

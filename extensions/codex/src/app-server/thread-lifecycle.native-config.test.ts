@@ -7,6 +7,7 @@ import {
 import { resetLogger, setLoggerOverride } from "openclaw/plugin-sdk/runtime-env";
 import { patchSessionEntry, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { buildCodexThreadModelReport } from "./attempt-context.js";
 import {
   ensureCodexAppServerClientRuntime,
   hasCodexAppServerLiveThread,
@@ -733,8 +734,11 @@ describe("Codex native configuration lifecycle", () => {
       const { client, request } = fixture;
       params.disableTools = false;
       params.config = undefined;
+      const onDeveloperInstructions =
+        vi.fn<NonNullable<Parameters<typeof startOrResumeThread>[0]["onDeveloperInstructions"]>>();
       const common = {
         ...lifecycleParams(client),
+        onDeveloperInstructions,
         appServer: {
           ...createAppServerOptions(),
           connectionClass: "local-loopback" as const,
@@ -744,6 +748,14 @@ describe("Codex native configuration lifecycle", () => {
       const resumed = await startOrResumeThread(common);
 
       expect(resumed.clientId).toBe(client.getInstanceId());
+      expect(
+        buildCodexThreadModelReport(resumed, onDeveloperInstructions.mock.calls.at(-1)?.[1]),
+      ).toMatchObject({
+        provider: "openai",
+        model: threadStartResult().model,
+        modelProfile: { status: "resolved" },
+      });
+      onDeveloperInstructions.mockClear();
       await expect(readCodexAppServerBinding(sessionFile)).resolves.toMatchObject({
         threadId: "thread-reused",
         clientId: client.getInstanceId(),
@@ -764,6 +776,13 @@ describe("Codex native configuration lifecycle", () => {
       const warm = await startOrResumeThread(common);
       if (changeModel) {
         expect(warm.model).toBe("changed-native-model");
+        const candidate = onDeveloperInstructions.mock.calls.at(-1)?.[1];
+        expect(candidate?.resolved.context.canonicalModelId).toBe(threadStartResult().model);
+        expect(buildCodexThreadModelReport(warm, candidate)).toEqual({
+          provider: "openai",
+          model: "changed-native-model",
+          modelProfile: { status: "native-deferred" },
+        });
         await expect(readCodexAppServerBinding(sessionFile)).resolves.toMatchObject({
           model: "changed-native-model",
         });

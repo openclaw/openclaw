@@ -51,7 +51,7 @@ import {
 } from "./queue.js";
 import { consumePendingGroupHistory, retainQueuedHistory } from "./queue/ambient-context.js";
 import { refuseCollaborativeSteering } from "./queue/lifecycle.js";
-import { isFollowupRunAborted } from "./queue/types.js";
+import { isFollowupRunAborted, type QueuedSteeringContext } from "./queue/types.js";
 import type { ReplyOperationRunState } from "./reply-operation-run-state.js";
 import { refreshReplyOperationTyping } from "./reply-run-typing.js";
 import { resolveInboundReplyToolAuthorityOverlay } from "./reply-tool-authority.js";
@@ -389,15 +389,19 @@ export async function runActiveReplySteer(
     const text = followupRun.prompt;
     const queueIdentity = resolveAcceptedSteerRunId(params);
     const steerNow = { target: injectionTarget, queueIdentity };
-    const context = followupRun.currentInboundContext;
+    const context =
+      followupRun.currentInboundContext ??
+      (followupRun.refreshQueuedMessage ? { text: "" } : undefined);
+    const steeringContext: QueuedSteeringContext | undefined =
+      context && (followupRun.refreshQueuedMessage || followupRun.pendingGroupHistory?.active)
+        ? {
+            ...context,
+            refreshQueuedMessage: followupRun.refreshQueuedMessage,
+            consumeForSubmission: () => consumePendingGroupHistory(followupRun) ?? context,
+          }
+        : context;
     const injectionAttempt = await beginReplyMessageInjectionTarget(injectionTarget, text, {
-      currentInboundContext:
-        followupRun.pendingGroupHistory?.active && context
-          ? {
-              ...context,
-              consumeForSubmission: () => consumePendingGroupHistory(followupRun) ?? context,
-            }
-          : context,
+      currentInboundContext: steeringContext,
       inboundAudio: followupRun.currentInboundAudio === true,
       assertCurrent: assertReadCurrent,
       toolAuthorityPreparation: bindPreparedToolAuthority(
@@ -413,6 +417,7 @@ export async function runActiveReplySteer(
         }),
       ),
       steeringMode: "all",
+      steeringTiming: followupRun.controllerInput?.steer?.timing,
       isInboundUserMessage,
       allowPendingUserInputAnswer: steeringAuthority.allowPendingUserInputAnswer,
       terminalReplyExpectation: followupRun.run.terminalReplyExpectation,

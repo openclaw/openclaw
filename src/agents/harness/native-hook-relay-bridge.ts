@@ -116,7 +116,7 @@ export function registerNativeHookRelayBridge(
   });
   bridge.pending = bridge.ready;
   retainNativeHookRelayOperation(bridge.relayId, bridge.ready);
-  server.listen(0, "127.0.0.1");
+  runInDetachedAsyncContext(() => server.listen(0, "127.0.0.1"));
   server.unref();
   return bridge;
 }

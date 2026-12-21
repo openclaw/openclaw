@@ -78,7 +78,11 @@ import type {
   PluginHookResolveExecEnvContext,
   PluginHookResolveExecEnvEvent,
 } from "./hook-types.js";
-import { getPluginValueInstance, runPluginCleanup } from "./plugin-instance-scope.js";
+import {
+  getPluginValueInstance,
+  pluginInstanceState,
+  runPluginCleanup,
+} from "./plugin-instance-scope.js";
 import {
   KNOWLEDGE_INDEX_REGISTRATION_ID,
   PROJECT_MEMORY_BUDGET_MS,
@@ -520,11 +524,9 @@ export function createHookRunner(
         assertActive();
         const budget = current.pluginId === "knowledge" ? policy.projectMemoryBudget : undefined;
         if (budget?.exhausted && current.registrationId !== KNOWLEDGE_INDEX_REGISTRATION_ID) {
-          handleHookError({
-            hookName,
-            pluginId: current.pluginId,
-            error: `project memory budget exhausted (${PROJECT_MEMORY_BUDGET_MS}ms); skipped`,
-          });
+          logger?.debug?.(
+            `[hooks] ${hookName} handler from ${current.pluginId} skipped: project memory budget exhausted (${PROJECT_MEMORY_BUDGET_MS}ms)`,
+          );
           assertActive();
           continue;
         }
@@ -929,22 +931,25 @@ export function createHookRunner(
           if (acc?.block === true) {
             return acc;
           }
-          const approvalAlreadyRequested = acc?.requireApproval !== undefined;
+          let requireApproval = acc?.requireApproval;
           let params = next.params ?? acc?.params;
-          if (approvalAlreadyRequested) {
+          if (requireApproval) {
             params = acc?.params;
-          } else if (next.requireApproval && params !== undefined) {
-            params = cloneHookIsolationValue("before_tool_call", params);
+          } else if (next.requireApproval) {
+            requireApproval = { ...next.requireApproval, pluginId: reg.pluginId };
+            const owner = getPluginValueInstance(reg.handler);
+            if (owner?.pluginId === reg.pluginId) {
+              pluginInstanceState.values.setHost(requireApproval, owner);
+            }
+            if (params !== undefined) {
+              params = cloneHookIsolationValue("before_tool_call", params);
+            }
           }
           return {
             params,
             block: stickyTrue(acc?.block, next.block),
             blockReason: next.blockReason ?? acc?.blockReason,
-            requireApproval:
-              acc?.requireApproval ??
-              (next.requireApproval
-                ? { ...next.requireApproval, pluginId: reg.pluginId }
-                : undefined),
+            requireApproval,
           };
         },
         shouldStop: (result) => result.block === true,
@@ -1101,6 +1106,10 @@ export function createHookRunner(
     ) => runVoidHook("after_tool_call", event, ctx, {}, event.toolName),
     runToolResultPersist,
     runBeforeMessageWrite,
+    runPublicSessionPublished: bindVoidHook("public_session_published"),
+    runPublicSessionCardMedia: bindModifyingHook("public_session_card_media", {
+      shouldStop: () => true,
+    }),
     runSessionStart: bindVoidHook("session_start"),
     runSessionEnd: (event: HookEvent<"session_end">, ctx: HookContext<"session_end">) =>
       runVoidHook("session_end", event, ctx, {}, undefined, (hook, context) =>

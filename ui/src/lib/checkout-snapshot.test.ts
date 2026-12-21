@@ -6,6 +6,7 @@ import {
   createTestGatewayClient,
   type GatewayRequestHandler,
 } from "../test-helpers/gateway-client.ts";
+import { gatewayEventFrame } from "../test-helpers/gateway-frames.test-support.ts";
 import { requestCheckoutSnapshot } from "./checkout-snapshot.ts";
 
 function createFixture(request: GatewayRequestHandler) {
@@ -58,11 +59,7 @@ it("retains a cached picker snapshot until its own invalidation, including one a
   expect(request).toHaveBeenCalledTimes(1);
   request
     .mockImplementationOnce(async () => {
-      listener({
-        type: "event",
-        event: "worktrees.branches.changed",
-        payload: { repoRoot: "/repo" },
-      });
+      listener(gatewayEventFrame("worktrees.branches.changed", { repoRoot: "/repo" }));
       return stale;
     })
     .mockResolvedValue(fresh);

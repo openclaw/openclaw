@@ -52,6 +52,12 @@ export function ActiveDictationStatus(props: {
           >
             {current === "connecting" ? (
               <DictationStartingLabel />
+            ) : props.readDictation()?.recordingAudio ? (
+              t(
+                current === "thinking"
+                  ? "chat.composer.preparingAttachments"
+                  : "chat.composer.recordingAudio",
+              )
             ) : current === "thinking" ? (
               t("chat.composer.dictationFinalizing")
             ) : (

@@ -3,7 +3,7 @@ import fs from "node:fs";
 import { createRequire, isBuiltin, SourceMap } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { build } from "tsdown";
+import type { InlineConfig } from "tsdown";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { findBundledModuleRegion } from "../../scripts/lib/bundled-module-regions.mjs";
 import {
@@ -39,6 +39,7 @@ import buildConfigs from "../../tsdown.config.ts";
 import { copyFsSafePackageFixture } from "./fs-safe-package.test-support.js";
 import { materializeNativeCompiler } from "./native-boundary-fixture.js";
 import { createScriptTestHarness } from "./test-helpers.js";
+import { withFixtureBuild } from "./tsdown-build.test-support.js";
 
 const configs = Array.isArray(buildConfigs) ? buildConfigs : [buildConfigs];
 const { createTempDir } = createScriptTestHarness();
@@ -93,23 +94,17 @@ it("keeps retirement reads outside the Doctor restoration graph", async () => {
     throw new Error("Missing private transcript worker build config");
   }
   const root = createTempDir("openclaw-retirement-read-build-");
-  const { bundles } = await build({
+  const buildOptions: InlineConfig = {
     ...selected,
-    config: false,
     entry: { "retirement-read": "src/config/sessions/session-retirement-read.worker.ts" },
     outDir: root,
     dts: false,
-    logLevel: "silent",
-  });
-  try {
+  };
+  await withFixtureBuild(buildOptions, (bundles) => {
     const chunks = bundles.flatMap((bundle) => bundle.chunks);
     expect(chunks.length).toBeLessThan(1_500);
     console.info(`Retirement read build: ${chunks.length} emitted files`);
-  } finally {
-    for (const bundle of bundles) {
-      await bundle[Symbol.asyncDispose]();
-    }
-  }
+  });
 });
 
 it("keeps database-opening workers outside update migration attribution", async () => {
@@ -129,13 +124,11 @@ it("keeps database-opening workers outside update migration attribution", async 
   }
   const root = createTempDir("openclaw-db-worker-attribution-build-");
   const modules: string[] = [];
-  const { bundles } = await build({
+  const buildOptions: InlineConfig = {
     ...selected,
-    config: false,
     entry: { [name]: source },
     outDir: root,
     dts: false,
-    logLevel: "silent",
     plugins: [
       selected.plugins,
       {
@@ -153,8 +146,8 @@ it("keeps database-opening workers outside update migration attribution", async 
         },
       },
     ],
-  });
-  try {
+  };
+  await withFixtureBuild(buildOptions, () => {
     expect(
       modules.filter((id) =>
         /^src\/infra\/update-(?:doctor-migration-attribution|candidate-state|database-generations)/u.test(
@@ -163,11 +156,7 @@ it("keeps database-opening workers outside update migration attribution", async 
       ),
     ).toEqual([]);
     expect(modules).toContain("src/infra/update-doctor-migration-context.ts");
-  } finally {
-    for (const bundle of bundles) {
-      await bundle[Symbol.asyncDispose]();
-    }
-  }
+  });
 });
 
 it("keeps the standalone launcher bootstrap within its measured profile-and-state boundary", async () => {
@@ -179,12 +168,10 @@ it("keeps the standalone launcher bootstrap within its measured profile-and-stat
   }
   const root = createTempDir("openclaw-launcher-boundary-");
   const modules: string[] = [];
-  const { bundles } = await build({
+  const buildOptions: InlineConfig = {
     ...selected,
-    config: false,
     outDir: root,
     dts: false,
-    logLevel: "silent",
     plugins: [
       selected.plugins,
       {
@@ -203,8 +190,8 @@ it("keeps the standalone launcher bootstrap within its measured profile-and-stat
         },
       },
     ],
-  });
-  try {
+  };
+  await withFixtureBuild(buildOptions, () => {
     expect(
       modules.filter(
         (id) =>
@@ -226,11 +213,7 @@ it("keeps the standalone launcher bootstrap within its measured profile-and-stat
     expect(
       fs.statSync(path.join(root, "node-host-launcher-bootstrap.js")).size,
     ).toBeLessThanOrEqual(64 * 1024);
-  } finally {
-    for (const bundle of bundles) {
-      await bundle[Symbol.asyncDispose]();
-    }
-  }
+  });
 });
 
 it("keeps catalog projections independent of discovery I/O", async () => {
@@ -238,15 +221,13 @@ it("keeps catalog projections independent of discovery I/O", async () => {
   if (!selected) {
     throw new Error("Missing unified build config");
   }
-  const { bundles } = await build({
+  const buildOptions: InlineConfig = {
     ...selected,
-    config: false,
     entry: { "catalog-projections": "src/plugins/catalog-discovery.ts" },
     outDir: createTempDir("openclaw-catalog-projections-"),
     dts: false,
-    logLevel: "silent",
-  });
-  try {
+  };
+  await withFixtureBuild(buildOptions, (bundles) => {
     const chunks = bundles.flatMap((bundle) =>
       bundle.chunks.filter((chunk) => chunk.type === "chunk"),
     );
@@ -262,11 +243,7 @@ it("keeps catalog projections independent of discovery I/O", async () => {
         ),
       ),
     ).toEqual([]);
-  } finally {
-    for (const bundle of bundles) {
-      await bundle[Symbol.asyncDispose]();
-    }
-  }
+  });
 });
 
 const workerBuildTargets = [
@@ -336,16 +313,40 @@ function findWorkerBuildConfig(target: string) {
 it("keeps independent SQLite worker owners in separate sealed chunks", async () => {
   const selected = findWorkerBuildConfig("sqlite-store");
   expect(selected).toBeDefined();
-  const { bundles } = await build({
+  const buildOptions: InlineConfig = {
     ...selected,
-    config: false,
     outDir: createTempDir("openclaw-sqlite-chunks-"),
-    logLevel: "silent",
-  });
-  try {
+  };
+  await withFixtureBuild(buildOptions, (bundles) => {
     const chunks = bundles.flatMap((bundle) =>
       bundle.chunks.filter((chunk) => chunk.type === "chunk"),
     );
+    const byName = new Map(chunks.map((chunk) => [chunk.fileName, chunk]));
+    function startupModules(entry: string) {
+      const names = new Set([entry]);
+      const modules = new Set<string>();
+      for (const name of names) {
+        const chunk = byName.get(name);
+        if (!chunk) {
+          continue;
+        }
+        for (const dependency of chunk.imports) {
+          names.add(dependency);
+        }
+        for (const id of chunk.moduleIds) {
+          modules.add(path.normalize(id));
+        }
+      }
+      return modules;
+    }
+    const worker = startupModules("worker/worker.mjs");
+    const sqlite = startupModules("worker/sqlite-store.worker.mjs");
+    const workerEntry = path.resolve("src/worker/worker-deploy-entry.ts");
+    const sqliteEntry = path.resolve("src/worker/worker-deploy-sqlite-store.ts");
+    expect(worker.has(workerEntry)).toBe(true);
+    expect(worker.has(sqliteEntry)).toBe(false);
+    expect(sqlite.has(sqliteEntry)).toBe(true);
+    expect(sqlite.has(workerEntry)).toBe(false);
     const owners = [
       "src/state/openclaw-state.worker.ts",
       "src/state/openclaw-state-db.ts",
@@ -372,14 +373,11 @@ it("keeps independent SQLite worker owners in separate sealed chunks", async () 
       expect(chunk.fileName.startsWith("worker/")).toBe(true);
       expect(
         chunk.fileName === "worker/sqlite-store.worker.mjs" ||
+          chunk.fileName === "worker/worker.mjs" ||
           WORKER_BUNDLE_CHUNK_PATH_PATTERN.test(chunk.fileName.slice(7)),
       ).toBe(true);
     }
-  } finally {
-    for (const bundle of bundles) {
-      await bundle[Symbol.asyncDispose]();
-    }
-  }
+  });
 });
 
 it("rewrites only the changed backend inside the sealed SQLite graph", async () => {
@@ -390,14 +388,12 @@ it("rewrites only the changed backend inside the sealed SQLite graph", async () 
   const outputs: Array<Map<string, string>> = [];
   for (const value of [41, 42]) {
     fs.writeFileSync(backend, `export const value = ${value};\n`);
-    const { bundles } = await build({
+    const buildOptions: InlineConfig = {
       ...findWorkerBuildConfig("sqlite-store"),
-      config: false,
       entry: { "worker/sqlite-store.worker": entry },
       outDir: path.join(root, `output-${value}`),
-      logLevel: "silent",
-    });
-    try {
+    };
+    await withFixtureBuild(buildOptions, (bundles) => {
       outputs.push(
         new Map(
           bundles.flatMap((bundle) =>
@@ -407,11 +403,7 @@ it("rewrites only the changed backend inside the sealed SQLite graph", async () 
           ),
         ),
       );
-    } finally {
-      for (const bundle of bundles) {
-        await bundle[Symbol.asyncDispose]();
-      }
-    }
+    });
   }
   const [before, after] = outputs;
   expect(after!.get("worker/sqlite-store.worker.mjs")).toBe(
@@ -449,14 +441,12 @@ async function buildRelayImports(entryName: string, fixture?: string) {
   if (!selected) {
     throw new Error("Missing standalone runtime process build config");
   }
-  const { bundles } = await build({
+  const buildOptions: InlineConfig = {
     ...selected,
-    config: false,
     ...(fixture ? { entry: { [entryName]: fixture } } : {}),
     outDir: fs.realpathSync(createTempDir("openclaw-standalone-helper-")),
-    logLevel: "silent",
-  });
-  try {
+  };
+  return withFixtureBuild(buildOptions, (bundles) => {
     const chunk = bundles
       .flatMap((bundle) => bundle.chunks)
       .find((output) => output.type === "chunk" && output.fileName === `${entryName}.js`);
@@ -464,11 +454,7 @@ async function buildRelayImports(entryName: string, fixture?: string) {
       throw new Error(`Missing standalone helper chunk: ${entryName}`);
     }
     return { bare: listBindinglessPackageImports(chunk.code), all: chunk.imports };
-  } finally {
-    for (const bundle of bundles) {
-      await bundle[Symbol.asyncDispose]();
-    }
-  }
+  });
 }
 
 const FS_SAFE_CALLER_PROBE = `
@@ -542,27 +528,21 @@ describe("tsdown config", () => {
         files: ["entry.ts"],
       }),
     );
-    const { bundles } = await build({
+    const buildOptions: InlineConfig = {
       ...selected,
-      config: false,
       cwd: root,
       entry: { entry: "entry.ts" },
       outDir: path.join(root, "dist"),
       tsconfig,
       dts: { tsconfig },
-      logLevel: "silent",
-    });
-    try {
+    };
+    await withFixtureBuild(buildOptions, async () => {
       expect(fs.readFileSync(path.join(root, "dist/entry.d.ts"), "utf8")).toMatch(
         /type Value\s*=/u,
       );
       const runtime = await import(pathToFileURL(path.join(root, "dist/entry.js")).href);
       expect(runtime.value).toEqual({ value: "ok" });
-    } finally {
-      for (const bundle of bundles) {
-        await bundle[Symbol.asyncDispose]();
-      }
-    }
+    });
   });
 
   it("preserves source positions and ignores module-like text inside strings and functions", () => {
@@ -621,18 +601,16 @@ export class PublicClass {
       'process.env.OPENCLAW_FIXTURE_LAZY_LOADED = "yes"; export const value = 42;',
     );
     const outDir = path.join(root, "dist");
-    const { bundles } = await build({
+    const buildOptions: InlineConfig = {
       ...selected,
-      config: false,
       cwd: root,
       entry: { fixture: "src/main.ts" },
       outDir,
       tsconfig: false,
       dts: false,
-      logLevel: "silent",
       sourcemap: "hidden",
-    });
-    try {
+    };
+    await withFixtureBuild(buildOptions, async (bundles) => {
       const chunks = bundles.flatMap((bundle) =>
         bundle.chunks.filter((chunk) => chunk.type === "chunk"),
       );
@@ -678,11 +656,7 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
       expect(
         chunks.reduce((total, chunk) => total + Buffer.byteLength(chunk.code), 0),
       ).toBeLessThan(400);
-    } finally {
-      for (const bundle of bundles) {
-        await bundle[Symbol.asyncDispose]();
-      }
-    }
+    });
   });
 
   it.each([
@@ -721,17 +695,15 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
           'export { value } from "setup-private-dependency";',
         ].join("\n"),
       );
-      const { bundles } = await build({
+      const buildOptions: InlineConfig = {
         ...selected,
-        config: false,
         cwd: root,
         entry: { [entryName]: entry },
         outDir: path.join(root, "dist"),
         tsconfig: false,
         dts: false,
-        logLevel: "silent",
-      });
-      try {
+      };
+      await withFixtureBuild(buildOptions, async (bundles) => {
         const chunks = bundles.flatMap((bundle) =>
           bundle.chunks.filter((chunk) => chunk.type === "chunk"),
         );
@@ -761,11 +733,7 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
           timeout: 30_000,
         });
         expect(result.error, result.stderr).toBeNull();
-      } finally {
-        for (const bundle of bundles) {
-          await bundle[Symbol.asyncDispose]();
-        }
-      }
+      });
     },
   );
 
@@ -824,15 +792,13 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
         fs.mkdirSync(path.dirname(destination), { recursive: true });
         fs.symlinkSync(fs.realpathSync(installed), destination, "dir");
       }
-      const { bundles } = await build({
+      const buildOptions: InlineConfig = {
         ...selected,
-        config: false,
         entry: { [entryName]: source!, [runtimeEntryName]: runtimeSource! },
         outDir: path.join(root, "dist"),
         dts: false,
-        logLevel: "silent",
-      });
-      try {
+      };
+      await withFixtureBuild(buildOptions, async () => {
         fs.mkdirSync(path.join(root, "dist-runtime"));
         pruneDockerPluginDist({
           repoRoot: root,
@@ -896,11 +862,7 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
         expect(result.stdout.trim()).toBe(
           "bundled memory store persists and recalls without image dependencies",
         );
-      } finally {
-        for (const bundle of bundles) {
-          await bundle[Symbol.asyncDispose]();
-        }
-      }
+      });
     },
   );
 
@@ -915,9 +877,8 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
     const root = fs.realpathSync(createTempDir("openclaw-tsdown-imap-"));
     fs.writeFileSync(path.join(root, "package.json"), '{"type":"module"}');
     fs.symlinkSync(fs.realpathSync("node_modules"), path.join(root, "node_modules"), "dir");
-    const { bundles } = await build({
+    const buildOptions: InlineConfig = {
       ...selected,
-      config: false,
       entry: {
         [entryName]: "extensions/imap/index.ts",
         "plugin-sdk/plugin-state-store-runtime": "src/plugin-sdk/plugin-state-store-runtime.ts",
@@ -925,9 +886,8 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
       },
       outDir: path.join(root, "dist"),
       dts: false,
-      logLevel: "silent",
-    });
-    try {
+    };
+    await withFixtureBuild(buildOptions, async () => {
       const result = await runNodeFixture(
         [fileURLToPath(new URL("./imap-packaged-service.test-support.mjs", import.meta.url)), root],
         {
@@ -937,11 +897,7 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
         },
       );
       expect(result.error, result.stderr || result.stdout).toBeNull();
-    } finally {
-      for (const bundle of bundles) {
-        await bundle[Symbol.asyncDispose]();
-      }
-    }
+    });
   });
 
   it.each([
@@ -969,17 +925,15 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
       throw new Error(`Missing worker build config: ${workerEntry}`);
     }
     const entries = selected.entry as Record<string, string>;
-    const { bundles } = await build({
+    const buildOptions: InlineConfig = {
       ...selected,
-      config: false,
       entry: Object.fromEntries(
         [workerEntry, ...siblingEntries].map((name) => [name, entries[name]!]),
       ),
       outDir: fs.realpathSync(createTempDir("openclaw-worker-imports-")),
       dts: false,
-      logLevel: "silent",
-    });
-    try {
+    };
+    await withFixtureBuild(buildOptions, (bundles) => {
       const chunks = new Map(
         bundles.flatMap((bundle) =>
           bundle.chunks
@@ -1028,11 +982,7 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
           expect(visited.has(chunk.fileName)).toBe(false);
         }
       }
-    } finally {
-      for (const bundle of bundles) {
-        await bundle[Symbol.asyncDispose]();
-      }
-    }
+    });
   });
 
   it("keeps the database preflight out of the retained Voice Call file check", async () => {
@@ -1044,26 +994,22 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
     if (!selected) {
       throw new Error("Missing retained Voice Call build config");
     }
-    const { bundles } = await build({
+    const buildOptions: InlineConfig = {
       ...selected,
-      config: false,
       outDir: createTempDir("openclaw-retained-voice-call-"),
-      logLevel: "silent",
-    });
-    try {
+    };
+    await withFixtureBuild(buildOptions, (bundles) => {
       const chunks = bundles.flatMap((bundle) =>
         bundle.chunks.filter((file) => file.type === "chunk"),
       );
       expect(chunks.map((chunk) => chunk.fileName)).toEqual(["voice-call.js"]);
+      const files = bundles.flatMap((bundle) => bundle.chunks.map((file) => file.fileName));
+      expect(files.filter((file) => file.includes("sqlite-schema"))).toEqual([]);
       const preflight = Object.entries(chunks[0]!.modules).find(
         ([id]) => path.normalize(id) === path.resolve("src/state/openclaw-database-preflight.ts"),
       );
       expect(preflight?.[1].renderedLength ?? 0).toBe(0);
-    } finally {
-      for (const bundle of bundles) {
-        await bundle[Symbol.asyncDispose]();
-      }
-    }
+    });
   });
 
   it("builds retained config repairs without plugin runtime or state migration closures", async () => {
@@ -1073,12 +1019,10 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
     expect(Object.keys(entries)).toContain("discord");
     const root = fs.realpathSync(createTempDir("openclaw-retained-config-doctors-"));
     fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ type: "module" }));
-    const { bundles } = await build({
+    const buildOptions: InlineConfig = {
       ...selected,
-      config: false,
       outDir: root,
       dts: false,
-      logLevel: "silent",
       plugins: [
         selected?.plugins,
         {
@@ -1096,8 +1040,8 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
           },
         },
       ],
-    });
-    try {
+    };
+    await withFixtureBuild(buildOptions, async (bundles) => {
       const chunks = new Map(
         bundles.flatMap((bundle) =>
           bundle.chunks
@@ -1108,6 +1052,7 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
       for (const chunk of chunks.values()) {
         expect(chunk.code, chunk.fileName).not.toContain("src/gateway/operator-session-run.ts");
       }
+      expect(fs.existsSync(path.join(root, "assets/sqlite-schema"))).toBe(false);
       const queue = Object.keys(entries).map((entry) => `${entry}.js`);
       const visited = new Set<string>();
       const dependencies = JSON.parse(fs.readFileSync("package.json", "utf8")).dependencies;
@@ -1248,11 +1193,7 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
       expect(result.stdout.trim()).toBe(
         "retained config APIs migrate without plugin installation or capability grants",
       );
-    } finally {
-      for (const bundle of bundles) {
-        await bundle[Symbol.asyncDispose]();
-      }
-    }
+    });
   });
 
   it.each([
@@ -1267,15 +1208,13 @@ assert.equal(process.env.OPENCLAW_FIXTURE_LAZY_LOADED, "yes");
       : configs.find((config) => config.name === TSDOWN_UNIFIED_CONFIG_GROUP);
     expect(selected).toBeDefined();
     const outDir = path.join(root, "build");
-    const { bundles } = await build({
+    const buildOptions: InlineConfig = {
       ...selected,
-      config: false,
       entry: { [entry]: path.resolve("src/infra/command-explainer/tree-sitter-runtime.ts") },
       outDir,
       dts: false,
-      logLevel: "silent",
-    });
-    try {
+    };
+    await withFixtureBuild(buildOptions, async (bundles) => {
       const installed = path.join(root, "installed package");
       fs.mkdirSync(installed);
       fs.writeFileSync(path.join(installed, "package.json"), JSON.stringify({ type: "module" }));
@@ -1352,11 +1291,7 @@ console.log("relocated Bash parser works without native grammar package");
       expect(result.stdout.trim()).toBe(
         "relocated Bash parser works without native grammar package",
       );
-    } finally {
-      for (const bundle of bundles) {
-        await bundle[Symbol.asyncDispose]();
-      }
-    }
+    });
   });
 
   it("highlights from one bundled chunk in a relocated package", async () => {
@@ -1365,15 +1300,13 @@ console.log("relocated Bash parser works without native grammar package");
     expect(selected).toBeDefined();
     const outDir = path.join(root, "build");
     const entry = "extensions/fixture/highlighter";
-    const { bundles } = await build({
+    const buildOptions: InlineConfig = {
       ...selected,
-      config: false,
       entry: { [entry]: path.resolve("src/agents/utils/syntax-highlight.ts") },
       outDir,
       dts: false,
-      logLevel: "silent",
-    });
-    try {
+    };
+    await withFixtureBuild(buildOptions, async () => {
       const installed = path.join(root, "installed package");
       fs.mkdirSync(installed);
       fs.writeFileSync(path.join(installed, "package.json"), JSON.stringify({ type: "module" }));
@@ -1434,11 +1367,7 @@ console.log(JSON.stringify(JSON.parse(samplesJson).map(([language, code]) => [su
           highlight(code, language, theme),
         ]),
       );
-    } finally {
-      for (const bundle of bundles) {
-        await bundle[Symbol.asyncDispose]();
-      }
-    }
+    });
   });
 
   it("renders session cards with fonts from a relocated package", async () => {
@@ -1447,15 +1376,13 @@ console.log(JSON.stringify(JSON.parse(samplesJson).map(([language, code]) => [su
     expect(selected).toBeDefined();
     const outDir = path.join(root, "build");
     const entry = "gateway/session-card";
-    const { bundles } = await build({
+    const buildOptions: InlineConfig = {
       ...selected,
-      config: false,
       entry: { [entry]: path.resolve("src/gateway/control-ui-public-session-card-render.ts") },
       outDir,
       dts: false,
-      logLevel: "silent",
-    });
-    try {
+    };
+    await withFixtureBuild(buildOptions, async () => {
       const installed = path.join(root, "installed package");
       fs.mkdirSync(installed);
       fs.writeFileSync(path.join(installed, "package.json"), JSON.stringify({ type: "module" }));
@@ -1493,11 +1420,7 @@ console.log("relocated session card renders with bundled fonts");
       );
       expect(result.error, result.stderr).toBeNull();
       expect(result.stdout.trim()).toBe("relocated session card renders with bundled fonts");
-    } finally {
-      for (const bundle of bundles) {
-        await bundle[Symbol.asyncDispose]();
-      }
-    }
+    });
   });
 
   it("loads source workers through the relocated runtime loader artifact", async () => {
@@ -1509,18 +1432,16 @@ console.log("relocated session card renders with bundled fonts");
     if (!selected) {
       throw new Error("Missing runtime worker loader build entry");
     }
-    const { bundles } = await build({
+    const buildOptions: InlineConfig = {
       ...selected,
-      config: false,
       entry: {
         [loader]: path.resolve(`src/${loader}.mjs`),
         "worker-argv": path.resolve("src/infra/runtime-worker-url.ts"),
       },
       outDir: path.join(root, "dist"),
       dts: false,
-      logLevel: "silent",
-    });
-    try {
+    };
+    await withFixtureBuild(buildOptions, async () => {
       fs.writeFileSync(path.join(root, "package.json"), '{"type":"module"}\n');
       fs.symlinkSync(path.resolve("node_modules"), path.join(root, "node_modules"), "junction");
       const cwd = path.join(root, "foreign-cwd");
@@ -1553,11 +1474,7 @@ worker.once("message", value => { assert.equal(value, 42); console.log("relocate
       );
       expect(result.error, result.stderr).toBeNull();
       expect(result.stdout.trim()).toBe("relocated loader ran source worker");
-    } finally {
-      for (const bundle of bundles) {
-        await bundle[Symbol.asyncDispose]();
-      }
-    }
+    });
   });
 
   it.each(["runtime", "worker"])(
@@ -1581,9 +1498,8 @@ worker.once("message", value => { assert.equal(value, 42); console.log("relocate
         if (!selected) {
           throw new Error(`Missing ${target} service relay build config`);
         }
-        const { bundles } = await build({
+        const buildOptions: InlineConfig = {
           ...selected,
-          config: false,
           entry: Object.fromEntries(
             Object.entries(selected.entry ?? {}).filter(
               ([name]) => name === relay || name === anchor,
@@ -1592,9 +1508,8 @@ worker.once("message", value => { assert.equal(value, 42); console.log("relocate
           outDir: path.join(root, "dist"),
           clean: false,
           dts: false,
-          logLevel: "silent",
-        });
-        try {
+        };
+        await withFixtureBuild(buildOptions, (bundles) => {
           files.push(
             ...bundles.flatMap((bundle) =>
               bundle.chunks
@@ -1602,11 +1517,7 @@ worker.once("message", value => { assert.equal(value, 42); console.log("relocate
                 .map((chunk) => `dist/${chunk.fileName}`),
             ),
           );
-        } finally {
-          for (const bundle of bundles) {
-            await bundle[Symbol.asyncDispose]();
-          }
-        }
+        });
       }
       expect(files).toEqual(
         expect.arrayContaining([`dist/${relay}.${extension}`, `dist/${anchor}.${extension}`]),
@@ -1683,17 +1594,15 @@ worker.once("message", value => { assert.equal(value, 42); console.log("relocate
         ? findWorkerBuildConfig("worker")
         : configs.find((config) => config.name === TSDOWN_UNIFIED_CONFIG_GROUP);
       expect(selected).toBeDefined();
-      const { bundles } = await build({
+      const buildOptions: InlineConfig = {
         ...selected,
-        config: false,
         entry: worker
           ? { "worker/worker": observerSource }
           : { "plugin-sdk/memory-core-host-engine-fs": sdkSource, observer: observerSource },
         outDir: path.join(sourceRoot, "output"),
         dts: false,
-        logLevel: "silent",
-      });
-      try {
+      };
+      await withFixtureBuild(buildOptions, async (bundles) => {
         const chunks = bundles.flatMap((bundle) =>
           bundle.chunks.filter((chunk) => chunk.type === "chunk"),
         );
@@ -1828,11 +1737,7 @@ worker.once("message", value => { assert.equal(value, 42); console.log("relocate
             ),
           ]);
         }
-      } finally {
-        for (const bundle of bundles) {
-          await bundle[Symbol.asyncDispose]();
-        }
-      }
+      });
     },
   );
 
@@ -1943,28 +1848,22 @@ worker.once("message", value => { assert.equal(value, 42); console.log("relocate
           }),
         );
       }
-      const { bundles } = await build({
+      const buildOptions: InlineConfig = {
         ...selected,
-        config: false,
         cwd: root,
         entry: bundleAll ? { "worker/entry": entry } : [entry],
         outDir: path.join(root, "dist"),
         tsconfig: declarations ? path.join(root, "tsconfig.json") : false,
         dts: declarations ? { emitDtsOnly: true } : false,
-        logLevel: "silent",
-      });
-      try {
+      };
+      await withFixtureBuild(buildOptions, (bundles) => {
         const imports = bundles.flatMap((bundle) =>
           bundle.chunks.flatMap((chunk) => (chunk.type === "chunk" ? chunk.imports : [])),
         );
         expect(imports.filter((specifier) => !isBuiltin(specifier)).toSorted()).toEqual(
           expectedImports.toSorted(),
         );
-      } finally {
-        for (const bundle of bundles) {
-          await bundle[Symbol.asyncDispose]();
-        }
-      }
+      });
     },
   );
 
@@ -2096,13 +1995,27 @@ worker.once("message", value => { assert.equal(value, 42); console.log("relocate
   });
 
   it("builds self-contained worker deploy executables with every dependency bundled", () => {
+    // These build together so the worker archive carries their common code once.
+    const sharedWorkers: Record<string, string> = {
+      "worker/client-credential.worker": "src/worker/worker-deploy-client-credentials.ts",
+      "worker/code-mode-node.worker": "src/agents/code-mode-node.worker.ts",
+      "worker/code-mode-quickjs.worker": "extensions/code-mode-quickjs/src/code-mode.worker.ts",
+      "worker/file-log.worker": "src/worker/worker-deploy-file-log.ts",
+      "worker/file-tool-planning.worker": "src/worker/worker-deploy-file-tool-planning.ts",
+      "worker/file-tool-read.worker": "src/worker/worker-deploy-file-tool-read.ts",
+      "worker/image-processor.worker": "src/worker/worker-deploy-image-processor.ts",
+      "worker/worker-native-lifecycle.worker": "src/infra/worker-native-lifecycle.worker.ts",
+    };
     const workerConfigs = Object.fromEntries(
       workerBuildTargets.map(([target, entry, source]) => {
         const config = findWorkerBuildConfig(target);
         expect(config?.entry).toEqual({
           [entry]: source,
-          ...(target === "worker"
+          ...(Object.hasOwn(sharedWorkers, entry) ? sharedWorkers : {}),
+          ...(target === "worker" || target === "sqlite-store"
             ? {
+                "worker/worker": "src/worker/worker-deploy-entry.ts",
+                "worker/sqlite-store.worker": "src/worker/worker-deploy-sqlite-store.ts",
                 "worker/worker-chunk-highlight": path.resolve(
                   "node_modules/highlight.js/lib/index.js",
                 ),
@@ -2148,7 +2061,7 @@ worker.once("message", value => { assert.equal(value, 42); console.log("relocate
     expect(workerConfig?.outputOptions).toMatchObject({
       codeSplitting: expect.any(Object),
       strictExecutionOrder: true,
-      chunkFileNames: "worker/worker-chunk-[hash].mjs",
+      chunkFileNames: expect.any(Function),
       assetFileNames: "worker/[name][extname]",
     });
     expect(receiverConfig?.define).toBeUndefined();

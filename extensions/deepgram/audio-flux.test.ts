@@ -131,6 +131,8 @@ it("does not route ordinary model names through Flux", () => {
 it.each([
   ["flux-general-multi", undefined, "en"],
   ["flux-general-multi", "fr", "fr"],
+  ["flux-general-multi-v1.5", undefined, "en"],
+  ["flux-general-multi-v1.0", "fr", "fr"],
   [" Flux-General-En ", "fr", null],
 ] as const)("sends %s protocol (hint=%s)", async (model, hint, expected) => {
   const pcm = Buffer.alloc(6000, 1);

@@ -85,6 +85,7 @@ async function controls(overrides: Partial<Props>) {
   return {
     container,
     update,
+    selectedSession,
     onModelSelect,
     onThinkingSelect,
     onFastModeSelect,
@@ -371,6 +372,12 @@ it.each(["idle", "loading"] as const)(
     expect(picker.getAttribute("aria-hidden")).toBe("true");
     view.update({ modelCatalogState: pending, sessionRowCurrent: false });
     expect(picker.getAttribute("aria-hidden")).toBe("true");
+    const levels = ["low", "high", "ultra"].map((id) => ({ id, label: id }));
+    const ultra = { ...view.selectedSession, thinkingLevel: "ultra", thinkingLevels: levels };
+    view.update({ sessionRowCurrent: true, selectedSession: ultra, thinkingSession: ultra });
+    expect(picker.getAttribute("aria-hidden")).toBe("false");
+    expect(view.effort.textContent).toContain("Ultra");
+    expect(view.effort.getAttribute("aria-disabled")).toBe("true");
   },
 );
 

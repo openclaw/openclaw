@@ -51,6 +51,7 @@ import { prepareCliRunTerminalReply } from "../cli-runner/terminal-reply.js";
 import type { RunCliAgentParams } from "../cli-runner/types.js";
 import { createCronCreatorAuthorityCapability } from "../cron-creator-authority-context.js";
 import { classifyEmbeddedAgentRunResultForModelFallback } from "../embedded-agent-runner/result-fallback-classifier.js";
+import { runEmbeddedAgentEntry } from "../embedded-agent-runner/run-entry.js";
 import type { RunEmbeddedAgentInternalParams } from "../embedded-agent-runner/run/internal-params.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent.js";
 import { FailoverError } from "../failover-error.js";
@@ -100,6 +101,12 @@ const runAgentAttempt = (params: RunAgentAttemptOverrides) => {
   setRuntimeConfigSnapshot(prepared.cfg);
   return runAgentAttemptImpl(prepared);
 };
+
+// Observe the command-to-entry visibility handoff without replacing fallback execution.
+vi.mock("../embedded-agent-runner/run-entry.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../embedded-agent-runner/run-entry.js")>();
+  return { ...actual, runEmbeddedAgentEntry: vi.fn(actual.runEmbeddedAgentEntry) };
+});
 
 const runCliAgentMock = vi.hoisted(() => vi.fn());
 const runEmbeddedAgentMock = vi.hoisted(() => vi.fn());
@@ -295,6 +302,7 @@ describe("CLI attempt execution", () => {
     tmpDir = await fixtureRoot.make();
     runCliAgentMock.mockReset();
     runEmbeddedAgentMock.mockReset();
+    vi.mocked(runEmbeddedAgentEntry).mockClear();
     executePreparedCliRunMock.mockReset();
     resetGeneratedMediaTaskActivityForTests();
     hasClaudeSessionMock.mockReset();
@@ -554,6 +562,7 @@ describe("CLI attempt execution", () => {
     sessionEntry: SessionEntry;
     sessionStore: Record<string, SessionEntry>;
     runId: string;
+    privateCompletion?: true;
     configuredSelection?: {
       cfg: OpenClawConfig;
       opts: RunAgentAttemptParams["opts"];
@@ -574,12 +583,13 @@ describe("CLI attempt execution", () => {
         defaults: { model: { primary: "claude-cli/sonnet", fallbacks: ["claude-cli/opus"] } },
       },
     };
-    const opts =
-      params.configuredSelection?.opts ??
-      ({
+    const opts: RunAgentAttemptParams["opts"] = {
+      ...(params.configuredSelection?.opts ?? {
         message: "outer fallback",
         modelFallbacksOverride: ["claude-cli/opus"],
-      } satisfies RunAgentAttemptParams["opts"]);
+      }),
+      ...(params.privateCompletion === true ? { privateCompletion: true as const } : {}),
+    };
     const lifecycleGeneration = getAgentEventLifecycleGeneration();
     const manifestMetadataSnapshot = params.configuredSelection?.metadataSnapshot;
     const modelManifestContext = { manifestPlugins: manifestMetadataSnapshot ?? [] };
@@ -1021,6 +1031,25 @@ describe("CLI attempt execution", () => {
       uninstallReplacement?.();
       uninstallOriginal();
     }
+  });
+
+  it("forwards private completion from command options to the embedded entry", async () => {
+    const { sessionKey, sessionEntry, sessionStore } = await createCliSession(
+      "agent:main:private-completion-forward",
+    );
+    runCliAgentMock.mockResolvedValueOnce(makeCliResult("private completion finished"));
+
+    await runOuterCliFallback({
+      sessionKey,
+      sessionEntry,
+      sessionStore,
+      runId: "private-completion-forward",
+      privateCompletion: true,
+    });
+
+    expect(vi.mocked(runEmbeddedAgentEntry)).toHaveBeenCalledWith(
+      expect.objectContaining({ privateCompletion: true }),
+    );
   });
 
   function makeClaudeCliSessionEntry(
@@ -1704,9 +1733,10 @@ describe("CLI attempt execution", () => {
     const sessionKey = "agent:main:direct:acp-media-only";
     const sessionEntry = makeSessionEntry("session-acp-media-only");
     const sessionStore = await seedSessionStore(sessionKey, sessionEntry);
+    const body = "[media attached: media://inbound/image-1]";
 
     await persistAcpTurnTranscript({
-      body: "[media attached: media://inbound/image-1]",
+      body,
       terminalOutcome: { reason: "completed", status: "ok" },
       transcriptBody: "",
       userInput: {
@@ -1723,6 +1753,7 @@ describe("CLI attempt execution", () => {
         role: "user",
         content: "",
         __openclaw: {
+          modelPromptProjection: { version: 1, text: body },
           media: [
             expect.objectContaining({
               path: "/media/inbound/image-1.png",

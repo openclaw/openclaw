@@ -8,11 +8,8 @@ import {
   visibleSessionMatches,
 } from "./navigation.ts";
 
-function navigate(
-  rows: GatewaySessionRow[],
-  options: Omit<Parameters<typeof resolveSessionNavigation>[0], "result" | "resultAgentId">,
-) {
-  return resolveSessionNavigation({
+function navigationInput(rows: GatewaySessionRow[]) {
+  return {
     result: {
       ts: 1,
       path: "(multiple)",
@@ -21,6 +18,15 @@ function navigate(
       sessions: rows,
     },
     resultAgentId: "main",
+  };
+}
+
+function navigate(
+  rows: GatewaySessionRow[],
+  options: Omit<Parameters<typeof resolveSessionNavigation>[0], "result" | "resultAgentId">,
+) {
+  return resolveSessionNavigation({
+    ...navigationInput(rows),
     ...options,
   });
 }
@@ -48,6 +54,30 @@ function roster(
 }
 
 describe("resolveSessionNavigation", () => {
+  it("reads the agent once for defaults and once for both global row searches", () => {
+    const rows: GatewaySessionRow[] = [
+      session("recent"),
+      { key: "global", kind: "global", label: "Main" },
+      { key: "global", kind: "global", label: "Work", agentId: "work" },
+    ];
+    let agent = "work";
+    let reads = 0;
+    const input = {
+      ...navigationInput(rows),
+      sessionKey: "global",
+      get assistantAgentId() {
+        reads++;
+        return agent;
+      },
+    };
+
+    expect(resolveSessionNavigation(input).selectedSession?.label).toBe("Work");
+    expect(reads).toBe(2);
+    agent = "main";
+    expect(resolveSessionNavigation(input).selectedSession?.label).toBe("Main");
+    expect(reads).toBe(4);
+  });
+
   it("keeps persistent spawned conversations discoverable without selecting or loading their parent", () => {
     const parentKey = "agent:main:discord:channel:parent";
     const office = session("dashboard:office-ha", {

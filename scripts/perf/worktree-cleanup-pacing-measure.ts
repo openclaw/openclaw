@@ -323,7 +323,7 @@ for (let index = worktrees; index < registryWorktrees; index++) {
       reason: "synthetic nested repository",
       elapsedMs: 0,
       now: Date.now(),
-      previousAttempts: 0,
+      previousRetry: record.gcRetry,
       observed: record,
       assertCurrent() {},
     });

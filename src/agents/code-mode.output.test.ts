@@ -11,6 +11,7 @@ import {
   createHeadlessCodeModeHarness,
   expectCodeModeSharedBudget,
   expectOriginalCodeModeMarker,
+  jsonTool,
   mcpTool,
   pluginTool,
   pluginToolWithExecute,
@@ -29,7 +30,7 @@ import {
 import { clearToolSearchCatalog } from "./tool-search.js";
 import { jsonResult, textResult, type AnyAgentTool } from "./tools/common.js";
 
-async function runOutput(mode: string, code: string, targets: AnyAgentTool[] = []) {
+async function runOutput(mode: string, code: string, targets: AnyAgentTool[]) {
   if (mode === "headless") {
     return runCodeModeScriptHeadless({ ctx: createHeadlessCodeModeHarness(targets), code });
   }
@@ -135,6 +136,38 @@ describe("Code Mode output provenance", () => {
       expect(result.toolCallCount).toBe(1);
     },
   );
+
+  it("warns only when the model receives no visible tool result", async () => {
+    const receipt = { saved: true };
+    const save = jsonTool("save_row", receipt);
+    const blank = pluginToolWithExecute("blank", "Save", async () => textResult("  ", receipt));
+    const h = createCatalogCodeModeHarness([save, blank]);
+    const warning = "Check for effects before retrying";
+    for (const suffix of ["", 'text("");', 'text("  "); json("");', 'return "";']) {
+      const response = await h.execute(`await save_row({}); ${suffix}`);
+      expect(resultText(response)).toContain(warning);
+      expect(resultDetails(response)).toMatchObject({
+        status: "completed",
+        warnings: [expect.stringContaining(warning)],
+      });
+      if (suffix === 'text("");') {
+        expect(resultDetails(response).output).toEqual([{ type: "text", text: "" }]);
+      }
+    }
+    expect(save.execute).toHaveBeenCalledTimes(4);
+    const projected = await h.execute(`return await blank({});`);
+    expect(blank.execute).toHaveBeenCalledOnce();
+    expect(resultText(projected)).toContain(warning);
+    expect(resultDetails(projected)).toMatchObject({ status: "completed", value: receipt });
+    expect(resultText(await h.execute(`return null;`))).toBe("(no output)");
+    expect(resultText(await h.execute(`json(await save_row({}));`))).toBe('{"saved":true}');
+    const first = await h.run(`json(await save_row({})); await yield_control();`);
+    expect(first).toMatchObject({ status: "waiting", output: [{ type: "json", value: receipt }] });
+    const done = await h.resume(first);
+    expect(done.status).toBe("completed");
+    expect(done.warnings).toBeUndefined();
+    clearToolSearchCatalog(h.ctx);
+  });
 
   it("renders a returned tool value as that tool's own model text", async () => {
     const details = { path: "a.txt", diff: "+x", patch: "--- a.txt\n+++ a.txt\n+x" };

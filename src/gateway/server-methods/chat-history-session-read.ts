@@ -1,6 +1,7 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { captureSessionActorTranscriptRead } from "../../config/sessions/session-actor-transcript-read.js";
 import { omitPendingSessionFailure } from "../../config/sessions/session-entry-view.js";
 import type {
   ChatHistoryPage,
@@ -286,6 +287,18 @@ export async function prepareChatHistorySessionRead({
     if (!requestedSessionId) {
       return true;
     }
+    const memory = captureSessionActorTranscriptRead(
+      {
+        agentId: sessionAgentId,
+        sessionId: requestedSessionId,
+        sessionKey: canonicalKey,
+        storePath,
+      },
+      signal,
+    );
+    if (memory) {
+      return !memory.missing && memory.target.sessionKey === canonicalKey;
+    }
     const transcript = await readSessionHistoryPageInWorker(
       {
         kind: "transcript-binding",
@@ -430,7 +443,8 @@ export async function prepareChatHistorySessionRead({
         sharing: NonNullable<ReturnType<typeof readCurrentSharing>>;
         publish: () => void;
       }) {
-        for (let attempt = 0; attempt < 2; attempt += 1) {
+        // Repeat every transcript and authority check after rollover. A second retry requires a pending write.
+        for (let attempt = 0; attempt < 3; attempt += 1) {
           let facts: SessionFactsRead<PreparedSessionSourceFacts> | undefined;
           try {
             facts = await prepareSessionMutationFacts({
@@ -438,6 +452,9 @@ export async function prepareChatHistorySessionRead({
               sessionKey: canonicalKey,
               agentId: sessionAgentId,
               allowMissing: true,
+              // As at selection, writer admission and initialization do not grant access.
+              // Keep identity, membership and sharing changes as publication barriers.
+              sessionAccessOnly: true,
             });
             if (!(await publication.verify())) {
               unavailable("retained chat history changed while reading");
@@ -492,10 +509,14 @@ export async function prepareChatHistorySessionRead({
             }
             return;
           } catch (error) {
-            if (!(error instanceof SessionMutationFactsUnavailableError) || attempt === 1) {
+            if (!(error instanceof SessionMutationFactsUnavailableError) || attempt === 2) {
               throw error;
             }
-            await facts?.prepareRead();
+            const pending = facts?.prepareRead();
+            if (attempt === 1 && !pending) {
+              throw error;
+            }
+            await pending;
           } finally {
             facts?.release();
           }

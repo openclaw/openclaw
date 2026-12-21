@@ -475,6 +475,10 @@
           "replyTo": {
             "type": "string"
           },
+          "run": {
+            "description": "Text send to another existing conversation only: also start its session with this text; the answer posts there. Needs sessions_send.",
+            "type": "boolean"
+          },
           "silent": {
             "type": "boolean"
           },

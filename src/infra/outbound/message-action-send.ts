@@ -449,15 +449,25 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
           accountId,
           target: to,
           currentSessionKey: input.sourceReplySessionKey,
+          ...(input.checkSessionRoute ? { requireExactSession: true } : {}),
           resolvedTarget,
           replyToId: readToolStringParam(params, "replyTo"),
           threadId: resolvedThreadId,
           assertDirectAdapterHandoff: input.assertDirectAdapterHandoff,
         })
       : null;
+  await input.checkSessionRoute?.(outboundRoute, accountId ?? undefined);
   if (outboundRoute) {
     params["__sessionKey"] = outboundRoute.sessionKey;
   }
+  const sessionRoute = outboundRoute
+    ? {
+        sessionKey: outboundRoute.sessionKey,
+        ...(outboundRoute.threadId !== undefined
+          ? { threadId: String(outboundRoute.threadId) }
+          : {}),
+      }
+    : undefined;
   if (agentId) {
     params["__agentId"] = agentId;
   }
@@ -605,6 +615,7 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
           accountId: accountId ?? undefined,
           handledBy: "plugin",
           payload,
+          ...(sessionRoute ? { sessionRoute } : {}),
           dryRun,
         }),
       });
@@ -682,6 +693,7 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
     ...(send.deliveredPayloads?.length ? { deliveredPayloads: send.deliveredPayloads } : {}),
     toolResult: send.toolResult,
     sendResult: send.sendResult,
+    ...(sessionRoute ? { sessionRoute } : {}),
     dryRun,
   };
   const delivery = projectPluginMessageDeliveryFact(send.payload);

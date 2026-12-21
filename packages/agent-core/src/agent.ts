@@ -185,9 +185,12 @@ export class Agent {
     this.prepareNextTurnWithContext = options.prepareNextTurnWithContext;
     this.steeringQueue = new PendingMessageQueue(options.steeringMode ?? "one-at-a-time");
     this.followUpQueue = new PendingMessageQueue(options.followUpMode ?? "one-at-a-time");
-    this.steeringQueue.subscribe(() => {
-      if (this.steeringQueue.hasPending((message) => !isOpenClawSystemUpdateMessage(message))) {
-        this.toolInterruptions.interrupt();
+    this.steeringQueue.subscribe((message, timing) => {
+      if (
+        !isOpenClawSystemUpdateMessage(message) &&
+        this.steeringQueue.hasPending((pending) => pending === message)
+      ) {
+        this.toolInterruptions.interrupt(timing);
       }
     });
     this.sessionId = options.sessionId;
@@ -228,8 +231,8 @@ export class Agent {
     this.admitSteeringMessage(message)();
   }
 
-  admitSteeringMessage(message: AgentMessage): () => void {
-    return this.steeringQueue.admit(message);
+  admitSteeringMessage(message: AgentMessage, timing?: "after-tool"): () => void {
+    return this.steeringQueue.admit(message, timing);
   }
 
   cancelSteeringMessage(predicate: (message: AgentMessage) => boolean): AgentMessage | undefined {

@@ -28,7 +28,7 @@ const { pairing, tokens } = mocks;
 
 function nodeRemovalOptions(
   method: string,
-  deviceId = "device-1",
+  deviceId: string,
   client: Parameters<typeof createOptions>[2] = createDeviceClient(
     ["operator.admin"],
     "admin-device",

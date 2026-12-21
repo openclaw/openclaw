@@ -29,6 +29,7 @@ type InProcessGatewayDispatchOptions = {
   methodRegistry?: GatewayMethodRegistry;
   onAccepted?: (payload: unknown) => void;
   onExecution?: (execution: Promise<void>) => void;
+  onHandlerStart?: () => void;
   onSignalAbort?: () => Promise<void> | void;
   requestIdPrefix?: string;
   prepareDispatchCurrent?: () => Promise<void>;
@@ -220,6 +221,7 @@ export async function dispatchGatewayRequestInProcessRaw(
               },
               context: options.context,
               methodRegistry: options.methodRegistry,
+              onHandlerStart: options.onHandlerStart,
               prepareDispatchCurrent: options.prepareDispatchCurrent,
               sessionMutationCommitGuard: options.sessionMutationCommitGuard,
               expectedSessionMutationTarget: options.expectedSessionMutationTarget,

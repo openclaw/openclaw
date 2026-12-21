@@ -150,7 +150,10 @@ function resolveUninstallDirectoryRemoval(params: {
   }
 
   if (params.extensionsDir && isUninstallPathInsideOrEqual(params.extensionsDir, configuredPath)) {
-    return { target: configuredPath };
+    const isExtensionsRoot =
+      resolveComparableUninstallPath(params.extensionsDir) ===
+      resolveComparableUninstallPath(configuredPath);
+    return { target: isExtensionsRoot ? defaultPath : configuredPath };
   }
 
   const recordedManagedPath = resolveRecordedManagedInstallPath({

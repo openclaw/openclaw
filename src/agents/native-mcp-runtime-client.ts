@@ -62,6 +62,7 @@ export function createNativeMcpClientBridge(params: {
       options: RequestOptions & { signal: AbortSignal },
       holdForHumanInput: () => () => void,
     ) => Promise<T>,
+    method?: "tools/list",
   ) => Promise<T>;
 }) {
   const { client } = params;
@@ -218,6 +219,7 @@ export function createNativeMcpClientBridge(params: {
     const run = async <T>(
       options: NativeMcpRequestOptions,
       request: (options: RequestOptions & { signal: AbortSignal }) => Promise<T>,
+      method?: "tools/list",
     ): Promise<T> => {
       const signal = AbortSignal.any([view.signal, options.signal]);
       const assertCurrent = () => {
@@ -281,6 +283,7 @@ export function createNativeMcpClientBridge(params: {
               }
             }
           },
+          method,
         );
         assertCurrent();
         return result;
@@ -347,7 +350,11 @@ export function createNativeMcpClientBridge(params: {
       getProtocolEra: () => client.getProtocolEra(),
       getProtocolVersion: () => client.getNegotiatedProtocolVersion(),
       listTools: (input, options) =>
-        run(options, (request) => client.request({ method: "tools/list", params: input }, request)),
+        run(
+          options,
+          (request) => client.request({ method: "tools/list", params: input }, request),
+          "tools/list",
+        ),
       listResources: (input, options) =>
         run(options, (request) =>
           client.request({ method: "resources/list", params: input }, request),

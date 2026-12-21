@@ -13,7 +13,7 @@ import {
   enqueueSwarmRun,
   observeSwarmSchedulerWork,
 } from "../../agents/subagents/swarm/swarm-scheduler.lifecycle.test-support.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../../config/config.js";
+import { clearRuntimeConfigSnapshot } from "../../config/config.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/io.runtime.js";
 import { loadExactSessionEntryReadOnly } from "../../config/sessions/session-accessor.js";
 import { LegacyContextEngine } from "../../context-engine/legacy.js";
@@ -73,7 +73,6 @@ export function useChatAbortRegistryFixture() {
     setTestEnvValue("OPENCLAW_STATE_DIR", stateDir);
     setTestEnvValue("OPENCLAW_CONFIG_PATH", path.join(stateDir, "openclaw.json"));
     await writeFile(path.join(stateDir, "openclaw.json"), JSON.stringify(config));
-    clearConfigCache();
     clearRuntimeConfigSnapshot();
     await captureRuntimeConfigAsyncReader()();
     releaseProfileCatalog = (await prepareUserProfileCatalog()).release;
@@ -95,7 +94,6 @@ export function useChatAbortRegistryFixture() {
         releaseProfileCatalog?.();
         releaseProfileCatalog = undefined;
         await cleanupSessionStateForTest({ stateDir: stateDir || undefined });
-        clearConfigCache();
         clearRuntimeConfigSnapshot();
         if (stateDir) {
           await rm(stateDir, { recursive: true, force: true }).catch(recordFailure);

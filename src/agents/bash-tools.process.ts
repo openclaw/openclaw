@@ -1,13 +1,22 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Static } from "typebox";
-import { attachInternalToolResultAcknowledgement } from "../../packages/agent-core/src/internal-hooks.js";
+import {
+  acknowledgeInternalToolResult,
+  attachInternalToolResultAcknowledgement,
+} from "../../packages/agent-core/src/internal-hooks.js";
 import { getAgentToolExecutionContext } from "../../packages/agent-core/src/tool-execution-context.js";
 import { ToolInterruptedByUser } from "../../packages/agent-core/src/tool-interruption.js";
 import { createAbortError as createNamedAbortError } from "../infra/abort-signal.js";
 import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
 import { getDiagnosticSessionState } from "../logging/diagnostic-session-state.js";
 import type { ManagedRunStdin } from "../process/supervisor/types.js";
-import { cancelBackgroundExecSession, isConfirmedRequestedStop } from "./bash-process-control.js";
+import type { SessionControllerWatchdogAttempt } from "../sessions/session-controller.watchdog.types.js";
+import { createDeferredCore } from "../shared/deferred.js";
+import {
+  cancelBackgroundExecSession,
+  isConfirmedRequestedStop,
+  isExecExitWakeQueueFull,
+} from "./bash-process-control.js";
 import { missingProcessMessage } from "./bash-process-id.js";
 import {
   acknowledgeNotifyOnExitFrom,
@@ -17,13 +26,17 @@ import {
   getFinishedSession,
   getSession,
   listFinishedSessions,
+  listRunJobs,
+  releaseRunJob,
   listRunningSessions,
   prepareSessionPoll,
+  waitForExecSession,
   waitForSessionPoll,
 } from "./bash-process-registry.js";
 import { createProcessToolScope } from "./bash-process-scope.js";
 import { describeProcessTool } from "./bash-tools.descriptions.js";
 import {
+  EXEC_BUSY_WAKE_FOLLOW_UP,
   EXEC_MANUAL_COLLECTION_FOLLOW_UP,
   renderExecDroppedOutputNote,
   appendExecTimeoutRetryGuidance,
@@ -49,6 +62,7 @@ import { encodeKeySequence, encodePaste, hasCursorModeSensitiveKeys } from "./pt
 import type { AgentToolResult } from "./runtime/index.js";
 import { markShellPollResult } from "./shell-call-receipt.js";
 import { PROCESS_TOOL_DISPLAY_SUMMARY } from "./tool-description-presets.js";
+import { waitForInFlightExecWorkIdle } from "./tool-search-scheduling.js";
 import { ToolInputError, type AgentToolWithMeta } from "./tools/common.js";
 import { failText, textResult } from "./tools/tool-results.js";
 
@@ -233,18 +247,79 @@ export function collectFinishedProcess(
   };
 }
 
+export async function awaitRunJob(
+  scopeKey: string,
+  params: {
+    signal?: AbortSignal;
+    watchdogAttempt?: SessionControllerWatchdogAttempt;
+    reader?: Pick<ProcessToolDefaults, "agentId" | "sessionKey">;
+  } = {},
+) {
+  const { signal } = params;
+  const exited = () =>
+    listRunJobs(scopeKey).filter((session) => session.exited && !session.finalizing);
+  if (!signal?.aborted) {
+    const wait = params.watchdogAttempt?.beginWait({
+      kind: "runtime_owned",
+      isCurrent: () => signal?.aborted !== true,
+    });
+    const aborted = createDeferredCore();
+    const onAbort = () => aborted.resolve();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      await Promise.race([aborted.promise, waitForInFlightExecWorkIdle()]);
+      const running = listRunJobs(scopeKey).filter(
+        (session) => !session.exited || session.finalizing,
+      );
+      if (exited().length === 0 && running.length > 0 && !signal?.aborted) {
+        for (const session of running) {
+          if (!session.exited && isWritableStdin(session.stdin)) {
+            session.stdin.end();
+          }
+        }
+        await Promise.race([aborted.promise, ...running.map(waitForExecSession)]);
+      }
+    } finally {
+      signal?.removeEventListener("abort", onAbort);
+      wait?.close();
+    }
+  }
+  const [session] = signal?.aborted ? [] : exited();
+  if (!session) {
+    return undefined;
+  }
+  const result = finishedProcessResult(session, params.reader, {});
+  return {
+    id: session.id,
+    status: finishedSessionText(session),
+    result,
+    acknowledge: () => {
+      acknowledgeInternalToolResult(result);
+      releaseRunJob(session);
+    },
+  };
+}
+
+function finishedProcessResult(
+  finished: ProcessSession,
+  reader: Pick<ProcessToolDefaults, "agentId" | "sessionKey"> | undefined,
+  pollScope: object | undefined,
+): AgentToolResult<unknown> {
+  const { text, details, acknowledge } = collectFinishedProcess(finished, reader, pollScope);
+  return attachInternalToolResultAcknowledgement(
+    textResult(text, { ...details, output: text, aggregated: finished.aggregated }),
+    acknowledge,
+  );
+}
+
 function finishedPollResult(
   finished: ProcessSession,
   pollScope: object | undefined,
   pollCallId: string,
   reader: ProcessToolDefaults | undefined,
 ): AgentToolResult<unknown> {
-  const { text, details, acknowledge } = collectFinishedProcess(finished, reader, pollScope);
   return markShellPollResult(
-    attachInternalToolResultAcknowledgement(
-      textResult(text, { ...details, output: text, aggregated: finished.aggregated }),
-      acknowledge,
-    ),
+    finishedProcessResult(finished, reader, pollScope),
     finished,
     pollCallId,
   );
@@ -483,11 +558,15 @@ export function createProcessTool(
             !defaults?.scopeKey || scopedSession.scopeKey === defaults.scopeKey;
           const exitWake =
             hasNewOutput || !wakesThisSession ? undefined : describeExitWake(scopedSession);
+          const repeated = poll && poll.emptyPolls >= 2;
+          const count = repeated ? ` Nothing new in ${poll.emptyPolls} polls in a row.` : "";
           const exitWakeHint = !exitWake
             ? ""
-            : poll && poll.emptyPolls >= 2
-              ? ` Nothing new in ${poll.emptyPolls} polls in a row. ${exitWake} now instead of polling; further polls of this command return nothing new until it prints or exits.`
-              : ` ${exitWake} instead of polling.`;
+            : isExecExitWakeQueueFull(scopedSession)
+              ? `${count} ${EXEC_BUSY_WAKE_FOLLOW_UP}`
+              : repeated
+                ? `${count} ${exitWake} now instead of polling; further polls of this command return nothing new until it prints or exits.`
+                : ` ${exitWake} instead of polling.`;
           const text =
             aggregateOutputNote +
             retainedOutputNote +

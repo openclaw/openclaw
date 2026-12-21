@@ -274,8 +274,9 @@ it.each([
     reason: `row 1 missing from index ${index}`,
   });
 
+  // Explicit Doctor recovery of a quarantined store runs with a requested check.
   const result = await withMaintenance(env, () =>
-    runPrelude(stateDir, [{ agentId: "main", path: pathname }]),
+    runPrelude(stateDir, [{ agentId: "main", path: pathname }], { integrityCheck: "quick" }),
   );
 
   const mediaReceipt = result.receipts.find((receipt) => receipt.id === "media-persistence");

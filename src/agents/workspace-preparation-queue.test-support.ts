@@ -1,18 +1,13 @@
 import path from "node:path";
 import { expect, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import * as workspaceState from "./workspace-state-store.js";
 
 export function holdWorkspacePreparationSnapshot(directories: string | readonly string[]) {
   const paths = new Set(
     (typeof directories === "string" ? [directories] : directories).map((dir) => path.resolve(dir)),
   );
-  const entered = createDeferred();
-  const release = createDeferred();
+  const gate = createEnteredGate();
   const calls: Promise<unknown>[] = [];
   const overlappingReads: string[] = [];
   const readSnapshot = workspaceState.readWorkspaceStateSnapshot;
@@ -33,8 +28,7 @@ export function holdWorkspacePreparationSnapshot(directories: string | readonly 
       }
       held = true;
       const snapshot = await readSnapshot(...args);
-      entered.resolve();
-      await release.promise;
+      await gate.hold();
       if (failure) {
         throw failure;
       }
@@ -43,10 +37,10 @@ export function holdWorkspacePreparationSnapshot(directories: string | readonly 
   const finish = (error?: Error) => {
     failure = error;
     released = true;
-    release.resolve();
+    gate.release();
   };
   return {
-    entered: entered.promise,
+    entered: gate.entered,
     run<T>(work: () => Promise<T>): Promise<T> {
       const pending = work();
       void pending.catch(() => undefined);
@@ -54,10 +48,7 @@ export function holdWorkspacePreparationSnapshot(directories: string | readonly 
       return pending;
     },
     ready(operation: Promise<unknown>, signal: AbortSignal) {
-      return withinTest(
-        awaitGateBeforeSettlement(entered.promise, operation, "Workspace snapshot was not reached"),
-        signal,
-      );
+      return gate.waitForEntry(operation, "Workspace snapshot was not reached", signal);
     },
     expectQueued() {
       expect(overlappingReads).toEqual([]);

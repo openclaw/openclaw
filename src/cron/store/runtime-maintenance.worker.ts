@@ -178,9 +178,26 @@ export function recordCronFailureAlertOutcomeInWorker(
           jobIds: repairJobIds,
         });
       }
+      if ("rejectedRepairId" in input.outcome) {
+        const { rejectedRepairId } = input.outcome;
+        const rejected = job?.state.checkFailures?.filter(
+          (check) => check.repairId === rejectedRepairId,
+        );
+        if (!job || !rejected?.length) {
+          return { outcome: {} };
+        }
+        for (const check of rejected) {
+          delete check.repairId;
+        }
+        updateCronRuntimeRow(db, input.storeKey, job);
+        return { outcome: { job } };
+      }
       const ownsCycle =
         job !== undefined &&
-        job.state.lastRunAtMs === input.runAtMs &&
+        (job.state.lastRunAtMs === input.runAtMs ||
+          (job.state.lastRunStatus === "skipped" &&
+            input.notificationId !== undefined &&
+            input.alertAtMs !== undefined)) &&
         job.state.lastFailureAlertAtMs === input.alertAtMs &&
         job.state.lastFailureNotificationId === input.notificationId &&
         job.state.lastFailureNotificationDeliveryStatus === "unknown";

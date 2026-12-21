@@ -9,7 +9,6 @@ import type { SessionCapability } from "../../lib/sessions/index.ts";
 import { scopedAgentIdForSession, visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import {
   areUiSessionKeysEquivalent,
-  resolveUiConversationIdentity,
   type UiSessionDefaultsHost,
 } from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
@@ -17,9 +16,11 @@ import type { clearChatHistory } from "./chat-history-clear.runtime.ts";
 import { setChatError } from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { readChatSessionActionAccess } from "./chat-session-action-access.ts";
+import { transcriptMessageSourceKey } from "./chat-thread-item-identity.ts";
 import type { ChatExportResult } from "./export.ts";
 import { handleAbortChat } from "./run-lifecycle.ts";
 import type { ChatScrollHost } from "./scroll.ts";
+import { lastUserMessageIndex } from "./stream-causal-boundary.ts";
 
 export type ChatCommandDispatchResult =
   | "completed"
@@ -153,6 +154,13 @@ export type ChatCommandAdmission = ReturnType<
   ReturnType<typeof chatOutboxOwner>["admissions"]["beginRequest"]
 >;
 
+export function reserveSteerOrder(host: ChatCommandHost) {
+  return host.chatSubmissions?.reserveOrder(
+    transcriptMessageSourceKey(host.chatMessages[lastUserMessageIndex(host.chatMessages)]),
+    host.chatRunId ?? undefined,
+  );
+}
+
 export async function dispatchChatSlashCommand(
   host: ChatCommandHost,
   name: string,
@@ -182,20 +190,14 @@ export async function dispatchChatSlashCommand(
   const runId = target && (name === "steer" || name === "redirect") ? generateUUID() : undefined;
   const request =
     target && runId
-      ? chatOutboxOwner(host).admissions.beginRequest(
-          host,
-          resolveUiConversationIdentity(host, target.sessionKey, target.agentId),
-          runId,
-        )
+      ? chatOutboxOwner(host).admissions.beginRequest(host, target, runId)
       : undefined;
+  const requestOrder = name === "steer" ? reserveSteerOrder(host) : undefined;
   let runtimeOwnsRequest = false;
   try {
-    const [{ dispatchCapturedChatSlashCommand }, { registerChatCommandResultsEnglish }] =
-      await Promise.all([
-        retryControlUiImport(() => import("./chat-command-dispatch.runtime.ts")),
-        retryControlUiImport(() => import("../../i18n/locales/en-chat-command-results.ts")),
-      ]);
-    registerChatCommandResultsEnglish();
+    const { dispatchCapturedChatSlashCommand } = await retryControlUiImport(
+      () => import("./chat-command-dispatch.runtime.ts"),
+    );
     if (!isCurrent() || request?.signal.aborted) {
       return "cancelled";
     }
@@ -209,6 +211,7 @@ export async function dispatchChatSlashCommand(
       isCurrent,
       runId,
       request,
+      requestOrder,
     );
   } catch (error) {
     if (isCurrent()) {

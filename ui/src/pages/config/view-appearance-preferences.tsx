@@ -324,30 +324,42 @@ export function ChatPreferencesSection(props: ConfigProps) {
           setting="local.chatMessageMaxWidth"
           title={t("configView.chatPrefs.messageWidth")}
           description={t("configView.chatPrefs.messageWidthHint")}
+          stackedOnNarrow={true}
           control={
-            <input
-              class="settings-input"
-              data-settings-chat-message-width
-              aria-label={t("configView.chatPrefs.messageWidth")}
-              type="text"
-              spellcheck="false"
-              placeholder="48rem"
-              ref={liveValue(messageWidth)}
-              onChange={(event) => {
-                const input = event.currentTarget;
-                const normalized = normalizeChatMessageMaxWidth(input.value);
-                if (input.value.trim() && !normalized) {
-                  input.setCustomValidity(t("configView.chatPrefs.messageWidthInvalid"));
-                  input.reportValidity();
-                  return;
-                }
-                input.setCustomValidity("");
-                input.value = normalized ?? "";
-                props.onAppearanceChange({
-                  chatMessageMaxWidth: normalized,
-                });
-              }}
-            />
+            <>
+              <input
+                class="settings-input"
+                data-settings-chat-message-width
+                aria-label={t("configView.chatPrefs.messageWidth")}
+                type="text"
+                spellcheck="false"
+                placeholder="48rem"
+                ref={liveValue(messageWidth, (input) => input.setCustomValidity(""))}
+                onChange={(event) => {
+                  const input = event.currentTarget;
+                  const normalized = normalizeChatMessageMaxWidth(input.value);
+                  if (input.value.trim() && !normalized) {
+                    input.setCustomValidity(t("configView.chatPrefs.messageWidthInvalid"));
+                    input.reportValidity();
+                    return;
+                  }
+                  input.setCustomValidity("");
+                  input.value = normalized ?? "";
+                  props.onAppearanceChange({
+                    chatMessageMaxWidth: normalized,
+                  });
+                }}
+              />
+              <button
+                type="button"
+                class="btn btn--sm"
+                aria-describedby="local.chatMessageMaxWidth-title"
+                disabled={!messageWidth()}
+                onClick={() => props.onAppearanceChange({ chatMessageMaxWidth: undefined })}
+              >
+                {t("common.reset")}
+              </button>
+            </>
           }
         />
         <LocalToggleRow

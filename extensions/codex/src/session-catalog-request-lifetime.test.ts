@@ -53,7 +53,12 @@ async function createCatalogHarness(agentDir: string) {
           send({ id: message.id, result: { userAgent: `codex-cli/${CODEX_APP_SERVER_VERSION}` } });
         } else if (message.method === "model/list") {
           send({ id: message.id, result: { data: [] } });
-        } else if (message.method === "thread/list") {
+        } else if (
+          message.method === "thread/list" ||
+          message.method === "thread/read" ||
+          message.method === "thread/turns/list" ||
+          message.method === "thread/items/list"
+        ) {
           frames.push({ ...message, transport });
           frameReady.resolve();
           frameReady = createDeferred<void>();
@@ -130,6 +135,9 @@ async function createCatalogHarness(agentDir: string) {
     },
     newFactory,
     releaseCompanion,
+    useNodeExecution: () => {
+      config = { ...config, tools: { exec: { host: "node", node: "worker-1" } } };
+    },
     replaceConfig: () => {
       config = structuredClone(config);
     },
@@ -238,6 +246,72 @@ describe("resident catalog hydration request lifetime", () => {
   });
 
   afterEach(async () => h.close());
+
+  it("rejects a late final Continue read before the timer fires", async () => {
+    const createSession = vi.fn();
+    const pending = observe(
+      h.control.withPinnedConnection(
+        async (pinned) => {
+          await pinned.readThread("supervised", false);
+          createSession();
+        },
+        { shareRequestTimeout: true },
+      ),
+    );
+    const frame = await h.frame(0);
+    vi.setSystemTime(Date.now() + REQUEST_TIMEOUT_MS + 1);
+    frame.transport.send({ id: frame.id, result: threadStartResult("supervised") });
+    await expect(pending).rejects.toThrow("thread/read timed out");
+    expect(createSession).not.toHaveBeenCalled();
+    expect(h.work.leases).toBe(1);
+  });
+
+  it.each(["default", "node"])(
+    "shares the pinned Continue timeout and releases its lease under %s execution",
+    async (policy) => {
+      if (policy === "node") {
+        h.useNodeExecution();
+      }
+      const threadId = "supervised";
+      const pending = observe(
+        h.control.withPinnedConnection(
+          async (pinned) => {
+            await pinned.readThread(threadId, false);
+            await pinned.listTurnPage({
+              threadId,
+              itemsView: "notLoaded",
+              limit: 100,
+              sortDirection: "desc",
+            });
+            await pinned.listItemPage({
+              threadId,
+              turnId: "turn",
+              limit: 100,
+              sortDirection: "desc",
+            });
+          },
+          { shareRequestTimeout: true },
+        ),
+      );
+      const first = await h.frame(0);
+      await vi.advanceTimersByTimeAsync(75);
+      first.transport.send({ id: first.id, result: threadStartResult(threadId) });
+      const failed = pending.then(() => {
+        throw new Error("Continue finished before receiving its pages");
+      });
+      const second = await Promise.race([h.frame(1), failed]);
+      await vi.advanceTimersByTimeAsync(75);
+      second.transport.send({ id: second.id, result: { data: [], nextCursor: null } });
+      await Promise.race([h.frame(2), failed]);
+      const settled = expect(pending).rejects.toThrow("thread/items/list timed out");
+      await vi.advanceTimersByTimeAsync(51);
+      const leases = h.work.leases;
+      await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS);
+      await settled;
+      expect(leases).toBe(1);
+      await expect(h.companion.request("model/list", {})).resolves.toEqual({ data: [] });
+    },
+  );
 
   it("attributes and redacts actual-client control failures", async () => {
     const control = h.newFactory(2_000).forRequest("main");

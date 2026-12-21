@@ -11,6 +11,7 @@ import {
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { supportsSqliteSubqueryOrderReuse } from "../../infra/sqlite-native-runtime.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
+import { readSqliteFreePageCount } from "../../infra/sqlite-wal-reclamation.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
@@ -29,7 +30,10 @@ import {
 import { parseSessionEntryJson } from "./session-accessor.sqlite-status.js";
 import { readSessionColdNodeProtection } from "./session-cold-storage-eligibility.js";
 import { sessionColdArchiveMetadataColumns } from "./session-cold-storage-state.js";
-import { SESSION_DETACH_BATCH_SIZE } from "./session-cold-storage.types.js";
+import {
+  SESSION_DETACH_BATCH_SIZE,
+  type SessionColdBatchOptions,
+} from "./session-cold-storage.types.js";
 import { collectSessionAdmissionReferences } from "./session-history-eviction-candidates.js";
 import { sessionTranscriptIndexNeedsReconcile } from "./session-transcript-index.js";
 import { normalizeStoreSessionKey } from "./store-entry.js";
@@ -95,6 +99,64 @@ export function sessionDetachmentHasAdmission(
   return false;
 }
 
+function hasOldWindow(database: Pick<OpenClawAgentDatabase, "db">, beforeMs: number) {
+  return Boolean(
+    executeSqliteQueryTakeFirstSync(
+      database.db,
+      getNodeSqliteKysely<DB>(database.db)
+        .selectFrom("session_windows")
+        .select("session_id")
+        .where("updated_at", "<", beforeMs)
+        .where("transcript_updated_at", "<", beforeMs)
+        .where((eb) =>
+          eb.not(
+            eb.exists(
+              eb
+                .selectFrom("session_transcript_cold_archives as cold")
+                .select("cold.session_id")
+                .whereRef("cold.session_id", "=", "session_windows.session_id"),
+            ),
+          ),
+        )
+        .limit(1),
+    ),
+  );
+}
+
+export function isColdStoreIdle(
+  options: SessionColdBatchInput["databaseOptions"],
+  input: Pick<SessionColdBatchOptions, "beforeMs" | "deferIdlePageReclamation"> &
+    Pick<SessionColdBatchInput, "cleanupIdleFingerprint">,
+) {
+  const result = withOpenClawAgentDatabaseReadOnly(
+    (database) =>
+      runSqliteReadSnapshotSync(
+        database.db,
+        () => {
+          const cleanupIdle =
+            input.cleanupIdleFingerprint !== undefined &&
+            input.cleanupIdleFingerprint === readSessionColdCleanupFingerprint(database);
+          return (
+            !isPostgresSqlConnection(database.db) &&
+            !hasOldWindow(database, input.beforeMs) &&
+            !executeSqliteQueryTakeFirstSync(
+              database.db,
+              getNodeSqliteKysely<DB>(database.db)
+                .selectFrom("session_transcript_cold_archives")
+                .select("session_id")
+                .$if(cleanupIdle, (query) => query.where("storage", "!=", "file"))
+                .limit(1),
+            ) &&
+            (input.deferIdlePageReclamation || readSqliteFreePageCount(database.db) === 0)
+          );
+        },
+        { databaseLabel: database.path, operationLabel: "cold transcript idle check" },
+      ),
+    options,
+  );
+  return result.found && result.value;
+}
+
 function selectColdWindows(
   database: Pick<OpenClawAgentDatabase, "db">,
   input: SessionColdBatchInput,
@@ -103,43 +165,83 @@ function selectColdWindows(
   assertCurrent?: () => void,
 ) {
   const db = getNodeSqliteKysely<DB>(database.db);
-  if (
-    slots <= 0 ||
-    !executeSqliteQuerySync(
-      database.db,
-      db
-        .selectFrom("session_windows")
-        .select("session_id")
-        .where("updated_at", "<", input.beforeMs)
-        .where("transcript_updated_at", "<", input.beforeMs)
-        .limit(1),
-    ).rows.length
-  ) {
+  if (slots <= 0 || !hasOldWindow(database, input.beforeMs)) {
     return [];
   }
   const candidates: { session_id: string }[] = [];
-  const windows = db
-    .selectFrom("session_windows as window")
-    .leftJoin("session_transcript_cold_archives as cold", "cold.session_id", "window.session_id")
-    .select(["window.session_id", "window.session_key"])
-    .where("cold.session_id", "is", null)
-    .$if(excluded.length > 0, (query) =>
-      query.where("window.session_id", "not in", sqliteStringSet(excluded)),
-    )
-    .where("window.updated_at", "<", input.beforeMs)
-    .where("window.transcript_updated_at", "<", input.beforeMs)
-    .where((eb) =>
-      eb.exists(
-        eb
-          .selectFrom("transcript_events as event")
-          .select("event.seq")
-          .whereRef("event.session_id", "=", "window.session_id"),
-      ),
-    )
-    .orderBy("window.transcript_updated_at")
-    .orderBy("window.session_id");
-
   const liveKeys = new Set(input.liveSessionKeys);
+  const buildWindowsQuery = (protectedIds?: ReadonlySet<string>, busyKeys?: ReadonlySet<string>) =>
+    db
+      .selectFrom("session_windows as window")
+      .select(["window.session_id", "window.session_key"])
+      .where("window.updated_at", "<", input.beforeMs)
+      .where("window.transcript_updated_at", "<", input.beforeMs)
+      .$if(excluded.length > 0, (query) =>
+        query.where("window.session_id", "not in", sqliteStringSet(excluded)),
+      )
+      .$if((protectedIds?.size ?? 0) > 0, (query) =>
+        query.where("window.session_id", "not in", sqliteStringSet([...protectedIds!])),
+      )
+      .$if((busyKeys?.size ?? 0) > 0, (query) =>
+        query.where("window.session_key", "not in", sqliteStringSet([...busyKeys!])),
+      )
+      .where((eb) =>
+        eb.not(
+          eb.exists(
+            eb
+              .selectFrom("session_transcript_cold_archives as cold")
+              .select("cold.session_id")
+              .whereRef("cold.session_id", "=", "window.session_id"),
+          ),
+        ),
+      )
+      .where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom("session_nodes as node")
+            .select("node.session_key")
+            .whereRef("node.session_key", "=", "window.session_key")
+            .where((nodeEb) =>
+              nodeEb.not(
+                nodeEb.and([
+                  nodeEb("node.entry_valid", "=", -1),
+                  nodeEb("node.entry_json", "=", "{}"),
+                ]),
+              ),
+            )
+            .where((nodeEb) =>
+              nodeEb.not(
+                nodeEb.and([
+                  nodeEb("node.current_session_id", "=", nodeEb.ref("window.session_id")),
+                  nodeEb.or([
+                    nodeEb("node.updated_at", ">=", input.beforeMs),
+                    nodeEb(
+                      nodeEb.fn.coalesce("node.last_activity_at", nodeEb.val(0)),
+                      ">=",
+                      input.beforeMs,
+                    ),
+                    nodeEb(
+                      nodeEb.fn.coalesce("node.last_interaction_at", nodeEb.val(0)),
+                      ">=",
+                      input.beforeMs,
+                    ),
+                  ]),
+                ]),
+              ),
+            ),
+        ),
+      )
+      .where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom("transcript_events as event")
+            .select("event.seq")
+            .whereRef("event.session_id", "=", "window.session_id"),
+        ),
+      )
+      .orderBy("window.transcript_updated_at")
+      .orderBy("window.session_id");
+  const windows = buildWindowsQuery();
   let protection: ReturnType<typeof readSessionColdNodeProtection> | undefined;
   for (const [offset, pageSize] of [
     [0, 128],
@@ -189,14 +291,7 @@ function selectColdWindows(
   }
   const remaining = executeSqliteQuerySync(
     database.db,
-    windows
-      .$if(protectedIds.size > 0, (query) =>
-        query.where("window.session_id", "not in", sqliteStringSet([...protectedIds])),
-      )
-      .$if(busyKeys.size > 0, (query) =>
-        query.where("window.session_key", "not in", sqliteStringSet([...busyKeys])),
-      )
-      .limit(slots - candidates.length),
+    buildWindowsQuery(protectedIds, busyKeys).limit(slots - candidates.length),
   ).rows;
   return [...candidates, ...remaining];
 }
@@ -254,10 +349,7 @@ export function selectSessionColdBatch(input: SessionColdBatchInput, assertCurre
             plans.length + externalizations.length === 0 &&
             !isPostgresSqlConnection(database.db)
           ) {
-            freePages = Number(
-              // sqlite-allow-raw -- Physical maintenance is needed only when SQLite owns free pages.
-              database.db.prepare("PRAGMA freelist_count").get()?.freelist_count ?? 0,
-            );
+            freePages = readSqliteFreePageCount(database.db);
           }
           const cleanupFingerprint = readSessionColdCleanupFingerprint(database);
           const cleanup: SessionColdCleanupSelection & { cleanupSkipped?: boolean } =

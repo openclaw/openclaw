@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { requireGit } from "../../agents/worktrees/git.js";
 import { resolveExecutablePath } from "../../infra/executable-path.js";
+import { shellEscape } from "../../shared/shell-quote.js";
 import { resolveTestNodeExecPath } from "../../test-utils/node-process.js";
 import { createProjectPreparationFixture } from "./project-preparation.test-support.js";
 import { prepareWorkerProjectSnapshot } from "./workspace-git-base.js";
@@ -50,7 +51,15 @@ async function fixture(files: Record<string, string>) {
     if (!executable) {
       throw new Error(`Project preparation fixture requires ${command}`);
     }
-    await fs.symlink(executable, path.join(bin, command));
+    if (command === "git") {
+      // Keep packaged Git at its original location with its interpreter on PATH.
+      await writeCommand(
+        command,
+        `export PATH=${shellEscape(process.env.PATH ?? "")}\nexec ${shellEscape(executable)} "$@"`,
+      );
+    } else {
+      await fs.symlink(executable, path.join(bin, command));
+    }
   }
   for (const command of ["npm", "npx", "corepack", "pnpm", "yarn"]) {
     await writeCommand(command, "exit 254");

@@ -152,9 +152,6 @@ describe("formatAssistantErrorText", () => {
     const result = formatAssistantErrorText(msg);
     expect(result).toContain("4381 min");
     expect(result).toContain("go plan");
-    expect(result).not.toBe(
-      "⚠️ The AI service needs a short break. Please try again in a few minutes.",
-    );
   });
 
   it("returns context overflow for Anthropic 'Request size exceeds model context window'", () => {
@@ -249,14 +246,14 @@ describe("formatAssistantErrorText", () => {
   ])("preserves non-ordering role rejection details for %s", (raw, detail) => {
     expectBothCopies(makeAssistantError(raw), `LLM request rejected: ${detail}`);
   });
-  it("points unclassified failures to diagnostics", () => {
+  it("points unclassified failures to diagnostics with the provider's reason", () => {
     expect(
       formatUserFacingAssistantErrorText(makeAssistantError("opaque-private-provider-detail"), {
         provider: "openai",
         model: "test-model",
       }),
     ).toBe(
-      "⚠️ OpenClaw couldn't finish this reply. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow` in your terminal.",
+      "⚠️ OpenClaw couldn't finish this reply. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow` in your terminal.\n\nError details: opaque-private-provider-detail",
     );
   });
 
@@ -272,10 +269,12 @@ describe("formatAssistantErrorText", () => {
       content: [{ type: "text", text: raw }],
     });
 
-    expect(formatUserFacingAssistantErrorText(msg)).toBe(GENERIC_ASSISTANT_ERROR_TEXT);
+    expect(formatUserFacingAssistantErrorText(msg)).toBe(
+      `${GENERIC_ASSISTANT_ERROR_TEXT}\n\nError details: ${raw}`,
+    );
   });
 
-  it("never includes a raw provider body in classified failure copy", () => {
+  it("redacts credentials from the provider's reason in classified failure copy", () => {
     const raw = "HTTP 500: Authorization: Bearer sk-secret https://secret.example/path opaque-body";
     const userFacing = formatUserFacingAssistantErrorText(makeAssistantError(raw), {
       provider: "openai",
@@ -286,7 +285,8 @@ describe("formatAssistantErrorText", () => {
       model: "gpt-5.6-luna",
     });
 
-    expect(userFacing).not.toMatch(/sk-secret|secret\.example|opaque-body|Authorization/iu);
+    expect(userFacing).toContain("\n\nError details: ");
+    expect(userFacing).not.toContain("sk-secret");
   });
 
   it("classifies service_unavailable text as provider overload", () => {
@@ -310,9 +310,8 @@ describe("formatAssistantErrorText", () => {
     });
 
     expect(userFacing).toBe(
-      "⚠️ Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`.",
+      "⚠️ Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`.\n\nError details: opaque-auth-canary",
     );
-    expect(userFacing).not.toContain("opaque-auth-canary");
   });
   it("classifies provider upstream_error payloads as server errors for fallback", () => {
     const msg = makeAssistantMessageFixture({
@@ -345,7 +344,6 @@ describe("formatAssistantErrorText", () => {
   ])("surfaces token limits from %s", (_carrier, msg) => {
     const userFacing = formatUserFacingAssistantErrorText(msg);
     expect(userFacing).toBe(replyLimitCopy);
-    expect(userFacing).not.toContain("deepseek-v4-flash:0731");
   });
 
   it("surfaces token limits from provider-wrapped HTTP errors", () => {
@@ -371,9 +369,6 @@ describe("formatAssistantErrorText", () => {
     );
     const result = formatAssistantErrorText(msg);
     expect(result).toContain("30 seconds");
-    expect(result).not.toBe(
-      "⚠️ The AI service needs a short break. Please try again in a few minutes.",
-    );
     expect(formatUserFacingAssistantErrorText(msg)).toContain("30 seconds");
   });
 
@@ -404,7 +399,6 @@ describe("formatAssistantErrorText", () => {
     const reportedPayload = makeAssistantError('HTTP 401: "Invalid token"');
     const friendly = formatAssistantErrorText(reportedPayload);
     expect(friendly).toBe(authInvalidTokenCopy);
-    expect(friendly).not.toContain("Invalid token");
   });
 
   it("uses structured error body detail for model-not-found copy", () => {

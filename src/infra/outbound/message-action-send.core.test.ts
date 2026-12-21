@@ -15,6 +15,7 @@ import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../../test-utils/channel-plugins.js";
+import { expectPartialCall } from "../../test-utils/expect-partial-call.js";
 import { mockFirstRecordArg } from "../../test-utils/mock-call-assertions.js";
 import { createTempHomeEnv } from "../../test-utils/temp-home.js";
 import { OutboundDeliveryError } from "./deliver-types.js";
@@ -43,7 +44,7 @@ vi.mock("../../tts/tts.runtime.js", () => ({
 function registerPlugin(
   id: string,
   outbound: NonNullable<ChannelPlugin["outbound"]>,
-  overrides: Partial<ChannelPlugin> = {},
+  overrides: Partial<ChannelPlugin>,
 ) {
   const plugin = { ...createOutboundTestPlugin({ id, outbound }), ...overrides };
   setActivePluginRegistry(createTestRegistry([{ pluginId: id, source: "test", plugin }]));
@@ -153,12 +154,10 @@ describe("runMessageAction core send routing", () => {
     assert(staged);
     expect(path.isAbsolute(staged)).toBe(true);
     expect(staged).not.toBe(path.join(workspace, "report.txt"));
-    expect(request).toHaveBeenCalledWith(
-      expect.objectContaining({
-        method: "send",
-        params: expect.objectContaining({ mediaUrl: staged, mediaUrls: [staged] }),
-      }),
-    );
+    expectPartialCall(request, {
+      method: "send",
+      params: expect.objectContaining({ mediaUrl: staged, mediaUrls: [staged] }),
+    });
     await expect(fs.readFile(staged, "utf8")).resolves.toBe("report");
   });
 
@@ -426,16 +425,14 @@ describe("runMessageAction core send routing", () => {
       sessionKey: "agent:main:testchat:channel:abc",
     });
 
-    expect(ttsMocks.maybeApplyTtsToPayload).toHaveBeenCalledWith(
-      expect.objectContaining({
-        kind: "final",
-        channel: "testchat",
-        payload: expect.objectContaining({
-          text: "[Nexus] Visible greeting",
-          audioAsVoice: true,
-        }),
+    expectPartialCall(ttsMocks.maybeApplyTtsToPayload, {
+      kind: "final",
+      channel: "testchat",
+      payload: expect.objectContaining({
+        text: "[Nexus] Visible greeting",
+        audioAsVoice: true,
       }),
-    );
+    });
     const ttsPayload = mockFirstRecordArg(ttsMocks.maybeApplyTtsToPayload, "TTS payload").payload;
     expect(typeof ttsPayload === "object" && ttsPayload !== null).toBe(true);
     expect(getReplyPayloadMetadata(ttsPayload as object)?.tts).toEqual({

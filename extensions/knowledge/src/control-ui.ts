@@ -10,10 +10,11 @@ import type { Page } from "./page-context.js";
 import { button, el } from "./page-dom.js";
 import { locationKey, locationParams, readLocation } from "./page-location.js";
 import { refreshScope } from "./page-refresh.js";
-import { createPageState, type RecentCursor } from "./page-state.js";
+import { createPageState, type RecentCursor, usesDefaultBrowseKind } from "./page-state.js";
 import { captureReadingState } from "./reading-state.js";
 import { recent } from "./recent-view.js";
 import { showDetail } from "./record-view.js";
+import { importAgentMemories, scheduleDefaultConsolidation } from "./scribes-actions.js";
 import { scribes } from "./scribes-view.js";
 import { temporalFilterForm, type TemporalSelection } from "./search-date-filters.js";
 import { searchForm, searchResults } from "./search-view.js";
@@ -29,6 +30,12 @@ export default defineControlUiPlugin({
   id: browserContract.pluginId,
   activate(host) {
     bindLocale(host);
+    const base = createFeatureClient<FullOutputContract>(browserContract, host);
+    const defaults = scheduleDefaultConsolidation(host, base).catch((error: unknown) => {
+      if (!host.signal.aborted) {
+        console.warn("Knowledge consolidation setup failed", host.redact(String(error)));
+      }
+    });
     const removeSessionPanel = registerSessionPanel(host);
     const removeNavigation = host.ui.registerNavigation({
       id: "knowledge",
@@ -36,12 +43,23 @@ export default defineControlUiPlugin({
       page: { id: "overview" },
       icon: "knowledge",
     });
+    const removeImport = host.ui.registerAction({
+      id: "import-memory",
+      placement: "memory",
+      label: t("knowledge.scribes.catalog.memory.start"),
+      async run({ host: actionHost }) {
+        if (!actionHost.connection.canWrite) {
+          throw new Error(t("knowledge.scribes.needsWrite"));
+        }
+        const actionBase = createFeatureClient<FullOutputContract>(browserContract, actionHost);
+        await importAgentMemories(actionHost, actionBase);
+      },
+    });
     const removePage = host.ui.registerPage({
       id: "overview",
       label: t("knowledge.common.knowledge"),
       mount(container, initialContext) {
         const s = createPageState(initialContext, readLocation(initialContext.props));
-        const base = createFeatureClient<FullOutputContract>(browserContract, s.context.host);
         const feature = viewingClient(base, () => ({
           agent: s.viewing,
           defaultAgent: s.storesSnapshot?.defaultAgent,
@@ -168,7 +186,7 @@ export default defineControlUiPlugin({
             s.settingsSection,
             s.selectedId,
             s.scribe,
-            s.kind,
+            s.tab === "browse" ? s.kind : undefined,
             s.type,
             s.offset,
             s.includeHistory,
@@ -202,6 +220,7 @@ export default defineControlUiPlugin({
           scribe: s.scribe,
           section: s.settingsSection,
           kind: s.kind,
+          kindExplicit: s.kindExplicit,
           type: s.type,
           query: s.query,
           filter: s.browseQuery,
@@ -246,6 +265,7 @@ export default defineControlUiPlugin({
             scribe: s.scribe,
             section: s.settingsSection,
             kind: s.kind,
+            kindExplicit: s.kindExplicit,
             type: s.type,
             query: s.query,
             filter: s.browseQuery,
@@ -257,7 +277,9 @@ export default defineControlUiPlugin({
           } = next);
           ({ since: s.since, until: s.until, timeField: s.timeField } = next);
           ++s.generation;
-          ++s.statusGeneration;
+          if (!sameScope) {
+            ++s.statusGeneration;
+          }
           ++s.suggestGeneration;
           s.loadingGeneration = 0;
           s.snapshot = undefined;
@@ -272,6 +294,7 @@ export default defineControlUiPlugin({
             s.scopeMismatch = false;
             s.identity = "";
             s.vocabulary = undefined;
+            s.recordCount = 0;
             s.viewReady = false;
             s.mountedScreen = "";
             s.retainedViews.clear();
@@ -293,6 +316,9 @@ export default defineControlUiPlugin({
           s.scribe = "";
           s.offset = 0;
           s.browseBack = [];
+          if (next === "browse" && usesDefaultBrowseKind(s)) {
+            s.kind = "page";
+          }
           s.recentCursor = undefined;
           recentBack.length = 0;
           renderToolbar();
@@ -391,6 +417,7 @@ export default defineControlUiPlugin({
           ++s.suggestGeneration;
           s.viewReady = false;
           s.vocabulary = undefined;
+          s.recordCount = 0;
           s.browseBack = [];
           s.retainedViews.clear();
           root.querySelector(".knowledge-chat-handoff")?.remove();
@@ -417,6 +444,10 @@ export default defineControlUiPlugin({
           void refresh(false);
         }
         function open(id: string) {
+          if (id && s.tab === "browse" && !s.selectedId && !s.kindExplicit) {
+            s.kindExplicit = true;
+            writeLocation(true);
+          }
           if (s.tab === "settings" || s.tab === "scribes") {
             s.tab = "browse";
           }
@@ -475,7 +506,7 @@ export default defineControlUiPlugin({
             prepareLoading(ui, n);
           }
           try {
-            await (async () => {
+            const outcome = await (async () => {
               if (s.scopeMismatch) {
                 target.replaceChildren(
                   empty(t("knowledge.page.otherStoreTitle"), t("knowledge.page.otherStoreBody")),
@@ -526,6 +557,9 @@ export default defineControlUiPlugin({
             })();
             if (!live(n) || n !== s.generation) {
               return false;
+            }
+            if (outcome === "reload") {
+              return await load(background);
             }
             if (background) {
               let reading = captureReadingState(content);
@@ -659,7 +693,7 @@ export default defineControlUiPlugin({
         renderToolbar();
         renderAgentCopy();
         prepareLoading(ui, s.generation);
-        void refresh();
+        void defaults.then(() => refresh());
         return {
           update(next) {
             s.context = next;
@@ -683,6 +717,7 @@ export default defineControlUiPlugin({
       },
     });
     return () => {
+      removeImport();
       removeSessionPanel();
       removePage();
       removeNavigation();

@@ -6,7 +6,7 @@ import { admitProviderRateLimitStream } from "../../src/llm/provider-rate-limit-
 import { createProviderRateLimitRequest } from "../../src/llm/provider-rate-limit.ts";
 import type { AssistantMessage, Model, SimpleStreamOptions } from "../../src/llm/types.ts";
 import { createAssistantMessageEventStream } from "../../src/llm/utils/event-stream.ts";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -172,8 +172,7 @@ const wallMs = performance.now() - start;
 const cpu = process.threadCpuUsage(before);
 let allocatedBytes: number | undefined;
 if (values.mode === "allocation") {
-  const { profile } = await session.post("HeapProfiler.stopSampling");
-  allocatedBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+  allocatedBytes = sumHeapSamples(await session.post("HeapProfiler.stopSampling"));
   session.disconnect();
 }
 console.log(

@@ -375,7 +375,7 @@ function collectRepoTestFiles(cwd, selected) {
         .filter((file) => /^(?:src|packages|test)\//u.test(file) && file.endsWith(".test.ts"))
     : selected?.every((file) => file.endsWith(".test.ts"))
       ? selected
-      : roots
+      : (selected ?? roots)
           .flatMap((directory) => walkFiles(path.join(cwd, directory)))
           .map((file) => normalizeRepoPath(path.relative(cwd, file)));
   walkedTestFilesByCwd.set(key, files);
@@ -538,6 +538,9 @@ function analyzeUnitFastTestFile(cwd, file) {
     try {
       const source = fs.readFileSync(path.join(cwd, file), "utf8");
       const reasons = classifyUnitFastTestFileContent(source);
+      if (file.endsWith(".postgres.test.ts")) {
+        reasons.push("database-conformance");
+      }
       if (importsStatefulTestHelper(cwd, file, source)) {
         reasons.push("stateful-test-helper");
       }

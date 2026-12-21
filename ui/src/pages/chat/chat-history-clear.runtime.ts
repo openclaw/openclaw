@@ -10,6 +10,7 @@ import {
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { resetChatHistoryProjection, setChatError } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
+import { clearRetainedReconnectReply } from "./chat-reconnect-reply.ts";
 import type { ChatHistoryHost } from "./chat-state-contract.ts";
 import { reconcileChatRunLifecycle } from "./run-lifecycle.ts";
 import { scheduleChatScroll } from "./scroll.ts";
@@ -74,6 +75,9 @@ export async function clearChatHistory(
     }
     if (initialSubmission) {
       retireInitialChatSubmission(initialSubmission);
+    }
+    if (visibleSessionMatches(state, sessionKey, agentParams.agentId)) {
+      clearRetainedReconnectReply(state);
     }
     clearCachedChatMessagesForSession(state, sessionKey, agentParams.agentId);
     if (

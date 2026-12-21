@@ -1,5 +1,6 @@
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import type { callGateway } from "../../../gateway/call.js";
+import { isStateDatabaseAdmissionClosedError } from "../../../infra/sqlite-error-diagnostics.js";
 import {
   getGatewayRestartDrainSignal,
   isGatewayRestartDrainError,
@@ -15,6 +16,7 @@ import type { createSubagentRegistryCompletionRuntime } from "./subagent-registr
 import { PROVISIONAL_KILL_RECONCILIATION_MS } from "./subagent-registry-helpers.js";
 import type { SubagentLifecycleController } from "./subagent-registry-lifecycle.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
+import { restoreUncertainSubagentWrites } from "./subagent-registry-persistence.js";
 import { noticeStalledSubagentRuns } from "./subagent-registry-stall-notice.js";
 import { createSubagentSweepContext } from "./subagent-registry-sweep-cleanup.js";
 import {
@@ -38,6 +40,9 @@ type CompletionRuntime = ReturnType<typeof createSubagentRegistryCompletionRunti
 
 export function createSubagentRegistrySweeper(params: {
   runs: Map<string, SubagentRunRecord>;
+  isTerminalTailActive: SubagentLifecycleController["isTerminalTailActive"];
+  captureChildCleanupSource: SubagentLifecycleController["captureChildCleanupSource"];
+  countPendingDescendantRuns: SubagentLifecycleController["options"]["countPendingDescendantRuns"];
   clearPendingLifecycleError: (runId: string) => void;
   sweepPendingLifecycle: (now: number) => void;
   completeSubagentRunWithRecovery: CompletionRuntime["completeSubagentRunWithRecovery"];
@@ -50,6 +55,8 @@ export function createSubagentRegistrySweeper(params: {
   notifyContextEngineSubagentEnded: (params: ContextEngineSubagentEndedParams) => Promise<void>;
   retireSupersededRun: (runId: string, entry: SubagentRunRecord) => Promise<void>;
   retireObligations: (entry: SubagentRunRecord) => Promise<void>;
+  detachRequester: (entry: SubagentRunRecord) => Promise<void>;
+  deliverLateExecCompletion?: (entry: SubagentRunRecord) => Promise<void>;
   getRunsForChildSession: (
     childSessionKey: string,
     childAgentId?: string,
@@ -66,6 +73,8 @@ export function createSubagentRegistrySweeper(params: {
   let scheduled: { timer: NodeJS.Timeout; at: number } | undefined;
   let sweepInProgress = false;
   let rerunRequested = false;
+  let readbackPending = false;
+  let readbackWork: Promise<number | undefined> | undefined;
   const pendingWork = new Set<Promise<unknown>>();
 
   function trackWork<T>(run: () => Promise<T>): Promise<T> {
@@ -88,11 +97,12 @@ export function createSubagentRegistrySweeper(params: {
     clearTimeout(scheduled?.timer);
     scheduled = undefined;
     rerunRequested = false;
+    readbackPending = false;
   }
 
   function stopIfIdle() {
     const pendingRequesterSettlements = params.resumePendingRequesterSettlements();
-    if (runs.size === 0 && !pendingRequesterSettlements) {
+    if (runs.size === 0 && !pendingRequesterSettlements && !readbackPending && !readbackWork) {
       stop();
     }
   }
@@ -145,6 +155,62 @@ export function createSubagentRegistrySweeper(params: {
     );
   }
 
+  function startReadback() {
+    if (readbackWork) {
+      return;
+    }
+    readbackPending = true;
+    const drainSignal = getGatewayRestartDrainSignal();
+    const failed = (error: unknown) => {
+      readbackWork = undefined;
+      if (isGatewayRestartDrainError(error)) {
+        readbackPending = false;
+        return;
+      }
+      params.warn("subagent registry readback is pending", { error });
+      if (readbackPending && !drainSignal.aborted) {
+        schedule();
+      }
+    };
+    try {
+      let readbackFailure: { error: unknown } | undefined;
+      const pending = restoreUncertainSubagentWrites(runs, (readback) =>
+        runWithGatewayDetachedWorkAdmission(async () => {
+          try {
+            return await readback();
+          } catch (error) {
+            readbackFailure = { error };
+            return 0;
+          }
+        }, "subagents:registry-readback"),
+      );
+      if (!pending) {
+        readbackPending = false;
+        return;
+      }
+      const work = trackWork(() => pending);
+      readbackWork = work;
+      void work.then((restored) => {
+        if (readbackFailure) {
+          failed(readbackFailure.error);
+          return;
+        }
+        readbackWork = undefined;
+        const resume = readbackPending;
+        readbackPending = false;
+        if (resume && !drainSignal.aborted) {
+          if (restored !== undefined) {
+            schedule({ delayMs: 0 });
+          } else {
+            stopIfIdle();
+          }
+        }
+      }, failed);
+    } catch (error) {
+      failed(error);
+    }
+  }
+
   async function sweepOnce() {
     if (sweepInProgress) {
       return;
@@ -152,6 +218,7 @@ export function createSubagentRegistrySweeper(params: {
     sweepInProgress = true;
     const drainSignal = getGatewayRestartDrainSignal();
     try {
+      startReadback();
       const now = Date.now();
       const runEntries = orderSubagentSweepEntries(runs, now);
       if (runEntries.length === 0) {
@@ -182,6 +249,7 @@ export function createSubagentRegistrySweeper(params: {
           if (!selected || !isSameSubagentRunOwner(selected, snapshot)) {
             continue;
           }
+          readScope.assertRunCurrent(selected);
           if (
             selected.killReconciliation &&
             (await reconcileRetiredSubagentCancellation(selected, now)) === false
@@ -193,6 +261,11 @@ export function createSubagentRegistrySweeper(params: {
             continue;
           }
           const entry = reconciled;
+          const correction = entry.lateExecCompletion;
+          if (correction && !correction.settled && params.deliverLateExecCompletion) {
+            const deliver = params.deliverLateExecCompletion;
+            runCleanupTail(runId, "late completion", () => deliver(entry));
+          }
           const executionRetired = subagentRuns.isCompletionAuthorityRetired(entry);
           if (
             isYieldedSubagentRun(entry) &&
@@ -201,12 +274,13 @@ export function createSubagentRegistrySweeper(params: {
               entry,
               readScope,
               complete: params.completeSubagentRunWithRecovery,
+              detachRequester: params.detachRequester,
             }))
           ) {
             continue;
           }
           if (isDeliverySuspended(entry)) {
-            if (await settleSubagentCompletionInHistory({ subagent: entry })) {
+            if ((await settleSubagentCompletionInHistory({ subagent: entry })) === true) {
               params.startSubagentAnnounceCleanupFlow(runs.get(runId) ?? entry);
             }
             continue;
@@ -270,6 +344,11 @@ export function createSubagentRegistrySweeper(params: {
       params.sweepPendingLifecycle(now);
 
       stopIfIdle();
+    } catch (error) {
+      if (!isStateDatabaseAdmissionClosedError(error)) {
+        throw error;
+      }
+      params.warn("subagent sweep deferred while the state database retires", { error });
     } finally {
       sweepInProgress = false;
     }

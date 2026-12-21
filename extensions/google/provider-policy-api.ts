@@ -7,7 +7,10 @@ import type {
 import { GOOGLE_PLAN_MODEL_IDS } from "./plan-models.js";
 import { isGoogleGeminiTextModelId } from "./provider-models.js";
 import { normalizeGoogleProviderConfig } from "./provider-policy.js";
-import { isOfficialGoogleAiStudioBaseUrl } from "./src/google-api-base-url.js";
+import {
+  DEFAULT_GOOGLE_API_BASE_URL,
+  isOfficialGoogleAiStudioBaseUrl,
+} from "./src/google-api-base-url.js";
 
 export { resolveGoogleThinkingProfile as resolveThinkingProfile } from "./provider-policy.js";
 export { resolveGoogleFastModeSupport as resolveFastModeSupport } from "./provider-policy.js";
@@ -16,8 +19,6 @@ export { resolveModelAuthPolicy } from "./model-auth-policy.js";
 export function normalizeConfig(params: { provider: string; providerConfig: ModelProviderConfig }) {
   return normalizeGoogleProviderConfig(params.provider, params.providerConfig);
 }
-
-const AI_STUDIO_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
 
 export function resolveModelRoutes(
   context: ProviderResolveModelRoutesContext,
@@ -39,7 +40,7 @@ export function resolveModelRoutes(
   ) =>
     ({
       api,
-      baseUrl: AI_STUDIO_BASE_URL,
+      baseUrl: DEFAULT_GOOGLE_API_BASE_URL,
       authRequirement,
       requestTransportOverrides: context.requestTransportOverrides ?? "none",
     }) satisfies ProviderModelRouteCandidate;

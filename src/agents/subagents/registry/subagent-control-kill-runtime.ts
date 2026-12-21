@@ -38,11 +38,7 @@ import {
   assertSubagentRegistryWriteSourceCurrent,
   SubagentRegistryWriteError,
 } from "./subagent-registry-persistence.js";
-import {
-  claimSubagentRunKill,
-  releaseSubagentRunKillClaim,
-  retireSubagentObligations,
-} from "./subagent-registry.js";
+import { claimSubagentRunKill, releaseSubagentRunKillClaim } from "./subagent-registry.js";
 import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
 
 const subagentKillRuntimeLoader = createLazyImportLoader(
@@ -93,7 +89,7 @@ export async function mutateSubagentRunForKill(
       throw new Error("Subagent kill settlement lost its original run");
     }
   };
-  const markKilledBestEffort = () => {
+  const markKilledBestEffort = (suppressTaskDelivery = params.suppressTaskDelivery) => {
     const selected = currentEntry();
     return selected
       ? markSubagentRunTerminatedBestEffort({
@@ -102,51 +98,47 @@ export async function mutateSubagentRunForKill(
           killClaim,
           withdrawQueuedReservation: params.withdrawQueuedReservation,
           reason: "killed",
-          suppressTaskDelivery: params.suppressTaskDelivery,
+          suppressTaskDelivery,
           suppressSessionEffects: stopAcceptance.queuedOnly,
           context: stateContext,
           assertCurrent: assertSelectedNativeRun,
         })
       : Promise.resolve(0);
   };
+  const killSettlement = createSubagentKillSettlementOwner({
+    currentEntry,
+    isCurrent,
+    assertState,
+    assertCancellationCurrent: params.cancellationControl.assertCurrent,
+    targetState,
+    getClaim: () => killClaim,
+    session: params.session,
+    stateContext,
+    stopAcceptance,
+    suppressTaskDelivery: params.suppressTaskDelivery,
+    withdrawQueuedReservation: params.withdrawQueuedReservation,
+  });
   const initial = currentEntry();
   if (!initial || !isCurrent()) {
     return { killed: false, superseded: true };
   }
   if (resolveSubagentKillTargetState(initial)) {
-    let continuationRetired = false;
-    if (params.suppressTaskDelivery) {
-      await retireSubagentObligations(
-        initial,
-        () => {
-          params.cancellationControl.assertCurrent();
-          if (!isCurrent()) {
-            throw new Error("Subagent ownership changed during cancellation; retry.");
-          }
-        },
-        { requesterNotified: params.suppressTaskDelivery },
-      );
-      continuationRetired =
-        initial.requesterSettleWake !== undefined &&
-        initial.execution.status === "terminal" &&
-        initial.pauseReason !== "sessions_yield";
-      if (continuationRetired) {
-        params.onCancelled?.(initial);
-      }
-    }
+    const retired: SubagentRunKillResult = params.suppressTaskDelivery
+      ? await killSettlement.retireObligations({ killed: false, targetState: targetState() })
+      : { killed: false };
     if (
+      !retired.error &&
       currentEntry()?.endedReason === SUBAGENT_ENDED_REASON_KILLED &&
       currentEntry()?.suppressAnnounceReason !== "steer-restart"
     ) {
-      await markKilledBestEffort();
+      await markKilledBestEffort(retired.continuationRetired ? params.suppressTaskDelivery : false);
     }
     if (!isCurrent()) {
       return { killed: false, superseded: true };
     }
     return {
-      killed: false,
+      ...retired,
       targetState: targetState(),
-      ...(continuationRetired ? { continuationRetired: true as const } : {}),
     };
   }
   const childSessionKey = params.entry.childSessionKey;
@@ -275,18 +267,6 @@ export async function mutateSubagentRunForKill(
     }
     return { killed: false, error: reason };
   };
-  const killSettlement = createSubagentKillSettlementOwner({
-    currentEntry,
-    isCurrent,
-    assertState,
-    targetState,
-    getClaim: () => killClaim,
-    session: params.session,
-    stateContext,
-    stopAcceptance,
-    suppressTaskDelivery: params.suppressTaskDelivery,
-    withdrawQueuedReservation: params.withdrawQueuedReservation,
-  });
   const acceptance = createSubagentKillAcceptance({
     stopAcceptance,
     assertNativeCurrent: assertSelectedNativeRun,
@@ -510,10 +490,7 @@ export async function mutateSubagentRunForKill(
         }
       }
       if (!killClaim) {
-        return {
-          killed: false,
-          superseded: true,
-        };
+        return { killed: false, superseded: true };
       }
       const claimedKill = killClaim;
       try {

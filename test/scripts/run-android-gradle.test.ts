@@ -8,7 +8,6 @@ import {
   resolveAndroidSdkEnv,
   run,
   shouldSkipLinuxArmAndroidGradle,
-  splitAndroidGradleArgs,
 } from "../../scripts/run-android-gradle.mts";
 
 const posixIt = process.platform === "win32" ? it.skip : it;
@@ -44,13 +43,6 @@ describe("run-android-gradle", () => {
       vi.unstubAllGlobals();
       vi.unstubAllEnvs();
     }
-  });
-
-  it("splits Gradle args from an optional post command", () => {
-    expect(splitAndroidGradleArgs([":test", "--", "adb", "shell"])).toEqual({
-      gradleArgs: [":test"],
-      postArgs: ["adb", "shell"],
-    });
   });
 
   it("skips Linux ARM hosts by default because AAPT2 is x86_64-only", () => {

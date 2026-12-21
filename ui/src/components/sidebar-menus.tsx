@@ -194,7 +194,7 @@ export function createSidebarMenus(deps: {
       mode === "hover" && document.activeElement instanceof HTMLElement
         ? document.activeElement
         : null;
-    host.ensureAgentIdentities(host.activeChipAgent().agents.map((agent) => agent.id));
+    host.ensureAgentMenuIdentities();
     setField("agentMenuMode", mode);
     setField(
       "agentMenuPosition",
@@ -527,11 +527,11 @@ export function createSidebarMenus(deps: {
     handleAgentMenuPointerLeave: scheduleAgentMenuHoverClose,
 
     restoreFocusAfterAgentMenuHoverOpen() {
-      const chip = host.activeChipAgent();
+      // Selection can change during the opening animation, before the next sidebar render.
       const activeItem =
-        host.sidebarAgentsMode === "roster" && chip.agents.length > 1
+        host.sidebarAgentsMode === "roster" && host.selectableAgents().length > 1
           ? "scope:all"
-          : `agent:${encodeURIComponent(chip.activeId)}`;
+          : `agent:${encodeURIComponent(host.activeChipAgent().activeId)}`;
       menuHandles.get("agent")?.itemElement(activeItem)?.scrollIntoView?.({ block: "nearest" });
       if (!state.agentMenuPosition || state.agentMenuMode !== "hover") {
         return;

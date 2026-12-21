@@ -17,7 +17,7 @@ beforeAll(async () => {
   ({ resolveIMessageInboundDecision } = await import("./inbound-processing.js"));
 });
 
-function resolveDecision(overrides: Parameters<typeof createInboundDecisionParams>[0] = {}) {
+function resolveDecision(overrides: Parameters<typeof createInboundDecisionParams>[0]) {
   return resolveIMessageInboundDecision(createInboundDecisionParams(overrides));
 }
 

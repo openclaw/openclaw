@@ -11,12 +11,12 @@ session** without adding it to conversation history. It is modeled after
 Claude Code's `/btw`, adapted to OpenClaw's Gateway and multi-channel
 architecture.
 
-BTW is a fork of the current chat for one question. Channel ingress (WhatsApp,
-Telegram, Discord), the TUI, and embedded `tui --local` use it. Control
-UI-class clients use Side chat instead, a persistent read-only RPC thread. Its
-first question lazily prepares bounded visible context from the selected
-session; a temporary history failure remains retryable and does not run as an
-empty session. Channels cannot use Side chat because they do not have an RPC
+Every side question is a fork of the current chat. Channel ingress (WhatsApp,
+Telegram, Discord), the TUI, and embedded `tui --local` ask one question per
+`/btw`. Control UI-class clients use Side chat, a persistent thread on the same
+fork: each question forks the chat's latest saved state and carries the
+person's earlier side questions and answers as reference text after the cached
+prefix. Channels cannot use Side chat because they do not have an RPC
 connection.
 
 ```text
@@ -27,9 +27,10 @@ connection.
 ## What it does
 
 1. Forks the current session: the same model, system prompt, tool
-   definitions, and full history, with the side question appended as the next
-   user message. The request keeps the session's prompt prefix, so providers
-   with prompt caching can reuse the cached prefix.
+   definitions, and current context, with the side question appended as the next
+   user message. After compaction, this is the summary and kept messages, not
+   the older full history. The request keeps the session's prompt prefix, so
+   providers with prompt caching can reuse the cached prefix.
 2. Tells the model to answer only the side question and not resume or steer
    the main task.
 3. Runs read-only tools (for example `read`, `ls`, `sessions_history`, and web
@@ -68,7 +69,8 @@ tool surface. The forked thread gets a boundary prompt telling the model that
 everything before it is inherited reference context, not active instructions,
 and that only messages after the boundary are live. `/btw` requires an
 existing Codex thread; send a normal message first. Images attached to the
-`/btw` message are sent with the side question on every runtime.
+`/btw` message are sent with the side question on every runtime, including when
+Claude CLI recovers an expired native checkpoint from saved chat history.
 
 Eligible Codex side questions can use the same OpenClaw Gateway shell tools as
 the main thread. Canceling a side question or reaching its timeout stops native

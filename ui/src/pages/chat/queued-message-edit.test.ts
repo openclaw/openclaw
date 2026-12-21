@@ -1,12 +1,16 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { AgentsListResult } from "../../api/types.ts";
 import { makeBootRoster } from "../../app/bootstrap.test-support.ts";
 import type { ChatAttachment, ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { listStoredChatOutboxes as listOutboxes } from "../../lib/chat/outbox-store-projection.ts";
-import { captureChatOutboxAdmission as captureAdmission } from "../../lib/chat/outbox-store.ts";
+import {
+  captureChatOutboxAdmission as captureAdmission,
+  storageTargetForComposer,
+} from "../../lib/chat/outbox-store.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import {
   getChatAttachmentDataUrl as attachmentDataUrl,
@@ -19,15 +23,24 @@ import {
   renderComposerInto,
   resetComposerFixture,
 } from "./chat-composer.test-support.ts";
+import { reloadChatDocumentStorage } from "./chat-delivery-attachments.test-support.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { applyChatAgentsList, loadChatHistory } from "./chat-history.ts";
-import { createBrowserAnnotationAttachment, makeChatHost } from "./chat-host.test-support.ts";
+import {
+  createBrowserAnnotationAttachment,
+  findChatSendPayload,
+  makeChatHost,
+  requestCalls,
+} from "./chat-host.test-support.ts";
 import { admitQueuedMessageForSession as admitForSession } from "./chat-outbox-admission.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
+import { parkedChatQueueRows, setChatQueuePaused } from "./chat-queue-pause.ts";
 import { markQueuedChatSendsWaitingForReconnect } from "./chat-queue-reconnect.ts";
-import { updateQueuedMessage } from "./chat-queue.ts";
+import { removeQueuedMessage, updateQueuedMessage } from "./chat-queue.ts";
 import {
   moveQueuedChatMessage as moveQueued,
+  resumeStoredChatOutboxes,
   retryQueuedChatMessage as retryQueued,
   steerQueuedChatMessage as steerQueued,
 } from "./chat-send-actions.ts";
@@ -128,6 +141,27 @@ async function submitQueuedEdit(host: Host): Promise<void> {
   });
 }
 
+it("saves a queued edit during startup and sends the correction once", async () => {
+  let pending = true;
+  const { host, sendRequest } = sendFixture([{ sendState: "waiting-idle" }], {
+    hasPendingInitialTurn: () => pending,
+    hasPendingStoredInitialTurn: () => pending,
+    requestHandlers: { "chat.history": idleChatHistory(SESSION_KEY) },
+  });
+  startEdit(host, "queued-1", "corrected follow-up");
+  await submitQueuedEdit(host);
+
+  expect(host.chatQueuedEdit).toBeNull();
+  expect(storedOrder(host)).toEqual(["corrected follow-up"]);
+  expect(sendRequest).not.toHaveBeenCalled();
+
+  pending = false;
+  await resumeStoredChatOutboxes(host);
+  expect(sendRequest).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ message: "corrected follow-up" }),
+  );
+});
+
 it("saves an unsent queued edit after the connection drops", async () => {
   const { host } = queueHost([
     { sendState: "waiting-idle", sendRunId: "queued-run", sendAttempts: 0 },
@@ -139,6 +173,135 @@ it("saves an unsent queued edit after the connection drops", async () => {
 
   expect(storedOrder(host)).toEqual(["corrected while reconnecting"]);
   expect(host).toMatchObject({ chatQueuedEdit: null, chatError: null });
+});
+
+it.each([
+  { leaf: "anchor", capable: true },
+  { leaf: "anchor", capable: false },
+  { leaf: null, capable: true },
+  { leaf: undefined, capable: true },
+])(
+  "delivers an offline correction once after reload (leaf $leaf, capable $capable)",
+  async ({ leaf, capable }) => {
+    const { host } = queueHost([], {
+      currentSessionId: "original",
+      chatDisplayedLeafEntryId: leaf,
+    });
+    await handleSendChat(host, "original text");
+    startEdit(host, host.chatQueue[0]!.id, "corrected");
+    host.chatDisplayedLeafEntryId = "other-branch";
+    await submitQueuedEdit(host);
+
+    reloadChatDocumentStorage([]);
+    const history = idleChatHistory(SESSION_KEY);
+    history.sessionInfo.sessionId = "original";
+    const restored = makeChatHost({
+      sessionKey: SESSION_KEY,
+      currentSessionId: "original",
+      chatDisplayedLeafEntryId: leaf,
+      requestHandlers: {
+        "sessions.describe": { session: history.sessionInfo },
+        "chat.history": history,
+        "chat.send": { status: "started" },
+      },
+    });
+    if (capable) {
+      restored.hello = {
+        ...restored.hello!,
+        features: { capabilities: ["chat.send.requireIdle"] },
+      };
+    }
+    trackOutboxProjection(restored);
+    const correction = restored.chatQueue[0]!;
+    expect(storedOrder(restored)).toEqual(["corrected"]);
+    await resumeStoredChatOutboxes(restored);
+    await resumeStoredChatOutboxes(restored);
+    expect(requestCalls(restored.request, "chat.send")).toHaveLength(1);
+    const sent = findChatSendPayload(restored);
+    expect(sent).toMatchObject({
+      message: "corrected",
+      idempotencyKey: correction.sendRunId,
+      sessionId: "original",
+      expectedSessionId: "original",
+    });
+    expect(sent.expectedLeafEntryId).toBe(leaf);
+    expect(sent.requireIdle).toBe(capable && leaf ? true : undefined);
+    expect(storedOrder(restored)).toEqual([]);
+  },
+);
+
+it.each([true, false])(
+  "keeps an online correction on its offline target until reviewed (capable %s)",
+  async (capable) => {
+    const history = idleChatHistory(SESSION_KEY);
+    history.sessionInfo.sessionId = "replacement";
+    const { host, sendRequest } = sendFixture([], {
+      connected: false,
+      currentSessionId: "original",
+      chatDisplayedLeafEntryId: "anchor",
+      requestHandlers: {
+        "sessions.describe": { session: history.sessionInfo },
+        "chat.history": history,
+      },
+    });
+    await handleSendChat(host, "original text");
+    await handleSendChat(host, "later");
+    startEdit(host, host.chatQueue[0]!.id, "corrected");
+    host.currentSessionId = "replacement";
+    host.chatDisplayedLeafEntryId = "other-branch";
+    host.connected = true;
+    if (capable) {
+      host.hello = { ...host.hello!, features: { capabilities: ["chat.send.requireIdle"] } };
+      sendRequest.mockRejectedValueOnce(
+        new GatewayRequestError({ code: "INVALID_REQUEST", message: "Review the target" }),
+      );
+    }
+    await submitQueuedEdit(host);
+    await resumeStoredChatOutboxes(host);
+    if (capable) {
+      expect(sendRequest).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          message: "corrected",
+          sessionId: "original",
+          expectedSessionId: "original",
+          expectedLeafEntryId: "anchor",
+          requireIdle: true,
+        }),
+      );
+    } else {
+      expect(sendRequest).not.toHaveBeenCalled();
+    }
+    expect(storedOrder(host)).toEqual(["corrected", "later"]);
+    const rejected = host.chatQueue[0]!;
+    expect(rejected).toMatchObject({
+      sendState: "failed",
+      sessionId: "original",
+      expectedLeafEntryId: "anchor",
+    });
+    await retryQueued(host, rejected.id, { source: "user" });
+    expect(sendRequest).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        message: "corrected",
+        expectedSessionId: "replacement",
+        expectedLeafEntryId: "other-branch",
+        idempotencyKey: expect.not.stringMatching(rejected.sendRunId!),
+      }),
+    );
+  },
+);
+
+it("does not bind an unbound queue row to the conversation displayed during Edit", async () => {
+  const { host } = queueHost([], { currentSessionId: null });
+  await handleSendChat(host, "original text");
+  startEdit(host, host.chatQueue[0]!.id, "corrected");
+  host.currentSessionId = "replacement";
+  host.chatDisplayedLeafEntryId = "other-branch";
+  await submitQueuedEdit(host);
+  const [correction] = listOutboxes(host)[0]!.queue;
+  expect(correction?.text).toBe("corrected");
+  expect(correction).not.toHaveProperty("offlineTarget");
+  expect(correction).not.toHaveProperty("sessionId");
+  expect(correction).not.toHaveProperty("expectedLeafEntryId");
 });
 
 it.each(["corrected prompt", "/review-this"])("keeps order and context: %s", async (draft) => {
@@ -344,7 +507,7 @@ it("fences peer actions while editing", async () => {
 
   expect(isEditing(peer as never, original.id)).toBe(true);
   expect(moveQueued(peer as never, original.id, original.id)).toBe("rejected");
-  await retryQueued(peer as never, original.id);
+  await retryQueued(peer as never, original.id, { source: "user" });
   await steerQueued(peer as never, original.id);
   expect(sendRequest).not.toHaveBeenCalled();
   expect(storedOrder(peer)).toEqual(["message 1"]);
@@ -478,4 +641,244 @@ it("keeps captured edit custody when main defaults change", async () => {
   } finally {
     await resetComposerFixture();
   }
+});
+
+describe("opaque queued action ownership", () => {
+  const firstOpaqueThread = "agent:main:main:thread:$Ab";
+  const secondOpaqueThread = "agent:main:main:thread:$ab";
+
+  async function pressEmptyComposerEnter(host: Host): Promise<void> {
+    chatOutboxOwner(host).syncHost(host);
+    const container = createComposerContainer();
+    const pending: Promise<void>[] = [];
+    try {
+      renderComposerInto(
+        container,
+        createComposerProps({
+          sessionKey: host.sessionKey,
+          connected: host.connected,
+          queue: host.chatQueue,
+          draft: "",
+          canAbort: true,
+          onAbort: vi.fn(),
+          sendShortcut: "enter",
+          onQueueSteer: (id) => {
+            pending.push(steerQueued(host, id));
+          },
+        }),
+      );
+      await vi.dynamicImportSettled();
+      const input = container.querySelector<HTMLTextAreaElement>("textarea");
+      expect(input).not.toBeNull();
+      input!.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+      await Promise.all(pending);
+    } finally {
+      onTestFinished(() => resetComposerFixture());
+    }
+  }
+
+  it("hides a known foreign destination without removing its stored queue entry", () => {
+    const { host } = queueHost(
+      [{ routingSessionKey: firstOpaqueThread, sendState: "waiting-idle" }],
+      { sessionKey: firstOpaqueThread },
+    );
+    const original = structuredClone(listOutboxes(host)[0]!.queue);
+    expect(host.chatQueue).toHaveLength(1);
+    host.sessionKey = secondOpaqueThread;
+    chatOutboxOwner(host).syncHost(host);
+    expect(host.chatQueue).toEqual([]);
+    expect(listOutboxes(host)[0]!.queue).toEqual(original);
+  });
+
+  it("keeps legacy and invalid held entries inspectable in their stored bucket", () => {
+    const { host } = queueHost([{ sendState: "waiting-idle" }, { sendState: "waiting-idle" }], {
+      sessionKey: firstOpaqueThread,
+    });
+    const target = storageTargetForComposer(host);
+    const raw = JSON.parse(sessionStorage.getItem(target.key)!) as {
+      sessions: Record<string, { queue: ChatQueueItem[] }>;
+    };
+    const stored = raw.sessions[`${firstOpaqueThread.toLowerCase()}\u0000agent:main`]!.queue[1]!;
+    stored.routingSessionKey = "agent:other:main:thread:$Ab";
+    const restoredStorage = createStorageMock();
+    restoredStorage.setItem(target.key, JSON.stringify(raw));
+    vi.stubGlobal("sessionStorage", restoredStorage);
+    chatOutboxOwner(host).syncHost(host);
+    expect(listOutboxes(host)[0]!.queue[1]).toMatchObject({
+      sendState: "held",
+      sendError: expect.any(String),
+    });
+    host.sessionKey = secondOpaqueThread;
+    chatOutboxOwner(host).syncHost(host);
+    expect(host.chatQueue.map((item) => item.id)).toEqual(["queued-1", "queued-2"]);
+  });
+
+  it("rejects starting a recorded queue edit from its case-distinct sibling", () => {
+    const { host } = queueHost(
+      [{ routingSessionKey: firstOpaqueThread, sendState: "waiting-idle" }],
+      { sessionKey: firstOpaqueThread },
+    );
+    const original = structuredClone(listOutboxes(host)[0]!.queue);
+    host.sessionKey = secondOpaqueThread;
+    expect(beginEdit(host, "queued-1")).toBe("unavailable");
+    expect(host.chatQueuedEdit).toBeFalsy();
+    expect(listOutboxes(host)[0]!.queue).toEqual(original);
+  });
+
+  it("keeps the recorded queue source when navigation retires an active edit", async () => {
+    const { host } = queueHost(
+      [{ routingSessionKey: firstOpaqueThread, sendState: "waiting-idle" }],
+      { sessionKey: firstOpaqueThread },
+    );
+    expect(beginEdit(host, "queued-1")).toBe("started");
+    expect(updateEdit(host, "Edited in the first thread")).toBe(true);
+    const original = structuredClone(listOutboxes(host)[0]!.queue);
+    host.sessionKey = secondOpaqueThread;
+    await submitQueuedEdit(host);
+    expect(listOutboxes(host)[0]!.queue).toEqual(original);
+    expect(activeEdit(host)).toBeNull();
+  });
+
+  it("keeps a recorded queue entry unchanged when its sibling steers it", async () => {
+    const { host, sendRequest } = sendFixture(
+      [{ routingSessionKey: firstOpaqueThread, sendState: "waiting-idle" }],
+      { sessionKey: firstOpaqueThread },
+    );
+    const original = structuredClone(listOutboxes(host)[0]!.queue);
+    host.sessionKey = secondOpaqueThread;
+    host.chatRunId = "second-thread-active";
+    await steerQueued(host, "queued-1");
+    expect(sendRequest).not.toHaveBeenCalled();
+    expect(listOutboxes(host)[0]!.queue).toEqual(original);
+  });
+
+  it("keeps a foreign recorded queue entry out of the empty-composer steer shortcut", async () => {
+    const { host, sendRequest } = sendFixture(
+      [{ routingSessionKey: firstOpaqueThread, sendState: "waiting-idle" }],
+      { sessionKey: firstOpaqueThread },
+    );
+    const original = structuredClone(listOutboxes(host)[0]!.queue);
+    host.sessionKey = secondOpaqueThread;
+    host.chatRunId = "second-thread-active";
+    await pressEmptyComposerEnter(host);
+    expect(sendRequest).not.toHaveBeenCalled();
+    expect(listOutboxes(host)[0]!.queue).toEqual(original);
+  });
+
+  it("keeps an own-thread edit bound to its recorded destination", async () => {
+    const { host } = queueHost(
+      [{ routingSessionKey: firstOpaqueThread, sendState: "waiting-idle" }],
+      { sessionKey: firstOpaqueThread },
+    );
+    startEdit(host, "queued-1", "Own-thread correction");
+    await submitQueuedEdit(host);
+    expect(listOutboxes(host)[0]!.queue).toEqual([
+      expect.objectContaining({
+        text: "Own-thread correction",
+        routingSessionKey: firstOpaqueThread,
+      }),
+    ]);
+  });
+
+  it.each(["row", "empty composer"])(
+    "still steers the recorded destination from its own thread (%s)",
+    async (action) => {
+      const { host, sendRequest } = sendFixture(
+        [{ routingSessionKey: firstOpaqueThread, sendState: "waiting-idle" }],
+        {
+          sessionKey: firstOpaqueThread,
+          chatRunId: "first-thread-active",
+          requestHandlers: {
+            "chat.history": idleChatHistory(firstOpaqueThread),
+            "chat.startup": idleChatHistory(firstOpaqueThread),
+          },
+        },
+      );
+      if (action === "row") {
+        await steerQueued(host, "queued-1");
+      } else {
+        await pressEmptyComposerEnter(host);
+      }
+      expect(sendRequest).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ sessionKey: firstOpaqueThread, message: "message 1" }),
+      );
+    },
+  );
+
+  it("preserves absent destination provenance when editing a legacy queue entry", async () => {
+    const { host } = queueHost([{ sendState: "waiting-idle" }], { sessionKey: firstOpaqueThread });
+    expect(listOutboxes(host)[0]!.queue[0]!.routingSessionKey).toBeUndefined();
+    startEdit(host, "queued-1", "Legacy correction");
+    await submitQueuedEdit(host);
+    expect(listOutboxes(host)[0]!.queue).toEqual([
+      expect.objectContaining({ text: "Legacy correction" }),
+    ]);
+    expect(listOutboxes(host)[0]!.queue[0]!.routingSessionKey).toBeUndefined();
+  });
+
+  it("retires a legacy inline edit when the live pane changes to its case-distinct sibling", () => {
+    const { host } = queueHost([{ sendState: "waiting-idle" }], { sessionKey: firstOpaqueThread });
+    expect(beginEdit(host, "queued-1")).toBe("started");
+    expect(activeEdit(host)).not.toBeNull();
+    host.sessionKey = secondOpaqueThread;
+    expect(activeEdit(host)).toBeNull();
+  });
+
+  it("keeps sibling parked rows when another opaque pane pauses and resumes", () => {
+    const { host } = queueHost(
+      [
+        { routingSessionKey: firstOpaqueThread, sendState: "waiting-idle" },
+        { routingSessionKey: secondOpaqueThread, sendState: "waiting-idle" },
+      ],
+      { sessionKey: firstOpaqueThread },
+    );
+    onTestFinished(() => {
+      for (const key of [firstOpaqueThread, secondOpaqueThread]) {
+        host.sessionKey = key;
+        chatOutboxOwner(host).syncHost(host);
+        setChatQueuePaused(host, false);
+      }
+    });
+    setChatQueuePaused(host, true);
+    expect(parkedChatQueueRows(host)).toEqual(new Set(["queued-1"]));
+    host.sessionKey = secondOpaqueThread;
+    chatOutboxOwner(host).syncHost(host);
+    setChatQueuePaused(host, true);
+    expect(parkedChatQueueRows(host)).toEqual(new Set(["queued-1", "queued-2"]));
+    setChatQueuePaused(host, false);
+    expect(parkedChatQueueRows(host)).toEqual(new Set(["queued-1"]));
+    expect(removeQueuedMessage(host, "queued-1", { discard: true })).toBe("removed");
+    setChatQueuePaused(host, true);
+    expect(parkedChatQueueRows(host)).toEqual(new Set(["queued-2"]));
+    setChatQueuePaused(host, false);
+    expect(parkedChatQueueRows(host)).toBeUndefined();
+    host.sessionKey = firstOpaqueThread;
+    chatOutboxOwner(host).syncHost(host);
+    setChatQueuePaused(host, false);
+    expect(parkedChatQueueRows(host)).toBeUndefined();
+  });
+
+  it("parks an unenrolled pane queue without changing its custody", () => {
+    const host = makeChatHost({
+      ...offline,
+      sessionKey: firstOpaqueThread,
+      chatQueue: [
+        {
+          id: "unenrolled",
+          text: "Keep locally",
+          createdAt: 1,
+          routingSessionKey: firstOpaqueThread,
+        },
+      ],
+    });
+    const original = structuredClone(host.chatQueue);
+    onTestFinished(() => setChatQueuePaused(host, false));
+    setChatQueuePaused(host, true);
+    expect(parkedChatQueueRows(host)).toEqual(new Set(["unenrolled"]));
+    expect(host.chatQueue).toEqual(original);
+    setChatQueuePaused(host, false);
+    expect(parkedChatQueueRows(host)).toBeUndefined();
+  });
 });

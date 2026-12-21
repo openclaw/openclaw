@@ -6,7 +6,7 @@ import { throwExpectedCliError } from "../cli/expected-cli-error.js";
 import { isRouteBinding, listRouteBindings } from "../config/bindings.js";
 import { replaceConfigFile } from "../config/config.js";
 import { logConfigUpdated } from "../config/logging.js";
-import { normalizeAgentId, normalizeAgentIdStrict } from "../routing/session-key.js";
+import { normalizeAgentId, normalizeAgentIdSelectorStrict } from "../routing/session-key.js";
 import { defaultRuntime as runtime, writeRuntimeJson } from "../runtime.js";
 import { describeBinding, describeBindingConflict } from "./agents.binding-format.js";
 import { requireValidConfig, requireValidConfigForWrite } from "./config-validation.js";
@@ -18,7 +18,7 @@ function resolveTargetAgentId(params: {
   agentInput: string | undefined;
 }): string {
   const normalized =
-    params.agentInput === undefined ? null : normalizeAgentIdStrict(params.agentInput);
+    params.agentInput === undefined ? null : normalizeAgentIdSelectorStrict(params.agentInput);
   if (normalized && !normalized.ok) {
     throwExpectedCliError(
       `Agent "${params.agentInput}" not found. Run ${formatCliCommand("openclaw agents list")} to see configured agents.`,
@@ -138,7 +138,14 @@ export async function agentsUpdateBindingsCommand(
       ? result.added.length > 0 || result.updated.length > 0
       : result.removed.length > 0;
   if (changed) {
-    await replaceConfigFile({ sourceConfig: result.config, ...writeSnapshot });
+    await replaceConfigFile({
+      sourceConfig: result.config,
+      ...writeSnapshot,
+      writeOptions:
+        operation === "unbind"
+          ? { ...writeSnapshot.writeOptions, allowConfigSizeDrop: true }
+          : writeSnapshot.writeOptions,
+    });
     if (!opts.json) {
       logConfigUpdated(runtime);
     }
