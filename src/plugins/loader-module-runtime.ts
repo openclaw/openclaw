@@ -77,6 +77,10 @@ const LAZY_RUNTIME_NAMESPACE_PROPERTIES = {
 
 type LazyRuntimeNamespaceKey = keyof typeof LAZY_RUNTIME_NAMESPACE_PROPERTIES;
 
+function isLazyRuntimeNamespaceKey(prop: PropertyKey): prop is LazyRuntimeNamespaceKey {
+  return Object.hasOwn(LAZY_RUNTIME_NAMESPACE_PROPERTIES, prop);
+}
+
 const LAZY_RUNTIME_PROPERTIES = {
   version: true,
   capabilities: true,
@@ -455,8 +459,8 @@ export function createLazyPluginRuntime(params: {
     return proxy;
   };
   const getRuntimeProperty = (prop: PropertyKey, ...receiver: [] | [unknown]): unknown => {
-    if (Object.hasOwn(LAZY_RUNTIME_NAMESPACE_PROPERTIES, prop)) {
-      const existingProxy = lazyNamespaceProxies.get(prop as LazyRuntimeNamespaceKey);
+    if (isLazyRuntimeNamespaceKey(prop)) {
+      const existingProxy = lazyNamespaceProxies.get(prop);
       if (existingProxy) {
         return existingProxy.proxy;
       }
@@ -487,8 +491,8 @@ export function createLazyPluginRuntime(params: {
       ) {
         return base[prop];
       }
-      if (Object.hasOwn(LAZY_RUNTIME_NAMESPACE_PROPERTIES, prop)) {
-        return getLazyNamespaceProxy(prop as LazyRuntimeNamespaceKey);
+      if (isLazyRuntimeNamespaceKey(prop)) {
+        return getLazyNamespaceProxy(prop);
       }
     }
     return receiver.length === 0
@@ -501,9 +505,8 @@ export function createLazyPluginRuntime(params: {
     value: unknown,
     ...receiver: [] | [unknown]
   ): boolean => {
-    const namespaceEntry = Object.hasOwn(LAZY_RUNTIME_NAMESPACE_PROPERTIES, prop)
-      ? lazyNamespaceProxies.get(prop as LazyRuntimeNamespaceKey)
-      : undefined;
+    const namespaceKey = isLazyRuntimeNamespaceKey(prop) ? prop : undefined;
+    const namespaceEntry = namespaceKey ? lazyNamespaceProxies.get(namespaceKey) : undefined;
     namespaceEntry?.pin();
     const updated =
       receiver.length === 0
@@ -514,8 +517,8 @@ export function createLazyPluginRuntime(params: {
             value,
             receiver[0],
           );
-    if (updated && namespaceEntry) {
-      lazyNamespaceProxies.delete(prop as LazyRuntimeNamespaceKey);
+    if (updated && namespaceKey) {
+      lazyNamespaceProxies.delete(namespaceKey);
     }
     return updated;
   };
@@ -564,32 +567,29 @@ export function createLazyPluginRuntime(params: {
       );
     },
     defineProperty(target, prop, attributes) {
-      const namespaceEntry =
-        !preparingOwner && Object.hasOwn(LAZY_RUNTIME_NAMESPACE_PROPERTIES, prop)
-          ? lazyNamespaceProxies.get(prop as LazyRuntimeNamespaceKey)
-          : undefined;
+      const namespaceKey = !preparingOwner && isLazyRuntimeNamespaceKey(prop) ? prop : undefined;
+      const namespaceEntry = namespaceKey ? lazyNamespaceProxies.get(namespaceKey) : undefined;
       namespaceEntry?.pin();
       const defined = Reflect.defineProperty(
         preparingOwner || Object.hasOwn(target, prop) ? target : resolveRuntime(),
         prop,
         attributes,
       );
-      if (defined && namespaceEntry) {
-        lazyNamespaceProxies.delete(prop as LazyRuntimeNamespaceKey);
+      if (defined && namespaceKey) {
+        lazyNamespaceProxies.delete(namespaceKey);
       }
       return defined;
     },
     deleteProperty(target, prop) {
-      const namespaceEntry = Object.hasOwn(LAZY_RUNTIME_NAMESPACE_PROPERTIES, prop)
-        ? lazyNamespaceProxies.get(prop as LazyRuntimeNamespaceKey)
-        : undefined;
+      const namespaceKey = isLazyRuntimeNamespaceKey(prop) ? prop : undefined;
+      const namespaceEntry = namespaceKey ? lazyNamespaceProxies.get(namespaceKey) : undefined;
       namespaceEntry?.pin();
       const deleted = Reflect.deleteProperty(
         Object.hasOwn(target, prop) ? target : resolveRuntime(),
         prop,
       );
-      if (deleted && namespaceEntry) {
-        lazyNamespaceProxies.delete(prop as LazyRuntimeNamespaceKey);
+      if (deleted && namespaceKey) {
+        lazyNamespaceProxies.delete(namespaceKey);
       }
       return deleted;
     },

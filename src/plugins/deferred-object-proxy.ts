@@ -6,6 +6,7 @@ export function createDeferredObjectProxy<T extends object>(params: {
   const { resolve, onError } = params;
   let touched = false;
   const isResolved = params.isResolved ?? (() => touched);
+  // SAFETY: Proxy traps mirror the resolved T owner onto this target object.
   const target = {} as T;
 
   const run = <R>(fn: (owner: T) => R): R => {
@@ -34,16 +35,15 @@ export function createDeferredObjectProxy<T extends object>(params: {
   };
 
   const syncTarget = (owner: T): void => {
-    const descriptors = Object.getOwnPropertyDescriptors(owner);
+    const ownerKeys = Reflect.ownKeys(owner);
+    const ownerKeySet = new Set<PropertyKey>(ownerKeys);
     for (const prop of Reflect.ownKeys(target)) {
-      if (!Object.hasOwn(descriptors, prop)) {
+      if (!ownerKeySet.has(prop)) {
         Reflect.deleteProperty(target, prop);
       }
     }
-    for (const prop of Reflect.ownKeys(descriptors)) {
-      const descriptor = Reflect.getOwnPropertyDescriptor(descriptors, prop)?.value as
-        | PropertyDescriptor
-        | undefined;
+    for (const prop of ownerKeys) {
+      const descriptor = Reflect.getOwnPropertyDescriptor(owner, prop);
       if (descriptor && (Reflect.isExtensible(target) || Object.hasOwn(target, prop))) {
         Reflect.defineProperty(target, prop, descriptor);
       }

@@ -232,6 +232,7 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
       if (cacheBySource) {
         const existing = deferredNamespacesBySource.get(source);
         if (existing) {
+          // SAFETY: deferredNamespacesBySource maps each raw namespace source to its own scoped proxy.
           return existing as TScoped;
         }
       }
