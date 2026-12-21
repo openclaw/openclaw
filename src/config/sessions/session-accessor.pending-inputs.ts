@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.types.js";
 import { decodeRequesterOrigin, type RequesterOrigin } from "../../agents/requester-origin.js";
@@ -25,6 +26,7 @@ import {
   resolveCommittedPendingInputRequestHash,
   resolvePendingInputReplayRequest,
   matchesSessionPendingInputRequest,
+  sourceTurnMediaRequestHash,
   type PendingInputRequest,
 } from "./session-accessor.pending-input-request.js";
 import {
@@ -121,7 +123,7 @@ function ownerReceipt(
   owner: SessionPendingInputOwner,
   queuedReplay?: true,
 ): SessionPendingInputReceipt {
-  const message = parseSessionPendingInputMessage(owner.messageJson);
+  const message = parseSessionPendingInputMessage(owner.messageJson, owner.redeliveredMedia);
   owner.requesterOrigin ??= decodeRequesterOrigin(message["__openclaw"]?.requesterOrigin);
   const receipt: SessionPendingInputReceipt = {
     get state() {
@@ -208,6 +210,7 @@ export function bindSessionPendingInputSources(
   const aggregateInputId = randomUUID();
   const aggregateOwner: SessionPendingInputOwner = {
     ...first,
+    redeliveredMedia: undefined,
     assertCurrent: assertSessionPendingInputLifetimeCurrent.bind(undefined, first),
     assertMentionInvitationCurrent: undefined,
     authority: undefined,
@@ -242,6 +245,10 @@ type PendingInputStageOptions = PendingInputRequest & {
   retryCancelled?: boolean;
   reattachInputId?: string;
   reclaimCancelledSourceTurn?: boolean;
+  sourceMedia?: {
+    identities: unknown[];
+    locations: NonNullable<SessionPendingInputOwner["redeliveredMedia"]>;
+  };
   assertCurrent: () => void;
   assertFreshInputCurrent?: SessionSourceAssertion;
   assertAdmittedCurrent?: () => void;
@@ -463,13 +470,37 @@ async function stagePreparedPendingInput(
         );
       }
     };
-    const reclaimsCancelledSourceTurn =
+    const cancelledSourceTurn =
       options.reclaimCancelledSourceTurn === true &&
       !previous &&
       existing?.state === "cancelled" &&
       isRetryableSessionPendingInputEndCause(existing.end_cause) &&
-      existing.consumed_event_id == null &&
-      existing.request_hash === requestHash;
+      existing.consumed_event_id == null
+        ? existing
+        : undefined;
+    let redeliveredMedia: SessionPendingInputOwner["redeliveredMedia"];
+    if (
+      options.reclaimCancelledSourceTurn &&
+      options.sourceMedia &&
+      !options.requestFingerprint &&
+      !previous &&
+      (fresh ||
+        cancelledSourceTurn ||
+        (existing?.run_id === options.runId &&
+          isDeepStrictEqual(
+            parseSessionPendingInputMessage(existing.message_json)["__openclaw"]?.media,
+            message["__openclaw"]?.media,
+          )))
+    ) {
+      const sourceHash = sourceTurnMediaRequestHash(message, options.sourceMedia.identities);
+      if (fresh || sourceHash === existing?.request_hash) {
+        requestHash = sourceHash;
+        if (cancelledSourceTurn) {
+          redeliveredMedia = options.sourceMedia.locations;
+        }
+      }
+    }
+    const reclaimsCancelledSourceTurn = cancelledSourceTurn?.request_hash === requestHash;
     const reopensCancelled =
       existing?.state === "cancelled" &&
       ((options.retryCancelled === true && existing.end_cause !== "user-stop") ||
@@ -761,6 +792,7 @@ async function stagePreparedPendingInput(
               inputId: staged.input_id,
               transcriptInputId: staged.input_id,
               messageJson: staged.message_json,
+              redeliveredMedia,
               assertCurrent: () => {
                 store.assertCurrent();
                 assertAdmittedCurrent();
