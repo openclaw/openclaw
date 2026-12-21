@@ -217,6 +217,7 @@ export function ReconnectPeople(props: {
           (result.version &&
             buildNodeJoinCommands({
               joinLink: result.url,
+              displayName: person.name,
               version: result.version,
               discoveryUrl: result.discoveryUrl ?? null,
             })?.command) ||

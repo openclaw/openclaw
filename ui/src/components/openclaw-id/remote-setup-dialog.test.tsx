@@ -566,7 +566,7 @@ it("targets former accounts and nodes with new invitations and dismisses explici
   const { request, result } = open(active, active, {
     ownerDevices: [{ label: "Phone", state: "waiting" }],
     members: [{ accountId: "morgan", label: "Morgan", role: "operator", state: "not_invited" }],
-    nodes: [{ name: "Studio", state: "waiting" }],
+    nodes: [{ name: "Mac Studio", state: "waiting" }],
     pendingInvites: 1,
   });
   await shows("Phone");
@@ -584,7 +584,10 @@ it("targets former accounts and nodes with new invitations and dismisses explici
   );
   expect(request).toHaveBeenCalledWith(
     "openclawId.membership",
-    expect.objectContaining({ action: "inviteNode", label: "Studio" }),
+    expect.objectContaining({ action: "inviteNode", label: "Mac Studio" }),
+  );
+  expect([...document.querySelectorAll("textarea")].map((field) => field.value)).toContainEqual(
+    expect.stringContaining("--display-name 'Mac Studio'"),
   );
   vi.spyOn(confirm, "showConfirmDialog").mockResolvedValueOnce(false).mockResolvedValue(true);
   await click("Dismiss list");
