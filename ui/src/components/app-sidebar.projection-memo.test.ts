@@ -30,6 +30,7 @@ import { settleLitElement } from "../test-helpers/lit-settle.ts";
 import { sidebarBootSnapshot } from "../test-helpers/sidebar-boot-snapshot.test-support.ts";
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
 import * as sidebarAgentSessionRows from "./app-sidebar-agent-session-rows.ts";
+import { readSidebarBrandPresentation } from "./app-sidebar-render.tsx";
 import { memoizedSidebarCatalogRows } from "./app-sidebar-session-catalog-row.ts";
 import { projectSidebarSessionCatalogs } from "./app-sidebar-session-catalogs.ts";
 import type { AppSidebarSessionNavigationElement } from "./app-sidebar-session-navigation.ts";
@@ -274,6 +275,54 @@ it("reads one unread snapshot per chip scan and falls back only when missing", a
   check(undefined, true);
 });
 
+it("reveals the live roster scope without resolving chip identities", async () => {
+  const { sidebar } = await mountRoster();
+  sidebar.sidebarAgentsMode = "roster";
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  owner.sidebarMenus.toggleAgentMenu(sidebar.hostElement);
+  await settleRoster(sidebar);
+  const menu = sidebar.querySelector<HTMLElement>(".sidebar-agent-menu")!;
+  const all = vi.fn();
+  const working = vi.fn();
+  menu.querySelector<HTMLElement>('[data-value="scope:all"]')!.scrollIntoView = all;
+  menu.querySelector<HTMLElement>('[data-value="agent:working"]')!.scrollIntoView = working;
+  const { agentIdentity, agents, agentSelection } = owner.sessionDataContext;
+  const entries = vi.spyOn(agentIdentity, "entries");
+
+  menu.dispatchEvent(new Event("overlay-after-show"));
+  expect(all).toHaveBeenCalledExactlyOnceWith({ block: "nearest" });
+  expect(entries).not.toHaveBeenCalled();
+
+  agents.state.agentsList = makeBootRoster({
+    agents: [{ id: "working" }, { id: "system", kind: "system" }],
+  });
+  agentSelection.set("working");
+  menu.dispatchEvent(new Event("overlay-after-show"));
+  expect(working).toHaveBeenCalledExactlyOnceWith({ block: "nearest" });
+  owner.sidebarMenus.closeAgentMenu();
+  await settleRoster(sidebar);
+});
+
+it("prefetches menu identities without reading the loaded identities", async () => {
+  const { sidebar } = await mountRoster();
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  const { agentIdentity, agents } = owner.sessionDataContext;
+  const entries = vi.spyOn(agentIdentity, "entries");
+  const ensure = vi.spyOn(agentIdentity, "ensure");
+
+  owner.sidebarMenus.toggleAgentMenu(sidebar.hostElement);
+  expect(ensure).toHaveBeenCalledExactlyOnceWith(["main", "recent", "working"]);
+  expect(entries).not.toHaveBeenCalled();
+
+  agents.state.agentsList = makeBootRoster({ agents: [{ id: "work" }, { id: "main" }] });
+  ensure.mockClear();
+  owner.prepareRender();
+  expect(ensure).toHaveBeenCalledExactlyOnceWith(["work", "main"]);
+  expect(entries).not.toHaveBeenCalled();
+  owner.sidebarMenus.closeAgentMenu();
+  await settleRoster(sidebar);
+});
+
 it("shares one unread snapshot across the open agent menu and chip", async () => {
   const { sidebar, sessions } = await mount([session("ordinary")]);
   const owner = getAppSidebarOwner(sidebar.hostElement)!;
@@ -309,6 +358,22 @@ it("shares one unread snapshot across the open agent menu and chip", async () =>
   check([], false, 0);
   owner.sidebarMenus.closeAgentMenu();
   await settleLitElement(sidebar);
+});
+
+it("skips chip resolution for the workspace brand and resumes it in chip mode", async () => {
+  const { sidebar } = await mount([session("ordinary")]);
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  await update(sidebar, { sidebarAgentsMode: "roster" });
+  const display = vi.spyOn(owner, "activeChipAgent");
+  const workspace = readSidebarBrandPresentation(owner);
+  expect(workspace.agentId).toBeUndefined();
+  expect(workspace.name).toBe("OpenClaw");
+  expect(display).not.toHaveBeenCalled();
+
+  await update(sidebar, { sidebarAgentsMode: "chip" });
+  display.mockClear();
+  expect(readSidebarBrandPresentation(owner).agentId).toBe("main");
+  expect(display).toHaveBeenCalledTimes(1);
 });
 
 it("reads display agents once for a chip or open menu and otherwise skips the lookup", async () => {
