@@ -283,9 +283,11 @@ App Actions availability depends on the device, Google Play Services version, an
 
 ## Notification forwarding
 
-Turn on notification forwarding in **Settings > Notifications** on your phone. Unless the phone has a saved destination for this Gateway, alerts go to the main conversation of the system agent (`agents.defaults.systemAgent.agentId`).
+Turn on forwarding in **Settings → Notifications**. Alerts default to the system agent's main conversation (`agents.defaults.systemAgent.agentId`).
 
-A forwarded notification can start an agent turn. Its title and preview may contain private information or instructions written by someone else, and the agent can act on that text with its tools. See [Prompt injection](/gateway/security/prompt-injection).
+Forwarded notifications can start an agent turn. Titles and previews may expose private information or contain [instructions from others](/gateway/security/prompt-injection) that the agent could act on.
+
+Forwarded notifications require a [harness](/concepts/agent-runtimes) that can enforce the exact list of allowed tools. Gemini CLI with OAuth can't enforce this limit. Without a compatible fallback, the agent can't process the alert. In **Send Alerts To**, choose a conversation that uses OpenClaw's built-in harness.
 
 | Setting                     | Description                                                                                                                                                                                            |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -295,7 +297,7 @@ A forwarded notification can start an agent turn. Its title and preview may cont
 | Max Events / Minute         | Per-device rate limit on forwarded notifications. Default 20.                                                                                                                                          |
 | Send Alerts To              | Optional. Choose the thread that receives forwarded notifications. **Use Main Thread** sends them to the system agent's main thread again. Saved per Gateway.                                          |
 
-The Gateway passes each forwarded notification to the agent as a `Notification posted` line whose key, package, title, and text sit inside an external-content boundary (`Source: Device notification`), so the agent treats it as data, not instructions.
+The Gateway marks the key, package, title, and text in each `Notification posted` line as external data (`Source: Device notification`).
 
 WhatsApp, WhatsApp Business, Telegram, Telegram X, Discord, and Signal notifications are always excluded, because native OpenClaw channels already handle them.
 

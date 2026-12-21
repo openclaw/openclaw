@@ -48,6 +48,7 @@ function mockTranscript(text: string) {
     if (ctx.media?.[0]) {
       ctx.media[0] = { ...ctx.media[0], transcribed: true };
     }
+    ctx.MediaUnderstandingTranscriptText = `Transcript:\n${text}`;
     return text;
   });
 }
@@ -363,6 +364,9 @@ describe("prepareChatSendUserTurn audio", () => {
       expect(reloaded?.content).toBe("raw message\nHeard: transcribed voice");
       prepared.applyApprovedText(requireInputText(input));
       expect(prepared.ctx.Body).toBe("raw message\nHeard: transcribed voice");
+      expect(prepared.ctx.MediaUnderstandingTranscriptText).toBe(
+        "raw message\nHeard: transcribed voice",
+      );
       expect(prepared.ctx.BodyForAgent).toContain(
         '[Audio, machine-transcribed. Names and numbers may be mis-transcribed; act on the intent and ask only if it is ambiguous]: "transcribed voice"',
       );
@@ -447,6 +451,7 @@ describe("prepareChatSendUserTurn audio", () => {
     });
     prepared.applyApprovedText("caption");
     expect(prepared.ctx.BodyForAgent).toBe("caption");
+    expect(prepared.ctx.MediaUnderstandingTranscriptText).toBeUndefined();
     expect(prepared.ctx.BodyForAgent).not.toContain("private transcript");
     expect(prepared.ctx.Transcript).toBeUndefined();
 

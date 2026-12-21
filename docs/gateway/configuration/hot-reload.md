@@ -117,7 +117,7 @@ Changes to `gateway.reload` and `gateway.remote` don't trigger a restart either.
 
 ### Control UI and terminal
 
-- These `gateway.controlUi` settings apply live: `enabled`, `environment`, `github`, `sessionObserver`, `embedSandbox`, `allowExternalEmbedUrls`, `experimental.customPlugins`, `experimental.templates`, `automaticallyFetchFavicons`, `allowedOrigins`, and `dangerouslyAllowHostHeaderOriginFallback`. Serving paths still need a restart.
+- These `gateway.controlUi` settings apply live: `enabled`, `environment`, `github`, `sessionObserver`, `embedSandbox`, `allowExternalEmbedUrls`, `experimental.customPlugins`, `experimental.templates`, `experimental.composerPredictions`, `automaticallyFetchFavicons`, `allowedOrigins`, and `dangerouslyAllowHostHeaderOriginFallback`. Serving paths still need a restart.
 - Reload open pages to pick up display settings, or to clear JavaScript from a disabled custom plugin.
 - Browser connections from an origin you remove are closed, and their accepted runs and delegated work are revoked.
 - Disabling the Control UI stops serving its pages; Gateway connections and runs continue. After re-enabling, requests return `503` until assets are ready.

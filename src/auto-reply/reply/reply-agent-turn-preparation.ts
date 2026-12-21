@@ -36,7 +36,7 @@ import {
   isGoalContinuationPlacementCurrent,
 } from "./goal-continuation.js";
 import { prepareGroupParticipation } from "./group-participation.js";
-import { refreshActiveGoalContext } from "./inbound-meta.js";
+import { refreshActiveGoalContext, refreshQueuedThreadStarter } from "./inbound-meta.js";
 import { getFollowupQueueDepth } from "./queue/enqueue.js";
 import {
   admitFollowupRunLifecycle,
@@ -505,6 +505,15 @@ export async function prepareReplyAgentTurn<TConfigured>(
         if (text) {
           turn.preflightFailurePayload = markReplyPayloadForSourceSuppressionDelivery({ text });
         }
+      }
+      const starter = queuedSource && turn.queued.turnAdoptionLifecycle?.queuedThreadStarter;
+      if (starter && turn.queued.currentInboundContext && !turn.preflightError) {
+        await refreshQueuedThreadStarter(
+          turn.queued.currentInboundContext,
+          starter,
+          operation.abortSignal,
+        );
+        assertAdmissionCurrent();
       }
       if (participation?.reply && turn.queued.currentInboundContext?.participationAssessed) {
         const { participationAssessed, ...context } = turn.queued.currentInboundContext;

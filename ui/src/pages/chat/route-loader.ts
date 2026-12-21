@@ -599,7 +599,14 @@ export async function verifyChatSessionRoute(
 ): Promise<void> {
   // SAFETY: Only chat/dashboard matches loaded here reach this owner.
   const data = target.data as ChatRouteData | undefined;
-  if (!current() || data?.kind !== "session") {
+  if (!current()) {
+    return;
+  }
+  if (verifySession && data?.kind === "unavailable-home") {
+    await revalidate();
+    return;
+  }
+  if (data?.kind !== "session") {
     return;
   }
   const reference = sessionRouteTargetFromLocation(context, target.location)?.target;
