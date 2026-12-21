@@ -132,25 +132,27 @@ export function readTranscriptReportNavigation(
         if (!customSelection || isPostgresSqlConnection(database.db)) {
           return report.as("report_json");
         }
-        const hintPath = eb
-          .case()
-          .when(
-            eb.fn<string>("json_extract", [metadata, eb.val("$.report.entry.type")]),
-            "=",
-            "custom",
-          )
-          .then("$.navigation")
-          // SQLite's append position never selects a value. Ordinary reports need no hint.
-          .else("$[#]")
-          .end();
-        /* kysely-allow-raw: SQLite's multi-path JSON projection keeps the hint object and its duplicate members intact. */
+        const entryType = eb.fn<string>("json_extract", [metadata, eb.val("$.report.entry.type")]);
+        const withHint = (path: string) =>
+          eb.fn<string>("json_extract", [metadata, eb.val("$.report"), eb.val(path)]);
         return eb
           .case()
           .when("navigation_json", "is", null)
           .then(null)
           .when("event_json", "is not", null)
           .then(report)
-          .else(eb.fn<string>("json_extract", [metadata, eb.val("$.report"), hintPath]))
+          .else(
+            eb
+              .case(entryType)
+              // Multi-path extraction keeps duplicate members of the custom hint intact.
+              .when("custom")
+              .then(withHint("$.navigation"))
+              .when("message")
+              .then(report)
+              // Keep the absent hint for legacy reports, including string-valued facts.
+              .else(withHint("$[#]"))
+              .end(),
+          )
           .end()
           .as("report_and_navigation_json");
       }),
@@ -204,10 +206,11 @@ function* readReportFacts(
     if (row.event_json !== null) {
       facts = projectSessionTranscriptReportFacts(event);
     } else if (row.report_and_navigation_json != null) {
-      const [report, hint]: [unknown, unknown?] = JSON.parse(row.report_and_navigation_json);
+      const value: unknown = JSON.parse(row.report_and_navigation_json);
+      const report: unknown = Array.isArray(value) ? value[0] : value;
       // A legacy string-valued report was returned as unquoted text by json_extract.
       facts = compressedFacts(typeof report === "string" ? JSON.parse(report) : report);
-      identity = hint;
+      identity = Array.isArray(value) ? value[1] : undefined;
     } else {
       facts = compressedFacts(row.report_json == null ? undefined : JSON.parse(row.report_json));
     }

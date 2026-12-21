@@ -27,6 +27,7 @@ import type {
 } from "./session-transcript-hydration.types.js";
 import { readSessionTranscriptMaintenance } from "./session-transcript-maintenance-read.js";
 import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
+import { buildTranscriptReportNavigation } from "./session-transcript-report-read.js";
 import { messageEvent } from "./transcript-message.test-support.js";
 import { createTranscriptPayloadUpdater, prepareTranscriptPayload } from "./transcript-payload.js";
 
@@ -154,6 +155,35 @@ it.each(["message", "type", "customType", "inline", "role"] as const)(
     }),
 );
 
+it("keeps the custom parent when the compressed message report has no hint slot", () => {
+  const entry = (id: string, parentId: string | null, type: string) => ({
+    kind: "canonical",
+    hasParentId: true,
+    entry: { id, parentId, type },
+  });
+  const candidates = new Set<number>();
+  const branch = buildTranscriptReportNavigation(
+    [
+      { seq: 0, event_json: JSON.stringify({ type: "session", id: "session", version: 3 }) },
+      {
+        seq: 1,
+        event_json: null,
+        report_and_navigation_json: JSON.stringify([
+          entry("store", null, "custom"),
+          { customType },
+        ]),
+      },
+      {
+        seq: 2,
+        event_json: null,
+        report_and_navigation_json: JSON.stringify(entry("leaf", "store", "message")),
+      },
+    ],
+    { type: customType, candidates },
+  );
+  expect(Array.from(branch.customBranchSequences("leaf", candidates) ?? [])).toEqual([1]);
+});
+
 it("replays matching custom bodies and skips unrelated entries on the selected branch", () =>
   withSessionState("maintenance-custom-selection", async ({ scope }) => {
     const other = "unrelated";
@@ -171,12 +201,14 @@ it("replays matching custom bodies and skips unrelated entries on the selected b
     const leaf = entry("last", "compressed", other, body);
     const escapedType = "plugin-\ud800";
     const escaped = entry("escaped", "first", escapedType, body);
+    const tail = messageEvent("tail", leaf.id, makeUserMessage(body, 2));
     await replaceTranscriptEvents(scope, [
       { type: "session", id: scope.sessionId, version: 3 },
       first,
       compressed,
       leaf,
       escaped,
+      tail,
     ]);
     const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
     const update = createTranscriptPayloadUpdater(database.db, scope.sessionId);
@@ -201,6 +233,10 @@ it("replays matching custom bodies and skips unrelated entries on the selected b
       }).events;
     expect(read(customType)).toEqual([first, compressed]);
     expect(read(escapedType, escaped.id)).toEqual([escaped]);
+    const message = prepareTranscriptPayload(database.db, JSON.stringify(tail));
+    expect(message.event_zstd).not.toBeNull();
+    update({ ...message, event_zstd: Buffer.from([1, 2, 3]), seq: 5 });
+    expect(read(customType, tail.id)).toEqual([first, compressed]);
     expect(() => read(other)).toThrow();
     const replay = () =>
       readSessionTranscriptMaintenance(database, scope, {
