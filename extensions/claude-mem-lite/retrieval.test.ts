@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { rank, embed, coverage, versionWindow } from "./retrieval.js";
+import { embeddingPool, rank, embed, coverage, versionWindow } from "./retrieval.js";
 const facts = [
   "Our Atlas database is PostgreSQL.",
   "Our Birch logo is green.",
@@ -83,4 +83,29 @@ it("retains the same setting across separate entities", () => {
     ...Array.from({ length: 15 }, (_, i) => "Fixture record " + i),
   ];
   expect(coverage(notes, "Birch and Atlas finish?", []).ids).toEqual([0, 2]);
+});
+
+const mixed = [
+  "Mica uses blue for panel paint.",
+  "The panel paint on Quill is ochre.",
+  "The panel paint on Mica is silver.",
+  "Mica frame size is large.",
+  "Blue is the panel paint for Mica.",
+  "Quill frame size is small.",
+  "Quill panel paint is white.",
+  ...Array.from({ length: 24 }, (_, i) => "Other entry " + i),
+];
+it("links reordered versions while keeping another subject out", () => {
+  expect(coverage(mixed, "Mica panel paint?", [], true)).toEqual({
+    ids: [0, 2, 4],
+    temporal: true,
+  });
+});
+it("does not merge competing fields with a shared subject", () => {
+  expect(coverage(mixed, "Mica panel paint and frame size?", [], true).ids).toEqual([3, 4]);
+});
+it("skips vector work for unique intersections and limits semantic search to matching records", () => {
+  expect(embeddingPool(mixed, "Mica frame size?")).toEqual([]);
+  expect(embeddingPool(mixed, "Mica colour?")).toEqual([0, 2, 3, 4]);
+  expect(embeddingPool(mixed, "unknown?")).toHaveLength(mixed.length);
 });

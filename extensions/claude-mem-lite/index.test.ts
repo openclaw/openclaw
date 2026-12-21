@@ -24,7 +24,7 @@ const fact = "Our Atlas database is PostgreSQL.";
 const query = "Which database does Atlas use?";
 function setup() {
   const complete = vi.fn(async ({ messages }: { messages: { content: string }[] }) => {
-    const { turn, records } = JSON.parse(messages[0]?.content ?? "{}");
+    const { turn, records = [] } = JSON.parse(messages[0]?.content ?? "{}");
     if (
       turn === fact ||
       turn === "Our Atlas database is SQLite." ||
@@ -334,4 +334,38 @@ it("keeps direct coverage questions read-only without extra inference on a singl
   expect(compareAndApply).toHaveBeenCalledTimes(1);
   pluginConfig.recall = false;
   expect(await ask(query)).toBeUndefined();
+});
+
+it("treats contextual queries as read-only and skips the embedding endpoint without consent", async () => {
+  const { ask, pluginConfig, complete, compareAndApply } = setup();
+  Object.assign(pluginConfig, { strategy: "contextual" });
+  const mock = vi.fn();
+  vi.stubGlobal("fetch", mock);
+  try {
+    await ask(fact);
+    expect(await ask(query)).toContain("PostgreSQL");
+    expect(mock).not.toHaveBeenCalled();
+    expect(complete).toHaveBeenCalledTimes(1);
+    expect(compareAndApply).toHaveBeenCalledTimes(1);
+    Object.assign(pluginConfig, { localBge: true });
+    await ask(query, { sessionKey: "agent:main:dashboard:incognito-test" });
+    expect(mock).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+it("keeps all rollback positions on prior requests and the latest only on current requests", async () => {
+  const { ask, pluginConfig, complete } = setup();
+  Object.assign(pluginConfig, { strategy: "contextual" });
+  await ask(fact);
+  await ask("Our Atlas database is SQLite.");
+  await ask(fact);
+  complete.mockResolvedValueOnce({ text: "PRIOR" });
+  expect(await ask("What was the previous Atlas database?")).toContain(
+    'Immediately previous record: "Our Atlas database is SQLite."',
+  );
+  complete.mockResolvedValueOnce({ text: "LATEST" });
+  const result = await ask(query);
+  expect(result).toContain("PostgreSQL");
+  expect(result).not.toContain("SQLite");
 });

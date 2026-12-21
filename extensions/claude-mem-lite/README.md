@@ -60,3 +60,11 @@ The controlled replay precomputes those vectors and reuses identical model reque
 Set `strategy` to `coverage` to start with hybrid ranking and prioritize results covering distinct query terms. For multiple matching attribute groups it selects the latest record per group. For one repeated group it asks the configured model which versions were requested. Prior-value questions retain the final pair so the answer model can see the transition. Named anchors use a separate record selection step over up to 24 versions. A question ending in a question mark is read-only and skips capture classification. Mixed statements ending in a question mark will not be saved. All existing privacy and authority checks still apply.
 
 The default is unchanged. Local BGE remains opt-in with the same endpoint and costs described above. Prefix grouping can conflate attributes. A model can still answer a previous-value question with the most recent value despite receiving the correct pair.
+
+## 0.11 contextual experiment
+
+Use `strategy: "contextual"` to enable shorter capture and version prompts. Direct questions ending in a question mark are read-only. Other eligible turns still require the model to explicitly return SAVE before writing. The model can misclassify instructions, sensitive text or ordinary facts. Only enable the plugin for conversations suitable for retention.
+
+Contextual retrieval looks for terms that distinguish a particular subject and attribute together, regardless of word order. When multiple versions are likely, the model requests a time window. For a prior-value question the plugin supplies up to three recent notes and labels the candidate previous and current records in the injected context. The grouping is approximate and may link unrelated settings.
+
+The local embedding option stays off by default. If enabled, contextual retrieval skips embeddings for a unique intersection of uncommon query terms. Otherwise it embeds the records matching those terms or, if there are none, the whole eligible scope. Embeddings still use the local service and are not persisted. Generation costs and latency depend on the configured model and corpus.

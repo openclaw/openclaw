@@ -124,9 +124,9 @@ export function rank(notes: string[], query: string, vectors: Vector[], strategy
 }
 
 // Give distinct query terms a chance to retrieve independent attributes.
-// Group only literal repeated prefixes. The host model decides which
+// Contextual mode also uses order-independent term co-occurrence. The host model decides which
 // temporal operation (if any) to apply, never the lexical index.
-export function coverage(notes: string[], query: string, vectors: Vector[]) {
+export function coverage(notes: string[], query: string, vectors: Vector[], contextual = false) {
   const words = notes.map(tokens),
     queryTerms = [...new Set(tokens(query))];
   const freq = new Map<string, number>();
@@ -143,7 +143,11 @@ export function coverage(notes: string[], query: string, vectors: Vector[]) {
     .map((row, i) => {
       const matches = terms.filter((w) => row.includes(w));
       const weight = matches.reduce((n, w) => n + idf(w), 0) / mass;
-      const score = 0.58 * weight + 0.42 * (q ? cosine(vectors[i]!, q) : 0);
+      const similarity = q && vectors[i] ? cosine(vectors[i]!, q) : 0;
+      const score =
+        contextual && terms.length <= 1 && q
+          ? 0.38 * weight + 0.62 * similarity
+          : 0.58 * weight + 0.42 * similarity;
       return { i, matches, weight, score };
     })
     .toSorted((a, b) => b.score - a.score || b.i - a.i);
@@ -154,6 +158,20 @@ export function coverage(notes: string[], query: string, vectors: Vector[]) {
   const same = (i: number, j: number) => {
     const row = words[i]!,
       other = words[j]!;
+    if (contextual && notes.length > 6) {
+      // Two independently discriminating terms can identify a recurring
+      // attribute even when the subject, predicate and value move around.
+      const shared = terms.filter((w) => idf(w) > 1 && row.includes(w) && other.includes(w));
+      for (const [k, a] of shared.entries()) {
+        for (const b of shared.slice(k + 1)) {
+          const count = words.filter((list) => list.includes(a) && list.includes(b)).length;
+          if (count < Math.min(freq.get(a)!, freq.get(b)!) && count <= 24) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
     let n = 0;
     while (n < row.length && row[n] === other[n]) {
       n++;
@@ -217,4 +235,30 @@ export function versionWindow(ids: number[], mode: string) {
     return ids.slice(-2);
   }
   return ids.slice(-3);
+}
+
+// Bound local embedding work to matching postings when possible. Return
+// dense text indices so the vectors cannot change chronological identity.
+export function embeddingPool(notes: string[], query: string) {
+  const q = new Set(tokens(query));
+  const postings = new Map<string, number[]>();
+  for (const [i, note] of notes.entries()) {
+    for (const w of new Set(tokens(note))) {
+      if (!q.has(w)) {
+        continue;
+      }
+      const list = postings.get(w) ?? [];
+      list.push(i);
+      postings.set(w, list);
+    }
+  }
+  const rare = [...postings.values()].filter((r) => r.length <= Math.max(3, notes.length * 0.2));
+  if (rare.length > 1) {
+    const exact = rare[0]!.filter((i) => rare.every((list) => list.includes(i)));
+    if (exact.length === 1) {
+      return [];
+    }
+  }
+  const candidates = new Set(rare.flat());
+  return candidates.size ? [...candidates].toSorted((a, b) => a - b) : notes.map((_, i) => i);
 }
