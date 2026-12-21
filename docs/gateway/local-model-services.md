@@ -134,6 +134,7 @@ computer, and skips:
 - a model chosen automatically, such as a fallback after an error;
 - providers that send an API key, other credentials or headers, or set a
   `request` option other than `allowPrivateNetwork` (`auth`, `tls`, `proxy`);
+  the no-auth marker `apiKey: "custom-local"` sends no key and preloads;
 - a model with its own `baseUrl`;
 - a provider with `request.allowPrivateNetwork: false`, because the chat's own
   requests can't reach a server on this computer then;

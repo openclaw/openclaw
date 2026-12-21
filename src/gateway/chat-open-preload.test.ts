@@ -247,6 +247,11 @@ describe("preloadShownChatModel", () => {
       provider: "local",
       edit: (cfg) => void delete local(cfg).localService!.healthUrl,
     },
+    {
+      name: "a provider with the no-auth marker",
+      provider: "local",
+      edit: (cfg) => void (local(cfg).apiKey = "custom-local"),
+    },
   ])(
     "starts the server of $name and lets the lease go",
     async ({ provider, chat, entry, edit }) => {
@@ -327,6 +332,14 @@ describe("preloadShownChatModel", () => {
           ...local(cfg),
           models: [{ ...modelRow("qwen"), headers: { "X-Key": "k" } }],
         }),
+    },
+    {
+      name: "the provider sends an API key",
+      edit: (cfg) => void (local(cfg).apiKey = "sk-local"),
+    },
+    {
+      name: "the provider pairs the no-auth marker with another auth mode",
+      edit: (cfg) => void Object.assign(local(cfg), { apiKey: "custom-local", auth: "token" }),
     },
     {
       name: "the model has its own endpoint",

@@ -13,7 +13,11 @@ import {
   type LocalAiModel,
 } from "../agents/llama-cpp-router.js";
 import { resolveLocalModelPreloadOnChatOpen } from "../agents/local-model-policy.js";
-import { hasSyntheticLocalProviderAuthConfig } from "../agents/model-auth-provider-config.js";
+import { CUSTOM_LOCAL_AUTH_MARKER } from "../agents/model-auth-markers.js";
+import {
+  hasSyntheticLocalProviderAuthConfig,
+  resolveProviderAuthOverride,
+} from "../agents/model-auth-provider-config.js";
 import {
   createConfiguredProviderLocalServiceAcquirer,
   DEFAULT_READY_TIMEOUT_MS,
@@ -30,6 +34,7 @@ import {
 } from "../config/model-provider-config.js";
 import { resolveSessionModelOverrideSource } from "../config/sessions/model-override-provenance.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import type { ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
@@ -220,8 +225,7 @@ async function preload({
   const row = findConfiguredProviderModel(effective, model.provider, model.model);
   if (
     !localAi &&
-    (!hasSyntheticLocalProviderAuthConfig({ cfg, provider: model.provider }) ||
-      effective.apiKey ||
+    (!sendsNoKey(cfg, model.provider, effective) ||
       effective.headers ||
       Object.keys(effective.request ?? {}).some((option) => option !== "allowPrivateNetwork") ||
       row?.headers)
@@ -416,4 +420,17 @@ async function loadRouterModel(
   } finally {
     clearTimeout(timer);
   }
+}
+
+// The documented no-auth marker sends no key, like a provider without one.
+function sendsNoKey(cfg: OpenClawConfig, provider: string, config: ModelProviderConfig): boolean {
+  if (config.apiKey === undefined) {
+    return hasSyntheticLocalProviderAuthConfig({ cfg, provider });
+  }
+  const auth = resolveProviderAuthOverride(cfg, provider);
+  return (
+    config.apiKey === CUSTOM_LOCAL_AUTH_MARKER &&
+    (auth === undefined || auth === "api-key") &&
+    config.api === "openai-completions"
+  );
 }
