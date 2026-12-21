@@ -12,6 +12,7 @@ import {
   type ControlUiMockGatewayScenario,
 } from "../test-helpers/control-ui-e2e.ts";
 import { rasterizeProofAnnotations } from "../test-helpers/proof-annotations.ts";
+import { agentRoster } from "./agent-roster.test-support.ts";
 import {
   configSchema,
   configSnapshot,
@@ -148,6 +149,44 @@ function liveSection(page: Page) {
 }
 
 suite.define(() => {
+  it("identifies same-name Talk agents in the menu and saved selection", async () => {
+    await suite.withPage(
+      { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true },
+      async ({ page }) => {
+        const { config, scenario } = fixture("realtime");
+        const gateway = await installMockGateway(page, {
+          ...scenario,
+          methodResponses: {
+            ...scenario.methodResponses,
+            "agents.list": agentRoster(
+              { main: "Personal", "assistant-work": "Assistant", "assistant-home": "Assistant" },
+              "assistant-work",
+              "per-sender",
+            ),
+            "config.get": configSnapshot(
+              { ...config, talk: { ...config.talk, agentId: "assistant-home" } },
+              "talk-agent",
+              true,
+            ),
+          },
+        });
+        await page.goto(suite.server.baseUrl + "settings/talk");
+        const picker = page.getByRole("button", { name: /^Talk agent: Assistant/ });
+        await picker.tap();
+        const list = page.getByRole("listbox", { name: "Talk agent" });
+        await list.getByRole("option", { name: "Personal", exact: true }).waitFor();
+        expect(await list.getByRole("option", { name: /assistant-work.*default/ }).count()).toBe(1);
+        expect(await list.getByRole("option", { name: /assistant-work$/ }).count()).toBe(1);
+        expect(
+          await list.getByRole("option", { name: /assistant-home/, selected: true }).count(),
+        ).toBe(1);
+        await page.keyboard.press("Escape");
+        expect(await picker.getAttribute("aria-label")).toContain("assistant-home");
+        expect(await gateway.getRequests("config.set")).toHaveLength(0);
+      },
+    );
+  });
+
   for (const width of [1440, 390]) {
     for (const mode of ["realtime", "stt-tts", "transcription"] as const) {
       it(`retains saved Talk values and switches ${mode} at ${width}px`, async () => {

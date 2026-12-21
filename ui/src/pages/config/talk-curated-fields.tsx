@@ -3,7 +3,11 @@ import { createMemo, Show } from "solid-js";
 import { ALL_THINKING_LEVELS } from "../../../../src/auto-reply/thinking.shared.js";
 import { SettingsDisclosure } from "../../components/solid/settings-disclosure.tsx";
 import { SettingsRow, SettingsSection } from "../../components/solid/settings-ui.tsx";
-import { listSelectableAgents, normalizeAgentLabel } from "../../lib/agents/display.ts";
+import {
+  countAgentLabels,
+  listSelectableAgents,
+  normalizeAgentLabel,
+} from "../../lib/agents/display.ts";
 import { configSettingId } from "../../lib/config-setting-id.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { projectAgents } from "../../lib/reactive/domain-capabilities.ts";
@@ -125,12 +129,18 @@ function TalkAgentPicker(props: FieldsProps) {
   const { agents, runtimeConfig } = useApplication();
   const roster = projectAgents(agents);
   const list = () => roster.read().agentsList;
-  const selectable = () => listSelectableAgents(list()?.agents ?? []);
+  const options = createMemo(() => {
+    const selectable = listSelectableAgents(list()?.agents ?? []);
+    const counts = countAgentLabels(selectable);
+    return selectable.map((agent) => {
+      const label = normalizeAgentLabel(agent);
+      const duplicate = label !== agent.id && (counts.get(label) ?? 0) > 1;
+      return { value: agent.id, label: duplicate ? `${label} · ${agent.id}` : label };
+    });
+  });
   const configured = () => text(record(props.config?.talk)?.agentId);
-  const defaultName = () => {
-    const entry = selectable().find(({ id }) => id === list()?.defaultId);
-    return entry ? normalizeAgentLabel(entry) : list()?.defaultId;
-  };
+  const defaultName = () =>
+    options().find(({ value }) => value === list()?.defaultId)?.label ?? list()?.defaultId;
   return (
     <SettingsPickerRow
       setting={configSettingId(["talk", "agentId"])}
@@ -144,8 +154,8 @@ function TalkAgentPicker(props: FieldsProps) {
             ? t("talkPage.revamp.agentDefault", { agent: defaultName()! })
             : t("talkPage.revamp.defaultValue"),
         },
-        ...selectable().map((entry) => ({ value: entry.id, label: normalizeAgentLabel(entry) })),
-        ...(configured() && !selectable().some(({ id }) => id === configured())
+        ...options(),
+        ...(configured() && !options().some(({ value }) => value === configured())
           ? [{ value: configured(), label: configured() }]
           : []),
       ]}
