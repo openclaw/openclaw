@@ -16,6 +16,11 @@ const mocks = vi.hoisted(() => ({
   note: vi.fn(),
   randomToken: vi.fn(),
   getTailnetHostname: vi.fn(async (): Promise<string | null> => null),
+  isContainerEnvironment: vi.fn(() => false),
+}));
+
+vi.mock("../infra/container-environment.js", () => ({
+  isContainerEnvironment: mocks.isContainerEnvironment,
 }));
 
 const chatChannels = vi.hoisted(() =>
@@ -126,26 +131,29 @@ async function authorizeConfiguredProxy(config: OpenClawConfig, remoteAddress = 
 }
 
 describe("promptGatewayConfig", () => {
-  it.each<NonNullable<OpenClawConfig["gateway"]>>([
-    { bind: "lan" },
-    { bind: "tailnet" },
-    { bind: "auto" },
-    { bind: "custom", customBindHost: "192.168.1.10" },
-  ])("warns when changing $bind to loopback", async (gateway) => {
-    await runGatewayPrompt({
-      baseConfig: { gateway },
-      selectQueue: ["loopback", "token", "off", "plaintext"],
-      textQueue: ["18789", "test-token"],
-    });
-    expect(mocks.note).toHaveBeenCalledWith(
-      expect.stringContaining("will disconnect, even though they stay paired"),
-      "Node reachability",
-    );
-    expect(mocks.note).toHaveBeenCalledWith(
-      expect.stringContaining("stops direct network access"),
-      "Node reachability",
-    );
-  });
+  it.each<{ gateway: NonNullable<OpenClawConfig["gateway"]>; container?: boolean }>([
+    { gateway: { bind: "lan" } },
+    { gateway: { bind: "auto" }, container: true },
+    { gateway: { bind: "custom", customBindHost: "192.0.2.10" } },
+  ])(
+    "warns when an effective non-loopback listener becomes loopback: %j",
+    async ({ gateway, container = false }) => {
+      mocks.isContainerEnvironment.mockReturnValue(container);
+      await runGatewayPrompt({
+        baseConfig: { gateway },
+        selectQueue: ["loopback", "token", "off", "plaintext"],
+        textQueue: ["18789", "test-token"],
+      });
+      expect(mocks.note).toHaveBeenCalledWith(
+        expect.stringContaining("will disconnect, even though they stay paired"),
+        "Node reachability",
+      );
+      expect(mocks.note).toHaveBeenCalledWith(
+        expect.stringContaining("stops direct network access"),
+        "Node reachability",
+      );
+    },
+  );
 
   it("warns after Tailscale changes the selected LAN bind to loopback", async () => {
     const result = await runGatewayPrompt({
@@ -155,6 +163,26 @@ describe("promptGatewayConfig", () => {
     });
     expect(result.config.gateway?.bind).toBe("loopback");
     expect(mocks.note).toHaveBeenCalledWith(expect.any(String), "Node reachability");
+  });
+
+  it("warns when an existing LAN bind moves to a custom 127.0.0.1 host", async () => {
+    mocks.isContainerEnvironment.mockReturnValue(false);
+    await runGatewayPrompt({
+      baseConfig: { gateway: { bind: "lan" } },
+      selectQueue: ["custom", "token", "off", "plaintext"],
+      textQueue: ["18789", "127.0.0.1", "test-token"],
+    });
+    expect(mocks.note).toHaveBeenCalledWith(expect.any(String), "Node reachability");
+  });
+
+  it("does not warn when auto already listens on loopback outside a container", async () => {
+    mocks.isContainerEnvironment.mockReturnValue(false);
+    await runGatewayPrompt({
+      baseConfig: { gateway: { bind: "auto" } },
+      selectQueue: ["loopback", "token", "off", "plaintext"],
+      textQueue: ["18789", "test-token"],
+    });
+    expect(mocks.note).not.toHaveBeenCalledWith(expect.any(String), "Node reachability");
   });
 
   it.each<{ gateway?: OpenClawConfig["gateway"]; bind: string }>([

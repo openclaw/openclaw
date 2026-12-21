@@ -21,6 +21,7 @@ import {
   defaultGatewayBindMode,
   isLoopbackAddress,
   isTrustedProxyAddress,
+  resolveGatewayBindHost,
 } from "../gateway/net.js";
 import { findTailscaleBinary } from "../infra/tailscale.js";
 import { parseTcpPort } from "../infra/tcp-port.js";
@@ -132,16 +133,17 @@ export async function promptGatewayConfig(
     bind = "loopback";
   }
 
+  // Compare the listeners the Gateway would actually use, so auto on a host (already
+  // loopback) stays quiet and a custom 127.0.0.1 bind still warns.
   const previousBind = cfg.gateway?.bind ?? defaultGatewayBindMode(cfg.gateway?.tailscale?.mode);
   if (
     options.configExists &&
-    bind === "loopback" &&
-    previousBind !== "loopback" &&
-    !(previousBind === "custom" && isLoopbackAddress(cfg.gateway?.customBindHost))
+    isLoopbackAddress(await resolveGatewayBindHost(bind, customBindHost)) &&
+    !isLoopbackAddress(await resolveGatewayBindHost(previousBind, cfg.gateway?.customBindHost))
   ) {
     note(
       [
-        `Switching from ${previousBind} to loopback stops direct network access to this Gateway.`,
+        `Switching from ${previousBind} to a loopback-only bind stops direct network access to this Gateway.`,
         "Remote nodes still pointed at the old address will disconnect, even though they stay paired.",
         "Give them a reachable endpoint first: https://docs.openclaw.ai/gateway/remote",
       ].join("\n"),
