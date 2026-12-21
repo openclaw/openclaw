@@ -1124,6 +1124,9 @@ pr_retire_created_anchor() {
     echo "Warning: retaining PR anchor whose bootstrap helpers cannot be authenticated: $1" >&2
     return 1
   fi
+  if [ "${OPENCLAW_PR_LIFETIME_FILE:-}" = "$pr_bootstrap_root/lifetime" ]; then
+    exec 7< "$OPENCLAW_PR_LIFETIME_FILE" || return 1
+  fi
   node "$pr_bootstrap_root/scripts/pr-lib/materialized-anchor.mjs" retire-created "$1"
 }
 
