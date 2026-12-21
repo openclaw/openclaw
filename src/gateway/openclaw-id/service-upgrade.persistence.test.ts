@@ -374,9 +374,177 @@ async function preparedUpgrade() {
   setup.signedIn(connection.signal, account);
   const begin = { action: "setup_key", hostname: prep.hostname };
   const run = (params: unknown) => setup.run(connection.signal, params, () => {});
-  expect(await run(begin)).toBeTruthy();
-  return { claw, service, setup, connection, begin, run, write, log, received, onOwnerAttention };
+  const context = await run(begin);
+  expect(context).toBeTruthy();
+  return {
+    claw,
+    service,
+    setup,
+    connection,
+    begin,
+    context,
+    run,
+    write,
+    log,
+    received,
+    onOwnerAttention,
+  };
 }
+
+type UpgradeFixture = Awaited<ReturnType<typeof preparedUpgrade>>;
+
+async function prepareSetupCommit(context: UpgradeFixture["context"], run: UpgradeFixture["run"]) {
+  if (!context || !("gatewayKeyId" in context)) {
+    throw new Error("missing key");
+  }
+  const issued = await issueOwnerKit(context, context.gatewayKeyId, nativeRecoveryMlDsa87);
+  const keys = {
+    ownerKey: issued.publicKey,
+    rootPin: issued.context.rootPin,
+    recoveryKey: await clientRecoveryPublicKey(issued.kit, issued.context, nativeRecoveryMlDsa87),
+  };
+  const approval = await run({ action: "setup_prepare", keys });
+  if (!approval || !("request" in approval)) {
+    throw new Error("missing approval");
+  }
+  const plan = await prepareClawBinding(approval.request);
+  const commit = {
+    action: "setup_commit",
+    bindingDigest: plan.bindingDigest,
+    confirmed: true,
+    idToken: "test-token",
+    enrollmentCode: "code",
+    ownerProof: await proveOwnership(issued.kit, plan.owner, nativeRecoveryMlDsa87),
+  };
+  return { context, approval, plan, commit };
+}
+
+async function expectOwnerJoin({
+  claw,
+  received,
+  onOwnerAttention,
+}: Pick<UpgradeFixture, "claw" | "received" | "onOwnerAttention">) {
+  const { authority } = claw;
+  const email = "bob@example.test";
+  const { cap, inviteId, proofKey } = await ownerInvite(claw, { email });
+  await authority.registerInvite({ cap, proofKey }, "local_operator");
+  const { message } = await redemptionMail({
+    clawId: claw.clawId,
+    inviteId,
+    proofKey,
+    accountId: "bob",
+    email,
+  });
+  await authority.redeem(message.payload.redemption, message.from);
+  await Promise.all(onOwnerAttention.mock.results.map(({ value }) => value));
+  expect(received).toEqual(["Bob (bob@example.test) is asking to join."]);
+}
+
+async function readyToConfirm() {
+  const fixture = await preparedUpgrade();
+  const { commit } = await prepareSetupCommit(fixture.context, fixture.run);
+  const discovery = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(
+      Response.json({ session: "session", account_id: account.sub }, { status: 201 }),
+    );
+  return { ...fixture, commit, discovery };
+}
+
+async function startReplacement({ setup, begin, write }: UpgradeFixture) {
+  const replacement = new AbortController();
+  setup.signedIn(replacement.signal, account);
+  const preparing = createEnteredGate();
+  write.mockImplementationOnce(async (...args) => {
+    await preparing.hold();
+    await writeStoredClaw(...args);
+  });
+  const key = setup.run(replacement.signal, begin, () => {});
+  await preparing.waitForEntry(key, "replacement did not start");
+  return { preparing, key, replacement };
+}
+
+async function expectFreshKey({ service, connection, begin }: UpgradeFixture) {
+  const fresh = (await service.localSetup())!;
+  fresh.signedIn(connection.signal, account);
+  expect(await fresh.run(connection.signal, begin, () => {})).toMatchObject({
+    hostname: begin.hostname,
+  });
+}
+
+it("delivers v1 approvals when a replacement disconnects during another confirmation", async ({
+  state: _state,
+}) => {
+  const fixture = await readyToConfirm();
+  const { begin, discovery, run, commit } = fixture;
+  const confirming = createEnteredGate();
+  discovery.mockImplementationOnce(async () => {
+    await confirming.hold();
+    return new Response(null, { status: 204 });
+  });
+  const { key, preparing, replacement } = await startReplacement(fixture);
+  const confirmation = run(commit);
+  await confirming.waitForEntry(confirmation, "Discovery confirmation did not start");
+  preparing.release();
+  expect(await key).toMatchObject({ hostname: begin.hostname });
+  replacement.abort();
+  confirming.release();
+  expect(await confirmation).toBeNull();
+  await expectOwnerJoin(fixture);
+  expect((await readStoredClaw())?.upgrade).toBeUndefined();
+});
+
+it("accepts a fresh setup key after retrying a failed rollback of a committed stage", async ({
+  state: _state,
+}) => {
+  const fixture = await readyToConfirm();
+  const { run, commit, discovery, write } = fixture;
+  discovery.mockResolvedValueOnce(new Response(null, { status: 204 }));
+  write.mockImplementationOnce(writeStoredClaw).mockRejectedValueOnce(new Error("rollback failed"));
+  await expect(run(commit)).rejects.toThrow("rollback failed");
+  expect((await readStoredClaw())?.upgrade?.state).toBe("confirmed");
+  expect(await run({ action: "setup_cancel" })).toEqual({ cancelled: true });
+  expect((await readStoredClaw())?.upgrade).toBeUndefined();
+  await expectFreshKey(fixture);
+});
+
+it("preserves cancellation after both confirmation and rollback writes fail", async ({
+  state: _state,
+}) => {
+  const { run, commit, discovery, write, begin } = await readyToConfirm();
+  discovery.mockResolvedValueOnce(new Response(null, { status: 204 }));
+  write
+    .mockRejectedValueOnce(new Error("confirm failed"))
+    .mockRejectedValueOnce(new Error("rollback failed"));
+  await expect(run(commit)).rejects.toThrow("rollback failed");
+  expect((await readStoredClaw())?.upgrade?.state).toBe("preparing");
+  expect(await run(begin)).toBeNull();
+  expect(await run({ action: "setup_cancel" })).toEqual({ cancelled: true });
+  expect((await readStoredClaw())?.upgrade).toBeUndefined();
+});
+
+it("releases a committed stage when a queued replacement wins before confirmation persists", async ({
+  state: _state,
+}) => {
+  const fixture = await readyToConfirm();
+  const { discovery, run, commit, claw } = fixture;
+  const confirming = createEnteredGate();
+  discovery.mockResolvedValueOnce(new Response(null, { status: 204 }));
+  const { key, preparing } = await startReplacement(fixture);
+  const transition = claw.authority.transitionPreparation.bind(claw.authority);
+  vi.spyOn(claw.authority, "transitionPreparation").mockImplementationOnce(async (...args) => {
+    await confirming.hold();
+    return transition(...args);
+  });
+  const confirmation = run(commit);
+  await confirming.waitForEntry(confirmation, "stage did not commit");
+  preparing.release();
+  expect(await key).toBeNull();
+  confirming.release();
+  expect(await confirmation).toBeNull();
+  expect((await readStoredClaw())?.upgrade).toBeUndefined();
+  await expectFreshKey(fixture);
+});
 
 it("delivers new v1 approvals after a mailbox write races upgrade cancellation", async ({
   state: _state,
@@ -391,19 +559,7 @@ it("delivers new v1 approvals after a mailbox write races upgrade cancellation",
   const stored = await readStoredClaw();
   expect(stored?.discovery.mailbox_cursor).toBe("cursor-2");
   expect(stored?.upgrade).toBeUndefined();
-  const email = "bob@example.test";
-  const { cap, inviteId, proofKey } = await ownerInvite(claw, { email });
-  await authority.registerInvite({ cap, proofKey }, "local_operator");
-  const { message } = await redemptionMail({
-    clawId: claw.clawId,
-    inviteId,
-    proofKey,
-    accountId: "bob",
-    email,
-  });
-  await authority.redeem(message.payload.redemption, message.from);
-  await Promise.all(onOwnerAttention.mock.results.map(({ value }) => value));
-  expect(received).toEqual(["Bob (bob@example.test) is asking to join."]);
+  await expectOwnerJoin({ claw, received, onOwnerAttention });
 });
 
 it("keeps a replacement preparation when cancellation of the old attempt is queued", async ({
@@ -586,31 +742,14 @@ for (const scenario of [
           expect(JSON.stringify(status)).not.toContain("alex");
         }
       }
-      const context = await run(begin);
+      const key = await run(begin);
       if (scenario === "reinvite") {
         expect((await rpc({}, "openclawId.status"))[1].upgrade).toMatchObject({
           state: "preparing",
           members: expectedMembers,
         });
       }
-      if (!context || !("gatewayKeyId" in context)) {
-        throw new Error("missing key");
-      }
-      const issued = await issueOwnerKit(context, context.gatewayKeyId, nativeRecoveryMlDsa87);
-      const keys = {
-        ownerKey: issued.publicKey,
-        rootPin: issued.context.rootPin,
-        recoveryKey: await clientRecoveryPublicKey(
-          issued.kit,
-          issued.context,
-          nativeRecoveryMlDsa87,
-        ),
-      };
-      const approval = await run({ action: "setup_prepare", keys });
-      if (!approval || !("request" in approval)) {
-        throw new Error("missing approval");
-      }
-      const plan = await prepareClawBinding(approval.request);
+      const { context, approval, plan, commit } = await prepareSetupCommit(key, run);
       let initial = true;
       const posts: unknown[] = [];
       let request: unknown;
@@ -775,14 +914,6 @@ for (const scenario of [
       if (scenario === "retiring") {
         suspend.mockRejectedValueOnce(new Error("interrupted"));
       }
-      const commit = {
-        action: "setup_commit",
-        bindingDigest: plan.bindingDigest,
-        confirmed: true,
-        idToken: "test-token",
-        enrollmentCode: "code",
-        ownerProof: await proveOwnership(issued.kit, plan.owner, nativeRecoveryMlDsa87),
-      };
       if (scenario === "no-inventory") {
         const [ok, , failure] = await rpc(commit);
         expect(ok).toBe(false);

@@ -153,11 +153,18 @@ export async function stageUpgrade(params: {
         guard();
       });
     },
-    cancel(attemptId, guard) {
-      return owner.transitionPreparation("cancel", attemptId, () => {
+    async cancel(attemptId, guard) {
+      const cancelled = await owner.transitionPreparation("cancel", attemptId, () => {
         params.lifetime.throwIfAborted();
         guard();
       });
+      if (
+        staged.authority.current()?.client_trust?.binding.clawId === attemptId &&
+        !remotePaused(owner.current())
+      ) {
+        await params.discard();
+      }
+      return cancelled;
     },
     onDisconnectFailure() {
       params.warn(
@@ -166,86 +173,76 @@ export async function stageUpgrade(params: {
     },
     validateMembers,
     async commit(successor, code, expiresAtMs, reinvite, guard) {
-      try {
-        const assertCurrent = () => {
-          check();
-          guard();
-        };
-        if (
-          !(await owner.transitionPreparation("confirm", successor.binding.clawId, assertCurrent))
-        ) {
-          return false;
-        }
-        const confirmed = check();
-        const change = await prepareSwitch(
-          confirmed,
-          successor,
-          code,
-          expiresAtMs,
-          audience,
-          stateDir,
-        );
-        const scheduler = params.scheduler();
-        const lineage = {
-          clawId: confirmed.claw_id,
-          rootPub: confirmed.authority!.anchor.root_pub,
-        };
-        const storeKey = await scheduler?.prepareStoreKey?.();
-        const inventory = scheduler?.openClawIdResetImpact?.(lineage);
-        if (
-          !storeKey ||
-          !inventory ||
-          !scheduler?.suspendOpenClawIdJobs ||
-          !scheduler.stopOpenClawIdRuns
-        ) {
-          throw new OpenClawIdSetupError("upgrade_inventory_unavailable");
-        }
-        const work = await quiescePredecessor(
-          confirmed,
-          scheduler,
-          await params.effects(),
-          assertCurrent,
-        );
-        if (work.blocked) {
-          params.setHold(work.blocked);
-          throw new OpenClawIdSetupError("upgrade_work_unconfirmed");
-        }
-        await validateMembers(reinvite);
-        await owner.transitionUpgrade(
-          confirmed,
-          {
-            ...confirmed,
-            upgrade: {
-              ...(confirmed.upgrade?.attention ? { attention: confirmed.upgrade.attention } : {}),
-              state: "switching",
-              change,
-              storeKey,
-              ...(reinvite.length ? { reinvite } : {}),
-            },
-          },
-          () => {
-            assertCurrent();
-            const currentScheduler = params.scheduler();
-            const jobs = currentScheduler?.openClawIdResetImpact?.(lineage);
-            if (
-              currentScheduler?.getStoreKey?.() !== storeKey ||
-              inventory.enabled !== jobs?.enabled ||
-              inventory.disabled !== jobs.disabled
-            ) {
-              throw new OpenClawIdSetupError("upgrade_inventory_unavailable");
-            }
-          },
-        );
-        params.setHold(work.runs);
-      } catch (error) {
-        if (current()) {
-          await owner.transitionPreparation("cancel", successor.binding.clawId, () =>
-            params.lifetime.throwIfAborted(),
-          );
-        }
-        await params.discard();
-        throw error;
+      const assertCurrent = () => {
+        check();
+        guard();
+      };
+      if (
+        !(await owner.transitionPreparation("confirm", successor.binding.clawId, assertCurrent))
+      ) {
+        return undefined;
       }
+      const confirmed = check();
+      const change = await prepareSwitch(
+        confirmed,
+        successor,
+        code,
+        expiresAtMs,
+        audience,
+        stateDir,
+      );
+      const scheduler = params.scheduler();
+      const lineage = {
+        clawId: confirmed.claw_id,
+        rootPub: confirmed.authority!.anchor.root_pub,
+      };
+      const storeKey = await scheduler?.prepareStoreKey?.();
+      const inventory = scheduler?.openClawIdResetImpact?.(lineage);
+      if (
+        !storeKey ||
+        !inventory ||
+        !scheduler?.suspendOpenClawIdJobs ||
+        !scheduler.stopOpenClawIdRuns
+      ) {
+        throw new OpenClawIdSetupError("upgrade_inventory_unavailable");
+      }
+      const work = await quiescePredecessor(
+        confirmed,
+        scheduler,
+        await params.effects(),
+        assertCurrent,
+      );
+      if (work.blocked) {
+        params.setHold(work.blocked);
+        throw new OpenClawIdSetupError("upgrade_work_unconfirmed");
+      }
+      await validateMembers(reinvite);
+      await owner.transitionUpgrade(
+        confirmed,
+        {
+          ...confirmed,
+          upgrade: {
+            ...(confirmed.upgrade?.attention ? { attention: confirmed.upgrade.attention } : {}),
+            state: "switching",
+            change,
+            storeKey,
+            ...(reinvite.length ? { reinvite } : {}),
+          },
+        },
+        () => {
+          assertCurrent();
+          const currentScheduler = params.scheduler();
+          const jobs = currentScheduler?.openClawIdResetImpact?.(lineage);
+          if (
+            currentScheduler?.getStoreKey?.() !== storeKey ||
+            inventory.enabled !== jobs?.enabled ||
+            inventory.disabled !== jobs.disabled
+          ) {
+            throw new OpenClawIdSetupError("upgrade_inventory_unavailable");
+          }
+        },
+      );
+      params.setHold(work.runs);
       return params.switchNow();
     },
   });
