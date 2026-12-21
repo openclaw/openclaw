@@ -37,29 +37,31 @@ struct AppAppearanceModelTests {
         let defaults = try #require(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
         let owner = AppAppearanceModel(userDefaults: defaults)
-        let alice = AppAppearanceModel.Scope(gatewayID: "gateway-a", profileID: "alice")
-        let bob = AppAppearanceModel.Scope(gatewayID: "gateway-a", profileID: "bob")
-        owner.prepareSync(scope: alice)
+        let first = AppAppearanceModel.Scope(gatewayID: "gateway-a", profileID: "user-\u{00E9}")
+        let second = AppAppearanceModel.Scope(gatewayID: "gateway-a", profileID: "user-e\u{0301}")
+        owner.prepareSync(scope: first)
         owner.selectFamily(.tide)
         owner.connectionChanged(gatewayID: "gateway-a", connected: false)
         owner.select(.light)
         let queued = owner.pending
         #expect(queued.count == 2)
-        #expect(queued.allSatisfy { $0.scope == alice })
+        #expect(queued.allSatisfy { $0.scope == first })
 
         let restored = AppAppearanceModel(userDefaults: defaults)
         #expect(restored.family == .tide)
         #expect(restored.preference == .light)
         #expect(restored.pending == queued)
-        restored.prepareSync(scope: bob)
+        restored.prepareSync(scope: second)
         restored.applyRemote([.family: "rose", .mode: "dark", .accent: nil], revisions: [:], protected: [])
         #expect(restored.family == .rose)
         #expect(restored.pending == queued)
+        restored.select(.dark)
+        #expect(restored.pending.prefix(2).elementsEqual(queued))
         restored.prepareSync(scope: nil)
         restored.selectFamily(.beacon)
         restored.complete(queued[0])
         #expect(restored.family == .beacon)
-        #expect(restored.pending.count == 1)
+        #expect(restored.pending.count == 2)
     }
 
     @Test func `stale reads and acknowledgements do not replace newer choices`() throws {

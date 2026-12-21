@@ -72,7 +72,7 @@ extension OpenClawChatComposer {
 
     var sendButtonForeground: Color {
         #if os(iOS)
-        let ink = Color(uiColor: OpenClawNativePalette.color(.primaryText, fallback: .white))
+        let ink = OpenClawNativePalette.primaryForeground
         return self.canSendMessage || self.composerChrome == .full ? ink : ink.opacity(0.7)
         #else
         let disabledInk: Color = self.composerChrome == .full ? .white : .secondary.opacity(0.55)
@@ -391,7 +391,7 @@ struct ChatComposerPrimaryButton: View {
 
     private func ink(for role: ChatComposerPrimaryRole) -> Color {
         switch role {
-        case .talk: .white
+        case .talk: OpenClawNativePalette.primaryForeground
         case .send: self.send.ink
         case .stop: self.stop.ink
         }
@@ -400,7 +400,7 @@ struct ChatComposerPrimaryButton: View {
     private func fill(for role: ChatComposerPrimaryRole) -> AnyShapeStyle {
         switch role {
         case .talk:
-            AnyShapeStyle(OpenClawChatTheme.accent.opacity(self.talkControl?.isGatewayConnected == true ? 1 : 0.4))
+            AnyShapeStyle(self.send.fill.opacity(self.talkControl?.isGatewayConnected == true ? 1 : 0.4))
         case .send:
             AnyShapeStyle(self.send.isEnabled ? self.send.fill : self.send.disabledFill)
         case .stop:

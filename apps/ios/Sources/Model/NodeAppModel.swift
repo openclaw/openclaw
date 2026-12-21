@@ -2202,7 +2202,7 @@ final class NodeAppModel {
     }
 
     private func refreshAppearance(config: [String: Any], gatewayID: String, route: GatewayNodeSessionRoute) async {
-        guard self.chatTranscriptCacheGatewayID == gatewayID,
+        guard GatewayStableIdentifier.matches(self.chatTranscriptCacheGatewayID, gatewayID),
               await self.operatorGateway.currentRoute(ifGatewayID: gatewayID) == route
         else { return }
         self.appearanceRefreshGeneration &+= 1
@@ -2245,13 +2245,13 @@ final class NodeAppModel {
             }
             guard self.operatorAuthorityGeneration == authority,
                   self.appearanceRefreshGeneration == generation,
-                  self.chatTranscriptCacheGatewayID == gatewayID,
+                  GatewayStableIdentifier.matches(self.chatTranscriptCacheGatewayID, gatewayID),
                   await self.operatorGateway.currentRoute(ifGatewayID: gatewayID) == route
             else { return }
             self.appearanceModel.prepareSync(scope: scope)
             self.appearancePreferenceRoute = scope == nil ? nil : route
             let protected = Set(self.appearanceModel.pending.filter {
-                noIdentity ? $0.scope.gatewayID == gatewayID : $0.scope == scope
+                noIdentity ? GatewayStableIdentifier.matches($0.scope.gatewayID, gatewayID) : $0.scope == scope
             }.map(\.key))
             await self.syncAppearancePreferences()
             guard self.operatorAuthorityGeneration == authority,
@@ -2284,10 +2284,15 @@ final class NodeAppModel {
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.appearanceWriteTask = nil }
+            // A rejected addition must not block an update or deletion that could free profile space.
+            var attempted = Set<UUID>()
             while let scope = self.appearanceModel.editScope,
                   let route = self.appearancePreferenceRoute,
-                  let entry = self.appearanceModel.pending.first(where: { $0.scope == scope })
+                  let entry = self.appearanceModel.pending.first(where: {
+                      $0.scope == scope && !attempted.contains($0.id)
+                  })
             {
+                attempted.insert(entry.id)
                 let authority = self.operatorAuthorityGeneration
                 guard await self.operatorGateway.currentRoute(ifGatewayID: scope.gatewayID) == route else { return }
                 do {
@@ -2300,12 +2305,22 @@ final class NodeAppModel {
                         ifCurrentRoute: route)
                     guard let response = try JSONSerialization.jsonObject(with: result) as? [String: Any],
                           response["status"] as? String == "ok"
-                    else { return }
+                    else { continue }
                     guard self.operatorAuthorityGeneration == authority,
                           self.appearanceModel.editScope == scope else { continue }
                     self.appearanceModel.complete(entry)
                 } catch {
-                    if self.appearancePreferenceRoute == route { return }
+                    guard self.appearancePreferenceRoute == route,
+                          self.operatorAuthorityGeneration == authority,
+                          self.appearanceModel.pending.contains(entry),
+                          let response = error as? GatewayResponseError, response.code == "INVALID_REQUEST"
+                    else { continue }
+                    let message = if response.details["code"]?.stringValue == "USER_PREFS_LIMIT_EXCEEDED" {
+                        String(localized: "Profile full. Remove a saved preference and try again.")
+                    } else {
+                        String(localized: "Appearance saved on this device. Check your profile settings and try again.")
+                    }
+                    self.toasts.post(OpenClawToast(message, kind: .warning))
                 }
             }
         }

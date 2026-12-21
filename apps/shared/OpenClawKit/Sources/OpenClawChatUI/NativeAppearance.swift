@@ -23,6 +23,10 @@ public struct OpenClawNativePalette: Equatable, Sendable {
             alpha: CGFloat(argb >> 24) / 255)
     }
 
+    public static var primaryForeground: Color {
+        Color(uiColor: color(.primaryText, fallback: .white))
+    }
+
     public static func color(_ token: Token, fallback: UIColor) -> UIColor {
         UIColor { @Sendable traits in
             guard let appearance = traits[OpenClawNativeAppearanceTrait.self],

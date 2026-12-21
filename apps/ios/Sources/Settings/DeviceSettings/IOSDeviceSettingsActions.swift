@@ -48,7 +48,7 @@ enum IOSDeviceSettingsActions {
         case let (.appearance, .string(raw)):
             if let preference = AppAppearancePreference(rawValue: raw) {
                 appearanceModel.select(preference)
-                await appModel.syncAppearancePreferences()
+                Task { await appModel.syncAppearancePreferences() }
             }
         case let (.notificationsEnabled, .boolean(enabled)):
             guard enabled else {

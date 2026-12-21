@@ -8,8 +8,14 @@ import SwiftUI
 @Observable
 final class AppAppearanceModel {
     enum Key: String, Codable, CaseIterable { case family = "ui.theme", mode = "ui.themeMode", accent = "ui.accent" }
-    struct Scope: Codable, Equatable { let gatewayID: String
+    struct Scope: Codable, Equatable {
+        let gatewayID: String
         let profileID: String
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            GatewayStableIdentifier.matches(lhs.gatewayID, rhs.gatewayID) &&
+                lhs.profileID.utf8.elementsEqual(rhs.profileID.utf8)
+        }
     }
 
     struct Pending: Codable, Equatable {
@@ -110,8 +116,10 @@ final class AppAppearanceModel {
     }
 
     func connectionChanged(gatewayID: String?, connected: Bool) {
-        if connected || self.editScope?.gatewayID != gatewayID { self.editScope = nil }
-        if self.editScope?.gatewayID != gatewayID { self.gatewayAccentHex = nil }
+        if connected || !GatewayStableIdentifier.matches(self.editScope?.gatewayID, gatewayID) {
+            self.editScope = nil
+            self.gatewayAccentHex = nil
+        }
     }
 
     func complete(_ entry: Pending) {
