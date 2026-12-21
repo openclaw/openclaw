@@ -182,41 +182,37 @@ owner's 1:1 DMs keep the exemption above.
 
 ## Thread replies
 
-After the monitor replies or posts a summary, follow-ups in that channel and
-thread can omit the mention. It remembers 2,000 threads until restart.
-CLI sends and other clients don't count.
+After a monitor reply or summary, follow-ups in that thread can omit mentions.
+The monitor remembers 2,000 threads until restart. CLI and other clients don't count.
 
-Group replies stay in the channel or existing thread. For `message thread reply`,
-use the channel and numeric root post ID (plain or dotted Urbit `@ud`).
-A channel name, child reply ID or local timestamp cannot identify the root.
-If you also pass `--reply-to`, both IDs must name the same post.
-For `message send`, an explicit `--reply-to` takes precedence.
+For group channels, pass the numeric root post ID (plain or dotted Urbit `@ud`).
+Child IDs, channel names and local timestamps cannot identify the root.
+In `message thread reply`, both IDs must agree. In `message send`, `--reply-to` wins.
 
 ```bash
 openclaw message thread reply --channel tlon --target chat/~nec/general \
   --thread-id 1.700.000.000.000 --message "ready to review"
 ```
 
-In DMs and clubs, include the root author’s ship. DMs accept either participant. Clubs require access.
+Include the root author's ship in DMs (either participant) and clubs (access required).
 
 ```bash
 openclaw message thread reply --channel tlon --target "~nec" \
   --thread-id "~nec/1.700.000.000.000" --message "ready to review"
 ```
 
-Incoming replies keep their root. Quoting the current message alone stays in the chat.
-Queued DM and club messages without a saved thread ID stay in the chat, even when they quote a post.
-Set `channels.tlon.implicitMentions.threadParticipation: false`
-to require mentions on follow-ups. Override it under `channels.tlon.accounts.<id>.implicitMentions`.
-Tlon supplies neither `replyToBot` nor `quotedBot`, so those flags have no effect.
+Incoming replies keep their root. Quoting the current message alone stays in chat.
+In DMs and clubs, a numeric `--reply-to` alone stays in chat, as do queued quotes without a thread ID.
 
-Set `channels.tlon.requireMentionInBotThreads: false` to accept unmentioned replies whenever
-this account's ship authored the thread root, including the first reply. Setting it to `true`
-requires a fresh mention in those threads even after the bot has participated. Omit it to keep
-the existing participation policy. The root author is read from the authenticated ship API;
-an unavailable or foreign root leaves the normal mention policy in place. If the response
-names the bot but lacks a matching post ID, it cannot waive a mention. With
-the strict setting, earlier participation cannot waive it either.
+Require follow-up mentions with `channels.tlon.implicitMentions.threadParticipation: false`.
+Override under `channels.tlon.accounts.<id>.implicitMentions`. Tlon ignores `replyToBot` and `quotedBot`.
+
+For threads this bot started, set `channels.tlon.requireMentionInBotThreads` to
+`false` to allow unmentioned replies from the first reply, or `true` to require
+a mention even after participation. Omit it for normal participation rules.
+The authenticated ship API must confirm the bot and root post ID to waive a mention.
+Foreign or unavailable roots follow normal rules. Without a matching ID, strict
+mode still requires a mention even if the response names the bot.
 
 Named accounts can override it with `accounts.<id>.requireMentionInBotThreads`. A per-channel
 `authorization.channelRules.<nest>.requireMentionInBotThreads` overrides the account default,

@@ -477,11 +477,12 @@ describe("monitorTlonProvider club (group DM) sender identity", () => {
     },
   );
   it.each([
-    ["pre-upgrade (no provenance)", {}, false],
-    ["verified 1:1", { verifiedDirect: true }, true],
-  ])(
+    ["pre-upgrade (no provenance)", {}, false, undefined],
+    ["verified 1:1", { verifiedDirect: true }, true, undefined],
+    ["verified thread", { verifiedDirect: true }, true, "~zod/1.234"],
+  ] as const)(
     "replays a stored %s DM approval only when its sender is verified",
-    async (_name, marker, replays) => {
+    async (_name, marker, replays, parentId) => {
       startMonitorDefaults({
         pendingApprovals: [
           {
@@ -492,6 +493,7 @@ describe("monitorTlonProvider club (group DM) sender identity", () => {
             ...marker,
             originalMessage: {
               messageId: "~bus/old",
+              ...(parentId ? { isThreadReply: true, parentId } : {}),
               messageText: "old",
               messageContent: [],
               timestamp: 1,
@@ -514,7 +516,18 @@ describe("monitorTlonProvider club (group DM) sender identity", () => {
         expect(allowlistWrite?.value).toEqual(["~bus"]);
         if (replays) {
           expect(inboundRuntimeMock.buildContext).toHaveBeenCalledWith(
-            expect.objectContaining({ sender: expect.objectContaining({ id: "~bus" }) }),
+            expect.objectContaining({
+              sender: expect.objectContaining({ id: "~bus" }),
+              ...(parentId
+                ? {
+                    conversation: expect.objectContaining({ id: "~bus", threadId: parentId }),
+                    reply: expect.objectContaining({
+                      messageThreadId: parentId,
+                      threadParentId: "~bus",
+                    }),
+                  }
+                : {}),
+            }),
           );
           expect(pokedTexts().join("")).not.toContain("send it again");
         } else {

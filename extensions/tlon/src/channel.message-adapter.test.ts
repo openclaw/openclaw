@@ -149,7 +149,7 @@ it.each([
   expect(quoted?.sessionKey).toBe(route?.sessionKey);
   const select = expectDefined(tlonPlugin.threading?.deliveryThreadIds?.send, "Tlon send root");
   expect(select({ to: target, replyTo: "~nec/1234" })).toBe("~nec/1.234");
-  expect(() => select({ to: target, replyTo: "1234" })).toThrow(/author/);
+  expect(() => select({ to: target, replyTo: "1.23" })).toThrow(/author/);
   expect(operation.resolveTarget({ target: input, replyTo: "~nec/1234" })).toEqual(root);
   expect(() => select({ to: target, threadId: root.threadId, replyTo: "~zod/5.678" })).toThrow(
     /author/,
@@ -166,8 +166,13 @@ it.each([
   }
   const inline = expectDefined(tlonPlugin.threading?.resolveAutoThreadId, "Tlon inline reply");
   expect(inline({ cfg, to: target })).toBeUndefined();
+  for (const replyTo of ["1234", "1.234"]) {
+    expect(select({ to: target, replyTo })).toBeUndefined();
+    expect(inline({ cfg, to: target, replyToId: replyTo })).toBeUndefined();
+    expect(() => operation.resolveTarget({ target, replyTo })).toThrow(/root post ID/);
+  }
   expect(inline({ cfg, to: target, replyToId: "~nec/1234" })).toBe("~nec/1.234");
-  expect(() => operation.resolveTarget({ target, replyTo: "1234" })).toThrow(/Tlon/);
+
   expect(() => operation.resolveTarget({ target, threadId: "1234" })).toThrow(/author/);
   expect(() =>
     operation.resolveTarget({ target, threadId: "~nec/1.234", replyTo: "~bus/1234" }),

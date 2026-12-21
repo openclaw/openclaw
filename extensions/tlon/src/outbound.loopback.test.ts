@@ -11,6 +11,10 @@ const textSender = tlonPlugin.message?.send?.text;
 if (!textSender) {
   throw new Error("expected preferred Tlon text sender");
 }
+const chats = [
+  { chat: "DM", to: "~nec", root: "~nec/1.234" },
+  { chat: "club", to: "club:0v1.abcde", root: "~zod/1.234" },
+];
 const targets = [
   { name: "DM", to: "~nec", threadId: undefined },
   { name: "legacy DM quote", to: "~nec", threadId: undefined, quote: { replyToId: "1234" } },
@@ -32,28 +36,22 @@ const targets = [
     threadId: undefined,
     quote: { replyToId: "~zod/1.234" },
   },
-  ...[
-    { chat: "DM", to: "~nec", root: "~nec/1.234" },
-    { chat: "club", to: "club:0v1.abcde", root: "~zod/1.234" },
-  ].flatMap(({ chat, to, root }) => [
-    {
-      name: "explicit " + chat + " quote",
-      to,
-      threadId: root,
-      quote: { threadId: root, replyToId: root, replyToIdSource: "explicit" as const },
-    },
-    ...["1234", root].map((replyToId) => ({
+  ...chats.map(({ chat, to, root }) => ({
+    name: "explicit " + chat + " quote",
+    to,
+    threadId: root,
+    quote: { threadId: root, replyToId: root, replyToIdSource: "explicit" as const },
+  })),
+  ...chats.flatMap(({ chat, to, root }) =>
+    ["1234", root].map((replyToId) => ({
       name: "queued " + chat + " quote without a root " + replyToId,
       to,
       threadId: undefined,
       quote: { replyToId, replyToIdSource: "explicit" as const },
     })),
-  ]),
+  ),
   ...(["implicit", undefined] as const).flatMap((replyToIdSource) =>
-    [
-      { chat: "DM", to: "~nec" },
-      { chat: "club", to: "club:0v1.abcde" },
-    ].map(({ chat, to }) => ({
+    chats.map(({ chat, to }) => ({
       name: chat + " root with " + (replyToIdSource ?? "unmarked") + " quote",
       to,
       threadId: "~zod/1.234",
