@@ -89,10 +89,24 @@ export function searchForm(ui: Page, compact = false) {
         .catch(() => {});
     }, 200);
   });
-  input.addEventListener("keydown", (event) => {
+  const dismissSuggestions = () => {
+    clearTimeout(s.timer);
+    ++s.suggestGeneration;
+    suggestions.replaceChildren();
+  };
+  suggestions.addEventListener("mousedown", (event) => event.preventDefault());
+  form.addEventListener("focusout", (event) => {
+    if (!(event.relatedTarget instanceof Node && form.contains(event.relatedTarget))) {
+      dismissSuggestions();
+    }
+  });
+  form.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
-      ++s.suggestGeneration;
-      suggestions.replaceChildren();
+      if (suggestions.childElementCount) {
+        event.preventDefault();
+        input.focus();
+      }
+      dismissSuggestions();
     }
   });
   return form;
