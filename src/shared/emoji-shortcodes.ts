@@ -166,57 +166,220 @@ export function isInlineEmojiLiteralContext(
   return false;
 }
 
+function leadingIndentWidth(text: string): number {
+  let width = 0;
+  for (const ch of text) {
+    if (ch === " ") {
+      width += 1;
+    } else if (ch === "\t") {
+      width += 4 - (width % 4);
+    } else {
+      break;
+    }
+  }
+  return width;
+}
+
+function stripLeadingIndentColumns(text: string, columns: number): string {
+  let remaining = columns;
+  let index = 0;
+  while (index < text.length && remaining > 0) {
+    const ch = text[index];
+    if (ch === " ") {
+      remaining -= 1;
+      index += 1;
+    } else if (ch === "\t") {
+      const tabWidth = 4 - ((columns - remaining) % 4);
+      if (tabWidth <= remaining) {
+        remaining -= tabWidth;
+        index += 1;
+      } else {
+        return " ".repeat(tabWidth - remaining) + text.slice(index + 1);
+      }
+    } else {
+      break;
+    }
+  }
+  return text.slice(index);
+}
+
+type StrippedContainerLine = {
+  quoteDepth: number;
+  content: string;
+  listIndents: number[];
+  startsListIndentedCode: boolean;
+  startsNewContainerBlock: boolean;
+};
+
+function stripMarkdownContainers(
+  rawLine: string,
+  activeListIndents: readonly number[],
+): StrippedContainerLine {
+  let rest = rawLine;
+  let quoteDepth = 0;
+  while (true) {
+    const quoteMatch = /^ {0,3}> ?/u.exec(rest);
+    if (!quoteMatch) {
+      break;
+    }
+    quoteDepth += 1;
+    rest = rest.slice(quoteMatch[0].length);
+  }
+
+  const nextListIndents: number[] = [];
+  for (const requiredIndent of activeListIndents) {
+    if (rest.trim().length === 0) {
+      nextListIndents.push(requiredIndent);
+      continue;
+    }
+    if (leadingIndentWidth(rest) >= requiredIndent) {
+      rest = stripLeadingIndentColumns(rest, requiredIndent);
+      nextListIndents.push(requiredIndent);
+    } else {
+      break;
+    }
+  }
+
+  let startsListIndentedCode = false;
+  let startsNewContainerBlock = false;
+  while (true) {
+    const quoteMatch = /^ {0,3}> ?/u.exec(rest);
+    if (quoteMatch) {
+      quoteDepth += 1;
+      rest = rest.slice(quoteMatch[0].length);
+      continue;
+    }
+    const listMatch = /^( {0,3})([-*+]|\d{1,9}[.)])(?:([ \t]+)(.*)|$)/u.exec(rest);
+    if (!listMatch) {
+      break;
+    }
+    const markerIndent = listMatch[1]!.length;
+    const markerLength = listMatch[2]!.length;
+    const whitespace = listMatch[3] ?? "";
+    const afterWhitespace = listMatch[4] ?? "";
+    startsNewContainerBlock = true;
+    if (afterWhitespace.length === 0) {
+      nextListIndents.push(markerIndent + markerLength + 1);
+      rest = "";
+      break;
+    }
+    const wsWidth = leadingIndentWidth(whitespace);
+    if (wsWidth >= 5) {
+      nextListIndents.push(markerIndent + markerLength + 1);
+      rest = stripLeadingIndentColumns(whitespace, 1) + afterWhitespace;
+      startsListIndentedCode = true;
+      break;
+    }
+    nextListIndents.push(markerIndent + markerLength + wsWidth);
+    rest = afterWhitespace;
+  }
+
+  return {
+    quoteDepth,
+    content: rest,
+    listIndents: nextListIndents,
+    startsListIndentedCode,
+    startsNewContainerBlock,
+  };
+}
+
 export function isPlainEmojiLiteralContext(value: string, start: number, caret: number): boolean {
   const trimmedStart = value.trimStart();
   if (trimmedStart.startsWith("/") || trimmedStart.startsWith("!")) {
     return true;
   }
   const draft = value.slice(0, caret);
-  const lines = draft.split("\n");
+  const rawLines = draft.split("\n");
   let fenceChar = "";
   let fenceLength = 0;
+  let fenceQuoteDepth = 0;
+  let fenceListDepth = 0;
+  let previousQuoteDepth = 0;
+  let activeListIndents: number[] = [];
   let previousWasBlankOrCode = true;
-  let paragraphStartLine = 0;
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index] ?? "";
-    const isLast = index === lines.length - 1;
+  const paragraphLines: string[] = [];
+
+  for (let index = 0; index < rawLines.length; index += 1) {
+    const rawLine = rawLines[index] ?? "";
+    const isLast = index === rawLines.length - 1;
+    const stripped = stripMarkdownContainers(rawLine, index === 0 ? [] : activeListIndents);
+    const { quoteDepth, content, startsListIndentedCode, startsNewContainerBlock } = stripped;
+    if (quoteDepth !== previousQuoteDepth) {
+      activeListIndents = stripped.listIndents;
+      previousWasBlankOrCode = true;
+      paragraphLines.length = 0;
+    } else {
+      activeListIndents = stripped.listIndents;
+    }
+    previousQuoteDepth = quoteDepth;
+
     if (fenceChar) {
-      if (!isLast) {
-        const closeMatch = /^ {0,3}(`{3,}|~{3,})[ \t]*$/u.exec(line);
-        if (closeMatch && closeMatch[1]![0] === fenceChar && closeMatch[1]!.length >= fenceLength) {
-          fenceChar = "";
-          fenceLength = 0;
-          previousWasBlankOrCode = true;
-          paragraphStartLine = index + 1;
+      if (quoteDepth < fenceQuoteDepth || activeListIndents.length < fenceListDepth) {
+        fenceChar = "";
+        fenceLength = 0;
+        previousWasBlankOrCode = true;
+        paragraphLines.length = 0;
+      } else {
+        if (!isLast) {
+          const closeMatch = /^ {0,3}(`{3,}|~{3,})[ \t]*$/u.exec(content);
+          if (
+            closeMatch &&
+            closeMatch[1]![0] === fenceChar &&
+            closeMatch[1]!.length >= fenceLength
+          ) {
+            fenceChar = "";
+            fenceLength = 0;
+            previousWasBlankOrCode = true;
+            paragraphLines.length = 0;
+          }
         }
+        continue;
       }
+    }
+
+    if (startsNewContainerBlock) {
+      previousWasBlankOrCode = true;
+      paragraphLines.length = 0;
+    }
+
+    if (startsListIndentedCode) {
+      if (isLast) {
+        return true;
+      }
+      previousWasBlankOrCode = true;
+      paragraphLines.length = 0;
       continue;
     }
-    const openMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(line);
+
+    const openMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(content);
     if (openMatch && (openMatch[1]![0] !== "`" || !openMatch[2]!.includes("`"))) {
       if (isLast) {
         return true;
       }
       fenceChar = openMatch[1]![0]!;
       fenceLength = openMatch[1]!.length;
-      paragraphStartLine = index + 1;
+      fenceQuoteDepth = quoteDepth;
+      fenceListDepth = activeListIndents.length;
+      paragraphLines.length = 0;
       continue;
     }
-    const isIndentedCode: boolean = /^(?: {4}|\t)/u.test(line) && previousWasBlankOrCode;
+
+    const isIndentedCode: boolean = /^(?: {4}|\t)/u.test(content) && previousWasBlankOrCode;
     if (isLast && isIndentedCode) {
       return true;
     }
-    const isBlank = line.trim().length === 0;
+    const isBlank = content.trim().length === 0;
     previousWasBlankOrCode = isBlank || isIndentedCode;
     if (isBlank || isIndentedCode) {
-      paragraphStartLine = index + 1;
+      paragraphLines.length = 0;
+    } else {
+      paragraphLines.push(content);
     }
   }
   if (fenceChar) {
     return true;
   }
-  const activeParagraph = lines.slice(paragraphStartLine).join("\n");
-  return isInlineEmojiLiteralContext(activeParagraph, caret - start);
+  return isInlineEmojiLiteralContext(paragraphLines.join("\n"), caret - start);
 }
 
 export class EmojiTargetResolver {

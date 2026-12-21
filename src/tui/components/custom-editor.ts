@@ -2,7 +2,6 @@ import { Editor, getKeybindings, isKeyRelease, Key, matchesKey } from "@earendil
 import { createTuiEmojiResolver, resolveTuiClosingEmojiShortcode } from "../tui-emoji.js";
 
 const BRACKETED_PASTE_START = "\u001b[200~";
-const BRACKETED_PASTE_END = "\u001b[201~";
 const KITTY_CSI_U_SUFFIX_REGEX = /^(\d+)(?::(\d*))?(?::(\d+))?(?:;(\d+))?(?::(\d+))?u$/u;
 const MODIFY_OTHER_KEYS_COLON_SUFFIX_REGEX = /^27;(\d+);58~$/u;
 const KITTY_MODIFIERS = {
@@ -19,6 +18,16 @@ const SHORTCUT_HANDLERS = [
   [Key.ctrl("g"), "onCtrlG"],
   [Key.ctrl("t"), "onCtrlT"],
 ] as const;
+
+type EditorRuntimeInternals = {
+  state?: { lines: string[]; cursorLine: number; cursorCol: number };
+  lastAction?: unknown;
+  jumpMode?: unknown;
+  isInPaste?: boolean;
+  pushUndoSnapshot?: () => void;
+  setCursorCol?: (col: number) => void;
+  cancelAutocomplete?: () => void;
+};
 
 function decodeAltGrPrintable(data: string): string | undefined {
   if (!data.startsWith("\u001b[")) {
@@ -97,10 +106,33 @@ export class CustomEditor extends Editor {
   emojiShortcodesEnabled = true;
 
   private readonly emojiResolver = createTuiEmojiResolver();
-  private inBracketedPaste = false;
-  private pendingJumpMode = false;
+
+  private editorInternals(): EditorRuntimeInternals {
+    return this as unknown as EditorRuntimeInternals;
+  }
 
   private replaceShortcodeBeforeCursor(tokenLength: number, emoji: string): void {
+    const internals = this.editorInternals();
+    const state = internals.state;
+    if (
+      state &&
+      typeof internals.pushUndoSnapshot === "function" &&
+      typeof internals.setCursorCol === "function" &&
+      typeof internals.cancelAutocomplete === "function"
+    ) {
+      const cursorLine = state.cursorLine;
+      const cursorCol = state.cursorCol;
+      const currentLine = state.lines[cursorLine] ?? "";
+      const replaceStart = Math.max(0, cursorCol - tokenLength);
+      internals.pushUndoSnapshot();
+      internals.lastAction = null;
+      state.lines[cursorLine] =
+        currentLine.slice(0, replaceStart) + emoji + currentLine.slice(cursorCol);
+      internals.setCursorCol(replaceStart + emoji.length);
+      internals.cancelAutocomplete();
+      this.onChange?.(this.getText());
+      return;
+    }
     if (this.isShowingAutocomplete()) {
       super.handleInput("\u001b");
     }
@@ -117,7 +149,14 @@ export class CustomEditor extends Editor {
   }
 
   private tryCompleteClosingEmojiShortcode(data: string): boolean {
-    if (!this.emojiShortcodesEnabled || this.inBracketedPaste || !isTypedColon(data)) {
+    const internals = this.editorInternals();
+    if (
+      !this.emojiShortcodesEnabled ||
+      internals.isInPaste === true ||
+      internals.jumpMode != null ||
+      data.includes(BRACKETED_PASTE_START) ||
+      !isTypedColon(data)
+    ) {
       return false;
     }
     const cursor = this.getCursor();
@@ -139,40 +178,35 @@ export class CustomEditor extends Editor {
       return;
     }
 
-    if (this.pendingJumpMode) {
-      this.pendingJumpMode = false;
-      super.handleInput(data);
-      return;
-    }
-
-    const pasteStartIndex = data.lastIndexOf(BRACKETED_PASTE_START);
-    const pasteEndIndex = data.lastIndexOf(BRACKETED_PASTE_END);
-    if (this.inBracketedPaste || pasteStartIndex !== -1) {
-      if (pasteStartIndex > pasteEndIndex) {
-        this.inBracketedPaste = true;
-      } else if (pasteEndIndex !== -1) {
-        this.inBracketedPaste = false;
-      }
-      super.handleInput(data);
-      return;
-    }
-
+    const internals = this.editorInternals();
     for (const [key, property] of SHORTCUT_HANDLERS) {
       const handler = this[property];
       if (matchesKey(data, key) && handler) {
+        if (internals.jumpMode != null) {
+          internals.jumpMode = null;
+        }
         handler.call(this);
         return;
       }
     }
     if (matchesKey(data, Key.escape) && this.onEscape && !this.isShowingAutocomplete()) {
+      if (internals.jumpMode != null) {
+        internals.jumpMode = null;
+      }
       this.onEscape();
       return;
     }
     if (matchesKey(data, Key.ctrl("c")) && this.onCtrlC) {
+      if (internals.jumpMode != null) {
+        internals.jumpMode = null;
+      }
       this.onCtrlC();
       return;
     }
     if (matchesKey(data, Key.ctrl("d")) && this.getText().length === 0 && this.onCtrlD) {
+      if (internals.jumpMode != null) {
+        internals.jumpMode = null;
+      }
       this.onCtrlD();
       return;
     }
@@ -186,21 +220,11 @@ export class CustomEditor extends Editor {
       return;
     }
 
-    const keybindings = getKeybindings();
-    if (
-      !this.isShowingAutocomplete() &&
-      (keybindings.matches(data, "tui.editor.jumpForward") ||
-        keybindings.matches(data, "tui.editor.jumpBackward"))
-    ) {
-      this.pendingJumpMode = true;
-      super.handleInput(data);
-      return;
-    }
-
     if (this.tryCompleteClosingEmojiShortcode(data)) {
       return;
     }
 
+    const keybindings = getKeybindings();
     if (
       this.isShowingAutocomplete() &&
       keybindings.matches(data, "tui.select.confirm") &&

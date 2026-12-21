@@ -83,7 +83,7 @@ describe("CustomEditor", () => {
     expect(onSubmit).toHaveBeenCalledExactlyOnceWith("/help\n");
   });
 
-  it("replaces complete emoji shortcodes on the closing colon", () => {
+  it("replaces complete emoji shortcodes atomically on the closing colon", () => {
     const changes: string[] = [];
     editor.onChange = (value) => changes.push(value);
     for (const ch of "hi :heart:") {
@@ -91,6 +91,9 @@ describe("CustomEditor", () => {
     }
     expect(editor.getText()).toBe("hi ❤️");
     expect(changes.at(-1)).toBe("hi ❤️");
+
+    editor.handleInput("\u001f");
+    expect(editor.getText()).toBe("hi :heart");
 
     editor.setText("done :+1");
     editor.handleInput("\u001b[58;2u");
@@ -168,10 +171,35 @@ describe("CustomEditor", () => {
     expect(editor.getText()).toBe(":heart:");
   });
 
-  it("does not convert a colon consumed by character jump mode", () => {
+  it("keeps character jump mode aligned with shortcuts and open autocomplete", async () => {
+    const onEscape = vi.fn();
+    const onCtrlC = vi.fn();
+    editor.onEscape = onEscape;
+    editor.onCtrlC = onCtrlC;
+
     editor.setText(":heart");
     editor.handleInput("\u001d");
     editor.handleInput(":");
     expect(editor.getText()).toBe(":heart");
+
+    editor.handleInput("\u001d");
+    editor.handleInput("\u0003");
+    expect(onCtrlC).toHaveBeenCalledTimes(1);
+
+    editor.handleInput("\u001d");
+    editor.handleInput("\u001b");
+    expect(onEscape).toHaveBeenCalledTimes(1);
+
+    editor.setAutocompleteProvider(
+      createTuiAutocompleteProvider(getSlashCommands(), process.cwd()),
+    );
+    editor.setText("");
+    for (const ch of "a :heart") {
+      editor.handleInput(ch);
+    }
+    await vi.waitFor(() => expect(editor.isShowingAutocomplete()).toBe(true));
+    editor.handleInput("\u001d");
+    editor.handleInput(":");
+    expect(editor.getText()).toBe("a :heart");
   });
 });

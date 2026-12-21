@@ -51,6 +51,26 @@ describe("emoji-shortcodes", () => {
       end: 19,
       query: "heart",
     });
+    expect(resolver.find("> :heart", 8)).toEqual({ start: 2, end: 8, query: "heart" });
+    expect(resolver.find("> - :heart", 10)).toEqual({ start: 4, end: 10, query: "heart" });
+    expect(resolver.find("> ~~~\n> code\n> ~~~\n> :heart", 27)).toEqual({
+      start: 21,
+      end: 27,
+      query: "heart",
+    });
+    expect(resolver.find("> ~~~\n:heart", 12)).toEqual({ start: 6, end: 12, query: "heart" });
+    expect(resolver.find("Use `code` :heart", 17)).toEqual({ start: 11, end: 17, query: "heart" });
+    expect(resolver.find("😄:heart", 8)).toEqual({ start: 2, end: 8, query: "heart" });
+    expect(resolver.find("See <o'brien@example.com> :heart", 32)).toEqual({
+      start: 26,
+      end: 32,
+      query: "heart",
+    });
+    expect(resolver.find("Use \\`literal :heart", 20)).toEqual({
+      start: 14,
+      end: 20,
+      query: "heart",
+    });
 
     const literalCases = [
       "word:heart",
@@ -63,6 +83,14 @@ describe("emoji-shortcodes", () => {
       "```\n:heart",
       "~~~\n:heart",
       "    :heart",
+      "> ~~~\n> :heart",
+      "> ```\n> :heart",
+      "> > ~~~\n> > :heart",
+      ">     :heart",
+      "> -     :heart",
+      "- ```\n  :heart",
+      "../page?emoji=:heart",
+      "[x](foo(bar)(:heart",
       "[link](https://example.com/:heart)",
       "https://example.com/:heart",
       "www.example.com/:heart",
