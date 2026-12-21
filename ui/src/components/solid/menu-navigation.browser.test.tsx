@@ -98,6 +98,27 @@ describe("Solid menu navigation", () => {
     expect(openSurfaces()).toEqual([]);
   });
 
+  it("orders only initial focus candidates after controls move", async () => {
+    const view = mountControls((controls) => ({
+      children: (
+        <>
+          <input ref={controls.ref()} aria-label="First" data-initial-focus />
+          <input ref={controls.ref()} aria-label="Second" data-initial-focus />
+        </>
+      ),
+      items: ["Alpha", "Beta", "Gamma"].map((label) => ({ id: label, label })),
+    }));
+    await openMenu();
+    const first = view.getByRole("textbox", { name: "First" });
+    const second = view.getByRole("textbox", { name: "Second" });
+    expect(document.activeElement).toBe(first);
+    first.before(second);
+    using compare = vi.spyOn(item("Gamma"), "compareDocumentPosition");
+    view.handle.focusFirst();
+    expect(document.activeElement).toBe(second);
+    expect(compare).not.toHaveBeenCalled();
+  });
+
   it("navigates from search through grouped compound rows and custom controls", async () => {
     const selected: string[] = [];
     let pins = 0;
