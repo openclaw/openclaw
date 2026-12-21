@@ -49,7 +49,7 @@ const WARM_EVICTION_MIN_CANDIDATE_CHARS = 2_000;
 const WARM_EVICTION_MIN_DEAD_CHARS_FLOOR = 32_000;
 const WARM_EVICTION_DEAD_CHARS_PER_RATIO = 4_800;
 const WARM_EVICTION_MIN_DS_RATIO_FLOOR = 0.5;
-const WARM_EVICTION_DS_RATIO_DIVISOR = 12.5;
+const WARM_EVICTION_MAX_PAYBACK_TURNS = 6;
 
 export function resolveCacheWriteToReadRatio(params: {
   cost?: { input?: number; cacheRead?: number; cacheWrite?: number };
@@ -282,13 +282,13 @@ function selectWarmCacheBustCandidates(params: {
   );
   const minDsRatio = Math.max(
     WARM_EVICTION_MIN_DS_RATIO_FLOOR,
-    ratio / WARM_EVICTION_DS_RATIO_DIVISOR,
+    (ratio - 1) / WARM_EVICTION_MAX_PAYBACK_TURNS,
   );
 
   // Prefix sum over [0 .. lastAssistantIndex] so each candidate suffix evaluates in O(1).
-  const prefixChars = new Array<number>(lastAssistantIndex + 2).fill(0);
+  const prefixChars: number[] = [0];
   for (let index = 0; index <= lastAssistantIndex; index++) {
-    prefixChars[index + 1] = prefixChars[index]! + (messageChars[index] ?? 0);
+    prefixChars.push(prefixChars[index]! + (messageChars[index] ?? 0));
   }
   const cachedTotalChars = prefixChars[lastAssistantIndex + 1]!;
 
