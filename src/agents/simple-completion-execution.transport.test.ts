@@ -518,9 +518,15 @@ it("preserves Google Interactions OAuth scope-error fallback with screening enab
       requests.push(request.headers.authorization);
       if (requests.length === 1) {
         response.writeHead(403, { "content-type": "application/json" });
-        response.end(JSON.stringify({
-          error: { code: 403, message: "ACCESS_TOKEN_SCOPE_INSUFFICIENT", status: "PERMISSION_DENIED" },
-        }));
+        response.end(
+          JSON.stringify({
+            error: {
+              code: 403,
+              message: "ACCESS_TOKEN_SCOPE_INSUFFICIENT",
+              status: "PERMISSION_DENIED",
+            },
+          }),
+        );
         return;
       }
       response.writeHead(200, { "content-type": "text/event-stream" });
