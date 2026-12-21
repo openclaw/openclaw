@@ -143,10 +143,12 @@ it.each(["~bus", "club:0v1.abcde"])("selects a routed Tlon chat root for %s", (t
     currentMessageId: "~bus/5.678",
     replyToIsExplicit: true,
   };
-  expect(route({ ...ctx, replyToId: "~bus/5678" })).toEqual({
-    threadId: "~zod/1.234",
-    replyToId: "~zod/1.234",
-  });
+  for (const replyToId of ["~bus/5678", "5678", "5.678"]) {
+    expect(route({ ...ctx, replyToId })).toEqual({
+      threadId: "~zod/1.234",
+      replyToId: "~zod/1.234",
+    });
+  }
   expect(route({ ...ctx, replyToId: "~bus/9012" })).toEqual({
     threadId: "~bus/9.012",
     replyToId: "~bus/9.012",

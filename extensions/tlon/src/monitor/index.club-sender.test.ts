@@ -267,6 +267,8 @@ describe("monitorTlonProvider club (group DM) sender identity", () => {
         );
       for (const [replyToId, root, replyToCurrent] of [
         [undefined, "~zod/1.234"],
+        ["5678", "~zod/1.234"],
+        ["5.678", "~zod/1.234", true],
         ["~bus/5678", "~zod/1.234"],
         ["~bus/9012", "~bus/9.012"],
         ["~bus/9012", "~bus/9.012", true],

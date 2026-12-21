@@ -144,8 +144,8 @@ export function isTlonDmPost(id: string, peer: string, ownShip: string) {
   return id.startsWith(peer + "/") || id.startsWith(ownShip + "/");
 }
 
-// Legacy numeric chat quotes lack an author. A quote alone must keep
-// those sends flat, including when a final answer carries a reply tag.
+// Numeric chat quotes lack an author. They can neither start a DM or
+// club thread nor replace a root already supplied by the conversation.
 function isNumericChatQuote(target: TlonTarget, replyTo: unknown) {
   return target.kind !== "group" && normalizeTlonPostId(replyTo) !== undefined;
 }
@@ -164,7 +164,10 @@ export function resolveTlonReplyTransport(params: {
   replyToId?: string | null;
   replyToIsExplicit?: boolean;
 }) {
-  const { threadId, replyToId, currentMessageId } = params;
+  const { threadId, currentMessageId } = params;
+  const peer = params.replyToIsExplicit ? parseTlonTarget(params.to) : null;
+  const replyToId =
+    peer && isNumericChatQuote(peer, params.replyToId) ? undefined : params.replyToId;
 
   const normalize = (value: unknown) =>
     normalizeTlonPostId(value) ?? normalizeTlonChatPostId(value);
@@ -175,13 +178,7 @@ export function resolveTlonReplyTransport(params: {
     replyToId === currentMessageId ||
     (quote !== undefined && quote === normalize(currentMessageId));
   if (threadId == null) {
-    const peer = params.replyToIsExplicit ? parseTlonTarget(params.to) : null;
-    if (
-      !peer ||
-      replyToId == null ||
-      (peer.kind !== "group" && current) ||
-      isNumericChatQuote(peer, replyToId)
-    ) {
+    if (!peer || replyToId == null || (peer.kind !== "group" && current)) {
       return null;
     }
     // Duplicate checks also project this route. Carry malformed selections
