@@ -296,6 +296,19 @@ it("requires local sign-in and account confirmation for the exact binding before
         `https://next.example.test${leasePath}`,
         expect.anything(),
       );
+      const previous = (await owner.liveAuthority())!.registration;
+      const enabling = owner.reconcileRuntimePolicy();
+      settings.enabled = false;
+      const disabling = owner.reconcileRuntimePolicy();
+      settings.discoveryUrl = "https://latest.example.test";
+      settings.enabled = true;
+      await Promise.all([enabling, disabling, owner.reconcileRuntimePolicy()]);
+      expect(previous.status()).toEqual({ state: "stopped" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(network).toHaveBeenLastCalledWith(
+        `https://latest.example.test${leasePath}`,
+        expect.anything(),
+      );
     } finally {
       await owner.stop();
       vi.useRealTimers();

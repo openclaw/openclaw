@@ -132,8 +132,12 @@ export function createOpenClawIdService(params: {
       queue = queue.then(restartForRebind, restartForRebind);
     }
     return (selection ??= (async () => {
+      const lifetime = authorityLifetime.signal;
       const { readStoredClaw } = await import("./claw-store.js");
       const initialRecord = await readStoredClaw();
+      if (lifetime.aborted) {
+        return;
+      }
       initialRead = async () => {
         initialRead = undefined;
         return initialRecord;
@@ -144,6 +148,7 @@ export function createOpenClawIdService(params: {
       }
     })());
   };
+  let policyGeneration = 0;
   let authorityLifetime = new AbortController();
   let upgradeHold: string | undefined;
   let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -178,7 +183,8 @@ export function createOpenClawIdService(params: {
   let lifecycle = new AbortController();
   let closed = false;
   let homeRelayUrl: string | undefined;
-  const enabled = () => !closed && isOpenClawIdEnabled(params.getConfig());
+  const enabled = () =>
+    !authorityLifetime.signal.aborted && isOpenClawIdEnabled(params.getConfig());
   const remoteEnabled = () => enabled() && !paused();
   let stopAuthorityChanges: (() => void) | undefined;
   const peopleListeners = new Set<() => void>();
@@ -244,12 +250,16 @@ export function createOpenClawIdService(params: {
   const createdAuthority = async (): Promise<OpenClawIdAuthority> => {
     const lifetime = authorityLifetime.signal;
     await selectProtocol();
+    if (lifetime !== authorityLifetime.signal) {
+      lifetime.throwIfAborted();
+    }
     if (authority) {
       return authority;
     }
     const onReduced = async (profileId: string) => {
       await (await getEffects())?.cancelProfileWork?.(profileId);
     };
+    const active = () => !lifetime.aborted && enabled();
     const scheduler = () => (closed ? undefined : params.resetScheduler?.());
     loadingAuthority ??=
       params.createAuthority?.() ??
@@ -275,16 +285,16 @@ export function createOpenClawIdService(params: {
             const owner = await createLiveAuthority(
               inputs,
               stateDir,
-              () => !lifetime.aborted && enabled(),
+              active,
               onReduced,
               scheduler,
               initialRead,
             );
             let started = false;
             try {
-              if (!closed) {
+              if (!lifetime.aborted) {
                 await production?.start(owner);
-                started = !closed;
+                started = !lifetime.aborted;
               }
             } finally {
               if (!started) {
@@ -292,7 +302,7 @@ export function createOpenClawIdService(params: {
                 await owner.api.registration.stop();
               }
             }
-            if (closed) {
+            if (!started) {
               return owner.authority;
             }
             live = owner.api;
@@ -336,7 +346,7 @@ export function createOpenClawIdService(params: {
         : import("./authority.js").then(async ({ createOpenClawIdAuthority }) => {
             const owner = createOpenClawIdAuthority(
               undefined,
-              enabled,
+              active,
               onReduced,
               scheduler,
               initialRead,
@@ -349,12 +359,16 @@ export function createOpenClawIdService(params: {
             }
             return owner;
           }));
-    return (authority ??= await loadingAuthority);
+    const loaded = await loadingAuthority;
+    if (!lifetime.aborted) {
+      authority = loaded;
+    }
+    return loaded;
   };
 
   const getAuthority = async (): Promise<OpenClawIdAuthority> => {
     const current = await createdAuthority();
-    if (closed || paused()) {
+    if (closed || current !== authority || paused()) {
       return current;
     }
     const firstObserver = !stopAuthorityChanges;
@@ -610,7 +624,7 @@ export function createOpenClawIdService(params: {
     }
   };
 
-  const retireAuthority = async () => {
+  const retireAuthority = async (retiring = policyGeneration) => {
     authorityLifetime.abort();
     clearTimeout(recoveryTimer);
     if (!closed && loadingAuthority && !authority) {
@@ -630,7 +644,7 @@ export function createOpenClawIdService(params: {
     localOnly = undefined;
     initialRead = undefined;
     selection = undefined;
-    if (!closed) {
+    if (!closed && retiring === policyGeneration) {
       authorityLifetime = new AbortController();
     }
     v2 = params.v2;
@@ -640,12 +654,22 @@ export function createOpenClawIdService(params: {
   };
 
   const reconcile = async (): Promise<void> => {
+    const lifetime = authorityLifetime.signal;
+    if (lifetime.aborted) {
+      return;
+    }
+    await memberRolePresets.reconcile(enabled());
     const config = params.getConfig();
-    await memberRolePresets.reconcile(!closed && isOpenClawIdEnabled(config));
-    if (closed || !config || !isOpenClawIdEnabled(config)) {
+    if (lifetime.aborted) {
+      return;
+    }
+    if (!config || !isOpenClawIdEnabled(config)) {
       return retireAuthority();
     }
     await selectProtocol();
+    if (lifetime.aborted) {
+      return;
+    }
     if (v2 === "production") {
       const unconfigured = unconfiguredProductionStatus(config);
       if (unconfigured) {
@@ -654,6 +678,9 @@ export function createOpenClawIdService(params: {
       }
     }
     const owner = await getAuthority().catch((error: unknown) => {
+      if (lifetime.aborted) {
+        return null;
+      }
       if (v2 !== "production") {
         throw error;
       }
@@ -661,7 +688,7 @@ export function createOpenClawIdService(params: {
       params.log.warn(`openclaw-id: could not start remote access: ${status.reason}`);
       return null;
     });
-    if (!owner) {
+    if (!owner || lifetime.aborted) {
       return;
     }
     if (paused()) {
@@ -691,6 +718,9 @@ export function createOpenClawIdService(params: {
       return;
     }
     await owner.initializeMemberProfileRoles();
+    if (lifetime.aborted) {
+      return;
+    }
     localPrincipals.publish();
     await armOwnerExpiry(owner);
     unlinkSteps.resume();
@@ -738,11 +768,14 @@ export function createOpenClawIdService(params: {
         return;
       }
       await getEffects();
+      if (lifetime.aborted) {
+        return;
+      }
       if (!live) {
-        await publishTokenBindings();
+        tokenBindings.publish(owner);
+        localPrincipals.publish();
       }
       const { startTunnelRuntime } = await import("./tunnel-runtime.js");
-      homeRelayUrl = settings.relayUrl;
       const runtimeSignal = lifecycle.signal;
       const browser = live;
       const lostDuringStartup = () =>
@@ -757,13 +790,19 @@ export function createOpenClawIdService(params: {
         status = lost;
         return;
       }
+      const membership = browser ? undefined : await owner.admittedPeerKeys();
+      if (lifetime.aborted) {
+        return;
+      }
+      homeRelayUrl = settings.relayUrl;
       admittedBrowser = browser?.browserMembership() ?? null;
-      runtime = await startTunnelRuntime({
+      const started = await startTunnelRuntime({
         settings,
         gatewayServer: params.getGatewayServer,
-        membership: browser
-          ? { seq: admittedBrowser?.seq ?? 0, admitted: admittedBrowser?.admitted ?? [] }
-          : await owner.admittedPeerKeys(),
+        membership: membership ?? {
+          seq: admittedBrowser?.seq ?? 0,
+          admitted: admittedBrowser?.admitted ?? [],
+        },
         boundEndpointKey: () =>
           browser
             ? owner.current()?.client_trust?.delivery?.accepted?.serverKey
@@ -788,6 +827,11 @@ export function createOpenClawIdService(params: {
           ? { answerBrowserChannel: browser.answerBrowserChannel }
           : { handleApi: handleTunnelApi }),
       });
+      if (lifetime.aborted) {
+        await started.stop();
+        return;
+      }
+      runtime = started;
       const lostAfterStart = lostDuringStartup();
       if (lostAfterStart) {
         await stopRuntime();
@@ -803,6 +847,9 @@ export function createOpenClawIdService(params: {
         await revokeBoundTokens(await owner.orphanedTokens());
       }
       await reconcileNodePairings();
+      if (lifetime.aborted) {
+        return;
+      }
       void publicationRetry
         .start()
         .catch((error: unknown) =>
@@ -817,11 +864,16 @@ export function createOpenClawIdService(params: {
   const publish = async (enrollmentCode?: string): Promise<PublishOutcome | undefined> => {
     const signal = lifecycle.signal;
     const config = params.getConfig();
-    if (!isOpenClawIdEnabled(config) || paused()) {
+    if (
+      authorityLifetime.signal.aborted ||
+      signal.aborted ||
+      !isOpenClawIdEnabled(config) ||
+      paused()
+    ) {
       return undefined;
     }
     const owner = await getAuthority();
-    if (paused()) {
+    if (signal.aborted || paused()) {
       return undefined;
     }
     let record = owner.current();
@@ -846,6 +898,9 @@ export function createOpenClawIdService(params: {
       import("./discovery-client.js"),
     ]);
     const key = await gatewayKey.tryLoad();
+    if (signal.aborted || !enabled()) {
+      return undefined;
+    }
     if (!key.ok) {
       const { reason: code, message } = key.refused;
       lastPublish = { state: "failed", code, message, retryable: false };
@@ -854,12 +909,12 @@ export function createOpenClawIdService(params: {
     }
     const { signer } = key;
     const code = rebindPublication.code(enrollmentCode);
-    if (signal.aborted || !isOpenClawIdEnabled(params.getConfig())) {
-      return undefined;
-    }
     const client = createDiscoveryClient({ baseUrl: config.discoveryUrl, signer, signal });
     const { reconcileRegistration } = await import("./registration-recovery.js");
     const recoveryFailure = await reconcileRegistration(owner, client, code !== undefined);
+    if (signal.aborted) {
+      return undefined;
+    }
     record = owner.current()!;
     const outcome =
       recoveryFailure ??
@@ -871,6 +926,9 @@ export function createOpenClawIdService(params: {
         signer,
         enrollmentCode: code,
       }));
+    if (signal.aborted) {
+      return undefined;
+    }
     lastPublish = localPrincipals.observePublication(outcome);
     peopleChanged();
     ownerAttention.observePublication(outcome);
@@ -1064,12 +1122,6 @@ export function createOpenClawIdService(params: {
     stopAuthorityChanges?.();
     stopAuthorityChanges = undefined;
     localPrincipals.stop();
-  };
-
-  const publishTokenBindings = async () => {
-    const owner = await getAuthority();
-    tokenBindings.publish(owner);
-    localPrincipals.publish();
   };
 
   const startMailbox = async () => {
@@ -1346,7 +1398,18 @@ export function createOpenClawIdService(params: {
     },
     serveTunnelApi: handleTunnelApi,
     reconcileRuntimePolicy(): Promise<void> {
-      queue = queue.then(reconcile, reconcile);
+      if (!isOpenClawIdEnabled(params.getConfig())) {
+        const retiring = ++policyGeneration;
+        authorityLifetime.abort();
+        lifecycle.abort();
+        const disable = async () => {
+          await memberRolePresets.reconcile(false);
+          await retireAuthority(retiring);
+        };
+        queue = queue.then(disable, disable);
+      } else {
+        queue = queue.then(reconcile, reconcile);
+      }
       return queue;
     },
     observeConfigApplication: memberRolePresets.observeConfigApplication,
