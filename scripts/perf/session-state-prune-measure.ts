@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { enableNodeSqliteKyselyStatementCache } from "../../src/infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../../src/infra/node-sqlite.js";
 import { pruneSessionStateEventsInDatabase as candidate } from "../../src/sessions/session-state-events.kernel.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "../../src/state/openclaw-state-schema.js";
@@ -65,6 +66,18 @@ function stats(samples: number[]) {
   return { min: at(1 / sorted.length), median: at(0.5), p95: at(0.95), max: at(1) };
 }
 
+function openMeasuredDatabase(path: string) {
+  const db = openNodeSqliteDatabase(path);
+  try {
+    enableNodeSqliteKyselyStatementCache(db);
+    db.exec("PRAGMA synchronous=NORMAL; PRAGMA cache_size=-8192");
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
 function measure(
   path: string,
   cold: boolean,
@@ -77,15 +90,15 @@ function measure(
     baseline: { wall: Array<number>(), cpu: Array<number>() },
     candidate: { wall: Array<number>(), cpu: Array<number>() },
   };
-  using warm = cold ? undefined : openNodeSqliteDatabase(path);
+  using warm = cold ? undefined : openMeasuredDatabase(path);
   for (let i = cold ? 0 : -2; i < samples; i++) {
     const order =
       i % 2 ? (["candidate", "baseline"] as const) : (["baseline", "candidate"] as const);
     for (const side of order) {
-      using fresh = cold ? openNodeSqliteDatabase(path) : undefined;
+      using fresh = cold ? openMeasuredDatabase(path) : undefined;
       const db = fresh ?? warm;
       assert(db);
-      db.exec("PRAGMA synchronous=NORMAL; PRAGMA cache_size=-8192; BEGIN IMMEDIATE");
+      db.exec("BEGIN IMMEDIATE");
       const prune = side === "baseline" ? baseline : candidate;
       const start = process.cpuUsage();
       const t = performance.now();
