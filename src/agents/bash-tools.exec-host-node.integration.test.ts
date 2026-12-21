@@ -470,7 +470,7 @@ it("auto-reviews a bare direct command through the node's resolved transport", a
   )?.[2];
   expect(invocation?.params).toMatchObject({
     command: ["/bin/sh", "-c", `'${printfRealPath}' node-policy-proof`],
-    rawCommand: `/bin/sh -c "'${printfRealPath}' node-policy-proof"`,
+    rawCommand: `/bin/sh -c "printf node-policy-proof"`,
     systemRunPlan: {
       argv: ["/bin/sh", "-c", `'${printfRealPath}' node-policy-proof`],
       commandPreview: "printf node-policy-proof",
@@ -700,7 +700,7 @@ it.each([
   ],
   [
     "/bin/sh -c '/usr/bin/printf node-policy-proof'",
-    "SYSTEM_RUN_DENIED: approval cannot safely bind this command",
+    "SYSTEM_RUN_DENIED: approval cannot safely bind this interpreter/runtime command",
   ],
 ])("denies wrapped %s during preparation", async (command, denial) => {
   savePolicy({ security: "allowlist", ask: "on-miss" });
@@ -1263,16 +1263,16 @@ it.each(["exact-command", "patterns"] as const)(
     if (!prepared.ok) {
       throw new Error(`Expected prepared approval plan: ${prepared.message}`);
     }
-    const commandText = prepared.plan.commandText;
+    const legacyCommandText = formatExecCommand(buildNodeShellCommand(request.command, "darwin"));
     const file = applyAllowAlwaysDecision({
       file: { version: 1, defaults: { security: "allowlist", ask: "on-miss" } },
       agentId: "main",
       decision:
         kind === "exact-command"
-          ? { kind, commandText }
+          ? { kind, commandText: legacyCommandText }
           : {
               kind,
-              commandText,
+              commandText: legacyCommandText,
               patterns: [
                 {
                   pattern: printfRealPath,
@@ -1285,7 +1285,7 @@ it.each(["exact-command", "patterns"] as const)(
             },
     });
     if (!file) {
-      throw new Error("Expected canonical durable grant");
+      throw new Error("Expected legacy durable grant");
     }
     saveExecApprovals(file);
     expect((await executeWithApproval()).details).toMatchObject({

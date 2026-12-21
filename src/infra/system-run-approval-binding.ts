@@ -603,31 +603,23 @@ export async function revalidateSystemRunMutableFileBinding(params: {
   cwd?: string;
   autoReviewBinding?: ExecAutoReviewBinding;
 }): Promise<{ ok: true } | { ok: false; message: string }> {
-  const current = await prepareMutableFileBindingsForArgv({
-    commands: params.binding.commands,
-    cwd: params.cwd,
-    autoReviewBinding: params.autoReviewBinding,
-  });
-  if (!current.ok) {
-    return { ok: false, message: APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE };
-  }
-  const signature = (binding: SystemRunMutableFileBinding) =>
-    binding.operands
-      .filter((operand) => !operand.executable)
-      .map(({ argv, snapshot }) =>
-        JSON.stringify([argv, snapshot.argvIndex, snapshot.path, snapshot.sha256]),
-      )
-      .toSorted();
-  const expected = signature(params.binding);
-  const actual = signature(current.binding);
-  if (
-    expected.length !== actual.length ||
-    expected.some((value, index) => value !== actual[index])
-  ) {
-    return { ok: false, message: APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE };
-  }
   for (const operand of params.binding.operands) {
     if (!operand.executable) {
+      const snapshot = await resolveMutableFileOperandSnapshot({
+        argv: operand.argv,
+        cwd: params.cwd,
+        shellCommand: null,
+        autoReviewBinding: params.autoReviewBinding,
+      });
+      if (
+        !snapshot.ok ||
+        !snapshot.snapshot ||
+        snapshot.snapshot.argvIndex !== operand.snapshot.argvIndex ||
+        snapshot.snapshot.path !== operand.snapshot.path ||
+        snapshot.snapshot.sha256 !== operand.snapshot.sha256
+      ) {
+        return { ok: false, message: APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE };
+      }
       continue;
     }
     const env = operand.pathSearch
@@ -656,7 +648,7 @@ export async function revalidateSystemRunMutableFileBinding(params: {
       path.resolve(
         params.cwd ?? process.cwd(),
         resolution?.execution.resolvedPath ?? resolvedPath,
-      ) !== operand.invocationPath
+      ) !== path.resolve(params.cwd ?? process.cwd(), operand.invocationPath)
     ) {
       return { ok: false, message: APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE };
     }

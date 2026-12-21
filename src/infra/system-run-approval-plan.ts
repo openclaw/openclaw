@@ -1,6 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeExecApprovalPolicySnapshot } from "./exec-approval-policy-snapshot.js";
 import type { SystemRunApprovalFileOperand, SystemRunApprovalPlan } from "./exec-approvals.js";
+import type { SystemRunMutableFileBinding } from "./system-run-approval-binding.js";
 import {
   normalizeNonEmptyString,
   normalizeStringArray,
@@ -34,6 +35,84 @@ function normalizeSystemRunApprovalFileOperand(
   };
 }
 
+function normalizeExecutableBinding(
+  candidate: unknown,
+): SystemRunMutableFileBinding | null | undefined {
+  const operands: SystemRunMutableFileBinding["operands"] = [];
+  if (candidate === undefined) {
+    return undefined;
+  }
+  if (
+    !isRecord(candidate) ||
+    !Array.isArray(candidate.commands) ||
+    !Array.isArray(candidate.operands)
+  ) {
+    return null;
+  }
+  const commands = candidate.commands.map((command) => normalizeStringArray(command));
+  if (commands.some((command) => command.length === 0)) {
+    return null;
+  }
+  for (const rawOperand of candidate.operands) {
+    if (!isRecord(rawOperand)) {
+      return null;
+    }
+    const argv = normalizeStringArray(rawOperand.argv);
+    const snapshot = normalizeSystemRunApprovalFileOperand(rawOperand.snapshot);
+    const invocationPath = normalizeNonEmptyString(rawOperand.invocationPath);
+    if (
+      argv.length === 0 ||
+      !snapshot ||
+      (rawOperand.kind !== "mutable" && rawOperand.kind !== "identity") ||
+      (rawOperand.kind === "identity" && snapshot.sha256 !== undefined) ||
+      (rawOperand.executable === true && !invocationPath) ||
+      (rawOperand.executable !== undefined && rawOperand.executable !== true) ||
+      (rawOperand.loginShellPayload !== undefined && rawOperand.loginShellPayload !== true)
+    ) {
+      return null;
+    }
+    let pathSearch: { path?: string; pathExt?: string } | undefined;
+    if (rawOperand.pathSearch !== undefined) {
+      if (!isRecord(rawOperand.pathSearch)) {
+        return null;
+      }
+      pathSearch = {
+        ...(typeof rawOperand.pathSearch.path === "string"
+          ? { path: rawOperand.pathSearch.path }
+          : {}),
+        ...(typeof rawOperand.pathSearch.pathExt === "string"
+          ? { pathExt: rawOperand.pathSearch.pathExt }
+          : {}),
+      };
+    }
+    const common = {
+      argv,
+      ...(pathSearch ? { pathSearch } : {}),
+    };
+    if (rawOperand.executable === true) {
+      operands.push({
+        ...common,
+        ...(rawOperand.kind === "mutable"
+          ? { kind: "mutable" as const, snapshot: snapshot as Required<typeof snapshot> }
+          : {
+              kind: "identity" as const,
+              snapshot: { argvIndex: snapshot.argvIndex, path: snapshot.path },
+            }),
+        executable: true as const,
+        invocationPath: invocationPath as string,
+      });
+    } else {
+      operands.push({
+        ...common,
+        kind: "mutable" as const,
+        snapshot: snapshot as Required<typeof snapshot>,
+        ...(rawOperand.loginShellPayload === true ? { loginShellPayload: true as const } : {}),
+      });
+    }
+  }
+  return { commands, operands };
+}
+
 export function normalizeSystemRunApprovalPlan(candidate: unknown): SystemRunApprovalPlan | null {
   if (!isRecord(candidate)) {
     return null;
@@ -50,19 +129,28 @@ export function normalizeSystemRunApprovalPlan(candidate: unknown): SystemRunApp
   if (candidate.policySnapshot !== undefined && policySnapshot === null) {
     return null;
   }
+  const executableBinding = normalizeExecutableBinding(candidate.executableBinding);
+  if (candidate.executableBinding !== undefined && executableBinding === null) {
+    return null;
+  }
   const commandText =
     normalizeNonEmptyString(candidate.commandText) ?? normalizeNonEmptyString(candidate.rawCommand);
   if (!commandText) {
     return null;
   }
+  const transportCommandText = normalizeNonEmptyString(candidate.transportCommandText);
+  const transportShellPayload = normalizeNonEmptyString(candidate.transportShellPayload);
   return {
     argv,
     cwd: readNonBlankString(candidate.cwd) ?? null,
     commandText,
-    commandPreview: normalizeNonEmptyString(candidate.commandPreview),
-    agentId: normalizeNonEmptyString(candidate.agentId),
-    sessionKey: normalizeNonEmptyString(candidate.sessionKey),
+    ...(transportCommandText ? { transportCommandText } : {}),
+    ...(transportShellPayload ? { transportShellPayload } : {}),
+    commandPreview: normalizeNonEmptyString(candidate.commandPreview) ?? null,
+    agentId: normalizeNonEmptyString(candidate.agentId) ?? null,
+    sessionKey: normalizeNonEmptyString(candidate.sessionKey) ?? null,
     ...(policySnapshot ? { policySnapshot } : {}),
     mutableFileOperand: mutableFileOperand ?? undefined,
+    ...(executableBinding ? { executableBinding } : {}),
   };
 }

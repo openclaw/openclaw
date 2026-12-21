@@ -44,6 +44,7 @@ import {
 } from "../infra/system-run-approval-context.js";
 import {
   extractShellCommandFromArgv,
+  formatExecCommand,
   resolveSystemRunCommandRequest,
 } from "../infra/system-run-command.js";
 import { resolveEligibleNodeFromList } from "../shared/node-resolve.js";
@@ -602,7 +603,9 @@ export async function analyzeNodeApprovalRequirement(params: {
               !uncertainCwd &&
               normalizedCommand &&
               entry.allowlistEval.segments.length > 0 &&
-              hasNodeCommandAllowAlwaysMarker({ allowlist, commandText: normalizedCommand })
+              [normalizedCommand, formatExecCommand(transport)].some((commandText) =>
+                hasNodeCommandAllowAlwaysMarker({ allowlist, commandText }),
+              )
             ) {
               const matchingEntries = new Set<string>();
               for (const rule of allowlist) {

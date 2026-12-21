@@ -9,6 +9,7 @@ import type { ExecApprovalRequestParams } from "../../packages/gateway-protocol/
 import type { CommandExplanationSummary } from "./command-analysis/explain.js";
 import type { ExecApprovalPolicySnapshot } from "./exec-approval-policy-snapshot.js";
 import type { ExecAllowlistEntry, McpToolGrant } from "./exec-approvals.types.js";
+import type { SystemRunMutableFileBinding } from "./system-run-approval-binding.js";
 
 export type ExecHost = "sandbox" | "gateway" | "node";
 export type ExecTarget = "auto" | ExecHost;
@@ -149,10 +150,12 @@ export type SystemRunApprovalBinding = Pick<
 
 export type SystemRunApprovalFileOperand = NonNullable<SystemRunApprovalPlan["mutableFileOperand"]>;
 
-export type SystemRunApprovalPlan = SchemaContract<
-  Omit<NonNullable<ExecApprovalRequestParams["systemRunPlan"]>, "policySnapshot">
+export type SystemRunApprovalPlan = Omit<
+  SchemaContract<Omit<NonNullable<ExecApprovalRequestParams["systemRunPlan"]>, "policySnapshot">>,
+  "executableBinding"
 > & {
   policySnapshot?: ExecApprovalPolicySnapshot;
+  executableBinding?: SystemRunMutableFileBinding;
 };
 
 export type ExecApprovalCommandSpan = NonNullable<

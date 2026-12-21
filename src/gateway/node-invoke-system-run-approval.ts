@@ -177,6 +177,9 @@ function pickSystemRunParams(raw: Record<string, unknown>): Record<string, unkno
 }
 
 function resolveForwardedRawCommand(plan: SystemRunApprovalPlan): string {
+  if (plan.transportCommandText) {
+    return plan.transportCommandText;
+  }
   const preview = normalizeNullableString(plan.commandPreview);
   if (!preview) {
     return plan.commandText;

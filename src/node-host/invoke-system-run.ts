@@ -16,6 +16,7 @@ import {
   analyzeArgvCommand,
   commitExecAuthorizationLocked,
   createExecApprovalPolicySnapshot,
+  hasExactCommandDurableExecApproval,
   hasDurableExecApproval,
   isExecApprovalPolicySnapshotCurrent,
   maxAsk,
@@ -191,19 +192,6 @@ async function parseSystemRunPhase(opts: HandleSystemRunInvokeOptions) {
     await opts.sendInvokeResult({ ok: false, error: { code: "INVALID_REQUEST", message } });
     return null;
   };
-  const command = resolveSystemRunCommandRequest({
-    command: opts.params.command,
-    rawCommand: opts.params.rawCommand,
-  });
-  if (!command.ok) {
-    return invalid(command.message);
-  }
-  if (command.argv.length === 0) {
-    return invalid("command required");
-  }
-
-  const shellWrapperInvocation = isShellWrapperInvocation(command.argv);
-  const commandText = command.commandText;
   const approvalPlan =
     opts.params.systemRunPlan === undefined
       ? null
@@ -211,6 +199,28 @@ async function parseSystemRunPhase(opts: HandleSystemRunInvokeOptions) {
   if (opts.params.systemRunPlan !== undefined && !approvalPlan) {
     return invalid("systemRunPlan invalid");
   }
+  const transportCommandText = approvalPlan?.transportCommandText;
+  const command = resolveSystemRunCommandRequest({
+    command: opts.params.command,
+    rawCommand: transportCommandText ? null : opts.params.rawCommand,
+  });
+  if (!command.ok) {
+    return invalid(command.message);
+  }
+  if (
+    approvalPlan?.transportCommandText &&
+    ![approvalPlan.transportCommandText, approvalPlan.commandText].includes(
+      normalizeOptionalString(opts.params.rawCommand) ?? "",
+    )
+  ) {
+    return invalid("INVALID_REQUEST: rawCommand does not match command");
+  }
+  if (command.argv.length === 0) {
+    return invalid("command required");
+  }
+
+  const shellWrapperInvocation = isShellWrapperInvocation(command.argv);
+  const commandText = command.commandText;
   const agentId = normalizeOptionalString(opts.params.agentId);
   const requestedSessionKey = normalizeOptionalString(opts.params.sessionKey);
   const sessionKey = requestedSessionKey ?? "node";
@@ -239,7 +249,15 @@ async function parseSystemRunPhase(opts: HandleSystemRunInvokeOptions) {
     const planMatchesRequest =
       approvalPlan !== null &&
       argvArraysMatch(approvalPlan.argv, command.argv) &&
-      approvalPlan.commandText === commandText &&
+      (approvalPlan.commandText === commandText ||
+        approvalPlan.transportCommandText === commandText ||
+        (approvalPlan.transportCommandText !== undefined &&
+          approvalPlan.commandText ===
+            formatExecCommand([
+              approvalPlan.argv[0] ?? "",
+              approvalPlan.argv[1] ?? "",
+              approvalPlan.transportShellPayload ?? "",
+            ]))) &&
       approvalPlan.cwd === cwd &&
       normalizeOptionalString(approvalPlan.agentId) === agentId &&
       normalizeOptionalString(approvalPlan.sessionKey) === requestedSessionKey;
@@ -299,9 +317,9 @@ async function parseSystemRunPhase(opts: HandleSystemRunInvokeOptions) {
   const execution = { sessionKey, runId, commandText, suppressNotifyOnExit };
   return {
     argv: command.argv,
-    shellPayload: command.shellPayload,
+    shellPayload: approvalPlan?.transportShellPayload ?? command.shellPayload,
     shellWrapperInvocation,
-    commandText,
+    commandText: approvalPlan?.commandText ?? commandText,
     approvalPlan,
     agentId,
     sessionKey,
@@ -392,12 +410,18 @@ async function evaluateSystemRunPolicyPhase(
     path.win32.basename(cmdDetectionArgv[0]?.trim() ?? ""),
   );
   const cmdInvocation = cmdBase === "cmd.exe" || cmdBase === "cmd";
-  const durableApprovalSatisfied = hasDurableExecApproval({
-    analysisOk,
-    segmentAllowlistEntries,
-    allowlist: approvals.allowlist,
-    commandText: allowlistEvaluation.uncertainCwd ? undefined : parsed.commandText,
-  });
+  const durableApprovalSatisfied =
+    hasDurableExecApproval({
+      analysisOk,
+      segmentAllowlistEntries,
+      allowlist: approvals.allowlist,
+      commandText: allowlistEvaluation.uncertainCwd ? undefined : parsed.commandText,
+    }) ||
+    (!allowlistEvaluation.uncertainCwd &&
+      hasExactCommandDurableExecApproval({
+        allowlist: approvals.allowlist,
+        commandText: parsed.approvalPlan?.transportCommandText,
+      }));
   const inlineEvalExecutableTrusted =
     inlineEvalHit !== null &&
     segmentAllowlistEntries.some((entry) => entry?.source === "allow-always");
@@ -642,7 +666,9 @@ async function revalidateSystemRunApprovedPathBindings(
     argv: phase.argv,
     cwd: phase.cwd,
     approvedCwdSnapshot: phase.approvedCwdSnapshot,
-    executableBinding: phase.executableBinding,
+    executableBinding: (phase.approvalPlan?.executableBinding ?? phase.executableBinding) as
+      | SystemRunMutableFileBinding
+      | undefined,
     mutableFileOperand: phase.approvalPlan?.mutableFileOperand,
   });
   if (!failure) {
@@ -660,14 +686,21 @@ async function executeSystemRunPhase(
   if (!(await revalidateSystemRunApprovedPathBindings(phase))) {
     return;
   }
+  const hasDistinctScriptOperand = phase.approvalPlan?.executableBinding
+    ? phase.approvalPlan.executableBinding.operands.some((operand) => !operand.executable) ||
+      phase.approvalPlan.mutableFileOperand !== undefined
+    : true;
   const expectedMutableFileOperand =
     phase.approvalPlan &&
     (phase.policy.approvedByAsk ||
       phase.approvalSource !== undefined ||
       phase.security === "allowlist") &&
-    !phase.executableBinding?.operands.some((operand) => operand.executable)
+    hasDistinctScriptOperand
       ? await resolveMutableFileOperandSnapshot({
-          argv: phase.argv,
+          argv:
+            phase.approvalPlan.transportShellPayload && phase.argv[0] === "/bin/sh"
+              ? ["/bin/sh", phase.argv[1] ?? "-c", phase.approvalPlan.transportShellPayload]
+              : phase.argv,
           cwd: phase.cwd,
           shellCommand: phase.shellPayload,
         })

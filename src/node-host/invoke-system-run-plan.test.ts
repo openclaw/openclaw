@@ -65,7 +65,7 @@ async function expectBoundShellBinaryPlan(command: string, cwd: string) {
   const argv = ["/bin/sh", "-lc", `'${path.resolve(cwd, resolvedCommand)}'`];
   expect(prepared.plan).toMatchObject({
     argv,
-    commandText: formatExecCommand(argv),
+    commandText: formatExecCommand(["/bin/sh", "-lc", command]),
     commandPreview: command,
     mutableFileOperand: undefined,
   });
@@ -332,7 +332,7 @@ describe("hardenApprovedExecutionPaths", () => {
       const resolved = fs.realpathSync("/usr/bin/printf");
       expect(prepared.plan).toMatchObject({
         argv: ["/bin/sh", "-lc", `'${resolved}' SAFE`],
-        commandText: `/bin/sh -lc "'${resolved}' SAFE"`,
+        commandText: `/bin/sh -lc "printf SAFE"`,
         commandPreview: "printf SAFE",
       });
     },

@@ -264,6 +264,8 @@ export const ExecApprovalRequestParamsSchema = closedObject({
       argv: Type.Array(Type.String()),
       cwd: Type.Union([Type.String(), Type.Null()]),
       commandText: Type.String(),
+      transportCommandText: Type.Optional(Type.String()),
+      transportShellPayload: Type.Optional(Type.String()),
       commandPreview: Type.Optional(Type.Union([Type.String(), Type.Null()])),
       agentId: Type.Union([Type.String(), Type.Null()]),
       sessionKey: Type.Union([Type.String(), Type.Null()]),
@@ -277,6 +279,31 @@ export const ExecApprovalRequestParamsSchema = closedObject({
           }),
           Type.Null(),
         ]),
+      ),
+      executableBinding: Type.Optional(
+        Type.Object({
+          commands: Type.Array(Type.Array(Type.String())),
+          operands: Type.Array(
+            Type.Object({
+              argv: Type.Array(Type.String()),
+              kind: stringLiteralUnion(["mutable", "identity"]),
+              snapshot: Type.Object({
+                argvIndex: Type.Integer({ minimum: 0 }),
+                path: Type.String(),
+                sha256: Type.Optional(Type.String()),
+              }),
+              executable: Type.Optional(Type.Literal(true)),
+              invocationPath: Type.Optional(Type.String()),
+              loginShellPayload: Type.Optional(Type.Literal(true)),
+              pathSearch: Type.Optional(
+                Type.Object({
+                  path: Type.Optional(Type.String()),
+                  pathExt: Type.Optional(Type.String()),
+                }),
+              ),
+            }),
+          ),
+        }),
       ),
     }),
   ),
