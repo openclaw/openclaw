@@ -70,10 +70,6 @@ export {
   readTranscriptIdentityByEventId,
 } from "./session-accessor.sqlite-projection-read.js";
 export { readTranscriptEventAtSeqInTransaction };
-export {
-  createTranscriptIdentityReader,
-  readTranscriptIdentityByEventId,
-} from "./session-accessor.sqlite-transcript-metadata-read.js";
 
 export type SqliteTranscriptSnapshotRow = {
   eventJson: string;
