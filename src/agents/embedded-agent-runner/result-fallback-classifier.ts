@@ -159,6 +159,7 @@ function classifyResultUnderPolicy(
   if (
     params.result.meta.yielded === true ||
     params.result.meta.intentionalTerminalCompletion === "tool-batch" ||
+    params.result.meta.intentionalTerminalCompletion === "pending-yield" ||
     params.result.meta.aborted ||
     params.hasDirectlySentBlockReply === true ||
     params.hasBlockReplyPipelineOutput === true

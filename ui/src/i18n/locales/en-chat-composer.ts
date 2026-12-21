@@ -140,6 +140,12 @@ const catalog = {
         "This browser can’t use the microphone right now. If another app is using it, close that app and try again.",
       microphoneStopped: "Microphone input stopped. Choose an available input and start again.",
       microphoneFallback: "Microphone {number}",
+      recordAudio: "Record audio",
+      recordingMainChatOnly:
+        "Side chat cannot send recordings. Remove the command to send this recording in the main chat.",
+      recordingAudio: "Recording…",
+      stopRecording: "Stop recording",
+      recordingLimit: "Recording stopped at the attachment size limit.",
       microphoneInput: "Microphone input",
       microphoneOptions: "Microphone options",
       microphoneAppliesNextSession: "Changes apply when you start your next Talk session.",
@@ -214,6 +220,8 @@ const catalog = {
       connectionPending: "Finishing connection recovery. Try sending again when it is ready.",
       destinationMismatch:
         "The saved destination doesn’t match this queued message. Nothing was sent. Review or discard it.",
+      recordingDestinationUnknown:
+        "Chat couldn’t verify this recording’s destination. Choose Play to listen or Retry to send it here.",
       editSourceChanged:
         "The queued message changed. Your edit is still here. Copy it, cancel editing, then review the queue and try again.",
       editStorageFailed:
@@ -248,7 +256,6 @@ const catalog = {
         paused: "Paused",
         pausedByStopReason: "You requested a stop",
         runningCommand: "Running command",
-        sending: "Sending…",
         waitingToSend: "Waiting to send",
         waitingForReconnect: "Waiting for reconnect",
         needsReview: "Needs review",

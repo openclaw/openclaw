@@ -308,7 +308,6 @@ function AppSidebarContent(
       snapshotPending();
       snapshotModel();
       contextual()?.read();
-      narrationState();
       owner.attention.resolve();
       return projection.revision();
     },
@@ -366,6 +365,9 @@ function AppSidebarContent(
           if (current === owner && sidebarPreferenceKeys.has(key)) {
             return Reflect.get(preferences, key);
           }
+          if (current === owner && key === "narration") {
+            narrationState();
+          }
           presentationRevision();
         }
         const value = Reflect.get(current, key, receiver);
@@ -401,13 +403,22 @@ function AppSidebarContent(
       renderDefault={() => <SessionBody />}
     />
   );
-  const content = hostView.renderSidebar(Sessions, scroll, {
-    pending: snapshotPending,
-    saved: () => {
-      prepared();
-      return snapshotProjection.read().saved;
+  const content = hostView.renderSidebar(
+    Sessions,
+    scroll,
+    {
+      pending: snapshotPending,
+      saved: () => {
+        prepared();
+        return snapshotProjection.read().saved;
+      },
     },
-  });
+    <Show when={applicationConfig.read().openclawIdEnabled}>
+      <Loading>
+        <OpenClawIdNotifications />
+      </Loading>
+    </Show>,
+  );
   const subtitleRefresh = createTimeout(() => {
     owner.sessionProjection.invalidate();
     owner.invalidate();
@@ -453,16 +464,7 @@ function AppSidebarContent(
       disconnectSidebarOwner(host);
     };
   });
-  return (
-    <>
-      {content}
-      <Show when={applicationConfig.read().openclawIdEnabled}>
-        <Loading>
-          <OpenClawIdNotifications />
-        </Loading>
-      </Show>
-    </>
-  );
+  return content;
 }
 
 export type AppSidebarMethods = {

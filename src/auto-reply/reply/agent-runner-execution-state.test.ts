@@ -105,7 +105,14 @@ describe("executeAgentTurn: session state", () => {
       )
       .mockResolvedValueOnce(success("switched", "gpt-5.6-luna"));
 
-    const followupRun = createFollowupRun();
+    const followupRun = createFollowupRun({
+      sessionKey: "agent:main:subagent:worker",
+      subagentSpawnLineage: true,
+      hasSessionModelOverride: true,
+      modelOverrideSource: "auto",
+      hasAutoFallbackProvenance: true,
+      config: { agents: { defaults: { subagents: { model: { fallbacks: ["backup/rescue"] } } } } },
+    });
     followupRun.run.thinkLevel = "ultra";
     followupRun.run.thinkingCatalog?.push({
       provider: "openai",
@@ -126,6 +133,8 @@ describe("executeAgentTurn: session state", () => {
 
     expect(result.kind).toBe("success");
     expect(followupRun.run).toMatchObject({ provider: "openai", model: "gpt-5.6-luna" });
+    const { resolveModelFallbackOptions } = await import("./agent-runner-run-params.js");
+    expect(resolveModelFallbackOptions(followupRun.run).fallbacksOverride).toEqual([]);
     expect(state.runEmbeddedAgentMock.mock.calls[1]?.[0]).toMatchObject({
       agentHarnessRuntimeOverride: "codex",
       thinkLevel: "ultra",

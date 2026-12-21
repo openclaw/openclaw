@@ -11,6 +11,7 @@ import {
 } from "../../infra/agent-events.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { requireActivePluginRegistry } from "../../plugins/runtime.js";
+import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 import { modelKey } from "../../shared/model-key.js";
 import { mergeAcceptedSessionSpawnsForRun } from "../accepted-session-spawn.js";
 import { readPreparedRunOperatorAuthority } from "../admitted-run-context.js";
@@ -461,7 +462,16 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                 };
               },
             }),
-        ...(canFallback ? { canFallbackAfterError: canFallback } : {}),
+        canFallbackAfterError: ({ error }) => {
+          if (
+            error instanceof LiveSessionModelSwitchError &&
+            ((selection.sessionEntry?.spawnDepth ?? 0) > 0 ||
+              isSubagentSessionKey(params.identity.sessionKey))
+          ) {
+            return false;
+          }
+          return canFallback?.({ error }) ?? true;
+        },
         run: async (provider, model, options) => {
           assistantErrorTranscript.clear();
           if (!options) {

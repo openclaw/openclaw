@@ -50,6 +50,7 @@ import {
 import { runPublicationCommand } from "./github-publication-git-transport.js";
 import {
   assertParticipantPullRequestReuse,
+  bindNamedGitHubPublication,
   inspectOwnGitHubPullRequest,
 } from "./github-publication-inspect.js";
 import { GitHubPublicationReadUnavailableError } from "./github-publication-json-read.js";
@@ -146,12 +147,6 @@ export function createGitHubPublicationCoordinator(params: {
     ) {
       throw new Error("GitHub publication turn ended. Retry the publication.");
     }
-    using owner = await readGitHubPublicationWorktreeOwner({
-      allowExistingPullRequest: true,
-      sessionId: request.claim.sessionId,
-      sessionKey: request.sessionKey,
-      agentId: request.agentId,
-    });
     const identity = await prepareCurrentGitHubPublicationIdentity(request.agentId);
     const existing = await readGitHubPublicationRequestAsync({
       sessionId: request.claim.sessionId,
@@ -162,6 +157,31 @@ export function createGitHubPublicationCoordinator(params: {
       { source: identity.source, ...identity.account },
       { idempotencyKey: request.idempotencyKey, hasRequest: () => Boolean(existing) },
     );
+    if (!existing && request.pullRequestUrl) {
+      await bindNamedGitHubPublication({
+        pullRequestUrl: request.pullRequestUrl,
+        session: {
+          agentId: request.agentId,
+          sessionKey: request.sessionKey,
+          sessionId: request.claim.sessionId,
+        },
+        requester: request.requester,
+        identity,
+        assertCurrent: () => {
+          assertCurrent();
+          signal.throwIfAborted();
+          if (!params.placements.validateTurnClaim(request.claim)) {
+            throw new Error("GitHub publication turn ended. Retry the publication.");
+          }
+        },
+      });
+    }
+    using owner = await readGitHubPublicationWorktreeOwner({
+      allowExistingPullRequest: true,
+      sessionId: request.claim.sessionId,
+      sessionKey: request.sessionKey,
+      agentId: request.agentId,
+    });
     const lifecycleRevision = owner.loaded.entry?.lifecycleRevision ?? null;
     const source = await request.requester.prepareSource({
       agentId: request.agentId,

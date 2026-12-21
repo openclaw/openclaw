@@ -118,6 +118,8 @@ describe("scripts/lib/openclaw-test-state", () => {
       false,
     );
     expect(shell.config.gateway).toStrictEqual(payload.config.gateway);
+    expect(Object.keys(shell.config.agents.entries).toSorted()).toStrictEqual(["main", "ops"]);
+    expect(shell.config.agents).not.toHaveProperty("list");
   });
 
   it("renders a reusable Docker shell function", async () => {
