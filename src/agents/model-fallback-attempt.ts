@@ -524,6 +524,7 @@ function buildFailedCandidateAttempt(
     error: rawError || described.message,
     ...(rawError ? { errorIsProviderDiagnostic: true } : {}),
     reason: described.reason ?? "unknown",
+    ...(described.reasonLabel ? { reasonLabel: described.reasonLabel } : {}),
     timeout: described.timeout,
     cliTimeout: described.cliTimeout,
     rateLimitRetriesExhausted: described.rateLimitRetriesExhausted,

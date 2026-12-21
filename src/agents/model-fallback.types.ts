@@ -8,6 +8,8 @@ export const MODEL_FALLBACK_SKIPPED_CODE = "MODEL_FALLBACK_SKIPPED";
 export const PROVIDER_REFUSAL_FAILOVER_CODE = "PROVIDER_REFUSAL";
 export const OPENAI_CYBER_REFUSAL_FAILOVER_CODE = "OPENAI_CYBER_POLICY_REFUSAL";
 export const PROVIDER_REFUSAL_FAILOVER_LABEL = "provider safety filter declined";
+export const HARNESS_TOOL_POLICY_FAILOVER_LABEL =
+  "the harness cannot enforce this chat's tool restrictions";
 
 /** Codes of a replay-safe safety refusal; OpenAI cyber keeps its published code. */
 export function isProviderRefusalFailoverCode(code: string | undefined): boolean {
@@ -52,6 +54,7 @@ export type FallbackAttempt = ModelCandidate & {
   rateLimitResetAt?: number;
   rateLimitAccounts?: RateLimitAccountResets;
   reason?: FailoverReason;
+  reasonLabel?: string;
   authMode?: string;
   authProfileReason?: "expired";
   status?: number;
@@ -64,6 +67,8 @@ export type ModelFallbackAttemptProvenance = {
   stage: "initial" | "fallback";
   selectionChanged?: boolean;
   fallbackReason?: FailoverReason;
+  /** Bounded display explanation for a known non-provider fallback cause. */
+  fallbackReasonLabel?: string;
   /** The previous candidate was passed over because of a provider safety refusal. */
   fallbackAfterRefusal?: true;
 };

@@ -1,5 +1,6 @@
 // @vitest-environment node
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
+import { i18n } from "../../i18n/index.ts";
 import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import { buildItems } from "./chat-thread.test-support.ts";
 
@@ -22,6 +23,10 @@ const notice = {
 };
 
 describe("model fallback transcript dividers", () => {
+  beforeAll(async () => {
+    await i18n.setLocale("en");
+  });
+
   it.each([false, true])("keeps one status surface with a separate answer=%s", (separateAnswer) => {
     const answer = { type: "text", text: "The work continued." };
     const media = { type: "image", url: "https://example.com/synthetic.png" };
@@ -80,6 +85,24 @@ describe("model fallback transcript dividers", () => {
     ).toBe(false);
     expect(items.filter((item) => item.kind === "group")).toHaveLength(2);
     expect(source).toEqual(notice);
+  });
+
+  it("shows a bounded plain-language reason as saved", () => {
+    const reason = "the harness cannot enforce this chat's tool restrictions";
+    const items = buildItems({
+      messages: [
+        {
+          ...notice,
+          openclawDeliveryMirror: { ...notice.openclawDeliveryMirror, reason },
+        },
+      ],
+    });
+    expect(items.filter((item) => item.kind === "divider")).toEqual([
+      expect.objectContaining({
+        label: "Model fallback: primary/model-a → secondary/model-b",
+        description: `Reason: ${reason}`,
+      }),
+    ]);
   });
 
   it("shows a different fallback, restoration and later reuse of the same fallback", () => {
