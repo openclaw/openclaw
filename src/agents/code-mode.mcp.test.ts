@@ -22,7 +22,10 @@ import {
   materializeBundleMcpToolsForRun,
 } from "./agent-bundle-mcp-materialize.js";
 import type { SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
-import { markAgentToolExecutionUnavailable } from "./agent-tool-availability.js";
+import {
+  gateAgentToolExecution,
+  markAgentToolExecutionUnavailable,
+} from "./agent-tool-availability.js";
 import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
 import * as mcpApi from "./code-mode-mcp-api.js";
 import { getPreparedCodeModeCatalog } from "./code-mode-prepared-catalog.js";
@@ -459,6 +462,42 @@ describe("Code Mode MCP namespace", () => {
       }
       expect(executor).not.toHaveBeenCalled();
       expect(before).toHaveBeenCalled();
+    },
+  );
+
+  it.each(["tool", "resources_list"] as const)(
+    "returns the turn-policy refusal for a gated MCP %s (#222305)",
+    async (surface) => {
+      const toolName = surface === "tool" ? "save_note" : "resources_list";
+      const reason = `docs__${toolName} is outside the tools this run allows. Do not retry docs__${toolName}.`;
+      const executor = vi.fn(async () => {
+        throw new Error("gated tool must not execute");
+      });
+      const source = mcpTool({
+        name: `docs__${toolName}`,
+        serverName: "docs",
+        toolName,
+        operation: surface,
+        execute: executor,
+      });
+      const gated = gateAgentToolExecution(source, reason);
+      copyPluginToolMeta(source, gated);
+      const details = resultDetails(
+        await harness([gated]).run(
+          surface === "tool"
+            ? "return await MCP.docs.saveNote({});"
+            : "try { return await MCP.docs.resources.list(); } catch (error) { return { error: error.message }; }",
+        ),
+      );
+      expect(details).toMatchObject({
+        status: "completed",
+        value:
+          surface === "tool"
+            ? { content: [{ type: "text", text: reason }], isError: true }
+            : { error: expect.stringContaining(reason) },
+      });
+      expect(JSON.stringify(details.value)).not.toContain("missing its owned guest projection");
+      expect(executor).not.toHaveBeenCalled();
     },
   );
 

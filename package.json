@@ -2446,6 +2446,7 @@
     "providers:names:gen": "node scripts/generate-provider-display-names.mts",
     "ui:validators:gen": "node --import ./scripts/tsx.mjs scripts/generate-control-ui-validators.mts",
     "ui:validators:check": "node --import ./scripts/tsx.mjs scripts/generate-control-ui-validators.mts --check",
+    "ui:check-interaction-budgets": "node --import ./scripts/tsx.mjs scripts/check-control-ui-interaction-budgets.mts",
     "ui:check-performance": "node --import ./scripts/tsx.mjs scripts/check-control-ui-performance.mts",
     "ui:check-performance:base": "node --import ./scripts/tsx.mjs scripts/check-control-ui-performance-base.mts",
     "ui:dev": "node scripts/ui.js dev",

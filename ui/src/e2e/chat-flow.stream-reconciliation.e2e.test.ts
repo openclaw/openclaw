@@ -300,6 +300,51 @@ suite.define(() => {
     }
   });
 
+  it("shows live commentary once when older history brings in its saved copy", async () => {
+    const runId = "paged-review";
+    const sessionId = "review-session";
+    const prompt = "Check the latest review and verify the changes.";
+    const texts = [
+      "I’ll check the latest review.",
+      "I’ll verify the changes against the test results.",
+    ];
+    const startedAt = Date.now() - 30_000;
+    const { events, messages } = commentaryFixture(runId, texts, startedAt, 2);
+    const { page, gateway } = await openRun(runId, {
+      deferredMethods: ["chat.history"],
+      methodResponses: {
+        "chat.startup": {
+          sessionId,
+          sessionInfo: { ...activeSession(runId), sessionId },
+          inFlightRun: { ...activeRun(runId, "", startedAt), events },
+          messages: [
+            {
+              role: "toolResult",
+              toolCallId: "review",
+              toolName: "read",
+              content: textContent("Review found."),
+              __openclaw: { id: "result", seq: 3, runId },
+            },
+          ],
+          hasMore: true,
+          olderCursor: "older-review",
+          totalMessages: 3,
+        },
+        "chat.history": {
+          sessionId,
+          messages: [savedUser(runId, prompt), messages[0]],
+          hasMore: false,
+          totalMessages: 3,
+        },
+      },
+    });
+    await expect.poll(() => assistantTexts(page)).toEqual(texts);
+    await gateway.waitForRequest("chat.history");
+    await gateway.resolveDeferred("chat.history");
+    await page.locator(".chat-text").getByText(prompt, { exact: true }).waitFor();
+    await expect.poll(() => assistantTexts(page)).toEqual(texts);
+  });
+
   it("reconciles distinct commentary items once across reconnect", async () => {
     const runId = "commentary-reconciliation-run";
     const startedAt = Date.now() - 30_000;
