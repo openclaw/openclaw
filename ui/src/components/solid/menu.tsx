@@ -331,15 +331,15 @@ export function Menu(props: BranchProps): JSX.Element {
     if (!(target instanceof HTMLElement) || !ownsMenuTarget(overlay, target)) {
       return;
     }
-    const search = searchInput();
-    const first = ownItems().find(
-      (item) =>
-        !search || Boolean(search.compareDocumentPosition(item) & Node.DOCUMENT_POSITION_FOLLOWING),
-    );
-    if (
-      (target === search && event.key === "ArrowDown") ||
-      (target === first && search && event.key === "ArrowUp")
-    ) {
+    const up = event.key === "ArrowUp";
+    const downFromInput = event.key === "ArrowDown" && target instanceof HTMLInputElement;
+    const search = up || downFromInput ? searchInput() : undefined;
+    const first =
+      search &&
+      ownItems().find((item) =>
+        Boolean(search.compareDocumentPosition(item) & Node.DOCUMENT_POSITION_FOLLOWING),
+      );
+    if ((downFromInput && target === search) || (up && target === first)) {
       event.preventDefault();
       event.stopPropagation();
       (target === search ? first : search)?.focus({ preventScroll: true });
