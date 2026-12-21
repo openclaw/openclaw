@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import type { DatabaseSync } from "node:sqlite";
 import { setEnvironmentData } from "node:worker_threads";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { describe, expect, it, vi } from "vitest";
@@ -11,8 +12,12 @@ import { ensureSqliteWalCheckpointer } from "./sqlite-wal-checkpointer-server.js
 import {
   connectSqliteWalCheckpointer,
   SQLITE_WAL_CHECKPOINTER_SLOT,
+  SQLITE_WAL_CHECKPOINTER_UNAVAILABLE,
 } from "./sqlite-wal-checkpointer.js";
-import { registerDeferredSqliteWalWriteAdmission } from "./sqlite-wal-write-admission.js";
+import {
+  DEFAULT_SQLITE_WAL_AUTOCHECKPOINT_PAGES,
+  registerDeferredSqliteWalWriteAdmission,
+} from "./sqlite-wal-write-admission.js";
 import * as workerCpu from "./worker-cpu.js";
 
 const resources = sqliteMaintenanceFixture();
@@ -112,6 +117,35 @@ describe("SQLite WAL checkpointer thread", () => {
       vi.useRealTimers();
       setEnvironmentData(SQLITE_WAL_CHECKPOINTER_SLOT, undefined);
     }
+  });
+
+  it("keeps SQLite's autocheckpoint bound only for writers no checkpointer serves", () => {
+    const autoCheckpoint = (db: DatabaseSync) =>
+      db.prepare("PRAGMA wal_autocheckpoint").get()?.wal_autocheckpoint;
+    const openAgentLikeWriter = () => {
+      const databasePath = resources.file();
+      const writer = resources.open(databasePath, {}, true);
+      resources.maintain(writer, {
+        databasePath,
+        offThreadCheckpoint: true,
+        autoCheckpointPages: 0,
+      });
+      return writer;
+    };
+
+    expect(autoCheckpoint(openAgentLikeWriter())).toBe(DEFAULT_SQLITE_WAL_AUTOCHECKPOINT_PAGES);
+
+    const slot = new Int32Array(new SharedArrayBuffer(4));
+    Atomics.store(slot, 0, SQLITE_WAL_CHECKPOINTER_UNAVAILABLE);
+    setEnvironmentData(SQLITE_WAL_CHECKPOINTER_SLOT, slot.buffer);
+    try {
+      expect(autoCheckpoint(openAgentLikeWriter())).toBe(DEFAULT_SQLITE_WAL_AUTOCHECKPOINT_PAGES);
+    } finally {
+      setEnvironmentData(SQLITE_WAL_CHECKPOINTER_SLOT, undefined);
+    }
+
+    const { writer } = writerWithCheckpointer({ autoCheckpointPages: 0 });
+    expect(autoCheckpoint(writer)).toBe(0);
   });
 
   it("never checkpoints on the writer's thread when no checkpointer serves", async () => {

@@ -360,7 +360,28 @@ function configureSqliteWalMaintenanceInternal(
     };
   }
   enableMacosCheckpointFullfsync(db);
-  setSqliteWalAutoCheckpoint(db, isSqliteWalWorkerMaintained(db) ? 0 : autoCheckpointPages);
+  // Off-thread writers never checkpoint on their own thread.
+  const offThreadCheckpoint =
+    options.offThreadCheckpoint === true &&
+    options.databasePath !== undefined &&
+    periodicCheckpointMode === "PASSIVE" &&
+    !isSqliteWalWorkerMaintained(db);
+  const checkpointer =
+    offThreadCheckpoint && checkpointTickMs > 0 && options.databasePath
+      ? connectSqliteWalCheckpointer(options.databasePath)
+      : undefined;
+  // Agent writers turn autocheckpoint off (#172009) so commits never run an inline
+  // checkpoint; on btrfs a 64 MB one is a multi-second stall. That holds only while
+  // the checkpointer owns their WAL. Where none runs (startup failure, runtimes that
+  // cannot prove native close), SQLite's default bound applies, chosen once at open.
+  setSqliteWalAutoCheckpoint(
+    db,
+    isSqliteWalWorkerMaintained(db)
+      ? 0
+      : offThreadCheckpoint && !checkpointer
+        ? DEFAULT_SQLITE_WAL_AUTOCHECKPOINT_PAGES
+        : autoCheckpointPages,
+  );
   db.exec(`PRAGMA journal_size_limit = ${DEFAULT_SQLITE_WAL_JOURNAL_SIZE_LIMIT_BYTES};`);
   const tripwireDatabasePath =
     process.platform === "linux" && options.databasePath && fs.existsSync(options.databasePath)
@@ -693,17 +714,6 @@ function configureSqliteWalMaintenanceInternal(
       return maintain();
     });
   }
-  // Off-thread writers never checkpoint on their own thread. Without a
-  // checkpointer, SQLite's autocheckpoint and the close checkpoint bound the WAL.
-  const offThreadCheckpoint =
-    options.offThreadCheckpoint === true &&
-    options.databasePath !== undefined &&
-    periodicCheckpointMode === "PASSIVE" &&
-    !isSqliteWalWorkerMaintained(db);
-  const checkpointer =
-    offThreadCheckpoint && checkpointTickMs > 0 && options.databasePath
-      ? connectSqliteWalCheckpointer(options.databasePath)
-      : undefined;
   if (checkpointer) {
     let missed = false;
     registerSqliteWalCheckpointDelegate(db, async (request) => {

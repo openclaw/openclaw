@@ -26,7 +26,12 @@ export type SqliteWalCheckpointerMessage =
   | { type: "reply"; id: number; to: number; result?: SqliteWalPeriodicResult }
   | { type: "lost" };
 
-/** Slot word 0 is 1 while a checkpointer serves, 0 otherwise. Only one runs at a time. */
+/**
+ * Slot word 0 is 1 while a checkpointer serves, 0 while one starts or restarts, and
+ * SQLITE_WAL_CHECKPOINTER_UNAVAILABLE when none will serve until a retry. Only one runs at a time.
+ */
+export const SQLITE_WAL_CHECKPOINTER_UNAVAILABLE = -1;
+
 export function readSqliteWalCheckpointerSlot(): Int32Array | undefined {
   const slot = getEnvironmentData(SQLITE_WAL_CHECKPOINTER_SLOT);
   return slot instanceof SharedArrayBuffer ? new Int32Array(slot) : undefined;
@@ -48,7 +53,7 @@ function send(
     | Omit<Extract<SqliteWalCheckpointerMessage, { type: "checkpoint" }>, "id" | "from">
     | Omit<Extract<SqliteWalCheckpointerMessage, { type: "release" }>, "id" | "from">,
 ): Promise<SqliteWalPeriodicResult | undefined> {
-  if (Atomics.load(slot, 0) === 0) {
+  if (Atomics.load(slot, 0) !== 1) {
     return Promise.resolve(undefined);
   }
   if (!client) {
@@ -82,7 +87,7 @@ function send(
     post({ ...message, id, from: threadId });
     // A checkpointer that exited before reading the request never replies; its
     // cleared slot (or the "lost" broadcast) settles the request as a missed tick.
-    if (Atomics.load(slot, 0) === 0) {
+    if (Atomics.load(slot, 0) !== 1) {
       pending.get(id)?.(undefined);
     }
   });
@@ -98,7 +103,7 @@ export function connectSqliteWalCheckpointer(
   databasePath: string,
 ): SqliteWalCheckpointerClient | undefined {
   const slot = readSqliteWalCheckpointerSlot();
-  if (!slot) {
+  if (!slot || Atomics.load(slot, 0) === SQLITE_WAL_CHECKPOINTER_UNAVAILABLE) {
     return undefined;
   }
   // Read when the writer connects, right after it opened the file, so a later

@@ -16,6 +16,7 @@ import {
   readSqliteWalCheckpointerSlot,
   SQLITE_WAL_CHECKPOINTER_CHANNEL,
   SQLITE_WAL_CHECKPOINTER_SLOT,
+  SQLITE_WAL_CHECKPOINTER_UNAVAILABLE,
   type SqliteWalCheckpointerMessage,
 } from "./sqlite-wal-checkpointer.js";
 import type { SqliteWalPeriodicResult } from "./sqlite-wal-write-admission.js";
@@ -143,15 +144,19 @@ export function publishSqliteWalCheckpointerSlot(): Int32Array | undefined {
 }
 
 export function ensureSqliteWalCheckpointer(): void {
-  // On runtimes where an explicit close cannot prove native release, only a worker exit
-  // releases handles; a process-lived checkpointer would hold them, so none runs.
-  if (!getSqliteRuntimeCapabilities().explicitSqliteCloseReleasesNativeResources) {
-    return;
-  }
   const slot = publishSqliteWalCheckpointerSlot();
   if (!slot || checkpointer || startupRetry) {
     return;
   }
+  // On runtimes where an explicit close cannot prove native release, only a worker exit
+  // releases handles; a process-lived checkpointer would hold them, so none runs and
+  // writers keep SQLite's autocheckpoint.
+  if (!getSqliteRuntimeCapabilities().explicitSqliteCloseReleasesNativeResources) {
+    Atomics.store(slot, 0, SQLITE_WAL_CHECKPOINTER_UNAVAILABLE);
+    return;
+  }
+  // Writers opening from here on expect a checkpointer; a failed start marks it unavailable again.
+  Atomics.compareExchange(slot, 0, SQLITE_WAL_CHECKPOINTER_UNAVAILABLE, 0);
   let worker: ReturnType<typeof createCpuTrackedWorker>;
   try {
     const url = resolveRuntimeProcessEntrypointUrl("sqliteWalCheckpointer");
@@ -165,6 +170,7 @@ export function ensureSqliteWalCheckpointer(): void {
     log.warn("SQLite WAL checkpointer could not start; retrying in a minute", {
       error: formatErrorMessage(error),
     });
+    Atomics.store(slot, 0, SQLITE_WAL_CHECKPOINTER_UNAVAILABLE);
     retryStartup();
     return;
   }
@@ -190,6 +196,7 @@ export function ensureSqliteWalCheckpointer(): void {
       log.warn("SQLite WAL checkpointer exited before serving; retrying in a minute", {
         exitCode,
       });
+      Atomics.store(slot, 0, SQLITE_WAL_CHECKPOINTER_UNAVAILABLE);
       retryStartup();
     }
   });
