@@ -490,7 +490,7 @@ test.each([
     const active = await advancePlacementFixtureToActive(
       placements,
       database,
-      { ...identity, executionMode: "remote-exec" },
+      { ...identity, executionMode: "worker-turn" },
       { environmentId: environment.environmentId, seedEnvironment: false },
     );
     if (state === "reclaimed") {
