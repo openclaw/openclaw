@@ -101,6 +101,27 @@ function resolveGatewayErrorText(
   return messageText || "chat error";
 }
 
+function provisionalReply(message: unknown, runId: string) {
+  const fallback = asRecord(asRecord(message)?.openclawStreamFallback);
+  return fallback?.runId === runId && !fallback.itemId ? fallback : null;
+}
+
+function replaceProvisionalReply(messages: unknown[], runId: string, replacement: unknown | null) {
+  const first = messages.findIndex((message) => provisionalReply(message, runId));
+  if (first < 0) {
+    if (!replacement) {
+      return messages;
+    }
+    const interval = knownStreamCausalInterval(messages, runId);
+    return messages.toSpliced(interval?.end ?? messages.length, 0, replacement);
+  }
+  const retained = messages.filter((message) => !provisionalReply(message, runId));
+  if (replacement) {
+    retained.splice(first, 0, replacement);
+  }
+  return retained;
+}
+
 export function handleChatGatewayEvent(
   state: ChatState,
   incoming?: ChatEventPayload,
@@ -380,15 +401,17 @@ export function handleChatGatewayEvent(
     state.lastLocalTerminalReconcile.runId === payload.runId
   ) {
     const runId = payload.runId;
-    const provisional = (message: unknown) => {
-      const fallback = asRecord(asRecord(message)?.openclawStreamFallback);
-      return fallback?.runId === runId ? fallback : null;
-    };
     const index = state.chatMessages.findLastIndex(
-      (message) => provisional(message)?.source === "current",
+      (message) => provisionalReply(message, runId)?.source === "current",
     );
     const current = asRecord(state.chatMessages[index]);
-    const fallback = provisional(current);
+    const fallback = provisionalReply(current, runId);
+    if (
+      payload.replace &&
+      state.chatMessages.some((message) => provisionalReply(message, runId)?.source === "segment")
+    ) {
+      state.lastLocalTerminalReconcile.replyPrefix = null;
+    }
     const replacementText = extractText(payload.message) ?? "";
     const text = trimAccumulatedStreamPrefix(
       replacementText,
@@ -403,6 +426,15 @@ export function handleChatGatewayEvent(
       ) {
         return null;
       }
+      const interval = index < 0 ? knownStreamCausalInterval(state.chatMessages, runId) : null;
+      if (index < 0 && state.chatRunId && !interval) {
+        return null;
+      }
+      const insertAt = index < 0 ? (interval?.end ?? state.chatMessages.length) : index;
+      let afterSequence = fallback?.afterSequence;
+      for (let i = insertAt - 1; i >= 0 && afterSequence == null; i--) {
+        afterSequence = readSessionMessageIdentity(state.chatMessages[i])?.sequence;
+      }
       const updated = {
         ...current,
         role: "assistant",
@@ -410,23 +442,21 @@ export function handleChatGatewayEvent(
         openclawStreamFallback: {
           ...fallback,
           source: "current",
-          runId: payload.runId,
+          runId,
           replacementText,
+          ...(afterSequence == null ? {} : { afterSequence }),
         },
       };
-      const interval = index < 0 ? knownStreamCausalInterval(state.chatMessages, runId) : null;
-      if (index < 0 && state.chatRunId && !interval) {
-        return null;
-      }
-      const messages =
-        index < 0
-          ? state.chatMessages.toSpliced(interval?.end ?? state.chatMessages.length, 0, updated)
-          : state.chatMessages.with(index, updated);
+      const messages = payload.replace
+        ? replaceProvisionalReply(state.chatMessages, runId, updated)
+        : state.chatMessages.toSpliced(insertAt, index < 0 ? 0 : 1, updated);
       publishChatSessionProjectionMessages(state, messages, { scope });
-    } else if (payload.replace && index >= 0) {
-      publishChatSessionProjectionMessages(state, state.chatMessages.toSpliced(index, 1), {
-        scope,
-      });
+    } else if (payload.replace) {
+      publishChatSessionProjectionMessages(
+        state,
+        replaceProvisionalReply(state.chatMessages, runId, null),
+        { scope },
+      );
     }
     return "delta";
   }
@@ -453,17 +483,12 @@ export function handleChatGatewayEvent(
       const finalMessage = normalizedFinalMessage;
       if (finalMessage && !isAssistantHeartbeatAckForDisplay(finalMessage)) {
         const runId = payload.runId;
-        const replacing =
-          runId &&
-          state.chatMessages.some((message) => {
-            const fallback = asRecord(asRecord(message)?.openclawStreamFallback);
-            return fallback?.runId === runId && !fallback.itemId;
-          });
         publishVisibleTerminal(
           finalMessage,
-          replacing
-            ? appendTerminalAssistantMessage(
+          runId
+            ? replaceProvisionalReply(
                 state.chatMessages,
+                runId,
                 rememberLiveTerminalRun(finalMessage, runId),
               )
             : [...state.chatMessages, finalMessage],
@@ -567,7 +592,20 @@ export function handleChatGatewayEvent(
     if (!authoritativeTerminalMatches || hasPrivateDisplay) {
       const finalMessage = normalizedFinalMessage;
       if (finalMessage && !isAssistantHeartbeatAckForDisplay(finalMessage)) {
-        publishTerminalStream(finalMessage, materializeVisibleStream());
+        if (
+          payload.runId &&
+          state.lastLocalTerminalReconcile?.runId === payload.runId &&
+          state.lastLocalTerminalReconcile.replyPrefix !== undefined
+        ) {
+          const live = rememberLiveTerminalRun(finalMessage, payload.runId);
+          publishVisibleTerminal(
+            finalMessage,
+            replaceProvisionalReply(state.chatMessages, payload.runId, live),
+            payload.runId,
+          );
+        } else {
+          publishTerminalStream(finalMessage, materializeVisibleStream());
+        }
       } else {
         publishChatSessionProjectionMessages(state, materializeVisibleStream(), { scope });
       }

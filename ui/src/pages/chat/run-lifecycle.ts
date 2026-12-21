@@ -764,8 +764,8 @@ export function reconcileChatRunFromSessionRow(
       isHiddenAssistantMessage: isAssistantHeartbeatAckForDisplay,
       isHiddenStreamText: isHiddenAssistantStreamText,
     });
+    replyPrefix = accumulatedStreamText(host.chatStreamSegments);
     if (messages !== host.chatMessages) {
-      replyPrefix = accumulatedStreamText(host.chatStreamSegments);
       publishChatSessionProjectionMessages(host, messages);
     }
   }
