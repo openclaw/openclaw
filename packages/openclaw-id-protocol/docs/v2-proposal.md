@@ -775,19 +775,22 @@ the browser is the derived ceremony bearer below, and only for the listed calls.
 handles OIDC. Neither an issuer token (including a refresh token) nor an account-wide
 Discovery session reaches the claw origin or Gateway.
 
-1. At the claw origin, save a single-use `{flow, state, verifier, expiresAtMs, code?,
-   inviteId?}` in `sessionStorage` for ten minutes. Navigate in the same tab to the
-   account host with only the validated `hostname`, `flow`, random `state` and S256
-   `challenge` (unpadded base64url of SHA-256 of the random ASCII `verifier`). Keep
-   invitation secrets, reset codes, device material and kits at the claw origin.
+1. At the claw origin, save a single-use `{hostname, clawId?, flow, state, verifier,
+   expiresAtMs, code?, inviteId?, accountId?, requestId?, operationId?}` in `sessionStorage`
+   for ten minutes. Use `location.hostname` and include `clawId` whenever known from a
+   pin, enrollment or pending reset. Navigate in the same tab to the account host with
+   only the validated `hostname`, `flow`, random `state`, S256 `challenge` (unpadded
+   base64url of SHA-256 of the random ASCII `verifier`) and, for reset continuation
+   only, the identifier below. Keep invitation secrets, reset codes, device material
+   and kits at the claw origin.
 2. Bind this handoff to independent OIDC state. Use a separate nonce and PKCE verifier,
    `prompt=login&max_age=0` and the account host's registered `/auth/callback`. Validate
    the response and immediately use the new ID token, never a cached or refreshed session.
 3. From that exact account `Origin`, call Discovery `POST /v2/origin-tickets` with
-   `Authorization: Bearer <fresh ID token>` and `{hostname, flow, state, challenge}`
-   → `{ticket, origin, expiresAt}`. Discovery verifies the token and active sign-in,
-   resolves the exact live v2 hostname to one claw ID, derives its HTTPS origin and
-   checks the account against the flow below. Reject reserved, unknown, ambiguous or
+   `Authorization: Bearer <fresh ID token>` and `{hostname, flow, state, challenge,
+   requestId?, operationId?}` → `{ticket, origin, expiresAt}`. Discovery verifies the
+   token and active sign-in, resolves the exact live v2 hostname to one claw ID, derives
+   its HTTPS origin and checks the account against the flow below. Reject reserved, unknown, ambiguous or
    retired names. Store only a hash of the opaque ticket, bound to that claw ID,
    hostname and origin, the verified account, email and verification status, issuer
    `sid`, `iat`, `auth_time` and `exp`, flow, state and challenge. The ticket expires
@@ -799,11 +802,14 @@ Discovery session reaches the claw origin or Gateway.
    in the initiating tab. Missing, mismatched, expired or different-tab state requires
    a restart, never automatic continuation.
 5. The claw page calls Discovery `POST /v2/origin-sessions` with `{ticket, state, verifier}`
-   → `{session, accountId, clawId, flow, expiresAt, freshUntil}`. Discovery checks the
-   exact claw `Origin`, state, S256 challenge, ticket expiry, active sign-in and current
-   hostname-to-claw binding, then atomically consumes the ticket once. The page checks
-   the returned flow and target against the pending handoff, clears it and resumes only
-   that flow. Keep `session` in memory only. V2 tickets and sessions are distinct from v1.
+   → `{session, accountId, clawId, origin, flow, expiresAt, freshUntil, requestId?,
+   operationId?}`. Discovery checks the exact claw `Origin`, state, S256 challenge,
+   ticket expiry, active sign-in and current hostname-to-claw binding, then atomically
+   consumes the ticket once. The page checks the returned canonical HTTPS origin
+   (`origin === location.origin`), `pending.hostname === location.hostname`,
+   `flow === pending.flow` and, whenever known, `clawId === pending.clawId`. Check reset
+   continuation fields as below. Clear the handoff and resume only on success. Keep
+   `session` in memory only. V2 tickets and sessions are distinct from v1.
 
 **Derived bearer scope.** Discovery checks the bound origin, claw, account, flow,
 current access and logout status on every call. Check the actual request ID, method
@@ -817,7 +823,7 @@ Ordinary calls may finish after freshness expires, but never after session expir
 | `flow`      | Required account                            | Fresh calls                                                                                 | Session calls                                                                        |
 | ----------- | ------------------------------------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
 | `approval`  | Owner or current member                     | Create enrollment with `method: "approval"`, no `askOwner`                                  | Claw lookup and enrollment follow-up                                                 |
-| `member`    | Current member with matching grant and role | Create enrollment with `method: "approval", askOwner: true`                                 | Claw lookup and enrollment follow-up                                                 |
+| `member`    | Current member in the membership projection | Create enrollment with `method: "approval", askOwner: true`                                 | Claw lookup and enrollment follow-up                                                 |
 | `join`      | Invitee; no prior membership required       | Create a member join request matching the signed target                                     | Poll that account's join result only                                                 |
 | `recover`   | Owner or current member                     | Create enrollment with `method: "kit"`                                                      | Claw lookup and enrollment follow-up                                                 |
 | `reset`     | Owner                                       | Submit successor keys, approve the exact reset digest, then create successor kit enrollment | Claw lookup, code lookup, read that reset plan and follow up on successor enrollment |
@@ -843,7 +849,7 @@ ordinary account sessions retain their existing permissions.
    `{code}` → `{requestId, clawId, hostname, gatewayKeyId, impact, expiresAtMs}`. Any
    other account, a spent or expired code, or more than five failed lookups per request
    gets `404`. For a `reset` bearer check the bound claw and owner **before** spending
-   the code; restrict subsequent reset calls to that request.
+   the code; bind the bearer to the returned `requestId` and discard the spent code.
 3. Client, after the user confirms the impact and saves a new kit for
    `{clawId, accountId, generation: fresh, gatewayKeyId}`: `POST
    /v2/reset-requests/:requestId/keys` (fresh) `{generation, ownerKey, rootPin,
@@ -869,16 +875,48 @@ ordinary account sessions retain their existing permissions.
 8. Anyone: `GET /v2/reset-outcomes/:operationId` → `{resetDigest, checkpoints}` once
    published, else `404`. It holds only public evidence; the operation ID is 32 random bytes.
 
+**Reset continuation.** If freshness expires after lookup while saving the kit or
+waiting for the plan, repeat same-tab sign-in before the next fresh call. Use new
+`state` and `verifier` and send the same `requestId` with `flow: "reset"` to the
+account host and `POST /v2/origin-tickets`. Never repeat lookup or extend the original
+request deadline. At mint and redemption, Discovery requires the same owner, claw and
+current predecessor and an active, unexpired request whose code was spent by that owner.
+Bind both ticket and bearer to that request, including its plan's `operationId` once
+assigned. Allow only the remaining steps on that request, never another lookup.
+
+Keep `accountId`, `clawId` and `requestId` in the pending handoff. At the claw origin
+retain the lookup result, predecessor, completed step, successor public inputs and any
+verified plan operation and digest across navigation. Have the owner reopen the saved
+kit and verify it against those inputs; never store kit secrets in the handoff. Submit
+keys only if not already submitted. Recheck the plan and evidence before approval.
+If the request expired, was cancelled or replaced, or local state cannot establish the
+same request and keys, stop: the spent code cannot restore them. The local operator
+must start a replacement reset before the owner can proceed.
+
 The successor Gateway then acquires a new lease against the new pin. After verified
 publication, the `reset` bearer may start `method: "kit"` enrollment only for that
 operation's verified successor on the same claw, not the predecessor or any other
 replacement. Check the approved operation and digest rather than requiring an unchanged
-predecessor pin. If freshness has expired, sign in again before starting enrollment.
+predecessor pin. If freshness has expired, repeat sign-in with the published `operationId`
+instead of `requestId` in the handoff and ticket request. At mint and redemption verify
+the owner, claw and published outcome against the current successor and bind the ticket
+and bearer to that operation for successor enrollment only.
+
+Only `reset` continuation accepts either identifier, never both. Redemption returns
+exactly the identifier supplied at mint. Require it and the returned `accountId` to
+match the pending continuation before resuming.
 
 **Account lookup.** `GET /v2/account/claws` (session) returns published claws visible
-to the account as `[{current, routeText, serverKey}]`. For a derived bearer Discovery
-filters the result server-side to the bound claw only, subject to the table above.
+to the account as `[{current, routeText, serverKey, memberRole?}]`. For a derived bearer
+Discovery filters the result server-side to the bound claw only, subject to the table above.
 `current` includes the binding and checkpoints and identifies the predecessor for reset.
+For the owner, `current.binding.accountId` equals the caller's account ID and `memberRole`
+is absent. Otherwise Discovery requires the caller's current projected membership and
+returns its exact role string as `memberRole`. For `member`, Discovery requires this
+member row and role, not ownership. The client checks the signed challenge's member
+account and `scopeDigest` against the caller and `memberScopeDigest(memberRole)`. The listing
+contains no grant ID. The Gateway checks the live grant incarnation, role and scope
+when issuing the challenge and again before committing enrollment.
 
 **Client enrollment** (two minutes, one open request per account and claw):
 
