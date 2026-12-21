@@ -22,6 +22,7 @@ import {
   pageRunner,
   settingsPageOptions,
 } from "./config-composer-fixtures.test-support.ts";
+import { installNativeEmbed } from "./native-nav.test-support.ts";
 
 const suite = createConfigSuite("Control UI settings deep link mocked Gateway E2E");
 const withPage = pageRunner(suite, settingsPageOptions);
@@ -307,6 +308,26 @@ suite.define(() => {
       await expect.poll(() => row.getAttribute("data-settings-arrival")).toBeNull();
       await expectNoWrites(gateway);
     });
+  });
+
+  it("brings the linked setting into view in the native embed", async () => {
+    const { buildConfigSchemaCore } = await import("../../../src/config/schema.ts");
+    await withPage(
+      async ({ page }) => {
+        await installNativeEmbed(page, { platform: "ios", formFactor: "phone" });
+        const gateway = await installMockGateway(page, {
+          ...gatewayScenario,
+          methodResponses: {
+            ...gatewayScenario.methodResponses,
+            "config.schema": buildConfigSchemaCore(),
+          },
+        });
+        await page.goto(placeUrl("gateway.publicOrigin"));
+        await expectArrival(page, settingRow(page, "gateway.publicOrigin"), "Public origin");
+        await expectNoWrites(gateway);
+      },
+      { viewport: { width: 390, height: 844 }, hasTouch: true },
+    );
   });
 
   it("gives every schema setting row one unique ID", async () => {

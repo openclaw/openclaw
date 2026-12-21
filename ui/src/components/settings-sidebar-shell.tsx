@@ -1,4 +1,5 @@
-import { createMemo, onSettled } from "solid-js";
+import { createMemo, onSettled, Show } from "solid-js";
+import { isSettingsNavigationRoute } from "../app-navigation.ts";
 import { sameRouteLocation } from "../app-route-paths.ts";
 import type { ShellViewHost } from "../app/app-shell-view-state.ts";
 import { hasOperatorReadAccess } from "../app/operator-access.ts";
@@ -199,11 +200,24 @@ export function ShellSettingsSidebar(props: {
     };
   });
   return (
-    <SettingsSidebar
-      {...sidebarProps()}
-      searchQuery={props.host.settingsSearchQuery}
-      searchParams={searchParams()}
-      searchSchemaRequest={schemaReceipt().result}
-    />
+    <>
+      <Show
+        when={
+          props.sidebarProps.presentation === "embed-page" &&
+          isSettingsNavigationRoute(props.sidebarProps.activeRouteId)
+        }
+      >
+        <SettingsTargetArrival
+          router={props.host.context!.router}
+          host={() => props.host.routeOutlet}
+        />
+      </Show>
+      <SettingsSidebar
+        {...sidebarProps()}
+        searchQuery={props.host.settingsSearchQuery}
+        searchParams={searchParams()}
+        searchSchemaRequest={schemaReceipt().result}
+      />
+    </>
   );
 }
