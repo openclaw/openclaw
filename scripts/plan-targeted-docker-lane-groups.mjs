@@ -267,6 +267,18 @@ export function planTargetedDockerLaneGroups({
     if (
       capacity === 64 &&
       parsedGroupSize === 1 &&
+      groups[capacity]?.docker_lanes.startsWith("update-first-hop-compat-")
+    ) {
+      const survivor = groups.findIndex(
+        (group) => group.docker_lanes === "release-update-survivor",
+      );
+      if (survivor > capacity) {
+        [groups[capacity], groups[survivor]] = [groups[survivor], groups[capacity]];
+      }
+    }
+    if (
+      capacity === 64 &&
+      parsedGroupSize === 1 &&
       groups.length > capacity &&
       upgradeSurvivorBaselineScope === "all-scenarios" &&
       requestedScenarios.length === 3 &&
