@@ -68,6 +68,7 @@ import { startGatewayPageActivation } from "./gateway-page-activation.ts";
 import { startGatewayPresenceActivity } from "./gateway-presence-activity.ts";
 import { createApplicationGateway } from "./gateway-store.ts";
 import { createGuestWelcome } from "./guest-welcome-handle.ts";
+import { startControlUiInteractionTiming } from "./interaction-timing.ts";
 import { startLinkReaderRouting } from "./link-reader-routing.ts";
 import { startMcpAppRouting } from "./mcp-app-link-routing.ts";
 import { isMobileNavLayout, usesBrowserDrawer } from "./mobile-nav-layout.ts";
@@ -600,6 +601,7 @@ export function bootstrapApplication(
         () => startGatewayPageActivation(gateway, document, window),
         () => startGatewayPresenceActivity(gateway, document),
         () => startBrowserTelemetryWhenEnabled(gateway, config, basePath, isDocumentGateway),
+        () => startControlUiInteractionTiming(gateway, router, basePath, isDocumentGateway),
         () => guestWelcome?.start(),
         () => {
           let stopLanding: (() => void) | undefined;

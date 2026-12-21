@@ -597,14 +597,13 @@ export class SessionManager extends SessionManagerBranching {
             sqliteSessionIdWriteScope(captured.sessionId),
           ]);
         if (writeToken && !manager.migrated && branch.length === context.totalEvents) {
-          manager.preparedInitialContext = {
-            branch: projectSessionModelContextEntries(
-              branch,
-              manager.pendingWritableTranscriptEntries,
-            ),
-            writeToken,
-            view: manager.captureTranscriptView(),
-          };
+          const projectedBranch = projectSessionModelContextEntries(
+            branch,
+            manager.pendingWritableTranscriptEntries,
+          );
+          const { historyGuardSnapshot: _historyGuardSnapshot, ...view } =
+            manager.captureTranscriptView();
+          manager.preparedInitialContext = { branch: projectedBranch, writeToken, view };
         }
         return manager;
       },

@@ -1,4 +1,4 @@
-export const QA_GOOGLE_ULTRA_SCENARIO_ID = "google-ai-ultra-oauth";
+const QA_GOOGLE_ULTRA_SCENARIO_ID = "google-ai-ultra-oauth";
 export const QA_GOOGLE_ULTRA_STATE_DIR = "OPENCLAW_QA_GOOGLE_ULTRA_STATE_DIR";
 export const QA_GOOGLE_ULTRA_ADMITTED_STATE_DIR = "OPENCLAW_QA_GOOGLE_ULTRA_ADMITTED_STATE_DIR";
 export const QA_GOOGLE_ULTRA_LIVE_MODEL = "google/gemini-3.5-flash-lite";

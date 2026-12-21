@@ -9,7 +9,12 @@ scenario:
   gatewayConfigPatch:
     messages:
       groupChat:
-        visibleReplies: message_tool
+        visibleReplies: automatic
+    agents:
+      entries:
+        qa:
+          tools:
+            alsoAllow: [message]
   successCriteria:
     - The room gets one progress post and one distinct final answer, in order, with one successful message-tool call.
     - A write posts its marker once. Smoke CI forces empty continuations and verifies tool-free recovery for both turns; live QA verifies delivery and tool effects.

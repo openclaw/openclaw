@@ -273,6 +273,75 @@ describe("Crabbox CLI operations", () => {
   });
 });
 
+it("hands a running history command back to process without losing its activity receipt", async () => {
+  const service = makeConsole(consoleSettings({ mode: "session" }));
+  const sessionExec = vi.fn(async () => ({
+    content: [{ type: "text" as const, text: "Command still running." }],
+    details: {
+      status: "running",
+      sessionId: "example-process",
+      followUp: "Use process poll to collect the result.",
+      warningText: "Authorization: Bearer example",
+      tail: "private-output",
+    },
+  }));
+  const who = { ...caller, sessionExec, workspaceDir: process.cwd(), toolName: "crabbox_history" };
+  try {
+    const handoff = await service.execute(who, { action: "history" });
+    expect(handoff).toMatchObject({
+      status: "running",
+      state: "handed_off",
+      sessionId: "example-process",
+      followUp: "Use process poll to collect the result.",
+      warningText: "Authorization: [redacted]",
+    });
+    expect(handoff).not.toHaveProperty("ok");
+    expect(handoff).not.toHaveProperty("tail");
+    if (!("operationId" in handoff)) {
+      throw new Error("Missing handoff receipt");
+    }
+    const activity = { ...who, toolName: "crabbox_activity" };
+    const get = { action: "get", operationId: handoff.operationId };
+    const receipt = await service.execute(activity, get);
+    expect(receipt).toMatchObject({
+      state: "handed_off",
+      sessionId: "example-process",
+    });
+    expect(receipt).not.toHaveProperty("status");
+    await expect(service.execute({ ...activity, sessionId: "other" }, get)).rejects.toThrow(
+      /not found/,
+    );
+    expect(sessionExec).toHaveBeenCalledTimes(1);
+  } finally {
+    service.close();
+  }
+});
+
+it("does not hand off an invalid process handle or a timed-out session command", async () => {
+  const service = makeConsole(consoleSettings({ mode: "session" }));
+  const invoke = (details: Record<string, unknown>) =>
+    service.execute(
+      {
+        ...caller,
+        toolName: "crabbox_history",
+        workspaceDir: process.cwd(),
+        sessionExec: async () => ({ content: [], details }),
+      },
+      { action: "history" },
+    );
+  try {
+    await expect(invoke({ status: "running" })).rejects.toThrow(/session exec status/);
+    await expect(
+      invoke({ status: "failed", timedOut: true, sessionId: "example-process" }),
+    ).resolves.toMatchObject({
+      state: "timed_out",
+      ok: false,
+    });
+  } finally {
+    service.close();
+  }
+});
+
 it("uses only the session exec grant for session writes", async () => {
   const service = makeConsole(consoleSettings({ mode: "session" }));
   const cmd = { action: "stop", id: "example" };

@@ -20,7 +20,7 @@ import {
 import { removeCompletionRegistrations } from "../cli/completion-runtime.js";
 import { resolveGatewayLockDir, resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveLaunchAgentStatePaths } from "../daemon/launchd-gateway-ownership.js";
+import { resolveMacosInstallationPaths } from "../daemon/launchd-gateway-ownership.js";
 import { listDirectoryTreeStrict } from "../infra/directory-walk.js";
 import { formatErrorMessage, isMissingPathError } from "../infra/errors.js";
 import { movePathToTrash } from "../infra/fs-safe.js";
@@ -86,7 +86,7 @@ type RemovalOptions = {
 type StateRemovalOptions = {
   dryRun?: boolean;
   preservePaths?: readonly string[];
-  preserveService?: boolean;
+  preserveInstallation?: "cli" | "service";
   preserveDefaultWorkspaces?: boolean;
   removeCompletionHooks?: boolean;
 };
@@ -792,13 +792,13 @@ async function resolveStateCleanupWorkspaces(
       }
     }
   }
-  const service =
-    opts?.preserveService && process.platform === "darwin"
-      ? await resolveLaunchAgentStatePaths(cleanup.env ?? process.env)
+  const kept =
+    opts?.preserveInstallation && process.platform === "darwin"
+      ? await resolveMacosInstallationPaths(cleanup.env ?? process.env, opts.preserveInstallation)
       : undefined;
-  const paths = new Set([...workspaceTargets.keys(), ...(service?.preserveInstallations ?? [])]);
+  const paths = new Set([...workspaceTargets.keys(), ...(kept?.preserveInstallations ?? [])]);
   const present = opts?.dryRun ? [...paths] : await existingPaths([...paths]);
-  present.push(...(await existingPaths(service?.preserveEntries ?? [])));
+  present.push(...(await existingPaths(kept?.preserveEntries ?? [])));
   const dependencies = await collectCleanupPathDependencies(present);
   const inputSubtrees = (input: (typeof dependencies.inputs)[number]) => {
     const entry = input.entries.find((candidate) => candidate.requested === input.requested);
