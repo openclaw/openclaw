@@ -81,11 +81,13 @@ type LookupMembership = {
   swarmRequester: string;
   order: number;
   execOwners?: readonly ExecRequestOwner[];
-  canonical?: { requester: string; child: string; controller: string };
+  canonical?: { requester: string; child: string };
 };
-type SessionBuckets = {
+type ChildBuckets = {
   children: Map<string, Map<string, number>>;
   byChild: Map<string, Set<LookupMembership>>;
+};
+type SessionBuckets = ChildBuckets & {
   byOwner: Map<string, Set<LookupMembership>>;
 };
 
@@ -104,7 +106,7 @@ export class SubagentSessionReadLookup {
   #canonicalSessions?: {
     cfg: OpenClawConfig | null | undefined;
     resolveRequester: typeof resolveRecordedRequester;
-    buckets: SessionBuckets;
+    buckets: ChildBuckets;
   };
   #topology?: readonly Readonly<RunIdentity>[];
   #nextOrder = 0;
@@ -213,13 +215,9 @@ export class SubagentSessionReadLookup {
     return this.#sessions;
   }
 
-  #canonicalSessionBuckets(cfg?: OpenClawConfig | null): SessionBuckets {
+  #canonicalSessionBuckets(cfg?: OpenClawConfig | null): ChildBuckets {
     if (!this.#canonicalSessions || this.#canonicalSessions.cfg !== cfg) {
-      const buckets: SessionBuckets = {
-        children: new Map(),
-        byChild: new Map(),
-        byOwner: new Map(),
-      };
+      const buckets: ChildBuckets = { children: new Map(), byChild: new Map() };
       this.#canonicalSessions = {
         cfg,
         resolveRequester: cfg ? createSubagentReadRequesterResolver(cfg) : resolveRecordedRequester,
@@ -240,21 +238,20 @@ export class SubagentSessionReadLookup {
       return;
     }
     if (add) {
-      membership.canonical = {
-        child: resolveSubagentSessionAddress(
-          membership.child,
-          resolveSubagentChildAgentId(membership.entry),
-        ),
-        requester: resolveSubagentSessionAddress(
-          membership.requester,
-          projection.resolveRequester(membership.entry),
-        ),
-        controller: normalizeSessionKeyPreservingOpaquePeerIds(membership.controller),
-      };
+      const child = resolveSubagentSessionAddress(
+        membership.child,
+        resolveSubagentChildAgentId(membership.entry),
+      );
+      const requester = resolveSubagentSessionAddress(
+        membership.requester,
+        projection.resolveRequester(membership.entry),
+      );
+      membership.canonical =
+        child === membership.child && requester === membership.requester
+          ? undefined
+          : { child, requester };
     }
-    if (membership.canonical) {
-      this.#indexSession(membership, add, projection.buckets, membership.canonical);
-    }
+    this.#indexSession(membership, add, projection.buckets, membership.canonical);
     if (!add) {
       membership.canonical = undefined;
     }
@@ -263,15 +260,18 @@ export class SubagentSessionReadLookup {
   #indexSession(
     membership: LookupMembership,
     add = true,
-    buckets = this.#sessions,
-    keys: Pick<LookupMembership, "requester" | "child" | "controller"> = membership,
+    buckets: SessionBuckets | ChildBuckets | undefined = this.#sessions,
+    keys: Pick<LookupMembership, "requester" | "child"> = membership,
   ): void {
     if (!buckets) {
       return;
     }
-    const { requester, controller, child } = keys;
-    for (const owner of new Set([requester.trim(), controller.trim()])) {
-      this.#updateBucket(buckets.byOwner, owner, membership, add);
+    const { requester, child } = keys;
+    const raw = "byOwner" in buckets;
+    if (raw) {
+      for (const owner of new Set([requester.trim(), membership.controller.trim()])) {
+        this.#updateBucket(buckets.byOwner, owner, membership, add);
+      }
     }
     if (child) {
       const children = buckets.children.get(requester) ?? new Map<string, number>();
@@ -286,7 +286,10 @@ export class SubagentSessionReadLookup {
       } else {
         buckets.children.delete(requester);
       }
-      this.#updateBucket(buckets.byChild, child, membership, add);
+      // Keep both traversal orders. The raw index already covers unchanged child addresses.
+      if (raw || child !== membership.child) {
+        this.#updateBucket(buckets.byChild, child, membership, add);
+      }
     }
   }
 

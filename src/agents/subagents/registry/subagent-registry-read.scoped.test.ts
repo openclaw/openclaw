@@ -146,6 +146,26 @@ it("merges raw and canonical child matches once in each lookup's insertion order
   expect(selected.liveCacheKeys).toEqual(["leaf", "retained", "parent", "child"]);
 });
 
+it("keeps a shared child reachable as raw and normalized registrations change", () => {
+  const root = "agent:main:root";
+  const raw = createRun("raw", { requesterSessionKey: root });
+  const alias = createRun("alias", {
+    requesterSessionKey: root.toUpperCase(),
+    childSessionKey: "subagent:raw",
+    childAgentId: "main",
+  });
+  const lookup = new SubagentSessionReadLookup(runMap(alias, raw));
+  const select = () => lookup.selectSessions([root], lookup).cacheKeys;
+  expect(select()).toEqual(["alias", "raw"]);
+
+  lookup.set("raw", undefined);
+  expect(select()).toEqual(["alias"]);
+  lookup.set("alias", { ...alias, childSessionKey: raw.childSessionKey });
+  expect(select()).toEqual(["alias"]);
+  lookup.set("alias", { ...alias, requesterSessionKey: "agent:main:moved" });
+  expect(select()).toEqual([]);
+});
+
 it.each(["canonical", "retained", "bare"] as const)(
   "selects casing variants through descendant reads (%s)",
   (spelling) => {
