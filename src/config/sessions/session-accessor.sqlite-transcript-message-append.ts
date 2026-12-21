@@ -364,10 +364,13 @@ export function appendFreshLinearTranscriptMessagesInTransaction(
         );
   for (const committed of commits) {
     const facts = metadata.get(committed.result.messageId);
-    const anchor = stampCommittedTranscriptEntryAnchor(database, resolved, facts?.anchor, {
-      timestamp: committed.recordTimestamp,
-      message: committed.result.message,
-    });
+    const anchor = stampCommittedTranscriptEntryAnchor(
+      database,
+      resolved,
+      facts?.anchor,
+      { timestamp: committed.recordTimestamp, message: committed.result.message },
+      projectionNeedsRebuild ? undefined : postimage?.state,
+    );
     if (anchor) {
       committed.result.anchor = anchor;
     }
@@ -570,6 +573,7 @@ export function appendTranscriptMessageInTransaction<TMessage>(
     const { message: _message, ...envelope } = event;
     eventJson = serializePreparedMessageEvent(envelope, storagePreparation.messageJson);
   }
+  const appendCursor = cursor ?? {};
   const appended = appendTranscriptEventInTransaction(
     database,
     resolved,
@@ -586,7 +590,7 @@ export function appendTranscriptMessageInTransaction<TMessage>(
             ? "preserve-owner"
             : "dedupe",
     },
-    cursor,
+    appendCursor,
   );
   if (!appended) {
     const existing =
@@ -647,10 +651,13 @@ export function appendTranscriptMessageInTransaction<TMessage>(
         entryId: messageId,
         message: persistedMessage,
       });
-  const anchor = stampCommittedTranscriptEntryAnchor(database, resolved, metadata?.anchor, {
-    timestamp: event.timestamp,
-    message: persistedMessage,
-  });
+  const anchor = stampCommittedTranscriptEntryAnchor(
+    database,
+    resolved,
+    metadata?.anchor,
+    { timestamp: event.timestamp, message: persistedMessage },
+    appendCursor.appendToIndex?.readPostimage()?.state,
+  );
   if (pending) {
     if (pending.stageRelocation) {
       pending.stageRelocation(messageId);

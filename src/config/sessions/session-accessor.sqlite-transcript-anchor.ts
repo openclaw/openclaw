@@ -83,11 +83,20 @@ function readTranscriptEntrySeqInTransaction(
   )?.seq;
 }
 
+type TranscriptWriterActiveCounts = Readonly<{
+  activeEventCount: number;
+  activeMessageCount: number;
+}>;
+
 function readCommittedDisplaySeq(
   database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,
   resolved: ResolvedTranscriptScope,
   anchor: TranscriptEntryAnchor,
+  writerState: TranscriptWriterActiveCounts | undefined,
 ): number | undefined {
+  if (writerState && writerState.activeEventCount === writerState.activeMessageCount) {
+    return anchor.activeMessagePosition + 1;
+  }
   const result = readCurrentProjectionSnapshot(database, resolved, (projection) =>
     resolveVisibleHistoryMessageSequenceAt(projection, {
       rawSeq: anchor.rawSeq,
@@ -103,6 +112,7 @@ export function stampCommittedTranscriptEntryAnchor(
   resolved: ResolvedTranscriptScope,
   anchor: TranscriptEntryAnchor | undefined,
   committed: { timestamp?: string; message: unknown },
+  writerState?: TranscriptWriterActiveCounts,
 ): TranscriptEntryAnchor | undefined {
   if (!anchor) {
     return undefined;
@@ -116,7 +126,7 @@ export function stampCommittedTranscriptEntryAnchor(
       : activity.afterEntryId === null
         ? null
         : readTranscriptEntrySeqInTransaction(database, resolved, activity.afterEntryId);
-  const displaySeq = readCommittedDisplaySeq(database, resolved, anchor);
+  const displaySeq = readCommittedDisplaySeq(database, resolved, anchor, writerState);
   return Object.freeze({
     ...anchor,
     ...(Number.isFinite(recordTimestampMs) ? { recordTimestampMs } : {}),
