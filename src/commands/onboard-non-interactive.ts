@@ -18,7 +18,10 @@ import { createNonInteractiveLoggingPrompter } from "./non-interactive-prompter.
 import { applySkipBootstrapConfig } from "./onboard-config.js";
 import { applyWizardMetadata } from "./onboard-helpers.js";
 import { commitNonInteractiveOnboardConfig } from "./onboard-non-interactive/config-write.js";
-import { runNonInteractiveLocalSetup } from "./onboard-non-interactive/local.js";
+import {
+  commitNonInteractiveLocalSetup,
+  finishNonInteractiveLocalSetup,
+} from "./onboard-non-interactive/local.js";
 import { rejectOnboardingOption } from "./onboard-options.js";
 import type { OnboardOptions } from "./onboard-types.js";
 
@@ -174,7 +177,7 @@ async function runNonInteractiveSetupExclusive(opts: OnboardOptions, runtime: Ru
     return;
   }
 
-  await runNonInteractiveLocalSetup({
+  return commitNonInteractiveLocalSetup({
     opts,
     runtime,
     baseConfig,
@@ -192,7 +195,7 @@ export async function runNonInteractiveSetup(
       await runNonInteractiveSetupExclusive(opts, runtime);
       return;
     }
-    await withOpenClawStateLease(
+    const localSetup = await withOpenClawStateLease(
       {
         scope: "core:onboarding",
         key: "global",
@@ -204,5 +207,8 @@ export async function runNonInteractiveSetup(
       },
       () => withPluginLifecycleLease({}, () => runNonInteractiveSetupExclusive(opts, runtime)),
     );
+    if (localSetup) {
+      await finishNonInteractiveLocalSetup(localSetup);
+    }
   });
 }

@@ -316,7 +316,7 @@ async function resolveGatewayHealthProbeAuth(
   return probeAuth;
 }
 
-export async function runNonInteractiveLocalSetup(params: {
+export async function commitNonInteractiveLocalSetup(params: {
   opts: OnboardOptions;
   runtime: RuntimeEnv;
   baseConfig: OpenClawConfig;
@@ -490,7 +490,13 @@ export async function runNonInteractiveLocalSetup(params: {
   const { initializeFreshDaemonRuntimePinMigration } =
     await import("../../infra/state-migrations.daemon-runtime-pins.js");
   initializeFreshDaemonRuntimePinMigration(process.env);
+  return { opts, runtime, mode, nextConfig, gatewayResult, authChoice, finalTarget };
+}
 
+export async function finishNonInteractiveLocalSetup(
+  setup: NonNullable<Awaited<ReturnType<typeof commitNonInteractiveLocalSetup>>>,
+) {
+  const { opts, runtime, mode, nextConfig, gatewayResult, authChoice, finalTarget } = setup;
   const daemonRuntimeRaw = opts.daemonRuntime ?? DEFAULT_GATEWAY_DAEMON_RUNTIME;
   let daemonInstallStatus: Parameters<
     typeof logNonInteractiveOnboardingFailure
