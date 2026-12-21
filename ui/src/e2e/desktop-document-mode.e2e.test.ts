@@ -918,10 +918,40 @@ suite.define(() => {
     });
   });
 
-  it.each([false, true])(
-    "keeps touch controls reachable outside the desktop in narrow and short viewports (audio=%s)",
-    async (audio) => {
+  it.each([
+    { audio: false, locale: "en" },
+    { audio: true, locale: "en" },
+    { audio: true, locale: "de" },
+  ] as const)(
+    "keeps touch controls reachable outside the desktop in narrow and short viewports (audio=$audio, locale=$locale)",
+    async ({ audio, locale }) => {
       await suite.withPage({ serviceWorkers: "block", hasTouch: true }, async ({ page }) => {
+        await page.addInitScript(
+          (selectedLocale) => localStorage.setItem("openclaw.i18n.locale", selectedLocale),
+          locale,
+        );
+        const labels =
+          locale === "de"
+            ? {
+                control: "Steuerung übernehmen",
+                keyboard: "Tastatur",
+                back: "Zurück",
+                audio: "Desktop-Audio einschalten",
+                audioUnavailable: "Audio nicht verfügbar",
+                pip: "Desktop im Bild-in-Bild-Modus öffnen",
+                copy: "Auf meinen Computer kopieren",
+                sizing: "Desktopgröße",
+              }
+            : {
+                control: "Take control",
+                keyboard: "Keyboard",
+                back: "Back",
+                audio: "Unmute desktop audio",
+                audioUnavailable: "Audio unavailable",
+                pip: "Open desktop in Picture-in-Picture",
+                copy: "Copy to my computer",
+                sizing: "Desktop size",
+              };
         if (audio) {
           await page.routeWebSocket("**/desktop/audio?token=layout", () => {});
         }
@@ -950,7 +980,7 @@ suite.define(() => {
           .poll(() =>
             panel
               .getByRole("button", {
-                name: audio ? "Unmute desktop audio" : "Audio unavailable",
+                name: audio ? labels.audio : labels.audioUnavailable,
                 exact: true,
                 includeHidden: true,
               })
@@ -958,11 +988,9 @@ suite.define(() => {
           )
           .toBe(!audio);
         if (audio) {
-          await expect
-            .poll(() => button(panel, "Open desktop in Picture-in-Picture").isEnabled())
-            .toBe(true);
+          await expect.poll(() => button(panel, labels.pip).isEnabled()).toBe(true);
         }
-        await button(panel, "Back").waitFor();
+        await button(panel, labels.back).waitFor();
 
         for (const [width, height] of [
           [320, 844],
@@ -983,19 +1011,37 @@ suite.define(() => {
             ".desktop-touch-action--control .desktop-touch-action__label",
           );
           expect(await controlLabel.isVisible(), "taking control has a visible label").toBe(true);
-          expect(await controlLabel.textContent()).toBe("Take control");
+          expect(await controlLabel.textContent()).toBe(labels.control);
           const labelWidth = await controlLabel.evaluate((label) => ({
             visible: label.clientWidth,
             text: label.scrollWidth,
           }));
-          expect(labelWidth.text, "the full Take control label stays readable").toBeLessThanOrEqual(
-            labelWidth.visible + 1,
-          );
+          if (locale === "en") {
+            expect(
+              labelWidth.text,
+              "the full Take control label stays readable",
+            ).toBeLessThanOrEqual(labelWidth.visible + 1);
+          }
+          if (locale === "de" && width === 320 && process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+            const stage = process.env.OPENCLAW_DESKTOP_PROOF_STAGE ?? "after";
+            const frame = await takeControlUiScreenshotFrame(
+              page,
+              panel.locator(".desktop-document"),
+              [remoteView(panel)],
+              {
+                animations: "disabled",
+              },
+            );
+            await writeFile(
+              path.join(suite.artifactDir, `${stage}-german-compact-${width}x${height}.png`),
+              frame.png,
+            );
+          }
           for (const label of [
-            "Take control",
-            "Keyboard",
-            "Back",
-            ...(audio ? ["Unmute desktop audio", "Open desktop in Picture-in-Picture"] : []),
+            labels.control,
+            labels.keyboard,
+            labels.back,
+            ...(audio ? [labels.audio, labels.pip] : []),
           ]) {
             expect(await button(panel, label).isVisible(), `${label} remains available`).toBe(true);
           }
@@ -1020,6 +1066,7 @@ suite.define(() => {
                   ].every(([x, y]) => element.contains(root.elementFromPoint(x!, y!)));
                   return {
                     label: element.getAttribute("aria-label"),
+                    bounds: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
                     size: rect.width >= 44 && rect.height >= 44,
                     inset: rect.left >= 12 && rect.right <= viewportWidth - 12,
                     reachable,
@@ -1034,6 +1081,13 @@ suite.define(() => {
                 }),
               width,
             );
+          if (locale === "de" && width === 320 && process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+            const stage = process.env.OPENCLAW_DESKTOP_PROOF_STAGE ?? "after";
+            await writeFile(
+              path.join(suite.artifactDir, `${stage}-german-compact-${width}x${height}.json`),
+              JSON.stringify({ width, height, actions, labelWidth }, null, 2),
+            );
+          }
           for (const action of actions) {
             expect(action, action.label ?? "touch control").toMatchObject({
               size: true,
@@ -1044,12 +1098,12 @@ suite.define(() => {
           }
         }
         await page.setViewportSize({ width: 320, height: 844 });
-        await panel.getByRole("combobox", { name: "Desktop size", exact: true }).focus();
+        await panel.getByRole("combobox", { name: labels.sizing, exact: true }).focus();
         await page.keyboard.press("Tab");
-        expect(await activeLabel(panel)).toBe("Back");
+        expect(await activeLabel(panel)).toBe(labels.back);
         await page.keyboard.press("Shift+Tab");
         await page.keyboard.press("Shift+Tab");
-        expect(await activeLabel(panel)).toBe("Take control");
+        expect(await activeLabel(panel)).toBe(labels.control);
         await page.keyboard.press("Enter");
         await expect
           .poll(async () => (await gateway.getRequests("desktop.observe")).length)
@@ -1060,7 +1114,7 @@ suite.define(() => {
           element.dataset.clipboardText = "Synthetic copied text";
           (element as DesktopHost).desktopClipboardChanged?.();
         });
-        const copy = button(panel, "Copy to my computer");
+        const copy = button(panel, labels.copy);
         await copy.waitFor();
         for (const [width, height] of [
           [320, 160],
@@ -1076,15 +1130,15 @@ suite.define(() => {
           expect(copied!.x).toBeGreaterThanOrEqual(12);
           expect(copied!.x + copied!.width).toBeLessThanOrEqual(width - 12);
           expect(copied!.y + copied!.height).toBeLessThanOrEqual(height);
-          expect(await button(panel, "Back").isVisible()).toBe(true);
+          expect(await button(panel, labels.back).isVisible()).toBe(true);
         }
         await page.setViewportSize({ width: 320, height: 844 });
 
-        const sizing = panel.getByRole("combobox", { name: "Desktop size", exact: true });
+        const sizing = panel.getByRole("combobox", { name: labels.sizing, exact: true });
         await sizing.selectOption("actual");
         await expect.poll(() => panel.getAttribute("data-scale-viewport")).toBe("false");
 
-        await button(panel, "Keyboard").click();
+        await button(panel, labels.keyboard).click();
         expect(
           await panel.evaluate((element) =>
             (element.getRootNode() as Document | ShadowRoot).activeElement?.classList.contains(

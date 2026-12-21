@@ -682,6 +682,7 @@ describe("gateway client capability tool filtering", () => {
       "ui-commands",
     ];
     const tuiCaps = ["tool-events", "chat-only-assistant-text"];
+    const nativeCaps = ["tool-events", "ui-desktop-commands"];
     const assemble = (caps: string[]) =>
       createTestOpenClawTools({
         githubPublicationAvailable: false,
@@ -690,13 +691,15 @@ describe("gateway client capability tool filtering", () => {
         agentSessionKey: "agent:main:switch-client",
       });
     const controlUi = assemble(controlUiCaps);
-    const tui = assemble(tuiCaps);
 
-    for (const name of ["show_widget", "screen", "github_identity_status"]) {
-      const fromControlUi = expectToolNamed(controlUi, name);
-      const fromTui = expectToolNamed(tui, name);
-      expect(fromTui.description).toBe(fromControlUi.description);
-      expect(fromTui.parameters).toEqual(fromControlUi.parameters);
+    for (const caps of [tuiCaps, nativeCaps]) {
+      const alternate = assemble(caps);
+      for (const name of ["show_widget", "screen", "github_identity_status"]) {
+        const fromControlUi = expectToolNamed(controlUi, name);
+        const fromAlternate = expectToolNamed(alternate, name);
+        expect(fromAlternate.description).toBe(fromControlUi.description);
+        expect(fromAlternate.parameters).toEqual(fromControlUi.parameters);
+      }
     }
   });
 
@@ -1106,7 +1109,7 @@ describe("gateway client capability tool filtering", () => {
   });
 });
 
-it("offers a stable desktop-only screen to native clients and gates disconnected execution", async () => {
+it("offers a stable screen to native clients and gates disconnected execution", async () => {
   const listingClientCaps = ["ui-desktop-commands"];
   const assemble = (clientCaps: string[]) =>
     createTestOpenClawTools({
@@ -1119,7 +1122,7 @@ it("offers a stable desktop-only screen to native clients and gates disconnected
   const connected = expectToolNamed(assemble(listingClientCaps), "screen");
   const disconnected = expectToolNamed(assemble([]), "screen");
   expect(connected.parameters).toMatchObject({
-    properties: { action: { enum: ["desktop_show", "desktop_hide"] } },
+    properties: { action: { enum: expect.arrayContaining(["desktop_show", "desktop_hide"]) } },
   });
   expect(disconnected.parameters).toEqual(connected.parameters);
   expect(disconnected.description).toBe(connected.description);

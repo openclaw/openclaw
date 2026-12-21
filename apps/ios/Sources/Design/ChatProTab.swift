@@ -175,11 +175,11 @@ struct ChatProTab: View {
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         }
         .onChange(of: self.appModel.chatPresentation.presentationID) { _, _ in
-            self.desktopCommand = nil
-            self.desktopHandoff = nil
-            self.hideQuestionDesktop()
-            self.lastAutomaticallyPresentedDesktop = nil
-            self.presentPendingDesktopIfNeeded()
+            self.retireQuestionDesktop()
+        }
+        .onChange(of: self.viewModel?.currentSessionTarget) { _, _ in
+            // Sidebar navigation keeps this Chat and its editor, but its desktop belongs to the old session.
+            self.retireQuestionDesktop()
         }
         .onChange(of: self.canPresentQuestionDesktop) { _, canPresent in
             if canPresent { self.presentPendingDesktopIfNeeded() }
@@ -222,6 +222,14 @@ struct ChatProTab: View {
             self.scenePhase == .active && self.gatewayConnected && !self.isGatewayTransitionPending &&
             self.infoVisit == nil && self.linkedAutomation == nil && self.linkedSession == nil &&
             !self.showsPeople && !self.showsShare && self.sideChat == nil && self.sideChatRequest == nil
+    }
+
+    private func retireQuestionDesktop() {
+        self.desktopCommand = nil
+        self.desktopHandoff = nil
+        self.hideQuestionDesktop()
+        self.lastAutomaticallyPresentedDesktop = nil
+        self.presentPendingDesktopIfNeeded()
     }
 
     private func presentPendingDesktopIfNeeded() {
