@@ -851,6 +851,7 @@ export function generateSwiftProtocol(): string {
     presence.lastActivityAt,
     presence.connectionLastActivityAt,
     ProtocolSchemas.Snapshot.properties.uptimeMs,
+    ProtocolSchemas.AgentSummary.properties.createdAt,
   ]) {
     schemaNameByObject.set(field, "Int64");
   }

@@ -281,6 +281,22 @@ struct GatewayProtocolGeneratedModelsTests {
     }
 
     @Test
+    func `Watch agent selection decodes agents with and without millisecond creation times`() throws {
+        let json = """
+        {
+          "defaultId": "one", "mainKey": "main", "scope": "per-sender",
+          "agents": [{"id": "one"}, {"id": "two", "createdAt": 1797800000123}]
+        }
+        """
+        let result = try JSONDecoder().decode(AgentsListResult.self, from: Data(json.utf8))
+        #expect(result.agents.count == 2)
+        #expect(result.agents.first?.createdat == nil)
+        let second = try #require(result.agents.last)
+        let createdAt: Int64? = second.createdat
+        #expect(createdAt == 1_797_800_000_123)
+    }
+
+    @Test
     func `projects list result decodes a legacy projects-only payload`() throws {
         let result = try JSONDecoder().decode(
             ProjectsListResult.self,
