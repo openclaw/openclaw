@@ -7,10 +7,12 @@ install still succeeds and OpenClaw ID reports its transport as unavailable. Sou
 an in-place build through the Gateway's existing loader fallback.
 
 `.github/workflows/iroh-node.yml` builds every target, packs the loader and platform packages
-with `napi create-npm-dirs` and `napi artifacts`, and checks the version lock. A `main` dispatch
-with `publish: true` publishes them with npm provenance through the `npm-publish` environment,
-platform packages first. Bump the crate version, the loader's `optionalDependencies` and the
-`openclaw` pin together.
+with `napi create-npm-dirs` and `napi artifacts`, and checks the version lock. To publish, push a
+`release-publish/iroh-node-v<version>` tag on a `main` commit and dispatch the workflow on that tag
+with `publish: true`. The `npm-publish` environment admits only `release-publish/*` tags, and the
+job refuses a tag that is not on `main` or does not match the loader version. Packages publish with
+npm provenance, platform packages first. Bump the crate version, the loader's
+`optionalDependencies` and the `openclaw` pin together.
 
 Land order: this workflow first, then the first publish, then the `openclaw` pin together with its
 `pnpm-lock.yaml` resolution and a `minimumReleaseAgeExclude` entry for `@openclaw/iroh-node` and

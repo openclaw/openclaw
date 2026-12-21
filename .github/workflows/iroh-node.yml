@@ -2,7 +2,8 @@ name: iroh Node binding
 
 # Builds, tests and packs crates/openclaw-iroh-node, a standalone Cargo workspace. Runs only when
 # the crate or this workflow changes, in its own concurrency group, so it never adds to the main CI
-# path. A main-branch dispatch with publish=true publishes the packed loader and platform packages.
+# path. A dispatch with publish=true on a `release-publish/iroh-node-v<version>` tag whose commit is
+# on main publishes the packed loader and platform packages.
 
 on:
   push:
@@ -16,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish the packed @openclaw/iroh-node packages to npm (main only)
+        description: Publish the packed @openclaw/iroh-node packages to npm (release-publish/iroh-node-v<version> tags on main only)
         type: boolean
         default: false
 
@@ -275,7 +276,8 @@ jobs:
 
   publish:
     needs: pack
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main' }}
+    # The npm-publish environment admits only release-publish/* tags.
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish && startsWith(github.ref, 'refs/tags/release-publish/iroh-node-v') }}
     # npm trusted publishing + provenance requires a GitHub-hosted Linux runner.
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -284,6 +286,30 @@ jobs:
       contents: read
       id-token: write
     steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: false
+          persist-credentials: false
+          submodules: false
+
+      - name: Require a main commit and matching version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD || {
+            echo "::error::$TAG is not on main."
+            exit 1
+          }
+          version="$(node -p 'require("./crates/openclaw-iroh-node/package.json").version')"
+          if [ "$TAG" != "release-publish/iroh-node-v$version" ]; then
+            echo "::error::$TAG does not match the loader version $version (expected release-publish/iroh-node-v$version)."
+            exit 1
+          fi
+
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
