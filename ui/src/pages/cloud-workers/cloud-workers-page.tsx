@@ -56,6 +56,7 @@ type EditorState = { kind: "add" } | { kind: "edit"; profileId: string } | null;
 
 export function CloudWorkersPage() {
   const context = useApplication();
+  let editorOpener: { profileId?: string; button: HTMLButtonElement } | undefined;
   const [view, setView] = createStore<{ editor: EditorState; draft: CloudWorkerProfileDraft }>({
     editor: null,
     draft: createCloudWorkerDraft(),
@@ -75,6 +76,7 @@ export function CloudWorkersPage() {
   let previousCatalogReceipt: ReturnType<typeof catalogReceipt> | undefined;
   let catalogRequest: AbortController | undefined;
   function clearPresentation() {
+    editorOpener = undefined;
     catalogRequest?.abort();
     setView((state) => {
       state.editor = null;
@@ -176,7 +178,11 @@ export function CloudWorkersPage() {
     );
   }
 
-  let editorOpener: HTMLButtonElement | undefined;
+  function bindOpener(button: HTMLButtonElement, profileId?: string) {
+    if (editorOpener && editorOpener.profileId === profileId) {
+      editorOpener.button = button;
+    }
+  }
   const entryFields: { id?: HTMLInputElement; backend?: HTMLInputElement } = {};
   function openEditor(opener?: HTMLButtonElement, profile?: ConfiguredCloudWorkerProfile) {
     if (!canManage()) {
@@ -192,7 +198,7 @@ export function CloudWorkersPage() {
       state.draft = createCloudWorkerDraft(profile);
     });
     configSave.update({ error: null, notice: null });
-    editorOpener = opener;
+    editorOpener = opener ? { button: opener, profileId: profile?.id } : undefined;
     if (opener) {
       onSettled(() => entryFields[profile ? "backend" : "id"]?.focus());
     }
@@ -200,6 +206,7 @@ export function CloudWorkersPage() {
   }
 
   function dismissEditor() {
+    editorOpener = undefined;
     configSave.dismissRefusal(PROFILE_SAVE_REFUSAL_KEY);
     setView((state) => {
       state.editor = null;
@@ -211,7 +218,7 @@ export function CloudWorkersPage() {
     if (saveState().busy) {
       return;
     }
-    editorOpener?.focus();
+    editorOpener?.button.focus();
     dismissEditor();
     configSave.update({ error: null });
   }
@@ -364,6 +371,7 @@ export function CloudWorkersPage() {
               type="button"
               aria-label={`${t("cloudWorkersPage.editAction")}: ${profile.id}`}
               disabled={saving() || !canManage()}
+              ref={(button) => bindOpener(button, profile.id)}
               onClick={(event) => openEditor(event.currentTarget, profile)}
             >
               {t("cloudWorkersPage.editAction")}
@@ -696,6 +704,7 @@ export function CloudWorkersPage() {
                     <button
                       class="btn btn--sm primary"
                       type="button"
+                      ref={(button) => bindOpener(button)}
                       onClick={(event) => openEditor(event.currentTarget)}
                     >
                       {t("cloudWorkersPage.addProfile")}

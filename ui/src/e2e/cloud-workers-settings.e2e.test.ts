@@ -147,7 +147,7 @@ suite.define(() => {
             configuredCloudWorkerProfile(),
           ]),
         );
-        await workerGateway(page, "ready", profilesConfig(profiles));
+        const gateway = await workerGateway(page, "ready", profilesConfig(profiles));
         await page.goto(`${suite.server.baseUrl}settings/cloud-workers`);
         await page.locator(".settings-disclosure > summary").tap();
         for (const [action, field] of [
@@ -169,10 +169,32 @@ suite.define(() => {
               }),
             )
             .toBe(true);
-          await exactButton(page, "Cancel").tap();
-          await expect
-            .poll(() => opener.evaluate((button) => button === document.activeElement))
-            .toBe(true);
+          const cancel = exactButton(page, "Cancel");
+          const cancelAndCheckFocus = async () => {
+            await cancel.tap();
+            await expect
+              .poll(() => opener.evaluate((button) => button === document.activeElement))
+              .toBe(true);
+          };
+          await cancelAndCheckFocus();
+
+          await opener.tap();
+          if (action === "Add profile") {
+            await fillForm(page, [
+              [input, "staging"],
+              [page.getByLabel("Crabbox backend"), "aws"],
+              [page.getByLabel("Device class", { exact: true }), "standard"],
+            ]);
+          } else {
+            await page.getByLabel("Max lifetime").fill("10h");
+          }
+          const after = await gateway.deferNext("config.patch");
+          await exactButton(page, "Save").tap();
+          await gateway.waitForRequest("config.patch", { after });
+          await expect.poll(() => cancel.isDisabled()).toBe(true);
+          await gateway.rejectDeferred("config.patch", { message: "Profile save failed" });
+          await page.getByRole("alert").filter({ hasText: "Profile save failed" }).waitFor();
+          await cancelAndCheckFocus();
         }
       },
     );
