@@ -75,7 +75,7 @@ export type {
   WizardStep,
 } from "../../../packages/gateway-protocol/src/index.js";
 export type { ConfigUiHint, ConfigUiHints } from "../../../src/shared/config-ui-hints-types.js";
-export type SessionGoal = NonNullable<GatewayWireSessionRow["goal"]>;
+export type { SessionGoal } from "../../../src/config/sessions/types.js";
 export type { FastMode } from "@openclaw/normalization-core/string-coerce";
 export type {
   AgentsCreateResult,

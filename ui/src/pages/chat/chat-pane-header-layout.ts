@@ -4,7 +4,6 @@ import { t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import type { PresentationValue } from "../../lib/presentation.ts";
 import { captureChatDetailsSnapshot } from "./chat-details-snapshot.ts";
-import { chatGoalPresentation } from "./chat-goals.ts";
 import {
   canLoadChatBranches,
   chatBranchesScopeKey,
@@ -93,11 +92,9 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
   };
 
   protected mobileChatActivities(
-    state: ChatPageHost,
     selectedSession: GatewaySessionRow | undefined,
     chatProps: ChatProps,
   ): ChatProps["mobileActivities"] {
-    const goalPresentation = chatGoalPresentation(state, selectedSession?.goal ?? undefined);
     const openDetailsPage = (details: MobileDetailsRoute, title: string, source?: HTMLElement) =>
       this.navigateMobileHost(
         {
@@ -114,9 +111,9 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
         source,
       );
     return {
-      goal: goalPresentation
+      goal: selectedSession?.goal
         ? {
-            executionConfirmed: goalPresentation.executionConfirmed,
+            goalRunState: selectedSession.goalRunState,
             onOpen: (source) => openDetailsPage({ kind: "goal" }, t("sessionsView.goal"), source),
           }
         : undefined,

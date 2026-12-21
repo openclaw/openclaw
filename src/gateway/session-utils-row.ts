@@ -11,14 +11,15 @@ import type { AgentHarnessSessionRuntimeOwnership } from "../agents/harness/type
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import { resolveModelContextWindowProfile } from "../agents/model-context-window.js";
 import { buildSubagentRunReadIndexFromRuns } from "../agents/subagents/registry/subagent-registry-queries.js";
-import { readLiveSessionSubagentYieldWait } from "../agents/subagents/registry/subagent-registry-read.js";
-import { countUnsettledRequesterChildren } from "../agents/subagents/registry/subagent-registry-requester-yield.js";
+import {
+  hasLiveRequesterChildWait,
+  readLiveSessionSubagentYieldWait,
+} from "../agents/subagents/registry/subagent-registry-read.js";
 import { buildSessionSwarmSummary } from "../agents/subagents/registry/subagent-session-swarm-summary.js";
 import {
   sessionWorktreeAvailability,
   type SessionWorktreeObservation,
 } from "../agents/worktrees/session-lifecycle.js";
-import { readGoalTurnState } from "../auto-reply/reply/goal-continuation.js";
 import { resolveQueueSettingsCore } from "../auto-reply/reply/queue/settings.js";
 import { resolveEffectiveResponseUsage } from "../auto-reply/thinking.js";
 import {
@@ -40,6 +41,8 @@ import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { resolveSessionCommunicationPolicy } from "../sessions/communication-policy.js";
 import { resolveActiveSessionAgentStatus } from "../sessions/session-agent-status.js";
+import { hasQueuedSessionControllerTurn } from "../sessions/session-controller.mailbox.js";
+import { captureSessionTarget, type SessionTarget } from "../sessions/session-controller.target.js";
 import { freezeTrustedJsonSnapshot } from "../shared/immutable-data.js";
 import { deriveSessionUnread } from "../shared/session-unread.js";
 import type { SessionRepositoryWorkspaceRecord } from "../state/session-repository-workspaces.types.js";
@@ -100,6 +103,7 @@ export function readSessionRowInputs(params: {
   cfg: OpenClawConfig;
   storePath: string;
   storeAgentId?: string;
+  physicalPaths?: SessionTarget["physicalPaths"];
   active?: boolean;
   activeModel?: { provider: string; model: string } | null;
   terminalModel?: { modelProvider: string; model: string } | null;
@@ -219,6 +223,7 @@ export function readSessionRowInputs(params: {
       cfg,
       key,
       storePath,
+      physicalPaths: params.physicalPaths,
       entry,
       lightweight,
       preparedRuntimeOwnership: params.preparedRuntimeOwnership,
@@ -540,6 +545,7 @@ export function materializeSessionRow(
       parsedKey: parseAgentSessionKey(key),
       backgroundProcessScope: prepareGatewaySessionBackgroundProcessScope(input),
       storePath: input.storePath,
+      physicalPaths: input.physicalPaths,
       unscopedHostRoot: Boolean(
         entry &&
         isUnscopedSessionHostWorkspace({ cfg, agentId: input.agentId, sessionKey: key, entry }),
@@ -597,41 +603,37 @@ export function readSessionRowYieldWait(
   { row, source }: SessionRowMaterialization,
   background = readBackgroundProcessActivity(source.backgroundProcessScope),
   now = Date.now(),
-  excludedChildKeys?: ReadonlySet<string>,
-  physicalPaths?: Parameters<typeof readGoalTurnState>[0]["physicalPaths"],
+  active = false,
 ) {
-  const { entry, storePath, agentId } = source;
-  const goal = entry?.goal;
-  const active = goal?.status === "active" && entry;
-  return {
-    goalTurn: active
-      ? readGoalTurnState({
-          sessionKey: row.key,
-          agentId,
-          storePath,
-          sessionId: active.sessionId,
-          goalId: goal.id,
-          physicalPaths,
-        })
-      : undefined,
-    goalChildren: active
-      ? countUnsettledRequesterChildren({
-          requesterSessionKey: row.key,
-          requesterAgentId: agentId,
-          storePath,
-          entry: active,
-          now,
-          excludedChildKeys,
-        })
-      : 0,
-    background,
-    subagent: readLiveSessionSubagentYieldWait({
-      sessionKey: row.key,
-      agentId: source.agentId,
-      storePath: source.storePath,
-      entry: source.entry,
-    }),
-  };
+  const { entry, storePath, agentId, physicalPaths } = source;
+  const target = { sessionKey: row.key, agentId, storePath, entry };
+  const subagent = readLiveSessionSubagentYieldWait(target);
+  let goalRunState: GatewaySessionRow["goalRunState"];
+  if (entry?.goal?.status === "active") {
+    if (
+      active ||
+      row.hasActiveRun ||
+      (storePath &&
+        hasQueuedSessionControllerTurn(
+          row.key,
+          captureSessionTarget({
+            sessionKey: row.key,
+            agentId,
+            storeScope: storePath,
+            incarnation: entry.sessionId,
+            physicalPaths,
+          }),
+        ))
+    ) {
+      goalRunState = "continuing";
+    } else {
+      goalRunState =
+        background.waiting || subagent || hasLiveRequesterChildWait(target, now)
+          ? "waiting"
+          : "idle";
+    }
+  }
+  return { background, subagent, goalRunState };
 }
 
 export function presentSessionRow(
@@ -649,8 +651,7 @@ export function presentSessionRow(
   const { now } = options;
   row.snapshotAt = now;
   const yieldWait =
-    options.yieldWait ??
-    readSessionRowYieldWait(materialized, undefined, now, options.excludedChildKeys);
+    options.yieldWait ?? readSessionRowYieldWait(materialized, undefined, now, options.active);
   applySessionYieldWait(row, yieldWait);
   const subagentRuns =
     options.subagentRuns ?? buildSubagentRunReadIndexFromRuns({ ...source.subagentRunInputs, now });
@@ -683,14 +684,8 @@ export function presentSessionRow(
     totalTokensFresh: row.totalTokensFresh,
     totalTokensVersion: row.totalTokensFresh ? SESSION_TOTAL_TOKENS_VERSION : undefined,
   });
-  if (row.goal?.status === "active" && yieldWait.goalTurn) {
-    const { goalTurn, goalChildren } = yieldWait;
-    row.goal.continuation =
-      goalTurn === "continuing"
-        ? { state: "continuing" }
-        : goalChildren > 0
-          ? { state: "waiting", childRuns: goalChildren }
-          : { state: options.active || row.yieldWaitReasons?.length ? "active" : goalTurn };
+  if (row.goal?.status === "active") {
+    row.goalRunState = yieldWait.goalRunState;
   }
   row.estimatedCostUsd =
     source.estimatedCostUsd ??

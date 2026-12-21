@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
-import type { FollowupRun, QueueSettings } from "../auto-reply/reply/queue/types.js";
+import {
+  isFollowupRunAborted,
+  type FollowupRun,
+  type QueueSettings,
+} from "../auto-reply/reply/queue/types.js";
 import {
   resolveExplicitSessionStorePathForScope,
   resolveSessionStorePathCore,
@@ -41,6 +45,7 @@ import {
 } from "./session-controller.state.js";
 import { rpcSourcesByOwner } from "./session-controller.storage.js";
 import { captureSessionTarget, type SessionTarget } from "./session-controller.target.js";
+import { emitSessionLifecycleEvent } from "./session-lifecycle-events.js";
 
 export {
   bindSessionControllerInputOperation,
@@ -116,6 +121,35 @@ export function getExistingSessionControllerMailbox(key: string, target?: Sessio
     entry.mailbox ? [entry.mailbox] : [],
   );
   return matches.length === 1 ? matches[0] : undefined;
+}
+
+export function hasQueuedSessionControllerTurn(key: string, target: SessionTarget): boolean {
+  const mailbox = getExistingSessionControllerMailbox(key, target);
+  return (
+    mailbox?.entries.some(
+      (input) =>
+        (input.phase === "waiting" || input.phase === "claimed" || input.phase === "injecting") &&
+        !input.retirementRequested &&
+        !input.abortSignal.aborted &&
+        !input.claim?.abortController.signal.aborted &&
+        (input.sourceSessionId ?? input.source?.run.sessionId ?? input.target?.incarnation) ===
+          target.incarnation &&
+        (!input.source || !isFollowupRunAborted(input.source)),
+    ) ?? false
+  );
+}
+
+export function enqueueSessionControllerFollowup(input: SessionControllerInput): void {
+  input.payload = "ready";
+  const publish = () =>
+    emitSessionLifecycleEvent({
+      sessionKey: input.mailbox.key,
+      agentId: input.target?.agentId,
+      reason: "mailbox",
+      scope: "runtime",
+    });
+  publish();
+  void input.settlement.promise.then(publish, publish);
 }
 
 export function* sessionControllerMailboxes() {

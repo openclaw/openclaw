@@ -14,6 +14,7 @@ import type { SessionControllerSourceInjection } from "../../../sessions/session
 import { settleSessionControllerSourceInjectionOrder } from "../../../sessions/session-controller.mailbox-source.js";
 import {
   beginSessionControllerSourceInjection,
+  enqueueSessionControllerFollowup,
   submitSessionControllerInput,
   retireSessionControllerInput,
   findSessionControllerSourceMailbox,
@@ -171,7 +172,7 @@ export function enqueueFollowupRun(
     queue.lastRun = run.run;
     run.queueAbortSignal = queue.abortController.signal;
     const queuedInput = run.controllerInput!;
-    queuedInput.payload = "ready";
+    enqueueSessionControllerFollowup(queuedInput);
     if (front) {
       queue.priority = queuedInput;
     }

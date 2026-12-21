@@ -6,12 +6,16 @@ import { createProcessSessionFixture } from "../agents/bash-process-registry.tes
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { buildSubagentRunReadIndexFromRuns } from "../agents/subagents/registry/subagent-registry-queries.js";
+import { createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
+import { enqueueFollowupRun } from "../auto-reply/reply/queue/enqueue.js";
+import { clearFollowupQueue } from "../auto-reply/reply/queue/state.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/config.js";
 import type { SessionEntry } from "../config/sessions.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
+import { onSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
 import { buildGatewaySessionSnapshot } from "./session-event-payload.js";
 import { createSessionGoalFixture } from "./session-goal.test-support.js";
@@ -91,6 +95,7 @@ test("projects only an exact requester cohort and wake-armed command as separate
     ...BASE_ENTRY,
     lifecycleRevision: "current",
     lifecycleRunId: "yield",
+    goal: createSessionGoalFixture("goal", "Finish the checklist"),
     endedAt: START,
   };
   const storePath = "yield-store";
@@ -125,6 +130,7 @@ test("projects only an exact requester cohort and wake-armed command as separate
     };
     subagentRuns.set(child.runId, armedChild);
     expect(row().yieldWaitReasons).toEqual(["children"]);
+    expect(row().goalRunState).toBe("waiting");
     const reYield = { ...entry, lifecycleRunId: "later-yield" };
     expect(row(reYield).yieldWaitReasons).toEqual(["children"]);
     expect(row({ ...reYield, status: "done" })).not.toHaveProperty("yieldWaitReasons");
@@ -141,9 +147,11 @@ test("projects only an exact requester cohort and wake-armed command as separate
       waitingForBackgroundProcess: true,
       yieldWaitReasons: ["children", "background-command"],
     });
-    subagentRuns.set(child.runId, { ...armedChild, requesterSettleWake: undefined });
+    subagentRuns.delete(child.runId);
+    expect(row().goalRunState).toBe("waiting");
     expect(row().yieldWaitReasons).toEqual(["background-command"]);
     deleteSession(command.id);
+    expect(row().goalRunState).toBe("idle");
     expect(row()).not.toHaveProperty("yieldWaitReasons");
   } finally {
     deleteSession(command.id);
@@ -151,55 +159,82 @@ test("projects only an exact requester cohort and wake-armed command as separate
   }
 });
 
-test("projects live Goal waits without counting unrelated children or changing the saved Goal", () => {
+test("projects a live turn before a private owed child without changing earlier snapshots", () => {
   const goal = createSessionGoalFixture("goal", "Finish the checklist");
   const entry = { ...BASE_ENTRY, goal, lifecycleRevision: "current" };
   const storePath = "goal-store";
-  const child = (
-    id: string,
-    overrides: Partial<Parameters<typeof createSubagentRunRecord>[0]> = {},
-  ) =>
-    createSubagentRunRecord({
-      runId: id,
-      childSessionKey: "agent:main:subagent:" + id,
-      requesterSessionKey: KEY,
-      requesterStorePath: storePath,
-      completionRequesterSessionId: entry.sessionId,
-      completionRequesterLifecycleRevision: entry.lifecycleRevision,
-      expectsCompletionMessage: true,
-      startedAt: START,
-      ...overrides,
-    });
-  const runs = [
-    child("running"),
-    child("waiting", { endedAt: START, pauseReason: "sessions_yield", waitForMessage: true }),
-    child("detached", { expectsCompletionMessage: false }),
-    child("stale", { completionRequesterSessionId: "replaced" }),
-    child("other", { requesterStorePath: "other-store" }),
-    child("missing-store", { requesterStorePath: undefined }),
-    child("missing-session", { completionRequesterSessionId: undefined }),
-    child("missing-generation", { completionRequesterLifecycleRevision: undefined }),
-  ];
+  const child = createSubagentRunRecord({
+    runId: "running",
+    childSessionKey: "agent:main:subagent:running",
+    requesterSessionKey: KEY,
+    requesterStorePath: storePath,
+    completionRequesterSessionId: entry.sessionId,
+    completionRequesterLifecycleRevision: entry.lifecycleRevision,
+    expectsCompletionMessage: true,
+    startedAt: START,
+  });
   const { inputs, presentation } = read(entry, { storePath });
   const materialized = materializeSessionRow(inputs);
-  const present = (excludedChildKeys?: Set<string>) =>
-    presentSessionRow(materialized, { ...presentation, excludedChildKeys }).goal;
-  try {
-    for (const run of runs) {
-      subagentRuns.set(run.runId, run);
-    }
-    expect(present()).toMatchObject({ continuation: { state: "waiting", childRuns: 2 } });
-    expect(present(new Set(["agent:main:subagent:running"]))).toMatchObject({
-      continuation: { state: "waiting", childRuns: 1 },
+  const present = (active: boolean) =>
+    presentSessionRow(materialized, {
+      ...presentation,
+      active,
+      excludedChildKeys: new Set([child.childSessionKey]),
     });
-    subagentRuns.delete("running");
-    subagentRuns.delete("waiting");
-    expect(present()).toMatchObject({ status: "active", continuation: { state: "idle" } });
+  subagentRuns.set(child.runId, child);
+  try {
+    const running = present(true);
+    const waiting = present(false);
+    subagentRuns.set(child.runId, { ...child, completionRequesterLifecycleRevision: undefined });
+    expect(present(false).goalRunState).toBe("idle");
+    expect(running.goalRunState).toBe("continuing");
+    expect(waiting.goalRunState).toBe("waiting");
+    expect(running.goal).toEqual(waiting.goal);
     expect(goal).not.toHaveProperty("continuation");
+    expect(waiting.goal).not.toHaveProperty("continuation");
   } finally {
-    for (const run of runs) {
-      subagentRuns.delete(run.runId);
+    subagentRuns.delete(child.runId);
+  }
+});
+
+test("reads queued work only for the same physical session, then returns to idle", async () => {
+  const entry = { ...BASE_ENTRY, goal: createSessionGoalFixture("goal", "Finish") };
+  const run = createQueueTestRun(
+    { prompt: "Next" },
+    { agentId: "main", sessionId: entry.sessionId },
+  );
+  const row = (sessionId = entry.sessionId, storePath = "physical") =>
+    buildGatewaySessionRow(
+      rowParams(
+        { ...entry, sessionId },
+        {
+          storePath,
+          physicalPaths: (locator) => [locator === "alias" ? "physical" : locator],
+        },
+      ),
+    );
+  const events: unknown[] = [];
+  const stop = onSessionLifecycleEvent((event) => {
+    if (event.sessionKey === KEY && event.scope === "runtime") {
+      events.push(row().goalRunState);
     }
+  });
+  try {
+    expect(
+      enqueueFollowupRun(KEY, run, { mode: "followup" }, "none", undefined, false, {
+        storePath: "alias",
+      }),
+    ).toBe(true);
+    expect(row().goalRunState).toBe("continuing");
+    expect(row("replaced").goalRunState).toBe("idle");
+    expect(row(entry.sessionId, "elsewhere").goalRunState).toBe("idle");
+    const settlement = run.controllerInput?.settlement.promise;
+    clearFollowupQueue(KEY, "reset");
+    await settlement;
+    expect(events).toEqual(["continuing", "idle"]);
+  } finally {
+    stop();
+    clearFollowupQueue(KEY, "reset");
   }
 });
 
@@ -208,6 +243,7 @@ test("shows a parked message wait only on the exact yielded child incarnation", 
     ...BASE_ENTRY,
     lifecycleRevision: "current",
     lifecycleRunId: "parked",
+    goal: createSessionGoalFixture("goal", "Wait for the answer"),
     endedAt: START,
   };
   const child = createSubagentRunRecord({
@@ -227,6 +263,7 @@ test("shows a parked message wait only on the exact yielded child incarnation", 
   const row = (session = entry) => buildGatewaySessionRow(rowParams(session));
   try {
     expect(row().yieldWaitReasons).toEqual(["message"]);
+    expect(row().goalRunState).toBe("waiting");
     subagentRuns.retireCompletionAuthority(child);
     expect(row().yieldWaitReasons).toEqual(["message"]);
     expect(row({ ...entry, sessionId: "replaced-session" })).not.toHaveProperty("yieldWaitReasons");

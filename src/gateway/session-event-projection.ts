@@ -416,9 +416,6 @@ export function prepareSessionEventProjection(
           envelope.payload.sidebarParentKey = row.sidebarParentKey ?? null;
           envelope.payload.sidebarRoot = row.sidebarRoot ?? false;
         }
-        if (Object.hasOwn(envelope.payload, "goal")) {
-          envelope.payload.goal = row.goal ?? null;
-        }
         if (Object.hasOwn(envelope.payload, "childSessions")) {
           envelope.payload.childSessions = row.childSessions;
         }

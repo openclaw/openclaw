@@ -6,7 +6,7 @@ import {
   formatGoalUsage,
   goalElapsedMs,
 } from "../../../../../src/shared/session-goal-display.js";
-import type { SessionGoal } from "../../../api/types.ts";
+import type { GatewaySessionRow, SessionGoal } from "../../../api/types.ts";
 import "../../../components/modal-dialog.tsx";
 import { DialogHeader } from "../../../components/solid/dialog-header.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
@@ -15,7 +15,7 @@ import { registerChatGoalsOptionalEnglish } from "../../../i18n/locales/en-chat-
 import type { ChatGoalActionHandler } from "../../../lib/chat/chat-types.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
-import { goalContinuationLabel } from "./chat-goal-label.ts";
+import { formatGoalRunStateLabel } from "../chat-goals.ts";
 
 registerEnglishCatalog(registerChatGoalsOptionalEnglish);
 
@@ -34,6 +34,7 @@ function GoalElapsed(props: { goal: SessionGoal; class?: string }) {
 
 type ChatGoalProps = {
   goal?: SessionGoal;
+  goalRunState?: GatewaySessionRow["goalRunState"];
   sessionId?: string;
   expanded: boolean;
   canAct: boolean;
@@ -246,7 +247,9 @@ function GoalCard(props: Omit<ChatGoalProps, "goal"> & { goal: SessionGoal }) {
   const statusLabel = () =>
     props.resuming
       ? t("chat.goals.resuming")
-      : (goalContinuationLabel(props.goal) ?? formatGoalStatusLabel(props.goal.status));
+      : props.goal.status === "active"
+        ? formatGoalRunStateLabel(props.goalRunState)
+        : formatGoalStatusLabel(props.goal.status);
   return (
     <div
       class={[
@@ -331,6 +334,7 @@ export function ChatGoal(props: ChatGoalProps) {
     <Show when={props.goal !== undefined}>
       <GoalCard
         goal={props.goal!}
+        goalRunState={props.goalRunState}
         sessionId={props.sessionId}
         expanded={props.expanded}
         canAct={props.canAct}

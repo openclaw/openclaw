@@ -24,12 +24,6 @@ import {
   runAfterReplyOperationClear,
   type ReplyOperation,
 } from "../../sessions/session-controller.js";
-import { getExistingSessionControllerMailbox } from "../../sessions/session-controller.mailbox.js";
-import {
-  captureSessionTarget,
-  type SessionTarget,
-} from "../../sessions/session-controller.target.js";
-import { emitSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { transferCommandOwnerAuthorityToSuccessor } from "../command-owner-authority.js";
 import { SILENT_REPLY_TOKEN } from "../tokens.js";
@@ -339,17 +333,6 @@ function enqueueTranscriptSuccessor(
     { storePath: params.storePath },
   );
   if (enqueued) {
-    if (nudge.goalContinuation && nudge.controllerInput) {
-      const change = {
-        sessionKey: params.sessionKey,
-        agentId: run.agentId,
-        reason: "goal",
-        scope: "runtime",
-      } as const;
-      const publish = () => emitSessionLifecycleEvent(change);
-      publish();
-      void nudge.controllerInput.settlement.promise.then(publish, publish);
-    }
     runAfterReplyOperationClear(params.operation, () => {
       if (params.operation.result?.kind !== "completed") {
         cancellation.abort();
@@ -403,47 +386,6 @@ function parkGoal(params: TurnSource, goalId: string): void {
   };
   signal.addEventListener("abort", onStop, { once: true });
   holds.defer(() => signal.removeEventListener("abort", onStop));
-}
-
-export function readGoalTurnState(
-  params: GoalIdentity & {
-    agentId: string;
-    storePath: string;
-    sessionId: string;
-    physicalPaths?: SessionTarget["physicalPaths"];
-  },
-): "continuing" | "active" | "idle" {
-  const { sessionKey, agentId, storePath, sessionId, goalId } = params;
-  const mailbox =
-    storePath &&
-    getExistingSessionControllerMailbox(
-      sessionKey,
-      captureSessionTarget({
-        sessionKey,
-        agentId,
-        storeScope: storePath,
-        incarnation: sessionId,
-        physicalPaths: params.physicalPaths,
-      }),
-    );
-  if (mailbox) {
-    for (const run of [...mailbox.items, ...mailbox.inFlight]) {
-      if (run.goalContinuation?.goalId === goalId && !isFollowupRunAborted(run)) {
-        return "continuing";
-      }
-    }
-    if (mailbox.entries.some((input) => input.phase !== "consumed" && !input.retirementRequested)) {
-      return "active";
-    }
-  }
-  const parked = parkedGoals.get(sessionKey);
-  return parked?.goalId === goalId &&
-    (parked.turn.storePath === storePath ||
-      params.physicalPaths?.(parked.turn.storePath, agentId).includes(storePath)) &&
-    parked.turn.expectedSession.sessionId === sessionId &&
-    parked.turn.base.run.agentId === agentId
-    ? "active"
-    : "idle";
 }
 
 export function dropParkedGoal(sessionKey: string): void {

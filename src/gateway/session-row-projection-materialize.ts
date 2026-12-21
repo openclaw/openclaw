@@ -418,6 +418,7 @@ export function readResidentSessionRow(
   let read: ReturnType<typeof readSessionRowInputs>;
   try {
     read = readSessionRowInputs({
+      physicalPaths: params.physicalPaths,
       key: row.key,
       agentId: row.agentId,
       entry: row.entry,

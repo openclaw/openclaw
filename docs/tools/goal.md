@@ -238,8 +238,9 @@ green target, paused goals a neutral pause icon with a frozen timer, blocked or
 limited goals an amber warning, and completed goals a green check. Hover a
 paused or blocked status label to read its note.
 
-For an active goal, **Continuing** means an automatic turn is queued or running.
-**Waiting on 2 child runs**, for example, means two child runs still owe a result.
+For an active goal, **Continuing** means a turn is queued or running.
+**Waiting** means the session is waiting for a child result, background command,
+or message.
 **Paused until next reply** means there’s no automatic turn scheduled. Send a
 message or select **Resume** to continue. Unlike **Goal paused**, the goal is
 still active.

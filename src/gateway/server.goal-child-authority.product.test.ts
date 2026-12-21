@@ -214,7 +214,7 @@ describe("Goal child handoff retains scoped human authority at real effects", ()
     const payload = asOptionalRecord(event.payload);
     const target = scenarios.find((scenario) => scenario.sessionKey === payload?.sessionKey);
     if (target && recipient === target.email && event.event === "sessions.changed") {
-      target.goalUpdates.push(asOptionalRecord(payload?.goal)?.continuation);
+      target.goalUpdates.push(asOptionalRecord(payload?.session)?.goalRunState);
     }
     if (target && event.event === "agent" && payload?.stream === "tool") {
       target.toolEffects.push({ recipient, payload });
@@ -443,7 +443,7 @@ describe("Goal child handoff retains scoped human authority at real effects", ()
               key: scenario.sessionKey,
               agentId: "main",
             })
-            .then(({ session }) => session.goal);
+            .then(({ session }) => session.goalRunState);
         const hasGoalCustody = () => {
           const queue = getExistingFollowupQueue(scenario.sessionKey);
           return Boolean(
@@ -534,14 +534,10 @@ describe("Goal child handoff retains scoped human authority at real effects", ()
           expect(
             loadSessionEntry({ agentId: "main", sessionKey: scenario.sessionKey })?.goal?.status,
           ).toBe("active");
-          expect(await describeGoal()).toMatchObject({
-            status: "active",
-            continuation: { state: "waiting", childRuns: 1 },
-          });
+          await expect.poll(describeGoal).toBe("waiting");
           if (scenario.gate === "dispatch") {
-            await expect
-              .poll(() => scenario.goalUpdates, { timeout: 5_000 })
-              .toContainEqual({ state: "waiting", childRuns: 1 });
+            await expect.poll(() => scenario.goalUpdates, { timeout: 5_000 }).toContain("waiting");
+            scenario.goalUpdates.length = 0;
           }
           scenario.childRelease.resolve();
           if (scenario.gate !== "none") {
@@ -555,10 +551,10 @@ describe("Goal child handoff retains scoped human authority at real effects", ()
               "gate distinguishes pre-enqueue read from queued dispatch",
             ).toBe(scenario.gate === "dispatch");
             if (scenario.gate === "dispatch") {
-              expect((await describeGoal())?.continuation).toEqual({ state: "continuing" });
+              expect(await describeGoal()).toBe("continuing");
               await expect
                 .poll(() => scenario.goalUpdates, { timeout: 5_000 })
-                .toContainEqual({ state: "continuing" });
+                .toContain("continuing");
             }
             const effects = () => ({
               requests: scenario.requests,

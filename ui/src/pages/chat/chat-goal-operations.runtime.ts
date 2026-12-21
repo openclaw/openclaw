@@ -9,7 +9,6 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import {
-  chatGoalOperations,
   chatGoalPending,
   currentChatGoalSession,
   mutateChatGoal,
@@ -34,7 +33,6 @@ export async function executeChatGoalOperation(
     sessionId: string;
     rowAgentId: string | undefined;
     targetIsCurrent: () => boolean;
-    operations: ReturnType<typeof chatGoalOperations>;
   },
 ): Promise<boolean> {
   const { client, params, sessionKey, sessionId, rowAgentId, targetIsCurrent } = operation;
@@ -88,20 +86,14 @@ export async function executeChatGoalOperation(
     (!result.goal || result.goal.updatedAt >= row.goal.updatedAt)
   ) {
     if (rowAgentId) {
-      const goal =
-        "action" in params &&
-        (params.action === "edit" || params.action === "replace") &&
-        result.goal?.id === row.goal.id &&
-        result.goal.status === "active" &&
-        row.goal.status === "active" &&
-        row.goal.continuation
-          ? { ...result.goal, continuation: row.goal.continuation }
-          : result.goal;
-      host.sessions.patchRowLocal(row.key, { goal }, { agentId: rowAgentId, sessionId });
+      host.sessions.patchRowLocal(
+        row.key,
+        { goal: result.goal },
+        { agentId: rowAgentId, sessionId },
+      );
     }
     if (result.status === "started" && result.runId) {
       adoptStartedChatRun(host, result.runId, Date.now());
-      operation.operations.recordStartedExecution(params.goalId, result.runId, targetIsCurrent);
     }
   }
   return true;

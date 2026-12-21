@@ -76,11 +76,8 @@ export type GatewaySessionRow = Omit<SessionRow, "archivedBy" | "updatedAt" | "w
   reasoningDefault?: "on" | "off" | "stream";
   elevatedLevel?: string;
   sendPolicy?: "allow" | "deny";
-  goal?: SessionGoal & {
-    continuation?:
-      | { state: "continuing" | "idle" | "active" }
-      | { state: "waiting"; childRuns: number };
-  };
+  goal?: SessionGoal;
+  goalRunState?: "continuing" | "waiting" | "idle";
   hasActiveRun?: boolean;
   backgroundProcessCount?: number;
   waitingForBackgroundProcess?: boolean;

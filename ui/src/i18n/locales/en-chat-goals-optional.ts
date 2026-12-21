@@ -6,8 +6,7 @@ const enChatGoalsOptional = {
   chat: {
     goals: {
       continuing: "Continuing",
-      waitingOne: "Waiting on 1 child run",
-      waitingMany: "Waiting on {count} child runs",
+      waiting: "Waiting",
       idle: "Paused until next reply",
       active: "Goal active",
       cancel: "Cancel goal entry",
