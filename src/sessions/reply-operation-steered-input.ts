@@ -1,6 +1,9 @@
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { readUnsentRecording } from "./user-turn-transcript-admission.js";
+import type { UserTurnTranscriptRecorder } from "./user-turn-transcript.types.js";
 
 type SteeredInputState = {
+  recordings?: Set<UserTurnTranscriptRecorder>;
   sourceReplies: number;
   steers: number;
   steeredAtSourceReplies?: number;
@@ -19,6 +22,48 @@ function readState(operation: object): SteeredInputState {
     steeredInputByOperation.set(operation, state);
   }
   return state;
+}
+
+export function trackSteeredRecording(
+  operation: object | undefined,
+  recorder: UserTurnTranscriptRecorder | undefined,
+) {
+  if (operation && recorder && readUnsentRecording(recorder)) {
+    (readState(operation).recordings ??= new Set()).add(recorder);
+  }
+}
+
+export function* turnInputRecorders(
+  operation: object | undefined,
+  initial?: UserTurnTranscriptRecorder,
+) {
+  if (initial) {
+    yield initial;
+  }
+  const steered = operation && steeredInputByOperation.get(operation)?.recordings;
+  if (steered) {
+    for (const recorder of steered) {
+      if (recorder !== initial) {
+        yield recorder;
+      }
+    }
+  }
+}
+
+export function readUnsentTurnRecordings(
+  operation: object | undefined,
+  initial?: UserTurnTranscriptRecorder,
+) {
+  const recordings = [];
+  for (const recorder of turnInputRecorders(operation, initial)) {
+    const recording = readUnsentRecording(recorder);
+    if (recording) {
+      recordings.push(recording);
+    } else if (operation && recorder !== initial) {
+      steeredInputByOperation.get(operation)?.recordings?.delete(recorder);
+    }
+  }
+  return recordings;
 }
 
 export function noteReplyOperationSteeredUserInput(operation: object): void {

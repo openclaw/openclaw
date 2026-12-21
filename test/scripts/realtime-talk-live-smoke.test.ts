@@ -44,6 +44,7 @@ vi.mock("vite", () => ({
   },
 }));
 
+// mock-isolation: Keep the live provider's auth and WebSocket runtime out of the synthetic audio bridge.
 vi.mock("../../extensions/openai/realtime-voice-provider.ts", () => ({
   buildOpenAIRealtimeVoiceProvider: () => ({
     createBridge: (options: RealtimeVoiceBridgeCreateRequest) => {

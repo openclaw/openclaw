@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   loadTranscriptEvents,
@@ -30,7 +31,7 @@ it("joins committed media before publication and preserves source text", (test) 
     await replaceSessionEntry(fixture, { sessionId: fixture.sessionId, updatedAt: Date.now() });
     const updates: Array<{ message?: unknown; sessionKey?: string; agentId?: string }> = [];
     const unsubscribe = onSessionTranscriptUpdate((update) => updates.push(update));
-    const entered = createDeferred();
+    const entered = createTestCheckpoint();
     const release = createDeferred();
     const message = "Here is your key: sk-proj-FAKEKEYFORTESTINGONLY1234567890";
     const content = [{ type: "text", text: message }];
@@ -65,11 +66,7 @@ it("joins committed media before publication and preserves source text", (test) 
         },
       });
       await racePromiseWithAbortSignal(
-        awaitGateBeforeSettlement(
-          entered.promise,
-          pending,
-          "Injection never accepted media completion",
-        ),
+        entered.waitBefore(pending, "Injection never accepted media completion"),
         test.signal,
       );
       expect(updates).toEqual([]);

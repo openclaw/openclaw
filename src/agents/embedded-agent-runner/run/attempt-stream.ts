@@ -16,6 +16,7 @@ import { modelRunOutputObservers } from "../../model-run-output-observers.js";
 import { wrapStreamFnTextTransforms } from "../../plugin-text-transforms.js";
 import { resolveModelCallUrgency } from "../../run-trigger.js";
 import type { StreamFn } from "../../runtime/index.js";
+import { SessionForkContextLimitError } from "../../session-fork-result.js";
 import type { FixedRequestTokenPressure } from "../../sessions/context-token-pressure.js";
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
 import { resolveAgentTimeoutMs } from "../../timeout.js";
@@ -218,13 +219,17 @@ export function installEmbeddedAttemptStreamGuards(
     toolCallIdMode: transcriptPolicy.toolCallIdMode,
     isOpenAIResponsesApi,
   };
+  const replayToolCallIdMode = shouldApplyReplayToolCallIdSanitizer(
+    replayToolCallIdSanitizerDecision,
+  )
+    ? replayToolCallIdSanitizerDecision.toolCallIdMode
+    : undefined;
   let normalizeToolCallIds: Parameters<typeof wrapStreamFnWithMessageTransform>[1] | undefined;
-  if (shouldApplyReplayToolCallIdSanitizer(replayToolCallIdSanitizerDecision)) {
-    const mode = replayToolCallIdSanitizerDecision.toolCallIdMode;
+  if (replayToolCallIdMode) {
     normalizeToolCallIds = (messages, model) =>
       sanitizeReplayToolCallIdsForStream({
         messages,
-        mode,
+        mode: replayToolCallIdMode,
         allowedToolNames: replayAllowedToolNames,
         preserveNativeAnthropicToolUseIds: transcriptPolicy.preserveNativeAnthropicToolUseIds,
         duplicateToolCallIdStyle: transcriptPolicy.duplicateToolCallIdStyle,
@@ -280,7 +285,12 @@ export function installEmbeddedAttemptStreamGuards(
     },
     toolCallGuard,
   );
-  installStreamWrapper(wrapStreamFnTrimToolCallNames, liveAllowedToolNames, toolCallGuard);
+  installStreamWrapper(
+    wrapStreamFnTrimToolCallNames,
+    liveAllowedToolNames,
+    toolCallGuard,
+    replayToolCallIdMode,
+  );
 
   if (
     shouldRepairMalformedToolCallArguments({
@@ -465,16 +475,13 @@ export function installEmbeddedAttemptStreamGuards(
         input.setup.recordPrepWait?.("model-dispatch.prompt-cache", cacheStartedAt);
       }
       const adjacent = previous?.requestIndex === request.requestIndex - 1;
-      const prefixKept =
-        request.prefixUnchanged &&
-        (request.changes ?? []).every(
-          ({ code }) => code === "pruning" || code === "aggregateToolResultTruncation",
-        );
       const previousRequest =
         extendsRequest ??
-        (adjacent && prefixKept ? previous : undefined) ??
-        (request.requestIndex === 1 && prefixKept && request.systemPromptSeries === "pinned"
-          ? resolvePersistedRequestAnchor(context.messages, model)
+        (adjacent && request.prefixUnchanged ? previous : undefined) ??
+        (request.requestIndex === 1 &&
+        request.prefixUnchanged &&
+        request.systemPromptSeries === "pinned"
+          ? resolvePersistedRequestAnchor(context.messages, model, request.minimumAnchorIndex)
           : undefined);
       const accountingStartedAt = measurePrepWait ? Date.now() : undefined;
       const pressure = await contextGuards.observeRequestPressure({
@@ -482,6 +489,17 @@ export function installEmbeddedAttemptStreamGuards(
         fixedTokenPressure,
         previousRequest,
       });
+      const onContextLimit = attempt.sessionForkRequest?.onContextLimit;
+      if (onContextLimit) {
+        const window = Math.min(
+          attempt.contextTokenBudget ?? Number.POSITIVE_INFINITY,
+          model.contextWindow ?? Number.POSITIVE_INFINITY,
+        );
+        if (pressure.estimatedPromptTokens >= window) {
+          onContextLimit(request.requestIndex === 1 ? window : undefined);
+          throw new SessionForkContextLimitError();
+        }
+      }
       if (accountingStartedAt !== undefined) {
         input.setup.recordPrepWait?.("model-dispatch.context-accounting", accountingStartedAt);
       }

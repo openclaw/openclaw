@@ -19,6 +19,7 @@ import { replaceSessionEntry } from "../config/sessions/session-accessor.sqlite-
 import { rewriteSqliteTranscriptEventRowsInTransaction } from "../config/sessions/session-accessor.sqlite-transcript-store.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
+import { SessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-error.js";
 import { runWithSessionTranscriptReadFence } from "../config/sessions/session-transcript-read-fence.js";
 import {
   onInternalDiagnosticEvent,
@@ -362,6 +363,43 @@ describe("managed attachment SQLite visibility", () => {
       expect(fs.existsSync(orphan.originalPath)).toBe(false);
     },
   );
+
+  it("retries rebuilding transcripts next sweep without holding up other chats", async () => {
+    const first = await fixture("missing");
+    const second = await fixture("missing");
+    for (const f of [first, second]) {
+      await seed(f, [message("different", null, "no attachment")]);
+    }
+    const scheduledSweep = { intervalMs: 1, signal: new AbortController().signal };
+    const read = vi.spyOn(transcriptReaders, "readSessionMessagesWithSourceAsync");
+    onTestFinished(() => read.mockRestore());
+    read.mockImplementationOnce(async (scope) => {
+      throw new SessionTranscriptProjectionUnavailableError(scope.sessionId);
+    });
+
+    await cleanup({ scheduledSweep });
+    const firstBlocked = read.mock.calls[0]?.[0].sessionId === first.scope.sessionId;
+    const retained = firstBlocked ? first : second;
+    const orphan = firstBlocked ? second : first;
+    await expectRetained(retained);
+    expect(await readManagedImageRecord(orphan.attachmentId, stateDir)).toBeNull();
+    expect(fs.existsSync(orphan.originalPath)).toBe(false);
+
+    const changed = new SessionTranscriptProjectionUnavailableError(
+      retained.scope.sessionId,
+      "window-changed",
+    );
+    read.mockRejectedValueOnce(changed);
+    await expect(cleanup({ scheduledSweep })).rejects.toBe(changed);
+    const rebuilding = new SessionTranscriptProjectionUnavailableError(retained.scope.sessionId);
+    read.mockRejectedValueOnce(rebuilding);
+    await expect(cleanup()).rejects.toBe(rebuilding);
+    await expectRetained(retained);
+
+    await cleanup({ scheduledSweep });
+    expect(await readManagedImageRecord(retained.attachmentId, stateDir)).toBeNull();
+    expect(fs.existsSync(retained.originalPath)).toBe(false);
+  });
 
   it("uses only the normal source pages for scheduled incognito cleanup", async () => {
     const agentId = "main";

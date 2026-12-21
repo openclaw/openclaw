@@ -45,7 +45,8 @@ terminal command. `<state>` below is `~/.openclaw`; for a named profile, use
 
    `git-install` holds the release the app selected. While it stays there,
    `openclaw gateway install` reattaches the new service to the app's release and
-   `openclaw update` refuses with `Managed by OpenClaw.app`. If
+   `openclaw update` refuses with `Managed by OpenClaw.app`; `openclaw update
+   status` names the app and links this page. If
    `<state>.app-release` already exists, use another unused path. Keep the copy
    until you have verified the switch.
 

@@ -103,6 +103,7 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
               via: "operator",
               actor: { type: "human", source: "profile", id: grant.profileId },
               requesterSessionKey: opts.agentSessionKey,
+              ...(message && { workerSource: grant.workerSource }),
               applyAgentPermissionDefault: true,
             },
             { requesterCommitGuard: assertActive },

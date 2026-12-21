@@ -16,8 +16,7 @@ import {
 import {
   fixturePidBeforeSettlement,
   fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
+  useFixtureReceipts,
 } from "../helpers/fixture-receipts.js";
 import { isProcessAlive } from "../helpers/process-wait.js";
 import { startProcessWatchdogFixture } from "../helpers/process-watchdog.js";
@@ -28,13 +27,7 @@ import { resolveNativeDeclarationFixtureSources } from "./native-declaration-fix
 import { fixtureGit } from "./release-publish.test-support.js";
 
 const tempRoots = createTempDirTracker();
-let receipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  receipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await receipts.close();
-});
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "required");
 
 async function waitForFixtureExit(pid: number, signal: AbortSignal) {
   while (isProcessAlive(pid)) {
@@ -64,7 +57,7 @@ async function failedStep(label: string, source: string) {
 
 function descendantScript(childPidPath: string, atomic = false) {
   return [
-    fixtureReceiptClientSource(receipts.endpoint),
+    fixtureReceiptClientSource(getReceipts().endpoint),
     "import fs from 'node:fs';",
     "process.on('SIGTERM', () => {});",
     `const pidPath = ${JSON.stringify(childPidPath)};`,
@@ -99,7 +92,7 @@ async function runningGroup(
     }
   });
   childPid = await withinTest(
-    fixturePidBeforeSettlement(receipts, path.join(root, "child.pid"), operation),
+    fixturePidBeforeSettlement(getReceipts(), path.join(root, "child.pid"), operation),
     context.signal,
   );
   expect(isProcessAlive(childPid)).toBe(true);
@@ -217,7 +210,7 @@ process.on("exit", () => {
   const subsetBase = commitManifests();
   write("extensions/demo/package.json", JSON.stringify({ ...demoPackage, version: "1.0.0" }));
   commitManifests();
-  const run = (base = fullBase) =>
+  const run = (base = fullBase, sharedSdk = false) =>
     spawnSync(
       process.execPath,
       [
@@ -235,13 +228,14 @@ process.on("exit", () => {
           OPENCLAW_EXTENSION_BOUNDARY_CONCURRENCY: "1",
           GITHUB_EVENT_NAME: "pull_request",
           OPENCLAW_CI_EXTENSION_BOUNDARY_BASE: base,
+          OPENCLAW_CI_SHARED_SDK: sharedSdk ? "1" : "0",
           OPENCLAW_CI_EXTENSION_BOUNDARY_FULL: "",
           GITHUB_STEP_SUMMARY: "",
         },
       },
     );
   expectCompile(
-    run(subsetBase),
+    run(subsetBase, true),
     0,
     "1 selected, 1 skipped",
     'preparation request: --extensions=["demo"]',
@@ -357,6 +351,24 @@ process.on("exit", () => {
   expect(
     fs.existsSync(path.join(root, ".artifacts/extension-package-boundary/compile/demo.json")),
   ).toBe(false);
+
+  const relocatedGit = fixtureGit(root, "Boundary fixture", "fixture@example.invalid", true);
+  const broadBase = relocatedGit("rev-parse", "HEAD");
+  for (let index = 0; index < 8; index++) {
+    const dir = `extensions/consumer-${index}`;
+    write(`${dir}/tsconfig.json`, '{"extends":"../tsconfig.package-boundary.base.json"}');
+    write(`${dir}/package.json`, JSON.stringify({ name: `@openclaw/consumer-${index}` }));
+    write(`${dir}/index.ts`, "export const ok = true;\n");
+  }
+  relocatedGit("add", "extensions/consumer-*");
+  relocatedGit("commit", "-qm", "add boundary consumers");
+  expectCompile(
+    run(broadBase, true),
+    0,
+    "8 selected, 2 skipped",
+    "preparation request: full",
+    "compiled plugins: 8",
+  );
 }, 30_000);
 it("cleans stale artifacts for every extension id passed to the cleanup hook", () => {
   const rootDir = tempRoots.make("openclaw-boundary-canary-");

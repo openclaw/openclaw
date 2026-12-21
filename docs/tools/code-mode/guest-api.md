@@ -292,9 +292,14 @@ return summary;
 | Missing key  | `await load(key)` returns `undefined`                           |
 | Loaded value | Detached copy                                                   |
 
-On a capacity error, store a smaller value or delete unneeded keys first. For
-larger data needed only in this reply, use `results.save(value)`. An uncaught
-capacity error reports `invalid_input`.
+On a capacity error, store a smaller value or delete unneeded keys first. When
+the total is full, the error lists up to 10 keys and their sizes, largest
+first. The list includes earlier writes in this cell and skips keys you
+deleted. If a listed entry came from the network, Code Mode treats the
+output as external content, just as it does for `load()`. Use
+`await store(key, undefined)` to delete a key, then retry the write.
+For larger data needed only in this reply, use `results.save(value)`. An
+uncaught capacity error reports `invalid_input`.
 
 Writes are buffered per cell; later loads in the same cell see them, including
 after `wait`. Other cells see them only after the cell settles `completed`.
@@ -303,7 +308,7 @@ persistence fails, the cell stays completed with a warning; check the transcript
 before relying on the write.
 
 Values live in the session transcript. Forks and branches see only writes on
-their own path, and compaction keeps them. Stored entries do not enter model
+their own path, and compaction keeps them. Stored values do not enter model
 context. Network-derived values keep their untrusted-content wrapper when
 loaded.
 

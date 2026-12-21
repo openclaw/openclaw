@@ -7,52 +7,58 @@ import Testing
 @MainActor
 struct BrowserTunnelStatusTests {
     @Test func `Connection follows the admitted browser tunnel without a native operator hello`() async throws {
-        let url = try #require(URL(string: "wss://claw.example.test/"))
-        let endpoint = StatusEndpoint()
-        let tunnel = try OpenClawIDNodeTunnel(
-            endpoint: endpoint,
-            relayURL: #require(URL(string: "https://relay.example.test/")),
-            clock: .init(),
-            requiresProof: true)
-        {
-            .init(serverKey: "server", admission: { _ in })
+        try await TestIsolation.withIsolatedState {
+            let url = try #require(URL(string: "wss://claw.example.test/"))
+            let endpoint = StatusEndpoint()
+            let tunnel = try OpenClawIDNodeTunnel(
+                endpoint: endpoint,
+                relayURL: #require(URL(string: "https://relay.example.test/")),
+                clock: .init(),
+                requiresProof: true)
+            {
+                .init(serverKey: "server", admission: { _ in })
+            }
+            try await tunnel.authenticate()
+            let revision = LockIsolated<UInt64>(1)
+            let gateway = GatewayConnection(
+                testEndpointProvider: {
+                    .init(
+                        config: (url, nil, nil),
+                        routeAuthority: 1,
+                        revision: 1,
+                        openClawIDTransport: .browser(tunnel))
+                },
+                currentEndpointRevision: { revision.value })
+            let control = ControlChannel(gateway: gateway, endpointRevision: { revision.value })
+            await control.configure()
+            let health = HealthStore(control: control)
+            await health.refresh()
+            #expect(health.lastError == nil)
+            #expect(health.snapshot == nil)
+            #expect(control.gatewayStatus == .connected)
+            #expect(control.state == .disconnected)
+            #expect(await gateway.captureServerLease() == nil)
+            #expect(await gateway.configuredGatewayURL() == nil)
+            await #expect(throws: GatewayConnection.BrowserOnly.self) {
+                try await control.request(method: "health")
+            }
+            #expect(control.gatewayStatus == .connected)
+            #expect(await endpoint.dials == 1)
+            let success = await RemoteGatewayProbe.probeGateway(connection: gateway, timeoutMs: 5000)
+            #expect(success == .ready(.init(authSource: nil)))
+            #expect(await endpoint.dials == 2)
+            await endpoint.rejectNextDial()
+            let failure = await RemoteGatewayProbe.probeGateway(connection: gateway, timeoutMs: 5000)
+            #expect(failure == .failed(OpenClawIDNodeTransportError.wrongRoute.localizedDescription))
+            #expect(control.gatewayStatus == .disconnected)
+            let restored = await RemoteGatewayProbe.probeGateway(connection: gateway, timeoutMs: 5000)
+            #expect(restored == success)
+            #expect(control.gatewayStatus == .connected)
+            revision.setValue(2)
+            #expect(control.gatewayStatus == .disconnected)
+            await control.disconnect()
+            await tunnel.shutdown()
         }
-        try await tunnel.authenticate()
-        let revision = LockIsolated<UInt64>(1)
-        let gateway = GatewayConnection(
-            testEndpointProvider: {
-                .init(config: (url, nil, nil), routeAuthority: 1, revision: 1, openClawIDTransport: .browser(tunnel))
-            },
-            currentEndpointRevision: { revision.value })
-        let control = ControlChannel(gateway: gateway, endpointRevision: { revision.value })
-        await control.configure()
-        let health = HealthStore(control: control)
-        await health.refresh()
-        #expect(health.lastError == nil)
-        #expect(health.snapshot == nil)
-        #expect(control.gatewayStatus == .connected)
-        #expect(control.state == .disconnected)
-        #expect(await gateway.captureServerLease() == nil)
-        #expect(await gateway.configuredGatewayURL() == nil)
-        await #expect(throws: GatewayConnection.BrowserOnly.self) {
-            try await control.request(method: "health")
-        }
-        #expect(control.gatewayStatus == .connected)
-        #expect(await endpoint.dials == 1)
-        let success = await RemoteGatewayProbe.probeGateway(connection: gateway, timeoutMs: 5000)
-        #expect(success == .ready(.init(authSource: nil)))
-        #expect(await endpoint.dials == 2)
-        await endpoint.rejectNextDial()
-        let failure = await RemoteGatewayProbe.probeGateway(connection: gateway, timeoutMs: 5000)
-        #expect(failure == .failed(OpenClawIDNodeTransportError.wrongRoute.localizedDescription))
-        #expect(control.gatewayStatus == .disconnected)
-        let restored = await RemoteGatewayProbe.probeGateway(connection: gateway, timeoutMs: 5000)
-        #expect(restored == success)
-        #expect(control.gatewayStatus == .connected)
-        revision.setValue(2)
-        #expect(control.gatewayStatus == .disconnected)
-        await control.disconnect()
-        await tunnel.shutdown()
     }
 
     @Test func `Settings test passes when liveness verifies a changed server key`() async throws {
