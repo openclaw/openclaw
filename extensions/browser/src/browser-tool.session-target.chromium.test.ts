@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import path from "node:path";
+import { join } from "node:path";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -83,7 +83,7 @@ async function listPageTargets(cdpPort: number): Promise<Array<{ id: string; url
 }
 
 async function launchStandaloneChromium(executablePath: string, cdpPort: number) {
-  const userDataDir = await mkdtemp(path.join(tmpdir(), "openclaw-bridge-chromium-"));
+  const userDataDir = await mkdtemp(join(tmpdir(), "openclaw-bridge-chromium-"));
   const child = spawn(
     executablePath,
     [
