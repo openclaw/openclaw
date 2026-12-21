@@ -98,11 +98,12 @@ function readSharedTalkRpc<T>(
   const promise = client.request<T>(method, params);
   const entry: SharedTalkReadEntry = { promise, owners: new Set([owner]) };
   byClient.set(key, entry);
-  void promise.finally(() => {
+  const cleanup = () => {
     if (byClient.get(key) === entry) {
       byClient.delete(key);
     }
-  });
+  };
+  void promise.then(cleanup, cleanup);
   return promise;
 }
 

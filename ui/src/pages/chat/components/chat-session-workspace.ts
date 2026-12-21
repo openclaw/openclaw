@@ -210,11 +210,11 @@ function checkSessionWorkspaceFileLinks(
   links: HTMLElement[],
   scope: string,
 ) {
-  const workspace = getSessionWorkspace(state);
-  const currentLinks = applyCachedFileLinkAvailability(state, workspace.sessionKey, links);
   if (!state.connected || !state.client) {
     return;
   }
+  const workspace = getSessionWorkspace(state);
+  const currentLinks = applyCachedFileLinkAvailability(state, workspace, links, scope);
   void checkFileLinkAvailability(state, workspace, currentLinks, scope).catch(() => {});
 }
 

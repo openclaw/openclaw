@@ -989,4 +989,93 @@ describe("chat page retained sessions", () => {
       }
     },
   );
+
+  it("retires a switch hold immediately when superseding navigation selects a settled cached chat", async () => {
+    const frames = stubFrames();
+    const { page, paneFor } = await mountRetainedPage("agent:main:c", "agent:main:a");
+    const paneA = expectDefined(paneFor("agent:main:a"), "source chat A");
+    const paneC = expectDefined(paneFor("agent:main:c"), "cached chat C");
+    Object.assign(paneA, {
+      hasChatThread: true,
+      transcriptReady: true,
+      transcriptPositionSettled: true,
+      switchFrameSettled: true,
+    });
+    Object.assign(paneC, {
+      hasChatThread: true,
+      transcriptReady: true,
+      transcriptPositionSettled: true,
+      switchFrameSettled: true,
+    });
+
+    try {
+      const intentB = navigationIntent("agent:main:b", "chat");
+      window.dispatchEvent(intentB);
+      expect(paneA.hasAttribute("data-switch-outgoing")).toBe(true);
+
+      await showSession(page, "agent:main:b");
+      const paneB = expectDefined(paneFor("agent:main:b"), "cold chat B");
+      Object.assign(paneB, {
+        hasChatThread: true,
+        transcriptReady: false,
+        transcriptLoading: true,
+        transcriptPositionSettled: false,
+        switchFrameSettled: false,
+      });
+      // Advance one hold frame so B is marked incoming while A remains held outgoing.
+      [...frames.values()].at(-1)?.(16);
+      expect(paneA.hasAttribute("data-switch-outgoing")).toBe(true);
+      expect(paneB.hasAttribute("data-switch-incoming")).toBe(true);
+
+      // Supersede with already-settled retained chat C.
+      const intentC = navigationIntent("agent:main:c", "chat");
+      window.dispatchEvent(intentC);
+      expect(intentC.defaultPrevented).toBe(true);
+      expect(paneA.hasAttribute("data-switch-outgoing")).toBe(false);
+      expect(paneB.hasAttribute("data-switch-incoming")).toBe(false);
+      expect(paneC.hasAttribute("data-switch-incoming")).toBe(false);
+      expect(paneC.classList.contains("chat-pane-cache__pane--visible")).toBe(true);
+      expect(paneA.classList.contains("chat-pane-cache__pane--visible")).toBe(false);
+
+      await showSession(page, "agent:main:c");
+      expectPresentation(paneC, { visible: true, presented: true, active: true, inert: false });
+      expectPresentation(paneA, { visible: false, presented: false, active: false, inert: true });
+      expectPresentation(paneB, { visible: false, presented: false, active: false, inert: true });
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("retires an active switch hold on browser history navigation", async () => {
+    const frames = stubFrames();
+    const { page, paneFor } = await mountRetainedPage("agent:main:a");
+    const paneA = expectDefined(paneFor("agent:main:a"), "source chat A");
+    Object.assign(paneA, {
+      hasChatThread: true,
+      transcriptReady: true,
+      transcriptPositionSettled: true,
+      switchFrameSettled: true,
+    });
+
+    try {
+      window.dispatchEvent(navigationIntent("agent:main:b", "chat"));
+      await showSession(page, "agent:main:b");
+      const paneB = expectDefined(paneFor("agent:main:b"), "cold chat B");
+      Object.assign(paneB, {
+        hasChatThread: true,
+        transcriptReady: false,
+        transcriptLoading: true,
+        switchFrameSettled: false,
+      });
+      [...frames.values()].at(-1)?.(16);
+      expect(paneA.hasAttribute("data-switch-outgoing")).toBe(true);
+      expect(paneB.hasAttribute("data-switch-incoming")).toBe(true);
+
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      expect(paneA.hasAttribute("data-switch-outgoing")).toBe(false);
+      expect(paneB.hasAttribute("data-switch-incoming")).toBe(false);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
 });

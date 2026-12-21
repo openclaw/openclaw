@@ -79,12 +79,6 @@ function activeConfigFingerprint(
   );
 }
 
-const SHARED_EFFECTIVE_TOOLS_TTL_MS = 30_000;
-const sharedEffectiveToolsCache = new WeakMap<
-  object,
-  Map<string, { result: ToolsEffectiveResult; expiresAt: number }>
->();
-
 export class ChatComposerCapabilityHost {
   private readonly listeners = createChangeListeners();
   private readonly skillCatalog = new ComposerSkillCatalog(() => this.publish());
@@ -160,15 +154,6 @@ export class ChatComposerCapabilityHost {
     ) {
       return;
     }
-    if (!refresh) {
-      const shared = sharedEffectiveToolsCache.get(client)?.get(cacheKey);
-      if (shared && shared.expiresAt > Date.now()) {
-        this.effectiveTools = { key: cacheKey, settledRuns, result: shared.result };
-        this.effectiveToolsErrorKey = null;
-        this.publish();
-        return;
-      }
-    }
     const request = { key: cacheKey, settledRuns };
     const connectionEpoch = state.connectionEpoch;
     this.effectiveToolsRequest = request;
@@ -190,15 +175,6 @@ export class ChatComposerCapabilityHost {
         sessionKey: sessionKey.trim(),
       })
       .then((result) => {
-        let byClient = sharedEffectiveToolsCache.get(client);
-        if (!byClient) {
-          byClient = new Map();
-          sharedEffectiveToolsCache.set(client, byClient);
-        }
-        byClient.set(cacheKey, {
-          result,
-          expiresAt: Date.now() + SHARED_EFFECTIVE_TOOLS_TTL_MS,
-        });
         if (isCurrent()) {
           this.effectiveTools = { key: cacheKey, settledRuns, result };
         }

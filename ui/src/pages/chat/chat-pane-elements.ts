@@ -3,16 +3,20 @@ import type { ChatWorkContext } from "./chat-work-context.ts";
 
 export type ChatPaneElement = HTMLElement & {
   active?: boolean;
+  cancelSwitchRevealAnimations?: () => void;
   readonly composerElement?: HTMLTextAreaElement | null;
   readonly headerElement?: HTMLElement | null;
   discardStagedAttachments?: () => void;
+  hasChatThread?: boolean;
   paneId?: string;
   prepareForEviction?: () => void;
   hasQueuedMessageEdit?: boolean;
   presented?: boolean;
   captureNavigationFace?: () => BoardFace | undefined;
+  readSwitchFrameGeometry?: () => string | null;
   routeFace?: BoardFace;
   sessionKey?: string;
+  switchFrameSettled?: boolean;
   transcriptLoading?: boolean;
   transcriptPositionSettled?: boolean;
   transcriptReady?: boolean;

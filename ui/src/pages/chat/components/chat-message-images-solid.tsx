@@ -42,6 +42,7 @@ import {
 import type { ImageBlock, ImageRenderOptions } from "./chat-message-media.ts";
 import { ChatRowDisplayContext } from "./chat-row-display-context.ts";
 import { TranscriptMediaDisconnect } from "./chat-transcript-media-lifecycle.ts";
+import { TranscriptMessageElementsContext } from "./chat-transcript-message-elements.ts";
 
 registerEnglishCatalog(registerChatComposerEnglish);
 
@@ -63,6 +64,7 @@ type RetainedInlineImage = {
 
 export function createMessageImagePresentation(props: MessageImageProps) {
   const display = useContext(ChatRowDisplayContext);
+  const messageElements = useContext(TranscriptMessageElementsContext);
   let active = true;
   let loadedBlob: Blob | undefined;
   let thumbnail: { blob: Blob; url: string; scope: string } | undefined;
@@ -417,6 +419,7 @@ export function createMessageImagePresentation(props: MessageImageProps) {
       previewElement.className = "chat-message-image";
       previewElement.referrerPolicy = "no-referrer";
       previewElement.decoding = "async";
+      messageElements?.images.add(previewElement);
     }
     const element = previewElement;
     if (previewEvents?.element !== element) {
@@ -478,7 +481,10 @@ export function createMessageImagePresentation(props: MessageImageProps) {
     retainedImage = { status: "unavailable" };
     previewEvents?.stop();
     previewEvents = undefined;
-    previewElement?.remove();
+    if (previewElement) {
+      messageElements?.images.delete(previewElement);
+      previewElement.remove();
+    }
     previewElement = undefined;
     loadedElement = undefined;
     releaseChatMediaResourceOwner(refreshImage);
@@ -529,7 +535,10 @@ export function createMessageImagePresentation(props: MessageImageProps) {
     }
     previewEvents?.stop();
     previewEvents = undefined;
-    previewElement?.remove();
+    if (previewElement) {
+      messageElements?.images.delete(previewElement);
+      previewElement.remove();
+    }
     if (loadedElement && currentImage?.url) {
       retainAssistantImage(
         currentImage.url,

@@ -2,12 +2,14 @@ import { createMemo, lazy, Show, untrack } from "solid-js";
 import { focusComposerInput } from "../../../lib/composer-input.ts";
 import { projectPresentation } from "../../../lib/reactive/presentation.ts";
 import type { createChatComposerContext } from "./chat-composer-frame.ts";
-import { ComposerProgressCard } from "./chat-composer-progress-card.tsx";
 import type { ChatComposerProps } from "./chat-composer-types.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 
 const ChatQueue = lazy(() => import("./chat-composer-queue.tsx"), {
   export: "renderChatQueueSolid",
+});
+const ComposerProgressCard = lazy(() => import("./chat-composer-progress-card.tsx"), {
+  export: "ComposerProgressCard",
 });
 
 export function ComposerQueue(view: { composer: ChatComposerProps; showAbortableUi: boolean }) {
@@ -69,7 +71,9 @@ export function ComposerProgress(view: { composer: ChatComposerProps; shown: boo
       }
     >
       <div class="agent-chat__progress-float" hidden={!view.shown}>
-        <ComposerProgressCard composer={view.composer} shown={view.shown} />
+        <ChatLazyBoundary>
+          <ComposerProgressCard composer={view.composer} shown={view.shown} />
+        </ChatLazyBoundary>
       </div>
     </Show>
   );

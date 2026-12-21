@@ -411,7 +411,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onComposerShellRef: this.registerComposerShell,
       onComposerFloatRef: this.registerComposerFloat,
       onActivityPillsLayout: this.onActivityPillsLayout,
-      onScrollPortRef: this.mobileScrollFades.register,
+      onScrollPortRef: this.registerThreadScrollPort,
       paneId: this.presentationId,
       ownsComposer: this.active && this.presented,
       sessionKey: state.sessionKey,

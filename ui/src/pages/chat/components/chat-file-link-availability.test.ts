@@ -106,11 +106,19 @@ it("does not probe a workspace the session row says this viewer cannot read", as
 });
 
 it("pre-unlinks cached missing links synchronously and re-links only if later found", async () => {
+  sessionStorage.clear();
+  const owner = {
+    connected: true,
+    connectionEpoch: 1,
+    settings: { gatewayUrl: "wss://gateway-a.example" },
+    client: { recoveryScope: "viewer-a", recoveryScopeReady: true },
+  };
   const workspace1 = {
     sessionKey: "agent:main:cache-test",
     agentId: "main",
   } as SessionWorkspaceState;
   const { state: state1 } = host(missingFor(["missing.ts"]));
+  Object.assign(state1, owner);
   await checkFileLinkAvailability(
     state1,
     workspace1,
@@ -118,7 +126,7 @@ it("pre-unlinks cached missing links synchronously and re-links only if later fo
   );
   expect(document.body.getElementsByTagName("a")).toHaveLength(0);
 
-  // Fresh DOM + fresh workspace (simulates Cmd+R reload or remounted pane).
+  // Fresh DOM + fresh workspace (simulates Cmd+R reload or remounted pane) for same Gateway/viewer.
   const workspace2 = {
     sessionKey: "agent:main:cache-test",
     agentId: "main",
@@ -130,11 +138,15 @@ it("pre-unlinks cached missing links synchronously and re-links only if later fo
         resolveStat = resolve;
       }),
   );
-  const state2 = { sessions: { statFiles } } as unknown as SessionWorkspaceHost;
+  const state2 = {
+    sessions: { statFiles },
+    ...owner,
+    connectionEpoch: 2,
+  } as unknown as SessionWorkspaceHost;
   const freshLinks = render(
     '<a data-file-path="missing.ts"><code>missing.ts</code></a><a data-file-path="new.ts"><code>new.ts</code></a>',
   );
-  const current = applyCachedFileLinkAvailability(state2, workspace2.sessionKey, freshLinks);
+  const current = applyCachedFileLinkAvailability(state2, workspace2, freshLinks);
   // Cached missing link is unlinked synchronously before statFiles runs.
   expect(document.body.querySelector('span[data-file-path="missing.ts"]')).not.toBeNull();
   expect(document.body.querySelector('a[data-file-path="new.ts"]')).not.toBeNull();
@@ -163,4 +175,116 @@ it("pre-unlinks cached missing links synchronously and re-links only if later fo
       .querySelector('a[data-file-path="new.ts"]')
       ?.hasAttribute("data-file-stat-pending"),
   ).toBe(false);
+});
+
+it("scopes persisted file-link results to Gateway, viewer, agent, and active connections", async () => {
+  sessionStorage.clear();
+  const workspace = {
+    sessionKey: "agent:main:shared-session",
+    agentId: "main",
+  } as SessionWorkspaceState;
+  const gatewayA = host(missingFor(["secret.ts"]));
+  Object.assign(gatewayA.state, {
+    connected: true,
+    connectionEpoch: 1,
+    settings: { gatewayUrl: "wss://gateway-a.example" },
+    client: { recoveryScope: "viewer-a", recoveryScopeReady: true },
+  });
+  await checkFileLinkAvailability(
+    gatewayA.state,
+    workspace,
+    render('<a data-file-path="secret.ts">secret.ts</a>'),
+  );
+  expect(document.body.querySelector('span[data-file-path="secret.ts"]')).not.toBeNull();
+
+  const cases: Array<{
+    name: string;
+    state: Partial<SessionWorkspaceHost>;
+    workspace?: Pick<SessionWorkspaceState, "sessionKey" | "agentId">;
+  }> = [
+    {
+      name: "different Gateway",
+      state: {
+        connected: true,
+        settings: { gatewayUrl: "wss://gateway-b.example" },
+        client: {
+          recoveryScope: "viewer-a",
+          recoveryScopeReady: true,
+        } as SessionWorkspaceHost["client"],
+      },
+    },
+    {
+      name: "different viewer",
+      state: {
+        connected: true,
+        settings: { gatewayUrl: "wss://gateway-a.example" },
+        client: {
+          recoveryScope: "viewer-b",
+          recoveryScopeReady: true,
+        } as SessionWorkspaceHost["client"],
+      },
+    },
+    {
+      name: "different agent",
+      state: {
+        connected: true,
+        settings: { gatewayUrl: "wss://gateway-a.example" },
+        client: {
+          recoveryScope: "viewer-a",
+          recoveryScopeReady: true,
+        } as SessionWorkspaceHost["client"],
+      },
+      workspace: { sessionKey: "agent:main:shared-session", agentId: "research" },
+    },
+    {
+      name: "offline connection",
+      state: {
+        connected: false,
+        settings: { gatewayUrl: "wss://gateway-a.example" },
+        client: {
+          recoveryScope: "viewer-a",
+          recoveryScopeReady: true,
+        } as SessionWorkspaceHost["client"],
+      },
+    },
+    {
+      name: "unready recovery scope",
+      state: {
+        connected: true,
+        settings: { gatewayUrl: "wss://gateway-a.example" },
+        client: {
+          recoveryScope: "viewer-a",
+          recoveryScopeReady: false,
+        } as SessionWorkspaceHost["client"],
+      },
+    },
+  ];
+
+  for (const testCase of cases) {
+    const links = render('<a data-file-path="secret.ts">secret.ts</a>');
+    const result = applyCachedFileLinkAvailability(
+      testCase.state as SessionWorkspaceHost,
+      testCase.workspace ?? workspace,
+      links,
+    );
+    expect(result[0]?.tagName, testCase.name).toBe("A");
+    expect(
+      document.body.querySelector('a[data-file-path="secret.ts"]'),
+      testCase.name,
+    ).not.toBeNull();
+  }
+
+  // Same workspace across a reconnect invalidates in-memory availability and revalidates.
+  gatewayA.state.connectionEpoch = 2;
+  gatewayA.statFiles.mockResolvedValueOnce({
+    sessionKey: workspace.sessionKey,
+    files: [{ path: "secret.ts", status: "file" }],
+  });
+  await checkFileLinkAvailability(
+    gatewayA.state,
+    workspace,
+    render('<a data-file-path="secret.ts">secret.ts</a>'),
+  );
+  expect(gatewayA.statFiles).toHaveBeenCalledTimes(2);
+  expect(document.body.querySelector('a[data-file-path="secret.ts"]')).not.toBeNull();
 });

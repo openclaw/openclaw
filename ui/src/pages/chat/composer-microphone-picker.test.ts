@@ -230,3 +230,47 @@ it.each([undefined, "agent:roboclaw:guest-chat"])(
     expect(picker.canConfigure).toBe(false);
   },
 );
+
+it("does not emit unhandled rejections when shared Talk RPCs fail and clears in-flight state for retry", async () => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => {
+    unhandled.push(reason);
+  };
+  process.on("unhandledRejection", onUnhandled);
+  const peer = new ComposerMicrophoneOwner();
+  try {
+    let fail = true;
+    const request = vi.fn(async (method: string) => {
+      if (fail) {
+        throw new Error(`${method} disconnected`);
+      }
+      return method === "talk.config" ? {} : catalog(true);
+    });
+    const client = { request } as unknown as GatewayBrowserClient;
+    picker = new ComposerMicrophoneOwner();
+    picker.syncCatalog(client, true);
+    peer.syncCatalog(client, true);
+
+    await vi.waitFor(() => {
+      expect(picker.realtimeStatus).toBe("unknown");
+      expect(peer.realtimeStatus).toBe("unknown");
+    });
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 0);
+    });
+    expect(unhandled).toEqual([]);
+    expect(request).toHaveBeenCalledTimes(2);
+
+    fail = false;
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => {
+      expect(picker.realtimeStatus).toBe("ready");
+      expect(peer.realtimeStatus).toBe("ready");
+    });
+    expect(request).toHaveBeenCalledTimes(4);
+    expect(unhandled).toEqual([]);
+  } finally {
+    peer.dispose();
+    process.off("unhandledRejection", onUnhandled);
+  }
+});

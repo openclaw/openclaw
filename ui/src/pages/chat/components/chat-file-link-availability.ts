@@ -1,4 +1,7 @@
+import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
+import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import type { SessionWorkspaceStatResult } from "../../../api/types.ts";
+import { readOfflineStorageScope } from "../../../app/boot-record.ts";
 import { markdownFileLinkFromAnchor } from "../../../components/markdown-file-links.ts";
 import { parseAgentSessionKey } from "../../../lib/sessions/session-key.ts";
 import type {
@@ -11,7 +14,7 @@ type Availability = StatStatus | "pending";
 type Reference = { path: string; messageEntryId?: string };
 
 const MAX_FILES_PER_REQUEST = 64;
-const CACHE_STORAGE_KEY = "openclaw:file-link-availability:v1";
+const CACHE_STORAGE_KEY = "openclaw:file-link-availability:v2";
 const CACHE_MAX_ENTRIES = 512;
 const CACHED_UNLINK_CHECKS = {};
 
@@ -19,22 +22,56 @@ const checksByWorkspace = new WeakMap<
   SessionWorkspaceState,
   {
     scope: string;
+    client: GatewayBrowserClient | null;
+    connectionEpoch: number | undefined;
+    ownerScope: string | null;
     availability: Map<string, Availability>;
     waiting: Map<string, Set<HTMLElement>>;
   }
 >();
 
-let persistedMissingCache: Map<string, StatStatus> | null = null;
+const persistedCaches = new WeakMap<
+  Storage,
+  { raw: string | null; map: Map<string, StatStatus> }
+>();
 
-function readPersistedCache(): Map<string, StatStatus> {
-  if (persistedMissingCache) {
-    return persistedMissingCache;
+function readSessionStorage(): Storage | null {
+  try {
+    return typeof sessionStorage !== "undefined" ? sessionStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveFileLinkOwnerScope(
+  state: Pick<SessionWorkspaceHost, "settings" | "client" | "connected">,
+): string | null {
+  const gateway = state.settings?.gatewayUrl?.trim();
+  const account = readOfflineStorageScope({ client: state.client, connected: state.connected });
+  if (!gateway || !account) {
+    return null;
+  }
+  return JSON.stringify([gatewayCredentialScope(gateway), account]);
+}
+
+function readPersistedCache(): Map<string, StatStatus> | null {
+  const storage = readSessionStorage();
+  if (!storage) {
+    return null;
+  }
+  let raw: string | null;
+  try {
+    raw = storage.getItem(CACHE_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+  const cached = persistedCaches.get(storage);
+  if (cached && cached.raw === raw) {
+    return cached.map;
   }
   const map = new Map<string, StatStatus>();
-  try {
-    const raw =
-      typeof sessionStorage !== "undefined" ? sessionStorage.getItem(CACHE_STORAGE_KEY) : null;
-    if (raw) {
+  if (raw) {
+    try {
       const parsed = JSON.parse(raw) as unknown;
       if (Array.isArray(parsed)) {
         for (const entry of parsed) {
@@ -47,16 +84,20 @@ function readPersistedCache(): Map<string, StatStatus> {
           }
         }
       }
+    } catch {
+      // Ignore storage parse failures in restricted environments.
     }
-  } catch {
-    // Ignore storage read failures in restricted environments.
   }
-  persistedMissingCache = map;
+  persistedCaches.set(storage, { raw, map });
   return map;
 }
 
 function recordPersistedStatus(key: string, status: StatStatus): void {
+  const storage = readSessionStorage();
   const cache = readPersistedCache();
+  if (!storage || !cache) {
+    return;
+  }
   cache.delete(key);
   cache.set(key, status);
   while (cache.size > CACHE_MAX_ENTRIES) {
@@ -67,9 +108,9 @@ function recordPersistedStatus(key: string, status: StatStatus): void {
     cache.delete(oldest);
   }
   try {
-    if (typeof sessionStorage !== "undefined") {
-      sessionStorage.setItem(CACHE_STORAGE_KEY, JSON.stringify([...cache.entries()]));
-    }
+    const serialized = JSON.stringify([...cache.entries()]);
+    storage.setItem(CACHE_STORAGE_KEY, serialized);
+    persistedCaches.set(storage, { raw: serialized, map: cache });
   } catch {
     // Ignore quota/storage errors.
   }
@@ -79,13 +120,67 @@ function fileLinkKey(sessionKey: string, messageEntryId: string | undefined, pat
   return JSON.stringify([sessionKey, messageEntryId ?? null, path]);
 }
 
+function persistedFileLinkKey(
+  ownerScope: string,
+  agentId: string | undefined,
+  sessionKey: string,
+  messageEntryId: string | undefined,
+  path: string,
+  scope: string,
+): string {
+  return JSON.stringify([
+    ownerScope,
+    agentId ?? null,
+    sessionKey,
+    messageEntryId ?? null,
+    path,
+    scope,
+  ]);
+}
+
+export function hasPendingFileLinkInViewport(
+  workspace: SessionWorkspaceState | undefined,
+  viewport: DOMRect,
+): boolean {
+  if (!workspace) {
+    return false;
+  }
+  const checks = checksByWorkspace.get(workspace);
+  if (!checks || checks.waiting.size === 0) {
+    return false;
+  }
+  for (const targets of checks.waiting.values()) {
+    for (const node of targets) {
+      if (!node.isConnected || !node.hasAttribute("data-file-stat-pending")) {
+        continue;
+      }
+      const box = node.getBoundingClientRect();
+      if (box.bottom > viewport.top && box.top < viewport.bottom) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function applyCachedFileLinkAvailability(
-  state: Pick<SessionWorkspaceHost, "sessionWorkspaceReadDisabledReason">,
-  workspaceSessionKey: string,
+  state: Pick<
+    SessionWorkspaceHost,
+    "sessionWorkspaceReadDisabledReason" | "settings" | "client" | "connected"
+  >,
+  workspace: Pick<SessionWorkspaceState, "sessionKey" | "agentId">,
   links: HTMLElement[],
+  scope = "",
 ): HTMLElement[] {
+  if (!state.connected || !state.client) {
+    return links;
+  }
+  const ownerScope = resolveFileLinkOwnerScope(state);
+  if (!ownerScope) {
+    return links;
+  }
   const cache = readPersistedCache();
-  if (cache.size === 0) {
+  if (!cache || cache.size === 0) {
     return links;
   }
   return links.map((element) => {
@@ -96,13 +191,28 @@ export function applyCachedFileLinkAvailability(
     if (!target || target.documentRelative) {
       return element;
     }
-    const sessionKey = target.sessionKey ?? workspaceSessionKey;
-    if (sessionKey === workspaceSessionKey && state.sessionWorkspaceReadDisabledReason) {
+    const sessionKey = target.sessionKey ?? workspace.sessionKey;
+    if (sessionKey === workspace.sessionKey && state.sessionWorkspaceReadDisabledReason) {
       return element;
     }
+    const agentId =
+      sessionKey === workspace.sessionKey
+        ? workspace.agentId
+        : parseAgentSessionKey(sessionKey)?.agentId;
     const status =
-      cache.get(fileLinkKey(sessionKey, target.messageEntryId, target.path)) ??
-      cache.get(fileLinkKey(sessionKey, undefined, target.path));
+      cache.get(
+        persistedFileLinkKey(
+          ownerScope,
+          agentId,
+          sessionKey,
+          target.messageEntryId,
+          target.path,
+          scope,
+        ),
+      ) ??
+      cache.get(
+        persistedFileLinkKey(ownerScope, agentId, sessionKey, undefined, target.path, scope),
+      );
     if (status === "missing") {
       return unlink(element, CACHED_UNLINK_CHECKS) ?? element;
     }
@@ -116,9 +226,25 @@ export async function checkFileLinkAvailability(
   links: HTMLElement[],
   scope = "",
 ) {
+  const client = state.client;
+  const connectionEpoch = state.connectionEpoch;
+  const ownerScope = resolveFileLinkOwnerScope(state);
   let checks = checksByWorkspace.get(workspace);
-  if (!checks || checks.scope !== scope) {
-    checks = { scope, availability: new Map(), waiting: new Map() };
+  if (
+    !checks ||
+    checks.scope !== scope ||
+    checks.client !== client ||
+    checks.connectionEpoch !== connectionEpoch ||
+    checks.ownerScope !== ownerScope
+  ) {
+    checks = {
+      scope,
+      client,
+      connectionEpoch,
+      ownerScope,
+      availability: new Map(),
+      waiting: new Map(),
+    };
     checksByWorkspace.set(workspace, checks);
   }
   const { availability, waiting } = checks;
@@ -190,6 +316,8 @@ export async function checkFileLinkAvailability(
       const batchKeys = keys.slice(start, start + MAX_FILES_PER_REQUEST);
       const settle = (result: SessionWorkspaceStatResult | null) => {
         const stale =
+          state.client !== client ||
+          state.connectionEpoch !== connectionEpoch ||
           state.sessionWorkspaceState !== currentWorkspace ||
           checksByWorkspace.get(workspace) !== checks;
         for (const [index, key] of batchKeys.entries()) {
@@ -200,7 +328,8 @@ export async function checkFileLinkAvailability(
             continue;
           }
           const answer = result?.files[index];
-          const status = answer?.path === batch[index]?.path ? answer?.status : undefined;
+          const ref = batch[index];
+          const status = answer?.path === ref?.path ? answer?.status : undefined;
           if (!status) {
             availability.delete(key);
             targets?.forEach((node) => {
@@ -211,7 +340,19 @@ export async function checkFileLinkAvailability(
             });
           } else {
             availability.set(key, status);
-            recordPersistedStatus(key, status);
+            if (ownerScope && ref) {
+              recordPersistedStatus(
+                persistedFileLinkKey(
+                  ownerScope,
+                  agentId,
+                  sessionKey,
+                  ref.messageEntryId,
+                  ref.path,
+                  scope,
+                ),
+                status,
+              );
+            }
             if (status === "missing") {
               targets?.forEach((node) => {
                 const previous = unavailableFileLinks.get(node);

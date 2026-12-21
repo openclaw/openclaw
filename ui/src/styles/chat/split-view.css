@@ -83,24 +83,6 @@ openclaw-pending-session-create .chat-pane__header:not(.chat-pane__header--mobil
   pointer-events: none;
 }
 
-.sidebar-region--desktop .chat-main__conversation-frame {
-  container: preview-frame / inline-size;
-}
-
-.sidebar-region--desktop .chat-main__conversation {
-  --chat-details-space: 0px;
-}
-
-@container preview-frame (min-width: 1141px) {
-  .sidebar-region--desktop .chat-main__conversation {
-    --chat-details-space: 313px;
-  }
-
-  .chat-details[data-desktop] {
-    transition: none;
-  }
-}
-
 .chat-pane-cache__pane[data-switch-outgoing]:not(.chat-pane-cache__pane--visible) {
   opacity: 1;
   visibility: visible;
