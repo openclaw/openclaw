@@ -102,6 +102,7 @@ it.each(["cli", "v1", "v2"] as const)("times the %s lifecycle", async (runtime) 
       attempts: 1,
       initialPreparationMs,
       runtimeDurationMs: 30,
+      runtimeBeforeResultMs: 30,
       resultDurationMs: initialPreparationMs + 30,
       settlementDurationMs: 40,
     },
@@ -167,6 +168,37 @@ it.each([
   }
 });
 
+it("separates dispatch time before a recap timeout from work that finishes later", async () => {
+  const controller = new AbortController();
+  const timeout = new Error("private timeout");
+  const finish = createDeferredCore();
+  registerIsolatedRuntime("v2", async () => {
+    clock += 25;
+    controller.abort(timeout);
+    await finish.promise;
+    return reply("private late reply");
+  });
+  releaseRuntimeLease.mockImplementation(() => advance(5, undefined));
+  try {
+    const pending = run(
+      isolatedRequest({ purpose: "notification-summary", abortSignal: controller.signal }),
+    );
+    await expect(pending).rejects.toBe(timeout);
+    clock += 15;
+  } finally {
+    finish.resolve();
+  }
+  await drain();
+  expectPhase({
+    purpose: "notification-summary",
+    outcome: "aborted",
+    runtimeBeforeResultMs: 25,
+    runtimeDurationMs: 40,
+    resultDurationMs: 25,
+    settlementDurationMs: 20,
+  });
+});
+
 it("does not emit phases when the admitted config disables diagnostics", async () => {
   Object.assign(preparedModelRuntime, { config: { diagnostics: { enabled: false } } });
   registerIsolatedHarness({ runIsolatedCompletionV2: async () => reply() });
@@ -195,5 +227,11 @@ it("aggregates profile attempts into one phase without duplicate completion obse
   });
   await run();
   await drain();
-  expectPhase({ outcome: "completed", attempts: 2, runtimeDurationMs: 40, resultDurationMs: 40 });
+  expectPhase({
+    outcome: "completed",
+    attempts: 2,
+    runtimeDurationMs: 40,
+    runtimeBeforeResultMs: 40,
+    resultDurationMs: 40,
+  });
 });

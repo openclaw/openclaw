@@ -126,8 +126,9 @@ export function createIsolatedCompletionDiagnostics(params: {
   let runtimeKind: "cli" | "harness" | undefined;
   let firstDispatch: number | undefined;
   let runtimeDurationMs = 0;
+  let runtimeBeforeResultMs = 0;
   let attempts = 0;
-  let resultAt = started;
+  let resultAt: number | undefined;
   let outcome: "completed" | "error" | "aborted" = "error";
   return {
     setConfig(value: OpenClawConfig) {
@@ -139,7 +140,9 @@ export function createIsolatedCompletionDiagnostics(params: {
       firstDispatch ??= start;
       attempts++;
       const finish = () => {
-        runtimeDurationMs += performance.now() - start;
+        const end = performance.now();
+        runtimeDurationMs += end - start;
+        runtimeBeforeResultMs += Math.max(0, (resultAt ?? end) - start);
       };
       try {
         return run().finally(finish);
@@ -153,7 +156,7 @@ export function createIsolatedCompletionDiagnostics(params: {
       outcome = value;
     },
     settle(settlementOutcome: "completed" | "error") {
-      if (!isDiagnosticsEnabled(config)) {
+      if (resultAt === undefined || !isDiagnosticsEnabled(config)) {
         return;
       }
       try {
@@ -173,6 +176,7 @@ export function createIsolatedCompletionDiagnostics(params: {
             attempts,
             initialPreparationMs: (firstDispatch ?? resultAt) - started,
             runtimeDurationMs,
+            runtimeBeforeResultMs,
             resultDurationMs: resultAt - started,
             settlementDurationMs: settledAt - resultAt,
           },
