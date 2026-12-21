@@ -117,12 +117,16 @@ export async function runQaFlowSuiteStandard(
       allowUnhealthyStartup: gatewayRuntimeOptions?.allowUnhealthyStartup,
       forwardHostHome: gatewayRuntimeOptions?.forwardHostHome,
       mutateConfig:
-        gatewayConfigPatches.length > 0 || params?.mutateConfig
+        gatewayConfigPatches.length > 0 ||
+        transport.configureScenarioGateway ||
+        params?.mutateConfig
           ? (cfg) => {
               const patchedConfig = gatewayConfigPatches.length
                 ? (applyQaSuiteGatewayConfigPatches(cfg, gatewayConfigPatches) as OpenClawConfig)
                 : cfg;
-              return params?.mutateConfig ? params.mutateConfig(patchedConfig) : patchedConfig;
+              const staged =
+                transport.configureScenarioGateway?.(patchedConfig, primaryModel) ?? patchedConfig;
+              return params?.mutateConfig ? params.mutateConfig(staged) : staged;
             }
           : undefined,
       runtimeEnvPatch: mergeQaRuntimeEnvPatches(

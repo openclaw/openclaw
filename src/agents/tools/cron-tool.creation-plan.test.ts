@@ -1,4 +1,8 @@
-import { expect, it } from "vitest";
+import { afterEach, expect, it } from "vitest";
+import {
+  registerAgentRunContext,
+  resetAgentRunRegistryForTest,
+} from "../../infra/agent-run-registry.js";
 import { readAutomationCreationEvent } from "../../shared/automation-creation.js";
 import {
   callGatewayMock,
@@ -7,6 +11,9 @@ import {
 } from "./cron-tool.test-support.js";
 
 installCronToolTestFixture();
+afterEach(() => {
+  resetAgentRunRegistryForTest();
+});
 const brief = {
   name: "Morning brief",
   schedule: { kind: "every", everyMs: 60_000 },
@@ -112,4 +119,44 @@ it("declares all slots without a scheduler call and resolves only newly saved jo
     ]),
     "scheduler-contract",
   );
+});
+
+it("keeps the declared plan and consumed slots when the run rebuilds its tools", async () => {
+  const runId = "run-rebuilt-tools";
+  registerAgentRunContext(runId, {});
+  const job = structuredClone(brief);
+  const first = createTestCronTool({ requireCreationPlan: true, runId });
+  const plan = (await first.execute("plan", { action: "plan", names: ["Same", "Same"] })).details;
+  const named = { ...job, name: "Same" };
+  callGatewayMock.mockResolvedValueOnce({ ...named, enabled: true, id: "first" });
+  await first.execute("add-1", { action: "add", position: 1, job: named });
+
+  const rebuilt = createTestCronTool({ requireCreationPlan: true, runId });
+  callGatewayMock.mockResolvedValueOnce({ ...named, enabled: true, id: "second" });
+  expect(
+    (await rebuilt.execute("add-2", { action: "add", position: 2, job: named })).details,
+  ).toMatchObject({ automationCreation: { slotId: "2", status: "created", jobId: "second" } });
+  await expect(
+    rebuilt.execute("replay", { action: "add", position: 1, job: named }),
+  ).rejects.toThrow(/unused position/);
+  expect(
+    (await rebuilt.execute("plan-replay", { action: "plan", names: ["Same", "Same"] })).details,
+  ).toEqual(plan);
+  expect(callGatewayMock).toHaveBeenCalledTimes(2);
+});
+
+it("does not share a declared plan between different runs", async () => {
+  registerAgentRunContext("run-a", {});
+  registerAgentRunContext("run-b", {});
+  await createTestCronTool({ requireCreationPlan: true, runId: "run-a" }).execute("plan", {
+    action: "plan",
+    names: [brief.name],
+  });
+  await expect(
+    createTestCronTool({ requireCreationPlan: true, runId: "run-b" }).execute("add", {
+      action: "add",
+      job: structuredClone(brief),
+    }),
+  ).rejects.toThrow(/"action":"plan"/);
+  expect(callGatewayMock).not.toHaveBeenCalled();
 });

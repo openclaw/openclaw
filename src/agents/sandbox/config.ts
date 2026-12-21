@@ -8,7 +8,11 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { SandboxSshSettings } from "../../config/types.sandbox.js";
 import { normalizeSecretInputString } from "../../config/types.secrets.js";
 import { resolveAgentConfig } from "../agent-scope-config.js";
-import { resolveSandboxDockerEnv, resolveSandboxScope } from "./config-contract.js";
+import {
+  resolveSandboxBackendId,
+  resolveSandboxDockerEnv,
+  resolveSandboxScope,
+} from "./config-contract.js";
 import {
   DEFAULT_SANDBOX_BROWSER_AUTOSTART_TIMEOUT_MS,
   DEFAULT_SANDBOX_BROWSER_CDP_PORT,
@@ -278,7 +282,10 @@ function resolveSandboxWorkspaceMountConfig(
   const scopedAgentSandbox = scope === "shared" ? undefined : agentSandbox;
   return {
     mode,
-    backend: agentSandbox?.backend?.trim() || agent?.backend?.trim() || "docker",
+    backend: resolveSandboxBackendId({
+      agentBackend: agentSandbox?.backend,
+      globalBackend: agent?.backend,
+    }),
     scope,
     workspaceAccess,
     workspaceRoot:

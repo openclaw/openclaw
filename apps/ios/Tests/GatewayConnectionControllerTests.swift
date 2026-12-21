@@ -633,6 +633,7 @@ private func pendingHandoffDiagnostic(
             OpenClawGatewayClientCapability.approvals,
             OpenClawGatewayClientCapability.inlineWidgets,
             OpenClawGatewayClientCapability.modelSelectionPolicy,
+            OpenClawGatewayClientCapability.sessionEditorAttachmentWarnings,
             GatewayServerCapability.sessionScopedStreamDeltas.rawValue,
             OpenClawGatewayClientCapability.ultrafast,
         ])

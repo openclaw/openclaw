@@ -306,10 +306,10 @@ describe("setupCommand", () => {
       await setupCommand(json ? { json: true } : undefined, runtime);
 
       expect(runtime.exit).toHaveBeenCalledWith(1);
-      expect(runtime.error).toHaveBeenCalledWith(expect.stringContaining("openclaw doctor --fix"));
       if (json) {
         expect(runtime.log).toHaveBeenCalledOnce();
-        expect(JSON.parse(String(runtime.log.mock.calls[0]?.[0]))).toEqual({
+        const failure = JSON.parse(String(runtime.log.mock.calls[0]?.[0]));
+        expect(failure).toEqual({
           ok: false,
           error: {
             type: "cli_error",
@@ -318,11 +318,34 @@ describe("setupCommand", () => {
           issues: expect.arrayContaining([
             expect.objectContaining({ path: "<root>", message: expect.any(String) }),
           ]),
-          repairHint:
-            "Edit the config file to correct the reported error, then rerun `openclaw config validate`. To try automatic recovery first, run `openclaw doctor --fix`.",
+          repairHint: expect.stringMatching(/edit the config file.*\.last-good.*\.bak/i),
         });
+        expect(failure.repairHint).not.toContain("doctor --fix");
+        expect(runtime.error).toHaveBeenCalledWith(expect.stringContaining(failure.repairHint));
+      } else {
+        expect(runtime.error).toHaveBeenCalledWith(
+          expect.stringContaining("openclaw doctor --fix"),
+        );
       }
       expect(await fs.readFile(configPath)).toStrictEqual(original);
+      expectNoSetupEffects(effects, home);
+    });
+  });
+
+  it("names a malformed include before suggesting it be fixed", async () => {
+    await withSetupHome(async (home, { runtime, configDir, writeConfig, readConfig }) => {
+      const effects = await observeSetupOwners();
+      const original = await writeConfig({ $include: "broken.json" });
+      const included = path.join(configDir, "broken.json");
+      const broken = '{ "gateway": ';
+      await fs.writeFile(included, broken);
+      await setupCommand(undefined, runtime);
+      expect(runtime.exit).toHaveBeenCalledWith(1);
+      const diagnostic = runtime.error.mock.calls.flat().join("\n");
+      expect(diagnostic).toMatch(/broken\.json[\s\S]*Fix the include error/);
+      expect(diagnostic).not.toContain("doctor --fix");
+      expect(await readConfig()).toBe(original);
+      expect(await fs.readFile(included, "utf8")).toBe(broken);
       expectNoSetupEffects(effects, home);
     });
   });

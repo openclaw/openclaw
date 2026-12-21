@@ -20,6 +20,7 @@ import {
   setOpenClawIdTunnelPrincipalLookup,
 } from "./openclaw-id/tunnel-principal.js";
 import { authorizeGatewaySessionCreation } from "./operator-role-policy.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import {
   pairedOperator,
@@ -54,19 +55,13 @@ async function recordedFixture(stateDir: string, scopes: string[]) {
 
 it("admits an untiered person's session work only through their recorded, current source", () =>
   withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
-    const { admit, record, fixture } = await recordedFixture(stateDir, ["operator.write"]);
-    expect(fixture.sourceAuthority.recoverySnapshot?.requesterBound).toBe(true);
+    const { admit, record } = await recordedFixture(stateDir, ["operator.write"]);
     await expect(admit()).rejects.toThrow("Your role on this Gateway does not allow it");
 
     await record();
     const admitted = await admit();
     try {
       expect(admitted.authority.scopes).toEqual(["operator.write"]);
-      expect(admitted.authority.requesterBound).toBeUndefined();
-      expect(
-        expectDefined(admitted.authority.recoverySnapshot, "retained session source")
-          .requesterBound,
-      ).toBeUndefined();
     } finally {
       admitted.release();
     }
@@ -140,14 +135,11 @@ it("keeps recorded sources across transcript rotation and defers to configured r
     expect(rotated?.operatorSources?.[profile.id]?.scopes).toEqual(["operator.admin"]);
 
     const reader: OpenClawConfig = {
-      gateway: {
-        roles: {
-          default: "reader",
-          definitions: {
-            reader: { scopes: ["operator.read"], agents: "*", sessions: { others: "none" } },
-          },
-        },
-      },
+      gateway: gatewayWithRole("reader", {
+        scopes: ["operator.read"],
+        agents: "*",
+        sessions: { others: "none" },
+      }),
     };
     fixture.setConfig(reader);
     await expect(

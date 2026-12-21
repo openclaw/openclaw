@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { i18n } from "../../i18n/index.ts";
 import { cacheChatBoardSnapshotAfterHydration } from "./chat-board-snapshot.ts";
 import { captureChatDetailsSnapshot, projectDetailsSubagents } from "./chat-details-snapshot.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { MAX_CACHED_CHAT_SNAPSHOT_WEIGHT } from "./session-cache.ts";
 import {
   appendChatMessageToCache,
@@ -105,11 +106,10 @@ describe("session message cache", () => {
     const { cache, write, read } = createCacheContext();
     const latest = { role: "assistant", content: "latest", __openclaw: { id: "reply", seq: 2 } };
     const messages = [
-      {
-        role: "assistant",
-        content: "x".repeat(MAX_CACHED_CHAT_SNAPSHOT_WEIGHT - 4096),
-        __openclaw: { id: "first", seq: 1 },
-      },
+      untimedMessage("assistant", "x".repeat(MAX_CACHED_CHAT_SNAPSHOT_WEIGHT - 4096), {
+        id: "first",
+        seq: 1,
+      }),
       { role: "assistant", content: "sibling", __openclaw: { id: "sibling", seq: 1 } },
       latest,
     ];
@@ -169,15 +169,37 @@ describe("session message cache", () => {
     expect(read()?.sessionState?.chrome).toEqual(chrome);
   });
 
+  it("updates text-only sessions without reading another session's display rows", () => {
+    const { write, read, append } = createCacheContext();
+    const images = { source: { width: 480, height: 240, rendition: 480 as const } };
+    let reads = 0;
+    const row = {
+      get images() {
+        reads++;
+        return images;
+      },
+    };
+    const message = { role: "assistant", content: "Image", __openclaw: { id: "image" } };
+    write(widgetSnapshot([message], "two", { rowDisplay: { image: row } }), "other");
+    expect(read("other")?.rowDisplay?.image?.images).toBe(images);
+    const snapshot = widgetSnapshot(["Text"]);
+    write(snapshot);
+    reads = 0;
+    const board = { snapshot: { widgets: [] }, receivedAtMs: 1 };
+    write({ ...snapshot, board });
+    append("home", "Reply");
+    expect(read()?.board).toEqual(board);
+    expect(read()?.messages).toEqual(["Text", "Reply"]);
+    expect(reads).toBe(0);
+  });
+
   it("publishes each admitted snapshot once with its pruned thumbnail weight", () => {
     const { cache, read, write, append } = createCacheContext();
     const thumbnail = new Blob([new Uint8Array(256 * 1024)], { type: "image/webp" });
     const image = { width: 480, height: 240, rendition: 480 as const, thumbnail };
-    const messages = Array.from({ length: 34 }, (_, index) => ({
-      role: "assistant",
-      content: "Synthetic image",
-      __openclaw: { id: `image-${index}`, seq: index + 1 },
-    }));
+    const messages = Array.from({ length: 34 }, (_, index) =>
+      untimedMessage("assistant", "Synthetic image", { id: `image-${index}`, seq: index + 1 }),
+    );
     const publish = vi.fn((_key: string, value: ChatSessionSnapshot, weight: number) => {
       expect(weight).toBe(JSON.stringify(value).length);
     });
@@ -194,11 +216,7 @@ describe("session message cache", () => {
     expect(
       Object.values(read()?.rowDisplay ?? {}).filter((row) => row.images?.source?.thumbnail),
     ).toHaveLength(32);
-    append("home", {
-      role: "assistant",
-      content: "Following message",
-      __openclaw: { id: "following", seq: 35 },
-    });
+    append("home", untimedMessage("assistant", "Following message", { id: "following", seq: 35 }));
     expect(publish).toHaveBeenCalledTimes(2);
     write(
       widgetSnapshot(
@@ -209,6 +227,7 @@ describe("session message cache", () => {
       "other",
     );
     expect(publish).toHaveBeenCalledTimes(4);
+    expect(read("other")?.rowDisplay?.other?.images?.source?.thumbnail).toBe(thumbnail);
     expect(
       Object.values(read()?.rowDisplay ?? {}).filter((row) => row.images?.source?.thumbnail),
     ).toHaveLength(31);
@@ -459,6 +478,18 @@ describe("session message cache", () => {
   });
 
   it.each([
+    {
+      name: "Matrix direct-message thread IDs",
+      sessionKey: " Agent:Ops:Matrix:Direct:peer:Thread:$Ab ",
+      canonicalKey: "agent:ops:matrix:direct:peer:thread:$Ab",
+      distinctKey: "agent:ops:matrix:direct:peer:thread:$ab",
+    },
+    {
+      name: "Matrix main-session thread IDs",
+      sessionKey: "Agent:Ops:Main:Thread:$Ab",
+      canonicalKey: "agent:ops:main:thread:$Ab",
+      distinctKey: "agent:ops:main:thread:$ab",
+    },
     {
       name: "Matrix room and thread IDs",
       sessionKey: "Agent:Ops:Matrix:Channel:!Room:Example.Org:Thread:$Event",

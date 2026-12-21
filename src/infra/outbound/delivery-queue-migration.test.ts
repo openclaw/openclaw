@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { createMessageReceiptFromOutboundResults } from "../../channels/message/receipt.js";
 import type { ChannelOutboundAdapter } from "../../channels/plugins/types.public.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry.js";
@@ -363,6 +364,7 @@ describe("outbound prepared queue migration", () => {
     );
     const sourceEntry = {
       ...legacyEntry(id, "caption"),
+      forceDocument: true,
       payloads: [{ text: "caption", mediaUrl: source }],
     };
     const log = createRecoveryLog();
@@ -385,19 +387,17 @@ describe("outbound prepared queue migration", () => {
     });
 
     await fs.mkdir(path.dirname(source), { recursive: true });
-    await fs.writeFile(
-      source,
-      Buffer.from(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZKJkAAAAASUVORK5CYII=",
-        "base64",
-      ),
-    );
+    const bytes = createSolidPngBuffer(4096, 16, { r: 40, g: 90, b: 180 });
+    await fs.writeFile(source, bytes);
     log.warn.mockClear();
     await expect(migrate(log)).resolves.toEqual({ moved: 1, skipped: 0, remaining: 0 });
     expect(log.warn).not.toHaveBeenCalled();
     expect(hookMocks.runMessageSending).toHaveBeenCalledOnce();
     expect(loadDeliveryQueueEntry(OUTBOUND_DELIVERY_MIGRATION_QUEUE_NAME, id, tmpDir())).toBeNull();
-    expect(loadDeliveryQueueEntry(OUTBOUND_DELIVERY_QUEUE_NAME, id, tmpDir())).toMatchObject({
+    const migrated = loadMigrated(id);
+    const [image] = acceptedPreparedOutboundEntries(migrated.preparedBatch);
+    expect(await fs.readFile(image?.payload.mediaUrl ?? "")).toEqual(bytes);
+    expect(migrated).toMatchObject({
       preparedBatch: {
         entries: [
           expect.objectContaining({

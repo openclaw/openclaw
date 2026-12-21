@@ -6,10 +6,36 @@ import {
   PROVIDER_REFUSAL_FAILOVER_LABEL,
 } from "../agents/model-fallback.types.js";
 import { areRuntimeModelRefsEquivalent } from "../agents/model-runtime-aliases.js";
+import { isSyntheticSourceReplyTurn } from "../agents/reply-completion.js";
+import { normalizeChatType } from "../channels/chat-type.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatRawAssistantErrorForUi } from "../shared/assistant-error-format.js";
+import { isProviderErrorDetailsEnabled } from "../shared/provider-run-failure-presentation.js";
 import type { FallbackNoticeState } from "../status/fallback-notice-state.js";
-import type { RuntimeFallbackAttempt } from "./reply/agent-runner-execution.types.js";
+import type {
+  ReplyAgentTurnContext,
+  RuntimeFallbackAttempt,
+} from "./reply/agent-runner-execution.types.js";
+
+export function resolveFallbackNoticeAudience(
+  cfg: OpenClawConfig,
+  { followupRun, sessionCtx }: Pick<ReplyAgentTurnContext, "followupRun" | "sessionCtx">,
+) {
+  const chatType = normalizeChatType(sessionCtx.ChatType);
+  const group = chatType === "group" || chatType === "channel";
+  const mode = cfg.messages?.modelFallbackNotices ?? "direct";
+  return {
+    visible:
+      followupRun.currentInboundEventKind !== "room_event" &&
+      !isSyntheticSourceReplyTurn({
+        inputProvenance: followupRun.run.inputProvenance,
+        scheduledAutomation: followupRun.run.scheduledAutomation !== undefined,
+      }) &&
+      (mode === "all" ||
+        (mode === "direct" && !group && followupRun.providerFailureAudience !== "member")),
+    includeErrorDetails: isProviderErrorDetailsEnabled(cfg, group ? "group" : "direct"),
+  };
+}
 
 const FALLBACK_REASON_PART_MAX = 80;
 const TRANSIENT_FALLBACK_REASONS = new Set([

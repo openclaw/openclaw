@@ -54,6 +54,7 @@ import {
   estimateToolSchemaTokenPressure,
   resolveProjectedRequestPressure,
   shouldPreemptivelyCompactBeforePrompt,
+  type LlmBoundaryTokenPressure,
 } from "./preemptive-compaction.js";
 import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
 import { resolveEmbeddedSessionContextLimits } from "./session-context-limits.js";
@@ -73,6 +74,7 @@ export function createEngineRequestedCompactionBoundary(params: {
     _options?: unknown,
     requestAnchor?: MeasuredRequestContext,
     fixedTokenPressure?: FixedRequestTokenPressure,
+    projectedPressure?: LlmBoundaryTokenPressure,
   ): Promise<void> => {
     if (
       params.compactionRequested() &&
@@ -85,12 +87,14 @@ export function createEngineRequestedCompactionBoundary(params: {
       params.onRequested();
       throw new RequestBoundaryCompactedSignal();
     }
-    const { estimatedPromptTokens } = estimateProjectedRequestTokenPressure({
-      context,
-      model,
-      previousRequest: requestAnchor,
-      fixedTokenPressure,
-    });
+    const { estimatedPromptTokens } =
+      projectedPressure ??
+      estimateProjectedRequestTokenPressure({
+        context,
+        model,
+        previousRequest: requestAnchor,
+        fixedTokenPressure,
+      });
     const window = model.contextWindow ?? params.contextTokenBudget;
     if (estimatedPromptTokens > window) {
       throw new Error(
@@ -145,6 +149,7 @@ export function createRequestBoundaryCompaction(params: {
   options: Parameters<StreamFn>[2],
   requestAnchor?: MeasuredRequestContext,
   fixedTokenPressure?: FixedRequestTokenPressure,
+  projectedPressure?: LlmBoundaryTokenPressure,
   assembledView?: ReturnType<typeof captureSessionModelContextView>,
 ) => Promise<void> {
   let failed = false;
@@ -158,10 +163,19 @@ export function createRequestBoundaryCompaction(params: {
     options,
     requestAnchor,
     fixedTokenPressure,
+    projectedPressure,
     assembledView,
   ) => {
     if (engineBoundary && params.engineRequest?.owner.info.ownsCompaction) {
-      return engineBoundary(streamFn, model, context, options, requestAnchor, fixedTokenPressure);
+      return engineBoundary(
+        streamFn,
+        model,
+        context,
+        options,
+        requestAnchor,
+        fixedTokenPressure,
+        projectedPressure,
+      );
     }
     if (params.session.isCompacting) {
       return undefined;
@@ -185,6 +199,7 @@ export function createRequestBoundaryCompaction(params: {
       ...budget,
       context,
       previousRequest: requestAnchor,
+      projectedPressure,
     });
     const priceTextReplay =
       !requestAnchor &&
@@ -292,7 +307,6 @@ export function createRequestBoundaryCompaction(params: {
         ...(historyGuard.shouldCompact && !idle
           ? {
               reason: "history_guard" as const,
-              historyDropped: historyGuard.historyDropped,
               historyGuardLimits: params.session.sessionManager.getHistoryGuardLimits(
                 resolveEmbeddedSessionContextLimits({
                   contextTokenBudget: params.contextTokenBudget,
@@ -389,7 +403,11 @@ export function createRequestBoundaryCompaction(params: {
       const otherModel = model.provider !== idle.route.provider || model.id !== idle.route.model;
       const disabled = isIdleSummaryDisabled(params.postCompaction?.config);
       // The summary is plain text: any auth profile on the same model can apply it.
-      const ineligible = otherModel || disabled || params.isToolBoundarySafe?.() !== true;
+      const ineligible =
+        otherModel ||
+        disabled ||
+        historyGuard.shouldCompact ||
+        params.isToolBoundarySafe?.() !== true;
       if (!ineligible && Date.now() > idle.expiresAt && !idle.applicationAttempted) {
         await readSourceAndCheckRequest();
       }
@@ -405,9 +423,12 @@ export function createRequestBoundaryCompaction(params: {
         assertActive();
         if (!readable) {
           discard();
-          log.debug(
-            `Discarded the idle summary for ${sessionKey}: ${stale ? "the history or route changed" : "the cache is still warm"}`,
-          );
+          const reason = historyGuard.shouldCompact
+            ? "history guard requires compaction"
+            : stale
+              ? "the history or route changed"
+              : "the cache is still warm";
+          log.debug(`Discarded the idle summary for ${sessionKey}: ${reason}`);
         }
       } else if (promptCacheKeepWarmState.held.get(idleKey, manager.getSessionTarget()) === idle) {
         idle.applicationAttempted = true;

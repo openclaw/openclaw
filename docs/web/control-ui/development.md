@@ -28,12 +28,24 @@ match the packaged version and browser build; custom plugins and source override
 retain the Gateway asset route. A standalone UI build without packaged plugin
 artifacts also retains that route.
 
-`pnpm ui:check-performance` reports the initial entry separately from chat and
-new-session boot. Route totals include immediate dynamic imports and count
-shared assets once.
-
+The build's performance report keeps the initial-entry JavaScript budget separate
+from the complete chat and new-session boot totals. Those route totals include
+the entry assets and the route's measured immediate dynamic imports, counting
+each asset once even when both preload lists reference it. Moving an existing
+boot import into the first request wave therefore remains visible in the byte
+accounting. Initial-entry JavaScript uses the committed gzip baseline plus the
+checker's growth and build-variance allowances; the baseline itself may not exceed
+325,000 B. Startup CSS is limited to one request. Each complete chat and New Session
+boot is limited to three CSS requests: the initial sheet, shared route styles,
+and the route's own sheet. Optional component styles stay with their lazy modules.
+The performance report checks the largest sheet and total CSS, both raw and
+compressed. If the merge base already exceeds a ceiling,
+only 64 B of build variance is allowed. Startup CSS growth must stay below 1.5 KiB
+against the merge base; splitting files is not a byte reduction.
 The boot manifest retains reachable CSS imports even when extraction removes their
-JavaScript source-map entries. Chat content modulepreload hints use low fetch priority while
+JavaScript source-map entries. Complete boot JavaScript is capped
+at 1,357,824 B gzip for chat and 831,030 B gzip for New Session, including the
+initial-entry assets. Chat content modulepreload hints use low fetch priority while
 the composer and shared prerequisites retain normal priority, so signing and input
 readiness can pass larger route downloads. Requested assets and lazy evaluation
 boundaries stay the same.
@@ -42,7 +54,16 @@ configuration parser into chat boot. Syntax highlighting and its language gramma
 load on the first code block; code stays escaped and copyable while they load or
 if the optional chunk fails. MarkdownIt owns rendered HTML, while the separate
 CommonMark source parser preserves exact code and reasoning offsets. Every HTML
-render still passes through its sanitizer.
+render still passes through its sanitizer. `--base-dist` on
+`scripts/check-control-ui-performance.mts` compares route bytes and requests when
+both builds contain route preload templates. Older builds report that comparison
+as unavailable, so use a cold-load network capture to compare their complete boot
+cost.
+
+JavaScript is limited to 7 initial-entry requests, 20 complete chat boot requests,
+and 17 complete New Session boot requests. These caps catch facade regressions
+caused by top-level await disabling chunk optimization. `pnpm ui:check-performance` enforces the route byte and request
+limits locally and in CI; `pnpm ui:build` does not check them.
 Worker scripts and other URL assets remain available in the offline cache without
 being modulepreloaded into the document.
 
@@ -52,7 +73,9 @@ when first used, with English fallback while the request is pending. Route loadi
 waits for the selected language's newly registered namespaces before mounting the page,
 so editable defaults start in that language. The
 build derives this split from the English startup catalog and canonical translation
-memory for every language.
+memory for every language. The combined base and configuration-hint catalog size is
+capped at 307,200 B gzip per language; `pnpm ui:check-performance` enforces this cap
+both locally and in CI and reports every language's remaining headroom.
 
 MCP app new-conversation handling loads when the app requests a conversation.
 New Session includes its completion handler in the route bundle, so submission
@@ -71,7 +94,7 @@ The build tries Brotli and gzip compression for CSS, `sw.js`, and measured
 startup assets at any size. Other bundled assets have size thresholds to limit
 file counts in installed packages. The build keeps each compressed sidecar only
 when it is smaller than the original. Missing sidecars fall back to the
-original asset without on-the-fly compression; the transfer report counts those
+original asset without on-the-fly compression; performance budgets count those
 identity bytes. Gzip uses
 the pinned, build-only libdeflate WebAssembly encoder at level 12 rather than a
 host-native library. Brotli uses quality 11 for startup assets and `sw.js`, and
@@ -158,7 +181,7 @@ without blocking the frame; the application waits for that sheet before mounting
 and replaces the static children in the same task as its first render.
 
 This frame contains no saved conversation or interactive controls. Earlier display
-of a retained transcript is a separate [design proposal](/reference/control-ui-warm-transcript-design).
+of a retained transcript is a separate [design proposal](https://github.com/openclaw/openclaw/blob/main/contributing/reference/control-ui-warm-transcript-design.md).
 
 ### Measure cold HTTP delivery
 

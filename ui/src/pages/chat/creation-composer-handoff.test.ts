@@ -148,7 +148,7 @@ it("blocks fresh and background delivery from overtaking asynchronous attachment
   const adoption = admitCreatedComposerQueue(host, transfer());
   expect(owner.admissions.has(scope)).toBe(true);
   const later = keepLater({ sendRunId: "new-run", sendAttempts: 0 });
-  expect(finishChatDeliveryAdmission(host, later, "durable", host.sessionKey)).toBe("pending");
+  expect(finishChatDeliveryAdmission(host, later, "durable")).toBe("pending");
   const send = vi.fn(async () => "sent" as const);
   await scheduleStoredChatOutboxDrain(host, scope, { sendQueuedChatMessage: send });
   expect(send).not.toHaveBeenCalled();

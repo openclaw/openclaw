@@ -197,7 +197,7 @@ export async function upgradeStateDirectory(params: {
       projectedHeartbeat && !isDeepStrictEqual(projectedHeartbeat, heartbeatSource.sourceConfig)
         ? {
             config: projectedHeartbeat,
-            changes: heartbeatSource.changes,
+            changes: [...heartbeatSource.changes, ...heartbeatSource.warnings],
             pendingStateMigration: true as const,
           }
         : undefined;
@@ -297,6 +297,15 @@ export async function upgradeStateDirectory(params: {
         includeRepair = undefined;
         configWritePending = false;
         workDeferred = true;
+      } else if (snapshot.exists) {
+        if (configWritePending) {
+          const { captureConfigRootWriteTarget } = await import("../config/io.write-safety.js");
+          captureConfigRootWriteTarget(snapshot.path, fs);
+        }
+        await fs.promises.access(path.dirname(snapshot.path), fs.constants.W_OK);
+        if (includeTarget) {
+          await fs.promises.access(path.dirname(includeTarget), fs.constants.W_OK);
+        }
       }
     } catch (error) {
       warnMigration("config migration", error);

@@ -136,6 +136,25 @@ it("gates inventory on current hello, propagates failures, and retires removed n
     },
     operator,
     root,
+    // Fake timers would stall the default review runtime; this test covers inventory only.
+    pluginRuntime: {
+      manifest: { caps: [], commands: [] },
+      workerHostingEnabled: false,
+      preparedWorkspacesEnabled: false,
+      nativeInferenceEnabled: false,
+      initialInventory: { skills: null, pluginTools: [] },
+      start: () => ({
+        invoke: async () => {},
+        handleInput: () => {},
+        cancel: () => {},
+        setLocalMcpAllowed: () => {},
+        cancelAll: async () => {},
+        tryPauseForUpdate: async () => true,
+        resumeAfterUpdate: () => {},
+        updateGatewayConnection: () => {},
+        close: async () => {},
+      }),
+    },
   });
   const client = transport.clients.at(-1)!;
   onTestFinished(() => host.stop());

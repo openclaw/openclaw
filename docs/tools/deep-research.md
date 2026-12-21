@@ -252,4 +252,4 @@ Deterministic tests cover the controller, evidence ledger, registered provider
 transport, recovery, and cancellation. They do not establish live provider
 access, cancellation latency, billing, retention compliance, or research quality.
 No native-service or OAuth live qualification is implied. See
-[Research adapters](/plugins/research-adapters) for the versioned provider contract.
+[Research adapters](https://github.com/openclaw/openclaw/blob/main/contributing/plugins/research-adapters.md) for the versioned provider contract.

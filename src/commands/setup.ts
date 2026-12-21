@@ -7,6 +7,7 @@ import {
   toAgentEntriesRecord,
 } from "../agents/agent-scope-config.js";
 import { formatCliCommand } from "../cli/command-format.js";
+import { formatInvalidConfigRepairHint } from "../cli/config-recovery-hints.js";
 import {
   formatConfigReadFailureForCli,
   writeInvalidConfigCliJson,
@@ -18,6 +19,7 @@ import {
 } from "../config/agent-roster-provenance.js";
 import { getConfigValueAtPath } from "../config/config-paths.js";
 import { applyImplicitAgentRosterDefaults } from "../config/implicit-agent-roster.js";
+import { formatInvalidConfigDetails } from "../config/io.invalid-config.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import type { RuntimeEnv } from "../runtime.js";
@@ -61,7 +63,11 @@ async function readSetupConfig(
   }
   runtime.error(
     formatConfigReadFailureForCli(snapshot) ??
-      `Config invalid at ${(await import("../config/logging.js")).formatConfigFilePath(io.configPath)}. Run \`${formatCliCommand("openclaw doctor --fix")}\` to apply supported repairs, then re-run setup.`,
+      [
+        `Config invalid at ${(await import("../config/logging.js")).formatConfigFilePath(io.configPath)}.`,
+        formatInvalidConfigDetails(snapshot.issues),
+        formatInvalidConfigRepairHint(snapshot, "to apply supported repairs, then re-run setup."),
+      ].join("\n"),
   );
   runtime.exit(1);
   return undefined;

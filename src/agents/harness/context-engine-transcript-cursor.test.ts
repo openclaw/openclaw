@@ -71,10 +71,15 @@ describe("context engine transcript cursor contract", () => {
         record,
       },
     });
+    const {
+      displaySeq: _displaySeq,
+      recordTimestampMs: _recordedAt,
+      ...identity
+    } = terminal!.anchor!;
     expect(read).toHaveBeenCalledOnce();
     expect(record).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
-        boundary: expect.objectContaining({ terminal: terminal!.anchor }),
+        boundary: expect.objectContaining({ terminal: identity }),
       }),
     );
   });

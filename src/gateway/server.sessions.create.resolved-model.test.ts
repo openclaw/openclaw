@@ -12,6 +12,7 @@ import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-
 import { connectUserModelAccount } from "../state/user-model-accounts.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import * as runtimeIdentity from "./agent-runtime-identity-token.js";
+import { expectRpcFailure } from "./rpc-frame.test-support.js";
 import { createSessionMutationTestClient } from "./server-methods/sessions-mutations.owner.test-support.js";
 import type { GatewayClient } from "./server-methods/types.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
@@ -325,21 +326,15 @@ test("saved and requested Access require explicit grants despite wildcard model 
       [key]: sessions.sessionStoreEntry("access-role", { cyberAccessProgram: "daybreak_blue" }),
     },
   });
-  expect(await request("sessions.patch", { model: "openai/target" })).toMatchObject({
-    ok: false,
-    error: {
-      code: "FORBIDDEN",
-      message:
-        "Changing the model would keep this session’s Daybreak Blue access, which your role doesn’t allow. The model picker can switch the session to Standard when you choose a compatible model. If none is available, ask an admin to grant you Daybreak Blue.",
-    },
+  expectRpcFailure(await request("sessions.patch", { model: "openai/target" }), {
+    code: "FORBIDDEN",
+    message:
+      "Changing the model would keep this session’s Daybreak Blue access, which your role doesn’t allow. The model picker can switch the session to Standard when you choose a compatible model. If none is available, ask an admin to grant you Daybreak Blue.",
   });
-  expect(await request("sessions.patch", { cyberAccessProgram: "daybreak_red" })).toMatchObject({
-    ok: false,
-    error: {
-      code: "FORBIDDEN",
-      message:
-        "Your role doesn’t allow Daybreak Red. Choose Standard, or ask an admin to grant you Daybreak Red.",
-    },
+  expectRpcFailure(await request("sessions.patch", { cyberAccessProgram: "daybreak_red" }), {
+    code: "FORBIDDEN",
+    message:
+      "Your role doesn’t allow Daybreak Red. Choose Standard, or ask an admin to grant you Daybreak Red.",
   });
   expect(
     loadSessionEntry({ agentId: "main", sessionKey: key, storePath })?.cyberAccessProgram,
@@ -349,10 +344,7 @@ test("saved and requested Access require explicit grants despite wildcard model 
       [key]: sessions.sessionStoreEntry("access-role", { cyberAccessProgram: "daybreak_red" }),
     },
   });
-  expect(await request("sessions.reset", { reason: "new" })).toMatchObject({
-    ok: false,
-    error: { code: "FORBIDDEN" },
-  });
+  expectRpcFailure(await request("sessions.reset", { reason: "new" }), { code: "FORBIDDEN" });
   await writeSessionStore({ entries: {} });
   expect(
     await request("sessions.create", { agentId: "main", cyberAccessProgram: "standard" }),

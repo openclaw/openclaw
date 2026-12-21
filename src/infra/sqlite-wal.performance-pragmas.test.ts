@@ -122,6 +122,27 @@ describe("SQLite performance PRAGMA scaling", () => {
     }
   });
 
+  it("keeps the connection usable when optional cache tuning is rejected", () => {
+    const dir = tempDirs.make("openclaw-sqlite-perf-rejected-");
+    const dbPath = path.join(dir, "state.sqlite");
+    const db = new DatabaseSync(dbPath);
+    const exec = vi.spyOn(db, "exec").mockImplementationOnce(() => {
+      throw new Error("Optional cache tuning rejected");
+    });
+    try {
+      expect(() =>
+        withHostEnvironment(
+          { platform: "linux", totalMemoryBytes: 16 * GIB, constrainedMemoryBytes: 0 },
+          () => applySqlitePerformancePragmas(db, { databasePath: dbPath, journalPolicy: "wal" }),
+        ),
+      ).not.toThrow();
+      expect(db.prepare("SELECT 1 AS ready").get()).toEqual({ ready: 1 });
+    } finally {
+      exec.mockRestore();
+      db.close();
+    }
+  });
+
   it("applies resolved cache_size to a real file-backed SQLite database", () => {
     const dir = tempDirs.make("openclaw-sqlite-perf-apply-");
     const dbPath = path.join(dir, "agent.sqlite");

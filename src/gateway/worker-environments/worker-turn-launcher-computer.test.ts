@@ -1,9 +1,8 @@
 import { mkdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { WORKER_COMPUTER_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-computer.js";
-import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
 import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
 import { abortable } from "../../agents/embedded-agent-runner/run/abortable.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
@@ -11,6 +10,7 @@ import { FailoverError, resolveModelFallbackError } from "../../agents/failover-
 import { runWithModelFallback } from "../../agents/model-fallback-runner.js";
 import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import { installSessionPlacementAdmissionProvider } from "../../agents/session-placement-admission.js";
+import { resolveSessionPlacementComputer } from "../../agents/session-placement-computer.js";
 import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
 import {
   attachErrorDiagnostic,
@@ -20,28 +20,17 @@ import { saveMediaBuffer } from "../../media/store.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
-import type { WorkerGitHubLaunchBinding } from "../../worker/launch-descriptor.js";
 import type { PreparedWorkerComputer } from "./computer-transport.js";
 import * as skillTransfer from "./skill-resource-transfer.js";
-import { WorkerRunnerCapacityError, type WorkerTunnelHandle } from "./tunnel-contract.js";
-import type { WorkerGitHubBindingGrant } from "./worker-github-binding-contract.js";
-import * as githubBinding from "./worker-github-binding.js";
+import type { WorkerTunnelHandle } from "./tunnel-contract.js";
 import {
   createLauncher,
-  executeTurn,
   expectUncalled,
-  localResult as defaultLocalResult,
   runIdentity,
 } from "./worker-turn-launcher-flow.test-support.js";
 import * as fx from "./worker-turn-launcher.test-support.js";
 
 afterAll(closeStateDatabaseForTest);
-
-const readGitHubFact = vi.hoisted(() => vi.fn());
-// mock-isolation: Worker launches consume facts without starting identity discovery.
-vi.mock("../github-publication-discovery.js", () => ({
-  readGitHubPublicationFact: readGitHubFact,
-}));
 
 const primaryModes = [
   "provider",
@@ -78,167 +67,59 @@ function environmentFor(
   };
 }
 
-describe("worker launch capabilities", () => {
+describe("remote-exec computer and settlement", () => {
   beforeEach(async () => {
     await fx.setupWorkerTurnLauncherTest();
-    readGitHubFact.mockReset().mockReturnValue({ available: false });
   });
   afterEach(() => fx.cleanupWorkerTurnLauncherTest({ reuseReadWorkers: true }));
 
-  it.each([
-    { label: "available", available: true, revoked: false },
-    { label: "unavailable", available: false, revoked: false },
-    { label: "revoked before launch", available: true, revoked: true },
-  ])(
-    "carries only a current GitHub identity in the launch envelope ($label)",
-    async ({ available, revoked }) => {
+  it.each([{ prepared: true }, { prepared: false }])(
+    "binds a prepared computer to the local run only while it is active (prepared: $prepared)",
+    async ({ prepared }) => {
       await fx.seedActivePlacement();
-      const github: WorkerGitHubLaunchBinding = {
-        token: "synthetic-turn-bound-github-token",
-        login: "shared-bot",
-        branch: "openclaw/session-branch",
-        remoteUrl: "https://github.com/owner/repo.git",
-        gitAuthor: { name: "Shared Bot", email: "shared@example.test" },
-      };
-      let current = true;
-      const controller = new AbortController();
-      const revokedError = new Error("GitHub grant revoked before dispatch");
-      const grant: WorkerGitHubBindingGrant = {
-        binding: github,
-        signal: controller.signal,
-        assertCurrent() {
-          if (!current) {
-            throw revokedError;
-          }
-        },
-        refresh: async () => undefined,
-        revoke: async () => controller.abort(),
-      };
-      using binding = vi.spyOn(githubBinding, "bindWorkerGitHubTurn");
-      binding.mockResolvedValue(available ? grant : undefined);
-      const dispatchLaunch = vi.fn<NonNullable<WorkerTunnelHandle["launchTurn"]>>(
-        async ({ plan }) => {
-          if (available) {
-            expect(plan.assignment.github).toEqual(github);
-          } else {
-            expect(plan.assignment).not.toHaveProperty("github");
-          }
-          throw new WorkerRunnerCapacityError();
-        },
-      );
-      const tunnel: WorkerTunnelHandle = fx.createWorkerTurnTunnel({
-        launchTurn: async (request) => {
-          request.assertCurrent?.();
-          return dispatchLaunch(request);
-        },
-        measureLaunchTurn: (plan, claim) => {
-          if (revoked) {
-            expect(plan.assignment.github).toEqual(github);
-            current = false;
-          }
-          return fx.measureLaunchTurn(plan, claim);
-        },
-        stageAttachments: vi.fn(),
-        syncWorkspace: vi.fn(),
-        reconcileWorkspace: vi.fn(fx.reconcileUnchangedLocalWorkspace),
-      });
-      let publicationOffered = false;
-      const environments = environmentFor(tunnel, {
-        createGatewayTools: async ({ prepareTools }) => {
-          const tools = (await prepareTools?.([])) ?? [];
-          publicationOffered = tools.some((tool) => tool.name === "github_publish");
-          return tools;
-        },
-      });
-      const provider = createLauncher({ environments });
-      const execution = executeTurn(provider, "run-github", vi.fn());
-      if (revoked) {
-        await expect(execution).rejects.toBe(revokedError);
-        expect(dispatchLaunch).not.toHaveBeenCalled();
-      } else {
-        await expect(execution).rejects.toBeInstanceOf(WorkerRunnerCapacityError);
-        expect(dispatchLaunch).toHaveBeenCalledOnce();
-      }
-      expect(publicationOffered).toBe(true);
-      expect(controller.signal.aborted).toBe(available);
-      expect(tunnel.reconcileWorkspace).toHaveBeenCalledOnce();
-    },
-  );
-
-  it.each([
-    { missingFeature: undefined, modelHasVision: undefined, allowed: true },
-    { missingFeature: undefined, modelHasVision: true, allowed: true, steps: true },
-    { missingFeature: undefined, modelHasVision: false, allowed: false },
-    { missingFeature: WORKER_COMPUTER_PROTOCOL_FEATURE, modelHasVision: true, allowed: false },
-    { modelHasVision: true, supervisorAdmitsComputer: false, allowed: false },
-  ])(
-    "grants computer with negotiated features, supervisor vocabulary, and model vision (%j)",
-    async ({ missingFeature, modelHasVision, supervisorAdmitsComputer = true, allowed, steps }) => {
-      await fx.seedActivePlacement();
-      const environment = fx.attachedEnvironment();
-      if (!missingFeature) {
-        environment.bootstrapReceipt!.protocolFeatures.push(WORKER_COMPUTER_PROTOCOL_FEATURE);
-      }
-      if (steps) {
-        environment.bootstrapReceipt!.protocolFeatures.push("computer-run-steps");
-      }
       const computer = fx.computerDescriptor("worker-desktop");
-      const withSteps = fx.computerDescriptor("worker-desktop");
-      withSteps.computerUse.actions.push("run_steps");
-      const image = {
-        type: "image" as const,
-        data: createSolidPngBuffer(2, 2, { r: 255, g: 0, b: 0 }).toString("base64"),
-        mimeType: "image/png",
-      };
-      const bind = vi.fn(() => ({ resolveNode: async () => withSteps, invoke: vi.fn() }));
-      const prepareComputer = vi.fn(async () => ({
-        descriptor: withSteps,
-        bind,
-        close: vi.fn(async () => {}),
-      }));
-      const launchTurn = vi.fn<NonNullable<WorkerTunnelHandle["launchTurn"]>>(async ({ plan }) => {
-        const expected = steps ? withSteps : computer;
-        expect(plan.assignment.computer).toEqual(allowed ? expected : undefined);
-        const prompt = plan.assignment.prompt;
-        const images = Array.isArray(prompt) ? prompt.filter((part) => part.type === "image") : [];
-        expect(images).toEqual(modelHasVision === true ? [image] : []);
-        expect(plan.assignment.toolAuthority.allowedToolNames.includes("computer")).toBe(allowed);
-        throw new WorkerRunnerCapacityError();
-      });
-      const tunnel: WorkerTunnelHandle = fx.createWorkerTurnTunnel({
-        launchTurn,
-        readLaunchCapabilities: async () => {
-          const capabilities = await fx.readLaunchCapabilities();
-          return {
-            ...capabilities,
-            toolNames: capabilities.toolNames.filter(
-              (name) => supervisorAdmitsComputer || name !== "computer",
-            ),
-          };
-        },
-        stageAttachments: vi.fn(async () => {}),
-        syncWorkspace: vi.fn(),
-        reconcileWorkspace: vi.fn(fx.reconcileUnchangedLocalWorkspace),
-      });
+      const transport = { resolveNode: async () => computer, invoke: vi.fn() };
+      const bind = vi.fn(() => transport);
+      const close = vi.fn(async () => {});
+      const prepareComputer = vi.fn(async () =>
+        prepared ? { descriptor: computer, bind, close } : undefined,
+      );
+      const tunnel = fx.createRemoteExecTunnel();
       const environments = environmentFor(tunnel, {
-        get: vi.fn(() => environment),
+        acquireTurnCredential: fx.unusedEnvironments().acquireTurnCredential,
         prepareComputer,
       });
       const provider = createLauncher({ environments });
-      await expect(
-        provider.executeTurn(
-          runIdentity("run-computer"),
-          { ...fx.turn("run-computer"), toolsAllow: ["computer"], modelHasVision, images: [image] },
-          defaultLocalResult,
-        ),
-      ).rejects.toBeInstanceOf(WorkerRunnerCapacityError);
-      expect(launchTurn).toHaveBeenCalledOnce();
-      expect(tunnel.stageAttachments).toHaveBeenCalledTimes(modelHasVision === true ? 1 : 0);
-      expect(prepareComputer).toHaveBeenCalledTimes(
-        !missingFeature && modelHasVision !== false ? 1 : 0,
-      );
-      expect(bind).toHaveBeenCalledTimes(allowed ? 1 : 0);
-      expect(tunnel.reconcileWorkspace).toHaveBeenCalledOnce();
+      const run = createOperationalRunInstanceRef("run-computer");
+      const runLocal = vi.fn(async () => {
+        expect(prepareComputer).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ runId: "run-computer", sessionId: fx.SESSION_ID }),
+        );
+        expect(resolveSessionPlacementComputer(run)).toBe(prepared ? transport : null);
+        expect(
+          resolveSessionPlacementComputer(createOperationalRunInstanceRef("other-run")),
+        ).toBeNull();
+        expect(close).not.toHaveBeenCalled();
+        return { payloads: [{ text: "computer turn" }], meta: { durationMs: 1 } };
+      });
+      const input = { ...fx.turn("run-computer"), toolsAllow: ["computer"] };
+      try {
+        await expect(
+          provider.executeTurn(runIdentity("run-computer"), input, runLocal),
+        ).resolves.toMatchObject({ payloads: [{ text: "computer turn" }] });
+      } finally {
+        input.preparedRunAdmission.close();
+      }
+      expect(runLocal).toHaveBeenCalledOnce();
+      expect(bind).toHaveBeenCalledTimes(prepared ? 1 : 0);
+      expect(close).toHaveBeenCalledTimes(prepared ? 1 : 0);
+      if (prepared) {
+        expect(close).toHaveBeenCalledWith("turn-complete");
+      }
+      expect(resolveSessionPlacementComputer(run)).toBeUndefined();
+      expect(tunnel.reconcileWorkspace).toHaveBeenCalledTimes(2);
+      expectUncalled(environments.acquireTurnCredential);
+      expect(fx.placements.get(fx.SESSION_ID)).toMatchObject({ state: "active", turnClaim: null });
     },
   );
 
@@ -341,9 +222,7 @@ describe("worker launch capabilities", () => {
       const order: string[] = [];
       let quiescenceCalls = 0;
       let reconciliationCalls = 0;
-      const launchTurn = vi.fn();
-      const tunnel: WorkerTunnelHandle = fx.createWorkerTurnTunnel({
-        launchTurn,
+      const tunnel: WorkerTunnelHandle = fx.createRemoteExecTunnel({
         runWorkspaceCommand: async (command) =>
           await runCommandWithTimeout([...command.argv], {
             cwd: remote,
@@ -625,7 +504,7 @@ describe("worker launch capabilities", () => {
         "completed-turn:reconcile",
         "completed-turn:resume",
       ]);
-      expectUncalled(launchTurn, environments.acquireTurnCredential);
+      expectUncalled(environments.acquireTurnCredential);
       expect(await fx.placements.listPendingWorkspaceResultsAsync()).toEqual([]);
       const placement = fx.placements.get(fx.SESSION_ID);
       expect([placement?.state, placement?.turnClaim]).toEqual(["active", null]);

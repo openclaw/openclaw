@@ -7,6 +7,7 @@ import {
   resolveOpenAIReasoningEffortMap,
 } from "@openclaw/ai/transports";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeFastMode } from "@openclaw/normalization-core/string-coerce";
 import {
   createPromotedPlainTextToolCallBlock,
   createPromotedPlainTextToolCallEvents,
@@ -44,6 +45,7 @@ export {
   isGoogleGemini3ThinkingLevelModel,
 } from "@openclaw/ai/internal/google-model-family";
 export {
+  applyAnthropicFastModePricing,
   applyAnthropicRefusal,
   applyAnthropicThinkingBindingControls,
   isAnthropicOAuthApiKey,
@@ -232,6 +234,14 @@ export function defaultToolStreamExtraParams(
     ...extraParams,
     tool_stream: true,
   };
+}
+
+export function resolveAnthropicFastMode(
+  extraParams: Record<string, unknown> | undefined,
+): boolean | undefined {
+  const raw = extraParams?.fastMode ?? extraParams?.fast_mode;
+  const fastMode = normalizeFastMode(typeof raw === "function" ? raw() : raw);
+  return fastMode === "auto" ? undefined : fastMode === "ultrafast" ? true : fastMode;
 }
 
 export function createPayloadPatchStreamWrapper(
@@ -665,6 +675,7 @@ export function createGoogleThinkingPayloadWrapper(
         payload,
         modelId: model.id,
         thinkingLevel,
+        thinkingLevelMap: model.thinkingLevelMap,
       });
     }
   });

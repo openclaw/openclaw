@@ -24,13 +24,7 @@ export function formatConfigReadFailureForCli(
   ].join("\n");
 }
 
-export function writeInvalidConfigCliJson(
-  runtime: RuntimeEnv,
-  snapshot: Pick<
-    ConfigFileSnapshot,
-    "path" | "valid" | "issues" | "warnings" | "legacyIssues" | "readError"
-  >,
-): void {
+export function writeInvalidConfigCliJson(runtime: RuntimeEnv, snapshot: ConfigFileSnapshot): void {
   writeRuntimeJson(runtime, {
     ...formatCliJsonFailure(`${configFailureHeading(snapshot)}: ${shortenHomePath(snapshot.path)}`),
     repairHint: formatInvalidConfigRepairHint(snapshot, "to repair, then retry."),

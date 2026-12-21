@@ -34,7 +34,7 @@ If no provider is configured, choose **Connect an AI provider**. If runtime veri
 
 Ask OpenClaw has its own identity. Greetings and command planning use the configured owner's model and runtime policy without loading that owner's workspace persona files, such as `SOUL.md` and `IDENTITY.md`.
 
-With a [required native worker](/gateway/cloud-workers/native-inference), the worker answers setup questions. To inspect or change the Gateway, use Settings or type an exact command such as `config get gateway.port`. The Gateway asks for confirmation before applying changes.
+With a [required worker](/gateway/cloud-workers/native-inference), the Gateway answers setup questions with its own model while the required worker is connected as the session's sandbox. To inspect or change the Gateway, use Settings or type an exact command such as `config get gateway.port`. The Gateway asks for confirmation before applying changes.
 
 Onboarding suggestions can focus the recommended answer when nothing else has focus. If you have already focused the composer or another control, arriving suggestions leave your keyboard focus there.
 

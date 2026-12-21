@@ -802,6 +802,7 @@ type QueuedDiagnosticEvent = {
   privateData?: DiagnosticEventPrivateData;
   hostPluginId?: string;
   trustedListenersOnly?: boolean;
+  otelListenersOnly?: boolean;
 };
 
 type DiagnosticEventsGlobalState = {
@@ -871,7 +872,11 @@ function dispatchDiagnosticEvent(
   enriched: DiagnosticEventPayload,
   metadata: DiagnosticEventMetadata,
   privateData?: DiagnosticEventPrivateData,
-  options: { hostPluginId?: string; trustedListenersOnly?: boolean } = {},
+  options: {
+    hostPluginId?: string;
+    trustedListenersOnly?: boolean;
+    otelListenersOnly?: boolean;
+  } = {},
 ): void {
   if (state.dispatchDepth > 100) {
     console.error(
@@ -884,7 +889,7 @@ function dispatchDiagnosticEvent(
   try {
     const eventForListener = createDiagnosticValueForListeners(enriched, true);
     const privateValues = privateData && createDiagnosticValueForListeners(privateData);
-    if (!options.trustedListenersOnly) {
+    if (!options.trustedListenersOnly && !options.otelListenersOnly) {
       for (const [listener, interest] of state.listeners) {
         if (!isInternalDiagnosticEventInterested(interest, enriched.type, metadata.trusted)) {
           continue;
@@ -904,9 +909,12 @@ function dispatchDiagnosticEvent(
       if (!isInternalDiagnosticEventInterested(interest, enriched.type, metadata.trusted)) {
         continue;
       }
+      const otel = isTrustedOtelDiagnosticListener(listener);
+      if (options.otelListenersOnly && !otel) {
+        continue;
+      }
       try {
         const event = eventForListener();
-        const otel = isTrustedOtelDiagnosticListener(listener);
         let privateValue = EMPTY_DIAGNOSTIC_PRIVATE_DATA;
         if (interest?.includePrivateData !== false) {
           privateValue = privateValues?.() ?? EMPTY_DIAGNOSTIC_PRIVATE_DATA;
@@ -1029,6 +1037,7 @@ type EmitDiagnosticEventOptions = {
   privateData?: DiagnosticEventPrivateData;
   trustedTraceContext?: boolean;
   queuedPhase?: true;
+  otelListenersOnly?: true;
 };
 
 function emitDiagnosticEventWithTrust(
@@ -1126,7 +1135,13 @@ function emitDiagnosticEventWithTrust(
         noteAsyncDiagnosticDrop(state, droppedEntry);
       }
     }
-    const entry = { event: enriched, metadata, privateData, hostPluginId };
+    const entry = {
+      event: enriched,
+      metadata,
+      privateData,
+      hostPluginId,
+      ...(options.otelListenersOnly ? { otelListenersOnly: true } : {}),
+    };
     if (!captureQueuedDiagnosticEvent(entry, state.trustedListeners.values())) {
       return;
     }
@@ -1230,23 +1245,27 @@ export function emitTrustedDiagnosticEvent(event: DiagnosticEventInput) {
 
 export function createQueuedDiagnosticPhaseEmitter() {
   const state = diagnosticEventsState;
-  const interested = () => {
+  const interested = (traceInterval: boolean) => {
     if (!state.enabled) {
       return false;
     }
-    for (const interest of state.trustedListeners.values()) {
-      if (isInternalDiagnosticEventInterested(interest, "diagnostic.phase.completed", true)) {
+    for (const [listener, interest] of state.trustedListeners) {
+      if (
+        (!traceInterval || isTrustedOtelDiagnosticListener(listener)) &&
+        isInternalDiagnosticEventInterested(interest, "diagnostic.phase.completed", true)
+      ) {
         return true;
       }
     }
     return false;
   };
-  if (!interested()) {
+  if (!interested(false)) {
     return undefined;
   }
   const trace = getActiveDiagnosticTraceContext();
   return (phase: DiagnosticPhaseSnapshot) => {
-    if (!interested()) {
+    const traceInterval = phase.details?.interval === true;
+    if (!interested(traceInterval)) {
       return;
     }
     emitDiagnosticEventWithTrust(
@@ -1257,7 +1276,7 @@ export function createQueuedDiagnosticPhaseEmitter() {
         details: phase.details,
       },
       true,
-      { queuedPhase: true },
+      { queuedPhase: true, ...(traceInterval ? { otelListenersOnly: true } : {}) },
     );
   };
 }

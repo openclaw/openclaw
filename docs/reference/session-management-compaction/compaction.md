@@ -54,7 +54,7 @@ The built-in OpenClaw runtime compacts before requests, during overflow recovery
 
 The persisted `contextBudgetStatus` is a pre-prompt pressure estimate, not an execution command. Completed direct commands, normal replies, and queued follow-up replies record it when the runtime supplies one. `/status` can show this estimate, marked with `~` and `est`, when fresh token usage is unavailable. Compaction and session resets invalidate old estimates; a completed run without a diagnostic clears the previous one unless that run preserves the session's model state (for example, a heartbeat). Its `route` and `shouldCompact` fields can report pressure while the provider attempt is still admitted. Use completed compaction counts and transcript entries to verify that compaction actually happened.
 
-`agents.defaults.compaction.maxActiveTranscriptBytes` (positive bytes or a size string such as `"20mb"`; unset or `0` disables it) bounds [fresh-thread seeds for Codex app-server](/plugins/codex-harness-runtime/compaction) and, when set lower than the default, the history a direct API model receives after a [model switch or fallback](/concepts/model-failover).
+`agents.defaults.compaction.maxActiveTranscriptBytes` (positive bytes or a size string such as `"20mb"`; unset or `0` disables it) bounds [fresh-thread seeds for Codex app-server](/plugins/codex-harness/compaction) and, when set lower than the default, the history a direct API model receives after a [model switch or fallback](/concepts/model-failover).
 
 OpenAI-compatible Chat Completions output caps also reuse matching measurements within a tool continuation, after provider-specific tool-call ID normalization. A new user turn, missing usage, or changed request prefix keeps the conservative estimate; the previous turn's token count does not automatically replace that estimate.
 
@@ -133,6 +133,6 @@ Custom summary construction belongs to a [context engine](/concepts/context-engi
 
 A degraded checkpoint always produces a visible warning, even with `notifyUser: false`.
 It names the possible loss of older details, identifiers, or pending requests.
-When older history was already outside the loaded view, it says so plainly and
-confirms that saved history was not deleted. The transcript's
+If older history is still missing after reload, the warning confirms that saved
+history was not deleted. The transcript's
 `details.qualityDegraded` and `details.historyDropped` fields preserve that distinction.

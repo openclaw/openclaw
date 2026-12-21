@@ -26,7 +26,7 @@ requests and exports each PostgreSQL store from its own repeatable-read snapshot
 Git capture, including scheduled Git backups, uses the same online per-store snapshots.
 Restore and generic local snapshots that select PostgreSQL still
 require the Gateway stopped through its service owner and never stop it automatically.
-See [Database engines](/reference/database-engines#anchors-and-backups).
+See [PostgreSQL operator guide](/gateway/postgresql#backup-and-restore).
 
 SQLite [trajectories](/tools/trajectory#capture-storage) live beside each database
 in `<database>.trajectories/`. [Cold transcripts](#cold-transcript-backups) can

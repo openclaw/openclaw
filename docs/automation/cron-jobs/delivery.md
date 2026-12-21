@@ -185,6 +185,8 @@ Use `payload.includeReasoning: true` (`--include-reasoning`) on an agent-turn jo
 
 Failure-alert webhook destinations must be HTTP or HTTPS URLs; invalid URLs are rejected on save. A lost response leaves the alert **Unknown**. An HTTP rejection or a failure before sending records **Not delivered** and triggers the in-app fallback notification; Unknown does not. For owner-targeted or `directPolicy: "block"` routes, that fallback stays in-session.
 
+Clearing a failure-alert webhook URL restores the normal alert route unless another webhook URL is inherited. Jobs already saved without a webhook URL also use the normal alert and owner-repair policy.
+
 A model run that finishes with a reply saying the task is blocked is a successful run. It follows normal delivery (`NO_REPLY` suppresses it) and does not count as a failure. Provider failures and execution timeouts do.
 
 **Policy.** A job with a failure route is alerted from its first failure, with a 1-hour cooldown between different failures; the same unresolved failure repeats at most once a day. The route is a resolved failure destination or the primary announce target, and a job created from a conversation always has one. Other jobs stay quiet unless a per-job or global `failureAlert` object activates the policy.
@@ -226,6 +228,8 @@ Local-provider preflight skips use the normal threshold, deduplication, and cool
 
 `openclaw automations edit` tunes alerts per job: `--failure-alert`/`--no-failure-alert`, `--failure-alert-after <n>`, `--failure-alert-channel`, `--failure-alert-to`, `--failure-alert-cooldown`, `--failure-alert-include-skipped`/`--failure-alert-exclude-skipped`, `--failure-alert-mode`, and `--failure-alert-account-id`. Switching `--failure-alert-channel` to another channel, or clearing it when the inherited channel differs, clears the old account; pass `--failure-alert-to` with the new destination in the same edit and `--failure-alert-account-id` to choose an account. A `cron.update` that moves `delivery.failureDestination` to another channel also clears its account unless the patch sets one; set `delivery.failureDestination.accountId` or clear it with `null`.
 
+When you move a report to another chat in Automations, the CLI, or `cron.update`, alerts that follow the report use the new chat’s topic. Switching channels also clears the old alert account unless you choose one in the same edit. Alerts pinned to their own channel keep their account.
+
 In the Control UI, leave threshold or cooldown blank, or choose **Default** mode, to use Gateway defaults. Cooldowns accept decimal seconds with millisecond precision, including `0` for no cooldown. Editing other fields or cloning preserves the alert policy; changing the destination clears a carried topic unless the change supplies one.
 
 A required delivery failure is not an execution failure: the run records `status: "ok"` with `completionStatus: "failed"`, and the streak and backoff do not change. It can alert a resolved alternate failure destination without waiting for `failureAlert.after`, honors `failureAlert.cooldownMs`, and forms its own incident that only a successful completion clears. The failed primary route is never retried for the alert.
@@ -240,13 +244,19 @@ The conversation handles the request as a system turn in its own session, transc
 
 Each failure streak gets one repair request. If the next run fails too, or the repair turn cannot start or fails without replying, you get the normal alert. A recurring job that runs again before its repair turn finishes can alert while the repair is in progress. A successful run clears the incident, and the next streak gets a new repair request.
 
+**Broken checks.** If a reader breaks during a successful run, keep its checkpoint and deliver healthy results. Include `checks: [{ id: "replies", requestRepair: "Reader failed" }]` in the same result. The same owner, routing and failure threshold apply. If the chat rejects the request, the next report can try again. After acceptance, repeated reports stay quiet. Only a scheduled `{ id: "replies", verified: true }` clears that check. Use stable IDs. A job can track up to 32 unresolved checks.
+
 While provider network failures, request timeouts, overloads, rate limits, or server errors get their quick re-runs (30 seconds, 1 minute, then 5 minutes, or the next scheduled run if sooner), the alert and repair wait. The hold covers at most three re-runs and never applies to a job with no next run. If those re-runs also fail, the normal alert or repair follows with the full failure count; if one succeeds, nothing is sent. The job's own execution timeout, script failures, and command timeouts are not held.
 
 #### Retired models and disabled jobs
 
 Known retired model routes fail before another request. `openclaw doctor --fix` replaces a provider-declared retired override with its declared successor when the agent's model policy allows it, or clears the override so the job inherits the agent default. If policy disallows the successor, Doctor keeps the reference and reports the required change.
 
-A failed run never turns a job off. A recurring job keeps its schedule with error backoff; a one-shot ends after its final attempt. Only repeated schedule-computation failures auto-disable a job: after 3 errors it records `state.autoDisabled.reason` as `schedule-errors`, `openclaw doctor` reports it, and its agent gets a notice. Older jobs can carry `consecutive-failures`. After fixing the cause, run `openclaw automations enable <jobId>` to clear the reason and failure streaks. Use `openclaw automations list --all` to see disabled jobs.
+Recurring automations back off after ordinary failures. [Timed one-shots](/automation/cron-jobs/managing-jobs#run-timing-and-one-shots) end after their final attempt. Execution errors stop `on-exit` watchers immediately.
+
+Refused operator authority or a permanent plugin-command failure disables an automation immediately without `state.autoDisabled`. Check history. For authority refusals, [recreate it from a signed-in conversation](/automation/cron-jobs/payloads#operator-continuations-and-linked-jobs).
+
+Three consecutive schedule-computation errors, or a missing or invalid required next-run time, record `state.autoDisabled.reason` as `schedule-errors`. Doctor reports it, and the agent gets a notice. Fix the schedule, then `openclaw automations enable <jobId>` clears failure state. Older records may show `consecutive-failures`. List disabled automations: `openclaw automations list --all`.
 
 A job linked to the conversation that created it pauses when that conversation is removed or archived, or its bound worktree no longer exists. The next occurrence runs nothing, the job is disabled, and its agent gets one notice naming the conversation and `openclaw automations enable <jobId>`. This records no `state.autoDisabled` reason. Re-enabling pauses it again while the conversation is still gone. `/new` does not pause the job, command jobs never pause, and [session maintenance](/gateway/config-agents/sessions) does not archive a conversation an enabled job depends on.
 

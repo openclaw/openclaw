@@ -67,7 +67,7 @@ Healthy signals:
 If `system.run.prepare` fails before a command starts, check the **node host's local file log**
 for `node host system.run.prepare failed`; it includes the stack trace that the
 Gateway response omits. Review and redact local logs before sharing; see
-[logging](/gateway/logging#file-based-logger).
+[logging](/gateway/logging#where-logs-live).
 
 If startup preparation disables container session hosting that you enabled, check the node host's
 local stderr for `node host worker hosting disabled: ...` and follow the reported

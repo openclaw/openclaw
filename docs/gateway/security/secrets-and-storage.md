@@ -46,7 +46,7 @@ Also useful for backup decisions:
 - Telegram bot token: config/env or `channels.telegram.tokenFile` (regular file only; symlinks rejected)
 - Discord bot token: config/env or SecretRef (env/file/exec/store providers)
 - Slack tokens: config/env (`channels.slack.*`)
-- Pairing allowlists: shared database (by default, `~/.openclaw/state/openclaw.sqlite`), scoped by channel and account; see [Pairing state](/channels/pairing#where-the-state-lives) and [Database engines](/reference/database-engines)
+- Pairing allowlists: shared database (by default, `~/.openclaw/state/openclaw.sqlite`), scoped by channel and account; see [Pairing state](/channels/pairing#where-the-state-lives) and [PostgreSQL operator guide](/gateway/postgresql)
 - Shared model auth profiles: `~/.openclaw/state/openclaw.sqlite`, in `config_machine_state` rows keyed by `authProfiles.store` (credentials) and `authProfiles.state` (related auth state). The key column is `state_key`.
 - Agent-local model auth profiles: `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite` (`auth_profile_store`, with related auth state in `auth_profile_state`)
 - MCP OAuth sessions: `~/.openclaw/state/openclaw.sqlite` (`mcp_oauth_stores`)
@@ -56,6 +56,30 @@ Also useful for backup decisions:
 Removing only agent-local auth tables or legacy `auth-profiles.json` files does not remove shared model sign-ins. Full archives preserve both stores; see [Secrets in full archives](/cli/backup#secrets-in-full-archives). Older installations can still keep shared profiles in the main agent database until Doctor relocates them; see [Agent copy portability](/auth-credential-semantics#agent-copy-portability).
 
 Hardening: keep permissions tight (`700` on dirs, `600` on files); use full-disk encryption on the gateway host; prefer a dedicated OS user account if the host is shared.
+
+### OpenClaw ID identity keys
+
+On a claw with members, [sandbox their tools](/gateway/sandboxing), keep the
+state directory out of sandbox mounts, and restrict host and elevated execution.
+Anyone who can run commands as the Gateway's OS user can read its keys, including
+members who can ask an unsandboxed agent to run those commands. File permissions
+alone do not separate processes running as the same user.
+
+Protect these files under the state directory, including copies in backups:
+
+- `openclaw-id/gateway-v2.key` and the staged `openclaw-id/gateway-v2.next.key`
+- `openclaw-id/endpoint.key` and its staged `endpoint.key.next`
+- The node endpoint and signing keys under `node-openclaw-id/`
+
+OpenClaw's built-in agent file tools refuse these key paths. This guard does not
+block shell commands, plugins, or other programs with access to the files.
+
+A stolen v2 Gateway signing key can take remote access offline by publishing a
+forged newer state. While the real Gateway does not hold the registration, the
+key holder can impersonate the claw. The key alone cannot read data, change
+roles or membership, or approve devices on the real claw. If the key may have
+leaked, secure the host and **reset all remote access**. Restarting the Gateway
+or removing a member does not replace the signing key.
 
 ### File permissions
 

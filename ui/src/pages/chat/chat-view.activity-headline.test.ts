@@ -4,6 +4,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentActivityItem } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createComposerContainer } from "./chat-composer.test-support.ts";
+import { makeChatHost } from "./chat-host.test-support.ts";
+import { applyChatPendingInputs } from "./chat-pending-inputs.ts";
+import { nativeMessage, queued } from "./chat-thread-fixtures.test-support.ts";
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
 import { createTestTranscript, disposeChatView, renderChatInto } from "./chat-view.test-helpers.ts";
 import {
@@ -30,12 +33,10 @@ afterEach(() => {
 });
 
 const runId = "active-run";
-const user = {
-  role: "user",
-  content: "Read the workspace files.",
-  timestamp: 1,
-  __openclaw: { id: "user-request", idempotencyKey: runId + ":user" },
-};
+const user = nativeMessage("user", "Read the workspace files.", 1, {
+  id: "user-request",
+  idempotencyKey: runId + ":user",
+});
 
 function tool(
   id: string,
@@ -106,12 +107,10 @@ it("limits live copy to the newest activity group in the active run, not history
         __openclaw: { id: "commentary", runId },
       },
       tool("latest", "Latest active file", "running", runId, 4),
-      {
-        role: "user",
-        content: "A separate request.",
-        timestamp: 5,
-        __openclaw: { id: "peer-user", idempotencyKey: "peer-run:user" },
-      },
+      nativeMessage("user", "A separate request.", 5, {
+        id: "peer-user",
+        idempotencyKey: "peer-run:user",
+      }),
       tool("peer", "Peer run file", "running", "peer-run", 6),
     ],
     { persistCommentary: true },
@@ -160,5 +159,135 @@ it.each(["end", "session", "run", "connection"] as const)(
     await waitForSolid(() => expectLabels(["Reading fresh.ts"]));
     vi.advanceTimersByTime(3_000);
     expectLabels(["Reading fresh.ts"]);
+  },
+);
+
+it.each(["server", "session", "second session"])(
+  "keeps the command mounted across a %s correction receipt before target metadata",
+  async (source) => {
+    const prior =
+      source === "second session"
+        ? [
+            user,
+            nativeMessage("user", "Earlier update", 1, {
+              id: "earlier",
+              seq: 1,
+              idempotencyKey: "earlier:user",
+              steerTargetRunId: runId,
+            }),
+          ]
+        : [user];
+    const target = "correction";
+    const correction = nativeMessage("user", "Focus on search.", 3, {
+      id: "pending:correction",
+      idempotencyKey: `${target}:user`,
+    });
+    const call = {
+      type: "toolCall",
+      id: "check",
+      name: "exec",
+      arguments: { command: "node check.cjs" },
+    };
+    const completed = {
+      role: "assistant",
+      timestamp: 2,
+      runId,
+      content: [call],
+      activity: [
+        {
+          itemId: call.id,
+          toolCallId: call.id,
+          name: call.name,
+          kind: "tool",
+          title: "Run command",
+          phase: "end",
+          status: "completed",
+        },
+      ],
+      __openclaw: { id: "command", runId, seq: 2 },
+    };
+    const historyState = makeChatHost({ currentSessionId: "steer-session" });
+    applyChatPendingInputs(historyState, {
+      total: 1,
+      items: [
+        {
+          id: target,
+          runId: target,
+          state: "queued",
+          acceptedAt: 3,
+          message: correction,
+          steerNow: { status: "blocked", tools: ["exec"] },
+        },
+      ],
+    });
+    if (source !== "server") {
+      const queue = [
+        queued(target, correction.content, 3, "sending", {
+          queueMode: "steer",
+          sendRunId: target,
+          sendAttempts: 1,
+          displayTargetRunId: null,
+          waitingForInjection: true,
+        }),
+      ];
+      draw(prior, { runId: null, queue });
+      draw([...prior, completed], { queue });
+    } else {
+      draw([...prior, completed], { historyState });
+    }
+    const headline = () => container.querySelector(".chat-activity-group__label--live");
+    await waitForSolid(() => expect(headline()?.textContent).toContain("node check.cjs"));
+    const before = headline();
+    const expectProgressAfterCorrection = () => {
+      const bubble = Array.from(container.querySelectorAll(".chat-group.user .chat-bubble")).find(
+        (element) => element.textContent?.includes(correction.content),
+      );
+      const progress = container.querySelector(".chat-working-indicator");
+      expect(
+        bubble &&
+          progress &&
+          bubble.compareDocumentPosition(progress) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    };
+    expectProgressAfterCorrection();
+    expect(container.querySelector('.chat-bubble[aria-busy="true"]')?.textContent).toContain(
+      "Focus on search.",
+    );
+    if (source !== "server") {
+      const acknowledged = nativeMessage("user", correction.content, 3, {
+        kind: "pending-send",
+        state: "sending",
+        awaitingInjection: true,
+        idempotencyKey: `${target}:user`,
+      });
+      draw([...prior, completed, acknowledged]);
+      expectProgressAfterCorrection();
+      expect(headline()).toBe(before);
+      expect(container.querySelector('.chat-bubble[aria-busy="true"]')?.textContent).toContain(
+        correction.content,
+      );
+    }
+    const received = nativeMessage("user", "Focus on search.", 3, {
+      id: "received",
+      seq: 3,
+      idempotencyKey: `${target}:user`,
+    });
+    draw([...prior, completed, received]);
+    await waitForSolid(() =>
+      expect(container.querySelector('[data-entry-id="received"]')).not.toBeNull(),
+    );
+    expectProgressAfterCorrection();
+    expect(headline()).toBe(before);
+    expect(container.querySelector('[data-entry-id="received"]')?.hasAttribute("aria-busy")).toBe(
+      false,
+    );
+    const saved = {
+      ...received,
+      __openclaw: { ...received["__openclaw"], steerTargetRunId: runId },
+    };
+    draw([...prior, completed, saved]);
+    expectProgressAfterCorrection();
+    expect(headline()).toBe(before);
+    expect(headline()?.textContent).toContain("node check.cjs");
   },
 );

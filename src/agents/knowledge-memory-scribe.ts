@@ -24,7 +24,7 @@ type SourceReadPage = {
   next?: { offset: number; cursor?: number };
 };
 
-type ImportFile = { path: string; sha256?: string };
+type ImportFile = { path: string; sha256?: string; savedMemory?: true };
 type Completion = { readReceipt?: string };
 type ReadPosition = NonNullable<SourceReadPage["next"]>;
 const savedMemoryRecovery = {
@@ -47,6 +47,7 @@ type ImportProgress = {
   unchanged?: true;
   unresolvedDate?: true;
   readPage?: SourceReadPage;
+  requireSource?: ImportFile;
   requireRead?: ImportFile;
   completion?: Completion;
 };
@@ -60,17 +61,27 @@ export function bindMemoryImportWorkspace(
   sandbox?: SandboxContext | null,
 ) {
   const observe = bindings?.knowledge_memory_import_progress;
-  if (!sandbox?.fsBridge || typeof observe !== "function") {
+  const bridge = sandbox?.fsBridge;
+  if (!sandbox || !bridge || typeof observe !== "function") {
     return bindings;
   }
-  const sourceRoot = sandbox.fsBridge.resolvePath({
-    filePath: sandbox.workspaceCwd ?? ".",
+  const sourceWorkspace = isMemoryScribeSelection(bindings?.knowledge_scribe)
+    ? sandbox.agentWorkspaceDir
+    : (sandbox.workspaceCwd ?? sandbox.workspaceDir);
+  const workspace = bridge.resolvePath({
+    filePath: sourceWorkspace,
     cwd: sandbox.workspaceDir,
-  }).containerPath;
+  });
+  const workspaceDir = workspace.hostPath ?? sourceWorkspace;
   return {
     ...bindings,
+    knowledge_memory_import_workspace: {
+      workspaceDir,
+      resolvePath: (filePath: string) =>
+        bridge.resolvePath({ filePath, cwd: workspaceDir }).containerPath,
+    },
     knowledge_memory_import_progress: (progress: ImportProgress, ...args: unknown[]): unknown =>
-      observe({ ...progress, sourceRoot }, ...args),
+      observe({ ...progress, sourceRoot: workspace.containerPath }, ...args),
   };
 }
 
@@ -94,7 +105,11 @@ export function createMemoryScribeWork(scribe: unknown): MemoryScribeWork | unde
 export class MemoryScribeWork {
   private readonly files = new Map<
     string,
-    { sha256?: string; state: "unverified" | "skipped" | "processed" | "reviewed" }
+    {
+      sha256?: string;
+      state: "unverified" | "skipped" | "processed" | "reviewed";
+      savedMemory?: true;
+    }
   >();
   private readonly reads = new Map<string, SourceReadPage & Completion>();
   private sourceRoot?: string;
@@ -108,9 +123,6 @@ export class MemoryScribeWork {
     if (sources?.includes("memory-md")) {
       this.missingWorkspace.add("MEMORY.md");
     }
-    if (sources?.includes("dreams")) {
-      this.missingWorkspace.add("DREAMS.md");
-    }
     if (sources?.includes("daily-notes")) {
       this.missingWorkspace.add("memory/");
     }
@@ -122,6 +134,9 @@ export class MemoryScribeWork {
     requestedPaths?: readonly string[],
     listDaily?: () => Promise<string[] | undefined>,
   ): Promise<string | true | undefined> => {
+    if (progress.requireSource) {
+      return this.uncheckedSource(progress.requireSource) ?? true;
+    }
     if ("sourceRoot" in progress) {
       this.sourceRoot = progress.sourceRoot;
     }
@@ -151,6 +166,7 @@ export class MemoryScribeWork {
     }
     if (progress.requireRead) {
       return (
+        this.uncheckedSource(progress.requireRead) ??
         this.recheckChangedSource(progress.requireRead) ??
         this.remainingRead(progress.requireRead, progress.completion) ??
         true
@@ -164,12 +180,13 @@ export class MemoryScribeWork {
       this.savedMemories ??= "pending";
     }
     if (completedFile) {
-      if (completedFile.path.startsWith("lancedb:")) {
+      if (completedFile.savedMemory) {
         const version = `${completedFile.path}:${completedFile.sha256}`;
         if (this.files.get(version)?.state !== "processed") {
           this.files.set(version, {
             sha256: completedFile.sha256,
             state: progress.unchanged ? "skipped" : "processed",
+            savedMemory: true,
           });
         }
         return undefined;
@@ -210,10 +227,15 @@ export class MemoryScribeWork {
       }
       this.workspaceChecked = true;
       for (const path of requestedPaths ?? found) {
-        this.missingWorkspace.delete(path);
-        if (!found.has(path)) {
+        if (found.has(path)) {
+          this.missingWorkspace.delete(path);
+        } else {
           this.reads.delete(this.sourcePath(path));
-          this.files.delete(path);
+          if (this.files.has(path)) {
+            this.files.set(path, { state: "unverified" });
+          } else if (path === "MEMORY.md") {
+            this.missingWorkspace.delete(path);
+          }
         }
       }
       const completed = new Set(progress.completed);
@@ -233,7 +255,10 @@ export class MemoryScribeWork {
         ) {
           continue;
         }
-        this.files.set(path, { sha256, state: completed.has(path) ? "skipped" : "unverified" });
+        this.files.set(path, {
+          sha256,
+          state: sha256 && completed.has(path) ? "skipped" : "unverified",
+        });
       }
     }
     const next = this.nextAction();
@@ -250,6 +275,19 @@ export class MemoryScribeWork {
     return this.sourceRoot.startsWith("/")
       ? posix.resolve(this.sourceRoot, path)
       : resolve(this.sourceRoot, path);
+  }
+
+  private uncheckedSource(file: ImportFile): string | undefined {
+    const checked = this.files.get(file.path);
+    if (
+      checked &&
+      !checked.savedMemory &&
+      (file.sha256 === undefined || checked.sha256 === file.sha256)
+    ) {
+      return undefined;
+    }
+    const check = { operation: "check", files: [{ path: file.path }] };
+    return `Call knowledge_memory_import_progress with ${JSON.stringify(check)} to check this selected source.`;
   }
 
   private recheckChangedSource(file: ImportFile): string | undefined {
@@ -298,9 +336,6 @@ export class MemoryScribeWork {
         this.remainingRead({ path, sha256: file.sha256 }) ??
         "Finish this source with its supported facts.";
       const fileArg = JSON.stringify({ path, sha256: file.sha256 });
-      if (path === "DREAMS.md") {
-        return `${read} Save grounded inferences with knowledge_create_claim, then call knowledge_memory_import_progress with operation "complete", file ${fileArg}, and the readReceipt from the final page.`;
-      }
       return `${read} After the final read, call knowledge_memory_import_progress with {"operation":"complete","file":${fileArg},"readReceipt":"<from the final page>","result":{"excerpt":"<exact passage>","items":[{"kind":"fact","text":"<fact from that passage>"}]}}. Replace the example with this source’s evidence and items, including facts already known. Only if it contains no durable facts, give result.noDurableFacts explaining why.`;
     }
     const missing = this.missingWorkspace.values().next().value;
@@ -361,8 +396,8 @@ export class MemoryScribeWork {
     const skipped = states.filter(({ state }) => state === "skipped").length;
     const reviewed = states.filter(({ state }) => state === "reviewed").length;
     const unverified = states.length - processed - skipped - reviewed;
-    const memories = [...this.files].filter(([path]) => path.startsWith("lancedb:"));
-    const copied = memories.filter(([, file]) => file.state === "processed").length;
+    const memories = states.filter((file) => file.savedMemory);
+    const copied = memories.filter((file) => file.state === "processed").length;
     const known = memories.length - copied;
     const files = (count: number) => `${count} file${count === 1 ? "" : "s"}`;
     const saved = (count: number) => `${count} saved memor${count === 1 ? "y" : "ies"}`;
@@ -377,10 +412,7 @@ export class MemoryScribeWork {
           : undefined;
     const missing = [
       this.missingWorkspace.has("MEMORY.md") ? "MEMORY.md" : undefined,
-      this.missingWorkspace.has("DREAMS.md") ? "DREAMS.md" : undefined,
-      [...this.missingWorkspace].some((path) => path.startsWith("memory/"))
-        ? "daily notes"
-        : undefined,
+      [...this.missingWorkspace].some((path) => path !== "MEMORY.md") ? "memory notes" : undefined,
     ].filter(Boolean);
     const workspaceIssue = !this.workspaceChecked
       ? "Couldn’t check the selected files."
@@ -410,10 +442,7 @@ export class MemoryScribeWork {
     }
     const summary = [counts, issues].filter(Boolean).join(" ");
     const needsRetry =
-      Boolean(savedIssue) ||
-      !this.workspaceChecked ||
-      missing.length > 0 ||
-      states.some(({ state, sha256 }) => state === "unverified" && (this.sources || sha256));
+      Boolean(savedIssue) || !this.workspaceChecked || missing.length > 0 || unverified > 0;
     return needsRetry
       ? `Scribe status: needs attention — ${summary} Try again.`
       : `Scribe status: done — ${summary}`;
@@ -472,7 +501,11 @@ export function wrapReadSourceCapture(
             const name = bridge
               ? posix.relative(root, file)
               : relative(root, file).split(sep).join("/");
-            const selected = memoryImportSourceForPath(name);
+            const selected =
+              memoryImportSourceForPath(name) ??
+              (sources?.includes("daily-notes") && name.toLowerCase().endsWith(".md")
+                ? "daily-notes"
+                : undefined);
             if (!selected || (sources && !sources.includes(selected))) {
               changed = true;
               return undefined;

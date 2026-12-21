@@ -726,6 +726,7 @@ async function addShellDynamicTools(
       executionPolicy.node,
       input.runAbortController.signal,
       input.nodeExecAvailability,
+      { config: input.params.config, agentId: input.policyAgentId },
     );
     if (nodeExec) {
       additions.push(nodeExec);

@@ -11,7 +11,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { bindFreshClientCredentialStore } from "../infra/client-credential-migration.js";
 import { openClientCredentialCustody } from "../infra/client-credential-store.js";
 import * as processRole from "../infra/database-engine/admission-scope.js";
-import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -28,6 +27,7 @@ import {
 import { openOpenClawStateDatabase } from "./openclaw-state-db.js";
 import { getOpenClawStatePredecessorSchema } from "./openclaw-state-schema-runtime.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
+import { withUpgradeLock } from "./state-upgrade-lock.test-support.js";
 import { upgradeStateOnGatewayStart } from "./state-upgrade-startup.js";
 import { upgradeStateDirectory } from "./state-upgrade.js";
 
@@ -72,19 +72,12 @@ it("keeps unrelated legacy repair admissible without implicit-era evidence", asy
       agents: { defaults: { utilityModel: "local-fixture/local" } },
       session: { idleMinutes: 45 },
     });
-    const lock = await acquireGatewayLock({
-      env: state.env,
-      role: "sqlite-maintenance",
-      allowInTests: true,
-    });
-    try {
-      const result = await lock!.run(() =>
+    await withUpgradeLock(state.env, async (lock) => {
+      const result = await lock.run(() =>
         upgradeStateDirectory({ env: state.env, log: { info() {}, warn() {} } }),
       );
       expect(result.status).not.toBe("refused");
-    } finally {
-      await lock?.release();
-    }
+    });
     const saved = JSON.parse(fs.readFileSync(state.configPath, "utf8"));
     expect(saved).toHaveProperty("session.reset.idleMinutes", 45);
     expect(saved.session).not.toHaveProperty("idleMinutes");
@@ -133,19 +126,12 @@ it.each([
         version === "2026.11.7" ? VERSION : version,
       );
       const info = vi.fn();
-      const lock = await acquireGatewayLock({
-        env: state.env,
-        role: "sqlite-maintenance",
-        allowInTests: true,
-      });
-      try {
-        const result = await lock!.run(() =>
+      await withUpgradeLock(state.env, async (lock) => {
+        const result = await lock.run(() =>
           upgradeStateDirectory({ env: state.env, log: { info, warn() {} } }),
         );
         expect(result.status).not.toBe("refused");
-      } finally {
-        await lock?.release();
-      }
+      });
       const saved = fs.readFileSync(state.configPath, "utf8");
       if (pins) {
         expect(JSON.parse(saved)).toHaveProperty(
@@ -190,19 +176,12 @@ it.each([false, true])(
       expect(fs.readFileSync(state.configPath, "utf8")).toBe(authored);
       await closeOpenClawAgentDatabasesAsync();
       await closeOpenClawStateDatabaseAsync();
-      const lock = await acquireGatewayLock({
-        env: state.env,
-        role: "sqlite-maintenance",
-        allowInTests: true,
-      });
-      try {
-        const result = await lock!.run(() =>
+      await withUpgradeLock(state.env, async (lock) => {
+        const result = await lock.run(() =>
           upgradeStateDirectory({ env: state.env, log: { info() {}, warn() {} } }),
         );
         expect(result.status).not.toBe("refused");
-      } finally {
-        await lock?.release();
-      }
+      });
       expect(fs.readFileSync(state.configPath, "utf8")).toBe(authored);
     });
   },
@@ -224,19 +203,12 @@ it("warns which implicit primary needs a writable config and continues startup",
       const authored = JSON.stringify({ plugins: { enabled: false } });
       fs.writeFileSync(state.configPath, authored);
       const warn = vi.fn();
-      const lock = await acquireGatewayLock({
-        env: state.env,
-        role: "sqlite-maintenance",
-        allowInTests: true,
-      });
-      try {
-        const result = await lock!.run(() =>
+      await withUpgradeLock(state.env, async (lock) => {
+        const result = await lock.run(() =>
           upgradeStateDirectory({ env: state.env, log: { info() {}, warn } }),
         );
         expect(result.status).not.toBe("refused");
-      } finally {
-        await lock?.release();
-      }
+      });
       expect(fs.readFileSync(state.configPath, "utf8")).toBe(authored);
       expect(warn).toHaveBeenCalledWith(
         expect.stringMatching(/read-only.*openai\/gpt-6-astra.*openclaw doctor --fix/),

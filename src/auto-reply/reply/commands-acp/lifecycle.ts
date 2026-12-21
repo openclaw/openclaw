@@ -43,6 +43,7 @@ import {
 } from "../../../channels/message-access/admission-evidence.js";
 import { updateSessionEntry } from "../../../config/sessions/session-accessor.js";
 import { getGatewayLocalUserIngress } from "../../../gateway/local-user-ingress.js";
+import { admitOperatorAgent } from "../../../gateway/operator-admission.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { getSessionBindingService } from "../../../infra/outbound/session-binding-service.js";
 import {
@@ -210,10 +211,15 @@ export async function handleAcpSpawnAction(
     return commandReply(`⚠️ ${restriction}`);
   }
 
-  const acpManager = getAcpSessionManager();
   const ownerAgentId = listAgentIds(params.cfg).includes(spawn.agentId)
     ? spawn.agentId
     : params.agentId;
+  try {
+    admitOperatorAgent(params.opts?.operatorAuthority, ownerAgentId);
+  } catch (error) {
+    return commandReply(`⚠️ ${formatErrorMessage(error)}`);
+  }
+  const acpManager = getAcpSessionManager();
   const sessionKey = `agent:${ownerAgentId}:acp:${randomUUID()}`;
   const resolvedCwd = resolveSpawnedWorkspaceInheritance({
     config: params.cfg,

@@ -13,7 +13,7 @@ Talk mode covers these runtime shapes:
 - **iOS Talk (realtime)**: client-owned WebRTC for OpenAI realtime configs that select `webrtc` transport or omit transport. This path includes framed and frameless transcript/audio events. Explicit `gateway-relay`, `provider-websocket`, and non-OpenAI realtime configs stay on the Gateway-owned relay. Non-realtime configs use the native speech loop.
 - **Apple Watch standalone Talk**: native WebRTC/Opus over UDP with Gateway-owned call control (`gateway-control-v1`). The Watch uses the Gateway's configured realtime provider. It keeps tools and transcript ownership on the Gateway. Unsupported configurations fail visibly without a relay fallback.
 - **Browser Talk**: `talk.client.create` for client-owned `webrtc`/`provider-websocket` sessions, or `talk.session.create` for Gateway-owned `gateway-relay` sessions. `managed-room` is reserved for Gateway handoff and walkie-talkie rooms.
-- **Android Talk (realtime)**: Android uses the Gateway-owned relay (`talk.session.create`) when `talk.catalog` reports the realtime group ready, including supported GPT-Live models advertised through `talk.config`. Android never opens a client-owned WebRTC session. Unlisted GPT-Live routes and explicit `stt-tts` mode use native Talk.
+- **Android Talk (realtime)**: voice-only Talk uses the Gateway-owned relay (`talk.session.create`) when `talk.catalog` reports the realtime group ready. With OpenAI WebRTC Talk configured for `gpt-live-1.2`, the Talk waveform opens a Gateway-controlled call with optional camera sharing. Unlisted GPT-Live routes and explicit `stt-tts` mode use native Talk.
 - **Transcription-only clients**: `talk.session.create({ mode: "transcription", transport: "gateway-relay", brain: "none" })`, then `talk.session.appendAudio` and `talk.session.close` for captions/dictation without an assistant voice response. One-shot uploaded voice notes still use the [media understanding](/nodes/media-understanding) audio path.
 
 Control UI dictation stops capture immediately, then waits for the provider's
@@ -129,6 +129,12 @@ Gateway relay uses direct Platform-key WebSockets for `gpt-live-1` and
 Gateway-owned WebRTC for `gpt-live-1-codex`. Discord uses these same Gateway
 bridges when configured with the corresponding Live model.
 
+For camera input, use a client that sends a WebRTC video track, such as an
+iOS or Android build with live camera controls. Select `gpt-live-1.2` with
+an OpenAI Platform key that has model access. ChatGPT sign-in alone does not grant API access.
+The Gateway handles control and tool requests while the client sends media
+directly to OpenAI. The Gateway relay remains audio-only for GPT-Live.
+
 To request GPT-Live-1.1 on the Codex route, select `gpt-live-1.1-codex` in
 **Settings → Talk** or set `talk.realtime.model` to that value. This selector
 requires ChatGPT sign-in and does not fall back to a Platform API key.
@@ -158,9 +164,9 @@ for configuration and the limits on host-enforced meeting participation.
 | Gateway-relay Talk          | Codex route: OAuth-first WebRTC; public API and unlisted routes: direct Platform-key transport |
 | Discord realtime voice      | Same Gateway bridges as Talk: Codex OAuth-first WebRTC or public Platform-key WebSocket        |
 | Voice Call and telephony    | Platform-key backend WebSocket                                                                 |
-| iOS client-owned Talk       | Implemented; GPT-Live device live verification pending                                         |
+| iOS client-owned Talk       | Native WebRTC voice; live camera with public `gpt-live-1.2`                                    |
 | Apple Watch standalone Talk | Gateway-controlled WebRTC implemented; physical Watch verification pending                     |
-| Android realtime Talk       | Gateway-advertised released routes use relay; Android live audio verification pending          |
+| Android realtime Talk       | Released voice routes use relay; live camera uses WebRTC; physical verification pending        |
 
 These rows describe transport paths, not account entitlement. For model capability limits, see [Discord voice policies](/channels/discord/voice-channels#voice-channels)
 and [Voice Call tools](/plugins/voice-call#realtime-voice-conversations).
@@ -203,11 +209,11 @@ The resolved `talk.config` response uses the same selection.
 | `providers.<id>.outputFormat`            | `pcm_44100` macOS/iOS, `pcm_24000` Android  | Set `mp3_*` to force MP3 streaming.                                                                                                                                                                                                                            |
 | `consultThinkingLevel`                   | unset                                       | Thinking level override for the agent run behind realtime `openclaw_agent_consult` calls and split STT/TTS replies.                                                                                                                                            |
 | `consultFastMode`                        | unset                                       | Fast-mode override for realtime `openclaw_agent_consult` calls and split STT/TTS replies.                                                                                                                                                                      |
-| `realtime.provider`                      | -                                           | `openai` for WebRTC, `google` for provider WebSocket, or a bridge-only provider through Gateway relay.                                                                                                                                                         |
+| `realtime.provider`                      | -                                           | `openai` or Google Duplex for browser WebRTC, Google Bidi for provider WebSocket, or a bridge provider for Gateway relay.                                                                                                                                      |
 | `realtime.providers.<id>`                | -                                           | Provider-owned realtime config. Browsers receive only ephemeral/constrained session credentials, never a standard API key.                                                                                                                                     |
 | `realtime.providers.openai.speakerVoice` | `alloy` for GA; route-specific for GPT-Live | Built-in OpenAI realtime voice id (the older `voice` key still works but is deprecated). GA voices: `alloy`, `ash`, `ballad`, `cedar`, `coral`, `echo`, `marin`, `sage`, `shimmer`, `verse`. GPT-Live uses the route-specific voice families documented above. |
 | `realtime.model`                         | provider default                            | Realtime voice model. Overrides `realtime.providers.<id>.model` when both are set — the same precedence `talk.client.create` applies at session time.                                                                                                          |
-| `realtime.transport`                     | -                                           | `webrtc`: OpenAI WebRTC on iOS, in the browser, and on Watch with Gateway control. `provider-websocket`: browser-owned, stays on Gateway relay on iOS. `gateway-relay`: keeps provider audio on the Gateway; Android uses realtime only with this transport.   |
+| `realtime.transport`                     | -                                           | `webrtc`: OpenAI on iOS, browser and Watch, or Google Duplex in the browser. `provider-websocket`: Google Bidi in the browser, relay on iOS. `gateway-relay`: provider audio through the Gateway, including Android.                                           |
 | `realtime.brain`                         | -                                           | `agent-consult` routes realtime tool calls through Gateway policy; `direct-tools` is legacy direct-tool compatibility; `none` is for transcription/external orchestration.                                                                                     |
 | `realtime.consultRouting`                | -                                           | `provider-direct` preserves the provider's direct reply when it skips `openclaw_agent_consult`; `force-agent-consult` routes finalized user transcripts through OpenClaw instead.                                                                              |
 | `realtime.instructions`                  | -                                           | Appends provider-facing system instructions to OpenClaw's built-in realtime prompt.                                                                                                                                                                            |
@@ -220,6 +226,25 @@ inherited Voice Call realtime settings into Talk, preserving explicit Talk setti
 The `speech.ready` flag reflects only the selected speech provider. Android's
 native Talk route uses device speech recognition and does not require a
 realtime provider.
+
+### Gemini Live Duplex 1
+
+In Settings → Talk, select Google and `gemini-live-duplex-1`. A supported browser
+uses WebRTC when transport is automatic. You can also select WebRTC explicitly.
+Choose **Tap to talk** and speak first. Use **Turn camera on** to share the selected
+camera with Gemini. Turning the camera off or stopping Talk ends capture.
+
+For audio only, you can also select `gateway-relay`. The relay and Voice Call
+shorten excess digital silence to keep playback near 250 ms. Uninterrupted
+speech plays in full. Both transports support tools. Duplex accepts spoken turns.
+
+For a caller-first outbound Voice Call, set
+`plugins.entries.voice-call.config.realtime.providers.google.model` to
+`gemini-live-duplex-1`. Run `openclaw voicecall start --to <number> --mode conversation`
+without an opening message. The person answering speaks first. Choose
+`gemini-live-1` for inbound calls, which have a built-in greeting, or for
+outbound calls that need a configured opening. End the call to stop streaming.
+[Google's Duplex guide](https://aistudio.google.com/docs/live-api/duplex).
 
 ## Notes
 
