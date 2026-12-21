@@ -6,6 +6,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { toSafeImportPath } from "../shared/import-specifier.js";
 import { VERSION } from "../version.js";
 import { runPluginRegistration } from "./api-lifecycle.js";
+import { createDeferredObjectProxy } from "./deferred-object-proxy.js";
 import { tryNativeRequireModule } from "./native-module-require.js";
 import { getPluginCache, withPluginCache } from "./plugin-cache.js";
 import { PluginInventoryRetiredError } from "./plugin-instance-error.js";
@@ -47,34 +48,43 @@ import {
 } from "./sdk-alias.js";
 import type { OpenClawPluginDefinition } from "./types.js";
 
-const LAZY_RUNTIME_PROPERTIES = {
-  version: true,
+const LAZY_RUNTIME_NAMESPACE_PROPERTIES = {
   decisions: true,
   gateway: true,
-  config: true,
   agent: true,
   subagent: true,
-  system: true,
   media: true,
   mediaUnderstanding: true,
   tts: true,
   channel: true,
   events: true,
   logging: true,
-  state: true,
   modelAuth: true,
   imageGeneration: true,
   videoGeneration: true,
   musicGeneration: true,
-  llm: true,
   hooks: true,
   nodes: true,
   sandbox: true,
   worktrees: true,
   webSearch: true,
   modelConfig: true,
-  capabilities: true,
   skills: true,
+} satisfies Record<
+  Exclude<keyof PluginRuntime, "version" | "capabilities" | "config" | "llm" | "state" | "system">,
+  true
+>;
+
+type LazyRuntimeNamespaceKey = keyof typeof LAZY_RUNTIME_NAMESPACE_PROPERTIES;
+
+const LAZY_RUNTIME_PROPERTIES = {
+  version: true,
+  capabilities: true,
+  config: true,
+  llm: true,
+  state: true,
+  system: true,
+  ...LAZY_RUNTIME_NAMESPACE_PROPERTIES,
 } satisfies Record<keyof PluginRuntime, true>;
 
 export function runPluginRegisterSyncInRegistry(
@@ -419,7 +429,38 @@ export function createLazyPluginRuntime(params: {
     });
     return resolvedRuntime;
   };
+  const lazyNamespaceProxies = new Map<
+    LazyRuntimeNamespaceKey,
+    { proxy: object; pin: () => void }
+  >();
+  const resolveNamespace = (namespace: LazyRuntimeNamespaceKey): object => {
+    const value = Reflect.get(resolveRuntime(), namespace);
+    if (!value || (typeof value !== "object" && typeof value !== "function")) {
+      throw new TypeError(`Plugin runtime namespace "${namespace}" is unavailable`);
+    }
+    return value;
+  };
+  const getLazyNamespaceProxy = (namespace: LazyRuntimeNamespaceKey): object => {
+    const existing = lazyNamespaceProxies.get(namespace);
+    if (existing) {
+      return existing.proxy;
+    }
+    let pinnedTarget: object | undefined;
+    const pin = (): object => (pinnedTarget ??= resolveNamespace(namespace));
+    const proxy = createDeferredObjectProxy({
+      resolve: pin,
+      isResolved: () => pinnedTarget !== undefined || resolvedRuntime !== null,
+    });
+    lazyNamespaceProxies.set(namespace, { proxy, pin });
+    return proxy;
+  };
   const getRuntimeProperty = (prop: PropertyKey, ...receiver: [] | [unknown]): unknown => {
+    if (Object.hasOwn(LAZY_RUNTIME_NAMESPACE_PROPERTIES, prop)) {
+      const existingProxy = lazyNamespaceProxies.get(prop as LazyRuntimeNamespaceKey);
+      if (existingProxy) {
+        return existingProxy.proxy;
+      }
+    }
     if (!resolvedRuntime) {
       if (
         prop === "gateway" ||
@@ -446,10 +487,37 @@ export function createLazyPluginRuntime(params: {
       ) {
         return base[prop];
       }
+      if (Object.hasOwn(LAZY_RUNTIME_NAMESPACE_PROPERTIES, prop)) {
+        return getLazyNamespaceProxy(prop as LazyRuntimeNamespaceKey);
+      }
     }
     return receiver.length === 0
       ? Reflect.get(resolveRuntime(), prop)
       : Reflect.get(resolveRuntime(), prop, receiver[0]);
+  };
+  const setNamespaceProperty = (
+    target: PluginRuntime,
+    prop: PropertyKey,
+    value: unknown,
+    ...receiver: [] | [unknown]
+  ): boolean => {
+    const namespaceEntry = Object.hasOwn(LAZY_RUNTIME_NAMESPACE_PROPERTIES, prop)
+      ? lazyNamespaceProxies.get(prop as LazyRuntimeNamespaceKey)
+      : undefined;
+    namespaceEntry?.pin();
+    const updated =
+      receiver.length === 0
+        ? Reflect.set(Object.hasOwn(target, prop) ? target : resolveRuntime(), prop, value)
+        : Reflect.set(
+            Object.hasOwn(target, prop) ? target : resolveRuntime(),
+            prop,
+            value,
+            receiver[0],
+          );
+    if (updated && namespaceEntry) {
+      lazyNamespaceProxies.delete(prop as LazyRuntimeNamespaceKey);
+    }
+    return updated;
   };
   const resolveLazyRuntimeDescriptor = (prop: PropertyKey): PropertyDescriptor | undefined => {
     if (resolvedRuntime || !Object.hasOwn(LAZY_RUNTIME_PROPERTIES, prop)) {
@@ -464,24 +532,20 @@ export function createLazyPluginRuntime(params: {
     };
     if (prop !== "modelAuth" && prop !== "modelConfig" && prop !== "llm") {
       descriptor.set = (value: unknown) => {
-        Reflect.set(resolveRuntime() as object, prop, value);
+        setNamespaceProperty(runtimeTarget, prop, value);
       };
     }
     return descriptor;
   };
   let preparingOwner = true;
-  const runtime = new Proxy({} as PluginRuntime, {
+  const runtimeTarget = {} as PluginRuntime;
+  const runtime = new Proxy(runtimeTarget, {
     get: (target, prop, receiver) =>
       Object.hasOwn(target, prop)
         ? Reflect.get(target, prop, receiver)
         : getRuntimeProperty(prop, receiver),
     set(target, prop, value, receiver) {
-      return Reflect.set(
-        Object.hasOwn(target, prop) ? target : resolveRuntime(),
-        prop,
-        value,
-        receiver,
-      );
+      return setNamespaceProperty(target, prop, value, receiver);
     },
     has(target, prop) {
       return (
@@ -500,14 +564,34 @@ export function createLazyPluginRuntime(params: {
       );
     },
     defineProperty(target, prop, attributes) {
-      return Reflect.defineProperty(
+      const namespaceEntry =
+        !preparingOwner && Object.hasOwn(LAZY_RUNTIME_NAMESPACE_PROPERTIES, prop)
+          ? lazyNamespaceProxies.get(prop as LazyRuntimeNamespaceKey)
+          : undefined;
+      namespaceEntry?.pin();
+      const defined = Reflect.defineProperty(
         preparingOwner || Object.hasOwn(target, prop) ? target : resolveRuntime(),
         prop,
         attributes,
       );
+      if (defined && namespaceEntry) {
+        lazyNamespaceProxies.delete(prop as LazyRuntimeNamespaceKey);
+      }
+      return defined;
     },
     deleteProperty(target, prop) {
-      return Reflect.deleteProperty(Object.hasOwn(target, prop) ? target : resolveRuntime(), prop);
+      const namespaceEntry = Object.hasOwn(LAZY_RUNTIME_NAMESPACE_PROPERTIES, prop)
+        ? lazyNamespaceProxies.get(prop as LazyRuntimeNamespaceKey)
+        : undefined;
+      namespaceEntry?.pin();
+      const deleted = Reflect.deleteProperty(
+        Object.hasOwn(target, prop) ? target : resolveRuntime(),
+        prop,
+      );
+      if (deleted && namespaceEntry) {
+        lazyNamespaceProxies.delete(prop as LazyRuntimeNamespaceKey);
+      }
+      return deleted;
     },
     getPrototypeOf() {
       return Reflect.getPrototypeOf(resolveRuntime() as object);
