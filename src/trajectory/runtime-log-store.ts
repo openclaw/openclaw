@@ -132,7 +132,7 @@ export function trajectoryLogRuns(log: TrajectoryLog, encoding = "UTF-8") {
   return [...runs.values()];
 }
 
-export async function scanTrajectoryLog(file: string, encoding = "UTF-8") {
+async function scanTrajectoryLog(file: string, encoding = "UTF-8") {
   const runs = new Map<string | null, Run>();
   await visitTrajectoryLog(file, (sessionId, record, range) =>
     collectRun(runs, sessionId, record, encoding, range),
