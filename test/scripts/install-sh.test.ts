@@ -1625,6 +1625,23 @@ EOF
     },
   );
 
+  it("previews missing macOS prerequisites without provisioning them", () => {
+    const result = runSuccessfulInstall(
+      `${strictInstaller}
+      parse_args --npm --dry-run
+      OSTYPE=darwin
+      cd "$HOME"
+      PATH="$HOME"
+      main`,
+    );
+    expect(result.stderr).toBe("");
+    const plan = stripVTControlCharacters(result.stdout);
+    expect(plan).toContain("Node.js: not on PATH");
+    expect(plan).toContain("Git: not on PATH; install Git");
+    expect(plan).toContain("Homebrew: install if needed for Node.js or Git");
+    expect(plan).toContain("OpenClaw: install globally with npm");
+  });
+
   it.each([
     { name: "flag", args: "--dry-run", dryRunEnv: "0", dryRun: true },
     { name: "environment", args: "", dryRunEnv: "1", dryRun: true },
