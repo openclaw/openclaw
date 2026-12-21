@@ -130,7 +130,10 @@ it("keeps Vertex screening failures terminal through the public runtime", async 
         return {
           projectId: "vertex-project",
           getRequestHeaders: async () =>
-            new Headers({ authorization: "Bearer synthetic-vertex-token" }),
+            new Headers({
+              authorization: "Bearer synthetic-vertex-token",
+              "content-type": "application/x-google-auth-default",
+            }),
         };
       }
     },
@@ -144,16 +147,25 @@ it("keeps Vertex screening failures terminal through the public runtime", async 
   const nativeFallback = vi
     .spyOn(pdfNative, "anthropicAnalyzePdf")
     .mockResolvedValue("must not be sent");
-  let mode: "normal" | "denial" | "cyclic metadata" = "normal";
+  let mode: "normal" | "stateful serialization" | "denial" | "cyclic metadata" = "normal";
+  let serializations = 0;
   const policy = vi.fn((event: PluginHookBeforeModelRequestEvent) => {
     if (mode === "denial") {
       throw new Error("Vertex screening policy denied");
     }
-    if (mode === "cyclic metadata") {
+    if (mode === "cyclic metadata" || mode === "stateful serialization") {
       if (typeof event.payload !== "object" || event.payload === null) {
         throw new Error("expected Vertex request object");
       }
-      Reflect.set(event.payload, "metadata", { child: event.payload });
+      Reflect.set(event.payload, "metadata", mode === "cyclic metadata" ? { child: event.payload } : {
+        toJSON() {
+          serializations++;
+          if (serializations > 1) {
+            throw new Error("Vertex metadata must only be serialized once");
+          }
+          return { user_id: "vertex-policy-test" };
+        },
+      });
       return { payload: event.payload };
     }
     return undefined;
@@ -223,19 +235,36 @@ it("keeps Vertex screening failures terminal through the public runtime", async 
         manifestPlugins: createEmptyPluginMetadataSnapshot(),
         run,
       });
-    const normal = await execute();
-    expect(completions[0], completions[0]?.errorMessage).toMatchObject({ stopReason: "stop" });
-    expect(normal.result).toBe("Hello world");
-    expect(requests).toHaveLength(1);
-    const request = requests[0] ?? expect.fail("expected a real Vertex SDK request");
-    expect(request.url).toContain(
-      "/projects/vertex-project/locations/us-east5/publishers/anthropic/models/claude-sonnet-4-6:streamRawPredict",
-    );
-    expect(request.headers.get("authorization")).toBe("Bearer synthetic-vertex-token");
-    const body: unknown = await request.json();
-    expect(body).toHaveProperty("anthropic_version", "vertex-2023-10-16");
-    expect(body).not.toHaveProperty("model");
-    expect(nativeFallback).not.toHaveBeenCalled();
+    for (const success of ["normal", "stateful serialization"] as const) {
+      mode = success;
+      requests.length = 0;
+      completions.length = 0;
+      fetchFixture.mockClear();
+      nativeFallback.mockClear();
+      policy.mockClear();
+      run.mockClear();
+      serializations = 0;
+      const normal = await execute();
+      expect(completions[0], completions[0]?.errorMessage).toMatchObject({ stopReason: "stop" });
+      expect(normal.result).toBe("Hello world");
+      expect(requests).toHaveLength(1);
+      const request = requests[0] ?? expect.fail("expected a real Vertex SDK request");
+      expect(request.url).toContain(
+        "/projects/vertex-project/locations/us-east5/publishers/anthropic/models/claude-sonnet-4-6:streamRawPredict",
+      );
+      expect(request.headers.get("authorization")).toBe("Bearer synthetic-vertex-token");
+      expect(request.headers.get("content-type")).toBe("application/json");
+      const body: unknown = await request.json();
+      expect(body).toHaveProperty("anthropic_version", "vertex-2023-10-16");
+      expect(body).not.toHaveProperty("model");
+      if (success === "stateful serialization") {
+        expect(body).toHaveProperty("metadata", { user_id: "vertex-policy-test" });
+        expect(serializations).toBe(1);
+      }
+      expect(policy).toHaveBeenCalledOnce();
+      expect(run).toHaveBeenCalledOnce();
+      expect(nativeFallback).not.toHaveBeenCalled();
+    }
 
     for (const failure of ["denial", "cyclic metadata"] as const) {
       mode = failure;

@@ -153,7 +153,8 @@ export async function runAnthropicStreamLifecycle(params: {
           const sdkBody = { ...requestBody };
           delete sdkBody.user_profile_id;
           delete sdkBody.workspace_id;
-          JSON.stringify(sdkBody);
+          const encodedBody = JSON.stringify(sdkBody);
+          encodeBody = () => encodedBody;
         }
         return { body: requestBody, messageCount, encodeBody };
       };

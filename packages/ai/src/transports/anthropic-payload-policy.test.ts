@@ -121,6 +121,7 @@ it.each([
           fetch: fetchFixture,
           defaultHeaders: {
             "x-profile-owner": "supplied",
+            "content-type": "application/x-supplied-default",
             "anthropic-user-profile-id": "client-default",
             "anthropic-workspace-id": "client-workspace-default",
           },
@@ -133,6 +134,7 @@ it.each([
       ...(client ? { client } : {}),
       headers: {
         "x-profile-owner": "option",
+        "content-type": "application/x-option-default",
         "anthropic-user-profile-id": "option-default",
         "anthropic-workspace-id": "option-workspace-default",
       },
@@ -145,6 +147,9 @@ it.each([
         payload.metadata = {
           toJSON() {
             serializations++;
+            if (serializations > 1) {
+              throw new Error("metadata must only be serialized once");
+            }
             return { user_id: "sdk-owner" };
           },
         };
@@ -160,7 +165,7 @@ it.each([
     ).result();
     expect(result.stopReason).toBe("stop");
     expect(requests).toHaveLength(1);
-    expect(serializations).toBe(screened ? 2 : 1);
+    expect(serializations).toBe(1);
     const request = requests[0] ?? expect.fail("expected Anthropic SDK request");
     expect(new URL(request.url).origin).toBe(
       suppliedClient ? "https://supplied.example.test" : "https://anthropic.example.test",
@@ -168,7 +173,9 @@ it.each([
     expect(request.headers.get("anthropic-user-profile-id")).toBe("payload-profile");
     expect(request.headers.get("anthropic-workspace-id")).toBe("payload-workspace");
     expect(request.headers.get("x-profile-owner")).toBe(suppliedClient ? "supplied" : "option");
-    const body: unknown = await request.json();
+    expect(request.headers.get("content-type")).toBe("application/json");
+    const wireBody = await request.text();
+    const body: unknown = JSON.parse(wireBody);
     expect(body).not.toHaveProperty("user_profile_id");
     expect(body).not.toHaveProperty("workspace_id");
     expect(body).toHaveProperty("metadata", { user_id: "sdk-owner" });
@@ -178,7 +185,11 @@ it.each([
         user_profile_id: "payload-profile",
         workspace_id: "payload-workspace",
       });
-      expect(create.mock.calls[0]?.[1]).not.toHaveProperty("body");
+      if (screened) {
+        expect(create.mock.calls[0]?.[1]?.body).toBe(wireBody);
+      } else {
+        expect(create.mock.calls[0]?.[1]).not.toHaveProperty("body");
+      }
     }
   },
 );

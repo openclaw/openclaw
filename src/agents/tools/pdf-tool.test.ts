@@ -403,6 +403,62 @@ it.each([
   }
 });
 
+it("serializes screened Anthropic PDF metadata once before SDK dispatch", async () => {
+  const { anthropicEvents } = await import("../../../packages/ai/src/provider-transport-parity.test-support.js");
+  const requests: { contentType: string | undefined; body: unknown }[] = [];
+  await using server = await startCompletionServer((request, response) => {
+    let body = "";
+    request.setEncoding("utf8");
+    request.on("data", (chunk: string) => { body += chunk; });
+    request.on("end", () => {
+      requests.push({ contentType: request.headers["content-type"], body: JSON.parse(body) });
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.end(anthropicEvents.map((event) => `event: ${String(event.type)}\ndata: ${JSON.stringify(event)}\n\n`).join(""));
+    });
+  });
+  const { pdf } = await extraction(
+    "anthropic-messages",
+    { agents: { defaults: { pdfModel: { primary: OPENAI, fallbacks: [FALLBACK, ANTHROPIC] } } } },
+    server.baseUrl,
+  );
+  const analyze = vi.spyOn(pdfNative, "anthropicAnalyzePdf").mockResolvedValue("must not be sent");
+  let serializations = 0;
+  const policy = vi.fn((event: PluginHookBeforeModelRequestEvent) => {
+    if (typeof event.payload !== "object" || event.payload === null) {
+      throw new Error("expected Anthropic request object");
+    }
+    let payloadSerializations = 0;
+    Reflect.set(event.payload, "metadata", {
+      toJSON() {
+        serializations++;
+        payloadSerializations++;
+        if (payloadSerializations > 1) {
+          throw new Error("Anthropic metadata must only be serialized once");
+        }
+        return { user_id: "pdf-policy-test" };
+      },
+    });
+    return { payload: event.payload };
+  });
+  usePdfScreeningPolicy(policy);
+  try {
+    const result = await pdf.execute("pdf", { pdf: "/fixture/doc.pdf", prompt: "summarize" });
+    expect(result.content).toEqual(textContent("Hello world"));
+    expect(result.details).toMatchObject({ native: false, model: OPENAI });
+    expect(serializations).toBe(1);
+    expect(policy).toHaveBeenCalledOnce();
+    expect(completeMock).toHaveBeenCalledOnce();
+    expect(analyze).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({
+      contentType: "application/json",
+      body: { metadata: { user_id: "pdf-policy-test" } },
+    });
+  } finally {
+    resetGlobalHookRunner();
+  }
+});
+
 it("preserves SDK normalization and provider fallback while screening PDF requests", async () => {
   const requests: unknown[] = [];
   await using server = await startCompletionServer((request, response) => {
