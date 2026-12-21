@@ -60,7 +60,7 @@ extension OpenClawSnapshotUITests {
         let flip = app.buttons["talk-camera-switch"].firstMatch
         XCTAssertTrue(flip.wait(for: \.isHittable, toEqual: true, timeout: 15))
         flip.tap()
-        XCTAssertTrue(camera.wait(for: \.isEnabled, toEqual: true, timeout: 15))
+        XCTAssertTrue(flip.wait(for: \.isEnabled, toEqual: true, timeout: 15))
         XCTAssertTrue(preview.exists)
         XCTAssertEqual(camera.label, "Stop sharing camera")
         XCTAssertFalse(app.staticTexts["talk-camera-error"].exists)
