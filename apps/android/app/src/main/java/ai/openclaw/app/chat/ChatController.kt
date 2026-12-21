@@ -4214,7 +4214,7 @@ class ChatController internal constructor(
             handleSessionObserverEvent(payloadJson)
           }
 
-          "agent" -> {
+          "agent", "session.tool" -> {
             handleAgentEvent(payloadJson)
           }
 
@@ -7504,7 +7504,7 @@ class ChatController internal constructor(
                 ChatPendingToolCall(
                   toolCallId = toolCallId,
                   name = name,
-                  args = data.get("args").asObjectOrNull(),
+                  args = mergeToolArgs(existing?.args, data.get("args").asObjectOrNull()),
                   startedAtMs = existing?.startedAtMs ?: ts,
                   isError = null,
                   liveDiff = existing?.liveDiff,
@@ -7514,7 +7514,27 @@ class ChatController internal constructor(
               }
 
               "result" -> {
-                existing?.copy(isComplete = true, isError = data["isError"].asBooleanOrNull() ?: existing.isError)
+                val resultArgs = data["args"].asObjectOrNull()
+                val resultError = data["isError"].asBooleanOrNull() ?: data["result"].asObjectOrNull()?.get("isError").asBooleanOrNull()
+                val rawResult =
+                  toolResultText(data["result"])
+                    ?: toolResultText(data["text"])
+                    ?: toolResultText(data["output"])
+                    ?: data["result"].asObjectOrNull()?.takeIf { resultError == true && it.isNotEmpty() }?.toString()
+                val resultText = boundedToolText(rawResult, CHAT_TOOL_RESULT_MAX_CHARS)
+                (
+                  existing ?: ChatPendingToolCall(
+                    toolCallId = toolCallId,
+                    name = name,
+                    startedAtMs = ts,
+                    presentationId = "${owner?.runId.orEmpty()}:$toolCallId",
+                  )
+                ).copy(
+                  args = mergeToolArgs(existing?.args, resultArgs),
+                  result = resultText ?: existing?.result,
+                  isComplete = true,
+                  isError = resultError ?: existing?.isError,
+                )
               }
 
               "input_delta" -> {
@@ -7533,7 +7553,7 @@ class ChatController internal constructor(
                 return
               }
             }
-          if (updated != null) turnToolCallsById[key] = updated
+          turnToolCallsById[key] = updated
           publishPendingToolCalls()
         }
       }
@@ -9523,7 +9543,7 @@ private fun toolResultText(element: JsonElement?): String? =
     }
 
     is JsonObject -> {
-      element["text"].asStringOrNull() ?: element["content"].asStringOrNull()
+      element["text"].asStringOrNull() ?: toolResultText(element["content"])
     }
 
     else -> {
@@ -9531,7 +9551,16 @@ private fun toolResultText(element: JsonElement?): String? =
     }
   }
 
-private fun toolDetail(args: JsonObject?): String? {
+private fun mergeToolArgs(
+  existing: JsonObject?,
+  incoming: JsonObject?,
+): JsonObject? {
+  if (incoming == null || incoming.isEmpty()) return existing
+  if (existing == null || existing.isEmpty()) return incoming
+  return JsonObject(existing + incoming)
+}
+
+internal fun toolDetail(args: JsonObject?): String? {
   if (args == null) return null
   val keys = listOf("command", "cmd", "path", "filePath", "query", "url", "target", "description")
   return keys.firstNotNullOfOrNull { key ->

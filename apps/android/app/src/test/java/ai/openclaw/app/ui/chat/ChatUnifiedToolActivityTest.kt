@@ -425,7 +425,7 @@ class ChatUnifiedToolActivityTest {
     val commentary = ChatMessage("commentary", "assistant", listOf(ChatMessageContent(text = "Checking again")), 2, runId = "run", phase = "commentary")
     val args = Json.parseToJsonElement("""{"path":"README.md"}""").jsonObject
     val group =
-      timeline(listOf(user, call("first"), commentary, call("second"), result("read")), listOf(first.copy(args = args)))
+      timeline(listOf(user, call("first"), commentary, call("second"), result("read")), listOf(first.copy(args = args, result = "live output")))
         .items
         .filterIsInstance<ChatTimelineItem.ToolActivity>()
         .single()
@@ -434,5 +434,38 @@ class ChatUnifiedToolActivityTest {
     assertEquals(listOf(null, "output"), group.tools.map { it.activity.result })
     assertEquals(listOf(args, null), group.tools.map { it.activity.arguments })
     assertTrue(group.liveTools.getValue("run:read" to "read").isComplete)
+  }
+
+  @Test fun liveToolResultProjectsCommandAndErrorUntilDurableHistoryReplacesIt() {
+    val args = Json.parseToJsonElement("""{"command":"openclaw workboard add"}""").jsonObject
+    val failed =
+      second.copy(
+        args = args,
+        isError = true,
+        isComplete = true,
+        result = "tool-guard: refused",
+      )
+    val liveTool =
+      timeline(listOf(user), listOf(failed))
+        .items
+        .filterIsInstance<ChatTimelineItem.ToolActivity>()
+        .single()
+        .tools
+        .single()
+        .activity
+    assertEquals("openclaw workboard add", completedCommandText(liveTool))
+    assertEquals("command: openclaw workboard add", liveTool.detail)
+    assertEquals("tool-guard: refused", completedToolResultPresentation(liveTool).output)
+
+    val durableTool =
+      timeline(listOf(user, result("exec", output = "durable output")), listOf(failed))
+        .items
+        .filterIsInstance<ChatTimelineItem.ToolActivity>()
+        .single()
+        .tools
+        .single()
+        .activity
+    assertEquals("durable output", durableTool.result)
+    assertEquals("openclaw workboard add", completedCommandText(durableTool))
   }
 }

@@ -2,6 +2,7 @@ package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatToolActivity
+import ai.openclaw.app.chat.toolDetail
 import ai.openclaw.app.chat.unwrapToolCallForDisplay
 
 /** A presentation-only bridge: history remains the owner of output and reconnect recovery. */
@@ -84,16 +85,20 @@ internal fun PreparedChatHistory.projectToolActivity(
     var index = group.tools.indexOfFirst { it.identity == key }
     val tools = group.tools.toMutableList()
     val displayCall = unwrapToolCallForDisplay(call.name, call.args)
+    val callDetail = toolDetail(displayCall.args)
     if (index < 0) {
       tools.add(hiddenOwner?.let { it.tools.first { tool -> tool.identity == key } } ?: ChatTimelineTool(key.first, ChatToolActivity(call.toolCallId, displayCall.name, null, null, call.isError == true, displayCall.args, call.activity, true)))
       index = tools.lastIndex
     }
     val entry = tools[index]
     val tool = entry.activity
+    val hasDurableResult = tools.any { it.identity == key && it.activity.result != null }
     tools[index] =
       entry.copy(
         activity =
           tool.copy(
+            detail = tool.detail ?: callDetail,
+            result = if (hasDurableResult) tool.result else call.result,
             arguments = tool.arguments ?: displayCall.args,
             isError = tool.isError || call.isError == true,
             activity =

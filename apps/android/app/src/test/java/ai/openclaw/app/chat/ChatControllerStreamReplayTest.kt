@@ -1050,6 +1050,45 @@ class ChatControllerStreamReplayTest {
     }
 
   @Test
+  fun liveToolResultCapturesCommandArgsAndErrorTextFromSessionTool() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      gateway.respondChatSend(status = "started")
+      val controller = loadController(gateway)
+      assertTrue(controller.sendMessageAwaitAcceptance("run command", "off", emptyList()))
+      val runId = requireNotNull(gateway.lastRunId)
+
+      controller.handleGatewayEvent(
+        "agent",
+        """{"sessionKey":"main","runId":"$runId","ts":10,"stream":"item","data":{"itemId":"tool:call-1","toolCallId":"call-1","name":"exec","kind":"tool","phase":"start","title":"Exec","status":"running"}}""",
+      )
+      controller.handleGatewayEvent(
+        "session.tool",
+        """{"sessionKey":"main","runId":"$runId","ts":10,"stream":"tool","data":{"phase":"start","name":"exec","toolCallId":"call-1","args":{}}}""",
+      )
+      controller.handleGatewayEvent(
+        "session.tool",
+        """{"sessionKey":"main","runId":"$runId","ts":11,"stream":"tool","data":{"phase":"result","name":"exec","toolCallId":"call-1","args":{"command":"openclaw workboard add"},"isError":true,"result":{"content":[{"type":"text","text":"tool-guard: refused"}]}}}""",
+      )
+
+      assertTrue(controller.pendingToolCalls.value.isEmpty())
+      val completed = controller.toolActivities.value.single()
+      assertTrue(completed.isComplete)
+      assertEquals(true, completed.isError)
+      assertEquals(JsonPrimitive("openclaw workboard add"), completed.args?.get("command"))
+      assertEquals("tool-guard: refused", completed.result)
+
+      controller.handleGatewayEvent(
+        "session.tool",
+        """{"sessionKey":"main","runId":"$runId","ts":12,"stream":"tool","data":{"phase":"result","name":"mcp_search","toolCallId":"call-2","isError":true,"result":{"status":"failed","error":"upstream timeout"}}}""",
+      )
+      val codexFailed = controller.toolActivities.value.single { it.toolCallId == "call-2" }
+      assertTrue(codexFailed.isComplete)
+      assertEquals(true, codexFailed.isError)
+      assertEquals("""{"status":"failed","error":"upstream timeout"}""", codexFailed.result)
+    }
+
+  @Test
   @OptIn(ExperimentalCoroutinesApi::class)
   fun staleHistoryResponseIsDroppedByGenerationTracking() =
     runTest {
