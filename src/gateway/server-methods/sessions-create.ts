@@ -362,6 +362,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     const requestedExecNode = normalizeOptionalString(p.execNode);
     let requestedProjectId = normalizeOptionalString(p.projectId);
     let requestedProjectGitUrl = p.projectGitUrl;
+    let inheritedCwd: string | undefined;
     let inheritedParentKey: string | undefined;
     if (
       parentSessionKey &&
@@ -386,7 +387,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
           assertActive: commitGuard,
         });
         const entry = parent.entry;
-        if (entry && !entry.execNode && !entry.execHost && !entry.deviceFolder) {
+        if (entry && !entry.execNode && entry.execHost !== "node" && !entry.deviceFolder) {
           const managedParent =
             entry.worktree ||
             entry.repositoryWorkspaceId ||
@@ -398,13 +399,11 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
               inheritedParentKey = parentSessionKey;
             }
           }
-          if (!managedParent || p.worktree === false) {
+          if (p.worktree !== true) {
+            inheritedCwd = entry.spawnedCwd ?? entry.sessionRoot;
             if (entry.projectId) {
               p.projectId = entry.projectId;
               requestedProjectId = entry.projectId;
-            } else if (entry.spawnedCwd ?? entry.sessionRoot) {
-              p.cwd = entry.spawnedCwd ?? entry.sessionRoot;
-              requestedCwd = p.cwd;
             }
           }
         }
@@ -444,7 +443,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     const clientScopes = Array.isArray(client?.connect?.scopes) ? [...client.connect.scopes] : [];
     const preparedCwd = await prepareSessionCreateRequestedCwd({
       cfg,
-      requestedCwd,
+      requestedCwd: inheritedCwd ? undefined : requestedCwd,
       requestedExecNode,
       permissionMode: p.permissionMode,
       clientPresent: client !== null,
@@ -454,6 +453,9 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       return respond(false, undefined, preparedCwd.error);
     }
     requestedCwd = preparedCwd.value;
+    if (inheritedCwd) {
+      requestedCwd = inheritedCwd;
+    }
     const worktreeBaseRef = normalizeOptionalString(p.worktreeBaseRef);
     const explicitSessionLabel = normalizeOptionalString(p.label);
     const preparedDisplayName = normalizeOptionalString(p.displayName);
@@ -491,7 +493,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     let preparedWorktree: PreparedGatewaySessionLifecycle | undefined;
     let readSetupWarning: (() => string | undefined) | undefined;
     const sessionExecCwd = requestedExecNode ? requestedCwd : undefined;
-    let sessionCwd = requestedExecNode ? undefined : (projectRoot ?? requestedCwd);
+    let sessionCwd = requestedExecNode ? undefined : (inheritedCwd ?? projectRoot ?? requestedCwd);
     let prepareLifecycle: Parameters<typeof createGatewaySession>[0]["prepareLifecycle"];
     const skipFilesystemRoot = repository || emptyWorkspace || deviceFolder || p.worktree === true;
     if (!skipFilesystemRoot) {

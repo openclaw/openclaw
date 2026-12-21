@@ -286,6 +286,28 @@ test.each([{ fork: false }, { fork: true }])(
   },
 );
 
+test("worktree:false preserves a registered managed parent's selected folder", async () => {
+  const project = await registerProjectRegistry({ path: repository });
+  const parent = await createSession({ ...parentCreateParams, projectId: project.id });
+  expect(parent.entry.projectId).toBe(project.id);
+  expect(parent.entry.spawnedCwd).not.toBe(repository);
+
+  const child = await createSession({
+    key: "agent:main:dashboard:registered-managed-folder",
+    parentSessionKey: parentKey,
+    worktree: false,
+  });
+
+  expect(child.entry, JSON.stringify(child.entry)).toMatchObject({
+    projectId: project.id,
+    spawnedCwd: parent.entry.spawnedCwd,
+    sessionRoot: parent.entry.sessionRoot,
+  });
+  expect(child.entry.spawnedCwd).not.toBe(repository);
+  expect(child.entry.worktree).toBeUndefined();
+  expect(await readReadme(child.entry.spawnedCwd!)).toBe("selected-project\n");
+});
+
 test.each([{ fork: false }, { fork: true }])(
   "selector-free operator children keep a registered project when worktree is disabled ($fork fork)",
   async ({ fork }) => {
@@ -338,6 +360,48 @@ test("explicit worktree:false keeps explicit cwd and different-agent workspace p
   expect(otherAgent.entry.spawnedCwd).toBeUndefined();
   expect(otherAgent.entry.sessionRoot).toBe(otherRepository);
   expect(otherAgent.entry.worktree).toBeUndefined();
+});
+
+test("non-admin forks retain an admitted parent folder outside configured workspaces", async () => {
+  const parent = await createSession({ key: parentKey, cwd: repository });
+  await seedSessionTranscript({
+    agentId: "main",
+    sessionId: parent.sessionId,
+    sessionKey: parentKey,
+    storePath,
+    messages: [{ role: "user", content: "parent" }],
+  });
+
+  const child = await accepted(
+    requestCreation(
+      {
+        key: "agent:main:dashboard:external-folder-fork",
+        parentSessionKey: parentKey,
+        fork: true,
+      },
+      { client: { connect: connection(false, ["operator.write"]) } },
+    ),
+  );
+
+  expect(child.entry).toMatchObject({ spawnedCwd: repository, sessionRoot: repository });
+});
+
+test("selector-free children inherit a managed parent with gateway execution preference", async () => {
+  const parent = await createManagedProjectParent();
+  writeEntry(parentKey, { ...parent.entry, execHost: "gateway" });
+
+  const child = await createSession({
+    key: "agent:main:dashboard:gateway-execution-child",
+    parentSessionKey: parentKey,
+  });
+
+  expect(child.entry).toMatchObject({
+    spawnedCwd: child.worktree?.path,
+    sessionRoot: child.worktree?.path,
+    worktree: { id: child.worktree?.id, repoRoot: repository },
+  });
+  expect(child.worktree.id).not.toBe(parent.worktree.id);
+  expect(await readReadme(child.worktree.path)).toBe("selected-project\n");
 });
 
 async function createVisibleSpawnTool() {
