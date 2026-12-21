@@ -319,7 +319,7 @@ export function createYieldFollower(params: {
             return outcome?.payloads;
           }
           runtime.log(text);
-          return;
+          return undefined;
         }
         const payloads = outcome?.payloads;
         writeRuntimeJson(
@@ -331,7 +331,7 @@ export function createYieldFollower(params: {
             `The follow-up finished, but its reply could not be read. It is in ${where}.`,
           );
         }
-        return;
+        return undefined;
       }
       const message =
         outcome?.kind === "stopped"
