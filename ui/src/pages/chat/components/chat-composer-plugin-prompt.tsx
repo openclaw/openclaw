@@ -3,11 +3,18 @@ import { createMemo, createSignal, Errored, Loading, onSettled, Show } from "sol
 import { canCallGatewayMethod } from "../../../lib/gateway-methods.ts";
 import { projectGateway } from "../../../lib/reactive/application.ts";
 import { useApplication, useOptionalApplication } from "../../../lib/reactive/context.ts";
+import { observeResize } from "../../../lib/reactive/observers.ts";
 import { detectTextDirection } from "../../../lib/text-direction.ts";
 import { PluginIconOwner, pluginIconFetchContext } from "../../plugins/plugin-icon-owner.ts";
 import { PluginPromptMention } from "../../plugins/recommended-prompts.tsx";
 
-function PluginDraftOverlay(props: { plugin: PluginCatalogEntry; text: string }) {
+function PluginDraftOverlay(props: {
+  plugin: PluginCatalogEntry;
+  text: string;
+  input: () => HTMLTextAreaElement | undefined;
+}) {
+  let label!: HTMLSpanElement;
+  let reference!: HTMLSpanElement;
   const context = useApplication();
   const client = context.gateway.snapshot.client;
   const [icons, setIcons] = createSignal<Record<string, string>>({}, { ownedWrite: true });
@@ -20,7 +27,18 @@ function PluginDraftOverlay(props: { plugin: PluginCatalogEntry; text: string })
     if (props.plugin.hasIcon) {
       owner.load(props.plugin.id);
     }
-    return () => owner.reset();
+    // The textarea still edits @id. Shift only its first line by the width
+    // difference so the native caret tracks the prompt after the visible name.
+    const input = props.input();
+    const stop = observeResize([label, reference], () => {
+      const delta = label.getBoundingClientRect().width - reference.getBoundingClientRect().width;
+      input?.style.setProperty("--plugin-mention-offset", `${delta}px`);
+    });
+    return () => {
+      stop();
+      input?.style.removeProperty("--plugin-mention-offset");
+      owner.reset();
+    };
   });
   return (
     <span
@@ -28,19 +46,37 @@ function PluginDraftOverlay(props: { plugin: PluginCatalogEntry; text: string })
       aria-hidden="true"
       dir={detectTextDirection(props.text)}
     >
-      <PluginPromptMention
-        id={props.plugin.id}
-        name={props.plugin.id}
-        iconUrl={icons()[props.plugin.id]}
-        onIconError={() => owner.handleError(props.plugin.id)}
-        reference
+      <span
+        class="plugin-draft-reference"
+        ref={(el) => {
+          reference = el;
+        }}
+        data-reference={`@${props.plugin.id}`}
       />
+      <span
+        class="plugin-draft-label"
+        ref={(el) => {
+          label = el;
+        }}
+      >
+        <PluginPromptMention
+          id={props.plugin.id}
+          name={props.plugin.name?.trim() || props.plugin.id}
+          iconUrl={icons()[props.plugin.id]}
+          onIconError={() => owner.handleError(props.plugin.id)}
+          reference
+        />
+      </span>
       {props.text.slice(props.plugin.id.length + 1)}
     </span>
   );
 }
 
-export function ComposerPluginPrompt(props: { pluginId: string; text: string }) {
+export function ComposerPluginPrompt(props: {
+  pluginId: string;
+  text: string;
+  input: () => HTMLTextAreaElement | undefined;
+}) {
   const context = useOptionalApplication();
   const gateway = context && projectGateway(context.gateway);
   const client = createMemo(() => gateway?.read().snapshot.client);
@@ -68,7 +104,7 @@ export function ComposerPluginPrompt(props: { pluginId: string; text: string }) 
           )}
           keyed
         >
-          {(plugin) => <PluginDraftOverlay plugin={plugin} text={props.text} />}
+          {(plugin) => <PluginDraftOverlay plugin={plugin} text={props.text} input={props.input} />}
         </Show>
       </Loading>
     </Errored>

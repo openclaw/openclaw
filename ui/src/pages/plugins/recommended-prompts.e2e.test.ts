@@ -141,7 +141,10 @@ async function expectUnsent(
   expect(await gateway.getRequests("sessions.dispatch")).toHaveLength(0);
   const overlay = page.locator(".agent-chat__plugin-draft-overlay");
   await overlay.waitFor();
-  await expect.poll(() => overlay.textContent()).toBe(`@calendar-plus ${prompt}`);
+  await expect.poll(() => overlay.textContent()).toBe(`@Calendar Plus ${prompt}`);
+  await expect
+    .poll(() => composer(page).evaluate((el) => getComputedStyle(el).textIndent))
+    .not.toBe("0px");
   const people = page.getByRole("listbox", { name: "Mention a person", exact: true });
   expect((await composer(page).getAttribute("aria-controls")) ?? "").not.toContain(
     "mention-menu-listbox",
@@ -796,6 +799,8 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       });
       await expect.poll(() => input.getAttribute("data-composing")).toBeNull();
       expect(await input.inputValue()).toBe(shortDraft);
+      await input.fill("A plain draft without a plugin.");
+      await expect.poll(() => input.evaluate((el) => getComputedStyle(el).textIndent)).toBe("0px");
       expect(await gateway.getRequests("chat.send")).toHaveLength(0);
     } finally {
       await context.close();

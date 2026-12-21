@@ -1531,6 +1531,22 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
   transform: translateY(-50%);
 }
 
+.plugin-draft-label,
+.plugin-draft-reference {
+  display: inline-block;
+  white-space: pre;
+}
+
+.plugin-draft-reference {
+  position: absolute;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.plugin-draft-reference::before {
+  content: attr(data-reference);
+}
+
 .agent-chat__composer-prediction.agent-chat__plugin-draft-overlay {
   position: absolute;
   inset: 0;
@@ -1549,6 +1565,7 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
     [data-composing]
   ) {
   color: transparent;
+  text-indent: var(--plugin-mention-offset, 0px);
   caret-color: var(--text-strong);
 }
 
