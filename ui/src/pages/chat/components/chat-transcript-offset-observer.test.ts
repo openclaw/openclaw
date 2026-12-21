@@ -743,3 +743,196 @@ it.each([
   });
   expect(state.readNativeOffset?.()).toBe(0);
 });
+
+it("preserves manual smooth end requests while data-preview-live is active and rewrites automatic follow", () => {
+  const element = document.createElement("div");
+  element.setAttribute("data-preview-live", "");
+  Object.defineProperties(element, {
+    clientHeight: { value: 300 },
+    scrollHeight: { value: 1800 },
+  });
+  element.scrollTop = 0;
+  const state = new TranscriptOffsetState();
+  const virtualizer = offsetVirtualizer(element, 120);
+  const scrollToEnd = vi.spyOn(virtualizer, "scrollToEnd").mockImplementation(() => {});
+  const prepareEnd: Parameters<typeof scrollTranscriptToEnd>[6] = (ready) => ready();
+
+  // Explicit manual smooth request (e.g. Latest button or End key) must stay smooth.
+  scrollTranscriptToEnd(
+    state,
+    virtualizer,
+    { source: "manual", behavior: "smooth" },
+    vi.fn(),
+    vi.fn(),
+    new TranscriptEndAnchor(() => {}),
+    prepareEnd,
+    false,
+  );
+  expect(scrollToEnd).toHaveBeenLastCalledWith({ behavior: "smooth" });
+  expect(state.scrollCommand).toMatchObject({
+    target: "end",
+    source: "manual",
+    behavior: "smooth",
+  });
+
+  // An automatic follow arriving while that manual smooth command is still in flight preserves smooth.
+  scrollTranscriptToEnd(
+    state,
+    virtualizer,
+    { source: "auto", behavior: "smooth" },
+    vi.fn(),
+    vi.fn(),
+    new TranscriptEndAnchor(() => {}),
+    prepareEnd,
+    false,
+  );
+  expect(scrollToEnd).toHaveBeenLastCalledWith({ behavior: "smooth" });
+  expect(state.scrollCommand).toMatchObject({
+    target: "end",
+    source: "manual",
+    behavior: "smooth",
+  });
+
+  // Once the manual smooth scroll arrives within the live-follow window near the bottom,
+  // automatic follow hands off cleanly to instant + GPU glide instead of keeping manual smooth stuck.
+  element.scrollTop = 1440;
+  scrollTranscriptToEnd(
+    state,
+    virtualizer,
+    { source: "auto", behavior: "smooth" },
+    vi.fn(),
+    vi.fn(),
+    new TranscriptEndAnchor(() => {}),
+    prepareEnd,
+    false,
+  );
+  expect(scrollToEnd).toHaveBeenLastCalledWith({ behavior: "instant" });
+  expect(state.scrollCommand).toMatchObject({
+    target: "end",
+    source: "auto",
+    behavior: "instant",
+  });
+});
+
+it("glides automatic live follow across overlapping growth, cancels on wheel, and respects reduced motion", () => {
+  let reducedMotion = false;
+  vi.stubGlobal("matchMedia", () => ({ matches: reducedMotion }));
+  let now = 1_000;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  const frames: FrameRequestCallback[] = [];
+  const requestFrame = vi.fn((cb: FrameRequestCallback) => {
+    frames.push(cb);
+    return frames.length;
+  });
+  const cancelFrame = vi.fn();
+  vi.stubGlobal("requestAnimationFrame", requestFrame);
+  vi.stubGlobal("cancelAnimationFrame", cancelFrame);
+
+  const element = document.createElement("div");
+  element.setAttribute("data-preview-live", "");
+  Object.defineProperties(element, {
+    clientHeight: { value: 400 },
+    scrollHeight: { value: 2000 },
+  });
+  const inner = element.appendChild(document.createElement("div"));
+  inner.className = "chat-thread-inner";
+  document.body.append(element);
+
+  const animations: Array<{
+    keyframes: Keyframe[];
+    duration: number;
+    playbackRate: number;
+    currentTime: number;
+    cancelled: boolean;
+    cancel: () => void;
+  }> = [];
+  let computedTranslate = "none";
+  const originalGetComputedStyle = window.getComputedStyle;
+  vi.spyOn(window, "getComputedStyle").mockImplementation((target, pseudo) => {
+    if (target === inner) {
+      return { translate: computedTranslate } as CSSStyleDeclaration;
+    }
+    return originalGetComputedStyle(target, pseudo);
+  });
+  Object.defineProperty(inner, "animate", {
+    value: vi.fn((keyframes: Keyframe[], options?: KeyframeAnimationOptions) => {
+      const duration = typeof options === "number" ? options : Number(options?.duration ?? 220);
+      const anim = {
+        keyframes,
+        duration,
+        playbackRate: 1,
+        currentTime: 0,
+        cancelled: false,
+        cancel() {
+          this.cancelled = true;
+          computedTranslate = "none";
+        },
+      };
+      const startTranslate = String((keyframes[0] as { translate?: string })?.translate ?? "0 0px");
+      computedTranslate = startTranslate;
+      animations.push(anim);
+      return anim;
+    }),
+  });
+
+  const state = new TranscriptOffsetState();
+  const virtualizer = offsetVirtualizer(element, 120);
+  virtualizer.targetWindow = window;
+  const dispose = observeTranscriptOffset(
+    offsetOwner(state, element, { canFollowEnd: () => true }),
+    virtualizer,
+    () => {},
+  );
+  onTestFinished(() => {
+    dispose();
+    element.remove();
+    clock.mockRestore();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  // Advance past the 400ms settle grace period.
+  now += 500;
+
+  // Manual scroll command must never trigger automatic follow glide.
+  state.scrollCommand = { target: "end", source: "manual", behavior: "instant" };
+  state.recordProgrammaticScroll?.(100, 136, false);
+  expect(animations).toHaveLength(0);
+
+  // Automatic live follow starts a glide and combines overlapping growth mid-flight.
+  state.scrollCommand = { target: "end", source: "auto", behavior: "instant" };
+  state.recordProgrammaticScroll?.(136, 172, false);
+  expect(animations).toHaveLength(1);
+  expect(animations[0]!.keyframes[0]).toEqual({ translate: "0 36px" });
+
+  // Simulate partial progress then overlapping 36px paragraph growth.
+  computedTranslate = "0px 20px";
+  state.recordProgrammaticScroll?.(172, 208, false);
+  expect(animations[0]!.cancelled).toBe(true);
+  expect(animations).toHaveLength(2);
+  expect(animations[1]!.keyframes[0]).toEqual({ translate: "0 56px" });
+
+  // Advance animation frames to completion and verify exact final alignment.
+  let frameTime = 1_500;
+  for (let i = 0; i < 40 && frames.length > 0; i += 1) {
+    const cb = frames.shift()!;
+    frameTime += 16;
+    cb(frameTime);
+  }
+  expect(animations[1]!.cancelled).toBe(true);
+  expect(computedTranslate).toBe("none");
+
+  // Wheel takeover immediately cancels an active glide.
+  state.recordProgrammaticScroll?.(208, 244, false);
+  expect(animations).toHaveLength(3);
+  expect(animations[2]!.cancelled).toBe(false);
+  element.dispatchEvent(new WheelEvent("wheel", { deltaY: -40, bubbles: true, cancelable: true }));
+  expect(animations[2]!.cancelled).toBe(true);
+  expect(cancelFrame).toHaveBeenCalled();
+
+  // Reduced motion suppresses follow glide completely.
+  state.nativeInputActive = false;
+  reducedMotion = true;
+  state.recordProgrammaticScroll?.(244, 280, false);
+  expect(animations).toHaveLength(3);
+});

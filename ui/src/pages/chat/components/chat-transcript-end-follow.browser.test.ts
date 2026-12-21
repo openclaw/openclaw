@@ -741,3 +741,144 @@ it("holds the canceled viewport after a smooth journey's automatic final approac
   await settleFrames();
   expect(thread.scrollTop).toBe(offset);
 });
+
+it("preserves smooth navigation for explicit manual end requests >1 viewport away during live streaming", async () => {
+  const { host, thread, distance } = await mountEndFollowFixture(0);
+  thread.setAttribute("data-preview-live", "");
+  host.streaming = true;
+  host.requestRender();
+  await host.updateComplete;
+  await settleFrames();
+  expect(distance()).toBeGreaterThan(thread.clientHeight);
+
+  const writes: Array<ScrollToOptions & { before: number; after: number }> = [];
+  observeNativeScroll(thread, (options, scroll) => {
+    const before = thread.scrollTop;
+    scroll();
+    writes.push({ ...options, before, after: thread.scrollTop });
+  });
+
+  host.transcript.scrollToEnd({ source: "manual", behavior: "smooth" });
+  await expect.poll(distance).toBe(0);
+  expect(writes.some((write) => write.behavior === "smooth")).toBe(true);
+  expect(
+    writes.some((write) => write.behavior === "instant" && write.after - write.before > 100),
+  ).toBe(false);
+});
+
+it("glides sustained overlapping live growth to exact alignment and cancels immediately on wheel", async () => {
+  const { host, thread, distance } = await mountFollowingFixture();
+  const inner = thread.querySelector<HTMLElement>(".chat-thread-inner")!;
+  thread.setAttribute("data-preview-live", "");
+  host.streaming = true;
+  host.requestRender();
+  await host.updateComplete;
+  // Wait past the 400ms initial settle grace window before live follow glide activates.
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, 450);
+  });
+
+  const observedTranslates: number[] = [];
+  const sampleTranslate = () => {
+    const raw = getComputedStyle(inner).translate;
+    if (raw && raw !== "none") {
+      const y = Number.parseFloat(raw.split(" ")[1] ?? "0");
+      if (Number.isFinite(y) && y > 0) {
+        observedTranslates.push(y);
+      }
+    }
+  };
+  let sampling = true;
+  const pump = () => {
+    sampleTranslate();
+    if (sampling) {
+      requestAnimationFrame(pump);
+    }
+  };
+  requestAnimationFrame(pump);
+  onTestFinished(() => {
+    sampling = false;
+  });
+
+  const appendBlock = (key: string, height: number) => {
+    const block = document.createElement("div");
+    block.style.height = `${height}px`;
+    block.textContent = key;
+    host.terminalRows = [...host.terminalRows, { kind: "content", key, content: block }];
+    host.requestRender();
+    host.transcript.scrollToEnd({ source: "auto", behavior: "smooth" });
+  };
+
+  const initialTop = thread.scrollTop;
+  const steps = 6;
+  const deltaPerStep = 36;
+  for (let step = 1; step <= steps; step += 1) {
+    appendBlock(`stream-block-${step}`, deltaPerStep);
+    await expect
+      .poll(() => thread.scrollTop)
+      .toBeGreaterThanOrEqual(initialTop + step * deltaPerStep);
+    sampleTranslate();
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 70);
+    });
+  }
+  sampling = false;
+
+  if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    expect(observedTranslates.length).toBeGreaterThan(0);
+    // Overlapping growth accumulates above a single 36px step while mid-glide.
+    expect(Math.max(...observedTranslates)).toBeGreaterThan(deltaPerStep);
+  }
+  await expect.poll(() => inner.getAnimations().length).toBe(0);
+  await settleFrames();
+  expect(getComputedStyle(inner).translate).toBe("none");
+  expect(distance()).toBe(0);
+
+  // Trigger a fresh glide and immediately interrupt with wheel takeover.
+  const beforeInterruptTop = thread.scrollTop;
+  appendBlock("stream-block-interrupt", 48);
+  await expect.poll(() => thread.scrollTop).toBeGreaterThanOrEqual(beforeInterruptTop + 48);
+  thread.dispatchEvent(new WheelEvent("wheel", { deltaY: -60, bubbles: true, cancelable: true }));
+  expect(inner.getAnimations()).toHaveLength(0);
+  expect(getComputedStyle(inner).translate).toBe("none");
+});
+
+it("respects prefers-reduced-motion during automatic live follow", async () => {
+  const { host, thread, distance } = await mountFollowingFixture();
+  const inner = thread.querySelector<HTMLElement>(".chat-thread-inner")!;
+  thread.setAttribute("data-preview-live", "");
+  host.streaming = true;
+  host.requestRender();
+  await host.updateComplete;
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, 450);
+  });
+
+  const originalMatchMedia = window.matchMedia;
+  window.matchMedia = ((query: string) => ({
+    ...originalMatchMedia.call(window, query),
+    matches: query === "(prefers-reduced-motion: reduce)",
+    media: query,
+    onchange: null,
+    addListener: () => {},
+    removeListener: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    dispatchEvent: () => false,
+  })) as typeof window.matchMedia;
+  onTestFinished(() => {
+    window.matchMedia = originalMatchMedia;
+  });
+
+  const initialTop = thread.scrollTop;
+  const block = document.createElement("div");
+  block.style.height = "48px";
+  block.textContent = "reduced-motion-block";
+  host.terminalRows = [...host.terminalRows, { kind: "content", key: "rm-block", content: block }];
+  host.requestRender();
+  host.transcript.scrollToEnd({ source: "auto", behavior: "smooth" });
+  await expect.poll(() => thread.scrollTop).toBeGreaterThanOrEqual(initialTop + 48);
+  expect(inner.getAnimations()).toHaveLength(0);
+  expect(getComputedStyle(inner).translate).toBe("none");
+  expect(distance()).toBe(0);
+});

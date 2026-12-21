@@ -1,8 +1,10 @@
-import { createEffect, createMemo, createSignal, For, lazy, Show } from "solid-js";
+import { createMemo, createSignal, For, lazy, Show } from "solid-js";
 import type { ThemeBranding } from "../../../../../packages/gateway-protocol/src/theme.ts";
 import type { QuestionPrompt } from "../../../app/question-prompt.ts";
 import type { ChatReplyTarget, ChatItem } from "../../../lib/chat/chat-types.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
+import { createLayoutMeasurement } from "../../../lib/reactive/layout-measurement.ts";
+import { createTimeout } from "../../../lib/reactive/timers.ts";
 import "../../../components/tooltip.ts";
 import { ChatAvatar, type ChatAvatarProps } from "../chat-avatar-view.tsx";
 import type { ChatSubagentWait } from "../chat-subagent-wait.ts";
@@ -210,13 +212,26 @@ export function createPauseIndicator(
       continuing: part.workingStartedAt !== undefined && burst === 1 && continueWorking(),
     };
   });
-  createEffect(update, (value) => {
-    if (!value || value.continuing) {
-      return;
+  let pendingUpdate: Update | undefined;
+  const pauseTimer = createTimeout(() => {
+    if (pendingUpdate) {
+      setPaused(pendingUpdate);
     }
-    const timer = setTimeout(() => setPaused(value), pauseMs(value));
-    return () => clearTimeout(timer);
   });
+  createLayoutMeasurement(
+    () => update() ?? null,
+    (value) => {
+      pendingUpdate = value && !value.continuing ? value : undefined;
+      return () => {
+        if (pendingUpdate) {
+          pauseTimer.schedule(pauseMs(pendingUpdate));
+        } else {
+          pauseTimer.cancel();
+        }
+      };
+    },
+    { targets: () => [], measureWithoutTarget: true, changeTiming: "sync" },
+  );
   return createMemo(() => {
     const value = update();
     const part = value && (value.continuing || paused() === value) && stream();

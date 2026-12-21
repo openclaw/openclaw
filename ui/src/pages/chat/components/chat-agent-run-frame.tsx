@@ -6,6 +6,7 @@ import {
   createSignal,
   For,
   getOwner,
+  lazy,
   Match,
   merge,
   onSettled,
@@ -19,6 +20,7 @@ import { messageSubagentCompletions } from "../../../../../src/shared/subagent-c
 import type { MessageGroup as MessageGroupData } from "../../../lib/chat/chat-types.ts";
 import { extractChatSourcePreviews } from "../../../lib/chat/source-previews.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
+import { createLayoutMeasurement } from "../../../lib/reactive/layout-measurement.ts";
 import {
   agentRunFrameActiveStatusParts,
   chatItemGroups,
@@ -31,6 +33,7 @@ import {
   type ProjectedContinuationSource,
 } from "../chat-turn-boundary.ts";
 import { ChatContinuationActivity } from "./chat-handoff-sessions.tsx";
+import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { McpConnectCards } from "./chat-mcp-connect-card.tsx";
 import {
   ActivityGroup,
@@ -46,10 +49,13 @@ import {
   type StreamGroupPart,
 } from "./chat-message-stream-view.tsx";
 import { NO_REPLY_LINE, resolveGroupReplyLine } from "./chat-reply-attribution.ts";
-import { ChatSourcePreviews } from "./chat-source-previews.tsx";
 import { transcriptArraysEqual } from "./chat-transcript-memo.ts";
 import { WorkGroupSummary } from "./chat-work-group-summary.tsx";
 import "../../../styles/chat/source-previews.css";
+
+const ChatSourcePreviews = lazy(() => import("./chat-source-previews.tsx"), {
+  export: "ChatSourcePreviews",
+});
 
 type AgentRunFrameOptions = {
   basePath?: string;
@@ -341,48 +347,56 @@ function WorkDetails(props: { manual: () => boolean; expanded: boolean; children
   const [retained, retain] = createSignal(false);
   let box: HTMLDivElement | undefined;
   let initial = true;
+  let currentExpanded = false;
   let movement: Animation | undefined;
   onSettled(() => () => movement?.cancel());
-  createEffect(
+  createLayoutMeasurement(
     () => props.expanded,
     (open) => {
-      const element = box;
-      const animate =
-        !initial &&
-        props.manual() &&
-        element?.closest(".chat-thread, .chat-thread--preview-turn") &&
-        typeof element.animate === "function" &&
-        !matchMedia("(prefers-reduced-motion: reduce)").matches;
-      initial = false;
-      if (!element || !animate) {
-        movement?.cancel();
-        movement = undefined;
-        retain(open);
-        return;
+      if (open === undefined) {
+        return undefined;
       }
-      if (movement?.playState === "running") {
-        movement.reverse();
-        return;
-      }
-      movement = element.animate(
-        [
-          { gridTemplateRows: "0fr", opacity: 0, overflow: "clip" },
-          { gridTemplateRows: "1fr", opacity: 1, overflow: "clip" },
-        ],
-        {
-          duration: 220,
-          fill: "both",
-          easing: "ease-in-out",
-          direction: open ? "normal" : "reverse",
-        },
-      );
-      retain(true);
-      movement.onfinish = () => {
-        movement?.cancel();
-        movement = undefined;
-        retain(untrack(() => props.expanded));
+      currentExpanded = open;
+      return () => {
+        const element = box;
+        const animate =
+          !initial &&
+          props.manual() &&
+          element?.closest(".chat-thread, .chat-thread--preview-turn") &&
+          typeof element.animate === "function" &&
+          !matchMedia("(prefers-reduced-motion: reduce)").matches;
+        initial = false;
+        if (!element || !animate) {
+          movement?.cancel();
+          movement = undefined;
+          retain(open);
+          return;
+        }
+        if (movement?.playState === "running") {
+          movement.reverse();
+          return;
+        }
+        movement = element.animate(
+          [
+            { gridTemplateRows: "0fr", opacity: 0, overflow: "clip" },
+            { gridTemplateRows: "1fr", opacity: 1, overflow: "clip" },
+          ],
+          {
+            duration: 220,
+            fill: "both",
+            easing: "ease-in-out",
+            direction: open ? "normal" : "reverse",
+          },
+        );
+        retain(true);
+        movement.onfinish = () => {
+          movement?.cancel();
+          movement = undefined;
+          retain(currentExpanded);
+        };
       };
     },
+    { targets: () => [], measureWithoutTarget: true, changeTiming: "sync" },
   );
   return (
     <Show when={props.expanded || retained()}>
@@ -559,10 +573,12 @@ function RunFrame(props: FrameProps) {
       <div
         class={["chat-reply-extra", { "chat-reply-extra--new": liveRun() === props.frame.runId }]}
       >
-        <ChatSourcePreviews
-          sources={state().sourcePreviews}
-          fetchFavicon={props.options.streamOptions.fetchLinkFavicon}
-        />
+        <ChatLazyBoundary>
+          <ChatSourcePreviews
+            sources={state().sourcePreviews}
+            fetchFavicon={props.options.streamOptions.fetchLinkFavicon}
+          />
+        </ChatLazyBoundary>
       </div>
     </Show>,
     <Show when={props.frame.outcome.kind === "interrupted"}>

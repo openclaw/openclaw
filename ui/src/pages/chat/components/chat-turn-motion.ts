@@ -1,3 +1,63 @@
+import { listen } from "../../../lib/reactive/listener.ts";
+
+function findChild(parent: Element, predicate: (child: Element) => boolean): Element | null {
+  for (let child = parent.firstElementChild; child; child = child.nextElementSibling) {
+    if (predicate(child)) {
+      return child;
+    }
+  }
+  return null;
+}
+
+function findDescendant(root: Element, predicate: (node: Element) => boolean): Element | null {
+  const stack: Element[] = [];
+  for (let child = root.lastElementChild; child; child = child.previousElementSibling) {
+    stack.push(child);
+  }
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (predicate(current)) {
+      return current;
+    }
+    for (let child = current.lastElementChild; child; child = child.previousElementSibling) {
+      stack.push(child);
+    }
+  }
+  return null;
+}
+
+function walkDescendants(root: Element, visit: (node: Element) => void): void {
+  const stack: Element[] = [];
+  for (let child = root.lastElementChild; child; child = child.previousElementSibling) {
+    stack.push(child);
+  }
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    visit(current);
+    for (let child = current.lastElementChild; child; child = child.previousElementSibling) {
+      stack.push(child);
+    }
+  }
+}
+
+function findActivityBody(group: Element): HTMLElement | null {
+  const body = findChild(
+    group,
+    (child) =>
+      child.classList.contains("chat-activity-group__body") &&
+      !child.hasAttribute("data-collapse-ghost"),
+  );
+  return body instanceof HTMLElement ? body : null;
+}
+
+function onAnimationEnd(animation: Animation | undefined, handler: () => void): void {
+  if (!(animation instanceof EventTarget)) {
+    return;
+  }
+  listen(animation, "finish", handler, { once: true });
+  listen(animation, "cancel", handler, { once: true });
+}
+
 export function observeTurnMotion(thread: HTMLElement) {
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   const fades = new Map<StaticRange, { start: number; layer: Highlight }>();
@@ -58,7 +118,12 @@ export function observeTurnMotion(thread: HTMLElement) {
     if (
       cache?.classList.contains("chat-pane-cache") &&
       !pane.hasAttribute("data-switch-outgoing") &&
-      cache.querySelector(":scope > .chat-pane-cache__pane[data-switch-outgoing]")
+      findChild(
+        cache,
+        (child) =>
+          child.classList.contains("chat-pane-cache__pane") &&
+          child.hasAttribute("data-switch-outgoing"),
+      )
     ) {
       return true;
     }
@@ -74,7 +139,7 @@ export function observeTurnMotion(thread: HTMLElement) {
     ) {
       return;
     }
-    const prose = bubble.querySelector(".chat-text");
+    const prose = findDescendant(bubble, (node) => node.classList.contains("chat-text"));
     if (!prose?.textContent) {
       return;
     }
@@ -160,8 +225,7 @@ export function observeTurnMotion(thread: HTMLElement) {
         const clear = () => {
           entry.active = undefined;
         };
-        animation.addEventListener("finish", clear, { once: true });
-        animation.addEventListener("cancel", clear, { once: true });
+        onAnimationEnd(animation, clear);
       }
     }
   };
@@ -170,8 +234,10 @@ export function observeTurnMotion(thread: HTMLElement) {
       overlap &&
       (!overlap.live.isConnected ||
         !overlap.saved.isConnected ||
-        overlap.live.querySelector(".chat-text")?.textContent !==
-          overlap.saved.querySelector(".chat-text")?.textContent)
+        findDescendant(overlap.live, (node) => node.classList.contains("chat-text"))
+          ?.textContent !==
+          findDescendant(overlap.saved, (node) => node.classList.contains("chat-text"))
+            ?.textContent)
     ) {
       clearOverlap();
     }
@@ -196,7 +262,15 @@ export function observeTurnMotion(thread: HTMLElement) {
               ".chat-agent-run-body, .chat-group, .chat-virtual-row, .chat-group-messages",
             )
           ) {
-            const bubbles = [...node.querySelectorAll(".chat-agent-run-body > .chat-bubble")];
+            const bubbles: Element[] = [];
+            walkDescendants(node, (candidate) => {
+              if (
+                candidate.classList.contains("chat-bubble") &&
+                candidate.parentElement?.classList.contains("chat-agent-run-body")
+              ) {
+                bubbles.push(candidate);
+              }
+            });
             const bulkSavedHydration =
               bubbles.filter((b) => !b.classList.contains("streaming")).length >= 2;
             for (const bubble of bubbles) {
@@ -290,8 +364,7 @@ export function observeTurnMotion(thread: HTMLElement) {
       });
       changing.set(row, animation);
       const release = () => changing.delete(row);
-      animation.addEventListener("finish", release, { once: true });
-      animation.addEventListener("cancel", release, { once: true });
+      onAnimationEnd(animation, release);
     }
     if (!frame && fades.size) {
       frame = requestAnimationFrame(paint);
@@ -310,17 +383,17 @@ export function observeTurnMotion(thread: HTMLElement) {
     if (!group.classList.contains("chat-activity-group")) {
       return null;
     }
-    const body = group.querySelector<HTMLElement>(
-      ":scope > .chat-activity-group__body:not([data-collapse-ghost])",
-    );
+    const body = findActivityBody(group);
     if (!body || body.hasAttribute("hidden") || body.childElementCount === 0) {
       return null;
     }
     const ghost = body.cloneNode(true) as HTMLElement;
     ghost.removeAttribute("id");
-    for (const identified of ghost.querySelectorAll("[id]")) {
-      identified.removeAttribute("id");
-    }
+    walkDescendants(ghost, (identified) => {
+      if (identified.hasAttribute("id")) {
+        identified.removeAttribute("id");
+      }
+    });
     ghost.removeAttribute("hidden");
     ghost.setAttribute("data-collapse-ghost", "");
     ghost.setAttribute("aria-hidden", "true");
@@ -351,9 +424,7 @@ export function observeTurnMotion(thread: HTMLElement) {
       if (from === to) {
         return;
       }
-      const body = group.querySelector(
-        ":scope > .chat-activity-group__body:not([data-collapse-ghost])",
-      );
+      const body = findActivityBody(group);
       const mountedGhost =
         to < from && collapseGhost && body?.hasAttribute("hidden") ? collapseGhost : null;
       let ghostMotion: Animation | undefined;
@@ -390,15 +461,14 @@ export function observeTurnMotion(thread: HTMLElement) {
       };
       activeDisclosures.add(cleanup);
       groupDisclosures.set(group, cleanup);
-      animation?.addEventListener?.("finish", cleanup, { once: true });
-      animation?.addEventListener?.("cancel", cleanup, { once: true });
+      onAnimationEnd(animation, cleanup);
     });
     disclosure.observe(button, { attributeFilter: ["aria-expanded"] });
   };
-  thread.addEventListener("click", toggle, true);
+  const stopClick = listen(thread, "click", toggle, true);
   return () => {
     clearOverlap();
-    thread.removeEventListener("click", toggle, true);
+    stopClick();
     disclosure?.disconnect();
     for (const cleanup of activeDisclosures) {
       cleanup();
