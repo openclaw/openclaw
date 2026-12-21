@@ -2,7 +2,10 @@ import type { Dirent } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isPathInside } from "@openclaw/fs-safe/path";
-import type { BackupResourcePlan } from "../commands/backup-resource-inventory.js";
+import {
+  sealBackupResourceInventory,
+  type BackupResourcePlan,
+} from "../commands/backup-resource-inventory.js";
 import type { BackupAsset } from "../commands/backup-shared.js";
 import { resolveGatewayLockDir } from "../config/paths.js";
 import {
@@ -11,6 +14,7 @@ import {
 } from "./backup-archive-path-policy.js";
 import { isLegacyAuditMigrationBackupPath } from "./backup-audit-paths.js";
 import { isExcludedBackupSqliteSourceName } from "./backup-sqlite-classified-path.js";
+import { classifyBackupSqliteSource } from "./backup-sqlite-discovery.js";
 import { ignoreMissingPath } from "./errno.js";
 import { isUpdateCapturePath } from "./update-capture-paths.js";
 
@@ -117,6 +121,14 @@ export async function assertNoPortableSourcePathCollision(
   // Mirrors the archive filter: the resource plan owns privacy admission unless
   // a linked state root has a distinct configured capture sibling.
   const checkConfiguredCaptureRoot = plan.stateDir !== plan.resources.stateDir;
+  // The archive filter omits unmanaged SQLite links that loop (opaque-skip) with a
+  // warning, so they cannot collide. No core owners exist before capture; a
+  // canonical loop still fails during capture, and declared plugin loops stay opaque.
+  const ownerlessInventory = sealBackupResourceInventory(plan.resources, []);
+  const isOmittedSqliteLinkLoop = (resolved: string) =>
+    resolved.endsWith(".sqlite") &&
+    // Trusted .sqlite names never consult the header lookup.
+    classifyBackupSqliteSource(resolved, ownerlessInventory, () => false) === "opaque-skip";
   const collision = await findBackupSourcePortablePathCollision({
     archiveRoot,
     sourcePaths: [...new Set(assets.map((asset) => asset.sourcePath))],
@@ -131,7 +143,8 @@ export async function assertNoPortableSourcePathCollision(
           : plan.resources.isTraversable(resolved)) &&
         !isPathInside(gatewayLockDir, resolved) &&
         !(stateAsset && isLegacyAuditMigrationBackupPath(resolved, stateAsset.sourcePath)) &&
-        !isExcludedBackupSqliteSourceName(resolved, plan.resources)
+        !isExcludedBackupSqliteSourceName(resolved, plan.resources) &&
+        !(kind === "symlink" && isOmittedSqliteLinkLoop(resolved))
       );
     },
   });

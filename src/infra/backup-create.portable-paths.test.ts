@@ -143,3 +143,33 @@ it("ignores collisions between transient SQLite files the archive omits", async 
     await expect(verifyBackupArchive(result.archivePath)).resolves.toMatchObject({ ok: true });
   });
 });
+
+it.skipIf(process.platform === "win32")(
+  "ignores an unmanaged SQLite link loop the archive omits beside a case-only twin",
+  async ({ skip }) => {
+    await withWorkspaceState(async (state, outputDir) => {
+      const dir = state.statePath("foreign");
+      await fs.mkdir(dir, { recursive: true });
+      const regular = path.join(dir, "Cycle.sqlite");
+      const loop = path.join(dir, "cycle.sqlite");
+      await fs.writeFile(regular, "not a database\n");
+      try {
+        await fs.symlink("cycle.sqlite", loop);
+      } catch (error) {
+        if (hasErrnoCode(error, "EEXIST")) {
+          skip("requires a case-sensitive filesystem");
+        }
+        throw error;
+      }
+
+      const result = await createBackupArchive({
+        output: outputDir,
+        includeWorkspace: true,
+        nowMs,
+      });
+
+      await expect(verifyBackupArchive(result.archivePath)).resolves.toMatchObject({ ok: true });
+      expect(await fs.readlink(loop)).toBe("cycle.sqlite");
+    });
+  },
+);
