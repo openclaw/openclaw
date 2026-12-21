@@ -72,10 +72,12 @@ assert(Number.isSafeInteger(sessions) && sessions > 0);
 assert(Number.isSafeInteger(audiences) && audiences > 0 && audiences <= clients);
 const overflow = values["roster-overflow"];
 const rosterLayout = values["roster-layout"];
+const independent = rosterLayout === "independent";
+const deep = rosterLayout === "ordered-deep";
 assert(
   rosterLayout === "standard" ||
-    (overflow && rosterLayout === "cold-siblings" && sessions === 2) ||
-    (overflow && rosterLayout === "oldest-reference" && sessions === 1),
+    (overflow && (rosterLayout === "cold-siblings" || independent) && sessions === 2) ||
+    (overflow && (rosterLayout === "oldest-reference" || deep) && sessions === 1),
 );
 const coldEvents = 8;
 if (overflow) {
@@ -99,7 +101,8 @@ let row: GatewaySessionRow;
 let audienceRows: GatewaySessionRow[];
 let includeAncestors = false;
 const presentationCounts = { presenters: 0, rows: 0, ancestors: 0 };
-const ancestors = ["root", "parent"].map((name) => {
+const ancestorNames = deep ? ["parent", "grandparent", "root"] : ["root", "parent"];
+const ancestors = ancestorNames.map((name, position) => {
   const ancestorKey = `agent:main:stream-envelope-${name}`;
   return {
     key: ancestorKey,
@@ -110,12 +113,15 @@ const ancestors = ["root", "parent"].map((name) => {
       agentId: "main",
       kind: "direct" as const,
       label: `Synthetic ${name}`,
-      ...(overflow && name === "root"
+      ...(overflow && (position === 0 || independent)
         ? {
             childSessions: Array.from(
               { length: 5200 },
               (_, index) =>
-                `agent:main:dashboard:${createHash("sha256").update(String(index)).digest("hex").slice(0, 36)}`,
+                `agent:main:dashboard:${createHash("sha256")
+                  .update(String(index + position * 5200))
+                  .digest("hex")
+                  .slice(0, 36)}`,
             ),
           }
         : {}),
@@ -125,6 +131,8 @@ const ancestors = ["root", "parent"].map((name) => {
     }),
   };
 });
+const families = independent ? ancestors.map((ancestor) => [ancestor]) : [ancestors];
+let family = families[0]!;
 function audienceFor(client: GatewayClient): number {
   assert(client.connId);
   return Number(client.connId.slice("synthetic-".length)) % audiences;
@@ -311,7 +319,7 @@ const projection = {
   state: { revision: {} },
   describe: () => record,
   isCurrent: () => true,
-  ancestorRows: () => (includeAncestors ? ancestors : []),
+  ancestorRows: () => (includeAncestors ? family : []),
 } as unknown as SessionRowProjection;
 const transports = new Map<number, ReturnType<typeof createGatewayWebSocketTransport>>();
 let receiver: ChildProcess | undefined;
@@ -469,6 +477,7 @@ async function publish(
   key = `agent:main:stream-envelope-${rowIndex}`;
   record.entry.sessionId = `synthetic-session-${rowIndex}`;
   const source = materializedRows[rowIndex]!;
+  family = families[independent ? rowIndex : 0]!;
   record.materialized.publicationIdentity = source;
   record.materialized.row = values["source-revisions"]
     ? freezeTrustedJsonSnapshot({
@@ -651,13 +660,21 @@ try {
     const diff = createSessionRowDeltaDiffer();
     const roster = peers[1]!.rows;
     let occupied = 0;
-    if (rosterLayout === "oldest-reference") {
+    if (rosterLayout === "oldest-reference" || deep) {
       const child = materializedRows[0]!;
-      const reference = prepareSessionAncestor(ancestors[1]!.row);
+      const primedAncestors = ancestors
+        .slice(1)
+        .toReversed()
+        .map((ancestor) => prepareSessionAncestor(ancestor.row));
       const revision = "00000000-0000-4000-8000-000000000001";
-      roster.deliver(roster.prepareDelivery(child, [reference], revision, diff));
+      roster.deliver(roster.prepareDelivery(child, primedAncestors, revision, diff));
       roster.deliver(roster.prepareDelivery(child, undefined, undefined, diff));
-      occupied = 2;
+      occupied = 1 + primedAncestors.length;
+    } else if (independent) {
+      for (const child of materializedRows) {
+        roster.deliver(roster.prepareDelivery(child, undefined, undefined, diff));
+      }
+      occupied = materializedRows.length;
     }
     for (let index = occupied; index < SESSION_ROW_DELTA_MAX_ENTRIES; index++) {
       const slot =
