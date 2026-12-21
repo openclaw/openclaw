@@ -10,8 +10,8 @@ import { AgentHarnessModelRequestPolicyError } from "../agents/harness/errors.js
 import { makeAssistantMessageFixture } from "../agents/test-helpers/assistant-message-fixtures.js";
 import { createAgentLifecycleTerminalBackstop } from "../auto-reply/reply/agent-lifecycle-terminal.js";
 import {
-  clearRuntimeConfigSnapshot,
-  setRuntimeConfigSnapshot,
+  clearRuntimeConfigSnapshot as clearFixtureRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot as setFixtureRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import {
   createAgentHarnessAttemptLifecycle,
@@ -22,7 +22,11 @@ import { readRunFailureNotice, requestedFailureRecoveries } from "../shared/run-
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { projectChatDisplayMessages } from "./chat-display-projection.js";
 import { createAgentEventTestHarness } from "./server-chat.agent-events.test-harness.js";
-import { runId, seed, target } from "./session-lifecycle-run-failure.test-support.js";
+import {
+  runId as fixtureRunId,
+  seed,
+  target,
+} from "./session-lifecycle-run-failure.test-support.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
 import { readSessionMessagesAsync } from "./session-transcript-readers.js";
 
@@ -294,8 +298,8 @@ it.each([
   "preserves a deployment denial through $mode publication and reload (local=$localDenial)",
   async ({ mode, raw, localDenial }) => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
-      setRuntimeConfigSnapshot({});
-      onTestFinished(clearRuntimeConfigSnapshot);
+      setFixtureRuntimeConfigSnapshot({});
+      onTestFinished(clearFixtureRuntimeConfigSnapshot);
       await seed();
       const expected =
         "The deployment rejected this model request. Ask the administrator to check the model access policy and request settings.";
@@ -319,16 +323,18 @@ it.each([
         },
       });
       onTestFinished(() => h.handler.dispose());
-      h.register(runId, target.sessionKey, runId, { agentId: target.agentId });
+      h.register(fixtureRunId, target.sessionKey, fixtureRunId, { agentId: target.agentId });
       const deliveries: Promise<void>[] = [];
       let seq = 0;
       const terminal = createAgentLifecycleTerminalBackstop({
-        runId,
+        runId: fixtureRunId,
         getLifecycleGeneration: () => "test-generation",
         resolveTerminationFields: () => ({}),
         onTerminalEvent: (event) => {
           deliveries.push(
-            Promise.resolve(h.emit(runId, event.stream, event.data, { ...target, seq: ++seq })),
+            Promise.resolve(
+              h.emit(fixtureRunId, event.stream, event.data, { ...target, seq: ++seq }),
+            ),
           );
         },
       });
@@ -344,7 +350,7 @@ it.each([
         emitEvent: (event) => {
           terminal.note(event);
           const delivery = Promise.resolve(
-            h.emit(runId, event.stream, event.data, { ...target, seq: ++seq }),
+            h.emit(fixtureRunId, event.stream, event.data, { ...target, seq: ++seq }),
           );
           deliveries.push(delivery);
           return delivery;
@@ -378,10 +384,13 @@ it.each([
         });
         expect(payload?.errorDetail?.failoverReason).toBeUndefined();
         if (mode !== "pre-start") {
-          expect(payload?.errorDetail).toMatchObject({ provider: "openai", model: "fixture-model" });
+          expect(payload?.errorDetail).toMatchObject({
+            provider: "openai",
+            model: "fixture-model",
+          });
         }
         expect(notice).toMatchObject({
-          runId,
+          runId: fixtureRunId,
           summary: expected,
           summaryAsTitle: true,
           presentation: { title: expected },
