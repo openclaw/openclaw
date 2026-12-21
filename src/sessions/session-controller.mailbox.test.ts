@@ -737,6 +737,18 @@ describe("early source injection custody", () => {
 });
 
 describe("committed source withdrawal", () => {
+  it("releases a held input after its owner explicitly cancels it", async () => {
+    const cancel = vi.fn();
+    const input = earlySource({ cancel });
+    const hold = holdSessionControllerSourceWithdrawal(input);
+    const reason = new Error("input producer completed");
+    expect(abortSessionControllerInput(input, reason, () => {}, true)).toBe(true);
+    await captureSessionControllerSourceSettlement(input);
+    expect(input.withdrawalHolds).toBe(0);
+    expect(hold.commit(reason)).toBe(false);
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(reason);
+  });
+
   it("commits after revocation and retirement without touching a same-ID successor", async () => {
     const authority = new AbortController();
     const cancel = vi.fn();

@@ -7,6 +7,7 @@ import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatReactionAccess
 import ai.openclaw.app.chat.ChatSessionDeletion
+import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.ChatTranscriptCache
 import ai.openclaw.app.chat.ChatWidgetResource
 import ai.openclaw.app.chat.ChatWidgetSurfaceUrls
@@ -2037,6 +2038,11 @@ class NodeRuntime internal constructor(
     chatSessionDeletionListeners.values.forEach { listener -> listener(deletion) }
   }
 
+  private fun conversationSession(owner: ChatComposerOwner): ChatSessionEntry? {
+    if (owner.gatewayStableId != chatCacheGatewayId()) return null
+    return chat.sessions.value.firstOrNull { it.key == owner.sessionKey && it.ownerAgentId == owner.agentId }
+  }
+
   internal val chat: ChatController =
     when (mode) {
       NodeRuntimeMode.Live -> {
@@ -2059,7 +2065,7 @@ class NodeRuntime internal constructor(
           onOfflineDefaultAgentRestored = { prepareMainSessionKey(it, MainSessionUpdate.Sync) },
           onAssistantReplyFinalized = { owner, runId, text ->
             if (!_isForeground.value) {
-              ConversationReplyNotifier(appContext).show(owner, runId, text)
+              ConversationReplyNotifier(appContext).show(owner, runId, text, conversationSession(owner))
             }
           },
         )

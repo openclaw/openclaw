@@ -316,6 +316,33 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     expect(onBlockReplyQueued).not.toHaveBeenCalled();
   });
 
+  it("does not confirm or resend a partial routed reply", async () => {
+    sessionStoreMocks.currentEntry = sendPolicySessionEntry("allow");
+    const reply = createMirroredTextReply("first part and missing tail", "partial-reply");
+    const onFinalDeliverySuccess = vi.fn();
+    setReplyPayloadMetadata(reply, { onFinalDeliverySuccess });
+    mocks.routeReply.mockResolvedValueOnce({ ok: false, delivered: true, messageId: "first" });
+    transcriptMocks.appendAssistantMessageToSessionTranscript.mockClear();
+    const result = await dispatchTestReply(
+      buildTestCtx({
+        Provider: "exec-event",
+        Surface: "exec-event",
+        OriginatingChannel: "slack",
+        OriginatingTo: "channel:C123",
+        SessionKey: "agent:main:main",
+      }),
+      emptyConfig,
+      createDispatcher(),
+      async () => reply,
+    );
+
+    expect(mocks.routeReply).toHaveBeenCalledTimes(1);
+    expect(result.counts.final).toBe(0);
+    expect(result.observedReplyDelivery).toBe(true);
+    expect(onFinalDeliverySuccess).not.toHaveBeenCalled();
+    expect(transcriptMocks.appendAssistantMessageToSessionTranscript).not.toHaveBeenCalled();
+  });
+
   it("mirrors internal source reply payloads into the active transcript", async () => {
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("allow");
     const deliver = vi.fn();

@@ -12,7 +12,7 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { collectNestedErrorCandidates } from "../../../infra/error-graph-internal.js";
 import { SqliteSnapshotCleanupError } from "../../../infra/sqlite-lifecycle-errors.js";
 
-export type GoogleAdaptiveResolvedRoute = {
+type GoogleAdaptiveResolvedRoute = {
   api?: string;
   baseUrl?: string;
   thinkingLevelMap?: Partial<Record<string, string | null>>;
@@ -25,7 +25,7 @@ export type GoogleAdaptiveRouteResolver = (params: {
   pinnedProfileId?: string;
 }) => GoogleAdaptiveResolvedRoute;
 
-export function resolveConfiguredGoogleProviderRoute(
+function resolveConfiguredGoogleProviderRoute(
   cfg: OpenClawConfig | undefined,
   provider: string,
   modelId: string,

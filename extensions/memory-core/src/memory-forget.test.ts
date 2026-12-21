@@ -580,9 +580,11 @@ describe("memory forget", () => {
       "~~~\nSession ID: target\nkeep this sample\n~~~\nHandwritten note.\n",
       `Unrelated example: ${example}`,
       example.replace("/target#", "/other#"),
+      `- ${example} See \`https://events.example.org/sessions/keynote\`,\`sessions/main/other#L1\`\n`,
+      "# https://events.example.org/conference(2026)/sessions/main/target\nKeep these notes.\n",
       `- ${example} See [main/sessions/main/other#L2-L4].\n` +
         `- [main/sessions/main/target#L1] See [minutes](sessions/main/other#L2) ${marker}\n` +
-        `- [main/sessions/main/target#L1] See [conversation](sessions/main/other) ${marker}\n`,
+        `- [main/sessions/main/target#L1] https://events.example.org/sessions/keynote [conversation](sessions/main/other) ${marker}\n`,
     ]) {
       expect(scrub(content)).toBe(content);
     }
@@ -763,12 +765,12 @@ describe("memory forget", () => {
   );
 
   it.each(["rollback", "forget"])(
-    "preserves existing indented Markdown on %s",
+    "removes an import containing a web URL and preserves indented Markdown on %s",
     async (operation) => {
       await seedMemoryForgetSession("indented");
       await h.append("indented", {
         role: "user",
-        content: "My next meeting is Thursday.",
+        content: "Private lunch after _https://events.example.org/sessions/keynote_",
         timestamp: Date.parse("2026-08-26T12:00:00.000Z"),
         __openclaw: { senderIsOwner: true },
       });
