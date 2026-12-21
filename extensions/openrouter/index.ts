@@ -351,25 +351,14 @@ export default defineSingleProviderPluginEntry({
     ): ProviderRuntimeModel {
       const apiModelId = normalizeOpenRouterApiModelId(ctx.modelId) ?? ctx.modelId;
       const capabilities = getLoadedCatalogCapabilities(apiModelId);
-      const baseUrl = resolveOpenRouterApiBaseUrl(
-        ctx.providerConfig?.baseUrl ?? ctx.config?.models?.providers?.openrouter?.baseUrl,
-      );
-      const api = "openai-completions";
       return {
         id: ctx.modelId,
         name: capabilities?.name ?? ctx.modelId,
-        api,
+        api: "openai-completions",
         provider: PROVIDER_ID,
-        baseUrl,
-        ...(capabilities?.supportsAudio === true && isOpenRouterCatalogRoute({ api, baseUrl })
-          ? {
-              [Symbol.for("openclaw.internal.endpoint-input.v1")]: {
-                api,
-                baseUrl,
-                modalities: [...capabilities.input, "audio"],
-              },
-            }
-          : {}),
+        baseUrl: resolveOpenRouterApiBaseUrl(
+          ctx.providerConfig?.baseUrl ?? ctx.config?.models?.providers?.openrouter?.baseUrl,
+        ),
         reasoning:
           (capabilities?.reasoning ?? false) &&
           !isOpenRouterProxyReasoningUnsupportedModel(ctx.modelId),

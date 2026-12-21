@@ -34,7 +34,6 @@ interface OpenRouterApiModel {
   name?: string;
   modality?: string;
   architecture?: {
-    input_modalities?: unknown;
     modality?: string;
   };
   supported_parameters?: string[];
@@ -55,7 +54,6 @@ interface OpenRouterModelCapabilities extends Pick<
 > {
   name: string;
   input: Array<"text" | "image">;
-  supportsAudio?: boolean;
   reasoning: boolean;
   supportsTools?: boolean;
   contextWindow: number;
@@ -138,13 +136,9 @@ let cacheReadInFlight: Promise<PreparedCacheStore | null> | undefined;
 const skipNextMissRefresh = new Set<string>();
 
 function parseModel(model: OpenRouterApiModel): OpenRouterModelCapabilities {
-  const input: OpenRouterModelCapabilities["input"] = ["text"];
-  const explicit = model.architecture?.input_modalities;
+  const input: Array<"text" | "image"> = ["text"];
   const modality = model.architecture?.modality ?? model.modality ?? "";
-  const inputModalities =
-    Array.isArray(explicit) && explicit.length
-      ? explicit
-      : (modality.split("->")[0]?.split("+") ?? []);
+  const inputModalities = modality.split("->")[0] ?? "";
   if (inputModalities.includes("image")) {
     input.push("image");
   }
@@ -156,7 +150,6 @@ function parseModel(model: OpenRouterApiModel): OpenRouterModelCapabilities {
   return {
     name: model.name || model.id,
     input,
-    supportsAudio: inputModalities.includes("audio"),
     reasoning: supportedParameters?.includes("reasoning") ?? false,
     ...normalizeOpenRouterModelReasoning(model.reasoning),
     ...(supportedParameters ? { supportsTools: supportedParameters.includes("tools") } : {}),
@@ -272,8 +265,7 @@ export async function loadOpenRouterModelCapabilities(modelId: string): Promise<
     });
     store = await cacheReadInFlight;
   }
-  const cached = cache?.get(modelId);
-  if (cached && (store === undefined || cached.supportsAudio !== undefined)) {
+  if (cache?.has(modelId)) {
     return;
   }
   triggerFetch(store);

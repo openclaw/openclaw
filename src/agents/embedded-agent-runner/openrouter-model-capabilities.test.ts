@@ -105,49 +105,6 @@ describe("openrouter-model-capabilities", () => {
     }
   });
 
-  it("reads audio from explicit input or the input side of legacy modalities only", async () => {
-    mockCatalog([
-      { id: "fixture/audio", architecture: { input_modalities: ["text", "audio"] } },
-      { id: "fixture/legacy", architecture: { modality: "text+audio->text" } },
-      { id: "fixture/output", architecture: { modality: "text->audio" } },
-      {
-        id: "fixture/override",
-        architecture: { input_modalities: ["text"], modality: "text+audio->text" },
-      },
-    ]);
-    const module = await freshCapabilities("audio");
-    await module.load("fixture/audio");
-    expect(module.loaded("fixture/audio")?.supportsAudio).toBe(true);
-    expect(module.loaded("fixture/legacy")?.supportsAudio).toBe(true);
-    expect(module.loaded("fixture/output")?.supportsAudio).toBe(false);
-    expect(module.loaded("fixture/override")?.supportsAudio).toBe(false);
-  });
-
-  it.each([true, false])(
-    "refreshes pre-audio cache rows once and keeps text on failure (%s)",
-    async (available) => {
-      const id = "fixture/cached";
-      storedModels().register(id, {
-        name: id,
-        input: ["text"],
-        reasoning: false,
-        contextWindow: 4096,
-        maxTokens: 1024,
-      });
-      const fetchSpy = mockResponses(
-        available
-          ? Response.json({ data: [{ id, architecture: { input_modalities: ["text", "audio"] } }] })
-          : new Response(null, { status: 503 }),
-      );
-      const module = await freshCapabilities(`cached-audio-${available}`);
-      await module.load(id);
-      await module.load(id);
-      expect(module.loaded(id)?.input).toEqual(["text"]);
-      expect(module.loaded(id)?.supportsAudio === true).toBe(available);
-      expect(fetchSpy).toHaveBeenCalledOnce();
-    },
-  );
-
   it("uses top-level OpenRouter max token fields when top_provider is absent", async () => {
     mockCatalog([
       {

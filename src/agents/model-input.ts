@@ -12,6 +12,7 @@ import type { readUnsentRecording } from "../sessions/user-turn-transcript-admis
 import { isDefaultAgentRuntimeId, OPENCLAW_AGENT_RUNTIME_ID } from "./agent-runtime-id.js";
 import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
 import { findSelectedCatalogEntry } from "./model-catalog-lookup.js";
+import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { modelTransportRoutesPhysicallyMatch } from "./model-compat-catalog.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 
@@ -172,14 +173,33 @@ export function resolveAttemptProviderInput(
     [endpointInput]?: ReturnType<typeof configuredInput>;
   },
   cfg?: OpenClawConfig,
+  admitted?: readonly ModelCatalogEntry[],
 ): ProviderModel["input"] | undefined {
   const ref = { cfg, provider: model.provider, modelId: model.id, api: model.api };
   const extra: ProviderModel["input"] = [];
   if (acceptsAudioBlocks(model.api)) {
     const endpoint = model[endpointInput] ?? configuredInput(ref);
-    const modalities = modelTransportRoutesPhysicallyMatch(model, endpoint)
+    let modalities: readonly string[] | undefined = modelTransportRoutesPhysicallyMatch(
+      model,
+      endpoint,
+    )
       ? endpoint.modalities
       : undefined;
+    if (!model[endpointInput] && !endpoint.modalities && model.baseUrl && admitted) {
+      const row = findSelectedCatalogEntry({
+        catalog: admitted,
+        provider: model.provider,
+        model: model.id,
+      });
+      if (
+        row?.api &&
+        row.baseUrl &&
+        !row.nativeRuntime &&
+        modelTransportRoutesPhysicallyMatch(model, row)
+      ) {
+        modalities = row.input;
+      }
+    }
     if (supportsRecordingInput({ ...model, input: modalities })) {
       extra.push("audio");
     }

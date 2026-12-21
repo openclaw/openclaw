@@ -13,6 +13,7 @@ import {
   createAnthropicResponse,
 } from "../packages/ai/src/provider-transport-parity.test-support.js";
 import {
+  PROVIDER_MODEL_INPUT,
   resolveProviderContext,
   type ProviderStreamOptions,
 } from "../packages/ai/src/provider-types.js";
@@ -698,6 +699,53 @@ describe("prepareEmbeddedAttemptTransport", () => {
       ]);
     } finally {
       await fs.rm(workspaceDir, { recursive: true, force: true });
+    }
+  });
+
+  it("uses the audio declaration admitted for this attempt after a same-ID catalog refresh", async () => {
+    const route = {
+      provider: "openrouter",
+      id: "fixture/refresh",
+      api: "openai-completions" as const,
+      baseUrl: "https://openrouter.ai/api/v1",
+    };
+    const generation = createModelGenerationFixture({
+      label: "refresh",
+      agentDir: "/agent",
+      workspaceDir: "/workspace",
+      config: {},
+    });
+    const stale = {
+      ...generation.preparedModelRuntime.modelCatalog,
+      entries: [{ ...route, name: "Fixture", input: ["text" as const] }],
+    };
+    const sound = { ...route, name: "Fixture", input: ["text" as const, "audio" as const] };
+    for (const [row, expected] of [
+      [stale.entries[0], false],
+      [sound, true],
+      [undefined, false],
+      [sound, true],
+      [{ ...sound, baseUrl: "https://proxy.invalid/v1" }, false],
+      [{ ...sound, api: "openai-responses" }, false],
+      [{ ...sound, nativeRuntime: "native" }, false],
+      [stale.entries[0], false],
+    ] as const) {
+      const { input, session, model, getProviderOptions } = createMediaTransportFixture(route.id);
+      const current = { ...stale, entries: row ? [row] : [] };
+      Object.assign(model, route, { input: ["text"] });
+      Object.assign(input.attempt, {
+        provider: route.provider,
+        preparedModelRuntime: {
+          ...generation.preparedModelRuntime,
+          modelCatalog: stale,
+          capturedModelCatalog: { admitted: current, published: current },
+        },
+      });
+      await prepareEmbeddedAttemptTransport(input);
+      await session.agent.streamFn(input.attempt.model, { messages: [] }, {});
+      expect(getProviderOptions()?.[PROVIDER_MODEL_INPUT]?.includes("audio") ?? false).toBe(
+        expected,
+      );
     }
   });
 
