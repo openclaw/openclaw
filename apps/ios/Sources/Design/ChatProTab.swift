@@ -179,7 +179,6 @@ struct ChatProTab: View {
         .onDisappear { self.isChatVisible = false }
         .onChange(of: self.viewModel?.activeDesktopHandoffs ?? [], initial: true) { _, handoffs in
             if let desktopHandoff, !handoffs.contains(desktopHandoff) {
-                // A reconnect may confirm this request again. Preserve an explicit Return to Chat.
                 if self.showsQuestionDesktop { self.lastAutomaticallyPresentedDesktop = nil }
                 self.desktopHandoff = nil
                 self.hideQuestionDesktop()
