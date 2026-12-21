@@ -209,9 +209,7 @@ export async function scribes(ui: Page, n: number, target: HTMLElement) {
   const selected = scribeById(s.scribe);
   const [loaded, detection] = await Promise.all([
     loadScribes(host, agentId, ui),
-    selected && !selected.plugin
-      ? Promise.resolve({})
-      : detectSources(host, agentId).catch(() => ({})),
+    detectSources(host, agentId, selected).catch(() => ({})),
   ]);
   let snapshots = loaded;
   if (host.connection.canAdmin) {

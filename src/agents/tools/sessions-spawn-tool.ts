@@ -37,6 +37,7 @@ import {
 } from "../subagents/swarm/swarm-code-mode.js";
 import {
   bindCollectorSpawnTool,
+  canSpawnCollectors,
   captureCollectorSpawnGuard,
   captureCollectorPluginContext,
 } from "../subagents/swarm/swarm-collector-capability.js";
@@ -586,7 +587,21 @@ export function createSessionsSpawnTool(
         );
 
         recordAcceptedSessionSpawn(result, result.context, collect);
-        return spawnResult(result);
+        // Point fan-out at Swarm only when this turn can actually spawn and collect collectors.
+        const suggestCollectors =
+          !collect &&
+          result.status === "forbidden" &&
+          result.error?.includes("subagents.maxChildrenPerAgent") === true &&
+          swarmConfig.enabled &&
+          canSpawnCollectors(tool);
+        return spawnResult(
+          suggestCollectors
+            ? {
+                ...result,
+                error: `${result.error} For parallel fan-out, spawn collector children with collect=true and a shared groupId, then read results with agents_wait; collectors use the separate tools.swarm group limits.`,
+              }
+            : result,
+        );
       }),
     ),
   };

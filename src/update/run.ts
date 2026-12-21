@@ -425,12 +425,18 @@ export async function prepareUpdate(params: {
           `The global package at ${runningRoot} is not writable. Run the update as the user that owns it${process.platform !== "win32" ? ", or, if OpenClaw runs as a system service, run: sudo openclaw update" : "."}`,
         );
       }
+      const onStep = (name: string, status: UpdateRunStep["status"], detail?: string) => {
+        const at = status === "in_progress" ? "startedAtMs" : "endedAtMs";
+        const stamp = detail && status === "in_progress" ? {} : { [at]: Date.now() };
+        return recordStep({ step: `prepare:${name}`, status, detail, ...stamp });
+      };
       const checked = await preflight({
         target,
         runningRoot,
         prefix,
         node,
         env,
+        onStep: onStep.bind(null, "databases"),
         checkoutToCheck: firstSwitch && target.kind === "git" ? target.checkout : undefined,
       });
       if (!checked.ok) {
@@ -456,10 +462,6 @@ export async function prepareUpdate(params: {
           );
         }
       }
-      const onStep = async (name: string, status: "in_progress" | "completed") => {
-        const at = status === "in_progress" ? "startedAtMs" : "endedAtMs";
-        await recordStep({ step: `prepare:${name}`, status, [at]: Date.now() });
-      };
       const build = { staging: staging.path, node, env, timeoutMs: remainingMs(), onStep };
       const prepared: PrepareResult =
         target.kind === "git"

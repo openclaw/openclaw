@@ -205,6 +205,18 @@ it("does not invent a native default for a harness-runtime agent", async () => {
   });
 });
 
+it("returns a neutral skipped check without an error", async () => {
+  mocks.runAuthProbes.mockResolvedValue(
+    summary([target({ profileId: "audio", status: "skipped" })]),
+  );
+  const { respond } = await probe({ provider: "openai", profileId: "audio" });
+  expectSuccess(respond, {
+    provider: "openai",
+    status: "skipped",
+    results: [{ profileId: "audio", label: "Profile env", status: "skipped" }],
+  });
+});
+
 it("maps target results and reports provider success when one credential works", async () => {
   mocks.runAuthProbes.mockResolvedValue(
     summary([

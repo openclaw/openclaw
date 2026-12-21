@@ -212,8 +212,9 @@ export async function createBackupSqliteSnapshotPlan(params: {
     let hasPostgresAnchor: boolean | undefined;
     try {
       const capture = async () => {
-        const embed = await prepareSessionArchiveSnapshot(
+        await using embed = await prepareSessionArchiveSnapshot(
           canonicalSource?.archiveSourcePath ?? sourceDatabasePath,
+          params.tempDir,
         );
         const snapshot = await createVerifiedSqliteSnapshot({
           sourcePath: sourceDatabasePath,
@@ -257,6 +258,7 @@ export async function createBackupSqliteSnapshotPlan(params: {
               }
             : {}),
           requireNonEmptySource: Boolean(canonicalSource),
+          captureSource: embed,
           validate: canonicalSource
             ? (database, pathname) => {
                 hasPostgresAnchor ??= readEngineAnchor(database) !== undefined;
@@ -306,7 +308,7 @@ export async function createBackupSqliteSnapshotPlan(params: {
                   .set({ socket_token: null }),
               );
             }
-            await embed(database);
+            await embed.embed(database);
           },
         });
         if (snapshot.deferredContentCheck) {

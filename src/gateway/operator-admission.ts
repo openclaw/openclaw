@@ -194,7 +194,14 @@ type Facts = (
       > & { assignedRole: string | null; githubLogin?: string | null };
     }
   | { kind: "live"; authority: AdmittedRunOperatorAuthority }
-  | { kind: "person"; snapshot: { profileId: string }; operation?: "activity-summary" }
+  | {
+      kind: "person";
+      snapshot: {
+        profileId: string;
+        gatewayAccessGrant?: import("../plugins/gateway-access-policy.types.js").GatewayAccessGrantRef;
+      };
+      operation?: "activity-summary";
+    }
 ) & { agentId?: string; originStartGrant?: AdmittedRunOperatorAuthority["originStartGrant"] };
 type PreparedOperatorAdmission = {
   config: OpenClawConfig;
@@ -568,7 +575,7 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
         ? live.gatewayAccessGrant
         : facts.kind === "recorded"
           ? facts.snapshot.gatewayAccessGrant
-          : null;
+          : ((facts.kind === "person" ? facts.snapshot.gatewayAccessGrant : undefined) ?? null);
     if (facts.kind === "channel") {
       if (
         !channel ||
@@ -836,7 +843,16 @@ export async function admitScheduledRequesterGrant(
   requester:
     | { kind: "channel"; requester: CronAuthenticatedChannelRequester; profileId?: string }
     | { kind: "profile"; profileId: string },
-): Promise<{ grant: TurnGrant; ceiling?: ScheduledRequesterCeiling } | undefined> {
+  recoveryGrant?: import("../plugins/gateway-access-policy.types.js").GatewayAccessGrantRef,
+): Promise<
+  | {
+      grant: TurnGrant;
+      gatewayAccessGrant: AdmittedRunOperatorAuthority["gatewayAccessGrant"];
+      principal: { kind: "profile"; profileId: string } | { kind: "channel-owner" };
+      ceiling?: ScheduledRequesterCeiling;
+    }
+  | undefined
+> {
   let enforced = false;
   try {
     let facts: Extract<Facts, { kind: "person" | "recorded" }>;
@@ -845,7 +861,11 @@ export async function admitScheduledRequesterGrant(
       const sender = { channelId: channel, accountId, senderId };
       const owner = decideChannelOwnerPrincipal(config, sender);
       if (owner) {
-        return { grant: decideTurnGrant(owner.scopes) };
+        return {
+          grant: decideTurnGrant(owner.scopes),
+          gatewayAccessGrant: null,
+          principal: { kind: "channel-owner" },
+        };
       }
       enforced = true;
       const profileId =
@@ -860,6 +880,8 @@ export async function admitScheduledRequesterGrant(
       const linked = await prepareChannelOperatorAuthority(
         config,
         profileId ? { identity: sender, prepared: original } : sender,
+        {},
+        recoveryGrant,
       );
       if (linked.state === "unlinked") {
         return undefined;
@@ -870,31 +892,42 @@ export async function admitScheduledRequesterGrant(
       facts = { kind: "recorded", snapshot: linked.operatorProfile, agentId };
     } else {
       const { profileId } = requester;
-      const subject = operatorRoleSubject(
-        captureResidentUserProfileAccess(profileId).readCurrentFacts(),
-      );
-      enforced = isOperatorRoleEnforcedFor(config, subject);
-      if (!enforced) {
-        return { grant: decideTurnGrant(["operator.admin"]) };
+      const current = captureResidentUserProfileAccess(profileId).readCurrentFacts();
+      enforced = isOperatorRoleEnforcedFor(config, operatorRoleSubject(current));
+      if (!enforced && !recoveryGrant) {
+        return {
+          grant: decideTurnGrant(["operator.admin"]),
+          gatewayAccessGrant: null,
+          principal: { kind: "profile", profileId: current.profileId },
+        };
       }
-      facts = { kind: "person", snapshot: { profileId }, agentId };
+      facts = {
+        kind: "person",
+        snapshot: { profileId, gatewayAccessGrant: recoveryGrant },
+        agentId,
+      };
     }
     const admitted = decideOperatorAdmission(
       facts,
       await prepareOperatorAdmission(facts, { getRuntimeConfig: () => config }),
     );
     admitted.release();
-    const { grant, scopes, profileId } = admitted.authority;
+    const { grant, scopes, profileId, gatewayAccessGrant } = admitted.authority;
+    const access = {
+      grant,
+      gatewayAccessGrant,
+      principal: { kind: "profile" as const, profileId },
+    };
     const policy = admitted.authority.readCurrentRoleFacts?.().policy;
     if (grant.owner) {
-      return { grant };
+      return access;
     }
     const role = {
       sessions: policy?.sessions ?? { others: "write" as const },
       agents: "*" as const,
       scopes: policy?.scopes ?? scopes.filter(isOperatorScope),
     };
-    return { grant, ceiling: { profileId, scopes, role } };
+    return { ...access, ceiling: { profileId, scopes, role } };
   } catch (error) {
     if (requester.kind === "profile") {
       throw error;

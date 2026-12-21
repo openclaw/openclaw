@@ -6,7 +6,10 @@ import { assertModelSelectionUnlocked } from "../../sessions/model-overrides.js"
 import { isIncognitoSessionKey } from "../../shared/incognito-session-key.js";
 import { forkCliHistoryBoundary } from "./cli-history-boundary.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
-import type { SessionMessageCutMutationResult } from "./session-accessor.types.js";
+import type {
+  SessionEditorMediaRef,
+  SessionMessageCutMutationResult,
+} from "./session-accessor.types.js";
 import { findSessionTranscriptHeader } from "./session-entry-codec.js";
 import { buildSessionForkSource } from "./session-entry-lineage.js";
 import { SESSION_RUN_USAGE_CLEAR_PATCH } from "./session-entry-projection.js";
@@ -410,8 +413,10 @@ function readMessageCutEditorFields(message: Record<string, unknown> | undefined
   }
   const editorText = readMessageWorkContext(message)?.text ?? extractEditorText(message.content);
   const { attachments, incomplete } = extractEditorAttachments(message.content);
-  const media = asRecord(message["__openclaw"])?.media;
-  const editorMediaRefs = extractEditorMediaRefs(media);
+  const metadata = asRecord(message["__openclaw"]);
+  const media = metadata?.media;
+  const revision = asRecord(metadata?.chatSendRuntime)?.recordingRevision;
+  const editorMediaRefs = extractEditorMediaRefs(media, revision);
   return {
     ...(editorText ? { editorText } : {}),
     ...(attachments.length ? { editorAttachments: attachments } : {}),
@@ -492,11 +497,12 @@ function extractEditorAttachments(content: unknown) {
 
 function extractEditorMediaRefs(
   media: unknown,
-): Array<{ path: string; contentType: string; fileName?: string }> | undefined {
+  revision: unknown,
+): SessionEditorMediaRef[] | undefined {
   if (!Array.isArray(media)) {
     return undefined;
   }
-  const refs = media.flatMap((entry) => {
+  const refs = media.flatMap<SessionEditorMediaRef>((entry) => {
     const record = asRecord(entry);
     const mediaUrl = typeof record?.url === "string" ? record.url.trim() : undefined;
     const mediaPath =
@@ -514,6 +520,15 @@ function extractEditorMediaRefs(
             path: mediaPath,
             contentType,
             ...(typeof record?.fileName === "string" ? { fileName: record.fileName } : {}),
+            ...(record?.origin === "file" || record?.origin === "paste"
+              ? { origin: record.origin }
+              : {}),
+            ...(record?.nativeAudio === true && record.audioUpload !== true
+              ? {
+                  nativeAudio: true as const,
+                  ...(typeof revision === "string" ? { recordingRevision: revision } : {}),
+                }
+              : {}),
           },
         ]
       : [];

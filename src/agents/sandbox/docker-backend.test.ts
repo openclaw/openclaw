@@ -9,6 +9,7 @@ import { installAgentGitShim } from "../../infra/agent-git-shim-install.js";
 import { resolveGatewayServiceCgroupDirectory } from "../../process/linux-exec-cgroup.js";
 import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
+import { resolveOpenClawReferencePaths } from "../docs-path.js";
 import { managedGitHubIdentityEnvironment } from "../github-tool-identity-env.js";
 import type { CreateSandboxBackendParams, SandboxBackendHandle } from "./backend.types.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
@@ -409,6 +410,66 @@ it.each<MaskFixture>([
     assertMasked(bridge, masked);
     for (const filePath of readable) {
       expect(bridge.resolvePath({ filePath }).containerPath).toBe(filePath);
+    }
+  },
+);
+
+it.each([false, true])(
+  "advertises retained documentation only when mounted=%s",
+  async (mounted) => {
+    const root = tempDirs.make("retained-docs-");
+    const workspace = path.join(root, "workspace");
+    const docs = path.join(root, "snapshot");
+    fs.mkdirSync(workspace);
+    fs.mkdirSync(docs);
+    fs.writeFileSync(path.join(docs, "docs.json"), "{}");
+    const target = "/workspace/.openclaw/sandbox-docs";
+    const resources = [{ hostPath: docs, containerPath: target }];
+    const mounts = [
+      { type: "bind", source: workspace, destination: "/workspace", writable: true },
+      ...(mounted ? [{ type: "bind", source: docs, destination: target, writable: false }] : []),
+    ];
+    mocks.ensureSandboxContainer.mockImplementationOnce(async (_params, prepare) =>
+      prepare({ containerName: "retained-docs", containerId, currentConfig: false, mounts }),
+    );
+    mocks.execContainer.mockResolvedValueOnce(
+      engineResult(
+        "1 1 0:1 / / rw - overlay overlay rw\n2 1 8:1 /project /workspace rw - ext4 /dev/root rw\n" +
+          (mounted ? `3 2 8:1 /docs ${target} ro - ext4 /dev/root ro` : ""),
+      ),
+    );
+    const backend = await createDockerSandboxBackend(
+      backendParams({
+        workspaceDir: workspace,
+        agentWorkspaceDir: workspace,
+        readOnlyResourceMounts: resources,
+      }),
+    );
+    const sandbox = {
+      enabled: true,
+      workspaceDir: workspace,
+      agentWorkspaceDir: workspace,
+      workspaceAccess: "none" as const,
+      containerName: backend.runtimeId,
+      containerWorkdir: "/workspace",
+      readOnlyResourceMounts: resources,
+      docker: {},
+      backend,
+    };
+    const bridge = backend.createFsBridge!({ sandbox });
+    expect(bridge.resolvePath({ filePath: "/workspace/ordinary.txt" }).hostPath).toBe(
+      path.join(workspace, "ordinary.txt"),
+    );
+    expect(
+      (
+        await resolveOpenClawReferencePaths({
+          workspaceDir: workspace,
+          sandbox: { ...sandbox, fsBridge: bridge },
+        })
+      ).docsPath,
+    ).toBe(mounted ? target : null);
+    if (!mounted) {
+      assertMasked(bridge, [`${target}/docs.json`, path.join(docs, "docs.json")]);
     }
   },
 );

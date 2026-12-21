@@ -10,6 +10,7 @@ export const BUILT_IN_MODEL_PROFILE_IDS = [
   "openclaw/google-gemini-3-7-flash",
   "openclaw/google-gemini-3-8-flash",
   "openclaw/google-gemini-4-argon",
+  "openclaw/google-gemini-4-high",
   "openclaw/anthropic-opus-5-5",
   "openclaw/anthropic-sonnet-5-5",
   "openclaw/xai-grok-4-3",

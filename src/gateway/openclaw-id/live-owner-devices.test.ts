@@ -18,7 +18,11 @@ import { emptyRecord, readStoredClaw, writeStoredClaw } from "./claw-store.js";
 import { advance } from "./client-recovery-operations.js";
 import type { V2Node } from "./client-trust.js";
 import { createDeviceEnrollment } from "./device-enrollment.js";
-import { liveInventory, ownerScopeDigest, validateLiveTrust } from "./live-authority-inventory.js";
+import {
+  ownerScopeDigest,
+  publicationListing,
+  validateLiveTrust,
+} from "./live-authority-inventory.js";
 import type { MembershipActor } from "./live-membership.js";
 
 const it = stateTest("openclaw-id-owner-devices");
@@ -104,7 +108,7 @@ async function fixture() {
   trust.publicBinding = publicBinding;
   const current = await prepareGrantSnapshot(
     { ...publicBinding, bindingDigest },
-    liveInventory(trust.subjects, trust.nodes!, scopeDigest),
+    publicationListing(trust.subjects, trust.nodes!, scopeDigest, trust.revision, peer()).inventory,
   );
   trust.delivery = {
     accepted: {
@@ -253,7 +257,7 @@ it("records the approving owner peer on a new device and revokes it with that pe
       kind: "owner",
       peerKey: a.peerKey,
     }),
-  ).toBe(true);
+  ).toEqual({ ok: true });
   const enrolled = await read();
   expect(enrolled.subjects[0]?.devices.at(-1)).toMatchObject({ peerKey, approvedBy: a.peerKey });
   await remove({ kind: "owner", peerKey: d.peerKey }, a.peerKey, enrolled);

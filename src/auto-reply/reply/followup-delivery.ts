@@ -13,7 +13,6 @@ import {
   MISSING_REPLY_NOTICE_TEXT,
   isRequiredReplyExpectation,
   isSyntheticSourceReplyTurn,
-  resolveClaimedReplyExpectation,
   resolveReplyCompletion,
   shouldDeliverMissingReplyNotice,
 } from "../../agents/reply-completion.js";
@@ -208,6 +207,7 @@ export async function resolveFollowupDeliveryDecision(params: {
     currentInboundEventKind: turn.queued.currentInboundEventKind,
   });
   const {
+    resolveCompletion,
     successfulTerminal,
     authoredSilence,
     pendingContinuation,
@@ -226,20 +226,7 @@ export async function resolveFollowupDeliveryDecision(params: {
       sourceReplyDeliveryState: result.sourceReplyDeliveryState,
     }),
   );
-  let completion = resolveReplyCompletion(
-    resolveClaimedReplyExpectation(terminalReplyExpectation, result.meta),
-    result.meta?.error?.kind === "hook_block" || result.didSendDeterministicApprovalPrompt === true
-      ? "blocked"
-      : authoredSilence
-        ? "silent"
-        : sourceReplyDelivery !== "missing"
-          ? sourceReplyDelivery
-          : automationNoChange
-            ? "silent"
-            : pendingContinuation
-              ? "pending"
-              : "empty",
-  );
+  let completion = resolveCompletion(terminalReplyExpectation, sourceReplyDelivery);
   const quietFinal =
     (completion.outcome === "silent" || automationNoChange) && completion.outcome !== "missing";
   const sourcePayloads = selectAutomationReplyPayloads(
@@ -274,7 +261,7 @@ export async function resolveFollowupDeliveryDecision(params: {
         }
       : undefined,
   });
-  if (!completedSourceDelivery && completion.outcome === "delivered") {
+  if (successfulTerminal && !completedSourceDelivery && completion.outcome === "delivered") {
     await opts?.onObservedReplyDelivery?.();
   }
   const recovery =
@@ -716,8 +703,11 @@ export async function deliverFollowupDecision(params: {
         for (const correlation of turn.queued.deliveryCorrelations ?? []) {
           correlation.onReplyDelivered?.(payload);
         }
-        await observe(payload);
-        if (!result.ok) {
+        if (result.ok) {
+          await observe(payload);
+        } else {
+          pending = true;
+          await onObservedReplyDelivery?.(false);
           logVerbose(
             `followup queue: route-reply partially failed after delivery: ${
               result.error ?? "unknown error"

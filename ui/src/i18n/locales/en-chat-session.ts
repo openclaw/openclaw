@@ -147,8 +147,7 @@ const enChatSession = {
       dismissing: "Dismissing…",
       dismissed: "Dismissed",
       reopening: "Restoring answer…",
-      dismissedReason: "You can still answer this question later.",
-      dismissedNotice: "Question dismissed. Work continues.",
+      dismissedNotice: "Question dismissed.",
       pendingOne: "{count} unanswered question",
       pendingMany: "{count} unanswered questions",
       inComposer: "Answer above the message box.",
@@ -216,7 +215,6 @@ const enChatSession = {
     },
     pendingInputs: {
       sendNow: "Send now",
-      steerBlocked: "Waiting for the current step to finish",
       agentUpdate: {
         cancelled: "This agent update was canceled before delivery.",
       },

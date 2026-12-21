@@ -4,11 +4,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createAssistantMessageEventStream } from "openclaw/plugin-sdk/llm";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { RawData } from "ws";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { readAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { getEmbeddedRunAttachment } from "../agents/embedded-agent-runner/run-state.js";
 import { prepareCatalogExecutor } from "../agents/embedded-agent-runner/run/attempt-stream-prepare.test-support.js";
@@ -17,6 +13,7 @@ import type {
   EmbeddedRunAttemptResult,
 } from "../agents/embedded-agent-runner/run/types.js";
 import { detachActiveEmbeddedRun } from "../agents/embedded-agent-runner/runs.js";
+import { waitForGate } from "../agents/entered-gate.test-support.js";
 import {
   createAssistant,
   createAssistantResultStream,
@@ -324,12 +321,10 @@ it.for(["browser", "system"] as const)(
       if (accepted) {
         expect(await accepted).toMatchObject({ ok: true, payload: { status: "accepted" } });
       }
-      const { attempt, handle } = await withinTest(
-        awaitGateBeforeSettlement(
-          Promise.all([ownerReady.promise, startCommitted.promise]).then(([owner]) => owner),
-          original,
-          "Direct command finished before steering ownership and lifecycle start",
-        ),
+      const { attempt, handle } = await waitForGate(
+        Promise.all([ownerReady.promise, startCommitted.promise]).then(([owner]) => owner),
+        original,
+        "Direct command finished before steering ownership and lifecycle start",
         signal,
       );
       const registration = getEmbeddedRunAttachment(handle);

@@ -1,9 +1,9 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { createSelectedAuthProfileUnavailableError } from "../../agents/auth-profiles/selection-error.js";
 import { createCliTimeoutError } from "../../agents/cli-runner/no-output-timeout-policy.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
 import { LiveSessionModelSwitchError } from "../../agents/live-model-switch-error.js";
@@ -86,7 +86,7 @@ async function rejectedPayload(error: Error, surfaceIndex?: number) {
 }
 
 function startAbortedFailure(error: Error, opts: AgentTurnParams["opts"] = {}) {
-  const runnerStarted = createDeferred();
+  const runnerStarted = createTestCheckpoint();
   state.runEmbeddedAgentMock.mockImplementation(async () => {
     runnerStarted.resolve();
     throw error;
@@ -95,8 +95,7 @@ function startAbortedFailure(error: Error, opts: AgentTurnParams["opts"] = {}) {
   const { replyOperation } = createMockReplyOperation({ abortSignal: controller.signal });
   const onBlockReply = vi.fn();
   const pending = executeTestTurn({ replyOperation, opts: { ...opts, onBlockReply } });
-  const started = awaitGateBeforeSettlement(
-    runnerStarted.promise,
+  const started = runnerStarted.waitBefore(
     pending,
     "provider failure fixture did not reach the runner",
   );
@@ -1356,8 +1355,10 @@ describe("executeAgentTurn: provider failures", () => {
   );
 
   it.each(["assistant_output_started"] as const)(
-    "does not replay a CLI timeout after %s",
+    "keeps CLI timeout guidance without replay after %s with a pending command",
     async (phase) => {
+      const outcome = await import("./agent-runner-execution-outcome.js");
+      using _ = vi.spyOn(outcome, "suppressPendingExecFailureNotice").mockReturnValue(true);
       state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
         params.onExecutionPhase?.({ phase });
         throw createCliTimeoutError(
@@ -1367,7 +1368,7 @@ describe("executeAgentTurn: provider failures", () => {
             timeoutSeconds: 600,
             observedActivity: true,
             activeToolCount: 0,
-            backgroundTaskCount: 0,
+            backgroundTaskCount: 1,
           },
           "cli_overall_timeout",
         );
@@ -1379,20 +1380,20 @@ describe("executeAgentTurn: provider failures", () => {
       const payload = finalPayload(result);
       expect(payload.text).toContain("task took too long");
       expect(payload.text).toContain("Check its results before trying again");
+      expect(payload.text).toContain("task time limit");
     },
   );
 
   it("keeps overload failure handling terminal when the turn is aborted", async () => {
     vi.useFakeTimers();
-    const failureReported = createDeferred();
+    const failureReported = createTestCheckpoint();
     const onAgentRunTerminalOutcome = vi.fn(() => failureReported.resolve());
     const { controller, onBlockReply, pending, started } = startAbortedFailure(
       new Error("model is overloaded"),
       { onAgentRunTerminalOutcome },
     );
     await started;
-    await awaitGateBeforeSettlement(
-      failureReported.promise,
+    await failureReported.waitBefore(
       pending,
       "provider failure fixture did not report its terminal outcome",
     );

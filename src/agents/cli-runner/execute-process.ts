@@ -289,6 +289,7 @@ export async function executeCliProcess(params: {
           params.events.assistantSource.nativeReplies?.delete(externalId);
           params.options?.onNativeReplyRejected?.(externalId);
         },
+        onNativeReplyPhase: params.options?.onNativeReplyPhase,
         onNativeReply: (reply) => {
           sawNativeReply = true;
           if (!params.nodePlacement && !runParams.controlOperation) {

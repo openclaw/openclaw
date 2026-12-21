@@ -52,10 +52,11 @@ disk. They appear below 5% free or 1 GiB, whichever is smaller, and clear at
 7.5% free or 1.5 GiB, whichever is smaller. Allow a minute for a disk recovery
 check with the Control UI visible.
 
-Expand an alert to see the next step. When Ask OpenClaw is available,
-**Investigate** requests read-only checks and **Guide me through a fix** requests
-a repair plan. Neither action approves a change. Alerts clear independently as
-the Gateway reports recovery.
+Expand an alert to see the next step. When regular chat is available,
+**Investigate** opens a new chat with a draft requesting read-only checks, and
+**Plan a fix** drafts a request for a repair plan. Review or edit the draft before
+sending it. Neither action sends a message or approves a change. Alerts clear
+independently as the Gateway reports recovery.
 
 ## Serving settings
 

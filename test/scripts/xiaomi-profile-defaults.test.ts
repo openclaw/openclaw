@@ -16,6 +16,10 @@ import {
   registerProviderPlugin,
   requireRegisteredProvider,
 } from "../../src/test-utils/plugin-registration.js";
+import {
+  expectedThinking,
+  expectedProfileThinking,
+} from "../helpers/expected-thinking-selection.js";
 import { loadBundledProviderPlugin } from "../helpers/media-generation/bundled-provider-builders.js";
 
 const mimo25 = { modelId: "mimo-v2.5", profileId: "openclaw/xiaomi-mimo-2-5" };
@@ -122,11 +126,9 @@ it.each(routes)("keeps $provider/$modelId cold and active defaults", async (scen
   const stale = prepareCandidateModelProfile({ ...route, modelId: sibling.modelId });
   expect(select({ preparedModelProfile: stale })).toStrictEqual(high);
   expect(select({ catalog: [{ ...row, thinkingLevelMap: { high: null } }] })).toStrictEqual(medium);
-  expect(select({ catalog: [{ ...row, compat: { defaultThinkingLevel: "low" } }] })).toStrictEqual({
-    requestedLevel: "low",
-    level: "low",
-    supported: true,
-  });
+  expect(select({ catalog: [{ ...row, compat: { defaultThinkingLevel: "low" } }] })).toStrictEqual(
+    expectedThinking("low", "low", true),
+  );
   const ordinary = select();
   expect(ordinary).toStrictEqual({ ...high, requestedProfileDefault: true });
   const namedPro = prepareCandidateModelProfile({
@@ -142,22 +144,12 @@ it.each(routes)("keeps $provider/$modelId cold and active defaults", async (scen
     prepareThinkingProfileFixture({ provider, modelId, wireModelId, level });
   const preparedMax = alternate(modelId);
   const maximum = select({ preparedModelProfile: preparedMax });
-  expect(maximum).toStrictEqual({
-    requestedLevel: "max",
-    level: "max",
-    supported: true,
-    requestedProfileDefault: true,
-  });
+  expect(maximum).toStrictEqual(expectedProfileThinking("max", "max", true));
   expect(
     select({
       preparedModelProfile: alternate(modelId, "adaptive"),
     }),
-  ).toStrictEqual({
-    requestedLevel: "adaptive",
-    level: "high",
-    supported: false,
-    requestedProfileDefault: true,
-  });
+  ).toStrictEqual(expectedProfileThinking("adaptive", "high", false));
   const alias = { ...row, id: "deployment" };
   const catalogResolver = () => alias;
   expect(select({ catalogResolver, preparedModelProfile: preparedMax })).toStrictEqual(high);

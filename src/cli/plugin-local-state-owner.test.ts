@@ -4,8 +4,9 @@ import { Command } from "commander";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
 import type { MemorySearchManager } from "../../packages/memory-host-sdk/src/host/search-manager.types.js";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { resetConfigRuntimeState } from "../config/config.js";
 import type { CallGatewayOptions } from "../gateway/call.js";
 import { runWithLocalStateMutationOwner } from "../gateway/server-methods/local-state-owner.js";
@@ -386,7 +387,7 @@ describe("synthetic plugin commands respect the local state owner", () => {
   });
 
   it("retains offline memory ownership until the command settles", async () => {
-    const entered = createDeferred();
+    const entered = createTestCheckpoint();
     const finish = createDeferred();
     const ownerPath = resolveGatewayLockPaths(process.env).ownerLockPath;
     fixture.memory.mockImplementationOnce(async () => {
@@ -399,7 +400,7 @@ describe("synthetic plugin commands respect the local state owner", () => {
     });
     const operation = runCli(["memory", "index"]);
     try {
-      await awaitGateBeforeSettlement(entered.promise, operation, "command did not enter");
+      await entered.waitBefore(operation, "command did not enter");
       expect(readLockPayloadSync(ownerPath, true)).toMatchObject({ role: "agent-embedded" });
     } finally {
       finish.resolve();
@@ -444,7 +445,7 @@ describe("synthetic plugin commands respect the local state owner", () => {
     "does not disclose a completed %s result after owner revocation",
     async (family) => {
       await occupyState();
-      const entered = createDeferred();
+      const entered = createTestCheckpoint();
       const finish = createDeferred();
       if (family === "memory") {
         fixture.executeBatch.mockImplementationOnce(async () => {
@@ -478,11 +479,7 @@ describe("synthetic plugin commands respect the local state owner", () => {
         (error: unknown) => error,
       );
       try {
-        await awaitGateBeforeSettlement(
-          entered.promise,
-          operation,
-          "Gateway handler did not enter",
-        );
+        await entered.waitBefore(operation, "Gateway handler did not enter");
         await owner?.release();
         owner = null;
       } finally {

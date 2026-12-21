@@ -52,6 +52,9 @@ agent is working on it and that its steps so far are not visible.
 Refused tool calls tell the model the same thing the side question does: do
 not continue, resume, or complete the unfinished task.
 
+If the chat and question exceed the embedded model's context limit, `/btw` and
+Side chat show an error. Compact the source chat with `/compact` before asking again.
+
 Chats whose model runs on a CLI backend use the backend's fork only when the
 backend declares subscription-auth dispatch. For any other CLI backend, `/btw`
 replies with an error that names the backend and suggests asking in the chat

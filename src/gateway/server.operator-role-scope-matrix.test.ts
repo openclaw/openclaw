@@ -14,8 +14,10 @@ import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-ss
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { resolveSessionStorePathForScope } from "../config/sessions/session-store-path.js";
 import type { GatewayAuthConfig, GatewayOperatorRolesConfig } from "../config/types.gateway.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
+import { captureSessionControllerSettlement } from "../sessions/session-controller.lifecycle.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { linkCanonicalOpenClawIdUserProfile } from "../state/user-profile-openclaw-id.js";
 import {
@@ -359,6 +361,12 @@ async function fixture(row: Row, column: Column, signal: AbortSignal, password =
             }),
           )
         : await settled(sendChatAndWait(connected.client, ownKey, marker, signal));
+      if (sent.ok) {
+        await captureSessionControllerSettlement({
+          scope: resolveSessionStorePathForScope({ sessionKey: ownKey }, getRuntimeConfig()),
+          identities: [ownKey],
+        });
+      }
       if (readerAssignment) {
         expect(sent).toEqual({ ok: false, error: `Session "${ownKey}" was not found.` });
       }
