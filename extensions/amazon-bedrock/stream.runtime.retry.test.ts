@@ -50,7 +50,10 @@ it("preserves SDK Document and blob normalization without policy preparation", a
         const createSerializer = vi.spyOn(codec, "createSerializer");
         const createDeserializer = vi.spyOn(codec, "createDeserializer");
         observeRequest = () => {
-          codecWorkAtRequest = [createSerializer.mock.calls.length, createDeserializer.mock.calls.length];
+          codecWorkAtRequest = [
+            createSerializer.mock.calls.length,
+            createDeserializer.mock.calls.length,
+          ];
         };
         vi.spyOn(bedrockClient, "createBedrockStreamClient").mockResolvedValue(client);
         const document = { text: "fixture", values: [1, true, null, { nested: "value" }] };

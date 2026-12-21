@@ -297,7 +297,7 @@ it.for(["failure", "abort", "undefined", "null", "array", "missing model"] as co
       throw new Error("fixture SDK decode failure");
     });
     vi.spyOn(JSON, "parse").mockImplementation((text, reviver) => {
-      if (String(text).includes('"sdkDecodeFixture"')) {
+      if (text.includes('"sdkDecodeFixture"')) {
         return decode();
       }
       return parse(text, reviver);

@@ -397,7 +397,7 @@ function streamBedrock(
       const policyGuard = getModelRequestPolicyGuard(options);
       if (policyGuard) {
         const config = client.config;
-        const { inputSchema, encoded, deserializer } = policyGuard(() => {
+        const prepared = policyGuard(() => {
           const operation = command.schema;
           const inputSchemaRef = Array.isArray(operation) ? operation[4] : undefined;
           const codec = config.protocol?.getPayloadCodec();
@@ -417,7 +417,7 @@ function streamBedrock(
         const normalizedInput = await applyProviderPayloadHook(
           {
             signal: options.signal,
-            onPayload: () => deserializer.read(inputSchema, encoded),
+            onPayload: () => prepared.deserializer.read(prepared.inputSchema, prepared.encoded),
           },
           undefined,
           model,
