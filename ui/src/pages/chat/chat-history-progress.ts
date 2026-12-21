@@ -16,7 +16,7 @@ export async function prepareHistoryStream(
   return prepareLiveHistoryStream(
     run,
     messages,
-    (state, runId, text, markObservedActivity, usesSnapshotText) => {
+    (state, runId, markObservedActivity, usesSnapshotText) => {
       const startup = run.events?.findLast(
         (event) => event.runId === runId && event.stream === "run_status",
       );
@@ -46,7 +46,7 @@ export async function prepareHistoryStream(
       if (state.chatRunId !== run.runId) {
         return;
       }
-      let starts: Map<string, number> | undefined;
+      let starts: Set<string> | undefined;
       for (const event of events ?? []) {
         tools?.handleAgentEvent(state, event, "history");
         const { stream, data } = event;
@@ -57,10 +57,7 @@ export async function prepareHistoryStream(
           typeof data.toolCallId === "string" &&
           acceptsToolStreamSession(state, event)
         ) {
-          (starts ??= new Map()).set(
-            data.toolCallId,
-            typeof data.bufferEnd === "number" ? data.bufferEnd : 0,
-          );
+          (starts ??= new Set()).add(data.toolCallId);
           if (usesSnapshotText && typeof data.bufferEnd === "number") {
             const entry = state.toolStreamById.get(buildToolStreamIdentity(runId, data.toolCallId));
             if (entry && !entry.parentToolCallId) {
@@ -69,8 +66,11 @@ export async function prepareHistoryStream(
           }
         }
       }
+      if (starts && state.toolStreamSyncTimer != null) {
+        tools?.flushToolStreamSync(state);
+      }
       if (starts || !events) {
-        reconcileNativeToolPreambles(state, run.runId, usesSnapshotText ? text : "", starts);
+        reconcileNativeToolPreambles(state, run.runId, starts);
       }
     },
   );

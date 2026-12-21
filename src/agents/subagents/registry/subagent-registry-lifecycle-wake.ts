@@ -367,13 +367,35 @@ function awaitsStoppedPauseRetirement(entry: SubagentRunRecord): boolean {
   );
 }
 
-function requesterSettleWakeScope(entry: SubagentRunRecord): string {
+type RequesterSettleBatchScopes = Map<string, Array<{ batch: readonly string[]; scope: string }>>;
+
+function requesterSettleWakeScope(
+  entry: SubagentRunRecord,
+  batchScopes?: RequesterSettleBatchScopes,
+): string {
   const wake = entry.requesterSettleWake;
   const owner = `${entry.requesterStorePath ?? ""}\0${entry.requesterAgentId ?? ""}\0${entry.requesterSessionKey}`;
+  const generation = String(wake?.rearmGeneration ?? "");
   if (isSubagentPausedByYield(entry) && wake?.pauseNotice) {
-    return `${owner}\0pause\0${entry.runId}\0${wake.rearmGeneration ?? ""}`;
+    return `${owner}\0pause\0${entry.runId}\0${generation}`;
   }
-  return `${owner}\0${wake?.batchRunIds?.toSorted().join(",") ?? ""}\0${wake?.rearmGeneration ?? ""}`;
+  const batch = wake?.batchRunIds;
+  if (!batchScopes || !batch?.length) {
+    return `${owner}\0${batch?.toSorted().join(",") ?? ""}\0${generation}`;
+  }
+  const signature = JSON.stringify([owner, generation, batch.length, batch[0]]);
+  const candidates = batchScopes.get(signature) ?? [];
+  const existing = candidates.find(
+    (candidate) =>
+      candidate.batch === batch || candidate.batch.every((id, index) => id === batch[index]),
+  );
+  if (existing) {
+    return existing.scope;
+  }
+  const scope = `${owner}\0${batch.toSorted().join(",")}\0${generation}`;
+  candidates.push({ batch, scope });
+  batchScopes.set(signature, candidates);
+  return scope;
 }
 
 function clearRequesterSettleWait(context: SubagentLifecycleWakeContext, scope: string): void {
@@ -384,12 +406,23 @@ function clearRequesterSettleWait(context: SubagentLifecycleWakeContext, scope: 
   context.waitingRequesterSettleWakes.delete(scope);
 }
 
+export function scheduleRequesterSettleWakes(
+  context: SubagentLifecycleWakeContext,
+  candidates: Iterable<SubagentRunRecord>,
+): void {
+  const batchScopes: RequesterSettleBatchScopes = new Map();
+  for (const entry of candidates) {
+    scheduleRequesterSettleWake(context, entry.runId, entry, undefined, false, batchScopes);
+  }
+}
+
 export function scheduleRequesterSettleWake(
   context: SubagentLifecycleWakeContext,
   runId: string,
   observedEntry: SubagentRunRecord,
   originalContext?: OpenClawStateWorkerContext,
   resume = false,
+  batchScopes?: RequesterSettleBatchScopes,
 ): void {
   const params = context.options;
   const published = params.runs.get(runId);
@@ -397,10 +430,13 @@ export function scheduleRequesterSettleWake(
     return;
   }
   let entry = published ?? observedEntry;
-  const pendingSettlement = pendingRequesterSettlements.get(getSubagentRunRuntimeKey(entry));
+  const runtimeKey = getSubagentRunRuntimeKey(entry);
+  const pendingSettlement = pendingRequesterSettlements.get(runtimeKey);
   const admittedWake =
     entry.delivery?.status === "discarded" ? undefined : entry.requesterSettleWake;
-  const scope = admittedWake ? requesterSettleWakeScope(entry) : pendingSettlement?.scope;
+  const scope = admittedWake
+    ? requesterSettleWakeScope(entry, batchScopes)
+    : pendingSettlement?.scope;
   if (scope === undefined) {
     return;
   }
@@ -409,7 +445,7 @@ export function scheduleRequesterSettleWake(
       clearRequesterSettleWait(context, waitingScope);
     }
   }
-  const pendingTransition = pendingRequesterTransitions.get(getSubagentRunRuntimeKey(entry));
+  const pendingTransition = pendingRequesterTransitions.get(runtimeKey);
   const pendingWait = context.waitingRequesterSettleWakes.get(scope);
   if (pendingWait) {
     if (

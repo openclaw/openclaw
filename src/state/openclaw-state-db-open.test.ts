@@ -25,7 +25,10 @@ import {
 } from "./openclaw-state-db-cache.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION as SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
 import { expectRow, expectRows } from "./openclaw-state-db-fixtures.test-support.js";
-import { closeTrackedStateDatabase as closeTracked } from "./openclaw-state-db-handle.js";
+import {
+  closeTrackedStateDatabase as closeTracked,
+  openTrackedStateDatabase,
+} from "./openclaw-state-db-handle.js";
 import * as initialization from "./openclaw-state-db-initialization.js";
 import {
   openUnpublishedStateDatabase as openDatabase,
@@ -275,6 +278,30 @@ it.each(["initialization", "native open"] as const)(
     expectPayload(preservedPath);
   },
 );
+
+it("opens the shared-state writer and lease heartbeat with NORMAL and leaves other writers on FULL", () => {
+  const { params } = acquisitionFixture();
+  const writer = acquire(params);
+  try {
+    expect(writer.db.prepare("PRAGMA synchronous").get()).toEqual({ synchronous: 1 });
+    // The lease heartbeat opts in (asserted in openclaw-state-lease-heartbeat.diagnostics.test.ts).
+    const heartbeat = openTrackedStateDatabase(params.pathname, {
+      existingOnly: true,
+      synchronous: "NORMAL",
+    });
+    const other = openTrackedStateDatabase(params.pathname, { existingOnly: true });
+    try {
+      expect(heartbeat.prepare("PRAGMA journal_mode").get()).toEqual({ journal_mode: "wal" });
+      expect(heartbeat.prepare("PRAGMA synchronous").get()).toEqual({ synchronous: 1 });
+      expect(other.prepare("PRAGMA synchronous").get()).toEqual({ synchronous: 2 });
+    } finally {
+      closeTracked(heartbeat);
+      closeTracked(other);
+    }
+  } finally {
+    closeAcquisition(writer);
+  }
+});
 
 it("refuses a replacement generation before running schema setup", () => {
   const { params, open, openNative, openTracked } = acquisitionFixture();

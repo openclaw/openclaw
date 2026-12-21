@@ -32,6 +32,7 @@ import * as agentWriteAdmission from "../../state/openclaw-agent-write-admission
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { prepareGatewayRecipientProfile } from "../expected-profile.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import type { OperatorScope } from "../operator-scopes.js";
 import { gatewayRequest } from "../request-frame.test-support.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
@@ -73,12 +74,7 @@ function roleConfig(
   scopes: OperatorScope[] = ["operator.read", "operator.write"],
 ): OpenClawConfig {
   return {
-    gateway: {
-      roles: {
-        default: "reader",
-        definitions: { reader: { scopes, agents: "*", sessions: { others } } },
-      },
-    },
+    gateway: gatewayWithRole("reader", { scopes, agents: "*", sessions: { others } }),
   };
 }
 
@@ -553,18 +549,11 @@ it.for(["add", "edit", "dismiss", "queue"] as const)(
 it("uses stored invited levels for suggestions and typing independent of public visibility", () =>
   withState(async () => {
     const cfg: OpenClawConfig = {
-      gateway: {
-        roles: {
-          default: "guest",
-          definitions: {
-            guest: {
-              scopes: ["operator.read", "operator.write"],
-              agents: "*",
-              sessions: { others: "invited", maxInvitedAccess: "send" },
-            },
-          },
-        },
-      },
+      gateway: gatewayWithRole("guest", {
+        scopes: ["operator.read", "operator.write"],
+        agents: "*",
+        sessions: { others: "invited", maxInvitedAccess: "send" },
+      }),
     };
     setRuntimeConfigSnapshot(cfg);
     for (const visibility of ["shared", "read-only", "suggest", "draft"] as const) {

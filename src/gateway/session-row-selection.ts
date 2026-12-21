@@ -39,6 +39,18 @@ type SelectionScope = {
 };
 const EMPTY_KEYS: ReadonlySet<string> = Object.freeze(new Set<string>());
 type IndexedTarget = { row: SelectionTarget; pair: SessionEntryPair };
+type SelectionOrderFilter = {
+  archived: SessionsListParams["archived"];
+  excludeSubagents: boolean;
+};
+
+function matchesSelectionOrder({ row }: IndexedTarget, filter: SelectionOrderFilter) {
+  return (
+    (!filter.excludeSubagents || !row.selection.isSubagent) &&
+    matchesSessionArchiveFilter(row.entry, filter.archived)
+  );
+}
+
 type SessionRowSelectionSource = {
   onFactsChange(listener: (change: FactsChange) => void): void;
   onSelectionChange(listener: (change: SelectionChange) => void): void;
@@ -159,9 +171,8 @@ export function createSessionRowSelection(
   const duplicates = new Set<string>();
   const orders = new Map<
     string,
-    {
+    SelectionOrderFilter & {
       sortBy: NonNullable<SessionsListParams["sortBy"]>;
-      archived: SessionsListParams["archived"];
       entries: SessionEntryPair[];
       ignoreSharedPins: boolean;
     }
@@ -438,7 +449,8 @@ export function createSessionRowSelection(
         changedInvolvements.delete(key);
       }
     }
-    for (const { sortBy, archived, entries, ignoreSharedPins } of orders.values()) {
+    for (const order of orders.values()) {
+      const { sortBy, entries, ignoreSharedPins } = order;
       const locate = (pair: SessionEntryPair) => {
         let lo = 0,
           hi = entries.length;
@@ -452,10 +464,10 @@ export function createSessionRowSelection(
         }
         return lo;
       };
-      if (oldWinner && matchesSessionArchiveFilter(oldWinner.row.entry, archived)) {
+      if (oldWinner && matchesSelectionOrder(oldWinner, order)) {
         entries.splice(locate(oldWinner.pair), 1);
       }
-      if (winner && matchesSessionArchiveFilter(winner.row.entry, archived)) {
+      if (winner && matchesSelectionOrder(winner, order)) {
         entries.splice(locate(winner.pair), 0, winner.pair);
       }
     }
@@ -518,7 +530,7 @@ export function createSessionRowSelection(
       sortBy?: SessionsListParams["sortBy"],
       candidates?: Iterable<Pick<SelectionTarget, "key" | "agentId">>,
       residentOrder?: Iterable<Pick<SelectionTarget, "key" | "agentId" | "storeTarget">>,
-      ignoreSharedPins = false,
+      { ignoreSharedPins = false, excludeSubagents = false } = {},
     ) {
       assertCanonical();
       return {
@@ -542,28 +554,29 @@ export function createSessionRowSelection(
           return partitions;
         },
         entries(this: void, archived: SessionsListParams["archived"]) {
-          const orderKey = `${sortBy}:${archived ?? false}:${ignoreSharedPins}`;
+          const orderKey = `${sortBy}:${archived ?? false}:${ignoreSharedPins}:${excludeSubagents}`;
           let entries = !candidates && sortBy && orders.get(orderKey)?.entries;
           if (!entries) {
-            const targets = (
-              residentOrder
-                ? Array.from(residentOrder, (row) => {
-                    const target = winners.get(keyFor(row));
-                    return target?.row.agentId === row.agentId &&
-                      target.row.storeTarget.storePath === row.storeTarget.storePath
-                      ? target
-                      : undefined;
-                  })
-                : candidates
-                  ? [...new Set(Array.from(candidates, keyFor))].flatMap(
-                      (key) => winners.get(key) ?? [],
-                    )
-                  : [...winners.values()]
-            ).filter(
-              (target): target is IndexedTarget =>
-                target !== undefined && matchesSessionArchiveFilter(target.row.entry, archived),
-            );
-            entries = targets.map((target) => target.pair);
+            const filter = { archived, excludeSubagents };
+            const targets = residentOrder
+              ? Array.from(residentOrder, (row) => {
+                  const target = winners.get(keyFor(row));
+                  return target?.row.agentId === row.agentId &&
+                    target.row.storeTarget.storePath === row.storeTarget.storePath
+                    ? target
+                    : undefined;
+                })
+              : candidates
+                ? [...new Set(Array.from(candidates, keyFor))].flatMap(
+                    (key) => winners.get(key) ?? [],
+                  )
+                : winners.values();
+            entries = [];
+            for (const target of targets) {
+              if (target && matchesSelectionOrder(target, filter)) {
+                entries.push(target.pair);
+              }
+            }
             if (sortBy) {
               const rank =
                 sortBy === "updatedAt"
@@ -573,7 +586,7 @@ export function createSessionRowSelection(
                   : undefined;
               entries = sortAndLimitSessionEntries(entries, undefined, sortBy, rank);
               if (!candidates) {
-                orders.set(orderKey, { sortBy, archived, entries, ignoreSharedPins });
+                orders.set(orderKey, { ...filter, sortBy, entries, ignoreSharedPins });
               }
             }
           }

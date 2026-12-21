@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { renderAgentHarnessPreflightUserMessage } from "../../agents/embedded-agent-helpers/user-facing-text.js";
+import { sessionModelFallbackSelection } from "../../agents/model-selection-config.js";
 import { readAgentRunAbortCause } from "../../agents/run-termination.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { prepareChildSessionPublication } from "../../channels/message-access/child-session-publication.js";
@@ -316,6 +317,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
           ...(sessionRotated ? { sessionId: operation.sessionId } : {}),
           sessionFile: resolveRunSessionFile(run),
           modelSelectionLocked: activeEntry?.modelSelectionLocked === true,
+          ...sessionModelFallbackSelection(activeEntry, run, params.defaults.opts?.modelOverride),
           ...(sessionRotated || lifecycleRevisionChanged
             ? {
                 cliSessionBindingFacts: undefined,

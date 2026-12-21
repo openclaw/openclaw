@@ -31,11 +31,7 @@ import {
   createFixtureDiagnostics,
   type FixtureDiagnostics,
 } from "../helpers/fixture-diagnostics.js";
-import {
-  fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
-} from "../helpers/fixture-receipts.js";
+import { fixtureReceiptClientSource, useFixtureReceipts } from "../helpers/fixture-receipts.js";
 import { createDeferred, withinTest } from "../helpers/promise.js";
 import { createNestedGitEnv } from "../helpers/temp-repo.js";
 import { preparedScriptWrapperEnv } from "./prepared-script-wrapper.test-support.js";
@@ -45,13 +41,7 @@ const repository = fileURLToPath(new URL("../../", import.meta.url));
 const capsuleUrl = resolveRuntimeWorkerUrl(toolingMtsEntrypoints.crabboxSourceCapsule);
 const wrapperSource = new URL("../../scripts/crabbox-wrapper.mts", import.meta.url);
 const wrapperUrl = resolveRuntimeWorkerUrl(scriptModuleEntrypoints.crabboxWrapper);
-let fixtureReceipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  fixtureReceipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await fixtureReceipts?.close();
-});
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "if-opened");
 
 const artifactBytes = Buffer.from([0, 255, 128, 10, 65]);
 type Receipt = {
@@ -171,7 +161,7 @@ function createFixture(diagnostics?: FixtureDiagnostics) {
     cli,
     `#!/usr/bin/env -S ${JSON.stringify(nodeExecutable)} ${nodeArgs.join(" ")}
 import fs from 'node:fs';
-${fixtureReceiptClientSource(fixtureReceipts.endpoint)}
+${fixtureReceiptClientSource(getReceipts().endpoint)}
 const args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(nodePolicy)}, JSON.stringify({entry:'claims-cli', nodeArgs:process.execArgv.filter(flag=>${JSON.stringify(nodeArgs)}.includes(flag))}) + '\\n');
 fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + '\\n');
@@ -364,7 +354,7 @@ process.kill(process.pid,'SIGKILL');`,
   ) =>
     withinTest(
       Promise.race([
-        receipt ? fixtureReceipts.waitFor(path, "ready") : phase(path),
+        receipt ? getReceipts().waitFor(path, "ready") : phase(path),
         operation.then(() => {
           expect(existsSync(path), "fixture never reached its synchronization point: " + path).toBe(
             true,
@@ -2070,7 +2060,7 @@ if(!interrupted)throw new Error('fixture did not interrupt artifact publication'
             `#!/usr/bin/env node
 import fs from 'node:fs';
 import {spawn} from 'node:child_process';
-${fixtureReceiptClientSource(fixtureReceipts.endpoint)}
+${fixtureReceiptClientSource(getReceipts().endpoint)}
 const args=process.argv.slice(2);
 const run=()=>{const child=spawn(${JSON.stringify(git)},args,{stdio:'inherit'});child.on('exit',(code)=>process.exit(code??1));};
 if(args.includes('fsck')&&!fs.existsSync(${JSON.stringify(release)})){

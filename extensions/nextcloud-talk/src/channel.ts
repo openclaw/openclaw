@@ -266,12 +266,13 @@ export const nextcloudTalkPlugin: ChannelPlugin<ResolvedNextcloudTalkAccount> =
         normalizeTarget: normalizeNextcloudTalkMessagingTarget,
         inferTargetChatType: ({ to }) =>
           normalizeNextcloudTalkMessagingTarget(to) ? "group" : undefined,
-        resolveOutboundSessionRoute: ({ cfg, agentId, accountId, target }) => {
+        resolveOutboundSessionRoute: (params) => {
+          const { cfg, agentId, accountId, target, requireExactSession } = params;
           const roomId = stripNextcloudTalkTargetPrefix(target);
           if (!roomId) {
             return null;
           }
-          return buildChannelOutboundSessionRoute({
+          const route = buildChannelOutboundSessionRoute({
             cfg,
             agentId,
             channel: "nextcloud-talk",
@@ -285,6 +286,20 @@ export const nextcloudTalkPlugin: ChannelPlugin<ResolvedNextcloudTalkAccount> =
             from: `nextcloud-talk:room:${roomId}`,
             to: `nextcloud-talk:${roomId}`,
           });
+          if (!requireExactSession) {
+            return route;
+          }
+          return import("./exact-room-route.js").then(async ({ isExactNextcloudTalkRoomRoute }) =>
+            (await isExactNextcloudTalkRoomRoute({
+              cfg,
+              agentId,
+              accountId,
+              roomId,
+              beforeRequest: params.assertDirectAdapterHandoff,
+            }))
+              ? { ...route, recipientSessionExact: true }
+              : route,
+          );
         },
         targetResolver: {
           looksLikeId: looksLikeNextcloudTalkTargetId,

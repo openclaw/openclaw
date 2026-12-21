@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { captureClaimNamespace } from "../../scripts/crabbox-staging-claims.mts";
 import {
   processDomain,
   type ProcessProvenance,
@@ -246,6 +247,28 @@ posixIt("records provenance; same-host reboot recovery never probes reused PID",
   const kill = vi.spyOn(process, "kill").mockReturnValue(true);
   expect(await command(fixture, ["recover", fixture.id])).toMatchObject({ recovered: true });
   expect(kill.mock.calls.filter(([, signal]) => signal === 0)).toEqual([]);
+  expect(fs.existsSync(fixture.owner.root)).toBe(false);
+});
+
+posixIt("recovers an interrupted macOS writer only after reboot and live-user checks", async () => {
+  const fixture = stage();
+  fixture.owner.admitted(captureClaimNamespace(join(fixture.owner.payload, "source")));
+  fixture.owner.hold("writers");
+  const before = fixture.read();
+  const args = ["recover", fixture.id];
+  const kill = vi.spyOn(process, "kill").mockImplementation(() => {
+    throw Object.assign(new Error("producer exited"), { code: "ESRCH" });
+  });
+  await refused(fixture, args, /Writer settlement was not recorded/);
+  kill.mockRestore();
+  expectRetained(fixture, before, 0);
+
+  injected.provenance = newHost;
+  injected.userFailure = "live staging writer";
+  await refused(fixture, args, injected.userFailure);
+  expectRetained(fixture, before);
+  injected.userFailure = "";
+  expect(await command(fixture, args)).toMatchObject({ recovered: true });
   expect(fs.existsSync(fixture.owner.root)).toBe(false);
 });
 

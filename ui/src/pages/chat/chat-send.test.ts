@@ -120,6 +120,7 @@ import { selectedChatSessionRow } from "./chat-state-route.ts";
 import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { loadChatComposerState } from "./composer-draft-storage.ts";
 import { getChatSessionProjection, publishChatSessionProjection } from "./history-merge.ts";
+import { chatDraftForPersistence, handleChatInputHistoryKey } from "./input-history.ts";
 import { installOutboxBrowserStorage } from "./outbox-browser.test-support.ts";
 import { prepareOutboxPayload } from "./outbox-payloads.ts";
 import {
@@ -3756,6 +3757,15 @@ describe("handleSendChat", () => {
         chatAttachments: attachments,
         ...(kind === "file" || kind === "offline command" ? { chatReplyTarget: replyTarget } : {}),
       });
+      if (kind === "file") {
+        host.chatMessages = [{ role: "user", content: message }];
+        host.chatMessage = "Unsent draft";
+        await handleChatInputHistoryKey(host, {
+          key: "ArrowUp",
+          selectionStart: 0,
+          selectionEnd: 0,
+        });
+      }
       await handleSendChat(host);
       expect(host.chatMessage).toBe(message);
       expect(host.chatQueue).toStrictEqual([]);
@@ -3775,6 +3785,7 @@ describe("handleSendChat", () => {
       }
       if (kind === "file") {
         expect(host.chatRunId).toBeNull();
+        expect(chatDraftForPersistence(host).chatMessage).toBe("Unsent draft");
       }
     },
   );
@@ -3914,6 +3925,130 @@ describe("handleSendChat", () => {
     expect(sends[1]).toMatchObject({ message: "second message" });
     expect(sends[1]).toMatchObject({ expectedLeafEntryId: "leaf-before-queue" });
   });
+
+  it.each([false, true, "active", "active summary", "reconnect", "edit", "refused"] as const)(
+    "checks ordinary sends after a model settings repair (reconcile: %s)",
+    async (reconcile) => {
+      const active = reconcile === "active" || reconcile === "active summary";
+      const opened = retryHistory("original", "Previous turn");
+      const session = {
+        ...opened.sessionInfo,
+        modelProvider: "openai",
+        model: "sample-model",
+        cyberAccessProgram: "daybreak_blue" as const,
+      };
+      const repaired = { ...session, cyberAccessProgram: "standard" as const };
+      const repair = createDeferred<unknown>();
+      const patch = vi.fn(() => repair.promise);
+      const history = createDeferred<ChatHistoryResult>();
+      const host = makeChatHost({
+        sessionsResult: createSessionsResult([session]),
+        currentSessionId: session.sessionId,
+        requestHandlers: {
+          "chat.startup": { ...opened, sessionInfo: session },
+          "chat.history": () => history.promise,
+          "sessions.patch": patch,
+          "sessions.list": createSessionsResult([repaired]),
+          "chat.send": (params: unknown) => sendAck(params, "ordinary submit", "started", 1),
+        },
+      });
+      await loadChatHistory(host, startupOptions);
+      host.chatModelCatalog = [
+        {
+          id: session.model,
+          provider: session.modelProvider,
+          name: "Sample model",
+          available: true,
+          availableAccessPrograms: { cyber: ["standard"] },
+          cyberAccessProgramDefault: "daybreak_blue",
+        },
+      ];
+      const initial = loadChatHistory(host, { deferBranches: true });
+      const sending = handleSendChat(host, "Continue on this branch");
+      let replacement: ReturnType<typeof loadChatHistory> | undefined;
+      try {
+        await waitForFast(() => expect(patch).toHaveBeenCalledOnce());
+        if (reconcile === "refused") {
+          repair.resolve(null);
+          await sending;
+          expectNoRpc(host.request, "chat.send");
+          expectItems(host.chatQueue, {
+            sendAttempts: 0,
+            sendState: "failed",
+            sendError: "Models unavailable",
+          });
+          return;
+        }
+        if (reconcile === "reconnect" || reconcile === "edit") {
+          const item = expectDefined(host.chatQueue[0], "original input");
+          host.chatMessage = "Newer draft";
+          if (reconcile === "reconnect") {
+            host.connectionEpoch++;
+            markQueuedChatSendsWaitingForReconnect(host);
+          } else {
+            updateQueuedMessage(host, item.id, (current) => ({ ...current, text: "Revised" }));
+          }
+          repair.resolve(null);
+          await sending;
+          expectNoRpc(host.request, "chat.send");
+          expect(host.chatMessage).toBe("Newer draft");
+          expectItems(host.chatQueue, {
+            sendRunId: item.sendRunId,
+            sendAttempts: 0,
+            sendState: reconcile === "reconnect" ? "waiting-reconnect" : "waiting-idle",
+            text: reconcile === "reconnect" ? "Continue on this branch" : "Revised",
+          });
+          return;
+        }
+        if (reconcile) {
+          replacement = loadChatHistory(host, { deferBranches: true, reconcileBeforeSend: true });
+        }
+        repair.resolve({ ok: true, path: "", key: session.key, entry: repaired });
+        await waitForFast(() =>
+          expect(getPendingChatPickerPatch(host, session.key)).toBeUndefined(),
+        );
+        await nextMacrotask();
+        expect(host.chatLoading).toBe(true);
+        expect(requestCalls(host.request, "chat.send")).toHaveLength(reconcile ? 0 : 1);
+      } finally {
+        repair.resolve(null);
+        const next = reconcile ? retryHistory("original", "Next turn") : opened;
+        if (active) {
+          next.sessionInfo.hasActiveRun = true;
+          next.sessionInfo.activeRunIds = ["other-tab"];
+          next.sessionInfo.status = "running";
+        }
+        history.resolve(
+          reconcile === "active"
+            ? { ...next, inFlightRun: activeHistory("other-tab").inFlightRun }
+            : next,
+        );
+        await Promise.all([initial, replacement, sending]);
+        host.sessions.dispose();
+      }
+      expect(patch).toHaveBeenCalledOnce();
+      if (reconcile === "active") {
+        expect(host.chatRunId).toBe("other-tab");
+      }
+      if (active) {
+        expect(getChatHistoryLoadState(host)).toMatchObject({
+          phase: "committed",
+          sessionInfo: { hasActiveRun: true },
+        });
+        expectNoRpc(host.request, "chat.send");
+        expectItems(host.chatQueue, {
+          sendState: "waiting-idle",
+          sendAttempts: 0,
+          text: "Continue on this branch",
+        });
+        return;
+      }
+      expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+      expect(findRequestPayload(host.request, "chat.send", "ordinary submit")).toMatchObject({
+        expectedLeafEntryId: reconcile ? "new-leaf" : "old-leaf",
+      });
+    },
+  );
 
   it.each([
     { reset: false, replay: false, advance: true },
@@ -4596,12 +4731,19 @@ describe("handleSendChat", () => {
             sendAttempts: 1,
             sendState: "failed",
             queueMode: "steer",
+            displayTargetRunId: "finished-run",
+            waitingForInjection: true,
           }),
         ],
         requestHandlers: {
           "chat.startup": retryHistory("original", "Previous turn"),
           "chat.history": () => history.promise,
-          "chat.send": (params: unknown) => sendAck(params, "steer retry", "started"),
+          "chat.send": (params: unknown) => {
+            const retry = listStoredChatOutboxes(host)[0]?.queue[0];
+            expect.soft(retry?.displayTargetRunId).toBeNull();
+            expect.soft(retry?.waitingForInjection).toBeUndefined();
+            return sendAck(params, "steer retry", "started");
+          },
         },
       });
       admitHostQueueItems(host);
