@@ -154,6 +154,7 @@ export async function runEmbeddedReleasePrefixScenario(
           cacheRead?: number;
           cacheWrite?: number;
           changes?: Array<{ code?: string }>;
+          systemPromptSeries?: string;
         };
       }>
     >;
@@ -217,6 +218,8 @@ export async function runEmbeddedReleasePrefixScenario(
   const captureReads: Promise<void>[] = [];
   const runs: Array<AssistantMessage["usage"]> = [];
   const requestsPerTurn = provider === "openai" ? 3 : 1;
+  const refreshTurn = 2;
+  const reopenTurn = 4;
   let turn = 0;
   let wireFailure: Error | undefined;
   configureAiTransportHost({
@@ -255,8 +258,19 @@ export async function runEmbeddedReleasePrefixScenario(
           const atMs = Date.now();
           const previous = requests.at(-1);
           if (previous) {
+            // This release rebuilds the system prompt once for an edited workspace file.
+            // Verify the exact edit, not just that the system bytes changed.
+            const rebuild = turn === refreshTurn && previous.turn !== turn;
+            if (rebuild) {
+              const expected = previous.prefix.system.replaceAll(
+                /Synthetic (skill|day|runtime) initial\./gu,
+                "Synthetic $1 updated.",
+              );
+              assert(prefix.system === expected, "unexpected system change at instruction refresh");
+            }
             assertStableProviderPrefix(previous.prefix, prefix, {
               label: `${provider} release turn ${turn + 1}`,
+              ...(rebuild ? { boundary: { kind: "authority-rebuild" as const } } : {}),
             });
             expect(
               atMs - previous.atMs,
@@ -268,9 +282,11 @@ export async function runEmbeddedReleasePrefixScenario(
           expect(history).toContain(marker);
           expect(history, "prepend hook reached wire").toContain("Synthetic prefix hook before:");
           expect(history, "append hook reached wire").toContain("Synthetic prefix hook after:");
-          if (turn >= 2) {
-            expect(history, "refreshed instructions reached history").toContain(
-              "Synthetic skill updated.",
+          const revision = turn < refreshTurn ? "initial" : "updated";
+          for (const section of ["skill", "day", "runtime"]) {
+            assert(
+              prefix.system.includes(`Synthetic ${section} ${revision}.`),
+              `missing ${section} revision`,
             );
           }
           requests.push({ prefix, atMs, turn });
@@ -337,16 +353,16 @@ export async function runEmbeddedReleasePrefixScenario(
   try {
     await withPluginCache(cache, async () => {
       await loadAndActivateRootPluginRegistry({ config, workspaceDir, throwOnLoadError: true });
-      for (turn = 0; turn < 4; turn += 1) {
-        const revision = turn < 2 ? "initial" : "updated";
+      for (turn = 0; turn <= reopenTurn; turn += 1) {
+        const revision = turn < refreshTurn ? "initial" : "updated";
         await fs.writeFile(
           path.join(workspaceDir, "AGENTS.md"),
           `${instructions}\n\n## Skills\nSynthetic skill ${revision}.\n## Temporal Context\nSynthetic day ${revision}.\n## Runtime\nSynthetic runtime ${revision}.\n`,
         );
-        if (turn === 3) {
+        if (turn === reopenTurn) {
           clearEmbeddedSessionPromptStates([sessionId]);
         }
-        if (provider !== "openai" || turn === 3) {
+        if (provider !== "openai" || turn === reopenTurn) {
           cleanupSessionResources(sessionId);
         }
         const run = await params.probe(config, `release-turn-${turn + 1}`);
@@ -363,21 +379,29 @@ export async function runEmbeddedReleasePrefixScenario(
           : undefined;
         if (previousPromptTokens !== undefined && provider !== "openai") {
           expect(previousPromptTokens, "provider minimum cacheable prefix").toBeGreaterThan(4_096);
-          expect(run.cacheRead, "reuse at least 80% of the previous prompt").toBeGreaterThanOrEqual(
-            Math.floor(previousPromptTokens * 0.8),
-          );
+          if (turn !== refreshTurn) {
+            expect(
+              run.cacheRead,
+              "reuse at least 80% of the previous prompt",
+            ).toBeGreaterThanOrEqual(Math.floor(previousPromptTokens * 0.8));
+          }
         }
         runs.push(run);
       }
     });
     const events = await params.readTraceEvents();
     const results = events.filter((event) => event.stage === "cache:result");
-    expect(results, "one cache diagnostic per provider request").toHaveLength(4 * requestsPerTurn);
+    expect(results, "one cache diagnostic per provider request").toHaveLength(
+      (reopenTurn + 1) * requestsPerTurn,
+    );
     let previousPromptTokens: number | undefined;
-    for (const result of results) {
+    for (const [index, result] of results.entries()) {
       const usage = result.options;
       const promptTokens = (usage?.input ?? 0) + (usage?.cacheRead ?? 0) + (usage?.cacheWrite ?? 0);
-      if (previousPromptTokens !== undefined) {
+      const rebuild = index === refreshTurn * requestsPerTurn;
+      if (rebuild) {
+        expect(usage?.systemPromptSeries).toBe("restarted:prompt-change");
+      } else if (previousPromptTokens !== undefined) {
         expect(
           usage?.cacheRead,
           "each continuation reuses at least 80% of the preceding prompt",
@@ -387,7 +411,7 @@ export async function runEmbeddedReleasePrefixScenario(
       expect(
         usage?.changes?.map((change) => change.code) ?? [],
         "tracked cache input changes",
-      ).toEqual([]);
+      ).toEqual(rebuild ? ["systemPrompt"] : []);
     }
   } catch (error) {
     throw wireFailure ?? toErrorObject(error, "Live prefix scenario failed");
