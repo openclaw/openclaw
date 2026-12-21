@@ -144,6 +144,9 @@ sockets.on("connection", (socket) => {
   });
 });
 function shutdown(signal) {
+  if (failure === "cleanup-cancellation" && signal === "SIGINT") {
+    process.kill(process.ppid, "SIGTERM");
+  }
   appendFileSync(
     path.join(path.dirname(process.argv[1]), "shutdown.jsonl"),
     `${JSON.stringify({ pid: process.pid, type: "handled", signal })}\n`,

@@ -3297,6 +3297,14 @@ async function runGatewaySample(
       }
     });
   }
+  if (options.signal?.aborted && errors.length === 0) {
+    recordFailure(
+      "cleanup",
+      options.signal.reason instanceof Error
+        ? options.signal.reason
+        : new Error("benchmark attempt interrupted"),
+    );
+  }
   const memoryBudget = resourceReport?.memoryBudget;
   if (memoryBudget && (memoryBudget.events.oom > 0 || memoryBudget.events.oom_kill > 0)) {
     errors.push({ phase: "diagnostics", error: "Gateway cgroup recorded out-of-memory events" });

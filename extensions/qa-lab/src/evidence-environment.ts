@@ -10,7 +10,7 @@ const execFileAsync = promisify(execFile);
 
 export async function captureQaEvidenceSourceIdentity(
   repoRoot: string,
-  params: { gitTimeoutMs?: number } = {},
+  params: { gitTimeoutMs?: number; trustedCheckout?: boolean } = {},
 ) {
   const gitTimeoutMs = params.gitTimeoutMs ?? QA_EVIDENCE_GIT_PROBE_TIMEOUT_MS;
   if (!Number.isSafeInteger(gitTimeoutMs) || gitTimeoutMs <= 0) {
@@ -24,7 +24,13 @@ export async function captureQaEvidenceSourceIdentity(
   };
   const runGit = async (args: string[]) => {
     try {
-      return await execFileAsync("git", args, options);
+      return await execFileAsync(
+        "git",
+        params.trustedCheckout === true
+          ? ["-c", `safe.directory=${path.resolve(repoRoot)}`, ...args]
+          : args,
+        options,
+      );
     } catch (cause) {
       throw new Error(
         `Source identity git ${args[0]} failed in ${repoRoot} (deadline ${gitTimeoutMs}ms).`,
@@ -100,8 +106,9 @@ export function captureQaEvidenceRuntimeIdentity(): QaEvidenceIdentity["runtime"
 
 export async function captureQaEvidenceLaunchIdentity(
   repoRoot: string,
+  params: { trustedCheckout?: boolean } = {},
 ): Promise<QaEvidenceIdentity> {
-  const source = await captureQaEvidenceSourceIdentity(repoRoot).catch(() => null);
+  const source = await captureQaEvidenceSourceIdentity(repoRoot, params).catch(() => null);
   return {
     source: {
       ref: source?.gitSha ?? null,

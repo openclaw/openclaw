@@ -36,6 +36,32 @@ function mockGit(state: Record<string, string>) {
 }
 
 describe("captured evidence source identity", () => {
+  it("uses per-command safe.directory only for an explicitly trusted checkout", async () => {
+    const root = path.resolve("trusted harness");
+    execFileMock.mockImplementation(async (_command, args) => ({
+      stdout: args.includes("rev-parse") ? "trusted-head\n" : "",
+      stderr: "",
+    }));
+    expect(
+      (await captureQaEvidenceLaunchIdentity(root, { trustedCheckout: true })).source.ref,
+    ).toBe("trusted-head");
+    expect(execFileMock.mock.calls.map((call) => call[1])).toEqual([
+      ["-c", `safe.directory=${root}`, "rev-parse", "HEAD"],
+      ["-c", `safe.directory=${root}`, "diff", "--binary", "HEAD", "--", "."],
+      ["-c", `safe.directory=${root}`, "ls-files", "--others", "--exclude-standard", "-z"],
+    ]);
+    for (const call of execFileMock.mock.calls) {
+      expect(call[2]).toMatchObject({ cwd: root });
+    }
+    execFileMock.mockClear();
+    await captureQaEvidenceSourceIdentity(root);
+    expect(execFileMock.mock.calls.map((call) => call[1])).toEqual([
+      ["rev-parse", "HEAD"],
+      ["diff", "--binary", "HEAD", "--", "."],
+      ["ls-files", "--others", "--exclude-standard", "-z"],
+    ]);
+  });
+
   it("frames binary file contents separately from following untracked files", async () => {
     const root = await tempDirs.makeTempDir("qa-source-framing-");
     const state = { diff: "", "ls-files": "a\0b\0" };

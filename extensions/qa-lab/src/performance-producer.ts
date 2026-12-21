@@ -24,7 +24,7 @@ export type QaPerformanceProducerOptions = {
 
 export async function runQaPerformanceProducer(
   options: QaPerformanceProducerOptions,
-): Promise<{ status: "pass" | "fail" }> {
+): Promise<{ status: "pass" | "fail" | "blocked" }> {
   if (options.lane === "source" && !options.model?.trim()) {
     throw new Error("source performance requires a model");
   }
@@ -67,7 +67,12 @@ export async function runQaPerformanceProducer(
     launch,
   });
   const occurrenceId = invocation.begin(0);
-  const status = report.status === "pass" ? "pass" : "fail";
+  const status =
+    report.status === "pass"
+      ? "pass"
+      : options.lane === "source" && report.status === "unsupported"
+        ? "blocked"
+        : "fail";
   const reportPath = path.resolve(options.outputDir, "qa-performance.json");
   const artifact = {
     kind: "qa-performance",
@@ -92,7 +97,7 @@ export async function runQaPerformanceProducer(
       {
         id,
         title: `QA performance ${options.lane}`,
-        sourcePath: fileURLToPath(import.meta.url),
+        sourcePath: "extensions/qa-lab/src/performance-producer.ts",
       },
     ],
     results: [
@@ -101,7 +106,7 @@ export async function runQaPerformanceProducer(
         status,
         durationMs: Math.max(1, Date.now() - startedAt),
         failureMessage:
-          status === "fail"
+          status !== "pass"
             ? report.errors.join("\n") || `Native performance report status: ${report.status}`
             : undefined,
       },

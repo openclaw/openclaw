@@ -41,6 +41,7 @@ fi
 
 
 docker_e2e_run_with_harness \
+  -v "$ROOT_DIR/scripts/qa-performance.mts:/app/scripts/qa-performance.mts:ro" \
   -v "$ROOT_DIR/scripts/lib/qa-performance-gateway.ts:/app/scripts/lib/qa-performance-gateway.ts:ro" \
   -v "$ROOT_DIR/extensions/qa-lab/src:/app/extensions/qa-lab/src:ro" \
   -v "$ARTIFACT_DIR:/artifacts" \

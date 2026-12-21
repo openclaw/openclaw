@@ -11,6 +11,7 @@ import { resolveQaEvidenceContainment } from "./evidence-summary-schema.js";
 import {
   QA_EVIDENCE_FILENAME,
   buildQaOccurrenceEvidenceSummary,
+  collectQaEvidenceArtifacts,
   getEffectiveQaEvidenceEntries,
   projectQaEvidenceScenarioOutcomes,
   type QaEvidenceOccurrence,
@@ -52,6 +53,10 @@ import {
 import { readNativeVitestExecutionFailure } from "./test-file-scenario-vitest-report.js";
 
 type QaTestFileScenarioRunParams = {
+  /** @internal */
+  trustedCheckout?: boolean;
+  /** @internal */
+  artifactRoot?: string;
   commandTimeoutMs?: number;
   shutdownGraceMs?: number;
   evidenceMode?: QaScorecardEvidenceMode;
@@ -279,7 +284,10 @@ export async function runQaTestFileScenarios(params: QaTestFileScenarioRunParams
     params.envMode === "replace" ? (params.env ?? {}) : { ...process.env, ...params.env },
   );
   const launch =
-    params.evidenceAnchors?.[0]?.launch ?? (await captureQaEvidenceLaunchIdentity(params.repoRoot));
+    params.evidenceAnchors?.[0]?.launch ??
+    (await captureQaEvidenceLaunchIdentity(params.repoRoot, {
+      trustedCheckout: params.trustedCheckout,
+    }));
   if (params.preparedDockerEvidence) {
     assertQaPreparedDockerEnvironment(params.preparedDockerEvidence, env);
     const candidateRef = params.preparedDockerEvidence.receipt.identity.source.ref;
@@ -576,6 +584,24 @@ export async function runQaTestFileScenarios(params: QaTestFileScenarioRunParams
       (scenarioOrder.get(left.scenario) ?? 0) - (scenarioOrder.get(right.scenario) ?? 0),
   );
   const evidence = snapshot();
+  if (params.artifactRoot !== undefined) {
+    const root = await fs.realpath(params.artifactRoot);
+    const assertConfined = (target: string) => {
+      const relative = path.relative(root, target);
+      if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+        throw new Error("Canonical QA evidence artifacts must remain inside artifactRoot.");
+      }
+    };
+    const evidenceDir = await fs.realpath(params.outputDir);
+    assertConfined(evidenceDir);
+    for (const artifact of new Set(collectQaEvidenceArtifacts(evidence))) {
+      const target = await fs.realpath(
+        resolveQaArtifactPath(params.repoRoot, params.repoRoot, artifact.path),
+      );
+      assertConfined(target);
+      artifact.path = path.relative(evidenceDir, target).split(path.sep).join("/");
+    }
+  }
   const evidencePath = path.join(params.outputDir, QA_EVIDENCE_FILENAME);
   if (params.writeEvidenceFile ?? true) {
     await fs.writeFile(evidencePath, `${JSON.stringify(evidence, null, 2)}\n`, "utf8");

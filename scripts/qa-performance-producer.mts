@@ -19,4 +19,4 @@ const report = await runQaPerformanceProducer({
   gate: gate === "true",
   model: model || undefined,
 });
-process.exitCode = report.status === "pass" ? 0 : 1;
+process.exitCode = report.status === "fail" ? 1 : 0;

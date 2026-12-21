@@ -26,6 +26,7 @@ type OwnedChild = { role: "gateway" | "mock"; pid: number; startTime: number | n
 const failureMessages = {
   workload: "agent 1 did not complete",
   cancellation: "Gateway benchmark interrupted",
+  "cleanup-cancellation": "Gateway benchmark interrupted",
   hangup: "Gateway benchmark interrupted",
   history: "all configured chat.history load probes failed",
   teardown: "Gateway did not exit cleanly",
@@ -203,7 +204,12 @@ syncBuiltinESMExports();\n`,
 function checkReport(report: Report, scenario: Scenario) {
   const { errors, partialRun } = report.failedAttempt;
   expect(errors).toContainEqual({
-    phase: scenario === "teardown" ? "diagnostics" : "workload",
+    phase:
+      scenario === "teardown"
+        ? "diagnostics"
+        : scenario === "cleanup-cancellation"
+          ? "cleanup"
+          : "workload",
     error: expect.stringContaining(
       scenario === "diagnostic" ? "raw output omitted" : failureMessages[scenario],
     ),
@@ -224,6 +230,12 @@ function checkReport(report: Report, scenario: Scenario) {
     signal: null,
     exitedBeforeTeardown: false,
   });
+  if (scenario === "cleanup-cancellation") {
+    expect(partialRun.turnAccounting).toEqual({ launched: 1, terminalOk: 1, verified: 1 });
+    expect(partialRun.turnCount).toBe(1);
+    expect(report).toMatchObject({ runs: [], summary: { turnCount: 0 } });
+    return;
+  }
   if (scenario === "cancellation" || scenario === "hangup") {
     expect(partialRun.turnAccounting?.launched).toBe(1);
     expect(report).toMatchObject({ runs: [], summary: { turnCount: 0 } });
@@ -258,9 +270,16 @@ function checkReport(report: Report, scenario: Scenario) {
 
 it
   .skipIf(process.platform === "win32")
-  .each(["diagnostic", "workload", "teardown", "history", "cancellation", "hangup"] as const)(
-  "retains partial evidence and cleans up after %s failure",
-  (scenario) => withBenchmark(scenario),
+  .each([
+    "diagnostic",
+    "workload",
+    "teardown",
+    "history",
+    "cancellation",
+    "hangup",
+    "cleanup-cancellation",
+  ] as const)("retains partial evidence and cleans up after %s failure", (scenario) =>
+  withBenchmark(scenario),
 );
 
 it
@@ -396,7 +415,7 @@ it("forwards the source default through canonical QA script execution", () => {
   );
   writeFileSync(
     path.join(source, "test-file-scenario-runner.js"),
-    'export async function runQaTestFileScenarios(options) { console.log(JSON.stringify(options)); return {results:[{status:"fail"}]}; }',
+    'export async function runQaTestFileScenarios(options) { console.log(JSON.stringify(options)); return {results:[{status:"fail"}],evidencePath:options.outputDir+"/qa-evidence.json"}; }',
   );
   const result = spawnSync(
     testNodeExecPath,

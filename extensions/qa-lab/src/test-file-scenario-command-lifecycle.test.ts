@@ -40,7 +40,7 @@ import { isProcessAlive } from "../../test-support/process.test-support.js";
 import { waitForDead } from "./process-wait.test-helper.js";
 import { runQaScenarioCommandLifecycle } from "./test-file-scenario-command-lifecycle.js";
 
-type ParentSignal = "SIGINT" | "SIGTERM";
+type ParentSignal = "SIGINT" | "SIGTERM" | "SIGHUP";
 type ParentHandler = (() => void) | ((signal: ParentSignal) => void);
 
 function spyOnProcessKill() {
@@ -206,102 +206,105 @@ describe.skipIf(process.platform === "win32")("qa scenario command real POSIX li
     }
   });
 
-  it("cleans the command group before re-raising a parent SIGTERM", async () => {
-    const root = await mkdtemp(path.join(os.tmpdir(), "qa-command-parent-signal-"));
-    const bundlePath = path.join(root, "test-file-scenario-command-lifecycle.mjs");
-    const settlementFixture = "qa-command-settlement-timing";
-    await esbuild({
-      alias: {
-        "openclaw/plugin-sdk/process-runtime": sourcePath("../../../src/shared/pid-alive.ts"),
-        "openclaw/plugin-sdk/text-utility-runtime": sourcePath(
-          "../../../packages/normalization-core/src/utf16-slice.ts",
-        ),
-      },
-      bundle: true,
-      entryPoints: [sourcePath("./test-file-scenario-command-lifecycle.ts")],
-      format: "esm",
-      outfile: bundlePath,
-      platform: "node",
-      plugins: [
-        {
-          name: settlementFixture,
-          setup(build) {
-            build.onResolve({ filter: /^\.\/posix-command-settlement\.js$/ }, () => ({
-              path: settlementFixture,
-              namespace: settlementFixture,
-            }));
-            build.onLoad({ filter: /.*/, namespace: settlementFixture }, () => ({
-              contents: [
-                `import { createQaPosixCommandSettlement as settle } from ${JSON.stringify(sourcePath("./posix-command-settlement.ts"))};`,
-                "export const createQaPosixCommandSettlement = params => settle({ ...params, forceKillAfterMs: 50, verifyAfterMs: 50 });",
-              ].join("\n"),
-              loader: "js",
-              resolveDir: sourcePath("./"),
-            }));
-          },
+  it.each(["SIGTERM", "SIGHUP"] as const)(
+    "cleans the command group before re-raising a parent %s",
+    async (parentSignal) => {
+      const root = await mkdtemp(path.join(os.tmpdir(), "qa-command-parent-signal-"));
+      const bundlePath = path.join(root, "test-file-scenario-command-lifecycle.mjs");
+      const settlementFixture = "qa-command-settlement-timing";
+      await esbuild({
+        alias: {
+          "openclaw/plugin-sdk/process-runtime": sourcePath("../../../src/shared/pid-alive.ts"),
+          "openclaw/plugin-sdk/text-utility-runtime": sourcePath(
+            "../../../packages/normalization-core/src/utf16-slice.ts",
+          ),
         },
-      ],
-      target: "node22",
-      tsconfig: sourcePath("../../../tsconfig.json"),
-    });
-    const moduleUrl = pathToFileURL(bundlePath).href;
-    let descendant: Socket | undefined;
-    const server = createServer((socket) => {
-      descendant = socket;
-      socket.resume();
-    });
-    server.listen(0, "127.0.0.1");
-    await once(server, "listening");
-    const address = server.address();
-    if (!address || typeof address === "string") {
-      throw new Error("descendant observer did not bind a TCP port");
-    }
-    const connected = once(server, "connection", { signal: AbortSignal.timeout(10_000) });
-    const controllerScript = [
-      `import { runQaScenarioCommandLifecycle } from ${JSON.stringify(moduleUrl)};`,
-      "const nested = [",
-      "  \"process.on('SIGTERM', () => {});\",",
-      `  ${JSON.stringify(`const socket = require('node:net').connect(${address.port}, '127.0.0.1');`)},`,
-      "  \"socket.on('error', () => process.exit(1));\",",
-      "  \"socket.on('close', () => process.exit(0));\",",
-      "].join(' ');",
-      "await runQaScenarioCommandLifecycle({",
-      "  command: process.execPath,",
-      "  args: ['-e', nested],",
-      `  cwd: ${JSON.stringify(root)},`,
-      "  env: process.env,",
-      "  timeoutMs: 5000,",
-      "});",
-    ].join("\n");
-    const controller = spawnReal(
-      process.execPath,
-      ["--input-type=module", "-e", controllerScript],
-      { cwd: process.cwd(), env: process.env, stdio: "ignore" },
-    );
-    try {
-      await connected;
-      if (!descendant) {
-        throw new Error("descendant did not connect");
-      }
-      const descendantClosed = once(descendant, "close", {
-        signal: AbortSignal.timeout(10_000),
+        bundle: true,
+        entryPoints: [sourcePath("./test-file-scenario-command-lifecycle.ts")],
+        format: "esm",
+        outfile: bundlePath,
+        platform: "node",
+        plugins: [
+          {
+            name: settlementFixture,
+            setup(build) {
+              build.onResolve({ filter: /^\.\/posix-command-settlement\.js$/ }, () => ({
+                path: settlementFixture,
+                namespace: settlementFixture,
+              }));
+              build.onLoad({ filter: /.*/, namespace: settlementFixture }, () => ({
+                contents: [
+                  `import { createQaPosixCommandSettlement as settle } from ${JSON.stringify(sourcePath("./posix-command-settlement.ts"))};`,
+                  "export const createQaPosixCommandSettlement = params => settle({ ...params, forceKillAfterMs: 50, verifyAfterMs: 50 });",
+                ].join("\n"),
+                loader: "js",
+                resolveDir: sourcePath("./"),
+              }));
+            },
+          },
+        ],
+        target: "node22",
+        tsconfig: sourcePath("../../../tsconfig.json"),
       });
-      const controllerClosed = once(controller, "close");
-      controller.kill("SIGTERM");
-      const [[exitCode, signal]] = await Promise.all([controllerClosed, descendantClosed]);
+      const moduleUrl = pathToFileURL(bundlePath).href;
+      let descendant: Socket | undefined;
+      const server = createServer((socket) => {
+        descendant = socket;
+        socket.resume();
+      });
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      const address = server.address();
+      if (!address || typeof address === "string") {
+        throw new Error("descendant observer did not bind a TCP port");
+      }
+      const connected = once(server, "connection", { signal: AbortSignal.timeout(10_000) });
+      const controllerScript = [
+        `import { runQaScenarioCommandLifecycle } from ${JSON.stringify(moduleUrl)};`,
+        "const nested = [",
+        "  \"process.on('SIGTERM', () => {});\",",
+        `  ${JSON.stringify(`const socket = require('node:net').connect(${address.port}, '127.0.0.1');`)},`,
+        "  \"socket.on('error', () => process.exit(1));\",",
+        "  \"socket.on('close', () => process.exit(0));\",",
+        "].join(' ');",
+        "await runQaScenarioCommandLifecycle({",
+        "  command: process.execPath,",
+        "  args: ['-e', nested],",
+        `  cwd: ${JSON.stringify(root)},`,
+        "  env: process.env,",
+        "  timeoutMs: 5000,",
+        "});",
+      ].join("\n");
+      const controller = spawnReal(
+        process.execPath,
+        ["--input-type=module", "-e", controllerScript],
+        { cwd: process.cwd(), env: process.env, stdio: "ignore" },
+      );
+      try {
+        await connected;
+        if (!descendant) {
+          throw new Error("descendant did not connect");
+        }
+        const descendantClosed = once(descendant, "close", {
+          signal: AbortSignal.timeout(10_000),
+        });
+        const controllerClosed = once(controller, "close");
+        controller.kill(parentSignal);
+        const [[exitCode, signal]] = await Promise.all([controllerClosed, descendantClosed]);
 
-      expect([exitCode, signal]).toEqual([null, "SIGTERM"]);
-    } finally {
-      if (controller.exitCode === null && controller.signalCode === null) {
-        controller.kill("SIGKILL");
+        expect([exitCode, signal]).toEqual([null, parentSignal]);
+      } finally {
+        if (controller.exitCode === null && controller.signalCode === null) {
+          controller.kill("SIGKILL");
+        }
+        descendant?.destroy();
+        await new Promise<void>((resolve) => {
+          server.close(() => resolve());
+        });
+        await rm(root, { force: true, recursive: true });
       }
-      descendant?.destroy();
-      await new Promise<void>((resolve) => {
-        server.close(() => resolve());
-      });
-      await rm(root, { force: true, recursive: true });
-    }
-  });
+    },
+  );
 });
 
 describe.skipIf(process.platform === "win32")("qa scenario command lifecycle", () => {

@@ -86,8 +86,10 @@ if (values.help) {
   const outputDir = path.resolve(values["output-dir"]);
   const targetRoot = path.resolve(values["target-root"]);
   const lane = values.lane;
-  const { results } = await runQaTestFileScenarios({
+  const { results, evidencePath } = await runQaTestFileScenarios({
     repoRoot: harnessRoot,
+    trustedCheckout: true,
+    artifactRoot: outputDir,
     outputDir: path.join(outputDir, "qa-run"),
     providerMode: lane === "live-openai-candidate" ? "live-frontier" : "mock-openai",
     primaryModel: values.model ?? "",
@@ -101,10 +103,10 @@ if (values.help) {
         surface: "performance",
         objective: "Run the selected performance workload against the requested candidate",
         successCriteria: ["Selected measurements and cleanup satisfy their existing policy"],
-        sourcePath: path.join(harnessRoot, "qa/performance-contract.md"),
+        sourcePath: "qa/performance-contract.md",
         execution: {
           kind: "script",
-          path: path.join(harnessRoot, "scripts/qa-performance-producer.mts"),
+          path: "scripts/qa-performance-producer.mts",
           args: [
             lane,
             targetRoot,
@@ -120,8 +122,9 @@ if (values.help) {
     ],
   });
   const passed = results.every((result) => result.status === "pass");
-  process.stdout.write(
-    `QA performance ${passed ? "pass" : "fail"}: ${path.join(outputDir, "qa-run/qa-evidence.json")}\n`,
-  );
-  process.exitCode = passed ? 0 : 1;
+  const advisoryUnsupported =
+    lane === "source" && results.every((result) => result.status === "blocked");
+  const status = passed ? "pass" : advisoryUnsupported ? "unsupported (advisory)" : "fail";
+  process.stdout.write(`QA performance ${status}: ${evidencePath}\n`);
+  process.exitCode = passed || advisoryUnsupported ? 0 : 1;
 }
