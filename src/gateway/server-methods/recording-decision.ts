@@ -192,8 +192,13 @@ export function recordingDecision(input: {
   const entry = chosen && findModelInCatalog(chosen.snapshot.entries, provider, model);
   const evaluation = entry && chosen?.evaluateEntry(entry, undefined, choice.agentRuntime?.id);
   const requiredProfile = named ? profile : entry && chosen?.pinnedProfileForEntry(entry);
+  const pickerAccountUnavailable =
+    choice.unavailableReason === "auth-failed" ||
+    choice.unavailableReason === "missing-auth" ||
+    choice.unavailableReason === "cooldown";
   if (
     (choice.available === false &&
+      !(named && pickerAccountUnavailable && evaluation?.availability === true) &&
       !(attempt.cooldownProbe && choice.unavailableReason === "cooldown")) ||
     (evaluation?.availability === false &&
       !(attempt.cooldownProbe && evaluation.unavailableReason === "cooldown")) ||

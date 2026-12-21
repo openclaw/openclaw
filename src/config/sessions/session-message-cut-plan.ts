@@ -413,8 +413,10 @@ function readMessageCutEditorFields(message: Record<string, unknown> | undefined
   }
   const editorText = readMessageWorkContext(message)?.text ?? extractEditorText(message.content);
   const { attachments, incomplete } = extractEditorAttachments(message.content);
-  const media = asRecord(message["__openclaw"])?.media;
-  const editorMediaRefs = extractEditorMediaRefs(media);
+  const metadata = asRecord(message["__openclaw"]);
+  const media = metadata?.media;
+  const revision = asRecord(metadata?.chatSendRuntime)?.recordingRevision;
+  const editorMediaRefs = extractEditorMediaRefs(media, revision);
   return {
     ...(editorText ? { editorText } : {}),
     ...(attachments.length ? { editorAttachments: attachments } : {}),
@@ -493,7 +495,10 @@ function extractEditorAttachments(content: unknown) {
   return { attachments, incomplete };
 }
 
-function extractEditorMediaRefs(media: unknown): SessionEditorMediaRef[] | undefined {
+function extractEditorMediaRefs(
+  media: unknown,
+  revision: unknown,
+): SessionEditorMediaRef[] | undefined {
   if (!Array.isArray(media)) {
     return undefined;
   }
@@ -519,7 +524,10 @@ function extractEditorMediaRefs(media: unknown): SessionEditorMediaRef[] | undef
               ? { origin: record.origin }
               : {}),
             ...(record?.nativeAudio === true && record.audioUpload !== true
-              ? { nativeAudio: true as const }
+              ? {
+                  nativeAudio: true as const,
+                  ...(typeof revision === "string" ? { recordingRevision: revision } : {}),
+                }
               : {}),
           },
         ]

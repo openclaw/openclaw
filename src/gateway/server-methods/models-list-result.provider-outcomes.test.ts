@@ -463,6 +463,52 @@ it("previews the selected draft account rather than the default under a shared l
   );
 });
 
+it.each(["default", "backup"] as const)(
+  "checks the named recording fallback when the %s account is rejected",
+  async (failed) => {
+    const context = createModelsListTestContext({
+      cfg: {
+        gateway: { controlUi: { experimental: { audioRecordings: true } } },
+        agents: {
+          defaults: { model: { primary: "text/plain", fallbacks: ["sound/voice@sound:backup"] } },
+        },
+        auth: { order: { sound: ["sound:default"] } },
+      },
+      catalog: [
+        { provider: "text", id: "plain", name: "Plain", api: "openai-responses", input: ["text"] },
+        {
+          provider: "sound",
+          id: "voice",
+          name: "Voice",
+          api: "openai-responses",
+          input: ["text", "audio"],
+        },
+      ],
+      catalogComplete: true,
+      catalogDiagnostics: {
+        providerOutcomes: [
+          { provider: "sound", status: "auth-rejected", profileId: `sound:${failed}` },
+        ],
+      },
+      preparedAuthStore: modelAuthStore(
+        {
+          "text:primary": apiKey("text"),
+          "sound:default": apiKey("sound", "default-key"),
+          "sound:backup": apiKey("sound", "backup-key"),
+        },
+        { "text:primary": { cooldownReason: "rate_limit", cooldownUntil: Date.now() + 300_000 } },
+      ),
+    });
+    const response = await requestModelsList(context, { agentId: "main", view: "configured" });
+    expect(response.mock.calls[0]?.[1]).toMatchObject({
+      models: expect.arrayContaining([
+        expect.objectContaining({ id: "voice", available: failed !== "default" }),
+      ]),
+      recording: { supported: failed !== "backup" },
+    });
+  },
+);
+
 it("allows recording on a due audio probe without marking the cooling account available", async () => {
   const provider = "fixture";
   const context = createModelsListTestContext({

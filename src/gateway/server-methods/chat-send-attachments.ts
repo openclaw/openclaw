@@ -60,6 +60,7 @@ export async function prepareChatSendAttachments(params: {
   let imageOrder: Awaited<ReturnType<typeof parseMessageWithAttachments>>["imageOrder"] = [];
   let offloadedRefs: OffloadedRef[] = [];
   let mediaPathOffloads: MediaFact[] = [];
+  let recordingRevision: string | undefined;
   let explicitOriginTargetsPlugin = false;
   let prepareAttachmentsMs: number | undefined;
 
@@ -143,6 +144,9 @@ export async function prepareChatSendAttachments(params: {
         throw new Error(
           "The recording destination changed. Your clip was not sent. Restore the original selection or record again.",
         );
+      }
+      if (hasRecording) {
+        recordingRevision = recording.revision;
       }
       return true;
     };
@@ -278,6 +282,7 @@ export async function prepareChatSendAttachments(params: {
       parsedImages,
       parsedMessage,
       prepareAttachmentsMs,
+      ...(recordingRevision ? { recordingRevision } : {}),
     },
   };
 }

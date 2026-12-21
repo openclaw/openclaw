@@ -79,6 +79,7 @@ export function createGatewayChatUserTurnController(params: {
   isDirectExternalUser?: boolean;
   client: GatewayClient | null;
   request: NormalizedChatSendRequest;
+  recordingRevision?: string;
   session: PreparedChatSendSession;
   transcript?: Pick<UserTurnInput, "display" | "excludeFromContext">;
   startedAt: number;
@@ -87,7 +88,7 @@ export function createGatewayChatUserTurnController(params: {
   assertOriginalInputCommit?: SessionSourceAssertion;
   onMessagePersisted?: () => void;
 }): GatewayChatUserTurnController {
-  const { admission, request, session } = params;
+  const { admission, request, session, recordingRevision } = params;
   const recoveredInput = readQueuedChatInputAdmission(session.clientRunId);
   const entry = session.entry;
   const originProvider = entry?.modelOverrideFallbackOriginProvider;
@@ -299,9 +300,6 @@ export function createGatewayChatUserTurnController(params: {
         delete metadata.chatSendRuntime;
         delete metadata.modelSelection;
         delete metadata.knowledgeMemorySources;
-        const recordingRevision = request.normalizedAttachments.find(
-          (item) => item.recordingRevision !== undefined,
-        )?.recordingRevision;
         const scribe = request.toolBindings?.knowledge_scribe;
         if (isMemoryScribeSelection(scribe)) {
           metadata.knowledgeMemorySources = [...scribe.sources];

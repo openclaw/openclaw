@@ -547,6 +547,7 @@ export type SessionEditorMediaRef = {
   contentType: string;
   fileName?: string;
   nativeAudio?: true;
+  recordingRevision?: string;
 };
 
 export type SessionMessageCutMutationResult =

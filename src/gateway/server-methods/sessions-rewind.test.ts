@@ -603,16 +603,20 @@ describe("session message-cut methods", () => {
       const saved = await saveMediaBuffer(bytes, mimeType, "inbound", bytes.length, fileName);
       return { url: `media://inbound/${saved.id}`, contentType: mimeType, fileName };
     };
+    const recordingRevision = "at-capture";
+    const message = buildPersistedUserTurnMessage({
+      text: "",
+      media: [
+        { ...(await storeWav()), nativeAudio: true, audioCaption: "Display only" },
+        await storeWav(),
+        { ...(await storeWav()), nativeAudio: true, audioUpload: true, origin: "file" },
+      ],
+    });
+    message["__openclaw"] = { ...message["__openclaw"], chatSendRuntime: { recordingRevision } };
     await appendTranscriptMessage(transcriptScope, {
       eventId: "recording-entry",
       parentId: "assistant-entry",
-      message: buildPersistedUserTurnMessage({
-        text: "",
-        media: [
-          { ...(await storeWav()), nativeAudio: true, audioCaption: "Display only" },
-          await storeWav(),
-        ],
-      }),
+      message,
     });
     await waitForSessionTranscriptIndexReconcile({ agentId: "main" });
     const wav = { mimeType, fileName, data };
@@ -620,7 +624,11 @@ describe("session message-cut methods", () => {
       const reply = await invoke(method, "recording-entry", { client: editorWarningClient() });
       expectCutReply(reply, {
         ...(method === "sessions.fork" ? { sessionKey: expect.any(String) } : {}),
-        editorAttachments: [{ ...wav, type: "native-audio" }, wav],
+        editorAttachments: [
+          { ...wav, type: "native-audio", recordingRevision },
+          wav,
+          { ...wav, origin: "file" },
+        ],
       });
     }
   });

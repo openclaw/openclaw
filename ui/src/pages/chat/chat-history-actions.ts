@@ -137,9 +137,16 @@ export function restoreChatEditorDraft(
   releaseChatAttachmentPayloads(current);
   const attachments: ChatAttachment[] = [];
   let incomplete = result.editorAttachmentsIncomplete;
-  for (const { type, mimeType, data, fileName, origin } of result.editorAttachments ?? []) {
+  for (const {
+    type,
+    mimeType,
+    data,
+    fileName,
+    origin,
+    recordingRevision,
+  } of result.editorAttachments ?? []) {
     const kind = mediaKindFromMime(mimeType);
-    const recording = restoreRecordingIntent(type, mimeType);
+    const recording = restoreRecordingIntent(type, mimeType, recordingRevision);
     const limit =
       recording.recordedAudio || (origin && isNativeAudioMime(mimeType))
         ? MAX_AUDIO_BYTES

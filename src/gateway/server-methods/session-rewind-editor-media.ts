@@ -94,7 +94,9 @@ export async function resolveEditorMediaAttachments(
     const metadata = {
       mimeType: ref.contentType,
       ...(ref.origin ? { origin: ref.origin } : {}),
-      ...(ref.nativeAudio ? { type: "native-audio" as const } : {}),
+      ...(ref.nativeAudio
+        ? { type: "native-audio" as const, recordingRevision: ref.recordingRevision }
+        : {}),
       ...(ref.fileName ? { fileName: ref.fileName } : {}),
     };
     files.push({
