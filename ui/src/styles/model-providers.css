@@ -283,7 +283,6 @@
   font: inherit;
   text-align: start;
   overflow-wrap: anywhere;
-  cursor: pointer;
 }
 
 .model-pull-search__row:hover:not(:disabled) {
