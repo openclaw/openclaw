@@ -1,11 +1,7 @@
-/**
- * Test helper for reserving a loopback port for Browser control server tests.
- */
 import { createServer, type RequestListener } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { listenBrowserHttpServer } from "./http-listen.js";
 
-/** Keep the bound socket until the real control-server app takes ownership. */
 export async function reserveBrowserTestListener(listen: typeof listenBrowserHttpServer) {
   const pendingRequest: RequestListener = (_request, response) => {
     response.statusCode = 503;
@@ -38,7 +34,6 @@ export async function reserveBrowserTestListener(listen: typeof listenBrowserHtt
   }
 }
 
-/** Returns an available 127.0.0.1 TCP port. */
 export async function getFreePort(): Promise<number> {
   while (true) {
     const port = await new Promise<number>((resolve, reject) => {

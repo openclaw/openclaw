@@ -1,7 +1,11 @@
 import net from "node:net";
 import os from "node:os";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
-import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import {
+  normalizeLowercaseStringOrEmpty,
+  normalizeOptionalString,
+} from "@openclaw/normalization-core/string-coerce";
 import pMap from "p-map";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { buildPortHints } from "./ports-format.js";
@@ -11,7 +15,7 @@ import {
   parseTcpListenerEndpoint,
   parseWindowsNetstatListeners,
 } from "./ports-netstat.js";
-import { probePortUsage } from "./ports-probe.js";
+import { probePortUsage, probeTcpListener } from "./ports-probe.js";
 import type {
   PortConnection,
   PortConnectionDirection,
@@ -32,13 +36,11 @@ type SocketReadResult<T extends PortListener> = {
   errors: string[];
 };
 
-// Each enrichment batch bounds its native process-metadata subprocesses.
 const PORT_PROCESS_ENRICHMENT_CONCURRENCY = 20;
 
 async function runCommandSafe(argv: string[], signal?: AbortSignal) {
   signal?.throwIfAborted();
   try {
-    // env overrides alone would merge the ambient application environment back in.
     const res = await runCommandWithTimeout(argv, {
       timeoutMs: 5_000,
       baseEnv: resolveDiagnosticProcessEnv(),
@@ -165,7 +167,6 @@ function parseLsofConnectionFieldOutput(output: string, port: number): PortConne
 function* parseSsRows(output: string) {
   for (const rawLine of output.split(/\r?\n/)) {
     const line = rawLine.trim();
-    // The quoted users field can contain whitespace, colons, and state names.
     const processIndex = line.indexOf("users:");
     const socketFields = (processIndex < 0 ? line : line.slice(0, processIndex))
       .trim()
@@ -233,7 +234,6 @@ async function readUnixSocketOutput(
     return { stdout: res.stdout, errors: [], unavailable: false };
   }
   const stderr = res.stderr.trim();
-  // lsof/ss use a quiet exit 1 for no matches; it must not trigger another collector.
   if (res.code === 1 && !res.error && !stderr) {
     return { errors: [], unavailable: false };
   }
@@ -286,17 +286,12 @@ async function resolveProcessInfo(
   signal?: AbortSignal,
 ): Promise<Pick<PortListener, "command" | "commandLine" | "user" | "ppid">> {
   if (process.platform === "win32") {
-    const [command, commandLine] = await Promise.all([
+    const [command, details] = await Promise.all([
       resolveWindowsImageName(pid, signal),
-      resolveWindowsCommandLine(pid, signal),
+      resolveWindowsProcessDetails(pid, signal),
     ]);
-    return {
-      ...(command ? { command } : {}),
-      ...(commandLine ? { commandLine } : {}),
-    };
+    return { ...(command ? { command } : {}), ...details };
   }
-  // Keep usernames separate: native ps pads them by bytes on macOS and display
-  // columns on Linux, and directory-service names can themselves contain spaces.
   const res = await runCommandSafe(
     ["ps", "-p", String(pid), "-ww", "-o", "ppid=", "-o", "command="],
     signal,
@@ -325,7 +320,6 @@ function parseSsListeners(output: string, port: number): PortListener[] {
 
 async function readUnixListenerSnapshot(port?: number, signal?: AbortSignal) {
   const lsof = await resolveLsofCommand(signal);
-  // Keep single-port lifecycle checks targeted; batches share one all-port scan.
   const tcpSelector = port === undefined ? "-iTCP" : `-iTCP:${port}`;
   const result = await readUnixSocketOutput(
     [lsof, "-nP", tcpSelector, "-sTCP:LISTEN", "-FpFcn"],
@@ -423,25 +417,31 @@ async function resolveWindowsImageName(
   return undefined;
 }
 
-async function resolveWindowsCommandLine(
+async function resolveWindowsProcessDetails(
   pid: number,
   signal?: AbortSignal,
-): Promise<string | undefined> {
+): Promise<Pick<PortListener, "commandLine" | "ppid">> {
   signal?.throwIfAborted();
   const powershell = await runCommandSafe(
     [
       getWindowsPowerShellExePath(),
       "-NoProfile",
       "-Command",
-      `(Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}" | Select-Object -ExpandProperty CommandLine)`,
+      [
+        `$child = Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}"`,
+        "$parent = if ($child.ParentProcessId -gt 0) { Get-Process -Id $child.ParentProcessId -ErrorAction SilentlyContinue }",
+        "$ppid = if ($parent.StartTime -and $child.CreationDate -and $parent.StartTime.ToUniversalTime() -le $child.CreationDate.ToUniversalTime()) { $parent.Id }",
+        "@{ commandLine = $child.CommandLine; ppid = $ppid } | ConvertTo-Json -Compress",
+      ].join("; "),
     ],
     signal,
   );
-  if (powershell.code === 0) {
-    const value = powershell.stdout.trim();
-    if (value) {
-      return value;
-    }
+  const row = powershell.code === 0 ? safeParseJsonRecord(powershell.stdout.trim()) : undefined;
+  const commandLine = normalizeOptionalString(row?.commandLine);
+  const ppid = parseStrictPositiveInteger(row?.ppid);
+  const details = ppid ? { ppid } : {};
+  if (commandLine) {
+    return { ...details, commandLine };
   }
 
   const wmic = await runCommandSafe(
@@ -457,7 +457,7 @@ async function resolveWindowsCommandLine(
     signal,
   );
   if (wmic.code !== 0) {
-    return undefined;
+    return details;
   }
   for (const rawLine of wmic.stdout.split(/\r?\n/)) {
     const line = rawLine.trim();
@@ -465,9 +465,9 @@ async function resolveWindowsCommandLine(
       continue;
     }
     const value = line.slice("commandline=".length).trim();
-    return value || undefined;
+    return value ? { ...details, commandLine: value } : details;
   }
-  return undefined;
+  return details;
 }
 
 async function readWindowsNetstatEntries<T extends PortListener>(
@@ -492,6 +492,63 @@ async function readWindowsNetstatEntries<T extends PortListener>(
   return ports.map((port) => ({ entries: parse(res.stdout, port), errors }));
 }
 
+async function readPortListeners(port: number, signal?: AbortSignal) {
+  return process.platform === "win32"
+    ? (await readWindowsNetstatEntries([port], parseWindowsNetstatListeners, signal))[0]!
+    : await readUnixListeners(port, undefined, signal);
+}
+
+function listenerMatchesHost(listener: PortListener, port: number, probeHost: string) {
+  const endpoint = parseTcpListenerEndpoint(listener.address);
+  if (!endpoint || endpoint.port !== port) {
+    return false;
+  }
+  const host = normalizeLowercaseStringOrEmpty(probeHost);
+  if (isWildcardTcpHost(endpoint.host) || isWildcardTcpHost(host)) {
+    return isSameTcpAddressFamily(endpoint.host, host);
+  }
+  return endpoint.host === host;
+}
+
+export async function localListenerHasArgument(
+  endpoint: URL,
+  argument: { flag: string; value: string },
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const host = endpoint.hostname.replace(/^\[|\]$/g, "");
+  if (
+    (process.platform !== "darwin" && process.platform !== "win32") ||
+    (host !== "127.0.0.1" && host !== "::1")
+  ) {
+    return false;
+  }
+  const port = Number(endpoint.port || (endpoint.protocol === "https:" ? 443 : 80));
+  const reachable = await probeTcpListener(port, host, signal);
+  signal?.throwIfAborted();
+  if (reachable !== "busy") {
+    return false;
+  }
+  const { entries } = await readPortListeners(port, signal);
+  signal?.throwIfAborted();
+  const { readProcessCommand } = await import("@openclaw/proc-safe/inspect");
+  return entries.some((listener) => {
+    const pid = listener.pid;
+    if (!pid || !listenerMatchesHost(listener, port, host)) {
+      return false;
+    }
+    try {
+      const argv = readProcessCommand(pid)?.argv;
+      return (
+        argv?.some(
+          (value, index) => value === argument.flag && argv[index + 1] === argument.value,
+        ) ?? false
+      );
+    } catch {
+      return false;
+    }
+  });
+}
+
 export async function inspectPortUsage(
   port: number,
   options?: {
@@ -503,11 +560,7 @@ export async function inspectPortUsage(
 ): Promise<PortUsage> {
   const signal = options?.signal;
   signal?.throwIfAborted();
-  const result =
-    process.platform === "win32"
-      ? (await readWindowsNetstatEntries([port], parseWindowsNetstatListeners, signal))[0]!
-      : await readUnixListeners(port, undefined, signal);
-  // Exact runtime ownership is already known; other PIDs still need parent/command attribution.
+  const result = await readPortListeners(port, signal);
   await enrichListenerProcessInfo(
     result.entries.filter(
       (listener) =>
@@ -536,26 +589,12 @@ async function buildPortUsage(
   if (status !== "busy") {
     listeners = [];
   } else if (probeHosts) {
-    listeners = listeners.filter((listener) => {
-      const endpoint = parseTcpListenerEndpoint(listener.address);
-      if (!endpoint || endpoint.port !== port) {
-        return false;
-      }
-      return probeHosts.some((probeHost) => {
-        const normalizedProbeHost = normalizeLowercaseStringOrEmpty(probeHost);
-        if (isWildcardTcpHost(endpoint.host)) {
-          return isSameTcpAddressFamily(endpoint.host, normalizedProbeHost);
-        }
-        if (isWildcardTcpHost(normalizedProbeHost)) {
-          return isSameTcpAddressFamily(normalizedProbeHost, endpoint.host);
-        }
-        return normalizedProbeHost === endpoint.host;
-      });
-    });
+    listeners = listeners.filter((listener) =>
+      probeHosts.some((host) => listenerMatchesHost(listener, port, host)),
+    );
   }
   const hints = buildPortHints(listeners, port);
   if (status === "busy" && listeners.length === 0) {
-    // The bind probe is authoritative; filtered diagnostics must never turn busy into free.
     hints.push(
       "Port is in use but process details are unavailable (install lsof or run as an admin user).",
     );

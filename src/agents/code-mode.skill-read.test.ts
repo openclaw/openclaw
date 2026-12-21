@@ -9,6 +9,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveRuntimeWorkerArgv } from "../infra/runtime-worker-url.js";
 import { WorkerTaskPool } from "../infra/worker-task-pool.js";
+import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import {
   buildSkillSnapshot,
   resolveSkillsPrompt,
@@ -17,12 +18,14 @@ import {
   createCanonicalFixtureSkill,
   createFixtureSkillEntry,
 } from "../skills/test-support/test-helpers.js";
+import { markAgentToolExecutionUnavailable } from "./agent-tool-availability.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
 import { resolveCodeModeSkills } from "./code-mode-skills.js";
 import {
   applyCodeModeCatalog,
   buildCodeModeCatalogPrompt,
   createCodeModeTools,
+  hasCallableCodeModeShell,
 } from "./code-mode.js";
 import { createCatalogCodeModeHarness, resetCodeModeTestState } from "./code-mode.test-support.js";
 import { bindHostSkillCatalog } from "./harness/host-skills.js";
@@ -31,7 +34,9 @@ import { createSandboxTestContext } from "./sandbox/test-fixtures.js";
 import { buildAgentSystemPrompt } from "./system-prompt.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 import { clearToolSearchCatalog, createToolSearchCatalogRef } from "./tool-search-catalog.js";
+import { createCronTool } from "./tools/cron-tool.js";
 import { createInstalledSkillTools } from "./tools/installed-skill-tools.js";
+import { createProgressCardTool } from "./tools/progress-card-tool.js";
 import { registerAgentWorkspaceAccess } from "./workspace-access.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -392,6 +397,45 @@ it("keeps tool schemas stable across run catalogs", () => {
   expect(serializeRun("second", "lookup")).toBe(serializeRun("first", "exec"));
 });
 
+it("keeps shell guidance off when a client owns the exec binding", () => {
+  const { ctx, catalogRef } = createCatalogCodeModeHarness([createStubTool("exec")]);
+  onTestFinished(() => clearToolSearchCatalog(ctx));
+  const entries = catalogRef.current!.entries;
+  const shell = entries.find((entry) => entry.name === "exec")!;
+  expect(hasCallableCodeModeShell(entries)).toBe(true);
+  const shadowed = [...entries, { ...shell, id: "client:exec", source: "client" as const }];
+  expect(hasCallableCodeModeShell(shadowed)).toBe(false);
+  expect(buildCodeModeCatalogPrompt(ctx, shadowed)).not.toContain("Use the shell tool");
+});
+
+it("only recommends skill helpers for callable OpenClaw bindings", () => {
+  const { ctx, catalogRef } = createCatalogCodeModeHarness([
+    createStubTool("skills_search"),
+    createStubTool("skills_read"),
+  ]);
+  onTestFinished(() => clearToolSearchCatalog(ctx));
+  const entries = catalogRef.current!.entries;
+  const search = entries.find((entry) => entry.name === "skills_search")!;
+  const render = () => buildCodeModeCatalogPrompt(ctx, entries);
+  const first = render();
+  expect(first).toContain("await skills.list()");
+  expect(first).toContain("await skills.read(name)");
+  markAgentToolExecutionUnavailable(search.tool);
+  expect(render()).not.toContain("await skills.search(");
+  expect(render()).not.toContain("await skills.list()");
+  expect(render()).toContain("await skills.read(name)");
+  const shadow = buildCodeModeCatalogPrompt(ctx, [
+    ...entries,
+    {
+      ...entries.find((entry) => entry.name === "skills_read")!,
+      id: "client:skills_read",
+      source: "client",
+    },
+  ]);
+  expect(shadow).not.toContain("await skills.read(name)");
+  expect(shadow).toContain("- skills_read ");
+});
+
 it("keeps core signatures visible when the catalog overflows", () => {
   const targets = createOpenClawCodingTools({
     config: { tools: { codeMode: true, exec: { mode: "full" } } },
@@ -441,4 +485,42 @@ it("keeps core signatures visible when the catalog overflows", () => {
   });
   expect(render()).not.toContain("for file changes instead of shell/Python rewriting");
   expect(render()).not.toContain("For multiline commands");
+});
+
+it.each([
+  { name: "native scheduler", create: createCronTool },
+  { name: "progress card", create: createProgressCardTool },
+])("keeps the admitted $name visible in a crowded catalog", ({ create }) => {
+  const fillers = Array.from({ length: 150 }, (_, i) => {
+    const tool = createStubTool(`a_${i}_${"x".repeat(44)}`);
+    return { ...tool, outputSchema: tool.parameters };
+  });
+  const scheduler = create();
+  const pluginTool = { ...scheduler };
+  setPluginToolMeta(pluginTool, { pluginId: "fixture", optional: false });
+  for (const candidate of [scheduler, pluginTool, undefined]) {
+    const targets = candidate ? [...fillers, candidate] : fillers;
+    const { ctx, catalogRef } = createCatalogCodeModeHarness(targets);
+    onTestFinished(() => clearToolSearchCatalog(ctx));
+    const entries = catalogRef.current?.entries ?? [];
+    const ranking = {
+      version: 1 as const,
+      at: 1,
+      orderedToolIds: entries
+        .filter((entry) => entry.name.startsWith("a_"))
+        .map((entry) => entry.id),
+    };
+    for (const usage of [undefined, ranking]) {
+      const prompt = buildCodeModeCatalogPrompt(ctx, entries, usage);
+      expect(prompt).toContain("additional tools omitted");
+      const index = prompt.slice(prompt.indexOf("Enabled async tool globals"));
+      const firstFiller = index.indexOf("\n- a_");
+      const schedulerRow = index.indexOf(`\n- ${scheduler.name} `);
+      expect(firstFiller).toBeGreaterThan(0);
+      expect(schedulerRow >= 0 && schedulerRow < firstFiller).toBe(candidate === scheduler);
+      if (!candidate) {
+        expect(schedulerRow).toBe(-1);
+      }
+    }
+  }
 });

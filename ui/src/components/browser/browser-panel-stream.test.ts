@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import {
   createBrowserClient,
   createBrowserPanelTestTab,
@@ -65,6 +65,80 @@ describe("Browser panel streaming", () => {
     return { ...state, socket: await start(state.controller) };
   }
   type LiveStream = Awaited<ReturnType<typeof live>>;
+
+  it("refreshes a background speaker when playback ends without switching tabs", async () => {
+    let audible = true;
+    const { controller } = setup(async ({ path }) =>
+      path === "/tabs"
+        ? {
+            running: true,
+            tabs: [
+              createBrowserPanelTestTab("tab-a", PAGE_URL, "Page"),
+              { ...createBrowserPanelTestTab("tab-b", NEXT_URL, "Radio"), muted: false, audible },
+            ],
+          }
+        : undefined,
+    );
+    const socket = await start(controller);
+    expect(controller.tabs[1]?.audible).toBe(true);
+    audible = false;
+    await receive(socket, JSON.stringify({ type: "audio" }));
+    expect(controller.tabs[1]?.audible).toBe(false);
+    expect(controller.activeTargetId).toBe("tab-a");
+  });
+
+  it("streams over the remote-access loader's socket when one carries the page", async () => {
+    const root = document.documentElement;
+    root.setAttribute("data-openclaw-id-enabled", "true");
+    root.setAttribute("data-openclaw-control-ui-base-path", "");
+    const carried: TestScreencastSocket[] = [];
+    const createWebSocket = vi.fn((url: string) => {
+      const socket = new TestScreencastSocket(url);
+      carried.push(socket);
+      return socket as unknown as WebSocket;
+    });
+    vi.stubGlobal("__openclawTransport", { createWebSocket });
+    try {
+      const { controller } = setup();
+      const pending = controller.refreshAll();
+      await flush();
+      expect(sockets).toHaveLength(0);
+      expect(createWebSocket).toHaveBeenCalledOnce();
+      expect(createWebSocket.mock.calls[0]?.[0]).toMatch(/\/browser\/screencast\?token=token$/);
+      carried[0]!.receive(ready);
+      carried[0]!.receive(screencastFrame());
+      await pending;
+      await flush();
+      expectFrame(controller, 0);
+    } finally {
+      root.removeAttribute("data-openclaw-id-enabled");
+      root.removeAttribute("data-openclaw-control-ui-base-path");
+    }
+  });
+
+  it("consumes a remote click or Escape while a native passkey request blocks the tab", async () => {
+    const { controller, socket, calls } = await live();
+    await receive(
+      socket,
+      JSON.stringify({ type: "meta", url: PAGE_URL, title: "Page", passkeyPending: true }),
+    );
+    expect(controller.passkeyPending).toBe(true);
+    controller.input.handleStageClick(new MouseEvent("click"));
+    await flush();
+    controller.input.handleViewportKeydown(new KeyboardEvent("keydown", { key: "Escape" }));
+    await flush();
+    expect(calls("/operator/input").map(([, request]) => request)).toEqual([
+      expect.objectContaining({
+        body: { targetId: "tab-a", inputs: [{ kind: "dismissPasskey" }] },
+      }),
+      expect.objectContaining({
+        body: { targetId: "tab-a", inputs: [{ kind: "dismissPasskey" }] },
+      }),
+    ]);
+    await receive(socket, JSON.stringify({ type: "meta", url: PAGE_URL, title: "Page" }));
+    expect(controller.passkeyPending).toBe(false);
+    expect(calls("/navigate")).toHaveLength(0);
+  });
 
   it.each(["frames", "disconnect"])("pins inspection through %s until exit", async (activity) => {
     const { controller, socket, calls } = await live();
@@ -261,12 +335,260 @@ describe("Browser panel streaming", () => {
     expect(controller).toMatchObject({ activeTargetId: null, view: null });
   });
 
+  const sibling = createBrowserPanelTestTab("tab-a", PAGE_URL, "Page");
+  const both = {
+    running: true,
+    tabs: [sibling, createBrowserPanelTestTab("tab-b", NEXT_URL, "Other")],
+  };
+  const remaining = { running: true, tabs: [sibling] };
+  const stopped = { running: false, tabs: [] };
+
+  it("selects the surviving tab if its mute completes during a close", async () => {
+    const list = createDeferred<unknown>();
+    const lists = [both, list.promise];
+    const { controller } = setup(async ({ path }) => {
+      if (path === "/tabs") {
+        return lists.shift();
+      }
+      if (path === "/tabs/mute") {
+        return { muted: true };
+      }
+      return path === "/screencast" ? {} : undefined;
+    });
+    await controller.refreshAll();
+    const close = controller.closeTab("tab-a");
+    await flush();
+    await controller.muteTab("raw-tab-b", true);
+    list.resolve({ running: true, tabs: [{ ...both.tabs[1], muted: true }] });
+    await close;
+    expect(controller.activeTargetId).toBe("tab-b");
+  });
+
+  it.each(["recovered", "overlap", "stopped", "disconnected", "suspended"])(
+    "rechecks an unconfirmed close without repeating it (%s)",
+    async (outcome) => {
+      const overlap = outcome === "overlap";
+      const recovers = outcome === "recovered" || overlap;
+      let reads = 0;
+      const { controller, calls } = setup(async ({ path }) => {
+        if (path === "/tabs/tab-b") {
+          throw new Error("Close not acknowledged");
+        }
+        if (path === "/screenshot" && outcome === "disconnected") {
+          throw new Error("Preview unavailable");
+        }
+        if (path !== "/tabs") {
+          return undefined;
+        }
+        reads += 1;
+        if (reads === 1) {
+          const third = createBrowserPanelTestTab("tab-c", NEXT_URL, "Third");
+          return overlap ? { running: true, tabs: [...both.tabs, third] } : both;
+        }
+        if (reads === 2 || (overlap && reads === 3) || outcome === "disconnected") {
+          throw new Error("Connection lost");
+        }
+        return reads === 4 && recovers ? remaining : stopped;
+      });
+      const socket = await start(controller);
+      const closing = controller.closeTab("tab-b");
+      await flush();
+      expect(controller.errorText).toBeNull();
+      if (outcome === "suspended") {
+        controller.suspendView();
+      }
+      const other = overlap ? controller.closeTab("tab-c") : undefined;
+      await vi.advanceTimersByTimeAsync(2_000);
+      await other;
+      expect(await closing).toBe(outcome === "recovered" ? "verified" : false);
+      expect(reads).toBe(outcome === "suspended" ? 2 : 4);
+      expect(calls("/tabs/tab-b")).toHaveLength(1);
+      expect(calls("/start")).toHaveLength(0);
+      if (outcome === "disconnected") {
+        socket.disconnect(1006);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(calls("/screenshot")).toHaveLength(1);
+        expect(controller.tabCheckFailed).toBe(true);
+      }
+      expect(controller.errorText).toBe(
+        outcome === "disconnected" ? "Couldn’t check which tabs are open." : null,
+      );
+      if (recovers) {
+        expect(controller.tabs.map((tab) => tab.id)).toEqual(["tab-a"]);
+        expect(controller.view?.targetId).toBe("tab-a");
+      } else if (outcome === "stopped") {
+        expect(controller).toMatchObject({ running: false, activeTargetId: null, view: null });
+      }
+    },
+  );
+
+  function setupUnconfirmedClose(...lists: unknown[]) {
+    return setup(async ({ method, path }) => {
+      if (method === "DELETE") {
+        throw new Error("Close not acknowledged");
+      }
+      return path === "/tabs" ? lists.shift() : undefined;
+    });
+  }
+
+  it.each([false, true])(
+    "only lets a running list finish recovery after the stream closes (running: %s)",
+    async (running) => {
+      const survivor = { running: true, tabs: [both.tabs[1]] };
+      const { controller, calls } = setupUnconfirmedClose(
+        both,
+        stopped,
+        running ? survivor : stopped,
+        survivor,
+      );
+      const socket = await start(controller);
+      const closing = controller.closeTab("tab-a");
+      await flush();
+      socket.disconnect(4004, "target_closed");
+      await flush();
+      expect(controller.running).toBe(true);
+      await vi.advanceTimersByTimeAsync(2_000);
+      const current = sockets.at(-1)!;
+      current.receive(nextReady);
+      current.receive(screencastFrame(NEXT_URL));
+      await closing;
+      await flush();
+      expect(calls("/tabs")).toHaveLength(running ? 3 : 4);
+      expect(controller.activeTargetId).toBe("tab-b");
+      expect(controller.view?.targetId).toBe("tab-b");
+    },
+  );
+
+  it("does not restore a closed tab from a list requested between retries", async () => {
+    const stale = createDeferred<unknown>();
+    const { controller } = setupUnconfirmedClose(both, stopped, stale.promise, remaining);
+    await start(controller);
+    const closing = controller.closeTab("tab-b");
+    await flush();
+    const passive = controller.refreshAll();
+    await vi.advanceTimersByTimeAsync(2_000);
+    await closing;
+    stale.resolve(both);
+    await passive;
+    expect(controller.tabs.map((tab) => tab.id)).toEqual(["tab-a"]);
+  });
+
+  it("clears the tab check warning when a newer list arrives after the last failure", async () => {
+    const last = createDeferred<unknown>();
+    const newer = createDeferred<unknown>();
+    const { controller } = setupUnconfirmedClose(
+      both,
+      stopped,
+      stopped,
+      last.promise,
+      newer.promise,
+    );
+    await start(controller);
+    const closing = controller.closeTab("tab-b");
+    await vi.advanceTimersByTimeAsync(2_000);
+    const passive = controller.refreshAll();
+    last.reject(new Error("Connection lost"));
+    await closing;
+    expect(controller.errorText).toBe("Couldn’t check which tabs are open.");
+    newer.resolve(remaining);
+    await passive;
+    expect(controller.errorText).toBeNull();
+    expect(controller.errorRetry).toBeNull();
+    expect(controller.tabs.map((tab) => tab.id)).toEqual(["tab-a"]);
+  });
+
+  it("keeps the tab when the first check confirms the close did not take effect", async () => {
+    const { controller, calls } = setupUnconfirmedClose(remaining, remaining);
+    await start(controller);
+    expect(await controller.closeTab("tab-a")).toBe(false);
+    expect(calls("/tabs")).toHaveLength(2);
+    expect(controller.errorText).toBeNull();
+    expect(controller.activeTargetId).toBe("tab-a");
+  });
+
+  it.each([false, true])(
+    "selects the survivor after two confirmed closes (overlapping with list failure: %s)",
+    async (overlap) => {
+      const first = createDeferred<unknown>();
+      const second = createDeferred<unknown>();
+      const third = createBrowserPanelTestTab("tab-c", NEXT_URL, "Third");
+      const survivor = { running: true, tabs: [third] };
+      const initial = { running: true, canAutoResizeViewport: true, tabs: [...both.tabs, third] };
+      const lists = [initial, first.promise, second.promise];
+      const { controller, calls } = setup(async ({ path, body }) => {
+        if (body?.kind === "resize" && body.targetId === "tab-a") {
+          throw new Error("Tab not found");
+        }
+        if (path === "/tabs") {
+          const list = lists.shift();
+          if (!list) {
+            throw new Error("Offline");
+          }
+          return list;
+        }
+        return path === "/screencast" ? {} : undefined;
+      });
+      await controller.refreshAll();
+      controller.handleViewportResize(640, 480);
+      const closeA = controller.closeTab("tab-a");
+      if (!overlap) {
+        await flush();
+      }
+      const closeB = controller.closeTab("tab-b");
+      await flush();
+      first.resolve({ running: true, tabs: [both.tabs[1], third] });
+      await closeA;
+      await vi.advanceTimersByTimeAsync(400);
+      if (overlap) {
+        second.reject(new Error("Offline"));
+      } else {
+        second.resolve(survivor);
+      }
+      await closeB;
+      expect(controller.activeTargetId).toBe("tab-c");
+      expect(calls("/tabs")).toHaveLength(3);
+      expect(controller.view?.targetId).toBe("tab-c");
+      expect(controller.errorText).toBeNull();
+    },
+  );
+
+  it.each([false, true])(
+    "captures the committed page when a close wins the list race (queued failure: %s)",
+    async (queued) => {
+      const list = createDeferred<unknown>();
+      const lists = [both, list.promise, remaining];
+      const commit = createDeferred();
+      const { controller } = setup(async ({ path, body }) => {
+        if (path === "/navigate") {
+          if (body?.url !== NEXT_URL) {
+            throw new Error("Navigation rejected");
+          }
+          return commit.promise;
+        }
+        return path === "/tabs" ? lists.shift() : undefined;
+      });
+      await start(controller);
+      const navigate = (url: string) => controller.openUrl(url, { newTab: false });
+      const first = navigate(NEXT_URL);
+      await flush();
+      const latest = queued ? navigate(PAGE_URL) : first;
+      commit.resolve();
+      await flush();
+      await controller.closeTab("tab-b");
+      list.resolve(both);
+      await flush();
+      const socket = sockets.at(-1)!;
+      socket.receive(nextReady);
+      socket.receive(screencastFrame(NEXT_URL));
+      await Promise.all([first, latest]);
+      expect(controller.view?.url).toBe(NEXT_URL);
+    },
+  );
+
   it("remembers unsupported streaming until the route or client changes", async () => {
     const { controller, calls, host } = setup(async (envelope) => {
       if (envelope.path === "/screencast") {
-        throw new GatewayRequestError({
-          code: "INVALID_REQUEST",
-          message: "Unsupported",
+        throw gatewayRequestError("INVALID_REQUEST", "Unsupported", {
           details: { code: "SCREENCAST_UNSUPPORTED", reason: "node" },
         });
       }
@@ -408,9 +730,7 @@ describe("Browser panel streaming", () => {
     async (work) => {
       const { controller, resizes } = setup(async (request) => {
         if (request.path === "/operator/input") {
-          throw new GatewayRequestError({
-            code: "INVALID_REQUEST",
-            message: "browser navigation blocked by policy",
+          throw gatewayRequestError("INVALID_REQUEST", "browser navigation blocked by policy", {
             details: { reason: "navigation_blocked" },
           });
         }
@@ -426,7 +746,7 @@ describe("Browser panel streaming", () => {
       );
       await flush();
       const policyError = controller.errorText;
-      expect(policyError).toContain("navigation rules block this address");
+      expect(policyError).toContain("Browser rules block this address.");
       if (work === "panel refresh") {
         void controller.refreshAll();
       }
@@ -444,6 +764,287 @@ describe("Browser panel streaming", () => {
     },
   );
 
+  const signIn = { id: "request", tab: otherRoute };
+  const status = { available: true, controlled: false, byYou: false, login: signIn };
+  const ended = { type: "event" as const, event: "plugin.browser.login_ended", payload: signIn.id };
+
+  it.each([
+    { mode: "interact", sessionKey: "agent:main:chat" },
+    { mode: "annotate", sessionKey: "agent:main:chat" },
+    { mode: "interact", sessionKey: "agent:main:CHAT" },
+  ] as const)(
+    "pauses a $mode view for card sign-in ($sessionKey)",
+    async ({ mode, sessionKey }) => {
+      let pending = false;
+      const { controller, host } = setup(async ({ path }) =>
+        path === "/tabs"
+          ? {
+              running: true,
+              tabs: [
+                {
+                  ...createBrowserPanelTestTab("tab-a", pending ? "" : NEXT_URL, "Page"),
+                  ...(pending ? { urlUnavailableReason: "private" } : {}),
+                },
+              ],
+            }
+          : undefined,
+      );
+      host.sessionKey = sessionKey;
+      const socket = await start(controller);
+      controller.setMode(mode);
+      pending = true;
+      controller.handleGatewayEvent({
+        type: "event",
+        event: "plugin.browser.login_requested",
+        payload: "agent:main:chat",
+      });
+      socket.disconnect(1000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(controller.tabs[0]?.urlUnavailableReason).toBe("private");
+      expect(controller.mode).toBe("interact");
+      expect(controller.view).toBeNull();
+      expect(controller.errorText).toBeNull();
+
+      pending = false;
+      controller.handleGatewayEvent(ended);
+      await flush();
+      await receive(sockets.at(-1)!, screencastFrame(NEXT_URL));
+      expect(controller.view?.url).toBe(NEXT_URL);
+      expect(controller.unavailableTabText).toBeNull();
+      expect(controller.errorText).toBeNull();
+    },
+  );
+
+  it.each(["tab refresh", "audio refresh", "tab failure"])(
+    "reveals a cached private sign-in tab after %s",
+    async (refresh) => {
+      const tabs = createDeferred<unknown>();
+      const manualStatus = createDeferred<unknown>();
+      let manualTabRead = false;
+      let audible = true;
+      const login = {
+        id: "manual-request",
+        tab: { target: "host", profile: "openclaw", targetId: "raw-tab-b" },
+      } as const;
+      let pending = false;
+      let manual = false;
+      const visibleTabs = {
+        running: true,
+        tabs: [
+          createBrowserPanelTestTab("tab-a", PAGE_URL, "Page"),
+          { ...createBrowserPanelTestTab("tab-b", NEXT_URL, "Sign in"), muted: false, audible },
+        ],
+      };
+      const { controller, host, calls } = setup(async ({ path, body }) => {
+        if (path === "/control") {
+          return manual && refresh === "audio refresh"
+            ? manualStatus.promise
+            : { ...status, login: manual ? login : null };
+        }
+        if (path === "/tabs") {
+          if (manual && !manualTabRead) {
+            manualTabRead = true;
+            return tabs.promise;
+          }
+          return {
+            ...visibleTabs,
+            tabs: visibleTabs.tabs.map((tab) =>
+              tab.tabId === "tab-b"
+                ? {
+                    ...tab,
+                    audible,
+                    ...(pending && !manual ? { url: "", urlUnavailableReason: "private" } : {}),
+                  }
+                : tab,
+            ),
+          };
+        }
+        if (path === "/operator/input" && refresh === "tab failure") {
+          throw gatewayRequestError("INVALID_REQUEST", "browser navigation blocked by policy", {
+            details: { reason: "navigation_blocked" },
+          });
+        }
+        if (path === "/screencast" && body?.targetId === "tab-b") {
+          return { ...minted, targetId: login.tab.targetId, url: NEXT_URL };
+        }
+        return undefined;
+      });
+      host.sessionKey = "agent:main:chat";
+      const initialSocket = await start(controller);
+      pending = true;
+      controller.handleGatewayEvent({
+        type: "event",
+        event: "plugin.browser.login_requested",
+        payload: host.sessionKey,
+      });
+      await flush();
+      expect(controller.activeTargetId).toBe("tab-a");
+      expect(controller.tabs[1]?.urlUnavailableReason).toBe("private");
+      expect(controller.login).toBeNull();
+
+      if (refresh === "tab failure") {
+        await vi.advanceTimersByTimeAsync(400);
+        controller.input.handleViewportKeydown(
+          new KeyboardEvent("keydown", { key: "a", cancelable: true }),
+        );
+        await flush();
+        expect(controller.errorText).toContain("Browser rules block this address.");
+      }
+      manual = true;
+      controller.handleGatewayEvent({
+        type: "event",
+        event: "plugin.browser.login_view_changed",
+        payload: host.sessionKey,
+      });
+      await flush();
+      if (refresh === "audio refresh") {
+        audible = false;
+        await receive(initialSocket, JSON.stringify({ type: "audio" }));
+        expect(controller.tabs[1]?.audible).toBe(false);
+        manualStatus.resolve({ ...status, login });
+      }
+      if (refresh === "tab failure") {
+        tabs.reject(gatewayRequestError("UNAVAILABLE", "Tab list temporarily unavailable"));
+      } else {
+        tabs.resolve(visibleTabs);
+      }
+      await flush();
+      expect(controller.activeTargetId).toBe("tab-b");
+      expect(controller.unavailableTabText).toBeNull();
+      expect(controller.login?.id).toBe(login.id);
+      expect(controller.view).toBeNull();
+      const socket = sockets.at(-1)!;
+      await receive(
+        socket,
+        JSON.stringify({
+          type: "ready",
+          targetId: login.tab.targetId,
+          url: NEXT_URL,
+          title: "Sign in",
+        }),
+      );
+      await receive(socket, screencastFrame(NEXT_URL));
+      expect(controller.view?.url).toBe(NEXT_URL);
+      expect(controller.errorText).toBeNull();
+      await controller.finishLogin(false);
+      expect(calls("/login").map(([, request]) => request)).toMatchObject([
+        { method: "POST", body: { id: login.id } },
+      ]);
+      expect(controller.login).toBeNull();
+    },
+  );
+
+  it("defers a sign-in from another profile until control is released", async () => {
+    let releases = 0;
+    const login = { ...signIn, tab: { ...otherRoute, targetId: "account" } };
+    const { controller, host } = setup(async ({ path, method }) => {
+      if (path === "/tabs" && releases === 0) {
+        return { running: true, tabs: [] };
+      }
+      if (path === "/control") {
+        if (method === "DELETE") {
+          releases++;
+        }
+        return { ...status, login, byYou: releases === 0 };
+      }
+      return undefined;
+    });
+    host.sessionKey = "agent:main:chat";
+    controller.setState("controlling", true);
+    controller.handleGatewayEvent({
+      type: "event",
+      event: "plugin.browser.login_view_changed",
+      payload: host.sessionKey,
+    });
+    await flush();
+    expect(releases).toBe(0);
+    expect(controller.login?.id).toBe(login.id);
+    expect(controller.controlling).toBe(true);
+    controller.toggleControl();
+    await flush();
+    expect(releases).toBe(1);
+    expect(controller.operations.route?.profile).toBe(login.tab.profile);
+  });
+
+  it("keeps handback final when the reply is lost after notification", async () => {
+    const reply = createDeferred<unknown>();
+    const { controller, host, calls } = setup(async ({ path }) => {
+      if (path === "/control") {
+        return status;
+      }
+      return path === "/login" ? reply.promise : undefined;
+    });
+    host.sessionKey = "agent:main:chat";
+    controller.checkLogin();
+    await vi.advanceTimersByTimeAsync(0);
+    await receive(sockets.at(-1)!, screencastFrame());
+    expect(controller.login?.id).toBe(signIn.id);
+    const sending = controller.finishLogin(false);
+    await controller.finishLogin(false);
+    expect(calls("/login").map(([, request]) => request)).toMatchObject([
+      { method: "POST", body: { id: signIn.id } },
+    ]);
+    controller.handleGatewayEvent(ended);
+    reply.reject(new Error("Reply lost"));
+    await sending;
+    expect(controller.errorText).toBeNull();
+    expect(controller.login).toBeNull();
+  });
+
+  it.each([true, false])("dismisses sign-in silently (cancel: %s)", async (cancel) => {
+    const { controller, calls } = await live();
+    controller.setState("login", signIn);
+    await controller.finishLogin(cancel);
+    expect(calls("/login").map(([, request]) => request)).toMatchObject([
+      { method: cancel ? "DELETE" : "POST", body: { id: signIn.id } },
+    ]);
+    expect(controller.login).toBeNull();
+    expect(controller.noticeText).toBeNull();
+  });
+
+  it("does not restore a sign-in ended while status was in flight", async () => {
+    const reply = createDeferred<unknown>();
+    const { controller, host } = setup(async ({ path }) =>
+      path === "/control" ? reply.promise : undefined,
+    );
+    host.sessionKey = "agent:main:chat";
+    controller.checkLogin();
+    controller.handleGatewayEvent(ended);
+    reply.resolve(status);
+    await flush();
+    expect(controller.login).toBeNull();
+    expect(controller.controlAvailable).toBe(true);
+  });
+
+  it.each(["confirmed", "lost reply"])(
+    "reconciles the sign-in after an alias close (%s)",
+    async (outcome) => {
+      let closed = false;
+      const { controller, host, calls } = setup(async ({ path }) => {
+        if (path === "/tabs/tab-a") {
+          closed = true;
+          if (outcome === "lost reply") {
+            throw new Error("Close reply lost");
+          }
+          return { ok: true, targetId: signIn.tab.targetId };
+        }
+        if (path === "/control") {
+          return closed ? { ...status, login: null } : status;
+        }
+        return closed && path === "/tabs" ? { running: true, tabs: [] } : undefined;
+      });
+      host.sessionKey = "agent:main:chat";
+      controller.operations.resetRoute(otherRoute);
+      await start(controller);
+      expect(controller.login?.id).toBe(signIn.id);
+      const result = await controller.closeTab("tab-a");
+      await flush();
+      expect(result).toBe(outcome === "confirmed" ? true : "verified");
+      expect(calls("/tabs/tab-a")).toHaveLength(1);
+      expect(controller.login).toBeNull();
+    },
+  );
+
   it("lets an explicit refresh replace an action's error", async () => {
     const { controller } = setup();
     await controller.runAction(async () => {
@@ -453,6 +1054,34 @@ describe("Browser panel streaming", () => {
     void controller.retryEmptyError();
     await flush();
     expect(controller.errorText).toBeNull();
+  });
+
+  it("refreshes a switched tab's frame after viewport resize without an unsolicited repaint", async () => {
+    const { controller, calls, resizes } = setup();
+    controller.handleViewportResize(600, 900);
+    const first = controller.refreshAll();
+    await flush();
+    await receive(sockets[0]!, screencastFrame(PAGE_URL, 600, 900));
+    await first;
+    await vi.advanceTimersByTimeAsync(300);
+    expect(resizes()).toHaveLength(0);
+
+    const switching = controller.selectTab("tab-b");
+    await flush();
+    await receive(sockets[1]!, screencastFrame(NEXT_URL, 1280, 720));
+    await switching;
+    await vi.advanceTimersByTimeAsync(800);
+
+    expect(resizes().at(-1)?.[1]).toMatchObject({
+      body: { targetId: "tab-b", width: 600, height: 900 },
+    });
+    expect(calls("/screencast")).toHaveLength(3);
+    await receive(sockets[2]!, screencastFrame(NEXT_URL, 600, 900));
+    expect(controller.view).toMatchObject({
+      targetId: "tab-b",
+      dataUrl: "blob:frame-2",
+      metrics: { cssWidth: 600, cssHeight: 900 },
+    });
   });
 
   it("does not let continuous mismatched frames postpone the debounced viewport sync", async () => {
@@ -484,7 +1113,6 @@ describe("Browser panel streaming", () => {
     expect(resizes()).toHaveLength(2);
     expect(resizes()[1]?.[1]).toMatchObject({ body: { width: 640, height: 480 } });
 
-    // Repeated frames from a browser that ignores the correction must settle.
     for (let frame = 0; frame < 4; frame += 1) {
       socket.receive(screencastFrame(PAGE_URL, 1300, 800));
       await vi.advanceTimersByTimeAsync(300);

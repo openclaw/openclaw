@@ -28,6 +28,8 @@ refreshes health on demand.
 The health row uses these states:
 
 - Green: the selected linked or configured channel has no reported failure.
+  If you have no channels, a successful check shows "No channels configured"
+  with a green dot.
 - Orange: a channel or health request reports a failure. An unlinked channel
   also stays orange when another configured channel is healthy.
 - Red: linking is required and no healthy configured channel is available.
@@ -41,6 +43,11 @@ still take precedence over a ready-looking connection.
 
 A missing HTTP status does not by itself mean a timeout. The app preserves
 the Gateway's reported check error.
+
+In **Debug**, the **Gateway** card shows **Ready** when the local Gateway
+confirms it can accept chat. A running Gateway that reports it cannot accept
+chat shows **Unavailable**. If startup timed out, **Gateway startup** in the
+details still shows that timeout after the Gateway recovers.
 
 ## How health refresh works
 

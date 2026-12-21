@@ -148,12 +148,9 @@ export function createSessionDiffFileView(bindings: SessionDiffViewBindings) {
   function File(fileProps: { view: FileView; result: SessionsDiffResult }) {
     let fileElement!: HTMLElement;
     let fileToggle: HTMLButtonElement | undefined;
-    // The keyed list retains this owner by source, not refreshed metadata.
     const source = () => fileProps.view.source;
     const file = () => fileProps.view.file;
     const collapsed = () => isCollapsed(file().path);
-    // The pairing budget skips collapsed files. Keep its last real result while
-    // the desktop reader is still painting its exit, rather than emptying Split.
     const rows = createMemo<ReturnType<typeof pairSessionDiffLines>>(
       (previous) =>
         pairedRows().get(fileProps.view) ?? (desktop() && collapsed() ? previous : undefined) ?? [],
@@ -176,7 +173,6 @@ export function createSessionDiffFileView(bindings: SessionDiffViewBindings) {
         return rows();
       },
     });
-    // A retained source has one immutable file path across metadata refreshes.
     onSettled(() => {
       const path = file().path;
       registerFileElement(path, fileElement, () => fileToggle);

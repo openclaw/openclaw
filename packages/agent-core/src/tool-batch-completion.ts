@@ -10,7 +10,6 @@ import { getInternalToolTurnInputScope } from "./internal-hooks.js";
 import type { FinalizedToolCallOutcome } from "./tool-call-outcome.js";
 import type { AgentLoopConfig } from "./types.js";
 
-/** Keep the initiating failure primary without dropping later accepted work's outcome. */
 export function mergeToolExecutionFailure(
   current: ExecutedToolCallBatch["fatal"],
   error: unknown,
@@ -24,9 +23,7 @@ export function mergeToolExecutionFailure(
   let message = "Tool execution failed";
   try {
     message = coerceErrorMessage(current.error);
-  } catch {
-    // A diagnostic getter must not replace either accepted outcome.
-  }
+  } catch {}
   return { error: new AggregateError([current.error, error], message, { cause: current.error }) };
 }
 
@@ -43,7 +40,6 @@ export function mergeRejectedToolOutcomes(
   return failure;
 }
 
-/** Drain before disposal; an existing fatal alone still follows normal batch completion. */
 export async function drainToolCallGroup(
   started: readonly StartedToolCall[],
   entries: readonly FinalizedToolCallEntry[],
@@ -89,11 +85,6 @@ export function resolveToolBatchTermination(finalizedCalls: FinalizedToolCallOut
   };
 }
 
-/**
- * Combines the tool batches one assistant message ran (streamed batches first, then
- * the terminal batch). The turn ends when every result asked to terminate, or when
- * OpenClaw's turn-completion hook says the settled results complete the turn.
- */
 export function combineExecutedToolBatches(
   config: Pick<AgentLoopConfig, "completesToolTurn">,
   message: AssistantMessage,
@@ -107,8 +98,6 @@ export function combineExecutedToolBatches(
       fatal = mergeToolExecutionFailure(fatal, batch.fatal.error);
     }
   }
-  // Completion also commits finalized host replies; run it even if every tool
-  // already requested termination.
   const complete = config.completesToolTurn;
   let completesToolTurn: boolean;
   try {

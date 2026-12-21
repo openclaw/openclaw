@@ -9,13 +9,19 @@ import { hasSessionReadAccessChanged } from "../session-sharing-policy.js";
 import { resolveSessionStoreIdentity } from "../session-store-key.js";
 import { retainGatewaySessionEntryReadOnly } from "../session-utils-read-lifetime.js";
 import { withGatewaySessionEntry } from "../session-utils-store.js";
-import { chatMetadataSessionFields } from "./chat-metadata-contract.js";
+import {
+  chatMetadataSessionFields,
+  readChatMetadataSessionField,
+} from "./chat-metadata-contract.js";
 
 function sameMetadataEntry(previous: SessionEntry | undefined, current: SessionEntry | undefined) {
   return previous && current
     ? !hasSessionReadAccessChanged(previous, current) &&
         chatMetadataSessionFields.every((field) =>
-          isDeepStrictEqual(previous[field], current[field]),
+          isDeepStrictEqual(
+            readChatMetadataSessionField(previous, field),
+            readChatMetadataSessionField(current, field),
+          ),
         )
     : previous === current;
 }
@@ -144,7 +150,6 @@ export async function prepareChatMetadataSessionRead(params: {
         const revision = retained?.captureRevision();
         let preparation: Promise<Awaited<T>> | undefined;
         let failure: { error: unknown } | undefined;
-        // Resolve again to preserve precedence if another canonical/legacy candidate appeared.
         const reading = withGatewaySessionEntry(
           params.sessionKey,
           options,
@@ -157,7 +162,6 @@ export async function prepareChatMetadataSessionRead(params: {
               throw changed();
             }
             assertCurrent();
-            // Start synchronously; capture thrown failures before cleanup can replace them.
             preparation = (async (): Promise<Awaited<T>> => await consume())();
             const pending = preparation;
             preparations.add(pending);

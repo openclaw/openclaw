@@ -38,6 +38,7 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
   RELEASE_QUALIFICATION_ADMISSION_CONTRACT: "1"
   RELEASE_PREFLIGHT_FIRST_CONTRACT: "1"
+  RELEASE_PACKAGE_ONLY_CANDIDATE_CONTRACT: "1"
   RELEASE_RECOVERY_CONTRACT: "1"
 
 jobs:
@@ -89,17 +90,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.workflow_sha }}
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24.22.1"
+          node-version: "24.24.0"
 
       - name: Setup trusted readiness dependencies
         uses: ./.github/actions/setup-pnpm-store-cache
         with:
           cache-mode: off
-          node-version: "24.22.1"
+          node-version: "24.24.0"
       - name: Install trusted readiness dependencies
         env:
           CI: "true"
@@ -153,13 +154,13 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24.22.1"
+          node-version: "24.24.0"
 
       - name: Setup trusted readiness dependencies
         uses: ./.github/actions/setup-pnpm-store-cache
         with:
           cache-mode: off
-          node-version: "24.22.1"
+          node-version: "24.24.0"
       - name: Install trusted readiness dependencies
         env:
           CI: "true"
@@ -224,7 +225,7 @@ jobs:
           submodules: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24.22.1"
+          node-version: "24.24.0"
           package-manager-cache: false
       - name: Authenticate operator and freeze complete Q policy
         id: admission

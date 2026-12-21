@@ -17,7 +17,6 @@ import {
   type CodexAppServerClientOptions,
 } from "./shared-client.js";
 
-/** Reads an already-owned subscription snapshot without acquiring or starting a client. */
 export async function readSharedCodexAppServerUsage(
   options: CodexAppServerClientOptions,
   maxAgeMs: number,
@@ -29,7 +28,6 @@ export async function readSharedCodexAppServerUsage(
   const startOptions =
     options.startOptions ??
     resolveCodexAppServerRuntimeOptions({ pluginConfig: options.pluginConfig }).start;
-  // Native-home accounts can change outside OpenClaw's credential ownership.
   if (startOptions.homeScope === "user" || options.authProfileId === null) {
     return undefined;
   }

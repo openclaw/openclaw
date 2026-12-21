@@ -18,7 +18,6 @@ import { resolveOpenClawStateSqlitePath } from "../../../state/openclaw-state-db
 import type { OpenClawStateReadCommand } from "../../../state/openclaw-state-read.types.js";
 import {
   captureOpenClawStateReadContext,
-  captureOpenClawStateWorkerContext,
   type OpenClawStateReadContext,
 } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
@@ -33,7 +32,10 @@ import {
   restoreSubagentRunPayload,
 } from "./subagent-registry-memory.js";
 import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
-import { readAllSubagentRunsInWorker } from "./subagent-registry.store.read.js";
+import {
+  readAllSubagentRunsInWorker,
+  type SubagentRegistryPayloadMode,
+} from "./subagent-registry.store.read.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSubagentRunPayloadEvicted } from "./subagent-run-payload-facts.js";
 import { SubagentSessionReadLookup } from "./subagent-session-read-scope.js";
@@ -130,7 +132,6 @@ function applySubagentRunChanges<T extends SubagentRunReadRecord>(
   return runs;
 }
 
-/** Selecting a read must not consume another database owner's publication. */
 export function selectSubagentCacheStateForRead<T extends SubagentRunReadRecord>(
   state: SubagentRunsCacheState<T>,
   context?: Pick<OpenClawStateReadContext, "admission">,
@@ -161,7 +162,6 @@ export function rememberSubagentRunsSnapshot<T extends SubagentRunReadRecord>(
     if (!isStateDatabaseReadAdmissionInvalidatedError(error)) {
       throw error;
     }
-    // The write is committed; a closing reader can reload it after reopening.
     cache.state = {};
     return;
   }
@@ -194,7 +194,6 @@ export function rememberSubagentRunsSnapshot<T extends SubagentRunReadRecord>(
     return;
   }
   if (!snapshot) {
-    // Until the first full read, named writes cannot account for durable-only rows.
     const changes = previous.changes ?? new Map<string, SubagentRunChange<T>>();
     for (const runId of changedRunIds) {
       const entry = runs.get(runId);
@@ -207,7 +206,6 @@ export function rememberSubagentRunsSnapshot<T extends SubagentRunReadRecord>(
     return;
   }
   const lookup = previous.lookup;
-  // A failed projection/update cannot leave derived membership ahead of its Map.
   previous.lookup = undefined;
   for (const runId of new Set(changedRunIds)) {
     const entry = runs.get(runId);
@@ -281,7 +279,6 @@ export function getSubagentRunsSnapshot<T extends SubagentRunReadRecord>(
   for (const [runId, entry] of scope?.liveRunIds
     ? selectedEntries(inMemoryRuns, scope.liveRunIds)
     : inMemoryRuns) {
-    // Live memory wins even when a run moved out of the persisted scope.
     setOrDeleteRun(
       merged,
       runId,
@@ -341,10 +338,8 @@ export async function readFullSubagentRuns(
 export async function prepareSubagentRunsCache<T extends SubagentRunReadRecord>(
   cache: SubagentRunsCache<T>,
   load: (context: OpenClawStateWorkerContext) => Promise<Map<string, T>>,
-  prepared?: OpenClawStateWorkerContext,
+  context: OpenClawStateWorkerContext,
 ): Promise<Map<string, T>> {
-  const context = prepared ?? captureOpenClawStateWorkerContext();
-  // Admission adopts a newly created file; cached bytes still belong to the original source.
   const sourceIdentity = context.admission.identity.key;
   if (
     getActiveOpenClawStateDatabaseReadSnapshot({
@@ -352,7 +347,6 @@ export async function prepareSubagentRunsCache<T extends SubagentRunReadRecord>(
       env: context.environment,
     })
   ) {
-    // Private snapshot bytes never become canonical resident facts.
     return load(context);
   }
   const state = selectSubagentCacheStateForRead(cache.state, context);
@@ -368,7 +362,6 @@ export async function prepareSubagentRunsCache<T extends SubagentRunReadRecord>(
     state.pending = {
       promise: Promise.resolve().then(async () => {
         const runs = await load(context);
-        // Committed local publications win over an older worker snapshot.
         if (!cache.state.snapshot) {
           cache.state = {
             snapshot: applySubagentRunChanges(runs, cache.state.changes),
@@ -381,7 +374,6 @@ export async function prepareSubagentRunsCache<T extends SubagentRunReadRecord>(
   }
   const fill = state.pending;
   try {
-    // Shared fill failures propagate; the next request retries.
     await fill.promise;
     return expectDefined(cache.state.snapshot, "prepared subagent registry snapshot");
   } finally {
@@ -391,10 +383,10 @@ export async function prepareSubagentRunsCache<T extends SubagentRunReadRecord>(
   }
 }
 
-/** Apply local commits made during restore before publishing the durable rows. */
 export async function consumeFreshSubagentRuns<T>(
   cache: SubagentRunsCache<SubagentRunRecord>,
   context: OpenClawStateWorkerContext,
+  mode: SubagentRegistryPayloadMode,
   consume: (runs: Map<string, SubagentRunRecord>) => T,
 ): Promise<T> {
   while (cache.state.pending) {
@@ -411,7 +403,7 @@ export async function consumeFreshSubagentRuns<T>(
   const fill: NonNullable<SubagentRunsCacheState<SubagentRunRecord>["pending"]> = {
     changes: new Map(),
     promise: Promise.resolve().then(async () => {
-      const loaded = await readAllSubagentRunsInWorker(context);
+      const loaded = await readAllSubagentRunsInWorker(context, mode);
       assertSubagentReadContext(context);
       const runs = applySubagentRunChanges(fill.replacement ?? loaded, fill.changes);
       result = consumeSubagentRuns(runs, () => consume(runs));
@@ -500,7 +492,6 @@ export function mergeSelectedFullRuns(
   }
   for (const [runId, entry] of selectedEntries(
     inMemoryRuns,
-    // Include durable members so a live ownership move still vetoes their old scope.
     select ? select(getSubagentSessionReadLookup(inMemoryRuns), [...merged.keys()]) : runIds,
   )) {
     setOrDeleteRun(merged, runId, matches(entry) ? entry : undefined);

@@ -20,8 +20,6 @@ import type { InstallPolicySource } from "../security/install-policy.js";
 import { CONFIG_DIR, resolveUserPath } from "../utils.js";
 import { parseHookFrontmatter } from "./frontmatter.js";
 
-// HOOK.md is only parsed for frontmatter; a small cap prevents a malicious or
-// malformed hook package from OOMing the install path.
 const HOOK_MD_MAX_BYTES = 1024 * 1024;
 
 type HookInstallLogger = {
@@ -72,6 +70,7 @@ type HookInstallForwardParams = InstallSafetyOverrides & {
   expectedPackageKind?: "hook-only";
   inspection?: "package-kind";
   beforePersistentApply?: () => void;
+  sourceArchivePath?: string;
   installPolicyRequest?: {
     kind: "plugin-archive" | "plugin-dir" | "plugin-npm";
     requestedSpecifier: string;
@@ -98,6 +97,7 @@ function buildHookInstallForwardParams(params: HookInstallForwardParams): HookIn
     expectedPackageKind: params.expectedPackageKind,
     inspection: params.inspection,
     beforePersistentApply: params.beforePersistentApply,
+    sourceArchivePath: params.sourceArchivePath,
     installPolicyRequest: params.installPolicyRequest,
   });
 }
@@ -195,8 +195,6 @@ async function installFromResolvedHookDir(
     hasPluginManifest || detectBundleManifestFormat(resolvedDir) !== null
       ? "plugin-capable"
       : undefined;
-  // A directory with package.json is a hook pack. A bare hook directory must
-  // contain HOOK.md plus a handler file and installs as a single hook.
   if (await runtime.fileExists(manifestPath)) {
     return await installHookPackageFromDir({
       packageDir: resolvedDir,
@@ -319,6 +317,7 @@ async function installValidatedHookDirectory(
   const installRes = await runtime.installPackageDir(
     copyPackageDirInstallTransactionRequest(params, {
       sourceDir: source.directory,
+      sourceArchivePath: params.sourceArchivePath,
       targetDir,
       mode: effectiveMode,
       timeoutMs,
@@ -342,7 +341,6 @@ async function installValidatedHookDirectory(
       },
     }),
   );
-  // Preserve the attached transaction so the caller can settle payload and config together.
   return installRes.ok ? { ...installRes, ...source.metadata, targetDir } : installRes;
 }
 
@@ -410,8 +408,6 @@ async function installHookPackageFromDir(
   const resolvedHooks = new Set<string>();
   for (const entry of hookEntries) {
     const hookDir = path.resolve(params.packageDir, entry);
-    // Validate both lexical containment and realpath containment so archive
-    // symlinks cannot make package hook entries escape after extraction.
     if (!runtime.isPathInside(params.packageDir, hookDir)) {
       return {
         ok: false,
@@ -530,6 +526,7 @@ async function installHooksFromArchive(
           timeoutMs,
           workTimeoutMs,
           logger,
+          sourceArchivePath: archivePath,
           installPolicyRequest,
         }),
       ),

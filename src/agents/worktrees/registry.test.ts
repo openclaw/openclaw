@@ -2,7 +2,6 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { requireNodeSqlite } from "../../infra/node-sqlite.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -15,12 +14,16 @@ import {
   withStateMigrationBackupForTest,
 } from "../../state/openclaw-state-schema.test-support.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
-import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
+import {
+  explainQueryPlan,
+  observeQueries,
+} from "../../test-utils/sqlite-query-plan.test-support.js";
 import { insertRegistryWorktreeProvisionedChunk } from "./provisioned-snapshot.test-support.js";
 import {
   getRegistryWorktreeProvisionedChunk,
   prepareWorktreeRegistryGuard,
 } from "./registry-read.js";
+import { worktreeReadOperations } from "./registry-read.kernel.js";
 import {
   abortWorktreeRemovalRow,
   claimWorktreeRemovalRow,
@@ -35,7 +38,6 @@ import {
   updateRegistryWorktree,
 } from "./registry.js";
 import {
-  findLiveRegistryWorktreeByOwner,
   findLiveRegistryWorktreeByPath,
   getRegistryWorktree,
   listRegistryWorktrees,
@@ -198,31 +200,27 @@ it("persists, orders, and updates worktree rows through Kysely", async () => {
   expect(await getRegistryWorktreeProvisionedPaths(env, "second")).toBeUndefined();
 });
 
-it("keeps record reads bounded when a worktree has a large provisioning manifest", async () => {
-  record = {
+it("checks live and retired worktree owners without sorting the registry", async () => {
+  await insertRegistryWorktree(env, record);
+  await insertRegistryWorktree(env, {
     ...record,
-    ownerKind: "session",
-    ownerId: "session-1",
-    snapshotRef: "refs/openclaw/snapshots/provisioned",
-    runEndCleanup: { outcome: "retained-provisioned-drift", at: 30 },
-  };
-  const provisionedPaths = Array.from({ length: 1_000 }, (_, index) => `settings-${index}.json`);
-  await insertRegistryWorktree(env, record, { provisionedPaths });
-  const counter = trackSqliteStatementExecutions(
-    requireNativeSqliteDatabase(openOpenClawStateDatabase({ env }).db),
-    ["records"],
-    (sql) => (/\bfrom\s+"worktrees"/iu.test(sql) ? "records" : null),
-  );
-  try {
-    expect(listRegistryWorktrees(env)).toEqual([record]);
-    expect(getRegistryWorktree(env, record.id)).toEqual(record);
-    expect(findLiveRegistryWorktreeByPath(env, record.path)).toEqual(record);
-    expect(findLiveRegistryWorktreeByOwner(env, "session", "session-1")).toEqual(record);
-    expect(counter.textBytes.records).toBeLessThan(4_096);
-  } finally {
-    counter.restore();
-  }
-  expect(await getRegistryWorktreeProvisionedPaths(env, record.id)).toEqual(provisionedPaths);
+    id: "retired",
+    path: path.join(root, "retired"),
+    removedAt: 30,
+    createdAt: 20,
+    lastActiveAt: 20,
+  });
+  const ordered = listRegistryWorktrees(env);
+  expect(ordered.map((entry) => entry.id)).toEqual(["retired", record.id]);
+
+  const { db } = openOpenClawStateDatabase({ env });
+  const queries: string[] = [];
+  using _ = observeQueries(/from\s+"?worktrees"?/i, (sql) => queries.push(sql));
+  const { value } = worktreeReadOperations["worktrees.list"]({ unordered: true }, db);
+  expect(value).toHaveLength(ordered.length);
+  expect(value).toEqual(expect.arrayContaining(ordered));
+  expect(queries).toHaveLength(1);
+  expect(explainQueryPlan(db, queries[0]!)).not.toContain("USE TEMP B-TREE FOR ORDER BY");
 });
 
 it("reads the provisioned-path ledger after captured shared-state migration", async () => {

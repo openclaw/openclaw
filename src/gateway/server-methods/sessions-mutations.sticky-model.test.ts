@@ -1,5 +1,4 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import {
   createClaudeCliBackends,
   testing as cliBackendsTesting,
@@ -7,8 +6,10 @@ import {
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { enqueueFollowupRun } from "../../auto-reply/reply/queue/enqueue.js";
 import { clearFollowupQueue } from "../../auto-reply/reply/queue/state.js";
+import { resolveReplySessionRolloverState } from "../../auto-reply/reply/session-rollover-state.js";
 import { setRuntimeConfigSnapshot } from "../../config/io.js";
 import type { SessionEntry } from "../../config/sessions.js";
+import { resolveResetPreservedSelection } from "../../config/sessions/reset-preserved-selection.js";
 import type { AgentEntryConfig } from "../../config/types.agents.js";
 import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -64,6 +65,7 @@ vi.mock("../../config/config.js", async () => {
   return { ...actual, mutateConfigFileWithRetry: effects.mutateConfigFileWithRetry };
 });
 
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { createGatewaySession } from "../session-create-service.js";
 import { TerminalSessionManager } from "../terminal/session-manager.js";
@@ -254,7 +256,6 @@ beforeAll(async () => {
     assertCurrent: () => {},
   }).authProfileId;
   profileCatalog = await prepareUserProfileCatalog();
-  // Persisted runtime pins need installed owners even when a patch changes only permissions.
   pluginMetadata.snapshot = createPluginMetadataSnapshotFixture({
     plugins: [
       { id: "codex", activation: { onAgentHarnesses: ["codex"] } },
@@ -471,7 +472,7 @@ describe("sessions.patch personal model-account ownership", () => {
       };
       cfg.gateway = { roles: { default: "writer", definitions: { writer } } };
       const catalog = createDeferredCore<ReturnType<typeof catalogSnapshot>>();
-      const catalogEntered = createDeferredCore();
+      const catalogEntered = createTestCheckpoint();
       requestContext.loadGatewayModelCatalogSnapshot.mockImplementationOnce(() => {
         catalogEntered.resolve();
         return catalog.promise;
@@ -479,8 +480,7 @@ describe("sessions.patch personal model-account ownership", () => {
       const readCredential = vi.spyOn(userModelAccounts, "readUserModelAuthProfile");
       const pending = patch({ label: "Must not commit" });
       try {
-        await awaitGateBeforeSettlement(
-          catalogEntered.promise,
+        await catalogEntered.waitBefore(
           pending,
           `Personal ${loss} patch settled before loading the catalog`,
         );
@@ -549,6 +549,43 @@ describe("sessions.patch personal model-account ownership", () => {
 });
 
 describe("explicit session model runtimes", () => {
+  it.each([false, true])(
+    "keeps the configured default model runtime across reset only when explicitly chosen (%s)",
+    async (explicit) => {
+      cliBackendsTesting.setDepsForTest({ resolveRuntimeCliBackends: createClaudeCliBackends });
+      const key = `agent:main:default-runtime-${explicit}`;
+      const model = "anthropic/claude-sonnet-4-6";
+      cfg.agents!.defaults!.model = model;
+      cfg.agents!.defaults!.models = { [model]: { agentRuntime: { id: "claude-cli" } } };
+      await seedSession(key, {});
+      runtimeChoice.prepare.mockImplementation(async ({ runtimeId, preferredRuntimeId }) => ({
+        kind: "ready",
+        runtimeId: runtimeId ?? preferredRuntimeId ?? "claude-cli",
+        validate: () => undefined,
+      }));
+      const response = await patchSession({
+        key,
+        model,
+        ...(explicit ? { agentRuntime: "claude-cli" } : {}),
+      });
+      expect(response[0], response[2]?.message).toBe(true);
+      const stored = readSession(key)!;
+      expect(stored.modelOverrideSource).toBe("default");
+      expect(stored.agentRuntimeOverride).toBe("claude-cli");
+      expect(stored.agentRuntimeOverrideSource).toBe(explicit ? "user" : undefined);
+      const reset = resolveResetPreservedSelection({ entry: stored });
+      const rollover = resolveReplySessionRolloverState(stored, key);
+      for (const next of [reset, rollover]) {
+        expect(next.agentRuntimeOverride).toBe(explicit ? "claude-cli" : undefined);
+        expect(next.agentRuntimeOverrideSource).toBe(explicit ? "user" : undefined);
+      }
+      if (explicit) {
+        const clear = await patchSession({ key, agentRuntime: null });
+        expect(clear[0], clear[2]?.message).toBe(true);
+        expect(readSession(key)?.agentRuntimeOverrideSource).toBeUndefined();
+      }
+    },
+  );
   it.each([
     { agentRuntime: undefined, expectedRuntime: "claude-cli" },
     { agentRuntime: "openclaw", expectedRuntime: "openclaw" },
@@ -676,7 +713,7 @@ describe("explicit session model runtimes", () => {
         requestedRouteResolution: "resolved",
       });
     } finally {
-      clearFollowupQueue(sessionKey);
+      clearFollowupQueue(sessionKey, "reset");
     }
   });
 

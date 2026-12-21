@@ -229,7 +229,6 @@ vi.mock("../agents/codex-native-web-search.js", () => ({
   isCodexNativeWebSearchRelevant: wizardTestMocks.isCodexNativeWebSearchRelevant,
 }));
 
-// Load the wizard through this fixture so mocks register before its dependencies.
 const { runConfigureWizard } = await import("./configure.wizard.js");
 export { runConfigureWizard, wizardTestMocks };
 

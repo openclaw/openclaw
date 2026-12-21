@@ -4,6 +4,7 @@ import {
   type SessionCatalogHost,
   type SessionCatalogSession,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import * as sessionAccessor from "../../config/sessions/session-accessor.js";
@@ -63,7 +64,6 @@ async function withCatalog(
     let fixture: Awaited<ReturnType<typeof createCatalog>> | undefined;
     try {
       fixture = await createCatalog();
-      // Deferred providers must not race the response budget while privacy writes settle.
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       await run(fixture);
     } finally {
@@ -272,7 +272,6 @@ async function createCatalog() {
     provider: registry.sessionCatalogs[0]!.provider,
     changeForeign,
     replaceForeign,
-    enumerate,
     callerId: caller.id,
     foreignOwner,
     owner,
@@ -363,7 +362,6 @@ describe("catalog delivery uses current canonical privacy", () => {
           agentId: "main",
           catalog: { id: "fixture" },
         });
-        // The RPC budget may finish first; progress uses the same current-row privacy projection.
         expect(progressRows(broadcast)).toEqual(["owned"]);
         expectOwnedRowsOrPending(response);
         expect(response.mock.calls[0]?.[1]?.catalogs[1]?.hosts).toEqual([remoteHost]);
@@ -415,11 +413,9 @@ describe("catalog delivery uses current canonical privacy", () => {
       provider.audience = "session-viewers";
       const role = config.gateway!.roles!.definitions.writer!;
       role.sessions!.others = "view";
-      const entered = createDeferredCore();
-      const release = createDeferredCore();
+      const gate = createEnteredGate();
       read.mockImplementation(async ({ hostId, threadId }) => {
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
         return {
           hostId,
           threadId,
@@ -427,9 +423,9 @@ describe("catalog delivery uses current canonical privacy", () => {
         };
       });
       const pending = call("read");
-      await entered.promise;
+      await gate.entered;
       role.sessions!.others = "none";
-      release.resolve();
+      gate.release();
       const denied = await pending;
       expect(denied).toHaveBeenCalledExactlyOnceWith(
         false,
@@ -534,8 +530,6 @@ describe("catalog delivery uses current canonical privacy", () => {
           const result = await pending;
           await enumeration.completion;
           await delivered;
-          // The provider's request snapshot keeps the original adoption even when first read
-          // after its await; publication must reject that now-replaced instance independently.
           expect
             .soft(
               enumeration.observed?.sessions.find((session) => session.threadId === "foreign")
@@ -557,13 +551,11 @@ describe("catalog delivery uses current canonical privacy", () => {
 
   it("rechecks each follower at progress and final delivery after provider awaits", () =>
     withCatalog(async ({ call, changeForeign, owner, foreignOwner, host, list, provider }) => {
-      const entered = createDeferredCore();
-      const progress = createDeferredCore();
+      const gate = createEnteredGate();
       const finish = createDeferredCore();
       list.mockImplementation(async ({ sessionEntries, onHost }) => {
         sessionEntries?.entriesForCatalog?.();
-        entered.resolve();
-        await progress.promise;
+        await gate.hold();
         onHost?.(host);
         return [host];
       });
@@ -590,10 +582,10 @@ describe("catalog delivery uses current canonical privacy", () => {
         call("list", { progressId }, client, broadcast);
       const pending = [start(callers[0]!)];
       try {
-        await entered.promise;
+        await gate.entered;
         pending.push(...callers.slice(1).map(start));
         await changeForeign({ visibility: "draft" });
-        progress.resolve();
+        gate.release();
         await Promise.all(callers.map(({ promise }) => promise));
         for (const output of callers) {
           expect(output.broadcast).toHaveBeenCalledOnce();
@@ -606,7 +598,7 @@ describe("catalog delivery uses current canonical privacy", () => {
         expect.soft((await Promise.all(pending)).map(rows)).toEqual([["owned"], ["owned"], []]);
         expect(list).toHaveBeenCalledTimes(2);
       } finally {
-        progress.resolve();
+        gate.release();
         finish.resolve();
         await Promise.allSettled(pending);
       }

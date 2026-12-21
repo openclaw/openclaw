@@ -5,7 +5,6 @@ type CollaborationPhase =
   | `session.members.${"list" | "listEvidence"}.${"profiles" | "evidence" | "projection"}`
   | `session.discussion.${"info" | "open"}.provider`;
 
-/** Attribute worker and provider waits without collecting session or response data. */
 export async function measureSessionCollaborationPhase<T>(
   name: CollaborationPhase,
   run: () => Promise<T>,
@@ -21,8 +20,6 @@ export async function measureSessionCollaborationPhase<T>(
   } finally {
     try {
       emit({ name, startedAt, endedAt: Date.now(), durationMs: performance.now() - started });
-    } catch {
-      // Diagnostics must preserve the original result or failure.
-    }
+    } catch {}
   }
 }

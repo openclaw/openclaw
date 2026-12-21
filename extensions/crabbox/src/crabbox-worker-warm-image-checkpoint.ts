@@ -80,9 +80,7 @@ export class CrabboxCheckpointCreateError extends Error {
         this.notSubmitted = { provider: record.provider, leaseId: record.leaseId };
         this.unsupported = { message: record.message };
       }
-    } catch {
-      // Old, malformed, or incomplete failure output retains capture uncertainty.
-    }
+    } catch {}
   }
 }
 
@@ -148,8 +146,6 @@ export function parseCheckpointAvailability(stdout: string): "available" | "pend
   if (typeof record.providerState !== "string") {
     throw new Error("Crabbox checkpoint inspect returned an invalid provider state");
   }
-  // Provider states are native (for example Machine0 ACTIVE); verified fork actions
-  // carry readiness. Docker reports available/delete, so retain that positive state.
   return record.providerState === "available" ||
     record.nextAction === "fork_or_delete" ||
     record.nextAction === "fork_restore_or_delete"
@@ -164,7 +160,39 @@ export type CheckpointContext = {
 };
 export type MaintenanceContext = Omit<CheckpointContext, "binary"> & {
   binaries: readonly string[];
+  periodic?: true;
 };
+
+export class CrabboxCheckpointDeletePendingError extends Error {}
+
+function checkpointDeletionInProgress(
+  result: SpawnResult,
+  checkpointId: string | undefined,
+): boolean {
+  if (
+    !checkpointId ||
+    result.termination !== "exit" ||
+    result.code !== 1 ||
+    result.killed ||
+    result.signal !== null ||
+    result.outputLimitExceeded ||
+    result.stderrTruncatedBytes ||
+    result.stdout.trim()
+  ) {
+    return false;
+  }
+  const prefix = `coordinator DELETE /v1/checkpoints/${checkpointId}: http 409: `;
+  const diagnostic = result.stderr.trim();
+  if (!diagnostic.startsWith(prefix)) {
+    return false;
+  }
+  try {
+    const response: unknown = JSON.parse(diagnostic.slice(prefix.length));
+    return isRecord(response) && response.error === "checkpoint_delete_in_progress";
+  } catch {
+    return false;
+  }
+}
 
 function assertCurrent(context: CheckpointContext | MaintenanceContext) {
   context.assertCurrent?.();
@@ -191,6 +219,14 @@ export async function checkpointCommand(
   if (action === "create" && (result.termination !== "exit" || result.code !== 0)) {
     throw new CrabboxCheckpointCreateError(result);
   }
+  if (
+    action === "delete" &&
+    (result.termination === "timeout" || checkpointDeletionInProgress(result, args[2]))
+  ) {
+    throw new CrabboxCheckpointDeletePendingError(
+      crabboxCommandError(commandAction, result).message,
+    );
+  }
   return crabboxCommandOutput(commandAction, result);
 }
 
@@ -212,8 +248,6 @@ export async function deleteCheckpoint(
       ["checkpoint", "delete", checkpointId],
       timeoutMs,
     );
-    // Crabbox exits 0 with this line for ids outside its catalog; a record clears only
-    // after a real deletion or once every configured executable reports it absent.
     if (
       index === binaries.length - 1 ||
       !stdout.split("\n").some((line) => line.trim() === `checkpoint absent id=${checkpointId}`)

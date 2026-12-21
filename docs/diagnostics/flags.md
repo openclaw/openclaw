@@ -181,8 +181,11 @@ are added by these accounting fields.
 
 `model.recovery.decision` marks report the existing attempt owner's accepted or
 rejected recovery branch alongside replay-safety and prior tool-settlement
-booleans. `model.retry.decision` marks explain the retry owner's budget, delay,
-and wait outcomes. These marks add no prompt, tool arguments, raw error text,
+booleans. When a stopped blank tool call or repetition stop is not continued,
+the rejected reason names the cause: `stopped_output_retry_used`,
+`retries_disabled`, `reply_delivered`, `reply_handed_off`, or `reply_composed`.
+Other rejections keep `replay_unsafe` or `no_recovery`. `model.retry.decision`
+marks explain the retry owner's budget, delay, and wait outcomes. These marks add no prompt, tool arguments, raw error text,
 model routes, or session identities. They do not change retry or timeout policy
 and are emitted only through the existing opt-in timeline.
 
@@ -214,7 +217,7 @@ example, `--dev` uses `openclaw-dev-YYYY-MM-DD.log`.
 
 If you set `logging.file`, use that path instead. Logs are JSONL (one JSON
 object per line). Redaction still applies; it is always on.
-See [Logging](/logging) for the full log-path resolution, rotation, and
+See [Logging](/gateway/logging) for the full log-path resolution, rotation, and
 redaction model.
 
 ## Extract logs
@@ -258,7 +261,7 @@ For remote gateways, use `openclaw logs --follow` instead (see
   sensitive.
 - Flags are safe to leave enabled; they only affect log volume for the
   specific subsystem.
-- Use [/logging](/logging) to change log destinations, levels, and redaction.
+- Use [Logging](/gateway/logging) to change log destinations, levels, and redaction.
 
 ## SQLite worker timing
 

@@ -11,22 +11,34 @@ import {
   runWithDiagnosticTraceContext,
 } from "../../infra/diagnostic-trace-context.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
+import {
+  bindTurnObjectScope,
+  registerTurnObject,
+  runWithTurnObjectCensus,
+} from "../../infra/turn-object-census.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { promptInputMedia } from "../../media/prompt-image-input.js";
 import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
+import { projectToolGrant, readToolGrant } from "../../shared/tool-grant.js";
 import {
   assertOperatorAccessProgramAllowed,
   assertOperatorModelAllowed,
   bindOperatorModelExecution,
+  readRunExecutionGrant,
   readRunOperatorAuthority,
   resolveAdmittedRunActiveAssertion,
 } from "../admitted-run-context.js";
+import { narrowToolsAllowToSenderCeiling } from "../agent-command-execution-identity.js";
+import { projectAgentRunAttemptTerminal } from "../agent-run-terminal-outcome.js";
+import { resolveSessionAgentId } from "../agent-scope.js";
 import {
   isHostScopedAgentToolActive,
   runWithAgentRingZeroTools,
 } from "../agent-tools.ring-zero-context.js";
 import type { EmbeddedRunAttemptInternalParams } from "../embedded-agent-runner/run/internal-params.js";
 import type {
-  EmbeddedRunAttemptParams,
+  NativeAwareEmbeddedRunAttemptParams,
   EmbeddedRunAttemptResult,
 } from "../embedded-agent-runner/run/types.js";
 import { resolveAgentHarnessOperatorPolicyError } from "../operator-access-program.js";
@@ -35,6 +47,7 @@ import {
   unwrapModelHeaderSentinelsForProviderEgress,
   unwrapSecretSentinelsForProviderEgress,
 } from "../provider-secret-egress.js";
+import { resolveRunCensusTrigger } from "../run-census-trigger.js";
 import type { SystemAgentToolOptions } from "../tools/system-agent-tool.js";
 import { copyCoreTtsAttemptResultProvenance } from "../tools/tts-tool-result-provenance.js";
 import { createOpenClawAgentHarness, isBuiltInOpenClawAgentHarness } from "./builtin-openclaw.js";
@@ -47,15 +60,18 @@ import { beginContextEngineLogicalTurn } from "./context-engine-turn-begin.js";
 import { AgentHarnessPreflightError } from "./errors.js";
 import {
   assertAgentHarnessExecutionEnvironment,
+  describeAgentHarnessToolPolicyBlock,
   isSystemAgentOnlyAllowlist,
   resolvePluginHarnessDenyAllToolPolicyPrompt,
   resolvePluginHarnessToolPolicies,
+  type ResolvedPluginHarnessToolPolicies,
 } from "./execution-environment.js";
 import { bindHarnessSettledTurnCallback } from "./host-source-authority.js";
 import {
   runAgentHarnessLifecycleAttempt,
   runAgentHarnessLifecycleFinalization,
 } from "./lifecycle.js";
+import { offerNativeRuntimeConsent } from "./native-consent-offer.js";
 import { preparePluginHarnessParams } from "./plugin-attempt-params.js";
 import { resolveAgentHarnessQueueInputAdapter } from "./registry.js";
 import {
@@ -71,7 +87,11 @@ import {
   resolveAgentHarnessPreparedAuthSupport,
   resolveAgentHarnessPreparedRouteSupport,
 } from "./support.js";
-import type { AgentHarness } from "./types.js";
+import {
+  hasAgentHarnessThinkingLevel,
+  isAgentHarnessV3,
+  type AgentHarnessImplementation,
+} from "./types.js";
 
 const log = createSubsystemLogger("agents/harness");
 const WORKSPACE_EFFECT_HOOKS = [
@@ -91,19 +111,20 @@ const WORKSPACE_EFFECT_HOOKS = [
 export { resolveAvailableAgentHarnessPolicy } from "./availability.js";
 
 type AgentHarnessSelectionDecision = Omit<AgentHarnessSelectionFact, "harness"> & {
-  harness: AgentHarness;
+  harness: AgentHarnessImplementation;
 };
 
-export function selectAgentHarness(params: AgentHarnessSelectionParams): AgentHarness {
+export function selectAgentHarness(
+  params: AgentHarnessSelectionParams,
+): AgentHarnessImplementation {
   return selectAgentHarnessDecision(params).harness;
 }
 
-/** Selects one harness that can preserve every prepared route/auth retry candidate. */
 export function selectAgentHarnessForPreparedModelProviders(
   params: Omit<AgentHarnessSelectionParams, "modelProvider"> & {
     modelProviders: readonly AgentHarnessPreparedModelProvider[];
   },
-): AgentHarness {
+): AgentHarnessImplementation {
   const { modelProviders, ...selectionParams } = params;
   if (modelProviders.length === 0) {
     return selectAgentHarness(selectionParams);
@@ -122,8 +143,6 @@ export function selectAgentHarnessForPreparedModelProviders(
   ) {
     return first?.harness ?? selectAgentHarness(selectionParams);
   }
-  // One embedded runtime owns the complete retry set. Auto selection and plugin-declared
-  // fallbacks may resolve individual prepared routes to different harnesses.
   return (
     decisions.find((decision) => decision.selectedHarnessId === "openclaw")?.harness ??
     createOpenClawAgentHarness()
@@ -140,17 +159,15 @@ function selectAgentHarnessDecision(
   };
 }
 
-/** Runs the selected harness's fail-closed settled-turn finalization operation. */
 export async function runAgentHarnessSettledTurnFinalization(
-  params: EmbeddedRunAttemptInternalParams,
+  params: EmbeddedRunAttemptInternalParams<NativeAwareEmbeddedRunAttemptParams>,
   settledAttempt: EmbeddedRunAttemptResult,
-  harness: AgentHarness,
+  harness: AgentHarnessImplementation,
 ) {
-  const internalParams = params as EmbeddedRunAttemptParams & {
+  const internalParams: typeof params & {
     systemAgentTool?: SystemAgentToolOptions;
-  };
-  const finalizeSettledTurn = harness.finalizeSettledTurn?.bind(harness);
-  if (!finalizeSettledTurn) {
+  } = params;
+  if (!harness.finalizeSettledTurn) {
     throw new Error(`Agent harness ${harness.id} cannot safely finalize a settled tool turn.`);
   }
   if (internalParams.systemAgentTool && !isSystemAgentOnlyAllowlist(internalParams.toolsAllow)) {
@@ -175,7 +192,6 @@ export async function runAgentHarnessSettledTurnFinalization(
       {
         ...internalParams,
         operation: "settled-tool-finalization",
-        // This tool-free projection must not replace the conversation's cache or history baseline.
         promptCacheKey: `finalization:${sha256HexPrefixCore(params.runId, 32)}`,
         abortSignal: modelExecution
           ? params.abortSignal
@@ -192,7 +208,13 @@ export async function runAgentHarnessSettledTurnFinalization(
           runAgentHarnessLifecycleFinalization(harness, prepared, () => {
             assertHarnessModelPolicySupport(harness, params);
             modelExecution?.assertCurrent();
-            return finalizeSettledTurn({ attempt: prepared, settledAttempt });
+            if (isAgentHarnessV3(harness) && harness.finalizeSettledTurn) {
+              return harness.finalizeSettledTurn({ attempt: prepared, settledAttempt });
+            }
+            if (hasAgentHarnessThinkingLevel(prepared) && harness.finalizeSettledTurn) {
+              return harness.finalizeSettledTurn({ attempt: prepared, settledAttempt });
+            }
+            throw new Error("Legacy harness finalization requires a resolved thinking level.");
           }),
         ),
       ),
@@ -205,11 +227,16 @@ export async function runAgentHarnessSettledTurnFinalization(
 }
 
 export async function runAgentHarnessAttempt(
-  params: EmbeddedRunAttemptInternalParams,
+  params: EmbeddedRunAttemptInternalParams<NativeAwareEmbeddedRunAttemptParams>,
   nativeSessionRuntime?: import("../embedded-agent-runner/run/model-setup.js").PreparedNativeSessionRuntime,
 ): Promise<EmbeddedRunAttemptResult> {
-  assertOperatorAccessProgramAllowed(readRunOperatorAuthority(params), params.cyberAccessProgram);
-  let internalParams: EmbeddedRunAttemptInternalParams & {
+  const nativeOwnsAccessProgram =
+    nativeSessionRuntime?.auth === "native" &&
+    nativeSessionRuntime.harness.nativeModelPolicySupport === "exact";
+  if (!nativeOwnsAccessProgram) {
+    assertOperatorAccessProgramAllowed(readRunOperatorAuthority(params), params.cyberAccessProgram);
+  }
+  let internalParams: EmbeddedRunAttemptInternalParams<NativeAwareEmbeddedRunAttemptParams> & {
     systemAgentTool?: SystemAgentToolOptions;
   } = params;
   if (nativeSessionRuntime) {
@@ -220,8 +247,6 @@ export async function runAgentHarnessAttempt(
       model: params.modelId,
     });
   }
-  // A bound native connection owns the real route. Outer model config cannot
-  // redirect its transcript or credentials through a second support decision.
   const selection =
     nativeSessionRuntime?.auth === "native"
       ? {
@@ -254,8 +279,30 @@ export async function runAgentHarnessAttempt(
           preparedModelProvider: params.runtimePlan?.auth !== undefined,
         });
   const harness = selection.harness;
-  // Capture this registration before any awaited preparation; IDs and dispatch methods
-  // do not establish that an external sink understands separate question permission.
+  if (!selection.builtIn && promptInputMedia(params).audio) {
+    const message =
+      "This runtime cannot send recordings. Choose a model with native audio input in the built-in runtime and try again.";
+    throw new AgentHarnessPreflightError(message, { userMessage: message });
+  }
+  const censusHarness = selection.builtIn
+    ? "embedded"
+    : harness.id === "codex"
+      ? "codex"
+      : selection.ownerPluginId === "acpx"
+        ? "acp"
+        : undefined;
+  if (
+    !hasAgentHarnessThinkingLevel(params) &&
+    !(
+      nativeSessionRuntime?.auth === "native" &&
+      nativeSessionRuntime.harness === harness &&
+      isAgentHarnessV3(harness)
+    )
+  ) {
+    throw new AgentHarnessPreflightError(
+      "Thinking omission requires the captured native V3 harness.",
+    );
+  }
   const queueInputAdapter = selection.builtIn
     ? "human-and-question-permission"
     : resolveAgentHarnessQueueInputAdapter(harness);
@@ -299,25 +346,35 @@ export async function runAgentHarnessAttempt(
             }
           : prepared,
         async (attempt) => {
+          registerTurnObject("attempt_context", attempt);
           if (harness.executionEnvironment === "host-only") {
-            // Prepared turns can outlive agent consent; the live config owner
-            // must still authorize native work after all asynchronous setup.
-            const currentConsent = await assertAgentHarnessExecutionEnvironment(harness, {
+            const current = await assertAgentHarnessExecutionEnvironment(harness, {
               ...params,
               config: readRuntimeConfig(),
             });
-            if (nativePermissionsConsented && !currentConsent) {
+            if (nativePermissionsConsented && !current.consented) {
               const message =
                 "Native runtime consent was revoked before dispatch. Review this chat's permissions before retrying.";
               throw new AgentHarnessPreflightError(message, { desktopMessage: message });
             }
           }
           attempt.hostCapabilities?.assertActive();
-          assertOperatorAccessProgramAllowed(
-            readRunOperatorAuthority(params),
-            params.cyberAccessProgram,
-          );
-          return harness.runAttempt(attempt);
+          if (!nativeOwnsAccessProgram) {
+            assertOperatorAccessProgramAllowed(
+              readRunOperatorAuthority(params),
+              params.cyberAccessProgram,
+            );
+          }
+          if (!selection.builtIn) {
+            await scheduledNoticePrompt(internalParams.runId)?.();
+          }
+          if (isAgentHarnessV3(harness)) {
+            return harness.runAttempt(attempt);
+          }
+          if (hasAgentHarnessThinkingLevel(attempt)) {
+            return harness.runAttempt(attempt);
+          }
+          throw new Error("Legacy harness attempt requires a resolved thinking level.");
         },
       );
       await nativeSessionRuntime?.assertCurrent();
@@ -378,12 +435,10 @@ export async function runAgentHarnessAttempt(
       throw new Error("agent harness requires active admitted run authority");
     }
     assertCurrent();
-    // Agent callbacks can write workspace files even when the turn never runs a tool.
     await awaitBaseline?.();
     internalParams.abortSignal?.throwIfAborted();
     assertCurrent();
     if (recorder) {
-      // Promote approved input before the host binds annotation to its exact stored row.
       await recorder.persistApproved({ cwd: internalParams.cwd ?? internalParams.workspaceDir });
       assertCurrent();
     }
@@ -396,6 +451,12 @@ export async function runAgentHarnessAttempt(
     systemAgentTool: _systemAgentTool,
     ...attemptParams
   } = internalParams;
+  // A plugin harness runs native tools under the session's own mode, so every sender ceiling
+  // holds to the read-only allowlist there.
+  if (!selection.builtIn && readRunExecutionGrant(attemptParams)?.permissionCeiling) {
+    const grant = narrowToolsAllowToSenderCeiling(readToolGrant(attemptParams));
+    Object.assign(attemptParams, projectToolGrant(grant));
+  }
   const pluginAttempt = await withoutInternalHarnessAuthority(
     attemptParams,
     harness,
@@ -405,18 +466,51 @@ export async function runAgentHarnessAttempt(
   let result: EmbeddedRunAttemptResult;
   let assembly: ContextEngineAssemblySnapshot | undefined;
   try {
-    const run = () =>
+    const run = (execute: typeof runPreparedAttempt) =>
       runAgentHarnessOperation(harness, params, () =>
         runWithAgentRingZeroTools(ringZeroTools, async () => {
-          // Resolve plugin policy after entering the host scope. Ring-zero tools are
-          // trusted setup authority and must survive ordinary deny-all policy.
           const hostOpenClawAuthority =
             isHostScopedAgentToolActive("openclaw") &&
             isSystemAgentOnlyAllowlist(pluginAttempt.params.toolsAllow);
-          nativePermissionsConsented = await assertAgentHarnessExecutionEnvironment(
-            harness,
-            params,
+          let nativePermissions = await assertAgentHarnessExecutionEnvironment(harness, params);
+          const assertActive = resolveAdmittedRunActiveAssertion(
+            params.admittedRunContext,
+            params.abortSignal,
           );
+          if (
+            nativePermissions.canOfferConsent &&
+            selection.ownerPluginId &&
+            params.sessionKey &&
+            assertActive &&
+            (await offerNativeRuntimeConsent({
+              config: params.config,
+              harness,
+              ownerPluginId: selection.ownerPluginId,
+              agentId: resolveSessionAgentId({
+                config: params.config,
+                agentId: params.agentId,
+                sessionKey: params.sessionKey,
+              }),
+              sessionId: params.sessionId,
+              sessionKey: params.sessionKey,
+              admittedRunContext: params.admittedRunContext,
+              turnSource: {
+                channel: params.messageChannel ?? params.messageProvider,
+                to: params.currentMessagingTarget ?? params.currentChannelId,
+                accountId: params.agentAccountId,
+                threadId: params.currentThreadTs,
+              },
+              assertActive,
+              signal: params.abortSignal,
+            }))
+          ) {
+            nativePermissions = await assertAgentHarnessExecutionEnvironment(harness, {
+              ...params,
+              config: readRuntimeConfig(),
+            });
+          }
+          nativePermissionsConsented = nativePermissions.consented;
+          let toolPolicies: ResolvedPluginHarnessToolPolicies | undefined;
           const preparedParams = selection.builtIn
             ? pluginAttempt.params
             : await preparePluginHarnessParams(
@@ -425,22 +519,26 @@ export async function runAgentHarnessAttempt(
                 nativePermissionsConsented,
                 pluginAttempt.setInputAttachmentReadAllowed,
                 attemptParams.runtimePluginToolGrant !== undefined,
-                // Pending native supervision has no model identity to prepare against yet.
                 nativeSessionRuntime?.auth === "native"
                   ? (nativeSessionRuntime.modelRef ?? null)
                   : undefined,
                 pluginAttempt.setToolPolicyScope,
+                (policies) => {
+                  toolPolicies = policies;
+                },
               );
           const effectiveAttemptParams =
             hostOpenClawAuthority && preparedParams.pluginHarnessToolPolicyRestricted
               ? { ...preparedParams, pluginHarnessToolPolicyRestricted: false }
               : preparedParams;
+          const preparedToolPolicies = toolPolicies;
           assertPluginHarnessConversationToolPolicySupport(
             harness,
             effectiveAttemptParams.pluginHarnessToolPolicyRestricted === true &&
               !nativePermissionsConsented,
+            preparedToolPolicies &&
+              (() => describeAgentHarnessToolPolicyBlock(preparedToolPolicies, harness)),
           );
-          // Load the calculator only after admission and final host policy preparation.
           return import("./tool-authority.runtime.js").then(
             ({ withPreparedEmbeddedRunToolAuthority }) => {
               const toolAuthorityParams = {
@@ -477,13 +575,38 @@ export async function runAgentHarnessAttempt(
                         ? { ...input, toolsAllow: [] }
                         : input;
                     },
-                (prepared) => pluginAttempt.runWithHostScope(() => runPreparedAttempt(prepared)),
+                (prepared) => pluginAttempt.runWithHostScope(() => execute(prepared)),
               );
             },
           );
         }),
       );
-    ({ result, assembly } = await runWithContextEngineAssemblyAttempt(run));
+    ({ result, assembly } = await runWithTurnObjectCensus(
+      censusHarness,
+      resolveRunCensusTrigger(internalParams),
+      undefined,
+      () => {
+        if (harness.id === "codex") {
+          registerTurnObject("host_capability_snapshot", pluginAttempt.params.hostCapabilities);
+        }
+        const execute = bindTurnObjectScope(runPreparedAttempt);
+        return runWithContextEngineAssemblyAttempt(() => run(execute));
+      },
+      ({ result: attemptResult }) => {
+        const terminal = projectAgentRunAttemptTerminal(attemptResult.terminal);
+        if (
+          terminal.aborted ||
+          terminal.timedOut ||
+          (!terminal.cleanupYieldAborted && attemptResult.lastAssistant?.stopReason === "aborted")
+        ) {
+          return "aborted";
+        }
+        return terminal.failed || attemptResult.lastAssistant?.stopReason === "error"
+          ? "error"
+          : "ok";
+      },
+      { signal: internalParams.abortSignal },
+    ));
   } finally {
     pluginAttempt.closeHostCapabilities();
   }
@@ -521,7 +644,10 @@ export async function runAgentHarnessAttempt(
   return copyCoreTtsAttemptResultProvenance(result, publicResult);
 }
 
-function assertHarnessModelPolicySupport(harness: AgentHarness, params: EmbeddedRunAttemptParams) {
+function assertHarnessModelPolicySupport(
+  harness: AgentHarnessImplementation,
+  params: NativeAwareEmbeddedRunAttemptParams,
+) {
   const authority = readRunOperatorAuthority(params);
   assertParticipationRuntime(authority?.participationCeiling, harness.id);
   const error = !isBuiltInOpenClawAgentHarness(harness)
@@ -534,12 +660,11 @@ function assertHarnessModelPolicySupport(harness: AgentHarness, params: Embedded
 }
 
 async function runAgentHarnessOperation<T>(
-  harness: AgentHarness,
-  params: EmbeddedRunAttemptParams,
+  harness: AgentHarnessImplementation,
+  params: NativeAwareEmbeddedRunAttemptParams,
   execute: () => Promise<T>,
 ): Promise<T> {
   const builtIn = isBuiltInOpenClawAgentHarness(harness);
-  // Embedded prompt assembly refreshes this at consumption; plugin host capabilities need it here.
   if (!builtIn) {
     await prepareActiveNodeContext(readRunOperatorAuthority(params)?.profileId);
   }
@@ -564,10 +689,10 @@ async function runAgentHarnessOperation<T>(
 }
 
 function withoutPluginHarnessPrivateState(
-  params: EmbeddedRunAttemptInternalParams & { __openclawSourceReplyDeliveryRuntime?: unknown },
-): Omit<import("./types.js").AgentHarnessAttemptParamsV2, "hostCapabilities"> {
-  // Keep host admission and preparation state behind one projection for every handoff.
-  // The released replyOperation reference delegates to the same controller owner.
+  params: EmbeddedRunAttemptInternalParams<NativeAwareEmbeddedRunAttemptParams> & {
+    __openclawSourceReplyDeliveryRuntime?: unknown;
+  },
+) {
   const {
     admittedRunContext: _admittedRunContext,
     thinkingExplicit: _thinkingExplicit,
@@ -577,6 +702,7 @@ function withoutPluginHarnessPrivateState(
     completionCheck: _completionCheck,
     preparedSessionTarget: _preparedSessionTarget,
     bindWatchdogAttempt: _bindWatchdogAttempt,
+    onMemoryFlushModelProgress: _onMemoryFlushModelProgress,
     onContextAccountingEvent: _onContextAccountingEvent,
     onCompactionRequestBudget: _onCompactionRequestBudget,
     contextEngineLogicalTurnLease: _contextEngineLogicalTurnLease,
@@ -593,10 +719,10 @@ function withoutPluginHarnessPrivateState(
 }
 
 function prepareHarnessFinalizationParams(
-  params: EmbeddedRunAttemptParams & { systemAgentTool?: SystemAgentToolOptions },
+  params: NativeAwareEmbeddedRunAttemptParams & { systemAgentTool?: SystemAgentToolOptions },
   builtIn: boolean,
 ): import("./types.js").AgentHarnessSettledTurnFinalizationAttemptParams<
-  import("./types.js").AgentHarnessAttemptParamsV2
+  import("./types.js").AgentHarnessAttemptParamsV3
 > {
   const {
     hostCapabilities: _hostCapabilities,
@@ -620,21 +746,22 @@ function prepareHarnessFinalizationParams(
 }
 
 async function withoutInternalHarnessAuthority(
-  params: EmbeddedRunAttemptParams,
-  harness: AgentHarness,
+  params: NativeAwareEmbeddedRunAttemptParams,
+  harness: AgentHarnessImplementation,
   builtIn: boolean,
   ownerPluginId: string | undefined,
 ): Promise<{
-  params: import("./types.js").AgentHarnessAttemptParamsV2;
+  params: import("./types.js").AgentHarnessAttemptParamsV3;
   closeHostCapabilities: () => void;
   setInputAttachmentReadAllowed: (allowed: boolean) => void;
-  setToolPolicyScope: (scope: "conversation" | "turn" | undefined) => void;
+  setToolPolicyScope: (
+    scope: "conversation" | "turn" | undefined,
+    sessionEventSteerEligible?: boolean,
+  ) => void;
   runWithHostScope: <T>(run: () => Promise<T>) => Promise<T>;
 }> {
   if (builtIn) {
     return {
-      // The caller hands us its fresh rest object; extend it without copying again.
-      // Only plugin handoffs need the private-state projection below.
       params: Object.assign(params, {
         operationalRunInstance: params.admittedRunContext.operationalRunInstance,
       }) as import("./types.js").AgentHarnessAttemptParamsV2,
@@ -651,6 +778,10 @@ async function withoutInternalHarnessAuthority(
     attempt: params,
     requiredNodeCommands: harness.cloudPlacement?.devicePlacement?.requiredNodeCommands,
     nativeModelPolicySupport: harness.nativeModelPolicySupport,
+    nativeTools:
+      harness.executionEnvironment === "host-only"
+        ? harness.conversationToolPolicyNativeTools
+        : undefined,
     pluginId:
       ownerPluginId ??
       (() => {

@@ -2,9 +2,13 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, posix, resolve } from "node:path";
-import { beforeAll, expect, it } from "vitest";
+import { beforeAll, expect, it, vi } from "vitest";
 import noForcedProcessExit from "../../scripts/lib/no-forced-process-exit.mjs";
-import { ADMISSION_FILES } from "../../scripts/lib/no-operator-permission-read.mjs";
+import {
+  ADMISSION_FILES,
+  MINT_FILES,
+  TOOL_OWNER_READ_FILES,
+} from "../../scripts/lib/no-operator-permission-read.mjs";
 import { REFUSAL_FILES } from "../../scripts/lib/no-operator-refusal-construction.mjs";
 import noRecursiveReaddir from "../../scripts/lib/no-recursive-readdir.mjs";
 import {
@@ -12,6 +16,7 @@ import {
   OWNER_PRODUCER_FILES,
   TURN_FLAG_FILES,
 } from "../../scripts/lib/no-turn-authority-derivation.mjs";
+import boundaryGuards from "../../scripts/oxlint-boundary-guards.mjs";
 
 const FIXTURES = "test/fixtures/oxlint-boundary-guards";
 const forcedExit = "no-forced-process-exit";
@@ -34,13 +39,18 @@ const cases = [
   ["no-raw-window-open-call", "boundary-calls.test-harness.tsx", 0],
   ["no-register-http-handler-call", "boundary-calls.test-harness.tsx", 0],
   ["no-widen-then-assert", "widen-then-assert-violation.test.ts", 3, [3, 7, 13]],
+  ["no-bundled-channel-bare-context-builder", "extensions/channel/src/finalize.ts", 2, [3, 4]],
+  ["no-bundled-channel-bare-context-builder", "extensions/channel/src/fallback.ts", 2, [3, 4]],
+  ["no-bundled-channel-bare-context-builder", "extensions/channel/src/injected.ts", 0],
+  ["no-bundled-channel-bare-context-builder", "extensions/channel/src/context.test-support.ts", 0],
+  ["no-bundled-channel-bare-context-builder", "extensions/channel/src/context.test-helpers.ts", 0],
+  ["no-bundled-channel-bare-context-builder", "extensions/channel/src/context.test-harness.ts", 0],
+  ["no-bundled-channel-bare-context-builder", "extensions/channel/src/context.e2e.ts", 0],
   ["no-operator-permission-read", "operator-permission-recheck-violation.ts", 4, [1, 4, 6, 8]],
-  // A refusal built at tool time (line 4) and a subclass (line 7); instanceof reads are fine.
+  ["no-operator-permission-read", "run-authority-mint-violation.ts", 4, [1, 4, 8, 9]],
+  ["no-operator-permission-read", "stop-work-authority-read-violation.ts", 4, [1, 2, 6, 6]],
+  ["no-operator-permission-read", "tool-owner-read-violation.ts", 2, [4, 9]],
   ["no-operator-refusal-construction", "operator-refusal-construction-violation.ts", 2, [4, 7]],
-  // Planted divergence: a resumed turn reads its start kind; owner status comes from
-  // destructuring defaults (source and aliased destination), from scopes, from defaults to
-  // owner and from function values. Pass-throughs (lines 9-10) and narrowing forms (lines
-  // 23-30) are not reported.
   [
     "no-turn-authority-derivation",
     "turn-authority-derivation-violation.ts",
@@ -50,12 +60,13 @@ const cases = [
   ["no-chained-type-assertions", "chained-type-assertions-violation.ts", 3],
 ] satisfies [string, string, number, number[]?][];
 
-// Shrink only. When a file leaves a list, lower its ceiling in the same change; never raise one.
 const allowlists = [
-  ["no-operator-permission-read", "", ADMISSION_FILES, 58],
+  ["no-operator-permission-read", "Permission read:", ADMISSION_FILES, 58],
+  ["no-operator-permission-read", "Run authority minted:", MINT_FILES, 6],
+  ["no-operator-permission-read", "Tool owner check:", TOOL_OWNER_READ_FILES, 13],
   ["no-operator-refusal-construction", "", REFUSAL_FILES, 9],
   ["no-turn-authority-derivation", "Turn-kind flag:", TURN_FLAG_FILES, 18],
-  ["no-turn-authority-derivation", "Owner status:", OWNER_PRODUCER_FILES, 13],
+  ["no-turn-authority-derivation", "Owner status:", OWNER_PRODUCER_FILES, 12],
   ["no-turn-authority-derivation", "Capability module:", CAPABILITY_PROVENANCE_FILES, 3],
 ] as const;
 
@@ -82,7 +93,7 @@ it("drops every allowlist entry that no longer trips its check", () => {
       ),
     }),
   );
-  const files = [...new Set(allowlists.flatMap((allowlist) => [...allowlist[2]]))];
+  const files = [...new Set(allowlists.flatMap((allowlist) => [...allowlist[2].keys()]))];
   const run = spawnSync(
     process.execPath,
     [
@@ -99,19 +110,20 @@ it("drops every allowlist entry that no longer trips its check", () => {
   expect(run.error).toBeUndefined();
   const found = (JSON.parse(run.stdout) as { diagnostics: typeof diagnostics }).diagnostics;
   const stale = allowlists.flatMap(([rule, kind, list]) =>
-    [...list]
-      .filter(
-        (file) =>
-          !found.some(
-            (diagnostic) =>
-              diagnostic.filename.replaceAll("\\", "/") === file &&
-              diagnostic.code === `openclaw-boundaries(${rule})` &&
-              diagnostic.message.startsWith(kind),
-          ),
-      )
-      .map((file) => `${rule} ${kind} ${file}`),
+    [...list.keys()].flatMap((file) => {
+      const count = found.filter(
+        (diagnostic) =>
+          diagnostic.filename.replaceAll("\\", "/") === file &&
+          diagnostic.code === `openclaw-boundaries(${rule})` &&
+          diagnostic.message.startsWith(kind),
+      ).length;
+      const expected = list instanceof Map ? list.get(file) : count || 1;
+      return count === expected
+        ? []
+        : [`${rule} ${kind} ${file}: listed ${expected}, found ${count}`];
+    }),
   );
-  expect(stale, "Remove these entries and lower the ceiling").toEqual([]);
+  expect(stale, "Lower the listed count, or remove the entry and lower the ceiling").toEqual([]);
 });
 
 const recursiveKinds = {
@@ -153,7 +165,6 @@ it.each([
       reported = true;
     },
   });
-  // Scope admission is separate from the real AST/binding checks below.
   listeners.MemberExpression?.({
     type: "MemberExpression",
     computed: false,
@@ -229,7 +240,6 @@ beforeAll(() => {
 it.each(cases)(
   "reports expected violations for %s in %s",
   (rule, file, violations, lines?: number[]) => {
-    // A fixture can trigger sibling rules; match both its file and its owning rule.
     const matching = diagnostics.filter(
       (diagnostic) =>
         diagnostic.filename.replaceAll("\\", "/") === posix.join(FIXTURES, file) &&
@@ -283,4 +293,81 @@ it("does no scope or listener work when the source cannot mention readdir", () =
       },
     }),
   ).toEqual({});
+});
+
+it("resolves assertion references once per file without losing unresolved references", () => {
+  const program = { type: "Program", parent: null };
+  const variable = {
+    defs: [
+      {
+        type: "Variable",
+        node: {
+          type: "VariableDeclarator",
+          id: {
+            type: "Identifier",
+            typeAnnotation: { typeAnnotation: { type: "TSUnknownKeyword" } },
+          },
+          init: { type: "ObjectExpression" },
+          end: 1,
+          parent: { type: "VariableDeclaration", kind: "const", parent: program },
+        },
+      },
+    ],
+    references: [],
+  };
+  const expressions = Array.from({ length: 256 }, (_, index) => ({
+    type: "Identifier",
+    name: "value",
+    start: 10 + index * 2,
+    end: 11 + index * 2,
+  }));
+  for (const resolved of [variable, null]) {
+    let scopeReads = 0;
+    let referenceReads = 0;
+    const references = [
+      { identifier: expressions[0]!, resolved: null },
+      ...expressions.map((identifier) => ({
+        get identifier() {
+          referenceReads++;
+          return identifier;
+        },
+        resolved,
+      })),
+    ];
+    const report = vi.fn();
+    const listener = boundaryGuards.rules["no-widen-then-assert"].create({
+      cwd: "/fixture",
+      physicalFilename: "/fixture/src/assertions.ts",
+      sourceCode: {
+        text: "",
+        scopeManager: {
+          get scopes() {
+            scopeReads++;
+            return [{ references }];
+          },
+        },
+      },
+      report,
+    });
+    const checkAssertion = listener.TSAsExpression;
+    if (!checkAssertion) {
+      throw new Error("The assertion rule must provide its listener for an in-scope file");
+    }
+    const assertion = (expression: { type: string; start?: number; end?: number }) => ({
+      type: "TSAsExpression",
+      expression,
+      start: expression.start ?? 0,
+      typeAnnotation: { type: "TSTypeLiteral", members: [] },
+      parent: program,
+    });
+    checkAssertion(assertion({ type: "Literal" }));
+    expect(scopeReads).toBe(0);
+    for (const expression of expressions) {
+      checkAssertion(assertion({ ...expression }));
+    }
+    expect(report).toHaveBeenCalledTimes(resolved ? expressions.length - 1 : 0);
+    expect(scopeReads).toBe(1);
+    expect(referenceReads).toBeGreaterThan(0);
+    expect(referenceReads).toBeLessThanOrEqual(expressions.length * 2);
+  }
 });

@@ -30,9 +30,7 @@ export async function normalizeSentMediaUrlsForDelivery(params: {
           normalizedUrls.add(candidate);
         }
       }
-    } catch {
-      // Keep the original evidence. Delivery normalization will report invalid media separately.
-    }
+    } catch {}
   }
   return [...normalizedUrls];
 }

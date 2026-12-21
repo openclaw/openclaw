@@ -12,10 +12,10 @@ import * as approvalStore from "./operator-approval-store.js";
 import { createGatewayBroadcaster } from "./server-broadcast.js";
 import { makeClient } from "./server-broadcast.test-helpers.js";
 import { createSessionMessageSubscriberRegistry } from "./server-chat-state.js";
+import { listVisiblePendingApprovalRequests } from "./server-methods/approval-record-lookup.js";
 import {
   broadcastApprovalResolvedEvent,
   buildRequestedApprovalEvent,
-  listVisiblePendingApprovalRequests,
 } from "./server-methods/approval-shared.js";
 import { sessionSubscriptionHandlers } from "./server-methods/sessions-subscriptions.js";
 import { createGatewayRequestContext } from "./server-request-context.js";
@@ -375,7 +375,6 @@ it("selects entitled exec records before unrelated reviewers can exhaust replay"
         broadcastToConnIds: vi.fn(),
         getLiveManager: () => manager,
       });
-      // The session runtime learns participation bindings from the manager's lifecycle.
       runtime.publish({ phase: "pending", record: rows.at(-1)! });
       for (const [client, id] of [
         [entries[0]!.client, participating.id],

@@ -1,5 +1,6 @@
 package ai.openclaw.app.chat
 
+import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayErrorDetails
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.gateway.GatewaySession
@@ -133,7 +134,7 @@ class ChatControllerProgressCardTest {
         }
         deniedFetch.completeExceptionally(
           GatewayRequestRejected(
-            GatewaySession.ErrorShape(
+            ErrorShape(
               code = "INVALID_REQUEST",
               message = "Session access denied",
               details = GatewayErrorDetails("SESSION_PARTICIPATION_REQUIRED", false, null),
@@ -500,7 +501,7 @@ class ChatControllerProgressCardTest {
         cardResponse(
           markdown = "Inspecting",
           steps =
-            """[{"step":"Done","status":"completed"},{"step":"Now","status":"in_progress"},{"step":"Bad","status":"unknown"},{"status":"pending"}]""",
+            """[{"step":"Done","status":"completed"},{"step":"Now","status":"in_progress"},{"step":"Also now","status":"in_progress"},{"step":"Bad","status":"unknown"},{"status":"pending"}]""",
         ),
       )
       val controller = newController(gateway)
@@ -517,6 +518,7 @@ class ChatControllerProgressCardTest {
             listOf(
               ChatPlanStep("Done", ChatPlanStepStatus.Completed),
               ChatPlanStep("Now", ChatPlanStepStatus.InProgress),
+              ChatPlanStep("Also now", ChatPlanStepStatus.InProgress),
             ),
         ),
         controller.progressCard.value,

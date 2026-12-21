@@ -170,10 +170,8 @@ disposable users locally, so it does not accept `--credential-source` or
 `--credential-role`. Override the homeserver image with
 `OPENCLAW_QA_MATRIX_TUWUNEL_IMAGE`; tune negative no-reply assertions with
 `OPENCLAW_QA_MATRIX_NO_REPLY_WINDOW_MS` (default `8000`, clamped to the active
-scenario timeout). The single-shot command normally forces a clean exit after
-artifacts flush because Matrix crypto native handles can outlive cleanup; set
-`OPENCLAW_QA_MATRIX_DISABLE_FORCE_EXIT=1` only for a direct test harness that
-needs the command to return instead.
+scenario timeout). The single-shot command exits normally after artifacts
+flush; errors are reported through the standard error path and set exit code 1.
 
 Each run writes the normal QA Lab artifacts under the selected output
 directory: `qa-suite-report.md`, `qa-suite-summary.json`, and

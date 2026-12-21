@@ -143,7 +143,6 @@ it.for(methods)(
           }),
         ).toBe(false);
         expect((await invoke(who)).ok, name).toBe(false);
-        // The compact transport reference reaches the same creator-only binding.
         const resolutionRef = buildApprovalResolutionRef({
           approvalId: record.id,
           approvalKind: "exec",
@@ -185,7 +184,6 @@ it.for(methods)(
       expect((await invoke(synthetic)).ok).toBe(false);
       expect((await invoke(creator)).ok).toBe(true);
       await expect(registered.decision).resolves.toBe("allow-once");
-      // A new browser connection for the same person can observe the same local winner.
       const reconnected = client("creator", ["operator.read", "operator.write"]);
       reconnected.connId = "reconnected-creator";
       expect((await invoke(reconnected)).ok).toBe(true);
@@ -442,7 +440,6 @@ it.for(["direct", "child"] as const)(
                     "requested record",
                   );
                   expect(record.participation).toEqual(runtime ? expectedBinding : undefined);
-                  // Only the creator's connections can resolve a participation approval.
                   expect(forwarder.handleRequested).toHaveBeenCalledTimes(runtime ? 0 : 1);
                   forwarder.handleRequested.mockClear();
                   expect(authorize("exec.approval.waitDecision", record.id)).toBe(
@@ -451,13 +448,10 @@ it.for(["direct", "child"] as const)(
                   expect(
                     authorize("exec.approval.waitDecision", record.id.slice(0, 8)),
                   ).toBeUndefined();
-                  for (const method of [
-                    "exec.approval.get",
-                    "exec.approval.list",
-                    "plugin.approval.request",
-                  ]) {
+                  for (const method of ["exec.approval.get", "exec.approval.list"]) {
                     expect(authorize(method, record.id)).toBeUndefined();
                   }
+                  expect(authorize("plugin.approval.request", record.id)).toBe(true);
                   if (runtime) {
                     expect(authorize("exec.approval.resolve", record.id)).toBe(false);
                     expect(authorize("approval.resolve", record.id)).toBe(false);

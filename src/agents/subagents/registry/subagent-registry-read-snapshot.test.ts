@@ -1,5 +1,4 @@
 import { aroundEach, expect, it, onTestFinished, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../../../test/helpers/promise.js";
 import { AsyncWorkScope } from "../../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../../state/openclaw-state-db-cache.js";
@@ -7,6 +6,7 @@ import { withOpenClawStateDatabaseReadSnapshot } from "../../../state/openclaw-s
 import { openOpenClawStateDatabase } from "../../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
+import { createTestCheckpoint } from "../../entered-gate.test-support.js";
 import {
   createSubagentRunRecord,
   configureMockSubagentRegistryPersistence,
@@ -113,7 +113,7 @@ it.each(["preparing caller", "consuming caller", "database"] as const)(
 
 it("confines private reads to their exact active snapshot", async () => {
   save(memory);
-  const prepared = createDeferredCore<PreparedSubagentRunsRead>();
+  const prepared = createTestCheckpoint<PreparedSubagentRunsRead>();
   const release = createDeferredCore();
   const privateRead = withOpenClawStateDatabaseReadSnapshot(async () => {
     const read = await prepareRun();
@@ -126,8 +126,7 @@ it("confines private reads to their exact active snapshot", async () => {
     await privateRead;
   });
   const consume = vi.fn();
-  const read = await awaitGateBeforeSettlement(
-    prepared.promise,
+  const read = await prepared.waitBefore(
     privateRead,
     "Private snapshot closed before preparing its read",
   );
@@ -169,7 +168,6 @@ it("hydrates live-parent descendants and rejects changed topology", async () => 
 
 it("keeps fresh descendants after a refused update", async () => {
   persist(memory);
-  // A foreign commit must beat the old resident snapshot, even after a refused local write.
   const foreign = { ...entry, task: "foreign committed task" };
   save(rows(foreign));
   const prepare = () => prepareSessions(rows(), [entry.requesterSessionKey]);

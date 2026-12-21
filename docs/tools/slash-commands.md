@@ -12,11 +12,10 @@ The Gateway recognizes text slash commands, directives, and inline shortcuts onl
 when the sender text starts with `/` (leading whitespace and channel-owned bot
 addressing are allowed). Ordinary prose and quotations such as
 `Send /model to choose another model.` stay unchanged.
-A leading directive can still be followed by a task or chained with other directives,
-for example `/think high /verbose on explain this code`. Once a message starts
-with `/`, existing chained directive parsing remains; this is not Markdown-aware
-quote parsing.
-Host-only bash commands use `! <cmd>` (with `/bash <cmd>` as an alias).
+A leading directive can be followed by a task or chained with other directives,
+for example `/think high /verbose on explain this code`.
+Bash commands use `! <cmd>` (with `/bash <cmd>` as an alias). They run on the
+Gateway host, or in the session's sandbox when the session requires one.
 The bang must start the command text, after any required group mention. Bang
 commands still require command authorization and elevated access; text such as
 `hello ! poll` and Markdown images such as `![diagram](image.png)` remain ordinary chat.
@@ -49,23 +48,15 @@ command handling is enabled for the surface.
 <AccordionGroup>
   <Accordion title="Directive behavior details">
     - Inline directives are stripped from the task text before the model processes it.
-      Removal leaves the remaining text's spacing and line endings intact,
-      including code indentation. Only the recognized directive, its arguments,
-      and an adjacent separator (or its own line ending when alone on a line)
-      are removed. Text with no recognized directive is unchanged.
-      Added prompt context is not scanned for text commands or stripped as directives.
+      The remaining text keeps its spacing, line endings, and code indentation.
     - Integrations that wrap sender text in envelopes or sender labels must supply
-      clean command text as `CommandBody` or `BodyForCommands`. A wrapped `Body`
-      alone no longer exposes a command; a plain slash-leading `Body` still works.
+      clean command text as `CommandBody` or `BodyForCommands`; a plain
+      slash-leading `Body` also works.
     - Ordinary prose such as `How does /queue work?` or `Use /model openai/gpt-5.4`
-      stays unchanged, even when the model or directive argument is valid. A slash
-      on a later line does not turn a prose message into a command. Native
-      `/queue` commands and leading `/queue:` syntax still validate their arguments;
-      a mistyped mode such as `/queue backlog` still produces an error.
+      stays unchanged, and a slash on a later line does not make a message a
+      command. A mistyped mode such as `/queue backlog` produces an error.
     - In **directive-only** messages (the message is only directives), they
-      persist to the session and reply with an acknowledgement. Both the literal
-      command and its delivered acknowledgement are retained as user/assistant
-      messages for later turns.
+      persist to the session and reply with an acknowledgement.
       `/exec security=... ask=...` is the exception: these options apply only
       to the current message and never change later turns. Include them with
       the task. Use [session permission modes](/gateway/permission-modes) for
@@ -82,21 +73,13 @@ command handling is enabled for the surface.
   </Accordion>
 </AccordionGroup>
 
-Command replies delivered through the shared dispatcher are part of the conversation
-on every channel. Native command menus and button selections on Discord and
-Telegram, Slack argument menus, and Mattermost model pickers are also retained after delivery.
-These exchanges appear in session history and later model context. Read-only
-`/status` replies and fast `/approve` exchanges stay visible in history without
-entering the agent's conversational context or interrupting an active turn. Other exchanges delivered
-while a turn is running are recorded after it settles, preserving the running
-answer and including the exchange in later model context.
-Login codes, pairing codes,
-login URLs, and sensitive `/config set` or `/debug set` values are redacted in the
-recorded copy; delivered instructions and command execution are unchanged.
-`/new` and `/reset` record their command and confirmation in the new session,
-without changing the old transcript. `/stop` records the command with its abort
-notice. `/btw` and `/side` remain ephemeral; ordinary message edits and deletions
-do not rewrite transcript history.
+Command replies, native command menus, and button selections are recorded in
+session history and later model context. Read-only `/status` replies and
+`/approve` exchanges stay visible in history without entering the agent's
+context. Login codes, pairing codes, login URLs, and sensitive `/config set` or
+`/debug set` values are redacted in the recorded copy. `/new` and `/reset`
+record their command and confirmation in the new session. `/btw` and `/side`
+are not recorded.
 
 ## Fork a conversation
 
@@ -106,24 +89,20 @@ Topics**. DMs, channel-direct topics, and unthreaded groups are not supported.
 The original topic keeps its session; future replies in the new topic use the
 copied session. The new topic has the same supergroup audience.
 
-The new topic starts with a literal recap of the last three available visible
-text messages. This recap is not the context limit: the session fork inherits the
-existing conversation snapshot. Hidden reasoning and tool output are not posted.
-Links and mentions in copied excerpts do not notify people or expand previews.
-A busy source forks through its last completed turn, not an in-flight partial
-answer. A fork does not clone the workspace or undo file and external effects.
+The new topic starts with a recap of the last three visible text messages; the
+forked session keeps the full conversation. Hidden reasoning and tool output are
+not posted, and copied mentions do not notify anyone. A busy source forks
+through its last completed turn. A fork does not clone the workspace or undo
+file and external effects. A fork of a group or channel session records that
+room; scheduled runs the fork owns use the room's tool policy.
 
-In the Control UI, typed `/fork [title]` uses the same operation as **Fork
-conversation** and selects the new session. Inherited messages already appear in
-history, so the UI does not insert a duplicate recap. **Fork from here** remains
-the separate message-level action that cuts before the selected user message.
+In the Control UI, typed `/fork [title]` works like **Fork conversation** and
+selects the new session. **Fork from here** is the separate message-level action
+that cuts before the selected user message.
 
-Session ancestry and the exact inherited history cut use the existing session
-fork records. Channel setup and recap delivery can fail independently: the
-command reports whether the copied session, native thread, and recap were
-confirmed. A known copied session or created thread is retained after a later
-failure. Check that outcome and the thread list before retrying; do not assume a
-failed acknowledgment means nothing was created.
+The command reports whether the copied session, native thread, and recap were
+each confirmed. Check that outcome and the thread list before retrying; a failed
+acknowledgment does not mean nothing was created.
 
 <a id="config" />
 
@@ -164,10 +143,6 @@ failed acknowledgment means nothing was created.
   registration. Previously registered commands may stay visible until removed.
 </ParamField>
 
-The system prompt omits the `/reasoning` and `/status` hints when both text and
-native commands are disabled on the session's channel. Guidance uses channel-level
-native settings; per-account overrides may differ. Text-only surfaces keep the hints.
-
 <ParamField path="commands.nativeSkills" type='boolean | "auto"' default='"auto"'>
   Registers skill commands natively when supported. Auto: on for
   Discord/Telegram. Off for Slack. Override with
@@ -175,8 +150,10 @@ native settings; per-account overrides may differ. Text-only surfaces keep the h
 </ParamField>
 
 <ParamField path="commands.bash" type="boolean" default="false">
-  Enables `! <cmd>` to run host shell commands (`/bash <cmd>` alias). Requires
-  `tools.elevated` allowlists.
+  Enables `! <cmd>` to run shell commands (`/bash <cmd>` alias). Requires
+  `tools.elevated` allowlists. Commands run on the Gateway host; in a session
+  that requires a sandbox they run in that session's sandbox, and `!poll` and
+  `!stop` reach only that session's jobs.
 </ParamField>
 
 <ParamField path="commands.bashForegroundMs" type="number" default="2000">
@@ -205,18 +182,19 @@ native settings; per-account overrides may differ. Text-only surfaces keep the h
 </ParamField>
 
 <ParamField path="commands.ownerAllowFrom" type="string[]">
-  Explicit owner allowlist for owner-only command surfaces. Separate from
-  `commands.allowFrom` and DM pairing access. CLI pairing approval records the
-  first owner. Control UI pairing has an explicit owner checkbox. Authorized
-  non-owners receive a refusal with the exact configuration command for their
-  sender ID when using an owner-only command such as `/restart` or `/update`.
-  Use the channel's direct-user target, for example `discord:user:123456789012345678`
-  or `telegram:123456789`. Doctor preserves `user:` when the channel requires it
-  to distinguish users from shared conversations. This keeps the same owner usable
-  for both command authorization and heartbeat delivery.
-  If an older update removed that kind, run `openclaw doctor --fix`. Doctor restores
-  it only from matching config backup history; otherwise it reports the exact
-  owner entry to correct after you confirm the user ID.
+  Explicit owner allowlist for owner-only command surfaces, separate from
+  `commands.allowFrom` and DM pairing access. Use the channel's direct-user
+  target, for example `discord:user:123456789012345678` or `telegram:123456789`;
+  the same entry also serves heartbeat delivery. Bare and channel-prefixed
+  entries apply across accounts. To grant ownership through one channel account,
+  use `account:<channelId>:<accountId>:<senderId>`, for example
+  `account:nextcloud-talk:personal:users/alice`. Doctor warns about global grants
+  on multi-account server-local channels. A matching listed owner keeps owner
+  authority even when linked to a narrower user profile.
+  CLI pairing approval records an owner only with `--owner` and only when no
+  owner is configured; Control UI pairing has an owner checkbox. A refusal from
+  an owner-only command such as `/restart` or `/update` shows the exact
+  configuration command for the sender's ID. Do not reuse the consumed pairing code.
 </ParamField>
 
 Channel plugins can enforce owner-only command access through their
@@ -238,16 +216,9 @@ access-group toggle.
 
 For Gateway users with verified login identity, both command allowlists can
 match the user's profile ID. A shared owner profile used only for attribution
-is not a sender entry and never matches; the client's admitted scopes decide
-instead. Internal synthetic callers cannot borrow a human's profile. Non-UI
-Gateway clients also retain application-ID matches such as `cli`; operator UI
-clients do not receive application-ID matches. Existing operator scopes and
-command enablement still apply.
-
-Chat turns from Control UI and WebChat admitted with `operator.admin` pass
-`commands.allowFrom` without a matching entry. Such a client can already edit
-`commands.allowFrom`, so gating its commands protects nothing. Gateway
-admission decides this once, when the turn starts.
+never matches. Non-UI Gateway clients can also match an
+application ID such as `cli`. Control UI and WebChat turns admitted with
+`operator.admin` pass `commands.allowFrom` without a matching entry.
 
 Other Gateway clients that sign in with the shared token or password have no
 user identity, so no sender entry under the `"*"` key matches them. To keep
@@ -257,34 +228,21 @@ under per-channel keys (for example `commands.allowFrom.telegram`) and omit the
 client gets a refusal that names this policy, a denied native command gets a
 refusal, and a denied text command from a channel sender gets no reply.
 
-Session commands `/new` and `/reset` (including `/reset soft`) remain available
-to channel-authorized senders on channels that do not enforce owner-only
-commands, even when those senders are not in `commands.ownerAllowFrom`.
-An applicable `commands.allowFrom` policy remains authoritative: a denied
-sender or an explicitly empty list cannot fall back to channel admission.
-Reset access does not grant other command or owner-only authority. Internal
-Gateway callers with explicit scopes still need `operator.admin` to reset.
-When both the request and reply stay in WebChat, rejected `/new` and `/reset`
-commands show a permission denial. A denied command does not perform the
-requested reset or run its follow-up text. Normal idle/daily rollover still
-applies. Ask your Gateway administrator to reset the session, or send your
-message without the command.
-
-Standalone `/new` and `/reset` acknowledgements do not start a model turn or
-look up model-derived thinking and reasoning defaults. Follow-up text still
-runs through the configured model and reasoning settings.
+`/new` and `/reset` (including `/reset soft`) are available to
+channel-authorized senders on channels that do not enforce owner-only commands,
+even when they are not in `commands.ownerAllowFrom`. A configured
+`commands.allowFrom` still decides; a denied sender or an explicitly empty list
+does not fall back to channel admission. Internal Gateway callers with explicit scopes
+need `operator.admin` to reset. A denied reset does nothing and does not run its
+follow-up text; in WebChat it shows a permission denial. Ask your Gateway
+administrator to reset the session, or send your message without the command.
+A standalone `/new` or `/reset` does not start a model turn.
 
 ## Command list
 
-Commands come from three sources:
-
-- **Core built-ins:** `src/auto-reply/commands-registry.shared.ts`
-- **Plugin commands:** plugin `registerCommand()` calls
-- **Skill commands:** commands exported by installed skills, assembled in
-  `src/auto-reply/commands-registry-list.ts`
-
-Availability depends on config flags, channel surface, installed/enabled
-plugins, and installed skills.
+Commands come from core, from plugins (`registerCommand()`), and from installed
+skills. Availability depends on config flags, channel surface, enabled plugins,
+and installed skills.
 
 ### Core commands
 
@@ -292,7 +250,7 @@ plugins, and installed skills.
   <Accordion title="Sessions and runs">
     | Command | Description |
     | --- | --- |
-    | `/new [model]` | Archive the current session and start a fresh one |
+    | `/new [model\|default]` | Archive the current session and start a fresh one; `default` clears a pinned model |
     | `/reset [soft [message]]` | Reset the current session in place. `soft` keeps the transcript, drops reused CLI backend session ids, and reruns startup |
     | `/name <title>` | Name or rename the current session. Omit the title to see the current name and a suggestion |
     | `/fork [title]` | Copy the current conversation into an independent session; supported channel threads create a sibling thread |
@@ -303,19 +261,13 @@ plugins, and installed skills.
     | `/export-session [path]` | Owner-only. Export the current session to HTML inside the workspace. Alias: `/export` |
     | `/export-trajectory [path]` | Export a JSONL trajectory bundle for the current session. Alias: `/trajectory` |
 
-    `/session idle` and `/session max-age` wait for the channel's binding update
-    before confirming success. A failed update does not produce a success reply.
+    `/session idle` and `/session max-age` confirm success only after the
+    channel's binding update succeeds.
 
     Explicit `/export-session` paths replace existing files inside the
-    workspace. Omit the path to generate a collision-safe filename.
-
-    HTML exports preserve inline Markdown formatting in list items, including
-    bold text, links, and inline code.
-
-    HTML conversation cards omit messages marked hidden. The sidebar's **All**
-    filter includes these records with a **[hidden]** label for debugging.
-    Message counts describe the raw archive. The HTML file and its JSONL download
-    still contain hidden records. Hiding a message does not redact the export.
+    workspace. Omit the path to generate a collision-safe filename. Exports
+    still contain messages marked hidden (shown under the sidebar's **All**
+    filter); hiding a message does not redact the export.
 
     <Note>
       Control UI intercepts typed `/new` to create and switch to a fresh
@@ -351,28 +303,8 @@ plugins, and installed skills.
         - `/verbose` is for debugging — keep it **off** in normal use.
         - `/trace` reveals only plugin-owned trace/debug lines. Normal verbose chatter stays off.
         - `/fast auto|on|off|ultrafast` persists a session override. `/fast ultra` is shorthand for `/fast ultrafast` and stores the same value. Use `/fast default` or the Sessions UI `inherit` option to clear it.
-        - `/fast` is provider-specific: ordinary Fast starts from priority on OpenAI/Codex. Codex requests Ultrafast only for an explicit `"ultrafast"` selection and an authenticated app-server catalog that advertises it for the selected native model. Fast, Auto, and unspecified selections never automatically upgrade. Set `appServer.enableUltrafast: false` to disable Ultrafast: explicit `/fast ultrafast` then sends ordinary Fast (`priority`) without an Ultrafast catalog check. Saving the preference does not guarantee provider fulfillment. Standard and inactive Auto remain off. Direct Anthropic Fast requests map to `service_tier=auto` or `standard_only`.
+        - `/fast` is provider-specific: Fast maps to priority on OpenAI/Codex. Codex requests Ultrafast only for an explicit `"ultrafast"` selection when the app-server catalog advertises it for the model; set `appServer.enableUltrafast: false` to send ordinary Fast instead. Direct Anthropic Fast requests map to `service_tier=auto` or `standard_only`.
         - `/reasoning`, `/verbose`, and `/trace` are risky in group settings — they may reveal internal reasoning or plugin diagnostics. Keep them off in group chats.
-
-      </Accordion>
-      <Accordion title="Model switching details">
-        - Prefer choosing the model when creating a session. Changing it in an established session is an advanced operation because model context limits, prompt/tool behavior, and prompt-cache behavior can differ. See [Choose a model for a session](/concepts/models#choose-a-model-for-a-session).
-
-        **Scope in one line:** `-s` changes only this session, `-a` also updates the agent default, and `-g` also updates the shared global default. Without a flag, `agents.defaults.modelSelectionScope` applies when set. Omission changes only this session.
-
-        Configured `/<alias>` shorthands recognize aliases from `agents.defaults.models` and the current agent's `agents.entries.<id>.models`. They accept the same trailing scope and `--runtime` options as `/model <alias>`; another agent's aliases do not apply.
-
-        | Goal | Command | Effect |
-        | --- | --- | --- |
-        | Change only this session | `/model <model> -s` (or `--session`) | Changes this session. Configured defaults remain unchanged |
-        | Update the agent default | `/model <model> -a` (or `--agent`) | Changes this session and requests an update for the selected agent |
-        | Update the global default | `/model <model> -g` (or `--global`) | Changes this session and requests an update for `agents.defaults.model` |
-        | Use the configured default again | `/model default -s` | Clears this session's model selection without writing defaults; compatible auth pins remain and incompatible pins clear |
-
-        With `modelSelectionScope` unset, `/model <model>` changes only the current session, including for owners/admins. Without owner/admin authority, bare commands remain session-only and explicit `-a` and `-g` requests are rejected. Selecting the effective configured default clears the session model pin, but agent/global scope still requests the configured-default write. Immutable configuration stays unchanged. Requested default updates continue after the command reply; asynchronous write errors do not revert the session selection.
-
-        - If the agent is idle, the next run uses it right away.
-        - If a run is active, the switch is marked pending and applied at the next clean retry point.
 
       </Accordion>
     </AccordionGroup>
@@ -391,18 +323,13 @@ plugins, and installed skills.
     | `/dashboard [request]` | Create or update the current session's dashboard using the Control UI dashboard workflow |
     | `/diagnostics [note]` | Owner-only support-report flow. Asks for exec approval every time |
     | `/openclaw <request>` | Run the OpenClaw setup and repair helper from an owner DM |
-    | `/context [list\|detail\|map\|json]` | Explain how context is assembled |
+    | `/context [list\|detail\|map\|json\|help]` | Prompt budget card (bare), or explain how context is assembled |
     | `/whoami` | Show your sender id. Alias: `/id` |
     | `/usage off\|tokens\|full\|reset\|cost` | Control the per-response usage footer (`reset`/`inherit`/`clear`/`default` clears the session override to re-inherit the configured default) or print a local cost summary |
   </Accordion>
 
-`/dashboard` is reserved as a built-in command. If an existing user skill is
-named `dashboard`, skill discovery exposes its generated slash alias as
-`/dashboard_2`. `$dashboard` and `/skill dashboard` continue to select that
-user skill directly.
-
-A multiline `/dashboard` request keeps its line breaks and indentation, so a
-list of requirements reaches the agent complete.
+`/dashboard` is a built-in command. A user skill named `dashboard` gets the slash
+alias `/dashboard_2`; `$dashboard` and `/skill dashboard` still select it.
 
   <Accordion title="Skills, allowlists, approvals">
     | Command | Description |
@@ -438,19 +365,14 @@ list of requirements reaches the agent complete.
     | `/update` | `commands.restart: true` (default), owner | Update OpenClaw using its configured update channel; works with default tool profiles. See notice delivery rules below |
     | `/send on\|off\|inherit` | owner | Set send policy |
 
-    Natural-language update requests use the `gateway` tool's `update.run`
-    action. `/update` provides the same update operation without requiring a
-    functioning model or access to that tool. Both use the Gateway update
-    handler, also used by the Control UI. Chat access alone does not grant
-    permission to update.
+    `/update` runs the same update as the `gateway` tool's `update.run` action
+    and the Control UI, without needing a working model. Chat access alone does
+    not grant permission to update.
 
     External update notices go only to destinations listed in
     `commands.ownerAllowFrom` or a linked administrator's direct conversation,
     and require the destination account's `actions.sendMessage` policy to allow
-    sends. Group and channel chats do not inherit a person's owner authority.
-    If a notice is skipped, the outcome stays in the update run record and
-    Control UI; the notice is not redirected to another chat. Internal sessions
-    can receive notices in their transcript. See
+    sends. A skipped notice stays in the update run record and Control UI. See
     [Updating from chat](/install/updating#from-chat).
 
   </Accordion>
@@ -460,8 +382,8 @@ list of requirements reaches the agent complete.
     | --- | --- |
     | `/tts on\|off\|status\|chat\|latest\|provider\|limit\|summary\|audio\|help` | Control TTS. See [TTS](/tools/tts) |
     | `/activation mention\|always` | Set group activation mode |
-    | `/bash <command>` | Run a host shell command. Alias: `! <command>`. Requires `commands.bash: true` |
-    | `!poll [sessionId]` | Check a background bash job; acknowledge its pending completion notice only after the terminal reply is delivered. Failed or suppressed replies retain the notice |
+    | `/bash <command>` | Run a shell command on the host, or in the session's sandbox when the session requires one. Alias: `! <command>`. Requires `commands.bash: true` |
+    | `!poll [sessionId]` | Check a background bash job |
     | `!stop [sessionId]` | Stop a background bash job |
   </Accordion>
 </AccordionGroup>
@@ -470,7 +392,6 @@ list of requirements reaches the agent complete.
 
 | Command                                                                             | Description                                                                                                                                                                                    |
 | ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/dreaming [on\|off\|status\|help]`                                                 | Toggle memory dreaming (owner or Gateway admin). See [Dreaming](/concepts/dreaming)                                                                                                            |
 | `/pair [qr\|status\|pending\|approve\|cleanup\|notify]`                             | Manage device pairing. See [Pairing](/channels/pairing)                                                                                                                                        |
 | [`/voice`](/nodes/talk#choose-a-talk-voice-from-chat) `status\|list\|set <voiceId>` | Manage Talk voice config. Discord native name: `/talkvoice`                                                                                                                                    |
 | `/codex <action> ...`                                                               | Bind, steer, and inspect the Codex app-server harness (status, threads, resume, model, fast, permissions, compact, review, mcp, skills, and more). See [Codex harness](/plugins/codex-harness) |
@@ -484,10 +405,12 @@ QQBot-only: `/bot-ping`, `/bot-version`, `/bot-help`, `/bot-upgrade`, `/bot-logs
 User-invocable skills are exposed as slash commands:
 
 - `/skill <name> [input]` always works as the generic entrypoint.
+- A [Skill Library](/tools/skills#personal-skills-on-a-shared-gateway) import slug also works with `/skill` when it matches one visible skill. Exact command and skill names take precedence.
 - Skills may register as direct commands using their declared skill name.
 - Native skill-command registration is controlled by `commands.nativeSkills` and
   `channels.<provider>.commands.nativeSkills`.
-- Names are sanitized to `a-z0-9_` (max 32 chars). Collisions get numeric suffixes.
+- Names are sanitized to `a-z0-9_` (max 32 chars). Collisions within an agent’s menu get numeric suffixes.
+- A shared menu omits a shortcut that selects different skills for different agents.
 
 <AccordionGroup>
   <Accordion title="Skill command dispatch">
@@ -526,13 +449,15 @@ policy allows them. Listing a tool does not grant permission to run its actions.
 
 `/loop` is owner-only because it uses the cron control-plane tool. `/loop 5m check deploy status` asks the agent to create a fixed-cadence cron job in the current conversation. Without an interval, `/loop watch for new issues` creates a self-paced loop that checks more often while active and backs off toward 1 hour while quiet. `/loop status` lists the conversation's loop jobs. `/loop stop [name]` removes them.
 
-Multiline prompts retain their line breaks and indentation. Generated loop names collapse whitespace onto one line; the recurring prompt keeps the complete text.
-
 ## `/model`: model selection
 
 Use `-s` to change only the current session, `-a` to also update the agent default, or `-g` to also update the shared global default. The long forms are `--session`, `--agent`, and `--global`. An explicit scope overrides `agents.defaults.modelSelectionScope`.
 
 Without a flag or that optional setting, `/model <model>` changes only the current session, including for owners/admins. Set `agents.defaults.modelSelectionScope` to `"agent"` or `"global"` only when you want unqualified selections to update that default. The setting does not grant permission to write configured defaults. See [Model selection scope](/gateway/config-agents/models#agentsdefaultsmodelselectionscope).
+
+Prefer choosing the model when creating a session; changing it mid-session can change context limits, tool behavior, and prompt caching. See [Choose a model for a session](/concepts/models#choose-a-model-for-a-session). If a run is active, the switch applies at the next clean retry point.
+
+Configured `/<alias>` shorthands come from `agents.defaults.models` and the current agent's `agents.entries.<id>.models`, and accept the same scope and `--runtime` options as `/model <alias>`; another agent's aliases do not apply. `/default` is a built-in shorthand for `/model default` and works without configured aliases.
 
 In text commands, select a model by `provider/model` or a configured alias.
 Numeric selections such as `/model 3` are not supported.
@@ -566,13 +491,13 @@ aliases do not restrict selection.
 
 `-a` updates only the current agent's configured primary, even when it previously
 inherited the global default. `-g` updates the shared fallback, not every agent's
-explicit primary. Other session pins remain unchanged, but unpinned sessions
-and cron jobs that inherit the changed default can use it on their next run.
-Selecting the effective configured default clears the session model pin, but
-agent/global scope still requests the configured-default write. Use
-`/model default -s` to inherit the configured default without writing it.
-Without owner/admin authority, bare commands remain session-only and explicit
-`-a` or `-g` requests are rejected.
+explicit primary. Unpinned sessions and cron jobs that inherit the changed
+default use it on their next run. Selecting the effective configured default
+clears the session pin, but `-a` or `-g` still writes that default.
+`/model default -s` clears the session pin
+without writing defaults; compatible auth pins remain. Without owner/admin
+authority, explicit `-a` or `-g` requests are rejected. Default updates finish
+after the command reply; a failed write does not revert the session selection.
 
 ## `/config`: on-disk config writes
 
@@ -605,12 +530,9 @@ updates persist across restarts.
 ```
 
 `/mcp` stores config in OpenClaw config, not embedded-agent project settings.
-`/mcp show` redacts credential-bearing fields, recognized credential flag
-values, and known secret-shaped arguments. When run from a group, the
-configuration is routed privately to the owner. The group notice distinguishes
-confirmed, pending, and suppressed delivery. An unconfirmed send stays pending
-without trying another private recipient. If no private owner route is available,
-the command asks the owner to retry from a direct chat.
+`/mcp show` redacts credentials and secret-shaped arguments. From a group, the
+configuration is sent privately to the owner; without a private owner route, the
+command asks the owner to retry from a direct chat.
 
 ## `/debug`: runtime-only overrides
 
@@ -645,22 +567,22 @@ the command asks the owner to retry from a direct chat.
 /plugins install git:<repository>@<ref> --force
 ```
 
-`/plugins enable|disable` and `/plugins install` apply through the running Gateway's
-plugin lifecycle and report the runtime application result without restarting it.
-New agent turns use the updated plugin runtime. See
+`/plugins enable|disable` and `/plugins install` apply to the running Gateway
+without a restart; new agent turns use the updated plugins. See
 [Apply changes and inspect](/plugins/manage-plugins#apply-changes-and-inspect).
 
-Package specs default to ClawHub. Bare plugin ids without a version or tag
-retain the CLI's bundled and official catalog shortcuts. Use `npm:<package>` to select npm explicitly.
-Trusted ClawHub and official-catalog installs do not need a provenance acknowledgement. Arbitrary npm,
-git, archive, `npm-pack:`, and local path sources show a provenance warning and
-require a trailing `--force` after you review the source. This flag acknowledges
-the source and permits replacement of an existing install. It does not bypass
-`security.installPolicy` or installer security checks. ClawHub Review outcomes
-are printed informationally. Blocked releases remain non-installable.
-Marketplace, linked, and pinned installs remain shell-only.
+Package specs default to ClawHub; bare plugin ids also match bundled and
+official catalog shortcuts. Use `npm:<package>` to select npm explicitly.
+Arbitrary npm, git, archive, `npm-pack:`, and local path sources show a
+provenance warning and require a trailing `--force` after you review the source.
+`--force` also permits replacing an existing install. It does not bypass
+`security.installPolicy` or installer security checks, and blocked ClawHub
+releases stay non-installable. Marketplace, linked, and pinned installs are
+shell-only.
 
-`/plugins inspect <child>` (also `show` or `get`) and `/plugins inspect all` include the shared package install metadata for multi-entry plugins. Inspection returns `install: null` when package ownership is missing or ambiguous, and preserves its runtime capability report. It releases its inspection registration resources before returning a reply, while the running Gateway's active registrations remain available. Cleanup failures propagate as command failures.
+`/plugins inspect <child>` (also `show` or `get`) and `/plugins inspect all`
+include shared package install metadata for multi-entry plugins, or
+`install: null` when package ownership is missing or ambiguous.
 
 When `/plugins install` or `/plugins enable` requires capability consent, it
 returns the plugin's declared capabilities and an exact retry command. Review
@@ -698,18 +620,11 @@ Questions can span multiple lines or start on the line after `/btw` or `/side`. 
 /side what changed while the main run continued?
 ```
 
-Unlike a normal message:
-
-- Uses the current session as background context.
-- In Codex harness sessions, runs as an ephemeral Codex side thread.
-- Does **not** change future session context.
-- Is not written to transcript history.
-
-In the Control UI, `/btw` and `/side` open Side chat instead of starting the
-detached BTW path. The TUI and
-external-channel behavior above is unchanged.
-
-See [BTW side questions](/tools/btw) for the full behavior.
+It runs as a fork of the current session (same model and history) with
+read-only tools; in Codex harness sessions it runs as an ephemeral Codex side
+thread with the parent thread's native tools. It does not change future session
+context and is not written to transcript history. In the Control UI, `/btw` and `/side` open
+Side chat. See [BTW side questions](/tools/btw) for the full behavior.
 
 ## Surface notes
 
@@ -719,12 +634,12 @@ See [BTW side questions](/tools/btw) for the full behavior.
     - **Native Discord commands:** `agent:<agentId>:discord:slash:<userId>`
     - **Native Slack commands:** `agent:<agentId>:slack:slash:<userId>` (prefix configurable via `channels.slack.slashCommand.sessionPrefix`)
     - **Native Telegram commands:** run in the chat session like text commands.
-    - Native commands entering shared reply dispatch restore an archived command-source session in place before execution. The session ID and history are retained. Restart-recovery tombstones, active worker placement, and non-human or unauthorized requests remain blocked with recovery guidance; archive and retention policies are unchanged. Discord's direct status and picker shortcuts do not use this dispatch path.
-    - **`/login`** requires a private chat or Control UI session. It shows provider buttons without starting sign-in. API keys and local setup use the Control UI handoff. `/login codex` still selects OpenAI device pairing. Retry messages name the exact connection command.
+    - Native commands restore an archived command-source session in place before running.
+    - **`/login`** requires a private chat or Control UI session. It shows provider buttons without starting sign-in. API keys and local setup use the Control UI handoff. `/login codex` selects OpenAI device pairing.
     - **`/login openrouter`** sends a browser sign-in action through the Gateway's managed HTTPS address. Approve access in your browser, then return to chat for the saved result. See [OpenRouter](/providers/openrouter#getting-started) for address requirements. Use `/login cancel` to cancel a pending sign-in.
     - After login, if model restrictions hide every model of the provider, OpenClaw adds `<provider>/*` to them and says so in the completion message. Restrictions that already name some of the provider's models stay unchanged.
     - Chat login applies saved credentials directly to the running Gateway. If sign-in status cannot be confirmed, use `/login refresh`, then `/models`; you do not need to repeat authentication.
-    - **`/stop`** targets the active chat session to abort the selected run and stop its ordinary Gateway or sandbox commands, including commands that already yielded a process handle. Later model runs, commands, and queued input remain untouched while Stop prepares cancellation. It waits for command cleanup and reports an error if cleanup cannot be confirmed. Services started with `background: true` keep running; stop those separately with their process handle.
+    - **`/stop`** aborts the active run and stops its ordinary Gateway or sandbox commands, and reports an error if cleanup cannot be confirmed. Services started with `background: true` keep running; stop those separately with their process handle.
 
   </Accordion>
   <Accordion title="Slack specifics">
@@ -736,17 +651,15 @@ See [BTW side questions](/tools/btw) for the full behavior.
   <Accordion title="Fast path and inline shortcuts">
     - Command-only messages from allowlisted senders are handled immediately (bypass queue + model).
     - Inline shortcuts (`/help`, `/commands`, `/status`, `/whoami`) can accompany task text in messages starting with `/`, and are stripped before the model sees the remaining text. Mid-sentence mentions such as `Please explain /status` do not run a shortcut.
-    - In Control UI, every non-skill slash command can be selected in the middle of a draft. The command runs separately, only the command invocation is removed, and the surrounding draft remains unsent.
-    - A later slash token at the caret keeps its completion menu even when the draft starts with another command. Enter or clicking a command runs only that invocation; Tab completes without sending. Active freeform argument collection still owns slash-like argument text.
-    - A slash token at the start of the draft is the draft's own command even when text follows it, such as `/loop` typed in front of a pasted prompt. Its menu offers every command, selecting completes the token in place and keeps the text as arguments, and selecting `/goal` opens Goal mode with that text as the objective.
-    - In Control UI (WebChat), selecting a skill from slash completion inserts the existing `$skill-name` reference into the message (for example, `Please use $weather to check Sydney`).
-    - Inline command dispatch follows the same connection, permission, and confirmation checks as sending that command by itself. Typing slash-like prose without selecting or submitting the completion does not execute it.
+    - In the Control UI, a non-skill slash command selected from the menu in the middle of a draft runs on its own and leaves the rest of the draft unsent. Tab completes without sending. Without menu selection, Enter sends slash-like prose as one message.
+    - A slash command at the start of the draft takes the following text as arguments; selecting `/goal` opens Goal mode with that text as the objective.
+    - Selecting a skill from slash completion inserts a `$skill-name` reference (for example, `Please use $weather to check Sydney`).
     - On external channels, unauthorized text command-only messages are silently ignored. Inline `/...` tokens are treated as plain text. Native `/compact` returns an authorization refusal when a channel-admitted sender cannot use the command. Reset denials show a permission reply only when the request and reply stay in WebChat.
 
   </Accordion>
   <Accordion title="Argument notes">
     - Commands accept an optional `:` between the command and args (`/think: high`, `/send: on`).
-    - `/new <model>` accepts a model alias, `provider/model`, or a provider name (fuzzy match). If no match, the text is treated as the message body.
+    - `/new <model>` accepts a model alias, `provider/model`, or a provider name (fuzzy match). If no match, the text is treated as the message body. `/new default` clears a pinned session model and starts on the configured default, like `/model default`.
     - `/allowlist add|remove` requires `commands.config: true` and honors channel `configWrites`.
 
   </Accordion>
@@ -755,7 +668,6 @@ See [BTW side questions](/tools/btw) for the full behavior.
 ## Provider usage and status
 
 - **Provider usage/quota** (e.g., "Claude 80% left") shows in `/status` for the current model provider when usage tracking is enabled.
-- **Token/cache lines** in `/status` can fall back to the latest transcript usage entry when the live session snapshot is sparse.
 - **Execution vs runtime:** `/status` reports `Execution` for the effective sandbox path and `Runtime` for who is running the session: `OpenClaw Default`, `OpenAI Codex`, a CLI backend, or an ACP backend.
 - **Per-response tokens/cost:** controlled by `/usage off|tokens|full`.
 - `/model status` is about models/auth/endpoints, not usage.
@@ -766,7 +678,7 @@ See [BTW side questions](/tools/btw) for the full behavior.
   <Card title="Skills" href="/tools/skills" icon="puzzle-piece">
     How skill slash commands are registered and gated.
   </Card>
-  <Card title="Creating skills" href="/tools/creating-skills" icon="hammer">
+  <Card title="Creating skills" href="/tools/skills#create-a-skill" icon="hammer">
     Build a skill that registers its own slash command.
   </Card>
   <Card title="BTW" href="/tools/btw" icon="comments">

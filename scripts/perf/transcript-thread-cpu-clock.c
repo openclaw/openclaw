@@ -1,7 +1,7 @@
 #include <node_api.h>
 #include <time.h>
 
-// Linux getrusage accounting is too coarse for sub-millisecond owner timings.
+
 static napi_value ReadThreadCpuMs(napi_env env, napi_callback_info info) {
   (void)info;
   struct timespec now;

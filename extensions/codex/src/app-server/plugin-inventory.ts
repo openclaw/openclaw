@@ -1,4 +1,6 @@
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { z } from "zod";
 import { findCodexAppById } from "./app-identity.js";
 import type {
   CodexAppInventoryCache,
@@ -15,20 +17,52 @@ import {
 } from "./config.js";
 import type {
   CodexPluginMetadataCache,
-  CodexPluginMetadataQueryKind,
+  CodexPluginSearchSnapshot,
 } from "./plugin-metadata-cache.js";
 import type { CodexAppServerRequestResult, v2 } from "./protocol.js";
+import { withTimeout } from "./timeout.js";
 
 const CODEX_PLUGINS_REMOTE_MARKETPLACE_NAME = `${CODEX_PLUGINS_MARKETPLACE_NAME}-remote`;
-// Codex serves the curated catalog under this wire name for API-key/Bedrock
-// accounts (codex-rs/core-plugins is_openai_curated_marketplace_name). It is
-// the same logical catalog, so configured `openai-curated` plugins resolve
-// from it and marketplace refs normalize back to CODEX_PLUGINS_MARKETPLACE_NAME.
 const CODEX_PLUGINS_API_MARKETPLACE_NAME = "openai-api-curated";
+const PLUGIN_SEARCH_PAGE_LIMIT = 16;
+const PLUGIN_SEARCH_MAX_PAGES = 8;
+
+const pluginSummarySchema = z.custom<v2.PluginSummary>(
+  (value) =>
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    value.id.length > 0 &&
+    typeof value.name === "string" &&
+    value.name.length > 0 &&
+    typeof value.installed === "boolean" &&
+    typeof value.enabled === "boolean" &&
+    (value.remotePluginId == null || typeof value.remotePluginId === "string") &&
+    (value.availability === undefined || typeof value.availability === "string") &&
+    (value.installPolicy === undefined || typeof value.installPolicy === "string"),
+);
+const installedPluginInventory = z.object({
+  marketplaces: z.array(
+    z.object({
+      name: z.string().min(1),
+      path: z.string().nullish(),
+      plugins: z.array(pluginSummarySchema),
+    }),
+  ),
+  marketplaceLoadErrors: z.array(z.object({ marketplacePath: z.string(), message: z.string() })),
+});
+const pluginSearchPage = z.object({
+  data: z.array(
+    z.object({
+      marketplaceName: z.string().min(1),
+      marketplacePath: z.string().nullable(),
+      plugin: pluginSummarySchema,
+    }),
+  ),
+  nextCursor: z.string().nullable(),
+});
 
 export type CodexPluginRuntimeRequest = (method: string, params?: unknown) => Promise<unknown>;
 
-/** Adapts plugin discovery requests to the two app inventory methods and optional thread. */
 export function createCodexAppInventoryRequest(params: {
   request: CodexPluginRuntimeRequest;
   threadId?: string;
@@ -51,6 +85,7 @@ export type CodexPluginMarketplaceRef = {
 type CodexPluginInventoryDiagnosticCode =
   | "marketplace_missing"
   | "plugin_missing"
+  | "plugin_search_failed"
   | "plugin_disabled"
   | "plugin_detail_unavailable"
   | "app_inventory_missing"
@@ -68,12 +103,12 @@ export type CodexPluginOwnedApp = {
   name: string;
   accessible: boolean;
   toolSummaries?: CodexAppInventorySnapshot["apps"][number]["toolSummaries"];
-  /** Current non-read-only tool keys; absent when Codex omits tool metadata. */
   approvalOverrideToolConfigKeys?: readonly string[];
 };
 
 type CodexPluginInventoryRecord = {
   policy: ResolvedCodexPluginPolicy;
+  searchMarketplace?: CodexPluginMarketplaceRef;
   summary: v2.PluginSummary;
   detail?: v2.PluginDetail;
   activationRequired: boolean;
@@ -98,6 +133,8 @@ type ReadCodexPluginInventoryParams = {
   configCwd?: string;
   threadId?: string;
   metadataCache?: CodexPluginMetadataCache;
+  startupSearches?: Map<ResolvedCodexPluginPolicy, CodexPluginSearchSnapshot>;
+  searchDeadlineMs?: number;
   nowMs?: number;
   suppressAppInventoryRefresh?: boolean;
 };
@@ -108,7 +145,6 @@ export async function readCodexPluginInventory(
   const { policy } = params;
   const appInventory = readCachedAppInventory(params);
   const installedPlugins = await readInstalledCodexPluginMetadata(params);
-  const pluginCatalogs = new Map<string | undefined, v2.PluginListResponse>();
 
   const diagnostics: CodexPluginInventoryDiagnostic[] = [];
   const records: CodexPluginInventoryRecord[] = [];
@@ -128,41 +164,55 @@ export async function readCodexPluginInventory(
     if (!pluginPolicy.enabled && !policy.allowAllPlugins) {
       continue;
     }
-    let listed: CodexPluginMarketplaceResponse = installedPlugins;
-    let resolvedPlugin = findConfiguredMarketplacePlugin(listed, pluginPolicy);
-    if (
-      !resolvedPlugin &&
-      pluginPolicy.enabled &&
-      pluginPolicy.marketplaceName !== CODEX_PLUGINS_WORKSPACE_MARKETPLACE_NAME
-    ) {
-      // Installed snapshots exclude uninstalled plugins. Read only the
-      // explicitly configured marketplace; non-curated packages still require
-      // an owner-issued install command before they can be activated.
-      const catalogKey = pluginMetadataCatalogScope(pluginPolicy.marketplaceName);
-      let catalog = pluginCatalogs.get(catalogKey);
-      if (!catalog) {
-        catalog = await listCodexPluginMetadata(params, pluginPolicy.marketplaceName);
-        pluginCatalogs.set(catalogKey, catalog);
-      }
-      listed = catalog;
-      resolvedPlugin = findConfiguredMarketplacePlugin(listed, pluginPolicy);
-    }
-    const hasMarketplace = listed.marketplaces.some((marketplace) =>
-      marketplaceMatchesConfiguredName(marketplace, pluginPolicy.marketplaceName),
+    const { marketplaceName, pluginName } = pluginPolicy;
+    const installed = findCodexMarketplacePluginSummary(
+      installedPlugins,
+      marketplaceName,
+      pluginName,
     );
-    if (!hasMarketplace) {
-      diagnostics.push({
-        code: "marketplace_missing",
-        plugin: pluginPolicy,
-        message: `Codex marketplace ${pluginPolicy.marketplaceName} was not found.`,
-      });
-      continue;
+    let resolvedPlugin = installed;
+    let hasMarketplace =
+      !installed &&
+      installedPlugins.marketplaces.some((marketplace) =>
+        marketplaceMatchesConfiguredName(marketplace.name, marketplaceName),
+      );
+    if (
+      !installed &&
+      pluginPolicy.enabled &&
+      marketplaceName !== CODEX_PLUGINS_WORKSPACE_MARKETPLACE_NAME
+    ) {
+      const search =
+        params.startupSearches?.get(pluginPolicy) ??
+        (await searchCodexPluginMetadata(
+          params,
+          pluginPolicy,
+          hasMarketplace && installedPlugins.marketplaceLoadErrors.length === 0,
+        ));
+      params.startupSearches?.set(pluginPolicy, search);
+      if (search.failure) {
+        diagnostics.push({
+          code: "plugin_search_failed",
+          plugin: pluginPolicy,
+          message: `Codex plugin search for ${pluginName} in ${marketplaceName} was ${search.failure}. OpenClaw skipped this plugin.`,
+        });
+        continue;
+      }
+      hasMarketplace ||= search.hasMarketplace;
+      if (search.match) {
+        const { plugin, marketplaceName: name, marketplacePath: path } = search.match;
+        resolvedPlugin = {
+          marketplace: marketplaceRef({ name, path }, marketplaceName),
+          summary: { ...plugin, enabled: false },
+        };
+      }
     }
     if (!resolvedPlugin) {
       diagnostics.push({
-        code: "plugin_missing",
+        code: hasMarketplace ? "plugin_missing" : "marketplace_missing",
         plugin: pluginPolicy,
-        message: `${pluginPolicy.pluginName} was not found in ${pluginPolicy.marketplaceName}.`,
+        message: hasMarketplace
+          ? `${pluginName} was not found in ${marketplaceName}.`
+          : `Codex marketplace ${marketplaceName} was not found.`,
       });
       continue;
     }
@@ -179,13 +229,9 @@ export async function readCodexPluginInventory(
         continue;
       }
     }
-    const pluginMarketplace = marketplaceRef(
-      resolvedPlugin.marketplace,
-      pluginPolicy.marketplaceName,
-    );
     const detail = await readPluginDetail(
       params,
-      pluginMarketplace,
+      resolvedPlugin.marketplace,
       pluginPolicy,
       summary,
       diagnostics,
@@ -203,7 +249,7 @@ export async function readCodexPluginInventory(
         message: `${pluginPolicy.pluginName} has only display-name app matches; apps are not exposed until ownership is stable.`,
       });
     }
-    if (summary.installed && !summary.enabled) {
+    if (installed && summary.installed && !summary.enabled) {
       diagnostics.push({
         code: "plugin_disabled",
         plugin: pluginPolicy,
@@ -218,6 +264,7 @@ export async function readCodexPluginInventory(
     });
     records.push({
       policy: pluginPolicy,
+      ...(!installed ? { searchMarketplace: resolvedPlugin.marketplace } : {}),
       summary,
       ...(detail ? { detail } : {}),
       activationRequired:
@@ -229,7 +276,6 @@ export async function readCodexPluginInventory(
     });
   }
 
-  // Saved configuration is a discovery request, not proof of a runtime plugin.
   const missingKeys = new Set<string>();
   for (const diagnostic of diagnostics) {
     if (diagnostic.code === "plugin_missing" || diagnostic.code === "marketplace_missing") {
@@ -250,7 +296,6 @@ export async function readCodexPluginInventory(
   };
 }
 
-/** Finds a configured plugin only in its authorized marketplace identity. */
 export function findCodexMarketplacePluginSummary(
   listed: CodexPluginMarketplaceResponse,
   marketplaceName: CodexPluginMarketplaceName,
@@ -265,7 +310,6 @@ export function findCodexMarketplacePluginSummary(
     : undefined;
 }
 
-/** Builds plugin/read or plugin/install params from a marketplace reference. */
 export function pluginReadParams(
   marketplace: CodexPluginMarketplaceRef,
   pluginName: string,
@@ -299,11 +343,10 @@ export async function listCodexPluginMetadata(
     ReadCodexPluginInventoryParams,
     "request" | "metadataCache" | "appCacheKey" | "configCwd"
   >,
-  marketplaceName: CodexPluginMarketplaceName,
   options: { forceRefetch?: boolean } = {},
 ): Promise<v2.PluginListResponse> {
   const requestParams = {
-    ...buildPluginCatalogRequestParams(params, marketplaceName),
+    ...(params.configCwd ? { cwds: [params.configCwd] } : {}),
     ...(options.forceRefetch ? { forceRefetch: true } : {}),
   };
   if (!params.metadataCache || !params.appCacheKey) {
@@ -313,16 +356,22 @@ export async function listCodexPluginMetadata(
     appCacheKey: params.appCacheKey,
     queryKind: "curated-global",
     requestParams,
-    catalogScope: pluginMetadataCatalogScope(marketplaceName),
     request: async (method, listedParams) =>
       (await params.request(method, listedParams)) as v2.PluginListResponse,
-    // Upstream can fail open to local-only results when fetching remote
-    // catalogs. Never settle a negative without the requested marketplace.
     cacheable: (response: v2.PluginListResponse) =>
-      response.marketplaces.some((marketplace) =>
-        marketplaceMatchesConfiguredName(marketplace, marketplaceName),
-      ),
+      response.marketplaces.some((marketplace) => isOpenAiCuratedMarketplaceName(marketplace.name)),
   });
+}
+
+export async function requestInstalledCodexPlugins(
+  request: CodexPluginRuntimeRequest,
+  params: v2.PluginInstalledParams,
+): Promise<v2.PluginInstalledResponse> {
+  const response = installedPluginInventory.safeParse(await request("plugin/installed", params));
+  if (!response.success) {
+    throw new Error("Codex returned an incomplete installed plugin inventory.");
+  }
+  return response.data;
 }
 
 async function readInstalledCodexPluginMetadata(
@@ -331,17 +380,15 @@ async function readInstalledCodexPluginMetadata(
   const requestParams = (
     params.configCwd ? { cwds: [params.configCwd] } : {}
   ) satisfies v2.PluginInstalledParams;
+  const request = () => requestInstalledCodexPlugins(params.request, requestParams);
   if (!params.metadataCache || !params.appCacheKey) {
-    return (await params.request("plugin/installed", requestParams)) as v2.PluginInstalledResponse;
+    return request();
   }
   return await params.metadataCache.load({
     appCacheKey: params.appCacheKey,
     queryKind: "installed",
     requestParams,
-    request: async (method, installedParams) =>
-      (await params.request(method, installedParams)) as v2.PluginInstalledResponse,
-    // Codex can fail open to local-only marketplaces when its remote installed
-    // fetch fails. Never settle a snapshot that cannot prove a configured owner.
+    request,
     cacheable: (response) =>
       params.policy.pluginPolicies.every((pluginPolicy) => {
         if (!pluginPolicy.enabled && !params.policy.allowAllPlugins) {
@@ -358,50 +405,128 @@ function isSettledMissingPluginPolicy(params: {
   appCacheKey: string;
   configCwd?: string;
 }): boolean {
-  const queryKind: CodexPluginMetadataQueryKind =
-    params.pluginPolicy.marketplaceName === CODEX_PLUGINS_WORKSPACE_MARKETPLACE_NAME
-      ? "installed"
-      : "curated-global";
-  const requestParams =
-    queryKind === "installed"
-      ? params.configCwd
-        ? { cwds: [params.configCwd] }
-        : {}
-      : buildPluginCatalogRequestParams(params, params.pluginPolicy.marketplaceName);
-  const listed = params.metadataCache.read(
-    params.appCacheKey,
-    queryKind,
-    requestParams,
-    queryKind === "curated-global"
-      ? pluginMetadataCatalogScope(params.pluginPolicy.marketplaceName)
-      : undefined,
+  const { appCacheKey, configCwd, metadataCache, pluginPolicy } = params;
+  const installed = metadataCache.read(
+    appCacheKey,
+    "installed",
+    configCwd ? { cwds: [configCwd] } : {},
   );
-  if (!listed) {
+  if (installed && findConfiguredMarketplacePlugin(installed, pluginPolicy)) {
     return false;
   }
-  return !findConfiguredMarketplacePlugin(listed, params.pluginPolicy);
+  if (pluginPolicy.marketplaceName === CODEX_PLUGINS_WORKSPACE_MARKETPLACE_NAME) {
+    return Boolean(installed);
+  }
+  const search = metadataCache.read(
+    appCacheKey,
+    "search",
+    pluginSearchParams(pluginPolicy, configCwd),
+    pluginPolicy.marketplaceName,
+  );
+  return Boolean(search && !search.match);
 }
 
-function pluginMetadataCatalogScope(
-  marketplaceName: CodexPluginMarketplaceName,
-): string | undefined {
-  return isOpenAiCuratedMarketplaceName(marketplaceName) ? undefined : marketplaceName;
-}
-
-function buildPluginCatalogRequestParams(
-  params: { configCwd?: string },
-  marketplaceName: CodexPluginMarketplaceName,
-): v2.PluginListParams {
-  const marketplaceKinds =
-    marketplaceName === "created-by-me-remote"
-      ? (["created-by-me-remote"] as const)
+function pluginSearchParams(
+  { pluginName, marketplaceName }: ResolvedCodexPluginPolicy,
+  configCwd?: string,
+): v2.PluginSearchParams {
+  const suffix = `@${marketplaceName}`;
+  const scope = isOpenAiCuratedMarketplaceName(marketplaceName)
+    ? "global"
+    : marketplaceName === "created-by-me-remote"
+      ? "personal"
       : marketplaceName.startsWith("workspace-shared-with-me")
-        ? (["shared-with-me"] as const)
+        ? "workspace"
         : undefined;
   return {
-    ...(params.configCwd ? { cwds: [params.configCwd] } : {}),
-    ...(marketplaceKinds ? { marketplaceKinds: [...marketplaceKinds] } : {}),
-  } satisfies v2.PluginListParams;
+    searchTerm: pluginName.endsWith(suffix) ? pluginName.slice(0, -suffix.length) : pluginName,
+    limit: PLUGIN_SEARCH_PAGE_LIMIT,
+    ...(scope ? { scope } : {}),
+    ...(configCwd ? { cwds: [configCwd] } : {}),
+  };
+}
+
+async function searchCodexPluginMetadata(
+  params: ReadCodexPluginInventoryParams,
+  policy: ResolvedCodexPluginPolicy,
+  knownMarketplace: boolean,
+): Promise<CodexPluginSearchSnapshot> {
+  const requestParams = pluginSearchParams(policy, params.configCwd);
+  const request = async (): Promise<CodexPluginSearchSnapshot> => {
+    const seen = new Set<string>();
+    let cursor: string | undefined;
+    let hasMarketplace = false;
+    let match: CodexPluginSearchSnapshot["match"];
+    for (let page = 0; page < PLUGIN_SEARCH_MAX_PAGES; page++) {
+      let response: unknown;
+      try {
+        response = await params.request("plugin/search", {
+          ...requestParams,
+          ...(cursor ? { cursor } : {}),
+        });
+      } catch {
+        return { hasMarketplace, failure: "unavailable" };
+      }
+      const parsed = pluginSearchPage.safeParse(response);
+      if (!parsed.success) {
+        return { hasMarketplace, failure: "incomplete" };
+      }
+      const { data, nextCursor } = parsed.data;
+      for (const result of data) {
+        if (!marketplaceMatchesConfiguredName(result.marketplaceName, policy.marketplaceName)) {
+          continue;
+        }
+        hasMarketplace = true;
+        const { plugin, marketplaceName, marketplacePath } = result;
+        if (
+          plugin.id !== requestParams.searchTerm &&
+          pluginNameFromPluginId(plugin.id, marketplaceName) !== requestParams.searchTerm
+        ) {
+          continue;
+        }
+        if (match) {
+          return { hasMarketplace, failure: "ambiguous" };
+        }
+        const source = marketplacePath === null ? plugin.remotePluginId : marketplacePath;
+        if (!source?.trim()) {
+          return { hasMarketplace, failure: "incomplete" };
+        }
+        match = result;
+      }
+      if (nextCursor === null) {
+        return { hasMarketplace, match };
+      }
+      if (!nextCursor.trim() || seen.has(nextCursor)) {
+        break;
+      }
+      seen.add(nextCursor);
+      cursor = nextCursor;
+    }
+    return { hasMarketplace, failure: "incomplete" };
+  };
+  if (!params.metadataCache || !params.appCacheKey) {
+    return request();
+  }
+  const pending = params.metadataCache.load({
+    appCacheKey: params.appCacheKey,
+    queryKind: "search",
+    requestParams,
+    catalogScope: policy.marketplaceName,
+    request,
+    cacheable: (response) => knownMarketplace || response.hasMarketplace,
+  });
+  if (params.searchDeadlineMs === undefined) {
+    return pending;
+  }
+  try {
+    return await withTimeout(
+      pending,
+      Math.max(1, params.searchDeadlineMs - performance.now()),
+      "Codex plugin search deadline elapsed",
+    );
+  } catch {
+    return { hasMarketplace: false, failure: "incomplete" };
+  }
 }
 
 function readCachedAppInventory(
@@ -499,7 +624,6 @@ export function toCodexPluginOwnedAccountApp(
   };
 }
 
-/** Returns current tool keys whose overrides could bypass the requested reviewer. */
 function resolveOwnedAppApprovalOverrideKeys(
   app: Pick<CodexAppServerRequestResult<"app/read">["apps"][number], "name" | "toolSummaries">,
 ): Pick<CodexPluginOwnedApp, "approvalOverrideToolConfigKeys"> {
@@ -508,9 +632,6 @@ function resolveOwnedAppApprovalOverrideKeys(
   }
   const appName = app.name.trim();
   const prefixes = [...new Set([appName, appName.toLowerCase()])].filter(Boolean);
-  // Agents: app/read includes disabled tools. Keep every non-read-only alias,
-  // including collisions with read-only titles; retired names cannot authorize
-  // a current tool and must not prevent the entire app from being admitted.
   const keys = new Set<string>();
   for (const tool of app.toolSummaries) {
     if (tool.isReadOnly) {
@@ -550,7 +671,6 @@ function findConfiguredMarketplacePlugin(
   plugin: Pick<ResolvedCodexPluginPolicy, "marketplaceName" | "pluginName">,
 ): { marketplace: v2.PluginMarketplaceEntry; summary: v2.PluginSummary } | undefined {
   if (plugin.marketplaceName === CODEX_PLUGINS_WORKSPACE_MARKETPLACE_NAME) {
-    // Workspace display names are not unique; use the exact configured catalog id.
     const marketplace = listed.marketplaces.find(
       (entry) => entry.name === CODEX_PLUGINS_WORKSPACE_MARKETPLACE_NAME,
     );
@@ -558,7 +678,7 @@ function findConfiguredMarketplacePlugin(
     return marketplace && summary ? { marketplace, summary } : undefined;
   }
   for (const marketplace of listed.marketplaces) {
-    if (!marketplaceMatchesConfiguredName(marketplace, plugin.marketplaceName)) {
+    if (!marketplaceMatchesConfiguredName(marketplace.name, plugin.marketplaceName)) {
       continue;
     }
     const summary = findPluginSummary(marketplace, plugin.pluginName);
@@ -570,12 +690,12 @@ function findConfiguredMarketplacePlugin(
 }
 
 function marketplaceMatchesConfiguredName(
-  marketplace: v2.PluginMarketplaceEntry,
-  configuredMarketplaceName: CodexPluginMarketplaceName,
+  name: string,
+  configuredMarketplaceName: string,
 ): boolean {
   return isOpenAiCuratedMarketplaceName(configuredMarketplaceName)
-    ? isOpenAiCuratedMarketplaceName(marketplace.name)
-    : marketplace.name === configuredMarketplaceName;
+    ? isOpenAiCuratedMarketplaceName(name)
+    : name === configuredMarketplaceName;
 }
 
 function pluginNameFromPluginId(pluginId: string, marketplaceName: string): string | undefined {
@@ -591,7 +711,7 @@ function pluginNameFromPluginId(pluginId: string, marketplaceName: string): stri
 }
 
 export function marketplaceRef(
-  marketplace: v2.PluginMarketplaceEntry,
+  marketplace: Pick<v2.PluginMarketplaceEntry, "name" | "path">,
   name: CodexPluginMarketplaceName,
 ): CodexPluginMarketplaceRef {
   return {

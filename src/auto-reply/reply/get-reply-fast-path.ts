@@ -27,6 +27,7 @@ import {
   markReplyConfigRuntimeMode,
   usesFullReplyRuntime,
 } from "./reply-config-runtime-mode.js";
+import { resolveRuntimePolicySessionKey } from "./runtime-policy-session-key.js";
 import { createReplySessionEntryHandle } from "./session-entry-handle.js";
 import type { SessionInitResult } from "./session-init.types.js";
 import { resolveSessionResetCommand } from "./session-reset-command.js";
@@ -156,6 +157,7 @@ export async function initFastReplySessionState(params: {
           forkedFromParent: existingEntry.forkedFromParent,
           forkSource: existingEntry.forkSource,
           createdVia: existingEntry.createdVia,
+          createdSurface: existingEntry.createdSurface,
           createdActor: existingEntry.createdActor,
           createdAt: existingEntry.createdAt,
           ...(existingEntry.sandbox === "required" ? { sandbox: "required" as const } : {}),
@@ -203,6 +205,8 @@ export async function initFastReplySessionState(params: {
     sessionEntryHandle,
     sessionStore,
     sessionKey,
+    runtimePolicySessionKey:
+      resolveRuntimePolicySessionKey({ agentId, cfg, ctx, sessionKey }) ?? sessionKey,
     sessionId,
     isNewSession: resetTriggered || !existingEntry,
     resetTriggered,

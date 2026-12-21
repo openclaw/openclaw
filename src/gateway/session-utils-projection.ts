@@ -89,7 +89,6 @@ export function buildSessionListRowMetadataContext(params: {
   };
 }
 
-/** Prepare follow-up ancestor membership with the indexes, outside per-row presentation. */
 export function buildProjectedSubagentActivity(
   subagentRuns: SessionListRowContext["subagentRuns"],
   projectedAgentRuns: ProjectedAgentRunIndex,
@@ -110,15 +109,24 @@ export function buildProjectedSubagentActivity(
   return active;
 }
 
-/** Child presentation needs live ownership and sharing facts, never the child's stored payload. */
-export function projectSessionRowChildLinks(links: readonly SessionChildLink[] | undefined) {
-  return links?.map(({ key, entry, agentId, storePath }) => ({
-    key,
-    agentId,
-    storePath,
-    parsedKey: parseAgentSessionKey(key),
-    entry: projectChildLinkEntry(entry),
-  }));
+export function projectSessionRowChildLinks(
+  links: readonly SessionChildLink[] | undefined,
+  previous?: readonly ProjectedSessionRowChildLink[],
+) {
+  return links?.map((link, index) => {
+    const retained = previous?.[index];
+    if (retained && sameSessionRowChildLink(link, retained)) {
+      return retained;
+    }
+    const { key, entry, agentId, storePath } = link;
+    return {
+      key,
+      agentId,
+      storePath,
+      parsedKey: parseAgentSessionKey(key),
+      entry: projectChildLinkEntry(entry),
+    };
+  });
 }
 
 function projectChildLinkEntry(entry: SessionEntry) {
@@ -133,6 +141,7 @@ function projectChildLinkEntry(entry: SessionEntry) {
     spawnedBy: entry.spawnedBy,
     parentSessionKey: entry.parentSessionKey,
     sidebarRoot: entry.sidebarRoot,
+    $sidebarParentKey: entry.$sidebarParentKey,
     createdActor: entry.createdActor,
     visibility: entry.visibility,
     incognito: entry.incognito,
@@ -140,6 +149,10 @@ function projectChildLinkEntry(entry: SessionEntry) {
 }
 
 type ChildLinkEntry = ReturnType<typeof projectChildLinkEntry>;
+type ProjectedSessionRowChildLink = Omit<SessionChildLink, "entry"> & {
+  parsedKey: ReturnType<typeof parseAgentSessionKey>;
+  entry: ChildLinkEntry;
+};
 const emptyChildLink = projectChildLinkEntry({ sessionId: "", updatedAt: 0 });
 // SAFETY: The compact producer emits the same keys even for absent facts.
 const childLinkFields = Object.keys(emptyChildLink) as (keyof ChildLinkEntry)[];
@@ -162,26 +175,23 @@ export function sameSessionRowChildLinkEntry(
   return true;
 }
 
-/** The compact producer includes absent fields; compare its whole shape without retaining child entries. */
+function sameSessionRowChildLink(link: SessionChildLink, previous: ProjectedSessionRowChildLink) {
+  return (
+    link.key === previous.key &&
+    link.agentId === previous.agentId &&
+    link.storePath === previous.storePath &&
+    sameSessionRowChildLinkEntry(link.entry, previous.entry)
+  );
+}
+
 export function reuseSessionRowChildLinks(
   links: readonly SessionChildLink[],
-  previous: Readonly<ReturnType<typeof projectSessionRowChildLinks>>,
+  previous: readonly ProjectedSessionRowChildLink[] | undefined,
 ) {
-  if (!previous || previous.length !== links.length) {
-    return links;
-  }
-  for (const [index, { key, entry, agentId, storePath }] of links.entries()) {
-    const before = previous[index]!;
-    if (
-      key !== before.key ||
-      agentId !== before.agentId ||
-      storePath !== before.storePath ||
-      !sameSessionRowChildLinkEntry(entry, before.entry)
-    ) {
-      return links;
-    }
-  }
-  return previous;
+  return previous?.length === links.length &&
+    links.every((link, index) => sameSessionRowChildLink(link, previous[index]!))
+    ? previous
+    : links;
 }
 
 export function resolveTranscriptUsageFallbacks(params: {
@@ -254,7 +264,6 @@ export function resolveTranscriptUsageFallbacks(params: {
   return fallbacks;
 }
 
-/** Runtime ownership is independent of whether the model itself can change. */
 export function resolveGatewaySessionRuntimeSelectionLocked(
   entry: Pick<SessionEntry, "modelSelectionLocked"> | undefined,
   acpMeta: SessionEntry["acp"],
@@ -302,6 +311,7 @@ export function resolveGatewaySessionRuntimeProjection(params: {
         preparedEnvironment: params.rowContext
           ? (params.rowContext.workerPlacementEnvironment ??= captureRuntimeStateEnvironment())
           : undefined,
+        readPreparedAuthStore: runtimeResolution?.readAuthStore,
       }),
     };
   }

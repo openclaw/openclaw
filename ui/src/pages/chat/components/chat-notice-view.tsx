@@ -1,70 +1,59 @@
 import { createMemo, Show } from "solid-js";
+import { t } from "../../../lib/reactive/i18n.ts";
+import { ChatFailedReply } from "../chat-failed-reply-loader.ts";
 import { ChatNoticeDetails, type ChatNoticeProps } from "./chat-divider.tsx";
-import { ChatRunFailureNotice } from "./chat-run-failure-notice.tsx";
-
-function FailureNotice(props: ChatNoticeProps) {
-  const failure = () => props.item.runError!;
-  const feedback = () => {
-    const recovery = props.recovery;
-    const agentId = recovery?.currentAgentId ?? recovery?.fullMessageAgentId;
-    return recovery?.sessionKey && agentId
-      ? {
-          sessionKey: recovery.sessionKey,
-          agentId,
-          runId: failure().runId,
-          repeatCount: props.item.repeatCount ?? 1,
-        }
-      : undefined;
-  };
-  const actions = createMemo(() => {
-    // Bind the displayed failure: an open confirmation must not retarget a newer run.
-    const initialRunId = failure().runId;
-    const initialSummary = failure().summary;
-    const recovery = props.recovery;
-    if (
-      !recovery ||
-      initialRunId !== recovery.failureActionsRunId ||
-      recovery.runActive ||
-      recovery.runWorking
-    ) {
-      return undefined;
-    }
-    return {
-      onRetry: recovery.onRetryRun ? () => recovery.onRetryRun?.(initialRunId) : undefined,
-      onStartNewSession: recovery.onStartNewSession
-        ? () => recovery.onStartNewSession?.(initialRunId, initialSummary)
-        : undefined,
-    };
-  });
-  return (
-    <div
-      data-chat-row-key={props.item.key}
-      data-ts={String(props.item.timestamp)}
-      data-run-failure={failure().runId}
-    >
-      <ChatRunFailureNotice
-        feedback={feedback()}
-        summary={failure().summary}
-        cause={failure().cause}
-        presentation={props.modelCatalog?.find(
-          (model) => model.provider === failure().cause?.provider,
-        )}
-        repeatCount={props.item.repeatCount}
-        onRetry={actions()?.onRetry}
-        onStartNewSession={actions()?.onStartNewSession}
-      />
-    </div>
-  );
-}
+import { readRetiredChatFailureTitle } from "./chat-failure-text.ts";
+import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
+import { ChatRunFailureHeading } from "./chat-run-failure-heading.tsx";
 
 export function ChatNotice(props: ChatNoticeProps) {
+  const retirement = () => {
+    const failure = props.item.runError;
+    return failure && props.recovery?.failureRetirement?.(failure.runId);
+  };
+  const retired = () => retirement() !== undefined;
+  const fallbackTitle = createMemo(() => {
+    if (props.item.failure) {
+      return props.item.text;
+    }
+    const failure = props.item.runError;
+    const disposition = retirement();
+    return failure && disposition
+      ? readRetiredChatFailureTitle(failure, props.item.repeatCount, disposition === "inline")
+      : (failure?.presentation?.title ?? t("chat.recovery.failedTitle"));
+  });
+  const fallback = () => (
+    <Show
+      when={fallbackTitle() !== undefined}
+      fallback={<span class="chat-retired-failure" hidden />}
+    >
+      <div
+        class="chat-group assistant chat-run-failure-row"
+        data-chat-row-key={props.item.key}
+        data-ts={String(props.item.timestamp)}
+      >
+        <div class="chat-run-failure" role="status">
+          <div class="chat-run-failure__body">
+            <ChatRunFailureHeading title={fallbackTitle()} repeatCount={props.item.repeatCount} />
+          </div>
+        </div>
+      </div>
+    </Show>
+  );
   return (
-    <Show when={props.item.runError?.runId} keyed fallback={<ChatNoticeDetails {...props} />}>
-      <FailureNotice
-        item={props.item}
-        recovery={props.recovery}
-        modelCatalog={props.modelCatalog}
-      />
+    <Show
+      when={props.item.runError?.runId || props.item.failure}
+      keyed
+      fallback={<ChatNoticeDetails {...props} />}
+    >
+      <ChatLazyBoundary fallback={fallback()} errorContent={fallback()} hideError={retired()}>
+        <ChatFailedReply
+          item={props.item}
+          recovery={props.recovery}
+          modelCatalog={props.modelCatalog}
+          allowTextRecovery={props.allowTextRecovery}
+        />
+      </ChatLazyBoundary>
     </Show>
   );
 }

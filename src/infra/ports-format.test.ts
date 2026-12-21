@@ -1,4 +1,3 @@
-// Covers gateway port listener classification and diagnostics text.
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -26,12 +25,12 @@ const listenersAt = (addresses: string[], overrides: Partial<PortListener> = {})
     ...overrides,
   }));
 
-function writeScript(entry: string, directory: string, packageName = "openclaw"): string {
+function writeScript(entry: string, directory: string): string {
   const root = path.join(tempDirs.make("port-identity-"), directory);
   const script = path.join(root, entry);
   fs.mkdirSync(path.dirname(script), { recursive: true });
   fs.writeFileSync(script, "");
-  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: packageName }));
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "openclaw" }));
   return script;
 }
 
@@ -43,14 +42,10 @@ describe("ports-format", () => {
       "ssh",
     ],
     [{ command: "ssh" }, "ssh"],
-    // ssh-named processes that do not forward *this* port are not tunnels; the
-    // "close the tunnel / change -L port" remediation does not apply to them.
     [{ command: "sshd" }, "non_gateway"],
     [{ command: "sshd-session.exe" }, "non_gateway"],
     [{ commandLine: "/usr/sbin/sshd -D" }, "non_gateway"],
     [{ commandLine: "/opt/fast-ssh-server --listen 18789" }, "non_gateway"],
-    // A directory name is not executable identity, even when a later argument
-    // mentions the queried port.
     [{ commandLine: "/opt/fast-ssh/server --listen 127.0.0.1:18789" }, "unknown"],
     [{ command: "socat1" }, "non_gateway"],
     [{ command: "socat.exe" }, "non_gateway"],

@@ -1,4 +1,3 @@
-// Discord tests cover safe rendering of opaque approval metadata.
 import { describe, expect, it } from "vitest";
 import { formatDiscordApprovalDisplayValue } from "./approval-message-safety.js";
 

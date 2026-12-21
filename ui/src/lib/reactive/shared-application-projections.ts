@@ -4,15 +4,12 @@ import type { SessionPullRequestSnapshotStore } from "../session-pull-requests.t
 import { readRuntimeConfig } from "./domain-capabilities.ts";
 import { createSharedOwnerProjection } from "./shared-owner-projection.ts";
 
-export const sharedRuntimeConfigProjection = createSharedOwnerProjection(
-  (config: ApplicationContext["runtimeConfig"]) => readRuntimeConfig(config),
-);
+export const sharedRuntimeConfigProjection = createSharedOwnerProjection(readRuntimeConfig);
 
 export const sharedAgentsProjection = createSharedOwnerProjection(
   (agents: ApplicationContext["agents"]) => agents.state,
 );
 
-// Agent selection remains local; this fixed contract shares only the identity owner's revision.
 export const sharedAgentIdentityProjection = createSharedOwnerProjection(
   (identities: ApplicationContext["agentIdentity"]) => identities,
 );
@@ -25,12 +22,10 @@ export const sharedPluginsProjection = createSharedOwnerProjection(
   (plugins: ApplicationContext["plugins"]) => plugins,
 );
 
-// Only the revision is projected; consumers keep their own session lookup and navigation intent.
 export const sharedSessionsRevision = createSharedOwnerProjection(
   (_sessions: ApplicationContext["sessions"]) => undefined,
 );
 
-// Per-target watch custody stays with each consumer; this shares only publication of accepted facts.
 export const sharedSessionPullRequestsProjection = createSharedOwnerProjection(
   (store: SessionPullRequestSnapshotStore) => store,
 );

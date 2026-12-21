@@ -21,8 +21,6 @@ export function readCurrentToolPolicy(
   const app = asOptionalRecord(apps?.[appId]);
   const defaults = asOptionalRecord(apps?.["_default"]);
   const tools = asOptionalRecord(app?.tools);
-  // Codex selects the full-name entry before the title entry, not each field
-  // independently. Preserve that precedence for both enablement and approval.
   const tool = asOptionalRecord(
     tools?.[toolName] ?? (metadata?.title !== undefined ? tools?.[metadata.title] : undefined),
   );
@@ -35,8 +33,6 @@ export function readCurrentToolPolicy(
   if (!toolApprovalMode) {
     const links = asOptionalRecord(app?.links);
     if (metadata?.requiresExplicitLinkId) {
-      // The account is chosen at call time; the stored per-tool ceiling must
-      // cover every link and the default for links without an override.
       for (const link of Object.values(links ?? {})) {
         const linkMode = normalizeAppToolApprovalMode(
           asOptionalRecord(link)?.default_tools_approval_mode,
@@ -73,8 +69,6 @@ export function appToolHintsAllowed(
   tool: CodexAppRuntimeTool | undefined,
   policy: Pick<CodexAppPolicyContextEntry, "allowDestructiveActions" | "allowOpenWorld">,
 ): boolean {
-  // Codex treats missing annotations as destructive/open-world. Explicit tool
-  // enablement bypasses its app flags, so enforce the stored cap before projecting it.
   return (
     (policy.allowDestructiveActions || tool?.destructiveHint === false) &&
     (policy.allowOpenWorld !== false || tool?.openWorldHint === false)
@@ -91,6 +85,5 @@ export function intersectToolApprovalMode(
   if (captured === "approve") {
     return current;
   }
-  // `auto` and `writes` are annotation-dependent and not totally ordered.
   return "prompt";
 }

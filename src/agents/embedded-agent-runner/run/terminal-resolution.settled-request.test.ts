@@ -2,6 +2,10 @@ import { describe, expect, it } from "vitest";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { setReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
 import {
+  createMissingReplyNotice,
+  MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT,
+} from "../../reply-completion.js";
+import {
   buildEmbeddedRunnerAssistant,
   makeEmbeddedRunnerAttempt,
 } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
@@ -20,11 +24,32 @@ import {
 import { createTerminalToolPresentationTracker } from "./terminal-tool-presentation.js";
 
 const SETTLED_TOOL_TERMINAL_CONTINUATION_INSTRUCTION =
-  "Your turn ended without a final reply. If the user still needs a reply, write it now. If your completed actions already answered the request, answer exactly NO_REPLY. Continue from the current transcript. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step. Summarize the recorded results in plain text.";
+  "Your turn ended without a final reply. Give results, not progress. Note unfinished work. If already answered, answer exactly NO_REPLY. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step.";
 const REQUIRED_RESULT_TOOL_TERMINAL_CONTINUATION_INSTRUCTION =
   "Your turn ended without a final result. Continue from the current transcript and produce the required result now. NO_REPLY is not allowed. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step. Summarize the recorded results in plain text.";
 
 describe("resolveSettledTurnFinalizationRequest", () => {
+  it.each([true, false])(
+    "reports failed tool recovery to the one-shot caller (CLI=%s)",
+    async (oneShotCliRun) => {
+      const input = makeTerminalInput({
+        runParams: {
+          oneShotCliRun,
+          messageChannel: undefined,
+          terminalReplyExpectation: "result-required",
+        },
+        settledTurnFinalizationOutcome: "failed",
+        replayState: { hadPotentialSideEffects: true, replayInvalid: true },
+      });
+      const resolved = await resolveEmbeddedRunTerminal(input);
+      expectComplete(resolved);
+      expect(resolved.result.meta.error?.message).toBe(MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT);
+      expect(resolved.result.payloads ?? []).toEqual(
+        oneShotCliRun ? [createMissingReplyNotice(MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT)] : [],
+      );
+    },
+  );
+
   it.each([undefined, "", "NO_REPLY"])(
     "settles a human's empty post-exec response in a kept child (final=%j)",
     async (text) => {
@@ -102,7 +127,6 @@ describe("resolveSettledTurnFinalizationRequest", () => {
         toolMetas,
         itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
         lastToolError: toolError ? { toolName, error: "File unavailable" } : undefined,
-        // Earlier attempts' effects must not override this attempt's explicit evidence.
         replayMetadata: { hadPotentialSideEffects: !missingEvidence, replaySafe: missingEvidence },
         currentAttemptReplayMetadata: missingEvidence
           ? undefined
@@ -129,7 +153,6 @@ describe("resolveSettledTurnFinalizationRequest", () => {
         expect(finalization).toBe(REQUIRED_RESULT_TOOL_TERMINAL_CONTINUATION_INSTRUCTION);
         return;
       }
-      // No isolated finalizer: the normal attempt retains its transcript and tools.
       expect(finalization).toBeNull();
       expect(await resolveEmbeddedRunTerminal(input)).toEqual({ action: "retry" });
       expect(input.sessionPromptState.activateInternalPrompt).toHaveBeenCalledWith(
@@ -140,7 +163,7 @@ describe("resolveSettledTurnFinalizationRequest", () => {
       );
       if (toolError) {
         expect(input.sessionPromptState.activateInternalPrompt).toHaveBeenCalledWith(
-          expect.stringContaining("If a tool failed, say so; never claim completion or success."),
+          expect.stringContaining(TOOL_FAILURE_INSTRUCTION),
         );
       }
       expect(input.retryState.emptyResponseAttempts).toBe(1);
@@ -371,7 +394,6 @@ describe("resolveSettledTurnFinalizationRequest", () => {
       currentAttemptReplayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
     });
 
-    // #178300: the unrecovered earlier exec failure must reach the summary instruction.
     const withEarlierFailure = `${SETTLED_TOOL_TERMINAL_CONTINUATION_INSTRUCTION} ${TOOL_FAILURE_INSTRUCTION}`;
 
     const request = (

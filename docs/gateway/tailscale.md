@@ -39,6 +39,25 @@ Status and audit output use **Tailscale exposure** for this OpenClaw Serve/Funne
 
 Open: `https://<magicdns>/` (or your configured `gateway.controlUi.basePath`)
 
+Managed Serve also claims a separate tailnet-only HTTPS port for isolated
+widgets, such as Canvas documents and MCP Apps. The port matches
+`mcp.apps.sandboxPort` (by default, the Gateway port plus one). Tailnet grants or
+ACLs must allow that HTTPS port as well as the main UI port. The sandbox route
+serves only the isolated sandbox, not the Gateway UI or API. OpenClaw releases
+the claim when the Gateway stops.
+
+If the sandbox HTTPS port is already in use, OpenClaw leaves the existing route
+alone. The main UI remains available, but widgets that need the isolated host
+show an error with a Retry button instead of loading over managed Serve. Choose
+a free sandbox port or configure a dedicated sandbox origin manually, then
+restart. If you added a manual Serve route for the sandbox port before this
+feature, remove it or keep your explicit `mcp.apps.sandboxOrigin`.
+
+An explicit `mcp.apps.sandboxOrigin` takes precedence over the automatic
+sandbox route. Setting or removing it while the Gateway runs releases or claims
+the automatic route without a restart. Local access, externally managed proxies,
+and Funnel retain their existing behavior.
+
 ### Tailnet-only (bind to Tailnet IP)
 
 Use this to have the gateway listen directly on the Tailnet IP, with no Serve/Funnel:
@@ -58,7 +77,7 @@ Connect a native or CLI client from another Tailnet device:
 
 The browser Control UI can create and sign device identity over the direct plain-HTTP address using pure-JavaScript Ed25519. With token/password auth, the shared secret still does not replace browser device identity.
 
-Plain HTTP remains a downgraded transport: identity signing does not encrypt the page, shared secret, or Gateway traffic. Prefer Tailscale Serve for HTTPS. See [Insecure HTTP](/web/control-ui#insecure-http).
+Plain HTTP remains a downgraded transport: identity signing does not encrypt the page, shared secret, or Gateway traffic. Prefer Tailscale Serve for HTTPS. See [Insecure HTTP](/web/control-ui/connect-and-pair#insecure-http).
 
 Loading the Control UI from the Tailnet address itself is a private same-origin request and needs no `gateway.controlUi.allowedOrigins` entry. Public or cross-origin browser deployments need an allowed origin.
 
@@ -117,6 +136,7 @@ Scope of the bypass:
 
 - Applies to the Control UI WebSocket auth surface and read-only `GET`/`HEAD` requests for Control UI profile avatars. Other HTTP API endpoints (`/v1/*`, `/tools/invoke`, `/api/channels/*`, etc.) never use Tailscale identity-header auth. They always follow the gateway's normal HTTP auth mode.
 - For Control UI operator sessions that already carry browser device identity, a verified Tailscale identity skips the bootstrap-token/QR pairing round trip.
+- A native app that reconnects through Serve with its paired device token keeps the verified Tailscale identity, so [named operator roles](/gateway/operator-scopes) apply to that person.
 - It does not bypass device identity itself: device-less clients are still rejected, and node-role connections still go through normal pairing and auth checks.
 
 ### Externally managed Serve and Funnel
@@ -131,7 +151,8 @@ This compatibility path does not grant managed Tailscale semantics. `gateway.aut
 - Ordinary `openclaw doctor` checks the configured local Serve/Funnel backend before maintenance and repair prompts. It names stopped, logged-out, approval-pending, starting, or unavailable backends and prints the next action. This prerequisite check does not enable Tailscale, change routes, or modify exposure/authentication settings. Update-driven Doctor defers this advisory until ordinary Doctor runs after the update, because shipped updaters restrict candidate config reads; repairs remain best effort. A running backend alone does not prove the Serve/Funnel route or Gateway is ready.
 - `tailscale.mode: "funnel"` refuses to start unless auth mode is `password`, to avoid public exposure.
 - OpenClaw holds Serve/Funnel as a foreground Tailscale claim. Gateway startup normally succeeds only after the claim is active, and stopping or losing the Gateway releases it automatically. If Serve explicitly reports that it is not enabled on the tailnet, including when it waits for enablement until the startup deadline, OpenClaw confirms claim cleanup, warns, and keeps the authenticated loopback Gateway available. Remote Serve access remains unavailable; configuration and tailnet policy are unchanged. Restore the intended Serve policy and restart the Gateway to retry. Funnel denials, unknown failures, cancellation, and unconfirmed cleanup still stop startup.
-- Stopping during startup also releases the claim before readiness. If Tailscale requires `sudo -n`, cleanup uses `sudo -n /bin/kill` for the process group OpenClaw started. Give the Gateway user Tailscale operator access with `sudo tailscale set --operator=$USER` to avoid requiring privileged startup and cleanup.
+- Stopping during startup releases the claim before readiness. If Tailscale requires `sudo -n`, cleanup uses `sudo -n /bin/kill` for the process group OpenClaw started.
+- Tailscale operator access (`sudo tailscale set --operator=$USER`) is usually enough for a proxy. If another Serve route uses a file path or Unix socket, Tailscale checks that handler too. Even a configured operator can receive a `must be root` error. OpenClaw retries once with `sudo -n`. If that fails, check `tailscale serve status --json` for other handlers and review the Gateway user's permissions with the host administrator.
 - If an active foreground claim exits, for example during a Tailscale daemon restart, OpenClaw withdraws its published origin and retries the same managed backend with exponential backoff from about one second to one minute. The authenticated local Gateway remains available. A successful replacement republishes the origin without restarting the Gateway. Recovery stops if another owner holds the HTTPS port; that route remains untouched. Gateway shutdown cancels pending recovery and releases any replacement claim before completing.
 - With managed ingress enabled, startup can adopt a predecessor background HTTPS root route on its managed port. It adopts the route when the target is exactly `http://127.0.0.1:<configured-gateway-port>`, or the equivalent `localhost` URL with an optional trailing slash. Startup then replaces the route with the dedicated managed listener and logs the adoption. Routes to other targets, or roots sharing their port with other handlers or hostnames, remain untouched. Startup reports the conflicting HTTPS port and recovery guidance. Doctor leaves externally managed configuration unchanged.
 - Named Tailscale Services are not supported by managed ingress because Tailscale requires them to run as persistent background routes. Existing `gateway.tailscale.serviceName` installs must run `openclaw doctor --fix`. Doctor disables managed ingress and removes the key. Inspect the retained Service route, clear it with `tailscale serve clear <service-name>`, then enable device Serve with `gateway.tailscale.mode: "serve"` if desired.

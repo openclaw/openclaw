@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as processExec from "../process/exec.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import {
   discoverGatewayBeacons,
   type GatewayBonjourBeacon,
@@ -46,10 +47,7 @@ describe("bonjour-discovery", () => {
     vi.stubEnv("OPENCLAW_WIDE_AREA_DOMAIN", "");
   });
 
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreMocksAndEnvs);
 
   it("discovers beacons on darwin across local + wide-area domains", async () => {
     const studioInstance = "Peter’s Mac Studio Gateway";

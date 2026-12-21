@@ -18,14 +18,6 @@ export const MAX_PLUGIN_COMMAND_SCHEDULE_TOOLS = 256;
 export const PLUGIN_COMMAND_SCHEDULE_TOOL_NAME = /^[a-zA-Z0-9_.:/-]+$/;
 
 let cachedHostProcessId: string | undefined;
-/**
- * The Gateway process that minted the plugin incarnation. Incarnations are process-local, so a
- * different process proves the bound instance is gone before any attempt is spent; the claim
- * then re-arms a restartable schedule onto a matching loaded instance or retires it. Without a
- * readable start time this degrades to the PID; the live incarnation check still fails closed.
- * Read it on the Gateway thread and pass it to the queue worker: the worker must not probe the
- * process inside its write transaction, and both sides must compare one cached value.
- */
 export function currentPluginCommandHostProcessId(): string {
   return (cachedHostProcessId ??= `${process.pid}:${getFileLockProcessStartTime(process.pid) ?? "unknown"}`);
 }
@@ -77,10 +69,6 @@ const bindingSchema = z.strictObject({
   sourceDigest: boundedString,
 });
 
-/**
- * The process and plugin instance serving a schedule. A schedule accepted without restart
- * continuity stays bound to its creating process and instance, as older hosts read it.
- */
 export function resolvePluginCommandScheduleBinding(
   job: Pick<CronStoredJob, "state">,
   schedule: PluginCommandSchedule,
@@ -97,12 +85,6 @@ export function resolvePluginCommandScheduleBinding(
   return { ...bindingSchema.parse(stored), restartable: true };
 }
 
-/**
- * The loaded instance runs the same code that accepted the schedule: the same plugin location
- * and metadata, the exact code identity (captured source digest or bundled build), and the target
- * command still registered.
- * Metadata alone is not code identity; a reload with the same metadata can run different code.
- */
 function servesPluginCommandSchedule(
   host: PluginCommandScheduleHost,
   schedule: PluginCommandSchedule,
@@ -118,14 +100,6 @@ function servesPluginCommandSchedule(
   );
 }
 
-/**
- * Restart continuity, applied by the durable queue owner inside its launch-claim transaction. A
- * restartable schedule left by an earlier Gateway process is re-armed onto the loaded instance of
- * the same plugin code, if any, before the budget check. The claim is the only writer, so a
- * restart and a recovery retry cannot both rebind or launch one occurrence. Disabled, removed,
- * expired or exhausted schedules are never rebound; without a matching loaded plugin the budget
- * check retires the schedule.
- */
 export function rebindPluginCommandSchedule(
   job: CronStoredJob,
   nowMs: number,
@@ -170,7 +144,6 @@ export function rebindPluginCommandSchedule(
   };
 }
 
-/** Decode once at creation/load boundaries; a stored source is not live authorization. */
 export function decodePluginCommandSchedule(value: unknown): PluginCommandSchedule {
   const json = JSON.stringify(value);
   if (!json || Buffer.byteLength(json, "utf8") > MAX_PLUGIN_COMMAND_SCHEDULE_BYTES) {
@@ -184,7 +157,6 @@ export function decodePluginCommandSchedule(value: unknown): PluginCommandSchedu
   return { ...parsed, operatorSource };
 }
 
-/** Private command schedules, or a stray reserved sentinel, never take an ordinary prompt route. */
 export function isPluginCommandCronJob(
   job: Pick<CronStoredJob, "pluginCommand"> & { payload?: CronStoredJob["payload"] },
 ): boolean {
@@ -194,7 +166,6 @@ export function isPluginCommandCronJob(
   );
 }
 
-/** Terminal command schedules stay inspectable but never wake or force-run again. */
 export function retirePluginCommandJob(job: CronStoredJob, nowMs: number): void {
   job.enabled = false;
   job.updatedAtMs = nowMs;
@@ -204,14 +175,6 @@ export function retirePluginCommandJob(job: CronStoredJob, nowMs: number): void 
   delete job.state.forcePreservedNextRunAtMs;
 }
 
-/**
- * Enabled schedules that can still run plugin code count toward the active cap: those bound to the
- * same live plugin instance in this Gateway process, and unexpired restartable schedules of the
- * same plugin code (`sourceDigest` of the new schedule's instance) left by an earlier process,
- * which a later claim can re-arm. Schedules bound to a replaced instance or other code, or not
- * restartable from an earlier process, retire at their next occurrence and do not block
- * re-enrollment.
- */
 export function isPluginCommandScheduleCapPeer(
   job: Pick<CronStoredJob, "enabled" | "pluginCommand" | "state">,
   schedule: PluginCommandSchedule,
@@ -245,10 +208,6 @@ export function isPluginCommandScheduleCapPeer(
   );
 }
 
-/**
- * The durable queue owner calls this immediately before its atomic launch claim. Every error is
- * terminal: the caller retires the job in the same transaction instead of waking it again.
- */
 export function getPluginCommandRunBudgetError(
   job: Pick<CronStoredJob, "pluginCommand" | "state"> & { payload?: CronStoredJob["payload"] },
   nowMs: number,
@@ -283,7 +242,6 @@ export function getPluginCommandRunBudgetError(
     return "cron: plugin command schedule binding is invalid";
   }
   if (binding.hostProcessId !== hostProcessId) {
-    // The claim already tried to re-arm a restartable schedule onto a loaded instance.
     return binding.restartable
       ? "cron: plugin command schedule has no matching loaded plugin after Gateway restart"
       : "cron: plugin command schedule ended with its Gateway process";

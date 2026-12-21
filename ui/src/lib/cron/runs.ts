@@ -4,6 +4,7 @@ import { createDeferredCore, type Deferred } from "../../../../src/shared/deferr
 import { resolveGatewayErrorDetailCode, type GatewayBrowserClient } from "../../api/gateway.ts";
 import type {
   CronDeliveryStatus,
+  CronRunLogEntry,
   CronRunScope,
   CronRunsResult,
   CronRunsStatusValue,
@@ -14,7 +15,7 @@ import { isGatewayAccessDeniedError, isMissingOperatorReadScopeError } from "../
 import type { CronRunsFailure, CronState } from "./types.ts";
 
 type CronRunsLoadStatus = "ok" | "error" | "skipped";
-export type CronRunsViewState = "idle" | "pending" | "failed" | "ready";
+type CronRunsViewState = "idle" | "pending" | "refreshing" | "failed" | "ready";
 
 export function clearCronRunsPage(state: CronState) {
   cronRunsViews.delete(state);
@@ -40,12 +41,20 @@ type CronRunsRequestIdentity = {
   queued?: Deferred<CronRunsLoadStatus>;
 };
 
-// The selected state owns overview, per-job, filtered, and paginated requests.
-// Mutation completions refresh this view without supplying another job identity.
-// Only its latest exact request may replace the history, error, or load state.
 const activeCronRunsRequests = new WeakMap<CronState, CronRunsRequestIdentity>();
-// Rows and failures belong to the query even after its request settles.
 const cronRunsViews = new WeakMap<CronState, CronRunsRequestIdentity>();
+
+function byRunTimestamp(direction: CronSortDir) {
+  return (a: CronRunLogEntry, b: CronRunLogEntry) =>
+    direction === "asc" ? a.ts - b.ts : b.ts - a.ts;
+}
+
+export function getCronRunsForDisplay(state: CronState): CronRunLogEntry[] {
+  const view = cronRunsViews.get(state);
+  return view && view.sortDir !== state.cronRunsSortDir
+    ? state.cronRuns.toSorted(byRunTimestamp(state.cronRunsSortDir))
+    : state.cronRuns;
+}
 
 function matchesCronRunsView(state: CronState, request: CronRunsRequestIdentity): boolean {
   return (
@@ -78,11 +87,12 @@ function ownsCronRunsRequest(state: CronState, request: CronRunsRequestIdentity)
 
 export function getCronRunsViewState(state: CronState): CronRunsViewState {
   const active = activeCronRunsRequests.get(state);
-  if (active && ownsCronRunsRequest(state, active)) {
-    return "pending";
-  }
   const view = cronRunsViews.get(state);
-  if (!view || !matchesCronRunsView(state, view)) {
+  const hasCurrentView = view !== undefined && matchesCronRunsView(state, view);
+  if (active && ownsCronRunsRequest(state, active)) {
+    return hasCurrentView && state.cronRunsError === null ? "refreshing" : "pending";
+  }
+  if (!hasCurrentView) {
     return "idle";
   }
   return state.cronRunsError === null ? "ready" : "failed";
@@ -134,7 +144,6 @@ export async function loadCronRuns(
     active.jobId === (scope === "job" ? activeJobId : null) &&
     ownsCronRunsRequest(state, active)
   ) {
-    // Events invalidate one compatible read, never an explicit filter or mutation.
     return (active.queued ??= createDeferredCore<CronRunsLoadStatus>()).promise;
   }
   const request: CronRunsRequestIdentity = {
@@ -152,7 +161,6 @@ export async function loadCronRuns(
     append,
   };
   activeCronRunsRequests.set(state, request);
-  // Retained rows cannot authorize an append until their replacement page arrives.
   if (!append) {
     state.cronRunsHasMore = false;
     state.cronRunsNextOffset = null;
@@ -161,7 +169,6 @@ export async function loadCronRuns(
   try {
     const res = await client.request<CronRunsResult>("cron.runs", {
       view: "summary",
-      // An exact job owns its history; the overview's agent filter may select another owner.
       ...(request.scope === "all" && request.agentId ? { agentId: request.agentId } : {}),
       scope: request.scope,
       id: request.jobId ?? undefined,
@@ -178,7 +185,16 @@ export async function loadCronRuns(
     }
     cronRunsViews.set(state, request);
     state.cronRunsError = null;
-    state.cronRuns = append ? [...state.cronRuns, ...res.entries] : res.entries;
+    if (append) {
+      const last = state.cronRuns.at(-1);
+      const first = res.entries[0];
+      const combined = state.cronRuns.concat(res.entries);
+      const compare = byRunTimestamp(request.sortDir);
+      state.cronRuns =
+        last && first && compare(last, first) > 0 ? combined.toSorted(compare) : combined;
+    } else {
+      state.cronRuns = res.entries;
+    }
     state.cronRunsHasMore = res.hasMore;
     state.cronRunsNextOffset = res.nextOffset;
     return "ok";
@@ -189,7 +205,6 @@ export async function loadCronRuns(
     cronRunsViews.set(state, request);
     let reason: CronRunsFailure["reason"] = append ? "more" : "load";
     if (readCronJobNotFoundError(err)) {
-      // The Gateway uses this for both missing and no-longer-visible automations.
       reason = "automationUnavailable";
     } else if (isMissingOperatorReadScopeError(err)) {
       reason = "readAccess";
@@ -218,8 +233,6 @@ export async function loadCronRuns(
         state.cronRunsLoadingMore = false;
       }
     }
-    // Publish successful progress even when dirty. The tail belongs to queued
-    // callers, so sustained events cannot hold the original mutation open.
     request.queued?.resolve(reload ? loadCronRuns(state, opts) : "skipped");
   }
 }

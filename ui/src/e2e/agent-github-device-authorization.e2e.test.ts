@@ -5,6 +5,7 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 
 const suite = createControlUiE2eSuite({
   name: "Control UI GitHub connections",
+  browserLaunchOptions: { headless: true },
   startServerBeforeBrowser: true,
 });
 async function assertDeviceCodeCopy(page: Page, userCode: string) {
@@ -58,7 +59,7 @@ const device = {
 suite.define(() => {
   it("opens the GitHub accounts section from Settings search without manual scrolling", async () => {
     await suite.withPage(
-      { locale: "en-US", viewport: { width: 1280, height: 700 } },
+      { locale: "en-US", reducedMotion: "reduce", viewport: { width: 1280, height: 700 } },
       async ({ page }) => {
         const gateway = await installMockGateway(page, {
           methodDelays: { "users.listModelAccounts": 300 },
@@ -91,6 +92,12 @@ suite.define(() => {
           .poll(async () => (await gateway.getRequests("users.self")).length)
           .toBeGreaterThan(identityReads);
         await heading.waitFor();
+        await page.evaluate(
+          () =>
+            new Promise<void>((resolve) => {
+              requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+            }),
+        );
         await expect(hero).toBeInViewport();
       },
     );
@@ -114,7 +121,6 @@ suite.define(() => {
         });
         await page.goto(`${suite.server.baseUrl}settings/profile`);
         const section = page.locator("#settings-profile-github-connections");
-        // Longer explanations stay one click away.
         const helpButton = section.locator(".settings-section__help-button");
         await helpButton.click();
         const help = page.locator(".settings-section__help-panel");

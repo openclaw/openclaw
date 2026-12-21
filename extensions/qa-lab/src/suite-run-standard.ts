@@ -1,6 +1,7 @@
 import path from "node:path";
 import { disposeRegisteredAgentHarnesses } from "openclaw/plugin-sdk/agent-harness";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { QaRunnerTransportArtifacts } from "openclaw/plugin-sdk/qa-runner-runtime";
 import { createQaGatewayChild } from "./gateway-child.js";
 import {
@@ -13,10 +14,12 @@ import {
   type QaRuntimeParityCellTiming,
 } from "./runtime-parity-timing.js";
 import { captureRuntimeParityCell } from "./runtime-parity.js";
+import { observeQaGatewayUpdate } from "./scenario-update-observation.js";
 import type { QaSuiteGatewayHeapSnapshot, QaSuiteGatewayRssSample } from "./suite-artifacts.js";
 import { createQaSuiteEvidenceInvocation } from "./suite-evidence.js";
 import { applyQaSuiteGatewayConfigPatches, scenarioRequiresControlUi } from "./suite-planning.js";
 import { createQaSuiteProgressController } from "./suite-progress.js";
+import { captureQaMockProviderRequests } from "./suite-provider-artifacts.js";
 import { runQaSuiteRoundTripProbe } from "./suite-round-trip.js";
 import { completeQaSuiteRun } from "./suite-run-completion.js";
 import { createQaSuiteRunResources } from "./suite-run-resources.js";
@@ -106,6 +109,7 @@ export async function runQaFlowSuiteStandard(
       fastMode,
       thinkingDefault: params?.thinkingDefault,
       forcedRuntime: params?.forcedRuntime,
+      runtimePairCell: params?.captureRuntimeParityCell,
       runtimeSelection: params?.runtimeSelection,
       claudeCliAuthMode: params?.claudeCliAuthMode,
       controlUiEnabled,
@@ -113,15 +117,18 @@ export async function runQaFlowSuiteStandard(
       allowUnhealthyStartup: gatewayRuntimeOptions?.allowUnhealthyStartup,
       forwardHostHome: gatewayRuntimeOptions?.forwardHostHome,
       mutateConfig:
-        gatewayConfigPatches.length > 0 || params?.mutateConfig
+        gatewayConfigPatches.length > 0 ||
+        transport.configureScenarioGateway ||
+        params?.mutateConfig
           ? (cfg) => {
               const patchedConfig = gatewayConfigPatches.length
                 ? (applyQaSuiteGatewayConfigPatches(cfg, gatewayConfigPatches) as OpenClawConfig)
                 : cfg;
-              return params?.mutateConfig ? params.mutateConfig(patchedConfig) : patchedConfig;
+              const staged =
+                transport.configureScenarioGateway?.(patchedConfig, primaryModel) ?? patchedConfig;
+              return params?.mutateConfig ? params.mutateConfig(staged) : staged;
             }
           : undefined,
-      // The gateway owns forced runtime, sandbox args, staged mock models, and provider keys.
       runtimeEnvPatch: mergeQaRuntimeEnvPatches(
         transport.createRuntimeEnvPatch?.(),
         buildQaGatewayHeapCheckpointRuntimeEnvPatch(),
@@ -143,11 +150,11 @@ export async function runQaFlowSuiteStandard(
       lab,
       mock: activeMock,
       gateway: activeGateway,
-      runtimeId: params?.forcedRuntime ?? "openclaw",
+      runtimeId:
+        params?.forcedRuntime ??
+        (activeGateway.runtimeEnv?.OPENCLAW_QA_FORCE_RUNTIME === "codex" ? "codex" : "openclaw"),
       runtimeSelection: params?.runtimeSelection,
       outputDir,
-      // YAML scenarios should see the full staged gateway config, not just
-      // the transport fragment. Routing/session/plugin assertions depend on it.
       cfg: activeGateway.cfg,
       transport,
       repoRoot,
@@ -158,15 +165,10 @@ export async function runQaFlowSuiteStandard(
     };
     env = activeEnv;
 
-    // Lifecycle scenarios deliberately start a blocked channel. Waiting for
-    // connected-channel readiness here would prevent those scenarios from running.
     if (!gatewayRuntimeOptions?.allowUnhealthyStartup) {
       const transportReadyTimeoutMs = resolveQaSuiteTransportReadyTimeoutMs(
         params?.transportReadyTimeoutMs,
       );
-      // The gateway child already waits for /readyz before returning, but the
-      // selected transport can still be finishing account startup. Pay that
-      // readiness cost once here so the first scenario does not race bootstrap.
       await waitForTransportReady(activeEnv, transportReadyTimeoutMs).catch(async () => {
         await waitForGatewayHealthy(activeEnv, transportReadyTimeoutMs);
         await waitForTransportReady(activeEnv, transportReadyTimeoutMs);
@@ -234,8 +236,6 @@ export async function runQaFlowSuiteStandard(
           { diagnostic: true, env: activeEnv, selectedId },
         );
       const runObservedScenario = async () => {
-        // Retry backoff and unsuccessful attempts are not part of the final
-        // runtime turn, and they must not be relabeled as gateway bootstrap.
         scenarioExecutionStartedAt = new Date();
         const id = recording.invocation.begin(index, previousAttempt);
         if (params?.roundTripProbe?.scenarioId === scenario.id) {
@@ -243,7 +243,30 @@ export async function runQaFlowSuiteStandard(
         }
         let result: QaSuiteScenarioResult;
         try {
+          const verifyUpdate = await observeQaGatewayUpdate(activeGateway);
           result = await runScenarioDefinition(activeEnv, scenario);
+          if (result.status === "pass" && scenario.execution.kind === "flow") {
+            try {
+              await verifyUpdate({
+                expected: scenario.execution.expectedUpdateOutcome,
+                deadlineMs:
+                  scenario.execution.timeoutMs === undefined
+                    ? Date.now() + 120_000
+                    : scenarioExecutionStartedAt.getTime() + scenario.execution.timeoutMs,
+              });
+            } catch (error) {
+              const details = formatErrorMessage(error);
+              result = {
+                ...result,
+                status: "fail",
+                details,
+                steps: [
+                  ...result.steps,
+                  { name: "Verify serving update", status: "fail", details },
+                ],
+              };
+            }
+          }
         } catch (error) {
           await recordFailure(id, error, previousAttempt ?? id);
           throw error;
@@ -255,8 +278,6 @@ export async function runQaFlowSuiteStandard(
           selectedId: previousAttempt !== null && result.status !== "pass" ? previousAttempt : id,
         });
         previousAttempt = id;
-        // Flake retry follows this attempt, not a retained failure from an
-        // earlier invocation. Reporting still uses the owner's selected result.
         return { ...result, evidenceOccurrenceId: id };
       };
       const scenarioRetryCount =
@@ -265,8 +286,6 @@ export async function runQaFlowSuiteStandard(
         params?.captureRuntimeParityCell || scenarioRetryCount === 0
           ? await runObservedScenario()
           : await runQaScenarioWithFlakeRetry(runObservedScenario, () => {
-              // Both attempts share append-only Gateway logs. Retain the failed
-              // attempt through final cleanup even when its retry passes.
               preserveGatewayRuntimeDir = path.join(outputDir, "artifacts", "gateway-runtime");
               writeQaSuiteProgress(
                 progressEnabled,
@@ -341,11 +360,12 @@ export async function runQaFlowSuiteStandard(
       runtimeParityCellTiming
         ? await captureRuntimeParityCell({
             runtime: params.forcedRuntime,
+            runtimeSelection: params.runtimeSelection,
             gateway: activeGateway,
             scenarioResult: runtimeParityScenario,
             ...runtimeParityCellTiming,
             mockBaseUrl: activeMock?.baseUrl,
-            pendingToolResultWaitMs: params.forcedRuntime === "codex" ? 10_000 : 0,
+            pendingToolResultWaitMs: 10_000,
           })
         : undefined;
     const scenarioFinishedAt = new Date();
@@ -412,6 +432,14 @@ export async function runQaFlowSuiteStandard(
           beforeTempCleanup: transport.captureBeforeGatewayCleanup,
         }),
       disposeAgentHarnesses: () => disposeRegisteredAgentHarnesses(),
+      captureProviderArtifacts: activeMock
+        ? () =>
+            captureQaMockProviderRequests({
+              outputDir,
+              providerMode,
+              provider: activeMock,
+            })
+        : undefined,
       stopProvider: activeMock ? () => activeMock.stop() : undefined,
       finishLab: ownsLab
         ? () => lab.stop()

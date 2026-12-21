@@ -1,4 +1,3 @@
-// Non-interactive setup tests keep provisioning and output on the configured default agent.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
@@ -53,7 +52,7 @@ vi.mock("./local/gateway-config.js", () => ({
 }));
 
 import { runNonInteractiveSetup } from "../onboard-non-interactive.js";
-import { runNonInteractiveLocalSetup } from "./local.js";
+import { commitNonInteractiveLocalSetup, finishNonInteractiveLocalSetup } from "./local.js";
 
 afterEach(() => {
   closeOpenClawAgentDatabasesForTest();
@@ -71,17 +70,20 @@ const localOptions = {
   skipHealth: true,
 } satisfies OnboardOptions;
 
-function runLocal(
-  opts: Partial<OnboardOptions> = {},
+async function runLocal(
+  opts: Partial<OnboardOptions>,
   baseConfig: OpenClawConfig = {},
   sourceConfigBeforeMigrations = baseConfig,
 ) {
-  return runNonInteractiveLocalSetup({
+  const setup = await commitNonInteractiveLocalSetup({
     opts: { ...localOptions, ...opts },
     runtime,
     baseConfig,
     sourceConfigBeforeMigrations,
   });
+  if (setup) {
+    await finishNonInteractiveLocalSetup(setup);
+  }
 }
 
 function runSetup(opts: OnboardOptions) {
@@ -99,7 +101,7 @@ function expectWorkspace(agentId: string, workspace: string) {
   expect(lastOutput()).toMatchObject({ ok: true, workspace });
 }
 
-describe("runNonInteractiveLocalSetup default-agent ownership", () => {
+describe("non-interactive local setup default-agent ownership", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.applyAuthChoice.mockImplementation(
@@ -114,7 +116,6 @@ describe("runNonInteractiveLocalSetup default-agent ownership", () => {
         tailscaleMode: "off",
       }),
     );
-    // An early config conflict can leave the one-shot real writer unused.
     mocks.commitConfig
       .mockReset()
       .mockImplementation(async ({ nextConfig }: { nextConfig: OpenClawConfig }) => nextConfig);
@@ -265,7 +266,6 @@ describe("runNonInteractiveLocalSetup default-agent ownership", () => {
         const configPath = path.join(configDir, "openclaw.json");
         const workspace = path.join(home, "workspace");
         const agentId = existing ? "robby" : "main";
-        // Remove the helper's legacy main sessions to exercise first-install admission.
         await fs.rm(path.join(configDir, "agents"), { recursive: true });
         const initialConfig = {
           agents: { defaults: { model: { primary: "fixture/baseline" } } },

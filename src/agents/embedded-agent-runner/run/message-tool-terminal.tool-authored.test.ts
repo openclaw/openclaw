@@ -22,11 +22,9 @@ type ToolPlan = {
   details: unknown;
   isError?: boolean;
   terminate?: boolean;
-  /** Required arguments the call omits, so validation rejects it before execution. */
   rejectBeforeExecution?: boolean;
 };
 
-// Release parallel calls one at a time to exercise batch settlement in either order.
 async function runBatch(params: {
   tools?: ToolPlan[];
   sibling?: ToolPlan;

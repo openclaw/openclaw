@@ -54,6 +54,11 @@ if a name cannot be resolved or lookups are disabled, the sender ID is preserved
 Child mentions remain attached to the original message. Name lookups are limited
 to the first 50 children in chronological order, matching the rendered history.
 
+Only text and rich-text (`post`) messages a user writes, voice messages, and
+cards sent by bots are read for slash commands and directives. Cards a user
+forwards, shared chats, and merged forwards reach the agent as ordinary content
+and are never run as the forwarding user's commands.
+
 Inbound Feishu/Lark audio messages are normalized as media placeholders instead
 of raw `file_key` JSON. When `tools.media.audio` is configured, OpenClaw
 downloads the voice-note resource and runs shared audio transcription before the

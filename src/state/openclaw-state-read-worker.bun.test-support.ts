@@ -48,7 +48,6 @@ function assertLifecycle(expected: [number, number], message: string) {
   const worker = rows.find(({ script }) => script === READER);
   assert(worker);
   const probes = rows.filter(({ script }) => script !== READER && script !== SUPERVISOR);
-  // Conservative admission can finish while its unreferenced probe is still retiring.
   assert.deepEqual(
     probes.map(({ script, started }) => [script, started]),
     admissionWorkers.map(({ script, started }) => [script, started]),

@@ -29,7 +29,6 @@ import type { SessionEntryWritePostimages } from "./session-entry-write-postimag
 import type { SessionMaintenancePreservationSnapshot } from "./store-maintenance-preserve-snapshot.types.js";
 import type { SessionEntry } from "./types.js";
 
-/** One SQL owner serves admitted worker writes and the native rollback exception. */
 export function commitSessionEntryReplacementsInDatabase(
   database: OpenClawAgentDatabase,
   input: SessionEntryReplacementCommit,
@@ -56,6 +55,7 @@ export function commitSessionEntryReplacementsInDatabase(
   const transactionRows = new Map<string, ResolvedSessionEntryRow>();
   const windows = new Map<string, SessionEntryWindowRow | null>();
   const writtenPostimages: SessionEntryWritePostimages = postimages ?? new Map();
+  const changed = new Set<string>();
   let readValidation: ReturnType<typeof prepareExactSessionEntryRowReads> | undefined;
   for (const sessionKey of input.validationKeys) {
     readValidation ??= prepareExactSessionEntryRowReads(
@@ -78,6 +78,10 @@ export function commitSessionEntryReplacementsInDatabase(
       : transactionRow?.row.entry_json === expectedRow?.row.entry_json &&
         sqliteSessionEntriesEqual(transactionRow?.entry, expectedRow?.entry);
     if (!unchanged) {
+      if (input.skipChangedExactRows) {
+        changed.add(sessionKey);
+        continue;
+      }
       throw new Error(`SQLite session entry changed before replacement for ${sessionKey}`);
     }
     if (transactionRow) {
@@ -101,6 +105,9 @@ export function commitSessionEntryReplacementsInDatabase(
   const current = new Map<string, SessionEntry>();
   const membershipInvalidatedKeys: string[] = [];
   for (const replacement of input.replacements) {
+    if (changed.has(replacement.sessionKey)) {
+      continue;
+    }
     const sourceEntries = [
       replacement.sessionKey,
       ...(replacement.previousSessionKeys ?? []),
@@ -123,8 +130,6 @@ export function commitSessionEntryReplacementsInDatabase(
       if (!canonical || !expected || replacement.previousSessionKeys?.length) {
         throw new Error("Field-scoped session patches require an existing canonical entry");
       }
-      // Merge against the transaction's complete row so concurrent activity and cold
-      // snapshots survive; the existing writer still publishes a complete postimage.
       next = { ...canonical.entry };
       for (const field of input.fieldPatch.fields) {
         const value = replacement.entry[field];
@@ -147,6 +152,7 @@ export function commitSessionEntryReplacementsInDatabase(
       { ...next },
       {
         ...(input.consumePendingReset ? { consumePendingReset: true } : {}),
+        archiveUndo: replacement.archiveUndo,
         previousEntry: selectedBefore ?? null,
         canonicalPreviousEntry: canonical?.entry ?? null,
         canonicalPreviousRow: canonical?.row,
@@ -173,10 +179,8 @@ export function commitSessionEntryReplacementsInDatabase(
         },
       );
     }
-    // Each later replacement starts from the preceding write, including shared physical windows.
     const postimage = writtenPostimages.get(replacement.sessionKey);
     if (postimage) {
-      // Repeated keys are a mutation batch even when the final write returns to its start.
       postimage.changed ||= current.has(replacement.sessionKey);
       transactionRows.set(replacement.sessionKey, {
         entry: postimage.entry,
@@ -257,7 +261,6 @@ export function commitSessionEntryReplacementsInDatabase(
           ),
         }
       : {}),
-    // Fresh creation must not retry another session's failed export.
     pendingArchiveRecovery:
       input.checkPendingArchiveRecovery === true &&
       previous.size > 0 &&

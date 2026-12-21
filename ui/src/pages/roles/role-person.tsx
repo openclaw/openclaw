@@ -39,7 +39,7 @@ export function RoleAvatar(props: { profile: RoleProfile }) {
   );
 }
 
-export function roleSourceLabel(profile: RoleProfile): string {
+function roleSourceLabel(profile: RoleProfile): string {
   switch (profile.roleSource) {
     case "githubLogin":
       return t("rolesPage.sourceGithubLogin");
@@ -50,7 +50,6 @@ export function roleSourceLabel(profile: RoleProfile): string {
   }
 }
 
-/** A person's name and avatar, linked to their page in People. */
 export function RolePerson(props: { profile: RoleProfile }) {
   const context = useApplication();
   const link = () =>
