@@ -243,8 +243,6 @@ export function buildChatItems(
     to: string;
     description?: string;
     added?: true;
-    /** A selection names the selected origin; the view records the model that last answered. */
-    selected?: true;
   };
   let turnStart: number | undefined;
   let transitions: Transition[] = [];
@@ -255,7 +253,7 @@ export function buildChatItems(
     if (target) {
       const { index, timestamp, to, description } = target;
       const handoff = handoffs.get(to)!;
-      const from = (target.selected && handoff.previousModel) || target.from;
+      const from = handoff.previousModel || target.from;
       items[index] = {
         kind: "notice",
         key: items[index]!.key,
@@ -364,7 +362,6 @@ export function buildChatItems(
           index: items.length - 1,
           timestamp: modelNotice.timestamp,
           ...modelNotice.modelChange,
-          selected: true,
         });
       }
     }

@@ -2,7 +2,11 @@ import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalo
 import type { JSX } from "@solidjs/web";
 import { createMemo, Errored, For, lazy, Loading, Match, Show, Switch } from "solid-js";
 import type { ModelCatalogEntry } from "../../../api/types.ts";
-import { modelMakerIconHint } from "../../../components/provider-icon-data.ts";
+import {
+  formatRawProviderLabel,
+  modelMakerIconHint,
+  providerDisplayLabel,
+} from "../../../components/provider-icon-data.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { MarkdownHtml } from "../../../components/solid/markdown-html.tsx";
 import { ProviderBrandIcon } from "../../../components/solid/provider-icon.tsx";
@@ -153,7 +157,29 @@ function InlineNotice(props: ChatNoticeProps) {
   );
 }
 
+function handoffProviders(change: ChatNoticeProps["item"]["modelChange"]) {
+  if (!change) {
+    return;
+  }
+  const from = parseProviderModelRef(change.from);
+  const to = parseProviderModelRef(change.to);
+  if (
+    !from ||
+    !to ||
+    from.provider === to.provider ||
+    (from.model !== to.model && from.model !== change.to && to.model !== change.from)
+  ) {
+    return;
+  }
+  const label = (provider: string) => {
+    const name = providerDisplayLabel(provider);
+    return name === provider ? formatRawProviderLabel(provider) : name;
+  };
+  return { from: label(from.provider), to: label(to.provider) };
+}
+
 function NoticeModel(props: {
+  providerLabel?: string;
   value: string;
   prefix?: string;
   suffix?: string;
@@ -202,7 +228,7 @@ function NoticeModel(props: {
           </Loading>
         </Errored>
       </Show>
-      <bdi>{name()}</bdi>
+      <bdi>{props.providerLabel ?? name()}</bdi>
       <Show when={props.suffix}>
         <span class="chat-divider__model-affix">{props.suffix}</span>
       </Show>
@@ -213,6 +239,7 @@ function NoticeModel(props: {
 function ModelChangeLabel(props: {
   change: NonNullable<ChatNoticeProps["item"]["modelChange"]>;
   handoff: boolean;
+  providers?: { from: string; to: string };
   catalog?: ModelCatalogEntry[];
 }) {
   const parts = createMemo(() =>
@@ -227,6 +254,7 @@ function ModelChangeLabel(props: {
         {(part, index) =>
           part === "{from}" || part === "{to}" ? (
             <NoticeModel
+              providerLabel={part === "{from}" ? props.providers?.from : props.providers?.to}
               value={part === "{from}" ? props.change.from : props.change.to}
               prefix={index() > 1 ? parts()[index() - 1] : undefined}
               suffix={index() === parts().length - 2 ? parts()[index() + 1] : undefined}
@@ -245,6 +273,9 @@ function isHandoff(item: ChatNoticeProps["item"]) {
 }
 
 function OrdinaryNotice(props: ChatNoticeProps) {
+  const providers = createMemo(() =>
+    isHandoff(props.item) ? handoffProviders(props.item.modelChange) : undefined,
+  );
   return (
     <div
       class={[
@@ -259,7 +290,9 @@ function OrdinaryNotice(props: ChatNoticeProps) {
       <Show when={props.item.label}>
         <SystemLine
           icon={props.item.modelChange && !isHandoff(props.item) ? undefined : props.item.icon}
-          label={props.item.label!}
+          label={
+            providers() ? t("chat.systemNotice.contextHandoff", providers()!) : props.item.label!
+          }
           metric={
             [
               props.item.handoffMetric,
@@ -275,6 +308,7 @@ function OrdinaryNotice(props: ChatNoticeProps) {
               <ModelChangeLabel
                 change={change()}
                 handoff={isHandoff(props.item)}
+                providers={providers()}
                 catalog={props.modelCatalog}
               />
             )}
