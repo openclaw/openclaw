@@ -7,6 +7,7 @@ import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
   controlUiBundledSettingsStorageKey,
+  controlUiSessionPath,
   installMockGateway,
   waitForControlUiRoute,
 } from "../test-helpers/control-ui-e2e.ts";
@@ -556,6 +557,26 @@ suite.define(() => {
         await page.setViewportSize({ width: 1280, height: 900 });
         await screenAction(page, "View screen").waitFor();
         expect(await viewer.count()).toBe(0);
+      },
+    );
+  });
+
+  it("shows sessions on a direct phone visit with the device drawer closed", async () => {
+    await suite.withPage(
+      { viewport: { width: 390, height: 844 }, hasTouch: true },
+      async ({ page }) => {
+        const gateway = await installSystemsGateway(page, 0);
+        await page.goto(suite.server.baseUrl + "systems");
+        const card = page.getByRole("button", { name: /Gateway machine/ });
+        await card.waitFor();
+        await expect.poll(() => card.textContent()).toContain("30 sessions");
+        const task = { name: "Task 1 Local session", exact: true };
+        const href = controlUiSessionPath("agent:main:task-0");
+        expect(await page.getByRole("link", task).getAttribute("href")).toBe(href);
+        await card.tap();
+        const related = page.getByRole("region", { name: "Related sessions" });
+        expect(await related.getByRole("link", task).getAttribute("href")).toBe(href);
+        expect(await gateway.getRequests("sessions.list")).toHaveLength(1);
       },
     );
   });

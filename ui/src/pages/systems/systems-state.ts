@@ -638,7 +638,7 @@ export function createSystems(context: ApplicationContext) {
             applyNodeHostStats(event.payload);
           }
         }),
-        context.sessions.subscribe(() => {
+        context.sessions.subscribeList({}, () => {
           projectRows();
           notify();
         }),
