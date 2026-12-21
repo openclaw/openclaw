@@ -784,7 +784,9 @@ export function LogsView(props: LogsProps) {
                 onTouchStart={beginReaderScroll}
                 onPointerDown={holdPointer}
                 onKeyDown={(event) => {
-                  if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home"].includes(event.key)) {
+                  if (
+                    ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", " "].includes(event.key)
+                  ) {
                     beginReaderScroll();
                   }
                   if (

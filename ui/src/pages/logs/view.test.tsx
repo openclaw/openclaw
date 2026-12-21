@@ -593,7 +593,11 @@ it.each([
       for (let i = 0; i < 4; i++) {
         frame(true);
       }
-      stream.dispatchEvent(new WheelEvent("wheel", { deltaY: -4000 }));
+      stream.dispatchEvent(
+        input === "keyboard"
+          ? new KeyboardEvent("keydown", { key: " ", shiftKey: true, bubbles: true })
+          : new WheelEvent("wheel", { deltaY: -4000 }),
+      );
       stream.scrollTop = 2000;
       stream.dispatchEvent(new Event("scroll"));
       flush();
