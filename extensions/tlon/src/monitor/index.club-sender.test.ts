@@ -1,7 +1,7 @@
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
 import { describe, expect, it, vi } from "vitest";
-import { createSettingsManager, type PendingApproval } from "../settings.js";
+import type { PendingApproval } from "../settings.js";
 import { messageEssay, useTlonMonitorFixture } from "./monitor.test-harness.js";
 const {
   configureTlon,
@@ -151,6 +151,9 @@ async function withSavedApprovals(
   pendingApprovals: PendingApproval[],
   run: (runtime: RuntimeEnv) => Promise<void>,
 ) {
+  // The monitor fixture registers the factory mock at module load. Import it
+  // afterwards so this override reaches the same instance as the monitor.
+  const { createSettingsManager } = await import("../settings.js");
   const settings = await vi.importActual<typeof import("../settings.js")>("../settings.js");
   vi.mocked(createSettingsManager).mockImplementationOnce(settings.createSettingsManager);
   authenticateMock.mockResolvedValueOnce("urbauth-~zod=proof");
@@ -160,7 +163,12 @@ async function withSavedApprovals(
   };
   await sseClientMock.scry.withImplementation(
     async (path: string) => (path === "/settings/all.json" ? saved : {}),
-    () => withMonitor(run),
+    async () =>
+      withMonitor(async (runtime) => {
+        expect(sseClientMock.scry).toHaveBeenCalledWith("/settings/all.json");
+        expect(runtime.log).toHaveBeenCalledWith("[settings] Loaded");
+        await run(runtime);
+      }),
   );
 }
 

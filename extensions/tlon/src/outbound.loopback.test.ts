@@ -326,6 +326,9 @@ describe("tlon outbound loopback", () => {
   it.each([
     { to: "chat/~nec/general", threadId: "1.700.000", replyToId: "1.23" },
     { to: "chat/~nec/general", threadId: "bad" },
+    { to: "chat/~nec/general", threadId: "1.23", replyToId: "1.23" },
+    { to: "~nec", threadId: "~nec/1.23", replyToId: "~nec/1.23" },
+    { to: "club:0v1.abcde", threadId: "~nec/1.23", replyToId: "~nec/1.23" },
     { to: "~nec", threadId: "~zod/1.234", replyToId: "1234", replyToIdSource: "explicit" as const },
     {
       to: "club:0v1.abcde",

@@ -48,6 +48,9 @@ it.each([
   ["DM current quote", "~bus", "~zod/1.234", "~bus/5678", "~zod/1.234", 0],
   ["DM implicit original", "~bus", "~zod/1.234", "~bus/9012", undefined, 1],
   ["group same root", "chat/~nec/general", undefined, "1.234", "1234", 0],
+  ["malformed group root", "chat/~nec/general", undefined, "1.23", undefined, 1],
+  ["malformed DM root", "~bus", undefined, "~bus/1.23", undefined, 1],
+  ["malformed club root", "club:0v1.abcde", undefined, "~bus/1.23", undefined, 1],
   ["flat numeric quote", "~bus", undefined, "1234", undefined, 0],
 ] as const)("matches Tlon delivery for %s", (_name, to, thread, quote, threadId, count) =>
   expectRemaining("tlon", "all", {

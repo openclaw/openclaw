@@ -38,12 +38,10 @@ import { listTlonAccountIds, resolveTlonAccount } from "./types.js";
 
 const TLON_CHANNEL_ID = "tlon" as const;
 
-function resolveTlonActionTarget({
-  to,
-  target,
-  threadId,
-  replyTo,
-}: Readonly<Record<string, unknown>>) {
+function resolveTlonActionTarget(
+  { to, target, threadId, replyTo }: Readonly<Record<string, unknown>>,
+  ownShip?: string,
+) {
   if (threadId == null && replyTo == null) {
     return undefined;
   }
@@ -52,7 +50,7 @@ function resolveTlonActionTarget({
   if (!peer) {
     throw new Error(`Invalid Tlon target. Use ${formatTargetHint()}`);
   }
-  return { peer, root: resolveTlonSelectedRoot(peer, threadId, replyTo) };
+  return { peer, root: resolveTlonSelectedRoot(peer, threadId, replyTo, ownShip) };
 }
 
 function resolveTlonOutboundSessionRoute(params: ChannelOutboundSessionRouteParams) {
@@ -223,7 +221,26 @@ export const tlonPlugin = createChatChannelPlugin<
       },
       resolveOutboundSessionRoute: resolveTlonOutboundSessionRoute,
     },
-    message: tlonMessageAdapter,
+    message: {
+      ...tlonMessageAdapter,
+      durableFinal: {
+        ...tlonMessageAdapter.durableFinal,
+        admitDeferredDelivery: ({ cfg, accountId, to, threadId }) => {
+          if (threadId != null) {
+            const { ship } = resolveTlonAccount(cfg, accountId);
+            try {
+              resolveTlonActionTarget({ to, threadId }, ship ? normalizeShip(ship) : undefined);
+            } catch (error) {
+              return {
+                status: "permanent_rejection",
+                reason: error instanceof Error ? error.message : String(error),
+              };
+            }
+          }
+          return { status: "allowed" };
+        },
+      },
+    },
     status: createComputedAccountStatusAdapter<ReturnType<typeof resolveTlonAccount>>({
       defaultRuntime: createDefaultChannelRuntimeState(DEFAULT_ACCOUNT_ID),
       collectStatusIssues: (accounts) => {

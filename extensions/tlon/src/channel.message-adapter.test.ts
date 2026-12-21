@@ -101,6 +101,32 @@ it("uses the same numeric group post in the command and session route", async ()
   }
 });
 
+it.each(["live", "recovery"] as const)("checks Tlon roots before %s delivery", (phase) => {
+  const admit = expectDefined(
+    tlonPlugin.message?.durableFinal?.admitDeferredDelivery,
+    "Tlon delivery admission",
+  );
+  const cfg = { channels: { tlon: { ship: "~zod" } } };
+  const check = (to: string, threadId?: string) =>
+    admit({ cfg, phase, channel: "tlon", to, threadId });
+  for (const [to, valid, malformed] of [
+    ["~bus", "~zod/1.234", "~bus/1.23"],
+    ["club:0v1.abcde", "~nec/1.234", "~bus/1.23"],
+    ["chat/~nec/general", "1.234", "1.23"],
+  ] as const) {
+    expect(check(to)).toEqual({ status: "allowed" });
+    expect(check(to, valid)).toEqual({ status: "allowed" });
+    expect(check(to, malformed)).toEqual({
+      status: "permanent_rejection",
+      reason: expect.stringContaining("root post ID"),
+    });
+  }
+  expect(check("~bus", "~nec/1.234")).toEqual({
+    status: "permanent_rejection",
+    reason: expect.stringContaining("participant"),
+  });
+});
+
 it.each(["~bus", "club:0v1.abcde"])("selects a routed Tlon chat root for %s", (to) => {
   const route = expectDefined(tlonPlugin.threading?.resolveReplyTransport, "Tlon reply transport");
   const ctx = {
@@ -120,7 +146,10 @@ it.each(["~bus", "club:0v1.abcde"])("selects a routed Tlon chat root for %s", (t
   });
   const fresh = { ...ctx, threadId: undefined, replyToId: "~bus/9012" };
   expect(route(fresh)).toEqual({ threadId: "~bus/9.012", replyToId: "~bus/9.012" });
-  expect(() => route({ ...fresh, replyToId: "~bus/1.23" })).toThrow(/root post ID/);
+  expect(route({ ...fresh, replyToId: "~bus/1.23" })).toEqual({
+    threadId: "~bus/1.23",
+    replyToId: "~bus/1.23",
+  });
   expect(route({ ...fresh, replyToId: "1.234" })).toBeNull();
   expect(route({ ...fresh, replyToIsExplicit: false })).toBeNull();
   expect(route({ ...fresh, replyToId: "~bus/5678" })).toBeNull();

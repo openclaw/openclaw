@@ -136,13 +136,22 @@ export function isTlonDmPost(id: string, peer: string, ownShip: string) {
   return id.startsWith(peer + "/") || id.startsWith(ownShip + "/");
 }
 
-// An explicit reply can select a new root. A legacy numeric chat quote
-// lacks an author, so only the ordinary flat send can carry it.
-export function resolveTlonSelectedRoot(target: TlonTarget, threadId: unknown, replyTo: unknown) {
-  if (target.kind !== "group" && threadId == null && normalizeTlonPostId(replyTo)) {
+// Legacy numeric chat quotes lack an author. A quote alone must keep
+// those sends flat, including when a final answer carries a reply tag.
+function isNumericChatQuote(target: TlonTarget, replyTo: unknown) {
+  return target.kind !== "group" && normalizeTlonPostId(replyTo) !== undefined;
+}
+
+export function resolveTlonSelectedRoot(
+  target: TlonTarget,
+  threadId: unknown,
+  replyTo: unknown,
+  ownShip?: string,
+) {
+  if (threadId == null && isNumericChatQuote(target, replyTo)) {
     return undefined;
   }
-  return resolveTlonThreadRoot(target, threadId ?? replyTo, replyTo, undefined, "explicit");
+  return resolveTlonThreadRoot(target, threadId ?? replyTo, replyTo, ownShip, "explicit");
 }
 
 export function resolveTlonReplyTransport(params: {
@@ -164,11 +173,18 @@ export function resolveTlonReplyTransport(params: {
     (quote !== undefined && quote === normalize(currentMessageId));
   if (threadId == null) {
     const peer = params.replyToIsExplicit ? parseTlonTarget(params.to) : null;
-    const root =
-      peer && (peer.kind === "group" || !current)
-        ? resolveTlonSelectedRoot(peer, undefined, replyToId)
-        : undefined;
-    return root ? { threadId: root, replyToId: root } : null;
+    if (
+      !peer ||
+      replyToId == null ||
+      (peer.kind !== "group" && current) ||
+      isNumericChatQuote(peer, replyToId)
+    ) {
+      return null;
+    }
+    // Duplicate checks also project this route. Carry malformed selections
+    // to delivery admission for rejection without dropping the reply batch.
+    const root = quote ?? replyToId;
+    return { threadId: root, replyToId: root };
   }
   const selected = params.replyToIsExplicit && !current && replyToId != null ? replyToId : threadId;
   const root = normalize(selected) ?? selected;
