@@ -101,7 +101,7 @@ import {
   isChatBusy,
   isChatStopCommand,
 } from "./run-lifecycle.ts";
-import { scheduleChatScroll } from "./scroll.ts";
+import { isChatScrolledUpForSend, scheduleChatScroll } from "./scroll.ts";
 
 registerChatComposerEnglish();
 registerChatGoalsEnglish();
@@ -701,7 +701,7 @@ export async function handleSendChat(
 
     queued = chatOutboxOwner(host).stage(host, admission.scope, queued);
     const preserveScrolledUpReader =
-      (isChatBusy(host) || hasDirectSessionRun(host)) && host.chatFollowLocked;
+      (isChatBusy(host) || hasDirectSessionRun(host)) && isChatScrolledUpForSend(host);
     if (!inlineEdit && !preserveScrolledUpReader) {
       scheduleChatScroll(host, true, true, { source: "manual" });
     }

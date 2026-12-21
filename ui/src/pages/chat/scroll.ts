@@ -2,7 +2,9 @@ import { pruneMapToMaxSize } from "../../../../src/infra/map-size.ts";
 import { resolveScrollBehavior } from "../../lib/scroll-behavior.ts";
 import { normalizeDefaultMainSessionAliasForUi } from "../../lib/sessions/session-key.ts";
 import {
+  CHAT_SEND_NEAR_BOTTOM_PX,
   CHAT_TRANSCRIPT_END_THRESHOLD_PX,
+  isNearTranscriptBottom,
   type ChatSessionScrollPosition,
 } from "./components/chat-transcript-scroll-events.ts";
 import type { RenderLifecycle } from "./render-lifecycle.ts";
@@ -79,6 +81,18 @@ const pendingChatScrolls = new WeakMap<ChatScrollHost, PendingChatScroll>();
 
 export function canAutoFollowChat(host: ChatScrollHost): boolean {
   return !host.chatFollowLocked && !pendingChatScrolls.get(host)?.manual;
+}
+
+export function hasPendingManualChatScroll(host: ChatScrollHost): boolean {
+  return Boolean(pendingChatScrolls.get(host)?.manual);
+}
+
+export function isChatScrolledUpForSend(host: ChatScrollHost): boolean {
+  if (!host.chatFollowLocked) {
+    return false;
+  }
+  const container = host.chatScrollElement?.();
+  return container ? !isNearTranscriptBottom(container, CHAT_SEND_NEAR_BOTTOM_PX) : true;
 }
 
 export function cancelChatScroll(host: ChatScrollHost): void {

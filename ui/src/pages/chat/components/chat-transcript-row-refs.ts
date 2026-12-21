@@ -2,6 +2,7 @@ import type { Virtualizer } from "@tanstack/virtual-core";
 
 export class TranscriptRowRefs {
   private readonly mountedRows = new Map<HTMLElement, string>();
+  private readonly elementsByKey = new Map<string, HTMLElement>();
   private updateQueued = false;
   private pruneQueued = false;
 
@@ -17,6 +18,10 @@ export class TranscriptRowRefs {
 
   get elements(): ReadonlySet<HTMLElement> {
     return new Set(this.mountedRows.keys());
+  }
+
+  elementForKey(key: string): HTMLElement | undefined {
+    return this.elementsByKey.get(key);
   }
 
   observeConnected(): void {
@@ -45,6 +50,9 @@ export class TranscriptRowRefs {
     return (element?: Element) => {
       if (mounted) {
         this.mountedRows.delete(mounted);
+        if (this.elementsByKey.get(key) === mounted) {
+          this.elementsByKey.delete(key);
+        }
         this.callbacks.rows?.unobserve(mounted);
       }
       mounted = element instanceof HTMLElement ? element : undefined;
@@ -52,6 +60,7 @@ export class TranscriptRowRefs {
         this.callbacks.onMount(key);
         this.callbacks.rows?.observe(element);
         this.mountedRows.set(element, key);
+        this.elementsByKey.set(key, element);
       } else {
         this.pruneQueued = true;
       }
@@ -72,5 +81,6 @@ export class TranscriptRowRefs {
 
   clear(): void {
     this.mountedRows.clear();
+    this.elementsByKey.clear();
   }
 }

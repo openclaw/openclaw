@@ -38,7 +38,11 @@ import { activeTranscriptMessageId } from "./chat-transcript-position.ts";
 import { leavingTranscriptMcpAppRows, previewTranscriptRowKeys } from "./chat-transcript-range.ts";
 import { TranscriptReadingPosition } from "./chat-transcript-reading-position.ts";
 import { TranscriptRowRefs } from "./chat-transcript-row-refs.ts";
-import type { ChatSessionScrollPosition } from "./chat-transcript-scroll-events.ts";
+import {
+  CHAT_SEND_NEAR_BOTTOM_PX,
+  isNearTranscriptBottom,
+  type ChatSessionScrollPosition,
+} from "./chat-transcript-scroll-events.ts";
 import {
   applyPendingScrollOffset,
   type TranscriptScrollRestoreHost,
@@ -393,8 +397,8 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
       if (
         this.#sendFloorStartKey &&
         this.scrollElement &&
-        !this.#position.ownsReader &&
-        this.offsetState.pendingScrollOffset === null &&
+        this.followsEnd &&
+        !this.offsetState.hasPendingCommand &&
         !this.offsetState.touchActive
       ) {
         const floorIndex = this.#rowKeys.indexOf(this.#sendFloorStartKey);
@@ -422,7 +426,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
             }
           }
         }
-      } else if (!this.#sendFloorStartKey) {
+      } else {
         this.#sendFloorStartOffset = null;
       }
       if (
@@ -615,7 +619,8 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
         if (sentKey) {
           const scrollEl = this.scrollElement;
           const nearBottomForSendFloor =
-            !scrollEl || scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight <= 120;
+            isNearTranscriptBottom(scrollEl, CHAT_SEND_NEAR_BOTTOM_PX) ||
+            Boolean(this.callbacks.hasPendingManualScroll?.());
           const sentRowKey = nearBottomForSendFloor
             ? (messageRows.get(sentKey) ?? renderKeyRows.get(sentKey))
             : undefined;
@@ -874,9 +879,14 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
       for (let i = startIndex; i < this.#rowKeys.length; i++) {
         const key = this.#rowKeys[i];
         let measured = key !== undefined ? this.virtualizer.itemSizeCache.get(key) : undefined;
-        if (measured === undefined && this.#threadInnerElement) {
-          const domRow = this.#threadInnerElement.querySelector<HTMLElement>(`[data-index="${i}"]`);
-          const rectHeight = domRow?.getBoundingClientRect().height ?? 0;
+        if (measured === undefined && key !== undefined) {
+          const domRow =
+            this.virtualizer.elementsCache.get(key) ?? this.#rowRefs.elementForKey(key);
+          const rectHeight =
+            domRow?.isConnected &&
+            (!this.#threadInnerElement || this.#threadInnerElement.contains(domRow))
+              ? domRow.getBoundingClientRect().height
+              : 0;
           if (rectHeight > 0) {
             measured = rectHeight;
           }

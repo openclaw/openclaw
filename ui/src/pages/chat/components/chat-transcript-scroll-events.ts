@@ -9,6 +9,14 @@ export function readTranscriptViewport(element: HTMLElement) {
 }
 
 export const CHAT_TRANSCRIPT_END_THRESHOLD_PX = 8;
+export const CHAT_SEND_NEAR_BOTTOM_PX = 120;
+
+export function isNearTranscriptBottom(
+  element: Pick<HTMLElement, "scrollHeight" | "scrollTop" | "clientHeight"> | null | undefined,
+  threshold = CHAT_SEND_NEAR_BOTTOM_PX,
+): boolean {
+  return !element || element.scrollHeight - element.scrollTop - element.clientHeight <= threshold;
+}
 
 export type ChatSessionScrollPosition = {
   scrollTop: number;
