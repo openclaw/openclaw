@@ -29,6 +29,7 @@ import {
   selectMessageRows,
   selectMessagePayload,
   selectMessageMetadata,
+  selectMessageMetadataWithBoundedPayload,
   type MessageRangeSelection,
   parseActiveTranscriptMessageRow,
   selectBoundedMessagePayload,
@@ -651,6 +652,36 @@ export function* iterateVisibleMessageMetadata(
         serialized_bytes: row.serialized_bytes,
         logicalPosition: range.logicalPosition(row.message_position),
       };
+    }
+  }
+}
+
+export function* iterateBoundedVisibleMessageMetadata(
+  projection: CurrentTranscriptProjection,
+  start: number,
+  endExclusive: number,
+  maxBytes: number,
+) {
+  const { database, resolved } = projection;
+  const maxRowBytes = Math.floor(maxBytes / (endExclusive - start));
+  for (const range of selectVisibleMessageRanges(projection, start, endExclusive)) {
+    const rows =
+      "positions" in range
+        ? iterateSqliteQuerySync(
+            database.db,
+            selectMessageMetadataWithBoundedPayload(
+              selectMessageRows(database, resolved.sessionId, range),
+              maxRowBytes,
+            ),
+          )
+        : getMessageRangeReaders(database).boundedMetadata({
+            sessionId: resolved.sessionId,
+            start: range.start,
+            endExclusive: range.endExclusive,
+            maxBytes: maxRowBytes,
+          });
+    for (const row of rows) {
+      yield { ...row, needsPayload: row.serialized_bytes > maxRowBytes };
     }
   }
 }
