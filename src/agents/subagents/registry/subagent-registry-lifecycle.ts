@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import pLimit from "p-limit";
 import type { ProgressContinuationState } from "../../../channels/progress-continuation.js";
 import {
@@ -377,16 +378,35 @@ export class SubagentLifecycleController {
     isCurrent: () => boolean,
   ): Promise<unknown> => {
     this.trackRun(entry);
+    // A frozen single-run dispatch has its own wake scope. An unbatched wake can
+    // share a scope with a live completion. A pending receipt can finish even
+    // after the committed write has removed the child.
+    const wake = entry.requesterSettleWake;
+    const replay =
+      wake?.status === "dispatching" &&
+      wake.pauseNotice === undefined &&
+      wake.batchRunIds?.length === 1 &&
+      wake.batchRunIds[0] === entry.runId &&
+      !hasPendingRequesterSettlement(this, entry);
     const runCurrent = async (releasePreparation: () => void) => {
       try {
-        return isCurrent() ? await run(releasePreparation) : undefined;
+        if (!isCurrent()) {
+          return undefined;
+        }
+        if (replay) {
+          const current = getCurrentSubagentRunOwner(this.options.runs, entry);
+          if (!isDeepStrictEqual(current?.requesterSettleWake, wake)) {
+            return undefined;
+          }
+        }
+        return await run(releasePreparation);
       } finally {
         this.pruneRetiredRuns([entry.runId]);
       }
     };
     return withoutGatewayToolCallerIdentity(() =>
       runWithGatewayDetachedWorkContinuation(() => {
-        if (!this.restoredRequesterSettleWakeRuns.has(getSubagentRunRuntimeKey(entry))) {
+        if (!replay && !this.restoredRequesterSettleWakeRuns.has(getSubagentRunRuntimeKey(entry))) {
           return runCurrent(() => {});
         }
         return this.runBackgroundWork(entry, runCurrent);
