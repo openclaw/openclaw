@@ -242,6 +242,26 @@ it("rejects named-account group fallback until a topic selects its own agent", a
   expect(agentInput()?.SessionKey).toBe("agent:topic-agent:telegram:group:-10042001:topic:100");
 });
 
+it("records an inbox endpoint without treating the update as a forum", async () => {
+  const cfg = config({ requireMention: false });
+  const bot = await inputBot(cfg);
+  await receive(bot, {
+    ...textMessage("inbox update", false),
+    chat: { id: groupChat.id, type: "supergroup", title: "Inbox", is_direct_messages: true },
+    message_thread_id: 999,
+    direct_messages_topic: { topic_id: 77, user: from },
+  });
+  const api = new URL("/", cfg.channels!.telegram!.apiRoot);
+  expect(agentInput()).toMatchObject({
+    MessageThreadId: 77,
+    ConversationRouteThreadOwnerId: createHash("sha256")
+      .update(api.href)
+      .digest("hex")
+      .slice(0, 32),
+    IsForum: false,
+  });
+});
+
 it("records the forum endpoint on native group messages", async () => {
   const cfg = config({ requireMention: false });
   const bot = await inputBot(cfg);

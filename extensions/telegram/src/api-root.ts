@@ -41,17 +41,13 @@ export function telegramApiEndpointId(apiRoot?: string): string {
 
 // A forum or channel inbox can be reached by several bots on one server.
 // Keep the default endpoint implicit in existing public topic references.
-export function telegramSharedTopicOwnerId(endpoint: string) {
-  return endpoint === "telegram" ? undefined : endpoint;
-}
-
 export function telegramTopicOwnerId(
   scope: TelegramThreadSpec["scope"],
   endpoint: string,
   botUserId?: number,
 ) {
-  if (scope === "forum") {
-    return telegramSharedTopicOwnerId(endpoint);
+  if (scope === "forum" || scope === "direct-messages") {
+    return endpoint === "telegram" ? undefined : endpoint;
   }
   if (scope !== "dm" || !botUserId) {
     return undefined;

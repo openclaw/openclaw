@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { fetchTelegramChatId, lookupTelegramChatId } from "./api-fetch.js";
+import { fetchTelegramChatId, lookupTelegramChat, lookupTelegramChatId } from "./api-fetch.js";
 
 const getChat = (fetchImpl?: typeof fetch) =>
   fetchTelegramChatId({ token: "abc", chatId: "@user", fetchImpl });
@@ -51,7 +51,30 @@ it("keeps the getChat timeout active until the response body read settles", asyn
   await expect(lookup).resolves.toBeNull();
   expect(observedSignal?.aborted).toBe(true);
 });
-it.each(["success", "transport failure"])(
+it.each([
+  [400, 400, "Bad Request: chat not found", "missing"],
+  [200, 400, "Bad Request: chat not found", "missing"],
+  [400, 400, "Bad Request: unrelated", "unavailable"],
+  [400, 401, "Bad Request: chat not found", "unavailable"],
+  [503, 400, "Bad Request: chat not found", "unavailable"],
+] as const)(
+  "classifies getChat status %i and error %i (%s)",
+  async (status, code, description, expected) => {
+    proxyMocks.undiciFetch.mockReset();
+    proxyMocks.undiciFetch.mockResolvedValueOnce(
+      Response.json({ ok: false, error_code: code, description }, { status }),
+    );
+    await expect(
+      lookupTelegramChat({
+        token: "abc",
+        chatId: "@user",
+        network: { autoSelectFamily: false },
+      }),
+    ).resolves.toEqual({ status: expected });
+  },
+);
+
+it.each(["success", "transport failure", "missing chat"])(
   "lookupTelegramChatId closes its owned transport after %s",
   async (outcome) => {
     proxyMocks.undiciFetch.mockReset();
@@ -59,6 +82,13 @@ it.each(["success", "transport failure"])(
     if (expected) {
       proxyMocks.undiciFetch.mockResolvedValueOnce(
         Response.json({ ok: true, result: { id: 12345 } }),
+      );
+    } else if (outcome === "missing chat") {
+      proxyMocks.undiciFetch.mockResolvedValueOnce(
+        Response.json(
+          { ok: false, error_code: 400, description: "Bad Request: chat not found" },
+          { status: 400 },
+        ),
       );
     } else {
       proxyMocks.undiciFetch.mockRejectedValueOnce(new Error("network failed"));

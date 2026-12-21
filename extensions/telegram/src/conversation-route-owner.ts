@@ -71,7 +71,7 @@ export async function prepareTelegramConversationRouteOwnersAsync(
         conversation.fromRegistry ||
         conversation.threadOwnerId !== undefined) &&
       threadSpec.id !== undefined &&
-      (threadSpec.scope === "forum" || isDmTopic)
+      (threadSpec.scope === "forum" || threadSpec.scope === "direct-messages" || isDmTopic)
     ) {
       // Usernames can move between forums. Only a numeric parent can prove
       // which deletion record and binding apply to a saved topic.
@@ -93,7 +93,12 @@ export async function prepareTelegramConversationRouteOwnersAsync(
           return null;
         }
       }
-      if (scope === "effective" && (!isDmTopic || botId)) {
+      // An inbox can reuse a forum number but it has no forum deletion receipt.
+      if (
+        scope === "effective" &&
+        threadSpec.scope !== "direct-messages" &&
+        (!isDmTopic || botId)
+      ) {
         deletionKey = telegramTopicDeletionKey(
           accountId,
           chatId,

@@ -8,11 +8,7 @@ import {
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { mergeTelegramAccountConfig, resolveDefaultTelegramAccountId } from "./accounts.js";
 import { lookupTelegramChat } from "./api-fetch.js";
-import {
-  telegramApiEndpointId,
-  telegramSharedTopicOwnerId,
-  telegramTopicOwnerId,
-} from "./api-root.js";
+import { telegramApiEndpointId, telegramTopicOwnerId } from "./api-root.js";
 import { parseTelegramThreadId } from "./outbound-params.js";
 import {
   normalizeTelegramChatId,
@@ -316,7 +312,10 @@ export const telegramDurableFinalPolicy = {
                       network: config.network,
                       signal: AbortSignal.timeout(5_000),
                     }));
-                  if (!resolved) {
+                  if (resolved && resolved.status === "missing") {
+                    return null;
+                  }
+                  if (!resolved || resolved.status !== "found") {
                     throw new Error(
                       "Cannot verify the Telegram topic recipient. Check the username or use a numeric chat ID.",
                     );
@@ -339,7 +338,7 @@ export const telegramDurableFinalPolicy = {
           prepareDeliveryThreadOwner: async () => {
             const endpoint = telegramApiEndpointId(config.apiRoot);
             if (thread.scope !== "dm") {
-              return telegramSharedTopicOwnerId(endpoint) ?? null;
+              return telegramTopicOwnerId(thread.scope, endpoint) ?? null;
             }
             const owner = telegramTopicOwnerId(
               "dm",

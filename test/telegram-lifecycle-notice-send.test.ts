@@ -6,7 +6,12 @@ import { expect, it } from "vitest";
 import { telegramOutbound, telegramPlugin } from "../extensions/telegram/api.js";
 import { getOrCreateAccountThrottler } from "../extensions/telegram/test-api.js";
 import type { ChannelHeartbeatAdapter } from "../src/channels/plugins/types.adapters.js";
-import { replaceSessionEntry } from "../src/config/sessions/session-accessor.js";
+import {
+  loadSessionEntryReadOnly,
+  loadTranscriptEvents,
+  replaceSessionEntry,
+} from "../src/config/sessions/session-accessor.js";
+import { readTranscriptEventMessage } from "../src/config/sessions/session-accessor.sqlite-read.js";
 import type { OpenClawConfig } from "../src/config/types.openclaw.js";
 import { createGatewayInstanceRuntime } from "../src/gateway/server-instance-runtime.js";
 import type { GatewayLifecycleRuntime } from "../src/gateway/server-instance-runtime.types.js";
@@ -142,8 +147,11 @@ it.each([
   ["inbox", "unverified"],
   ["inbox", "changed namespace"],
   ["inbox", "parent channel"],
+  ["inbox", "missing"],
+  ["forum", "missing"],
+  ["forum", "rate limited"],
 ] as const)("binds a named Telegram notice to its numeric %s (%s)", async (scope, mode) => {
-  await withOpenClawTestState({ prefix: "notice-topic-" }, async ({ stateDir }) => {
+  await withOpenClawTestState({ prefix: "notice-topic-" }, async ({ stateDir, sessionsDir }) => {
     const inbox = scope === "inbox";
     let isInbox = inbox;
     let chatId = mode === "unverified" ? 123 : -100123;
@@ -161,6 +169,20 @@ it.each([
       const { method, url } = response.req;
       calls.push(method + " " + url);
       if (method === "GET") {
+        if (calls.length === 2 && (mode === "missing" || mode === "rate limited")) {
+          const missing = mode === "missing";
+          const code = missing ? 400 : 429;
+          replyJson(
+            response,
+            {
+              ok: false,
+              error_code: code,
+              description: missing ? "Bad Request: chat not found" : "Too Many Requests",
+            },
+            code,
+          );
+          return;
+        }
         replyJson(response, { ok: true, result: chat() });
         return;
       }
@@ -206,7 +228,7 @@ it.each([
         cfg,
         message: "Restart complete",
         noticeThread,
-        sessionKey: "agent:main:telegram:group:-100123:" + (inbox ? "direct-topic:77" : "topic:77"),
+        sessionKey: "agent:main:background-job",
         revision: 123,
       };
       expect(calls).toEqual([lookup]);
@@ -224,8 +246,14 @@ it.each([
       } else if (mode === "changed namespace") {
         isInbox = !isInbox;
       }
+      if (mode === "rate limited") {
+        await expect(enqueueRestartSentinelNotice(notice)).rejects.toThrow(
+          "Cannot verify the Telegram topic recipient",
+        );
+        expect(await loadUnfinishedDeliveries(stateDir)).toEqual([]);
+      }
       const queued = await enqueueRestartSentinelNotice(notice);
-      if (mode === "moved" || mode === "changed namespace" || unverified) {
+      if (mode === "moved" || mode === "changed namespace" || mode === "missing" || unverified) {
         expect(queued).toMatchObject({
           created: false,
           rejectionReason: expect.stringContaining("destination"),
@@ -262,7 +290,8 @@ it.each([
       await recover();
       expect(await loadUnfinishedDeliveries(stateDir)).toEqual([]);
       await recover();
-      expect(calls).toEqual([lookup, lookup, "POST /bot654321:notice/sendMessage"]);
+      const lookups = mode === "rate limited" ? [lookup, lookup, lookup] : [lookup, lookup];
+      expect(calls).toEqual([...lookups, "POST /bot654321:notice/sendMessage"]);
       expect(sends).toMatchObject([
         {
           chat_id: "-100123",
@@ -271,6 +300,21 @@ it.each([
         },
       ]);
       expect(sends[0]).not.toHaveProperty(inbox ? "message_thread_id" : "direct_messages_topic_id");
+      // A different producer exercises the actual destination append, including
+      // the endpoint match. The producer's own session needs no second copy.
+      const destination = {
+        storePath: path.join(sessionsDir(), "sessions.json"),
+        sessionKey: "agent:main:telegram:group:-100123:" + (inbox ? "direct-topic:77" : "topic:77"),
+      };
+      const entry = loadSessionEntryReadOnly(destination);
+      assert(entry);
+      const events = await loadTranscriptEvents({ ...destination, sessionId: entry.sessionId });
+      expect(events.map(readTranscriptEventMessage).filter(Boolean)).toEqual([
+        expect.objectContaining({
+          role: "assistant",
+          content: [{ type: "text", text: notice.message }],
+        }),
+      ]);
     } finally {
       runtime.close();
       restore();

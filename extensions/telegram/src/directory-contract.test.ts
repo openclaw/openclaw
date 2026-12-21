@@ -92,7 +92,7 @@ describe("Telegram directory contract", () => {
     ).resolves.toEqual([{ kind: "group", id: "-1001:topic:66", threadOwnerId }]);
     http.responseFor = () => ({ id: -1001, type: "supergroup", is_direct_messages: true });
     await expect(listTelegramDirectoryGroupsLive({ ...work, query })).resolves.toEqual([
-      { kind: "group", id: "-1001:direct-topic:23" },
+      { kind: "group", id: "-1001:direct-topic:23", threadOwnerId },
     ]);
     http.responseFor = () => ({ id: -1001, type: "supergroup" });
     await expect(listTelegramDirectoryGroupsLive({ ...work, query })).resolves.toEqual([]);
