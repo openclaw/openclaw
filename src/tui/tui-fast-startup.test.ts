@@ -914,6 +914,33 @@ describe("runTui progressive non-blocking startup", () => {
     }
   });
 
+  it("stops startup queueing after an initial connect error before first connection", async () => {
+    const ctrl = createControlledBackend();
+    const runPromise = runTui({
+      backend: ctrl.backend,
+      config: {},
+      session: "agent:main:main",
+    });
+
+    await vi.waitFor(() => {
+      expect(terminalRef.current?.started).toBe(true);
+    });
+    const term = terminalRef.current!;
+
+    ctrl.backend.onConnectError?.(new Error("connect ECONNREFUSED 127.0.0.1:18789"));
+    term.emitInput("offline draft");
+    term.emitInput("\r");
+    await vi.waitFor(() => {
+      expect(term.renderedText()).toContain("local runtime not ready — message not sent");
+    });
+    expect(term.renderedText()).not.toContain("queued — will send once connected");
+
+    term.emitInput("\u0003");
+    term.emitInput("\u0004");
+    await expect(runPromise).resolves.toEqual({ exitReason: "exit" });
+    expect(ctrl.sendChat).not.toHaveBeenCalled();
+  });
+
   it("preserves canonical multiline /stop admission while a send is pending", () => {
     expect(isAbortRequestText("/stop\nplease stop")).toBe(true);
     expect(

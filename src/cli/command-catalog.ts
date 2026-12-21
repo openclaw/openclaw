@@ -352,7 +352,6 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
   {
     commandPath: ["chat"],
     policy: {
-      configGuard: "validate",
       hideBanner: true,
       ensureCliPath: false,
       networkProxy: "default",
@@ -506,7 +505,6 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
   {
     commandPath: ["terminal"],
     policy: {
-      configGuard: "validate",
       hideBanner: true,
       ensureCliPath: false,
       networkProxy: "default",
@@ -516,7 +514,7 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
   {
     commandPath: ["tui"],
     policy: {
-      configGuard: "validate",
+      configGuard: ({ argv }) => (hasFlag(argv, "--local") ? "run" : "validate"),
       hideBanner: true,
       ensureCliPath: false,
       networkProxy: ({ argv }) => (hasFlag(argv, "--local") ? "default" : "bypass"),

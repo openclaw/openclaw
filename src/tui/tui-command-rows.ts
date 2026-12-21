@@ -291,7 +291,7 @@ export function parseTuiCommandFast(input: string): {
       definite: true,
     };
   }
-  if (/^[^\s:]+\s*:/u.test(body)) {
+  if (/^[^\s:]+\s*:/u.test(body) || /\s{2,}|\r|\n/u.test(body)) {
     return { name: "", args: "", definite: false };
   }
   const match = /^([^\s]+)(?:\s+([\s\S]*))?$/u.exec(body);

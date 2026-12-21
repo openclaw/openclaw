@@ -49,7 +49,14 @@ describe("parseCommand", () => {
       args: "",
       definite: true,
     });
-    for (const input of ["/exit: foo", "/stop: foo", "/think : high", "/compact: focus"]) {
+    for (const input of [
+      "/exit: foo",
+      "/stop: foo",
+      "/think : high",
+      "/compact: focus",
+      "/think  high",
+      "/browser-setup\nfoo",
+    ]) {
       expect(parseTuiCommandFast(input).definite).toBe(false);
     }
   });

@@ -66,10 +66,15 @@ export function loadTuiCommandsModule(): Promise<TuiCommandsModule> {
   if (cachedCommandsModule) {
     return Promise.resolve(cachedCommandsModule);
   }
-  loadingCommandsModule ??= import("./commands.js").then((mod) => {
-    cachedCommandsModule = mod;
-    return mod;
-  });
+  loadingCommandsModule ??= import("./commands.js")
+    .then((mod) => {
+      cachedCommandsModule = mod;
+      return mod;
+    })
+    .catch((error: unknown) => {
+      loadingCommandsModule = undefined;
+      throw error;
+    });
   return loadingCommandsModule;
 }
 

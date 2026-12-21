@@ -518,6 +518,7 @@ async function runTuiUnlocked(
   const stoppedStatus = isLocalMode ? "local stopped" : "disconnected";
   let connectionGeneration = 0;
   let hasEverConnected = false;
+  let startupFailed = false;
   const connectionLineage = createTuiConnectionLineage();
   const startupSubmitQueue = createTuiStartupSubmitQueue();
   let remediationShown = false;
@@ -916,12 +917,14 @@ async function runTuiUnlocked(
             nextEditor.insertTextAtCursor(`${nextEditor.getExpandedText() ? "\n" : ""}${draft}`);
           }
           showEditor(nextEditor);
+          applyAutocompleteProvider();
         }
       } else {
         if (!sessionEditors.has(visibleEditorKey)) {
           sessionEditors.set(visibleEditorKey, editor);
         }
         showEditor(nextEditor ?? new CustomEditor(tui, editorTheme));
+        applyAutocompleteProvider();
       }
       sessionEditors.delete(nextKey);
     }
@@ -1331,11 +1334,16 @@ async function runTuiUnlocked(
         return { ok: false as const, reason: "closed" as const };
       }
       const runCancelGeneration = localCliCancelGeneration;
-      localCliLoading ??= import("./tui-local-cli.js").then(({ createTuiLocalCliRunner }) => {
-        const runner = createTuiLocalCliRunner();
-        localCliInstance = runner;
-        return runner;
-      });
+      localCliLoading ??= import("./tui-local-cli.js")
+        .then(({ createTuiLocalCliRunner }) => {
+          const runner = createTuiLocalCliRunner();
+          localCliInstance = runner;
+          return runner;
+        })
+        .catch((error: unknown) => {
+          localCliLoading = undefined;
+          throw error;
+        });
       const runner = await localCliLoading;
       if (localCliClosed) {
         return { ok: false as const, reason: "closed" as const };
@@ -1369,16 +1377,21 @@ async function runTuiUnlocked(
       if (localShellClosed) {
         return;
       }
-      localShellLoading ??= import("./tui-local-shell.js").then(({ createLocalShellRunner }) => {
-        const runner = createLocalShellRunner({
-          chatLog,
-          tui,
-          openOverlay,
-          closeOverlay,
+      localShellLoading ??= import("./tui-local-shell.js")
+        .then(({ createLocalShellRunner }) => {
+          const runner = createLocalShellRunner({
+            chatLog,
+            tui,
+            openOverlay,
+            closeOverlay,
+          });
+          localShellInstance = runner;
+          return runner;
+        })
+        .catch((error: unknown) => {
+          localShellLoading = undefined;
+          throw error;
         });
-        localShellInstance = runner;
-        return runner;
-      });
       const runner = await localShellLoading;
       if (localShellClosed) {
         return;
@@ -1437,6 +1450,7 @@ async function runTuiUnlocked(
     if (
       exitRequested ||
       hasEverConnected ||
+      startupFailed ||
       connectionLineage.wasDisconnected() ||
       (Boolean(opts.message?.trim()) && !state.autoMessageSent) ||
       sessionRestore.hasRememberedCandidate ||
@@ -1752,6 +1766,7 @@ async function runTuiUnlocked(
               return false;
             }
             if (attempt + 1 === SESSION_SUBSCRIPTION_MAX_ATTEMPTS) {
+              startupFailed = true;
               chatLog.addSystem(`session event subscribe failed: ${formatTuiErrorMessage(err)}`);
               clearStartupActivity();
               setConnectionStatus("session event subscription failed");
@@ -1833,7 +1848,9 @@ async function runTuiUnlocked(
             agentId: state.currentAgentId,
           });
           if (pending.kind === "dispatch") {
-            await sendMessage(pending.entry.text, opts.timeoutMs);
+            await sendMessage(pending.entry.text, opts.timeoutMs, {
+              restoreDraft: () => restoreQueuedEntryToEditor(pending.entry),
+            });
             if (!isCurrent()) {
               return;
             }
@@ -1849,6 +1866,7 @@ async function runTuiUnlocked(
       tui.requestRender();
     })().catch((err: unknown) => {
       if (isCurrent()) {
+        startupFailed = true;
         chatLog.addSystem(`startup failed: ${formatTuiErrorMessage(err)}`);
         restoreQueuedStartupSubmit();
         clearStartupActivity();
@@ -1864,6 +1882,9 @@ async function runTuiUnlocked(
     }
     connectionGeneration += 1;
     state.isConnected = false;
+    if (reason !== "gateway starting") {
+      startupFailed = true;
+    }
     connectionLineage.disconnect();
     restoreQueuedStartupSubmit("connection interrupted — queued message restored to editor");
     for (const [runId, text] of retireTuiPrivateCommandDisplay(state)) {
