@@ -106,7 +106,7 @@ suite.define(() => {
         Date.now(),
       ),
     );
-    await page.locator('[data-message-id^="tool:assistant:footer-read"]').waitFor();
+    await group.locator(".chat-tool-msg-summary", { hasText: "README.md" }).waitFor();
     await page.locator(".chat-working-indicator").waitFor({ state: "visible" });
     const touch = mobile ? await context.newCDPSession(page) : null;
     if (touch) {
@@ -484,8 +484,9 @@ suite.define(() => {
         Date.now() - 10_000,
       ),
     );
-    const toolBubble = page.locator('[data-message-id^="tool:assistant:call-read"]');
-    await toolBubble.waitFor({ timeout: 10_000 });
+    await transcript.locator(".chat-tool-msg-summary").click();
+    const tool = transcript.locator(".chat-tool-msg-collapse");
+    await tool.getByText("file contents", { exact: true }).waitFor({ timeout: 10_000 });
 
     const nextStream = "\n\n```ts\nconst answer = 42;";
     await gateway.emitGatewayEvent(
@@ -503,7 +504,8 @@ suite.define(() => {
     expect((await stream.locator("code.language-ts").textContent())?.trim()).toBe(
       "const answer = 42;",
     );
-    expect(await toolBubble.count()).toBe(1);
+    expect(await tool.count()).toBe(1);
+    expect(await tool.getByText("file contents", { exact: true }).count()).toBe(1);
     expect(await transcript.getByText("I will inspect the file.").count()).toBe(1);
 
     await gateway.emitChatFinal({ runId, text: `${initialStream}${nextStream}\n\`\`\`\n\nDone.` });
