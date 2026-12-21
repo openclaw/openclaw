@@ -264,7 +264,7 @@ struct SettingsHubScreen: View {
             get: { self.appearanceModel.preference },
             set: {
                 self.appearanceModel.select($0)
-                Task { await self.appModel.syncAppearancePreferences() }
+                self.appModel.syncAppearancePreferences()
             })) {
                 Text("System").font(OpenClawType.body).tag(AppAppearancePreference.system)
                 Text("Light").font(OpenClawType.body).tag(AppAppearancePreference.light)

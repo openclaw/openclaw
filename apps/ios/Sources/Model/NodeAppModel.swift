@@ -2253,11 +2253,6 @@ final class NodeAppModel {
             let protected = Set(self.appearanceModel.pending.filter {
                 noIdentity ? GatewayStableIdentifier.matches($0.scope.gatewayID, gatewayID) : $0.scope == scope
             }.map(\.key))
-            await self.syncAppearancePreferences()
-            guard self.operatorAuthorityGeneration == authority,
-                  self.appearanceRefreshGeneration == generation,
-                  await self.operatorGateway.currentRoute(ifGatewayID: gatewayID) == route
-            else { return }
             let family = (entries["ui.theme"] as? String).flatMap(AppThemeFamily.init(rawValue:))?.rawValue
                 ?? (fallback?["theme"] as? String).flatMap(AppThemeFamily.init(rawValue:))?.rawValue ?? "claw"
             let mode = (entries["ui.themeMode"] as? String).flatMap(AppAppearancePreference.init(rawValue:))?.rawValue
@@ -2272,15 +2267,16 @@ final class NodeAppModel {
                 ],
                 revisions: revisions,
                 protected: protected)
+            // Approval events share this consumer and must not wait for preference retries.
+            if scope != nil, !protected.isEmpty { self.syncAppearancePreferences() }
         } catch {
             // An unavailable profile is not permission to overwrite offline edits with fallback values.
         }
     }
 
-    func syncAppearancePreferences() async {
-        if let task = self.appearanceWriteTask { await task.value
-            return
-        }
+    @discardableResult
+    func syncAppearancePreferences() -> Task<Void, Never> {
+        if let task = self.appearanceWriteTask { return task }
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.appearanceWriteTask = nil }
@@ -2325,7 +2321,7 @@ final class NodeAppModel {
             }
         }
         self.appearanceWriteTask = task
-        await task.value
+        return task
     }
 
     private func refreshAgentsFromGateway(shouldApply: () -> Bool = { true }) async {

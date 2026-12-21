@@ -126,7 +126,7 @@ struct LocalDeviceSettingsScreen: View {
                 get: { self.appearanceModel.family },
                 set: {
                     self.appearanceModel.selectFamily($0)
-                    Task { await self.appModel.syncAppearancePreferences() }
+                    self.appModel.syncAppearancePreferences()
                 })) {
                     ForEach(AppThemeFamily.allCases) { family in
                         Text(verbatim: family.displayName).font(OpenClawType.body).tag(family)
@@ -154,7 +154,7 @@ struct LocalDeviceSettingsScreen: View {
                     // Keep the synced swatch available while trying presets on this screen.
                     if let customAccent { self.previousCustomAccent = customAccent }
                     self.appearanceModel.selectAccent($0.isEmpty ? nil : $0)
-                    Task { await self.appModel.syncAppearancePreferences() }
+                    self.appModel.syncAppearancePreferences()
                 })) {
                     Text("Default").font(SettingsType.label).tag("")
                     Text("Theme").font(SettingsType.label).tag("theme")

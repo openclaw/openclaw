@@ -237,7 +237,7 @@ struct RootEventSubscriptionTests {
             isCurrent: { true })
         #expect(appearance.preference == .light)
         #expect(socket.snapshotSendCount() == writes)
-        await model.syncAppearancePreferences()
+        await model.syncAppearancePreferences().value
         #expect(socket.snapshotSendCount() - writes == 3)
         #expect(appearance.pending == [foreign, rejected])
         #expect(model.toasts.current?.toast.kind == .warning)

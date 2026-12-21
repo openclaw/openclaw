@@ -113,6 +113,10 @@ final class AppAppearanceModel {
 
     func prepareSync(scope: Scope?) {
         self.editScope = scope
+        guard let scope else { return }
+        for entry in self.pending where entry.scope == scope && !self.localOnly.contains(entry.key) {
+            self.apply(entry.key, value: entry.value, defaults: self.defaults)
+        }
     }
 
     func connectionChanged(gatewayID: String?, connected: Bool) {
