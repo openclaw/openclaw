@@ -214,6 +214,56 @@ describe("installPackageDir", () => {
     },
   );
 
+  it("keeps a source directory that lives inside the update target", async () => {
+    const { installBaseDir, sourceDir, targetDir } = await createFixture("case");
+    const nestedSource = path.join(targetDir, "next");
+    await fs.cp(sourceDir, nestedSource, { recursive: true });
+
+    expect(await installPackageDir(updateOptions(nestedSource, targetDir))).toEqual({
+      ok: false,
+      error: `failed to copy plugin: source ${nestedSource} is inside the install directory ${targetDir}`,
+    });
+    await expectText(targetDir, "old");
+    await expectText(nestedSource, "new");
+    await expect(fs.readdir(installBaseDir)).resolves.toEqual(["demo"]);
+  });
+
+  it("keeps a source archive that lives inside the update target", async () => {
+    const { installBaseDir, sourceDir, targetDir } = await createFixture("case");
+    const archivePath = path.join(targetDir, "release.tgz");
+    await fs.writeFile(archivePath, "archive");
+
+    const result = await installPackageDir({
+      ...updateOptions(sourceDir, targetDir),
+      sourceArchivePath: archivePath,
+    });
+    expect(result).toEqual({
+      ok: false,
+      error: `failed to copy plugin: source ${archivePath} is inside the install directory ${targetDir}`,
+    });
+    await expectText(targetDir, "old");
+    await expectText(targetDir, "archive", "release.tgz");
+    await expect(fs.readdir(installBaseDir)).resolves.toEqual(["demo"]);
+  });
+
+  it("refuses a source that contains the staging directory before creating it", async () => {
+    const { sourceDir } = await createSourceFixture();
+    const targetDir = path.join(sourceDir, "state", "extensions", "demo");
+
+    expect(await installPackageDir(updateOptions(sourceDir, targetDir))).toEqual({
+      ok: false,
+      error: `failed to copy plugin: source ${sourceDir} contains ${path.dirname(targetDir)}, where the install is staged`,
+    });
+    await expectMissingPath(path.join(sourceDir, "state"));
+  });
+
+  it("reinstalls from the target directory itself", async () => {
+    const { targetDir } = await createFixture("case");
+
+    expect(await installPackageDir(updateOptions(targetDir, targetDir))).toEqual({ ok: true });
+    await expectText(targetDir, "old");
+  });
+
   it("checks update authority before displacing the existing install", async () => {
     const { sourceDir, targetDir } = await createFixture("case");
     let backupReached = false;

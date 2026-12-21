@@ -20,6 +20,7 @@ import {
   INSTALL_TRANSACTION_DIR_PREFIX,
   resolveInstallPublishTarget,
 } from "./install-safe-path.js";
+import { describeInstallSourceOverlap } from "./install-source-overlap.js";
 import { formatNpmCommandFailureOutput } from "./install-source-utils.js";
 import { retainMutationAuthority } from "./mutation-authority.js";
 import { resolveNpmCommand } from "./npm-command.js";
@@ -165,6 +166,8 @@ export async function installPackageDir<
   TAfterInstallFailure extends InstallPackageDirFailure = InstallPackageDirFailure,
 >(params: {
   sourceDir?: string;
+  /** Local archive that sourceDir was extracted from; the install must not delete it. */
+  sourceArchivePath?: string;
   targetDir: string;
   mode: "install" | "update";
   timeoutMs: number;
@@ -219,6 +222,15 @@ export async function installPackageDir<
   const installBaseDir = path.dirname(params.targetDir);
   let initialInstallBaseRealPath: string;
   try {
+    const sourceOverlap = describeInstallSourceOverlap({
+      sourceDir: params.sourceDir,
+      sourceArchivePath: params.sourceArchivePath,
+      targetDir: params.targetDir,
+      stageParentDir: installBaseDir,
+    });
+    if (sourceOverlap) {
+      return { ok: false, error: `${params.copyErrorPrefix}: ${sourceOverlap}` };
+    }
     await fs.mkdir(installBaseDir, { recursive: true });
     initialInstallBaseRealPath = await fs.realpath(installBaseDir);
     await assertCanonicalPathWithinBase({

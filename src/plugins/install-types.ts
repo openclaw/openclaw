@@ -106,6 +106,7 @@ export type PackageInstallCommonParams = InstallSafetyOverrides &
 
 export type InternalPackageInstallCommonParams = PackageInstallCommonParams & {
   onEffectiveMode?: (mode: "install" | "update") => void;
+  sourceArchivePath?: string;
   prepareOnly?: boolean;
 };
 

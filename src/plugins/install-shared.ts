@@ -290,6 +290,7 @@ export async function runInstallSourceScan(params: {
 
 export async function installPluginDirectoryIntoExtensions(params: {
   sourceDir: string;
+  sourceArchivePath?: string;
   pluginId: string;
   manifestName?: string;
   version?: string;
@@ -359,6 +360,7 @@ export async function installPluginDirectoryIntoExtensions(params: {
   let artifactConsentFailure: { error: unknown } | undefined;
   const packageInstallParams = {
     sourceDir: params.sourceDir,
+    sourceArchivePath: params.sourceArchivePath,
     targetDir,
     mode: params.mode,
     timeoutMs: params.timeoutMs,
