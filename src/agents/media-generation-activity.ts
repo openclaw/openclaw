@@ -14,6 +14,7 @@ export type MediaGenerationOperation = {
   /** Successful generation result; sourceId retains the submission identity. */
   provider?: string;
   model?: string;
+  usedFallback?: true;
   requestKey?: string;
   requesterSessionKey: string;
   requesterAgentId?: string;
@@ -184,6 +185,7 @@ export function updateMediaGenerationOperation(
       | "provider"
       | "model"
       | "boundReplyOrigin"
+      | "usedFallback"
       | "completionDelivery"
       | "terminalOutcome"
     >

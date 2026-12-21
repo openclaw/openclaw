@@ -96,6 +96,13 @@ function selectActiveMediaGenerationTasks(
   ];
 }
 
+export type MediaGenerationDuplicateRequest = {
+  prompt?: string;
+  requestKey?: string;
+  agentId?: string;
+  modelOverride?: string;
+};
+
 /** Finds a task that should block duplicate media generation for a session. */
 async function findDuplicateGuardMediaGenerationTaskForSession(params: {
   sessionKey?: string;
@@ -104,6 +111,7 @@ async function findDuplicateGuardMediaGenerationTaskForSession(params: {
   sourcePrefix: string;
   taskLabel?: string;
   requestKey?: string;
+  modelOverride?: string;
 }): Promise<MediaGenerationOperation | undefined> {
   const sessionKey = normalizeOptionalString(params.sessionKey);
   if (!sessionKey) {
@@ -126,7 +134,10 @@ async function findDuplicateGuardMediaGenerationTaskForSession(params: {
       mediaGenerationSourceMatches(task, params.sourcePrefix) &&
       (!params.agentId || resolveMediaGenerationTaskRequesterAgentId(task) === params.agentId),
   );
-  return recent && recent.status === "succeeded" && recent.terminalOutcome !== "blocked"
+  return recent &&
+    recent.status === "succeeded" &&
+    recent.terminalOutcome !== "blocked" &&
+    !(params.modelOverride && recent.usedFallback)
     ? recent
     : undefined;
 }
@@ -209,13 +220,14 @@ export function createMediaGenerationTaskStatusOwner(params: {
     findDuplicateGuardTaskForSession(
       this: void,
       sessionKey?: string,
-      request?: { prompt?: string; requestKey?: string; agentId?: string },
+      request?: MediaGenerationDuplicateRequest,
     ) {
       return findDuplicateGuardMediaGenerationTaskForSession({
         ...taskIdentity,
         sessionKey,
         taskLabel: request?.prompt,
         requestKey: request?.requestKey,
+        modelOverride: request?.modelOverride,
         agentId: request?.agentId,
       });
     },
