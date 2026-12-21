@@ -30,6 +30,10 @@ export type SessionSqliteMigrationTargetInput = {
 };
 
 export type SessionSqliteMigrationTargetManifest = z.infer<typeof MigrationTargetSchema>;
+export type SessionSqliteMigrationTargetStatus = Pick<
+  SessionSqliteMigrationTargetManifest,
+  "agentId" | "storePath" | "sqlitePath" | "issues" | "validationBeforeArchive"
+>;
 export type SessionSqliteMigrationGithubIssue = z.infer<typeof MigrationGithubIssueSchema>;
 export type SessionSqliteMigrationManifest = z.infer<typeof MigrationManifestSchema>;
 
@@ -473,22 +477,104 @@ export function readSessionSqliteMigrationManifest(
 ): SessionSqliteMigrationManifest | undefined {
   try {
     const parsed = readSessionSqliteMigrationJson(manifestPath);
-    const result = MigrationManifestSchema.safeParse(parsed);
-    if (!result.success) {
+    return parseSessionSqliteMigrationManifest(parsed);
+  } catch {
+    return undefined;
+  }
+}
+
+function parseSessionSqliteMigrationManifest(
+  parsed: unknown,
+): SessionSqliteMigrationManifest | undefined {
+  const result = MigrationManifestSchema.safeParse(parsed);
+  if (!result.success) {
+    return undefined;
+  }
+  if (result.data.manifestVersion === 1) {
+    if (hasUnsupportedV1DirectorySymlink(result.data)) {
       return undefined;
     }
-    if (result.data.manifestVersion === 1) {
-      if (hasUnsupportedV1DirectorySymlink(result.data)) {
-        return undefined;
+    const normalized = {
+      ...result.data,
+      targets: result.data.targets.map(normalizeMigrationTargetManifest),
+    };
+    const normalizedResult = MigrationManifestSchema.safeParse(normalized);
+    return normalizedResult.success ? normalizedResult.data : undefined;
+  }
+  return result.data;
+}
+
+export function readSessionSqliteMigrationManifestStatus(manifestPath: string):
+  | (Pick<SessionSqliteMigrationManifest, "completedAt" | "failedAt"> & {
+      targets: SessionSqliteMigrationTargetStatus[];
+    })
+  | undefined {
+  try {
+    let manifestVersion: unknown;
+    let projectedMoves = false;
+    const parsed = readSessionSqliteMigrationJson(manifestPath, (valuePath, value) => {
+      if (valuePath.length === 1 && valuePath[0] === "manifestVersion") {
+        manifestVersion = value;
       }
-      const normalized = {
-        ...result.data,
-        targets: result.data.targets.map(normalizeMigrationTargetManifest),
-      };
-      const normalizedResult = MigrationManifestSchema.safeParse(normalized);
-      return normalizedResult.success ? normalizedResult.data : undefined;
+      if (manifestVersion === 1) {
+        return value;
+      }
+      if (
+        valuePath.length === 4 &&
+        valuePath[0] === "targets" &&
+        typeof valuePath[1] === "number" &&
+        typeof valuePath[3] === "number" &&
+        (valuePath[2] === "plannedMoves" || valuePath[2] === "completedMoves")
+      ) {
+        const move = MigrationMoveSchema.safeParse(value);
+        if (
+          !move.success ||
+          (valuePath[2] === "plannedMoves" &&
+            move.data.artifact?.dependencies.some(
+              (source) => path.dirname(source) !== path.dirname(move.data.sourcePath),
+            ))
+        ) {
+          return undefined;
+        }
+        projectedMoves = true;
+        return {
+          archivePath: move.data.archivePath,
+          kind: move.data.kind,
+          sourcePath: move.data.sourcePath,
+        };
+      }
+      if (
+        valuePath.length === 2 &&
+        valuePath[0] === "targets" &&
+        typeof valuePath[1] === "number"
+      ) {
+        const target = MigrationTargetSchema.safeParse(value);
+        return target.success
+          ? { ...target.data, completedMoves: [], plannedMoves: [] }
+          : undefined;
+      }
+      return value;
+    });
+    const manifest =
+      manifestVersion === 1 && projectedMoves
+        ? readSessionSqliteMigrationManifest(manifestPath)
+        : parseSessionSqliteMigrationManifest(parsed);
+    if (!manifest) {
+      return undefined;
     }
-    return result.data;
+    return {
+      completedAt: manifest.completedAt,
+      failedAt: manifest.failedAt,
+      targets: manifest.targets.map(
+        ({ agentId, storePath, sqlitePath, issues, validationBeforeArchive }) => ({
+          agentId,
+          storePath,
+          sqlitePath,
+          issues,
+          validationBeforeArchive,
+        }),
+      ),
+    };
   } catch {
     return undefined;
   }

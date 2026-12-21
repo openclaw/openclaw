@@ -63,8 +63,8 @@ afterAll(() => {
   }
 });
 
-it.each(["batch", "public"])(
-  "imports %s transcripts and completes branch projections under a 256 MiB heap",
+it.each(["batch", "public", "status"])(
+  "handles %s session history under a 256 MiB heap",
   async (scenario) => {
     await withOpenClawTestState({ applyEnv: false, label: "import-memory" }, async (state) => {
       const { stdout } = await execFileAsync(
