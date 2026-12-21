@@ -4,14 +4,13 @@ import type {
   ChannelOutboundContext,
 } from "openclaw/plugin-sdk/channel-contract";
 import type { ChannelOutboundAdapter } from "openclaw/plugin-sdk/channel-send-result";
+import {
+  formatErrorMessage,
+  PlatformMessageNotDispatchedError,
+} from "openclaw/plugin-sdk/error-runtime";
 import { runChannelProbe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { monitorTlonProvider } from "./monitor/index.js";
-import {
-  formatTargetHint,
-  normalizeShip,
-  parseTlonTarget,
-  resolveTlonThreadRoot,
-} from "./targets.js";
+import { normalizeShip, requireTlonTarget, resolveTlonThreadRoot } from "./targets.js";
 import { resolveTlonAccount } from "./types.js";
 import { authenticate } from "./urbit/auth.js";
 import { ssrfPolicyFromDangerouslyAllowPrivateNetwork } from "./urbit/context.js";
@@ -53,12 +52,20 @@ async function sendTlonOutbound(params: ChannelOutboundContext, kind: "text" | "
     );
   }
 
-  const parsed = parseTlonTarget(to);
-  if (!parsed) {
-    throw new Error(`Invalid Tlon target. Use ${formatTargetHint()}`);
-  }
-  const root = resolveTlonThreadRoot(parsed, threadId, replyToId);
+  const parsed = requireTlonTarget(to);
   const account = resolvedAccount as ConfiguredTlonAccount;
+  const fromShip = normalizeShip(account.ship);
+  let root: string | undefined;
+  try {
+    root = resolveTlonThreadRoot(parsed, threadId, replyToId, fromShip, params.replyToIdSource);
+  } catch (cause) {
+    // A prepared payload can override the queued quote. Once both IDs are
+    // known, a conflict is terminal and must not spend another send attempt.
+    throw new PlatformMessageNotDispatchedError(formatErrorMessage(cause), {
+      cause,
+      retryable: false,
+    });
+  }
 
   let uploadedUrl: string | undefined;
   if (kind === "media") {
@@ -100,19 +107,26 @@ async function sendTlonOutbound(params: ChannelOutboundContext, kind: "text" | "
       });
     },
   };
-  const fromShip = normalizeShip(account.ship);
   const story = kind === "media" ? buildMediaStory(text, uploadedUrl) : markdownToStory(text);
   if (parsed.kind === "dm") {
     return await sendDmWithStory({
       api,
       fromShip,
       toShip: parsed.ship,
+      parentId: root,
       story,
       kind,
     });
   }
   if (parsed.kind === "club") {
-    return await sendClubMessageWithStory({ api, fromShip, clubId: parsed.clubId, story, kind });
+    return await sendClubMessageWithStory({
+      api,
+      fromShip,
+      clubId: parsed.clubId,
+      story,
+      kind,
+      parentId: root,
+    });
   }
   return await sendGroupMessageWithStory({
     api,

@@ -6,9 +6,8 @@ import {
 } from "openclaw/plugin-sdk/channel-mention-gating";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
-import { readStringField } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { TlonSettingsStore } from "../settings.js";
-import { normalizeShip, normalizeTlonPostId } from "../targets.js";
+import { normalizeShip } from "../targets.js";
 import type { TlonResolvedAccount } from "../types.js";
 import { resolveChannelAuthorization } from "./authorization.js";
 import { fetchThreadRootAuthor } from "./history.js";
@@ -24,36 +23,24 @@ export async function prepareTlonGroupAdmission(params: {
   botShipName: string;
   botNickname: string | null;
   messageContent: unknown;
-  messageSeal: Record<string, unknown> | null;
-  isThreadReply: boolean;
+  parentId?: string;
   hasParticipatedInThread: (parentId: string) => boolean;
   getSettings: () => TlonSettingsStore;
   runtime: RuntimeEnv;
 }) {
-  const { cfg, account, channelNest, botShipName, runtime } = params;
-  const parentId = params.isThreadReply
-    ? normalizeTlonPostId(
-        readStringField(params.messageSeal, "parent-id") ??
-          readStringField(params.messageSeal, "parent"),
-      )
-    : undefined;
+  const { cfg, account, channelNest, botShipName, runtime, parentId } = params;
   const mentionText = extractMessageText(params.messageContent, true);
   const mentioned = isBotMentioned(mentionText, botShipName, params.botNickname ?? undefined);
   const configuredThreadMention =
     resolveChannelAuthorization(cfg, channelNest, params.getSettings())
       .requireMentionInBotThreads ?? account.requireMentionInBotThreads;
-  const botParticipatedInThread = Boolean(
-    params.isThreadReply && parentId && params.hasParticipatedInThread(parentId),
-  );
+  const botParticipatedInThread = Boolean(parentId && params.hasParticipatedInThread(parentId));
   const threadRootAuthor =
-    !mentioned &&
-    params.isThreadReply &&
-    parentId &&
-    (configuredThreadMention !== undefined || botParticipatedInThread)
+    !mentioned && parentId && (configuredThreadMention !== undefined || botParticipatedInThread)
       ? await fetchThreadRootAuthor(params.api, channelNest, parentId, runtime)
       : null;
-  const isBotOwnedThread = Boolean(
-    threadRootAuthor && normalizeShip(threadRootAuthor) === botShipName,
+  const botAuthor = Boolean(
+    threadRootAuthor && normalizeShip(threadRootAuthor.ship) === botShipName,
   );
   const resolveCurrentAdmission = () => {
     const authorization = resolveChannelAuthorization(cfg, channelNest, params.getSettings());
@@ -66,14 +53,18 @@ export async function prepareTlonGroupAdmission(params: {
       channel: "tlon",
       accountId: account.accountId,
     });
+    const requireMentionInBotThreads =
+      authorization.requireMentionInBotThreads ?? account.requireMentionInBotThreads;
+    // An unverified bot author cannot relax mention requirements in either
+    // direction. Recheck the policy even when it changed during the lookup.
+    const unverifiedBot = botAuthor && !threadRootAuthor?.verified;
     const threadPolicy = resolveBotThreadMentionPolicy({
-      isBotOwnedThread,
-      requireMentionInBotThreads:
-        authorization.requireMentionInBotThreads ?? account.requireMentionInBotThreads,
+      isBotOwnedThread: botAuthor && threadRootAuthor?.verified === true,
+      requireMentionInBotThreads,
       requireMention: true,
       implicitMentionKinds: implicitMentionKindWhen(
         "bot_thread_participant",
-        botParticipatedInThread,
+        botParticipatedInThread && !(requireMentionInBotThreads && unverifiedBot),
       ),
     });
     const decision = resolveInboundMentionDecision({
@@ -104,7 +95,6 @@ export async function prepareTlonGroupAdmission(params: {
   }
   return {
     ...admission,
-    parentId,
     isAdmissionAllowed: () => {
       const current = resolveCurrentAdmission();
       return current.senderAllowed && !current.mentionDecision.shouldSkip;

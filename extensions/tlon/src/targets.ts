@@ -1,3 +1,4 @@
+import { scot } from "@urbit/aura";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 type TlonTarget =
   | { kind: "dm"; ship: string }
@@ -87,6 +88,14 @@ export function parseTlonTarget(raw?: string | null): TlonTarget | null {
   return null;
 }
 
+export function requireTlonTarget(raw: unknown) {
+  const parsed = typeof raw === "string" && parseTlonTarget(raw);
+  if (!parsed) {
+    throw new Error(`Invalid Tlon target. Use ${formatTargetHint()}`);
+  }
+  return parsed;
+}
+
 export function resolveTlonOutboundTarget(to?: string | null) {
   const parsed = parseTlonTarget(to ?? "");
   if (!parsed) {
@@ -95,13 +104,15 @@ export function resolveTlonOutboundTarget(to?: string | null) {
       error: new Error(`Invalid Tlon target. Use ${formatTargetHint()}`),
     };
   }
-  if (parsed.kind === "dm") {
-    return { ok: true as const, to: parsed.ship };
-  }
-  if (parsed.kind === "club") {
-    return { ok: true as const, to: `club:${parsed.clubId}` };
-  }
-  return { ok: true as const, to: parsed.nest };
+  return { ok: true as const, to: tlonTargetId(parsed) };
+}
+
+export function tlonTargetId(target: TlonTarget) {
+  return target.kind === "dm"
+    ? target.ship
+    : target.kind === "club"
+      ? `club:${target.clubId}`
+      : target.nest;
 }
 
 export function formatTargetHint(): string {
@@ -120,39 +131,91 @@ export function normalizeTlonPostId(input: unknown): string | undefined {
   return postId.replaceAll(".", "");
 }
 
+export function normalizeTlonChatPostId(input: unknown) {
+  if (typeof input !== "string") {
+    return undefined;
+  }
+  const match = /^(~[a-z]+(?:-{1,2}[a-z]+)*)\/([\d.]+)$/u.exec(input.trim());
+  const id = match?.[2] && normalizeTlonPostId(match[2]);
+  return match && id ? `${match[1]}/${scot("ud", BigInt(id))}` : undefined;
+}
+
+export function isTlonDmPost(id: string, peer: string, ownShip: string) {
+  return id.startsWith(peer + "/") || id.startsWith(ownShip + "/");
+}
+
+// Numeric chat quotes lack an author. They can neither start a DM or
+// club thread nor replace a root already supplied by the conversation.
+function isNumericChatQuote(target: TlonTarget, replyTo: unknown) {
+  return target.kind !== "group" && normalizeTlonPostId(replyTo) !== undefined;
+}
+
+export function resolveTlonSelectedRoot(target: TlonTarget, threadId: unknown, replyTo: unknown) {
+  if (threadId == null && isNumericChatQuote(target, replyTo)) {
+    return undefined;
+  }
+  return resolveTlonThreadRoot(target, threadId ?? replyTo, replyTo, undefined, "explicit");
+}
+
 export function resolveTlonReplyTransport(params: {
+  to?: string;
   threadId?: string | number | null;
   currentMessageId?: string;
   replyToId?: string | null;
   replyToIsExplicit?: boolean;
-  replyToCurrent?: boolean;
 }) {
-  const { threadId, replyToId, currentMessageId } = params;
-  if (threadId == null) {
-    return null;
-  }
-  const quote = normalizeTlonPostId(replyToId);
+  const { threadId, currentMessageId } = params;
+  const peer = params.replyToIsExplicit ? parseTlonTarget(params.to) : null;
+  const replyToId =
+    peer && isNumericChatQuote(peer, params.replyToId) ? undefined : params.replyToId;
+
+  const normalize = (value: unknown) =>
+    normalizeTlonPostId(value) ?? normalizeTlonChatPostId(value);
+  const quote = normalize(replyToId);
+  // Both reply tags can be present. The parser already chose the explicit
+  // ID, so only its identity can tell us to keep the current thread.
   const current =
-    params.replyToCurrent ||
     replyToId === currentMessageId ||
-    (quote !== undefined && quote === normalizeTlonPostId(currentMessageId));
+    (quote !== undefined && quote === normalize(currentMessageId));
+  if (threadId == null) {
+    if (!peer || replyToId == null || (peer.kind !== "group" && current)) {
+      return null;
+    }
+    // Duplicate checks also project this route. Carry malformed selections
+    // to delivery admission for rejection without dropping the reply batch.
+    const root = quote ?? replyToId;
+    return { threadId: root, replyToId: root };
+  }
   const selected = params.replyToIsExplicit && !current && replyToId != null ? replyToId : threadId;
-  const root = normalizeTlonPostId(selected) ?? selected;
+  const root = normalize(selected) ?? selected;
   return { threadId: root, replyToId: String(root) };
 }
 
-export function resolveTlonThreadRoot(target: TlonTarget, threadId?: unknown, replyTo?: unknown) {
-  if (target.kind !== "group") {
-    if (threadId != null) {
-      throw new Error("Use a Tlon channel target to reply to a group post.");
-    }
-    return undefined;
-  }
-  // Ordinary sends and saved deliveries can carry an inherited thread
-  // alongside an explicit quote. The quote selects the actual group post.
-  const input = replyTo ?? threadId;
+export function resolveTlonThreadRoot(
+  target: TlonTarget,
+  threadId?: unknown,
+  replyTo?: unknown,
+  ownShip?: string,
+  replyToIdSource?: "explicit" | "implicit",
+) {
+  const chatReply = replyToIdSource === "explicit" ? replyTo : undefined;
+  const input = target.kind === "group" ? (replyTo ?? threadId) : threadId;
   if (input == null) {
     return undefined;
+  }
+  if (target.kind !== "group") {
+    const root = normalizeTlonChatPostId(input);
+    if (!root || (chatReply != null && root !== normalizeTlonChatPostId(chatReply))) {
+      throw new Error("Use one Tlon root post ID in the form ~author/1.234 for DMs and clubs.");
+    }
+    if (
+      target.kind === "dm" &&
+      ownShip !== undefined &&
+      !isTlonDmPost(root, target.ship, ownShip)
+    ) {
+      throw new Error("The Tlon root author must be a participant in the selected DM.");
+    }
+    return root;
   }
   const root = normalizeTlonPostId(input);
   if (!root) {

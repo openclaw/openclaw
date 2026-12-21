@@ -1,20 +1,81 @@
 import { once } from "node:events";
 import * as http from "node:http";
+import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { tlonPlugin } from "./channel.js";
+import { normalizeTlonChatPostId } from "./targets.js";
+import { sendDm, sendClubMessage } from "./urbit/send.js";
 
 const TEXT_LIMIT = 10_000;
 const textSender = tlonPlugin.message?.send?.text;
 if (!textSender) {
   throw new Error("expected preferred Tlon text sender");
 }
+const chats = [
+  { chat: "DM", to: "~nec", root: "~nec/1.234" },
+  { chat: "club", to: "club:0v1.abcde", root: "~zod/1.234" },
+];
 const targets = [
   { name: "DM", to: "~nec", threadId: undefined },
+  { name: "legacy DM quote", to: "~nec", threadId: undefined, quote: { replyToId: "1234" } },
+  {
+    name: "legacy club quote",
+    to: "club:0v1.abcde",
+    threadId: undefined,
+    quote: { replyToId: "1.234", replyToIdSource: "implicit" as const },
+  },
+  {
+    name: "implicit DM quote",
+    to: "~nec",
+    threadId: undefined,
+    quote: { replyToId: "~nec/1.234", replyToIdSource: "implicit" as const },
+  },
+  {
+    name: "implicit club quote",
+    to: "club:0v1.abcde",
+    threadId: undefined,
+    quote: { replyToId: "~zod/1.234" },
+  },
+  ...chats.map(({ chat, to, root }) => ({
+    name: "explicit " + chat + " quote",
+    to,
+    threadId: root,
+    quote: { threadId: root, replyToId: root, replyToIdSource: "explicit" as const },
+  })),
+  ...chats.flatMap(({ chat, to, root }) =>
+    ["1234", root].map((replyToId) => ({
+      name: "queued " + chat + " quote without a root " + replyToId,
+      to,
+      threadId: undefined,
+      quote: { replyToId, replyToIdSource: "explicit" as const },
+    })),
+  ),
+  ...(["implicit", undefined] as const).flatMap((replyToIdSource) =>
+    chats.map(({ chat, to }) => ({
+      name: chat + " root with " + (replyToIdSource ?? "unmarked") + " quote",
+      to,
+      threadId: "~zod/1.234",
+      quote: { threadId: "~zod/1.234", replyToId: "~nec/5.678", replyToIdSource },
+    })),
+  ),
+  { name: "DM reply", to: "~nec", threadId: "~nec/1.234" },
+  { name: "club reply", to: "club:0v1.abcde", threadId: "~zod/1.234" },
   { name: "group", to: "chat/~nec/general", threadId: undefined },
   { name: "thread", to: "chat/~nec/general", threadId: "1700000000000" },
   { name: "routed thread", to: "chat/~nec/general", threadId: "1700000000000" },
-  { name: "queued reply", to: "chat/~nec/general", threadId: "1700000000000" },
+  {
+    name: "queued reply",
+    to: "chat/~nec/general",
+    threadId: "1700000000000",
+    quote: { threadId: "1234", replyToId: "1700000000000" },
+  },
+  {
+    name: "group quote overriding a malformed inherited root",
+    to: "chat/~nec/general",
+    threadId: "1700000000000",
+    quote: { threadId: "1.23", replyToId: "1700000000000", replyToIdSource: "explicit" as const },
+  },
 ];
 
 function loopbackConfig(port: number) {
@@ -151,7 +212,7 @@ describe("tlon outbound loopback", () => {
 
   it.each(targets)(
     "retains an accepted $name result after authority closes",
-    async ({ name, to, threadId }) => {
+    async ({ name, to, threadId, quote }) => {
       const accepted = createDeferred<{ response: http.ServerResponse; payload: unknown }>();
       let pokeId: number;
       const port = await listenLoopback((req, res) => {
@@ -194,10 +255,20 @@ describe("tlon outbound loopback", () => {
             })
           : { threadId };
       expect(address?.threadId).toBe(threadId);
+      if (quote && "threadId" in quote && to === "chat/~nec/general") {
+        const admitted = tlonPlugin.message?.durableFinal?.admitDeferredDelivery?.({
+          cfg,
+          channel: "tlon",
+          to,
+          phase: "recovery",
+          threadId: quote.threadId,
+        });
+        expect(admitted).toEqual({ status: "allowed" });
+      }
       const result = textSender({
         cfg,
         to,
-        ...(name === "queued reply" ? { threadId: "1234", replyToId: threadId } : address),
+        ...(quote ?? address),
         text: "accepted message",
         assertDirectAdapterHandoff: () => controller.signal.throwIfAborted(),
         onPlatformSendDispatch,
@@ -210,27 +281,54 @@ describe("tlon outbound loopback", () => {
       ]);
       expect(onPlatformSendDispatch).toHaveBeenCalledTimes(1);
       const memo = { content: [{ inline: ["accepted message"] }], author: "~zod" };
+      const writ = {
+        id: threadId,
+        delta: {
+          reply: {
+            id: expect.stringMatching(/^~zod\/[\d.]+$/u),
+            meta: null,
+            delta: { add: { "reply-essay": { ...memo, blob: null }, time: null } },
+          },
+        },
+      };
       expect(payload).toMatchObject([
-        name === "DM"
-          ? {
-              app: "chat",
-              mark: "chat-dm-action",
-              json: { ship: "~nec", diff: { delta: { add: { memo } } } },
-            }
-          : {
-              app: "channels",
-              mark: "channel-action-1",
-              json: {
-                channel: {
-                  nest: "chat/~nec/general",
-                  action: {
-                    post: threadId
-                      ? { reply: { id: "1.700.000.000.000", action: { add: memo } } }
-                      : { add: memo },
+        to === "~nec" && threadId
+          ? { app: "chat", mark: "chat-dm-action-2", json: { ship: "~nec", diff: writ } }
+          : to.startsWith("club:") && threadId
+            ? {
+                app: "chat",
+                mark: "chat-club-action-2",
+                json: { id: "0v1.abcde", diff: { uid: "0v4", delta: { writ } } },
+              }
+            : to.startsWith("club:")
+              ? {
+                  app: "chat",
+                  mark: "chat-club-action",
+                  json: {
+                    id: "0v1.abcde",
+                    diff: { uid: "0v0", delta: { writ: { delta: { add: { memo } } } } },
                   },
-                },
-              },
-            },
+                }
+              : to === "~nec"
+                ? {
+                    app: "chat",
+                    mark: "chat-dm-action",
+                    json: { ship: "~nec", diff: { delta: { add: { memo } } } },
+                  }
+                : {
+                    app: "channels",
+                    mark: "channel-action-1",
+                    json: {
+                      channel: {
+                        nest: "chat/~nec/general",
+                        action: {
+                          post: threadId
+                            ? { reply: { id: "1.700.000.000.000", action: { add: memo } } }
+                            : { add: memo },
+                        },
+                      },
+                    },
+                  },
       ]);
       controller.abort(new Error("authority closed after poke acceptance"));
       response.writeHead(204);
@@ -245,10 +343,74 @@ describe("tlon outbound loopback", () => {
     },
   );
 
+  it.each(chats)(
+    "rejects a conflicting explicit $chat quote permanently before login or upload",
+    async ({ to, root }) => {
+      const requests = vi.fn();
+      const port = await listenLoopback((req, res) => {
+        requests(req.url);
+        res.writeHead(400);
+        res.end();
+      });
+      const onPlatformSendDispatch = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+      const params = {
+        cfg: loopbackConfig(port),
+        to,
+        threadId: root,
+        replyToId: "~nec/5.678",
+        replyToIdSource: "explicit" as const,
+        text: "Conflict",
+        onPlatformSendDispatch,
+      };
+      const mediaSender = tlonPlugin.message?.send?.media;
+      if (!mediaSender) {
+        throw new Error("expected preferred Tlon media sender");
+      }
+      for (const send of [
+        () => textSender!(params),
+        () => mediaSender({ ...params, mediaUrl: `http://127.0.0.1:${port}/attachment.png` }),
+      ]) {
+        const result = send();
+        await expect(result).rejects.toBeInstanceOf(PlatformMessageNotDispatchedError);
+        await expect(result).rejects.toMatchObject({
+          retryable: false,
+          message: expect.stringContaining("one Tlon root post ID"),
+          cause: expect.any(Error),
+        });
+      }
+      expect(onPlatformSendDispatch).not.toHaveBeenCalled();
+      expect(requests).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([
     { to: "chat/~nec/general", threadId: "1.700.000", replyToId: "1.23" },
     { to: "chat/~nec/general", threadId: "bad" },
+    { to: "chat/~nec/general", threadId: "1.23", replyToId: "1.23" },
+    { to: "~nec", threadId: "~nec/1.23", replyToId: "~nec/1.23" },
+    { to: "club:0v1.abcde", threadId: "~nec/1.23", replyToId: "~nec/1.23" },
+    { to: "~nec", threadId: "~zod/1.234", replyToId: "1234", replyToIdSource: "explicit" as const },
+    {
+      to: "club:0v1.abcde",
+      threadId: "~zod/1.234",
+      replyToId: "1234",
+      replyToIdSource: "explicit" as const,
+    },
     { to: "~nec", threadId: "1700000" },
+    { to: "~nec", threadId: "~bus/1.234" },
+    {
+      to: "~nec",
+      threadId: "~zod/1.234",
+      replyToId: "~nec/1.234",
+      replyToIdSource: "explicit" as const,
+    },
+    {
+      to: "club:0v1.abcde",
+      threadId: "~zod/1.234",
+      replyToId: "~nec/1.234",
+      replyToIdSource: "explicit" as const,
+    },
+    { to: "~nec", threadId: "~nec/1.234/more" },
     { to: "club:0v1.abcde", threadId: "1700000" },
   ])("refuses an invalid thread before login ($to)", async (target) => {
     const requests = vi.fn();
@@ -257,10 +419,37 @@ describe("tlon outbound loopback", () => {
       res.writeHead(400);
       res.end();
     });
-    await expect(
-      textSender!({ cfg: loopbackConfig(port), ...target, text: "Invalid" }),
-    ).rejects.toThrow(/Tlon/);
+    const result = textSender!({ cfg: loopbackConfig(port), ...target, text: "Invalid" });
+    await expect(result).rejects.toThrow(/Tlon/);
+    await expect(result).rejects.toMatchObject({ retryable: false });
     expect(requests).not.toHaveBeenCalled();
+  });
+
+  it("checks chat parent IDs on direct Tlon writes before a poke", async () => {
+    const poke = vi.fn().mockResolvedValue(undefined);
+    const params = { api: { poke }, fromShip: "~zod", text: "hello" };
+    for (const parentId of ["", "~nec/0", "~bus/1.234"]) {
+      await expect(sendDm({ ...params, toShip: "~nec", parentId })).rejects.toThrow(/Tlon/);
+    }
+    await expect(
+      sendClubMessage({ ...params, clubId: "0v1.abcde", parentId: "1234" }),
+    ).rejects.toThrow(/Tlon/);
+    expect(poke).not.toHaveBeenCalled();
+    const sent = await sendDm({ ...params, toShip: "~nec", parentId: "~nec/1234" });
+    expect(poke).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        mark: "chat-dm-action-2",
+        json: expect.objectContaining({
+          ship: "~nec",
+          diff: expect.objectContaining({ id: "~nec/1.234" }),
+        }),
+      }),
+    );
+    expect(sent.receipt).toMatchObject({ threadId: "~nec/1.234", replyToId: "~nec/1.234" });
+  });
+
+  it("requires a scalar Tlon chat identity", () => {
+    expect(normalizeTlonChatPostId(["~nec/1234"])).toBeUndefined();
   });
 
   it("delivers each chunked unit as a bounded independent poke the urbit transport accepts", async () => {

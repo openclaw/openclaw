@@ -55,10 +55,11 @@ describe("monitorTlonProvider summary delivery", () => {
     ) => Promise<void>,
     watchedNest = channelNest,
     accountId = "default",
+    ...otherNests: string[]
   ) {
     configureTlon({
       ownerShip: "~nec",
-      groupChannels: [watchedNest],
+      groupChannels: [watchedNest, ...otherNests],
       accounts: { secondary: { ship: "~bus" } },
     });
     authenticateMock.mockResolvedValueOnce(
@@ -169,6 +170,51 @@ describe("monitorTlonProvider summary delivery", () => {
       });
     },
   );
+
+  it("keeps raw live thread replies in a warm summary for the same channel", async () => {
+    const other = "chat/~zod/other";
+    await withMonitor(
+      async (receive) => {
+        for (let index = 0; index < 50; index += 1) {
+          await receive(`post-${index}`, true, `old-${index}`);
+        }
+        expect(inboundRuntimeMock.dispatch).not.toHaveBeenCalled();
+        sseClientMock.scry.mockImplementation(async (path) =>
+          path.endsWith("/replies/newest/20.json")
+            ? [{ memo: messageEssay("~bus", "private thread history") }]
+            : {},
+        );
+        for (const [nest, id, text] of [
+          [channelNest, "5678", "ship on Thursday"],
+          [other, "5679", "sibling channel"],
+        ] as const) {
+          const memo = messageEssay("~nec", `~zod ${text}`, sentAt);
+          const reply = { id, "r-reply": { set: { memo, seal: { "parent-id": "1234" } } } };
+          await getSubscription("channels").event({
+            nest,
+            response: { post: { id: "1234", "r-post": { reply } } },
+          });
+        }
+        const first = inboundRuntimeMock.buildContext.mock.calls[0]?.[0].message.bodyForAgent;
+        expect(first).toContain("private thread history");
+        expect(first).toContain("ship on Thursday");
+        await receive(summaryRequest, true);
+        expect(inboundRuntimeMock.dispatch).toHaveBeenCalledTimes(3);
+        const body = inboundRuntimeMock.buildContext.mock.calls[2]?.[0].message.bodyForAgent;
+        expect(sseClientMock.scry).not.toHaveBeenCalledWith(historyPath);
+        expect(body).toContain("50 recent messages");
+        expect(body?.match(/ship on Thursday/g)).toHaveLength(1);
+        expect(body?.match(/post-\d+/g)).toEqual(
+          Array.from({ length: 48 }, (_, i) => `post-${49 - i}`),
+        );
+        expect(body).not.toContain("sibling channel");
+        expect(body).not.toContain("private thread history");
+      },
+      channelNest,
+      "default",
+      other,
+    );
+  });
 
   it("keeps DM summary on normal dispatch without history or notices", async () => {
     await withMonitor(async (receive) => {
