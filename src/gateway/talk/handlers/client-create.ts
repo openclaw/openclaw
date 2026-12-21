@@ -124,7 +124,6 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
       mode,
       brain,
       transport,
-      wantsGatewayControl,
       wantsCameraFrames,
     });
     if (transportError) {

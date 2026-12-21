@@ -2,7 +2,7 @@ const MAX_SDP_LINES = 4_096;
 const MAX_SDP_LINE_BYTES = 4_096;
 const MAX_MEDIA_SECTIONS = 8;
 
-export function assertOpenAIRealtimeAudioOnlyOffer(sdp: string): void {
+export function assertOpenAIRealtimeMediaOffer(sdp: string, supportsVideo = false): void {
   const lines = sdp.split(/\r\n|\n|\r/u);
   if (lines.length > MAX_SDP_LINES) {
     throw new Error("OpenAI Realtime SDP offer has too many lines");
@@ -27,6 +27,8 @@ export function assertOpenAIRealtimeAudioOnlyOffer(sdp: string): void {
     const active = Number(match[2]) !== 0;
     if (media === "audio") {
       activeAudioSections += Number(active);
+    } else if (media === "video" && supportsVideo) {
+      continue;
     } else if (media !== "application" || active) {
       throw new Error(`OpenAI Realtime Gateway control does not support ${media} media`);
     }

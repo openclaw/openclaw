@@ -1,5 +1,5 @@
 import type { RealtimeVoiceAgentConsultTranscriptEntry } from "openclaw/plugin-sdk/realtime-voice-provider";
-import { isOpenAIGptLiveApiModel } from "./realtime-quicksilver.js";
+import { isOpenAIGptLiveApiModel, supportsOpenAIGptLiveVideo } from "./realtime-quicksilver.js";
 
 const OPENAI_QUICKSILVER_DELEGATION_INSTRUCTIONS = `You are OpenClaw's realtime voice layer. You have no tools of your own.
 Delegate any request that requires real work, reasoning, current information, or actions to the client through a delegation.
@@ -44,7 +44,10 @@ export function buildOpenAIQuicksilverInstructions(
 Information in session.commentary.append is an update to speak aloud naturally.
 Instructions in session.instructions.append direct the live session. Follow those directions without reading them aloud as content. Never mention the channel or the delegation.`
     : OPENAI_QUICKSILVER_CHANNEL_INSTRUCTIONS;
-  const instructions = `${OPENAI_QUICKSILVER_DELEGATION_INSTRUCTIONS}\n${channels}`;
+  const camera = supportsOpenAIGptLiveVideo(model)
+    ? "\nAnswer questions about the caller's live camera view directly. Ask for a closer view when a detail is unclear. Delegate external actions and work to OpenClaw. Camera sharing can stop or resume independently of voice; earlier images are historical, not proof of what is visible now. Never claim to see the current scene without fresh video."
+    : "";
+  const instructions = `${OPENAI_QUICKSILVER_DELEGATION_INSTRUCTIONS}\n${channels}${camera}`;
   const operator = operatorInstructions?.trim();
   return operator ? `${instructions}\n\n${operator}` : instructions;
 }

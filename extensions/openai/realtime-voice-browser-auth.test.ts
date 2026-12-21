@@ -453,6 +453,33 @@ describe("OpenAI realtime public projection", () => {
   beforeEach(resetTestState);
   afterEach(restoreTestEnvironment);
 
+  it.each([
+    ["gpt-live-1", false, false],
+    ["gpt-live-1.2", true, true],
+    ["gpt-realtime-2.1", true, false],
+  ] as const)(
+    "projects %s video support for the negotiated browser control owner",
+    async (model, clientVideo, gatewayVideo) => {
+      const { api } = projectionFixture(true);
+      const context = { providerConfig: { apiKey: "test-api-key", model }, model };
+      for (const [clientControl, supportsVideoFrames] of [
+        [undefined, clientVideo],
+        [{ owner: "gateway" as const }, gatewayVideo],
+      ] as const) {
+        const request = { ...context, clientControl };
+        expect(api.resolveBrowserSessionCapabilities(request)).toMatchObject({
+          supportsVideoFrames,
+        });
+        expect(await api.resolveBrowserSessionCapabilitiesAsync(request)).toMatchObject({
+          supportsVideoFrames,
+        });
+      }
+      expect(api.resolveGatewayRelayCapabilities(context)).toMatchObject({
+        supportsVideoFrames: model === "gpt-realtime-2.1",
+      });
+    },
+  );
+
   it("preserves native Talk for forced agent consult", () => {
     const config = { model: "gpt-live-1-codex", consultRouting: "force-agent-consult" };
     expect(projectRealtimeVoicePublicProjection({ providerConfig: config, config })).toEqual({

@@ -77,6 +77,45 @@ function answerOffer(fixture: Broker, token: string, body = SDP) {
 
 const EMPTY_COUNTS = { pending: 0, inFlight: 0, active: 0, reservations: 0 };
 
+it.each(["gpt-live-1", "gpt-live-1.2"])(
+  "negotiates native camera media only for video-capable %s",
+  async (model) => {
+    const fetchImpl = liveFetch();
+    const fixture = liveBroker({ fetchImpl });
+    const reservation = await reserveBrowserSession(fixture.realtime, {
+      providerConfig: {},
+      model,
+      runAgentConsult: fixture.runAgentConsult,
+      clientControl: { owner: "gateway" },
+      gatewayControl: {
+        bindBridge: vi.fn(),
+        bindControl: vi.fn(),
+        handleDelegationInput: () => "consult",
+      },
+    });
+    const sdp = `${SDP}m=video 9 UDP/TLS/RTP/SAVPF 102\r\na=sendonly\r\na=rtpmap:102 H264/90000\r\n`;
+    const response = await answerOffer(fixture, reservation.clientSecret, sdp);
+    if (model === "gpt-live-1") {
+      expect(response.res.statusCode).toBe(400);
+      expect(fetchImpl).not.toHaveBeenCalled();
+      return;
+    }
+    expect(response.res.statusCode).toBe(200);
+    const [url, request] = fetchImpl.mock.calls[0]!;
+    expect(url).toBe(LIVE_URL);
+    expect(JSON.parse(String(request?.body))).toMatchObject({
+      session: {
+        model,
+        delegation: { type: "client" },
+        instructions: expect.stringContaining("answer directly from fresh video"),
+      },
+      transport: { type: "webrtc", sdp },
+    });
+    expect(fixture.socketRequests[0]?.url).toContain("/live/sessions/");
+    expect(JSON.stringify(reservation)).not.toContain("platform-key");
+  },
+);
+
 it.each([
   { reason: "expired", outcome: "completed" },
   { reason: "content", outcome: "error" },

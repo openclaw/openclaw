@@ -29,6 +29,7 @@ import {
   isOpenAIGptLiveSubscriptionModel,
   requiresOpenAIGptLiveSubscriptionAuth,
   resolveOpenAIQuicksilverVoiceCapabilities,
+  supportsOpenAIGptLiveVideo,
 } from "./realtime-quicksilver.js";
 import { OpenAIRealtimeBridge } from "./realtime-voice-bridge.js";
 import {
@@ -482,9 +483,14 @@ export function buildOpenAIRealtimeVoiceProvider(
           (await hasOpenAIChatGptSubscriptionAuthInputAsync({ cfg, agentId }, context))))
     );
   };
-  const projectGptLiveCapabilities = (model: string, supportsGatewayControl = false) => ({
+  const projectGptLiveCapabilities = (
+    model: string,
+    supportsGatewayControl = false,
+    supportsVideo = false,
+  ) => ({
     ...OPENAI_REALTIME_CAPABILITIES,
     ...OPENAI_QUICKSILVER_CAPABILITIES,
+    supportsVideoFrames: supportsVideo && supportsOpenAIGptLiveVideo(model),
     ...resolveOpenAIQuicksilverVoiceCapabilities(model),
     ...(supportsGatewayControl ? { supportsGatewayControl: true } : {}),
   });
@@ -551,10 +557,11 @@ export function buildOpenAIRealtimeVoiceProvider(
             providerConfig: { ...providerConfig, model: effectiveModel },
             agentId,
           });
-        return projectGptLiveCapabilities(effectiveModel, supportsGatewayControl);
+        return projectGptLiveCapabilities(effectiveModel, supportsGatewayControl, true);
       }
       return {
         ...OPENAI_REALTIME_CAPABILITIES,
+        supportsVideoFrames: clientControl?.owner !== "gateway",
         ...(options?.quicksilverBrowserSessionBroker !== undefined &&
         hasOpenAIRealtimePlatformAuthInput(
           { configuredApiKey: config.apiKey, cfg, agentId },
@@ -584,10 +591,11 @@ export function buildOpenAIRealtimeVoiceProvider(
             providerConfig: { ...providerConfig, model: effectiveModel },
             agentId,
           }));
-        return projectGptLiveCapabilities(effectiveModel, supportsGatewayControl);
+        return projectGptLiveCapabilities(effectiveModel, supportsGatewayControl, true);
       }
       return {
         ...OPENAI_REALTIME_CAPABILITIES,
+        supportsVideoFrames: clientControl?.owner !== "gateway",
         ...(options?.quicksilverBrowserSessionBroker !== undefined &&
         (await hasOpenAIRealtimePlatformAuthInputAsync(
           { configuredApiKey: config.apiKey, cfg, agentId },

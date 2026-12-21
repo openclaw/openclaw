@@ -16,6 +16,7 @@ import {
   isOpenAIGptLiveModel,
   isOpenAIGptLiveApiModel,
   resolveOpenAIQuicksilverVoice,
+  supportsOpenAIGptLiveVideo,
   type OpenAIGptLiveVoice,
 } from "./realtime-quicksilver.js";
 
@@ -104,6 +105,9 @@ export function buildOpenAIQuicksilverSession(params: {
     params.instructions?.trim(),
     OPENAI_QUICKSILVER_PROGRESS_INSTRUCTIONS,
     params.hostControlsInput ? OPENAI_QUICKSILVER_HOST_CONTROL_INSTRUCTIONS : undefined,
+    params.hostControlsInput && supportsOpenAIGptLiveVideo(params.model)
+      ? "For questions about the caller's camera view, answer directly from fresh video without waiting for host control or delegating. The host has no video frames. The host-control requirements above still apply to external actions, task status, cancellation, and redirects."
+      : undefined,
   ]
     .filter(Boolean)
     .join("\n\n");

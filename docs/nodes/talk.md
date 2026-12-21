@@ -129,6 +129,11 @@ Gateway relay uses direct Platform-key WebSockets for `gpt-live-1` and
 Gateway-owned WebRTC for `gpt-live-1-codex`. Discord uses these same Gateway
 bridges when configured with the corresponding Live model.
 
+For camera input over WebRTC, use `gpt-live-1.2` with an OpenAI Platform API
+key that has model access. ChatGPT sign-in alone does not grant API access.
+The Gateway handles control and tool requests while the client sends media
+directly to OpenAI. The Gateway relay remains audio-only for GPT-Live.
+
 To request GPT-Live-1.1 on the Codex route, select `gpt-live-1.1-codex` in
 **Settings → Talk** or set `talk.realtime.model` to that value. This selector
 requires ChatGPT sign-in and does not fall back to a Platform API key.

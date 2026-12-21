@@ -44,8 +44,9 @@ import {
   isOpenAIGptLiveModel,
   isOpenAIGptLiveApiModel,
   resolveOpenAIQuicksilverVoice,
+  supportsOpenAIGptLiveVideo,
 } from "./realtime-quicksilver.js";
-import { assertOpenAIRealtimeAudioOnlyOffer } from "./realtime-sdp-offer.js";
+import { assertOpenAIRealtimeMediaOffer } from "./realtime-sdp-offer.js";
 import {
   createOpenAIRealtimeSessionLease,
   type OpenAIRealtimeSession,
@@ -382,7 +383,7 @@ export function createOpenAIQuicksilverBrowserSessionBroker(
           throw new Error("SDP offer is required");
         }
         if (offer.request.clientControl?.owner === "gateway") {
-          assertOpenAIRealtimeAudioOnlyOffer(sdp);
+          assertOpenAIRealtimeMediaOffer(sdp, supportsOpenAIGptLiveVideo(offer.request.model));
         }
       } catch (error) {
         const failure = error instanceof Error ? error : new Error("Invalid SDP offer");
