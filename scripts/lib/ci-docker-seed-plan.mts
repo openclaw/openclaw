@@ -70,6 +70,7 @@ export function resolveChangedDockerSeedLanes(changedPaths: string[]) {
         "scripts/e2e/upgrade-survivor-docker.sh",
         "scripts/lib/ci-docker-seed-plan.mts",
         "scripts/lib/docker-e2e-scenarios.mts",
+        "extensions/qa-lab/src/release-profiles.ts",
       ].includes(normalizedPath)
     ) {
       selected.add("release-update-survivor");

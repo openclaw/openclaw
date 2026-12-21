@@ -36,7 +36,6 @@ type QaScenarioRunCliOptions = {
   concurrency?: QaSuiteCommandOptions["concurrency"];
   allowFailures?: QaSuiteCommandOptions["allowFailures"];
   failFast?: QaSuiteCommandOptions["failFast"];
-  dockerCandidate?: QaSuiteCommandOptions["dockerCandidate"];
   fast?: QaSuiteCommandOptions["fastMode"];
   scenario?: QaSuiteCommandOptions["scenarioIds"];
 };
@@ -163,7 +162,10 @@ function addQaDockerRuntimeOptions(command: Command, imageDescription: string) {
     );
 }
 
-export function registerQaLabCli(program: Command) {
+export function registerQaLabCli(
+  program: Command,
+  { dockerCandidateManifestPath }: { dockerCandidateManifestPath?: string } = {},
+) {
   const qa = program
     .command("qa")
     .description("Run private QA automation flows and launch the QA debugger");
@@ -209,10 +211,6 @@ export function registerQaLabCli(program: Command) {
       false,
     )
     .option("--fail-fast", "Stop after the first failed QA scenario")
-    .option(
-      "--docker-candidate <manifest>",
-      "Run Docker scenarios against this prepared candidate manifest instead of packing one",
-    )
     .option("--fast", "Enable provider fast mode where supported");
   qaRun.action(
     qaCliAction(async (opts: QaRunCliOptions, command: Command) => {
@@ -236,7 +234,6 @@ export function registerQaLabCli(program: Command) {
           concurrency: opts.concurrency,
           allowFailures: opts.allowFailures,
           ...(opts.failFast ? { failFast: true } : {}),
-          ...(opts.dockerCandidate ? { dockerCandidate: opts.dockerCandidate } : {}),
           fastMode: opts.fast,
         });
         return;
@@ -299,10 +296,6 @@ export function registerQaLabCli(program: Command) {
       false,
     )
     .option("--fail-fast", "Stop after the first failed QA scenario")
-    .option(
-      "--docker-candidate <manifest>",
-      "Run Docker scenarios against this prepared candidate manifest instead of packing one",
-    )
     .option("--fast", "Enable provider fast mode where supported")
     .option(
       "--thinking <level>",
@@ -348,7 +341,7 @@ export function registerQaLabCli(program: Command) {
           concurrency: opts.concurrency,
           allowFailures: opts.allowFailures,
           ...(opts.failFast ? { failFast: true } : {}),
-          ...(opts.dockerCandidate ? { dockerCandidate: opts.dockerCandidate } : {}),
+          ...(dockerCandidateManifestPath !== undefined ? { dockerCandidateManifestPath } : {}),
           image: opts.image,
           cpus: opts.cpus,
           memory: opts.memory,

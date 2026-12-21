@@ -22,11 +22,6 @@ scenario:
     timeoutMs: 4500000
     config:
       liveRunner: gateway
-      releaseProfiles:
-        - beta
-        - minimum
-        - stable
-        - full
     args:
       - --scenario
       - repo-e2e-gateway-1

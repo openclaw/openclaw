@@ -1,13 +1,25 @@
 import { fileURLToPath } from "node:url";
 import {
+  BUNDLED_PLUGIN_INSTALL_UNINSTALL_SHARDS,
+  normalizeReleaseProfile,
+  qaDockerChunkProfiles,
+  qaReleaseProfile,
+  type DockerE2eReleaseProfileInput,
+} from "../../extensions/qa-lab/src/release-profiles.ts";
+import {
   UPDATE_FIRST_HOP_MISSING_LOAD_PATH_LANE,
   listRecordedFirstHopSourceVersions,
   updateFirstHopCompatLaneName,
 } from "./update-first-hop-lanes.mjs";
 
+export {
+  BUNDLED_PLUGIN_INSTALL_UNINSTALL_SHARDS,
+  normalizeReleaseProfile,
+  qaPackageProfiles as DOCKER_E2E_CAMPAIGNS,
+  type DockerE2eReleaseProfile,
+  type DockerE2eReleaseProfileInput,
+} from "../../extensions/qa-lab/src/release-profiles.ts";
 export type DockerE2eImageKind = "bare" | "functional";
-export type DockerE2eReleaseProfile = "beta" | "stable" | "full";
-export type DockerE2eReleaseProfileInput = "minimum" | DockerE2eReleaseProfile;
 export type DockerE2eLane = {
   cacheKey?: string;
   command: string;
@@ -42,64 +54,6 @@ const LIVE_PROFILE_TIMEOUT_MS = 30 * 60 * 1000;
 const OPENWEBUI_TIMEOUT_MS = 20 * 60 * 1000;
 const RELEASE_OPENWEBUI_COMMAND =
   "OPENCLAW_OPENWEBUI_MODEL=openai/gpt-5.4-mini OPENCLAW_OPENWEBUI_PROVIDER_TIMEOUT_SECONDS=300 OPENCLAW_SKIP_DOCKER_BUILD=1 pnpm test:docker:openwebui";
-export const BUNDLED_PLUGIN_INSTALL_UNINSTALL_SHARDS = 24;
-const packageUpgradeLanes = [
-  "doctor-switch",
-  "update-channel-switch",
-  "skill-install",
-  "update-corrupt-plugin",
-  "upgrade-survivor",
-  "update-first-hop-compat",
-  "published-upgrade-survivor",
-  "root-managed-vps-upgrade",
-  "update-restart-auth",
-];
-export const DOCKER_E2E_CAMPAIGNS = {
-  release: ["release-typed-onboarding", ...packageUpgradeLanes, "plugins-offline", "plugin-update"],
-  qualified: [
-    "npm-onboard-channel-agent",
-    "published-upgrade-survivor",
-    "plugins-offline",
-    "plugin-update",
-  ],
-  smoke: ["npm-onboard-channel-agent", "gateway-network", "config-reload"],
-  package: [
-    "npm-onboard-channel-agent",
-    ...packageUpgradeLanes,
-    "plugins-offline",
-    "plugin-update",
-  ],
-  product: [
-    "npm-onboard-channel-agent",
-    ...packageUpgradeLanes,
-    "plugins",
-    "plugin-update",
-    "mcp-channels",
-    "cron-mcp-cleanup",
-    "openai-web-search-minimal",
-    "openwebui",
-  ],
-  plugin: [
-    "npm-onboard-channel-agent",
-    "npm-onboard-discord-candidate-channel-agent",
-    "npm-onboard-slack-candidate-channel-agent",
-    "doctor-switch",
-    "update-channel-switch",
-    "plugins-offline",
-    "plugins",
-    "kitchen-sink-plugin",
-    "kitchen-sink-rpc",
-    "plugin-update",
-    "config-reload",
-    "gateway-network",
-    "mcp-channels",
-    "cron-mcp-cleanup",
-    ...Array.from(
-      { length: BUNDLED_PLUGIN_INSTALL_UNINSTALL_SHARDS },
-      (_, index) => `bundled-plugin-install-uninstall-${index}`,
-    ),
-  ],
-} satisfies Record<string, readonly string[]>;
 const upgradeSurvivorCommand = upgradeSurvivorScriptCommand();
 const publishedUpgradeSurvivorCommand = upgradeSurvivorScriptCommand(
   "OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE=1 OPENCLAW_UPGRADE_SURVIVOR_COMMAND_TIMEOUT=1500s",
@@ -711,7 +665,6 @@ const releasePathPackageSelfUpgradeLanes = scheduledLaneList(
 );
 type ReleasePathChunk = {
   lanes: DockerE2eLane[];
-  beta?: boolean;
   manualOnly?: boolean;
 };
 
@@ -731,12 +684,11 @@ const releasePathChunks: Record<string, ReleasePathChunk> = {
       ),
     ],
   },
-  "package-update-openai": { lanes: releasePathPackageUpdateOpenAiLanes, beta: true },
-  "package-update-onboarding": { lanes: releasePathPackageOnboardingLanes, beta: true },
-  "package-update-migrations": { lanes: releasePathPackageMigrationLanes, beta: true },
+  "package-update-openai": { lanes: releasePathPackageUpdateOpenAiLanes },
+  "package-update-onboarding": { lanes: releasePathPackageOnboardingLanes },
+  "package-update-migrations": { lanes: releasePathPackageMigrationLanes },
   "package-update-self-upgrade": {
     lanes: releasePathPackageSelfUpgradeLanes,
-    beta: true,
     manualOnly: true,
   },
   "plugins-runtime-plugins": { lanes: releasePathPluginRuntimePluginLanes },
@@ -752,19 +704,6 @@ const releasePathChunks: Record<string, ReleasePathChunk> = {
   openwebui: { lanes: [], manualOnly: true },
 };
 
-export function normalizeReleaseProfile(raw: string | null | undefined): DockerE2eReleaseProfile {
-  const profile = (raw ?? "stable").trim() || "stable";
-  if (profile === "minimum") {
-    return "beta";
-  }
-  if (profile === "beta" || profile === "stable" || profile === "full") {
-    return profile;
-  }
-  throw new Error(
-    `release profile must be one of: beta, stable, full. Got: ${JSON.stringify(raw)}`,
-  );
-}
-
 function openWebUILane(command?: string) {
   return liveLane("openwebui", {
     command,
@@ -779,10 +718,10 @@ function openWebUILane(command?: string) {
 export function releasePathMatrixChunks() {
   return Object.entries(releasePathChunks)
     .filter(([, entry]) => !entry.manualOnly)
-    .map(([label, entry]) => ({
+    .map(([label]) => ({
       label,
       timeout_minutes: 60,
-      profiles: entry.beta ? "beta minimum stable full" : "stable full",
+      profiles: qaDockerChunkProfiles(label),
     }));
 }
 
@@ -798,8 +737,7 @@ export function releasePathChunkLanes(
       )}. Got: ${JSON.stringify(chunk)}`,
     );
   }
-  const releaseProfile = normalizeReleaseProfile(options.releaseProfile);
-  if (releaseProfile === "beta" && !entry.beta) {
+  if (!qaReleaseProfile(options.releaseProfile).docker.includes(chunk)) {
     return [];
   }
   if (chunk === "openwebui") {

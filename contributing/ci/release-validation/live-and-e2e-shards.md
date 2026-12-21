@@ -11,7 +11,11 @@ The named live and E2E shards the release live/E2E child runs, and what each sha
 
 ## Live and E2E shards
 
-Each live or end-to-end shard is a [QA Lab scenario](https://docs.openclaw.ai/concepts/qa-e2e-automation/command-surface). The scenario declares its release profiles, credentials, and time limit. The release live/E2E child runs one job per selected scenario and uploads its QA evidence, including the names of skipped tests.
+Each live or end-to-end shard is a [QA Lab scenario](https://docs.openclaw.ai/concepts/qa-e2e-automation/command-surface). QA Lab owns release membership in `extensions/qa-lab/src/release-profiles.ts`. Each scenario declares its runner, credentials and time limit. The release profile selects taxonomy coverage, live and repository scenarios, candidate Docker groups, and package lanes. The same dependency-free definitions are verified before frozen admission and used after installation. Do not add suite lists to workflow matrices or profile tags to individual scenarios.
+
+Beta uses the Crabline taxonomy driver; its live and Docker soak partitions require an explicit request. Stable and extended stable use the stable profile. Full retains its exhaustive suites rather than substituting stable smoke checks. FRV runs the conditional fifth UI shard through QA Lab only when supported by the target. Focused reruns do not attest an entire profile.
+
+The release live/E2E child runs one job per selected scenario and uploads its QA evidence, including the names of skipped tests.
 
 Native live scenarios:
 

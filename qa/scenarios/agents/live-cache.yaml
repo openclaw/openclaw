@@ -25,11 +25,6 @@ scenario:
     timeoutMs: 1500000
     config:
       liveRunner: native
-      releaseProfiles:
-        - beta
-        - minimum
-        - stable
-        - full
     args:
       - --scenario
       - live-cache

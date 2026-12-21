@@ -23,8 +23,6 @@ scenario:
     timeoutMs: 3000000
     config:
       liveRunner: media
-      releaseProfiles:
-        - full
     args:
       - --scenario
       - native-live-extensions-media-video-c

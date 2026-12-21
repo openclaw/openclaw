@@ -1,3 +1,7 @@
+import {
+  qaDockerChunkProfiles,
+  planQaReleaseCoverage,
+} from "../extensions/qa-lab/src/release-profiles.ts";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { parseLaneSelection } from "./lib/docker-e2e-plan.mts";
 import {
@@ -6,6 +10,7 @@ import {
   releasePathChunkLanes,
   releasePathMatrixChunks,
 } from "./lib/docker-e2e-scenarios.mts";
+import { resolveTargetQaProfile } from "./lib/frozen-target-workflow-request.mjs";
 import { parseUpgradeSurvivorBaselineSpecs } from "./lib/upgrade-survivor-policy.mjs";
 import { planTargetedDockerLaneGroups } from "./plan-targeted-docker-lane-groups.mjs";
 import { selectFrozenCodexLiveSuites } from "./resolve-frozen-codex-live-suite.mjs";
@@ -13,7 +18,7 @@ import { selectFrozenCodexLiveSuites } from "./resolve-frozen-codex-live-suite.m
 const OPEN_WEBUI_GROUP = {
   label: "openwebui",
   timeout_minutes: 60,
-  profiles: "stable full",
+  profiles: qaDockerChunkProfiles("openwebui"),
   docker_lanes: "openwebui",
 };
 
@@ -34,33 +39,25 @@ export function createReleaseCheckSelection(options = {}) {
   if (!["all", "independent", "candidate"].includes(phase)) {
     throw new Error("phase must be one of: all, independent, candidate");
   }
+  const releaseProfile = resolveTargetQaProfile(
+    options.releaseProfile ?? "beta",
+    options.targetContextRef,
+  );
   const group = options.rerunGroup ?? "all";
-  let groups;
-  if (group === "all") {
-    groups = ["install-smoke", "cross-os", "windows-node", "package", "qa-parity"];
-    if (isEnabled(options.runReleaseSoak)) {
-      groups.push("qa-suites", "qa-docker");
-    }
-    if (isEnabled(options.runReleaseSoak) || isEnabled(options.qaFilterSeen)) {
-      groups.push("qa-live");
-    }
-  } else if (group === "qa") {
-    groups = ["qa-parity", "qa-live"];
-  } else if (
-    [
-      "install-smoke",
-      "cross-os",
-      "windows-node",
-      "qa-suites",
-      "qa-docker",
-      "package",
-      "qualified-package",
-      "qa-parity",
-      "qa-live",
-    ].includes(group)
-  ) {
-    groups = [group];
-  } else {
+  const coverage = planQaReleaseCoverage({
+    releaseProfile,
+    rerunGroup: group,
+    runReleaseSoak: isEnabled(options.runReleaseSoak),
+    qaFilterSeen: isEnabled(options.qaFilterSeen),
+  });
+  const platformGroups = ["install-smoke", "cross-os", "windows-node", "package"];
+  const groups =
+    group === "all"
+      ? [...platformGroups, ...coverage.groups]
+      : platformGroups.includes(group) || group === "qualified-package"
+        ? [group]
+        : coverage.groups;
+  if (!groups.length) {
     throw new Error("invalid release-check rerun group");
   }
   const selected = (name) => groups.includes(name);
@@ -75,13 +72,15 @@ export function createReleaseCheckSelection(options = {}) {
     package_acceptance_scheduled:
       candidate && (selected("package") || selected("qualified-package")),
     qa_parity_scheduled: independent && selected("qa-parity"),
+    qa_profile: independent ? coverage.taxonomy : "",
+    release_profile: releaseProfile,
+    run_release_soak: coverage.soak,
     qa_live_scheduled: independent && selected("qa-live"),
     docker_required: candidate && selected("qa-docker"),
   };
   return {
     ...result,
-    package_acceptance_lanes:
-      DOCKER_E2E_CAMPAIGNS[selected("qualified-package") ? "qualified" : "release"].join(" "),
+    package_acceptance_lanes: coverage.packageLanes.join(" "),
     package_required:
       result.cross_os_scheduled ||
       result.windows_node_scheduled ||

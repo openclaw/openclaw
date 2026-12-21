@@ -21,8 +21,6 @@ scenario:
     timeoutMs: 2100000
     config:
       liveRunner: docker
-      releaseProfiles:
-        - full
     args:
       - --scenario
       - live-models-zai-docker

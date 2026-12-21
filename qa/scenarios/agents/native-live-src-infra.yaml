@@ -26,9 +26,6 @@ scenario:
     timeoutMs: 2700000
     config:
       liveRunner: native
-      releaseProfiles:
-        - stable
-        - full
     args:
       - --scenario
       - native-live-src-infra

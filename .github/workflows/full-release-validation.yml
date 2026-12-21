@@ -316,6 +316,7 @@ jobs:
             /src/
             /packages/
             /patches/
+            /extensions/qa-lab/src/release-profiles.ts
             /test/e2e/qa-lab/runtime/agent-bundle-mcp-tools-docker-client.ts
             /extensions/*/package.json
             /examples/*/package.json

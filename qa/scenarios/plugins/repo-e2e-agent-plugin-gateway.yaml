@@ -22,11 +22,6 @@ scenario:
     config:
       frozenOmittable: true
       liveRunner: runtime
-      releaseProfiles:
-        - beta
-        - minimum
-        - stable
-        - full
     args:
       - --scenario
       - repo-e2e-agent-plugin-gateway

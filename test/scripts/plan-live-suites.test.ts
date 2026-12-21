@@ -76,7 +76,7 @@ describe("live suite plan", () => {
     [{ scenarios: "unknown-live-suite" }, "Unknown QA Lab live suites: unknown-live-suite."],
     [{ scenarios: "live-cache unknown-live-suite" }, "Unknown QA Lab live suites"],
     [{ scenarios: " , " }, "scenarios must contain at least one QA Lab live suite"],
-    [{ releaseProfile: "nope" }, "release profile 'nope' selects no QA Lab live suites"],
+    [{ releaseProfile: "nope" }, "release profile must be one of"],
   ])("rejects selection %o", (overrides, message) => {
     expect(() => plan(overrides)).toThrow(message);
   });
@@ -214,6 +214,18 @@ printf '%s\\n' "$*" >> "$CALLS"
       shards("gateway"),
       ["repo-e2e-agent-plugin-gateway", ...shards("ui")],
     ]);
+    expect(plan().runtime.filter((row) => "ui_overflow" in row)).toEqual([
+      expect.objectContaining({
+        suite_id: "repo-e2e-agent-plugin-gateway",
+        ui_overflow: "repo-e2e-ui-overflow",
+      }),
+    ]);
+    expect(liveSuiteOptions("repo-e2e-ui-overflow")).toMatchObject({
+      scenarioId: "repo-e2e-ui-overflow",
+      packageScript: "test:ui:e2e",
+      args: ["--shard=5/5"],
+      env: { OPENCLAW_FRV_UI_E2E_OVERFLOW: "1" },
+    });
     for (const [name, script] of [
       ["gateway", "test:e2e:gateway"],
       ["ui", "test:ui:e2e"],

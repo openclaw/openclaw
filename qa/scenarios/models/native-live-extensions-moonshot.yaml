@@ -23,8 +23,6 @@ scenario:
     timeoutMs: 1800000
     config:
       liveRunner: native
-      releaseProfiles:
-        - full
     args:
       - --scenario
       - native-live-extensions-moonshot

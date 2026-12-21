@@ -9,10 +9,12 @@ export function copyFrozenTargetTooling(root: string, extra: string[] = []) {
   const files = [
     frozenTargetEntrypoint,
     "scripts/lib/frozen-target-workflow-request.mjs",
+    "scripts/lib/release-context.mjs",
     "scripts/lib/release-upgrade-baseline.mjs",
     "scripts/lib/canonical-json.mjs",
     "scripts/lib/docker-e2e-plan.mts",
     "scripts/lib/docker-e2e-scenarios.mts",
+    "extensions/qa-lab/src/release-profiles.ts",
     "scripts/lib/official-external-channel-catalog.json",
     "scripts/lib/official-external-provider-catalog.json",
     "scripts/lib/record-shared.mjs",

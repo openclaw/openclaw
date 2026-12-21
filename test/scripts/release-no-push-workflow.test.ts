@@ -62,6 +62,7 @@ beforeAll(() => {
     "scripts/lib/canonical-json.mjs",
     "scripts/lib/docker-e2e-plan.mts",
     "scripts/lib/docker-e2e-scenarios.mts",
+    "extensions/qa-lab/src/release-profiles.ts",
     "scripts/lib/official-external-channel-catalog.json",
     "scripts/lib/official-external-provider-catalog.json",
     "scripts/lib/record-shared.mjs",
@@ -82,6 +83,7 @@ beforeAll(() => {
     "pnpm-lock.yaml",
     "scripts/plan-release-workflow-matrix.mjs",
     "scripts/lib/direct-run.mjs",
+    "scripts/lib/release-context.mjs",
     "scripts/plan-targeted-docker-lane-groups.mjs",
     "scripts/lib/update-compat-contract.mjs",
     "scripts/lib/numeric-options.mjs",
@@ -1638,7 +1640,8 @@ describe("release validation no-push transport", () => {
     });
     expectText(targetedRun.run, [
       'test-docker-all.mjs --candidate-manifest="$manifest"',
-      'scripts/qa-lab.mts suite --docker-candidate "$manifest"',
+      'OPENCLAW_QA_DOCKER_CANDIDATE_MANIFEST="$manifest"',
+      "scripts/qa-lab.mts suite",
     ]);
     expect(targetedRun.run).not.toContain("${{ inputs.");
     for (const workflowJob of Object.values(workflow.jobs ?? {})) {

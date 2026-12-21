@@ -9,7 +9,7 @@ read_when:
 
 ## Release profiles
 
-`release_profile` controls live/provider breadth inside release checks. The
+QA Lab’s `extensions/qa-lab/src/release-profiles.ts` selects release coverage. The beta and stable profiles include the matching `taxonomy.yaml` evidence partition. Canonical extended-stable branches use stable across both phases. The live, repository, and Docker partitions use dedicated runners; they are not duplicated inside taxonomy shards. `full` is an explicit provider sweep, not a substitute for stable profile evidence. The
 bounded standard beta gate described in [Extended-stable and changelog-only
 validation](extended-stable.md) also selects npm-focused CI and
 defers performance and Telegram confidence. Plugin Prerelease, install smoke,
@@ -24,7 +24,7 @@ Acceptance supplies the standard package Telegram E2E when selected; beta
 | -------- | --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `beta`   | Fastest release-critical smoke.   | OpenAI/core live path, Docker live models for OpenAI, native gateway core, native OpenAI gateway profile, native OpenAI plugin, and Docker live gateway OpenAI.                                            |
 | `stable` | Default release approval profile. | `beta` plus Anthropic smoke, Google, MiniMax, backend, native live test harness, Docker live CLI backend, Docker ACP bind, Docker Codex harness, Docker subagent-announce, and an OpenCode Go smoke shard. |
-| `full`   | Broad provider sweep.             | `stable` plus additional providers, plugin live shards, and media live shards.                                                                                                                             |
+| `full`   | Broad provider sweep.             | Broad providers, plugin live shards, and media live shards; replaces stable-only smoke scenarios with wider checks.                                                                                        |
 
 ## Full-only additions
 

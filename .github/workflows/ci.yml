@@ -7169,7 +7169,7 @@ jobs:
           OPENCLAW_DOCKER_ALL_BUILD=1 OPENCLAW_DOCKER_ALL_LANES="$DOCKER_SEED_LANES" \
             OPENCLAW_DOCKER_E2E_SELECTED_SHA="$CANDIDATE_SHA" \
             node scripts/test-docker-all.mjs --candidate-manifest="$manifest"
-          node --import tsx scripts/qa-lab.mts suite --docker-candidate "$manifest" \
+          OPENCLAW_QA_DOCKER_CANDIDATE_MANIFEST="$manifest" node --import tsx scripts/qa-lab.mts suite \
             --concurrency "$CONCURRENCY" --output-dir "$output"
 
       - name: Upload Docker seed npm diagnostics

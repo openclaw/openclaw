@@ -1,4 +1,9 @@
 import { createHash } from "node:crypto";
+import {
+  normalizeReleaseProfile,
+  qaReleaseProfile,
+} from "../../extensions/qa-lab/src/release-profiles.ts";
+import { parseReleaseContextRef } from "./release-context.mjs";
 import { validateQualificationBaselines } from "./release-upgrade-baseline.mjs";
 
 export function frozenAdmissionText(value, label, limit = 4096) {
@@ -11,6 +16,13 @@ export function frozenAdmissionText(value, label, limit = 4096) {
     }
   }
   return value;
+}
+
+export function resolveTargetQaProfile(rawProfile, targetContextRef) {
+  const requested = normalizeReleaseProfile(frozenAdmissionText(rawProfile, "release profile"));
+  return parseReleaseContextRef(targetContextRef ?? "")?.kind === "extended-stable branch"
+    ? "stable"
+    : requested;
 }
 
 export function buildFrozenTargetWorkflowRequest(env) {
@@ -37,13 +49,17 @@ export function buildFrozenTargetWorkflowRequest(env) {
     ? validateQualificationBaselines(JSON.parse(packedBaselines))
     : null;
   const flag = (value) => value === true || value === "true";
-  const profile =
-    env.ADMISSION_RELEASE_PROFILE || get("release_test_profile", get("release_profile", "stable"));
+  const profile = resolveTargetQaProfile(
+    env.ADMISSION_RELEASE_PROFILE || get("release_test_profile", get("release_profile", "stable")),
+    env.ADMISSION_WORKFLOW === "parent" || env.ADMISSION_WORKFLOW === "release-checks"
+      ? get("target_context_ref") || get("ref")
+      : "",
+  );
   const options = {
-    releaseProfile: profile === "minimum" ? "beta" : profile,
+    releaseProfile: profile,
     phase: get("phase", "all"),
     rerunGroup: get("rerun_group", "all"),
-    runReleaseSoak: flag(get("run_release_soak")) || profile === "stable" || profile === "full",
+    runReleaseSoak: flag(get("run_release_soak")) || qaReleaseProfile(profile).soak,
     qaFilterSeen: flag(env.ADMISSION_QA_FILTER_SEEN),
     suiteScenarios: env.ADMISSION_SUITE_SCENARIOS ?? get("scenario_filter"),
     includeReleasePathSuites: flag(get("include_release_path_suites", true)),

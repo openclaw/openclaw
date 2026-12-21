@@ -126,20 +126,9 @@ pnpm openclaw qa run \
   --output-dir .artifacts/qa-e2e/smoke-ci-profile-dispatch
 ```
 
-Docker scenarios normally pack the current checkout. To test an existing
-candidate instead, pass its manifest to `qa run` or `qa suite`:
-
-```bash
-pnpm openclaw qa suite \
-  --scenario docker-update-restart-auth \
-  --docker-candidate /absolute/path/to/manifest.json
-```
-
-The manifest names the candidate's source checkout, package, plugin registry,
-Docker image IDs, and upgrade baseline. The run stops if the package or registry
-does not match its recorded digest, and it never repacks the candidate. When the
-manifest includes image IDs, those images must already be loaded locally.
-`--docker-candidate` requires the host runner.
+Docker scenarios normally pack the current checkout. The release workflow uses
+its prepared candidate instead. It stops if the package or plugin registry does
+not match its recorded digest and never repacks the candidate.
 
 Live provider suites, the Gateway and Control UI end-to-end shards, and the
 OpenShell suite are scenarios too. Run one by its id:

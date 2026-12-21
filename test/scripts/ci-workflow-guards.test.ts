@@ -2637,7 +2637,7 @@ fs.writeFileSync(env.GITHUB_WORKSPACE + "/scheduler-candidate", [env.OPENCLAW_CU
         `import fs from "node:fs";
 fs.writeFileSync(process.env.GITHUB_WORKSPACE + "/scheduler-restart", process.env.OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE ?? "missing");
 fs.mkdirSync(".artifacts/qa-e2e/docker", { recursive: true });
-fs.writeFileSync(".artifacts/qa-e2e/docker/qa-evidence.json", JSON.stringify(process.argv.slice(2)));
+fs.writeFileSync(".artifacts/qa-e2e/docker/qa-evidence.json", JSON.stringify([process.env.OPENCLAW_QA_DOCKER_CANDIDATE_MANIFEST, ...process.argv.slice(2)]));
 `,
       );
       writeFileSync(path.join(root, "github-env"), "");
@@ -2700,9 +2700,8 @@ fs.writeFileSync(".artifacts/qa-e2e/docker/qa-evidence.json", JSON.stringify(pro
             readFileSync(path.join(root, ".artifacts/qa-e2e/docker/qa-evidence.json"), "utf8"),
           ),
         ).toEqual([
-          "suite",
-          "--docker-candidate",
           path.join(root, "qa-docker-candidate/manifest.json"),
+          "suite",
           "--concurrency",
           "3",
           "--output-dir",

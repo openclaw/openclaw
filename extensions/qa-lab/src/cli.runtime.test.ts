@@ -632,7 +632,7 @@ describe("qa cli", () => {
     {
       options: { profile: "nightly" },
       error:
-        '--qa-profile must be one of smoke-ci, personal-agent, observability, release, beta, all, got "nightly".',
+        '--qa-profile must be one of smoke-ci, personal-agent, observability, release, stable, beta, all, got "nightly".',
     },
   ])("rejects invalid profile selection $options", async ({ options, error }) => {
     await expect(runQaProfileCommand(options)).rejects.toThrow(error);
@@ -696,6 +696,11 @@ describe("qa cli", () => {
     [
       { scenarioIds: ["channel-chat-baseline"], concurrency: 1.5 },
       "--concurrency must be a positive integer",
+    ],
+    [{ dockerCandidateManifestPath: "" }, "requires an absolute manifest path"],
+    [
+      { runner: "multipass", dockerCandidateManifestPath: path.resolve("manifest.json") },
+      "A prepared Docker candidate requires --runner host.",
     ],
     [{ runner: "multipass", preflight: true }, "--preflight requires --runner host."],
     [

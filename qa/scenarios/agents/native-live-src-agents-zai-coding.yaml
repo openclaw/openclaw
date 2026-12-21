@@ -23,9 +23,6 @@ scenario:
     timeoutMs: 900000
     config:
       liveRunner: native
-      releaseProfiles:
-        - stable
-        - full
     args:
       - --scenario
       - native-live-src-agents-zai-coding

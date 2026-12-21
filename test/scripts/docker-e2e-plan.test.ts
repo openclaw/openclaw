@@ -569,6 +569,10 @@ describe("scripts/lib/docker-e2e-plan", () => {
       "docker-e2e-scenarios.mts",
     );
 
+    const profileFile = "extensions/qa-lab/src/release-profiles.ts";
+    const target = join(tempRoot, ".release-harness", profileFile);
+    mkdirSync(dirname(target), { recursive: true });
+    copyFileSync(profileFile, target);
     mkdirSync(dirname(nestedModule), { recursive: true });
     for (const fileName of [
       "docker-e2e-scenarios.mts",

@@ -25,9 +25,6 @@ scenario:
     timeoutMs: 4500000
     config:
       liveRunner: native
-      releaseProfiles:
-        - stable
-        - full
     args:
       - --scenario
       - native-live-src-gateway-profiles-openai-gpt56-ultra

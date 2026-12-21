@@ -697,7 +697,8 @@ jobs:
           manifest="$RUNNER_TEMP/qa-docker-candidate/manifest.json"
           node .release-harness/scripts/test-docker-all.mjs --candidate-manifest="$manifest"
           cd .release-harness
-          node --import tsx scripts/qa-lab.mts suite --docker-candidate "$manifest" --output-dir .artifacts/qa-e2e/docker
+          OPENCLAW_QA_DOCKER_CANDIDATE_MANIFEST="$manifest" \
+            node --import tsx scripts/qa-lab.mts suite --output-dir .artifacts/qa-e2e/docker
 
       - name: Summarize Docker E2E lanes
         if: always()

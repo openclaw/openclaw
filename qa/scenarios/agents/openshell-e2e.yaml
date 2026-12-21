@@ -24,11 +24,6 @@ scenario:
     timeoutMs: 2700000
     config:
       liveRunner: openshell
-      releaseProfiles:
-        - beta
-        - minimum
-        - stable
-        - full
     args:
       - --scenario
       - openshell-e2e

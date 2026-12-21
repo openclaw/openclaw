@@ -238,6 +238,7 @@ jobs:
           OPENCLAW_UI_E2E_DEPLOYMENT_ARTIFACT_ROOT: ${{ github.workspace }}/dist/control-ui
           OPENCLAW_UI_E2E_DIAGNOSTIC_DIR: .artifacts/control-ui-e2e-timeouts/repo-e2e-${{ strategy.job-index }}-attempt-${{ github.run_attempt }}
           SUITE_ID: ${{ matrix.suite_id }}
+          UI_OVERFLOW_ID: ${{ matrix.ui_overflow }}
         shell: bash
         working-directory: .release-harness
         run: |
@@ -258,10 +259,26 @@ jobs:
       - name: Run FRV UI overflow
         if: >-
           !cancelled() && needs.build.outputs.ui_overflow == '1' &&
-          matrix.suite_id == 'repo-e2e-agent-plugin-gateway' &&
+          matrix.ui_overflow != '' &&
           (steps.run_suite.outcome == 'success' || steps.run_suite.outcome == 'failure')
         env: *repo_e2e_env
-        run: pnpm test:ui:e2e --shard=5/5
+        id: run_ui_overflow
+        working-directory: .release-harness
+        shell: bash
+        run: |
+          set -euo pipefail
+          export OPENCLAW_QA_LIVE_SOURCE_ROOT="$GITHUB_WORKSPACE"
+          node --import tsx scripts/qa-lab.mts suite --scenario "$UI_OVERFLOW_ID" --output-dir .artifacts/qa-e2e/overflow
+
+      - name: Upload FRV UI overflow evidence
+        if: always() && (steps.run_ui_overflow.outcome == 'success' || steps.run_ui_overflow.outcome == 'failure')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.ui_overflow }}-${{ inputs.ref }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .release-harness/.artifacts/qa-e2e/overflow/
+          include-hidden-files: true
+          retention-days: 14
+          if-no-files-found: error
 
       - name: Upload public repo E2E timeout diagnostics
         if: failure()

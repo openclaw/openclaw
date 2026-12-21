@@ -133,7 +133,6 @@ type QaScenarioRunCommandOptions = QaScenarioProviderCommandOptions & {
   concurrency?: number;
   allowFailures?: boolean;
   failFast?: boolean;
-  dockerCandidate?: string;
 };
 export type QaProfileCommandOptions = QaScenarioRunCommandOptions & {
   profile: string;
@@ -143,6 +142,7 @@ export type QaProfileCommandOptions = QaScenarioRunCommandOptions & {
 };
 
 export type QaSuiteCommandOptions = QaScenarioRunCommandOptions & {
+  dockerCandidateManifestPath?: string;
   expandScenarioChannels?: boolean;
   channelDriver?: string;
   channel?: string;
@@ -658,7 +658,6 @@ export async function runQaProfileCommand(opts: QaProfileCommandOptions) {
       alternateModel: opts.alternateModel,
       fastMode: opts.fastMode,
       failFast: opts.failFast,
-      dockerCandidate: opts.dockerCandidate,
       scenarioIds: scenarios.map((scenario) => scenario.id),
       explicitScenarioSelection: requestedScenarioIds.length > 0,
       concurrency: opts.concurrency,
@@ -725,7 +724,7 @@ async function setQaSuiteCommandExitCode(
   scenarioIds: readonly string[],
   opts: Pick<
     QaSuiteCommandOptions,
-    "allowFailures" | "dockerCandidate" | "explicitScenarioSelection"
+    "allowFailures" | "dockerCandidateManifestPath" | "explicitScenarioSelection"
   >,
 ) {
   const allowFailures = opts.allowFailures === true;
@@ -739,7 +738,7 @@ async function setQaSuiteCommandExitCode(
     shardId &&
     matchesQaProfileEvidenceShard(profile, shardId, scenarioIds);
   const blockingScenarioCount = await readQaSuiteFailedOrSkippedScenarioCountFromFile(summaryPath, {
-    optionalScenarioNames: opts.dockerCandidate
+    optionalScenarioNames: opts.dockerCandidateManifestPath
       ? new Set(
           readQaScenarioPack()
             .scenarios.filter(isDockerE2eScenario)
@@ -763,6 +762,12 @@ export async function runQaSuiteCommand(opts: QaSuiteCommandOptions) {
   const repoRoot = path.resolve(opts.repoRoot ?? process.cwd());
   const transportId = normalizeQaTransportId(opts.transportId);
   const runner = (opts.runner ?? "host").trim().toLowerCase();
+  if (
+    opts.dockerCandidateManifestPath !== undefined &&
+    !path.isAbsolute(opts.dockerCandidateManifestPath)
+  ) {
+    throw new Error("A prepared Docker candidate requires an absolute manifest path.");
+  }
   if (opts.tokenEfficiency && opts.preflight) {
     throw new Error("--token-efficiency requires a suite run, not a bootstrap preflight.");
   }
@@ -779,9 +784,9 @@ export async function runQaSuiteCommand(opts: QaSuiteCommandOptions) {
     scenarioIds: opts.scenarioIds,
   });
   const explicitScenarioIds =
-    opts.dockerCandidate && requestedScenarioIds.length === 0
+    opts.dockerCandidateManifestPath && requestedScenarioIds.length === 0
       ? await resolveDockerCandidateScenarioIds(
-          path.resolve(opts.dockerCandidate),
+          opts.dockerCandidateManifestPath,
           readQaScenarioPack().scenarios,
         )
       : requestedScenarioIds;
@@ -828,8 +833,8 @@ export async function runQaSuiteCommand(opts: QaSuiteCommandOptions) {
   if (runner !== "host" && runner !== "multipass") {
     throw new Error(`--runner must be one of host or multipass, got "${opts.runner}".`);
   }
-  if (opts.dockerCandidate && runner !== "host") {
-    throw new Error("--docker-candidate requires --runner host.");
+  if (opts.dockerCandidateManifestPath && runner !== "host") {
+    throw new Error("A prepared Docker candidate requires --runner host.");
   }
   if (opts.preflight === true && runner !== "host") {
     throw new Error("--preflight requires --runner host.");
@@ -975,8 +980,8 @@ export async function runQaSuiteCommand(opts: QaSuiteCommandOptions) {
     repoRoot,
     outputDir: resolveRepoRelativeOutputDir(repoRoot, opts.outputDir),
     evidenceMode: opts.evidenceMode,
-    ...(opts.dockerCandidate
-      ? { dockerCandidateManifestPath: path.resolve(opts.dockerCandidate) }
+    ...(opts.dockerCandidateManifestPath
+      ? { dockerCandidateManifestPath: opts.dockerCandidateManifestPath }
       : {}),
     transportId,
     channelDriver,

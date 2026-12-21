@@ -24,8 +24,6 @@ scenario:
     timeoutMs: 2700000
     config:
       liveRunner: native
-      releaseProfiles:
-        - stable
     args:
       - --scenario
       - native-live-src-gateway-profiles-opencode-go-smoke

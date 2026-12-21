@@ -21,9 +21,6 @@ scenario:
     timeoutMs: 1200000
     config:
       liveRunner: docker
-      releaseProfiles:
-        - stable
-        - full
     args:
       - --scenario
       - live-subagent-announce-docker
