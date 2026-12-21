@@ -13,6 +13,7 @@ import { createCatalogAttemptReporter } from "../../agents/prepared-model-runtim
 import { AuthStorage } from "../../agents/sessions/auth-storage.js";
 import { ModelRegistry } from "../../agents/sessions/model-registry.js";
 import { buildEmbeddedRunnerAssistant } from "../../agents/test-helpers/embedded-agent-runner-e2e-fixtures.js";
+import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createProviderRateLimitRequest } from "../../llm/provider-rate-limit.js";
 import { withPluginMetadataSnapshotScope } from "../../plugins/current-plugin-metadata-snapshot.js";
@@ -395,6 +396,55 @@ it("does not turn descriptive audio metadata into recording support on an incomp
     recording: { supported: false },
   });
 });
+
+it.each([false, true])(
+  "offers recording in an unplaced chat only when remote placement is optional (required: %s)",
+  async (required) => {
+    await withModelsListState(async () => {
+      const provider = "fixture";
+      const sessionKey = "agent:main:unplaced";
+      const context = createModelsListTestContext({
+        cfg: {
+          gateway: { controlUi: { experimental: { audioRecordings: true } } },
+          cloudWorkers: {
+            requiredProfile: required ? "dedicated" : undefined,
+            profiles: {
+              dedicated: {
+                provider: "device",
+                settings: { device: "paired", inference: "gateway" },
+              },
+            },
+          },
+          agents: { defaults: { model: "fixture/sound" } },
+        },
+        catalog: [
+          {
+            provider,
+            id: "sound",
+            name: "Sound",
+            api: "openai-responses",
+            input: ["text", "audio"],
+          },
+        ],
+        catalogComplete: true,
+        preparedAuthStore: modelAuthStore({ key: apiKey(provider) }),
+      });
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey },
+        { sessionId: "unplaced", updatedAt: 1 },
+      );
+      const response = await requestModelsList(context, {
+        agentId: "main",
+        sessionKey,
+        view: "configured",
+      });
+      expect(response.mock.calls[0]?.[1]).toMatchObject({
+        models: [expect.objectContaining({ available: true, input: ["text", "audio"] })],
+        recording: { supported: !required },
+      });
+    });
+  },
+);
 
 it("previews the selected draft account rather than the default under a shared limit", async () => {
   await withModelsListState(

@@ -120,9 +120,10 @@ it.each([
   { enabled: true, recorded: true, revision: "previous-destination" },
   { enabled: false, recorded: false },
   { enabled: false, recorded: false, uploaded: true },
+  { enabled: false, recorded: false, uploaded: true, agentSession: true },
 ])(
-  "checks restored input before dispatch (enabled: $enabled, recorded: $recorded, uploaded: $uploaded, revision: $revision)",
-  async ({ enabled, recorded, uploaded, revision }) => {
+  "checks restored input before dispatch (enabled: $enabled, recorded: $recorded, uploaded: $uploaded, agent session: $agentSession, revision: $revision)",
+  async ({ enabled, recorded, uploaded, agentSession, revision }) => {
     await withOpenClawTestState({ label: "restore-recording" }, async (state) => {
       const params = { ...attachmentParams("recovered-audio", "clip.wav", wav), attachments: [] };
       const message = buildPersistedUserTurnMessage({
@@ -159,7 +160,10 @@ it.each([
         () =>
           prepareAttachmentFixture({
             params,
-            session: { cfg: enabled ? enabledConfig(state) : attachmentConfig(state) },
+            session: {
+              cfg: enabled ? enabledConfig(state) : attachmentConfig(state),
+              entry: agentSession ? { sessionId: "restored" } : undefined,
+            },
             context: {
               logGateway: createSubsystemLogger("test/native-audio"),
               getRuntimeConfig: () => enabledConfig(state),
@@ -188,7 +192,14 @@ it.each([
       }
       assert(result.ok);
       expect(result.value.mediaPathOffloads).toMatchObject([{ url: "media://inbound/clip.wav" }]);
-      if (uploaded) {
+      if (agentSession) {
+        const media = result.value.mediaPathOffloads;
+        expect(normalizeAttachments(media)).toHaveLength(0);
+        expect(buildInboundMediaNoteProjection({ media })).toMatchObject({
+          text: undefined,
+          media: [{ nativeAudio: true, audioUpload: true }],
+        });
+      } else if (uploaded) {
         expect(normalizeAttachments(result.value.mediaPathOffloads)).toHaveLength(1);
       }
     });

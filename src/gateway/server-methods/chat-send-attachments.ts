@@ -93,16 +93,15 @@ export async function prepareChatSendAttachments(params: {
     }
     const sessionEntry =
       admission.initialSessionEntry ?? admission.admittedSessionEntry ?? session.entry;
+    const agentTarget =
+      !admission.remotePlacement &&
+      request.turnKind !== "btw" &&
+      !explicitOriginTargets.acp &&
+      !explicitOriginTargetsPlugin &&
+      !resolvedSessionModel?.unsupportedChat &&
+      Boolean(resolvedSessionModel?.model);
     const readAudioSupport = async () => {
-      if (
-        admission.remotePlacement ||
-        cfg.cloudWorkers?.requiredProfile ||
-        request.turnKind === "btw" ||
-        explicitOriginTargets.acp ||
-        explicitOriginTargetsPlugin ||
-        resolvedSessionModel?.unsupportedChat ||
-        !resolvedSessionModel?.model
-      ) {
+      if (!agentTarget) {
         return false;
       }
       const readScope = {
@@ -152,13 +151,18 @@ export async function prepareChatSendAttachments(params: {
     };
     let audioSupport: Promise<boolean> | undefined;
     const supportsAudio = () => (audioSupport ??= readAudioSupport());
+    if (hasRecording && !(await supportsAudio())) {
+      throw new Error("Choose a model that accepts audio input to send this recording.");
+    }
     if (
-      (hasRecording || mediaPathOffloads.some((fact) => fact.nativeAudio)) &&
-      !(await supportsAudio())
+      recoveredInput &&
+      (!agentTarget ||
+        cfg.cloudWorkers?.requiredProfile ||
+        !sessionEntry ||
+        sessionEntry.deviceFolder ||
+        sessionEntry.acp ||
+        sessionEntry.pluginOwnerId)
     ) {
-      if (hasRecording) {
-        throw new Error("Choose a model that accepts audio input to send this recording.");
-      }
       mediaPathOffloads = mediaPathOffloads.map(asOrdinaryAudioUpload);
     }
     if (normalizedAttachments.length > 0) {

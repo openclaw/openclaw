@@ -49,7 +49,11 @@ export function recordingDecision(input: {
 }): Recording {
   const { cfg, agentId, scope, draft, operatorModelPolicy, result, catalog } = input;
   const session = scope?.sessionEntry;
-  if (scope?.workerInference === "worker" || scope?.turnModel?.unsupportedChat) {
+  if (
+    cfg.cloudWorkers?.requiredProfile ||
+    scope?.workerInference === "worker" ||
+    scope?.turnModel?.unsupportedChat
+  ) {
     return unavailable;
   }
   const facts = preparedRecordingCatalog.get(result.models);
