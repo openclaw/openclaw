@@ -1,8 +1,5 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import {
-  enqueueBatchedSessionEventForHost as enqueueSessionEvent,
-  takeSessionEventBatchRetry,
-} from "../auto-reply/reply/session-event-batch.js";
+import { enqueueBatchedSessionEventForHost as enqueueSessionEvent } from "../auto-reply/reply/session-event-batch.js";
 import type {
   SessionEventOptions,
   SessionEventOutcome,
@@ -29,8 +26,8 @@ import {
 } from "../infra/system-event-ownership.js";
 import {
   enqueueSystemEventWithReceipt,
-  hasSystemEventWakeCapacity,
   SystemEventQueueFullError,
+  waitForSystemEventWakeCapacity,
 } from "../infra/system-events.js";
 import { logInfo, logWarn } from "../logger.js";
 import {
@@ -114,8 +111,6 @@ export function prepareExecExitNotification(
     },
   );
 }
-
-export { openExecYieldResume } from "./bash-process-registry.js";
 
 const sessionKind = (sessionKey: string | undefined) =>
   isIncognitoSessionKey(sessionKey) ? "incognito" : "normal";
@@ -394,6 +389,49 @@ export async function captureOwedRequesterTarget(
   return { target, release: authorized.release };
 }
 
+// Saved results whose wake queue is full, oldest first. Each queue has one capacity wait.
+// Results resumed together share the batch lane, so the batch can fold them into one wake.
+// A resume settles once its admission attempt has run, not when its wake is delivered.
+type ParkedResume = () => Promise<unknown>;
+const parkedForCapacity = new Map<string, Set<ParkedResume>>();
+
+function awaitWakeQueueRoom(queueKey: string, waiting: Set<ParkedResume>) {
+  parkedForCapacity.set(queueKey, waiting);
+  // No wait means the queue has room again; retry one after a short delay, never in a loop.
+  const room =
+    waitForSystemEventWakeCapacity(queueKey) ??
+    new Promise<number>((resolve) => {
+      setTimeout(() => resolve(1), 1_000).unref?.();
+    });
+  void room.then(async (slots) => {
+    // Resume only as many as can fit; the rest stay parked without re-reading their rows.
+    const resumed = [...waiting].slice(0, slots).map((resume) => {
+      waiting.delete(resume);
+      return resume();
+    });
+    // Check again only after the resumed results took their slots, so the next check sees the
+    // queue they filled and later results keep their place. Accepted edge case: another event
+    // that takes the slot during the row read sends that one result to the back.
+    await Promise.allSettled(resumed);
+    if (waiting.size > 0) {
+      awaitWakeQueueRoom(queueKey, waiting);
+    } else {
+      parkedForCapacity.delete(queueKey);
+    }
+  });
+}
+
+function retryWhenWakeQueueHasRoom(queueKey: string, retry: ParkedResume): () => boolean {
+  let waiting = parkedForCapacity.get(queueKey);
+  if (!waiting) {
+    waiting = new Set();
+    awaitWakeQueueRoom(queueKey, waiting);
+  }
+  waiting.add(retry);
+  const parked = waiting;
+  return () => parked.delete(retry);
+}
+
 export function wakeOwedExec(
   owed: Owed,
   options: Omit<SessionEventOptions, "agentId" | "sessionKey" | "source"> = {},
@@ -428,34 +466,40 @@ export function wakeOwedExec(
       delivered: false,
       error: formatErrorMessage(error),
     };
-    if (wakeAgain && error instanceof SystemEventQueueFullError) {
-      const ready = takeSessionEventBatchRetry(owed.to.agentId, owed.to.sessionKey);
-      let stopped = false;
-      if (ready) {
+    if (storedRetries !== undefined && error instanceof SystemEventQueueFullError) {
+      // The result is saved, so a full queue only delays its wake. Never give up the row here.
+      const keepOwed = (cause: unknown) =>
+        logWarn(
+          `exec: completion ${owed.id} stays owed (${sessionKind(owed.to.sessionKey)} session; ${formatErrorMessage(cause)}).`,
+        );
+      return new Promise<void>((resolve) => {
+        const unpark = retryWhenWakeQueueHasRoom(
+          resolveSystemEventQueueKey(owed.to.sessionKey, owed.to.agentId),
+          () => {
+            if (isGatewayRestartDraining()) {
+              resolve();
+              return Promise.resolve();
+            }
+            // Wrapped so the admission attempt settles before the wake is delivered.
+            const admitted = readPendingOwed(owed).then(
+              (stored) =>
+                stored && {
+                  delivered: wakeOwedExec(stored, options, onWake, storedRetries, onCompleted),
+                },
+              keepOwed,
+            );
+            resolve(admitted.then((attempt) => attempt?.delivered));
+            return admitted;
+          },
+        );
         onWake?.(() => {
-          if (stopped) {
+          if (!unpark()) {
             return false;
           }
-          stopped = true;
-          ready.release();
+          resolve(withhold(owed, "user-stop").catch(keepOwed));
           return true;
         });
-      }
-      return Promise.resolve(ready?.promise)
-        .then(() =>
-          settleOwedExecWake(owed, failure, (pending) => {
-            if (stopped) {
-              return withhold(pending, "user-stop");
-            }
-            const queueKey = resolveSystemEventQueueKey(pending.to.sessionKey, pending.to.agentId);
-            const retry = hasSystemEventWakeCapacity(queueKey)
-              ? wakeAgain(pending)
-              : withhold(pending, "failed");
-            ready?.release();
-            return retry;
-          }),
-        )
-        .finally(() => ready?.release());
+      });
     }
     return settleOwedExecWake(owed, failure, wakeAgain);
   }
