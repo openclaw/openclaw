@@ -9,6 +9,7 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { setReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload-testing";
 import { finalizeInboundContext } from "openclaw/plugin-sdk/reply-runtime";
 import {
+  deliveryContextFromSession,
   getSessionEntry,
   patchSessionEntry,
   sessionDeliveryOrigin,
@@ -517,6 +518,15 @@ describe("Telegram quote selection and accepted reply targets through HTTP", () 
           me: { id: 123456, is_bot: true, first_name: "Fixture Bot", username: "fixture_bot" },
         });
         context.route.sessionKey = sessionKey;
+        // The group route write binds the primary conversation. An origin on
+        // its own doesn't identify which server owns the General transcript.
+        context.turn.record.updateLastRoute = {
+          sessionKey,
+          channel: "telegram",
+          accountId: context.route.accountId,
+          to: "telegram:-1001",
+          threadId: "1",
+        };
         Object.assign(context.ctxPayload, {
           SessionKey: sessionKey,
           ChatType: "group",
@@ -535,13 +545,16 @@ describe("Telegram quote selection and accepted reply targets through HTTP", () 
         let sourceId: string | undefined;
         await dispatchProgressTurn(
           async () => {
-            expect(
-              sessionDeliveryOrigin(
-                getSessionEntry({ storePath, sessionKey, readConsistency: "latest" }),
-              ),
-            ).toMatchObject({
+            const current = getSessionEntry({ storePath, sessionKey, readConsistency: "latest" });
+            expect(sessionDeliveryOrigin(current)).toMatchObject({
               provider: "telegram",
               to: "telegram:-1001",
+            });
+            expect(deliveryContextFromSession(current)).toMatchObject({
+              channel: "telegram",
+              accountId: "default",
+              to: "telegram:-1001",
+              threadId: "1",
             });
             sourceId = SessionManager.open(scope, state.stateDir).appendMessage(
               makeAgentAssistantMessage({
