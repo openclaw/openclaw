@@ -1,5 +1,6 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.GatewayTalkSetupReadiness
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NodeApp
 import ai.openclaw.app.NodeRuntime
@@ -20,13 +21,20 @@ import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.SavedStateHandle
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -44,6 +52,8 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowLooper
+import org.robolectric.util.ReflectionHelpers
+import org.robolectric.util.ReflectionHelpers.ClassParameter
 import java.time.Duration
 
 @RunWith(RobolectricTestRunner::class)
@@ -190,9 +200,7 @@ class ChatRealtimeTalkTest {
     assertTrue(plain.getBoolean("voice.speakerEnabled", false))
   }
 
-  @Test
-  @Config(sdk = [31])
-  fun pendingDesktopWaitsForLiveCameraDismissal() {
+  private fun showTalkChat() {
     val model = MainViewModel(app, prefs, SavedStateHandle())
     model.setForeground(true)
     shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
@@ -221,8 +229,9 @@ class ChatRealtimeTalkTest {
         )
       }
     }
-    composeRule.onNodeWithContentDescription("Start Talk").performClick()
-    composeRule.onNodeWithContentDescription("End conversation").assertExists()
+  }
+
+  private fun requestDesktopStep() {
     composeRule.runOnIdle {
       val pending =
         """{
@@ -235,6 +244,100 @@ class ChatRealtimeTalkTest {
       gateway.respond = { if (it.method == "question.list") """{"questions":[$pending]}""" else null }
       runtime.chat.handleGatewayEvent("question.requested", pending)
     }
+  }
+
+  private fun duringTalkStartup(action: () -> Unit) {
+    val entered = CompletableDeferred<Unit>()
+    val release = CompletableDeferred<Unit>()
+    val respond = gateway.respond
+    gateway.respond = { request ->
+      if (request.method == "talk.config") {
+        entered.complete(Unit)
+        release.await()
+        """{"config":{"talk":{"realtime":{"transport":"gateway-relay"}}}}"""
+      } else {
+        respond(request)
+      }
+    }
+    ReflectionHelpers.getField<MutableStateFlow<GatewayTalkSetupReadiness>>(runtime, "_talkSetupReadiness").value =
+      GatewayTalkSetupReadiness.unverified()
+    try {
+      composeRule.onNodeWithContentDescription("Start Talk").performClick()
+      composeRule.waitUntil(timeoutMillis = 5_000) { entered.isCompleted }
+      action()
+      composeRule.onAllNodes(isDialog()).assertCountEquals(0)
+    } finally {
+      release.complete(Unit)
+    }
+    composeRule.waitUntil(timeoutMillis = 5_000) { runtime.talkSetupReadiness.value.webRtcCallConfigured == false }
+    composeRule.waitForIdle()
+  }
+
+  private fun desktopCommand(open: Boolean) {
+    composeRule.runOnIdle {
+      ReflectionHelpers.callInstanceMethod<Unit>(
+        runtime,
+        "handleGatewayEvent",
+        ClassParameter.from(String::class.java, "ui.command"),
+        ClassParameter.from(
+          String::class.java,
+          """{"agentId":"main","sessionKey":"${runtime.chat.sessionKey.value}","command":{"kind":"panel","panel":"desktop","open":$open,"environmentId":"desktop-proof"}}""",
+        ),
+      )
+    }
+  }
+
+  @Test
+  @Config(sdk = [31])
+  fun desktopCommandDuringTalkStartupHonorsHideAndForegroundChanges() {
+    showTalkChat()
+    duringTalkStartup {
+      desktopCommand(true)
+      desktopCommand(false)
+    }
+    composeRule.onAllNodes(isDialog()).assertCountEquals(0)
+    duringTalkStartup {
+      desktopCommand(true)
+      composeRule.activityRule.scenario.moveToState(Lifecycle.State.STARTED)
+      composeRule.waitForIdle()
+      composeRule.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+    }
+    composeRule.onAllNodes(isDialog()).assertCountEquals(0)
+    duringTalkStartup {
+      desktopCommand(true)
+      composeRule.runOnIdle { runtime.switchChatSession("another-session", "main") }
+    }
+    composeRule.onAllNodes(isDialog()).assertCountEquals(0)
+    duringTalkStartup { desktopCommand(true) }
+    composeRule.onNode(hasText("Desktop") and hasAnyAncestor(isDialog())).assertExists()
+  }
+
+  @Test
+  @Config(sdk = [31])
+  fun dismissedDesktopReopensAfterTalkStartupOnExplicitTap() {
+    showTalkChat()
+    requestDesktopStep()
+    composeRule.onNode(hasContentDescription("Back") and hasAnyAncestor(isDialog())).performClick()
+    duringTalkStartup {
+      composeRule
+        .onNode(hasText("Open desktop"))
+        .performScrollTo()
+        .assertIsDisplayed()
+        .assertIsEnabled()
+        .performClick()
+    }
+    composeRule.onAllNodes(isDialog()).assertCountEquals(1)
+    composeRule.onNode(hasText("Ready to recheck") and hasAnyAncestor(isDialog())).assertExists()
+    assertFalse(gateway.requests.any { it.method == "question.resolve" })
+  }
+
+  @Test
+  @Config(sdk = [31])
+  fun pendingDesktopWaitsForLiveCameraDismissal() {
+    showTalkChat()
+    composeRule.onNodeWithContentDescription("Start Talk").performClick()
+    composeRule.onNodeWithContentDescription("End conversation").assertExists()
+    requestDesktopStep()
     composeRule.onAllNodes(isDialog()).assertCountEquals(1)
     composeRule.onNodeWithContentDescription("End conversation").performClick()
     composeRule.onNode(hasText("Ready to recheck") and hasAnyAncestor(isDialog())).assertExists()
