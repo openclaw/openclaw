@@ -693,6 +693,22 @@ it("keeps remote unpinned /usr/bin/printf *.txt on the human path", async () => 
   }
 });
 
+it("lets relaxed node auto-review an unpinned shell command", async () => {
+  savePolicy({ security: "allowlist", ask: "on-miss" });
+  const autoReviewer = makeAutoReviewer("reviews unbound shell dispatch");
+  await expect(
+    executeWithApproval({
+      command: "/usr/bin/printf *.txt",
+      autoReview: true,
+      autoReviewBinding: "relaxed",
+      autoReviewer,
+    }),
+  ).resolves.toMatchObject({ details: { status: "completed", aggregated: "*.txt" } });
+  expect(autoReviewer).toHaveBeenCalledOnce();
+  expect(invokeCount).toBe(1);
+  expect(calledRpc("exec.approval.waitDecision")).toBe(false);
+});
+
 it.each([
   [
     "/usr/bin/env /usr/bin/printf node-policy-proof",

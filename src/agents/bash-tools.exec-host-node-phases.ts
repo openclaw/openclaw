@@ -702,13 +702,16 @@ export async function analyzeNodeApprovalRequirement(params: {
     platform: params.target.platform,
     authorizationPlan: autoReviewBindingEval.authorizationPlan,
     segmentSatisfiedBy: autoReviewBindingEval.segmentSatisfiedBy,
+    autoReviewBinding: params.request.autoReviewBinding,
   });
   const autoReviewResolvedPath =
     autoReviewSegment?.resolution?.execution.resolvedRealPath ??
     autoReviewSegment?.resolution?.execution.resolvedPath;
-  const autoReviewBlockedByShellStartup = autoReviewBindingEval.segments.some((segment) =>
-    hasPosixShellStartupBeforeInlineCommand(segment.argv),
-  );
+  const autoReviewBlockedByShellStartup =
+    params.request.autoReviewBinding !== "relaxed" &&
+    autoReviewBindingEval.segments.some((segment) =>
+      hasPosixShellStartupBeforeInlineCommand(segment.argv),
+    );
   return {
     analysisOk,
     allowlistSatisfied,

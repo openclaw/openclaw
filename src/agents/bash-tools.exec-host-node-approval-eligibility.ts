@@ -3,6 +3,7 @@ import type { ExecSegmentSatisfiedBy } from "../infra/exec-approvals-allowlist.j
 import type { ExecAuthorizationPlan } from "../infra/exec-authorization-plan.js";
 import { buildAuthorizedShellCommandFromPlan } from "../infra/exec-authorization-render.js";
 import { resolveUnpinnedAutoApprovalEligibility } from "../infra/exec-auto-approval-eligibility.js";
+import type { ExecAutoReviewBinding } from "../infra/exec-auto-review.js";
 import { resolveExecWrapperTrustPlan } from "../infra/exec-wrapper-trust-plan.js";
 import { buildNodeShellCommand } from "../infra/node-shell.js";
 
@@ -12,6 +13,7 @@ export function resolveNodeAutoApprovalEligibility(params: {
   platform?: string | null;
   authorizationPlan: ExecAuthorizationPlan | undefined;
   segmentSatisfiedBy: ExecSegmentSatisfiedBy[];
+  autoReviewBinding?: ExecAutoReviewBinding;
 }): ReturnType<typeof resolveUnpinnedAutoApprovalEligibility> {
   const platform =
     params.platform === "win32" ? "win32" : params.platform === "darwin" ? "darwin" : "linux";
@@ -54,5 +56,6 @@ export function resolveNodeAutoApprovalEligibility(params: {
         authorizationPlan: params.authorizationPlan,
         binding: undefined,
         platform,
+        autoReviewBinding: params.autoReviewBinding,
       });
 }

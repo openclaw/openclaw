@@ -43,6 +43,7 @@ import {
 import { resolveExecSafeBinRuntimePolicy } from "../infra/exec-safe-bin-runtime-policy.js";
 import {
   extractEnvAssignmentKeysFromDispatchWrappers,
+  extractShellWrapperInlineCommand,
   hasPosixShellStartupBeforeInlineCommand,
   isBlockedShellWrapperCommand,
   isShellWrapperInvocation,
@@ -217,6 +218,34 @@ async function parseSystemRunPhase(opts: HandleSystemRunInvokeOptions) {
   }
   if (command.argv.length === 0) {
     return invalid("command required");
+  }
+  if (approvalPlan?.transportCommandText) {
+    const originalTransport = resolveSystemRunCommandRequest({
+      command: command.argv,
+      rawCommand: approvalPlan.transportCommandText,
+    });
+    const originalTransportPayload = originalTransport.ok ? originalTransport.shellPayload : null;
+    const rewrittenPayload = extractShellWrapperInlineCommand(command.argv);
+    if (
+      !originalTransport.ok ||
+      !originalTransportPayload ||
+      approvalPlan.transportCommandText !== formatExecCommand(command.argv) ||
+      ![
+        formatExecCommand([...command.argv.slice(0, -1), approvalPlan.transportShellPayload ?? ""]),
+        approvalPlan.transportShellPayload,
+      ].includes(approvalPlan.commandText) ||
+      (approvalPlan.commandPreview !== null &&
+        approvalPlan.transportShellPayload !== approvalPlan.commandPreview)
+    ) {
+      return invalid("systemRunPlan transport does not match command");
+    }
+    const rewrittenTransport = resolveSystemRunCommandRequest({
+      command: command.argv,
+      rawCommand: rewrittenPayload,
+    });
+    if (!rewrittenTransport.ok || rewrittenTransport.shellPayload !== rewrittenPayload) {
+      return invalid("systemRunPlan transport payload does not match command");
+    }
   }
 
   const shellWrapperInvocation = isShellWrapperInvocation(command.argv);
@@ -705,12 +734,29 @@ async function executeSystemRunPhase(
           shellCommand: phase.shellPayload,
         })
       : null;
-  if (expectedMutableFileOperand && !expectedMutableFileOperand.ok) {
+  const planScriptBinding = phase.approvalPlan?.executableBinding?.operands.some(
+    (operand) => !operand.executable,
+  );
+  if (
+    expectedMutableFileOperand &&
+    !expectedMutableFileOperand.ok &&
+    !(
+      planScriptBinding &&
+      expectedMutableFileOperand.reason === "unsupported-command-shape" &&
+      expectedMutableFileOperand.message ===
+        "SYSTEM_RUN_DENIED: approval cannot safely bind this interpreter/runtime command"
+    )
+  ) {
     logWarn(`security: system.run approval script binding blocked (runId=${phase.runId})`);
     await phase.deny(expectedMutableFileOperand.message);
     return;
   }
-  if (expectedMutableFileOperand?.snapshot && !phase.approvalPlan?.mutableFileOperand) {
+  if (
+    expectedMutableFileOperand?.ok &&
+    expectedMutableFileOperand.snapshot &&
+    !phase.approvalPlan?.mutableFileOperand &&
+    !planScriptBinding
+  ) {
     logWarn(`security: system.run approval script binding missing (runId=${phase.runId})`);
     await phase.deny(APPROVAL_SCRIPT_OPERAND_BINDING_DENIED_MESSAGE);
     return;

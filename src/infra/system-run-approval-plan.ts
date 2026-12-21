@@ -8,9 +8,14 @@ import {
   readNonBlankString,
 } from "./system-run-normalize.js";
 
+type NormalizedSystemRunApprovalFileOperand = Omit<SystemRunApprovalFileOperand, "sha256"> & {
+  sha256?: string;
+};
+
 function normalizeSystemRunApprovalFileOperand(
   candidate: unknown,
-): SystemRunApprovalFileOperand | null | undefined {
+  options?: { requireSha256?: boolean },
+): NormalizedSystemRunApprovalFileOperand | null | undefined {
   if (candidate === undefined) {
     return undefined;
   }
@@ -25,14 +30,18 @@ function normalizeSystemRunApprovalFileOperand(
       : null;
   const filePath = normalizeNonEmptyString(candidate.path);
   const sha256 = normalizeNonEmptyString(candidate.sha256);
-  if (argvIndex === null || !filePath || !sha256) {
+  if (
+    argvIndex === null ||
+    !filePath ||
+    (options?.requireSha256 !== false && !sha256) ||
+    (options?.requireSha256 === false && candidate.sha256 !== undefined && !sha256)
+  ) {
     return null;
   }
-  return {
-    argvIndex,
-    path: filePath,
-    sha256,
-  };
+  if (options?.requireSha256 === false) {
+    return { argvIndex, path: filePath, ...(sha256 ? { sha256 } : {}) };
+  }
+  return { argvIndex, path: filePath, sha256: sha256 as string };
 }
 
 function normalizeExecutableBinding(
@@ -58,7 +67,9 @@ function normalizeExecutableBinding(
       return null;
     }
     const argv = normalizeStringArray(rawOperand.argv);
-    const snapshot = normalizeSystemRunApprovalFileOperand(rawOperand.snapshot);
+    const snapshot = normalizeSystemRunApprovalFileOperand(rawOperand.snapshot, {
+      requireSha256: rawOperand.kind !== "identity",
+    });
     const invocationPath = normalizeNonEmptyString(rawOperand.invocationPath);
     if (
       argv.length === 0 ||
@@ -121,7 +132,10 @@ export function normalizeSystemRunApprovalPlan(candidate: unknown): SystemRunApp
   if (argv.length === 0) {
     return null;
   }
-  const mutableFileOperand = normalizeSystemRunApprovalFileOperand(candidate.mutableFileOperand);
+  const mutableFileOperand = normalizeSystemRunApprovalFileOperand(candidate.mutableFileOperand) as
+    | SystemRunApprovalFileOperand
+    | null
+    | undefined;
   if (candidate.mutableFileOperand !== undefined && mutableFileOperand === null) {
     return null;
   }

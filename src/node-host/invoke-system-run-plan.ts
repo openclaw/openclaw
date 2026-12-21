@@ -203,26 +203,38 @@ async function prepareNodeShellExecutableBinding(params: {
     cwd: params.cwd,
     shellCommand: params.shellCommand,
   });
-  if (!originalSnapshot.ok) {
-    const inlineEval = detectInlineEvalInSegments([candidate.sourceSegment]);
-    if (inlineEval) {
-      // Inline eval has no script file. The executable identity below is the
-      // complete file binding; the original outer parser still rejects other
-      // unsupported native command shapes.
-    } else {
-      const directSnapshot = await resolveMutableFileOperandSnapshot({
-        argv: candidate.sourceSegment.argv,
-        cwd: params.cwd,
-        shellCommand: null,
-      });
-      if (
-        !directSnapshot.ok ||
-        directSnapshot.snapshot?.path !==
-          candidate.sourceSegment.resolution?.execution.resolvedRealPath
-      ) {
-        return { ...originalSnapshot, reason: "unsupported-command-shape" };
-      }
-    }
+  if (params.shellCommand.includes("--script-shell")) {
+    return originalSnapshot.ok
+      ? {
+          ok: false,
+          message: "SYSTEM_RUN_DENIED: approval cannot safely bind this command",
+          reason: "unsupported-command-shape",
+        }
+      : { ...originalSnapshot, reason: "unsupported-command-shape" };
+  }
+  const innerScriptSnapshot =
+    !originalSnapshot.ok && originalSnapshot.reason === "unsupported-command-shape"
+      ? await resolveMutableFileOperandSnapshot({
+          argv: candidate.sourceSegment.argv,
+          cwd: params.cwd,
+          shellCommand: null,
+        })
+      : null;
+  if (
+    innerScriptSnapshot &&
+    !innerScriptSnapshot.ok &&
+    !(
+      innerScriptSnapshot.reason === "unsupported-command-shape" &&
+      detectInlineEvalInSegments([candidate.sourceSegment])
+    )
+  ) {
+    return originalSnapshot.ok
+      ? {
+          ok: false,
+          message: "SYSTEM_RUN_DENIED: approval cannot safely bind this command",
+          reason: "unsupported-command-shape",
+        }
+      : { ...originalSnapshot, reason: "unsupported-command-shape" };
   }
   const preparedExecutable = await prepareSystemRunExecutableIdentityBinding({
     segments: [candidate.sourceSegment],
@@ -253,6 +265,39 @@ async function prepareNodeShellExecutableBinding(params: {
   const scriptOperands = prepared.binding.operands.filter(
     (operand) => !operand.executable && operand.snapshot.path !== executableOperand.snapshot.path,
   );
+  const directScriptSnapshot =
+    innerScriptSnapshot ??
+    (await resolveMutableFileOperandSnapshot({
+      argv: candidate.sourceSegment.argv,
+      cwd: params.cwd,
+      shellCommand: null,
+    }));
+  const directScriptBinding =
+    directScriptSnapshot.ok &&
+    directScriptSnapshot.snapshot?.path !== executableOperand.snapshot.path
+      ? directScriptSnapshot.snapshot
+      : null;
+  if (!originalSnapshot.ok && originalSnapshot.reason === "unsupported-command-shape") {
+    const inlineEval = detectInlineEvalInSegments([candidate.sourceSegment]);
+    if (!inlineEval) {
+      const directExecutableSnapshot = directScriptSnapshot.ok
+        ? directScriptSnapshot.snapshot
+        : null;
+      if (
+        directExecutableSnapshot?.path !==
+          candidate.sourceSegment.resolution?.execution.resolvedRealPath &&
+        !directScriptBinding
+      ) {
+        return originalSnapshot.ok
+          ? {
+              ok: false,
+              message: "SYSTEM_RUN_DENIED: approval cannot safely bind this command",
+              reason: "unsupported-command-shape",
+            }
+          : { ...originalSnapshot, reason: "unsupported-command-shape" };
+      }
+    }
+  }
   if (
     preparedExecutable.binding.operands.length !== 1 ||
     executableOperands.length !== 1 ||
@@ -263,9 +308,18 @@ async function prepareNodeShellExecutableBinding(params: {
   }
   const binding = {
     ...prepared.binding,
-    operands: prepared.binding.operands.filter((operand) =>
-      scriptOperands.length === 0 ? operand.executable : true,
-    ),
+    operands: directScriptBinding
+      ? [
+          {
+            kind: "mutable" as const,
+            argv: candidate.sourceSegment.argv,
+            snapshot: directScriptBinding,
+          },
+          prepared.binding.operands.find((operand) => operand.executable)!,
+        ]
+      : scriptOperands.length === 0
+        ? [executableOperand]
+        : prepared.binding.operands,
   };
   const rendered = buildReviewedShellCommandFromPlan({ plan, binding });
   if (!rendered.ok) {

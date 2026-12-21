@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveMutableFileOperandSnapshot } from "../infra/system-run-approval-binding.js";
+import { normalizeSystemRunApprovalPlan } from "../infra/system-run-approval-plan.js";
 import { formatExecCommand } from "../infra/system-run-command.js";
 import { revalidateApprovedMutableFileOperand } from "../infra/system-run-file-snapshot.js";
 import { withEnvAsync } from "../test-utils/env.js";
@@ -488,7 +489,34 @@ describe("hardenApprovedExecutionPaths", () => {
     }
     requireSuccess(prepared);
     expect(prepared.plan.mutableFileOperand).toBeUndefined();
+    expect(prepared.plan.executableBinding?.operands).toEqual([
+      expect.objectContaining({
+        kind: "identity",
+        snapshot: { argvIndex: 0, path: fs.realpathSync(binaryPath) },
+      }),
+    ]);
+    expect(normalizeSystemRunApprovalPlan(prepared.plan)).toEqual(prepared.plan);
   });
+
+  it.each(["python3", "/usr/bin/python3"])(
+    "preserves an interpreter script binding through %s shell transport",
+    async (interpreter) => {
+      if (process.platform === "win32" || !fs.existsSync("/usr/bin/python3")) {
+        return;
+      }
+      const tmp = createFixtureDir("openclaw-shell-interpreter-script-");
+      const scriptPath = path.join(tmp, "task.py");
+      fs.writeFileSync(scriptPath, "print('SAFE')\n");
+      const prepared = await shellPlan(`${interpreter} ${scriptPath}`, tmp);
+      requireSuccess(prepared);
+      expect(prepared.plan.executableBinding?.operands).toContainEqual(
+        expect.objectContaining({
+          snapshot: { argvIndex: 1, path: scriptPath, sha256: sha256FileSync(scriptPath) },
+        }),
+      );
+      expect(normalizeSystemRunApprovalPlan(prepared.plan)).toEqual(prepared.plan);
+    },
+  );
 
   it("recognizes native binary headers across short positional reads", async () => {
     if (process.platform === "win32") {
