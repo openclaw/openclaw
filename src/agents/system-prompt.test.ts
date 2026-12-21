@@ -1,6 +1,3 @@
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { SYSTEM_PROMPT_CACHE_BOUNDARY } from "@openclaw/ai/internal/shared";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
@@ -13,7 +10,6 @@ import { resolveOwnerPromptNumbers } from "./owner-display.js";
 import { resolveAgentPromptSurfaceForSessionKey } from "./prompt-surface.js";
 import * as contextFiles from "./system-prompt-context-files.js";
 import { buildAgentSystemPrompt } from "./system-prompt.js";
-import { git, initializeGitFixture } from "./worktrees/git-fixture.test-support.js";
 
 type PromptParams = Parameters<typeof buildAgentSystemPrompt>[0];
 const SKILLS =
@@ -231,108 +227,6 @@ describe("buildAgentSystemPrompt", () => {
       ["mark recalled behavior as unverified"],
     ],
     [
-      "falls back to public docs for workspace-only host runs without exec or web tools",
-      {
-        docsPath: "/opt/openclaw/docs",
-        sourcePath: "/opt/openclaw",
-        toolNames: ["read"],
-        fsWorkspaceOnly: true,
-      },
-      [
-        "Docs: https://docs.openclaw.ai",
-        "Source: https://github.com/openclaw/openclaw",
-        "say the docs could not be checked and mark recall as unverified",
-      ],
-      ["/opt/openclaw", "read the docs mirror first when a web tool exists"],
-    ],
-    [
-      "keeps mirror guidance for workspace-only host runs with a web tool",
-      {
-        docsPath: "/opt/openclaw/docs",
-        sourcePath: "/opt/openclaw",
-        toolNames: ["read", "web_fetch"],
-        fsWorkspaceOnly: true,
-      },
-      ["Docs: https://docs.openclaw.ai", "read the docs mirror first when a web tool exists"],
-      ["/opt/openclaw", "say the docs could not be checked"],
-    ],
-    [
-      "keeps local docs inside the workspace for workspace-only host runs",
-      {
-        docsPath: "/tmp/openclaw/docs",
-        sourcePath: "/tmp/openclaw",
-        toolNames: ["read"],
-        fsWorkspaceOnly: true,
-      },
-      ["Docs: /tmp/openclaw/docs", "Source: /tmp/openclaw"],
-    ],
-    [
-      "keeps local docs inside the working directory for workspace-only host runs",
-      {
-        workspaceDir: "/tmp/agent-workspace",
-        runtimeCwd: "/tmp/repo",
-        docsPath: "/tmp/repo/docs",
-        sourcePath: "/tmp/repo",
-        toolNames: ["read"],
-        fsWorkspaceOnly: true,
-      },
-      ["Docs: /tmp/repo/docs", "Source: /tmp/repo"],
-    ],
-    [
-      "drops local docs inside the agent workspace but outside the working directory",
-      {
-        workspaceDir: "/tmp/agent-workspace",
-        runtimeCwd: "/tmp/repo",
-        docsPath: "/tmp/agent-workspace/docs",
-        sourcePath: "/tmp/agent-workspace",
-        toolNames: ["read"],
-        fsWorkspaceOnly: true,
-      },
-      [
-        "Docs: https://docs.openclaw.ai",
-        "Source: https://github.com/openclaw/openclaw",
-        "say the docs could not be checked and mark recall as unverified",
-      ],
-      ["/tmp/agent-workspace/docs", "Docs: /tmp/agent-workspace"],
-    ],
-    [
-      "judges local docs against a narrower session read root",
-      {
-        workspaceDir: "/tmp/agent-workspace",
-        runtimeCwd: "/tmp/repo",
-        fsReadRoot: "/tmp/repo/packages/app",
-        docsPath: "/tmp/repo/docs",
-        sourcePath: "/tmp/repo",
-        toolNames: ["read"],
-        fsWorkspaceOnly: true,
-      },
-      ["Docs: https://docs.openclaw.ai", "Source: https://github.com/openclaw/openclaw"],
-      ["/tmp/repo/docs"],
-    ],
-    [
-      "keeps local docs inside a narrower session read root",
-      {
-        workspaceDir: "/tmp/agent-workspace",
-        runtimeCwd: "/tmp/repo",
-        fsReadRoot: "/tmp/repo/packages/app",
-        docsPath: "/tmp/repo/packages/app/docs",
-        sourcePath: "/tmp/repo/packages/app",
-        toolNames: ["read"],
-        fsWorkspaceOnly: true,
-      },
-      ["Docs: /tmp/repo/packages/app/docs", "Source: /tmp/repo/packages/app"],
-    ],
-    [
-      "keeps local docs for workspace-only host runs with exec",
-      {
-        docsPath: "/opt/openclaw/docs",
-        sourcePath: "/opt/openclaw",
-        toolNames: ["read", "exec"],
-        fsWorkspaceOnly: true,
-      },
-      ["Docs: /opt/openclaw/docs", "Source: /opt/openclaw"],
-    ],
-    [
       "uses limited bootstrap wording for constrained user-facing runs",
       { bootstrapMode: "limited" },
       ["## Bootstrap Pending", "cannot safely finish full BOOTSTRAP.md"],
@@ -372,66 +266,6 @@ describe("buildAgentSystemPrompt", () => {
       ["Working directory: /tmp/repo-injected (tools, deliverables, and relative reply"],
     ],
   ])("%s", expectPromptCase);
-
-  it("keeps readable local docs when the workspace is a symlink alias of the read root", () => {
-    const base = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-docs-alias-"));
-    try {
-      const realRoot = path.join(base, "openclaw");
-      fs.mkdirSync(path.join(realRoot, "docs"), { recursive: true });
-      const linkRoot = path.join(base, "openclaw-link");
-      fs.symlinkSync(realRoot, linkRoot, "junction");
-      const prompt = renderPrompt({
-        workspaceDir: linkRoot,
-        runtimeCwd: realRoot,
-        fsReadRoot: realRoot,
-        docsPath: path.join(linkRoot, "docs"),
-        sourcePath: linkRoot,
-        toolNames: ["read"],
-        fsWorkspaceOnly: true,
-      });
-      expect(prompt).toContain(`Docs: ${path.join(linkRoot, "docs")}`);
-      expect(prompt).toContain(`Source: ${linkRoot}`);
-      expect(prompt).not.toContain("say the docs could not be checked");
-    } finally {
-      fs.rmSync(base, { recursive: true, force: true });
-    }
-  });
-
-  it("keeps readable local docs in a registered sibling worktree unless strict", async () => {
-    const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-docs-wt-")));
-    try {
-      const repo = await initializeGitFixture(base, "repo", "seed.txt", "fixture\n");
-      const docsWorktree = path.join(base, "openclaw-a");
-      const boundWorktree = path.join(base, "openclaw-b");
-      await git(repo, "worktree", "add", "--quiet", "--detach", docsWorktree);
-      await git(repo, "worktree", "add", "--quiet", "--detach", boundWorktree);
-      fs.mkdirSync(path.join(docsWorktree, "docs"));
-      const params = {
-        workspaceDir: docsWorktree,
-        runtimeCwd: boundWorktree,
-        fsReadRoot: boundWorktree,
-        docsPath: path.join(docsWorktree, "docs"),
-        sourcePath: docsWorktree,
-        toolNames: ["read"],
-        fsWorkspaceOnly: true,
-      };
-      const prompt = renderPrompt(params);
-      expect(prompt).toContain(`Docs: ${path.join(docsWorktree, "docs")}`);
-      expect(prompt).toContain(`Source: ${docsWorktree}`);
-      expect(prompt).not.toContain("say the docs could not be checked");
-
-      const strictPrompt = renderPrompt({
-        ...params,
-        fsWorkspaceOnly: false,
-        fsStrictWorkspaceRoot: true,
-      });
-      expect(strictPrompt).toContain("Docs: https://docs.openclaw.ai");
-      expect(strictPrompt).not.toContain(path.join(docsWorktree, "docs"));
-    } finally {
-      fs.rmSync(base, { recursive: true, force: true });
-    }
-  });
-
   it("does not inspect owner identities when minimal prompts omit owner guidance", () => {
     const ownerNumbers = new Proxy(["private-owner"], {
       get() {

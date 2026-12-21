@@ -20,8 +20,7 @@ type ConfiguredAgentSystemPromptParams = Parameters<typeof buildAgentSystemPromp
   agentId?: string;
   sessionPermissionPolicy?: PreparedSessionPermissionPolicy;
   participationCeiling?: ParticipationCeiling;
-  requireWorkspaceOnly?: true;
-  trigger?: string;
+  requireWorkspaceOnly?: boolean;
   prepareSessionProjectGuidance?: () => Promise<string | undefined>;
   preparedTtsPreferences?: PreparedTtsPreferences;
   tools?: { name: string; parameters: unknown }[];
@@ -50,7 +49,6 @@ async function resolveConfiguredRenderParams(
     sessionPermissionPolicy,
     participationCeiling,
     requireWorkspaceOnly,
-    trigger,
     agentId: explicitAgentId,
     preparedModelRuntime,
     preparedTtsPreferences,
@@ -79,22 +77,16 @@ async function resolveConfiguredRenderParams(
       instructions,
     }));
   }
-  // A participant ceiling constrains references for this turn, not the shared session workspace banner.
-  const fsWorkspaceOnly =
-    resolveOpenClawToolsFsPolicy({
-      cfg: config,
-      agentId,
-      sessionPermissionPolicy,
-      requireWorkspaceOnly,
-      trigger,
-    })?.workspaceOnly ?? false;
-  const fsReadRoot =
-    renderParams.fsReadRoot ?? participationCeiling?.source?.root ?? sessionPermissionPolicy?.root;
-  const fsStrictWorkspaceRoot = participationCeiling !== undefined;
+  if (config || sessionPermissionPolicy || requireWorkspaceOnly || participationCeiling) {
+    // A participant ceiling limits this turn's reads, not the shared workspace banner.
+    renderParams.fsWorkspaceOnly =
+      requireWorkspaceOnly ||
+      Boolean(resolveOpenClawToolsFsPolicy({ cfg: config, agentId, sessionPermissionPolicy }));
+    renderParams.fsReadRoot = participationCeiling?.source?.root ?? sessionPermissionPolicy?.root;
+    renderParams.fsStrictWorkspaceRoot = participationCeiling !== undefined;
+  }
   if (!config) {
-    return sessionPermissionPolicy || participationCeiling || requireWorkspaceOnly || trigger
-      ? { ...renderParams, fsWorkspaceOnly, fsReadRoot, fsStrictWorkspaceRoot }
-      : renderParams;
+    return renderParams;
   }
   const channel = normalizeOptionalLowercaseString(renderParams.runtimeInfo?.channel) ?? "";
   const includeFullSections =
@@ -132,9 +124,6 @@ async function resolveConfiguredRenderParams(
       : undefined,
     modelAliasLines: includeFullSections ? buildModelAliasLines(preparedModelRuntime) : [],
     memoryCitationsMode: config.memory?.citations,
-    fsWorkspaceOnly,
-    fsReadRoot,
-    fsStrictWorkspaceRoot,
   };
 }
 

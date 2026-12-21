@@ -19,7 +19,7 @@ import { CHANNEL_IDS } from "../channels/ids.js";
 import type { SubagentDelegationMode } from "../config/types.agent-defaults.js";
 import type { MemoryCitationsMode } from "../config/types.memory.js";
 import { LruCache } from "../infra/lru-cache.js";
-import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
+import { resolveIdentityPathViaExistingAncestorSync as canonicalPath } from "../infra/path-existence.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { isOpenClawMainPromptSurface } from "../plugins/agent-prompt-surface-kind.js";
 import {
@@ -416,23 +416,13 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
   const confinedRead = params.fsWorkspaceOnly || params.fsStrictWorkspaceRoot;
   const reachableReferencePath = (referencePath?: string) => {
     const trimmed = referencePath?.trim();
-    if (!trimmed || sandboxedRuntime || !confinedRead || hasExec) {
+    if (!trimmed || isMinimal || sandboxedRuntime || !confinedRead || hasExec) {
       return referencePath;
     }
-    const readRoot = params.fsReadRoot?.trim() || runtimeCwd;
-    const canonicalReference = resolveIdentityPathViaExistingAncestorSync(trimmed);
-    if (isPathInside(resolveIdentityPathViaExistingAncestorSync(readRoot), canonicalReference)) {
-      return referencePath;
-    }
-    if (params.fsStrictWorkspaceRoot) {
-      return undefined;
-    }
+    const root = params.fsReadRoot?.trim() || runtimeCwd;
     try {
-      const selectedRoot = resolveHostWorkspaceRoot(readRoot, trimmed);
-      return isPathInside(
-        resolveIdentityPathViaExistingAncestorSync(selectedRoot),
-        canonicalReference,
-      )
+      const selected = resolveHostWorkspaceRoot(root, trimmed, params.fsStrictWorkspaceRoot);
+      return isPathInside(canonicalPath(selected), canonicalPath(trimmed))
         ? referencePath
         : undefined;
     } catch {

@@ -462,11 +462,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       runtimeCwd: params.setup.effectiveCwd,
       sessionPermissionPolicy: params.setup.sessionPermissionPolicy,
       participationCeiling: readRunOperatorAuthority(attempt)?.participationCeiling,
-      requireWorkspaceOnly: attempt.requireWorkspaceOnly,
-      trigger: attempt.trigger,
-      fsReadRoot:
-        readRunOperatorAuthority(attempt)?.participationCeiling?.source?.root ??
-        params.setup.sessionPermissionPolicy?.root,
+      requireWorkspaceOnly: attempt.requireWorkspaceOnly || attempt.trigger === "memory",
       reasoningLevel: attempt.reasoningLevel ?? "off",
       extraSystemPrompt,
       ownerNumbers: attempt.ownerNumbers,
