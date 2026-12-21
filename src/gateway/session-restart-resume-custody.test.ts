@@ -37,6 +37,7 @@ import {
 } from "../state/openclaw-state-db.js";
 import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 import {
@@ -368,18 +369,11 @@ it.each([
               await expect(current.restore()).rejects.toMatchObject({ refusal: "sign-in-ended" });
             } else {
               current.setConfig({
-                gateway: {
-                  roles: {
-                    default: "reader",
-                    definitions: {
-                      reader: {
-                        scopes: ["operator.read"],
-                        agents: "*",
-                        sessions: { others: "none" },
-                      },
-                    },
-                  },
-                },
+                gateway: gatewayWithRole("reader", {
+                  scopes: ["operator.read"],
+                  agents: "*",
+                  sessions: { others: "none" },
+                }),
               });
               await expect(current.restore()).rejects.toMatchObject({ refusal: "role-denies" });
             }

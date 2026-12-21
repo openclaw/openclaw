@@ -2,12 +2,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import { formatUiError } from "../../../lib/format-error.ts";
+import { openRealtimeTalkCamera, RealtimeTalkInputOwner } from "./capture.ts";
 import {
   discoverRealtimeTalkCameras,
   discoverRealtimeTalkInputs,
   observeRealtimeTalkDevices,
-  openRealtimeTalkCamera,
-  RealtimeTalkInputOwner,
 } from "./input.ts";
 
 function mediaDevice(kind: MediaDeviceKind, deviceId: string, label: string): MediaDeviceInfo {

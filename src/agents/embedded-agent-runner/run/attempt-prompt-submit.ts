@@ -1,3 +1,4 @@
+import { withProviderAcceptanceObserver } from "@openclaw/ai/transports";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { captureSessionModelContextView } from "../../../config/sessions/session-model-context-view.js";
 import {
@@ -5,6 +6,8 @@ import {
   type SessionSourceAssertion,
 } from "../../../config/sessions/session-source-authority.js";
 import type { ImageContent, UserMessage } from "../../../llm/types.js";
+import { isRecordedAudioFact, readPersistedMediaFacts } from "../../../media/media-facts.js";
+import { readUnsentTurnRecordings } from "../../../sessions/reply-operation-steered-input.js";
 import { readModelPromptProjection } from "../../../sessions/user-turn-transcript.message.js";
 import type { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
 import { isTextContentBlock } from "../../content-blocks.js";
@@ -87,6 +90,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
     | "skipPreparedUserTurnMessage"
     | "afterRepetition"
     | "suppressNextUserMessagePersistence"
+    | "replyOperation"
     | "userTurnTranscriptRecorder"
     | "inputAlreadyDelivered"
     | "abortSignal"
@@ -271,6 +275,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
             }
             assertRequestCurrent();
           }
+          let requestOptions = options;
           if (foregroundRequest) {
             if (!attemptDispatched && input.contextHandoff) {
               emitContextHandoff({
@@ -281,10 +286,44 @@ export async function submitEmbeddedAttemptPrompt(input: {
               });
             }
             attemptDispatched = true;
-            projectionRecorder?.markSentToProvider?.();
+            const recordings = readUnsentTurnRecordings(attempt.replyOperation, projectionRecorder);
+            if (!recordings.some(({ recorder }) => recorder === projectionRecorder)) {
+              projectionRecorder?.markSentToProvider?.();
+            }
+            const submitted = recordings.filter(({ recorder }) => {
+              const key = persistedUserTurnKey(recorder);
+              return (
+                key &&
+                context.messages.some(
+                  (message) =>
+                    message.role === "user" &&
+                    "idempotencyKey" in message &&
+                    message.idempotencyKey === key &&
+                    readPersistedMediaFacts(message)?.some(isRecordedAudioFact),
+                )
+              );
+            });
+            if (submitted.length) {
+              const confirm = async () => {
+                for (const { recorder } of submitted) {
+                  recorder.markSentToProvider?.(assertRequestCurrent);
+                  await recorder.waitForRuntimePersistence();
+                }
+              };
+              requestOptions = withProviderAcceptanceObserver<NonNullable<typeof options>>(
+                {
+                  ...options,
+                  onResponse: async (response, responseModel) => {
+                    await confirm();
+                    return options?.onResponse?.(response, responseModel);
+                  },
+                },
+                ({ kind }) => (kind === "provider_stream_opened" ? confirm() : undefined),
+              );
+            }
           }
           input.startProviderRequestPreparation?.();
-          const stream = await baseStreamFn(model, context, options);
+          const stream = await baseStreamFn(model, context, requestOptions);
           const handoff = foregroundRequest ? input.contextHandoff?.record : undefined;
           if (handoff) {
             // Later turns of this model's run keep the view only when its replies record it.

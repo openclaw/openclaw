@@ -1,6 +1,7 @@
 import { serialize } from "node:v8";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
+import { DEFAULT_WORKER_PENDING_BYTES } from "@openclaw/worker-runtime";
 import { estimateWorkerInputBytes } from "../../infra/worker-input-bytes.js";
 import type { WorkerTaskResponse } from "../../infra/worker-task-pool.types.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
@@ -414,10 +415,20 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "voice-sessions", ...input }),
     (value) => value,
   ),
-  readMembershipFacts: reader(
-    (input) => ({ kind: "session-membership-facts", ...input }),
-    (value) => value,
-  ),
+  async readMembershipFacts(input, signal?: AbortSignal) {
+    const captured = { ...input, env: { ...input.env } };
+    let inputBytes = JSON.stringify(captured).length * 2;
+    if (captured.seed && inputBytes > DEFAULT_WORKER_PENDING_BYTES) {
+      delete captured.seed;
+      inputBytes = JSON.stringify(captured).length * 2;
+    }
+    return this.runRequest(
+      () => ({ kind: "session-membership-facts", ...captured }),
+      inputBytes,
+      (value) => value,
+      signal,
+    );
+  },
   readMembers: reader(
     (input) => ({ kind: "session-members", ...input }),
     (value) => value,

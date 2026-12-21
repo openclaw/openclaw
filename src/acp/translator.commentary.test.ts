@@ -184,15 +184,29 @@ it("restores a running tool from history when its events have left the live snap
   await h.finish();
 });
 
-it.each([false, true])(
-  "recovers the post-tool answer from saved history (cumulative=%s)",
-  async (cumulative) => {
+it.each([
+  { cumulative: false, reset: false, replay: false },
+  { cumulative: true, reset: false, replay: false },
+  { cumulative: false, reset: true, replay: false },
+  { cumulative: true, reset: true, replay: false },
+  { cumulative: false, reset: true, replay: true },
+  { cumulative: true, reset: true, replay: true },
+])(
+  "recovers the post-tool answer from saved history (cumulative=$cumulative, reset=$reset, replay=$replay)",
+  async ({ cumulative, reset, replay }) => {
     const narration = "Reading the file.";
     const answer = "The file names two colors.";
     await h.chat(narration);
-    await h.tool("read", "start", narration.length);
-    await h.tool("read", "result");
-    await h.chat(narration + "\n\nThe file");
+    if (reset) {
+      await h.chat("", { replace: true, deltaText: "" });
+      await h.round();
+    } else {
+      await h.tool("read", "start", narration.length);
+      await h.tool("read", "result");
+    }
+    const partial = reset ? "The file" : "\n\nThe file";
+    await h.chat(reset ? partial : narration + partial);
+    expect(h.updates()).toEqual([narration, ...readUpdates, partial]);
     h.request.mockImplementation(async (method) => {
       if (method === "agent.wait") {
         return { status: "ok", terminalReply: { disposition: "visible" } };
@@ -200,6 +214,21 @@ it.each([false, true])(
       return method === "chat.history"
         ? {
             messages: [
+              ...(replay
+                ? [
+                    {
+                      role: "assistant",
+                      content: [{ type: "toolCall", id: "offline", name: "read", arguments: {} }],
+                      __openclaw: { runId: h.runId },
+                    },
+                    {
+                      role: "toolResult",
+                      toolCallId: "offline",
+                      content: [{ type: "text", text: "blue" }],
+                      __openclaw: { runId: h.runId },
+                    },
+                  ]
+                : []),
               {
                 role: "assistant",
                 content: cumulative ? narration + "\n\n" + answer : answer,
@@ -212,7 +241,13 @@ it.each([false, true])(
     h.agent.handleGatewayDisconnect("closed");
     h.agent.handleGatewayReconnect();
     await expect(h.prompt).resolves.toEqual({ stopReason: "end_turn" });
-    expect(h.updates()).toEqual([narration, ...readUpdates, "\n\nThe file", " names two colors."]);
+    expect(h.updates()).toEqual([
+      narration,
+      ...readUpdates,
+      partial,
+      ...(replay ? ["offline:in_progress", "offline:completed"] : []),
+      " names two colors.",
+    ]);
   },
 );
 
@@ -313,6 +348,7 @@ it("replays tools completed offline from committed history without duplicating l
   });
   await h.round("live");
   await h.chat(narration);
+  await h.chat("", { replace: true, deltaText: "" });
   h.request.mockImplementation(async (method, params) => {
     if (method === "agent.wait") {
       return { status: "ok", terminalReply: { disposition: "visible" } };
@@ -401,6 +437,7 @@ it("finishes the answer after reconnecting during an unseen tool call", async ()
     method === "chat.history" ? { inFlightRun: { runId, text, events: [start, next] } } : {},
   );
   await h.chat(text);
+  await h.chat("", { replace: true, deltaText: "" });
   h.agent.handleGatewayDisconnect("closed");
   h.agent.handleGatewayReconnect();
   await h.chat(text + "\n\nThe file");
@@ -504,6 +541,74 @@ it.each([
   },
 );
 
+it.each([
+  { body: "Checking.\n\nDone.", remainder: "\n\nDone." },
+  { body: "Done.", remainder: "Done." },
+])(
+  "delivers only the unsent part of a final-only body after a live tool: $body",
+  async ({ body, remainder }) => {
+    await h.chat("Checking.");
+    await h.chat("", { replace: true, deltaText: "" });
+    await h.round("read");
+    await expect(h.finish(body)).resolves.toEqual({ stopReason: "end_turn" });
+    expect(h.updates()).toEqual(["Checking.", "read:in_progress", "read:completed", remainder]);
+  },
+);
+
+it.each([
+  "Intro.\n\nReading.\n\nSearching.\n\nThe file is blue.",
+  "Intro.\n\nThe file is blue.",
+  "The file is blue.",
+])("keeps only the undelivered suffix after two resets to a retained prefix: %s", async (body) => {
+  const retained = "Intro.";
+  await h.chat(retained);
+  for (const [call, text] of [
+    ["one", "Reading."],
+    ["two", "Searching."],
+  ] as const) {
+    await h.chat(retained + "\n\n" + text);
+    await h.chat(retained, { replace: true });
+    await h.round(call);
+  }
+  await h.chat(retained + "\n\nThe file");
+  await expect(h.finish(body)).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.updates()).toEqual([
+    retained,
+    "\n\nReading.",
+    "one:in_progress",
+    "one:completed",
+    "\n\nSearching.",
+    "two:in_progress",
+    "two:completed",
+    "\n\nThe file",
+    " is blue.",
+  ]);
+});
+
+it("keeps earlier answer text across a tool after an unpaired preview reset", async () => {
+  const prefix = "First answer.";
+  const preview = prefix + "\n\nChecking.";
+  await h.chat(prefix);
+  await h.chat(preview);
+  await h.chat(prefix, { replace: true });
+  await h.round("first");
+  await h.chat(preview);
+  await h.chat(prefix, { replace: true });
+  await h.preamble("second-preview", "Checking.", { preamble: { retainedText: prefix } });
+  await h.round("second");
+  await h.finish(prefix + "\n\nDone.");
+  expect(h.updates()).toEqual([
+    prefix,
+    "\n\nChecking.",
+    "first:in_progress",
+    "first:completed",
+    "\n\nChecking.",
+    "second:in_progress",
+    "second:completed",
+    "\n\nDone.",
+  ]);
+});
+
 it("keeps a distinct preamble with identical text and ignores unprojected or foreign events", async () => {
   await h.chat("Answer.");
   await h.chat("", { replace: true });
@@ -513,6 +618,229 @@ it("keeps a distinct preamble with identical text and ignores unprojected or for
   await h.finish("Answer.");
   expect(h.updates()).toEqual(["Answer.", "Answer."]);
 });
+
+async function checkLateCommentary(
+  calls: readonly [string] | readonly [string, string],
+  resetBeforeEqualPreview = false,
+) {
+  const { GATEWAY_CLIENT_CAPS: caps } =
+    await import("../../packages/gateway-protocol/src/client-info.js");
+  const { createAgentEventTestHarness } =
+    await import("../gateway/server-chat.agent-events.test-harness.js");
+  const { subscribeAgentEvents } =
+    await import("../gateway/server-chat.agent-events.test-helpers.js");
+  const { createBroadcastPeer, broadcastFor } =
+    await import("../gateway/server-broadcast.test-support.js");
+  const { withTestTimeout } = await import("../../test/helpers/promise.js");
+  const { withTestDir } = await import("../test-helpers/temp-dir.js");
+  const { loadBundledPluginFacade } =
+    await import("../test-utils/bundled-plugin-public-surface.js");
+  const codex = await loadBundledPluginFacade<{
+    playLateCodexCommentaryForTest(
+      folder: string,
+      run: string,
+      key: string,
+      calls: readonly [string] | readonly [string, string],
+      flush: () => Promise<void>,
+      beforePreview: (round: number) => () => void,
+      resetBeforeEqualPreview?: boolean,
+    ): Promise<string[]>;
+  }>({ pluginId: "codex", artifactBasename: "test-api.js" });
+
+  const { sessionKey, runId } = h;
+  const conn = "editor";
+  const previews = resetBeforeEqualPreview ? ["Checking.", "Checking."] : ["PLUM.", "LARK."];
+  const frameCountAfterPreview: number[] = [];
+  const results = ["MINT.", "JADE."];
+  const gw = createAgentEventTestHarness();
+  const peer = createBroadcastPeer<Record<string, unknown>>(conn, false, {
+    client: { id: "cli", mode: "cli", version: "acp", platform: "test" },
+    caps: [
+      caps.CHAT_ONLY_ASSISTANT_TEXT,
+      caps.EXEC_APPROVALS,
+      caps.TOOL_EVENTS,
+      caps.NO_QUESTION_INPUT,
+      caps.SESSION_SCOPED_EVENTS,
+    ],
+    scopes: ["operator.sessions.read", "operator.sessions.write"],
+  });
+  const wire = broadcastFor([peer], {
+    sessionMessageSubscribers: gw.sessionMessageSubscribers,
+    canReceiveSessionEvent: (client, keys) => client === peer.client && keys.includes(sessionKey),
+  });
+  gw.broadcast.mockImplementation(wire.broadcast);
+  gw.broadcastToConnIds.mockImplementation(wire.broadcastToConnIds);
+  gw.register(runId, sessionKey, runId);
+  gw.toolEventRecipients.add(runId, conn);
+  gw.sessionMessageSubscribers.subscribe(conn, sessionKey);
+  const off = subscribeAgentEvents((event) =>
+    event.runId === runId ? gw.handler(event) : undefined,
+  );
+  const work: Promise<void>[] = [];
+  const send = peer.socket.send.getMockImplementation()!;
+  peer.socket.send.mockImplementation((...args) => {
+    send(...args);
+    try {
+      const frame = peer.frames.at(-1)!;
+      if (frame.event === "chat" || frame.event === "agent") {
+        work.push(h.agent.handleGatewayEvent(frame));
+      }
+    } finally {
+      peer.complete();
+    }
+  });
+  const flush = async () => {
+    await off.drain();
+    gw.chatRunState.flushPendingText(runId);
+    await Promise.all(work);
+  };
+  const settled = h.prompt.then((result) => ({
+    result,
+    updates: h.updates(),
+    frames: [...peer.frames],
+  }));
+  try {
+    const source = await withTestDir({ prefix: "acp-commentary-" }, (dir) =>
+      codex.playLateCodexCommentaryForTest(
+        dir,
+        runId,
+        sessionKey,
+        calls,
+        flush,
+        (round) => {
+          const before = h.updates();
+          const firstFrame = peer.frames.length;
+          if (round === 0) {
+            expect(before, "setup: fresh prompt").toEqual([]);
+          } else {
+            expect(before.at(-1), "setup: preceding tool not complete").toBe(
+              calls[round - 1] + ":completed",
+            );
+          }
+          return () => {
+            if (resetBeforeEqualPreview) {
+              expect(
+                peer.frames
+                  .slice(firstFrame)
+                  .filter((f) => f.event === "chat")
+                  .map((f) => f.payload),
+              ).toContainEqual(
+                expect.objectContaining({
+                  runId,
+                  sessionKey,
+                  state: "delta",
+                  deltaText: previews[round],
+                }),
+              );
+            }
+            if (!resetBeforeEqualPreview || round === 0) {
+              expect(
+                h.updates().slice(before.length).join(""),
+                "setup: current preview not observed",
+              ).toBe(previews[round]);
+            }
+            frameCountAfterPreview.push(peer.frames.length);
+          };
+        },
+        resetBeforeEqualPreview,
+      ),
+    );
+    expect(source).toEqual(["WREN: GOLD."]);
+    emitAgentEvent({ runId, sessionKey, stream: "lifecycle", data: { phase: "end" } });
+    await flush();
+    const { result, updates, frames } = await withTestTimeout(
+      settled,
+      3000,
+      "ACP prompt did not settle",
+    );
+    const scoped = frames.filter(
+      (f) => f.payload.runId === runId && f.payload.sessionKey === sessionKey,
+    );
+    expect(
+      scoped
+        .filter((f) => f.event === "chat" && f.payload.state === "final")
+        .map((f) => f.payload.message),
+    ).toMatchObject([{ role: "assistant", content: [{ type: "text", text: "WREN: GOLD." }] }]);
+    expect(
+      scoped
+        .filter((f) => f.event === "agent" && f.payload.stream === "tool")
+        .map((f) => f.payload.data),
+    ).toMatchObject(
+      calls.flatMap((toolCallId, i) => [
+        { phase: "start", name: "notes.read", toolCallId },
+        {
+          phase: "result",
+          name: "notes.read",
+          toolCallId,
+          isError: false,
+          result: { result: { content: [{ type: "text", text: results[i] }] } },
+        },
+      ]),
+    );
+    expect(result.stopReason).toBe("end_turn");
+    expect(frameCountAfterPreview).toHaveLength(calls.length);
+    let from = 0;
+    for (const [i, callId] of calls.entries()) {
+      const afterPreview = frames
+        .slice(frameCountAfterPreview[i])
+        .filter((f) => f.payload.runId === runId && f.payload.sessionKey === sessionKey);
+      const tool = afterPreview.findIndex(
+        (f) => f.event === "agent" && f.payload.stream === "tool",
+      );
+      expect(afterPreview[tool]?.payload.data).toMatchObject({
+        phase: "start",
+        toolCallId: callId,
+      });
+      const items = afterPreview
+        .slice(0, tool)
+        .filter((f) => f.event === "agent" && f.payload.stream === "item");
+      if (resetBeforeEqualPreview && i === 0) {
+        expect(
+          afterPreview
+            .slice(0, tool)
+            .filter((f) => f.event === "chat")
+            .map((f) => f.payload),
+        ).toContainEqual(expect.objectContaining({ state: "delta", replace: true, deltaText: "" }));
+        expect(items.map((f) => f.payload.data)).not.toContainEqual(
+          expect.objectContaining({ kind: "preamble" }),
+        );
+      } else {
+        expect(items.map((f) => f.payload.data)).toContainEqual(
+          expect.objectContaining({
+            source: "codex-app-server",
+            kind: "preamble",
+            itemId: i === 0 ? "progress" : "next-progress",
+            progressText: previews[i],
+          }),
+        );
+      }
+      const start = updates.indexOf(callId + ":in_progress", from);
+      const end = updates.indexOf(callId + ":completed", start + 1);
+      expect(start).toBeGreaterThanOrEqual(from);
+      expect(end).toBe(start + 1);
+      expect(updates.slice(from, start).join("")).toBe(previews[i]);
+      from = end + 1;
+    }
+    expect(updates.slice(from).join("")).toBe("WREN: GOLD.");
+  } finally {
+    await off();
+    await gw.handler.dispose();
+    gw.chatRunState.clear();
+    gw.sessionMessageSubscribers.unsubscribeAll(conn);
+    wire.clients.delete(peer.client);
+    await h.agent.shutdown();
+    h.sessionStore.dispose();
+  }
+}
+
+it("delivers the answer once when a pre-tool preview is later identified as commentary", () =>
+  checkLateCommentary(["read-note"]));
+
+it("preserves both late previews and the answer across two native tools in one prompt", () =>
+  checkLateCommentary(["read-note", "read-other"]));
+
+it("delivers distinct equal narration after an unpaired clear in the preceding tool round", () =>
+  checkLateCommentary(["read-note", "read-other"], true));
 
 it("delivers replaced ACPX post-tool answers through Gateway event projection and retires live text", async () => {
   const sessionKey = "agent:main:main";

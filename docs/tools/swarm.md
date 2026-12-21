@@ -284,7 +284,8 @@ return await Promise.all(plan.tasks.map((task) => agents.run(task)));
 Set `agents.defaults.subagents.maxSpawnDepth: 1` to enforce a flat shape.
 
 Collector and ordinary children use separate limits. `agents.defaults.subagents.maxChildrenPerAgent` and
-`agents.defaults.subagents.maxConcurrent` do not count collectors:
+`agents.defaults.subagents.maxConcurrent` do not count collectors. When an ordinary spawn hits
+`maxChildrenPerAgent` and the agent can call `agents_wait`, the error suggests collectors instead:
 
 | Limit      | Collectors                                   | Ordinary children                   |
 | ---------- | -------------------------------------------- | ----------------------------------- |
