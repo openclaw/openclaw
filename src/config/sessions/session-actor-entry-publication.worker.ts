@@ -54,7 +54,6 @@ export function registerSessionActorParticipantOwner(
   participantOwners.set(database.db, owner);
 }
 
-/** Transaction-local writes take precedence over the resident committed preimage. */
 export function readSessionActorParticipants(
   database: ParticipantDatabase,
   sessionKey: string,
@@ -82,7 +81,6 @@ export function registerSessionActorEntryPatchOwner(
   owners.set(database.db, prepare);
 }
 
-/** Only a resident actor can retain the pending and transcript facts untouched by an entry patch. */
 export function prepareSessionActorEntryPatch(database: OpenClawAgentDatabase, sessionKey: string) {
   return owners.get(database.db)?.(database, sessionKey);
 }

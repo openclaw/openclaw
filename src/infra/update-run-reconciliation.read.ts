@@ -22,15 +22,15 @@ import type { UpdateRunRecord } from "./update-run-record.js";
 
 type LedgerDatabase = Pick<DB, "update_runs">;
 
-// The standalone state reader bundles dynamic imports too; keep write-side dependencies out.
 export function inspectUpdateRunReconciliation(
   db: EngineConnection,
   record: UpdateRunRecord,
   input: UpdateRunReconciliationInput,
 ): UpdateRunReconciliationCandidate {
-  const rule = hasStoredUpdateRecovery(db, record.runId)
-    ? undefined
-    : inspectUpdateRunAbandonment(record, input);
+  const rule =
+    !input.explicit && hasStoredUpdateRecovery(db, record.runId)
+      ? undefined
+      : inspectUpdateRunAbandonment(record, input);
   if (
     rule &&
     !input.explicit &&
@@ -46,7 +46,6 @@ export function inspectUpdateRunReconciliation(
       payload.stats?.runId === record.runId &&
       !payload.stats.handoffId
     ) {
-      // The foreground updater exits before its replacement Gateway verifies this handoff.
       return { record, rule: undefined };
     }
   }
@@ -83,14 +82,11 @@ export function readUpdateRunReconciliationCandidates(
   }
   const selection = selectRunningUpdateRuns(db, input);
   if (!pinned) {
-    // Broad probes can stop at the first active index entry. Preserve primary-key seeks
-    // for explicit IDs even when SQLite has no planner statistics for the ledger.
     const probe = input.runIds ? selection.orderBy("run_id") : selection;
     if (!executeSqliteQueryTakeFirstSync(db, probe.select("status").limit(1))) {
       return [];
     }
   }
-  // Rows or the table itself may disappear between the probe and BEGIN.
   return runSqliteReadSnapshotSync(db, () => {
     if (!tableExists(db, "update_runs")) {
       return [];

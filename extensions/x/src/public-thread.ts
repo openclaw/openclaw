@@ -1,6 +1,9 @@
-import type { XApiClient, XPost } from "./api.js";
+import type { XApiClient, XPost, XUser } from "./api.js";
 
-/** Never infer audience from a permalink, mention feed, or user-context API success. */
+export function hasPublicXPostMetadata(post: XPost, authors: ReadonlyMap<string, XUser>): boolean {
+  return !post.withheld && authors.get(post.author_id)?.protected === false;
+}
+
 export async function verifyPublicXThread(
   api: Pick<XApiClient, "getPublicPosts">,
   posts: readonly XPost[],
@@ -25,14 +28,12 @@ export async function verifyPublicXThread(
         publicPost.text === post.text &&
         publicPost.author_id === post.author_id &&
         publicPost.conversation_id === post.conversation_id &&
-        !publicPost.withheld &&
         !post.withheld &&
-        authors.get(post.author_id)?.protected === false
+        hasPublicXPostMetadata(publicPost, authors)
       );
     });
   } catch {
     signal.throwIfAborted();
-    // Missing entitlement, field, deleted/protected post, or lookup error denies only publication.
     return false;
   }
 }

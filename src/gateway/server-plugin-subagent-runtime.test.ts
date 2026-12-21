@@ -28,6 +28,7 @@ import { resetCommandQueueStateForTest } from "../process/command-queue.test-sup
 import { CommandLane } from "../process/lanes.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import type { GatewayRequestContext, GatewayRequestOptions } from "./server-methods/types.js";
 import * as inProcessDispatch from "./server-plugin-in-process-dispatch.js";
@@ -81,14 +82,11 @@ const operatorProfile = {
   updatedAt: 1,
 };
 function restrictOperatorAgents() {
-  config.gateway = {
-    roles: {
-      default: "limited",
-      definitions: {
-        limited: { agents: ["main"], scopes: ["operator.write"], sessions: { others: "none" } },
-      },
-    },
-  };
+  config.gateway = gatewayWithRole("limited", {
+    agents: ["main"],
+    scopes: ["operator.write"],
+    sessions: { others: "none" },
+  });
 }
 function blockSubagentSlots(count: number) {
   const gate = createDeferred();
@@ -259,7 +257,7 @@ describe("plugin background completions", () => {
         authenticatedUserProfile: { ...operatorProfile, profileId: profile.id },
       });
       await expect(completeScoped(client)).rejects.toThrow(
-        'I did not start a session with agent "research"',
+        'OpenClaw did not start a session with agent "research"',
       );
       expect(isolated).not.toHaveBeenCalled();
       await expect(completeScoped(client, { agentId: "main" })).resolves.toEqual({
@@ -275,22 +273,15 @@ describe("plugin background completions", () => {
     "preserves the original tool source through isolated model selection (allowed=%s)",
     async (allowed) => {
       await withOpenClawTestState({ scenario: "minimal" }, async () => {
-        config.gateway = {
-          roles: {
-            default: "limited",
-            definitions: {
-              limited: {
-                sessions: { others: "none" },
-                agents: ["research"],
-                scopes: ["operator.write"],
-                modelPolicy: {
-                  sourceAgent: "research",
-                  allow: allowed ? ["test-provider/research-model"] : [],
-                },
-              },
-            },
+        config.gateway = gatewayWithRole("limited", {
+          sessions: { others: "none" },
+          agents: ["research"],
+          scopes: ["operator.write"],
+          modelPolicy: {
+            sourceAgent: "research",
+            allow: allowed ? ["test-provider/research-model"] : [],
           },
-        };
+        });
         const profile = ensureProfileForEmail("completion-model-policy@example.com");
         const source = await prepareGatewayOperatorRunAuthority({
           client: createSyntheticPluginRuntimeClient({

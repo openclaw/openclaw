@@ -80,7 +80,6 @@ module.exports = { stateMigrations: [{
         });
         vi.spyOn(pluginInstalls, "repairMissingConfiguredPluginInstalls").mockImplementationOnce(
           async ({ cfg, env, beforePersistentEffect }) => {
-            // Warm the old inventory before installation invalidates its metadata scope.
             await resolveMigrations({ config: cfg, env: env ?? process.env });
             return await withPluginLifecycleLease({ env }, async (lease) => {
               const indexOptions = { config: cfg, env, filePath: lease.databasePath, lease };
@@ -88,7 +87,6 @@ module.exports = { stateMigrations: [{
               await beforePersistentEffect?.();
               lease.assertOwned();
               writePlugin("late-owner");
-              // Commit the real index to revoke enclosing metadata scopes.
               await writeInstallRecords(records, indexOptions);
               return {
                 changes: ["Installed late-owner."],

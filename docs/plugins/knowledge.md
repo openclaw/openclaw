@@ -35,8 +35,9 @@ structured vault that your agent reads, updates, and cites automatically:
   conversation.
 - **Scribes for ongoing capture:** Start built-in [Scribes](/plugins/knowledge/scribes)
   from the **Scribes** tab to learn from conversations, ingest Granola meetings
-  or Slack channels, import existing `memory-core` notes and Dreams (`DREAMS.md`),
-  or run scheduled claim consolidation.
+  or Slack channels, or import existing `memory-core` notes.
+  Knowledge schedules weekly consolidation for the default agent when an
+  administrator connects to the Control UI.
 - **Automatic recall and optional recall gate:** Agents get a compact standing
   index of active pages and recent unfiled claims, can inject owner-approved
   summaries (`knowledge_recall`), and can optionally enable a Decision-model
@@ -51,7 +52,34 @@ structured vault that your agent reads, updates, and cites automatically:
 
 ## Turn it on in one minute
 
-Select Knowledge for the memory slot in your OpenClaw configuration:
+If you use Memory Core, open **Settings → Memory → Overview** and select
+**Switch to Knowledge**. This changes memory search for all agents and
+leaves your other memory settings alone. Knowledge doesn't support automatic
+recall from past private chats through **Remember across conversations**.
+
+The guided switch keeps Memory Core on if changes require a restart,
+an agent uses conversation search, or its memory includes non-text files. It imports notes from the same folders
+as Memory Core, including configured extra paths, even when memory search is off.
+File exclusions still apply. Profile instructions in `USER.md` still load separately at the start of a session.
+
+Keep the page open while [Learn from Memory](/plugins/knowledge/scribes)
+runs in a new conversation for each agent, using its default model. Existing
+import conversations keep their model settings. Each agent reads its own
+`MEMORY.md` and notes from its memory folders, including daily and reset notes.
+Changing the selected agent while the import runs does not stop the other agents. Saved LanceDB memories are copied directly.
+Each import goes to the agent's configured Knowledge store. If agents share a
+store, they can see memories copied into it.
+
+Done means every selected note was verified as imported or reviewed with nothing to save.
+If a note cannot be read or confirmed, the import stays incomplete.
+
+If an import fails, OpenClaw tries to restore Memory Core without overwriting
+newer settings. Original files and any facts already imported stay in place.
+Retry the switch to pick up unfinished work. If the browser closes or loses
+its connection, check each agent under **Knowledge → Scribes**. Run **Learn
+from Memory** there to finish an import.
+
+To switch without importing, select Knowledge for the memory slot in your configuration:
 
 ```json5
 {
@@ -87,9 +115,8 @@ and the **Knowledge** page in the Control UI:
 - **Keep your vault current with Scribes:** Open **Knowledge → Scribes** to
   turn on **Learn from conversations** (once or daily), **Learn from Granola**
   (meetings and transcripts), **Learn from Slack** (channels and threads),
-  **Learn from Memory** (one-time import of `MEMORY.md`, daily notes, and
-  `DREAMS.md`), or **Knowledge Consolidation** (weekly or nightly linking and
-  page cleanup).
+  **Learn from Memory** (one-time import of `MEMORY.md` and configured memory notes),
+  or change **Knowledge Consolidation** from weekly to nightly.
 - **Explore projects and timelines:** Open **Knowledge** in the sidebar to
   search by keyword, view entity pages with linked claims and dated
   **Timelines**, download retained original files, or click **Ask** on any
@@ -112,7 +139,7 @@ Knowledge is a `kind: "memory"` plugin. Only one plugin owns
 
 | Plugin                                      | Role                                                                                                                                             |
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `memory-core` (default)                     | `MEMORY.md` and daily notes, semantic and hybrid search, dreaming, `memory_search`/`memory_get`.                                                 |
+| `memory-core` (default)                     | `MEMORY.md` and daily notes, semantic and hybrid search, `memory_search`/`memory_get`.                                                           |
 | [`memory-wiki`](/plugins/memory-wiki)       | Companion plugin. Compiles a wiki beside the active memory plugin; does not own the slot.                                                        |
 | [`memory-lancedb`](/plugins/memory-lancedb) | External memory provider with LanceDB vector search and auto-capture.                                                                            |
 | `knowledge`                                 | Memory provider with typed records, mandatory evidence on claims, keyword retrieval, journaled writes, local Git history, and a native explorer. |
@@ -245,7 +272,7 @@ Knowledge keeps all state under the Gateway state directory
   registry.sqlite       # store identities, agent bindings, maintenance schedule
   registry.id           # registry sentinel
   stores/<vaultId>/
-    state.sqlite        # journal, history, search index, Git queue
+    state.sqlite        # journal, history, search index, Git queue, scribe progress
     vault/              # Markdown records, retained evidence, local .git
 ```
 
@@ -280,22 +307,22 @@ entries after a Windows power failure. Keep a complete backup of the store.
 
 ## Tools
 
-Knowledge registers 38 `knowledge_*` agent tools. Each tool acts only on the
-caller's authorized store and partition.
+Knowledge adds no tools by default. Selecting it enables 32 ordinary tools,
+scoped to the caller's store and partition.
 
 | Area                  | Tools                                                                                                                                                                            |
 | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Status and vocabulary | `knowledge_status`, `knowledge_ontology`, `knowledge_diagnostics`                                                                                                                |
+| Status and vocabulary | `knowledge_status`, `knowledge_ontology`                                                                                                                                         |
 | Find and read         | `knowledge_lookup`, `knowledge_grep`, `knowledge_records`, `knowledge_record`, `knowledge_connections`, `knowledge_evidence_read`                                                |
-| Dates                 | `knowledge_timeline`, `knowledge_chronicle_day`, `knowledge_chronicle_since`, `knowledge_chronicle_last_seen`                                                                    |
+| Dates                 | `knowledge_timeline`                                                                                                                                                             |
 | Remember and author   | `knowledge_remember`, `knowledge_save_page`, `knowledge_edit_body`, `knowledge_extract_section`, `knowledge_create_claim`, `knowledge_create_relationship`, `knowledge_annotate` |
 | Evidence files        | `knowledge_attach_file`, `knowledge_attach`, `knowledge_attachment`, `knowledge_reconcile_evidence`                                                                              |
 | Ingestion             | `knowledge_publish_batch`, `knowledge_verify`, `knowledge_source_check`                                                                                                          |
-| Lifecycle             | `knowledge_correct`, `knowledge_withdraw`, `knowledge_supersede`, `knowledge_merge`, `knowledge_unmerge`, `knowledge_relink`                                                     |
+| Lifecycle             | `knowledge_correct`, `knowledge_withdraw`, `knowledge_supersede`, `knowledge_merge`, `knowledge_relink`                                                                          |
 | Automatic recall      | `knowledge_recall`                                                                                                                                                               |
-| History and recovery  | `knowledge_history`, `knowledge_revision`, `knowledge_mutation`, `knowledge_resume`                                                                                              |
+| History and recovery  | `knowledge_history`, `knowledge_mutation`, `knowledge_resume`                                                                                                                    |
 
-See [Tools](/plugins/knowledge/tools) for inputs, limits, and pagination.
+[Scribes](/plugins/knowledge/scribes) add only their own tools: `knowledge_plan_conversations` and `knowledge_finish_conversation` for chat history, or `knowledge_memory_import_progress` for Memory imports. `knowledge_scribe_checkpoint` keeps the other scribes' progress in the store's database, outside its pages. See [Tools](/plugins/knowledge/tools) for inputs and limits.
 
 ## Bundled skills
 
@@ -353,18 +380,17 @@ Use includes a tool call, a provider/readiness request, or a prompt hook that
 needs store facts; it is not limited to explicit human tool calls. Provisioning
 and access rules are unchanged.
 
-Watched storage stays resident so external edits keep notifying viewers across
-idle periods. Unwatched storage retires after 60 seconds with its whole operation
-lane settled, not between chunks of an upload. The registry retires after 60
-seconds with no pending RPCs. Later demand waits for retirement to finish and
-reopens the worker; the first call is slower than a warm call.
+Each opened store keeps its storage worker and verified catalog in memory during
+idle periods. Knowledge still checks for external edits when it reads the catalog.
+The registry worker retires after 60 seconds with no pending requests and reopens
+on demand.
 
 Stop/restart joins maintenance initialization, active passes and schedule
 persistence. On the next first use, maintenance loads its saved schedule and
 catches up a missed pass. After activation, maintenance may visit every ready
 configured store, including stores not otherwise used during that lifetime.
 An unused lean service therefore does not run maintenance until first use.
-`standard` retains eager maintenance initialization and resident worker lifetimes.
+`standard` initializes maintenance at startup and keeps the registry worker resident.
 Knowledge does not share the core worker host.
 
 ## Scribes
@@ -398,7 +424,7 @@ See [Scribes](/plugins/knowledge/scribes).
 | Git remotes, push, or sync                               | Not implemented                                                   |
 | Full backup/restore                                      | Not implemented                                                   |
 
-Knowledge does not replace workspace bootstrap files, dreaming, standing intents,
+Knowledge does not replace workspace bootstrap files, standing intents,
 `memory-core` tools and CLI, or the file-oriented Memory UI.
 
 ## Moving from a linked or path install

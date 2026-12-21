@@ -1,11 +1,11 @@
-import type { Tool as SdkTool } from "@github/copilot-sdk";
+import type { Tool as SdkTool } from "@microsoft/copilot-sdk";
 import {
   activatePluginForTest,
   type createMockPluginRegistry,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { beforeEach, describe, expect, it, onTestFinished, vi, type Mock } from "vitest";
 import type { AttemptParamsLike } from "./attempt-types.js";
-import type { FakeSdk, FakeSession } from "./attempt.test-support.js";
+import type { FakeSdk, FakeSession, SdkConfig } from "./attempt.test-support.js";
 import type { createCopilotToolBridge } from "./tool-bridge.js";
 
 type Bridge = Awaited<ReturnType<typeof createCopilotToolBridge>>;
@@ -29,7 +29,7 @@ export function registerCopilotPromptTests({
   makeSdkTool: (name: string) => SdkTool;
   createStubToolBridge: (tools: SdkTool[]) => Bridge;
   stubToolBridge: (build: () => Bridge) => unknown;
-  requireCreateSessionConfig: (sdk: FakeSdk) => Record<string, unknown>;
+  requireCreateSessionConfig: (sdk: FakeSdk) => SdkConfig;
   requireSystemMessage: (sdk: FakeSdk) => string;
   requireSession: (sdk: FakeSdk) => FakeSession;
   installHooks: (
@@ -76,7 +76,6 @@ export function registerCopilotPromptTests({
     });
 
     it("sends the final appended developer instructions to the SDK and llm_input", async () => {
-      // The skill-workshop plugin's tool registers the Workshop prompt section.
       onTestFinished(
         await activatePluginForTest({
           config: { plugins: { enabled: true, allow: ["skill-workshop"] } },

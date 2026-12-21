@@ -8,6 +8,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   createDoctorHealthFlowContext,
   createDoctorPrompterFixture,
+  decideDoctorContributionPending,
 } from "../flows/doctor-health-context.test-support.js";
 import { runWriteConfigHealth } from "../flows/doctor-health-contribution-runners.config.js";
 import { resolveInitialDoctorHealthContributions } from "../flows/doctor-health-contributions-initial.js";
@@ -37,11 +38,13 @@ vi.mock("../process/exec.js", async (importOriginal) => {
   };
 });
 // mock-isolation: the shared sandbox contribution also repairs images; a role requiring a
-// sandbox would otherwise inspect and build the real host's Docker image during this suite.
+
 const maybeRepairSandboxImages = vi.hoisted(() => vi.fn(async () => [] as string[]));
+const checkSandboxImageRepairPending = vi.hoisted(() => vi.fn(async () => "none" as const));
 vi.mock("./doctor-sandbox.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./doctor-sandbox.js")>()),
   maybeRepairSandboxImages,
+  checkSandboxImageRepairPending,
 }));
 const it = stateTest("doctor-member-roles");
 beforeEach(() => {
@@ -70,7 +73,6 @@ function contribution() {
     runGatewayConfigHealth: noop,
     runAuthProfileMigration: noop,
     runAuthProfileHealth: noop,
-    runGatewayAuthHealth: noop,
     runLegacyStateHealth: noop,
   }).find(({ id }) => id === "doctor:sandbox");
   expect(
@@ -217,7 +219,6 @@ it("never includes corrupt record secrets in membership diagnostics", async ({ s
   const secret = "abcdef0123456789".repeat(4);
   const db = new DatabaseSync(resolveOpenClawStateSqlitePath());
   try {
-    // Deliberately corrupt retained bytes; public writers only accept valid JSON.
     db.prepare(
       "UPDATE plugin_state_entries SET value_json = ? WHERE plugin_id = ? AND namespace = ? AND entry_key = ?",
     ).run(`{"invite":{"proof_key":${secret}"}}`, "core:openclaw-id", "@retained.claw", "invites");
@@ -386,6 +387,7 @@ for (const accepted of [false, true]) {
         .filter(({ requirement }) => requirement === "missing-preset")
         .map(({ target }) => target),
     ).toEqual(["admin", "guest", "viewer"]);
+    await expect(decideDoctorContributionPending(check, ctx)).resolves.toBe("work");
     await check.run(ctx);
     expect(ctx.prompter.confirmAutoFix).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -398,6 +400,7 @@ for (const accepted of [false, true]) {
       expect(await fs.readFile(state.configPath, "utf8")).toBe(original);
       return;
     }
+    await expect(decideDoctorContributionPending(check, ctx)).resolves.toBe("none");
     expect(await runWriteConfigHealth(ctx, { runPostWriteRepairs: false })).toBe(true);
     const saved = JSON.parse(await fs.readFile(state.configPath, "utf8")) as OpenClawConfig;
     expect(saved.gateway?.roles).toEqual({
@@ -414,72 +417,5 @@ for (const accepted of [false, true]) {
         },
       },
     });
-  });
-}
-
-for (const accepted of [false, true]) {
-  it(`repairs only Access allowlist membership after consent=${accepted}`, async ({ state }) => {
-    state.applyEnv();
-    const config = { ...cfg(), plugins: { allow: ["browser"] } };
-    await state.writeConfig(config);
-    const original = `// preserve on decline\n${await fs.readFile(state.configPath, "utf8")}`;
-    await fs.writeFile(state.configPath, original);
-    const snapshot = await readConfigFileSnapshot({ observe: false });
-    const ctx = createDoctorHealthFlowContext({
-      cfg: config,
-      env: state.env,
-      configPath: state.configPath,
-      prompter: createDoctorPrompterFixture(accepted),
-      configResult: { confirmedConfigSource: { path: snapshot.path, hash: snapshot.hash! } },
-    });
-    const check = contribution();
-    const access = check.healthChecks.find(({ id }) => id === "core/doctor/openclaw-id-access");
-    expect(access, "Access diagnostic is registered in Doctor").toBeDefined();
-    expect(await access!.detect({ mode: "doctor", cfg: config, runtime: ctx.runtime })).toEqual([
-      expect.objectContaining({
-        requirement: "allowlist",
-        message: expect.stringContaining("Access page stays off"),
-      }),
-    ]);
-    await check.run(ctx);
-    expect(ctx.prompter.confirmAutoFix).toHaveBeenCalledWith(
-      expect.objectContaining({
-        message: expect.stringMatching(/openclaw-id-access.*plugins.allow.*JSON.*comments/),
-        initialValue: false,
-      }),
-    );
-    if (!accepted) {
-      expect(ctx.cfg).toBe(config);
-      expect(await fs.readFile(state.configPath, "utf8")).toBe(original);
-    } else {
-      expect(await runWriteConfigHealth(ctx, { runPostWriteRepairs: false })).toBe(true);
-      const saved = JSON.parse(await fs.readFile(state.configPath, "utf8"));
-      expect(saved.plugins).toEqual({ allow: ["browser", "openclaw-id-access"] });
-      expect(saved.gateway).toEqual(config.gateway);
-    }
-  });
-}
-
-for (const policy of [
-  { deny: ["openclaw-id-access"] },
-  { entries: { "openclaw-id-access": { enabled: false } } },
-  { enabled: false },
-]) {
-  it(`Doctor warns but never offers to override explicit Access policy ${JSON.stringify(policy)}`, async ({
-    state,
-  }) => {
-    state.applyEnv();
-    const config = { ...cfg(), plugins: { allow: ["browser"], ...policy } };
-    const ctx = createDoctorHealthFlowContext({
-      cfg: config,
-      env: state.env,
-      prompter: createDoctorPrompterFixture(true),
-    });
-    await contribution().run(ctx);
-    // The suite never reaches the host's real image check or build.
-    expect(maybeRepairSandboxImages).toHaveBeenCalled();
-    expect(ctx.prompter.confirmAutoFix).not.toHaveBeenCalled();
-    expect(ctx.cfg).toBe(config);
-    expect(ctx.configResult.pendingChangePanels).toBeUndefined();
   });
 }

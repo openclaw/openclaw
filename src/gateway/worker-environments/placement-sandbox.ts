@@ -7,21 +7,24 @@ import { createPreprovisionedSshSandboxBackend } from "../../agents/sandbox/ssh-
 import type { SandboxConfig, SandboxContext } from "../../agents/sandbox/types.js";
 import { resolveSessionSkillResourceMounts } from "../../agents/session-placement-skill-resources.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { workerInferencePlacement } from "./inference-placement.js";
+import { createNodeSandboxBackend } from "./node-sandbox-backend.js";
 import type { WorkerSessionPlacementRecord } from "./placement-record.js";
 import { isWorkerEnvironmentAttachedTo } from "./placement-target.js";
 import type { WorkerEnvironmentService } from "./service.js";
 import { resolveWorkerSshSandboxSettings } from "./ssh.js";
 
-type ActiveRemoteExecPlacement = Extract<WorkerSessionPlacementRecord, { state: "active" }>;
+type ActivePlacement = Extract<WorkerSessionPlacementRecord, { state: "active" }>;
 
 type PlacementSandboxEnvironmentService = Pick<WorkerEnvironmentService, "get"> &
-  Partial<Pick<WorkerEnvironmentService, "resolveSshIdentity">>;
+  Partial<Pick<WorkerEnvironmentService, "resolveSshIdentity" | "openNodeSandboxProcess">>;
 
-type RemoteExecPlacementSandbox = SandboxContext & {
-  placementExecutionMode: "remote-exec";
+type PlacementSandbox = SandboxContext & {
+  placementExecutionMode: ActivePlacement["executionMode"];
 } & (
     | {
         backendId: "node";
+        backend?: SandboxBackendHandle;
         placementNodeId: string;
         placementEnvironmentId: string;
         placementSessionId: string;
@@ -38,7 +41,6 @@ type RemoteExecPlacementSandbox = SandboxContext & {
   );
 
 function requireRemoteWorkspaceDir(value: string, nodeCarrier: boolean): string {
-  // Paired nodes report their own native paths, which can differ from the Gateway platform.
   const windowsPath = nodeCarrier && /^[A-Za-z]:/u.test(value) && value[2] === "\\";
   const remotePath = windowsPath ? path.win32 : path.posix;
   if (
@@ -53,17 +55,15 @@ function requireRemoteWorkspaceDir(value: string, nodeCarrier: boolean): string 
   return value;
 }
 
-/** Builds the node or SSH sandbox owned by one exact active placement generation. */
-export async function createRemoteExecPlacementSandbox(params: {
+export async function createPlacementSandbox(params: {
   config?: OpenClawConfig;
   environments: PlacementSandboxEnvironmentService;
   workspaceDir: string;
-  placement: ActiveRemoteExecPlacement;
-}): Promise<RemoteExecPlacementSandbox> {
+  placement: ActivePlacement;
+  nativeTools?: true;
+  assertCurrent?: () => void;
+}): Promise<PlacementSandbox> {
   const { placement } = params;
-  if (placement.executionMode !== "remote-exec") {
-    throw new Error(`Cloud placement ${placement.sessionId} is not a remote-exec placement`);
-  }
   const environment = params.environments.get(placement.environmentId);
   if (
     !isWorkerEnvironmentAttachedTo(environment, placement) ||
@@ -96,7 +96,7 @@ export async function createRemoteExecPlacementSandbox(params: {
     Boolean(environment.nodeDeviceId),
   );
   const runtimeId = [
-    "remote-exec",
+    placement.executionMode,
     environment.environmentId,
     environment.ownerEpoch,
     placement.generation,
@@ -105,7 +105,8 @@ export async function createRemoteExecPlacementSandbox(params: {
   const { binds: _ignoredBinds, ...docker } = base.docker;
   const common = {
     enabled: true,
-    placementExecutionMode: "remote-exec" as const,
+    placement: true as const,
+    placementExecutionMode: placement.executionMode,
     sessionKey: placement.sessionKey,
     workspaceDir: params.workspaceDir,
     agentWorkspaceDir: params.workspaceDir,
@@ -116,20 +117,83 @@ export async function createRemoteExecPlacementSandbox(params: {
     containerName: runtimeId,
     containerWorkdir: remoteWorkspaceDir,
     docker,
-    tools: base.tools,
+    // A native placement only carries exec and file I/O to the device; the
+    // Gateway still owns the turn, so it offers the same tools as a local chat.
+    tools: params.nativeTools ? {} : base.tools,
     browserAllowHostControl: false,
   };
+  const cfg = (backend: "node" | "ssh", ssh: SandboxConfig["ssh"] = base.ssh): SandboxConfig => ({
+    ...base,
+    mode: "all",
+    backend,
+    scope: "session",
+    workspaceAccess: "rw",
+    docker,
+    ssh,
+    browser: { ...base.browser, enabled: false, allowHostControl: false },
+    prune: { idleHours: 0, maxAgeDays: 0 },
+  });
+  const backendParams = {
+    sessionKey: placement.sessionKey,
+    scopeKey: placement.sessionKey,
+    workspaceDir: params.workspaceDir,
+    agentWorkspaceDir: params.workspaceDir,
+  };
+  const withFsBridge = (sandbox: PlacementSandbox & { backend: SandboxBackendHandle }) => {
+    sandbox.fsBridge =
+      sandbox.backend.createFsBridge?.({ sandbox }) ?? createSandboxFsBridge({ sandbox });
+    return sandbox;
+  };
   if (environment.nodeDeviceId) {
-    // Node workspace ownership already belongs to the placement; JSON-RPC is its execution seam.
-    assertCurrentEnvironment();
-    return {
+    const nodeId = environment.nodeDeviceId;
+    const nodePlacement = {
       ...common,
-      backendId: "node",
-      placementNodeId: environment.nodeDeviceId,
+      backendId: "node" as const,
+      placementNodeId: nodeId,
       placementEnvironmentId: environment.environmentId,
       placementSessionId: placement.sessionId,
       placementOwnerEpoch: environment.ownerEpoch,
     };
+    if (!params.nativeTools) {
+      assertCurrentEnvironment();
+      return nodePlacement;
+    }
+    if (workerInferencePlacement(environment) === "worker") {
+      throw new Error(
+        params.config?.cloudWorkers?.requiredProfile === environment.profileId
+          ? `This session was placed with worker-local inference, which OpenClaw sessions no longer support. After an operator switches required profile "${environment.profileId}" to Gateway inference, stop the cloud device from the placement chip and send your message again.`
+          : "This session was placed with worker-local inference, which OpenClaw sessions no longer support. Stop the cloud device from the placement chip, then dispatch the session to another cloud device or run it on the Gateway.",
+      );
+    }
+    if (!path.posix.isAbsolute(remoteWorkspaceDir)) {
+      throw new Error("OpenClaw sessions on a device need a POSIX managed workspace");
+    }
+    const assertRuntimeCurrent = () => {
+      params.assertCurrent?.();
+      assertCurrentEnvironment();
+    };
+    assertRuntimeCurrent();
+    const openNodeSandboxProcess = params.environments.openNodeSandboxProcess;
+    if (!openNodeSandboxProcess) {
+      throw new Error("Device node sandbox transport is unavailable");
+    }
+    const binding = {
+      environmentId: environment.environmentId,
+      ownerEpoch: environment.ownerEpoch,
+      sessionId: placement.sessionId,
+      sessionKey: placement.sessionKey,
+      workspaceDir: remoteWorkspaceDir,
+    };
+    const backend = await createNodeSandboxBackend(
+      { ...backendParams, cfg: cfg("node"), assertRuntimeCurrent },
+      {
+        nodeId,
+        runtimeId,
+        remoteWorkspaceDir,
+        open: (request) => openNodeSandboxProcess(binding, request),
+      },
+    );
+    return withFsBridge({ ...nodePlacement, backend });
   }
   const sshEndpoint = environment.sshEndpoint;
   const resolveSshIdentity = params.environments.resolveSshIdentity;
@@ -139,33 +203,17 @@ export async function createRemoteExecPlacementSandbox(params: {
   const identity = await resolveSshIdentity(environment.environmentId);
   assertCurrentEnvironment();
   const ssh = resolveWorkerSshSandboxSettings({ ssh: sshEndpoint, identity });
-  const cfg: SandboxConfig = {
-    ...base,
-    mode: "all",
-    backend: "ssh",
-    scope: "session",
-    workspaceAccess: "rw",
-    docker,
-    ssh: {
-      ...base.ssh,
-      ...ssh,
-      workspaceRoot: path.posix.dirname(remoteWorkspaceDir),
-    },
-    browser: { ...base.browser, enabled: false, allowHostControl: false },
-    prune: { idleHours: 0, maxAgeDays: 0 },
-  };
   const backend = await createPreprovisionedSshSandboxBackend(
     {
-      sessionKey: placement.sessionKey,
-      scopeKey: placement.sessionKey,
-      workspaceDir: params.workspaceDir,
-      agentWorkspaceDir: params.workspaceDir,
-      cfg,
+      ...backendParams,
+      cfg: cfg("ssh", {
+        ...base.ssh,
+        ...ssh,
+        workspaceRoot: path.posix.dirname(remoteWorkspaceDir),
+      }),
     },
     { runtimeId, remoteWorkspaceDir },
   );
   assertCurrentEnvironment();
-  const sandbox: RemoteExecPlacementSandbox = { ...common, backendId: "ssh", backend };
-  sandbox.fsBridge = backend.createFsBridge?.({ sandbox }) ?? createSandboxFsBridge({ sandbox });
-  return sandbox;
+  return withFsBridge({ ...common, backendId: "ssh", backend });
 }

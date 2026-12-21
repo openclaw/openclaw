@@ -7,7 +7,11 @@ import type { DmPolicy, GroupPolicy } from "../../config/types.base.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { SecretInput } from "../../config/types.secrets.js";
 import { resolveSecretInputModeForEnvSelection } from "../../plugins/provider-auth-mode.js";
-import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "../../routing/session-key.js";
+import {
+  DEFAULT_ACCOUNT_ID,
+  normalizeAccountId,
+  normalizeOptionalAccountId,
+} from "../../routing/session-key.js";
 import type { WizardPrompter } from "../../wizard/prompts.js";
 import { setTopLevelChannelEnabledInConfigSection, writeChannelSection } from "./config-helpers.js";
 import type { ChannelSetupAdapter } from "./setup-adapter.types.js";
@@ -46,11 +50,15 @@ export const promptAccountId: PromptAccountId = async (params: PromptAccountIdPa
     return normalizeAccountId(choice);
   }
 
+  const invalidId = "Enter a valid account ID, such as sales or team-2.";
   const entered = await params.prompter.text({
     message: `New ${params.label} account id`,
-    validate: (value) => (normalizeOptionalString(value) ? undefined : "Required"),
+    validate: (value) => (normalizeOptionalAccountId(value) ? undefined : invalidId),
   });
-  const normalized = normalizeAccountId(entered);
+  const normalized = normalizeOptionalAccountId(entered);
+  if (!normalized) {
+    throw new Error(invalidId);
+  }
   if ((normalizeOptionalString(entered) ?? "") !== normalized) {
     await params.prompter.note(
       `Normalized account id to "${normalized}".`,
@@ -584,8 +592,6 @@ export async function promptSingleChannelSecretInput(params: {
     const token = (
       await params.prompter.text({
         message: params.inputPrompt,
-        // Credential input: masked in terminal prompts, and the OpenClaw
-        // chat bridge relies on this flag to refuse plain-text secret entry.
         sensitive: true,
         validate: (value) => (value?.trim() ? undefined : "Required"),
       })
@@ -846,5 +852,3 @@ export async function promptResolvedAllowFrom(params: {
     return mergeAllowFromEntries(params.existing, ids);
   }
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

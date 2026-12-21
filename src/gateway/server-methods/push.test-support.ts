@@ -1,24 +1,22 @@
 import { vi } from "vitest";
 import { PROTOCOL_VERSION } from "../../../packages/gateway-protocol/src/version.js";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import type { WebPushSubscription } from "../../infra/push-web-store.records.js";
 import type { GatewayClient } from "./types.js";
 
 export function holdPushStorage() {
-  const entered = createDeferred();
-  const released = createDeferred();
+  const gate = createEnteredGate();
   return {
     async wait() {
-      entered.resolve();
-      await released.promise;
+      await gate.hold();
     },
     async settle<T>(pending: Promise<T>, whileWaiting: () => void) {
       const settled = pending.catch(() => undefined);
       try {
-        await awaitGateBeforeSettlement(entered.promise, pending, "storage admission not reached");
+        await gate.waitForEntry(pending, "storage admission not reached");
         whileWaiting();
       } finally {
-        released.resolve();
+        gate.release();
         await settled;
       }
       return pending;

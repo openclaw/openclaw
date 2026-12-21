@@ -17,6 +17,7 @@ import {
 } from "../../../packages/ai/src/providers/openai-chatgpt-responses.test-helpers.js";
 import { bindStreamLlmRuntime } from "../../llm/model-runtime-binding.js";
 import { streamSimple } from "../../llm/stream.js";
+import { attachProviderRequestAuth } from "../../plugins/provider-auth-authority.js";
 import { mintSecretSentinel } from "../../secrets/sentinel.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
@@ -41,7 +42,6 @@ vi.mock("../../llm/stream.js", async (importOriginal) => {
   return { ...actual, streamSimple: streamMocks.streamSimple };
 });
 
-// Keep real transport routing unless a test needs to inspect forwarded options.
 vi.mock("@openclaw/ai/transports", async (importOriginal) => {
   const actual = await importOriginal<typeof providerTransportStream>();
   return {
@@ -195,8 +195,6 @@ describe("resolveEmbeddedAgentStream", () => {
       contextWindow: 128_000,
       maxTokens: 16_000,
     });
-    // Match createAgentSession's real auth-owning runtime wrapper without importing
-    // the complete session/plugin graph into this focused stream-routing suite.
     const resolveSessionAuth = vi.fn(async () => protectedAccessToken);
     const sessionBaseStream: StreamFn = async (sessionModel, context, options) => {
       const apiKey = await resolveSessionAuth();
@@ -395,6 +393,42 @@ describe("embedded provider stream activity", () => {
     credentials.resolve("stored-key");
     await expect(pending).rejects.toThrow("source authority revoked");
     expect(providerStreamFn).not.toHaveBeenCalled();
+  });
+
+  it("resolves per-request OAuth credentials before each turn request instead of reusing a stale attempt key", async () => {
+    const providerStreamFn = mockStream();
+    const resolve = vi
+      .fn<
+        ({
+          signal,
+        }: {
+          signal?: AbortSignal;
+        }) => Promise<{ apiKey: string; assertCurrent: () => void }>
+      >()
+      .mockResolvedValueOnce({ apiKey: "oauth-token-request-1", assertCurrent: vi.fn() })
+      .mockResolvedValueOnce({ apiKey: "oauth-token-request-2", assertCurrent: vi.fn() })
+      .mockRejectedValueOnce(new Error("oauth refresh failed"));
+    const oauthModel = attachProviderRequestAuth(
+      { api: "google-interactions", provider: "google", id: "gemini-2.5-pro" },
+      { version: 1, resolve },
+    );
+    const { streamFn } = resolveEmbeddedAgentStream({
+      llmRuntime: defaultLlmRuntime,
+      providerStreamFn,
+      model: oauthModel as never,
+      resolvedApiKey: "stale-attempt-start-token",
+    });
+
+    await streamFn(oauthModel as never, { messages: [] } as never, {});
+    await streamFn(oauthModel as never, { messages: [] } as never, {});
+    await expect(streamFn(oauthModel as never, { messages: [] } as never, {})).rejects.toThrow(
+      "oauth refresh failed",
+    );
+
+    expect(resolve).toHaveBeenCalledTimes(3);
+    expect(providerStreamFn).toHaveBeenCalledTimes(2);
+    expect(providerStreamFn.mock.calls[0]?.[2]?.apiKey).toBe("oauth-token-request-1");
+    expect(providerStreamFn.mock.calls[1]?.[2]?.apiKey).toBe("oauth-token-request-2");
   });
 
   it("does not retain completed provider streams on a reused caller signal", async () => {

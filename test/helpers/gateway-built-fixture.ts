@@ -9,7 +9,6 @@ import {
 } from "../../scripts/lib/local-build-metadata.mts";
 import type { GatewayClientRequestOptions } from "../../src/gateway/client.js";
 
-// Fail before a process fixture can rebuild shared dist or fall back to source.
 export async function verifyBuiltGatewayHead(repoRoot: string, signal: AbortSignal) {
   signal.throwIfAborted();
   const head = resolveGitHead({ cwd: repoRoot });

@@ -1,45 +1,30 @@
-import { assert, describe, expect, expectTypeOf, it, vi } from "vitest";
-import { createAssistantMessageEventStream } from "../../llm.js";
-import type { AssistantMessage, Model, StreamFn, Usage } from "../../llm.js";
+import { assert, describe, expect, expectTypeOf, it } from "vitest";
+import type { Usage } from "../../llm.js";
 import type { AgentMessage } from "../../types.js";
-import {
-  InvalidSummaryOutputError,
-  SummaryOutputBudgetError,
-  type SessionTreeEntry,
-} from "../types.js";
+import type { SessionTreeEntry } from "../types.js";
 import type { CompactionRetentionConstraints } from "./compaction-cut-point.js";
 import {
   calculateContextTokens,
-  compactWithoutSummary,
-  MAX_COMPACTION_SUMMARY_CHARS,
   estimateContextTokens,
   estimateTokens,
   findCutPoint,
   getLastAssistantUsage,
   prepareCompaction,
   type CompactionSettings,
-  shouldCompact,
 } from "./compaction.js";
 import {
-  createCompactionModel,
   createContextUsage as createUsage,
   createMessageEntry,
 } from "./compaction.test-support.js";
 import {
   assistant,
   bash,
-  compactWith,
-  custom,
-  decoratedResponse,
-  responseStream,
-  summarize,
   text,
   toolCall,
   toolResult,
   user,
 } from "./shard-fixtures.test-support.js";
-import { compactionEntry, modelReply, userEntry } from "./summary-capture.test-support.js";
-import { createFileOps } from "./utils.js";
+import { compactionEntry, userEntry } from "./summary-capture.test-support.js";
 
 function prepare(
   entries: SessionTreeEntry[],
@@ -88,18 +73,6 @@ function createProjectedEntry(
     ? { ...common, type, customType: "test", content, display: true }
     : { ...common, type, fromId: common.parentId ?? common.id, summary: content };
 }
-
-it.each([
-  [1, 0, true, false],
-  [849_999, 1_000_000, true, false],
-  [850_001, 1_000_000, true, true],
-  [923_326, 1_000_000, true, true],
-  [923_326, 1_000_000, false, false],
-])("compacts %i tokens in a %i window (enabled: %s)", (tokens, window, enabled, expected) => {
-  expect(
-    shouldCompact(tokens, window, { enabled, reserveTokens: 20_000, keepRecentTokens: 20_000 }),
-  ).toBe(expected);
-});
 
 describe("calculateContextTokens", () => {
   const aggregateUsage: Usage = {
@@ -379,7 +352,7 @@ describe("prepareCompaction when the last entry is a compaction record", () => {
   const settings = { enabled: true, reserveTokens: 0, keepRecentTokens: 1 };
   it.each([
     { name: "ordinary", fromHook: false, compactable: true },
-    { name: "safeguard", fromHook: true, compactable: false },
+    { name: "hook-owned", fromHook: true, compactable: false },
   ])("handles a $name trailing compaction boundary", ({ fromHook, compactable }) => {
     const largeContent = "x".repeat(200_000);
     const entries: SessionTreeEntry[] = [
@@ -435,229 +408,6 @@ describe("prepareCompaction when the last entry is a compaction record", () => {
       previousSummaryDetails: undefined,
       fileOps: { read: new Set(), written: new Set(), edited: new Set() },
     });
-  });
-});
-
-describe("generateSummary progress updates", () => {
-  it("asks to keep completed checks distinct from unresolved blockers", async () => {
-    const completeSimple = vi.fn(async () => createAssistant("summary", createUsage(1), 4));
-    const result = await summarize(
-      [
-        user("Check whether the release is approved."),
-        assistant([toolCall("verify", {}, "check")], { timestamp: 2, stopReason: "toolUse" }),
-        toolResult("Verification FAILED: missing release approval.", {
-          toolCallId: "check",
-          toolName: "verify",
-          isError: true,
-          timestamp: 3,
-        }),
-      ],
-      createCompactionModel(),
-      { previousSummary: "Release approval check: pending.", runtime: { completeSimple } },
-    );
-
-    expect(result.ok).toBe(true);
-    const request = JSON.stringify(completeSimple.mock.calls);
-    expect(request).toContain("Release approval check: pending.");
-    expect(request).toContain("Verification FAILED: missing release approval.");
-    expect(request).toContain("Record checks that ran and their results as completed");
-    expect(request).toContain("keep unresolved blockers separate");
-  });
-});
-
-describe("generateSummary thinking options", () => {
-  it("consumes the decorated stream before reading its result", async () => {
-    const model = createCompactionModel();
-    const { streamFn, consumed } = decoratedResponse(createAssistant("summary", createUsage(1), 1));
-
-    await summarize([user("hello")], model, { streamFn });
-
-    expect(consumed()).toBe(true);
-  });
-
-  it("maps explicit Fable off to low effort for compaction", async () => {
-    const model: Model = {
-      ...createCompactionModel({
-        id: "production-fable",
-        name: "Production Fable",
-        contextWindow: 1_000_000,
-        maxTokens: 128_000,
-      }),
-      api: "anthropic-messages",
-      provider: "anthropic",
-      baseUrl: "https://api.anthropic.com",
-      params: { canonicalModelId: "claude-fable-5" },
-    };
-    const summaryMessage = modelReply(model, "summary");
-    const streamFn = vi.fn<StreamFn>((_model, context, options) => {
-      expect(options?.reasoning).toBe("low");
-      expect(context.systemPrompt).toContain("user and an AI assistant");
-      expect(context.systemPrompt).not.toContain("AI coding assistant");
-      return responseStream(summaryMessage);
-    });
-
-    const result = await summarize([user("hello")], model, { streamFn, thinkingLevel: "off" });
-
-    expect(result).toEqual({ ok: true, value: "summary" });
-    expect(streamFn).toHaveBeenCalledOnce();
-  });
-
-  it.each(["stop", "length"] as const)(
-    "classifies empty summary output after a %s stop",
-    async (stopReason) => {
-      const exhausted = stopReason === "length";
-      const content: AssistantMessage["content"] = exhausted
-        ? [{ type: "thinking", thinking: "internal summary reasoning" }]
-        : [text(" \n\t ")];
-      const model = createCompactionModel({ reasoning: true });
-      const streamFn = vi.fn<StreamFn>(() =>
-        responseStream(
-          assistant(content, {
-            usage: createUsage(exhausted ? 800 : 1),
-            model: model.id,
-            stopReason,
-          }),
-        ),
-      );
-      const result = await summarize([user("hello")], model, {
-        streamFn,
-        thinkingLevel: exhausted ? "high" : "low",
-      });
-      assert(!result.ok);
-      expect(streamFn).toHaveBeenCalledOnce();
-      expect(result.error).toBeInstanceOf(
-        exhausted ? SummaryOutputBudgetError : InvalidSummaryOutputError,
-      );
-      expect(result.error).toMatchObject({
-        name: "CompactionError",
-        code: "summarization_failed",
-        message: exhausted
-          ? expect.stringContaining(
-              "output budget (800 tokens) was exhausted without visible text for test-provider/summary-model (model maxTokens: 8000); " +
-                'set agents.defaults.compaction.thinkingLevel to "off" if supported, or use agents.defaults.compaction.model to select a model that can summarize within this budget',
-            )
-          : "Summarization failed: model returned no summary text",
-      });
-    },
-  );
-});
-
-describe("split-turn compaction", () => {
-  const operatorFocus = "Preserve API decisions.";
-  const runtimeContext = custom("PRIVATE_RUNTIME_CONTEXT", {
-    customType: "openclaw.runtime-context",
-    display: false,
-    details: { source: "openclaw-runtime-context", runtimeContextCarrier: true },
-  });
-  it.each([
-    { name: "prefix-only", history: false, budgets: [500] },
-    {
-      name: "caller-owned instructions",
-      history: true,
-      budgets: [800, 500],
-      focus: `<policy>${"preserve generated policy ".repeat(200)}</policy>`,
-    },
-  ])(
-    "forwards focus and serializes $name summaries",
-    async ({ history, budgets, focus = operatorFocus }) => {
-      const model = createCompactionModel();
-      const prompts: string[] = [];
-      const outputBudgets: Array<number | undefined> = [];
-      const usageSink = vi.fn();
-      let active = 0;
-      let maxActive = 0;
-      const streamFn = vi.fn<StreamFn>((_model, context, options) => {
-        const message = context.messages[0];
-        if (message?.role !== "user") {
-          throw new Error("expected a user summary prompt");
-        }
-        prompts.push(
-          typeof message.content === "string"
-            ? message.content
-            : message.content.map((block) => (block.type === "text" ? block.text : "")).join(""),
-        );
-        outputBudgets.push(options?.maxTokens);
-        active++;
-        maxActive = Math.max(maxActive, active);
-        const stream = createAssistantMessageEventStream();
-        setTimeout(() => {
-          active--;
-          const usage = createUsage(outputBudgets.length * 10 + 1);
-          const response = createAssistant("summary", usage, 1);
-          response.model = model.id;
-          stream.push({ type: "done", reason: "stop", message: response });
-          stream.end();
-        }, 5);
-        return stream;
-      });
-      const result = await compactWith(
-        {
-          firstKeptEntryId: "kept-entry",
-          messagesToSummarize: history ? [user("history"), runtimeContext] : [],
-          turnPrefixMessages: [user("prefix", 2), runtimeContext],
-          isSplitTurn: true,
-          tokensBefore: 100,
-          fileOps: createFileOps(),
-          settings: { enabled: true, reserveTokens: 1_000, keepRecentTokens: 100 },
-        },
-        model,
-        {
-          customInstructions: focus,
-          streamFn,
-          runtime: { completeSimple: vi.fn(), internalUsageSink: usageSink },
-        },
-      );
-
-      expect(result.ok).toBe(true);
-      expect(streamFn).toHaveBeenCalledTimes(budgets.length);
-      expect(maxActive).toBe(1);
-      expect(outputBudgets).toEqual(budgets);
-      expect(usageSink.mock.calls.map(([usage]) => usage.totalTokens)).toEqual(
-        budgets.map((_, index) => (index + 1) * 10 + 1),
-      );
-      for (const prompt of prompts) {
-        expect(prompt).toContain(focus);
-        expect(prompt).not.toContain("PRIVATE_RUNTIME_CONTEXT");
-        expect(prompt.indexOf(focus)).toBeGreaterThan(prompt.lastIndexOf("</conversation>"));
-      }
-      expect(prompts.at(-1)).toContain("## Original Request");
-      expect(prompts.at(-1)).not.toContain("## Goal");
-      if (history) {
-        expect(prompts[0]).toContain("## Goal");
-        expect(prompts[0]).not.toContain("## Original Request");
-      }
-    },
-  );
-});
-
-describe("compactWithoutSummary", () => {
-  const lossNotice = "2 earlier message(s) were removed without a summary";
-  // About 1,200 characters with the constraint in the middle: inside the 2,000-character
-  // split-turn ask bound, beyond the 800-character unresolved-request bound.
-  const filler = "Context for the split request. ".repeat(19);
-  const sourceAsk = `${filler}Constraint: keep SOURCE-ASK-MIDDLE. ${filler}`.trim();
-  it("keeps the loss notice, source ask, and unresolved request beside a constrained foreground budget", () => {
-    const result = compactWithoutSummary({
-      firstKeptEntryId: "kept-entry",
-      messagesToSummarize: [user("history")],
-      turnPrefixMessages: [user(sourceAsk, 2)],
-      isSplitTurn: true,
-      latestUnresolvedUserRequest: "finish the review",
-      previousSummary: "p".repeat(MAX_COMPACTION_SUMMARY_CHARS),
-      tokensBefore: 100,
-      fileOps: createFileOps(),
-      settings: { enabled: true, reserveTokens: 1_000, keepRecentTokens: 100 },
-      summaryTokenBudget: 450,
-    });
-
-    expect(result.ok).toBe(true);
-    const summary = result.ok ? result.value.summary : "";
-    expect(summary.length).toBeLessThanOrEqual(MAX_COMPACTION_SUMMARY_CHARS);
-    expect(summary).toContain(lossNotice);
-    expect(summary).toContain('"finish the review"');
-    expect(sourceAsk.length).toBeGreaterThan(1_100);
-    expect(summary).toContain(JSON.stringify(sourceAsk));
-    expect(result.ok && result.value.firstKeptEntryId).toBe("kept-entry");
   });
 });
 

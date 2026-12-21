@@ -8,97 +8,67 @@ read_when:
 ---
 
 [Chutes](https://chutes.ai) exposes open-source model catalogs through an
-OpenAI-compatible API. OpenClaw supports both browser OAuth and API-key auth.
+OpenAI-compatible API, with browser OAuth or API-key auth. Follow
+[OpenAI-compatible providers](/providers/openai-compatible) for install, auth,
+and config; Chutes-specific values are below.
 
-| Property         | Value                                                   |
-| ---------------- | ------------------------------------------------------- |
-| Provider         | `chutes`                                                |
-| Plugin           | official external package (`@openclaw/chutes-provider`) |
-| API              | OpenAI-compatible                                       |
-| Base URL         | `https://llm.chutes.ai/v1`                              |
-| Auth             | OAuth or API key (see below)                            |
-| Runtime env vars | `CHUTES_API_KEY`, `CHUTES_OAUTH_TOKEN`                  |
+| Property        | Value                                                                                         |
+| --------------- | --------------------------------------------------------------------------------------------- |
+| Provider id     | `chutes`                                                                                      |
+| Package         | `@openclaw/chutes-provider`                                                                   |
+| Auth env vars   | `CHUTES_API_KEY` ([get a key](https://chutes.ai/app/settings/api-keys)), `CHUTES_OAUTH_TOKEN` |
+| Onboarding flag | `--auth-choice chutes` (OAuth) or `--auth-choice chutes-api-key`                              |
+| Direct CLI flag | `--chutes-api-key <key>`                                                                      |
+| API             | OpenAI-compatible                                                                             |
+| Base URL        | `https://llm.chutes.ai/v1`                                                                    |
+| Default model   | `chutes/zai-org/GLM-5.2-TEE`                                                                  |
 
-`CHUTES_OAUTH_TOKEN` supplies an already-obtained OAuth access token directly
-(for example in CI), bypassing the interactive browser flow below.
+## OAuth
 
-## Install plugin
+`openclaw onboard --auth-choice chutes` opens the browser where it can and
+prints the sign-in URL. It accepts the browser callback or a pasted redirect
+URL, whichever comes first. Tokens auto-refresh through auth profiles.
+`CHUTES_OAUTH_TOKEN` supplies an existing access token (for example in CI) and
+skips the browser flow. Optional overrides:
 
-```bash
-openclaw plugins install @openclaw/chutes-provider
-```
+| Variable                    | Purpose                                                         |
+| --------------------------- | --------------------------------------------------------------- |
+| `CHUTES_CLIENT_ID`          | OAuth client id (prompted if unset)                             |
+| `CHUTES_CLIENT_SECRET`      | OAuth client secret                                             |
+| `CHUTES_OAUTH_REDIRECT_URI` | Redirect URI (default `http://127.0.0.1:1456/oauth-callback`)   |
+| `CHUTES_OAUTH_SCOPES`       | Space-separated scopes (default `openid profile chutes:invoke`) |
 
-Installation applies to a running Gateway automatically; otherwise it takes effect
-on the next startup. See [Apply changes and inspect](/plugins/manage-plugins#apply-changes-and-inspect).
+See the [Chutes OAuth docs](https://chutes.ai/docs/sign-in-with-chutes/overview)
+for redirect-app requirements.
 
-## Getting started
+## Discovery and pricing
 
-Both paths set the default model to `chutes/zai-org/GLM-5.2-TEE` and register
-the Chutes catalog.
+With Chutes auth (OAuth or API key), OpenClaw queries `GET /v1/models` and
+caches the result for 5 minutes per credential. A rejected credential is a
+catalog auth failure (no anonymous retry); other failures mark the catalog
+unavailable; an empty response stays empty.
 
-<Tabs>
-  <Tab title="OAuth">
-    <Steps>
-      <Step title="Run the OAuth onboarding flow">
-        ```bash
-        openclaw onboard --auth-choice chutes
-        ```
-        OpenClaw launches the browser flow locally, or shows a URL + redirect-paste
-        flow on remote/headless hosts. OAuth tokens auto-refresh through OpenClaw auth
-        profiles.
-      </Step>
-    </Steps>
-  </Tab>
-  <Tab title="API key">
-    <Steps>
-      <Step title="Get an API key">
-        Create a key at
-        [chutes.ai/app/settings/api-keys](https://chutes.ai/app/settings/api-keys).
-      </Step>
-      <Step title="Run the API key onboarding flow">
-        ```bash
-        openclaw onboard --auth-choice chutes-api-key
-        ```
-      </Step>
-    </Steps>
-  </Tab>
-</Tabs>
+Prices come from the [Chutes model catalog](https://llm.chutes.ai/v1/models).
+Its prompt, completion, and cached-input rates are already USD per million
+tokens (not per-token like OpenRouter). Missing or invalid price metadata does
+not mean a model is free.
 
-## Discovery behavior
+In the default `models.mode: "merge"`, onboarding records the provider and
+aliases without copying model rows or prices into config, so live prices
+refresh without overwriting costs you wrote. `models.mode: "replace"` disables
+discovery, so onboarding writes the bundled catalog as an offline seed.
+Re-running setup keeps existing model rows and prices.
 
-When Chutes auth is available, OpenClaw queries `GET /v1/models` with that
-credential and uses the discovered models, cached for 5 minutes per
-credential. A rejected credential produces a catalog authentication failure;
-OpenClaw does not retry anonymously. Other request failures produce an
-unavailable catalog outcome, not a successful static list. A successful empty
-response stays empty. API-key and OAuth discovery use this same path.
+## Models
 
-Token prices come from the native [Chutes model catalog](https://llm.chutes.ai/v1/models).
-Its numeric prompt, completion, and cached-input rates are already in USD per
-million tokens; they are not per-token OpenRouter rates. Unavailable or invalid
-price metadata does not establish that a model is free.
-
-In the default `models.mode: "merge"`, fresh onboarding records the provider and
-aliases without copying generated model rows or prices into your config. Live
-prices can then refresh without overwriting explicitly authored model costs.
-`models.mode: "replace"` disables discovery, so onboarding retains the bundled
-catalog as an explicit offline seed in that mode. Existing configured model rows
-and their prices are preserved when applying provider setup again.
-
-## Default aliases
-
-OpenClaw registers two convenience aliases for the Chutes catalog:
+Onboarding registers these aliases:
 
 | Alias           | Target model                           |
 | --------------- | -------------------------------------- |
 | `chutes-pro`    | `chutes/deepseek-ai/DeepSeek-V3.2-TEE` |
 | `chutes-vision` | `chutes/moonshotai/Kimi-K2.6-TEE`      |
 
-## Built-in starter catalog
-
-The bundled fallback catalog contains these current starter models plus one
-compatible prior-generation ref that remains selectable but is hidden from
-pickers:
+Bundled fallback catalog:
 
 | Model ref                              | Picker status |
 | -------------------------------------- | ------------- |
@@ -108,15 +78,13 @@ pickers:
 | `chutes/Qwen/Qwen3.6-27B-TEE`          | Visible       |
 | `chutes/Qwen/Qwen3.5-397B-A17B-TEE`    | Hidden        |
 
-Run `openclaw models list --all --provider chutes` for the full list.
+The hidden prior-generation ref stays selectable. A model missing from the live
+feed keeps its seed entry and picker status. A listed model is not proof your
+account can invoke it. Run `openclaw models list --all --provider chutes` for
+the full list.
 
-Fallback prices for starter models still listed by the native endpoint were
-refreshed from its August 31, 2026 response. An absent model keeps its previous
-seed snapshot: feed absence alone does not retire a shipped reference or change
-its picker status. Listing metadata is not proof that your account can invoke a
-model.
-
-## Config example
+Chutes does not report token usage while streaming
+(`supportsUsageInStreaming: false`); totals appear when the stream completes.
 
 ```json5
 {
@@ -131,43 +99,3 @@ model.
   },
 }
 ```
-
-<AccordionGroup>
-  <Accordion title="OAuth overrides">
-    Customize the OAuth flow with optional environment variables:
-
-    | Variable | Purpose |
-    | -------- | ------- |
-    | `CHUTES_CLIENT_ID` | OAuth client id (prompted if unset) |
-    | `CHUTES_CLIENT_SECRET` | OAuth client secret |
-    | `CHUTES_OAUTH_REDIRECT_URI` | Redirect URI (default `http://127.0.0.1:1456/oauth-callback`) |
-    | `CHUTES_OAUTH_SCOPES` | Space-separated scopes (default `openid profile chutes:invoke`) |
-
-    See the [Chutes OAuth docs](https://chutes.ai/docs/sign-in-with-chutes/overview)
-    for redirect-app requirements and help.
-
-  </Accordion>
-
-  <Accordion title="Notes">
-    - Chutes models are registered as `chutes/<model-id>`.
-    - Chutes does not report token usage while streaming (`supportsUsageInStreaming: false`); usage totals still show once the stream completes.
-
-  </Accordion>
-</AccordionGroup>
-
-## Related
-
-<CardGroup cols={2}>
-  <Card title="Model selection" href="/concepts/model-providers" icon="layers">
-    Provider rules, model refs, and failover behavior.
-  </Card>
-  <Card title="Configuration reference" href="/gateway/configuration-reference" icon="gear">
-    Full config schema including provider settings.
-  </Card>
-  <Card title="Chutes" href="https://chutes.ai" icon="arrow-up-right-from-square">
-    Chutes dashboard and API docs.
-  </Card>
-  <Card title="Chutes API keys" href="https://chutes.ai/app/settings/api-keys" icon="key">
-    Create and manage Chutes API keys.
-  </Card>
-</CardGroup>

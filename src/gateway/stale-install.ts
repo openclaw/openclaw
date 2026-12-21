@@ -20,9 +20,11 @@ import {
   resolveOpenClawInstallationRootSync,
   resolveOpenClawPackageRootSync,
 } from "../infra/openclaw-root.js";
-import { acquirePackageReleaseLease } from "../infra/package-release-lease.js";
+import { isPackageLifecyclePending } from "../infra/package-lifecycle-pending.js";
 import { hasNodeErrorCode, isPathInside } from "../infra/path-guards.js";
 import { resolveUpdateInstallRoot } from "../infra/update-install-root.js";
+import { listActiveDiagnosticPhases } from "../logging/diagnostic-phase.js";
+import { writeConsoleDiagnosticWarning } from "../logging/json-console-line.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   getGatewaySuspendAdmissionPhase,
@@ -45,7 +47,6 @@ export function classifyGatewayStaleConnectionError(
   if (coerceErrorMessage(error).includes(GATEWAY_STALE_INSTALL_CLOSE_REASON)) {
     return "installation-replaced";
   }
-  // Published June Gateways report failed runtime imports before STALE_INSTALL existed.
   if (
     isGatewayTransportError(error) &&
     error.kind === "closed" &&
@@ -57,8 +58,6 @@ export function classifyGatewayStaleConnectionError(
   return undefined;
 }
 
-// The install root is process-stable; capture it before an upgrade can replace
-// package metadata, then consult it only after a dynamic import has failed.
 const gatewayInstallRoot = resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });
 
 type InstallationIdentity = { version: string; buildId: string | null };
@@ -74,25 +73,24 @@ export type GatewayInstallationReplacement = {
 type InstallationObserver = {
   root: string | null;
   installationRoot: string | null;
-  /** The update lease key of the installation, captured with it. */
   updateKey: string | null;
   running: InstallationIdentity;
   onReplacement: (fact: GatewayInstallationReplacement) => void;
   replacement?: GatewayInstallationReplacement;
-  check?: Promise<void>;
+  check?: Promise<boolean>;
+  settle?: Promise<void>;
   readiness?: PreparedReadinessChecker;
-  trialSettled?: boolean;
   legacyTrial?: LegacyTrial;
   legacyTrialChecked?: boolean;
   legacyTrialCheck?: Promise<void>;
   recoverTrialHistory?: () => Promise<boolean>;
+  pluginMaintenanceRunning?: boolean;
 };
 
-// SDK chunks and the Gateway share one process owner without loading restart machinery.
-const installationState = resolveGlobalSingleton<{ observer?: InstallationObserver }>(
-  Symbol.for("openclaw.gatewayInstallationReplacement"),
-  () => ({}),
-);
+const installationState = resolveGlobalSingleton<{
+  observer?: InstallationObserver;
+  stopListener?: boolean;
+}>(Symbol.for("openclaw.gatewayInstallationReplacement"), () => ({}));
 
 export function registerGatewayInstallationReplacementHandler(
   onReplacement: InstallationObserver["onReplacement"],
@@ -108,28 +106,13 @@ export function registerGatewayInstallationReplacementHandler(
     onReplacement,
   };
   installationState.observer = observer;
-  // A Gateway keeps loading files from its release after the link moves on.
-  let releaseLease = () => {};
-  try {
-    releaseLease = gatewayInstallRoot
-      ? acquirePackageReleaseLease(gatewayInstallRoot)
-      : releaseLease;
-  } catch {
-    // Without a lease the release still survives collection for 24 hours.
-  }
   const releaseSuspension = onGatewaySuspendAdmissionChange((phase) => {
     if (phase !== "accepting") {
-      // A host operation may restore the running installation before reopening.
       observer.replacement = undefined;
     }
   });
   return () => {
     releaseSuspension();
-    try {
-      releaseLease();
-    } catch {
-      // A lease left behind by a stopped Gateway is ignored as soon as its process is gone.
-    }
     if (installationState.observer === observer) {
       installationState.observer = undefined;
     }
@@ -141,7 +124,6 @@ export function getGatewayInstallationReplacement(): GatewayInstallationReplacem
 }
 
 function recordReplacement(observer: InstallationObserver, onDisk?: InstallationIdentity): void {
-  // A live suspension owns installation changes and their stop/restart handoff.
   if (
     installationState.observer !== observer ||
     observer.replacement ||
@@ -176,8 +158,6 @@ async function readInstallationMetadata(file: string): Promise<unknown> {
       if (!(await handle.stat()).isFile()) {
         return null;
       }
-      // This is one bounded observation, not write authority. A later tick observes replacement.
-      // Expose only read: fs-safe's optional fd size hint performs synchronous fstat calls.
       const raw = await readFileHandleBounded({ read: handle.read.bind(handle) }, 16 * 1024);
       return JSON.parse(raw.toString("utf8"));
     } finally {
@@ -188,11 +168,34 @@ async function readInstallationMetadata(file: string): Promise<unknown> {
   }
 }
 
-export async function captureGatewayInstallationTrial(): Promise<void> {
+export async function captureGatewayInstallationTrial(
+  readiness: PreparedReadinessChecker,
+): Promise<void> {
+  if (process.env.OPENCLAW_LAUNCHER_IPC === "1" && !installationState.stopListener) {
+    installationState.stopListener = true;
+    process.on("message", (message: unknown) => {
+      if (asNullableRecord(message)?.type !== "openclaw.stop") {
+        return;
+      }
+      try {
+        const current = installationState.observer?.readiness?.();
+        const phases = listActiveDiagnosticPhases().slice(-6);
+        if (current && !current.ready && phases.length > 0) {
+          writeConsoleDiagnosticWarning(
+            `[gateway] startup phase: ${phases.at(-1)} starting total=${performance.now().toFixed(1)}ms; stopped before ready; failing: ${current.failing.join(", ")}; open phases: ${phases.join(" > ")}`,
+          );
+        }
+      } finally {
+        process.kill(process.pid, "SIGTERM");
+      }
+    });
+    process.channel?.unref();
+  }
   const observer = installationState.observer;
   if (!observer) {
     return;
   }
+  observer.readiness = readiness;
   try {
     const { captureLegacyTrial } = await import("../update/legacy-trial.js");
     observer.legacyTrial = await captureLegacyTrial(observer.root, observer.running.buildId);
@@ -248,7 +251,11 @@ function disarmInstallationLegacyTrial(observer: InstallationObserver): Promise<
       if (!prepared.publish().coreReady) {
         return;
       }
-      const { observeLegacyTrialReadiness } = await import("../update/gateway-trial.js");
+      const { announceReady, observeLegacyTrialReadiness, schedulePluginMaintenance } =
+        await import("../update/gateway-trial.js");
+      await announceReady(observer.running.buildId).finally(() =>
+        schedulePluginMaintenance(observer),
+      );
       observer.recoverTrialHistory = await observeLegacyTrialReadiness(
         observer.running.buildId,
         observer.root,
@@ -262,18 +269,39 @@ function disarmInstallationLegacyTrial(observer: InstallationObserver): Promise<
   return observer.legacyTrialCheck;
 }
 
-/** The existing maintenance tick owns disk reads; requests only consume recorded facts. */
-export async function checkGatewayInstallationReplacement(): Promise<void> {
-  const observer = installationState.observer;
-  // Resident launchers acknowledge the serving listener through the existing maintenance owner.
-  if (observer && !observer.trialSettled) {
-    observer.trialSettled = true;
-    void import("../update/gateway-trial.js")
-      .then(({ announceReady }) => announceReady(observer.running.buildId))
-      .catch(() => {
-        observer.trialSettled = false;
-      });
+async function readInstalledIdentity(root: string): Promise<InstallationIdentity | undefined> {
+  const metadata = asNullableRecord(
+    await readInstallationMetadata(path.join(root, "dist", "build-info.json")),
+  );
+  const version = normalizeNullableString(metadata?.version);
+  const buildId = normalizeNullableString(metadata?.buildId);
+  if (!version || version.length > 96 || !buildId || buildId.length > 96) {
+    return undefined;
   }
+  return { version, buildId };
+}
+
+// npm removes the old package before it writes the new one, so a missing chunk records the
+// replacement only once the new manifest exists and the lifecycle marker is gone.
+function settleMissingChunkReplacement(observer: InstallationObserver): void {
+  const root = observer.installationRoot ?? observer.root;
+  if (!root || observer.replacement || observer.settle) {
+    return;
+  }
+  observer.settle = (async () => {
+    await fs.access(path.join(root, "package.json"));
+    if (!(await isPackageLifecyclePending(root))) {
+      recordReplacement(observer, await readInstalledIdentity(root));
+    }
+  })()
+    .catch(() => {})
+    .finally(() => {
+      observer.settle = undefined;
+    });
+}
+
+export async function checkGatewayInstallationReplacement(): Promise<boolean> {
+  const observer = installationState.observer;
   if (observer?.readiness) {
     await announceGatewayInstallationReady(observer.readiness);
   }
@@ -285,26 +313,26 @@ export async function checkGatewayInstallationReplacement(): Promise<void> {
     observer.replacement ||
     getGatewaySuspendAdmissionPhase() !== "accepting"
   ) {
-    return;
+    return Boolean(observer?.replacement);
   }
   if (observer.check) {
     return observer.check;
   }
-  observer.check = readInstallationMetadata(path.join(root, "dist", "build-info.json"))
-    .then(async (value) => {
-      const metadata = asNullableRecord(value);
-      const version = normalizeNullableString(metadata?.version);
-      const buildId = normalizeNullableString(metadata?.buildId);
-      // npm can temporarily remove or partially replace metadata. Wait for a complete identity.
-      if (!version || version.length > 96 || !buildId || buildId.length > 96) {
-        return;
+  observer.check = readInstalledIdentity(root)
+    .then(async (onDisk) => {
+      if (!onDisk) {
+        return false;
       }
+      const replaced =
+        onDisk.version !== observer.running.version || onDisk.buildId !== observer.running.buildId;
       if (
-        (version !== observer.running.version || buildId !== observer.running.buildId) &&
+        replaced &&
+        !(await isPackageLifecyclePending(root)) &&
         !(observer.updateKey && (await isInstallationHeldByUpdateRun(observer.updateKey)))
       ) {
-        recordReplacement(observer, { version, buildId });
+        recordReplacement(observer, onDisk);
       }
+      return replaced;
     })
     .finally(() => {
       observer.check = undefined;
@@ -312,15 +340,8 @@ export async function checkGatewayInstallationReplacement(): Promise<void> {
   return observer.check;
 }
 
-/**
- * The update run owns the installation while it holds the install lease: it stops
- * and restarts this Gateway itself. A self-restart into the new package during the
- * run races its Doctor and Gateway start. A Gateway the run leaves stale restarts on
- * a later check, after the run releases the lease.
- */
 async function isInstallationHeldByUpdateRun(installRoot: string): Promise<boolean> {
   try {
-    // Lease reads and process probes are synchronous; they run in the handoff worker.
     const [{ prepareManagedHandoffParentStore }, { resolveServiceManagerEnv }] = await Promise.all([
       import("../infra/update-managed-service-handoff-worker.js"),
       import("../daemon/service-process-env.js"),
@@ -344,7 +365,6 @@ async function isInstallationHeldByUpdateRun(installRoot: string): Promise<boole
       await store.close();
     }
   } catch {
-    // An unreadable lease cannot hold the installation; keep today's self-restart.
     return false;
   }
 }
@@ -362,7 +382,7 @@ export function classifyGatewayStaleInstall(error: unknown): {
     return null;
   }
   if (observer) {
-    recordReplacement(observer);
+    settleMissingChunkReplacement(observer);
   }
   const restartCommand = formatCliCommand("openclaw gateway restart");
   return {

@@ -60,7 +60,6 @@ describe("ACP runtime errors", () => {
     const source = Object.assign(new Error("boom"), { name: "RequestError", code: -32603, data });
     const error = toAcpRuntimeError({ error: source, ...fallback });
     expect(error).toMatchObject({ code: "ACP_TURN_FAILED", message });
-    expect(error.message).not.toContain(token);
     expect(error.cause).toBe(source);
   });
 

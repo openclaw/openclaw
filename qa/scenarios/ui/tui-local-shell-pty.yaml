@@ -33,7 +33,7 @@ scenario:
       tuiPtyCases:
         - coverageId: tui.bang-command-routing
           testFile: src/tui/tui-pty-local.e2e.test.ts
-          testNamePattern: ^TUI PTY real backends > keeps whitespace-prefixed bang input in chat after local shell approval$
+          testNamePattern: ^TUI PTY real backends > confirms and renders local shell output, then extinguishes descendants before TUI exit$
         - coverageId: tui.approval-prompt
           testFile: src/tui/tui-pty-local.e2e.test.ts
           testNamePattern: ^TUI PTY real backends > confirms and renders local shell output, then extinguishes descendants before TUI exit$

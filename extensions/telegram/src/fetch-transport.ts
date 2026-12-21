@@ -30,7 +30,6 @@ import type {
 import { resolveRequestUrl } from "openclaw/plugin-sdk/request-url";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
-// The installed package retains dispatcher composition under Bun.
 import { Agent, fetch as undiciFetch } from "undici/index.js";
 import { extractTelegramApiMethod } from "./api-root.js";
 import {
@@ -187,9 +186,6 @@ function createTelegramDispatcher(
   mode: TelegramDispatcherMode;
   effectivePolicy: PinnedDispatcherPolicy;
 } {
-  // Telegram polling uses long-lived connections. Undici 8 enables HTTP/2 ALPN
-  // by default, which can stall Telegram long-polling on Windows/IPv6 networks.
-  // Force HTTP/1.1 for every dispatcher while keeping bounded pool defaults.
   const poolOptions = telegramAgentPoolOptions(pipelining);
   let dispatcher: TelegramDispatcher;
 
@@ -280,14 +276,28 @@ export function shouldRetryTelegramTransportFallback(err: unknown): boolean {
   );
 }
 
-// undici's ProxyAgent reports a non-200 CONNECT reply as a generic
-// RequestAbortedError (`UND_ERR_ABORTED`, the code an aborted in-flight request
-// also carries) and a socket failure while the tunnel is still being set up as
-// ProxyConnectionError (`UND_ERR_PRX_CONN`). Both happen before the TLS session
-// to api.telegram.org exists, so no request bytes reached Telegram. The tunnel
-// wording is the only signal that separates a refused CONNECT from a real
-// abort, so it is matched verbatim and only for the proxy dispatchers this
-// transport builds itself.
+const DOWNLOAD_CONNECTION_RESET_CODES = ["ECONNRESET", "EPIPE", "ECONNREFUSED", "UND_ERR_SOCKET"];
+const DOWNLOAD_TIMEOUT_OR_ABORT_CODES = [
+  "ETIMEDOUT",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT",
+  "UND_ERR_ABORTED",
+  "ABORT_ERR",
+];
+
+/** True when a file download died on a reset socket rather than a timeout or abort. */
+export function isTelegramDownloadConnectionReset(err: unknown): boolean {
+  if (findTelegramRequestAuthorityError(err)) {
+    return false;
+  }
+  const codes = collectErrorCodes(err);
+  return (
+    DOWNLOAD_CONNECTION_RESET_CODES.some((code) => codes.has(code)) &&
+    !DOWNLOAD_TIMEOUT_OR_ABORT_CODES.some((code) => codes.has(code))
+  );
+}
+
 const UNDICI_PROXY_TUNNEL_REJECTED_RE = /^Proxy response \((\d{3})\) !== 200 when HTTP Tunneling$/;
 const UNDICI_PROXY_CONNECTION_ERROR_CODE = "UND_ERR_PRX_CONN";
 
@@ -323,34 +333,15 @@ export type TelegramTransport = {
   fetch: typeof fetch;
   sourceFetch: typeof fetch;
   dispatcherAttempts?: TelegramDispatcherAttempt[];
-  /**
-   * Promote this transport to its next fallback dispatcher before the next
-   * request. The original error, when available, is retained in diagnostics.
-   * Returns false when no fallback path exists.
-   */
   forceFallback?: (reason: string, err?: unknown) => boolean;
-  /**
-   * Release all dispatchers owned by this transport and the TCP sockets they
-   * hold. Safe to call multiple times; subsequent calls resolve immediately.
-   *
-   * Callers that pass their own `proxyFetch` own the underlying dispatcher
-   * lifecycle themselves and this is effectively a no-op. Callers that let
-   * this module construct the transport MUST invoke `close()` when the
-   * transport is no longer needed (e.g. on polling session dispose or when
-   * swapping transports after a network stall); otherwise undici keeps the
-   * keep-alive sockets open indefinitely, leaking hundreds of connections
-   * to api.telegram.org over long-running sessions.
-   */
   close(): Promise<void>;
 };
 
-/** Debug proxy capture owner functions; ./fetch.js supplies them to main-thread callers. */
 export type TelegramDebugProxyCapture = {
   captureHttpExchangeAsync: typeof captureHttpExchangeAsync;
   resolveEffectiveDebugProxyUrl: typeof resolveEffectiveDebugProxyUrl;
 };
 
-/** Transport without debug proxy capture unless the caller passes its owner functions. */
 export function createTelegramTransport(
   proxyFetch?: typeof fetch,
   options?: { network?: TelegramNetworkConfig; debugProxyCapture?: TelegramDebugProxyCapture },
@@ -384,7 +375,6 @@ export function createTelegramTransport(
       ? resolveWrappedFetch(effectiveProxyFetch)
       : undiciSourceFetch;
   if (effectiveProxyFetch && !explicitProxyUrl) {
-    // The caller owns the underlying dispatcher lifecycle; nothing to close here.
     return { fetch: sourceFetch, sourceFetch, close: async () => {} };
   }
 
@@ -430,8 +420,6 @@ export function createTelegramTransport(
       createDispatcher: (freshConnection = false) => {
         let dispatcher = dispatchers.get(freshConnection);
         if (!dispatcher) {
-          // A separate bounded pool with pipelining=0 never borrows or retains
-          // idle sockets. Connection: close alone could still borrow a stale one.
           dispatcher = createTelegramDispatcher(policy, freshConnection ? 0 : 1).dispatcher;
           dispatchers.set(freshConnection, dispatcher);
           ownedDispatchers.add(dispatcher);
@@ -564,9 +552,15 @@ export function createTelegramTransport(
     }
     const method = extractTelegramApiMethod(input);
     const freshConnection = method === "sendmessage" || method === "sendrichmessage";
+    // getFile is read-only, so a reset is safe to replay on the next route; sends are not.
+    // A reset says little about the route, so that traversal stays in this request and
+    // leaves the sticky route alone: a promotion could strand later requests on a dead path.
+    const isGetFileReset = (error: unknown) =>
+      method === "getfile" && isTelegramDownloadConnectionReset(error);
+    let resetFallback = false;
     const shouldRetryRequest = (error: unknown) =>
       !closed &&
-      shouldRetryTelegramTransportFallback(error) &&
+      (shouldRetryTelegramTransportFallback(error) || isGetFileReset(error)) &&
       (!freshConnection || isSafeToRetrySendError(error));
     const requestFetch = bindTelegramTransportAuthority(
       sourceFetch,
@@ -594,7 +588,6 @@ export function createTelegramTransport(
       if (!debugProxyCapture) {
         return;
       }
-      // Finalization retains capture failures; observe the Promise returned by the SDK view.
       void debugProxyCapture
         .captureHttpExchangeAsync({
           url: resolveRequestUrl(input),
@@ -638,7 +631,7 @@ export function createTelegramTransport(
         transportAttempts[attemptIndex],
         "transport attempt loop index",
       );
-      if (attemptIndex > startIndex) {
+      if (attemptIndex > startIndex && !resetFallback) {
         promoteStickyAttempt(attemptIndex, err);
       }
       const cooldownError = getAttemptCooldownError(attemptIndex);
@@ -646,32 +639,59 @@ export function createTelegramTransport(
         err = cooldownError;
         continue;
       }
+      let requestStarted = false;
+      let resetBeforeRequestStart = false;
       try {
-        const response = await requestFetch(input, init, attempt.createDispatcher(freshConnection));
+        const dispatcher = attempt.createDispatcher(freshConnection);
+        const requestDispatcher =
+          freshConnection && attempt.exportAttempt.dispatcherPolicy?.mode === "direct"
+            ? dispatcher.compose(
+                (dispatch) => (dispatchOptions, handler) =>
+                  dispatch(dispatchOptions, {
+                    ...handler,
+                    onRequestStart(controller, context) {
+                      requestStarted = true;
+                      handler.onRequestStart?.call(this, controller, context);
+                    },
+                    onResponseError(controller, error) {
+                      resetBeforeRequestStart =
+                        !requestStarted && collectErrorCodes(error).has("ECONNRESET");
+                      handler.onResponseError?.call(this, controller, error);
+                    },
+                  }),
+              )
+            : dispatcher;
+        const response = await requestFetch(input, init, requestDispatcher);
         signal?.throwIfAborted();
         captureResponse(response, attemptIndex === startIndex ? undefined : attemptIndex);
         recordSuccessfulAttempt(attemptIndex);
         return response;
       } catch (caught) {
         signal?.throwIfAborted();
+        if (resetBeforeRequestStart && !requestStarted) {
+          throw new TelegramRequestNotStartedError(
+            "Telegram connection reset before request start",
+            {
+              cause: caught,
+            },
+          );
+        }
         const tunnelFailure = describeProxyTunnelFailure(
           attempt.exportAttempt.dispatcherPolicy?.mode,
           caught,
         );
         if (tunnelFailure) {
-          // This transport built the proxy dispatcher, so a tunnel that never
-          // opened proves the request did not reach Telegram.
           throw new TelegramRequestNotStartedError(
             `Telegram proxy tunnel did not open: ${tunnelFailure}`,
             { cause: caught },
           );
         }
         err = caught;
-        // A failed route affects later requests even when replaying this send is unsafe.
         recordAttemptFailure(attemptIndex, err);
         if (!shouldRetryRequest(err)) {
           throw err;
         }
+        resetFallback ||= isGetFileReset(err);
       }
     }
 
@@ -688,7 +708,6 @@ export function createTelegramTransport(
       closed = true;
       const toDestroy = [...ownedDispatchers];
       ownedDispatchers.clear();
-      // Destroy abandoned sockets immediately; already-destroyed dispatchers may reject.
       await Promise.allSettled(toDestroy.map(async (dispatcher) => dispatcher.destroy()));
     },
   };

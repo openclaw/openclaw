@@ -212,7 +212,7 @@ describe("installer PR publication", () => {
     },
   );
 
-  it.each(["merged", "uncertain merge", "pending", "moved", "wrong payload"])(
+  it.each(["merged", "uncertain merge", "delayed checks", "pending", "moved", "wrong payload"])(
     "requires the validated tree and an actual merged PR: %s",
     (scenario) => {
       const fixture = publicationFixture();
@@ -230,7 +230,8 @@ describe("installer PR publication", () => {
       fixture.git("push", "--quiet", "origin", "HEAD:automation/installer-sync");
       const result = shell(
         fixture.root,
-        `sleep() { :; }
+        `SECONDS=0
+sleep() { SECONDS=$((SECONDS + $1)); }
 gh() {
   if [[ "$1 $2" == "pr merge" ]]; then
     [[ "$*" == *"--squash --match-head-commit $PR_HEAD" ]] || return 64
@@ -242,7 +243,7 @@ gh() {
   elif [[ "$*" == *"headRefOid,mergeStateStatus,state"* ]]; then
     if [[ "$SCENARIO" == moved ]]; then
       printf 'moved-head\\tCLEAN\\tOPEN\\n'
-    elif [[ "$SCENARIO" == pending ]]; then
+    elif [[ "$SCENARIO" == pending || ( "$SCENARIO" == "delayed checks" && "$SECONDS" -lt 552 ) ]]; then
       printf '%s\\tBLOCKED\\tOPEN\\n' "$PR_HEAD"
     else
       printf '%s\\tCLEAN\\tOPEN\\n' "$PR_HEAD"
@@ -261,7 +262,7 @@ gh() {
 ${stepRun("sync-website", "Merge and verify installer sync")}`,
         { PR_NUMBER: "1", PR_HEAD: head, VALIDATED_TREE: validatedTree, SCENARIO: scenario },
       );
-      const merged = scenario === "merged" || scenario === "uncertain merge";
+      const merged = ["merged", "uncertain merge", "delayed checks"].includes(scenario);
       expect(result.status === 0, result.stderr).toBe(merged);
       if (merged) {
         expect(fixture.git("rev-parse", "origin/main")).not.toBe(head);

@@ -46,8 +46,6 @@ function parseTextChunkLimit(raw: unknown): number {
     return raw;
   }
   if (typeof raw === "string" && /^\d+$/.test(raw.trim())) {
-    // Positive like the numeric branch: a zero limit makes chunkSmsPlainText
-    // in send.ts emit one Twilio send per character.
     return parseStrictPositiveInteger(raw.trim()) ?? DEFAULT_TEXT_CHUNK_LIMIT;
   }
   return DEFAULT_TEXT_CHUNK_LIMIT;

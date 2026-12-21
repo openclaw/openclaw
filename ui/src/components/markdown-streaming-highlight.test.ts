@@ -77,8 +77,6 @@ describe("toStreamingMarkdownParts code fences", () => {
   });
 
   it("keeps completed tilde-fence code out of the remend tail", () => {
-    // remend only understands ``` fences; a closed ~~~ block must land in the
-    // stable prefix so its raw markers are never "completed" as inline markdown.
     const html = stream('~~~ts\nconst s = "**open";\n~~~\ncontinuing **bold');
     const fragment = htmlFragment(html);
 

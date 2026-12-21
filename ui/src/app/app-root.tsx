@@ -45,6 +45,11 @@ import type { ControlUiReadiness } from "./control-ui-readiness.ts";
 import { availableLinkReaders, availableLinkPreviewReaders } from "./link-reader-routing.ts";
 import { nativeEmbedHost, isNativeWebChromeHost } from "./native-web-chrome.ts";
 import { resolveOnboardingMode } from "./onboarding-mode.ts";
+import {
+  hasOperatorApprovalsAccess,
+  hasOperatorPairingAccess,
+  hasOperatorSelfReadAccess,
+} from "./operator-access.ts";
 import { isDesktopPanelAvailable } from "./panel-availability.ts";
 import { isRemoteControlUiIngress } from "./remote-ingress.ts";
 import { resolveGatewayCredentialsForUrlEdit } from "./settings.ts";
@@ -76,7 +81,6 @@ const BrowserDocument = lazy(() => import("../components/browser/browser-documen
 const BoardDocument = lazy(() => import("../components/board/board-document.tsx"), {
   export: "OpenClawBoardDocument",
 });
-// Approval validators stay behind document URLs, outside the normal startup graph.
 const ApprovalPage = lazy(() => import("../pages/approval/approval-page.tsx"), {
   export: "ApprovalPage",
 });
@@ -86,16 +90,13 @@ const QuestionPage = lazy(() => import("../pages/question/question-page.tsx"), {
 const LoginGate = lazy(() => import("../components/login-gate-solid.tsx"), {
   export: "LoginGate",
 });
+const NoAccess = lazy(() => import("./app-root-no-access.tsx"), { export: "NoAccess" });
 
-/** Mount into index.html's plain host; the returned disposer owns this application epoch. */
 export function mountOpenClawApp(host: HTMLElement, runtime = bootstrapApplication()): () => void {
-  // The boot frame's composer survives its frame; Solid's loading frames reinsert it.
   adoptBootComposer(runtime.documentMode === null && runtime.focusLocation === null);
   if (!runtime.warmBoot) {
     finishBootFrame();
   }
-  // render() appends to existing children; retire the HTML frame in the same
-  // task as the first Solid commit so it cannot remain beside the live app.
   host.replaceChildren();
   return render(() => OpenClawApp(host, runtime), host);
 }
@@ -119,6 +120,20 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
   const theme = projectTheme(context.theme);
   const snapshot = () => gateway.read().snapshot;
   const connected = () => snapshot().phase === "connected";
+  const connectionRoute = () => {
+    const route = router.read();
+    return (route.pendingMatches[0] ?? route.matches[0])?.routeId === "connection";
+  };
+  const noShellAccess = () => {
+    const auth = snapshot().hello?.auth ?? null;
+    return (
+      connected() &&
+      !connectionRoute() &&
+      !hasOperatorSelfReadAccess(auth) &&
+      !hasOperatorApprovalsAccess(auth) &&
+      !hasOperatorPairingAccess(auth)
+    );
+  };
   const startupStatus = () =>
     snapshot().phase === "starting" ? t("common.gatewayStarting") : undefined;
   const focusTarget =
@@ -127,11 +142,9 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
     focusTarget?.kind === "terminal" || focusTarget?.kind === "desktop" ? focusTarget : null;
   const onboarding = resolveOnboardingMode(globalThis.location?.search ?? "");
   const [startupPending, setStartupPending] = createSignal(true);
-  // A submitted login keeps ownership until the Gateway admits the connection.
   const [loginGatePinned, setLoginGatePinned] = createSignal<boolean>(
     (previous) => !connected() && (previous ?? false),
   );
-  // Drafts reset only for a replacement client, not same-client status publications.
   const loginConnection = createMemo(
     () => {
       const current = gateway.read();
@@ -165,7 +178,6 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
   };
   const renderFocusEscape = createLegacyFocusEscape(closeDocument);
   const notifyMounted = (element: HTMLElement) => {
-    // Lazy hosts commit after the root's initial readiness observation.
     queueMicrotask(() => {
       if (active && element.isConnected) {
         readiness?.invalidate();
@@ -179,8 +191,6 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
     ((startupPending() && snapshot().phase === "stopped") ||
       snapshot().phase === "starting" ||
       (snapshot().phase === "connecting" && !loginGatePinned()));
-  // A cold transport retry is not an authentication failure. Keep its admitted
-  // shell through both the scheduled wait and the next in-flight attempt.
   const startedCold = !runtime.warmBoot;
   const automaticConnectPending = () =>
     runtime.documentMode === null &&
@@ -191,10 +201,8 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
       (snapshot().phase === "connecting" &&
         (snapshot().lastErrorCode === null || snapshot().lastErrorCode === "GATEWAY_BUSY")));
   const showLoginGate = () => {
-    const route = router.read();
     const browserSignInRecovery =
-      (route.pendingMatches[0] ?? route.matches[0])?.routeId === "connection" &&
-      (context.gateway.hasStoredDeviceToken?.() ?? false);
+      connectionRoute() && (context.gateway.hasStoredDeviceToken?.() ?? false);
     return (
       !connected() &&
       !(
@@ -226,7 +234,6 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
     }
   }
   const window = host.ownerDocument.defaultView;
-  // The lazy observer reads these current facts only after automation requests it.
   function trackRoot(): void {
     gateway.revision();
     router.revision();
@@ -274,7 +281,6 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
         browser: BrowserDocument,
         dashboard: BoardDocument,
       }[focusTarget.kind];
-      // Start at the original registration boundary; the rendered boundary owns errors.
       void component.preload().catch(() => {});
     }
     if (runtime.documentMode) {
@@ -451,6 +457,7 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
               <DesktopPanel
                 client={connected() ? snapshot().client : null}
                 sessions={context.sessions}
+                runtimeConfig={context.runtimeConfig}
                 available={available()}
                 documentMode={true}
                 requestedSource={
@@ -540,7 +547,6 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
               : undefined,
             onBrowserPaired: (gatewayUrl: string) => {
               setLoginGatePinned(true);
-              // Empty session credentials let connect select the stored device token.
               context.gateway.connect({ gatewayUrl, token: "", password: "", bootstrapToken: "" });
             },
             onConnect: () => {
@@ -679,6 +685,11 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
                 </LazyRootBoundary>
               </Show>
             )}
+          </Match>
+          <Match when={noShellAccess()}>
+            <LazyRootBoundary fallback={<Splash />}>
+              <NoAccess onOpenGatewaySettings={() => context.navigate("connection")} />
+            </LazyRootBoundary>
           </Match>
           <Match when={true}>
             <Shell />

@@ -1,4 +1,3 @@
-// Codex tests cover plugin thread config plugin behavior.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CodexAppInventoryCache,
@@ -25,6 +24,7 @@ import {
   pluginDetail,
   pluginInstalled,
   pluginList,
+  pluginSearch,
   pluginSummary,
 } from "./plugin-inventory.test-helpers.js";
 import { CodexPluginMetadataCache } from "./plugin-metadata-cache.js";
@@ -355,9 +355,13 @@ describe("Codex plugin thread config", () => {
             marketplaceLoadErrors: [],
           } satisfies v2.PluginInstalledResponse;
         }
-        if (method === "plugin/list") {
-          expect(params).toEqual({ cwds: ["/repo/company"] });
-          return pluginList(
+        if (method === "plugin/search") {
+          expect(params).toEqual({
+            cwds: ["/repo/company"],
+            searchTerm: "security-review",
+            limit: 16,
+          });
+          return pluginSearch(
             [pluginSummary("security-review", { installed: false, enabled: false })],
             {
               name: "company-tools",
@@ -723,8 +727,6 @@ describe("Codex plugin thread config", () => {
           return {
             config: {
               apps: {
-                // Managed defaults can outlive a tool or remain after a local
-                // null/delete. Neither state may make the whole app disappear.
                 linear: appConfig,
               },
             },
@@ -1277,41 +1279,43 @@ describe("Codex plugin thread config", () => {
     {
       name: "an enterprise plugin unavailable before installation",
       marketplaceName: "company-tools",
-      listedPlugins: [
-        pluginSummary("security-review", {
-          installed: false,
-          enabled: false,
-          availability: "DISABLED_BY_ADMIN",
-        }),
-      ],
     },
     {
       name: "a curated plugin unavailable before installation",
       marketplaceName: CODEX_PLUGINS_MARKETPLACE_NAME,
-      listedPlugins: [
-        pluginSummary("security-review", {
-          installed: false,
-          enabled: false,
-          availability: "DISABLED_BY_ADMIN",
-        }),
-      ],
     },
-  ])("fails closed when $name", async ({ listedPlugins, marketplaceName }) => {
-    const request = vi.fn(async (method: string) => {
+    {
+      name: "a search fails after returning an unavailable plugin",
+      marketplaceName: CODEX_PLUGINS_MARKETPLACE_NAME,
+      failNextPage: true,
+    },
+  ])("fails closed when $name", async ({ marketplaceName, failNextPage }) => {
+    const request = vi.fn(async (method: string, params?: unknown) => {
       if (method === "app/installed" || method === "app/read") {
         return codexAppInventoryResponse(method, [
           appInfo("admin-denied-app", true),
           appInfo("unrelated-slack-app", true),
         ]);
       }
+      const marketplace = { name: marketplaceName, path: "/company/marketplace.json" };
       if (method === "plugin/installed") {
-        return pluginInstalled([], { name: marketplaceName, path: "/company/marketplace.json" });
+        return pluginInstalled([], marketplace);
       }
-      if (method === "plugin/list") {
-        return pluginList(listedPlugins, {
-          name: marketplaceName,
-          path: "/company/marketplace.json",
-        });
+      if (method === "plugin/search") {
+        if ((params as v2.PluginSearchParams).cursor) {
+          throw new Error("Search page unavailable");
+        }
+        return pluginSearch(
+          [
+            pluginSummary("security-review", {
+              installed: false,
+              enabled: false,
+              availability: "DISABLED_BY_ADMIN",
+            }),
+          ],
+          marketplace,
+          failNextPage ? "next" : null,
+        );
       }
       if (method === "config/read") {
         return { config: {}, layers: [] };
@@ -1872,16 +1876,48 @@ describe("Codex plugin thread config", () => {
     expect(request.mock.calls.filter(([method]) => method === "config/read")).toHaveLength(1);
   });
 
-  it("installs an unconfigured remote plugin before waiting for app inventory", async () => {
+  it("finds the exact curated plugin on a later page and activates it before app refresh", async () => {
     const appCache = new CodexAppInventoryCache();
+    const marketplaceName = "openai-curated-remote";
+    const remotePluginId = "plugin_calendar";
+    const candidate = {
+      marketplaceName,
+      marketplacePath: null,
+      plugin: pluginSummary("google-calendar@openai-curated-remote", {
+        name: "google-calendar",
+        remotePluginId,
+      }),
+    };
     let installed = false;
     const request = vi.fn(async (method: string, params?: unknown) => {
       if (method === "config/read") {
         expect(params).toEqual({ includeLayers: true });
         return { config: {}, layers: [] };
       }
-      if (method === "plugin/installed" || method === "plugin/list") {
-        return pluginList([pluginSummary("google-calendar", { installed, enabled: installed })]);
+      if (method === "plugin/installed") {
+        return pluginInstalled(
+          installed ? [{ ...candidate.plugin, installed, enabled: true }] : [],
+          {
+            name: marketplaceName,
+            path: null,
+          },
+        );
+      }
+      if (method === "plugin/list") {
+        throw new Error("Full catalog exceeds the WebSocket message limit");
+      }
+      if (method === "plugin/search") {
+        const { cursor } = params as v2.PluginSearchParams;
+        if (!cursor) {
+          return pluginSearch(
+            [pluginSummary("google-calendar")],
+            { name: "other", path: "/other.json" },
+            "filtered",
+          );
+        }
+        return cursor === "filtered"
+          ? { data: [], nextCursor: "last" }
+          : { data: [candidate], nextCursor: null };
       }
       if (method === "plugin/read") {
         return pluginDetail("google-calendar", [appSummary("google-calendar-app")]);
@@ -1909,26 +1945,78 @@ describe("Codex plugin thread config", () => {
       },
     });
     const methods = request.mock.calls.map(([method]) => method);
-    expect(methods.indexOf("plugin/install")).toBeGreaterThan(-1);
+    expect(methods).not.toContain("plugin/list");
+    expect(methods.filter((method) => method === "plugin/installed")).toHaveLength(2);
+    const search = { searchTerm: "google-calendar", scope: "global", limit: 16 };
+    expect(request.mock.calls.filter(([method]) => method === "plugin/search")).toEqual([
+      ["plugin/search", search],
+      ["plugin/search", { ...search, cursor: "filtered" }],
+      ["plugin/search", { ...search, cursor: "last" }],
+    ]);
+    const target = { remoteMarketplaceName: marketplaceName, pluginName: remotePluginId };
+    expect(request).toHaveBeenCalledWith("plugin/read", target);
+    expect(request.mock.calls.filter(([method]) => method === "plugin/install")).toEqual([
+      ["plugin/install", target],
+    ]);
     expect(methods.indexOf("app/installed")).toBeGreaterThan(methods.indexOf("plugin/install"));
   });
+
+  it.each(["missing", "disabled"])(
+    "keeps apps hidden when the installed snapshot still reports a %s plugin after install",
+    async (state) => {
+      let installed = false;
+      const request = vi.fn(async (method: string) => {
+        if (method === "plugin/installed") {
+          return pluginInstalled(
+            installed && state === "disabled"
+              ? [pluginSummary("google-calendar", { installed })]
+              : [],
+          );
+        }
+        if (method === "plugin/search") {
+          return pluginSearch([pluginSummary("google-calendar", { installed })]);
+        }
+        if (method === "plugin/install") {
+          installed = true;
+          return { authPolicy: "ON_USE", appsNeedingAuth: [] };
+        }
+        if (method === "app/installed" || method === "app/read") {
+          return codexAppInventoryResponse(method, [appInfo("google-calendar-app", true)]);
+        }
+        return createReadyCalendarRequest()(method);
+      });
+      const config = await buildCodexPluginThreadConfig({
+        pluginConfig: calendarPluginConfig(),
+        appCache: new CodexAppInventoryCache(),
+        appCacheKey: "runtime",
+        request,
+      });
+      expect(installed).toBe(true);
+      expect(config.policyContext.apps).toEqual({});
+      expect(config.configPatch?.apps).toEqual({ _default: disabledAppPolicy });
+      expect(config.diagnostics.map(({ code }) => code)).toContain("plugin_activation_failed");
+      expect(request.mock.calls.map(([method]) => method)).not.toContain("plugin/list");
+    },
+  );
 
   it("keeps installed apps available when unrelated native refreshes fail", async () => {
     const appCache = await cacheApps([appInfo("google-calendar-app", true)]);
 
     const readyCalendarRequest = createReadyCalendarRequest();
+    let installed = false;
     const config = await buildCodexPluginThreadConfig({
       pluginConfig: calendarPluginConfig(),
       appCache,
       appCacheKey: "runtime",
       nowMs: 1,
       request: async (method) => {
-        if (method === "plugin/installed" || method === "plugin/list") {
-          return pluginList([
-            pluginSummary("google-calendar", { installed: false, enabled: false }),
+        if (method === "plugin/installed") {
+          return pluginInstalled([
+            pluginSummary("google-calendar", { installed, enabled: installed }),
           ]);
         }
         if (method === "plugin/install") {
+          installed = true;
           return { authPolicy: "ON_USE", appsNeedingAuth: [] } satisfies v2.PluginInstallResponse;
         }
         if (method === "skills/list") {
@@ -2105,7 +2193,6 @@ describe("Codex plugin thread config", () => {
       { apps: { calendar: { tools: { read: { enabled: true } } } } },
       { apps: { calendar: { tools: { ["__proto__"]: { approval_mode: "auto" } } } } },
     );
-    // Only own properties reach the native JSON request.
     const wireConfig = JSON.stringify(config);
     expect(JSON.parse(wireConfig)).toEqual({
       apps: {
@@ -2379,7 +2466,7 @@ describe("Codex plugin thread config", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
-  it("settles a missing plugin from one successful metadata snapshot", async () => {
+  it.each(["empty", "fuzzy"])("settles a completed %s search miss", async (search) => {
     const metadataCache = new CodexPluginMetadataCache();
     const appCache = await cacheApps([]);
     const pluginConfig = codexPluginConfig({ plugins: { calendar: curatedPlugin("calendar") } });
@@ -2387,13 +2474,18 @@ describe("Codex plugin thread config", () => {
       if (method === "config/read") {
         return { config: {}, layers: [] };
       }
-      if (method !== "plugin/installed" && method !== "plugin/list") {
-        throw new Error(`unexpected request ${method}`);
+      const marketplace = { name: "openai-curated-remote", path: null };
+      if (method === "plugin/installed") {
+        expect(params).toEqual({});
+        return pluginInstalled([], marketplace);
       }
-      expect(params).toEqual({});
-      return method === "plugin/installed"
-        ? pluginInstalled([], { name: "openai-curated-remote", path: null })
-        : pluginList([], { name: "openai-curated-remote", path: null });
+      if (method === "plugin/search") {
+        return pluginSearch(
+          search === "empty" ? [] : [pluginSummary("calendar-tools", { name: "calendar" })],
+          marketplace,
+        );
+      }
+      throw new Error(`unexpected request ${method}`);
     });
     const build = () =>
       buildCodexPluginThreadConfig({
@@ -2410,7 +2502,11 @@ describe("Codex plugin thread config", () => {
 
     expect(first.diagnostics.map((diagnostic) => diagnostic.code)).toContain("plugin_missing");
     expect(second.diagnostics.map((diagnostic) => diagnostic.code)).toContain("plugin_missing");
-    expect(request.mock.calls.filter(([method]) => method === "plugin/list")).toHaveLength(1);
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      "plugin/installed",
+      "plugin/search",
+      "plugin/installed",
+    ]);
     expect(
       resolveRecoverableCodexPluginConfigKeys({
         policy: resolveCodexPluginsPolicy(pluginConfig),
@@ -2506,7 +2602,6 @@ function createReadyCalendarRequest() {
     throw new Error(`unexpected request ${method}`);
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
 
 describe("missing configured plugins", () => {
   it.each([
@@ -2539,18 +2634,27 @@ describe("missing configured plugins", () => {
         },
       });
       const savedSettings = structuredClone(pluginConfig);
+      const request = inventoryRequest(() => false);
       const result = await buildCodexPluginThreadConfig({
         pluginConfig,
         appCache: new CodexAppInventoryCache(),
         appCacheKey: "missing-plugin",
-        request: inventoryRequest(() => false),
+        request,
       });
+      const methods = request.mock.calls.map(([method]) => method);
+      expect(methods.filter((method) => method === "plugin/search")).toHaveLength(enabled ? 1 : 0);
+      expect(methods).not.toContain("plugin/list");
+      expect(methods).not.toContain("plugin/install");
+      for (const [method, params] of request.mock.calls) {
+        if (method === "plugin/read") {
+          expect(params).toMatchObject({ pluginName: "healthy" });
+        }
+      }
       expect(result.policyContext.apps["healthy-app"]).toMatchObject({
         pluginName: "healthy",
         marketplaceName: CODEX_PLUGINS_MARKETPLACE_NAME,
         destructiveApprovalMode: "ask",
       });
-      // Even an app display name matching the missing entry follows account policy.
       expect(result.policyContext.apps["account-app"]).toMatchObject({
         source: "account",
         allowDestructiveActions: true,
@@ -2597,8 +2701,8 @@ function inventoryRequest(isMissingAvailable: () => boolean) {
     if (method === "plugin/installed") {
       return pluginInstalled(summaries);
     }
-    if (method === "plugin/list") {
-      return pluginList(summaries);
+    if (method === "plugin/search") {
+      return pluginSearch(summaries);
     }
     if (method === "plugin/read") {
       const name = (params as { pluginName: string }).pluginName;

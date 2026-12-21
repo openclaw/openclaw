@@ -17,6 +17,8 @@ import {
 } from "./attachment-payload-store.ts";
 import { makeChatHost, requestCalls, requireRecord } from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
+import { markQueuedChatSendsWaitingForReconnect } from "./chat-queue-reconnect.ts";
 import { removeQueuedMessage, updateQueuedMessage } from "./chat-queue.ts";
 import { resumeStoredChatOutboxes, retryQueuedChatMessage } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
@@ -69,6 +71,64 @@ function custodyHost(
   };
   return { host, owner, select, stop };
 }
+
+it("keeps a pre-dispatch storage fallback only for the original recovery scope", async () => {
+  failStorageWrites(new DOMException("quota exceeded", "QuotaExceededError"));
+  const sessionKey = "agent:main";
+  const sessionId = "original-session";
+  const text = "Only unsaved copy";
+  const history = idleChatHistory(sessionKey);
+  history.sessionInfo.sessionId = sessionId;
+  const { host, select } = custodyHost(
+    {
+      sessionKey,
+      currentSessionId: sessionId,
+      chatMessage: text,
+      requestHandlers: {
+        "chat.history": history,
+        "chat.send": (params: unknown) => ({
+          runId: requireRecord(params, "recovered send").idempotencyKey,
+          status: "started",
+          messageSeq: 1,
+        }),
+      },
+    },
+    true,
+    true,
+  );
+  const submit = handleSendChat(host, undefined, undefined, new Event("submit"));
+  expect(host.chatMessage).toBe("");
+  expect(host.chatQueue).toMatchObject([{ text, sendAttempts: 0 }]);
+  const { id, sendRunId } = host.chatQueue[0]!;
+  expect(sendRunId).toBeTypeOf("string");
+  expect(listStoredChatOutboxes(host)).toEqual([]);
+  expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+  host.connected = false;
+  host.connectionEpoch++;
+  markQueuedChatSendsWaitingForReconnect(host);
+  host.client = createTestGatewayClient(host.request);
+  vi.spyOn(host.client, "recoveryScopeReady", "get").mockReturnValue(false);
+  chatOutboxOwner(host).syncHost(host);
+  expect(host.chatQueue).toEqual([]);
+  expect(await submit).toBe(true);
+
+  host.connected = true;
+  select("owner-b", true);
+  await resumeStoredChatOutboxes(host);
+  expect(host.chatQueue).toEqual([]);
+  expect(chatOutboxOwner(host).allItems(host)).toEqual([]);
+  expect(host.chatMessage).toBe("");
+  expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+
+  select("owner-a", true);
+  expect(host.chatQueue).toMatchObject([{ id, text, sendRunId, sendAttempts: 0 }]);
+  await Promise.all([resumeStoredChatOutboxes(host), resumeStoredChatOutboxes(host)]);
+  await resumeStoredChatOutboxes(host);
+  expect(requestCalls(host.request, "chat.send").map((call) => call[1])).toEqual([
+    expect.objectContaining({ sessionKey, sessionId, message: text, idempotencyKey: sendRunId }),
+  ]);
+  expect(host.chatQueue).toEqual([]);
+});
 
 it.each([
   { mode: "replay", replacement: false },
@@ -127,7 +187,7 @@ it.each([
       expect(host.chatQueue).toEqual([]);
       expect(chatOutboxOwner(host).allItems(host)).toEqual([]);
       if (mode === "replay") {
-        await retryQueuedChatMessage(host, original.id);
+        await retryQueuedChatMessage(host, original.id, { source: "user" });
       }
       expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
       select("owner-a");
@@ -226,7 +286,7 @@ it.each(["retry", "discard"])(
       expect(discarded).toHaveBeenCalledOnce();
       expect(getChatAttachmentBlob(attachment)).toBeNull();
     } else {
-      await retryQueuedChatMessage(host, original.id);
+      await retryQueuedChatMessage(host, original.id, { source: "user" });
       expect(requestCalls(request, "chat.send")).toHaveLength(1);
       expect(requestCalls(request, "chat.send")[0]?.[1]).toMatchObject({
         message: original.text,
@@ -364,7 +424,7 @@ it.each([
           [{ expected: saved.queue[0]!, next: null }],
           saved.agentId,
         ),
-      ).toBe(true);
+      ).toBe("committed");
     } else {
       expect(removeQueuedMessage(peer, original.id, { discard: true })).toBe("removed");
     }
@@ -376,3 +436,37 @@ it.each([
     expect(source.chatQueue).toEqual([]);
   },
 );
+
+it("retains a hidden opaque-thread volatile attachment until its owner discards it", async () => {
+  const first = "agent:main:main:thread:$Ab";
+  const second = "agent:main:main:thread:$ab";
+  const attachment = registerTextPayload("opaque-custody");
+  onTestFinished(() => releaseChatAttachmentPayloads([attachment]));
+  const { host, owner } = custodyHost({ sessionKey: first, connected: false, requestHandlers: {} });
+  const admission = captureChatOutboxAdmission(host, first);
+  owner.keep(
+    host,
+    admission.scope,
+    {
+      id: "hidden-volatile",
+      text: "Keep first thread payload",
+      createdAt: 1,
+      routingSessionKey: first,
+      attachments: [attachment],
+      sendState: "waiting-reconnect",
+    },
+    true,
+  );
+  expect(owner.hasVolatile(host, "hidden-volatile")).toBe(true);
+  expect(host.chatQueue).toHaveLength(1);
+  host.sessionKey = second;
+  owner.syncHost(host);
+  expect(host.chatQueue).toEqual([]);
+  expect(owner.locate(host, "hidden-volatile")?.item.attachments).toEqual([attachment]);
+  expect(await getChatAttachmentBlob(attachment)?.text()).toBe("opaque-custody");
+  host.sessionKey = first;
+  owner.syncHost(host);
+  expect(host.chatQueue[0]?.id).toBe("hidden-volatile");
+  expect(removeQueuedMessage(host, "hidden-volatile", { discard: true })).toBe("removed");
+  expect(getChatAttachmentBlob(attachment)).toBeNull();
+});

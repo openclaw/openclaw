@@ -70,7 +70,13 @@ it("serializes concurrent Settings builders with checkout artifact writers", asy
     controlUi: {
       entry: "dist/control-ui/source/index.js",
       activation: "settings-only",
-      settingsViews: [{ section: "memory", panel: "overview" }],
+      settingsViews: [
+        {
+          section: "memory",
+          panel: "overview",
+          settings: { "plugin.fixture.label": { label: "Label" } },
+        },
+      ],
     },
   });
   plugin.write("index.ts", "export {};");
@@ -114,13 +120,18 @@ it("serializes concurrent Settings builders with checkout artifact writers", asy
   }
   const distribution = fixtureFiles(files.file("dist/extensions/fixture"));
   const manifest = JSON.parse(distribution.read("openclaw.plugin.json"));
-  expect(manifest.controlUi.settingsViews).toEqual([{ section: "memory", panel: "overview" }]);
+  expect(manifest.controlUi.settingsViews).toEqual([
+    {
+      section: "memory",
+      panel: "overview",
+      settings: { "plugin.fixture.label": { label: "Label" } },
+    },
+  ]);
   expect(distribution.read(manifest.controlUi.entry)).toContain("Fixture");
   expect(
     files.read("dist/extensions/node_modules/openclaw/plugin-sdk/provider-usage.js"),
   ).toContain('export * from "../../../../plugin-sdk/provider-usage.js"');
 
-  // Vite invokes buildStart from native bundler callbacks after its CLI import returns.
   const configPath = files.file("vite.config.mts");
   const preparer = moduleUrl("scripts/lib/prepare-control-ui-settings.mts");
   files.write(
@@ -208,8 +219,6 @@ it("rebuilds browser assets without invalidating unchanged manifest inputs", () 
     controlUi: { styles, entry },
   });
   const asset = files.read(entry);
-  // External runtime compilation clears dist after the asset phase snapshots
-  // source identity. Rebuilding must restore assets without republishing that input.
   for (const manifest of [authoredManifest, compactManifest]) {
     fs.writeFileSync(manifestPath, manifest);
     const before = fs.statSync(manifestPath, { bigint: true });
@@ -225,7 +234,6 @@ it("rebuilds browser assets without invalidating unchanged manifest inputs", () 
     expect(after).toMatchObject({ ino: before.ino, ctimeNs: before.ctimeNs });
   }
 
-  // Generated publication retains the atomic writer's refusal of linked destinations.
   const linkedManifest = path.join(rootDir, "linked-manifest.json");
   fs.renameSync(generatedManifestPath, linkedManifest);
   fs.symlinkSync(linkedManifest, generatedManifestPath, "file");

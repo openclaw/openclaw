@@ -30,7 +30,6 @@ export type PluginSettingsEditorModel = {
   onBack: () => void;
 };
 
-/** Only an absent list means no blocks; never overwrite an unreadable policy. */
 export function pluginToolBlockEntries(
   config: Readonly<Record<string, unknown>> | null,
 ): string[] | null {

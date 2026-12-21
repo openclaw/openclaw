@@ -27,7 +27,6 @@ export async function readSecretFileInWorker(
     workerUrl: resolveRuntimeProcessEntrypointUrl("secretFileRead"),
     workerClass: "file-reader",
   }));
-  // Capture the caller's current home/cwd without doing a filesystem lookup.
   const resolvedPath = resolveHomeRelativePath(filePath.trim());
   const reply = await pool.run(
     { filePath: resolvedPath, label, options, nativeMode: getFsSafeNativeConfig().mode },

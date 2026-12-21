@@ -13,10 +13,7 @@ import {
   assertTelegramProviderThread,
   resolveTelegramProviderObservedThreadId,
 } from "./provider-thread-proof.js";
-import {
-  buildTelegramThreadReplyParams,
-  resolveTelegramSendThreadSpec,
-} from "./reply-parameters.js";
+import { buildTelegramThreadReplyParams } from "./reply-parameters.js";
 import {
   createRequestWithChatNotFound,
   createTelegramNonIdempotentRequestWithDiag,
@@ -34,8 +31,11 @@ import type {
 } from "./send-message-types.js";
 import { recordSentMessage } from "./sent-message-cache.js";
 import { parseTelegramTarget, resolveTelegramTargetChatType } from "./targets.js";
+import { resolveTelegramSendThreadSpec } from "./thread-spec.js";
 
 type PreparedTelegramOutbound = {
+  requestedTo?: string;
+  requestedThreadId?: number;
   chatId: string;
   threadSpec?: ReturnType<typeof resolveTelegramSendThreadSpec>;
   threadParams: ReturnType<typeof buildTelegramThreadReplyParams>;
@@ -79,7 +79,6 @@ export function withTelegramMessageAction<T, TMessageId extends string | number 
   });
 }
 
-/** Forward effects only when the resolved target is a private chat. */
 export function resolveTelegramMessageEffectParams(
   chatId: string,
   messageEffectId: string | undefined,
@@ -97,8 +96,9 @@ export function buildTelegramProviderDeliveryResult(params: {
   message: TelegramOutboundPromptContextMessage;
   messageId: string | number;
   fallbackChatId: string | number;
+  requestedTo?: string;
+  requestedThreadId?: number;
   successfulSendThread?: TelegramThreadSpec;
-  /** Null when the accepted request had no native reply, omitted when it was not observed. */
   acceptedReplyToMessageId?: number | null;
   kind?: MessageReceiptPartKind;
   meta?: TelegramSendResult["meta"];
@@ -123,11 +123,23 @@ export function buildTelegramProviderDeliveryResult(params: {
       part.nativeReplyAbsent = true;
     }
   }
+  const meta =
+    params.requestedTo !== undefined
+      ? Object.assign(params.meta ?? {}, {
+          telegramPreparedRoute: Object.freeze({
+            requestedTo: params.requestedTo,
+            requestedThreadId: params.requestedThreadId,
+            chatId: String(params.fallbackChatId),
+            threadId: params.successfulSendThread?.id,
+            threadScope: params.successfulSendThread?.scope,
+          }),
+        })
+      : params.meta;
   return {
     messageId,
     chatId,
     ...(receipt ? { receipt } : {}),
-    ...(params.meta ? { meta: params.meta } : {}),
+    ...(meta ? { meta } : {}),
   };
 }
 
@@ -164,6 +176,8 @@ export async function prepareTelegramOutbound(params: {
     directMessagesTopicId?: number;
     replyToMessageId?: number;
     replyQuoteText?: string;
+    replyQuotePosition?: number;
+    replyQuoteEntities?: unknown[];
     useReplyIdAsQuoteSource?: boolean;
   };
   useApiErrorLogging?: boolean;
@@ -188,10 +202,8 @@ export async function prepareTelegramOutbound(params: {
     gatewayClientScopes: params.opts.gatewayClientScopes,
   });
   const threadParams = buildTelegramThreadReplyParams({
+    ...params.thread,
     thread: threadSpec,
-    replyToMessageId: params.thread?.replyToMessageId,
-    replyQuoteText: params.thread?.replyQuoteText,
-    useReplyIdAsQuoteSource: params.thread?.useReplyIdAsQuoteSource,
   });
   const requestWithDiag = createTelegramNonIdempotentRequestWithDiag({
     cfg,
@@ -200,6 +212,8 @@ export async function prepareTelegramOutbound(params: {
     useApiErrorLogging: params.useApiErrorLogging,
   });
   return {
+    requestedTo: rawTarget,
+    requestedThreadId: params.thread?.messageThreadId,
     chatId,
     threadSpec,
     threadParams,
@@ -212,7 +226,10 @@ export async function prepareTelegramOutbound(params: {
 
 export async function finalizeTelegramOutbound(params: {
   context: TelegramApiContext;
-  prepared: Pick<PreparedTelegramOutbound, "chatId" | "threadSpec">;
+  prepared: Pick<
+    PreparedTelegramOutbound,
+    "chatId" | "threadSpec" | "requestedTo" | "requestedThreadId"
+  >;
   result: Parameters<typeof recordOutboundMessageForPromptContext>[0]["message"];
   resultContext: string;
   botUserId?: number;
@@ -231,6 +248,8 @@ export async function finalizeTelegramOutbound(params: {
     message: params.result,
     messageId,
     fallbackChatId: params.prepared.chatId,
+    requestedTo: params.prepared.requestedTo,
+    requestedThreadId: params.prepared.requestedThreadId,
     successfulSendThread: params.prepared.threadSpec,
     onDeliveryResult: params.onDeliveryResult,
   });

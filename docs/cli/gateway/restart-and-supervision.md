@@ -21,13 +21,23 @@ openclaw gateway restart --force
 openclaw gateway restart --wait 30s
 ```
 
+A plain `openclaw gateway restart` from a terminal does not wait for active replies to
+finish; it interrupts them. To let active work drain first, use
+`openclaw gateway restart --safe`. For a launchd, systemd, or Task Scheduler service, a
+plain restart goes through that service manager; `--safe` instead asks the running
+Gateway to restart itself and may keep its current process environment. On Windows, a
+plain restart launched from inside the Gateway service uses the safe path, as described
+below.
+
 <Warning>
 Manual restart signals now use `SIGUSR2`. `SIGUSR1` starts Node's inspector and no longer restarts the Gateway. Update scripts that send the old signal; prefer `openclaw gateway restart` for service-aware restarts.
 </Warning>
 
 If restart cannot verify a live serving owner, it leaves the process untouched.
-Run `openclaw gateway status --deep`, fix the reported startup failure (for example,
-a stopped Tailscale backend when Serve is configured), then run
+Run `openclaw gateway status --deep`. If the Gateway is reachable, for example after
+the host name changed, run `openclaw gateway restart --safe` to have the running
+Gateway restart itself after active work drains. Otherwise, fix the reported startup
+failure (for example, a stopped Tailscale backend when Serve is configured), then run
 `openclaw gateway start` to wait for readiness. A loaded service or a running PID
 alone does not prove that the Gateway is serving. Reinstallation is not a remedy
 for an unresolved startup dependency or unknown process ownership.
@@ -64,6 +74,13 @@ runtime is never reused for an in-process restart. If leaked handles keep Node
 alive past the shutdown deadline, the native watchdog kills the process. That
 signal exit is accepted; the service manager starts a fresh Gateway.
 
+When launchd directly manages the Node Gateway on macOS, a config restart starts
+a detached helper. Its 330-second countdown begins when Node closes the pipe to
+the helper, after synchronous exit handlers finish. If the outgoing process is
+still alive at the deadline, the helper logs the timeout in `gateway-restart.log`,
+terminates that process, and asks launchd to start the Gateway. A replacement
+already started by KeepAlive keeps running.
+
 Admission-close logs name the shutdown trigger, for example `stop (SIGTERM)` or
 `restart (SIGUSR2: config reload: gateway.bind)`. Process failures retain their
 cause, for example `stop (process exit: unhandled rejection)`, while host lifeline
@@ -78,8 +95,10 @@ so repeated stops across process lifetimes are logged at info without the hint.
 Restart-intent settlement has a one-second bound, including queued signals and
 closed stores. If it stalls, SIGTERM proceeds with ordinary graceful shutdown:
 record running sessions for resume, abort work, and run bounded cleanup. A locally
-authorized SIGUSR2 can continue without the stored intent; an unauthorized signal
-still requires authorization. A timed-out stored restart intent may be lost.
+authorized SIGUSR2 can continue without the stored intent. An external SIGUSR2
+that times out follows the normal `commands.restart` policy: it schedules a
+restart if enabled and is ignored if disabled. A timed-out stored restart intent
+may be lost.
 
 A SIGTERM that arrives after an in-process restart released Gateway state stops
 the Gateway and logs at info, since no restart intent can be read then. Deep local status shows
@@ -110,9 +129,9 @@ the database path and read error instead of reporting a config read failure.
 Stop OpenClaw processes, then restore that file from a verified backup, as
 `openclaw doctor` also advises.
 
-An in-process restart requested with `OPENCLAW_NO_RESPAWN=1` cannot reuse a runtime
-that still owns resources. The process exits instead, allowing its supervisor to
-start a fresh Gateway.
+Outside the resident launcher, an in-process restart requested with
+`OPENCLAW_NO_RESPAWN=1` cannot reuse a runtime that still owns resources. The
+process exits instead, allowing its supervisor to start a fresh Gateway.
 
 `--force` begins restart immediately and closes new admissions. It skips active-work
 deferral, then follows the same marker, abort, persistence, and bounded-cleanup
@@ -192,9 +211,11 @@ Doctor also validates the environment saved in the installed service. A standard
 
 On macOS and Windows, native service-managed profile names must be lowercase. Runtime-only profiles may still use uppercase, but case-distinct names such as `Main` and `main` share paths on normal case-insensitive filesystems and cannot safely own separate native services. On macOS, the lowercase names `gateway` and `node` are also unavailable for native service management because their historical LaunchAgent labels collide with the default Gateway and node-host services.
 
-Named profiles must also use the native service identity derived from `OPENCLAW_PROFILE`. Unset `OPENCLAW_LAUNCHD_LABEL`, `OPENCLAW_SYSTEMD_UNIT`, or `OPENCLAW_WINDOWS_TASK_NAME` before service management; custom identities remain available for the default profile or runtime-only/external-supervisor setups.
+For named profiles, use the service name OpenClaw derives from `OPENCLAW_PROFILE`. Unset custom overrides in `OPENCLAW_LAUNCHD_LABEL`, `OPENCLAW_SYSTEMD_UNIT`, or `OPENCLAW_WINDOWS_TASK_NAME` before managing the service. Custom names are supported for the default profile and for services you manage outside OpenClaw.
 
-On Linux, discovery also recognizes legacy `openclaw-<profile>` unit names. A custom system unit can belong to the default installation when its OpenClaw launcher, service account, profile, and state/config paths identify that installation. Discovery uses systemd's effective command and environment, including drop-ins and environment files. If multiple custom units match or a wrapper makes their identity unclear, specify the intended unit with `OPENCLAW_SYSTEMD_UNIT`; OpenClaw does not choose the first unit carrying its marker.
+On Linux, leave `OPENCLAW_SYSTEMD_UNIT` unset when managing a named profile. For example, `openclaw --profile work gateway install --force` can verify and refresh an existing `openclaw-work.service` in place. It checks both the legacy and current names for a competing system service. This does not allow you to set the legacy name as an override for `gateway uninstall` or other service commands. Names shared with a Node host or another Gateway profile are excluded from this refresh.
+
+A custom system unit can belong to the default installation when its OpenClaw launcher, service account, profile, and state/config paths identify that installation. Discovery uses systemd's effective command and environment, including drop-ins and environment files. If multiple custom units match or a wrapper makes their identity unclear, specify the intended unit with `OPENCLAW_SYSTEMD_UNIT`; OpenClaw does not choose the first unit carrying its marker.
 
 Doctor offers duplicate user-unit cleanup only when both managers' loaded Gateway commands identify the selected account, profile, state/config paths, and matching port selection. It rechecks the units after confirmation. Different or unverifiable identities leave the user unit in place. Cleanup removes only the confirmed user unit, then reports any remaining matching user unit or unverifiable discovery; another unit requires its own inspection and confirmation on a later Doctor run.
 

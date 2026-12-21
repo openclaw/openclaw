@@ -25,15 +25,15 @@ import { resolveUpdateInstallRoot } from "../../infra/update-install-root.js";
 import { prepareManagedHandoffLeaseStore } from "../../infra/update-managed-service-handoff-lease.js";
 import { resolveLegacyGatewayManagedUpdateLeaseDatabasePath } from "../../infra/update-managed-service-handoff-legacy-store.js";
 import { ManagedHandoffCustodyRetainedError } from "../../infra/update-managed-service-handoff-reclamation.js";
-import type { PluginCohortRecoveryPair } from "../../infra/update-plugin-cohort-schema.js";
 import { POST_CORE_UPDATE_ENV } from "../../infra/update-post-core-context.js";
+import { inspectUpdateRepairDriverAdmission } from "../../infra/update-repair-driver-admission.js";
 import {
-  inspectUpdateRepairDriverAdmission,
+  formatUpdateRunOwnership,
   inspectNewerRecoveryHistory,
+  isPendingUpdateRunActivation,
   needsPostCoreRepair,
   isFreshUnacknowledgedAbandonedUpdateRun,
   recordedUpdateRunDrivers,
-  inspectUpdateRunAbandonment,
 } from "../../infra/update-run-activity.js";
 import { listUnverifiedDataAtRisk } from "../../infra/update-run-data-at-risk.js";
 import { inspectUpdateRunDriver } from "../../infra/update-run-driver.js";
@@ -41,7 +41,6 @@ import { findUpdateGatewayStop } from "../../infra/update-run-gateway-stop.js";
 import {
   acknowledgeAbandonedUpdateRun,
   createUpdateRun,
-  getUpdateRun,
   listUpdateRuns,
   reconcileAbandonedUpdateRunsAsync,
   reconcilePackageOwnerRefusal,
@@ -52,16 +51,11 @@ import {
   isAcknowledgedAbandonedUpdateRun,
   isUnacknowledgedPackageOwnerRefusal,
 } from "../../infra/update-run-record.js";
-import {
-  assertUpdateRecoveryAdmission,
-  inspectPluginCohortRecoveryAdmission,
-} from "../../infra/update-run-recovery-admission.js";
+import { assertUpdateRecoveryAdmission } from "../../infra/update-run-recovery-admission.js";
 import type { UpdateRecoveryFence } from "../../infra/update-run-recovery-types.js";
-import { pluginCohortRecoveryMatchesSource } from "../../infra/update-run-recovery.js";
 import { DEFAULT_UPDATE_STEP_TIMEOUT_MS } from "../../infra/update-run-timeouts.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { defaultRuntime } from "../../runtime.js";
-import type { OpenClawStateDatabaseOptions } from "../../state/openclaw-state-db-contract.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { assertOpenClawStateWriteAllowedAtPath } from "../../state/openclaw-state-ownership-preflight.js";
 import { formatCliCommand } from "../command-format.js";
@@ -81,18 +75,11 @@ import {
   type UpdateFinalizeOptions,
 } from "./shared.js";
 import { withUpdateDatabaseEngine } from "./update-command-database-engine.js";
-import {
-  captureUpdateCommandExecutorAuthority,
-  withUpdateCommandExecutor,
-} from "./update-command-executor.js";
+import { withUpdateCommandExecutor } from "./update-command-executor.js";
 import { updateFinalizeCommand, type UpdateCoreCompletion } from "./update-command-finalize.js";
 import { refuseImmutableUpdateActivation } from "./update-command-immutable.js";
 import { resolveServiceRefreshEnv } from "./update-command-service-env.js";
 import { updateMaintenanceError } from "./update-maintenance-error.js";
-import {
-  inspectPluginCohortInstallation,
-  settleInterruptedUpdatePluginCohort,
-} from "./update-plugin-cohort-settlement.js";
 import {
   reportRetainedUpdateCustody,
   type RetainedUpdateCustodyReport,
@@ -106,29 +93,13 @@ export function updateRepairCommand(opts: UpdateFinalizeOptions): Promise<void> 
 }
 
 async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
-  // Recovery refusal precedes discovery; later mutation checks still revalidate.
-  let pluginCohort: PluginCohortRecoveryPair | undefined;
-  try {
-    await assertUpdateRecoveryAdmission({ env: process.env });
-  } catch (error) {
-    pluginCohort = await inspectPluginCohortRecoveryAdmission({ env: process.env });
-    if (!pluginCohort) {
-      throw error;
-    }
-  }
+  await assertUpdateRecoveryAdmission({ env: process.env });
   const discoveredRoot = await resolveUpdateRoot();
-  const installKey = resolveUpdateInstallRoot(discoveredRoot);
-  if (pluginCohort) {
-    inspectRepairCohortInstallation(pluginCohort, installKey, { env: process.env });
-  }
   await refuseHostOwnedUpdate(discoveredRoot, opts);
   await refuseImmutableUpdateActivation(discoveredRoot, opts);
   const timeoutMs = parseUpdateTimeoutMs(opts.timeout);
   const env = resolveServiceRefreshEnv(process.env, tryProcessCwd());
   const options = { env, busyTimeoutMs: timeoutMs ?? DEFAULT_UPDATE_STEP_TIMEOUT_MS };
-  if (pluginCohort && !pluginCohortRecoveryMatchesSource(pluginCohort, options)) {
-    throw new Error("Plugin cohort recovery selected a different state or configuration path.");
-  }
   assertConfigWriteAllowedInCurrentMode({ env });
   await assertOpenClawStateWriteAllowedAtPath({
     databasePath: resolveOpenClawStateSqlitePath(env),
@@ -139,8 +110,10 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
   const inheritedRunId = env[UPDATE_RUN_ID_ENV];
   let admission = inspectUpdateRepairDriverAdmission(activeRuns, inheritedRunId);
   const reconcileUnderRepairOwnership = async (repairOwnership: UpdateRecoveryFence) => {
-    // Settle independently: an unresolved sibling must not discard proven progress.
     for (const run of activeRuns) {
+      if (isPendingUpdateRunActivation(run)) {
+        continue;
+      }
       const reconciled = await reconcileAbandonedUpdateRunsAsync(
         { explicit: true, runIds: [run.runId] },
         { ...options, repairOwnership },
@@ -159,7 +132,6 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
     admission = inspectUpdateRepairDriverAdmission(activeRuns, inheritedRunId);
   };
   if (
-    !pluginCohort &&
     admission.kind === "conflict" &&
     !inheritedRunId &&
     activeRuns.some((run) =>
@@ -178,26 +150,17 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
       await reconcileUnderRepairOwnership(repairOwnership);
     });
   }
-  // This predicts only whether native custody could reconcile ambiguous history;
-  // it grants no effects and never defers a proven live driver.
-  const deferCohortDriverAdmission =
-    pluginCohort &&
-    !inheritedRunId &&
-    activeRuns.every(
-      (run) =>
-        inspectUpdateRunAbandonment(run, { explicit: true, exclusiveRepair: true }) !== undefined,
-    );
-  if (admission.kind === "conflict" && !deferCohortDriverAdmission) {
+  const pendingActivation = activeRuns.find(isPendingUpdateRunActivation);
+  if (pendingActivation) {
+    throw new Error(formatUpdateRunOwnership(pendingActivation));
+  }
+  if (admission.kind === "conflict") {
     throw new Error(admission.message);
   }
   const validChannel = opts.channel === undefined || normalizeUpdateChannel(opts.channel) !== null;
   let retained: RetainedUpdateCustodyReport | undefined;
   const prepareHandoffRepair = async () => {
-    // Admission keys custody by the canonical installation, not a lexical slot.
     const root = resolveUpdateInstallRoot(await resolveUpdateRoot());
-    if (pluginCohort && root !== installKey) {
-      throw new Error("Plugin cohort repair selected a different installation before custody.");
-    }
     try {
       const packageLease = await readPackageActivationRepairLease(root);
       const repair = await (
@@ -215,7 +178,6 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
       if (packageLease || repair || !legacy || !fs.existsSync(legacy)) {
         return repair;
       }
-      // An earlier macOS Gateway's handoff stays in its own store until repaired.
       const store = await prepareManagedHandoffLeaseStore({
         databasePath: legacy,
         serviceManagerEnv: resolveServiceManagerEnv(),
@@ -225,7 +187,6 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
       if (!(error instanceof ManagedHandoffCustodyRetainedError)) {
         throw error;
       }
-      // Retained custody blocks the next update, not this repair's own maintenance.
       retained = reportRetainedUpdateCustody(error.custody, env);
       defaultRuntime.error(`Warning: ${error.message}`);
       return null;
@@ -233,9 +194,6 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
   };
   using handoff =
     hasCliProcessScope() &&
-    // A package-to-source link needs the executor's claim on both the saved
-    // package slot and its destination; a canonical-only handoff cannot grant it.
-    (!pluginCohort || pluginCohort.cohort.installKey === installKey) &&
     !inheritedRunId &&
     !env.OPENCLAW_UPDATE_RUN_HANDOFF &&
     !env[POST_CORE_UPDATE_ENV] &&
@@ -247,65 +205,7 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
       "Warning: Reclaiming a dead managed handoff lease under exclusive repair ownership.",
     );
   }
-  if (pluginCohort) {
-    if (
-      !validChannel ||
-      inheritedRunId ||
-      env.OPENCLAW_UPDATE_RUN_HANDOFF ||
-      env[POST_CORE_UPDATE_ENV]
-    ) {
-      throw new Error("Plugin cohort recovery requires a fresh update repair invocation.");
-    }
-    const originalPair = pluginCohort;
-    // A replaced package directory keeps the key its dead driver's lease recorded.
-    const cohortKey = resolveUpdateInstallRoot(originalPair.cohort.installKey);
-    const settleCohort = async (ownership: UpdateRecoveryFence) => {
-      const assertCurrent = () => {
-        ownership.assertCurrent();
-        if (
-          resolveUpdateInstallRoot(discoveredRoot) !== installKey ||
-          resolveUpdateInstallRoot(originalPair.cohort.installKey) !== cohortKey
-        ) {
-          throw new Error("Plugin cohort recovery installation changed during repair.");
-        }
-      };
-      // Under the claim, the replaced installation's evidence must still hold.
-      const replaced = inspectRepairCohortInstallation(originalPair, installKey, options);
-      await settleInterruptedUpdatePluginCohort({
-        expected: originalPair,
-        root: discoveredRoot,
-        ...(replaced ? { replaced } : {}),
-        options,
-        assertCurrent,
-      });
-      if (admission.kind === "conflict") {
-        await reconcileUnderRepairOwnership({ assertCurrent });
-      } else {
-        activeRuns = listUpdateRuns({ active: true, limit: 100 }, options);
-        admission = inspectUpdateRepairDriverAdmission(activeRuns, inheritedRunId);
-      }
-      if (admission.kind === "conflict") {
-        throw new Error(admission.message);
-      }
-    };
-    if (handoff) {
-      await settleCohort(handoff);
-    } else {
-      await withUpdateCommandExecutor(randomUUID(), async (executor) => {
-        // A replacing installation is claimed beside the key its dead driver recorded.
-        const ownership = await executor.enter(originalPair.cohort.installKey, {
-          serviceRoot: discoveredRoot,
-        });
-        if (captureUpdateCommandExecutorAuthority(ownership).installKey !== cohortKey) {
-          throw new Error("Plugin cohort recovery lost its installation executor.");
-        }
-        await settleCohort(ownership);
-      });
-    }
-    pluginCohort = undefined;
-  }
   if (validChannel) {
-    // Repair's claim now owns the installation; fresh admission would be refused.
     const settlement = await settlePendingPackageActivation(
       resolveUpdateInstallRoot(discoveredRoot),
       (settled) => {
@@ -317,8 +217,6 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
           }${settled.detail ? ` ${settled.detail}` : ""}`,
         );
         if (settled.detail) {
-          // The operation UUID identifies this repair receipt, not the original failed run.
-          // Replaying it after interrupted reporting preserves the original update outcome.
           createUpdateRun(
             {
               runId: settled.operationId,
@@ -338,7 +236,6 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
     if (settlement?.warning) {
       defaultRuntime.error(`Warning: ${settlement.warning}`);
     }
-    // Includes the healthy-history shortcut below; diagnostics never enter this repair path.
     const { repairLegacyGitReleaseLauncher } = await import("../../update/repair-launcher.js");
     const launcher = await repairLegacyGitReleaseLauncher({ root: discoveredRoot, env });
     if (launcher) {
@@ -347,8 +244,6 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
       );
     }
   }
-  // Capture Doctor-visible history before finalization admits its own newer run.
-  // Terminal age limits the shortcut below, not successful repair acknowledgment.
   const recentRuns = listUpdateRuns({ limit: 100 }, options);
   const historicalRuns = recentRuns.filter(
     (run) => isAbandonedUpdateRun(run) && !isAcknowledgedAbandonedUpdateRun(run),
@@ -390,7 +285,6 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
           ? (await resolveTargetVersion(lastRun.target.tag, timeoutMs, { env })).version
           : (await resolveNpmChannelTag({ channel, timeoutMs, env })).version);
       await assertUpdateRecoveryAdmission(options);
-      // Registry resolution awaited I/O; inspect the installed version again before recording recovery.
       const currentVersion = await readPackageVersion(root);
       const comparison = compareSemverStrings(currentVersion, targetVersion);
       if (comparison !== null && comparison >= 0) {
@@ -407,10 +301,11 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
       }
     }
   }
+  const lastAttempt = recentRuns.find((run) => run.reason !== "dry-run");
   const recoveryRuns = activeRuns.length
     ? activeRuns
-    : lastRun && isFreshUnacknowledgedAbandonedUpdateRun(lastRun)
-      ? [lastRun]
+    : lastAttempt && isFreshUnacknowledgedAbandonedUpdateRun(lastAttempt)
+      ? [lastAttempt]
       : [];
   const recoverySinceMs = recoveryRuns.length
     ? Math.min(...recoveryRuns.map((run) => run.createdAtMs))
@@ -427,7 +322,6 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
   }
   const finalizeRepair = async () => {
     try {
-      // Driver death is a historical fact; maintenance completion is acknowledged separately.
       await reconcileAbandonedUpdateRunsAsync({ runIds: recoveryRunIds }, options);
     } catch (error) {
       if (hasCommandProcessCleanupError(error)) {
@@ -450,7 +344,6 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
     recoveryRuns.some(needsPostCoreRepair) ||
     history.postCoreRuns.length > 0 ||
     history.incomplete ||
-    // Finalization verifies a recorded data-at-risk mark before acknowledging it.
     listUnverifiedDataAtRisk(recentRuns).length > 0
   ) {
     return await finalizeRepair();
@@ -476,8 +369,6 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
     readPackageVersion(root),
     readBuiltGatewayBuildId(root),
   ]);
-  // An old Gateway can remain healthy after the package changed on disk, before
-  // the interrupted updater recorded any post-core work.
   if (
     !gateway.reachable ||
     !expectedVersion ||
@@ -490,8 +381,6 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
     return await finalizeRepair();
   }
 
-  // Health probes await network I/O. Recheck current rows before the ledger's
-  // transaction revalidates each captured run's inactivity and driver identity.
   assertConfigWriteAllowedInCurrentMode({ env });
   const currentRuns = listUpdateRuns({ active: true, limit: 100 }, options);
   const currentAdmission = inspectUpdateRepairDriverAdmission(currentRuns, inheritedRunId);
@@ -541,31 +430,6 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
         : ""),
     retained,
   );
-}
-
-/** Today's refusal while the recorded installation exists; otherwise what its evidence lacks. */
-function inspectRepairCohortInstallation(
-  pair: PluginCohortRecoveryPair,
-  installKey: string,
-  options: OpenClawStateDatabaseOptions & { env: NodeJS.ProcessEnv },
-) {
-  const installation = inspectPluginCohortInstallation(
-    pair,
-    installKey,
-    getUpdateRun(pair.cohort.runId, options),
-  );
-  if (installation.kind === "other") {
-    throw new Error("Plugin cohort recovery belongs to a different installation.");
-  }
-  if (installation.kind === "unproven") {
-    const next = installation.wait
-      ? `Wait for that update to finish, then retry ${formatCliCommand("openclaw update repair", options.env)}.`
-      : `Run ${formatCliCommand("openclaw triage", options.env)} for an agent that reads this update history and settles it.`;
-    throw new Error(
-      `Plugin cohort recovery belongs to the installation at ${pair.cohort.installKey}, which no longer exists, and this installation cannot show it replaced that one: ${installation.why}. ${next}`,
-    );
-  }
-  return installation.kind === "replaced" ? installation : undefined;
 }
 
 function reportRepairResult(

@@ -186,7 +186,6 @@ export async function startHotReloadUpstreams(mockBaseUrl: string) {
       if (url.pathname.endsWith("/v1/push/send")) {
         for await (const chunk of req) {
           void chunk;
-          /* Drain the real signed relay request. */
         }
         relayRequests.push({
           route: url.pathname,

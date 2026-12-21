@@ -58,7 +58,7 @@ export type SkillsSourcePlanInput = {
     "pluginMetadataSnapshot" | "pluginSkillRoots" | "agentSkillsDirs"
   >;
   pluginContributions?: PluginSkillContribution[];
-  agentSkillsDirs?: string[];
+  agentSkillsDirs?: WorkspaceSkillSourcePlanOptions["agentSkillsDirs"];
   acpRuntimeAvailable: boolean;
 };
 
@@ -131,6 +131,8 @@ export type SkillsDiscoveryResult = {
   key: string;
   sources: WorkspaceSkillSources;
   fingerprint: string;
+  syncedContentDigest?: string;
+  syncedContentStamp?: string;
   watchDirectories: string[];
   plan?: WorkspaceSkillSourcePlan;
 };

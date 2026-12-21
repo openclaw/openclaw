@@ -18,7 +18,6 @@ export type ChatPendingInputView = {
   agentId: string | undefined;
   page: ChatPendingInputsPage;
   ownOnly?: true;
-  /** Live custody receipts keep the queue independent of retained-input pagination. */
   queuedInputs: ChatPendingInputsPage["items"];
   receiptRunIds: string[];
   queuedCount: number;
@@ -27,10 +26,7 @@ export type ChatPendingInputView = {
   readonly loading: boolean;
   error?: string;
   request?: PendingInputRequest;
-  /** Queued inputs with an outstanding cancellation (distinct from dismissing retired inputs). */
   cancelling?: Set<string>;
-  /** Optimistic dismissals keyed to the request that owns each; failure restores only its own. */
   dismissing?: Map<string, object>;
-  /** Gateway-confirmed dismissals hide late pages read before the tombstone committed. */
   dismissed?: ReadonlySet<string>;
 };

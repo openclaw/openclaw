@@ -3,6 +3,7 @@ import { listAgentIds } from "../agents/agent-roster.js";
 import { getSubagentRegistryPublicationRevision } from "../agents/subagents/registry/subagent-registry-publication.js";
 import { createSubagentSessionListReadIndex } from "../agents/subagents/registry/subagent-registry-read-index.js";
 import type { SubagentSessionListReadView } from "../agents/subagents/registry/subagent-registry-state.js";
+import { buildSessionSwarmSummary } from "../agents/subagents/registry/subagent-session-swarm-summary.js";
 import {
   buildProjectedAgentRunIndex,
   readAgentRunIndexVersion,
@@ -11,17 +12,14 @@ import { captureModelCostPricing } from "../model-catalog/usage-pricing.js";
 import type { SessionRowChange } from "../sessions/session-row-changes.js";
 import { createSessionIdentityProjection } from "./session-identity-projection.js";
 import * as records from "./session-row-projection-record.js";
-import { buildSessionSwarmSummary } from "./session-swarm-summary.js";
 import type { SessionListRowContext } from "./session-utils-contracts.js";
-import type { SessionChildLink } from "./session-utils-core.js";
 import {
   buildProjectedSubagentActivity,
   buildSessionListRowMetadataContext,
-  projectSessionRowChildLinks,
+  type ProjectedSessionRowChildLinks,
 } from "./session-utils-projection.js";
 import { refreshSessionRowProfiles, replaceSessionRowFacts } from "./session-utils-row.js";
 
-/** Registry and display facts have their own lifecycle, independent of stored row acquisition. */
 export function createSessionRowProjectionContext(
   subagents: SubagentSessionListReadView,
   owner: {
@@ -75,7 +73,6 @@ export function createSessionRowProjectionContext(
     if (registryRevision === undefined) {
       subagentRevision++;
     }
-    // Keep maps local to this projection; independent builders still own fresh indexes.
     const projectedAgentRuns =
       agentRunRevision === runRevision ? current.projectedAgentRuns : buildProjectedAgentRunIndex();
     const projectedSubagentActivity =
@@ -130,7 +127,6 @@ export function createSessionRowProjectionContext(
       });
     },
     adoptPresentationConfig(rows: Iterable<records.Row>, cfg: records.Inputs["cfg"]) {
-      // Display commits replace config ownership without rebuilding facts or waiting for readers.
       for (const row of rows) {
         if (row.materialized && row.materialized.source.cfg !== cfg) {
           row.materialized = replaceSessionRowFacts(row.materialized, undefined, { cfg });
@@ -149,6 +145,9 @@ export function createSessionRowProjectionContext(
     get current(): SessionListRowContext {
       return current;
     },
+    get runLinkRevision() {
+      return subagentIndex.revision;
+    },
     subagentInputs,
     get configuredAgentIds() {
       return configuredAgentIds;
@@ -161,7 +160,6 @@ export function createSessionRowProjectionContext(
         return subagentRevision;
       },
     },
-    /** True means the publication changes only these derived facts. */
     invalidate(change: SessionRowChange): boolean {
       if (!("all" in change)) {
         if (
@@ -189,7 +187,6 @@ export function createSessionRowProjectionContext(
         case "worker-placements":
         case "agent-runs":
         case "sessions":
-          // Registries are presented live; stored writes publish their own exact keys.
           return true;
         case "stores":
         case "config":
@@ -255,8 +252,6 @@ export function createSessionRowProjectionContext(
             referenced,
           );
           if (row.parents !== parents) {
-            // Only a changed relationship invalidates child lists. Run progress and
-            // unrelated publications must not rebuild every resident row's children.
             for (const ref of row.parents) {
               invalidatePresentation(referenced(ref));
             }
@@ -271,7 +266,7 @@ export function createSessionRowProjectionContext(
     },
     preparePresentation(
       row: records.MaterializedRow,
-      readChildLinks: (row: records.Row) => readonly SessionChildLink[],
+      readChildLinks: (row: records.Row, residentOnly?: boolean) => ProjectedSessionRowChildLinks,
     ) {
       if (row.profileRevision !== profileRevision) {
         row.materialized = refreshSessionRowProfiles(row.materialized);
@@ -279,7 +274,7 @@ export function createSessionRowProjectionContext(
       }
       if (row.subagentRevision !== subagentRevision) {
         const previous = row.materialized;
-        const links = readChildLinks(row);
+        const links = readChildLinks(row, !row.privateSource);
         const swarm = buildSessionSwarmSummary(
           current.subagentRuns.swarmRunsByRequesterSessionKey.get(row.key) ?? [],
           row.key,
@@ -292,9 +287,7 @@ export function createSessionRowProjectionContext(
           row.materialized = replaceSessionRowFacts(
             previous,
             swarmChanged ? { swarm } : undefined,
-            childrenChanged
-              ? { childLinks: projectSessionRowChildLinks(links, previous.source.childLinks) }
-              : undefined,
+            childrenChanged ? { childLinks: links } : undefined,
           );
         }
         row.subagentRevision = subagentRevision;

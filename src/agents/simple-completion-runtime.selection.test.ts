@@ -1,6 +1,12 @@
 import { expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
+import * as manifestNormalization from "../plugins/manifest-model-id-normalization.js";
+import * as metadata from "../plugins/plugin-metadata-snapshot.js";
+import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { createCanonicalAgentConfigFixture } from "../test-utils/config-roster.js";
+import * as agentScope from "./agent-scope.js";
+import * as pluginLoadPlan from "./harness/runtime-plugin-load-plan.js";
+import * as preparedRuntime from "./prepared-model-runtime.js";
 import {
   acquireSimpleCompletionModelForAgent,
   resolveSimpleCompletionSelectionForAgent as resolveSelection,
@@ -34,6 +40,48 @@ function expectRoute(
     }),
   ).toMatchObject({ provider, modelId, ...(profileId ? { profileId } : {}) });
 }
+
+it("resolves the acquired directory once and honors standalone directory overrides", async () => {
+  const cfg = completionConfig(
+    "fixture",
+    { baseUrl: "http://localhost", models: [completionModelDefinition({ id: "actual" })] },
+    withAgents({ model: "fixture/actual" }, { main: {} }),
+  );
+  const params = { cfg, agentId: "main", modelRef: "fixture/actual@work" };
+  const snapshot = createPluginMetadataSnapshotFixture();
+  const stop = new Error("stop at prepared runtime acquisition");
+  using directory = vi.spyOn(agentScope, "resolveAgentDir").mockReturnValue("/fixture/agent");
+  using workspace = vi.spyOn(agentScope, "resolveAgentWorkspaceDir");
+  using pluginScope = vi.spyOn(pluginLoadPlan, "createAgentRuntimeMetadataPluginIdScope");
+  using pluginMetadata = vi
+    .spyOn(metadata, "resolvePluginMetadataSnapshot")
+    .mockReturnValue(snapshot);
+  using lease = vi
+    .spyOn(preparedRuntime, "acquireAgentRunPreparedModelRuntime")
+    .mockRejectedValue(stop);
+
+  await expect(acquireSimpleCompletionModelForAgent(params)).rejects.toBe(stop);
+  expect(directory).toHaveBeenCalledExactlyOnceWith(cfg, "main");
+  expect(lease.mock.calls[0]?.[0].agentDir).toBe("/fixture/agent");
+  expect(workspace).toHaveBeenCalledExactlyOnceWith(cfg, "main");
+  expect(pluginScope).toHaveBeenCalledOnce();
+  expect(pluginMetadata.mock.calls.filter(([input]) => input.pluginIdScope)).toHaveLength(1);
+
+  expect(
+    resolveSelection({ ...params, manifestPlugins: snapshot, agentDir: "  /override  " }),
+  ).toMatchObject({
+    provider: "fixture",
+    modelId: "actual",
+    profileId: "work",
+    agentDir: "/override",
+  });
+  expect(resolveSelection({ cfg: {}, agentId: "main", manifestPlugins: snapshot })).toBeNull();
+  expect(directory).toHaveBeenCalledTimes(1);
+  expect(resolveSelection({ ...params, manifestPlugins: snapshot })?.agentDir).toBe(
+    "/fixture/agent",
+  );
+  expect(directory).toHaveBeenCalledTimes(2);
+});
 
 it("reads configured aliases only when the selected model can use them", () => {
   const readAlias = vi.fn(() => "quick");
@@ -152,6 +200,68 @@ it("resolves alias refs before parsing provider/model", () => {
 it("selects no route when no model is configured", () => {
   expect(resolveSelection({ agentId: "main", cfg: {} })).toBeNull();
 });
+
+it.each([
+  { row: "entry", expectedModelId: "middle" },
+  { row: "fixture/entry", expectedModelId: "fixture/entry" },
+  { row: undefined, expectedModelId: "rival" },
+])(
+  "acquires fixture/entry@work as $expectedModelId with configured row $row",
+  async ({ row, expectedModelId }) => {
+    const cfg = completionConfig(
+      "fixture",
+      {
+        api: "openai-completions",
+        baseUrl: "http://localhost",
+        models: (row ? [row, "rival"] : ["rival"]).map((id) => completionModelDefinition({ id })),
+      },
+      withAgents({ model: "fixture/primary", models: { "fixture/rival": { alias: "entry" } } }),
+    );
+    const snapshot = createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: "fixture",
+          providers: ["fixture"],
+          modelIdNormalization: {
+            providers: { fixture: { aliases: { entry: "middle", middle: "final" } } },
+          },
+        },
+      ],
+    });
+    using metadataReads = vi
+      .spyOn(metadata, "resolvePluginMetadataSnapshot")
+      .mockReturnValue(snapshot);
+    using policies = vi.spyOn(manifestNormalization, "resolveManifestModelIdNormalizationPolicies");
+    const stop = new Error("stop at prepared runtime acquisition");
+    using lease = vi
+      .spyOn(preparedRuntime, "acquireAgentRunPreparedModelRuntime")
+      .mockRejectedValue(stop);
+    const assertSelectionAllowed = vi.fn();
+    await expect(
+      acquireSimpleCompletionModelForAgent({
+        cfg,
+        agentId: "main",
+        agentDir: "/fixture/agent",
+        modelRef: "fixture/entry@work",
+        assertSelectionAllowed,
+      }),
+    ).rejects.toBe(stop);
+    expect(assertSelectionAllowed).toHaveBeenCalledExactlyOnceWith({
+      provider: "fixture",
+      modelId: expectedModelId,
+      profileId: "work",
+      agentDir: "/fixture/agent",
+    });
+    expect(lease.mock.calls[0]?.[0].runtimePluginSelections).toEqual([
+      { provider: "fixture", modelId: expectedModelId, agentId: "main" },
+    ]);
+    expect(lease.mock.calls[0]?.[1]?.pluginMetadataSnapshot).toBe(snapshot);
+    if (row) {
+      expect(metadataReads.mock.calls.filter(([input]) => !input.pluginIdScope)).toHaveLength(0);
+      expect(policies.mock.calls.filter(([input]) => !input?.plugins)).toHaveLength(0);
+    }
+  },
+);
 
 it("uses the configured provider model when the runtime default is unavailable", () => {
   expectRoute(

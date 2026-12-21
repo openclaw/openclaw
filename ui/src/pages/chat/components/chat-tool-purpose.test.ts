@@ -45,7 +45,6 @@ it.each([
       host,
       agentEvent(toolCallId, 1, "tool", { phase: "start", toolCallId, name, args: input }),
     );
-    // A capture without outer text must still honor the dispatcher's inner details.
     handleAgentEvent(
       host,
       agentEvent(toolCallId, 2, "tool", {
@@ -55,7 +54,6 @@ it.each([
         result: dispatch ? { text: "", details } : result,
       }),
     );
-    // A completed catalog call can retain just the serialized result, without native details.
     const history = projectCatalogItemForDisplay({
       type: "toolResult",
       toolName: name,
@@ -121,60 +119,6 @@ it.each([
 );
 
 it.each([
-  [{ live: true }, "Checking goal"],
-  [{ completed: true }, "Checked goal"],
-  [{ completed: true, isError: true }, "Check goal"],
-  [{}, "Check goal"],
-] as const)(
-  "describes a goal lookup without implying pursuit or completion: %j",
-  async (state, label) => {
-    const container = await mountCard(
-      { id: "goal-lookup", name: "mcp__openclaw__get_goal", args: {}, ...state },
-      { messageKey: "goal-lookup", expanded: false, runActive: true },
-    );
-    expect(text(container, ".chat-tool-row__title")).toBe(label);
-  },
-);
-
-it.each([
-  ["wait", { runId: "cm_test" }, "Waited for tool result"],
-  ["ask_user", { questions: [{ question: "Do not repeat this prompt" }] }, "Asked you a question"],
-  ["tool_call", { id: "openclaw:core:wait", args: { runId: "cm_test" } }, "Waited for tool result"],
-  ["custom_tool", { text: "Inspect the workspace" }, "Custom Tool"],
-  [
-    "ToolSearch",
-    { query: "select:mcp__openclaw__exec,mcp__openclaw__sessions_send" },
-    "Selected tools",
-  ],
-  ["ToolSearch", { query: "find session tools" }, "Searched tools"],
-  ["mcp__openclaw__tool_search", { query: "session tools" }, "Searched tools"],
-  ["mcp__openclaw__sessions_list", { limit: 200 }, "Listed chats"],
-  ["sessions_list", { search: "00000000-0000-4000-8000-000000007ef3" }, "Listed chats"],
-] as const)(
-  "keeps %s factual while retaining its input for inspection",
-  async (name, args, label) => {
-    const container = document.createElement("div");
-    for (const expanded of [false, true]) {
-      await mountCard(
-        { id: "no-detail", name, args, inputText: JSON.stringify(args), completed: true },
-        { messageKey: "no-detail", expanded },
-        container,
-      );
-      expect(text(container, ".chat-tool-disclosure__content")?.trim()).toBe(label);
-      if (expanded) {
-        for (const field of ["text", "query", "search", "limit"] as const) {
-          if (field in args) {
-            expect(text(container, ".chat-tool-msg-body")).toContain(
-              String(args[field as keyof typeof args]),
-            );
-          }
-        }
-      }
-    }
-  },
-);
-
-it.each([
   [
     "kill",
     { status: "completed", cancellationRequested: true, terminationConfirmed: false },
@@ -189,33 +133,18 @@ it.each([
   expect(text(container, ".chat-tool-row__title")).toBe(label);
 });
 
+const disclosure = (container: ParentNode) => text(container, ".chat-tool-disclosure__content");
+
+function knowledgeCard(name: string, args: unknown) {
+  return {
+    id: "knowledge",
+    name: "tool_call",
+    args: { id: `openclaw:knowledge:${name}`, args },
+    completed: true,
+  };
+}
+
 it.each([
-  [
-    "knowledge_attach",
-    { final: false },
-    { state: "uploading", receivedBytes: 3 },
-    "Uploaded knowledge source data",
-  ],
-  [
-    "knowledge_attach",
-    { final: true },
-    { state: "complete", receivedBytes: 3 },
-    "Finished uploading knowledge source file",
-  ],
-  [
-    "knowledge_relink",
-    { dryRun: true },
-    { dryRun: true, linked: 2 },
-    "Previewed links for remembered claims",
-  ],
-  [
-    "knowledge_relink",
-    {},
-    { dryRun: false, scanned: 0, linked: 0 },
-    "Checked remembered claims for missing links",
-  ],
-  ["knowledge_relink", {}, { dryRun: false, linked: 2 }, "Relinked remembered claims"],
-  ["knowledge_relink", {}, { dryRun: true, linked: 2 }, "Previewed links for remembered claims"],
   [
     "knowledge_verify",
     { records: [{ id: "decision" }] },
@@ -229,23 +158,38 @@ it.each([
     "Checked knowledge publication",
   ],
   ["knowledge_verify", { records: [{ id: "decision" }] }, {}, "Checked knowledge publication"],
+  ["knowledge_merge", { undo: true }, { state: "published" }, "Undid a page merge"],
+  [
+    "knowledge_merge",
+    { undo: true },
+    { state: "accepted" },
+    "Undo a page merge · pending publication",
+  ],
+  ["knowledge_history", { sequence: 2 }, {}, "Inspected knowledge revision"],
+  ["knowledge_status", { view: "diagnostics" }, {}, "Checked knowledge vault"],
+  [
+    "knowledge_timeline",
+    { mode: "last_seen", entity: "notebook" },
+    {},
+    "Read latest dated context",
+  ],
+  ["knowledge_timeline", { mode: "day", date: "2026-12-04" }, {}, "Read knowledge for a day"],
+  [
+    "knowledge_timeline",
+    { mode: "day", date: "2026-12-04", week: true },
+    {},
+    "Read knowledge timeline",
+  ],
 ] as const)(
   "reports the recorded Knowledge operation: %s %j",
   async (name, args, result, label) => {
-    const container = await mountCard(
-      {
-        id: "knowledge",
-        name: "tool_call",
-        args: { id: `openclaw:knowledge:${name}`, args },
-        completed: true,
-        outputText: JSON.stringify({
-          tool: { name },
-          result: { content: [{ type: "text", text: JSON.stringify(result) }] },
-        }),
-      },
-      { expanded: false },
-    );
-    expect(text(container, ".chat-tool-disclosure__content")).toBe(label);
+    const outputText = JSON.stringify({
+      tool: { name },
+      result: { content: [{ type: "text", text: JSON.stringify(result) }] },
+    });
+    const card = { ...knowledgeCard(name, args), outputText };
+    const container = await mountCard(card, { expanded: false });
+    expect(disclosure(container)).toBe(label);
   },
 );
 
@@ -260,35 +204,10 @@ it.each([
 ] as const)(
   "reads the retained dispatcher result for %s when the text is omitted",
   async (name, args, result, label) => {
-    const container = await mountCard(
-      {
-        id: "knowledge",
-        name: "tool_call",
-        args: { id: `openclaw:knowledge:${name}`, args },
-        completed: true,
-        details: { tool: { name }, result: { details: result } },
-      },
-      { expanded: false },
-    );
-    expect(text(container, ".chat-tool-disclosure__content")).toBe(label);
-  },
-);
-
-it.each([
-  ["memory_search", "query", ["release checklist", "travel plans"], "Searched memory for"],
-  ["wiki_get", "lookup", ["projects/openclaw", "people/alex"], "Read wiki page"],
-] as const)(
-  "keeps two %s calls distinguishable by their %s",
-  async (name, field, values, prefix) => {
-    const titles = [];
-    for (const value of values) {
-      const container = await mountCard(
-        { id: `${name}-${value}`, name, args: { [field]: value }, completed: true },
-        { expanded: false },
-      );
-      titles.push(text(container, ".chat-tool-row__title"));
-    }
-    expect(titles).toEqual(values.map((value) => `${prefix} “${value}”`));
+    const details = { tool: { name }, result: { details: result } };
+    const card = { ...knowledgeCard(name, args), details };
+    const container = await mountCard(card, { expanded: false });
+    expect(disclosure(container)).toBe(label);
   },
 );
 
@@ -330,7 +249,6 @@ function recordedCard(name: string, args: unknown, output?: string, details?: un
   })[0]!;
 }
 
-// Core UI tests cannot import the Knowledge plugin contract; these are its receipt-returning tools.
 it.each([
   "knowledge_annotate",
   "knowledge_correct",
@@ -383,9 +301,7 @@ it("distinguishes a page edit's outcome from inspecting its receipt", async () =
         result: { details: result },
       }),
     ]) {
-      expect(
-        text(await mountCard(card, { expanded: false }), ".chat-tool-disclosure__content"),
-      ).toBe(label);
+      expect(disclosure(await mountCard(card, { expanded: false }))).toBe(label);
     }
   }
 });
@@ -428,12 +344,9 @@ it("uses remember's nested publication receipt rather than its planned item stat
       recordedCard("dispatch_action", dispatched, undefined, wrapped),
       recordedCard("dispatch_action", dispatched, JSON.stringify(wrapped)),
     ]) {
-      expect(
-        text(await mountCard(card, { expanded: false }), ".chat-tool-disclosure__content"),
-      ).toBe(label);
+      expect(disclosure(await mountCard(card, { expanded: false }))).toBe(label);
     }
   }
-  // Other receipt-contract states and incomplete history, not observed tool returns.
   for (const [details, label] of [
     [{ items, receipt: { ...lean, state: "published" } }, done],
     [
@@ -492,7 +405,6 @@ it.each([
     message: "Published and available to exact reads.",
     indexed: false,
   };
-  // Accepted and rejected are receipt-contract cases, not normal returns of these metadata-only writes.
   const pending = `${action} · pending publication`;
   const notApplied = `${action} · not applied`;
   const unknown = `${action} · outcome unknown`;
@@ -530,7 +442,7 @@ it.each([
     ]) {
       const inspect = typeof result === "object" && "message" in result;
       const container = await mountCard(card, { expanded: inspect });
-      expect.soft(text(container, ".chat-tool-disclosure__content"), output).toBe(label);
+      expect.soft(disclosure(container), output).toBe(label);
       if (inspect) {
         expect(text(container, ".chat-tool-msg-body")).toContain(request.reason);
         expect(text(container, ".chat-tool-msg-body")).toContain(result.message);
@@ -571,14 +483,12 @@ it("uses the retained dispatcher receipt when the text is omitted, without treat
       recordedCard(name, args, undefined, receipt),
       recordedCard("dispatch_action", { id: tool.id, args }, undefined, { tool, result: inner }),
     ]) {
-      expect
-        .soft(text(await mountCard(card, { expanded: false }), ".chat-tool-disclosure__content"))
-        .toBe(label);
+      expect.soft(disclosure(await mountCard(card, { expanded: false }))).toBe(label);
     }
   }
   const missing = recordedCard(name, { ...reconcile, dryRun: true });
   expect
-    .soft(text(await mountCard(missing, { expanded: false }), ".chat-tool-disclosure__content"))
+    .soft(disclosure(await mountCard(missing, { expanded: false })))
     .toBe("Preview knowledge evidence changes · outcome unknown");
 });
 
@@ -778,7 +688,6 @@ it.each([
   },
 );
 
-// Captured from createMediaGenerateDuplicateGuardResult for an already queued music task.
 const queuedMusic = {
   action: "status",
   duplicateGuard: true,

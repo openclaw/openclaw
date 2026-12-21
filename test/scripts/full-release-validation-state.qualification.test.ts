@@ -93,7 +93,6 @@ describe("candidate-owned frozen qualification coverage", () => {
       const validator = join(directory, "verifier.mjs");
       const evidencePath = join(directory, "evidence.json");
       writeFileSync(planPath, JSON.stringify(sealed));
-      // Keep full evidence out of environment entries, which have OS size limits.
       writeFileSync(evidencePath, JSON.stringify(evidence));
       writeFileSync(
         validator,
@@ -230,7 +229,7 @@ console.log(response);
   });
 
   it("rejects changed or removed admitted children even after an attacker rehashes the plan", () => {
-    const root = candidatePublicationFixture();
+    const root = candidatePublicationFixture({ releaseProfile: "stable" });
     root.plan.sourceAdmission = JSON.parse(publicationSourceJson(root.plan.sourceAdmission));
     const sealed = buildReleaseExecutionPlanArtifact({ ...root.plan, expected: root.plan });
     const coverage = sealed.qualificationCoverage;
@@ -250,7 +249,10 @@ console.log(response);
       validateReleaseExecutionPlanArtifact(relabeled, { qualificationCoverage: coverage }),
     ).toThrow("required coverage changed");
 
-    const current = candidatePublicationFixture({ candidateSha: "c".repeat(40) });
+    const current = candidatePublicationFixture({
+      candidateSha: "c".repeat(40),
+      releaseProfile: "stable",
+    });
     current.plan.sourceAdmission = JSON.parse(publicationSourceJson(current.plan.sourceAdmission));
     const reused = buildReleaseExecutionPlanArtifact({ ...current.plan, expected: current.plan });
     reused.evidenceReuse = {
@@ -275,5 +277,23 @@ console.log(response);
       qualificationCoverage: coverage,
     });
     expect(restored.children.every((child) => child.workflowSha === root.q)).toBe(true);
+
+    const historicalCoverage = structuredClone(coverage!);
+    const performance = historicalCoverage.children.find(
+      (child) => child.key === "productPerformance",
+    );
+    expect(performance).toBeDefined();
+    performance!.requiredJobs = performance!.requiredJobs.map((name) =>
+      name.startsWith("QA Lab ") ? name.replace("QA Lab ", "Previous engine ") : name,
+    );
+    reused.evidenceReuse.sourceManifest = {
+      workflowSha: root.q,
+      workflowRef: root.branch,
+      qualificationCoverage: historicalCoverage,
+    };
+    reused.sha256 = releaseExecutionPlanSha256(reused);
+    expect(() =>
+      validateReleaseExecutionPlanArtifact(reused, { qualificationCoverage: coverage }),
+    ).toThrow("Reused root qualification coverage differs from the admitted candidate");
   });
 });

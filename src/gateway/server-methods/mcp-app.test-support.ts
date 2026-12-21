@@ -55,11 +55,15 @@ export function appView(
 
 export function runtime() {
   const releaseLease = vi.fn();
-  const catalog = appCatalog("demo", [
-    { toolName: "shared" },
-    { toolName: "app-only", uiVisibility: ["app"] },
-    { toolName: "model-only", uiVisibility: ["model"] },
-  ]);
+  const catalog = appCatalog(
+    "demo",
+    [
+      { toolName: "shared" },
+      { toolName: "app-only", uiVisibility: ["app"] },
+      { toolName: "model-only", uiVisibility: ["model"] },
+    ],
+    { resources: {} },
+  );
   return {
     sessionId: "session-1",
     sessionKey: "agent:main:main",

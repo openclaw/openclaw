@@ -1,27 +1,3 @@
-/**
- * Measure the existing publication snapshot cache with synthetic materialized rows.
- * node --import ./scripts/tsx.mjs scripts/perf/session-row-snapshot-measure.ts \
- *   --rows 500 --churn 1 --iterations 1000
- * Rows are prepared outside each measured page; churn replaces materialized identity.
- * The real presenter, run-state, child-activity, row projection and publication maps
- * run unchanged. No Gateway/database/provider: these are owner-only measurements.
- * Checks prove warm pages reproject exactly the changed rows and preserve unaffected
- * row identities. Compare 50/500/2000 rows with --churn 0, 1 and the row count.
- * --parents 2800 --rows 14000 adds resident parents and four children per parent.
- * CPU/wall cover snapshot loops only; --allocation samples the whole iteration,
- * including fixture mutation. Run allocation separately from untraced timing.
- * clockViews counts subagent clock-view construction, including the one page presenter.
- * Page tails/stalls cover owner snapshots only, not Gateway consume tasks or RPC latency.
- * --cpu-profile <file> captures a separate iteration-window CPU profile.
- * --recipients 70 exercises the actual recap producer and broadcaster with 70 inert
- * socket sinks, 40 sidebar/20 dashboard/10 detail histories, and 12 rotating recaps
- * (--churn 12). Use --rows 15800 --parents 3160. Timers advance virtually; timing
- * covers the prepared synchronous consume only. Storage reads/recipient admission
- * are fixture boundaries; presentation, histories, field references and encoding run
- * unchanged. Digest replay strips random ancestor certificates, outside measurement.
- * Physical compression, networking and whole-Gateway load are not measured.
- * Node 24+; no V8-version-specific allocation counter is required.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -191,6 +167,7 @@ const read: SessionRowReadView = {
   hasMembership: () => false,
   memberAccess: () => undefined,
   readChildVisibility: (...args) => visibility.read(...args),
+  readLinkedSubagentWork: activity.readLinkedSubagentWork,
   readChildActivity: (record, clock, excluded, revision) =>
     activity.read(record, metadata.current, clock, excluded, revision),
   present: (record, options) => {
@@ -210,6 +187,7 @@ const publication: NonNullable<
 };
 const recipient = {
   ...read.state,
+  memberAccess: read.memberAccess,
   omitSharedPins: false,
   presentFastMode: prepareSessionFastModePresentation(undefined),
   publicationState: publication,
@@ -240,8 +218,6 @@ function mutate(sequence: number, recap = false) {
     });
   }
 }
-// Recap mode uses the same resident rows with actual presentation, publication and
-// broadcast encoding. Only prepared storage reads and physical sockets are synthetic.
 let deliveredFrames = 0;
 const digest = createHash("sha256");
 if (values.corpus) {
@@ -366,7 +342,6 @@ if (recipientCount) {
     clients.add(client);
     const history = new ConnectionSessionRows();
     histories.set(client, history);
-    // Day-view mix: 40/70 sidebar, 20/70 dashboard, 10/70 detail, distinct windows.
     const mode = index % 7 < 4 ? "sidebar" : index % 7 < 6 ? "dashboard" : undefined;
     const presenter = prepareSessionRowPublication(projection, now)(client).getPresentation();
     const rosterPage = queries.slice(index * 100, index * 100 + (mode ? 100 : 1)).map((query) => {
