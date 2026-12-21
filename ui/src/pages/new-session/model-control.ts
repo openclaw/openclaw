@@ -1,5 +1,6 @@
 import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
 import type { UserModelAccount } from "@openclaw/gateway-protocol";
+import { parseModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import type {
   CyberAccessProgram,
   GatewayAgentRow,
@@ -38,7 +39,6 @@ import {
   createEmptyDraftModelMetadata,
   isDraftAccountModelAvailable,
   resolveDraftModelControls,
-  resolveDraftModelTarget,
   resolveDraftAccessProgram,
   resolveDraftModelSelectionBlockedReason,
   type NewSessionModelMetadata,
@@ -136,11 +136,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
               !this.draftAccount &&
               this.pendingSelectionGeneration === this.selectionGeneration
             ) {
-              if (this.initialModelPending && !result.modelSelectionPolicy?.restricted) {
-                this.resetSelection(this.initialModel);
-              } else {
-                this.restorePreference();
-              }
+              this.restorePreference();
             }
             this.initialModelPending = false;
             if (!this.draftAccount && result.modelSelectionPolicy?.restricted && this.selected) {
@@ -449,9 +445,9 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       config.uploadsEnabled &&
       this.metadataState.recording &&
       this.effectiveModel
-        ? resolveDraftModelTarget(this.effectiveModel, undefined, this.catalog)
+        ? parseModelCatalogRef(this.effectiveModel)
         : undefined;
-    if (!target?.provider || !this.metadataGateway || !this.ownsMetadata()) {
+    if (!target || !this.metadataGateway || !this.ownsMetadata()) {
       this.recordingReader.clear();
       return;
     }
@@ -460,7 +456,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
         ...this.metadataScope,
         recordingTarget: {
           provider: target.provider,
-          model: target.model,
+          model: target.modelId,
           ...(this.agentRuntime ? { agentRuntime: this.agentRuntime } : {}),
         },
       })
@@ -529,6 +525,12 @@ export class NewSessionModelControl extends NewSessionModelSelection {
 
   private restorePreference() {
     const policy = this.metadataState.modelSelectionPolicy;
+    if (this.initialModel && !policy?.restricted && !this.draftSelection(this.agentId)) {
+      if (this.initialModelPending) {
+        this.resetSelection(this.initialModel);
+      }
+      return;
+    }
     const changed = this.restoreModelPreference(
       this.pendingPreference,
       {

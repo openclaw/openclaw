@@ -354,6 +354,33 @@ suite.define(() => {
       expect(await gateway.getRequests("talk.session.create")).toHaveLength(0);
     }));
 
+  it("checks the exact model from a New Session link before offering recording", () =>
+    suite.withPage({}, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        ...recordingScenario,
+        methodResponses: {
+          "models.list": {
+            models: recordingScenario.models,
+            recording: { supported: false, revision: "unavailable" },
+          },
+        },
+      });
+      await page.goto(`${suite.server.baseUrl}new?agent=main&model=demo%2FVoice`);
+      await gateway.waitForRequest("models.list", { after: 1 });
+      await button(page, "Dictate", true).waitFor();
+      await page.locator(".new-session-page__message").fill("Typed instead");
+      await button(page, "Start session", true).click();
+      const submitted = await gateway.waitForRequest("sessions.create");
+      expect(submitted.params).toMatchObject({ model: "demo/Voice" });
+      expect(
+        (await gateway.getRequests("models.list")).map((request) => request.params),
+      ).toContainEqual({
+        view: "configured",
+        agentId: "main",
+        recordingTarget: { provider: "demo", model: "Voice" },
+      });
+    }));
+
   it("uses the Gateway recording decision for an explicit New Session model", () =>
     suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
       const { gateway } = await openDictation(page, {

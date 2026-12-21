@@ -509,6 +509,17 @@ describe("configured defaults", () => {
     };
   }
 
+  it("keeps an explicit model link distinct from a case variant when defaults arrive again", async () => {
+    const { control, load, settled } = setupDefaults();
+    const initialModel = "openai/OTHER-MODEL";
+    load({ initialModel });
+    await settled();
+    expect(control.modelForSubmission()).toBe(initialModel);
+    load({ initialModel });
+    await settled();
+    expect(control.modelForSubmission()).toBe(initialModel);
+  });
+
   it("preserves URL intent until the next agent", async () => {
     const { control, load, settled } = setupDefaults();
     load({ initialModel: preference.model });
