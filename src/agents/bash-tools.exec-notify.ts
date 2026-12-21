@@ -55,6 +55,7 @@ import {
   processSessionInstanceId,
   recordNotifyOnExitRemoval,
   settleNotifyOnExit,
+  tail,
   type ProcessSession,
 } from "./bash-process-registry.js";
 import {
@@ -306,12 +307,10 @@ function prepareExecExitWake(
     logSkipped("stopped by request");
     return undefined;
   }
-  const tail = session.tail;
-  const output = tail.trim();
   if (
     status === "completed" &&
     session.exitCode === 0 &&
-    !output &&
+    !session.hasNonWhitespaceOutput &&
     session.notifyOnExitEmptySuccess !== true
   ) {
     return undefined;
@@ -319,9 +318,17 @@ function prepareExecExitWake(
   const header = `Exec ${status} (${session.id.slice(0, 8)}, ${renderExecExitLabel(session)}, ${
     formatDurationCompact((session.endedAt ?? Date.now()) - session.startedAt) ?? "0s"
   })`;
+  const recent = session.tail;
+  const output = recent.trim();
   let summary = output ? `${header}:\n${output}` : `${header} with no output.`;
-  if (output && session.totalOutputChars > tail.length) {
-    const preview = `${header}, last ${tail.length} of ${session.totalOutputChars} output chars`;
+  if (!output && session.hasNonWhitespaceOutput) {
+    const earlier = tail(session.aggregated.trimEnd()).trimStart();
+    const log = session.outputFile
+      ? renderExecOutputFile(session.outputFile)
+      : renderExecDroppedOutputNote(session).trimEnd() || "Use process log for the full output.";
+    summary = [header, earlier, log].filter(Boolean).join("\n");
+  } else if (output && session.totalOutputChars > recent.length) {
+    const preview = `${header}, last ${recent.length} of ${session.totalOutputChars} output chars`;
     if (session.outputFile) {
       summary = `${preview}:\n${output}\n${renderExecOutputFile(session.outputFile)}`;
     } else {
