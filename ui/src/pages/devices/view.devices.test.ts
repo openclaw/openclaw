@@ -370,36 +370,34 @@ describe("devices inventory rendering", () => {
     expect(findButton(section, "Clean up 1 stale")).toBeInstanceOf(HTMLButtonElement);
   });
 
-  it("keeps connected devices with the same reported name separate across refreshes", () => {
+  it("keeps actions with each connected device when same-name rows reorder", () => {
     const kitchen = {
       deviceId: "kitchen",
       displayName: "iPad",
-      operatorLabel: "Kitchen iPad",
       connected: true,
       lastSeenAtMs: 2_000,
     };
-    const studio = {
-      ...kitchen,
-      deviceId: "studio",
-      operatorLabel: "Studio iPad",
-      lastSeenAtMs: 1_000,
-    };
-    const container = renderDevicesContainer(
-      { devicesList: { pending: [], paired: [kitchen, studio] } },
-      false,
-    );
+    const studio = { ...kitchen, deviceId: "studio" };
+    const edited: string[] = [];
+    const snapshot = (lastSeenAtMs: number) =>
+      createDevicesViewProps({
+        devicesList: { pending: [], paired: [kitchen, { ...studio, lastSeenAtMs }] },
+        onDeviceRename: (device) => edited.push(device.id),
+      });
+    const container = renderDevicesContainer(snapshot(1_000), false);
     const inventory = getInventorySection(container);
-    expect(inventory.textContent).toContain("Kitchen iPad");
-    expect(inventory.textContent).toContain("Studio iPad");
-    const row = getSettingsRow(inventory, "Studio iPad");
+    const rows = () =>
+      Array.from(inventory.querySelectorAll<HTMLDetailsElement>("details[data-device-id]"));
+    expect(rows().map((row) => row.dataset.deviceId)).toEqual(["kitchen", "studio"]);
     openDeviceDisclosures(inventory);
-    const edit = action(row, "editAlias");
-    renderDevicesInto(
-      container,
-      { devicesList: { pending: [], paired: [kitchen, { ...studio, lastSeenAtMs: 3_000 }] } },
-      false,
-    );
-    expect(action(getSettingsRow(inventory, "Studio iPad"), "editAlias")).toBe(edit);
+    const studioEdit = action(expectDefined(rows()[1], "Studio iPad"), "editAlias");
+    renderDevicesInto(container, snapshot(3_000), false);
+    expect(rows().map((row) => row.dataset.deviceId)).toEqual(["studio", "kitchen"]);
+    expect(action(expectDefined(rows()[0], "Studio iPad"), "editAlias")).toBe(studioEdit);
+    for (const row of rows()) {
+      action(row, "editAlias").click();
+    }
+    expect(edited).toEqual(["studio", "kitchen"]);
   });
 
   it("routes Remove through the existing inventory removal request", () => {
