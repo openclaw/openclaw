@@ -8,6 +8,7 @@ import { toErrorObject as toLintErrorObject } from "openclaw/plugin-sdk/error-ru
 import { PROVIDER_MODEL_INPUT, type Model, type ProviderContext } from "openclaw/plugin-sdk/llm";
 import { onLlmRequestActivity } from "openclaw/plugin-sdk/provider-stream-shared";
 import { withProviderAcceptanceObserver } from "openclaw/plugin-sdk/provider-transport-runtime";
+import { createZeroUsageFixture } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { listenOnLoopback } from "../test-support/hanging-loopback-server.js";
 import { resetGoogleVertexAdcState } from "./google-oauth.test-support.js";
@@ -874,6 +875,71 @@ describe("google transport stream", () => {
           },
         ],
       });
+    },
+  );
+
+  it.each([true, false])(
+    "budgets encoded audio without splitting the current Google turn (history: %s)",
+    async (history) => {
+      mockGoogleTextResponse();
+      const clip = (byte: number, mib: number) => ({
+        type: "audio" as const,
+        mimeType: "audio/wav",
+        data: Buffer.alloc(mib * 1024 * 1024, byte).toString("base64"),
+      });
+      const first = clip(1, history ? 4 : 8);
+      const current = clip(2, 8);
+      const recent = history ? clip(3, 4) : undefined;
+      const prompt = { type: "text" as const, text: "compare" };
+      const messages: ProviderContext["messages"] = history
+        ? [
+            { role: "user", timestamp: 0, content: [first, ...(recent ? [recent] : [])] },
+            {
+              role: "assistant",
+              timestamp: 1,
+              provider: "google",
+              model: "fixture",
+              api: "google-generative-ai",
+              content: [{ type: "text", text: "heard" }],
+              stopReason: "stop",
+              usage: createZeroUsageFixture(),
+            },
+            { role: "user", timestamp: 2, content: [prompt, current] },
+          ]
+        : [{ role: "user", timestamp: 0, content: [prompt, first, current] }];
+      const result = await runGeminiStreamResult({
+        model: buildGeminiModel({
+          provider: "clawrouter",
+          id: "fixture",
+          baseUrl: "https://fixture.invalid/v1/native/google-gemini/v1beta",
+        }),
+        options: withProviderContextHandoff(
+          { apiKey: "fixture", [PROVIDER_MODEL_INPUT]: ["text", "audio"] },
+          async () => ({ messages }),
+        ),
+      });
+      if (!history) {
+        expect(guardedFetchMock).not.toHaveBeenCalled();
+        expect(result.errorMessage).toContain("Send fewer or shorter recordings");
+        return;
+      }
+      expect(result.errorMessage).toBeUndefined();
+      expect(guardedFetchMock).toHaveBeenCalledOnce();
+      const call = requireMockCall(guardedFetchMock, 0, "guarded fetch");
+      const wire = await new Request(
+        String(call[0]),
+        requireRequestInit(call, "guarded fetch"),
+      ).text();
+      expect(Buffer.byteLength(wire)).toBeLessThan(20_000_000);
+      const body: { contents: GoogleTestContentTurn[] } = JSON.parse(wire);
+      expect(body.contents[0]?.parts).toEqual([
+        { text: "(audio omitted: recording history limit reached)" },
+        { inlineData: { mimeType: "audio/wav", data: recent?.data } },
+      ]);
+      expect(body.contents.at(-1)?.parts).toEqual([
+        { text: "compare" },
+        { inlineData: { mimeType: "audio/wav", data: current.data } },
+      ]);
     },
   );
 

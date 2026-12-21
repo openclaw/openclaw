@@ -151,7 +151,7 @@ Look for **Audio input** in the model picker. Support varies by connection. Drop
 
 The model gets sound and typed text, not captions. Choose a transcriber in **Settings → Talk → Voice notes**. **Automatic** can use a ready local transcriber. Clips over 8 MiB or five minutes show a seek bar instead of a waveform.
 
-Messages with recordings share a 16 MiB audio limit. Smaller attachment limits still apply. History includes the newest clips that fit and marks omissions. Unconfirmed mic clips stay playable but won’t accompany later messages, even after a crash.
+Recordings share 16 MiB per message. Lower provider and attachment limits apply. History includes the newest clips that fit and marks omissions. Unconfirmed mic clips stay playable but won’t accompany later messages, even after a crash.
 
 ### Voice dictation
 
