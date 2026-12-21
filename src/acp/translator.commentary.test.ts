@@ -1155,3 +1155,45 @@ it("preserves a retired turn's leading newline during committed reply recovery",
     "\n\nDone.",
   ]);
 });
+
+it("preserves delivery credit when new text follows a retired trailing item", async () => {
+  await h.chat("First.\n\nSecond.\n\nThird.");
+  await h.round("t-1");
+  await h.chat("First.\n\nSecond.", { replace: true });
+  await h.chat("First.\n\nSecond.\n\nDone");
+  await expect(h.finish("First.\n\nSecond.\n\nThird.\n\nDone. The answer is 42.")).resolves.toEqual(
+    { stopReason: "end_turn" },
+  );
+  expect(h.updates()).toEqual([
+    "First.\n\nSecond.\n\nThird.",
+    "t-1:in_progress",
+    "t-1:completed",
+    "\n\nDone",
+    ". The answer is 42.",
+  ]);
+});
+
+it("matches a shorter inline separator before an indented retired span", async () => {
+  await h.chat("First. ");
+  await h.round("t-1");
+  await h.chat("  Second.", { replace: true });
+  await expect(h.finish("First.   Second.Done.")).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.updates()).toEqual(["First.", "t-1:in_progress", "t-1:completed", "  Second.", "Done."]);
+});
+
+it("preserves delivery credit when only the first item survives trailing retirement", async () => {
+  await h.chat("Ok\n\nDone.");
+  await h.round("t-1");
+  await h.chat("Ok", { replace: true });
+  await h.chat("Ok\n\nSecond.");
+  await expect(h.finish("Ok\n\nDone.\n\nSecond. Third.")).resolves.toEqual({
+    stopReason: "end_turn",
+  });
+  expect(h.updates()).toEqual([
+    "Ok\n\nDone.",
+    "t-1:in_progress",
+    "t-1:completed",
+    "\n\nSecond.",
+    " Third.",
+  ]);
+});

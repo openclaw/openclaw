@@ -52,9 +52,11 @@ function matchSeparatorOffset(fullText: string, offset: number, turn: string): n
   if (fullText.startsWith(turn, offset)) {
     return offset;
   }
-  const inlineWhitespace = rest.match(/^[ \t]+/u);
-  if (inlineWhitespace && fullText.startsWith(turn, offset + inlineWhitespace[0].length)) {
-    return offset + inlineWhitespace[0].length;
+  const inlineWhitespace = rest.match(/^[ \t]+/u)?.[0].length ?? 0;
+  for (let end = inlineWhitespace; end > 0; end -= 1) {
+    if (fullText.startsWith(turn, offset + end)) {
+      return offset + end;
+    }
   }
   return undefined;
 }
@@ -119,7 +121,7 @@ function findRetiredSubsequencePrefixLength(sent: string, fullText: string): num
   }
   const blocks = sent.split(/\n{2,}/u).filter(Boolean);
   const first = blocks[0];
-  if (blocks.length < 3 || !first || !fullText.startsWith(first)) {
+  if (blocks.length < 2 || !first || !fullText.startsWith(first)) {
     return undefined;
   }
   let offset = first.length;
@@ -138,13 +140,14 @@ function findRetiredSubsequencePrefixLength(sent: string, fullText: string): num
       skipped += 1;
     }
   }
-  if (skipped === 0 || lastMatched === 0) {
+  if (skipped === 0) {
     return undefined;
   }
-  if (offset === fullText.length) {
+  if (offset === fullText.length || lastMatched === blocks.length - 1) {
     return offset;
   }
-  return lastMatched === blocks.length - 1 ? offset : undefined;
+  // Trailing blocks were retired; later text must start a new block, not extend a surviving one.
+  return /^\s/u.test(fullText.slice(offset)) ? offset : undefined;
 }
 
 function rebaseToolBoundary(
