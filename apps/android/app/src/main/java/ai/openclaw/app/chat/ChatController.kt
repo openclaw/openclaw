@@ -3447,7 +3447,6 @@ class ChatController internal constructor(
     agentId: String,
   ): Boolean {
     val currentKey = normalizeRequestedSessionKey(_sessionKey.value)
-    // The global key is shared across agents, so the command must identify the selected owner too.
     return normalizeRequestedSessionKey(sessionKey) == currentKey && agentId == resolveAgentIdForSessionKey(currentKey)
   }
 

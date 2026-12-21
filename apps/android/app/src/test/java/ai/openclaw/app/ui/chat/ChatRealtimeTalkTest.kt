@@ -8,6 +8,7 @@ import ai.openclaw.app.PermissionRequester
 import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.VoiceCaptureMode
 import ai.openclaw.app.bindNodeRuntimeTestFixture
+import ai.openclaw.app.ui.design.ClawDesignTheme
 import ai.openclaw.app.voice.TalkChime
 import android.Manifest
 import android.app.Activity
@@ -18,8 +19,13 @@ import android.os.Looper
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performClick
 import androidx.lifecycle.SavedStateHandle
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -180,6 +186,54 @@ class ChatRealtimeTalkTest {
     assertTrue(model.currentTalkAudioState().playbackEnabled)
     assertFalse(model.currentTalkAudioState().microphoneMuted)
     assertTrue(plain.getBoolean("voice.speakerEnabled", false))
+  }
+
+  @Test
+  @Config(sdk = [31])
+  fun pendingDesktopWaitsForLiveCameraDismissal() {
+    val model = MainViewModel(app, prefs, SavedStateHandle())
+    model.setForeground(true)
+    model.setVoiceScreenActive(true)
+    shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
+    gateway.respond = { request ->
+      if (request.method == "talk.config") {
+        """{"config":{"talk":{"realtime":{"provider":"openai","model":"gpt-live-1.2","transport":"webrtc"}}}}"""
+      } else {
+        null
+      }
+    }
+    runBlocking { gateway.connect(methods = setOf("agents.list", "talk.config", "talk.catalog", "talk.client.create", "question.list")) }
+    composeRule.setContent {
+      ClawDesignTheme {
+        ChatScreen(
+          viewModel = model,
+          talkActive = false,
+          showSidebarButton = true,
+          onOpenSidebar = {},
+          onToggleTalk = {},
+          onOpenDashboard = {},
+          onOpenGatewaySettings = {},
+        )
+      }
+    }
+    composeRule.onNodeWithContentDescription("Start Talk").performClick()
+    composeRule.onNodeWithContentDescription("End conversation").assertExists()
+    composeRule.runOnIdle {
+      val pending =
+        """{
+         "id":"desktop-during-call","sessionKey":"${runtime.chat.sessionKey.value}","agentId":"main",
+         "runId":"original-run","createdAtMs":1,"expiresAtMs":9223372036854775807,"status":"pending",
+         "questions":[{"questionId":"required_action","header":"Manual step","question":"Confirm the step.",
+         "desktop":{"source":{"kind":"environment","environmentId":"desktop-proof"}},
+         "options":[{"label":"Ready to recheck"},{"label":"Stop this task"}],"isOther":false}]
+        }"""
+      gateway.respond = { if (it.method == "question.list") """{"questions":[$pending]}""" else null }
+      runtime.chat.handleGatewayEvent("question.requested", pending)
+    }
+    composeRule.onAllNodes(isDialog()).assertCountEquals(1)
+    composeRule.onNodeWithContentDescription("End conversation").performClick()
+    composeRule.onNode(hasText("Ready to recheck") and hasAnyAncestor(isDialog())).assertExists()
+    assertFalse(gateway.requests.any { it.method == "question.resolve" })
   }
 
   @Test

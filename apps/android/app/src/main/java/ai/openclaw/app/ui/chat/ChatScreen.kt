@@ -577,18 +577,19 @@ internal fun ChatScreen(
   val desktopQuestions = sessionQuestions.filter { it.desktopHandoffQuestion() != null }
   var desktopPromptOwner by remember(composerOwner, controlPage) { mutableStateOf<Any?>(null) }
   var dismissedDesktopOwners by remember(composerOwner, controlPage) { mutableStateOf<Set<Any>>(emptySet()) }
+  val canPresentDesktop = allowDesktopHandoffPresentation && !talkStarting && liveCameraTarget == null
   val foreground = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
-  LaunchedEffect(composerOwner, controlPage, desktopQuestions, foreground, composerOwnerReady, allowDesktopHandoffPresentation) {
+  LaunchedEffect(composerOwner, controlPage, desktopQuestions, foreground, composerOwnerReady, canPresentDesktop) {
     val owners = desktopQuestions.map { it.promptOwner }.toSet()
     dismissedDesktopOwners = dismissedDesktopOwners.intersect(owners)
     if (desktopPromptOwner !in owners) desktopPromptOwner = null
-    if (foreground && composerOwnerReady && allowDesktopHandoffPresentation && desktopPromptOwner == null && presentedDesktopCommand == null) {
+    if (foreground && composerOwnerReady && canPresentDesktop && desktopPromptOwner == null && presentedDesktopCommand == null) {
       desktopPromptOwner = desktopQuestions.firstOrNull { it.promptOwner !in dismissedDesktopOwners }?.promptOwner
     }
   }
-  LaunchedEffect(composerOwner, controlPage, foreground, composerOwnerReady, allowDesktopHandoffPresentation) {
+  LaunchedEffect(composerOwner, controlPage, foreground, composerOwnerReady, canPresentDesktop) {
     viewModel.desktopCommands.collect { intent ->
-      if (foreground && composerOwnerReady && allowDesktopHandoffPresentation && intent.page === controlPage &&
+      if (foreground && composerOwnerReady && canPresentDesktop && intent.page === controlPage &&
         intent.agentId == composerOwner.agentId && viewModel.isCurrentChatSelection(composerOwner, intent.selectionGeneration)
       ) {
         presentedDesktopCommand = intent.takeIf { it.open }
@@ -597,7 +598,7 @@ internal fun ChatScreen(
       }
     }
   }
-  presentedDesktopCommand?.takeIf { composerOwnerReady && allowDesktopHandoffPresentation }?.let { intent ->
+  presentedDesktopCommand?.takeIf { composerOwnerReady && canPresentDesktop }?.let { intent ->
     key(intent.id) {
       ChatDesktopCommand(
         sourceID = intent.sourceID ?: return@let,
@@ -608,7 +609,7 @@ internal fun ChatScreen(
       )
     }
   }
-  desktopQuestions.firstOrNull { it.promptOwner === desktopPromptOwner }?.takeIf { composerOwnerReady }?.let { prompt ->
+  desktopQuestions.firstOrNull { it.promptOwner === desktopPromptOwner }?.takeIf { composerOwnerReady && canPresentDesktop }?.let { prompt ->
     key(prompt.promptOwner) {
       ChatDesktopHandoff(
         prompt = prompt,
@@ -1152,7 +1153,7 @@ internal fun ChatScreen(
     onResolveQuestion = viewModel::resolveChatQuestion,
     onQuestionDraftChanged = viewModel::updateChatQuestionDraft,
     onSkipQuestion = viewModel::skipChatQuestion,
-    onOpenDesktop = { prompt -> if (composerOwnerReady && foreground && allowDesktopHandoffPresentation) desktopPromptOwner = prompt.promptOwner },
+    onOpenDesktop = { prompt -> if (composerOwnerReady && foreground && canPresentDesktop) desktopPromptOwner = prompt.promptOwner },
     onStarterPrompt = { prompt -> if (viewModel.isCurrentChatComposerOwner(composerOwner)) inputDrafts[composerOwner] = prompt },
     onReplyMessage = { value -> viewModel.setChatReplyDraft(value, composerOwner) },
     sessionActionsEnabled =
