@@ -9,7 +9,6 @@ import {
   awaitGateBeforeSettlement,
   createDeferred,
   withinTest,
-  withTestTimeout,
 } from "../../../../test/helpers/promise.js";
 import { stopSubagentsForRequester } from "../../../auto-reply/reply/abort-operation.js";
 import { cleanupBrowserSessionsForLifecycleEnd } from "../../../browser-lifecycle-cleanup.js";
@@ -594,9 +593,9 @@ describe("killSubagentRunAdmin", () => {
     expect(subagentRuns.get(child.runId)?.endedReason).toBe(SUBAGENT_ENDED_REASON_KILLED);
   });
 
-  it.each(["announcement", "reservation"] as const)(
+  it.for(["announcement", "reservation"] as const)(
     "settles a retired announcement input without replacement registry readback (%s)",
-    async (phase) => {
+    async (phase, ctx) => {
       const requesterSessionKey = "agent:main:retired-announcement-requester";
       replaceSessionEntrySync(
         { agentId: "main", sessionKey: requesterSessionKey },
@@ -706,7 +705,7 @@ describe("killSubagentRunAdmin", () => {
       });
       try {
         subagentRegistry.resumeSubagentRun(run.runId);
-        await withTestTimeout(entered.promise, 10_000, "announcement did not reserve an input");
+        await withinTest(entered.promise, ctx.signal);
         const reserved = input;
         if (!reserved) {
           throw new Error("announcement did not supply its reserved input");
@@ -720,7 +719,7 @@ describe("killSubagentRunAdmin", () => {
         expect(reserved.custody.rpcAdopted).not.toBe(true);
         release.resolve();
         if (phase === "announcement") {
-          await withTestTimeout(producerFinished.promise, 10_000, "announcement did not retire");
+          await withinTest(producerFinished.promise, ctx.signal);
         }
         await expect(fixture.settle()).rejects.toMatchObject({
           errors: [
@@ -735,7 +734,7 @@ describe("killSubagentRunAdmin", () => {
           policy: { mode: "followup" },
           target: reserved.target,
         });
-        await withTestTimeout(reserved.settlement.promise, 1_000, "retired input kept its hold");
+        await withinTest(reserved.settlement.promise, ctx.signal);
         expect(reserved.withdrawalHolds).toBe(0);
         expect(cancel).toHaveBeenCalledOnce();
         claim = tryClaimSessionControllerTask(successor);
@@ -1113,7 +1112,7 @@ describe("killSubagentRunAdmin", () => {
     },
   );
 
-  it.each([
+  it.for([
     "before write",
     "lost receipt",
     "live sibling",
@@ -1123,7 +1122,7 @@ describe("killSubagentRunAdmin", () => {
     "readback publication",
     "publication refused",
     "withdrawal callback",
-  ] as const)("settles requester withdrawal after %s", async (fault) => {
+  ] as const)("settles requester withdrawal after %s", async (fault, ctx) => {
     const endedAt = Date.now() - 1_000;
     const { run, storePath, childSessionKey } = await storedRun("withdrawal-outcome", {
       ...adminOwner,
@@ -1362,7 +1361,7 @@ describe("killSubagentRunAdmin", () => {
         expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("not_required");
       }
       if (fault === "held readback") {
-        await withTestTimeout(readbackEntered.promise, 10_000, "targeted readback did not start");
+        await withinTest(readbackEntered.promise, ctx.signal);
         if (!sibling) {
           throw new Error("Expected the independent sibling");
         }
@@ -1372,11 +1371,7 @@ describe("killSubagentRunAdmin", () => {
             [sibling.runId, { ...rows.get(sibling.runId)!, task: "independent write" }],
           ]),
         }));
-        await withTestTimeout(
-          siblingWrite,
-          5_000,
-          "independent write waited for targeted readback",
-        );
+        await withinTest(siblingWrite, ctx.signal);
         await vi.waitFor(() =>
           expect(fixture.wake).toHaveBeenCalledWith(
             expect.objectContaining({
@@ -1602,7 +1597,7 @@ describe("killSubagentRunAdmin", () => {
     },
   );
 
-  it.each([
+  it.for([
     "attempt exits first",
     "readback finishes first",
     "cleanup start pending",
@@ -1615,7 +1610,7 @@ describe("killSubagentRunAdmin", () => {
     "unpublished: attempt exits first",
     "unpublished: readback finishes first",
     "unpublished: retry before readback",
-  ] as const)("settles interrupted reply cleanup after readback (%s)", async (order) => {
+  ] as const)("settles interrupted reply cleanup after readback (%s)", async (order, ctx) => {
     const genericMetadata = order.endsWith("metadata");
     const deliveredMetadata = order === "delivered metadata";
     const lostReceipt = order.startsWith("committed:");
@@ -1844,18 +1839,24 @@ describe("killSubagentRunAdmin", () => {
       subagentRegistry.resumeSubagentRun(run.runId);
       let stopped: Promise<unknown>;
       if (order === "cleanup start pending") {
-        await withTestTimeout(cleanupStartEntered.promise, 30_000, "cleanup start was not reached");
+        await withinTest(cleanupStartEntered.promise, ctx.signal);
         stopped = expect(
           adminKill(childSessionKey, storePath, { suppressTaskDelivery: true }),
         ).rejects.toMatchObject({ outcome: "unknown" });
-        await withTestTimeout(retirementEntered.promise, 30_000, "retirement was not reached");
+        await withinTest(
+          awaitGateBeforeSettlement(
+            retirementEntered.promise,
+            stopped,
+            "Stop settled before retirement began",
+          ),
+          ctx.signal,
+        );
         releaseCleanupStart.resolve();
-        await withTestTimeout(lookupEntered.promise, 30_000, "requester lookup was not reached");
+        await withinTest(lookupEntered.promise, ctx.signal);
       } else {
-        await withTestTimeout(
+        await withinTest(
           deliveredMetadata ? deliveryCommitted.promise : lookupEntered.promise,
-          30_000,
-          "announcement phase was not reached",
+          ctx.signal,
         );
         if (deliveredMetadata) {
           expect(subagentRuns.get(run.runId)?.delivery?.status).toBe("delivered");
@@ -1884,7 +1885,7 @@ describe("killSubagentRunAdmin", () => {
       if (follower) {
         await expect(follower).rejects.toMatchObject({ outcome: "unknown" });
       }
-      await withTestTimeout(readbackEntered.promise, 30_000, "registry readback was not reached");
+      await withinTest(readbackEntered.promise, ctx.signal);
       if (attemptExitsFirst) {
         releaseLookup.resolve();
         await vi.waitFor(() => expect(inputs).toHaveLength(1));
@@ -1895,11 +1896,7 @@ describe("killSubagentRunAdmin", () => {
             setImmediate(resolve);
           });
           watchRetry = true;
-          await withTestTimeout(
-            retryChecked.promise,
-            30_000,
-            "cleanup retry did not inspect its pending write",
-          );
+          await withinTest(retryChecked.promise, ctx.signal);
         }
         releaseReadback.resolve();
       } else {
