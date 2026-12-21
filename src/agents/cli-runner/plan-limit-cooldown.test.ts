@@ -10,6 +10,7 @@ import { resolveAuthProfileOrder } from "../auth-profiles/order.js";
 import { clearRuntimeAuthProfileStoreSnapshots } from "../auth-profiles/runtime-snapshots.js";
 import { ensureAuthProfileStore, saveAuthProfileStore } from "../auth-profiles/store-runtime.js";
 import { isProfileInCooldown } from "../auth-profiles/usage.js";
+import { resolveCliCooldownModelId } from "../cli-execution-auth.js";
 import { runPreparedCliAgent } from "../cli-runner.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
 import {
@@ -136,8 +137,13 @@ it.each([{ exitCode: 0 }, { exitCode: 1 }])(
   },
 );
 
-const freshOrder = (store: ReturnType<typeof ensureAuthProfileStore>, forModel: string) =>
-  resolveAuthProfileOrder({ cfg: config, store, provider: "anthropic", forModel });
+const freshOrder = (store: ReturnType<typeof ensureAuthProfileStore>, model: string) =>
+  resolveAuthProfileOrder({
+    cfg: config,
+    store,
+    provider: "anthropic",
+    forModel: resolveCliCooldownModelId("claude-cli", model, config),
+  });
 
 it.each([
   { rateLimitType: "five_hour", notice: NOTICE },
@@ -155,16 +161,23 @@ it.each([
 });
 
 it.each([
-  { rateLimitType: "seven_day_opus", notice: OPUS_NOTICE, limited: "opus", other: "sonnet" },
+  {
+    rateLimitType: "seven_day_opus",
+    notice: OPUS_NOTICE,
+    limited: "opus",
+    stored: "claude-opus-5-5",
+    other: "sonnet",
+  },
   {
     rateLimitType: "seven_day_sonnet",
     notice: "You've hit your Sonnet limit · resets 4pm (UTC)",
     limited: "sonnet",
+    stored: "claude-sonnet-5-5",
     other: "opus",
   },
 ])(
   "keeps a $rateLimitType refusal on its own model",
-  async ({ rateLimitType, notice, limited, other }) => {
+  async ({ rateLimitType, notice, limited, stored, other }) => {
     const { readStore, runTurn } = createAccounts();
 
     await runTurn([limitEvent({ rateLimitType }), failed(notice)], 0, "", limited);
@@ -172,12 +185,30 @@ it.each([
     const store = readStore();
     expect(store.usageStats?.[ACCOUNT_A]).toMatchObject({
       cooldownReason: "rate_limit",
-      cooldownModel: limited,
+      cooldownModel: stored,
     });
     expect(freshOrder(store, limited)).toEqual([ACCOUNT_B, ACCOUNT_A]);
     expect(freshOrder(store, other)).toEqual([ACCOUNT_A, ACCOUNT_B]);
   },
 );
+
+it.each([
+  { refused: "opus", fresh: "claude-opus-5-5" },
+  { refused: "claude-opus-5-5", fresh: "opus" },
+])("holds Opus refused as $refused when a fresh chat names $fresh", async ({ refused, fresh }) => {
+  const { readStore, runTurn } = createAccounts();
+
+  await runTurn(
+    [limitEvent({ rateLimitType: "seven_day_opus" }), failed(OPUS_NOTICE)],
+    0,
+    "",
+    refused,
+  );
+
+  const store = readStore();
+  expect(freshOrder(store, fresh)).toEqual([ACCOUNT_B, ACCOUNT_A]);
+  expect(freshOrder(store, "claude-sonnet-5-5")).toEqual([ACCOUNT_A, ACCOUNT_B]);
+});
 
 it.each([
   { name: "no event", records: [failed()] },

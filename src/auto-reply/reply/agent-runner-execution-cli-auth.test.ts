@@ -381,8 +381,9 @@ describe("executeAgentTurn: CLI credential selection", () => {
   );
 
   it.each([
-    { model: "claude-sonnet-test", expected: "anthropic:a" },
-    { model: "claude-opus-test", expected: "anthropic:b" },
+    { model: "claude-sonnet-5-5", expected: "anthropic:a" },
+    { model: "claude-opus-5-5", expected: "anthropic:b" },
+    { model: "opus", expected: "anthropic:b" },
   ])(
     "picks the account for a fresh $model chat while the first cools down only for Opus",
     async ({ model, expected }) => {
@@ -416,7 +417,7 @@ describe("executeAgentTurn: CLI credential selection", () => {
             "anthropic:a": {
               cooldownUntil: Date.now() + 60 * 60_000,
               cooldownReason: "rate_limit",
-              cooldownModel: "claude-opus-test",
+              cooldownModel: "claude-opus-5-5",
             },
           },
         },

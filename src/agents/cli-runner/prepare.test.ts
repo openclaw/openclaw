@@ -1092,6 +1092,7 @@ describe("prepareCliRunContext", () => {
 
   it.each([
     { model: "opus", expectedAuthProfileId: "claude-cli:b" },
+    { model: "claude-opus-5-5", expectedAuthProfileId: "claude-cli:b" },
     { model: "sonnet", expectedAuthProfileId: "claude-cli:a" },
   ])(
     "selects a fresh $model account past only that model's cooldown",
@@ -1114,7 +1115,7 @@ describe("prepareCliRunContext", () => {
             "claude-cli:a": {
               cooldownUntil: Date.now() + 60 * 60 * 1000,
               cooldownReason: "rate_limit",
-              cooldownModel: "opus",
+              cooldownModel: "claude-opus-5-5",
             },
           },
         },
