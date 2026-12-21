@@ -2654,6 +2654,10 @@ src/config/sessions/session-accessor.sqlite-read-scope.ts
 src/config/sessions/session-accessor.sqlite-scope.ts
 src/config/sessions/session-write-caller.ts
 src/config/sessions/session-accessor.sqlite-transcript-anchor.ts
+src/config/sessions/session-accessor.sqlite-history-projection.ts
+src/config/sessions/session-accessor.sqlite-history-interval.ts
+src/config/sessions/session-accessor.sqlite-closed-reset-interval.ts
+src/config/sessions/session-accessor.sqlite-display-position.ts
 src/config/sessions/session-accessor.sqlite-transcript-metadata-read.ts
 src/config/sessions/session-cold-storage-chunks.ts
 src/config/sessions/session-cold-storage-codec.ts

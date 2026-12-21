@@ -37,7 +37,10 @@ type SlackMessageBase = Omit<
 > &
   Pick<GenericMessageEvent, "type" | "channel">;
 
+export const slackBatch = Symbol("slack.batch");
+
 export interface SlackMessageEvent extends SlackMessageBase {
+  [slackBatch]?: Pick<SlackMessageEvent, "text" | "attachments">[];
   channel_type?: "im" | "mpim" | "channel" | "group";
   subtype?: string;
   root?: Pick<ThreadBroadcastMessageEvent["root"], "user" | "bot_id">;
