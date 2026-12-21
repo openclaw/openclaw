@@ -2608,19 +2608,11 @@ is_wsl() {
     grep -qi microsoft /proc/version 2>/dev/null
 }
 
-# WSL appends the Windows PATH by default, so a Windows npm install shows up
-# in a fresh distro as /mnt/c/.../npm/openclaw (next to openclaw.cmd).
-is_windows_side_openclaw() {
-    local candidate="$1"
-    is_wsl || return 1
-    [[ "$candidate" == /mnt/[A-Za-z]/* || -f "${candidate%/*}/openclaw.cmd" ]]
-}
-
 check_existing_openclaw() {
     local candidate
     while IFS= read -r candidate; do
         [[ -n "$candidate" ]] || continue
-        is_windows_side_openclaw "$candidate" && continue
+        [[ -f "$candidate.cmd" ]] && is_wsl && continue
         ui_info "Existing OpenClaw installation detected, upgrading"
         return 0
     done < <(type -aP openclaw 2>/dev/null || true)

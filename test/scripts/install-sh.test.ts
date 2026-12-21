@@ -4855,20 +4855,13 @@ describe("install.sh Windows-side OpenClaw on WSL", () => {
     expect(result.stdout.match(/Existing OpenClaw installation detected/g)).toHaveLength(2);
   });
 
-  it("recognizes drive-mounted paths only on WSL", () => {
+  it("preserves upgrades for a native WSL npm prefix on a mounted drive", () => {
     const result = runSuccessfulInstall(`${strictInstaller}
-      claw=/mnt/c/Users/user/AppData/Roaming/npm/openclaw
-      is_wsl() { return 0; }
-      is_windows_side_openclaw "$claw" && echo wsl-mount=windows
-      is_windows_side_openclaw /usr/local/bin/openclaw || echo wsl-usr=linux
-      is_wsl() { return 1; }
-      is_windows_side_openclaw "$claw" || echo linux-mount=linux
+      WSL_DISTRO_NAME=Ubuntu
+      type() { echo /mnt/c/wsl-npm/bin/openclaw; }
+      check_existing_openclaw
     `);
-    expect(result.stdout.trim().split("\n")).toEqual([
-      "wsl-mount=windows",
-      "wsl-usr=linux",
-      "linux-mount=linux",
-    ]);
+    expect(result.stdout).toContain("Existing OpenClaw installation detected, upgrading");
   });
 
   it("names the openclaw that still runs in the installing shell", () => {
