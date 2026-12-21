@@ -294,14 +294,9 @@ export function Menu(props: BranchProps): JSX.Element {
     pointerFocus: () => props.pointerFocus ?? "menu",
   });
   const searchInput = () =>
-    registeredElements()
-      .toSorted(compareMenuElements)
-      .find(
-        (node): node is HTMLInputElement =>
-          node instanceof HTMLInputElement &&
-          node.hasAttribute("data-search") &&
-          node.closest('[role="menu"]') === overlay.surface,
-      );
+    firstRegistered((node) =>
+      node instanceof HTMLInputElement && node.hasAttribute("data-search") ? node : undefined,
+    );
   const searchKeydown = nativeListener(
     "keydown",
     (event) => {
