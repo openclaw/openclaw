@@ -226,6 +226,8 @@ export function registerNativeDeviceDispatchTests({
   });
 
   it("synthesizes the core device-provider target for a connected session-capable node", async () => {
+    // Admit the shared state database before dispatch reads it from the worker.
+    openOpenClawStateDatabase();
     useDeviceSession();
     const dispatch = vi.fn().mockResolvedValue(activeDevicePlacement("device-1"));
     const respond = await invokeSessionDispatch(
