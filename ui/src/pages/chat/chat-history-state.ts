@@ -419,6 +419,10 @@ export function chatBackgroundRuns(state: ChatState) {
     : undefined;
 }
 
+export function chatStopScope(state: ChatState): "session" | undefined {
+  return state.chatRunId && chatBackgroundRuns(state)?.length ? undefined : "session";
+}
+
 export function getAcceptedChatRetryTarget(host: ChatState) {
   const session = getAcceptedChatHistorySession(host);
   if (

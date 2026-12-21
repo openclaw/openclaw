@@ -42,6 +42,7 @@ import {
   replaceExistingChatGoal,
 } from "./chat-goals.ts";
 import {
+  chatStopScope,
   getChatRefreshSendTarget,
   isInitialChatHistoryUnavailable,
   setChatError,
@@ -96,7 +97,6 @@ import { foldPastedTextAttachments } from "./pasted-text-card.ts";
 import { activeQueuedMessageEdit, retireEditedQueuedMessageSource } from "./queued-message-edit.ts";
 import {
   chatFailureRunId,
-  chatStopScope,
   handleAbortChat,
   hasDirectSessionRun,
   isChatBusy,

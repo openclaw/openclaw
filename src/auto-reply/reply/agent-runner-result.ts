@@ -1,12 +1,13 @@
 import crypto from "node:crypto";
 import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
-import { createMissingReplyNotice } from "../../agents/reply-completion.js";
+import { createMissingReplyNotice, resolveReplyCompletion } from "../../agents/reply-completion.js";
 import {
   createSessionMaintenanceFollowup,
   prepareSessionMaintenanceRequest,
   scheduleSessionMaintenance,
 } from "../../agents/session-maintenance/run.js";
 import { hasPendingAutomationContinuation } from "../../cron/automation-result.js";
+import { getBackgroundSessionOperation } from "../../sessions/session-controller.background.js";
 import { resolveFollowupSessionTarget } from "../../sessions/session-controller.mailbox.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
 import { markReplyRunStep } from "../../sessions/session-controller.watchdog-step.js";
@@ -34,12 +35,28 @@ import {
 } from "./pending-final-delivery.js";
 import { warnPrivateMessageToolFinal } from "./private-message-tool-final.js";
 import { enqueueFollowupRun, refreshQueuedFollowupSession } from "./queue.js";
+import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
 import { isInternalSourceReplyChannel } from "./source-reply-delivery-mode.js";
 import { resolveStrandedReplyRecovery } from "./stranded-reply-recovery.js";
 
 export async function finalizeReplyAgentRun(
   context: FinalizeReplyAgentRunInput,
 ): Promise<ReplyPayload | ReplyPayload[] | undefined> {
+  if (
+    context.execution.status === "ok" &&
+    context.execution.result.sourceReplyDeliveryState === "delivered" &&
+    getBackgroundSessionOperation(context.replyOperation)
+  ) {
+    await accountAgentTurn(context);
+    const state = resolveReplyOperationRunState(context.opts);
+    if (state?.replyCompletion) {
+      state.replyCompletion = resolveReplyCompletion(
+        state.replyCompletion.expectation,
+        "delivered",
+      );
+    }
+    return context.returnWithQueuedFollowupDrain(undefined);
+  }
   markReplyRunStep(context.replyOperation, "terminal-accounting-admission");
   const { result, accounting: completedAccounting } = await withAgentTurnCompletion(
     {

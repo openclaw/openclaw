@@ -41,12 +41,10 @@ import {
   type ChatAbortTargetState,
   type PendingChatAbort,
 } from "./chat-abort-request.ts";
-import { chatBackgroundRuns } from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { setChatQueuePaused } from "./chat-queue-pause.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { readChatSessionActionAccess } from "./chat-session-action-access.ts";
-import type { ChatState } from "./chat-state-contract.ts";
 import { formatConnectError } from "./connect-error.ts";
 import {
   getChatSessionProjection,
@@ -287,10 +285,6 @@ export function isChatStopCommand(text: string) {
 }
 
 type ChatAbortOptions = { preserveDraft?: boolean; scope?: "session" };
-
-export function chatStopScope(state: ChatState): ChatAbortOptions["scope"] {
-  return state.chatRunId && chatBackgroundRuns(state)?.length ? undefined : "session";
-}
 
 function ownsChatAbortIntent(state: ChatAbortRunState, intent: ChatAbortIntent): boolean {
   const conversation = resolveUiConversationIdentity(state, state.sessionKey);

@@ -98,6 +98,37 @@ describe("session input lifecycle", () => {
   );
 
   it(
+    "delivers a moved answer once to the same chat and the next model turn",
+    { timeout: TEST_TIMEOUT_MS },
+    async () => {
+      const session = gateway.session();
+      const result = "The pickup code is CEDAR-42.";
+      const first = gateway.held(result);
+      const hours = "The shop closes at six.";
+      gateway.model.script(first.turn, reply(hours), reply("Use the pickup code at the counter."));
+      const original = await session.send("Find my pickup code.");
+      await first.entered;
+      expect(
+        await gateway.operator.request("chat.background", {
+          sessionKey: session.sessionKey,
+          sessionId: (await session.history()).sessionId,
+          runId: original.runId,
+        }),
+      ).toMatchObject({ moved: true });
+
+      const other = await session.send("When does the shop close?");
+      expect(await session.finalReply(hours)).toBe(other.runId);
+      first.release();
+      expect(await session.wait(original.runId)).toMatchObject({ status: "ok" });
+      expect(roleTexts(await session.history(), "assistant")).toEqual([hours, result]);
+
+      const followup = await session.send("How do I use the code?");
+      expect(await session.wait(followup.runId)).toMatchObject({ status: "ok" });
+      expect(JSON.stringify((await session.request(2)).input).match(/CEDAR-42/g)).toHaveLength(1);
+    },
+  );
+
+  it(
     "keeps queued work when Stop targets only the active run",
     { timeout: TEST_TIMEOUT_MS },
     async () => {
