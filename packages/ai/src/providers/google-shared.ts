@@ -316,6 +316,13 @@ export function buildGoogleInteractionsSimpleThinking<T extends GoogleApiType>(
   return buildGoogleThinking(model, options, true);
 }
 
+function googleModelSupportsMinimalThinking(model: Pick<Model, "id" | "thinkingLevelMap">) {
+  const minimal = model.thinkingLevelMap?.minimal;
+  return (
+    minimal === "minimal" || (minimal !== null && googleFlashSupportsMinimalThinking(model.id))
+  );
+}
+
 function getDisabledGoogleThinkingConfig(
   model: Pick<Model, "id" | "thinkingLevelMap">,
 ): ThinkingConfig {
@@ -324,7 +331,7 @@ function getDisabledGoogleThinkingConfig(
   // thinkingLevel without includeThoughts so hidden thinking remains invisible to OpenClaw.
   if (isGoogleThinkingLevelModel(model)) {
     return {
-      thinkingLevel: googleFlashSupportsMinimalThinking(model.id)
+      thinkingLevel: googleModelSupportsMinimalThinking(model)
         ? ThinkingLevel.MINIMAL
         : ThinkingLevel.LOW,
     };
@@ -344,16 +351,14 @@ function isGemma4Model(model: Pick<Model, "id">): boolean {
 
 function getGoogleThinkingLevel(
   effort: ClampedGoogleThinkingLevel,
-  model: Pick<Model, "id">,
+  model: Pick<Model, "id" | "thinkingLevelMap">,
 ): ThinkingLevel {
   if (isGemma4Model(model)) {
     return effort === "minimal" || effort === "low" ? ThinkingLevel.MINIMAL : ThinkingLevel.HIGH;
   }
   switch (effort) {
     case "minimal":
-      return googleFlashSupportsMinimalThinking(model.id)
-        ? ThinkingLevel.MINIMAL
-        : ThinkingLevel.LOW;
+      return googleModelSupportsMinimalThinking(model) ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
     case "low":
       return ThinkingLevel.LOW;
     case "medium":

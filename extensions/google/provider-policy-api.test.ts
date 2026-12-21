@@ -97,6 +97,15 @@ describe("google provider policy public artifact", () => {
     });
   });
 
+  it.each(["gemini-helium", "google/gemini-4-helium"])(
+    "preserves mapped thinking for stale %s catalog rows",
+    (modelId) => {
+      const profile = resolveThinkingProfile({ provider: "google", modelId, reasoning: false });
+      expect(profile?.preserveWhenCatalogReasoningFalse).toBe(true);
+      expect(profile?.levels.map(({ id }) => id)).toContain("xhigh");
+    },
+  );
+
   it("offers each thinking level a catalog row maps, minimal and xhigh included", () => {
     const row = buildGoogleStaticCatalogProvider().models.find(
       (model) => model.id === "gemini-helium",

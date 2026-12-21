@@ -5,12 +5,16 @@ import type {
 import { buildProviderReplayFamilyHooks } from "openclaw/plugin-sdk/provider-model-shared";
 import { createPayloadPatchStreamWrapper } from "openclaw/plugin-sdk/provider-stream-shared";
 import { buildProviderToolCompatFamilyHooks } from "openclaw/plugin-sdk/provider-tools";
-import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  isRecord,
+  normalizeLowercaseStringOrEmpty,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
 import { stripGoogleProviderPrefix } from "./model-id.js";
 import {
   isGoogleVertexBaseUrl,
   resolveGoogleServiceTier,
   resolveGoogleThinkingProfile,
+  resolveHeliumThinkingFloor,
 } from "./provider-policy.js";
 import { sanitizeGoogleThinkingPayload } from "./thinking-api.js";
 
@@ -30,11 +34,36 @@ export const GOOGLE_GEMINI_PROVIDER_HOOKS = {
         return;
       }
       if (model.api === "google-generative-ai" || model.api === "google-vertex") {
-        sanitizeGoogleThinkingPayload({
-          payload,
-          modelId: stripGoogleProviderPrefix(model.id).replace(/^models\//u, ""),
-          thinkingLevel: ctx.thinkingLevel,
-        });
+        const modelId = stripGoogleProviderPrefix(model.id).replace(/^models\//u, "");
+        const floor = resolveHeliumThinkingFloor(modelId, model.thinkingLevelMap);
+        const level = ctx.thinkingLevel;
+        if (!floor) {
+          sanitizeGoogleThinkingPayload({ payload, modelId, thinkingLevel: level });
+          return;
+        }
+        // This line's public SDK helper only recognizes numbered Gemini families.
+        for (const container of [payload.config, payload.generationConfig]) {
+          if (!isRecord(container) || !isRecord(container.thinkingConfig)) {
+            continue;
+          }
+          const config = container.thinkingConfig;
+          const budget = config.thinkingBudget;
+          delete config.thinkingBudget;
+          if (level === "adaptive") {
+            delete config.thinkingLevel;
+          } else if (level === "off" || level === "minimal") {
+            config.thinkingLevel = floor;
+          } else if (level) {
+            config.thinkingLevel =
+              level === "low" || level === "medium" ? level.toUpperCase() : "HIGH";
+          } else if (typeof budget === "number" && budget >= 0) {
+            config.thinkingLevel =
+              budget === 0 ? floor : budget <= 2048 ? "LOW" : budget <= 8192 ? "MEDIUM" : "HIGH";
+          }
+          if (Object.keys(config).length === 0) {
+            delete container.thinkingConfig;
+          }
+        }
       }
       if (
         model.api === "google-interactions" &&

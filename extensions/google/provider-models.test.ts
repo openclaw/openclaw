@@ -85,6 +85,24 @@ it.each<[string, string, ProviderRuntimeModel[], Partial<ProviderRuntimeModel>]>
   ],
   [
     google,
+    "gemini-helium-preview-12-18",
+    [template(google, "gemini-helium", reasoningModel)],
+    { ...reasoningModel, api: "google-interactions" },
+  ],
+  [
+    cli,
+    "gemini-helium",
+    [template(google, "gemini-helium", reasoningModel)],
+    { api: directApi, ...reasoningModel },
+  ],
+  [
+    google,
+    "gemini-4-helium",
+    [template(google, "gemini-4-argon")],
+    { id: "gemini-helium", reasoning: true, thinkingLevelMap: { xhigh: "xhigh" } },
+  ],
+  [
+    google,
     "google/gemini-3-pro-preview",
     [template(google, pro)],
     { id: "google/gemini-3.1-pro-preview", api: "google-interactions", reasoning: true },
@@ -278,6 +296,8 @@ it.each([
   ["gemini-2.5-pro", true],
   ["gemini-3.7-flash", true],
   ["gemini-4-argon", true],
+  ["gemini-helium", true],
+  ["gemini-helium-preview-12-18", true],
   ["gemini-1.5-pro", false],
   ["gemini-pro-latest", true],
   ["gemini-flash-latest", true],

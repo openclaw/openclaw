@@ -9,7 +9,10 @@ import {
   normalizeUniqueTrimmedStringList,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { normalizeGoogleModelId, stripGoogleProviderPrefix } from "./model-id.js";
-import { GOOGLE_GEMINI_TEXT_MODEL_IDS } from "./provider-catalog.js";
+import {
+  GOOGLE_GEMINI_TEXT_MODEL_BY_ID,
+  GOOGLE_GEMINI_TEXT_MODEL_IDS,
+} from "./provider-catalog.js";
 import { isOfficialGoogleAiStudioBaseUrl } from "./src/google-api-base-url.js";
 
 const GOOGLE_GEMINI_CLI_PROVIDER_ID = "google-gemini-cli";
@@ -18,6 +21,7 @@ const GEMINI_3_PRO_RE = /^gemini-3(?:\.\d+)?-pro(?:-|$)/;
 const GEMINI_3_FLASH_LITE_RE = /^gemini-3(?:\.\d+)?-flash-lite(?:-|$)/;
 const GEMINI_3_FLASH_RE = /^gemini-3(?:\.\d+)?-flash(?:-|$)/;
 const GEMINI_4_RE = /^gemini-4(?:[.-]|$)/;
+const GEMINI_HELIUM_RE = /^gemini-helium(?:-|$)/;
 const GEMINI_PRO_LATEST_ID = "gemini-pro-latest";
 const GEMINI_FLASH_LATEST_ID = "gemini-flash-latest";
 const GEMINI_FLASH_LITE_LATEST_ID = "gemini-flash-lite-latest";
@@ -27,6 +31,7 @@ const GEMINI_3_1_FLASH_LITE_TEMPLATE_IDS = ["gemini-3.1-flash-lite"] as const;
 const GEMINI_3_1_FLASH_TEMPLATE_IDS = ["gemini-3-flash-preview", "gemini-2.5-flash"] as const;
 const GEMINI_3_FLASH_ANTIGRAVITY_TEMPLATE_IDS = ["gemini-3-flash"] as const;
 const GEMINI_4_TEMPLATE_IDS = ["gemini-4-argon"] as const;
+const GEMINI_HELIUM_TEMPLATE_IDS = ["gemini-helium", "gemini-4-argon"] as const;
 const GOOGLE_PROVIDER_PREFIX = "google/";
 const GOOGLE_NON_TEXT_MODEL_ID_MARKERS = [
   "-image",
@@ -46,7 +51,7 @@ function normalizeGeminiProRequestId(id: string): string {
   if (id === "gemini-3-pro" || id === "gemini-3-pro-preview" || id === "gemini-3.1-pro") {
     return "gemini-3.1-pro-preview";
   }
-  if (id === "gemma-4-26b") {
+  if (id === "gemma-4-26b" || id === "gemini-4-helium") {
     return normalizeGoogleModelId(id);
   }
   return id;
@@ -186,6 +191,17 @@ const GOOGLE_FORWARD_COMPAT_CASES: readonly GoogleForwardCompatCase[] = [
     ],
   },
   {
+    match: (id) => GEMINI_HELIUM_RE.test(id),
+    family: [GEMINI_HELIUM_TEMPLATE_IDS, GEMINI_HELIUM_TEMPLATE_IDS],
+    patch: ({ template }) => {
+      // Argon lends routing metadata only, not its pricing or thinking restrictions.
+      const helium = GOOGLE_GEMINI_TEXT_MODEL_BY_ID.get("gemini-helium");
+      return template?.id === "gemini-4-argon" && helium
+        ? { reasoning: true, cost: helium.cost, thinkingLevelMap: helium.thinkingLevelMap }
+        : undefined;
+    },
+  },
+  {
     match: (id) => GEMINI_4_RE.test(id),
     family: [GEMINI_4_TEMPLATE_IDS, GEMINI_4_TEMPLATE_IDS],
   },
@@ -314,6 +330,7 @@ export function isModernGoogleModel(modelId: string): boolean {
     lower.startsWith("gemini-2.5") ||
     lower.startsWith("gemini-3") ||
     GEMINI_4_RE.test(lower) ||
+    GEMINI_HELIUM_RE.test(lower) ||
     lower === GEMINI_PRO_LATEST_ID ||
     lower === GEMINI_FLASH_LATEST_ID ||
     lower === GEMINI_FLASH_LITE_LATEST_ID ||

@@ -15,7 +15,12 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { normalizeAntigravityModelId, normalizeGoogleModelId } from "./model-id.js";
+import {
+  normalizeAntigravityModelId,
+  normalizeGoogleModelId,
+  stripGoogleProviderPrefix,
+} from "./model-id.js";
+import { GOOGLE_GEMINI_TEXT_MODEL_BY_ID } from "./provider-catalog.js";
 import { isGoogleGeminiTextModelId } from "./provider-models.js";
 import {
   isGoogleGenerativeAiApi,
@@ -145,14 +150,32 @@ export function normalizeGoogleProviderConfig(
     : normalized;
 }
 
+type LevelMap = ProviderDefaultThinkingPolicyContext["thinkingLevelMap"];
+
+export function resolveGoogleLevelMap(id: string, map?: LevelMap) {
+  const canonical = normalizeGoogleModelId(stripGoogleProviderPrefix(id).replace(/^models\//u, ""));
+  return map ?? GOOGLE_GEMINI_TEXT_MODEL_BY_ID.get(canonical)?.thinkingLevelMap;
+}
+
+export function resolveHeliumThinkingFloor(id: string, map?: LevelMap) {
+  const canonical = normalizeGoogleModelId(stripGoogleProviderPrefix(id).replace(/^models\//u, ""));
+  if (!/^gemini-helium(?:-|$)/u.test(canonical)) {
+    return undefined;
+  }
+  return resolveGoogleLevelMap(canonical, map)?.minimal === null ? "LOW" : "MINIMAL";
+}
+
 export function resolveGoogleThinkingProfile({
   modelId,
   reasoning,
   thinkingLevelMap,
 }: ProviderDefaultThinkingPolicyContext): ProviderThinkingProfile | undefined {
   const normalizedModelId = normalizeGoogleModelId(modelId);
-  const isGemini3ThinkingModel = isGoogleGemini3ThinkingLevelModel(normalizedModelId);
-  if (reasoning === false && !isGemini3ThinkingModel) {
+  const map = resolveGoogleLevelMap(normalizedModelId, thinkingLevelMap);
+  const isLevelModel =
+    isGoogleGemini3ThinkingLevelModel(normalizedModelId) ||
+    resolveHeliumThinkingFloor(normalizedModelId, map) !== undefined;
+  if (reasoning === false && !isLevelModel) {
     return undefined;
   }
 
@@ -164,12 +187,12 @@ export function resolveGoogleThinkingProfile({
     { id: "medium" },
     { id: "adaptive" },
     { id: "high" },
-    ...(typeof thinkingLevelMap?.xhigh === "string" ? [{ id: "xhigh" as const }] : []),
+    ...(typeof map?.xhigh === "string" ? [{ id: "xhigh" as const }] : []),
   ];
 
   return {
     levels,
-    ...(isGemini3ThinkingModel ? { preserveWhenCatalogReasoningFalse: true } : {}),
+    ...(isLevelModel ? { preserveWhenCatalogReasoningFalse: true } : {}),
   };
 }
 

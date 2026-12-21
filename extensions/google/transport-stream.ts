@@ -52,7 +52,11 @@ import { parseGeminiAuth } from "./gemini-auth.js";
 import { openGoogleInteraction } from "./interactions-opening.js";
 import { stripGoogleProviderPrefix } from "./model-id.js";
 import { isGoogleGeminiTextModelId } from "./provider-models.js";
-import { isOfficialGoogleAiStudioBaseUrl, normalizeGoogleApiBaseUrl } from "./provider-policy.js";
+import {
+  isOfficialGoogleAiStudioBaseUrl,
+  normalizeGoogleApiBaseUrl,
+  resolveHeliumThinkingFloor,
+} from "./provider-policy.js";
 import { resolveGoogleVertexBaseUrlLocation } from "./src/google-api-base-url.js";
 import {
   isGoogleGemini3FlashModel,
@@ -369,10 +373,9 @@ function buildGoogleGemini3FirstResponseRetryParams(params: {
   model: GoogleTransportModel;
   request: GoogleGenerateContentRequest;
 }): GoogleGenerateContentRequest | undefined {
-  const thinkingLevel = resolveGoogleGemini3ThinkingLevel({
-    modelId: params.model.id,
-    thinkingLevel: "off",
-  });
+  const thinkingLevel =
+    resolveHeliumThinkingFloor(params.model.id, params.model.thinkingLevelMap) ??
+    resolveGoogleGemini3ThinkingLevel({ modelId: params.model.id, thinkingLevel: "off" });
   if (!thinkingLevel) {
     return undefined;
   }
@@ -711,7 +714,7 @@ export function createGoogleInteractionsTransportStreamFn(): StreamFn {
             ...options,
             apiKey: perUserQuota ? bearer.slice("Bearer ".length) : requestApiKey,
             ...(perUserQuota
-              ? { perUserQuota }
+              ? { perUserQuota, streamFunctionCallArguments: model.id === "gemini-helium" }
               : bearer
                 ? {
                     headers: { Authorization: bearer, "x-goog-api-key": null, ...options?.headers },
