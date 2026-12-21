@@ -27,11 +27,8 @@ import {
   withArtifactPreservingStateReads,
   withOpenClawStateDatabaseReadSnapshot,
 } from "../state/openclaw-state-db-readonly.js";
-import {
-  closeOpenClawStateDatabaseAsync,
-  closeOpenClawStateDatabaseForTest,
-  openOpenClawStateDatabase,
-} from "../state/openclaw-state-db.js";
+import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { createCommandResult } from "../test-utils/process-result.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { VERSION } from "../version.js";
@@ -50,8 +47,7 @@ async function withUpdateDatabase(body: () => Promise<void>) {
     openOpenClawStateDatabase({ env: process.env });
     await body();
   } finally {
-    await closeOpenClawStateDatabaseAsync();
-    closeOpenClawStateDatabaseForTest();
+    await closeStateDatabaseForTest();
   }
 }
 
@@ -368,8 +364,7 @@ it("preserves an over-budget preparer's custody and running record", async ({ si
   } finally {
     resume.resolve();
     await preparing;
-    await closeOpenClawStateDatabaseAsync();
-    closeOpenClawStateDatabaseForTest();
+    await closeStateDatabaseForTest();
   }
 });
 
@@ -633,8 +628,7 @@ it.each([
     if (store && lease) {
       expect(store.release(lease)).toBe(true);
     }
-    await closeOpenClawStateDatabaseAsync();
-    closeOpenClawStateDatabaseForTest();
+    await closeStateDatabaseForTest();
   }
 });
 
