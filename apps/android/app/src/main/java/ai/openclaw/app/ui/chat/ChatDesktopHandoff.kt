@@ -76,6 +76,7 @@ internal fun ChatDesktopHandoff(
                 isConnected = connected,
                 source = sourceID,
                 interactive = foreground,
+                onBack = onDismiss,
               )
             }
             Box {
@@ -132,7 +133,7 @@ internal fun ChatDesktopCommand(
         modifier = Modifier.imePadding(),
         compact = maxHeight < 240.dp,
       ) {
-        DesktopViewer(page = page, isConnected = connected, source = sourceID, interactive = foreground)
+        DesktopViewer(page = page, isConnected = connected, source = sourceID, interactive = foreground, onBack = onDismiss)
       }
     }
   }

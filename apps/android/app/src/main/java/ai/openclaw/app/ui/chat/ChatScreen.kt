@@ -578,7 +578,9 @@ internal fun ChatScreen(
   }
   LaunchedEffect(composerOwner, controlPage, foreground, composerOwnerReady, allowDesktopHandoffPresentation) {
     viewModel.desktopCommands.collect { intent ->
-      if (foreground && composerOwnerReady && allowDesktopHandoffPresentation && intent.page === controlPage && intent.selectionGeneration == selectionGeneration) {
+      if (foreground && composerOwnerReady && allowDesktopHandoffPresentation && intent.page === controlPage &&
+        intent.agentId == composerOwner.agentId && viewModel.isCurrentChatSelection(composerOwner, intent.selectionGeneration)
+      ) {
         presentedDesktopCommand = intent.takeIf { it.open }
         if (!intent.open) desktopPromptOwner?.let { dismissedDesktopOwners = dismissedDesktopOwners + it }
         desktopPromptOwner = null
@@ -592,7 +594,7 @@ internal fun ChatScreen(
         page = controlPage,
         connected = gatewayConnectionDisplay.isConnected,
         foreground = foreground,
-        onDismiss = { presentedDesktopCommand = null },
+        onDismiss = { if (presentedDesktopCommand === intent) presentedDesktopCommand = null },
       )
     }
   }
@@ -604,8 +606,10 @@ internal fun ChatScreen(
         connected = gatewayConnectionDisplay.isConnected,
         foreground = foreground,
         onDismiss = {
-          dismissedDesktopOwners = dismissedDesktopOwners + prompt.promptOwner
-          desktopPromptOwner = null
+          if (desktopPromptOwner === prompt.promptOwner) {
+            dismissedDesktopOwners = dismissedDesktopOwners + prompt.promptOwner
+            desktopPromptOwner = null
+          }
         },
         onDraftChanged = viewModel::updateChatQuestionDraft,
         onSubmit = { expected, answers ->

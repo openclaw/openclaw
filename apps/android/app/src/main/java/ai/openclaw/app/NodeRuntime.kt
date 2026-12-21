@@ -1164,6 +1164,7 @@ class NodeRuntime internal constructor(
     val sourceID: String?,
     val open: Boolean,
     val sessionKey: String,
+    val agentId: String,
     val page: GatewayControlPage,
     val selectionGeneration: Long,
   )
@@ -6097,12 +6098,23 @@ class NodeRuntime internal constructor(
       val command = payload?.get("command") as? JsonObject
       val sourceID = command?.get("environmentId").asJsonStringOrNull()?.takeIf { it.isNotBlank() }
       val open = (command?.get("open") as? JsonPrimitive)?.booleanOrNull
-      val sessionKey = payload?.get("sessionKey").asJsonStringOrNull()?.takeIf { it.isNotBlank() }
+      val sessionKey = payload.nonBlankString("sessionKey")
+      val agentId = payload.nonBlankString("agentId")
       val page = _gatewayControlPage.value
       if (command.nonBlankString("kind") == "panel" && command.nonBlankString("panel") == "desktop" &&
-        open != null && (!open || sourceID != null) && sessionKey != null && chat.normalizeRequestedSessionKey(sessionKey) == chat.normalizeRequestedSessionKey(chat.sessionKey.value) && page != null
+        open != null && (!open || sourceID != null) && page != null &&
+        sessionKey != null && agentId != null && chat.matchesDesktopCommand(sessionKey, agentId)
       ) {
-        _desktopCommands.tryEmit(DesktopCommandPresentation(sourceID = sourceID, open = open, sessionKey = sessionKey, page = page, selectionGeneration = chat.selectionGeneration.value))
+        _desktopCommands.tryEmit(
+          DesktopCommandPresentation(
+            sourceID = sourceID,
+            open = open,
+            sessionKey = sessionKey,
+            agentId = agentId,
+            page = page,
+            selectionGeneration = chat.selectionGeneration.value,
+          ),
+        )
       }
     }
     if (event == "update.available") {

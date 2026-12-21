@@ -28,7 +28,7 @@ internal fun DesktopScreen(
     // Keep the viewer's touch toolbar above the soft keyboard.
     modifier = Modifier.imePadding(),
   ) {
-    DesktopViewer(page = controlPage, isConnected = isConnected, source = source, session = session)
+    DesktopViewer(page = controlPage, isConnected = isConnected, source = source, session = session, onBack = onBack)
   }
 }
 
@@ -40,6 +40,7 @@ internal fun DesktopViewer(
   source: String? = null,
   session: String? = null,
   interactive: Boolean = true,
+  onBack: () -> Unit,
 ) {
   if (isConnected && page != null) {
     if (page.tlsFingerprintSha256 != null) {
@@ -55,6 +56,7 @@ internal fun DesktopViewer(
           url = desktopUrl(baseUrl = page.baseUrl, source = source, session = session),
           modifier = Modifier.fillMaxSize(),
           interactive = interactive,
+          onLeaveRoute = onBack,
         )
       }
     }
