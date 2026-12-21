@@ -81,7 +81,7 @@ export async function runGatewayStartupObservers(params: {
         params.startupTrace,
         "post-attach.restart-discovery",
         () => discovered.promise,
-      );
+      ).catch(() => {}); // The recovery call below reports the failure.
       const unlock = async () => {
         discovered.resolve();
         await discovery;
@@ -97,6 +97,8 @@ export async function runGatewayStartupObservers(params: {
           onPrepared: unlock,
         });
       } catch (error) {
+        // No effect once discovery has finished; later recovery failures keep its span.
+        discovered.reject(error);
         params.signal.throwIfAborted();
         params.log.warn(`Restart resume discovery failed: ${String(error)}`);
         await unlock();
