@@ -191,19 +191,15 @@ export async function resolveEmbeddedRunTerminal(input: {
     timedOut: terminalTimedOut,
     attempt: completionAttempt,
   };
-  const intentionalTerminalCompletion =
-    !terminalAborted &&
-    !terminalTimedOut &&
-    resolveSettledToolBatchEvidence(attempt).intentionalTermination;
+  const settledBatch =
+    !terminalAborted && !terminalTimedOut ? resolveSettledToolBatchEvidence(attempt) : undefined;
+  const intentionalTerminalCompletion = settledBatch?.intentionalTermination === true;
+  const terminalPendingYield =
+    !attempt.yieldDetected && settledBatch?.terminatedAtPendingYield === true;
   const settledTurnFinalizationAttempted = input.settledTurnFinalizationOutcome !== "not-attempted";
   const quietSettleWake =
     isOptionalTopLevelSettleWake(runParams) &&
-    (endsWithSilentReplyLine(input.prepared.finalAssistantRawText) ||
-      (intentionalTerminalCompletion &&
-        !attempt.yieldDetected &&
-        attempt.toolMetas.some(
-          (entry) => entry.toolName === "sessions_yield" && entry.terminate === true,
-        )));
+    (endsWithSilentReplyLine(input.prepared.finalAssistantRawText) || terminalPendingYield);
   const emptyAssistantReplyIsSilent =
     quietSettleWake ||
     shouldTreatEmptyAssistantReplyAsSilent({
@@ -430,7 +426,11 @@ export async function resolveEmbeddedRunTerminal(input: {
     payloadCount: terminalFacts.payloadCount,
     payloadsForTerminalPath,
     emptyAssistantReplyIsSilent,
-    intentionalTerminalCompletion,
+    intentionalTerminalCompletion: intentionalTerminalCompletion
+      ? terminalPendingYield && !quietSettleWake
+        ? "pending-yield"
+        : "tool-batch"
+      : undefined,
   });
 }
 
@@ -441,7 +441,7 @@ async function completeEmbeddedRun(
     payloadCount: number;
     payloadsForTerminalPath?: EmbeddedAgentRunResult["payloads"];
     emptyAssistantReplyIsSilent?: boolean;
-    intentionalTerminalCompletion?: boolean;
+    intentionalTerminalCompletion?: EmbeddedAgentRunResult["meta"]["intentionalTerminalCompletion"];
     incompleteTurnText?: string;
     incompleteTurnFallbackSafe?: boolean;
     terminalToolPresentation?: string;
@@ -749,7 +749,7 @@ async function completeEmbeddedRun(
                 : {}),
               ...(continuationPending ? { continuationPending: true as const } : {}),
               ...(input.intentionalTerminalCompletion
-                ? { intentionalTerminalCompletion: "tool-batch" as const }
+                ? { intentionalTerminalCompletion: input.intentionalTerminalCompletion }
                 : {}),
               pendingToolCalls: input.attempt.clientToolCalls?.map((call) => ({
                 id: randomBytes(5).toString("hex").slice(0, 9),
