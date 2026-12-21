@@ -47,6 +47,7 @@ it.each([
   { timing: "after another refresh", intervening: true, required: true },
   { timing: "after another refresh", intervening: true, required: false },
   { timing: "after a branch switch", intervening: true, required: false },
+  { timing: "during a second reconciliation", intervening: true, required: true },
 ])(
   "waits only for required history $timing and uses the selected leaf (required: $required)",
   async ({ timing, intervening, required }) => {
@@ -69,7 +70,11 @@ it.each([
       requestHandlers: { "chat.history": history, "chat.send": { status: "started" } },
     });
     await loadChatHistory(host, { deferBranches: true });
-    const loading = loadChatHistory(host, { deferBranches: true });
+    const initialReconcile = timing === "during a second reconciliation";
+    const loading = loadChatHistory(host, {
+      deferBranches: true,
+      reconcileBeforeSend: initialReconcile,
+    });
     const start = createDeferred();
     const transport = createDeferred();
     if (timing !== "at admission") {
@@ -88,8 +93,12 @@ it.each([
     });
     try {
       if (timing !== "at admission") {
+        if (initialReconcile) {
+          first?.resolve(initial);
+          await loading;
+        }
         await awaitGateBeforeSettlement(start.promise, sending, "Delivery skipped transport");
-        if (first) {
+        if (first && !initialReconcile) {
           if (switched) {
             void loadChatHistory(host, { deferBranches: true, reconcileBeforeSend: true });
           }

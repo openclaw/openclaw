@@ -138,7 +138,7 @@ export async function sendPreparedChatQueueItem(
         if (ready === "storage-failed") {
           return ready;
         }
-        if (checkRetry && !checkRetry()) {
+        if (!retryOwnerIsCurrent()) {
           return "failed";
         }
         if (!ready) {
@@ -554,7 +554,7 @@ export async function sendPreparedChatQueueItem(
                 sendingItem.sessionId &&
                 sendingItem.sessionId === host.currentSessionId
                   ? refreshChatHistoryAfterRetry(host, sendingItem.sessionId, runId, ownsRetry)
-                  : loadChatHistory(host, { reconcileBeforeSend: true });
+                  : loadChatHistory(host, { fresh: true });
               void history.then(() => flushStoredChatOutbox(host, chatOutboxDrainDependencies));
             }
           } else {

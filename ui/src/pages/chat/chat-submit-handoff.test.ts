@@ -23,6 +23,7 @@ import {
   flushChatQueueForEvent,
   moveQueuedChatMessage,
   resumeStoredChatOutboxes,
+  retryQueuedChatMessage,
   steerQueuedChatMessage,
 } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
@@ -258,6 +259,43 @@ describe("chat submission handoff", () => {
       }
     },
   );
+
+  it("does not retarget a submitted message on a passive wake after branch recovery fails", async () => {
+    const initial = idleChatHistory();
+    initial.sessionInfo.sessionId = "original";
+    initial.sessionInfo.activeLeafEntryId = "displayed";
+    const next = {
+      ...initial,
+      sessionInfo: { ...initial.sessionInfo, activeLeafEntryId: "other-branch" },
+    };
+    const host = makeChatHost({
+      chatMessage: "For the displayed branch",
+      requestHandlers: {
+        "chat.history": vi
+          .fn()
+          .mockResolvedValueOnce(initial)
+          .mockRejectedValueOnce(new Error("No branch receipt"))
+          .mockResolvedValue(next),
+        "chat.send": { status: "started" },
+      },
+    });
+    await loadChatHistory(host, { deferBranches: true });
+    await submitAcrossBrowserInput(host, async () => {
+      await loadChatHistory(host, { deferBranches: true, reconcileBeforeSend: true });
+    });
+    await loadChatHistory(host, { deferBranches: true });
+    await flushChatQueueForEvent(host);
+    expect(host.chatDisplayedLeafEntryId).toBe("other-branch");
+    expect(host.request.mock.calls.filter(([method]) => method === "chat.send")).toEqual([]);
+    expect(host.chatQueue).toMatchObject([
+      { sendAttempts: 0, sendState: "failed", text: "For the displayed branch" },
+    ]);
+    const failed = expectDefined(host.chatQueue[0], "unsent message");
+    await retryQueuedChatMessage(host, failed.id, { source: "user" });
+    expect(host.request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(1);
+    expect(findChatSendPayload(host)).toMatchObject({ expectedLeafEntryId: "other-branch" });
+    host.sessions.dispose();
+  });
 
   it("leaves inherited steering to the server when another view may have sent first", async () => {
     const host = makeChatHost({

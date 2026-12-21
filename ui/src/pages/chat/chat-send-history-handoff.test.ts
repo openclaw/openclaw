@@ -90,15 +90,49 @@ it.each(["in progress", "superseding", "starting at admission"] as const)(
   },
 );
 
-it.each(["empty", "explicitly empty", "nonempty"] as const)(
+it("observes a completed turn after a routine refresh sampled the old history", async () => {
+  const initial = idleChatHistory();
+  initial.sessionInfo.sessionId = "conversation";
+  initial.sessionInfo.activeLeafEntryId = "before";
+  const held = createDeferred<ChatHistoryResult>();
+  const history = vi
+    .fn()
+    .mockResolvedValueOnce(initial)
+    .mockReturnValueOnce(held.promise)
+    .mockResolvedValue({
+      messages: [{ role: "assistant", content: "Done" }],
+      sessionInfo: { ...initial.sessionInfo, activeLeafEntryId: "after" },
+    });
+  const host = makeChatHost({
+    requestHandlers: { "chat.history": history, "chat.send": { status: "ok", messageSeq: 2 } },
+  });
+  await loadChatHistory(host, { deferBranches: true });
+  const loading = loadChatHistory(host, { deferBranches: true });
+  const sending = handleSendChat(host, "Finish now");
+  try {
+    await vi.dynamicImportSettled();
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+    await sending;
+  } finally {
+    held.resolve(initial);
+    await Promise.all([loading, sending]);
+    host.sessions.dispose();
+  }
+  expect(host.chatDisplayedLeafEntryId).toBe("after");
+  expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+});
+
+it.each(["empty", "explicitly empty", "nonempty", "nonempty with null leaf"] as const)(
   "distinguishes an empty view from missing branch information on refresh (%s)",
   async (view) => {
     const initial = idleChatHistory();
     initial.sessionInfo.sessionId = "conversation";
-    if (view === "explicitly empty") {
+    if (view === "explicitly empty" || view === "nonempty with null leaf") {
       initial.sessionInfo.activeLeafEntryId = null;
     }
-    const messages = view === "nonempty" ? [{ role: "assistant", content: "Earlier reply" }] : [];
+    const messages = view.startsWith("nonempty")
+      ? [{ role: "assistant", content: "Earlier reply" }]
+      : [];
     const refresh = createDeferred<ChatHistoryResult>();
     const host = makeChatHost({
       chatMessage: "Continue here",
@@ -113,7 +147,7 @@ it.each(["empty", "explicitly empty", "nonempty"] as const)(
     await loadChatHistory(host, { deferBranches: true });
     const loading = loadChatHistory(host, { deferBranches: true });
     const sending = handleSendChat(host);
-    const leaf = view === "nonempty" ? "confirmed" : null;
+    const leaf = messages.length ? "confirmed" : null;
     try {
       await vi.dynamicImportSettled();
       expect(host.chatLoading).toBe(true);
