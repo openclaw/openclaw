@@ -202,25 +202,46 @@ function parseContainerState(data: unknown, includePaused = false) {
 export async function inspectContainerStates(
   engine: SandboxContainerEngine,
   ids: readonly string[],
-  signal?: AbortSignal,
+  options: { signal?: AbortSignal; createProbeSignal?: () => AbortSignal } = {},
 ): Promise<Map<string, Awaited<ReturnType<typeof containerState>>>> {
   const uniqueIds = [...new Set(ids)];
   if (uniqueIds.some((id) => !/^[a-f0-9]{64}$/u.test(id))) {
     throw new Error("Container inventory requires immutable container IDs.");
   }
   const states = new Map<string, Awaited<ReturnType<typeof containerState>>>();
-  for (let offset = 0; offset < uniqueIds.length; offset += 64) {
-    const selected = uniqueIds.slice(offset, offset + 64);
-    const result = await execContainer(
-      engine,
-      ["inspect", "-f", containerStateFormat, ...selected],
-      { allowFailure: true, signal },
-    );
+  const inspectBatch = async (selected: string[]): Promise<void> => {
+    options.signal?.throwIfAborted();
+    const signal = options.createProbeSignal?.() ?? options.signal;
+    let result: Awaited<ReturnType<typeof execContainer>>;
+    try {
+      result = await execContainer(engine, ["inspect", "-f", containerStateFormat, ...selected], {
+        allowFailure: true,
+        signal,
+      });
+    } catch (cause) {
+      options.signal?.throwIfAborted();
+      if (!signal?.aborted || selected.length === 1) {
+        throw cause;
+      }
+      const middle = Math.floor(selected.length / 2);
+      await inspectBatch(selected.slice(0, middle));
+      await inspectBatch(selected.slice(middle));
+      return;
+    }
+    options.signal?.throwIfAborted();
     if (result.code !== 0) {
       for (const id of selected) {
-        states.set(id, await containerState(engine, id, { strict: true, signal }));
+        options.signal?.throwIfAborted();
+        const state = await containerState(engine, id, {
+          strict: true,
+          signal: options.createProbeSignal?.() ?? options.signal,
+        });
+        if (state.exists && state.id !== id) {
+          throw new Error("Container inventory returned a different runtime identity.");
+        }
+        states.set(id, state);
       }
-      continue;
+      return;
     }
     const remaining = new Set(selected);
     for (const line of result.stdout.trim().split(/\r?\n/u).filter(Boolean)) {
@@ -233,6 +254,9 @@ export async function inspectContainerStates(
     if (remaining.size !== 0) {
       throw new Error("Container inventory did not return every requested runtime.");
     }
+  };
+  for (let offset = 0; offset < uniqueIds.length; offset += 64) {
+    await inspectBatch(uniqueIds.slice(offset, offset + 64));
   }
   return states;
 }

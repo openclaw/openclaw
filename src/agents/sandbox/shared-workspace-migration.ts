@@ -99,15 +99,18 @@ export function createSharedWorkspaceMigrationInventory() {
     retainRoot,
     isRetired: (engine: SandboxContainerEngine, id: string) =>
       retired.has(JSON.stringify([engineKey(engine), id])),
-    async inspect(engine: SandboxContainerEngine, ids: readonly string[], signal: AbortSignal) {
+    async inspect(engine: SandboxContainerEngine, ids: readonly string[], signal?: AbortSignal) {
       const key = engineKey(engine);
       let pending = inspections.get(key);
       if (!pending) {
-        pending = inspectContainerStates(engine, ids, signal);
+        pending = inspectContainerStates(engine, ids, {
+          signal,
+          createProbeSignal: () => createSharedWorkspaceProbeSignal(signal),
+        });
         inspections.set(key, pending);
       }
       const states = await racePromiseWithAbortSignal(pending, signal);
-      signal.throwIfAborted();
+      signal?.throwIfAborted();
       if (ids.some((id) => !states.has(id))) {
         throw new Error("Shared sandbox inventory changed during admission.");
       }
@@ -615,7 +618,7 @@ export async function assertLegacySharedWorkspaceRetired(
     const legacyIds = listed
       .filter(({ id, cutover }) => !cutover && !inventory.isRetired(engine, id))
       .map(({ id }) => id);
-    const states = await inventory.inspect(engine, legacyIds, probeSignal());
+    const states = await inventory.inspect(engine, legacyIds, params.signal);
     params.assertCurrent();
     for (const { id, name, cutover } of listed) {
       if (cutover || inventory.isRetired(engine, id)) {

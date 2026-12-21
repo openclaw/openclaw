@@ -56,3 +56,49 @@ it("preserves an engine failure when individual inspection cannot reconcile it",
     "permission denied",
   );
 });
+
+it("rejects an individual fallback that resolves to a different immutable ID", async () => {
+  vi.mocked(execContainer)
+    .mockResolvedValueOnce({ stdout: "", stderr: "No such container", code: 1 })
+    .mockResolvedValueOnce(success(inspected(second)));
+  await expect(inspectContainerStates(DOCKER_SANDBOX_ENGINE, [first, second])).rejects.toThrow(
+    "different runtime identity",
+  );
+});
+
+it("splits an expired batch with fresh probe deadlines", async () => {
+  const probes: AbortController[] = [];
+  vi.mocked(execContainer).mockImplementation(async (_engine, args, options) => {
+    expect(options?.signal).toBe(probes.at(-1)?.signal);
+    if (args.length > 4) {
+      probes.at(-1)!.abort();
+      throw new Error("probe expired");
+    }
+    expect(options?.signal?.aborted).toBe(false);
+    return success(inspected(args[3]!));
+  });
+  const states = await inspectContainerStates(DOCKER_SANDBOX_ENGINE, [first, second], {
+    createProbeSignal: () => {
+      const probe = new AbortController();
+      probes.push(probe);
+      return probe.signal;
+    },
+  });
+  expect([...states.keys()]).toEqual([first, second]);
+  expect(probes).toHaveLength(3);
+});
+
+it("does not split a batch when the caller cancels admission", async () => {
+  const caller = new AbortController();
+  vi.mocked(execContainer).mockImplementation(async () => {
+    caller.abort(new Error("caller cancelled"));
+    throw new Error("inspection interrupted");
+  });
+  await expect(
+    inspectContainerStates(DOCKER_SANDBOX_ENGINE, [first, second], {
+      signal: caller.signal,
+      createProbeSignal: () => AbortSignal.any([caller.signal, AbortSignal.timeout(30_000)]),
+    }),
+  ).rejects.toThrow("caller cancelled");
+  expect(execContainer).toHaveBeenCalledTimes(1);
+});
