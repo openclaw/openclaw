@@ -267,7 +267,7 @@ export async function withOrderedSessionEntriesInWorker<T>(
         }
       });
     }
-    const only = selected.length === 1 ? selected[0].input : undefined;
+    const only = selected.length === 1 ? selected[0]?.input : undefined;
     const waitingKey =
       !only?.selection && only?.sessionKeys?.length === 1 ? only.sessionKeys[0] : undefined;
     const pointRead =

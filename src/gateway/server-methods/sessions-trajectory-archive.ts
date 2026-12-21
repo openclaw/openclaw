@@ -89,7 +89,10 @@ function archiveRequest(acknowledge: boolean): GatewayRequestHandler {
           result = await execute((worker) =>
             acknowledgeTrajectoryLogs(path, execution.fileIdentity, cursor, now, (logged) => {
               assertCurrent();
-              return worker.execute({ type: "trajectory.archive.ack", input: { cursor, now, logged } });
+              return worker.execute({
+                type: "trajectory.archive.ack",
+                input: { cursor, now, logged },
+              });
             }),
           );
           const identity = execution.fileIdentity;

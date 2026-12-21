@@ -199,14 +199,14 @@ export async function withSessionEntryWorker<T>(
     return withSessionEntryWriterReads(
       options,
       {
-        async entry(scope) {
+        async entry(readScope) {
           const result = await read((worker) =>
             worker.execute({
               type: "session.entry.readResult",
               input: {
                 kind: "session-entry-read",
                 database: { agentId: options.agentId, path: options.path },
-                scope: { ...scope, databaseAgentId: options.agentId },
+                scope: { ...readScope, databaseAgentId: options.agentId },
               },
             }),
           );
