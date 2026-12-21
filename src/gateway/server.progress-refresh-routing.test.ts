@@ -494,6 +494,20 @@ describe("progress refresh routing through Gateway", () => {
       expect((await progressCardStore.get(sessionKey, "main"))?.revision).toBe(eligible ? 2 : 1);
     },
   );
+  it("keeps the completed route when metadata precedes the first Refresh", async () => {
+    await completeFallback();
+    await appendTranscriptEvent(
+      scope(),
+      { type: "custom", customType: "metadata", id: "before-first", parentId: null, data: {} },
+      { appendIntent: "active-branch" },
+    );
+    await waitForSessionTranscriptProjection(scope());
+    for (let i = 0; i < 6; i++) {
+      await rpc("progressCard.refresh", { sessionKey, idempotencyKey: randomUUID() });
+      await drain();
+      expect(routes).toEqual(Array(i + 1).fill(backup));
+    }
+  }, 60000);
   it("revalidates the winning backup of a non-default chat pin", async () => {
     const pin = {
       providerOverride: "anthropic",

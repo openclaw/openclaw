@@ -31,7 +31,10 @@ export function readSessionTranscriptTerminalModel(
     : null;
 }
 
-function progressRefreshTranscriptKey(value: unknown, previousKey?: string): string | undefined {
+export function progressRefreshTranscriptKey(
+  value: unknown,
+  previousKey?: string,
+): string | undefined {
   const message = asOptionalRecord(value);
   if (message?.display !== false) {
     return undefined;

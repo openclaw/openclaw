@@ -19,6 +19,7 @@ import {
 } from "../../infra/sqlite-database-admission.js";
 import {
   isSessionTranscriptModelArtifact,
+  progressRefreshTranscriptKey,
   projectSessionTranscriptTerminalEvidence,
   readSessionTranscriptTerminalModelFromTail,
 } from "../../sessions/transcript-terminal-model.js";
@@ -162,7 +163,9 @@ export function appendTranscriptEventInTransaction(
         : isArtifact && previousDisplay
           ? { ...previousDisplay, hasMessages: true }
           : undefined;
-      if ((isNotice || isArtifact) && !markerFacts && !cursor.initialized) {
+      const restoreRefresh =
+        !previousDisplay && hidden && progressRefreshTranscriptKey(previewMessage);
+      if ((isNotice || isArtifact || restoreRefresh) && !markerFacts && !cursor.initialized) {
         const prior = readCurrentProjectionSnapshot(database, scope, (projection) => {
           const tail = readSessionTranscriptBoundedMessageTailPageFromProjection(projection, {
             maxMessages: 8,
@@ -180,6 +183,14 @@ export function appendTranscriptEventInTransaction(
         });
         if (prior.kind === "value") {
           markerFacts = prior.value;
+          if (restoreRefresh && markerFacts.terminalModel) {
+            previousDisplay = {
+              ...markerFacts,
+              lastMessagePreview: null,
+              lastAssistantMessage: "unknown",
+              indexedSeq: null,
+            };
+          }
         }
       }
       const createdAt = readEventTimestamp(persistedEvent) ?? Date.now();
@@ -427,27 +438,25 @@ export function appendTranscriptEventInTransaction(
           ).updatedAt;
         }
       }
-      const neutralSide = neutral && side && previousDisplay?.indexedSeq === seq - 1;
-      const invalidateRow = projectionNeedsRebuild && !neutralSide;
-      cursor.rowTranscript = invalidateRow
-        ? undefined
-        : (projectSessionRowTranscriptFields(
-            persistedEvent,
-            hidden ? undefined : previewMessage,
-            serializedBytes,
-            seq,
-            priorAssistant,
-            markerFacts,
-          ) ??
-          (hidden && previousDisplay
-            ? {
-                ...previousDisplay,
-                ...projectSessionTranscriptTerminalEvidence(persistedEvent, previousDisplay),
-                indexedSeq: seq,
-              }
-            : neutral && previousDisplay
-              ? { ...previousDisplay, indexedSeq: seq }
-              : undefined));
+      const refresh =
+        hidden && previousDisplay?.terminalModel
+          ? projectSessionTranscriptTerminalEvidence(persistedEvent, previousDisplay)
+          : undefined;
+      const keepRefresh = refresh?.refreshInputKey || (neutral && previousDisplay?.refreshInputKey);
+      const neutralSide = keepRefresh && side && previousDisplay?.indexedSeq === seq - 1;
+      cursor.rowTranscript =
+        projectionNeedsRebuild && !neutralSide
+          ? undefined
+          : previousDisplay && (isCompaction || keepRefresh)
+            ? { ...previousDisplay, ...refresh, indexedSeq: seq }
+            : projectSessionRowTranscriptFields(
+                persistedEvent,
+                previewMessage,
+                serializedBytes,
+                seq,
+                priorAssistant,
+                markerFacts,
+              );
       if (windowExists || windowUpdatedAt !== createdAt) {
         cursor.windowUpdatedAt = windowUpdatedAt;
       }
