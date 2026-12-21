@@ -507,6 +507,28 @@ function runCleanup(
 }
 
 it.skipIf(process.platform === "win32")(
+  "keeps the install-cli.sh launcher and private Node installation through full reset",
+  async () => {
+    const state = await makeState();
+    const runtime = "tools/node-v24.24.0";
+    const pkg = `${runtime}/lib/node_modules/openclaw`;
+    const launcher = await state.writeText("bin/openclaw", "launcher");
+    await state.writeText(`${runtime}/bin/node`, "node");
+    await state.writeJson(`${pkg}/package.json`, { name: "openclaw" });
+    const entry = await state.writeText(`${pkg}/dist/entry.js`, "cli");
+    await fs.symlink(state.statePath(runtime), state.statePath("tools/node"));
+    const other = await state.writeText("tools/other", "remove");
+
+    await runCleanup(false, quietRuntime());
+
+    expect(await fs.readFile(launcher, "utf8")).toBe("launcher");
+    expect(await fs.readFile(state.statePath("tools/node/bin/node"), "utf8")).toBe("node");
+    expect(await fs.readFile(entry, "utf8")).toBe("cli");
+    await expect(fs.stat(other)).rejects.toMatchObject({ code: "ENOENT" });
+  },
+);
+
+it.skipIf(process.platform === "win32")(
   "keeps installed Gateway files during macOS state uninstall and the app CLI through full reset",
   async () => {
     mockSystemAccountHome();
