@@ -1,7 +1,9 @@
 import Observation
 import OpenClawKit
+import OpenClawProtocol
 import SwiftUI
 import UIKit
+import WebKit
 import XCTest
 @testable import OpenClaw
 @testable import OpenClawChatUI
@@ -398,6 +400,72 @@ final class ChatTypingFocusTests: XCTestCase {
             XCTAssertEqual(model.input, expectedDraft)
             XCTAssertEqual(editor.text, expectedDraft)
         }
+    }
+
+    func testSessionSwitchRetiresCommandDesktopBeforePresentingNewQuestion() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
+        let app = NodeAppModel()
+        app.enterScreenshotFixtureMode()
+        app.activeGatewayConnectConfig = try Self.gatewayConfig(token: "synthetic-desktop-session")
+        let owner = app.chatPresentation
+        owner.sync(appModel: app)
+        let model = try XCTUnwrap(owner.viewModel)
+        defer { model.detachTransport() }
+        await model.bootstrapTask?.value
+        let presentationID = owner.presentationID
+        let gatewayController = GatewayConnectionController(appModel: app, startDiscovery: false)
+        let controller = UIHostingController(rootView: ChatTypingRenderedOwner()
+            .environment(AppAppearanceModel())
+            .environment(app)
+            .environment(app.voiceWake)
+            .environment(gatewayController)
+            .environment(\.scenePhase, .active))
+        let window = UIWindow(windowScene: scene)
+        window.frame = scene.screen.bounds
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKeyWindow?.makeKeyAndVisible()
+        }
+        controller.view.layoutIfNeeded()
+        ChatTypingMainRunLoop.settle { Self.composer(in: controller.view) != nil }
+
+        app.pendingDesktopCommand = .init(
+            sourceID: "desktop-a", open: true, sessionKey: model.sessionKey,
+            authorityGeneration: app.operatorAuthorityGeneration)
+        ChatTypingMainRunLoop.settle { Self.desktopWebView(in: controller.view) != nil }
+        let originalDesktop = try XCTUnwrap(Self.desktopWebView(in: controller.view))
+
+        app.focusChatSession("agent:main:desktop-b")
+        owner.sync(appModel: app)
+        await model.bootstrapTask?.value
+        XCTAssertTrue(owner.viewModel === model)
+        XCTAssertEqual(owner.presentationID, presentationID)
+        let record = try JSONDecoder().decode(QuestionRecord.self, from: Data(#"""
+        {
+          "id":"desktop-b-request","sessionKey":"agent:main:desktop-b","runId":"desktop-b-run",
+          "createdAtMs":1000000,"expiresAtMs":4000000000000,"status":"pending",
+          "questions":[{"questionId":"required_action","header":"Manual step","question":"Confirm B.",
+            "desktop":{"source":{"kind":"environment","environmentId":"desktop-b"}},
+            "options":[{"label":"Ready to recheck"},{"label":"Stop this task"}],"isOther":false}]
+        }
+        """#.utf8))
+        model.upsertQuestion(record)
+        ChatTypingMainRunLoop.settle {
+            guard let desktop = Self.desktopWebView(in: controller.view) else { return false }
+            return desktop !== originalDesktop
+        }
+        XCTAssertEqual(model.pendingDesktopHandoffs.first?.sourceID, "desktop-b")
+        XCTAssertEqual(model.visibleQuestionCards.first?.status(), .pending)
+    }
+
+    private static func desktopWebView(in view: UIView) -> WKWebView? {
+        if let webView = view as? WKWebView { return webView }
+        return view.subviews.lazy.compactMap { Self.desktopWebView(in: $0) }.first
     }
 
     private static func checkTyping(changesAccount: Bool) throws {
