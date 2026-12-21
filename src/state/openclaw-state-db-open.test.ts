@@ -195,7 +195,8 @@ async function expectSuccessfulReopen(params: Parameters<typeof acquire>[0]) {
   } finally {
     closeAcquisition(reopened);
   }
-  expect(maintenanceOwnerCount()).toBe(0);
+  // The checkpointer's connection closes when the writer's release message is served.
+  await vi.waitFor(() => expect(maintenanceOwnerCount()).toBe(0));
   prepare.mockClear();
   exec.mockClear();
   await vi.advanceTimersByTimeAsync(30 * 60 * 1000);
