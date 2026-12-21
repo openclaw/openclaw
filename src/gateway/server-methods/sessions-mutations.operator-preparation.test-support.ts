@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint, createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import * as sessionFork from "../../auto-reply/reply/session-fork.js";
 import {
   createSessionEntryWithTranscript,
@@ -20,7 +20,6 @@ import {
   registerProjectRegistry,
   selectStoredProjectRegistry,
 } from "../../projects/project-registry.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import { disposeOpenClawAgentDatabaseByPath } from "../../state/openclaw-agent-db-disposal.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
@@ -151,8 +150,7 @@ export function registerSessionOperatorPreparationTests(fixture: {
                       incognito: true,
                     }
                   : { key, ...patch };
-        const entered = createDeferredCore();
-        const resume = createDeferredCore();
+        const gate = createEnteredGate();
         const releases: ReturnType<typeof vi.fn>[] = [];
         const prepare = profileReader.prepareUserProfileIdentity;
         const spy = vi
@@ -162,11 +160,10 @@ export function registerSessionOperatorPreparationTests(fixture: {
             const release = vi.fn(prepared.release);
             prepared.release = release;
             releases.push(release);
-            entered.resolve();
-            await resume.promise;
+            await gate.hold();
             return prepared;
           });
-        const selectedTarget = createDeferredCore();
+        const selectedTarget = createTestCheckpoint();
         const recordTarget = async <T>(read: Promise<T>) => {
           const selected = await read;
           selectedTarget.resolve();
@@ -192,18 +189,11 @@ export function registerSessionOperatorPreparationTests(fixture: {
         );
         let replacement: typeof before;
         try {
-          await awaitGateBeforeSettlement(
-            entered.promise,
-            request.running,
-            "Handler settled before profile preparation",
-          );
+          await gate.waitForEntry(request.running, "Handler settled before profile preparation");
           if (targetReadSpy) {
-            await withinTest(
-              awaitGateBeforeSettlement(
-                selectedTarget.promise,
-                running,
-                "Handler settled before selecting the original target",
-              ),
+            await selectedTarget.waitBefore(
+              running,
+              "Handler settled before selecting the original target",
               signal,
             );
           }
@@ -221,7 +211,7 @@ export function registerSessionOperatorPreparationTests(fixture: {
             params.key = otherKey;
             params.model = patch.model;
           }
-          resume.resolve();
+          gate.release();
           const error = await running;
           if (change === "durable" || change === "incognito" || change === "explicit-incognito") {
             expect(error).toBeUndefined();
@@ -261,7 +251,7 @@ export function registerSessionOperatorPreparationTests(fixture: {
             expect(release).toHaveBeenCalledOnce();
           }
         } finally {
-          resume.resolve();
+          gate.release();
           await running;
           spy.mockRestore();
           targetReadSpy?.mockRestore();

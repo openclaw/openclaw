@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { channel } from "node:diagnostics_channel";
 import {
   reconcileSessionWorktreeAvailability,
   sessionWorktreeAvailability,
@@ -50,6 +51,8 @@ import { createSessionRowProjectionTranscriptUpdates } from "./session-row-proje
 import * as rowScope from "./session-row-scope.js";
 import { presentSessionRowTranscriptFields } from "./session-row-transcript-backfill.js";
 import { resolveSessionStoreIdentity } from "./session-store-key.js";
+
+const projectionWork = channel("openclaw.session.projection");
 
 export async function createSessionRowProjection(params: records.ProjectionOptions) {
   const inOwnerContext = AsyncLocalStorage.snapshot();
@@ -684,6 +687,32 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     });
   const projection = {
     readRestoredCompletion: restoredRuns.restore(rows.values()),
+    readSidebarMoveAncestors: (): ReadonlySet<string> => {
+      const parents = new Set<records.EntryRow>();
+      for (const id of byKey.get("sidebar:moved") ?? []) {
+        const child = rows.get(id);
+        const key = child?.entry?.$sidebarParentKey;
+        if (child && key) {
+          const parent = referenced(
+            records.parentReference(
+              cfg,
+              key,
+              child.agentId,
+              child.storeTarget.storePath,
+              referenced,
+            ),
+          );
+          if (records.hasEntry(parent)) {
+            parents.add(parent);
+          }
+        }
+      }
+      return records.readLinkedAncestorIds(projection.readLinkedWorkParents, [...parents]);
+    },
+    readSidebarChildren: (key: string) => {
+      const ids = byKey.get(`sidebar:${key}`);
+      return ids?.size ? Array.from(ids, (id) => rows.get(id)).filter(records.hasEntry) : undefined;
+    },
     readLinkedWorkParents: (row: records.EntryRow) =>
       Array.from(row.parents, referenced).filter(records.hasEntry),
     ...childRows.readers,
@@ -873,6 +902,17 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     dispose,
   };
   stop.push(observeSessionRowProjectionRetention(rows, projection));
+  if (projectionWork.hasSubscribers) {
+    const sample = channel("openclaw.session.projection.sample");
+    const report = () =>
+      projectionWork.publish({
+        pending: projection.needsMaterialization,
+        dirty: projection.dirtyRowCount,
+        invalidations: epoch,
+      });
+    sample.subscribe(report);
+    stop.push(() => sample.unsubscribe(report));
+  }
   return projection;
 }
 

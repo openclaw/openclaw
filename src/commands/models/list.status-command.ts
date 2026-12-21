@@ -1,5 +1,5 @@
 import path from "node:path";
-import { stripSelfProviderModelPrefix } from "@openclaw/model-catalog-core/provider-model-id-normalization";
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import {
   parseStrictFiniteNumber,
   parseStrictPositiveInteger,
@@ -26,6 +26,7 @@ import {
 } from "../../agents/auth-profiles/store-runtime.js";
 import { getRuntimeAuthProfileStoreSnapshot } from "../../agents/auth-profiles/store.js";
 import type { AuthProfileCredential } from "../../agents/auth-profiles/types.js";
+import { resolveConfiguredSelfPrefixedModelId } from "../../agents/configured-provider-model.js";
 import { resolveAgentHarnessPolicy } from "../../agents/harness/policy.js";
 import {
   resolveAgentHarnessOwnerPluginIds,
@@ -48,7 +49,6 @@ import { resolveConfiguredModelPolicyAllow } from "../../agents/model-selection-
 import {
   buildModelAliasIndex,
   isCliProvider,
-  modelKey,
   normalizeProviderId,
   resolveConfiguredModelRef,
   resolveModelRefFromString,
@@ -85,6 +85,7 @@ import {
 import { type RuntimeEnv, writeRuntimeJson, writeRuntimeStdout } from "../../runtime.js";
 import { dedupeByKey } from "../../shared/dedupe-by-key.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
+import { stripRedundantProviderPrefix } from "../../shared/model-key.js";
 import { resolveUserPath, shortenHomePath } from "../../utils.js";
 import { listUnavailableAuthProfiles } from "./auth-unavailability.js";
 import {
@@ -307,7 +308,7 @@ async function runModelsStatusCommand(
         : undefined;
       const rawDefaultsModel = resolveAgentModelPrimaryValue(cfg.agents?.defaults?.model) ?? "";
       const rawModel = agentModelPrimary ?? rawDefaultsModel;
-      const resolvedLabel = resolved && modelKey(resolved.provider, resolved.model);
+      const resolvedLabel = resolved && buildModelCatalogRef(resolved.provider, resolved.model);
       const defaultLabel = rawModel || resolvedLabel;
       const defaultsFallbacks = resolveAgentModelFallbackValues(cfg.agents?.defaults?.model);
       const fallbacks = agentFallbacksOverride ?? defaultsFallbacks;
@@ -329,7 +330,7 @@ async function runModelsStatusCommand(
       const aliases = Object.fromEntries(
         [...aliasIndex.byAlias.values()].map((match) => [
           match.alias,
-          modelKey(match.ref.provider, match.ref.model),
+          buildModelCatalogRef(match.ref.provider, match.ref.model),
         ]),
       );
       const resolveStatusModelRef = (raw: string | undefined) => {
@@ -411,7 +412,7 @@ async function runModelsStatusCommand(
       }
       const resolvedUtilityRef = utility.ref ? resolveStatusModelRef(utility.ref) : undefined;
       const utilityModelDisplayRef = resolvedUtilityRef
-        ? modelKey(normalizeProviderId(resolvedUtilityRef.provider), resolvedUtilityRef.model)
+        ? buildModelCatalogRef(resolvedUtilityRef.provider, resolvedUtilityRef.model)
         : (utility.ref ?? null);
 
       const envLookupParams = {
@@ -490,10 +491,14 @@ async function runModelsStatusCommand(
         ? []
         : [
             ...new Set([
-              ...visibilityPolicy.allowedCatalog.map((entry) => modelKey(entry.provider, entry.id)),
+              ...visibilityPolicy.allowedCatalog.map((entry) =>
+                buildModelCatalogRef(entry.provider, entry.id),
+              ),
               ...configuredAllowRefs.flatMap((raw) => {
                 const key = parseModelPolicyWildcardRef(raw)?.key;
-                const keys = catalog.entries.map((entry) => modelKey(entry.provider, entry.id));
+                const keys = catalog.entries.map((entry) =>
+                  buildModelCatalogRef(entry.provider, entry.id),
+                );
                 return key && !keys.some((k) => modelPolicyWildcardMatches(key, k)) ? [key] : [];
               }),
             ]),
@@ -504,9 +509,13 @@ async function runModelsStatusCommand(
       >();
       const resolveStatusRouteIdentityKey = (entry: { provider: string; id: string }) => {
         const provider = normalizeProviderId(entry.provider);
+        // Physical variants can carry an extra provider prefix. Only strip it
+        // when it is not part of the configured model's literal identity.
         return resolveModelCatalogIdentityKey({
           provider,
-          id: stripSelfProviderModelPrefix(provider, modelKey(provider, entry.id)),
+          id:
+            resolveConfiguredSelfPrefixedModelId({ cfg, provider, model: entry.id }) ??
+            stripRedundantProviderPrefix(provider, entry.id),
         });
       };
       for (const entry of catalog.routeVariants) {

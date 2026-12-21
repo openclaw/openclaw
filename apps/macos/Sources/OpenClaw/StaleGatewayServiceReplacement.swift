@@ -35,6 +35,7 @@ struct StaleGatewayServiceReplacement {
     func run() async throws {
         do {
             let trial = try await self.publish()
+            if trial.phase == "kept" { return }
             let restartError = await self.restart()
             if trial.phase == "committed" {
                 if let restartError { throw Failure(message: restartError) }
@@ -126,7 +127,7 @@ struct StaleGatewayServiceReplacement {
         with runtime: BundledRuntime,
         profile: AppProfile = .current) -> Self?
     {
-        guard previous.serviceAuthority != nil else { return nil }
+        guard let authority = previous.serviceAuthority else { return nil }
         let releases = profile.stateDirectoryURL().appendingPathComponent("git-install/releases")
         return Self(
             publish: {
@@ -140,7 +141,11 @@ struct StaleGatewayServiceReplacement {
                         command: profile.localCLICommand(prefix: runtime.cliCommand, arguments: arguments + ["--json"]),
                         cwd: runtime.packageRoot.path,
                         env: GatewayLaunchAgentManager.daemonEnvironment(runtime: runtime, profile: profile),
-                        timeout: CLIInstaller.managedUpdateTimeout)
+                        timeout: CLIInstaller.managedUpdateTimeout,
+                        beforeSpawn: {
+                            arguments.first == "update"
+                                ? GatewayLaunchAgentManager.serviceUpdateAuthorityError(for: previous) : nil
+                        })
                     guard result.success, !result.timedOut, result.exitCode == 0 else {
                         let detail = [result.preflightError, result.stderr, result.errorMessage]
                             .compactMap { $0?.nonEmpty }.first ?? "The updated Gateway could not be published."
@@ -156,6 +161,7 @@ struct StaleGatewayServiceReplacement {
                 let bun = runtime.serviceBun.path
                 let output = try await run(["update", "publish-app", "--service-runtime", bun])
                 let trial = try JSONDecoder().decode(Trial.self, from: Data(output.utf8))
+                if trial.phase == "kept" || authority.definition.plist == nil { return trial }
                 if !staged(), let error = GatewayLaunchAgentManager.serviceUpdateAuthorityError(for: previous) {
                     throw GatewayHostingError(message: error)
                 }

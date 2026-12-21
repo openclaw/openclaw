@@ -281,8 +281,12 @@ export async function resolveAuthenticatedHttpUserProfile(params: {
       params.authResult.openclawId?.kind === "member"
         ? params.authResult.openclawId
         : undefined;
-    const profile = params.authResult.delegation
-      ? await ensureCanonicalDelegatedUserProfile(params.authResult.delegation.identity, options)
+    const delegation = params.authResult.delegation;
+    const profile = delegation
+      ? await ensureCanonicalDelegatedUserProfile(
+          { ...delegation.identity, defaultDisplayName: delegation.accountProfile?.name },
+          options,
+        )
       : member
         ? await ensureCanonicalUserProfileForOpenClawIdIdentity(
             { accountId: member.accountId },
@@ -317,7 +321,6 @@ export async function resolveAuthenticatedHttpUserProfile(params: {
         ? {}
         : { personProfileId: profileResult.authenticatedUserProfile.profileId }),
     };
-    const delegation = params.authResult.delegation;
     if (delegation) {
       const profileCurrent = prepared.hasCurrentProfileAuthority;
       return {

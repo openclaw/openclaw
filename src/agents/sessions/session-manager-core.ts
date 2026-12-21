@@ -1,5 +1,8 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
-import { observeSessionTranscriptDatabase } from "../../config/sessions/prepared-session-store.js";
+import {
+  observeSessionTranscriptDatabase,
+  readObservedSessionTranscriptDatabase,
+} from "../../config/sessions/prepared-session-store.js";
 import { readSessionTranscriptBoundedActiveContextCore } from "../../config/sessions/session-accessor.sqlite-active-context.js";
 import type {
   SessionTranscriptBoundedActiveContext,
@@ -8,11 +11,26 @@ import type {
 import { resolveSqliteTranscriptReadScope } from "../../config/sessions/session-accessor.sqlite-read-scope.js";
 import { loadTranscriptReadSnapshotSync } from "../../config/sessions/session-accessor.sqlite-read.js";
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.types.js";
+import {
+  readSessionActorTranscriptReplica,
+  readSessionActorTranscriptStateFromReplica,
+} from "../../config/sessions/session-actor-replica.js";
+import { sessionActorTranscriptExtends } from "../../config/sessions/session-actor-transcript-replica.js";
 import { assertCurrentSessionTranscriptHeader } from "../../config/sessions/session-entry-codec.js";
-import { cloneTranscriptView } from "../../config/sessions/transcript-snapshot.js";
-import { captureSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
+import { hasCompleteSessionTranscriptNavigation } from "../../config/sessions/session-entry-navigation.js";
+import { sameSessionTranscriptContextVersion } from "../../config/sessions/session-transcript-context-version.js";
+import { isOwnedTranscriptPayload } from "../../config/sessions/transcript-json.js";
+import {
+  cloneTranscriptView,
+  freezeTranscriptEvents,
+} from "../../config/sessions/transcript-snapshot.js";
+import {
+  captureSessionTranscriptTargetBinding,
+  sameSessionTranscriptTargetBinding,
+} from "../../config/sessions/transcript-target-binding.js";
 import type { SessionEntry as SessionMetadata } from "../../config/sessions/types.js";
 import { CURRENT_SESSION_VERSION } from "../../config/sessions/version.js";
+import { materializeErrorStack } from "../../infra/error-graph-internal.js";
 import {
   buildSessionTree,
   isIndexedSessionEntry,
@@ -22,6 +40,7 @@ import {
   prepareSessionManagerEntries,
   prepareSessionManagerBoundedIndexes,
   ownSessionTranscriptEntries,
+  type PendingWritableTranscriptEntries,
   interleaveSessionFileEntries,
   clampOpaqueSessionEntryIndexes,
   collectSessionEntryChildren,
@@ -89,22 +108,38 @@ export const sessionManagerReleaseTranscript = Symbol.for(
   "openclaw.session-manager.release-transcript",
 );
 
+type CommittedAppendSelection = {
+  expectedMutationAt: number | null;
+  expectedEntryId: string;
+  admittedUserId: string;
+};
+
 export class SessionManagerCore extends SessionManagerNavigation {
   protected sessionId = "";
   protected transcriptVersion: SessionTranscriptContextVersion | undefined;
   protected transcriptViewFailure: Error | undefined;
   protected hydrationRevision = 0;
   protected cwd: string;
-  protected pendingWritableTranscriptEntries = new Set<object>();
+  protected pendingWritableTranscriptEntries: PendingWritableTranscriptEntries = new Map();
   protected boundedParentIds = new Map<string, string | null>();
   protected cacheTtlProjectionPrefixes: SessionTranscriptBoundedActiveContext["cacheTtlProjectionPrefixes"];
   protected persistenceTarget: SessionManagerPersistenceTarget | undefined;
   protected persistenceHeaderPending = false;
   protected boundedContextLimits: SessionManagerBoundedContextLimits | undefined;
   protected boundedContextIncomplete = false;
+  protected boundedHistoryTruncated = false;
+  protected historyGuardDropped = false;
+  private historyGuardSnapshot?: {
+    entries: FileEntry[];
+    bytes: number;
+    events: number;
+    leafId: string | undefined;
+    boundaryId: string | undefined;
+  };
   protected persistedBoundaryCount: number | undefined;
   protected persistedSuffixStartSeq: number | undefined;
   protected transcriptMutationAt: number | null | undefined;
+  private reusableTranscriptVersion: SessionTranscriptContextVersion | undefined;
 
   constructor(
     cwd: string,
@@ -200,6 +235,10 @@ export class SessionManagerCore extends SessionManagerNavigation {
   ): void {
     this.assertTranscriptViewAvailable();
     this.transcriptVersion = version ?? bounded?.version;
+    this.boundedHistoryTruncated = bounded?.truncated === true;
+    this.historyGuardDropped = bounded?.omittedAfterBoundary === true;
+    this.historyGuardSnapshot = undefined;
+    this.reusableTranscriptVersion = undefined;
     this.cacheTtlProjectionPrefixes = undefined;
     this.boundedFirstKeptById.clear();
     this.boundedParentIds.clear();
@@ -240,6 +279,35 @@ export class SessionManagerCore extends SessionManagerNavigation {
           this.byId,
         ),
       );
+      const branch = this[sessionManagerReadTranscriptBranch]();
+      if (
+        bounded.serializedBytes !== undefined &&
+        !branch.some((entry) => entry.type === "compaction" || entry.type === "reset")
+      ) {
+        this.historyGuardSnapshot = {
+          entries: this.fileEntries,
+          bytes: bounded.serializedBytes,
+          events: entries.filter(
+            (entry) =>
+              !(
+                typeof entry === "object" &&
+                entry !== null &&
+                "type" in entry &&
+                entry.type === "session"
+              ),
+          ).length,
+          leafId: branch.at(-1)?.id,
+          boundaryId: branch.findLast(
+            (entry) => entry.type === "compaction" || entry.type === "reset",
+          )?.id,
+        };
+      }
+    }
+    if (
+      isOwnedTranscriptPayload(entries) &&
+      hasCompleteSessionTranscriptNavigation(entries, this.transcriptVersion, bounded)
+    ) {
+      this.reusableTranscriptVersion = this.transcriptVersion;
     }
   }
 
@@ -263,6 +331,9 @@ export class SessionManagerCore extends SessionManagerNavigation {
       boundedParentIds: this.boundedParentIds,
       cacheTtlProjectionPrefixes: this.cacheTtlProjectionPrefixes,
       boundedContextIncomplete: this.boundedContextIncomplete,
+      boundedHistoryTruncated: this.boundedHistoryTruncated,
+      historyGuardDropped: this.historyGuardDropped,
+      historyGuardSnapshot: this.historyGuardSnapshot,
       boundedContextLimits: this.boundedContextLimits,
       persistedBoundaryCount: this.persistedBoundaryCount,
       persistedSuffixStartSeq: this.persistedSuffixStartSeq,
@@ -315,8 +386,9 @@ export class SessionManagerCore extends SessionManagerNavigation {
 
   protected adoptPreparedTranscriptReload(
     prepared: PreparedSessionTranscriptReload,
-    append?: { expectedMutationAt: number | null; expectedEntryId: string; admittedUserId: string },
+    append?: CommittedAppendSelection,
     target = this.persistenceTarget,
+    priorVersion = this.transcriptVersion,
   ): void {
     if (!target) {
       return;
@@ -324,6 +396,12 @@ export class SessionManagerCore extends SessionManagerNavigation {
     const { events, version } = prepared.snapshot;
     const bounded = prepared.kind === "bounded" ? prepared.snapshot : undefined;
     const mutationAt = bounded ? bounded.transcriptMutationAt : version.updatedAt;
+    if (this.extendLoadedTranscript(prepared, target, priorVersion, append)) {
+      this.transcriptVersion = version;
+      this.transcriptMutationAt = mutationAt;
+      this.reusableTranscriptVersion = version;
+      return;
+    }
     if (
       append &&
       mutationAt !== append.expectedMutationAt &&
@@ -351,13 +429,135 @@ export class SessionManagerCore extends SessionManagerNavigation {
       if (activeBranchHasNewerUser) {
         candidate.adoptSelectedTranscriptPath(
           append.expectedEntryId,
-          [...candidate.byId].map(([id, entry]) => [id, entry.parentId]),
+          Array.from(candidate.byId, ([id, entry]) => [id, entry.parentId]),
         );
+        candidate.reusableTranscriptVersion = undefined;
       }
     }
     reuseResidentSessionEntryStrings(candidate.fileEntries, this.byId);
     Object.assign(this, candidate.captureTranscriptView());
     this.persistenceTarget = candidate.persistenceTarget;
+    this.reusableTranscriptVersion = candidate.reusableTranscriptVersion;
+  }
+
+  private extendLoadedTranscript(
+    prepared: PreparedSessionTranscriptReload,
+    target: SessionManagerPersistenceTarget,
+    prior: SessionTranscriptContextVersion | undefined,
+    append: CommittedAppendSelection | undefined,
+  ): boolean {
+    const { events, version } = prepared.snapshot;
+    const bounded = prepared.kind === "bounded" ? prepared.snapshot : undefined;
+    const length = this.fileEntries.length;
+    const count = events.length - length;
+    const previousTail = events[length - 1];
+    if (
+      !prior ||
+      prior !== this.reusableTranscriptVersion ||
+      !hasCompleteSessionTranscriptNavigation(events, version, bounded) ||
+      prior.generation === null ||
+      prior.rawSeq === null ||
+      prior.updatedAt === null ||
+      version.rawSeq === null ||
+      count < 0 ||
+      count !== version.rawSeq - prior.rawSeq ||
+      !sameSessionTranscriptTargetBinding(target, this.persistenceTarget) ||
+      this.persistenceHeaderPending ||
+      this.migrated ||
+      this.pendingDeliberateAppend ||
+      this.appendMode ||
+      this.opaqueFileEntries.length ||
+      this.opaqueParentsById.size ||
+      bounded?.opaqueParents.size ||
+      this.boundedContextIncomplete !== (bounded !== undefined) ||
+      this.persistedSuffixStartSeq !== bounded?.persistedSuffixStartSeq ||
+      this.persistedBoundaryCount !== bounded?.boundaryCount ||
+      this.cacheTtlProjectionPrefixes?.length ||
+      bounded?.cacheTtlProjectionPrefixes?.length ||
+      this.boundedFirstKeptById.size !== (bounded?.firstKeptRanges.size ?? 0) ||
+      !isIndexedSessionEntry(previousTail) ||
+      previousTail.id !== this.leafId ||
+      previousTail.id !== this.appendParentId ||
+      (bounded && !bounded.parents.has(previousTail.id)) ||
+      (bounded && bounded.parents.size !== this.boundedParentIds.size + count)
+    ) {
+      return false;
+    }
+    if (count === 0) {
+      return !append && sameSessionTranscriptContextVersion(prior, version);
+    }
+    const actor = readSessionActorTranscriptStateFromReplica({
+      path: readObservedSessionTranscriptDatabase(target) ?? target.storePath,
+      sessionId: target.sessionId,
+      sessionKey: target.sessionKey,
+    });
+    if (
+      !actor ||
+      !sessionActorTranscriptExtends(readSessionActorTranscriptReplica(actor), prior, version)
+    ) {
+      return false;
+    }
+    const incoming = [events[0], ...events.slice(length)];
+    const tail = prepareSessionManagerEntries(
+      isOwnedTranscriptPayload(events) ? freezeTranscriptEvents(incoming) : incoming,
+    );
+    if (tail.fileEntries.length !== count + 1 || tail.fileEntries[0]?.type !== "session") {
+      return false;
+    }
+    let parentId = this.appendParentId;
+    let latestUserId =
+      previousTail.type === "message" && previousTail.message.role === "user"
+        ? previousTail.id
+        : undefined;
+    const ids = new Set<string>();
+    const entries: SessionEntry[] = [];
+    for (let index = 1; index < tail.fileEntries.length; index++) {
+      const entry = tail.fileEntries[index]!;
+      if (
+        entry.type === "session" ||
+        entry.type === "compaction" ||
+        entry.type === "reset" ||
+        entry.type === "branch_summary" ||
+        entry.appendMode === "side" ||
+        entry.parentId !== parentId ||
+        (bounded && bounded.parents.get(entry.id) !== parentId) ||
+        this.byId.has(entry.id) ||
+        ids.has(entry.id) ||
+        (entry.type === "label" && !this.byId.has(entry.targetId) && !ids.has(entry.targetId))
+      ) {
+        return false;
+      }
+      ids.add(entry.id);
+      entries.push(entry);
+      parentId = entry.id;
+      if (entry.type === "message" && entry.message.role === "user") {
+        latestUserId = entry.id;
+      }
+    }
+    if (
+      append &&
+      (latestUserId !== append.admittedUserId ||
+        ((bounded ? bounded.transcriptMutationAt : version.updatedAt) !==
+          append.expectedMutationAt &&
+          !ids.has(append.expectedEntryId) &&
+          !this.byId.has(append.expectedEntryId)))
+    ) {
+      return false;
+    }
+    for (const entry of entries) {
+      this.fileEntries.push(entry);
+      this.appendCanonicalNavigationEntry(entry);
+      if (bounded) {
+        this.boundedParentIds.set(entry.id, entry.parentId);
+        this.logicalParentsById.set(entry.id, entry.parentId);
+      }
+    }
+    for (const [entry, source] of tail.pendingWritableTranscriptEntries) {
+      if (entry !== tail.fileEntries[0]) {
+        this.pendingWritableTranscriptEntries.set(entry, source);
+      }
+    }
+    return true;
   }
 
   newSession(options?: NewSessionOptions): string | undefined {
@@ -379,7 +579,7 @@ export class SessionManagerCore extends SessionManagerNavigation {
       parentSession: options?.parentSession,
     };
     this.fileEntries = [header];
-    this.pendingWritableTranscriptEntries = new Set();
+    this.pendingWritableTranscriptEntries = new Map();
     this.opaqueFileEntries = [];
     this.clearNavigation();
     this.cacheTtlProjectionPrefixes = undefined;
@@ -460,6 +660,79 @@ export class SessionManagerCore extends SessionManagerNavigation {
   startsAfterOmittedHistory(): boolean {
     const first = this[sessionManagerReadTranscriptBranch]()[0];
     return first !== undefined && (this.boundedParentIds.get(first.id) ?? null) !== null;
+  }
+
+  getHistoryGuardLimits(defaultLimits: { maxBytes: number; maxEvents: number }) {
+    const limits = this.boundedContextLimits;
+    return limits && !("compaction" in limits) ? limits : defaultLimits;
+  }
+
+  getHistoryGuardPressure(defaultLimits: { maxBytes: number; maxEvents: number }): {
+    shouldCompact: boolean;
+    historyDropped: boolean;
+  } {
+    const { maxBytes, maxEvents } = this.getHistoryGuardLimits(defaultLimits);
+    const branch = this[sessionManagerReadTranscriptBranch]();
+    const boundaryIndex = branch.findLastIndex(
+      (entry) => entry.type === "compaction" || entry.type === "reset",
+    );
+    const boundaryCandidate = branch[boundaryIndex];
+    const boundary =
+      boundaryCandidate?.type === "compaction" || boundaryCandidate?.type === "reset"
+        ? boundaryCandidate
+        : undefined;
+    const storedBoundary = boundary && this.byId.get(boundary.id);
+    const truncated =
+      this.boundedHistoryTruncated &&
+      (this.historyGuardDropped ||
+        !boundary ||
+        ((storedBoundary?.type === "compaction" || storedBoundary?.type === "reset") &&
+          storedBoundary.firstKeptEntryId !== undefined &&
+          storedBoundary.firstKeptEntryId !== boundary.firstKeptEntryId));
+    const historyDropped = truncated || this.historyGuardDropped;
+    const snapshot = this.historyGuardSnapshot;
+    const previousLeaf = snapshot?.leafId;
+    const previousIndex = previousLeaf
+      ? branch.findIndex((entry) => entry.id === previousLeaf)
+      : -1;
+    let bytes: number;
+    let events: number;
+    let start: number;
+    if (
+      snapshot &&
+      snapshot.entries === this.fileEntries &&
+      snapshot.boundaryId === boundary?.id &&
+      (previousIndex >= 0 || (!previousLeaf && branch.length === 0))
+    ) {
+      bytes = snapshot.bytes;
+      events = snapshot.events;
+      start = previousIndex + 1;
+    } else {
+      const firstKeptIndex = branch.findIndex(
+        (entry) =>
+          boundary &&
+          (boundary.type === "compaction" || boundary.type === "reset") &&
+          entry.id === boundary.firstKeptEntryId,
+      );
+      start = firstKeptIndex >= 0 ? firstKeptIndex : Math.max(0, boundaryIndex);
+      bytes = Buffer.byteLength(JSON.stringify(this.fileEntries[0] ?? {}), "utf8") + 1;
+      events = 0;
+    }
+    for (let index = start; index < branch.length; index++) {
+      bytes += Buffer.byteLength(JSON.stringify(this.byId.get(branch[index]!.id)), "utf8") + 1;
+      events++;
+    }
+    this.historyGuardSnapshot = {
+      entries: this.fileEntries,
+      bytes,
+      events,
+      leafId: branch.at(-1)?.id,
+      boundaryId: boundary?.id,
+    };
+    return {
+      shouldCompact: truncated || bytes >= maxBytes * 0.8 || events >= maxEvents * 0.8,
+      historyDropped,
+    };
   }
 
   getHeader(): SessionHeader | null {
@@ -604,6 +877,7 @@ export class SessionManagerCore extends SessionManagerNavigation {
 
   protected ownTranscriptEntries(entries: readonly unknown[]): boolean {
     this.assertTranscriptViewAvailable();
+    this.reusableTranscriptVersion = undefined;
     return ownSessionTranscriptEntries(entries, this.pendingWritableTranscriptEntries);
   }
 
@@ -634,6 +908,7 @@ export class SessionManagerCore extends SessionManagerNavigation {
   }
 
   [sessionManagerReleaseTranscript](): void {
+    this.historyGuardSnapshot = undefined;
     this.fileEntries = [];
     this.opaqueFileEntries = [];
     this.pendingWritableTranscriptEntries.clear();
@@ -641,9 +916,9 @@ export class SessionManagerCore extends SessionManagerNavigation {
     this.boundedParentIds.clear();
     this.boundedFirstKeptById.clear();
     this.cacheTtlProjectionPrefixes = undefined;
-    this.invalidateTranscriptView(
-      new Error("Session transcript view was released when its turn ended"),
-    );
+    const error = new Error("Session transcript view was released when its turn ended");
+    this.invalidateTranscriptView(error);
+    materializeErrorStack(error);
   }
 
   override getBranch(fromId?: string): SessionEntry[] {

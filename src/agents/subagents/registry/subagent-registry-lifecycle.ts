@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import pLimit from "p-limit";
 import type { ProgressContinuationState } from "../../../channels/progress-continuation.js";
 import {
@@ -17,6 +18,7 @@ import {
   prepareRequesterCronAuthority,
   type PreparedRequesterCronAuthority,
 } from "../requester-cron-authority.js";
+import { isDeliverySuspended } from "./subagent-delivery-state.js";
 import {
   resumeAncestorCleanup,
   startSubagentAnnounceCleanupFlow,
@@ -28,6 +30,7 @@ import type {
   CleanupBookkeepingParams,
   RequesterSettleWakeEvaluation,
   RequesterSettleWakeWait,
+  SubagentCleanupResume,
   SubagentLifecycleOptions,
 } from "./subagent-registry-lifecycle-context.js";
 import {
@@ -38,7 +41,11 @@ import {
   retireSubagentObligationsInContext,
   scheduleRequesterSettleWake,
 } from "./subagent-registry-lifecycle-wake.js";
-import { getCurrentSubagentRunOwner, subagentRuns } from "./subagent-registry-memory.js";
+import {
+  getCurrentSubagentRunOwner,
+  immutableSubagentRun,
+  subagentRuns,
+} from "./subagent-registry-memory.js";
 import {
   assertSubagentRegistryWriteSourceCurrent,
   mutateSubagentRuns,
@@ -62,9 +69,14 @@ import type {
 import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 import {
   compareSubagentRunGeneration,
+  copySubagentRunRuntimeOwner,
   getSubagentRunRuntimeKey,
   isSameSubagentRunOwner,
 } from "./subagent-run-generation.js";
+import {
+  captureSubagentChildCleanupSource,
+  type SubagentChildSessionCleanupSource,
+} from "./subagent-session-cleanup.js";
 import { shouldSuppressSubagentSessionEffects } from "./subagent-session-effects-policy.js";
 
 export type { SubagentLifecycleOptions } from "./subagent-registry-lifecycle-context.js";
@@ -83,7 +95,8 @@ const ownsSessionEffects = (entry: SubagentRunRecord): boolean =>
   entry.execution.suppressSessionEffects !== true;
 
 export class SubagentLifecycleController {
-  readonly scheduledResumeTimers = new Map<object, ReturnType<typeof setTimeout>>();
+  readonly childSessionCleanupSources = new Map<object, SubagentChildSessionCleanupSource>();
+  readonly scheduledResumeTimers = new Map<object, SubagentCleanupResume>();
   readonly cleanupFailureCounts = new WeakMap<object, number>();
   readonly activeRequesterSettleWakes = new Map<string, RequesterSettleWakeEvaluation>();
   readonly waitingRequesterSettleWakes = new Map<string, RequesterSettleWakeWait>();
@@ -102,6 +115,19 @@ export class SubagentLifecycleController {
   private stopRuntimePruning?: () => void;
 
   constructor(readonly options: SubagentLifecycleOptions) {}
+
+  readonly captureChildCleanupSource = (
+    entry: SubagentRunRecord,
+    currentSession: Parameters<typeof captureSubagentChildCleanupSource>[2],
+  ): ReturnType<typeof captureSubagentChildCleanupSource> => {
+    // Archive-only cleanup has no live attempt to enroll this receipt for pruning.
+    this.trackRun(entry);
+    return captureSubagentChildCleanupSource(
+      this.childSessionCleanupSources,
+      entry,
+      currentSession,
+    );
+  };
 
   private trackRun(entry: SubagentRunRecord): object {
     this.stopRuntimePruning ??= subscribeSubagentRunChanges("projection", ({ runIds }) =>
@@ -144,6 +170,7 @@ export class SubagentLifecycleController {
         continue;
       }
       this.runtimeRuns.delete(identity);
+      this.childSessionCleanupSources.delete(identity);
       this.options.resumedRuns.delete(identity);
       this.restoredRequesterSettleWakeRuns.delete(identity);
       for (const [scope, waiting] of this.waitingRequesterSettleWakes) {
@@ -293,10 +320,11 @@ export class SubagentLifecycleController {
     entry: SubagentRunRecord,
     delayMs: number,
     stateContext?: OpenClawStateWorkerContext,
-  ) => scheduleResumeSubagentRun(this, entry, delayMs, undefined, stateContext);
+    resumeOptions?: { waitForRegistryOutcome?: boolean },
+  ) => scheduleResumeSubagentRun(this, entry, delayMs, undefined, stateContext, resumeOptions);
 
   clearRuntimeState = () => {
-    for (const timer of this.scheduledResumeTimers.values()) {
+    for (const { timer } of this.scheduledResumeTimers.values()) {
       clearTimeout(timer);
     }
     this.scheduledResumeTimers.clear();
@@ -310,6 +338,7 @@ export class SubagentLifecycleController {
     this.restoredRequesterSettleWakeRuns.clear();
     this.cleanupReservations.clear();
     this.runtimeRuns.clear();
+    this.childSessionCleanupSources.clear();
     this.stopRuntimePruning?.();
     this.stopRuntimePruning = undefined;
   };
@@ -330,23 +359,68 @@ export class SubagentLifecycleController {
 
   isCleanupGeneration = (entry: SubagentRunRecord, generation: number): boolean =>
     this.cleanupGenerations.get(getSubagentRunRuntimeKey(entry)) === generation;
-  isCleanupGenerationCurrent = (entry: SubagentRunRecord, generation: number): boolean => {
+  private currentCleanupOwner(
+    entry: SubagentRunRecord,
+    generation: number,
+  ): SubagentRunRecord | undefined {
     const current = getCurrentSubagentRunOwner(this.options.runs, entry);
-    return (
-      current !== undefined &&
+    return current &&
       !isSubagentPausedByYield(current) &&
       this.isCleanupGeneration(entry, generation)
-    );
-  };
+      ? current
+      : undefined;
+  }
+  isCleanupGenerationCurrent = (entry: SubagentRunRecord, generation: number): boolean =>
+    this.currentCleanupOwner(entry, generation) !== undefined;
   isCleanupAttemptCurrent = (entry: SubagentRunRecord, generation: number): boolean =>
-    getCurrentSubagentRunOwner(this.options.runs, entry)?.cleanupHandled === true &&
-    this.isCleanupGenerationCurrent(entry, generation);
+    this.currentCleanupOwner(entry, generation)?.cleanupHandled === true;
+  captureActiveCleanupForReadback = (entry: SubagentRunRecord): (() => void) => {
+    const identity = getSubagentRunRuntimeKey(entry);
+    const generation = this.cleanupGenerations.get(identity);
+    if (generation === undefined) {
+      return () => {};
+    }
+    const readbackOwner = () => {
+      if (!this.activeCleanupAttempts.has(identity)) {
+        const retry = this.scheduledResumeTimers.get(identity);
+        if (
+          retry?.historyGeneration === undefined ||
+          !this.isCleanupGeneration(entry, retry.historyGeneration)
+        ) {
+          return undefined;
+        }
+      }
+      return this.currentCleanupOwner(entry, generation);
+    };
+    if (readbackOwner()?.cleanupHandled !== true) {
+      return () => {};
+    }
+    return () => {
+      const current = readbackOwner();
+      if (
+        !current ||
+        current.cleanupHandled ||
+        current.cleanupCompletedAt ||
+        isDeliverySuspended(current)
+      ) {
+        return;
+      }
+      // Disk normalization resets this flag for startup; a live attempt still owns it.
+      this.options.runs.set(
+        current.runId,
+        immutableSubagentRun(
+          copySubagentRunRuntimeOwner(current, { ...current, cleanupHandled: true }),
+        ),
+      );
+    };
+  };
   isTerminalTailActive = (entry: SubagentRunRecord): boolean => {
     const identity = getSubagentRunRuntimeKey(entry);
     return (
       this.terminalEffectUsers.has(identity) ||
       this.cleanupReservations.has(identity) ||
-      this.activeCleanupAttempts.has(identity)
+      this.activeCleanupAttempts.has(identity) ||
+      this.scheduledResumeTimers.has(identity)
     );
   };
   isCleanupOwnerCurrent = (entry: SubagentRunRecord): boolean => {
@@ -377,16 +451,35 @@ export class SubagentLifecycleController {
     isCurrent: () => boolean,
   ): Promise<unknown> => {
     this.trackRun(entry);
+    // A frozen single-run dispatch has its own wake scope. An unbatched wake can
+    // share a scope with a live completion. A pending receipt can finish even
+    // after the committed write has removed the child.
+    const wake = entry.requesterSettleWake;
+    const replay =
+      wake?.status === "dispatching" &&
+      wake.pauseNotice === undefined &&
+      wake.batchRunIds?.length === 1 &&
+      wake.batchRunIds[0] === entry.runId &&
+      !hasPendingRequesterSettlement(this, entry);
     const runCurrent = async (releasePreparation: () => void) => {
       try {
-        return isCurrent() ? await run(releasePreparation) : undefined;
+        if (!isCurrent()) {
+          return undefined;
+        }
+        if (replay) {
+          const current = getCurrentSubagentRunOwner(this.options.runs, entry);
+          if (!isDeepStrictEqual(current?.requesterSettleWake, wake)) {
+            return undefined;
+          }
+        }
+        return await run(releasePreparation);
       } finally {
         this.pruneRetiredRuns([entry.runId]);
       }
     };
     return withoutGatewayToolCallerIdentity(() =>
       runWithGatewayDetachedWorkContinuation(() => {
-        if (!this.restoredRequesterSettleWakeRuns.has(getSubagentRunRuntimeKey(entry))) {
+        if (!replay && !this.restoredRequesterSettleWakeRuns.has(getSubagentRunRuntimeKey(entry))) {
           return runCurrent(() => {});
         }
         return this.runBackgroundWork(entry, runCurrent);

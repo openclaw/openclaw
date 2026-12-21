@@ -1,3 +1,5 @@
+import { getRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
+import { normalizeSessionKeyPreservingOpaquePeerIds } from "../../../sessions/session-key-utils.js";
 import {
   emitSessionLifecycleEvent,
   type SessionLifecycleEvent,
@@ -12,6 +14,8 @@ import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-w
 import {
   matchesSubagentChildSessionOwner,
   resolveRecordedRequester,
+  resolveSubagentChildAgentId,
+  resolveSubagentSessionAddress,
 } from "./subagent-child-owner-match.js";
 import {
   isDeliveryTerminalForRequesterSettle,
@@ -51,12 +55,18 @@ import {
 } from "./subagent-registry-read-snapshot.js";
 import { resolveControllerSessionKey } from "./subagent-registry-read-topology.js";
 import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
-import { readAllSubagentRunsInWorker } from "./subagent-registry.store.read.js";
+import {
+  readAllSubagentRunsInWorker,
+  type SubagentRegistryPayloadMode,
+} from "./subagent-registry.store.read.js";
 import type { SubagentRunMaintenanceRecord, SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 import { latestSubagentRun, recordLatestSubagentRun } from "./subagent-run-generation.js";
 import { hasSubagentRunEnded, isRetainedUnendedSubagentRun } from "./subagent-run-liveness.js";
-import type { SubagentSessionReadLookup } from "./subagent-session-read-scope.js";
+import type {
+  SubagentSessionReadLookup,
+  SubagentSessionReadContext,
+} from "./subagent-session-read-scope.js";
 
 const persistedSubagentRunsReadCache: SubagentRunsCache<SubagentRunRecord> = {
   state: {},
@@ -292,9 +302,10 @@ export function clearSubagentRunsReadCacheForTest(): void {
 
 export function consumeFreshSubagentRegistryRows<T>(
   context: OpenClawStateWorkerContext,
+  mode: SubagentRegistryPayloadMode,
   consume: (runs: ReadonlyMap<string, SubagentRunRecord>) => T,
 ): Promise<T> {
-  return consumeFreshSubagentRuns(persistedSubagentRunsReadCache, context, consume);
+  return consumeFreshSubagentRuns(persistedSubagentRunsReadCache, context, mode, consume);
 }
 
 export async function prepareSubagentRegistrationRows(
@@ -304,13 +315,7 @@ export async function prepareSubagentRegistrationRows(
 ): Promise<() => ReadonlyMap<string, SubagentRunRecord>> {
   const snapshot = await prepareSubagentRunsCache(
     persistedSubagentRunsReadCache,
-    async (source) => {
-      const rows = await readAllSubagentRunsInWorker(source);
-      for (const [runId, entry] of rows) {
-        rows.set(runId, compactSubagentRunForMemory(entry));
-      }
-      return rows;
-    },
+    (source) => readAllSubagentRunsInWorker(source, "resident"),
     context,
   );
   const runIds = new Set(selectedRunIds);
@@ -566,6 +571,7 @@ export function getSubagentControlRunsSnapshotForRead(
 export function getSubagentSessionListRunsSnapshotForSessions(
   inMemoryRuns: Map<string, SubagentRunRecord>,
   sessionKeys: readonly string[],
+  context: SubagentSessionReadContext = { cfg: getRuntimeConfigSnapshot({ capture: true }) },
 ): Map<string, SubagentRunReadRecord> {
   if (!sessionKeys.some((key) => key.trim())) {
     return new Map();
@@ -574,7 +580,7 @@ export function getSubagentSessionListRunsSnapshotForSessions(
   const cached = shouldReadPersistedSubagentRuns() ? getPersistedSubagentRunsSnapshot(cache) : null;
   const live = getSubagentSessionReadLookup(inMemoryRuns);
   const lookup = cached ? getSessionListLookup(cache, cached) : live;
-  const indexed = lookup.selectSessions(sessionKeys, live);
+  const indexed = lookup.selectSessions(sessionKeys, live, context);
   const persisted = cached ? indexedSnapshotRows(cached, indexed.cacheKeys) : [];
   return getSubagentRunsSnapshot(inMemoryRuns, cache, {
     load: () => {
@@ -583,11 +589,12 @@ export function getSubagentSessionListRunsSnapshotForSessions(
       }
       throw new Error("Subagent session-list facts must be prepared before synchronous reads");
     },
-    liveRunIds: new Set([
-      ...live.selectChildren(indexed.sessionKeys),
-      ...persisted.map((entry) => entry.runId),
-    ]),
-    matches: (entry) => indexed.sessionKeys.has(entry.childSessionKey.trim()),
+    liveRunIds: new Set([...indexed.liveCacheKeys, ...persisted.map((entry) => entry.runId)]),
+    matches: (entry) =>
+      indexed.sessionKeys.has(normalizeSessionKeyPreservingOpaquePeerIds(entry.childSessionKey)) ||
+      indexed.sessionKeys.has(
+        resolveSubagentSessionAddress(entry.childSessionKey, resolveSubagentChildAgentId(entry)),
+      ),
   });
 }
 

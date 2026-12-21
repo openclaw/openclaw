@@ -15,6 +15,8 @@ describe("automation execution windows", () => {
 
   it("keeps both repeated DST hours and an overnight window", () => {
     const window = { start: "22:00", end: "02:00", timezone: "America/New_York" };
+    expect(isCronWithinActiveHours(window, Date.parse("2026-11-01T01:59:59Z"))).toBe(false);
+    expect(isCronWithinActiveHours(window, Date.parse("2026-11-01T02:00:00Z"))).toBe(true);
     expect(isCronWithinActiveHours(window, Date.parse("2026-11-01T05:30:00Z"))).toBe(true);
     expect(isCronWithinActiveHours(window, Date.parse("2026-11-01T06:30:00Z"))).toBe(true);
     expect(isCronWithinActiveHours(window, Date.parse("2026-11-01T07:00:00Z"))).toBe(false);

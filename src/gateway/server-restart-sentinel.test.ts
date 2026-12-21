@@ -624,6 +624,41 @@ describe("scheduleRestartSentinelWake", () => {
     );
   });
 
+  it.each([
+    ["config-patch", "ok", 123, true, 0],
+    ["config-apply", "ok", 123, true, 0],
+    ["config-patch", "ok", 124, true, 1],
+    ["config-apply", "error", 123, true, 1],
+    ["config-patch", "ok", 123, false, 1],
+  ] as const)(
+    "handles the internal %s %s receipt written at %i (requires restart: %s)",
+    async (kind, status, ts, requiresRestart, appends) => {
+      const sessionKey = "agent:main:dashboard:settings";
+      mocks.deliveryContextFromSession.mockReturnValue({ channel: "webchat" });
+      mocks.readRestartSentinel.mockResolvedValue(
+        sentinelFixture({
+          kind,
+          status,
+          ts,
+          sessionKey,
+          message: "Settings saved",
+          stats: { mode: kind.replace("-", "."), requiresRestart },
+        }),
+      );
+      await scheduleRestartSentinelWake({
+        scheduler,
+        signal: scheduler.signal,
+        deps: {},
+        startupStartedAt: 124,
+      });
+
+      expect(mocks.appendAssistantMessageToSessionTranscript).toHaveBeenCalledTimes(appends);
+      expect(mocks.enqueueSessionEvent).not.toHaveBeenCalled();
+      expect(mocks.enqueueDeliveryOnce).not.toHaveBeenCalled();
+      expect(mocks.clearSentinel).toHaveBeenCalledWith(123, queueContext.environment);
+    },
+  );
+
   it("records a non-owner update without delivery or a diagnostic wake", async () => {
     const sessionKey = "agent:main:whatsapp:direct:+15550002";
     const run = createUpdateRun({ trigger: "chat", origin: { sessionKey } });

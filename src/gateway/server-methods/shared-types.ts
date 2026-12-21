@@ -129,10 +129,11 @@ type SystemAgentReply = {
 };
 
 export type GatewaySystemAgentSession = {
+  workerSession?: import("../../system-agent/worker-session.js").SystemAgentWorkerSession;
   engine: {
     handle: (
       message: string,
-      options?: { uiContext?: { page: string } },
+      options?: import("../../system-agent/chat-engine.js").SystemAgentChatTurnOptions,
     ) => Promise<SystemAgentReply>;
     answerWizard: (answer: WizardAnswer) => Promise<SystemAgentReply>;
     cancelWizard: (cancel: SystemAgentWizardCancel) => Promise<SystemAgentReply>;
@@ -437,6 +438,7 @@ export type GatewayRequestContext = GatewayKernelContext &
   GatewayResidentBridgeContext & {
     trackExecution: typeof import("../../shared/async-work-scope.js").trackAsyncWork;
     localEmbedded?: true;
+    oneShotCliSessionKey?: string;
     loadReplyDispatchRuntime?: (params: {
       agentId: string;
       abortSignal?: AbortSignal;

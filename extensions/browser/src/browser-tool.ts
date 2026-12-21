@@ -25,6 +25,7 @@ import {
   createBrowserNodeSessionTabRoute,
   type BrowserProxyRequest,
 } from "./browser-node-proxy.js";
+import { createBrowserTabObservation } from "./browser-runtime-state.js";
 import { isBrowserLifecycleAction } from "./browser-tool-action-facts.js";
 import { applyBrowserTabToolBinding } from "./browser-tool-binding.js";
 import { createBrowserToolDefinition } from "./browser-tool-description.js";
@@ -393,6 +394,15 @@ export function createBrowserTool(
       const profileCapabilities = resolvedProfile
         ? getBrowserProfileCapabilities(resolvedProfile)
         : undefined;
+      if (
+        action === "requestLogin" &&
+        profileCapabilities?.mode !== "local-managed" &&
+        profileCapabilities?.mode !== "remote-cdp"
+      ) {
+        throw new Error(
+          "This browser can’t keep a tab reserved across reconnects. Request sign-in in a regular OpenClaw browser tab.",
+        );
+      }
       let profile = profileCapabilities?.usesChromeMcp ? effectiveProfile : requestedProfile;
       const configuredNode = runtimeConfig.gateway?.nodes?.browser?.node?.trim();
 
@@ -591,6 +601,7 @@ export function createBrowserTool(
           requestedTimeoutMs,
           signal,
           opts,
+          defaultProfile: resolvedBrowser.defaultProfile,
           judgment:
             opts?.decisions && opts.agentId
               ? { decisions: opts.decisions, agentId: opts.agentId }
@@ -635,9 +646,11 @@ export function createBrowserTool(
       const dashboardTarget = browserDashboard;
       const observed = { read: false, startedOrOpened: false };
       let result: AgentToolResult<unknown>;
+      const toolTab = createBrowserTabObservation();
       try {
         result = await withBrowserRequestScope(
           {
+            toolTab,
             allowLocalLoopback: opts?.allowLocalLoopback === true && !baseUrl && !proxyRequest,
             assertLocalLoopbackCurrent,
             observed,
@@ -670,16 +683,26 @@ export function createBrowserTool(
           },
           dispatchTabAction,
         );
+        toolTab.signal.throwIfAborted();
       } catch (error) {
+        if (toolTab.signal.aborted) {
+          return jsonResult({
+            status: "login_pending",
+            message: "Wait for sign-in to finish before using this tab.",
+          });
+        }
         return userHasControlResult(error);
+      } finally {
+        toolTab.release();
       }
-      if (!baseUrl && !proxyRequest) {
+      if (action !== "requestLogin" && !baseUrl && !proxyRequest) {
         result = await withOperatorControlNote(result, profile ?? resolvedBrowser.defaultProfile);
       }
       if (browserDashboard) {
         return { ...result, details: { ...asNullableRecord(result.details), browserDashboard } };
       }
       const output = [
+        "requestLogin",
         "open",
         "focus",
         "navigate",

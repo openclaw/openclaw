@@ -6,7 +6,10 @@ import {
   isIndexedSessionEntry,
   partitionSessionFileEntries,
 } from "../../config/sessions/session-entry-codec.js";
-import { isOwnedTranscriptPayload } from "../../config/sessions/transcript-json.js";
+import {
+  isOwnedTranscriptPayload,
+  retainOwnedTranscriptPayload,
+} from "../../config/sessions/transcript-json.js";
 import {
   cloneTranscriptView,
   freezeTranscriptEvents,
@@ -36,26 +39,36 @@ export {
   parseParentLinkedOpaqueEntry,
 } from "../../config/sessions/session-entry-codec.js";
 
+export type PendingWritableTranscriptEntries = Map<object, SessionEntry | undefined>;
+
 export function prepareSessionManagerEntries(entries: readonly unknown[]) {
   const partitioned = partitionSessionFileEntries(entries);
   const ownerSealed = isOwnedTranscriptPayload(entries);
-  const pendingWritableTranscriptEntries = new Set<object>();
+  const pendingWritableTranscriptEntries: PendingWritableTranscriptEntries = new Map();
   const entriesFrozen = Object.isFrozen(entries);
-  const ownEnvelope = <T>(entry: T, shared = entriesFrozen || Object.isFrozen(entry)): T => {
+  const ownEnvelope = <T>(
+    entry: T,
+    shared = entriesFrozen || Object.isFrozen(entry),
+    source?: SessionEntry,
+  ): T => {
     if (!entry || typeof entry !== "object" || !shared) {
       return entry;
     }
     const container: object = Array.isArray(entry) ? entry.slice() : {};
     const envelope = Object.assign(container, ownerSealed ? entry : freezeJsonSnapshot(entry));
-    pendingWritableTranscriptEntries.add(envelope);
+    pendingWritableTranscriptEntries.set(envelope, source);
     return envelope;
   };
   let fileIndex = 0;
   for (const [index, entry] of partitioned.fileEntriesByOriginalIndex.entries()) {
     if (entry) {
+      const prepared = shareSessionSystemPrompt(entry);
       const envelope = ownEnvelope(
-        shareSessionSystemPrompt(entry),
+        prepared,
         entriesFrozen || Object.isFrozen(entry),
+        prepared === entry && entry.type !== "session" && isOwnedTranscriptPayload(entry)
+          ? entry
+          : undefined,
       );
       partitioned.fileEntries[fileIndex++] = envelope;
       partitioned.fileEntriesByOriginalIndex[index] = envelope;
@@ -75,7 +88,7 @@ export function prepareSessionManagerEntries(entries: readonly unknown[]) {
 
 export function ownSessionTranscriptEntries(
   entries: readonly unknown[],
-  pending: Set<object>,
+  pending: PendingWritableTranscriptEntries,
 ): boolean {
   let detached = false;
   for (const entry of entries) {
@@ -274,22 +287,46 @@ export function getLatestCompactionEntry(entries: SessionEntry[]): CompactionEnt
   return boundary?.type === "compaction" ? boundary : null;
 }
 
-export function projectSessionModelContextData(branch: readonly SessionEntry[]): SessionEntry[] {
-  const events = [...branch];
-  for (let index = 0; index < events.length; index++) {
-    const entry = events[index]!;
-    if (entry.type === "message") {
-      const message = projectModelContextMessages([entry.message])[0]!;
-      if (message !== entry.message) {
-        events[index] = { ...entry, message };
-      }
-    }
+function projectSessionModelContextEntry(entry: SessionEntry, owned: boolean): SessionEntry {
+  if (entry.type !== "message") {
+    return entry;
   }
-  return events;
+  const message = projectModelContextMessages(
+    [entry.message],
+    owned ? Object.freeze : undefined,
+  )[0]!;
+  if (message === entry.message) {
+    return entry;
+  }
+  const projected = { ...entry, message };
+  if (owned) {
+    retainOwnedTranscriptPayload(Object.freeze(message));
+    retainOwnedTranscriptPayload(Object.freeze(projected));
+  }
+  return projected;
 }
 
-export function projectSessionModelContextEntries(branch: readonly SessionEntry[]): SessionEntry[] {
-  return cloneTranscriptView(projectSessionModelContextData(branch), { freeze: true });
+export function projectSessionModelContextEntries(
+  branch: readonly SessionEntry[],
+  pending?: ReadonlyMap<object, SessionEntry | undefined>,
+): SessionEntry[] {
+  const events: SessionEntry[] = [];
+  let needsCopy = false;
+  for (const entry of branch) {
+    const source = pending?.get(entry);
+    const retained =
+      source?.type === "message" && entry.type === "message" && source.message !== entry.message
+        ? entry
+        : (source ?? entry);
+    const owned = isOwnedTranscriptPayload(retained);
+    needsCopy ||= !owned;
+    events.push(projectSessionModelContextEntry(retained, owned));
+  }
+  if (needsCopy) {
+    return cloneTranscriptView(events, { freeze: true });
+  }
+  Object.freeze(events);
+  return events;
 }
 
 export function reuseResidentSessionEntryStrings(
@@ -361,12 +398,19 @@ export function buildInitialContext(
   branch: SessionEntry[],
   residentEntries?: ReadonlyMap<string, SessionEntry>,
   restore: (entries: SessionEntry[]) => SessionContext = buildCoreSessionContext,
+  pending?: ReadonlyMap<object, SessionEntry | undefined>,
 ): SessionContext {
   if (residentEntries) {
     reuseResidentSessionEntryStrings(branch, residentEntries);
-    return restore(freezeTranscriptEvents(projectSessionModelContextData(branch)));
+    return restore(
+      freezeTranscriptEvents(
+        branch.map((entry) =>
+          projectSessionModelContextEntry(entry, isOwnedTranscriptPayload(entry)),
+        ),
+      ),
+    );
   }
-  return restore(projectSessionModelContextEntries(branch));
+  return restore(projectSessionModelContextEntries(branch, pending));
 }
 
 export function buildSessionContext(

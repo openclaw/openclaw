@@ -23,6 +23,7 @@ import {
   readMcpOAuthStore as readStoreFor,
 } from "./mcp-oauth-store.js";
 import {
+  cancelMcpOAuthAuthorization,
   completeMcpOAuthAuthorization,
   countMcpOAuthPrincipals,
   readMcpOAuthCredentialsStatus,
@@ -397,8 +398,22 @@ describe("MCP OAuth provider", () => {
         mcpConnect: { serverName: "docs", authorizationUrl: link.authorizationUrl },
       });
       await expect(startOperatorMcpOAuthLink({ cfg, serverName: "notes" })).rejects.toThrow(
-        /^MCP sign-in could not be started\. Try connecting again\.$/u,
+        new Error(
+          "The service declined OpenClaw's registration (HTTP 400, invalid_client_metadata). There is no sign-in link to open yet. Ask the provider which app registration settings OpenClaw needs.",
+        ),
       );
+      const ready = operatorMcpOAuthIdentity("docs", `${linked.issuer}/mcp`, cfg);
+      const rejected = operatorMcpOAuthIdentity("notes", `${failing.issuer}/mcp`, cfg);
+      expect(await readMcpOAuthCredentialsStatus(rejected)).toEqual({ state: "unauthenticated" });
+      expect(await readMcpOAuthCredentialsStatuses([ready, rejected])).toEqual([
+        { state: "pending-authorization" },
+        { state: "unauthenticated" },
+      ]);
+      const state = new URL(link.authorizationUrl).searchParams.get("state");
+      assert(state);
+      await cancelMcpOAuthAuthorization(ready, state);
+      expect((await readStoreFor(ready.storeKey)).clientInformation).toBeDefined();
+      expect(await readMcpOAuthCredentialsStatus(ready)).toEqual({ state: "unauthenticated" });
     } finally {
       await Promise.all([linked.close(), failing.close()]);
     }

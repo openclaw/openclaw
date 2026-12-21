@@ -24,6 +24,7 @@ import {
   handlePendingApprovalRequest,
 } from "./approval-shared.js";
 import { handleApprovalResolve, requestedEvent } from "./approval.test-support.js";
+import { expectRpcError, expectRpcResult } from "./rpc-response.test-support.js";
 import type { GatewayRequestContext, RespondFn } from "./types.js";
 
 const hasApprovalTurnSourceRouteMock = vi.hoisted(() => vi.fn(() => true));
@@ -320,8 +321,8 @@ describe("handlePendingApprovalRequest", () => {
       } else {
         expect((await manager.getSnapshot(record.id))?.resolvedAtMs).toBeUndefined();
       }
-      expect(respond).toHaveBeenCalledWith(
-        true,
+      expectRpcResult(
+        respond,
         expect.objectContaining({
           id,
           status: "accepted",
@@ -329,7 +330,6 @@ describe("handlePendingApprovalRequest", () => {
             ? {}
             : { deliveryRoute: route === "plugin" ? "turn-source" : "approval-client" }),
         }),
-        undefined,
       );
 
       expect(await manager.resolve(record.id, "allow-once")).toBe(true);
@@ -696,14 +696,10 @@ describe("handlePendingApprovalRequest", () => {
       }),
     });
 
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
-        code: "INVALID_REQUEST",
-        message: "approval expired or not found",
-      }),
-    );
+    expectRpcError(respond, {
+      code: "INVALID_REQUEST",
+      message: "approval expired or not found",
+    });
   });
 
   it("releases run-aborted waiters without changing timeout terminal state", async () => {
@@ -745,10 +741,9 @@ describe("handlePendingApprovalRequest", () => {
       decision: string | null,
       terminalReason: string,
     ) => {
-      expect(respond).toHaveBeenCalledWith(
-        true,
+      expectRpcResult(
+        respond,
         expect.objectContaining({ id: record.id, decision, terminalReason }),
-        undefined,
       );
     };
     const record = await register("echo ok", "run-aborted", "approval-wait-run-aborted");
@@ -870,14 +865,10 @@ describe("handlePendingApprovalRequest", () => {
         expect(respond).toHaveBeenCalledWith(true, { ok: true }, undefined);
         expect((await manager.getSnapshot(record.id))?.decision).toBe("allow-once");
       } else {
-        expect(respond).toHaveBeenCalledWith(
-          false,
-          undefined,
-          expect.objectContaining({
-            code: "INVALID_REQUEST",
-            message: "unknown or expired approval id",
-          }),
-        );
+        expectRpcError(respond, {
+          code: "INVALID_REQUEST",
+          message: "unknown or expired approval id",
+        });
         expect((await manager.getSnapshot(record.id))?.decision).toBeUndefined();
       }
       if (recipients) {

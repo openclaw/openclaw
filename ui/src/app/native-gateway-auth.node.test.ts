@@ -8,6 +8,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { MockWebSocket, wsInstances } from "../api/gateway-socket.test-support.ts";
+import { gatewaySuccessFrame } from "../test-helpers/gateway-frames.test-support.ts";
 import { makeUiSettings } from "../test-helpers/settings-node.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import { createApplicationGateway } from "./gateway-store.ts";
@@ -77,16 +78,13 @@ class RecordingSocket extends MockWebSocket {
     }
   }
   hello(id: string, deviceToken?: string) {
-    this.emitMessage({
-      type: "res",
-      id,
-      ok: true,
-      payload: {
+    this.emitMessage(
+      gatewaySuccessFrame(id, {
         type: "hello-ok",
         protocol: 3,
         auth: { role: "operator", scopes, ...(deviceToken ? { deviceToken } : {}) },
-      },
-    });
+      }),
+    );
   }
   override close(code?: number, reason?: string) {
     super.close(code, reason);

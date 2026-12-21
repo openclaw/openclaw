@@ -17,6 +17,7 @@ import {
 } from "../infra/runtime-worker-url.js";
 import { trackSqliteDatabaseAdmissionWorker } from "../infra/sqlite-database-admission.js";
 import { formatSqliteErrorCodeSuffix } from "../infra/sqlite-error-diagnostics.js";
+import { transactionLog } from "../infra/sqlite-transaction-diagnostics.js";
 import { retainSqliteWriteAdmissionService } from "../infra/sqlite-transaction.js";
 import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
 import { createSqliteDatabaseAdmissionRelay } from "../infra/sqlite-worker-operation-admission.js";
@@ -583,6 +584,12 @@ export function startOpenClawStateLeaseHeartbeat(
       return;
     }
     if ("closed" in reply) {
+      return;
+    }
+    if ("slowHold" in reply) {
+      try {
+        transactionLog.warn("slow SQLite transaction hold", reply.slowHold);
+      } catch {}
       return;
     }
     if ("attempt" in reply) {

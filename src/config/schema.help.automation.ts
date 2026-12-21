@@ -316,6 +316,8 @@ export const AUTOMATION_FIELD_HELP: Record<string, string> = {
     'Controls how unmentioned always-on group chatter is submitted. "user_request" treats it as a user request; "room_event" submits it as quiet context where visible output requires the message tool.',
   "messages.groupChat.visibleReplies":
     'Overrides model-authored source replies for group/channel conversations. Defaults to "automatic" when no global visible reply policy is set. "message_tool" requires message(action=send) for normal assistant output and generic tool media; explicitly host-owned runtime output remains deliverable except for ambient room events. "automatic" posts normal replies as before.',
+  "messages.modelFallbackNotices":
+    'Controls fallback and Ultrafast status notices: "direct" (default) keeps the existing owner-only direct-chat audience, "all" includes groups, channels, and non-owner members, and "off" hides them.',
   "messages.providerErrorDetails":
     "Controls which audiences receive the provider error details line. Credentials and recognizable account identifiers are stripped; free-form provider text may still contain sensitive information.",
   "messages.providerErrorDetails.direct":

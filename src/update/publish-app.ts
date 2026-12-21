@@ -6,7 +6,9 @@ import { summarizeGatewayServiceLayout } from "../daemon/service-layout.js";
 import { resolveGatewayService } from "../daemon/service.js";
 import { appLauncherNeedsRepair } from "../infra/git-release-paths.js";
 import { readInstallOwner } from "../infra/install-owner.js";
+import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
+import { readPackageVersion } from "../infra/package-json.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { VERSION } from "../version.js";
@@ -56,6 +58,9 @@ export async function publishAppRelease(
         ?.packageRootReal;
     if (!runningRoot) {
       throw new Error("The serving Gateway release could not be found.");
+    }
+    if ((compareSemverStrings(await readPackageVersion(runningRoot), VERSION) ?? 0) > 0) {
+      return { phase: "kept" } as const;
     }
     if (!(await fs.stat(release).catch(() => null))) {
       const staging = await store.allocateStaging({ id: buildId }, prefix);

@@ -491,23 +491,35 @@
 
 .chat-video-preview__filename {
   position: absolute;
-  inset-inline: 8px;
-  inset-block-end: min(8px, 6%);
+  inset: auto 0 0;
+  padding: 12px 8px min(8px, 6%);
   overflow: hidden;
-  color: var(--text);
+  background: linear-gradient(transparent, color-mix(in srgb, var(--media-bg) 85%, transparent));
+  color: var(--media-foreground);
+  direction: rtl;
   font-size: 12px;
   line-height: 16px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.chat-video-preview__download.chat-assistant-attachment-card__action {
+.chat-video-preview__download.chat-image-action {
   position: absolute;
   inset-block-start: 0;
   inset-inline-end: 0;
   width: clamp(28px, 38%, 44px);
   height: clamp(28px, 38%, 44px);
+  color: var(--media-foreground);
+  background: radial-gradient(
+    closest-side,
+    color-mix(in srgb, var(--media-bg) 65%, transparent) 60%,
+    transparent 65%
+  );
   border-radius: 50%;
+
+  &:hover {
+    background-color: color-mix(in srgb, var(--media-bg) 20%, transparent);
+  }
 
   &:focus-visible {
     outline-offset: -4px;
@@ -548,6 +560,11 @@
 }
 
 .chat-message-images--gallery .chat-video-preview:not(.chat-video-preview--active) {
+  .chat-assistant-attachment-card__title {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
   .chat-assistant-attachment-card {
     height: 100%;
     overflow: auto;
@@ -1225,5 +1242,60 @@
   .chat-position-rail__marker[data-visible] .chat-position-rail__tick {
     background: Highlight;
     outline: 1px solid Highlight;
+  }
+}
+
+:root .chat-assistant-attachment-card.chat-voice-clip {
+  width: min(100%, 360px);
+  max-width: 100%;
+  gap: 6px;
+  padding: 4px 2px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+
+  & .chat-audio-player {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-rows: auto auto;
+    gap: 2px 10px;
+    padding: 0;
+  }
+  & .chat-audio-player__toggle {
+    grid-area: 1 / 1;
+  }
+  & .chat-audio-player__timeline {
+    grid-area: 1 / 2;
+  }
+  & .chat-audio-player__volume {
+    grid-area: 1 / 3;
+  }
+  & .chat-audio-player__time {
+    grid-area: 2 / 2;
+    text-align: start;
+    color: inherit;
+    opacity: 0.75;
+  }
+  & .chat-audio-player__waveform svg {
+    height: 28px;
+  }
+  & .chat-audio-player__waveform rect:not(.is-played) {
+    fill: currentColor;
+    opacity: 0.58;
+  }
+}
+
+.chat-voice-clip__caption {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-align: start;
+  line-height: 1.45;
+  opacity: 0.9;
+  user-select: text;
+  &::before {
+    content: "“";
+  }
+  &::after {
+    content: "”";
   }
 }

@@ -783,6 +783,22 @@ describe("cross-region Home composer ownership", () => {
       expect(resolveOwner?.resolveOwner()).not.toBe(dock.current);
     },
   );
+  it("keeps a case-distinct opaque thread from claiming live composer custody", () => {
+    const first = "agent:main:main:thread:$Ab";
+    const second = "agent:main:main:thread:$ab";
+    const { context, owner, page } = home(first);
+    const attachment = storedAttachment("opaque-custody-file");
+    page.current.chatMessage = "Unpersisted first-thread draft";
+    page.current.chatAttachments = [attachment];
+    const captured = page.handoff.captureOwner();
+    page.view.presented = false;
+    const dock = presentation(context, owner, "dock", second);
+    dock.handoff.claim();
+    expectComposer(dock.current, "", []);
+    expectComposer(page.current, "Unpersisted first-thread draft", [attachment]);
+    expect(captured?.resolveOwner()).toBe(page.current);
+    expect(getChatAttachmentDataUrl(attachment)).not.toBeNull();
+  });
 });
 
 describe("staged chat attachment pane handoff", () => {

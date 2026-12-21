@@ -11,26 +11,23 @@ import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-i
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import type { ChatHistoryResult } from "../pages/chat/chat-history-snapshot.ts";
-import { pairControlUiPage } from "../test-helpers/control-ui-browser-pairing.ts";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
-import { controlUiSessionUrl, pauseVirtualClock } from "../test-helpers/control-ui-e2e.ts";
-import { observeBackgroundWorkRpc } from "./background-work.real-gateway.test-support.ts";
-import { connectChatGateway, runGatewayCli } from "./chat-real-gateway.test-support.ts";
+import { pauseVirtualClock } from "../test-helpers/control-ui-e2e.ts";
+import { createChatGatewayFixture } from "./chat-real-gateway.test-support.ts";
 import {
   createWaitClockInstance,
+  createWaitClockPage,
+  openWaitClockSession,
   startWaitClockProvider,
   waitClockFixture as fixture,
 } from "./chat-wait-clock.real-gateway.test-support.ts";
-import {
-  createControlUiE2eContextOptions,
-  createControlUiE2eSuite,
-} from "./control-ui-e2e-suite.test-support.ts";
+import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const uiRoot = path.resolve(process.env.OPENCLAW_UI_E2E_WAIT_CLOCK_UI_ROOT || "dist/control-ui");
 let instance: OpenClawTestInstance;
-let client: Awaited<ReturnType<typeof connectChatGateway>>;
+const { resources, getClient } = createChatGatewayFixture(() => instance);
 let provider: Awaited<ReturnType<typeof startWaitClockProvider>>;
 let artifactDir: string;
 const screenshots: string[] = [];
@@ -47,14 +44,7 @@ const saveProof = () =>
 const suite = createControlUiE2eSuite({
   name: "Child handoff status through a real Gateway",
   startServerBeforeBrowser: true,
-  resources: {
-    async run(signal) {
-      client = await connectChatGateway(instance, signal);
-    },
-    async close() {
-      await client?.stopAndWait();
-    },
-  },
+  resources,
   async startServer() {
     artifactDir = createControlUiE2eArtifactDir("wait-clock-" + path.basename(uiRoot));
     await Promise.all(
@@ -91,7 +81,7 @@ const suite = createControlUiE2eSuite({
 });
 
 const call = <T = Record<string, unknown>>(method: string, params: Record<string, unknown>) =>
-  client.request<T>(method, params);
+  getClient().request<T>(method, params);
 async function rows() {
   const result = await call<SessionsListResult>("sessions.list", { agentId: "main", limit: 50 });
   const parent = result.sessions.find((row) => row.key === fixture.key);
@@ -178,33 +168,15 @@ suite.define(() => {
     await suite.runScenario(test, {
       retainedState: () => instance.stateDir,
       run: async (signal) => {
-        const context = await suite.newBrowserContext({
-          ...createControlUiE2eContextOptions(),
-          viewport: { width: 1440, height: 1000 },
-          colorScheme: "dark",
-        });
-        await context.addInitScript(() => {
-          localStorage.setItem(
-            "openclaw:control-ui:community-invite:v2",
-            JSON.stringify({ dismissedAtMs: 1770000000000 }),
-          );
-        });
-        const page = await context.newPage();
-        await page.clock.install();
-        const wire = observeBackgroundWorkRpc(page, signal);
+        const { context, page, wire } = await createWaitClockPage(suite, signal);
         try {
           proof.stage = "create parent and pair browser";
-          await call("sessions.create", {
-            key: fixture.key,
-            agentId: "main",
-            label: fixture.label,
+          const { parent, composer } = await openWaitClockSession({
+            page,
+            instance,
+            baseUrl: suite.server.baseUrl,
+            client: getClient(),
           });
-          await pairControlUiPage(page, (args) => runGatewayCli(instance, args));
-          await page.goto(controlUiSessionUrl(suite.server.baseUrl, fixture.key));
-          await waitForControlUiGatewayReady(page);
-          const parent = page.locator("openclaw-chat-pane.chat-pane-cache__pane--active");
-          const composer = parent.getByRole("textbox", { name: "Chat composer", exact: true });
-          await composer.waitFor();
           const script = await page
             .locator('script[type="module"][src]')
             .first()

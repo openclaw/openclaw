@@ -10,7 +10,7 @@ function reconcile(
 ) {
   const { entries, sidebarEntries: canonical } = buildReconciledSidebarZone({
     sidebarEntries,
-    rows: sessions.map((row) => projectSidebarSession(row)),
+    sessionRows: new Map(sessions.map((row) => [row.key, projectSidebarSession(row)])),
     pluginNavigation: [],
     pluginTabs,
   });

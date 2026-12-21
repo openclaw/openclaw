@@ -5,6 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { context, diag, propagation, trace } from "@opentelemetry/api";
 import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-proto";
 import { TracerProvider, SimpleSpanProcessor } from "@opentelemetry/sdk-trace";
+import { createChannelPairingChallengeIssuer } from "openclaw/plugin-sdk/channel-pairing";
 import {
   createChildDiagnosticTraceContext,
   createDiagnosticTraceContext,
@@ -12,6 +13,11 @@ import {
   parseDiagnosticTraceparent,
   waitForDiagnosticEventsDrained,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
+import {
+  createSubsystemLogger,
+  resetLogger,
+  setLoggerOverride,
+} from "openclaw/plugin-sdk/runtime-env";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { runModelCallAndCaptureTraceparent } from "../../../test/e2e/qa-lab/runtime/otel-model-call.test-support.js";
 import { startLocalOtlpReceiver } from "../../../test/e2e/qa-lab/runtime/otel-test-support.js";
@@ -63,6 +69,75 @@ async function collectSignals(
 
 const completed = { outcome: "completed", durationMs: 80 } as const;
 const runBase = { runId: "run-otlp", provider: "openai", model: "gpt-5.6-luna" };
+
+test.each([false, true])(
+  "gates log identities at both exporters on captureContent=%s",
+  async (captureContent) => {
+    const senderId = "+15550001111";
+    const childSessionKey = `agent:main:whatsapp:direct:${senderId}`;
+    const receiver = startLocalOtlpReceiver([senderId, childSessionKey]);
+    const port = await receiver.listen();
+    onTestFinished(() => receiver.close());
+    const stateDir = mkdtempSync(path.join(tmpdir(), "otel-log-privacy-"));
+    resetLogger();
+    setLoggerOverride({
+      level: "warn",
+      consoleLevel: "silent",
+      file: path.join(stateDir, "test.log"),
+    });
+    onTestFinished(() => {
+      resetLogger();
+      rmSync(stateDir, { recursive: true, force: true });
+    });
+    releasePreloadedOtelGlobals();
+    const { service, ctx } = await startOtelService({
+      endpoint: `http://127.0.0.1:${port}`,
+      logs: true,
+      logsExporter: "both",
+      ...(captureContent ? { captureContent } : {}),
+    });
+    const stdout: string[] = [];
+    const spy = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      stdout.push(String(chunk));
+      return true;
+    });
+    onTestFinished(() => spy.mockRestore());
+    const issueChallenge = createChannelPairingChallengeIssuer({
+      channel: "whatsapp",
+      accountId: "default",
+      upsertPairingRequest: async () => ({ code: "", created: false, refused: "queue-full" }),
+    });
+    await issueChallenge({
+      senderId,
+      senderIdLine: `Your phone number: ${senderId}`,
+      sendPairingReply: async () => {},
+    });
+    createSubsystemLogger("agents/subagent-registry").warn(
+      "failed to persist killed subagent session timing",
+      { childSessionKey, child_session_key: childSessionKey, sender_id: senderId },
+    );
+    await waitForDiagnosticEventsDrained();
+    await service.stop?.(ctx);
+    spy.mockRestore();
+    expect(receiver.capturedRequests).toEqual([
+      expect.objectContaining({ signal: "logs", status: 200, logCount: 2 }),
+    ]);
+    expect(receiver.capturedLogRecords.map((record) => record.body)).toEqual(
+      captureContent
+        ? [
+            "DM pairing request refused: queue-full",
+            "failed to persist killed subagent session timing",
+          ]
+        : ["log", "log"],
+    );
+    for (const exported of [receiver.capturedBodyText.logs?.join("\n"), stdout.join("")]) {
+      expect(exported).toContain("WARN");
+      expect(exported).toContain("queue-full");
+      expect(exported?.includes(childSessionKey)).toBe(captureContent);
+      expect(exported?.includes(senderId)).toBe(captureContent);
+    }
+  },
+);
 
 test("bounds tool metric series across collections while preserving span parameter lengths", async () => {
   const { reader } = installTestMeter();

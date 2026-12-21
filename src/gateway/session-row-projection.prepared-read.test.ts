@@ -2,6 +2,7 @@ import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import type { SessionEntry } from "../config/sessions/types.js";
@@ -405,16 +406,14 @@ it("keeps exact category reads independent of bulk placement preparation", async
       });
       reportPlacementTransition(undefined, row.placement);
     };
-    const bulkEntered = createDeferredCore();
-    const releaseBulk = createDeferredCore();
+    const bulkGate = createEnteredGate();
     let holdBulk = false;
     const readProjection = async (
       ids: readonly string[],
     ): Promise<WorkerSessionPlacementProjection> => {
       const snapshot = placementSnapshot(rows, ids);
       if (holdBulk && ids.includes(bulkRow.sessionId)) {
-        bulkEntered.resolve();
-        await releaseBulk.promise;
+        await bulkGate.hold();
       }
       return snapshot;
     };
@@ -435,7 +434,7 @@ it("keeps exact category reads independent of bulk placement preparation", async
       await provision(bulkRow);
       const bulk = projection.ensureMaterialized();
       pending.push(Promise.allSettled([bulk]));
-      await waitForRead(bulkEntered.promise, bulk, signal, "Bulk placement refresh did not enter");
+      await waitForRead(bulkGate.entered, bulk, signal, "Bulk placement refresh did not enter");
       await provision(exactRow);
       const sql = observeHostDataSql();
       sessionChanges.emit({ sessionKey: exactRow.key, factsInvalidated: "category" });
@@ -457,13 +456,13 @@ it("keeps exact category reads independent of bulk placement preparation", async
         sql.restore();
       }
       expectPlacementResponse(respond, exactRow, { label: "Fresh exact description" });
-      releaseBulk.resolve();
+      bulkGate.release();
       await bulk;
       expect(projection.snapshot({ agentId: "main", key: bulkRow.key }).row?.placement).toEqual(
         projectWorkerSessionPlacement(bulkRow.placement),
       );
     } finally {
-      releaseBulk.resolve();
+      bulkGate.release();
       await Promise.all(pending);
     }
   });

@@ -1,15 +1,8 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import { readAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
-import { createOpenClawCodingToolsAsync } from "../../agents/agent-tools.js";
-import { withPreparedEmbeddedGatewayTools } from "../../agents/embedded-agent-runner/run/attempt-gateway-tools.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
-import {
-  captureFinalEffectiveCronCreatorToolAllowlist,
-  type CronCreatorToolAllowlistEntry,
-  type CronToolsAllowCaptureRef,
-} from "../../agents/tools/cron-tool.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -20,44 +13,32 @@ import {
   admission,
   cron as creatorCron,
   createCronFixture,
-  inRun,
-  installRequesterCronAuthorityTestHooks,
   SESSION,
   SESSION_ID,
   stateDir,
 } from "../../gateway/server-methods/requester-cron-authority.test-support.js";
 import { persistDevicePairingStoreState } from "../../infra/device-pairing-store.js";
-import type { PairedDevice } from "../../infra/device-pairing.types.js";
-import {
-  bindGatewayContextResolver,
-  clearGatewayContextResolver,
-  withPluginRuntimeGatewayRequestScope,
-} from "../../plugins/runtime/gateway-request-scope.js";
-import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
+import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { createGatewaySchedulerClock } from "../../test-utils/gateway-scheduler-clock.js";
-import { admitScheduledOccurrence } from "../execution-context-admission.js";
 import { readScheduledMemoryParent } from "../execution-context-registry.js";
 import { resolveScheduledPrincipal } from "../execution-context.js";
 import { createAccountCronScheduledToolPolicy } from "../scheduled-tool-policy.js";
 import { onTimer } from "../service/timer.test-support.js";
 import type { CronStoredJob } from "../types.js";
-import { prepareAuthorityConfig, resetAuthorityRunHarness } from "./run.authority.test-support.js";
-import { createOperatorContinuationService } from "./run.operator-continuation.test-support.js";
 import {
-  loadRunCronIsolatedAgentTurn,
-  loadSessionEntryMock,
-  patchSessionEntryMock,
-  resolveCronSessionMock,
-  runEmbeddedAgentMock,
-} from "./run.test-harness.js";
+  type AutomationCreator,
+  createControlUiDevice,
+  installOperatorRunFixture,
+  withCreatorAutomations,
+} from "./run.authority-fixture.test-support.js";
+import { prepareAuthorityConfig } from "./run.authority.test-support.js";
+import { createOperatorContinuationService } from "./run.operator-continuation.test-support.js";
+import { loadRunCronIsolatedAgentTurn, runEmbeddedAgentMock } from "./run.test-harness.js";
 
 const runCronIsolatedAgentTurn = await loadRunCronIsolatedAgentTurn();
-const session = await vi.importActual<typeof import("./session.js")>("./session.js");
-const accessor = await vi.importActual<typeof import("../../config/sessions/session-accessor.js")>(
-  "../../config/sessions/session-accessor.js",
-);
+
 function requesterActor() {
   return {
     type: "human",
@@ -66,24 +47,8 @@ function requesterActor() {
   } as const;
 }
 
-installRequesterCronAuthorityTestHooks(requesterActor);
-
-const DEVICE: PairedDevice = {
-  deviceId: "control-ui-device",
-  publicKey: "fixture-public-key",
-  roles: ["operator"],
-  approvedScopes: ["operator.admin"],
-  tokens: {
-    operator: {
-      token: "fixture-device-token",
-      role: "operator",
-      scopes: ["operator.admin"],
-      createdAtMs: 1,
-    },
-  },
-  createdAtMs: 1,
-  approvedAtMs: 1,
-};
+const accessor = await installOperatorRunFixture(requesterActor);
+const DEVICE = createControlUiDevice();
 
 const channelOwnerTurn = (runId: string): GatewayCronCreatorAuthorityAdmission => ({
   runId,
@@ -94,17 +59,6 @@ const channelOwnerTurn = (runId: string): GatewayCronCreatorAuthorityAdmission =
 const groupMemberTurn = (runId: string): GatewayCronCreatorAuthorityAdmission => ({
   runId,
   callerOrigin: { kind: "unknown" },
-});
-
-beforeEach(() => {
-  resetAuthorityRunHarness();
-  resolveCronSessionMock.mockImplementation(session.prepareCronSession);
-  loadSessionEntryMock.mockImplementation(session.loadCronSessionEntryLatest);
-  patchSessionEntryMock.mockImplementation(accessor.patchSessionEntryCore);
-});
-afterEach(() => {
-  runEmbeddedAgentMock.mockReset();
-  vi.restoreAllMocks();
 });
 
 async function seedKeyOnlyJob(
@@ -135,69 +89,16 @@ async function seedKeyOnlyJob(
   return "job" in created ? created.job : created;
 }
 
-async function bindFromParent(params: {
-  config: OpenClawConfig;
-  context: ReturnType<typeof createCronFixture>["context"];
-  runId: string;
-  jobId: string;
-  admitted: GatewayCronCreatorAuthorityAdmission | undefined;
-  operatorAuthority?: Parameters<typeof inRun>[3];
-  senderIsOwner?: boolean;
-}) {
-  return await inRun(
-    params.runId,
-    params.admitted,
-    async (_identity, admitted, creator) => {
-      bindGatewayContextResolver(admitted, () => params.context);
-      try {
-        return await withPreparedEmbeddedGatewayTools(
-          {
-            agentId: "main",
-            sessionKey: SESSION,
-            sessionId: SESSION_ID,
-            agentHarnessId: "openclaw",
-            admittedRunContext: admitted,
-            cronCreatorAuthorityCapability: creator,
-          },
-          async () => {
-            const capturedTools: CronCreatorToolAllowlistEntry[] = [];
-            const capture: CronToolsAllowCaptureRef = {};
-            const tools = await createOpenClawCodingToolsAsync({
-              config: params.config,
-              agentId: "main",
-              sessionKey: SESSION,
-              sessionId: SESSION_ID,
-              workspaceDir: stateDir,
-              toolConstructionPlan: {
-                includeBaseCodingTools: false,
-                includeShellTools: false,
-                includeChannelTools: false,
-                includeOpenClawTools: true,
-                includePluginTools: false,
-              },
-              runId: params.runId,
-              operationalRunInstance: admitted.operationalRunInstance,
-              senderIsOwner: params.senderIsOwner ?? true,
-              cronCreatorToolAllowlistRef: capturedTools,
-              cronCreatorToolAllowlistCaptureRef: capture,
-            });
-            captureFinalEffectiveCronCreatorToolAllowlist(
-              capturedTools,
-              capture,
-              tools,
-              getPluginToolMeta,
-            );
-            return await expectDefined(
-              tools.find((tool) => tool.name === AUTOMATIONS_TOOL_NAME),
-              "parent automations tool",
-            ).execute("bind-parent", { action: "bind", jobId: params.jobId });
-          },
-        );
-      } finally {
-        clearGatewayContextResolver(admitted);
-      }
+async function bindFromParent(
+  params: AutomationCreator & { jobId: string; senderIsOwner?: boolean },
+) {
+  return await withCreatorAutomations(
+    {
+      ...params,
+      senderIsOwner: params.senderIsOwner ?? true,
+      toolLabel: "parent automations tool",
     },
-    params.operatorAuthority,
+    (automations) => automations.execute("bind-parent", { action: "bind", jobId: params.jobId }),
   );
 }
 
@@ -231,8 +132,6 @@ async function runOccurrence(
     runIsolated: runCronIsolatedAgentTurn,
     onEvent: () => {},
   });
-  state.deps.admitScheduledOccurrence = ({ job: occurrenceJob }) =>
-    admitScheduledOccurrence({ cfg: config, job: occurrenceJob, agentId: "main", trigger: "cron" });
   setRuntimeConfigSnapshot(config);
   try {
     await execution.start();

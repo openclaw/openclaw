@@ -318,6 +318,7 @@ suite.define(() => {
           const pane = document.querySelector(".chat-pane-cache__pane--active");
           await Reflect.get(pane!, "sessionSnapshotStore").flush();
         });
+        await page.locator('aside.sidebar[data-snapshot-saved="true"]').waitFor();
         const module = await holdModuleResponse(
           page,
           controlUiE2eBuiltModuleRequest("ui/src/pages/chat/components/chat-details-session.tsx"),

@@ -491,6 +491,7 @@ export async function prepareSessionPatchRuntimeSelection(params: {
     agentId: params.agentId,
     context: params.placement.context,
     entry: params.entry,
+    previousEntry: params.expectedEntry,
     key: params.patch.key,
     sessionKey: params.placement.sessionKey,
     patch: params.patch,

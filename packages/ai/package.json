@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/ai",
-  "version": "2026.12.14",
+  "version": "2026.12.16",
   "description": "Reusable model provider adapters and streaming runtime from OpenClaw",
   "keywords": [
     "ai",
@@ -140,7 +140,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "0.137.0",
-    "@google/genai": "2.32.0",
+    "@google/genai": "3.9.0",
     "@opentelemetry/semantic-conventions": "1.44.0",
     "openai": "7.68.0",
     "partial-json": "0.1.7",

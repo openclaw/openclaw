@@ -41,7 +41,11 @@ import { resetChatThreadState } from "../chat-thread.ts";
 import type { ChatTranscriptMetadata } from "../chat-transcript-metadata.ts";
 import type { ChatTypingActorView, ChatTypingOverflow } from "../chat-typing-presence.ts";
 import type { RealtimeTalkConversationEntry } from "../talk/conversation-state.ts";
-import type { CompactionStatus, RunOutputUsage } from "../tool-stream-contract.ts";
+import type {
+  ChatContextHandoff,
+  CompactionStatus,
+  RunOutputUsage,
+} from "../tool-stream-contract.ts";
 import type { createAsyncQuestionPresentation } from "./chat-async-question.ts";
 import type { ChatCommentPinsHandle } from "./chat-comment-pins.tsx";
 import { resolveChatContextCopy, usesNativeContextMenu } from "./chat-context-copy.ts";
@@ -165,6 +169,7 @@ export type ChatThreadProps = Omit<
     toolMessages: unknown[];
     toolMessageSource?: ChatToolMessageSource;
     guardianNotices?: ChatGuardianNotice[];
+    contextHandoff?: ChatContextHandoff | null;
     historyState?: ChatState;
     streamSegments: ChatStreamSegment[];
     reasoning?: import("../tool-stream-contract.ts").ChatReasoning | null;
@@ -183,6 +188,7 @@ export type ChatThreadProps = Omit<
     persistCommentary?: boolean;
     runWorking?: boolean;
     runFinalizing?: boolean;
+    runFinishing?: boolean;
     startupLabel?: string;
     fallbackModel?: string;
     fallbackWaiting?: boolean;

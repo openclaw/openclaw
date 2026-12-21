@@ -143,6 +143,10 @@ async function executeAgentTurnInternalLoop(
     run: FollowupRun["run"],
     err: LiveSessionModelSwitchError,
   ): void => {
+    if (run.hasSessionModelOverride) {
+      run.modelOverrideSource = "user";
+    }
+    delete run.hasAutoFallbackProvenance;
     run.provider = err.provider;
     run.model = err.model;
     run.authProfileId = err.authProfileId;
@@ -630,7 +634,11 @@ async function executeAgentTurnInternalLoop(
     maintenanceAuthProfile: fallbackCycleState.maintenanceAuthProfile,
     result: runResult,
     resolved: { provider: fallbackProvider, model: fallbackModel },
-    fallback: { exhausted: fallbackExhausted, attempts: fallbackAttempts },
+    fallback: {
+      exhausted: fallbackExhausted,
+      attempts: fallbackAttempts,
+      liveNotice: fallbackCycleState.liveFallbackNotice,
+    },
     autoCompactionCount: compaction.count,
     hasDirectlySentBlockReply:
       directBlockDeliveries.some((delivery) => delivery.terminalDeliveryConfirmed === true) ||

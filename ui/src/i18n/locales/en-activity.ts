@@ -48,7 +48,7 @@ const enActivity = {
       intro:
         "Durable Gateway-backed identity evidence for one run. Reloading this page queries the Gateway again.",
       bestEffortWarning:
-        "Best-effort audit warning: this view is for operational diagnostics, not a lossless compliance record. Absence of evidence does not prove that an action or run did not occur.",
+        "This record may be incomplete. A missing entry doesn’t prove that an action never happened.",
       evidenceStateLabel: "Evidence state: {state}",
       evidenceState: {
         present: "Present",

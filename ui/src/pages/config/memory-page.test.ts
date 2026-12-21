@@ -63,28 +63,20 @@ function pressTab(element: HTMLElement, tab: string, key = "Enter") {
   return event;
 }
 
-function dreamingInput(element: HTMLElement) {
-  const input = element.querySelector<HTMLInputElement>('input[aria-label="Schedule (cron)"]');
-  if (!input) {
-    throw new Error("Missing Schedule (cron)");
-  }
-  return input;
-}
-
-it("restores Memory Core at the switched revision if any import fails", async () => {
+it("waits for Knowledge activation and restores Memory Core only on failure", async () => {
   const save = deferred<boolean>();
   const patches: unknown[] = [];
   let blocked: "paths" | null = null;
-  const deferredWrite = configServerTransport(
+  const persistedWrite = configServerTransport(
     async () => ({
       ok: false,
       error: {
         code: "UNAVAILABLE",
-        message: "Config saved but deferred",
+        message: "Config saved but not active",
         details: {
           persistedConfig: {
-            hash: "deferred",
-            config: { plugins: { slots: { memory: "knowledge" } } },
+            hash: "saved",
+            config: patches.length === 5 ? {} : { plugins: { slots: { memory: "knowledge" } } },
           },
           application: { status: "deferred" },
         },
@@ -92,8 +84,8 @@ it("restores Memory Core at the switched revision if any import fails", async ()
     }),
     () => crypto.randomUUID(),
   );
-  deferredWrite.start();
-  const { context, element } = buildPage({
+  persistedWrite.start();
+  const { context, element, refresh, settingsViews } = buildPage({
     configObject: { plugins: { allow: ["active-memory"] } },
     routeData: memoryTabRoute("overview"),
     agents: [{ id: "main" }, { id: "ember" }],
@@ -112,8 +104,8 @@ it("restores Memory Core at the switched revision if any import fails", async ()
         if (patches.length === 1 && !(await save.promise)) {
           throw new Error("Write failed");
         }
-        if (patches.length === 2) {
-          return deferredWrite.request(method, params);
+        if (patches.length === 2 || patches.length === 5 || patches.length === 6) {
+          return persistedWrite.request(method, params);
         }
         return { hash: "switched" };
       }
@@ -174,17 +166,35 @@ it("restores Memory Core at the switched revision if any import fails", async ()
     },
     "hash-2",
   );
+  const knowledge = { plugins: { slots } };
+  const publishPending = async () => {
+    context.runtimeConfig.state.configSnapshot = configSnapshot(knowledge, "saved");
+    element.configObject = knowledge;
+  };
+  refresh.mockImplementationOnce(publishPending).mockImplementationOnce(async () => {
+    context.runtimeConfig.state.configNeedsApply = false;
+    context.runtimeConfig.state.configSnapshot = configSnapshot({});
+    element.configObject = {};
+  });
   button().click();
-  await waitText(element, "Knowledge couldn’t start");
+  await waitForSolid(() => expect(element.configObject).toBe(knowledge));
+  await waitText(element, "Switching to Knowledge");
+  context.runtimeConfig.state.configSnapshot = {
+    ...configSnapshot(knowledge, "saved"),
+    applyFailed: true,
+  };
+  element.configObject = knowledge;
+  await waitText(element, "Memory Core is back on. Knowledge couldn’t start");
   expect(run).not.toHaveBeenCalled();
   expect(patches[1]).toEqual({ baseHash: "hash-2", raw: JSON.stringify({ plugins: { slots } }) });
   expect(patches[2]).toEqual({
-    baseHash: "deferred",
+    baseHash: "saved",
     raw: JSON.stringify({ plugins: { slots: { memory: null } } }),
   });
   button().click();
-  await waitText(element, "Memory Core is back on. Birch can’t read its notes.");
+  await waitText(element, "Birch can’t read its notes.");
   await waitText(element, "Couldn’t switch to Knowledge");
+  expect(element.textContent).not.toMatch(/restart/i);
   expect(button().textContent?.trim()).toBe("Try again");
   expect(patches[4]).toEqual({
     baseHash: "switched",
@@ -193,15 +203,51 @@ it("restores Memory Core at the switched revision if any import fails", async ()
   expect(run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentId: "ember" }));
   const running = deferred<void>();
   run.mockReturnValueOnce(running.promise);
+  refresh.mockImplementationOnce(publishPending);
   button().click();
+  await waitForSolid(() => expect(element.configObject).toBe(knowledge));
+  await waitText(element, "Switching to Knowledge");
+  expect(settingsViews.at(-1)?.context.signal.aborted).toBe(true);
+  expect(patches).toHaveLength(6);
+  expect(run).toHaveBeenCalledTimes(1);
+  context.runtimeConfig.state.configNeedsApply = false;
+  element.configObject = knowledge;
   await waitForSolid(() => expect(run).toHaveBeenCalledTimes(2));
   context.settingsAgentSelection.set("main");
-  element.configObject = { plugins: { slots } };
   running.resolve();
   await waitText(element, "Switching to Knowledge", false);
   expect(patches).toHaveLength(6);
   expect(context.navigate).not.toHaveBeenCalled();
   await waitText(element, "Switch to Knowledge", false);
+});
+
+it("restores an applied switch if the page closes during the refresh before import", async () => {
+  const patches: unknown[] = [];
+  const { context, element, refresh } = buildPage({
+    configObject: {},
+    routeData: memoryTabRoute("overview"),
+    selectedAgentId: "main",
+    catalog: [engine("memory-core", true), { ...engine("knowledge", false), origin: "bundled" }],
+    settingsRequest: async (method, params) => {
+      if (method === "config.patch") {
+        patches.push(params);
+        return { hash: "applied" };
+      }
+      return { blocked: null };
+    },
+  });
+  Object.assign(context.runtimeConfig, { canPatch: true });
+  context.runtimeConfig.state.configSnapshot = configSnapshot({});
+  refresh.mockImplementationOnce(async () => element.remove());
+  mountMemoryPage(element);
+  await waitText(element, "Switch to Knowledge");
+  element.querySelector<HTMLButtonElement>(".settings-row button")!.click();
+  await waitForSolid(() =>
+    expect(patches[1]).toEqual({
+      baseHash: "applied",
+      raw: JSON.stringify({ plugins: { slots: { memory: null } } }),
+    }),
+  );
 });
 
 it("defaults to the disabled slot owner and offers Enable even when another engine is enabled", async () => {
@@ -283,25 +329,17 @@ it.each(["connection", "plugin publication"])(
   },
 );
 
-it("recovers a catalog failure without replacing the Dreaming draft", async () => {
+it("recovers a catalog failure", async () => {
   const recovery = deferred<{ plugins: readonly PluginCatalogItem[] }>();
   const { element, publishPluginGeneration } = createPage({
     listCatalog: (call) =>
       call === 0 ? Promise.reject(new Error("catalog unavailable")) : recovery.promise,
   });
-  const frequency = dreamingInput(element);
-  frequency.value = "0 4 * * *";
-  frequency.focus();
   await waitForSolid(() => expect(addonStatus(element, "Active memory")).toBe("Unknown"));
-  expect(dreamingInput(element)).toBe(frequency);
-  expect(frequency.value).toBe("0 4 * * *");
 
   publishPluginGeneration(1);
   recovery.resolve({ plugins: [engine("memory-core", true), addon("active-memory", true)] });
   await waitAddon(element, "Active memory", true);
-  expect(dreamingInput(element)).toBe(frequency);
-  expect(frequency.value).toBe("0 4 * * *");
-  expect(document.activeElement).toBe(frequency);
 });
 
 it("retains catalog controls during a plugin publication refresh", async () => {
@@ -470,165 +508,6 @@ it("renders and clears mutation errors on only the affected add-on", async () =>
   retry.resolve(committed("active-memory", false));
 });
 
-it("keeps Dreams empty when no configured agent is available", async () => {
-  const { element } = createPage({
-    agents: [],
-    routeData: memoryTabRoute("dreams"),
-  });
-  expect(element.querySelector("openclaw-agent-memory-panel")).toBeNull();
-  expect(element.querySelector("openclaw-agent-select")).toBeNull();
-  expect(element.textContent).not.toContain("Schedule (cron)");
-});
-
-it("keeps Dreaming off at startup and drops a confirmation when memory turns off", async () => {
-  const { element, context } = createPage({
-    routeData: memoryTabRoute("dreams"),
-    methods: ["config.patch"],
-    bootstrapConfig: { plugins: { slots: { memory: "memory-core" } } },
-  });
-  const toggle = await waitForSolid(() => {
-    const input = element.querySelector<HTMLInputElement>("[role='switch']");
-    expect(input?.checked).toBe(false);
-    return input!;
-  });
-  toggle.click();
-  await waitForSolid(() => expect(element.querySelector("openclaw-modal-dialog")).not.toBeNull());
-  const off = { plugins: { slots: { memory: "none" } } };
-  context.runtimeConfig.state.configSnapshot = configSnapshot(off);
-  element.configObject = off;
-  await waitForSolid(() => expect(element.querySelector("openclaw-modal-dialog")).toBeNull());
-});
-
-it("keeps live Dreaming status and refresh without offering an unsupported switch", async () => {
-  const diary = deferred<{ found: false }>();
-  let holdDiary = false;
-  const saved = { plugins: { slots: { memory: "knowledge" } } };
-  const { element, context, publishPluginGeneration, setPhase } = buildPage({
-    configObject: {},
-    routeData: memoryTabRoute("dreams"),
-    methods: ["doctor.memory.status", "doctor.memory.dreamDiary", "config.patch"],
-    settingsRequest: async (method) =>
-      method === "doctor.memory.status"
-        ? { dreaming: { enabled: true, timezone: "Europe/Vienna" } }
-        : method === "doctor.memory.dreamDiary" && holdDiary
-          ? diary.promise
-          : {},
-  });
-  onTestFinished(() => element.remove());
-  context.runtimeConfig.patch = vi.fn(async () => true);
-  const firstRead = deferred<null>();
-  const lookup = vi.mocked(context.runtimeConfig.lookupSchemaPath);
-  const supported = { schema: { additionalProperties: false }, children: [{ key: "dreaming" }] };
-  lookup.mockReturnValueOnce(firstRead.promise).mockResolvedValue(supported);
-  context.runtimeConfig.state.configSnapshot = configSnapshot(saved);
-  mountMemoryPage(element);
-  await waitText(element, "Europe/Vienna");
-  expect(
-    lookup.mock.calls.filter(([path]) => path === "plugins.entries.knowledge.config"),
-  ).toHaveLength(1);
-  expect(element.querySelector("[role='switch']")).toBeNull();
-  expect(element.querySelector("button[aria-label='Refresh']")).not.toBeNull();
-  firstRead.resolve(null);
-  await firstRead.promise;
-  flush();
-  expect(element.querySelector("[role='switch']")).toBeNull();
-  setPhase("disconnected");
-  setPhase("connected");
-  const toggle = await waitForSolid(() => {
-    const control = element.querySelector<HTMLInputElement>("[role='switch']");
-    expect(control?.disabled).toBe(false);
-    return control!;
-  });
-  toggle.click();
-  await waitForSolid(() => expect(element.querySelector("openclaw-modal-dialog")).not.toBeNull());
-  const recheck = deferred<Awaited<ReturnType<typeof context.runtimeConfig.lookupSchemaPath>>>();
-  lookup.mockImplementationOnce(() => recheck.promise);
-  const reads = lookup.mock.calls.length;
-  publishPluginGeneration(2);
-  await waitForSolid(() => expect(lookup.mock.calls.length).toBeGreaterThan(reads));
-  expect(element.querySelector("[role='switch']")).toBe(toggle);
-  recheck.resolve(supported);
-  await waitForSolid(() => {
-    expect(element.querySelector("[role='switch']")).toBe(toggle);
-    expect(element.querySelector("openclaw-modal-dialog")).not.toBeNull();
-  });
-  lookup.mockRejectedValueOnce(new Error("Disconnected"));
-  publishPluginGeneration(3);
-  const confirmButton = () =>
-    waitForSolid(() => {
-      const button = element.querySelector<HTMLButtonElement>(
-        ".oc-dialog__footer button:last-child",
-      );
-      expect(button?.disabled).toBe(false);
-      return button!;
-    });
-  await waitForSolid(() => expect(element.querySelector("[role='switch']")).toBeNull());
-  (await confirmButton()).click();
-  await waitForSolid(() => expect(element.querySelector("openclaw-modal-dialog")).toBeNull());
-  expect(context.runtimeConfig.patch).toHaveBeenCalledOnce();
-  const refresh = element.querySelector<HTMLButtonElement>("button[aria-label='Refresh']")!;
-  holdDiary = true;
-  refresh.focus();
-  refresh.click();
-  await waitForSolid(() => expect(refresh.getAttribute("aria-busy")).toBe("true"));
-  expect(refresh.disabled).toBe(false);
-  expect(document.activeElement).toBe(refresh);
-  diary.resolve({ found: false });
-  await waitForSolid(() => expect(element.querySelector("[role='switch']")).not.toBeNull());
-  expect(document.activeElement).toBe(refresh);
-
-  element.querySelector<HTMLInputElement>("[role='switch']")!.click();
-  const saveLookup = deferred<typeof supported>();
-  lookup.mockReturnValueOnce(saveLookup.promise);
-  const beforeSave = lookup.mock.calls.length;
-  (await confirmButton()).click();
-  await waitForSolid(() => expect(lookup.mock.calls.length).toBeGreaterThan(beforeSave));
-  lookup.mockResolvedValueOnce({ schema: { additionalProperties: false }, children: [] });
-  publishPluginGeneration(4);
-  await waitForSolid(() => expect(element.querySelector("[role='switch']")).toBeNull());
-  expect(element.textContent).toContain("Europe/Vienna");
-  expect(element.querySelector("openclaw-modal-dialog")).toBeNull();
-  publishPluginGeneration(5);
-  await waitForSolid(() => expect(element.querySelector("[role='switch']")).not.toBeNull());
-  element.querySelector<HTMLInputElement>("[role='switch']")!.click();
-  const nextConfirm = await confirmButton();
-  saveLookup.resolve(supported);
-  await saveLookup.promise;
-  expect(await confirmButton()).toBe(nextConfirm);
-  expect(context.runtimeConfig.patch).toHaveBeenCalledOnce();
-  expect(element.querySelector(".oc-dialog [role='alert']")).toBeNull();
-});
-
-it("loads each Dreams target once when the existing agent key changes", async () => {
-  const { element, request, settingsAgentSelection } = createPage({
-    agents: [{ id: "main" }, { id: "support" }],
-    selectedAgentId: "main",
-    routeData: memoryTabRoute("dreams"),
-    methods: ["doctor.memory.status", "doctor.memory.dreamDiary"],
-    settingsRequest: async (method) =>
-      method === "doctor.memory.status" ? { dreaming: null } : { found: false, path: "DREAMS.md" },
-  });
-  const memoryCalls = () =>
-    request.mock.calls.filter(
-      ([method]) => method === "doctor.memory.status" || method === "doctor.memory.dreamDiary",
-    );
-  await waitForSolid(() => expect(memoryCalls()).toHaveLength(2));
-  const originalPanel = element.querySelector("openclaw-agent-memory-panel");
-  expect(originalPanel).not.toBeNull();
-
-  settingsAgentSelection.set("support");
-  await waitForSolid(() => expect(memoryCalls()).toHaveLength(4));
-  expect(element.querySelector("openclaw-agent-memory-panel")).not.toBe(originalPanel);
-  for (const agentId of ["main", "support"]) {
-    expect(memoryCalls()).toEqual(
-      expect.arrayContaining([
-        ["doctor.memory.status", { agentId }],
-        ["doctor.memory.dreamDiary", { agentId }],
-      ]),
-    );
-  }
-});
-
 it("handles Space directly so the browser cannot synthesize a second navigation", async () => {
   const navigate = vi.fn();
   const { element } = createPage({
@@ -636,16 +515,15 @@ it("handles Space directly so the browser cannot synthesize a second navigation"
     navigate,
     routeData: memoryTabRoute("overview"),
   });
-  const space = pressTab(element, "dreams", " ");
+  const space = pressTab(element, "memories", " ");
 
   expect(space.defaultPrevented).toBe(true);
   expect(navigate).toHaveBeenCalledExactlyOnceWith("memory", {
-    pathname: "/settings/memory/dreams",
+    pathname: "/settings/memory/memories",
   });
 });
 
 it.each([
-  ["/settings/memory?tab=dreaming", "/settings/memory/dreams"],
   ["/settings/memory?tab=search", "/settings/memory/settings"],
   ["/settings/memory?section=memory", "/settings/memory/settings"],
   ["/settings/memory#config-section-memory", "/settings/memory/settings#config-section-memory"],
@@ -668,7 +546,7 @@ it.each([
     };
     refreshRoute();
     pressTab(element, "overview", "ArrowRight");
-    pressTab(element, "dreams", "ArrowRight");
+    pressTab(element, "memories", "ArrowRight");
 
     expect(navigate).not.toHaveBeenCalled();
     const canonical = memoryRoute(expectedUrl);
@@ -749,6 +627,14 @@ it("publishes a completed catalog to the mounted Settings presentation", async (
   } finally {
     catalog.resolve({ plugins: [] });
   }
+});
+
+it("redirects a plugin's retired dreams destination to the Memory overview", async () => {
+  const navigate = vi.fn();
+  const { settingsViews } = createPage({ navigate, routeData: memoryTabRoute("memories") });
+  await waitForSolid(() => expect(settingsViews.length).toBeGreaterThan(0));
+  settingsViews.at(-1)!.context.navigate("dreams");
+  expect(navigate).toHaveBeenCalledExactlyOnceWith("memory", { pathname: "/settings/memory" });
 });
 
 it("retires callbacks and pending RPCs when Config admits a same-agent Memory route", async () => {
@@ -853,143 +739,3 @@ it("passes offline state when Overview is activated after disconnecting elsewher
   element.routeData = memoryTabRoute("overview");
   await waitForSolid(() => expect(settingsViews.at(-1)?.snapshot.connected).toBe(false));
 });
-
-it("makes a previously unsupported Dreaming schema unknown while a fresh probe is pending", async () => {
-  const refresh = deferred<unknown>();
-  const { element, lookupSchemaPath, publishPluginGeneration } = createPage({
-    lookupSchemaPath: (call) =>
-      call === 0
-        ? Promise.resolve({ schema: { additionalProperties: false }, children: [] })
-        : refresh.promise,
-  });
-  try {
-    await waitText(element, "Not available for this engine");
-    expect(element.querySelector('input[aria-label="Schedule (cron)"]')).toBeNull();
-
-    publishPluginGeneration(1);
-    await waitForSolid(() => {
-      expect(lookupSchemaPath).toHaveBeenCalledTimes(2);
-      expect(dreamingInput(element).isConnected).toBe(true);
-      expect(element.textContent).not.toContain("Not available for this engine");
-    });
-  } finally {
-    refresh.resolve({ schema: { type: "object" }, children: [{ key: "dreaming" }] });
-  }
-});
-
-it.each(["reconnect", "plugin publication"])(
-  "re-probes after %s and drops the abandoned capability result",
-  async (change) => {
-    const first = deferred<unknown>();
-    const second = deferred<unknown>();
-    const { element, lookupSchemaPath, setPhase, publishPluginGeneration } = createPage({
-      lookupSchemaPath: (call) => (call === 0 ? first.promise : second.promise),
-    });
-    try {
-      await waitForSolid(() => expect(lookupSchemaPath).toHaveBeenCalledTimes(1));
-
-      if (change === "reconnect") {
-        setPhase("disconnected");
-        setPhase("connected");
-      } else {
-        publishPluginGeneration(1);
-      }
-      await waitForSolid(() => expect(lookupSchemaPath).toHaveBeenCalledTimes(2));
-
-      first.resolve({ schema: { type: "object", additionalProperties: false }, children: [] });
-      await first.promise;
-      flush();
-      expect(element.textContent).not.toContain("Not available for this engine");
-
-      second.resolve({ type: "object" });
-      await second.promise;
-      flush();
-      expect(element.textContent).not.toContain("Not available for this engine");
-    } finally {
-      first.resolve({ type: "object" });
-      second.resolve({ type: "object" });
-      element.remove();
-    }
-  },
-);
-
-it.each([
-  { configOwner: "custom-memory", catalog: "unavailable" },
-  { configOwner: "memory-core", catalog: "same-ID override" },
-])(
-  "shows settings while $configOwner support is unknown and names it when unsupported ($catalog catalog)",
-  async ({ configOwner, catalog }) => {
-    const schema = deferred<unknown>();
-    const patchForm = vi.fn();
-    const config = { dreaming: { phases: { light: { limit: 0, enabled: false } } } };
-    const entries = { [configOwner]: { config } };
-    const { element, runtimeConfig } = createPage({
-      configObject: { plugins: { slots: { memory: configOwner }, entries } },
-      listCatalog: () =>
-        catalog === "unavailable"
-          ? Promise.reject(new Error("catalog unavailable"))
-          : Promise.resolve({
-              plugins: [{ ...engine("memory-core", true, "Local Memory"), origin: "local" }],
-            }),
-      lookupSchemaPath: () => schema.promise,
-      patchForm,
-    });
-    try {
-      if (catalog === "unavailable") {
-        await waitForSolid(() => expect(addonStatus(element, "Active memory")).toBe("Unknown"));
-      }
-      const frequency = dreamingInput(element);
-      expect(element.textContent).toContain(configOwner);
-      expect(element.textContent).toContain("REM phase");
-      const limit = element.querySelector<HTMLInputElement>('input[aria-label="Limit"]');
-      expect(limit?.value).toBe("0");
-      expect(patchForm).not.toHaveBeenCalled();
-      const frequencyPath = ["plugins", "entries", configOwner, "config", "dreaming", "frequency"];
-      frequency.value = "0 4 * * *";
-      frequency.dispatchEvent(new Event("change"));
-      expect(patchForm).toHaveBeenLastCalledWith(frequencyPath, "0 4 * * *");
-      frequency.value = "";
-      frequency.dispatchEvent(new Event("change"));
-      expect(runtimeConfig.removeFormValue).toHaveBeenCalledWith(frequencyPath);
-      schema.resolve({ schema: { type: "object", additionalProperties: false }, children: [] });
-      await waitText(element, "Not available for this engine");
-      expect(
-        [...element.querySelectorAll(".settings-row__desc")].map((row) => row.textContent),
-      ).toContain(
-        `The ${configOwner} plugin can’t save Dreaming settings. If you can change the memory engine, choose one that supports Dreaming.`,
-      );
-      expect(element.querySelector('input[aria-label="Schedule (cron)"]')).toBeNull();
-    } finally {
-      schema.resolve({ type: "object" });
-      element.remove();
-    }
-  },
-);
-
-it.each(["owner", "disconnect", "read-only", "unmount"] as const)(
-  "rejects an already mounted edit after %s changes",
-  async (change) => {
-    const patchForm = vi.fn();
-    const { element, runtimeConfig, setPhase, setScopes } = createPage({ patchForm });
-    try {
-      const input = await waitForSolid(() => dreamingInput(element));
-      const invalidate = {
-        owner: () => {
-          runtimeConfig.state.configForm = { plugins: { slots: { memory: "custom-memory" } } };
-        },
-        disconnect: () => setPhase("disconnected"),
-        "read-only": () => setScopes(["operator.read"]),
-        unmount: () => element.remove(),
-      };
-      invalidate[change]();
-      input.value = "0 5 * * *";
-      input.dispatchEvent(new Event("change"));
-      expect(patchForm).not.toHaveBeenCalled();
-      expect(runtimeConfig.removeFormValue).not.toHaveBeenCalled();
-    } finally {
-      if (element.isConnected) {
-        element.remove();
-      }
-    }
-  },
-);

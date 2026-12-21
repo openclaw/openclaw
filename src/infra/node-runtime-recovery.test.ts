@@ -117,7 +117,7 @@ beforeEach(async () => {
   home = "";
   if (bunVersionDescriptor) {
     Object.defineProperty(process.versions, "bun", { value: undefined, configurable: true });
-    Object.defineProperty(process.versions, "node", { value: "26.12.1", configurable: true });
+    Object.defineProperty(process.versions, "node", { value: "26.15.1", configurable: true });
     Object.defineProperty(process, "execPath", { value: testNodeExecPath, configurable: true });
   }
   mockProcessPlatform("linux");
@@ -218,7 +218,7 @@ describe("runtime recovery discovery", () => {
       mocks.probe.mockReturnValue({
         ...probeResult(true),
         stdout: JSON.stringify({
-          nodeVersion: patched ? "24.22.1" : "24.21.0",
+          nodeVersion: patched ? "24.24.0" : "24.21.0",
           sqliteProbe: sqlite(true),
         }),
       });

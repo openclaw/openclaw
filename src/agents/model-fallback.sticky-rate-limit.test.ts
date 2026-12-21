@@ -60,6 +60,65 @@ afterEach(() => {
 });
 
 describe("session rate-limit fallback stickiness", () => {
+  it("keeps a 429 sticky only for the requested literal ID", async () => {
+    const calls: string[] = [];
+    const turn = (model: string) =>
+      runWithModelFallback({
+        cfg: { plugins: { enabled: false } },
+        provider: "lab",
+        model,
+        requestedRouteResolution: "resolved",
+        fallbacksOverride: ["lab/backup"],
+        manifestPlugins: [],
+        skipAuthProfileRuntime: true,
+        sessionId: "sticky-literal-siblings",
+        stickySessionFallback: true,
+        run: async (_provider, selected) => {
+          calls.push(selected);
+          if (selected === "vision") {
+            throw Object.assign(new Error("synthetic provider failure"), { status: 429 });
+          }
+          return selected;
+        },
+      });
+    const first = await turn("vision");
+    expect(first.attempts).toMatchObject([{ model: "vision", reason: "rate_limit" }]);
+    const next = await turn("lab/vision");
+    expect(calls).toEqual(["vision", "backup", "lab/vision"]);
+    expect(next.attempts).toEqual([]);
+  });
+
+  it("does not blame the primary for a literal sibling's rate limit", async () => {
+    const calls: string[] = [];
+    const turn = () =>
+      runWithModelFallback({
+        cfg: { plugins: { enabled: false } },
+        provider: "lab",
+        model: "lab/vision",
+        requestedRouteResolution: "resolved",
+        fallbacksOverride: ["lab/vision", "lab/backup"],
+        manifestPlugins: [],
+        skipAuthProfileRuntime: true,
+        sessionId: "sticky-attribution-siblings",
+        stickySessionFallback: true,
+        run: async (_provider, model) => {
+          calls.push(model);
+          if (calls.length < 3) {
+            throw Object.assign(new Error("synthetic provider failure"), {
+              status: model === "vision" ? 429 : 503,
+            });
+          }
+          return model;
+        },
+      });
+    const first = await turn();
+    expect(first.attempts).toMatchObject([
+      { model: "lab/vision" },
+      { model: "vision", reason: "rate_limit" },
+    ]);
+    expect((await turn()).model).toBe("lab/vision");
+    expect(calls).toEqual(["lab/vision", "vision", "backup", "lab/vision"]);
+  });
   it("keeps the fallback warm only for the rate-limited session until idle expiry", async () => {
     const first = failPrimary();
     const result = await runTurn("sticky-session", first, true);

@@ -147,8 +147,10 @@ export default definePluginEntry({
             api.logger.warn(`advisor: review skipped for session ${sessionKey}: ${skipped}`);
             return;
           }
-          const reason =
-            error instanceof Error && error.name === "TimeoutError" ? "timeout" : "fork_failed";
+          const timedOut =
+            (error instanceof Error && error.name === "TimeoutError") ||
+            (signal.reason instanceof DOMException && signal.reason.name === "TimeoutError");
+          const reason = timedOut ? "timeout" : "fork_failed";
           api.logger.warn(`advisor: review failed for session ${sessionKey}: ${reason}`);
         }
         return;

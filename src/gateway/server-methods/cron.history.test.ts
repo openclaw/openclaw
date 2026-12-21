@@ -4,7 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import type { CronHistoryResult } from "../../../packages/gateway-protocol/src/index.js";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import {
@@ -47,6 +47,7 @@ import { prepareGatewayRecipientProfile } from "../expected-profile.js";
 import { operatorSessionCap } from "../operator-role-policy.js";
 import * as sharingFactsRead from "../session-sharing-facts-read.js";
 import { sharingPolicyClient } from "../session-sharing.test-utils.js";
+import { broadcastChatDelta } from "./chat-broadcast.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import {
   callCron as invokeCron,
@@ -55,6 +56,7 @@ import {
   historyRecord,
   persistRuns as persistHistory,
 } from "./cron-read.test-support.js";
+import { registerActiveRpcSourceForTest } from "./rpc-source-fixtures.test-support.js";
 import { disposeSessionReadContexts } from "./sessions-read-cache.test-support.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
@@ -577,13 +579,13 @@ it("reads retained history while the successor's root write is pending", () =>
       .mockImplementationOnce(readBinding)
       .mockImplementationOnce(async (...args) => {
         const selected = await readBinding(...args);
-        const granted = createDeferred();
+        const granted = createTestCheckpoint();
         write = upsertSessionEntryCore(
           latest,
           { sessionId: "queued-successor", updatedAt: 3 },
           { assertCommitAllowed: granted.resolve },
         );
-        await awaitGateBeforeSettlement(granted.promise, write, "successor skipped commit grant");
+        await granted.waitBefore(write, "successor skipped commit grant");
         return selected;
       });
     try {
@@ -687,7 +689,7 @@ it.each([
         })
         .mockImplementationOnce(async (...args) => {
           const selected = await readBinding(...args);
-          const granted = createDeferred();
+          const granted = createTestCheckpoint();
           write = upsertSessionEntryCore(
             latest,
             {
@@ -698,7 +700,7 @@ it.each([
             },
             { assertCommitAllowed: granted.resolve },
           );
-          await awaitGateBeforeSettlement(granted.promise, write, "successor skipped commit grant");
+          await granted.waitBefore(write, "successor skipped commit grant");
           return selected;
         })
         .mockImplementationOnce(async (...args) => {
@@ -706,7 +708,7 @@ it.each([
           if (!initialize) {
             return selected;
           }
-          const granted = createDeferred();
+          const granted = createTestCheckpoint();
           await write;
           write = upsertSessionEntryCore(
             latest,
@@ -718,11 +720,7 @@ it.each([
             },
             { assertCommitAllowed: granted.resolve },
           );
-          await awaitGateBeforeSettlement(
-            granted.promise,
-            write,
-            "initialization skipped commit grant",
-          );
+          await granted.waitBefore(write, "initialization skipped commit grant");
           return selected;
         });
       try {
@@ -790,4 +788,41 @@ it("keeps completed history stable as a successor replaces the root and finishes
     expect(reads).toBe(2);
     expect(result.ok, JSON.stringify(result.calls)).toBe(true);
     expectMessages(result, "Latest run only");
+  }));
+
+it("reads a recorded Cron transcript while the successor replaces its live buffer", () =>
+  withCronTranscript(async ({ latest, baseKey, cron, storePath, query }) => {
+    const runId = "successor-buffer";
+    await registerActiveRpcSourceForTest(
+      runId,
+      { controlUiVisible: true },
+      {
+        sessionKey: baseKey,
+        sessionId: latest.sessionId,
+        agentId: "main",
+        storeScope: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+      },
+    );
+    const replaceBuffer = () => {
+      context.chatRunState.clearRun(runId);
+      broadcastChatDelta({
+        context,
+        runId,
+        sessionKey: baseKey,
+        text: "Successor only",
+        isCurrent: () => true,
+      });
+    };
+    const context = await createHistoryReadContext({
+      cron,
+      cronStorePath: storePath,
+      readChatStartupProjection: async () => {
+        replaceBuffer();
+        return undefined;
+      },
+    });
+    replaceBuffer();
+    const result = await query({ runId: "public-old-run" }, {}, context);
+    expect(result.ok, JSON.stringify(result.calls)).toBe(true);
+    expectMessages(result, "Old first", "Old second", "Old last");
   }));

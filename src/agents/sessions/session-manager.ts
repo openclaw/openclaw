@@ -164,7 +164,7 @@ export class SessionManager extends SessionManagerBranching {
       : null;
   }
 
-  async [sessionManagerReadInitialContext]() {
+  async [sessionManagerReadInitialContext](options?: { historyGuard?: boolean }) {
     const restore = (branch: SessionEntry[]) => {
       const through = this.getHeader()?.inheritedThrough;
       this[sessionManagerInheritedMessages] = through?.length
@@ -181,6 +181,17 @@ export class SessionManager extends SessionManagerBranching {
         : undefined;
       return buildCoreSessionContext(branch);
     };
+    if (
+      options?.historyGuard &&
+      this.boundedContextLimits &&
+      !("compaction" in this.boundedContextLimits)
+    ) {
+      if (this.getHistoryGuardPressure(this.boundedContextLimits).shouldCompact) {
+        await this.loadCompactionHistory();
+        this.preparedInitialContext = undefined;
+        return restore(this[sessionManagerReadTranscriptBranch]());
+      }
+    }
     const prepared = this.preparedInitialContext;
     this.preparedInitialContext = undefined;
     if (
@@ -189,7 +200,12 @@ export class SessionManager extends SessionManagerBranching {
       "compaction" in this.boundedContextLimits ||
       this.pendingDeliberateAppend
     ) {
-      return buildInitialContext(this[sessionManagerReadTranscriptBranch](), undefined, restore);
+      return buildInitialContext(
+        this[sessionManagerReadTranscriptBranch](),
+        undefined,
+        restore,
+        this.pendingWritableTranscriptEntries,
+      );
     }
     const initial = this.captureTranscriptView();
     const target = this.persistenceTarget;
@@ -581,11 +597,13 @@ export class SessionManager extends SessionManagerBranching {
             sqliteSessionIdWriteScope(captured.sessionId),
           ]);
         if (writeToken && !manager.migrated && branch.length === context.totalEvents) {
-          manager.preparedInitialContext = {
-            branch: projectSessionModelContextEntries(branch),
-            writeToken,
-            view: manager.captureTranscriptView(),
-          };
+          const projectedBranch = projectSessionModelContextEntries(
+            branch,
+            manager.pendingWritableTranscriptEntries,
+          );
+          const { historyGuardSnapshot: _historyGuardSnapshot, ...view } =
+            manager.captureTranscriptView();
+          manager.preparedInitialContext = { branch: projectedBranch, writeToken, view };
         }
         return manager;
       },

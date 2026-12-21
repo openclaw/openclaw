@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/imap",
-  "version": "2026.12.14",
+  "version": "2026.12.16",
   "private": true,
   "description": "OpenClaw inbound IMAP email trigger plugin",
   "type": "module",

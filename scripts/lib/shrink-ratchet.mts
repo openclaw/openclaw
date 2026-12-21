@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { reportLimitViolations } from "./check-limits.mts";
 
 export type RatchetCountDelta = { allowed: number; current: number; entry: string };
 
@@ -302,6 +303,27 @@ function collectRatchetDeltas(
     .toSorted((left, right) => compareEntries(left.entry, right.entry));
 }
 
+export function reportsMainRatchets(args: { staged: boolean; prune: boolean }, env = process.env) {
+  if (args.staged || args.prune || env.GITHUB_ACTIONS !== "true") {
+    return false;
+  }
+  return env.GITHUB_EVENT_NAME === "pull_request"
+    ? env.GITHUB_BASE_REF === "main"
+    : (env.GITHUB_EVENT_NAME === "push" || env.GITHUB_EVENT_NAME === "schedule") &&
+        env.GITHUB_REF === "refs/heads/main";
+}
+
+export function reportRatchetWarnings(
+  file: string,
+  groups: readonly { entries: readonly string[]; title: string }[],
+) {
+  reportLimitViolations(
+    groups
+      .filter(({ entries }) => entries.length > 0)
+      .map(({ title, entries }) => ({ file, title, message: entries.join("\n") })),
+  );
+}
+
 export function reportRatchetFailures(
   groups: readonly { entries: readonly string[]; title: string }[],
   guidance?: string,
@@ -441,34 +463,35 @@ export function runPerFileCountRatchet(
         }
       }
     }
+    const advisory = reportsMainRatchets(args);
     const currentAllowance =
-      baseRef && baseBaseline
+      !advisory && baseRef && baseBaseline
         ? allowanceWithExistingBaseCounts(baseRef, current, baseline, options.countAtRef)
         : baseline;
     const expansionAllowance =
-      baseRef && allowedBaseline
+      !advisory && baseRef && allowedBaseline
         ? allowanceWithExistingBaseCounts(baseRef, baseline, allowedBaseline, options.countAtRef)
         : allowedBaseline;
-    const increases = compareRatchetCounts(current, currentAllowance).increased;
+    const { increased: increases, decreased: unused } = compareRatchetCounts(
+      current,
+      currentAllowance,
+    );
     const expanded = expansionAllowance
       ? compareRatchetCounts(baseline, expansionAllowance).increased
       : [];
 
-    if (
-      reportRatchetFailures(
-        [
-          {
-            entries: formatDeltas(increases, ">"),
-            title: messages.increaseTitle,
-          },
-          {
-            entries: formatDeltas(expanded, ">"),
-            title: messages.expansionTitle,
-          },
-        ],
-        messages.guidance,
-      )
-    ) {
+    const findings = [
+      { entries: formatDeltas(increases, ">"), title: messages.increaseTitle },
+      { entries: formatDeltas(expanded, ">"), title: messages.expansionTitle },
+    ];
+    if (advisory) {
+      reportRatchetWarnings(baselinePath, [
+        ...findings,
+        { title: "Unused baseline allowances", entries: formatDeltas(unused, "<") },
+      ]);
+      return 0;
+    }
+    if (reportRatchetFailures(findings, messages.guidance)) {
       return 1;
     }
 

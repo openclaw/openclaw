@@ -3,11 +3,7 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveAgentDir } from "../agents/agent-scope-config.js";
-import {
-  isPrimarySessionTranscriptFileName,
-  isSessionArchiveArtifactName,
-  parseSessionArchiveTimestamp,
-} from "../config/sessions/artifacts.js";
+import { isSessionArchiveArtifactName } from "../config/sessions/artifacts.js";
 import {
   formatSqliteSessionFileMarker,
   parseSqliteSessionFileMarker,
@@ -33,6 +29,7 @@ import {
   loadCapturedSessionCostSummariesFromCache,
   runUsageReportAfterRefresh,
 } from "./session-cost-usage-cache-runtime.js";
+import { compareUsageArchiveNames } from "./session-cost-usage-collection.js";
 import {
   renderSessionLogPreview,
   usageTimestampMatcher,
@@ -107,35 +104,11 @@ export async function discoverAllSessions(params: {
     throw new Error("Usage worker returned an invalid session inventory");
   }
 
-  const discovered = new Map<string, DiscoveredSession>();
-
-  for (const file of result.files) {
-    const { sourcePath: sessionFile, sessionId } = file;
-    if (!sessionId) {
-      continue;
-    }
-    const isPrimaryTranscript =
-      file.kind === "sqlite" || isPrimarySessionTranscriptFileName(path.basename(sessionFile));
-
-    const existing = discovered.get(sessionId);
-    const existingIsPrimary = existing
-      ? isPrimarySessionTranscriptFileName(path.basename(existing.sessionFile))
-      : false;
-    const shouldReplace =
-      !existing ||
-      (isPrimaryTranscript && !existingIsPrimary) ||
-      (isPrimaryTranscript === existingIsPrimary && file.mtimeMs >= existing.mtime);
-
-    if (shouldReplace) {
-      discovered.set(sessionId, {
-        sessionId,
-        sessionFile,
-        mtime: file.mtimeMs,
-      });
-    }
-  }
-
-  return Array.from(discovered.values()).toSorted((a, b) => b.mtime - a.mtime);
+  return result.files
+    .flatMap(({ sessionId, sourcePath, mtimeMs }) =>
+      sessionId ? [{ sessionId, sessionFile: sourcePath, mtime: mtimeMs }] : [],
+    )
+    .toSorted((a, b) => b.mtime - a.mtime);
 }
 
 export async function loadSessionCostSummary(params: {
@@ -488,14 +461,10 @@ export async function resolveUsageSessionSource(input: {
       return { sessionFile: path.join(sessionsDir, primary.name) };
     }
 
-    const archiveTimestamp = (name: string) =>
-      parseSessionArchiveTimestamp(name, "deleted") ??
-      parseSessionArchiveTimestamp(name, "reset") ??
-      0;
     const latestArchive = entries
       .filter((entry) => isSessionArchiveArtifactName(entry.name))
       .map((entry) => entry.name)
-      .toSorted((a, b) => archiveTimestamp(b) - archiveTimestamp(a) || b.localeCompare(a))[0];
+      .toSorted(compareUsageArchiveNames)[0];
 
     const sessionFile = latestArchive ? path.join(sessionsDir, latestArchive) : candidate;
     return sessionFile ? { sessionFile } : undefined;

@@ -109,7 +109,7 @@ type Selection = ReturnType<typeof createSessionRowSelection>;
 const sessionRowSelections = new WeakMap<
   SessionRowSelectionSource,
   {
-    scopes: Map<SelectionScope, Map<boolean, Selection>>;
+    scopes: Map<SelectionScope, Selection>;
     roster: Set<Selection>;
   }
 >();
@@ -119,7 +119,7 @@ export function sessionRowSelectionScopes(projection: SessionRowSelectionSource)
   if (previous) {
     return previous;
   }
-  const scopes = new Map<SelectionScope, Map<boolean, Selection>>();
+  const scopes = new Map<SelectionScope, Selection>();
   const roster = new Set<Selection>();
   const retained = { scopes, roster };
   sessionRowSelections.set(projection, retained);
@@ -129,8 +129,8 @@ export function sessionRowSelectionScopes(projection: SessionRowSelectionSource)
     }
   });
   projection.onMembershipChange((key) => {
-    for (const variants of scopes.values()) {
-      variants.get(false)?.invalidatePartition(key, "membership");
+    for (const selection of scopes.values()) {
+      selection.invalidatePartition(key, "membership");
     }
   });
   projection.onSelectionChange((change) => {
@@ -138,10 +138,8 @@ export function sessionRowSelectionScopes(projection: SessionRowSelectionSource)
       scopes.clear();
       roster.clear();
     } else {
-      for (const variants of scopes.values()) {
-        for (const selection of variants.values()) {
-          selection.change(change);
-        }
+      for (const selection of scopes.values()) {
+        selection.change(change);
       }
     }
   });
@@ -523,21 +521,26 @@ export function createSessionRowSelection(
       ignoreSharedPins = false,
     ) {
       assertCanonical();
-      if (!candidates && !partitions) {
-        partitions = Array.from({ length: 128 }, (_, index) => ({
-          archived: index >= 64,
-          revision: {},
-          activityFacetRevision: {},
-          entries: new Map<string, SessionEntryPair>(),
-        }));
-        for (const [key, target] of winners) {
-          partitionFor(key, target)!.entries.set(key, target.pair);
-        }
-      }
       return {
         configuredAgentIds,
         sharedPinRank,
-        partitions: candidates ? undefined : partitions,
+        get partitions() {
+          if (candidates) {
+            return undefined;
+          }
+          if (!partitions) {
+            partitions = Array.from({ length: 128 }, (_, index) => ({
+              archived: index >= 64,
+              revision: {},
+              activityFacetRevision: {},
+              entries: new Map<string, SessionEntryPair>(),
+            }));
+            for (const [key, target] of winners) {
+              partitionFor(key, target)!.entries.set(key, target.pair);
+            }
+          }
+          return partitions;
+        },
         entries(this: void, archived: SessionsListParams["archived"]) {
           const orderKey = `${sortBy}:${archived ?? false}:${ignoreSharedPins}`;
           let entries = !candidates && sortBy && orders.get(orderKey)?.entries;

@@ -75,7 +75,6 @@ import type { GatewayEventSubscriptionParams } from "./server-runtime-subscripti
 import { createGatewayTerminalTracking } from "./server-runtime-terminal-tracking.js";
 import { createSessionActivitySummaries } from "./session-activity-summaries.js";
 import { broadcastSessionActivitySummary } from "./session-activity-summary-events.js";
-import { defaultSessionCompanionContextReader } from "./session-companion-context.js";
 import { createSessionCompanion } from "./session-companion.js";
 import { createSessionLifecyclePersistenceOwner } from "./session-lifecycle-persistence-owner.js";
 import { createSessionObserverEventSink } from "./session-observer-events.js";
@@ -172,9 +171,7 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
   );
   const sessionCompanion = createSessionCompanion({
     scheduler: params.scheduler,
-    contextReader: defaultSessionCompanionContextReader,
     getConfig: getRuntimeConfig,
-    sessionObserver,
   });
   let sessionBackgroundStop: Promise<void> | undefined;
   const stopSessionBackgroundWork = (): void => {

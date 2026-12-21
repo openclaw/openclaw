@@ -34,6 +34,7 @@ import type { ChatMessageCache } from "./session-message-cache.ts";
 import type { SidebarLayout } from "./sidebar-layout.ts";
 import type {
   CompactionStatus,
+  ChatContextHandoff,
   FallbackStatus,
   WaitingApprovalStatus,
 } from "./tool-stream-contract.ts";
@@ -116,6 +117,7 @@ export type ChatPageHost = ChatHost &
     chatSubmitGuards: Set<string>;
     compactionStatus: CompactionStatus | null;
     fallbackStatus: FallbackStatus | null;
+    chatContextHandoff: ChatContextHandoff | null;
     observerDigest: SessionObserverDigest | null;
     knownAgentRunIds: Set<string>;
     waitingApprovalStatuses: Map<string, WaitingApprovalStatus>;
@@ -164,5 +166,4 @@ export type ChatPageHost = ChatHost &
     beginImageOpen: () => number;
     handleOpenImage: (item: ImageLightboxItem, requestVersion?: number) => void;
     handleCloseImage: () => void;
-    retireSessionCompanion?: (sessionKey: string, agentId?: string | null) => void;
   };

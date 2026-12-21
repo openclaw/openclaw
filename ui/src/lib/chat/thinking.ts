@@ -87,11 +87,15 @@ export function resolveThinkingProfileForSession(
   if (!profile) {
     return undefined;
   }
+  const choices = candidates.find(
+    (candidate) =>
+      candidate?.thinkingLevels !== undefined || candidate?.thinkingOptions !== undefined,
+  );
   return {
     agentRuntime: profile.agentRuntime,
     thinkingLevels:
-      profile.thinkingLevels ??
-      profile.thinkingOptions?.map((label) => ({
+      choices?.thinkingLevels ??
+      choices?.thinkingOptions?.map((label) => ({
         id: normalizeThinkingOptionValue(label),
         label,
       })),

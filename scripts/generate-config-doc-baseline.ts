@@ -2,6 +2,12 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { writeConfigDocBaselineArtifacts } from "../src/config/doc-baseline.js";
+import {
+  loadRatchetReference,
+  loadRatchetSnapshot,
+  reportRatchetWarnings,
+  reportsMainRatchets,
+} from "./lib/shrink-ratchet.mts";
 
 const args = new Set(process.argv.slice(2));
 const checkOnly = args.has("--check");
@@ -23,6 +29,39 @@ if (checkOnly) {
       `OK ${path.relative(repoRoot, result.hashPath)} and ${path.relative(repoRoot, result.countsPath)}`,
     );
     process.exit(0);
+  }
+  const matchesHead = (file: string) => {
+    const relative = path.relative(repoRoot, file).split(path.sep).join("/");
+    const text = (source: string) => source;
+    return (
+      loadRatchetReference(repoRoot, "HEAD", relative, text) ===
+      loadRatchetSnapshot(repoRoot, relative, false, text)
+    );
+  };
+  if (
+    !result.hashChanged &&
+    result.countBudgetError === undefined &&
+    result.countViolations.length > 0
+  ) {
+    const entries = result.countViolations.map(({ message }) => message);
+    if (reportsMainRatchets({ staged: false, prune: false })) {
+      reportRatchetWarnings(path.relative(repoRoot, result.countsPath), [
+        { title: "Config entry count budget", entries },
+      ]);
+      process.exit(0);
+    }
+    if (
+      args.has("--staged") &&
+      process.env.GITHUB_ACTIONS !== "true" &&
+      matchesHead(result.hashPath) &&
+      matchesHead(result.countsPath)
+    ) {
+      console.warn(
+        "Warning: committed config counts differ from the historical budget.",
+        ...entries,
+      );
+      process.exit(0);
+    }
   }
   if (result.countBudgetError) {
     console.error(

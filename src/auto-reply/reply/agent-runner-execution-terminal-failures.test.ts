@@ -1,11 +1,8 @@
 import { assert, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { createCliTimeoutError } from "../../agents/cli-runner/no-output-timeout-policy.js";
 import { buildPayloads } from "../../agents/embedded-agent-runner/run/payloads.test-helpers.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import { MODEL_CHAT_REJECTED_CODE } from "../../agents/failover/error.js";
 import { formatBillingErrorMessage } from "../../agents/failover/user-copy.js";
@@ -539,7 +536,7 @@ it.each([
 it.for([false, true])(
   "preserves the prior terminal row when cancellation precedes execution (started=%s)",
   async (started, { signal }) => {
-    const reachedBoundary = createDeferred();
+    const reachedBoundary = createTestCheckpoint();
     const release = createDeferred();
     const upstreamAbort = new AbortController();
     const replyOperation = createReplyOperation({
@@ -564,12 +561,9 @@ it.for([false, true])(
     });
     const pending = runRawTurn({ replyOperation, opts: { abortSignal: upstreamAbort.signal } });
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          reachedBoundary.promise,
-          pending,
-          "Candidate never reached cancellation boundary",
-        ),
+      await reachedBoundary.waitBefore(
+        pending,
+        "Candidate never reached cancellation boundary",
         signal,
       );
       upstreamAbort.abort(createAgentRunDirectAbortError("rpc"));

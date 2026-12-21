@@ -747,7 +747,7 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
         if (isRestart && updateRunId) {
           await eagerLifecycleRuntime.recordUpdateRestartFence(
             updateRunId,
-            performance.timeOrigin + acceptedRequest.acceptedAtMs,
+            Date.now() - (performance.now() - acceptedRequest.acceptedAtMs),
           );
         }
         await runWithProcessCleanupBudget(

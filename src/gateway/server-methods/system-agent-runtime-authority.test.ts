@@ -16,6 +16,7 @@ import {
   createOperatorClient,
 } from "../server-plugin-in-process-dispatch.test-support.js";
 import { createWizardSessionTracker } from "../server-wizard-sessions.js";
+import { expectRpcError, expectRpcResult } from "./rpc-response.test-support.js";
 import { bindInProcessRequestMutationAuthority } from "./session-mutation-guards.js";
 import {
   createAdmittedWizardSession,
@@ -147,11 +148,11 @@ async function withStartedRuntime(
     const request = fixture();
     try {
       await request.start();
-      expect(request.respond).toHaveBeenCalledWith(
-        true,
-        { sessionId: request.sessionId, done: false, status: "running" },
-        undefined,
-      );
+      expectRpcResult(request.respond, {
+        sessionId: request.sessionId,
+        done: false,
+        status: "running",
+      });
       const session = expectDefined(
         request.context.wizardSessions.get(request.sessionId),
         "runtime wizard",
@@ -205,14 +206,10 @@ it("does not begin runtime setup when admission is busy", async () => {
     );
     try {
       await request.start();
-      expect(request.respond).toHaveBeenCalledWith(
-        false,
-        undefined,
-        expect.objectContaining({
-          code: "UNAVAILABLE",
-          details: { code: "SETUP_ADMISSION_BUSY" },
-        }),
-      );
+      expectRpcError(request.respond, {
+        code: "UNAVAILABLE",
+        details: { code: "SETUP_ADMISSION_BUSY" },
+      });
       expectSetupNotStarted(request);
     } finally {
       finishOther.resolve();

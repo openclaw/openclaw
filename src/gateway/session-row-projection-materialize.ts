@@ -1,6 +1,7 @@
 import { performance } from "node:perf_hooks";
 import { isDeepStrictEqual } from "node:util";
 import { withAgentRosterFactsBatch } from "../agents/agent-scope-config.js";
+import { resolveSessionParentSessionKey } from "../channels/plugins/session-conversation.js";
 import { isInternalSessionEffectsKey } from "../config/sessions/internal-session-key.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import {
@@ -25,6 +26,7 @@ import { materializeSessionRowIfChanged } from "./session-row-materialization.js
 import {
   prepareSessionRowModelSearch,
   readSessionRowModelFacts,
+  type SessionRowSearchModelFacts,
 } from "./session-row-model-facts.js";
 import { SessionRowCatalogPending, SessionRowFactsPending } from "./session-row-prepared-read.js";
 import { isColdArchivedSessionRow } from "./session-row-projection-archive.js";
@@ -73,6 +75,14 @@ export function createSessionRowModelFactsReader(params: {
       searchVocabulary = undefined;
     }
   });
+  type SearchModelFactsBatchCache = {
+    cfg: ReturnType<typeof params.state>["cfg"];
+    modelCatalog: ReturnType<typeof params.state>["modelCatalog"];
+    rowContext: ReturnType<typeof params.state>["rowContext"];
+    preparedModelMetadata: ReturnType<typeof readPreparedGatewayModelMetadata>;
+    bySignature: Map<string, SessionRowSearchModelFacts>;
+  };
+  const searchBatches = new WeakMap<SessionRuntimeResolution, SearchModelFactsBatchCache>();
   const read = (
     query: records.Lookup,
     metadataPrepared = false,
@@ -90,7 +100,58 @@ export function createSessionRowModelFactsReader(params: {
       throw new Error("Native session ownership must be prepared before reading search facts");
     }
     const state = params.state();
-    return readSessionRowModelFacts(
+    let batch: SearchModelFactsBatchCache | undefined;
+    if (runtimeResolution) {
+      batch = searchBatches.get(runtimeResolution);
+      if (
+        !batch ||
+        batch.cfg !== state.cfg ||
+        batch.modelCatalog !== state.modelCatalog ||
+        batch.rowContext !== state.rowContext
+      ) {
+        batch = {
+          cfg: state.cfg,
+          modelCatalog: state.modelCatalog,
+          rowContext: state.rowContext,
+          preparedModelMetadata: readPreparedGatewayModelMetadata(state.cfg),
+          bySignature: new Map(),
+        };
+        searchBatches.set(runtimeResolution, batch);
+      }
+    }
+    const canDedupe =
+      batch !== undefined &&
+      !state.cfg.channels?.modelByChannel &&
+      row.entry === row.storedEntry &&
+      !entry.parentSessionKey &&
+      !resolveSessionParentSessionKey(key) &&
+      preparedRuntimeOwnership === null &&
+      !preparedAcpMeta &&
+      !entry.acp;
+    const signature = canDedupe
+      ? JSON.stringify([
+          agentId,
+          entry.modelOverrideSource,
+          entry.providerOverride,
+          entry.modelOverride,
+          entry.modelOverrideRouteResolution,
+          entry.modelOverrideFallbackOriginProvider,
+          entry.modelOverrideFallbackOriginModel,
+          entry.agentHarnessId,
+          entry.agentRuntimeOverride,
+          entry.modelSelectionLocked,
+          entry.pluginOwnerId,
+          entry.authProfileOverride,
+        ])
+      : undefined;
+    if (signature !== undefined) {
+      const cached = batch!.bySignature.get(signature);
+      if (cached) {
+        return cached;
+      }
+    }
+    let readParentSource = false;
+    const facts = readSessionRowModelFacts(
       {
         ...state,
         entry,
@@ -98,15 +159,23 @@ export function createSessionRowModelFactsReader(params: {
         agentId,
         preparedRuntimeOwnership,
         preparedAcpMeta,
-        preparedModelMetadata: readPreparedGatewayModelMetadata(state.cfg),
+        preparedModelMetadata:
+          batch?.preparedModelMetadata ?? readPreparedGatewayModelMetadata(state.cfg),
         runtimeResolution,
         source: {
           entry: row.storedEntry,
-          readSourceEntry: (sourceKey) => params.readSourceEntry(row, sourceKey, metadataPrepared),
+          readSourceEntry: (sourceKey) => {
+            readParentSource = true;
+            return params.readSourceEntry(row, sourceKey, metadataPrepared);
+          },
         },
       },
       "search",
     );
+    if (signature !== undefined && !readParentSource) {
+      batch!.bySignature.set(signature, facts);
+    }
+    return facts;
   };
   return {
     modelFacts: read,
@@ -527,7 +596,8 @@ export function createSessionRowLookup(owner: {
           sessionKey: row.key,
           agentId: row.agentId,
           title,
-          derivedTitle: deriveSessionTitle(entry, undefined, title),
+          derivedTitle:
+            deriveSessionTitle(entry, undefined, title) ?? row.fallbackTitle ?? undefined,
           kind: resolveGatewaySessionKind(row.key, entry),
           channel:
             projectSessionDeliveryFields(entry.delivery).channel ?? parseGroupKey(row.key)?.channel,

@@ -129,6 +129,22 @@ describe("createAnthropicVertexStreamFn", () => {
       await import("./stream-runtime.js"));
   });
 
+  it("uses resolver defaults only when no environment override is supplied", () => {
+    vi.stubEnv("ANTHROPIC_VERTEX_PROJECT_ID", "default-project");
+    vi.stubEnv("GOOGLE_CLOUD_LOCATION", "us-east5");
+    const { deps, anthropicVertexCtorMock, googleAuthClient } = createStreamDeps();
+    createAnthropicVertexStreamFnForModel({}, undefined, deps);
+    createAnthropicVertexStreamFnForModel(
+      {},
+      { GOOGLE_CLOUD_PROJECT: "explicit-project", CLOUD_ML_REGION: "global" },
+      deps,
+    );
+    expect(anthropicVertexCtorMock.mock.calls).toEqual([
+      [{ googleAuth: googleAuthClient, projectId: "default-project", region: "us-east5" }],
+      [{ googleAuth: googleAuthClient, projectId: "explicit-project", region: "global" }],
+    ]);
+  });
+
   it("omits projectId when ADC credentials are used without an explicit project", () => {
     const { deps, anthropicVertexCtorMock, googleAuthClient } = createStreamDeps();
     createAnthropicVertexStreamFn(undefined, "global", undefined, deps);

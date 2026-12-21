@@ -11,7 +11,7 @@ import { readRequestText } from "../../test/helpers/gateway-integration-fixtures
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred, withTestTimeout } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../config/config.js";
+import { clearRuntimeConfigSnapshot } from "../config/config.js";
 import { loadTranscriptEventsSync } from "../config/sessions/session-accessor.sqlite-read.js";
 import { clearSessionStoreCacheForTest } from "../config/sessions/store-writer-state.js";
 import { onAgentEvent } from "../infra/agent-events.js";
@@ -362,7 +362,6 @@ it(
         await closeProvider(provider);
         snapshot.restore();
         clearRuntimeConfigSnapshot();
-        clearConfigCache();
         clearSessionStoreCacheForTest();
       }
     }

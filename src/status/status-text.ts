@@ -1,23 +1,25 @@
 import os from "node:os";
 import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import {
   resolveAgentConfig,
   resolveAgentDir,
   resolveAgentWorkspaceDir,
   resolveSessionAgentId,
-  resolveAgentModelFallbacksOverride,
 } from "../agents/agent-scope.js";
 import { CLAUDE_CLI_PROFILE_ID } from "../agents/auth-profiles/profile-ids.js";
 import { ensureAuthProfileStoreAsync } from "../agents/auth-profiles/store-runtime.js";
 import { resolveExtraParams } from "../agents/embedded-agent-runner/extra-params.js";
 import { readLastPromptCacheKeyFact } from "../agents/embedded-agent-runner/prompt-cache-observability.js";
+import { isExplicitCliSelection } from "../agents/embedded-agent-runner/run-entry-runtime.js";
 import { resolveFastModeState } from "../agents/fast-mode.js";
 import { resolveAgentHarnessAutoSelectionHint } from "../agents/harness/auto-selection.js";
 import { resolveAgentHarnessPolicy } from "../agents/harness/policy.js";
 import { listRegisteredAgentHarnesses } from "../agents/harness/registry.js";
 import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
 import { createModelCatalogView } from "../agents/model-catalog-view.js";
+import { resolveFallbackCandidatesUncached } from "../agents/model-fallback-routes.js";
 import {
   resolveModelProfileSelection,
   prepareCandidateModelProfile,
@@ -26,14 +28,21 @@ import {
   hasBuiltInReasoningDefault,
   resolveBuiltInModelProfile,
 } from "../agents/model-profiles/built-in.js";
+import type { ModelManifestNormalizationContext } from "../agents/model-ref-shared.js";
 import {
   areRuntimeModelRefsEquivalent,
   shouldPreferActiveRuntimeAliasAuthLabel,
 } from "../agents/model-runtime-aliases.js";
-import { resolveDefaultModelForAgent } from "../agents/model-selection.js";
+import {
+  modelFallbackOverrideFromAvailability,
+  resolveDefaultModelForAgent,
+  resolveSessionModelFallbackAvailability,
+} from "../agents/model-selection-config.js";
+import { resolveModelRefWithConfiguredAliases } from "../agents/model-selection-shared.js";
 import { resolveConfiguredThinkingDefault } from "../agents/model-thinking-default.js";
 import { resolveOpenAITextVerbosity } from "../agents/openai-text-verbosity.js";
 import { resolveSandboxRuntimeStatusAsync } from "../agents/sandbox/runtime-status.js";
+import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../agents/session-runtime-compat.js";
 import {
   resolveInternalSessionKey,
@@ -42,7 +51,7 @@ import {
 import { normalizeGroupActivation } from "../auto-reply/group-activation.js";
 import { resolveSelectedAndActiveModel } from "../auto-reply/model-runtime.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.shared.js";
-import { toAgentModelListLike } from "../config/model-input.js";
+import { resolveChannelModelOverride } from "../channels/model-overrides.js";
 import { resolveFreshSessionTotalTokens } from "../config/sessions.js";
 import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import { resolveSessionLifecycleTimestampsAsync } from "../config/sessions/lifecycle-read.js";
@@ -59,16 +68,21 @@ import {
 import { formatMissingCostEntries } from "../infra/session-cost-usage-totals.js";
 import { loadSessionCostSummariesFromCache } from "../infra/session-cost-usage.js";
 import { resolveModelCostConfig } from "../model-catalog/usage-pricing.js";
+import { getCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import { resolveProviderModelProfilePolicy } from "../plugins/provider-model-profiles.js";
 import { findProviderRuntimeRegistrationInRegistry } from "../plugins/provider-registry-selection.js";
 import { resolveActiveProviderThinkingProfile } from "../plugins/provider-thinking-active.js";
+import { getActivePluginRegistryWorkspaceDirFromState } from "../plugins/runtime-state.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
 import { normalizeAccountId } from "../routing/account-id.js";
 import { resolveNormalizedAccountEntry } from "../routing/account-lookup.js";
+import { resolveSessionPinnedHarnessId } from "../sessions/agent-harness-session-key.js";
+import { isModelSelectionLocked } from "../sessions/model-overrides.js";
 import { createLazyPromise } from "../shared/lazy-runtime.js";
 import { prepareTtsPreferences } from "../tts/tts-preferences.js";
 import {
   deliveryContextFromSession,
+  sessionDeliveryChannel,
   sessionDeliveryOrigin,
 } from "../utils/delivery-context.read.js";
 import { formatTokenCount } from "../utils/token-format.js";
@@ -190,6 +204,48 @@ async function loadStatusSessionCostLine(params: {
   } catch {
     return null;
   }
+}
+
+export function resolveStatusChannelModel(
+  params: Pick<
+    BuildStatusTextParams,
+    "cfg" | "agentId" | "statusChannel" | "sessionEntry" | "sessionKey"
+  > &
+    ModelManifestNormalizationContext & { defaultProvider: string; senderId?: string },
+) {
+  const { cfg, sessionEntry: entry } = params;
+  if (
+    !cfg.channels?.modelByChannel ||
+    entry?.modelOverride?.trim() ||
+    entry?.providerOverride?.trim() ||
+    isModelSelectionLocked(entry)
+  ) {
+    return undefined;
+  }
+  const origin = sessionDeliveryOrigin(entry);
+  const channel = resolveChannelModelOverride({
+    cfg,
+    channel:
+      params.statusChannel === "unknown"
+        ? sessionDeliveryChannel(entry)
+        : params.statusChannel || sessionDeliveryChannel(entry),
+    groupId: entry?.groupId,
+    groupChatType: entry?.chatType ?? origin?.chatType,
+    groupChannel: entry?.groupChannel,
+    groupSubject: entry?.subject,
+    parentSessionKey: entry?.parentSessionKey ?? params.sessionKey,
+    directUserIds: [origin?.nativeDirectUserId, origin?.from, origin?.to, params.senderId],
+  });
+  return channel
+    ? resolveModelRefWithConfiguredAliases({
+        cfg,
+        agentId: params.agentId,
+        defaultProvider: params.defaultProvider,
+        raw: channel.model,
+        allowPluginNormalization: false,
+        manifestPlugins: params.manifestPlugins,
+      })?.ref
+    : undefined;
 }
 
 export async function buildStatusText(params: BuildStatusTextParams): Promise<string> {
@@ -516,11 +572,18 @@ export async function buildStatusReplyParts(
       agentId: statusAgentId,
       sessionEntry,
     }).mode;
-  const agentFallbacksOverride = resolveAgentModelFallbacksOverride(cfg, statusAgentId);
+  const fallbackManifestPlugins = owner?.isCurrent()
+    ? owner.metadataSnapshot
+    : getCurrentPluginMetadataSnapshot({
+        config: cfg,
+        workspaceDir: getActivePluginRegistryWorkspaceDirFromState(),
+        allowWorkspaceScopedSnapshot: true,
+      });
   const configuredDefaultRef = resolveDefaultModelForAgent({
     cfg,
     agentId: statusAgentId,
     allowPluginNormalization: false,
+    manifestPlugins: fallbackManifestPlugins,
   });
   const configuredDefaultModelLabel =
     configuredDefaultRef && `${configuredDefaultRef.provider}/${configuredDefaultRef.model}`;
@@ -746,6 +809,52 @@ export async function buildStatusReplyParts(
   const usageLine =
     (await Promise.all([providerUsageLine, sessionCostLine])).filter(Boolean).join("\n") ||
     undefined;
+  const fallbackSessionEntry = params.fallbackSessionEntry ?? sessionEntry;
+  const channelModel = resolveStatusChannelModel({
+    cfg,
+    agentId: statusAgentId,
+    statusChannel,
+    sessionEntry: fallbackSessionEntry,
+    sessionKey: parentSessionKey ?? sessionKey,
+    defaultProvider: configuredDefaultRef?.provider ?? provider,
+    manifestPlugins: fallbackManifestPlugins,
+  });
+  const fallbackModel = params.fallbackSessionEntry
+    ? (channelModel ??
+      resolveSessionModelRef(cfg, fallbackSessionEntry, statusAgentId, {
+        allowPluginNormalization: false,
+      }) ??
+      modelRefs.selected)
+    : modelRefs.selected;
+  const isChatCli =
+    params.modelSelectionContext === "chat" &&
+    isExplicitCliSelection({
+      modelOverrideSource: fallbackSessionEntry?.modelOverrideSource,
+      runtimeOverrideSource: fallbackSessionEntry?.agentRuntimeOverrideSource,
+      config: cfg,
+      ...fallbackModel,
+      agentId: statusAgentId,
+      authProfileId: fallbackSessionEntry?.authProfileOverride,
+      sessionRuntimeOverride: resolveSessionRuntimeOverrideForProvider({
+        provider: fallbackModel.provider,
+        entry: fallbackSessionEntry,
+        cfg,
+      }),
+      pinnedHarnessId: resolveSessionPinnedHarnessId(fallbackSessionEntry),
+    });
+  const fallbacksOverride =
+    params.modelFallbacksOverride ??
+    modelFallbackOverrideFromAvailability(
+      resolveSessionModelFallbackAvailability(
+        cfg,
+        statusAgentId,
+        sessionKey,
+        fallbackSessionEntry,
+        fallbackModel,
+        params.modelSelectionContext === "chat" && !isChatCli ? "chat" : undefined,
+        isChatCli,
+      ),
+    );
   const statusArgs = {
     config: cfg,
     preparedSandboxRuntime,
@@ -753,9 +862,7 @@ export async function buildStatusReplyParts(
     agent: {
       ...agentDefaults,
       model: {
-        ...toAgentModelListLike(agentDefaults.model),
         primary: params.primaryModelLabelOverride ?? `${provider}/${model}`,
-        ...(agentFallbacksOverride === undefined ? {} : { fallbacks: agentFallbacksOverride }),
       },
       thinkingDefault: configuredThinkingDefault,
       verboseDefault: agentConfig?.verboseDefault ?? agentDefaults.verboseDefault,
@@ -764,6 +871,23 @@ export async function buildStatusReplyParts(
     },
     agentId: statusAgentId,
     configuredDefaultModelLabel,
+    channelModelSelected:
+      channelModel?.provider === selectedLookupProvider &&
+      channelModel.model === selectedLookupModel,
+    preparedFallbacks: resolveFallbackCandidatesUncached({
+      cfg,
+      agentId: statusAgentId,
+      ...fallbackModel,
+      requestedRouteResolution: "resolved",
+      allowPluginNormalization: false,
+      manifestPlugins: fallbackManifestPlugins,
+      fallbacksOverride,
+    })
+      .slice(1)
+      .map(({ provider: fallbackProvider, model: backupModel, configuredFallbackProfileId }) => {
+        const ref = buildModelCatalogRef(fallbackProvider, backupModel);
+        return configuredFallbackProfileId ? `${ref}@${configuredFallbackProfileId}` : ref;
+      }),
     modelRefs,
     activeModel,
     selectedContextWindow: selectedCatalogEntry?.contextWindow,
@@ -786,6 +910,7 @@ export async function buildStatusReplyParts(
     resolvedElevated: resolvedElevatedLevel,
     modelAuth: selectedModelAuth,
     selectedEndpoint: selectedResolution.endpoint,
+    selectedUnavailableReason: selectedResolution.unavailableReason,
     selectedCacheKey,
     activeModelAuth,
     uptimeValue: buildStatusUptimeValue(),

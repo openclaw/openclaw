@@ -44,6 +44,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureUserProfilesSchema } from "../../state/user-profiles-schema.js";
+import { restoreMocksAndTimers } from "../../test-utils/mock-cleanup.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { agentWaitHandler } from "../server-methods/agent.js";
 import { prepareChatAdmission } from "../server-methods/chat-send-admission.test-support.js";
@@ -279,10 +280,7 @@ function nextWaitStarted() {
   return started.promise;
 }
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.useRealTimers();
-});
+afterEach(restoreMocksAndTimers);
 
 function queueFixture(runId: string) {
   const identity = {

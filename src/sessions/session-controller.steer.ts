@@ -115,6 +115,7 @@ async function beginSessionControllerInputSteer(
 ): Promise<ReplyMessageInjectionAttempt | undefined> {
   const injection = beginSessionControllerSourceInjection(params.input, {
     retryWithdrawnSteer: params.retryWithdrawnSteer,
+    target: params.target,
   });
   if (!(await injection.admit())) {
     return undefined;
@@ -288,6 +289,12 @@ export async function sendSessionControllerSteer(
   if (!steer) {
     return queued("unavailable");
   }
+  if (steer.timing === "after-tool" && steer.requestedAtSequence === undefined) {
+    steer.requestedAtSequence = ++input.mailbox.nextSequence;
+    if (!input.mailbox.owner.active) {
+      input.mailbox.wake();
+    }
+  }
   const active = input.mailbox.owner.active;
   const target = captureReplyMessageInjectionTarget(active);
   if (!target) {
@@ -345,14 +352,22 @@ function resolvePendingSteerControl(input: SessionControllerInput) {
     return undefined;
   }
   const resolved = pending.target[replyMessageInjectionTargetOwner].resolve({});
-  return "injection" in resolved
-    ? { pending, control: resolved.backend.messageInjectionV2?.steerNow, queuedFollowup }
-    : undefined;
+  if (!("injection" in resolved)) {
+    return undefined;
+  }
+  const control =
+    input.steer?.timing === "after-tool"
+      ? undefined
+      : resolved.backend.messageInjectionV2?.steerNow;
+  return { pending, control, queuedFollowup };
 }
 
 export function readSessionControllerSteerNow(
   input: SessionControllerInput,
 ): ReplySteerNowState | undefined {
+  if (input.steer?.requestedAtSequence !== undefined && input.phase === "waiting" && !input.claim) {
+    return { status: "blocked", tools: [] };
+  }
   const selected = resolvePendingSteerControl(input);
   if (
     (selected?.queuedFollowup && !selected.pending.retry) ||

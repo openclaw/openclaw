@@ -61,7 +61,7 @@ function setupCode(): string {
   return encodePairingSetupCode(payload);
 }
 
-function joinResponse(contentType = "application/json", finalUrl?: string) {
+function joinResponse(contentType: string, finalUrl?: string) {
   const release = vi.fn().mockResolvedValue(undefined);
   mocks.fetchWithSsrFGuard.mockResolvedValueOnce({
     response: new Response(JSON.stringify(payload), { headers: { "content-type": contentType } }),

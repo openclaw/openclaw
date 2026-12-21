@@ -29,7 +29,8 @@ export type ChatMetadataUpdate =
       refreshSessionFacts: boolean;
       retireCatalog?: boolean;
     }
-  | { type: "loading" }
+  | { type: "loading"; startup?: true }
+  | { type: "worker-profile"; profileId: string }
   | { type: "result"; result: ChatMetadataResult }
   | { type: "error"; error: unknown };
 export type ChatMetadataPublication = {

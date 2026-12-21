@@ -730,6 +730,7 @@ export function createAgentEventHandler({
       return;
     }
     const now = Date.now();
+    const first = run.deltaSentAt === undefined;
     run.deltaSentAt = now;
     const spawnedBy = resolveChatSessionSpawnedBy(sessionKey, getSessionRowProjection);
     const deliveryKey = JSON.stringify([
@@ -762,7 +763,7 @@ export function createAgentEventHandler({
       liveText: liveTextDelivery(
         chatRunState,
         clientRunId,
-        broadcastDelta.replace
+        first || !text
           ? undefined
           : {
               key: deliveryKey,

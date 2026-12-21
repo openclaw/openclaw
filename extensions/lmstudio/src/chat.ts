@@ -66,8 +66,8 @@ export function createLmstudioChatStream(): StreamFn {
     if (api !== "openai-completions" && api !== "anthropic-messages") {
       return underlying(model, context, streamOptions);
     }
-    const supportsJsonSchemaResponseFormat =
-      asRecord(model.compat).supportsJsonSchemaResponseFormat !== false;
+    const modelCompat = asRecord(model.compat);
+    const supportsJsonSchemaResponseFormat = modelCompat.supportsJsonSchemaResponseFormat !== false;
     const responseFormat = resolveOpenAICompletionsResponseFormat(
       streamOptions.responseFormat,
       supportsJsonSchemaResponseFormat,
@@ -131,14 +131,13 @@ export function createLmstudioChatStream(): StreamFn {
       requestedThinking === undefined
         ? undefined
         : resolveOpenAIRequestReasoning(model, requestedThinking).thinkingEnabled;
-    const unsupported = new Set(
-      filterStringEntries(asRecord(model.compat).unsupportedToolSchemaKeywords),
-    );
+    const unsupported = new Set(filterStringEntries(modelCompat.unsupportedToolSchemaKeywords));
     const messagesModel = {
       ...model,
       api: "anthropic-messages" as const,
       baseUrl: resolveLmstudioServerBase(model.baseUrl),
       compat: {
+        ...(modelCompat.supportsTools === false ? { supportsTools: false } : {}),
         allowEmptySignature: true,
         supportsCacheControlOnTools: false,
         inputTokensIncludeCacheRead: true,

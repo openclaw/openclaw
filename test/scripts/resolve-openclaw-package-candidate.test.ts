@@ -42,6 +42,10 @@ import { createDeferred, withinTest } from "../helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 vi.mock("node:https", () => ({ request: vi.fn() }));
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return { ...actual, spawn: vi.fn(actual.spawn) };
+});
 
 beforeEach(() => {
   vi.mocked(httpsRequest)
@@ -225,6 +229,107 @@ async function withArtifactFixtureCommands<T>(
 }
 
 describe("resolve-openclaw-package-candidate", () => {
+  it.each([
+    { name: "pinned main commit", ref: "sha", main: true, tagsFail: true, fetchTags: false },
+    { name: "named release tag", ref: "v2026.12.15", main: true, needsTags: true, fetchTags: true },
+    { name: "tag-only commit", ref: "sha", needsTags: true, release: true, fetchTags: true },
+    { name: "unreachable commit", ref: "sha", rejected: true, fetchTags: true },
+    { name: "failed branch refresh", ref: "sha", main: true, headsFail: true, fetchTags: false },
+  ])("preserves source admission for $name", async (scenario) => {
+    const dir = autoTempDirs.make("openclaw-ref-admission-");
+    const sha = "66ce632b9b7c5c7fdd3e66c739687d51638ad6e2";
+    const fixture = path.join(dir, "git.mjs");
+    const state = path.join(dir, "state.json");
+    const commandsFile = path.join(dir, "commands.jsonl");
+    await writeFile(state, JSON.stringify({ ...scenario, sha }));
+    await writeFile(
+      fixture,
+      `import fs from "node:fs";
+const [stateFile, commandsFile, ...args] = process.argv.slice(2);
+const state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+fs.appendFileSync(commandsFile, JSON.stringify(args) + "\\n");
+if (args[0] === "fetch") {
+  if (args.includes("--tags")) {
+    if (state.tagsFail) process.exit(23);
+    state.fetchedTags = true;
+    fs.writeFileSync(stateFile, JSON.stringify(state));
+  } else if (state.headsFail) process.exit(23);
+} else if (args[0] === "rev-parse") {
+  if (state.needsTags && !state.fetchedTags) process.exit(1);
+  console.log(state.sha);
+} else if (args[0] === "merge-base") {
+  process.exit(state.main ? 0 : 1);
+} else if (args[0] === "tag") {
+  if (state.release) console.log("v2026.12.15");
+} else if (args[0] === "for-each-ref") {
+  process.exit(0);
+} else if (args[0] === "worktree" && args[1] === "add") {
+  process.exit(17);
+} else {
+  throw new Error("unexpected Git command: " + args.join(" "));
+}
+`,
+    );
+    const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+    const previousRunnerTemp = process.env.RUNNER_TEMP;
+    process.env.RUNNER_TEMP = dir;
+    vi.mocked(spawn).mockImplementation((command, args, options) => {
+      if (command !== "git") {
+        throw new Error(`unexpected source admission command: ${command}`);
+      }
+      return actual.spawn(process.execPath, [fixture, state, commandsFile, ...args], options);
+    });
+    try {
+      await expect(
+        main([
+          "--source",
+          "ref",
+          "--package-ref",
+          scenario.ref === "sha" ? sha : scenario.ref,
+          "--output-dir",
+          path.join(dir, "output"),
+        ]),
+      ).rejects.toThrow(
+        scenario.rejected
+          ? "not reachable from an OpenClaw branch or release tag"
+          : `failed with ${scenario.headsFail ? 23 : 17}`,
+      );
+      const commands = (await readFile(commandsFile, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as string[]);
+      expect(commands[0]).toEqual([
+        "fetch",
+        "--no-tags",
+        "origin",
+        "+refs/heads/*:refs/remotes/origin/*",
+      ]);
+      expect(commands.some((args) => args[0] === "fetch" && args.includes("--tags"))).toBe(
+        scenario.fetchTags,
+      );
+      expect(commands.filter((args) => args[0] === "worktree")).toEqual(
+        scenario.rejected || scenario.headsFail
+          ? []
+          : [
+              [
+                "worktree",
+                "add",
+                "--detach",
+                path.join(dir, `openclaw-package-source-${process.pid}`),
+                sha,
+              ],
+            ],
+      );
+    } finally {
+      vi.mocked(spawn).mockImplementation(actual.spawn);
+      if (previousRunnerTemp === undefined) {
+        delete process.env.RUNNER_TEMP;
+      } else {
+        process.env.RUNNER_TEMP = previousRunnerTemp;
+      }
+    }
+  });
+
   it("preflights package-acceptance ref candidates before dependency installation", () => {
     const script = readFileSync("scripts/resolve-openclaw-package-candidate.mts", "utf8");
     const refPackageBuild = script.slice(

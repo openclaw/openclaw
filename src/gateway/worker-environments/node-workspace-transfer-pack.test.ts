@@ -1,8 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { requireGit } from "../../agents/worktrees/git.js";
 import { listDirectoryTreeStrict } from "../../infra/directory-walk.js";
 import { runNodeWorkerWorkspaceTransfer } from "../../node-host/node-worker-transfer-client.js";
@@ -195,18 +195,14 @@ describe("node workspace Git pack downloads", () => {
     "fences an in-flight pack after transfer %s",
     async (retirement) => {
       await using fixture = await createGitTransfer();
-      const started = createDeferred();
-      const release = createDeferred();
-      interceptPackObjects(async () => {
-        started.resolve();
-        await release.promise;
-      });
+      const gate = createEnteredGate();
+      interceptPackObjects(gate.wait);
       const response = fixture.fetchPack().then(
         async (result) => ({ status: result.status, bytes: await readPack(result) }),
         () => undefined,
       );
       try {
-        await Promise.race([started.promise, response]);
+        await Promise.race([gate.entered, response]);
         expect(await fixture.packs()).toEqual([]);
         let closed = false;
         const closing =
@@ -217,7 +213,7 @@ describe("node workspace Git pack downloads", () => {
             : Promise.resolve(fixture.service.revoke("environment", fixture.prepared.token));
         await Promise.resolve();
         expect(closed).toBe(false);
-        release.resolve();
+        gate.release();
         const result = await response;
         expect(result?.status).not.toBe(200);
         if (retirement === "revoke") {
@@ -228,7 +224,7 @@ describe("node workspace Git pack downloads", () => {
           expect(await fs.readdir(fixture.temporaryRoot)).toEqual([]);
         }
       } finally {
-        release.resolve();
+        gate.release();
         await response;
       }
     },
