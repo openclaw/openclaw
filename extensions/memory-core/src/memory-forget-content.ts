@@ -9,7 +9,7 @@ import {
 } from "./session-import-item.js";
 
 const SESSION_ID_REFERENCE = /\bSession ID:\s*([^;\s]+)/giu;
-const SESSION_PATH_REFERENCE = /(?:\[([^/\s\]]+)\/)?\bsessions\/([^\s\]#)]+)/gu;
+const SESSION_PATH_REFERENCE = /(?:\[([^/\s\]]+)\/|(?<![\w/])(?:\.\.?\/)*)sessions\/([^\s\]#)]+)/gu;
 const WEB_URL = /https?:\/\/(?:\[[\da-f:.]+\])?(?:[^\s<>`[\]]|\[\])+/giu;
 
 export function citesUnselectedSession(
@@ -45,7 +45,7 @@ export function referencesSession(
 ): boolean {
   const agent = escapeRegExp(agentId);
   const references = new RegExp(
-    `(?:^|[\\s[/:])(?:sessions/${agent}/|${agent}:(?!sessions/))([^\\s\\]#;:/]+)`,
+    `(?:^|[\\s[:]|\\[${agent}/|\\./)(?:sessions/${agent}/|${agent}:(?!sessions/))([^\\s\\]#;:/]+)`,
     "gu",
   );
   return (
