@@ -5,7 +5,7 @@ import {
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { emptyRecord, type StoredClaw } from "./claw-store.js";
 import { fullClaw, id, NOW } from "./claw-store.test-support.js";
-import { createOwnerAttentionAlerts } from "./owner-attention.js";
+import { createOwnerAttentionAlerts, ownerAttentionBaseline } from "./owner-attention.js";
 
 const NODE_PEER: IrohEndpointKey = `iroh:${"9".repeat(64)}`;
 
@@ -142,6 +142,22 @@ describe("OpenClaw ID owner attention", () => {
     restarted.state.record = withRecoveryUse(used, 3);
     restarted.attention.observe();
     expect(restarted.onAttention).toHaveBeenCalledOnce();
+  });
+
+  it("resumes only requests new since preparation after a restart", async () => {
+    const record = claw();
+    const attention = ownerAttentionBaseline(record);
+    const invites = record.authority!.invites;
+    invites[id(1)] = { ...invites[id(0)]! };
+    const resumed = alertsOver({ ...record, upgrade: { state: "confirmed", attention } });
+    resumed.attention.baseline();
+    resumed.state.record = record;
+    resumed.attention.observe();
+    resumed.attention.observe();
+    await Promise.resolve();
+    expect(resumed.onAttention.mock.calls.map(([item]) => item.id)).toEqual([
+      `member:${id(1)}:${NOW}`,
+    ]);
   });
 
   it.each(["preparing", "confirmed"] as const)(

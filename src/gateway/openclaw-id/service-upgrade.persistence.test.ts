@@ -86,7 +86,7 @@ async function linkedOwnerInbox(received: string[]) {
           client &&
           canNotificationRecipientReceive(intent, { cfg: {}, sessions: new Map() }, client)
         ) {
-          received.push(intent.title);
+          received.push(intent.identifiedBody);
         }
       },
     },
@@ -355,6 +355,69 @@ it("keeps v1 admission until switch and discards cancelled or interrupted prepar
     } finally {
       await next.stop();
     }
+  }
+});
+
+it("delivers only recovery uses deferred by an interrupted upgrade", async ({ state: _state }) => {
+  const { authority, prep, stateDir, w1 } = await linkedClaw({
+    read: readStoredClaw,
+    write: writeStoredClaw,
+  });
+  await authority.recordDiscovery({
+    owner_account_id: account.sub,
+    published_binding_seq: prep.binding_seq,
+  });
+  const received: string[] = [];
+  const onOwnerAttention = vi.fn(await linkedOwnerInbox(received));
+  const { service } = serviceFor(authority, config, stateDir, { onOwnerAttention });
+  const setup = (await service.localSetup())!;
+  const signal = new AbortController().signal;
+  setup.signedIn(signal, account);
+  const usedAt = Math.floor(Date.now() / 1000);
+  const recover = async (seq: number, deviceLabel: string) => {
+    const record = authority.current()!;
+    const use = {
+      seq,
+      accountId: "alex",
+      memberName: "Alex",
+      deviceLabel,
+      peerKey: w1,
+      peerFp: "fp:alex",
+      usedAt,
+    };
+    await authority.transitionUpgrade(
+      record,
+      {
+        ...record,
+        authority: { ...record.authority!, seq },
+        member_recovery_uses: [...(record.member_recovery_uses ?? []), use],
+      },
+      () => {},
+    );
+  };
+  await recover(2, "Phone");
+  await Promise.all(onOwnerAttention.mock.results.map(({ value }) => value));
+  expect(received).toEqual(["Alex used a recovery kit to add Phone."]);
+  await setup.run(signal, { action: "setup_key", hostname: prep.hostname }, () => {});
+  await recover(3, "Tablet");
+  expect(onOwnerAttention).toHaveBeenCalledOnce();
+  await service.stop();
+  const restarted = createOpenClawIdService({
+    getConfig: () => config,
+    getStateDir: () => stateDir,
+    getGatewayServer: () => undefined,
+    log: { warn: vi.fn(), info: vi.fn() },
+    onOwnerAttention,
+  });
+  try {
+    expect(await restarted.isOwnerClient("tunnel", w1)).toBe(true);
+    await Promise.all(onOwnerAttention.mock.results.map(({ value }) => value));
+    expect(received).toEqual([
+      "Alex used a recovery kit to add Phone.",
+      "Alex used a recovery kit to add Tablet.",
+    ]);
+  } finally {
+    await restarted.stop();
   }
 });
 
@@ -915,7 +978,7 @@ for (const scenario of [
               expect.any(Function),
             );
             await alerts.mock.results[0]!.value;
-            expect(received).toEqual(["Recovery kit used"]);
+            expect(received).toEqual(["Prior used a recovery kit to add Phone."]);
           }
           expect(reconcileNodes).not.toHaveBeenCalled();
           expect(posts).toHaveLength(1);

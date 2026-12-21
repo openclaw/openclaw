@@ -1,6 +1,7 @@
 import type { StoredClaw } from "./claw-store.js";
 import { isEnrollmentApprover } from "./client-recovery.js";
 import { isPendingExpired } from "./invite-expiry.js";
+import type { MemberRecoveryUse } from "./member-recovery-use-contract.js";
 import type { PublishOutcome } from "./publisher.js";
 import type { OpenClawIdStatus } from "./service-status.js";
 import type { BoundKeyRefusal } from "./tunnel-child/keyfile.js";
@@ -29,11 +30,8 @@ export type OwnerAttention =
     }
   | { kind: "keys"; id: string; reason: BoundKeyRefusal | "binding_superseded" };
 
-export function listOwnerAttention(record: StoredClaw | undefined, now: number): OwnerAttention[] {
-  const state = record?.authority;
-  if (!record) {
-    return [];
-  }
+function pendingRequests(record: StoredClaw, now: number): OwnerAttention[] {
+  const state = record.authority;
   const items: OwnerAttention[] = [];
   if (record.client_trust) {
     for (const i of record.client_trust.invites ?? []) {
@@ -96,10 +94,33 @@ export function listOwnerAttention(record: StoredClaw | undefined, now: number):
       }
     }
   }
+  return items;
+}
+
+function recoveryId(clawId: string, use: MemberRecoveryUse) {
+  return `recovery:${clawId}:${use.seq}:${use.peerKey}`;
+}
+
+const nowSeconds = () => Math.floor(Date.now() / 1000);
+
+export function ownerAttentionBaseline(record: StoredClaw) {
+  if (record.upgrade) {
+    return record.upgrade.attention;
+  }
+  const pending = pendingRequests(record, nowSeconds()).map((item) => item.id);
+  const recoveryThrough = record.member_recovery_uses?.at(-1)?.seq ?? 0;
+  return pending.length || recoveryThrough ? { pending, recoveryThrough } : undefined;
+}
+
+export function listOwnerAttention(record: StoredClaw | undefined, now: number): OwnerAttention[] {
+  if (!record) {
+    return [];
+  }
+  const items = pendingRequests(record, now);
   for (const use of record.member_recovery_uses ?? []) {
     items.push({
       kind: "recovery-use",
-      id: `recovery:${record.claw_id}:${use.seq}:${use.peerKey}`,
+      id: recoveryId(record.claw_id, use),
       accountId: use.accountId,
       peerKey: use.peerKey,
       memberName: use.memberName,
@@ -126,8 +147,7 @@ export function createOwnerAttentionAlerts(params: {
   let clawId: string | undefined;
   let deferredRefusal: BoundKeyRefusal | undefined;
   let deferredSuperseded = false;
-  const current = () => {
-    const record = params.record();
+  const current = (record = params.record()) => {
     if (record && record.claw_id !== clawId) {
       clawId = record.claw_id;
       raised.clear();
@@ -137,7 +157,6 @@ export function createOwnerAttentionAlerts(params: {
     return record;
   };
   let baselined = false;
-  const now = () => Math.floor(Date.now() / 1000);
   const raise = (item: OwnerAttention) => {
     const notify = params.onAttention;
     if (raised.has(item.id)) {
@@ -153,7 +172,7 @@ export function createOwnerAttentionAlerts(params: {
         !deferOwnerAttention(record) &&
         (item.kind === "keys"
           ? Boolean(record?.authority)
-          : listOwnerAttention(record, now()).some((row) => row.id === item.id))
+          : listOwnerAttention(record, nowSeconds()).some((row) => row.id === item.id))
       );
     };
     if (!notify || item.kind !== "browser-request") {
@@ -190,23 +209,32 @@ export function createOwnerAttentionAlerts(params: {
     }
   };
   return {
-    baseline(): void {
-      const record = current();
-      if (!baselined) {
-        baselined = true;
-        listOwnerAttention(record, now()).forEach((item) => raised.add(item.id));
+    baseline(stored?: StoredClaw): void {
+      const record = current(stored);
+      if (baselined) {
+        return;
+      }
+      baselined = true;
+      if (!record) {
+        return;
+      }
+      const baseline = ownerAttentionBaseline(record);
+      if (baseline) {
+        baseline.pending.forEach((id) => raised.add(id));
+        for (const use of record.member_recovery_uses ?? []) {
+          if (use.seq <= baseline.recoveryThrough) {
+            raised.add(recoveryId(record.claw_id, use));
+          }
+        }
       }
     },
-    observe(resuming = false): void {
+    observe(): void {
       const record = current();
-      if (resuming && record?.authority && !record.upgrade) {
-        baselined = true;
-      }
       if (!record || deferOwnerAttention(record)) {
         return;
       }
       if (baselined) {
-        listOwnerAttention(record, now()).forEach(raise);
+        listOwnerAttention(record, nowSeconds()).forEach(raise);
       }
       if (deferredRefusal) {
         raiseKeys(deferredRefusal);

@@ -6,6 +6,7 @@ import { advance } from "./client-recovery-operations.js";
 import type { ClientTrust, ResetScheduler } from "./client-trust.js";
 import { createLiveAuthority } from "./live-authority.js";
 import { freshMemberGrant, requireRole } from "./live-membership.js";
+import { ownerAttentionBaseline } from "./owner-attention.js";
 import { createProductionAuthority } from "./production-authority.js";
 import type { OpenClawIdEffects } from "./service.js";
 import {
@@ -148,10 +149,15 @@ export async function stageUpgrade(params: {
         throw new OpenClawIdSetupError("upgrade_requires_https");
       }
       const record = check();
-      await owner.transitionUpgrade(record, { ...record, upgrade: { state: "preparing" } }, () => {
-        check();
-        guard();
-      });
+      const attention = ownerAttentionBaseline(record);
+      await owner.transitionUpgrade(
+        record,
+        { ...record, upgrade: { state: "preparing", ...(attention ? { attention } : {}) } },
+        () => {
+          check();
+          guard();
+        },
+      );
     },
     async cancel(guard) {
       const record = check();
@@ -172,7 +178,7 @@ export async function stageUpgrade(params: {
         };
         await owner.transitionUpgrade(
           record,
-          { ...record, upgrade: { state: "confirmed" } },
+          { ...record, upgrade: { ...record.upgrade, state: "confirmed" } },
           assertCurrent,
         );
         const confirmed = check();
@@ -215,6 +221,7 @@ export async function stageUpgrade(params: {
           {
             ...confirmed,
             upgrade: {
+              ...record.upgrade,
               state: "switching",
               change,
               storeKey,

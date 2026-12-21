@@ -21,14 +21,17 @@ export type OpenClawIdAccount = {
 
 export type UpgradeMember = { accountId: string; role: string };
 
-export type ProtocolUpgrade =
+export type ProtocolUpgrade = {
+  attention?: { recoveryThrough: number; pending: string[] };
+} & (
   | { state: "preparing" | "confirmed" }
   | {
       state: "switching" | "retiring" | "failed";
       storeKey: string;
       reinvite?: UpgradeMember[];
       change: import("./upgrade-switch.js").UpgradeSwitch;
-    };
+    }
+);
 
 export function remotePaused(record?: StoredClaw) {
   return record?.upgrade !== undefined && "change" in record.upgrade;

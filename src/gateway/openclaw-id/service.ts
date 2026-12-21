@@ -201,7 +201,7 @@ export function createOpenClawIdService(params: {
   });
   const resumePredecessorAlerts = () => {
     localPrincipals.publish();
-    ownerAttention.observe(true);
+    ownerAttention.observe();
   };
   let resumingPredecessor = false;
   const peopleChanged = () => {
@@ -356,6 +356,9 @@ export function createOpenClawIdService(params: {
               initialRead,
             );
             const stored = await owner.load();
+            if (stored?.upgrade) {
+              ownerAttention.baseline(stored);
+            }
             if (stored?.upgrade && !("change" in stored.upgrade)) {
               const { discardAttempt } = await import("./service-upgrade.js");
               await discardAttempt(owner, stored, () => lifetime.throwIfAborted());
