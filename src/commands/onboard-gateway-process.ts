@@ -68,7 +68,7 @@ export async function startOnboardingGatewayProcess(
         ...(!trace && process.stderr.isTTY && { OPENCLAW_GATEWAY_STARTUP_TRACE: "onboard" }),
       },
       detached,
-      stdio: ["ignore", trace ? "inherit" : "ignore", "inherit", "ipc"],
+      stdio: ["ignore", !trace && process.stdout.isTTY ? "ignore" : "inherit", "inherit", "ipc"],
       windowsHide: true,
     },
   });
