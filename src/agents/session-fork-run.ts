@@ -800,45 +800,47 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
     executionGrant: { permissionMode },
     ...(params.operatorAuthority ? { operatorAuthority: params.operatorAuthority } : {}),
   });
-  const entry = await readSessionEntryReadOnlyInWorker({
-    agentId,
-    sessionKey,
-    storePath: source.storePath,
-    projection: "list",
-  });
-  const agentDir = resolveAgentDir(config, agentId);
-  const executionWorkspaceDir = resolveSessionForkExecutionWorkspace({
-    config,
-    agentId,
-    sessionKey,
-    entry,
-    workspaceDir,
-  });
-
-  const fastModeState = resolveFastModeState({
-    cfg: config,
-    provider: params.model.provider,
-    model: params.model.model,
-    agentId,
-    sessionEntry: entry,
-    sessionModel: resolveSessionSpeedModelRef(config, entry, agentId),
-  });
-  const live = readLiveSessionForkRequest({ sessionKey, model: params.model });
-  const cacheRead = params.cachePrewarm ?? params.cachedReply;
-  if (cacheRead && (live || !pin || params.tools.length > 0)) {
-    throw new Error("A cache read needs a settled session with its pinned prompt and no tools.");
-  }
-  await markRunningToolCalls(sessionManager);
-  registerAgentRunContext(runId, {
-    agentId,
-    sessionId: forkSession.sessionId,
-    sessionKey: forkSession.sessionKey,
-    isControlUiVisible: false,
-    projectSessionActive: false,
-    projectSessionLifecycle: false,
-    projectSessionMessages: false,
-  });
+  let registered = false;
   try {
+    const entry = await readSessionEntryReadOnlyInWorker({
+      agentId,
+      sessionKey,
+      storePath: source.storePath,
+      projection: "list",
+    });
+    const agentDir = resolveAgentDir(config, agentId);
+    const executionWorkspaceDir = resolveSessionForkExecutionWorkspace({
+      config,
+      agentId,
+      sessionKey,
+      entry,
+      workspaceDir,
+    });
+
+    const fastModeState = resolveFastModeState({
+      cfg: config,
+      provider: params.model.provider,
+      model: params.model.model,
+      agentId,
+      sessionEntry: entry,
+      sessionModel: resolveSessionSpeedModelRef(config, entry, agentId),
+    });
+    const live = readLiveSessionForkRequest({ sessionKey, model: params.model });
+    const cacheRead = params.cachePrewarm ?? params.cachedReply;
+    if (cacheRead && (live || !pin || params.tools.length > 0)) {
+      throw new Error("A cache read needs a settled session with its pinned prompt and no tools.");
+    }
+    await markRunningToolCalls(sessionManager);
+    registerAgentRunContext(runId, {
+      agentId,
+      sessionId: forkSession.sessionId,
+      sessionKey: forkSession.sessionKey,
+      isControlUiVisible: false,
+      projectSessionActive: false,
+      projectSessionLifecycle: false,
+      projectSessionMessages: false,
+    });
+    registered = true;
     abortSignal.throwIfAborted();
     // The source conversation's peer: a fork reads the history window its turns read.
     const routePeerId = (await resolveCurrentSessionPrimaryConversation(source))?.routeContext
@@ -940,8 +942,10 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
     return result;
   } finally {
     preparedRunAdmission.close();
-    clearAgentRunContext(runId);
-    cleanupSessionResources(forkSession.sessionId);
+    if (registered) {
+      clearAgentRunContext(runId);
+      cleanupSessionResources(forkSession.sessionId);
+    }
   }
 }
 
