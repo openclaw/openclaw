@@ -151,15 +151,20 @@ it("hydrates live-parent descendants and rejects changed topology", async () => 
   });
   const parent = child("live-parent", root);
   const grandchild = child("persisted-grandchild", parent.childSessionKey);
+  const leaf = child("live-leaf", grandchild.childSessionKey);
   save(rows(grandchild));
-  memory = rows(parent);
+  memory = rows(parent, leaf);
   const prepared = await prepareSessions(memory, [root]);
   expect(
     prepared.consume((runs) => ({
       rawParent: runs.get(parent.runId) === parent,
       grandchild: runs.get(grandchild.runId)?.childSessionKey,
+      leaf: runs.get(leaf.runId)?.childSessionKey,
     })),
-  ).toEqual({ ready: true, value: { rawParent: true, grandchild: grandchild.childSessionKey } });
+  ).toEqual({
+    ready: true,
+    value: { rawParent: true, grandchild: grandchild.childSessionKey, leaf: leaf.childSessionKey },
+  });
   memory.set("new-child", child("new-child", root));
   const consume = vi.fn();
   expect(prepared.consume(consume)).toEqual({ ready: false });
