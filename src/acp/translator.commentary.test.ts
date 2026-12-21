@@ -184,15 +184,29 @@ it("restores a running tool from history when its events have left the live snap
   await h.finish();
 });
 
-it.each([false, true])(
-  "recovers the post-tool answer from saved history (cumulative=%s)",
-  async (cumulative) => {
+it.each([
+  { cumulative: false, reset: false, replay: false },
+  { cumulative: true, reset: false, replay: false },
+  { cumulative: false, reset: true, replay: false },
+  { cumulative: true, reset: true, replay: false },
+  { cumulative: false, reset: true, replay: true },
+  { cumulative: true, reset: true, replay: true },
+])(
+  "recovers the post-tool answer from saved history (cumulative=$cumulative, reset=$reset, replay=$replay)",
+  async ({ cumulative, reset, replay }) => {
     const narration = "Reading the file.";
     const answer = "The file names two colors.";
     await h.chat(narration);
-    await h.tool("read", "start", narration.length);
-    await h.tool("read", "result");
-    await h.chat(narration + "\n\nThe file");
+    if (reset) {
+      await h.chat("", { replace: true, deltaText: "" });
+      await h.round();
+    } else {
+      await h.tool("read", "start", narration.length);
+      await h.tool("read", "result");
+    }
+    const partial = reset ? "The file" : "\n\nThe file";
+    await h.chat(reset ? partial : narration + partial);
+    expect(h.updates()).toEqual([narration, ...readUpdates, partial]);
     h.request.mockImplementation(async (method) => {
       if (method === "agent.wait") {
         return { status: "ok", terminalReply: { disposition: "visible" } };
@@ -200,6 +214,21 @@ it.each([false, true])(
       return method === "chat.history"
         ? {
             messages: [
+              ...(replay
+                ? [
+                    {
+                      role: "assistant",
+                      content: [{ type: "toolCall", id: "offline", name: "read", arguments: {} }],
+                      __openclaw: { runId: h.runId },
+                    },
+                    {
+                      role: "toolResult",
+                      toolCallId: "offline",
+                      content: [{ type: "text", text: "blue" }],
+                      __openclaw: { runId: h.runId },
+                    },
+                  ]
+                : []),
               {
                 role: "assistant",
                 content: cumulative ? narration + "\n\n" + answer : answer,
@@ -212,7 +241,13 @@ it.each([false, true])(
     h.agent.handleGatewayDisconnect("closed");
     h.agent.handleGatewayReconnect();
     await expect(h.prompt).resolves.toEqual({ stopReason: "end_turn" });
-    expect(h.updates()).toEqual([narration, ...readUpdates, "\n\nThe file", " names two colors."]);
+    expect(h.updates()).toEqual([
+      narration,
+      ...readUpdates,
+      partial,
+      ...(replay ? ["offline:in_progress", "offline:completed"] : []),
+      " names two colors.",
+    ]);
   },
 );
 
@@ -519,6 +554,36 @@ it.each([
     expect(h.updates()).toEqual(["Checking.", "read:in_progress", "read:completed", remainder]);
   },
 );
+
+it.each([
+  "Intro.\n\nReading.\n\nSearching.\n\nThe file is blue.",
+  "Intro.\n\nThe file is blue.",
+  "The file is blue.",
+])("keeps only the undelivered suffix after two resets to a retained prefix: %s", async (body) => {
+  const retained = "Intro.";
+  await h.chat(retained);
+  for (const [call, text] of [
+    ["one", "Reading."],
+    ["two", "Searching."],
+  ] as const) {
+    await h.chat(retained + "\n\n" + text);
+    await h.chat(retained, { replace: true });
+    await h.round(call);
+  }
+  await h.chat(retained + "\n\nThe file");
+  await expect(h.finish(body)).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.updates()).toEqual([
+    retained,
+    "\n\nReading.",
+    "one:in_progress",
+    "one:completed",
+    "\n\nSearching.",
+    "two:in_progress",
+    "two:completed",
+    "\n\nThe file",
+    " is blue.",
+  ]);
+});
 
 it("keeps earlier answer text across a tool after an unpaired preview reset", async () => {
   const prefix = "First answer.";

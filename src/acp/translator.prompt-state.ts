@@ -29,7 +29,7 @@ export type AcpPendingPrompt = {
   reject: (err: Error) => void;
   sentText?: string;
   retainedTextAfterReset?: string;
-  liveTextBaseAfterTool?: string;
+  liveTextInterval?: { cumulativeBeforeTool: string; retainedPrefix: string };
   textLengthBeforeTool?: number | Promise<number | string | undefined>;
   recoverToolResults?: Promise<void>;
   sentPreambles?: Map<string, string>;
@@ -63,6 +63,18 @@ export type AcpAgentWaitResult = {
   error?: string;
   terminalReply?: AgentRunTerminalReplySnapshot;
 };
+
+export function cumulativeSentText(pending: AcpPendingPrompt): string {
+  const sent = pending.sentText ?? "";
+  const interval = pending.liveTextInterval;
+  if (!interval) {
+    return sent;
+  }
+  const tail = sent.slice(interval.retainedPrefix.length);
+  return tail
+    ? interval.cumulativeBeforeTool + "\n\n" + tail.replace(/^\n{1,2}/u, "")
+    : interval.cumulativeBeforeTool;
+}
 
 export function activeReplyRunId(pending: AcpPendingPrompt): string {
   return pending.replyRunId ?? pending.idempotencyKey;

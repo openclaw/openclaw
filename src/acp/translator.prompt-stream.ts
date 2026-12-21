@@ -27,6 +27,7 @@ import { AcpTranslatorDisconnects, isGatewayCloseError } from "./translator.disc
 import { prepareAcpPromptInput } from "./translator.prompt-input.js";
 import {
   activeReplyRunId,
+  cumulativeSentText,
   type AcpAgentWaitResult,
   type AcpPendingApprovalRelay,
   type AcpPendingPrompt,
@@ -310,10 +311,8 @@ export class AcpTranslatorPromptStream {
             .map((block) => block[field] ?? "")
             .join("\n")
             .trimEnd();
-          const isTextDelta = state === "delta" && blockType === "text";
-          const delivered =
-            (isTextDelta ? pending.liveTextBaseAfterTool : undefined) ?? pending[sentField] ?? "";
-          if (isTextDelta) {
+          const delivered = pending[sentField] ?? "";
+          if (state === "delta" && blockType === "text") {
             if (
               payload.replace === true &&
               fullText !== undefined &&
@@ -329,7 +328,11 @@ export class AcpTranslatorPromptStream {
             continue;
           }
           let sent = delivered;
-          if (state === "final" && blockType === "text" && !fullText.startsWith(sent)) {
+          if (
+            state === "final" &&
+            blockType === "text" &&
+            (pending.liveTextInterval || !fullText.startsWith(sent))
+          ) {
             sent = await this.resolveSentReplyText(pending, fullText);
             if (this.getPendingPrompt(sessionId, pending.idempotencyKey) !== pending) {
               return;
@@ -339,9 +342,6 @@ export class AcpTranslatorPromptStream {
             continue;
           }
           pending[sentField] = fullText;
-          if (blockType === "text") {
-            pending.liveTextBaseAfterTool = undefined;
-          }
           await this.emitPromptChunk(pending, kind, fullText.slice(sent.length));
           if (this.getPendingPrompt(sessionId, pending.idempotencyKey) !== pending) {
             return;
@@ -858,14 +858,21 @@ export class AcpTranslatorPromptStream {
 
   private async resolveSentReplyText(pending: AcpPendingPrompt, fullText: string | undefined) {
     const sent = pending.sentText ?? "";
+    const interval = pending.liveTextInterval;
+    if (fullText && interval) {
+      const cumulative = cumulativeSentText(pending);
+      if (fullText.startsWith(cumulative)) {
+        return cumulative;
+      }
+    }
     if (!fullText || fullText.startsWith(sent)) {
       return sent;
     }
-    if (
-      pending.liveTextBaseAfterTool !== undefined &&
-      fullText.startsWith(pending.liveTextBaseAfterTool)
-    ) {
-      return pending.liveTextBaseAfterTool;
+    if (interval) {
+      const answerOnly = sent.slice(interval.retainedPrefix.length).replace(/^\n{1,2}/u, "");
+      if (fullText.startsWith(answerOnly)) {
+        return answerOnly;
+      }
     }
     let boundary = pending.textLengthBeforeTool;
     if (boundary instanceof Promise) {

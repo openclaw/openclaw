@@ -20,7 +20,11 @@ import {
   type GatewayExecApprovalDetails,
   type GatewayExecApprovalEvent,
 } from "./permission-relay.js";
-import type { AcpPendingApprovalRelay, AcpPendingPrompt } from "./translator.prompt-state.js";
+import {
+  cumulativeSentText,
+  type AcpPendingApprovalRelay,
+  type AcpPendingPrompt,
+} from "./translator.prompt-state.js";
 import type { AcpTranslatorSessionUpdates } from "./translator.session-updates.js";
 
 export class AcpTranslatorAgentEvents {
@@ -96,7 +100,7 @@ export class AcpTranslatorAgentEvents {
       if (isNewPreamble && projection.retainedText !== undefined) {
         sent = "";
         const retained = projection.retainedText.trimEnd();
-        const answer = pending.liveTextBaseAfterTool ?? pending.sentText ?? "";
+        const answer = pending.sentText ?? "";
         if (answer.startsWith(retained)) {
           const preview = answer.slice(retained.length).replace(/^\n+/, "");
           if (text.startsWith(preview) || preview.startsWith(text)) {
@@ -105,7 +109,12 @@ export class AcpTranslatorAgentEvents {
         }
         preceding = retained.startsWith(answer) ? retained.slice(answer.length) : "";
         pending.sentText = retained;
-        pending.liveTextBaseAfterTool = undefined;
+        if (
+          pending.liveTextInterval &&
+          !retained.startsWith(pending.liveTextInterval.retainedPrefix)
+        ) {
+          pending.liveTextInterval = undefined;
+        }
         pending.retainedTextAfterReset = undefined;
         pending.streamMessage = mergeChatStreamMessage(pending.streamMessage, {
           deltaText: retained,
@@ -178,7 +187,11 @@ export class AcpTranslatorAgentEvents {
           return;
         }
         if (source === "live" && pending.retainedTextAfterReset !== undefined) {
-          pending.liveTextBaseAfterTool = pending.retainedTextAfterReset;
+          pending.liveTextInterval = {
+            cumulativeBeforeTool: cumulativeSentText(pending),
+            retainedPrefix: pending.retainedTextAfterReset,
+          };
+          pending.sentText = pending.retainedTextAfterReset;
           pending.retainedTextAfterReset = undefined;
         }
         if (typeof data.textLengthBeforeTool === "number") {
