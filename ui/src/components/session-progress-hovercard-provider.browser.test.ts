@@ -143,3 +143,25 @@ it("opens a person's activity from the portaled session preview", async () => {
   );
   expect(portal()).toBeNull();
 });
+
+it("keeps a sidebar press closed through focus and stationary pointer re-entry", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const h = fixture("Mouse preview");
+  await h.mount();
+  const pointer = (type: string) =>
+    h.trigger.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: "mouse" }));
+  pointer("pointerover");
+  pointer("pointerdown");
+  h.trigger.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+  await drainTurn(500);
+  expect(portal()).toBeNull();
+  h.trigger.click();
+  pointer("pointerout");
+  pointer("pointerover");
+  await drainTurn(500);
+  expect(portal()).toBeNull();
+  document.body.dispatchEvent(new PointerEvent("pointermove", { bubbles: true }));
+  pointer("pointerover");
+  await drainTurn(500);
+  await expectText("Mouse preview");
+});

@@ -37,6 +37,28 @@ function markdownLinkUrl(raw: string) {
   return globalThis.location ? URL.parse(raw, globalThis.location.href) : null;
 }
 
+function formatSessionUrlSlugLabel(url: URL): string | null {
+  const segments = url.pathname.split("/").filter(Boolean);
+  const tail = segments.at(-1);
+  if (!tail) {
+    return null;
+  }
+  let decoded = tail;
+  try {
+    decoded = decodeURIComponent(tail);
+  } catch {
+    // keep raw segment
+  }
+  const stripped = decoded
+    .replace(/-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu, "")
+    .replace(/-[0-9a-f]{32}$/iu, "")
+    .trim();
+  if (!stripped || /^[0-9a-f-]{8,}$/iu.test(stripped)) {
+    return null;
+  }
+  return stripped.replace(/[-_]+/gu, " ").trim() || null;
+}
+
 function parseSessionLinkKey(raw: string): SessionKeyTarget | null {
   const sessionKey = raw.trim();
   const parsed = parseAgentSessionKey(sessionKey);
@@ -134,12 +156,27 @@ export function installMarkdownSessionLinks(markdownParser: MarkdownIt): void {
             token.attrSet("aria-haspopup", "dialog");
           } else {
             const session = decorate(token, href, url);
-            if (
-              (session || token.attrGet("data-session-href")) &&
-              token.markup !== "autolink" &&
-              token.markup !== "linkify"
-            ) {
-              token.attrJoin("class", "markdown-session-link--stored");
+            if (session || token.attrGet("data-session-href")) {
+              // Session links render their own lobster mark and should not carry a web link_favicon.
+              if (children[index + 1]?.type === "link_favicon") {
+                children.splice(index + 1, 1);
+              }
+              if (token.markup !== "autolink" && token.markup !== "linkify") {
+                token.attrJoin("class", "markdown-session-link--stored");
+              } else if (url) {
+                const next = children[index + 1];
+                const after = children[index + 2];
+                const slugLabel =
+                  next?.type === "text" &&
+                  after?.type === "link_close" &&
+                  (next.content === href || next.content === url.href)
+                    ? formatSessionUrlSlugLabel(url)
+                    : null;
+                if (slugLabel && next) {
+                  next.content = slugLabel;
+                  token.attrJoin("class", "markdown-session-link--titled");
+                }
+              }
             }
           }
           linkDepth++;

@@ -1,6 +1,7 @@
 import type { ApplicationContext } from "../../app/context.ts";
 import { resolveControlUiAuthToken } from "../../app/control-ui-auth.ts";
 import { markdownSessionPublicOrigin } from "../../components/markdown-session-links.ts";
+import { hasSameOriginGatewayTransport } from "../../dev-gateway.ts";
 import { scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
 import { chatHistoryRequests } from "./chat-history-state.ts";
 import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
@@ -88,6 +89,10 @@ export function createChatPaneResourceProps() {
       connectionEpoch: state.connectionEpoch,
       embedSandboxMode: state.embedSandboxMode,
       allowExternalEmbedUrls: state.allowExternalEmbedUrls,
+      linkFavicons:
+        Boolean(resolveChatLinkFaviconFetcher(state)) ||
+        (Boolean(state.linkFaviconSlots) &&
+          hasSameOriginGatewayTransport(state.client?.gatewayUrl ?? state.settings.gatewayUrl)),
       fetchLinkFavicon: mediaReadAllowed ? resolveChatLinkFaviconFetcher(state) : undefined,
       assistantAttachmentAuthToken: mediaReadAllowed ? resolveControlUiAuthToken(state) : null,
       resolveArtifactDownload: artifactDownload.resolve,

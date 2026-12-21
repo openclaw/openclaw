@@ -231,6 +231,18 @@ describe("toSanitizedMarkdownHtml links", () => {
       expect(links[0]?.hasAttribute("href")).toBe(false);
       expect(fragment.textContent).toBe(`(${sessionKey}), x${sessionKey}\n`);
     });
+
+    it("renders bare local session URLs with their slug label and no web link favicon", () => {
+      const url = `${location.origin}/chat/main/openclaw-frontend-but-neon-98dc77e86955417999e297a240140cbf`;
+      const fragment = render(`btw loading ${url} jumps`, {
+        sessionLinks: true,
+        linkFavicons: true,
+      });
+      const link = fragment.querySelector<HTMLAnchorElement>("a.markdown-session-link");
+      expect(link?.classList.contains("markdown-session-link--titled")).toBe(true);
+      expect(link?.textContent).toBe("openclaw frontend but neon");
+      expect(link?.querySelector("img.markdown-link-favicon")).toBeNull();
+    });
   });
 
   describe("github link marks", () => {

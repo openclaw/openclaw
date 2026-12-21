@@ -6,7 +6,11 @@ import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-compo
 import { registerChatMediaEnglish } from "../../../i18n/locales/en-chat-media.ts";
 import type { BrowserAnnotationAttachment, ChatAttachment } from "../../../lib/chat/chat-types.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
-import { getChatAttachmentPreviewUrl } from "../attachment-payload-store.ts";
+import {
+  recordAttachmentImageSize,
+  getChatAttachmentDataUrl,
+  getChatAttachmentPreviewUrl,
+} from "../attachment-payload-store.ts";
 import { isPastedTextAttachment } from "../pasted-text-card.ts";
 import type { ChatAttachmentControlsProps } from "./chat-attachment-controls.types.ts";
 import { removeDraftAttachment } from "./chat-attachment-draft.ts";
@@ -20,6 +24,10 @@ registerEnglishCatalog(registerChatComposerEnglish);
 
 registerEnglishCatalog(registerChatMediaEnglish);
 
+function imageSource(attachment: ChatAttachment) {
+  return getChatAttachmentDataUrl(attachment) || getChatAttachmentPreviewUrl(attachment);
+}
+
 function AttachmentImage(props: {
   attachment: ChatAttachment;
   alt: string;
@@ -27,11 +35,16 @@ function AttachmentImage(props: {
   controls: ChatAttachmentControlsProps;
   buttonRef?: (element: HTMLButtonElement) => void;
 }) {
-  const src = () => getChatAttachmentPreviewUrl(props.attachment);
+  const src = () => imageSource(props.attachment);
+  const loaded = (event: Event & { currentTarget: HTMLImageElement }) =>
+    recordAttachmentImageSize(props.attachment, event.currentTarget);
   return (
     <Show when={src()}>
       {(source) => (
-        <Show when={props.controls.onOpenImage} fallback={<img src={source()} alt={props.alt} />}>
+        <Show
+          when={props.controls.onOpenImage}
+          fallback={<img src={source()} alt={props.alt} onLoad={loaded} />}
+        >
           <button
             ref={[props.buttonRef]}
             type="button"
@@ -39,7 +52,7 @@ function AttachmentImage(props: {
             aria-label={t("chat.imageLightbox.open", { title: props.title })}
             onClick={() => props.controls.onOpenImage?.({ src: source(), title: props.title })}
           >
-            <img src={source()} alt={props.alt} />
+            <img src={source()} alt={props.alt} onLoad={loaded} />
           </button>
         </Show>
       )}
@@ -201,7 +214,7 @@ function AttachmentTile(props: {
                   }
                 />
               ) : reading() ? undefined : att().mimeType.startsWith("image/") &&
-                getChatAttachmentPreviewUrl(att()) ? (
+                imageSource(att()) ? (
                 <AttachmentImage
                   attachment={att()}
                   alt={att().fileName?.trim() || t("chat.composer.attachmentPreview")}

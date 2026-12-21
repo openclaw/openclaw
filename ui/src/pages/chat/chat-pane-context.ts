@@ -292,6 +292,7 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
     state.embedSandboxMode = config.embedSandboxMode;
     state.allowExternalEmbedUrls = config.allowExternalEmbedUrls;
     state.automaticallyFetchFavicons = config.automaticallyFetchFavicons;
+    state.linkFaviconSlots = config.linkFaviconSlots;
   }
 
   protected applyGatewaySnapshot(snapshot: ApplicationGatewaySnapshot) {

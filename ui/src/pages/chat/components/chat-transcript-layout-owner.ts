@@ -90,6 +90,7 @@ export class TranscriptLayoutOwner {
       props.showToolCalls,
       props.inlineCommands,
       props.persistCommentary,
+      Boolean(props.linkFavicons ?? props.fetchLinkFavicon),
       typeof window === "undefined" ? 1 : window.devicePixelRatio,
       ...getExpandedToolCards(props.sessionKey),
       ...getExpandedUserMessages(props.sessionKey),

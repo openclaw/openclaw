@@ -17,10 +17,16 @@
 .chat-thinking--preview {
   display: -webkit-box;
   grid-area: 1 / 2;
-  margin-top: -1em;
+  block-size: 1lh;
+  margin-block: 0;
+  align-self: center;
   overflow: hidden;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 1;
+
+  > :first-child {
+    margin-block-start: 0;
+  }
 }
 
 .chat-message-disclosure {
@@ -739,19 +745,16 @@
 
 .chat-text :where(.markdown-link-favicon) {
   display: inline-block;
-  visibility: hidden;
   width: 1em;
   height: 1em;
   margin-inline-end: 0.3em;
   vertical-align: -0.12em;
+  object-fit: contain;
 }
 
-.chat-text :where(.markdown-link-favicon.is-loaded) {
-  visibility: visible;
-}
-
-.chat-text :where(.markdown-link-favicon[data-link-favicon-state="failed"]) {
-  display: none;
+.chat-text :where(.markdown-link-favicon:not(.is-loaded)) {
+  background: center / contain no-repeat
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='1.7'%3E%3Ccircle cx='12' cy='12' r='10'/%3E%3Cellipse cx='12' cy='12' rx='4' ry='10'/%3E%3Cpath d='M2 12h20'/%3E%3C/svg%3E");
 }
 
 .chat-text :where(a:has(> .markdown-link-favicon.is-loaded)) {
@@ -845,8 +848,14 @@
 :is(.chat-text, .sidebar-markdown, .chat-reply-attribution, .chat-question-panel__source)
   a.markdown-session-link {
   position: relative;
-  display: inline;
-  padding: 0.1em 0.2em;
+  display: inline-block;
+  max-width: min(28em, 100%);
+  overflow-x: clip;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: -0.22em;
+  line-height: 1.25;
+  padding: 0.08em 0.45em;
   padding-inline-start: 1.5em;
   border: 0;
   border-radius: var(--radius-sm);

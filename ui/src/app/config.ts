@@ -14,6 +14,7 @@ import { CONTROL_UI_PLUGIN_AUTH_GRANT_TTL_MS } from "../../../src/gateway/contro
 import { registerListener } from "../../../src/shared/listeners.js";
 import { uiDevGatewayResourceUrl } from "../dev-gateway.ts";
 import { normalizeAssistantIdentity } from "../lib/assistant-identity.ts";
+import { getSafeLocalStorage } from "../local-storage.ts";
 import { fetchControlUiResource } from "./browser-http.ts";
 import { resolveControlUiAuthCandidates, type ControlUiAuthSource } from "./control-ui-auth.ts";
 import { applyControlUiOperatorSeamColor } from "./control-ui-presentation.ts";
@@ -30,6 +31,7 @@ type ApplicationConfig = {
   embedSandboxMode: ControlUiEmbedSandboxMode;
   allowExternalEmbedUrls: boolean;
   automaticallyFetchFavicons: boolean;
+  linkFaviconSlots: boolean;
   communityInvite: boolean;
   chatBubblesEnabled?: boolean;
   audioRecordingsEnabled?: boolean;
@@ -57,6 +59,30 @@ function readOnlyConfigNotice(text = ""): ReadOnlyConfigNotice {
     : { message };
 }
 
+const LINK_FAVICON_SLOTS_STORAGE_PREFIX = "openclaw.control.link-favicons.v1:";
+
+function readStoredLinkFaviconSlots(resourceBasePath: string): boolean | null {
+  try {
+    const raw = getSafeLocalStorage()?.getItem(
+      `${LINK_FAVICON_SLOTS_STORAGE_PREFIX}${normalizeRouteBasePath(resourceBasePath)}`,
+    );
+    return raw === "1" ? true : raw === "0" ? false : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredLinkFaviconSlots(resourceBasePath: string, enabled: boolean): void {
+  try {
+    getSafeLocalStorage()?.setItem(
+      `${LINK_FAVICON_SLOTS_STORAGE_PREFIX}${normalizeRouteBasePath(resourceBasePath)}`,
+      enabled ? "1" : "0",
+    );
+  } catch {
+    // ignore storage quota/privacy errors
+  }
+}
+
 function readDocumentTerminalEnabled(): boolean | null {
   if (typeof document === "undefined") {
     return null;
@@ -74,6 +100,7 @@ const DEFAULT_APPLICATION_CONFIG: ApplicationConfig = {
   embedSandboxMode: "strict",
   allowExternalEmbedUrls: false,
   automaticallyFetchFavicons: false,
+  linkFaviconSlots: true,
   communityInvite: false,
   chatBubblesEnabled: false,
   audioRecordingsEnabled: false,
@@ -131,6 +158,7 @@ function normalizeApplicationConfig(parsed: ControlUiBootstrapConfig): Applicati
     embedSandboxMode: parsed.embedSandbox ?? "scripts",
     allowExternalEmbedUrls: Boolean(parsed.allowExternalEmbedUrls),
     automaticallyFetchFavicons: Boolean(parsed.automaticallyFetchFavicons),
+    linkFaviconSlots: Boolean(parsed.automaticallyFetchFavicons),
     communityInvite: parsed.communityInvite === true,
     chatBubblesEnabled: parsed.chatBubblesEnabled === true,
     audioRecordingsEnabled: parsed.audioRecordingsEnabled === true,
@@ -219,6 +247,12 @@ export function createApplicationConfigCapability(params: {
   const sameOrigin = new URL(url, window.location.origin).origin === window.location.origin;
   const resolveAuth = () =>
     sameOrigin ? resolveControlUiAuthCandidates(params.getAuth?.() ?? {}) : [];
+  const storedLinkFaviconSlots = sameOrigin
+    ? readStoredLinkFaviconSlots(params.resourceBasePath)
+    : null;
+  if (storedLinkFaviconSlots !== null) {
+    current = { ...current, linkFaviconSlots: storedLinkFaviconSlots };
+  }
   const embedded = sameOrigin
     ? document.documentElement.getAttribute(CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE)
     : null;
@@ -230,6 +264,7 @@ export function createApplicationConfigCapability(params: {
       normalizeRouteBasePath(parsed.basePath) === normalizeRouteBasePath(params.resourceBasePath)
     ) {
       current = normalizeApplicationConfig(parsed);
+      writeStoredLinkFaviconSlots(params.resourceBasePath, current.automaticallyFetchFavicons);
       loadedAt = Date.now();
       seamColor = parsed.seamColor;
     }
@@ -310,6 +345,9 @@ export function createApplicationConfigCapability(params: {
           return next;
         }
         current = next;
+        if (sameOrigin) {
+          writeStoredLinkFaviconSlots(params.resourceBasePath, current.automaticallyFetchFavicons);
+        }
         const auth = params.getAuth?.() ?? {};
         preferenceAuthCandidates = resolveControlUiAuthCandidates({
           settings: auth.settings,

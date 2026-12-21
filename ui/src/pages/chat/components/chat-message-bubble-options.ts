@@ -71,6 +71,7 @@ export type MessageRenderOptions = {
   onAssistantAttachmentLoaded?: () => void;
   embedSandboxMode?: EmbedSandboxMode;
   allowExternalEmbedUrls?: boolean;
+  linkFavicons?: boolean;
   fetchLinkFavicon?: LinkFaviconFetcher;
   pluginToolIcons?: PluginToolIcons;
   onOpenWorkspaceFile?: (target: { path: string; line?: number | null }) => void;

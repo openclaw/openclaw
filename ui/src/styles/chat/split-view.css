@@ -72,6 +72,17 @@ openclaw-pending-session-create .chat-pane__header:not(.chat-pane__header--mobil
   z-index: 1;
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  .chat-image-frame--image > .chat-image-surface {
+    transition: opacity 120ms ease-out;
+  }
+
+  .chat-image-frame--image[aria-busy="true"] > .chat-image-surface {
+    opacity: 0;
+    animation: chat-skeleton-reveal 120ms ease-out 300ms forwards;
+  }
+}
+
 .chat-pane-cache__pane:not(.chat-pane-cache__pane--active) .chat-inline-approval {
   display: none;
 }

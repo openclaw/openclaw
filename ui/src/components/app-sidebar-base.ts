@@ -48,6 +48,7 @@ export type AppSidebarProps = {
   storedOutboxes: SidebarOutboxSummary | undefined;
   terminalAvailable: boolean;
   catalogOpenTarget: CatalogOpenTarget;
+  pendingSessionHref?: string;
   sessionKey: string;
   sidebarEntries: readonly string[];
   navigationVisible: boolean;
@@ -90,6 +91,7 @@ export const appSidebarProperties = {
   storedOutboxes: { default: undefined, attribute: false },
   terminalAvailable: { default: false, attribute: false },
   catalogOpenTarget: { default: "viewer", attribute: false },
+  pendingSessionHref: { default: undefined, attribute: false },
   sessionKey: { default: "", attribute: false },
   sidebarEntries: { default: DEFAULT_SIDEBAR_ENTRIES, attribute: false },
   navigationVisible: { default: true, attribute: false },
@@ -138,6 +140,7 @@ export abstract class AppSidebarBase {
   declare storedOutboxes: AppSidebarProps["storedOutboxes"];
   declare terminalAvailable: AppSidebarProps["terminalAvailable"];
   declare catalogOpenTarget: AppSidebarProps["catalogOpenTarget"];
+  declare pendingSessionHref: AppSidebarProps["pendingSessionHref"];
   declare sessionKey: AppSidebarProps["sessionKey"];
   declare sidebarEntries: AppSidebarProps["sidebarEntries"];
   declare navigationVisible: AppSidebarProps["navigationVisible"];

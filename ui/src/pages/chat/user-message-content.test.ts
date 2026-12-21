@@ -4,6 +4,8 @@ import { describe, expect, it } from "vitest";
 import {
   getChatAttachmentDataUrl,
   getChatAttachmentPreviewUrl,
+  recordAttachmentImageSize,
+  registerChatAttachmentPayload,
   releaseChatAttachmentPayloads,
 } from "./attachment-payload-store.ts";
 import { buildLocalUserMessage } from "./user-message-content.ts";
@@ -15,6 +17,36 @@ function buildAttachmentContent(
 }
 
 describe("buildUserChatMessageContentBlocks", () => {
+  it("uses the decoded paste size only for the matching image", () => {
+    const attachment = { id: "pasted-portrait", mimeType: "image/png", fileName: "scene.png" };
+    const register = (dataUrl: string) =>
+      registerChatAttachmentPayload({
+        attachment,
+        dataUrl,
+        file: new File([], attachment.fileName),
+      });
+    const image = document.createElement("img");
+    image.src = "data:image/png;base64,QQ==";
+    Object.defineProperties(image, {
+      naturalWidth: { value: 720 },
+      naturalHeight: { value: 1280 },
+    });
+    try {
+      register(image.src);
+      recordAttachmentImageSize(attachment, image);
+      expect(buildAttachmentContent([attachment])?.[0]).toMatchObject({
+        type: "image",
+        width: 720,
+        height: 1280,
+      });
+      register("data:image/png;base64,Qg==");
+      recordAttachmentImageSize(attachment, image);
+      expect(buildAttachmentContent([attachment])?.[0]).not.toHaveProperty("width");
+    } finally {
+      releaseChatAttachmentPayloads([attachment]);
+    }
+  });
+
   it("keeps staged video attachments typed as video content", () => {
     expect(
       buildAttachmentContent([

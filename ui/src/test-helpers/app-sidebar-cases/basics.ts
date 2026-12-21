@@ -223,6 +223,40 @@ it("opens a catalog-targeted draft from its new-session action", async () => {
   expect(onOpenNewSession).toHaveBeenCalledWith("research", { catalogId: "claude" });
 });
 
+it("highlights the destination link without activating a still-loading session", async () => {
+  const key = "agent:main:dashboard:00000002-0000-4000-8000-000000000000";
+  const { sidebar, find, findAll } = await mountNavigation(createSessions("main", [MAIN, key]));
+  sidebar.sessionKey = "";
+  await sidebar.updateComplete;
+  const link = find<HTMLAnchorElement>(
+    '[data-session-key="' + key + '"] .sidebar-recent-session__link',
+  )!;
+  sidebar.pendingSessionHref = link.pathname;
+  await sidebar.updateComplete;
+  expect(findAll(".sidebar-recent-session--active")).toHaveLength(1);
+  expect(link.closest(".sidebar-recent-session--active")).not.toBeNull();
+  expect(link.getAttribute("aria-current")).toBeNull();
+  sidebar.pendingSessionHref = undefined;
+  await sidebar.updateComplete;
+  expect(findAll(".sidebar-recent-session--active")).toHaveLength(0);
+});
+
+it("opens a sidebar conversation at its clean link without exposing the session key", async () => {
+  const key = "agent:main:dashboard:00000002-0000-4000-8000-000000000000";
+  const { sidebar, find, onNavigate, setSessionKey } = await mountNavigation(
+    createSessions("main", [MAIN, key]),
+  );
+  sidebar.sessionKey = MAIN;
+  await sidebar.updateComplete;
+  const link = find<HTMLAnchorElement>(
+    `[data-session-key="${key}"] .sidebar-recent-session__link`,
+  )!;
+  link.click();
+  await sidebar.updateComplete;
+  expect(onNavigate).toHaveBeenCalledExactlyOnceWith("chat", { pathname: link.pathname });
+  expect(setSessionKey).not.toHaveBeenCalled();
+});
+
 it("qualifies unscoped session rows with the selected agent", async () => {
   const { sidebar, find } = await mountAgentSidebar(
     createSessions("research", [RESEARCH, "telegram:12345"]),

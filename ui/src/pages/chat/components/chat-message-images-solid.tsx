@@ -416,7 +416,7 @@ export function createMessageImagePresentation(props: MessageImageProps) {
       previewElement = document.createElement("img");
       previewElement.className = "chat-message-image";
       previewElement.referrerPolicy = "no-referrer";
-      previewElement.decoding = "async";
+      previewElement.decoding = isInlineImageSource(url) ? "sync" : "async";
     }
     const element = previewElement;
     if (previewEvents?.element !== element) {
@@ -437,7 +437,7 @@ export function createMessageImagePresentation(props: MessageImageProps) {
     );
     if (changed) {
       element.style.visibility = "";
-      if (thumbnail?.url === url && element.decode) {
+      if ((thumbnail?.url === url || isInlineImageSource(url)) && element.decode) {
         // Keep the reserved surface visible; only this preview waits for its pixels.
         element.style.visibility = "hidden";
         const reveal = () => {

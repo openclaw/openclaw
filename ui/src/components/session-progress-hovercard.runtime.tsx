@@ -125,6 +125,15 @@ function createSessionProgressHovercard(
     }
   });
 
+  let pressedSession: string | undefined;
+  const handlePointerDown = (event: PointerEvent) => {
+    const row = sessionProgressHoverTargetFromEvent(event);
+    if (row?.matches(".sidebar-recent-session")) {
+      pressedSession = row.dataset.sessionKey;
+      close();
+    }
+  };
+
   const handlePointerOver = (event: PointerEvent) => {
     if (event.pointerType === "touch" || !globalThis.matchMedia?.("(hover: hover)").matches) {
       return;
@@ -132,6 +141,12 @@ function createSessionProgressHovercard(
     const target = sessionProgressHoverTargetFromEvent(event);
     if (!target || sessionHovercardMenuOpen(host)) {
       return;
+    }
+    if (pressedSession && target.matches(".sidebar-recent-session")) {
+      if (target.dataset.sessionKey === pressedSession) {
+        return;
+      }
+      pressedSession = undefined;
     }
     const enter = () => {
       activate(target, target, delayed ? OPEN_DELAY_MS : SWEEP_OPEN_DELAY_MS, delayed);
@@ -164,6 +179,9 @@ function createSessionProgressHovercard(
       ? focused?.closest<HTMLElement>("a.sidebar-recent-session__link")
       : focused;
     if (!target || !trigger || sessionHovercardMenuOpen(host)) {
+      return;
+    }
+    if (pressedSession && target.dataset.sessionKey === pressedSession && target !== trigger) {
       return;
     }
     activate(target, trigger, 0, false);
@@ -218,14 +236,30 @@ function createSessionProgressHovercard(
       }
       return;
     }
-    close(delay > 0);
+    const sweep =
+      open &&
+      hovercard.card &&
+      !hovercard.cardFocusInside &&
+      !hovercard.focusInside &&
+      target === trigger &&
+      activeTarget?.matches(".sidebar-recent-session") &&
+      target.matches(".sidebar-recent-session") &&
+      target.closest("openclaw-app-sidebar") === activeTarget.closest("openclaw-app-sidebar");
+    if (!sweep) {
+      close(delay > 0);
+    }
     activeTarget = target;
     activeTrigger = trigger;
     activeSession = { sessionKey, agentId };
-    open = false;
     animateNextOpen = animateEntry;
     lastProgressCard = null;
     progressCards?.watch(watchOwner, [activeSession]);
+    if (sweep) {
+      hovercard.pointerInside = true;
+      hovercard.moveToTrigger(trigger);
+      loadAndShow(sessionKey);
+      return;
+    }
     hovercard.markTrigger(trigger);
     activeTargetObserver.observe(host, {
       attributes: true,
@@ -295,6 +329,7 @@ function createSessionProgressHovercard(
     }
     const gateway = applicationGateway();
     const revision = JSON.stringify({
+      artifactKey,
       gateway: gatewaySnapshotRevision,
       title,
       progress: lastProgressCard?.revision ?? null,
@@ -522,6 +557,28 @@ function createSessionProgressHovercard(
   onSettled(() => {
     host.style.display = "contents";
     const stops = [
+      listen(host, "pointerdown", handlePointerDown, true),
+      listen(
+        document,
+        "pointermove",
+        (event) => {
+          if (
+            pressedSession &&
+            sessionProgressHoverTargetFromEvent(event)?.dataset.sessionKey !== pressedSession
+          ) {
+            pressedSession = undefined;
+          }
+        },
+        { passive: true },
+      ),
+      listen(
+        document,
+        "keydown",
+        () => {
+          pressedSession = undefined;
+        },
+        true,
+      ),
       listen(host, "pointerover", { handleEvent: handlePointerOver }),
       listen(host, "pointerout", { handleEvent: handlePointerOut }),
       listen(host, "focusin", { handleEvent: handleFocusIn }),

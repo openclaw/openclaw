@@ -123,6 +123,8 @@ export function hydrateLinkFavicons(root: ParentNode, fetchFavicon?: LinkFavicon
         "error",
         () => {
           settled.abort();
+          image.removeAttribute("src");
+          image.classList.remove("is-loaded");
           image.dataset.linkFaviconState = "failed";
         },
         { signal: settled.signal },

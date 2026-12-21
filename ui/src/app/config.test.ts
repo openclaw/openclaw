@@ -48,6 +48,7 @@ const documentPayload: ControlUiBootstrapConfig = {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  window.localStorage.clear();
   document.documentElement.removeAttribute(CONTROL_UI_BOOTSTRAP_CONFIG_ATTRIBUTE);
 });
 
@@ -219,3 +220,29 @@ it.each(["cookie", "retired", "replacement", "newer", "aborted"] as const)(
     }
   },
 );
+
+it("reserves link favicon slots before bootstrap confirms without enabling fetches early, and persists confirmed policy", async () => {
+  fetchMock
+    .mockResolvedValueOnce(Response.json({ basePath: "", automaticallyFetchFavicons: false }))
+    .mockResolvedValueOnce(Response.json({ basePath: "", automaticallyFetchFavicons: true }));
+
+  const first = setup();
+  expect(first.current.automaticallyFetchFavicons).toBe(false);
+  expect(first.current.linkFaviconSlots).toBe(true);
+
+  await first.refresh();
+  expect(first.current.automaticallyFetchFavicons).toBe(false);
+  expect(first.current.linkFaviconSlots).toBe(false);
+
+  const afterDisabled = setup();
+  expect(afterDisabled.current.automaticallyFetchFavicons).toBe(false);
+  expect(afterDisabled.current.linkFaviconSlots).toBe(false);
+
+  await afterDisabled.refresh();
+  expect(afterDisabled.current.automaticallyFetchFavicons).toBe(true);
+  expect(afterDisabled.current.linkFaviconSlots).toBe(true);
+
+  const afterEnabled = setup();
+  expect(afterEnabled.current.automaticallyFetchFavicons).toBe(false);
+  expect(afterEnabled.current.linkFaviconSlots).toBe(true);
+});

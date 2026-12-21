@@ -40,6 +40,25 @@ export function getChatAttachmentDataUrl(attachment: ChatAttachment): string | n
   return attachment.dataUrl ?? payloads.get(attachment.id)?.dataUrl ?? null;
 }
 
+export function recordAttachmentImageSize(attachment: ChatAttachment, image: HTMLImageElement) {
+  const payload = payloads.get(attachment.id);
+  if (
+    payload?.dataUrl &&
+    image.getAttribute("src") === payload.dataUrl &&
+    image.naturalWidth &&
+    image.naturalHeight
+  ) {
+    payload.imageSize = { width: image.naturalWidth, height: image.naturalHeight };
+  }
+}
+
+export function getAttachmentImageSize(attachment: ChatAttachment) {
+  const payload = payloads.get(attachment.id);
+  return payload && payload.dataUrl === getChatAttachmentDataUrl(attachment)
+    ? payload.imageSize
+    : undefined;
+}
+
 export function getChatAttachmentVideoPosterUrl(
   attachment: ChatAttachment,
 ): Promise<string | null> | null {
