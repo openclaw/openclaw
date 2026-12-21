@@ -1,3 +1,4 @@
+import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { UI_RAIL_SHORTCUTS_PREFERENCE_KEY as PREF } from "../../../packages/gateway-protocol/src/schema/ui-navigation-preferences.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -13,56 +14,90 @@ import {
 } from "./sessions-read-cache.test-support.js";
 import type { GatewayClient, RespondFn } from "./types.js";
 
-it("frees a deleted session's pin and rail shortcut for every person", async () => {
-  await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
-    const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
-    setRuntimeConfigSnapshot(cfg);
-    const alice = identifiedClient(ensureProfileForEmail("alice@pins.test").id);
-    const bob = identifiedClient(ensureProfileForEmail("bob@pins.test").id);
-    for (const client of [alice, bob]) {
-      client.connect.caps = ["personal-session-pins"];
-      client.connect.scopes = ["operator.admin", "operator.read", "operator.write"];
-    }
-    const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
-    const key = (index: number) =>
-      `agent:main:dashboard:00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
-    const pinned = Array.from({ length: 60 }, (_, index) => key(index));
-    const next = key(60);
-    for (const sessionKey of [...pinned, next]) {
-      replaceSessionEntrySync(
-        { agentId: "main", sessionKey },
-        { sessionId: sessionKey, updatedAt: 1 },
-      );
-    }
-    await initializeSessionReadContext(context);
-    async function rpc(client: GatewayClient, method: string, params: Record<string, unknown>) {
-      const respond = vi.fn<RespondFn>();
-      await handleGatewayRequest({
-        req: { type: "req", id: "pins", method, params },
-        client,
-        context,
-        respond,
-        isWebchatConnect: () => false,
-      });
-      const [ok, value, error] = respond.mock.calls[0]!;
-      if (!ok) {
-        throw new Error(error?.message ?? "RPC failed");
+const key = (index: number, agentId = "main") =>
+  `agent:${agentId}:dashboard:00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
+const pin = (sessionKey: string) => `session:${sessionKey}`;
+const keys = Array.from({ length: 60 }, (_, index) => key(index));
+const next = key(60);
+
+async function withPins(
+  run: (fixture: {
+    alice: GatewayClient;
+    bob: GatewayClient;
+    rpc: (
+      client: GatewayClient,
+      method: string,
+      params: Record<string, unknown>,
+    ) => Promise<unknown>;
+    save: (client: GatewayClient, entries: unknown[], expected?: unknown[]) => Promise<unknown>;
+    shortcuts: (client: GatewayClient) => Promise<unknown>;
+  }) => Promise<void>,
+  customStore?: "loaded" | "missing",
+) {
+  await withOpenClawTestState(
+    { scenario: "minimal", prepareProfileCatalog: true },
+    async (state) => {
+      const store = path.join(state.root, "chats", "{agentId}", "sessions.sqlite");
+      const cfg: OpenClawConfig = {
+        agents: { entries: { main: {} } },
+        ...(customStore ? { session: { store } } : {}),
+      };
+      const storePath = customStore === "loaded" ? store.replace("{agentId}", "main") : undefined;
+      setRuntimeConfigSnapshot(cfg);
+      const alice = identifiedClient(ensureProfileForEmail("alice@pins.test").id);
+      const bob = identifiedClient(ensureProfileForEmail("bob@pins.test").id);
+      for (const client of [alice, bob]) {
+        client.connect.caps = ["personal-session-pins"];
+        client.connect.scopes = ["operator.admin", "operator.read", "operator.write"];
       }
-      return value;
-    }
-    const shortcuts = async (client: GatewayClient) =>
-      (
-        (await rpc(client, "users.prefs.get", { keys: [PREF] })) as {
-          entries: Record<string, unknown>;
+      const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
+      for (const sessionKey of [...keys, next]) {
+        replaceSessionEntrySync(
+          { agentId: "main", sessionKey, storePath },
+          { sessionId: sessionKey.slice(-36), updatedAt: 1 },
+        );
+      }
+      await initializeSessionReadContext(context);
+      async function rpc(client: GatewayClient, method: string, params: Record<string, unknown>) {
+        const respond = vi.fn<RespondFn>();
+        await handleGatewayRequest({
+          req: { type: "req", id: "pins", method, params },
+          client,
+          context,
+          respond,
+          isWebchatConnect: () => false,
+        });
+        const [ok, value, error] = respond.mock.calls[0]!;
+        if (!ok) {
+          throw new Error(error?.message ?? "RPC failed");
         }
-      ).entries[PREF];
-    const deleted = pinned[0]!;
-    await rpc(alice, "users.prefs.set", {
-      entries: { [PREF]: pinned.map((sessionKey) => `session:${sessionKey}`) },
-    });
-    await rpc(bob, "users.prefs.set", {
-      entries: { [PREF]: ["route:usage", `session-rail:${deleted}`, `session:${pinned[1]}`] },
-    });
+        return value;
+      }
+      await run({
+        alice,
+        bob,
+        rpc,
+        save: (client, entries, expected) =>
+          rpc(client, "users.prefs.set", {
+            entries: { [PREF]: entries },
+            ...(expected ? { expectedEntries: { [PREF]: expected } } : {}),
+          }),
+        shortcuts: async (client) =>
+          (
+            (await rpc(client, "users.prefs.get", { keys: [PREF] })) as {
+              entries: Record<string, unknown>;
+            }
+          ).entries[PREF],
+      });
+    },
+  );
+}
+
+it("frees a deleted session's pin and rail shortcut for every person", async () => {
+  await withPins(async ({ alice, bob, rpc, save, shortcuts }) => {
+    const deleted = keys[0]!;
+    await save(alice, keys.map(pin));
+    await save(bob, ["route:usage", `session-rail:${deleted}`, pin(keys[1]!)]);
     await expect(rpc(alice, "sessions.patch", { key: next, pinned: true })).rejects.toThrow(
       /sidebar is full/,
     );
@@ -71,10 +106,58 @@ it("frees a deleted session's pin and rail shortcut for every person", async () 
       deleted: true,
     });
 
-    await expect(shortcuts(bob)).resolves.toEqual(["route:usage", `session:${pinned[1]}`]);
+    await expect(shortcuts(bob)).resolves.toEqual(["route:usage", pin(keys[1]!)]);
     await rpc(alice, "sessions.patch", { key: next, pinned: true });
-    await expect(shortcuts(alice)).resolves.toEqual(
-      [...pinned.slice(1), next].map((sessionKey) => `session:${sessionKey}`),
-    );
+    await expect(shortcuts(alice)).resolves.toEqual([...keys.slice(1), next].map(pin));
   });
 });
+
+it("recovers a list already filled by deleted sessions and keeps every other shortcut", async () => {
+  await withPins(async ({ alice, bob, rpc, save, shortcuts }) => {
+    const [deleted, archived] = keys as [string, string];
+    await rpc(alice, "sessions.delete", { key: deleted });
+    await rpc(alice, "sessions.patch", {
+      key: archived,
+      expectedSessionId: archived.slice(-36),
+      archived: true,
+    });
+    const kept = ["route:usage", `session-rail:${archived}`, pin(key(1, "unavailable"))];
+    const full = [
+      ...kept,
+      pin(deleted),
+      ...Array.from({ length: 56 }, (_, index) => pin(key(100 + index))),
+    ];
+
+    await save(alice, full);
+    await rpc(alice, "sessions.patch", { key: next, pinned: true });
+    await expect(shortcuts(alice)).resolves.toEqual([...kept, pin(next)]);
+
+    await save(bob, full);
+    const wanted = [...full, pin(next), pin(keys[2]!)];
+    await expect(save(bob, wanted)).rejects.toThrow(/value-too-large/);
+    await expect(shortcuts(bob)).resolves.toEqual(full);
+    await expect(save(bob, wanted, full)).resolves.toEqual({ status: "conflict" });
+    await expect(shortcuts(bob)).resolves.toEqual(kept);
+    await expect(save(bob, [...kept, pin(next)], kept)).resolves.toEqual({ status: "ok" });
+  });
+});
+
+it.each([
+  { customStore: "loaded", recovers: true },
+  { customStore: "missing", recovers: false },
+] as const)(
+  "drops absent sessions only while the configured store is $customStore",
+  async ({ customStore, recovers }) => {
+    await withPins(async ({ alice, rpc, save, shortcuts }) => {
+      const full = Array.from({ length: 60 }, (_, index) => pin(key(100 + index)));
+      await save(alice, full);
+      const pinning = rpc(alice, "sessions.patch", { key: next, pinned: true });
+      if (recovers) {
+        await pinning;
+      } else {
+        await expect(pinning).rejects.toThrow(/sidebar is full/);
+      }
+      await expect(shortcuts(alice)).resolves.toEqual(recovers ? [pin(next)] : full);
+    }, customStore);
+  },
+);

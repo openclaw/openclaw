@@ -5,6 +5,7 @@ import {
   sessionWorktreeAvailability,
 } from "../agents/worktrees/session-lifecycle.js";
 import { collectCanonicalSessionLookupKeys } from "../config/sessions/main-session-key.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
   isPreparedSessionSharingChange,
   type readPreparedSessionEntryChange,
@@ -925,6 +926,18 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       return state && state.status === "ready" && state.target.canonicalKey === query.key
         ? state.target
         : undefined;
+    },
+    /** A store that was missing at load has no rows here, so absence counts only once it is loaded. */
+    isConfirmedAbsent(query: Omit<records.Lookup, "storePath">) {
+      if (!isReady() || lookup(query)) {
+        return false;
+      }
+      const { agentId } = query;
+      const configured = resolveSessionStorePathCore(cfg.session?.store, { agentId, env });
+      return [
+        ...scope.physicalPaths(configured, agentId),
+        ...scope.select({ agentId }).paths.keys(),
+      ].every((storePath) => stores.has(storePath));
     },
     get sharingRevision() {
       return disposed || topologyDirty ? undefined : revisions.sharing();
