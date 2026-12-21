@@ -623,6 +623,7 @@ describe("message tool terminal source actions", () => {
       currentChannelId: "C12345678",
       currentMessagingTarget: "C12345678",
       currentMessageId: "inbound-1",
+      currentSourceTurnId: "admitted-source",
       currentChatType: chatType ?? ("direct" as const),
     };
     const sessionKey = `agent:main:workspace:${source.currentChatType}:C12345678`;
@@ -650,8 +651,13 @@ describe("message tool terminal source actions", () => {
     expect(handleAction).toHaveBeenCalledTimes(args.dryRun ? 0 : 1);
     if (completes) {
       expect(result.details).toHaveProperty("messageDelivery.sourceReplyDelivered", true);
+      expect(result.details).toHaveProperty(
+        "messageDelivery.sourceTurnId",
+        source.currentSourceTurnId,
+      );
     } else {
       expect(result.details).not.toHaveProperty("messageDelivery.sourceReplyDelivered");
+      expect(result.details).not.toHaveProperty("messageDelivery.sourceTurnId");
     }
     expect(
       isDeliveredMessageToolOnlySourceReplyResult({

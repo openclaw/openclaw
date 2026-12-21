@@ -3,6 +3,7 @@ import { isSessionBoundaryCommandText } from "../../auto-reply/command-detection
 import type { HistoryEntry } from "../../auto-reply/reply/history.types.js";
 import { normalizeInboundTextNewlines } from "../../auto-reply/reply/inbound-text.js";
 import type { FinalizedMsgContext } from "../../auto-reply/templating.js";
+import type { SessionRecentConversationTurn } from "../../config/sessions/transcript-recent-text.js";
 import {
   readRecentUserAssistantTextForSession,
   readRecentUserAssistantTurnsForSession,
@@ -53,6 +54,38 @@ function mergeableChatWindowEntries(ctx: FinalizedMsgContext) {
   );
 }
 
+function retainUnansweredHistory(history: HistoryEntry[], turns: SessionRecentConversationTurn[]) {
+  let bodies: Map<string | undefined, string> | undefined;
+  const answered = new Map<string, string>();
+  for (const turn of turns) {
+    if (!turn.isAnswered || !turn.messageId) {
+      continue;
+    }
+    if (!turn.messageIds) {
+      answered.set(turn.messageId, turn.text);
+      continue;
+    }
+    bodies ??= new Map(
+      history.map((entry) => [entry.messageId, normalizeInboundTextNewlines(entry.body)]),
+    );
+    const parts = turn.messageIds.map((id) => bodies?.get(id));
+    if (parts.every((part) => part !== undefined) && parts.join("\n").trim() === turn.text) {
+      for (const id of turn.messageIds) {
+        answered.set(id, bodies.get(id)!.trim());
+      }
+    }
+  }
+  if (answered.size === 0) {
+    return history;
+  }
+  return history.filter(
+    (entry) =>
+      !entry.messageId ||
+      Boolean(entry.media?.length) ||
+      answered.get(entry.messageId) !== normalizeInboundTextNewlines(entry.body).trim(),
+  );
+}
+
 const RECENT_HISTORY_CLOCK_SKEW_MS = 10 * 60_000;
 
 export async function filterAnsweredChannelHistory(params: {
@@ -66,63 +99,18 @@ export async function filterAnsweredChannelHistory(params: {
   if (candidates.length === 0) {
     return history;
   }
-  const bodies = new Map(
-    candidates.map((entry) => [entry.messageId!, normalizeInboundTextNewlines(entry.body)]),
-  );
   const timestamps = candidates.map((entry) => entry.timestamp);
   const turns = await readRecentUserAssistantTurnsForSession({
     agentId: params.agentId,
     sessionKey: params.sessionKey,
     storePath: params.storePath,
-    candidateMessageIds: [...bodies.keys()],
+    candidateMessageIds: candidates.map((entry) => entry.messageId!),
     ...(timestamps.every((timestamp) => timestamp !== undefined)
       ? { minTimestampMs: Math.min(...timestamps) - RECENT_HISTORY_CLOCK_SKEW_MS }
       : {}),
     includeMessageToolSourceReplies: true,
   });
-  const answered = new Map<string, string>();
-  const completedRuns = new Set<string>();
-  let replied = false;
-  let unidentifiedReply = false;
-  for (let index = turns.length - 1; index >= 0; index--) {
-    const turn = turns[index]!;
-    if (turn.role === "assistant") {
-      replied ||= turn.isCompletedAnswer === true;
-      if (turn.isCompletedAnswer && turn.runId) {
-        completedRuns.add(turn.runId);
-      }
-      unidentifiedReply ||= turn.isCompletedAnswer === true && !turn.runId;
-      continue;
-    }
-    const runId = turn.steerTargetRunId ?? turn.runId;
-    if (
-      ((replied && (!runId || unidentifiedReply)) || (runId && completedRuns.has(runId))) &&
-      turn.messageId &&
-      !answered.has(turn.messageId)
-    ) {
-      if (turn.messageIds) {
-        const parts = turn.messageIds.map((id) => bodies.get(id));
-        if (parts.every((part) => part !== undefined) && parts.join("\n").trim() === turn.text) {
-          for (const id of turn.messageIds) {
-            answered.set(id, bodies.get(id)!.trim());
-          }
-        }
-      } else {
-        answered.set(turn.messageId, turn.text);
-      }
-    }
-    replied = false;
-    unidentifiedReply = false;
-  }
-  if (answered.size > 0) {
-    return history.filter(
-      (entry) =>
-        !entry.messageId ||
-        Boolean(entry.media?.length) ||
-        answered.get(entry.messageId) !== normalizeInboundTextNewlines(entry.body).trim(),
-    );
-  }
-  return history;
+  return retainUnansweredHistory(history, turns);
 }
 
 export async function mergeSessionTranscriptContext(params: {
@@ -142,8 +130,19 @@ export async function mergeSessionTranscriptContext(params: {
     return;
   }
   const agentId = params.agentId?.trim() || parseAgentSessionKey(params.sessionKey)?.agentId;
-  if (options?.historyKind === "recent") {
-    if (agentId && params.ctx.InboundHistory?.length) {
+  if (!agentId) {
+    if (options?.historyKind === "recent") {
+      return;
+    }
+    throw new Error("Session transcript context requires an agent owner.");
+  }
+  const windows = mergeableChatWindowEntries(params.ctx);
+  const pendingHistory = windows.length === 0 && !options?.chatWindow;
+  if (
+    options?.historyKind === "recent" ||
+    (pendingHistory && (params.ctx.SessionKey ?? params.sessionKey) === params.sessionKey)
+  ) {
+    if (params.ctx.InboundHistory?.length) {
       params.ctx.InboundHistory = await filterAnsweredChannelHistory({
         ...params,
         agentId,
@@ -152,22 +151,15 @@ export async function mergeSessionTranscriptContext(params: {
     }
     return;
   }
-  if (!agentId) {
-    throw new Error("Session transcript context requires an agent owner.");
-  }
-  const windows = mergeableChatWindowEntries(params.ctx);
-  if (
-    windows.length === 0 &&
-    !options?.chatWindow &&
-    (params.ctx.SessionKey ?? params.sessionKey) === params.sessionKey
-  ) {
-    return;
-  }
-  const turns = await readRecentUserAssistantTextForSession({
+  const readTurns = pendingHistory
+    ? readRecentUserAssistantTurnsForSession
+    : readRecentUserAssistantTextForSession;
+  const turns: SessionRecentConversationTurn[] = await readTurns({
     agentId,
     sessionKey: params.sessionKey,
     storePath: params.storePath,
     limit,
+    ...(pendingHistory ? { includeMessageToolSourceReplies: true } : {}),
     ...(windows.length === 0 && options?.chatWindow === true
       ? {
           includeCronDirectDeliveryContext: true,
@@ -180,24 +172,29 @@ export async function mergeSessionTranscriptContext(params: {
       : {}),
     ...(options?.minTimestampMs !== undefined ? { minTimestampMs: options.minTimestampMs } : {}),
   });
+  if (pendingHistory && params.ctx.InboundHistory?.length) {
+    params.ctx.InboundHistory = retainUnansweredHistory(params.ctx.InboundHistory, turns);
+  }
   const labels = options?.senderLabels ?? { assistant: "Assistant", user: "User" };
-  const transcript = turns.map((turn) => {
-    const item: TranscriptMessage = {
-      entry: {
-        sender: `${labels[turn.role]}${turn.sourceChannel ? ` (${turn.sourceChannel})` : ""}`,
-        body: turn.text,
-      },
-      role: turn.role,
-    };
-    if (turn.id) {
-      item.transcriptId = turn.id;
-      item.entry.messageId = `session:${turn.id}`;
-    }
-    if (turn.timestamp !== undefined) {
-      item.entry.timestamp = turn.timestamp;
-    }
-    return item;
-  });
+  const transcript = turns
+    .filter((turn) => turn.text.length > 0 && !turn.isAnswered)
+    .map((turn) => {
+      const item: TranscriptMessage = {
+        entry: {
+          sender: `${labels[turn.role]}${turn.sourceChannel ? ` (${turn.sourceChannel})` : ""}`,
+          body: turn.text,
+        },
+        role: turn.role,
+      };
+      if (turn.id) {
+        item.transcriptId = turn.id;
+        item.entry.messageId = `session:${turn.id}`;
+      }
+      if (turn.timestamp !== undefined) {
+        item.entry.timestamp = turn.timestamp;
+      }
+      return item;
+    });
   if (transcript.length === 0) {
     return;
   }
