@@ -66,8 +66,7 @@ it("keeps the popup reachable and copies the exact path without opening the file
   expect(document.querySelectorAll("openclaw-tooltip[open]")).toHaveLength(1);
   const tooltip = tooltipOwner();
   outside.focus();
-  await page.elementLocator(anchor()).hover();
-  await expect.element(copyButton()).toBeVisible();
+  await reopen(tooltip);
   await userEvent.keyboard("{Escape}");
   await expect.poll(card).toBeNull();
   expect(handleEscape).not.toHaveBeenCalled();
