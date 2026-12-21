@@ -185,29 +185,7 @@ final class TalkModeManager {
         }
         do {
             if !original.supportsCameraSharing {
-                guard let gateway, let route = await gateway.currentRoute(),
-                      self.cameraRequestGeneration == generation, self.realtimeSession === original
-                else { return }
-                self.isStarting = true
-                defer { self.isStarting = false }
-                try await self.closeRealtimeVoiceForReplacement(
-                    gateway: gateway,
-                    route: route,
-                    sessionKey: self.mainSessionKey,
-                    preservingCameraRequest: true)
-                guard self.cameraRequestGeneration == generation, self.isEnabled,
-                      self.foregroundPushToTalkAllowed else { return }
-                let attemptID = self.startAttemptID
-                switch await self.startRealtimeIfAvailable(attemptID: attemptID, videoEnabled: true) {
-                case .started:
-                    break
-                case let .unavailable(issue):
-                    self.cameraError = issue.message
-                    _ = await self.startRealtimeIfAvailable(attemptID: attemptID)
-                    return
-                case .ignored:
-                    return
-                }
+                try await self.prepareCameraSession()
             }
             guard let session = self.realtimeSession,
                   self.cameraRequestGeneration == generation, self.isEnabled, self.foregroundPushToTalkAllowed
@@ -228,6 +206,50 @@ final class TalkModeManager {
             self.cameraVideoTrack = nil
             self.isCameraSharing = false
             self.cameraError = error.localizedDescription
+        }
+    }
+
+    func prepareCameraSession() async throws {
+        let attemptID = self.startAttemptID
+        guard self.isCurrentStartAttempt(attemptID), self.foregroundPushToTalkAllowed,
+              let original = self.realtimeSession, let gateway,
+              let route = await gateway.currentRoute(),
+              self.isCurrentStartAttempt(attemptID), self.foregroundPushToTalkAllowed,
+              self.realtimeSession === original
+        else { throw CancellationError() }
+        guard !original.supportsCameraSharing else { return }
+        do {
+            self.isStarting = true
+            defer {
+                if self.startAttemptID == attemptID { self.isStarting = false }
+            }
+            try await self.closeRealtimeVoiceForReplacement(
+                gateway: gateway,
+                route: route,
+                sessionKey: self.mainSessionKey,
+                preservingCameraRequest: true)
+            guard self.isCurrentStartAttempt(attemptID), self.foregroundPushToTalkAllowed else {
+                throw CancellationError()
+            }
+            switch await self.startRealtimeIfAvailable(attemptID: attemptID, videoEnabled: true) {
+            case .started:
+                return
+            case let .unavailable(issue):
+                throw NSError(
+                    domain: "TalkCamera",
+                    code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: issue.displayMessage])
+            case .ignored:
+                throw CancellationError()
+            }
+        } catch {
+            guard self.isCurrentStartAttempt(attemptID), self.foregroundPushToTalkAllowed else { throw error }
+            self.cameraError = error.localizedDescription
+            if self.realtimeSession == nil, self.realtimeRelaySession == nil {
+                self.pendingRealtimeIssue = Self.runtimeIssue(from: error)
+                await self.start()
+            }
+            throw error
         }
     }
 
