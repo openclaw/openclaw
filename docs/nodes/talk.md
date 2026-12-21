@@ -129,6 +129,12 @@ Gateway relay uses direct Platform-key WebSockets for `gpt-live-1` and
 Gateway-owned WebRTC for `gpt-live-1-codex`. Discord uses these same Gateway
 bridges when configured with the corresponding Live model.
 
+For camera input, use a client that sends a WebRTC video track, such as an
+iOS or Android build with live camera controls. Select `gpt-live-1.2` with
+an OpenAI Platform key that has model access. ChatGPT sign-in alone does not grant API access.
+The Gateway handles control and tool requests while the client sends media
+directly to OpenAI. The Gateway relay remains audio-only for GPT-Live.
+
 To request GPT-Live-1.1 on the Codex route, select `gpt-live-1.1-codex` in
 **Settings → Talk** or set `talk.realtime.model` to that value. This selector
 requires ChatGPT sign-in and does not fall back to a Platform API key.
@@ -158,7 +164,7 @@ for configuration and the limits on host-enforced meeting participation.
 | Gateway-relay Talk          | Codex route: OAuth-first WebRTC; public API and unlisted routes: direct Platform-key transport |
 | Discord realtime voice      | Same Gateway bridges as Talk: Codex OAuth-first WebRTC or public Platform-key WebSocket        |
 | Voice Call and telephony    | Platform-key backend WebSocket                                                                 |
-| iOS client-owned Talk       | Implemented; GPT-Live device live verification pending                                         |
+| iOS client-owned Talk       | Native WebRTC voice; live camera with public `gpt-live-1.2`                                    |
 | Apple Watch standalone Talk | Gateway-controlled WebRTC implemented; physical Watch verification pending                     |
 | Android realtime Talk       | Gateway-advertised released routes use relay; Android live audio verification pending          |
 

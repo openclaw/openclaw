@@ -389,6 +389,9 @@ importers:
       linkedom:
         specifier: 0.18.15
         version: 0.18.15
+      markdown-it-emoji:
+        specifier: 3.1.0
+        version: 3.1.0
       minimatch:
         specifier: 10.2.6
         version: 10.2.6

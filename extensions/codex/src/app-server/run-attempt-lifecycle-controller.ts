@@ -176,7 +176,13 @@ export function createCodexAttemptLifecycleController(
     });
     immediate.unref?.();
   };
-  const recordDynamicToolResult = (value: TerminalToolRelease) => {
+  const recordDynamicToolResult = (result: TerminalToolRelease) => {
+    // A recorded structured_output ends the collector run through its tool metadata, not a turn
+    // release: interrupting here would orphan the in-flight Codex call items of this response.
+    const value =
+      result.call.tool === "structured_output"
+        ? { ...result, response: { ...result.response, terminate: false } }
+        : result;
     if (
       value.response.success &&
       value.response.terminate === true &&
