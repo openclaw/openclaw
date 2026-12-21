@@ -64,7 +64,18 @@ const targets = [
   { name: "group", to: "chat/~nec/general", threadId: undefined },
   { name: "thread", to: "chat/~nec/general", threadId: "1700000000000" },
   { name: "routed thread", to: "chat/~nec/general", threadId: "1700000000000" },
-  { name: "queued reply", to: "chat/~nec/general", threadId: "1700000000000" },
+  {
+    name: "queued reply",
+    to: "chat/~nec/general",
+    threadId: "1700000000000",
+    quote: { threadId: "1234", replyToId: "1700000000000" },
+  },
+  {
+    name: "group quote overriding a malformed inherited root",
+    to: "chat/~nec/general",
+    threadId: "1700000000000",
+    quote: { threadId: "1.23", replyToId: "1700000000000", replyToIdSource: "explicit" as const },
+  },
 ];
 
 function loopbackConfig(port: number) {
@@ -244,12 +255,20 @@ describe("tlon outbound loopback", () => {
             })
           : { threadId };
       expect(address?.threadId).toBe(threadId);
+      if (quote && "threadId" in quote && to === "chat/~nec/general") {
+        const admitted = await tlonPlugin.message?.durableFinal?.admitDeferredDelivery?.({
+          cfg,
+          channel: "tlon",
+          to,
+          phase: "recovery",
+          threadId: quote.threadId,
+        });
+        expect(admitted).toEqual({ status: "allowed" });
+      }
       const result = textSender({
         cfg,
         to,
-        ...(name === "queued reply"
-          ? { threadId: "1234", replyToId: threadId }
-          : (quote ?? address)),
+        ...(quote ?? address),
         text: "accepted message",
         assertDirectAdapterHandoff: () => controller.signal.throwIfAborted(),
         onPlatformSendDispatch,
@@ -400,9 +419,9 @@ describe("tlon outbound loopback", () => {
       res.writeHead(400);
       res.end();
     });
-    await expect(
-      textSender!({ cfg: loopbackConfig(port), ...target, text: "Invalid" }),
-    ).rejects.toThrow(/Tlon/);
+    const result = textSender!({ cfg: loopbackConfig(port), ...target, text: "Invalid" });
+    await expect(result).rejects.toThrow(/Tlon/);
+    await expect(result).rejects.toMatchObject({ retryable: false });
     expect(requests).not.toHaveBeenCalled();
   });
 

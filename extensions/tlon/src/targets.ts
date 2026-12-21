@@ -88,6 +88,14 @@ export function parseTlonTarget(raw?: string | null): TlonTarget | null {
   return null;
 }
 
+export function requireTlonTarget(raw: unknown) {
+  const parsed = typeof raw === "string" && parseTlonTarget(raw);
+  if (!parsed) {
+    throw new Error(`Invalid Tlon target. Use ${formatTargetHint()}`);
+  }
+  return parsed;
+}
+
 export function resolveTlonOutboundTarget(to?: string | null) {
   const parsed = parseTlonTarget(to ?? "");
   if (!parsed) {
@@ -142,16 +150,11 @@ function isNumericChatQuote(target: TlonTarget, replyTo: unknown) {
   return target.kind !== "group" && normalizeTlonPostId(replyTo) !== undefined;
 }
 
-export function resolveTlonSelectedRoot(
-  target: TlonTarget,
-  threadId: unknown,
-  replyTo: unknown,
-  ownShip?: string,
-) {
+export function resolveTlonSelectedRoot(target: TlonTarget, threadId: unknown, replyTo: unknown) {
   if (threadId == null && isNumericChatQuote(target, replyTo)) {
     return undefined;
   }
-  return resolveTlonThreadRoot(target, threadId ?? replyTo, replyTo, ownShip, "explicit");
+  return resolveTlonThreadRoot(target, threadId ?? replyTo, replyTo, undefined, "explicit");
 }
 
 export function resolveTlonReplyTransport(params: {

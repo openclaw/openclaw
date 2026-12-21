@@ -112,7 +112,6 @@ it.each(["live", "recovery"] as const)("checks Tlon roots before %s delivery", (
   for (const [to, valid, malformed] of [
     ["~bus", "~zod/1.234", "~bus/1.23"],
     ["club:0v1.abcde", "~nec/1.234", "~bus/1.23"],
-    ["chat/~nec/general", "1.234", "1.23"],
   ] as const) {
     expect(check(to)).toEqual({ status: "allowed" });
     expect(check(to, valid)).toEqual({ status: "allowed" });
@@ -121,6 +120,10 @@ it.each(["live", "recovery"] as const)("checks Tlon roots before %s delivery", (
       reason: expect.stringContaining("root post ID"),
     });
   }
+  for (const root of [undefined, "1.234", "1.23"]) {
+    expect(check("chat/~nec/general", root)).toEqual({ status: "allowed" });
+  }
+  expect(check("not/a/target", "1234")).toMatchObject({ status: "permanent_rejection" });
   expect(check("~bus", "~nec/1.234")).toEqual({
     status: "permanent_rejection",
     reason: expect.stringContaining("participant"),

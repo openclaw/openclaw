@@ -28,6 +28,7 @@ import {
   normalizeShip,
   normalizeTlonPostId,
   parseTlonTarget,
+  requireTlonTarget,
   resolveTlonOutboundTarget,
   resolveTlonReplyTransport,
   resolveTlonSelectedRoot,
@@ -38,19 +39,17 @@ import { listTlonAccountIds, resolveTlonAccount } from "./types.js";
 
 const TLON_CHANNEL_ID = "tlon" as const;
 
-function resolveTlonActionTarget(
-  { to, target, threadId, replyTo }: Readonly<Record<string, unknown>>,
-  ownShip?: string,
-) {
+function resolveTlonActionTarget({
+  to,
+  target,
+  threadId,
+  replyTo,
+}: Readonly<Record<string, unknown>>) {
   if (threadId == null && replyTo == null) {
     return undefined;
   }
-  const raw = to ?? target;
-  const peer = typeof raw === "string" && parseTlonTarget(raw);
-  if (!peer) {
-    throw new Error(`Invalid Tlon target. Use ${formatTargetHint()}`);
-  }
-  return { peer, root: resolveTlonSelectedRoot(peer, threadId, replyTo, ownShip) };
+  const peer = requireTlonTarget(to ?? target);
+  return { peer, root: resolveTlonSelectedRoot(peer, threadId, replyTo) };
 }
 
 function resolveTlonOutboundSessionRoute(params: ChannelOutboundSessionRouteParams) {
@@ -228,9 +227,19 @@ export const tlonPlugin = createChatChannelPlugin<
         ...tlonMessageAdapter.durableFinal,
         admitDeferredDelivery: ({ cfg, accountId, to, threadId }) => {
           if (threadId != null) {
-            const { ship } = resolveTlonAccount(cfg, accountId);
             try {
-              resolveTlonActionTarget({ to, threadId }, ship ? normalizeShip(ship) : undefined);
+              const peer = requireTlonTarget(to);
+              // A group quote can replace the inherited root after queue admission.
+              // The sender validates that choice before upload or login.
+              if (peer.kind !== "group") {
+                const { ship } = resolveTlonAccount(cfg, accountId);
+                resolveTlonThreadRoot(
+                  peer,
+                  threadId,
+                  undefined,
+                  ship ? normalizeShip(ship) : undefined,
+                );
+              }
             } catch (error) {
               return {
                 status: "permanent_rejection",

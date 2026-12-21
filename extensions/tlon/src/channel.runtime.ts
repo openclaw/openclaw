@@ -10,12 +10,7 @@ import {
 } from "openclaw/plugin-sdk/error-runtime";
 import { runChannelProbe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { monitorTlonProvider } from "./monitor/index.js";
-import {
-  formatTargetHint,
-  normalizeShip,
-  parseTlonTarget,
-  resolveTlonThreadRoot,
-} from "./targets.js";
+import { normalizeShip, requireTlonTarget, resolveTlonThreadRoot } from "./targets.js";
 import { resolveTlonAccount } from "./types.js";
 import { authenticate } from "./urbit/auth.js";
 import { ssrfPolicyFromDangerouslyAllowPrivateNetwork } from "./urbit/context.js";
@@ -57,10 +52,7 @@ async function sendTlonOutbound(params: ChannelOutboundContext, kind: "text" | "
     );
   }
 
-  const parsed = parseTlonTarget(to);
-  if (!parsed) {
-    throw new Error(`Invalid Tlon target. Use ${formatTargetHint()}`);
-  }
+  const parsed = requireTlonTarget(to);
   const account = resolvedAccount as ConfiguredTlonAccount;
   const fromShip = normalizeShip(account.ship);
   let root: string | undefined;
