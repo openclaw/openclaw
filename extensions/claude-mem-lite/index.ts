@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
+import { embed, rank, type Vector } from "./retrieval.js";
 
 const maxDecisions = 512;
 type Ledger = { notes: string[]; receipts: string[] };
@@ -199,7 +200,17 @@ export default definePluginEntry({
           if (id && prior?.receipts.includes(id)) {
             return;
           }
-          const evidence = recall ? candidates(prior?.notes ?? [], text) : [];
+          const strategy = api.pluginConfig?.strategy;
+          const experimental =
+            strategy === "hybrid" ||
+            strategy === "compact" ||
+            strategy === "timeline" ||
+            strategy === "adaptive";
+          let evidence = recall
+            ? experimental
+              ? (prior?.notes ?? [])
+              : candidates(prior?.notes ?? [], text)
+            : [];
           if (!capture && !evidence.length) {
             return;
           }
@@ -239,7 +250,28 @@ export default definePluginEntry({
             if (!recall || !evidence.length) {
               return;
             }
-            const code = await decide(instruction, evidence);
+            let resolve = true;
+            if (experimental) {
+              let vectors: Vector[] = [];
+              if (api.pluginConfig?.localBge === true) {
+                assertCurrent();
+                try {
+                  vectors = await embed([...evidence, text], signal);
+                } catch {
+                  signal.throwIfAborted();
+                  api.logger.warn(
+                    "Claude-Mem Lite local embeddings unavailable. Using lexical ranking.",
+                  );
+                }
+                assertCurrent();
+              }
+              const ranked = rank(evidence, text, vectors, strategy);
+              evidence = ranked.ids.map((i) => evidence[i]!);
+              resolve = ranked.resolve;
+            }
+            const code = resolve
+              ? await decide(instruction, evidence)
+              : evidence.map((_, i) => i + 1).join(",");
             if (code === "MISS") {
               return {
                 prependContext:

@@ -39,3 +39,18 @@ Eligible user turns and relevant records can reach the configured model provider
 The extension checks incognito session keys before opening state or calling a model. It requires memory search authority and skips read-only, withheld, invalidated and tainted turns. Owner-private decisions follow the agent and active project set. Conversation decisions also require the same session identity. With legacy Memory Core, untainted Control UI webchat turns use the single-line prompt and stay within the same requesting device, session generation, agent and projects. Unscoped local turns are restricted to the untainted main session without transport provenance.
 
 OpenClaw plugin state holds up to 256 scopes. Each scope retains the last 512 decisions verbatim and up to 512 hashed admission IDs. Identical consecutive statements share a row. A retried message with a retained ID is skipped. Replay protection depends on the host supplying a stable message ID. The whole scope expires after 30 days without writes. Active scopes can retain older decisions longer. The new store does not load the earlier draft's records. Disabling or upgrading does not erase old records.
+
+## 0.9 experimental replay
+
+This branch retains the original selector by default (`strategy: "classic"`). Choose a strategy explicitly in plugin config. These are alternative experiments, not successive releases.
+
+| Strategy | Context passed to the answer model                                                                                                                                                   |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| hybrid   | Up to three results ranked by inverse-frequency lexical coverage (58%) and optional local vector similarity (42%).                                                                   |
+| compact  | The same ranking limited to two results.                                                                                                                                             |
+| timeline | Group records sharing a literal prefix with the top hit. Prioritize that group, preserving insertion order and at most three records.                                                |
+| adaptive | Use the timeline path for unambiguous hits. For competing hits, weak lexical coverage or multiple versions, ask the configured model to select from up to six chronological records. |
+
+Set `localBge: true` only after starting a trusted 384-dimensional BGE endpoint on `http://127.0.0.1:18467/v1/embeddings`. It receives eligible questions and the entire current scope of up to 512 notes in batches of 16. With this flag off there is no embedding request. The live path computes vectors per question. It keeps no separate vector store. If embeddings fail before the hook deadline, ranking falls back to lexical matches. An expired deadline can leave the turn without memory.
+
+The controlled replay precomputes those vectors and reuses identical model requests. It measures evidence and answer quality, not production latency. The experiments retain model classification for capture versus lookup. Historical order is insertion order. Similar prefixes can conflate different facts, and the model can infer the wrong version even when the notes are available. Keep these options experimental pending real agent testing.

@@ -305,3 +305,21 @@ it("restricts legacy webchat to one device, session generation and matching chat
     expect(await ask(query, { ...dashboard, ...change }, plain)).toBeUndefined();
   }
 });
+
+it("keeps the experimental embedding path off for incognito, disabled recall and absent consent", async () => {
+  const { ask, pluginConfig } = setup();
+  const mock = vi.fn();
+  vi.stubGlobal("fetch", mock);
+  try {
+    Object.assign(pluginConfig, { strategy: "adaptive" });
+    await ask(fact);
+    await ask(query);
+    Object.assign(pluginConfig, { localBge: true });
+    await ask(query, { sessionKey: "agent:main:dashboard:incognito-demo" });
+    pluginConfig.recall = false;
+    await ask(query);
+    expect(mock).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

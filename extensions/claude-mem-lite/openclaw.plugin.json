@@ -27,6 +27,23 @@
         "type": "boolean",
         "default": true,
         "description": "Include up to three matching decisions before a reply."
+      },
+      "strategy": {
+        "type": "string",
+        "enum": [
+          "classic",
+          "hybrid",
+          "compact",
+          "timeline",
+          "adaptive"
+        ],
+        "default": "classic",
+        "description": "Experimental evidence strategy."
+      },
+      "localBge": {
+        "type": "boolean",
+        "default": false,
+        "description": "Send eligible scoped notes and questions to a local BGE server at 127.0.0.1:18467 for experimental strategies."
       }
     }
   }
