@@ -15,6 +15,7 @@ import { SESSION_TOTAL_TOKENS_VERSION } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
+import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import { onSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
 import { buildGatewaySessionSnapshot } from "./session-event-payload.js";
@@ -206,6 +207,25 @@ test("projects a live turn before a private owed child without changing earlier 
   } finally {
     subagentRuns.delete(child.runId);
   }
+});
+
+test("distinguishes hidden maintenance from a visible turn on the same active goal", async () => {
+  const entry = { ...BASE_ENTRY, goal: createSessionGoalFixture("goal", "Finish") };
+  const target = {
+    sessionKey: KEY,
+    sessionId: entry.sessionId,
+    agentId: "main",
+    storePath: "store",
+  };
+  const state = () =>
+    buildGatewaySessionRow(rowParams(entry, { storePath: target.storePath })).goalRunState;
+  await withSessionTurn({ ...target, projectSessionActive: false }, async () => {
+    expect(state()).toBe("idle");
+  });
+  await withSessionTurn(target, async () => {
+    expect(state()).toBe("continuing");
+  });
+  expect(state()).toBe("idle");
 });
 
 test("reads queued work only for the same physical session, then returns to idle", async () => {

@@ -128,11 +128,13 @@ export function hasQueuedSessionControllerTurn(key: string, target: SessionTarge
   return (
     mailbox?.entries.some(
       (input) =>
+        input.sourceAdapter?.projectSessionActive !== false &&
         (input.phase === "claimed" ||
           (input.phase === "waiting" && (input.task || input.ready || input.payload === "ready")) ||
           (input.phase === "injecting" && input.payload === "ready")) &&
         !input.retirementRequested &&
         !input.abortSignal.aborted &&
+        !input.claim?.releaseRequested &&
         !input.claim?.abortController.signal.aborted &&
         (input.sourceSessionId ?? input.source?.run.sessionId ?? input.target?.incarnation) ===
           target.incarnation &&

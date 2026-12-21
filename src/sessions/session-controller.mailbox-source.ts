@@ -73,7 +73,12 @@ export function settleSessionControllerSourceInjectionOrder(
 const publishedTurns = new WeakSet<SessionControllerInput>();
 
 export function publishSessionControllerTurn(input: SessionControllerInput): void {
-  if (publishedTurns.has(input) || input.retirementRequested || input.abortSignal.aborted) {
+  if (
+    input.sourceAdapter?.projectSessionActive === false ||
+    publishedTurns.has(input) ||
+    input.retirementRequested ||
+    input.abortSignal.aborted
+  ) {
     return;
   }
   publishedTurns.add(input);
