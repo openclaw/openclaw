@@ -601,12 +601,18 @@ it("verifies the sealed harness with the control identity, not runner Git", () =
 
 describe("native isolated runner adapter", () => {
   it.each([
-    { workloadExit: 23, exportFails: false, expectedExit: 23 },
-    { workloadExit: 23, exportFails: true, expectedExit: 23 },
-    { workloadExit: 0, exportFails: true, expectedExit: 1 },
+    { workloadExit: 23, exportFailure: "none", chownExit: 0, expectedExit: 23 },
+    { workloadExit: 23, exportFailure: "symlink", chownExit: 0, expectedExit: 23 },
+    { workloadExit: 0, exportFailure: "symlink", chownExit: 0, expectedExit: 1 },
+    { workloadExit: 23, exportFailure: "oversized", chownExit: 0, expectedExit: 23 },
+    { workloadExit: 0, exportFailure: "oversized", chownExit: 0, expectedExit: 1 },
+    { workloadExit: 23, exportFailure: "none", chownExit: 9, expectedExit: 23 },
+    { workloadExit: 0, exportFailure: "none", chownExit: 9, expectedExit: 9 },
+    { workloadExit: 23, exportFailure: "existing-directory", chownExit: 0, expectedExit: 23 },
+    { workloadExit: 0, exportFailure: "existing-symlink", chownExit: 0, expectedExit: 1 },
   ])(
-    "preserves workload/export failure precedence ($workloadExit/$exportFails)",
-    ({ workloadExit, exportFails, expectedExit }) => {
+    "restores export ownership with failure precedence ($workloadExit/$exportFailure/$chownExit)",
+    ({ workloadExit, exportFailure, chownExit, expectedExit }) => {
       const root = tempDirs.make("performance-native-export-");
       const home = join(root, "home");
       const workspace = join(home, "workspace");
@@ -615,6 +621,8 @@ describe("native isolated runner adapter", () => {
       const output = join(workspace, ".artifacts/qa-performance/source");
       const baseline = join(tmp, "baseline");
       const capture = join(root, "arguments");
+      const ownershipCapture = join(root, "ownership");
+      const existingOutput = exportFailure.startsWith("existing-");
       for (const dir of [
         workspace,
         tmp,
@@ -634,8 +642,18 @@ describe("native isolated runner adapter", () => {
       writeJson(join(results, ".artifacts/qa-performance/source/workload-execution.json"), {
         exitCode: workloadExit,
       });
-      if (exportFails) {
+      if (exportFailure === "symlink") {
         symlinkSync(root, join(results, ".artifacts/qa-performance/source/escape"), "dir");
+      } else if (exportFailure === "oversized") {
+        writeFileSync(join(results, ".artifacts/qa-performance/source/oversized"), "fixture");
+      } else if (existingOutput) {
+        const retained = exportFailure === "existing-symlink" ? join(root, "retained") : output;
+        mkdirSync(retained, { recursive: true });
+        writeFileSync(join(retained, "sentinel"), "controller-owned");
+        if (exportFailure === "existing-symlink") {
+          mkdirSync(join(output, ".."), { recursive: true });
+          symlinkSync(retained, output, "dir");
+        }
       }
       const result = shell(
         `
@@ -649,14 +667,21 @@ install() {
   mkdir -p "$(dirname "\${!#}")"
   cp "\${@: -2}"
 }
-file_size() { wc -c < "$1"; }
-stat() { printf '%s:%s\\n' "$(id -u)" "$(id -g)"; }
-chown() { :; }
+file_size() {
+  if [[ "\${1##*/}" == oversized ]]; then printf '50000001\\n'; else wc -c < "$1"; fi
+}
+stat() {
+  [[ "$1:$2:$3" == "-c:%u:%g:$CONTROL_HOME" ]] || return 92
+  printf '%s:%s\\n' "$(id -u)" "$(id -g)"
+}
+chown() { printf '%s\\n' "$@" > "$OWNERSHIP_CAPTURE"; return "$CHOWN_EXIT"; }
 native_main source "$(printf 'a%.0s' {1..40})" "$(printf 'b%.0s' {1..40})" release 3 true "$OUTPUT" "$BASELINE" "$CONTROL_HOME" "$CONTROL_TMP" fixture-model "$WORKSPACE"
 `,
         {
           ...process.env,
           CAPTURE: capture,
+          OWNERSHIP_CAPTURE: ownershipCapture,
+          CHOWN_EXIT: String(chownExit),
           FIXTURE_RESULTS: results,
           OUTPUT: output,
           BASELINE: baseline,
@@ -666,11 +691,25 @@ native_main source "$(printf 'a%.0s' {1..40})" "$(printf 'b%.0s' {1..40})" relea
         },
       );
       expect(result.status, result.stderr).toBe(expectedExit);
-      if (exportFails) {
+      if (exportFailure === "symlink") {
         expect(result.stderr).toContain("links or special files are forbidden");
+      } else if (exportFailure === "oversized") {
+        expect(result.stderr).toContain("artifact tree exceeds payload limit");
+      } else if (existingOutput) {
+        expect(result.stderr).toContain("artifact destination already exists");
+        expect(readFileSync(join(output, "sentinel"), "utf8")).toBe("controller-owned");
       } else {
         expect(readJson(join(output, "qa-performance.json"))).toEqual({ status: "fail" });
         expect(readFileSync(join(output, "qa-performance.md"), "utf8")).toBe("failure evidence\n");
+      }
+      if (existingOutput) {
+        expect(existsSync(ownershipCapture)).toBe(false);
+      } else {
+        expect(readFileSync(ownershipCapture, "utf8").trim().split("\n")).toEqual([
+          "-R",
+          `${process.getuid?.()}:${process.getgid?.()}`,
+          output,
+        ]);
       }
       expect(readFileSync(capture, "utf8").trim().split("\n")).toEqual([
         "source",
