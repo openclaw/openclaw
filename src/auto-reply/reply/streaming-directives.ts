@@ -1,4 +1,8 @@
 import {
+  scanReasoningTags,
+  stripReasoningTagsFromMarkdown,
+} from "../../../packages/markdown-core/src/reasoning-tags-batch.js";
+import {
   createReasoningTagTextPartitioner,
   type ReasoningTagTextPartitioner,
 } from "../../../packages/markdown-core/src/reasoning-tags.js";
@@ -61,6 +65,13 @@ export const splitTrailingDirective = (
   };
 };
 
+const OPEN_REASONING_RETAINED_TAIL = 64;
+
+const stripReasoningForSilenceCheck = (text: string, recoverUnclosed = false) =>
+  text.includes("<")
+    ? stripReasoningTagsFromMarkdown(text, { mode: "strict", scope: "all", recoverUnclosed })
+    : text;
+
 export function createStreamingDirectiveAccumulator(): StreamingDirectiveAccumulator {
   return createStreamingDirectiveSnapshotAccumulator();
 }
@@ -76,6 +87,7 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
   let replyToTag = false;
   let hasReturnedText = false;
   let pendingProtocol = "";
+  let releasedProtocol = 0;
   let protocolResolved = false;
   let probeEnvelope = true;
   let envelopeParser: ReasoningTagTextPartitioner | undefined;
@@ -95,6 +107,7 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
     replyToTag = false;
     hasReturnedText = false;
     pendingProtocol = "";
+    releasedProtocol = 0;
     protocolResolved = false;
     probeEnvelope = true;
     envelopeParser = undefined;
@@ -135,13 +148,14 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
         } else {
           prepared = envelopeSource + prepared;
           if (visibleHead === "<final>") {
-            const source = sourceText + pendingProtocol + prepared;
+            const source = sourceText + pendingProtocol.slice(releasedProtocol) + prepared;
             const start = findReplyEnvelopeStart(source);
             if (start !== undefined) {
               sourceAppend = undefined;
               sourceText = source.slice(0, start);
               prepared = source.slice(start);
               pendingProtocol = "";
+              releasedProtocol = 0;
               protocolResolved = false;
               insideFinalEnvelope = true;
             }
@@ -156,13 +170,17 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
       pendingProtocol += prepared;
       let close = -1;
       if (insideFinalEnvelope) {
+        const trimmed = pendingProtocol.trimEnd();
         for (
-          let index = pendingProtocol.indexOf("<");
+          let index = trimmed.indexOf("<");
           index >= 0;
-          index = pendingProtocol.indexOf("<", index + 1)
+          index = trimmed.indexOf("<", index + 1)
         ) {
-          const tail = pendingProtocol.slice(index).trimEnd().toLowerCase();
-          if ("</final>".startsWith(tail) || tail.startsWith("</final>")) {
+          const window = trimmed.slice(index, index + "</final>".length).toLowerCase();
+          if (
+            window === "</final>" ||
+            (index + window.length === trimmed.length && "</final>".startsWith(window))
+          ) {
             close = index;
             break;
           }
@@ -175,39 +193,70 @@ export function createStreamingDirectiveSnapshotAccumulator(): StreamingDirectiv
         (!options?.final || closingTail === "</final>")
           ? pendingProtocol.slice(0, close)
           : pendingProtocol;
+      const body = insideFinalEnvelope
+        ? candidateText
+        : stripReasoningForSilenceCheck(candidateText);
       const stripped = stripMixedSilentReplyTokens(pendingProtocol);
       if (stripped !== null) {
         prepared = stripped;
         protocolResolved = true;
       } else if (options?.final) {
         if (
-          isModelFramedSilentReplyText(candidateText) &&
+          isModelFramedSilentReplyText(body) &&
           (!insideFinalEnvelope || closingTail === "</final>")
         ) {
           if (close >= 0) {
             sourceAppend = undefined;
             sourceText += pendingProtocol.slice(close);
           }
+          const reasoningClose = releasedProtocol
+            ? scanReasoningTags(pendingProtocol).tags.findLast((tag) => tag.isClose)
+            : undefined;
+          const reasoningEnd = reasoningClose
+            ? reasoningClose.index + reasoningClose.text.length
+            : 0;
+          if (reasoningEnd > releasedProtocol) {
+            sourceAppend = undefined;
+            sourceText += pendingProtocol.slice(releasedProtocol, reasoningEnd);
+          }
           pendingProtocol = "";
+          releasedProtocol = 0;
           protocolResolved = true;
           return null;
         }
-        prepared = pendingProtocol;
+        prepared = pendingProtocol.slice(releasedProtocol);
         protocolResolved = true;
       } else {
-        const candidate = candidateText.trimStart().toUpperCase();
+        const candidate = body.trimStart().toUpperCase();
         if (
           !candidate ||
           SILENT_REPLY_TOKEN.startsWith(candidate) ||
           isSilentReplyText(candidate) ||
-          couldBeModelFramedSilentReplyText(candidateText)
+          couldBeModelFramedSilentReplyText(body)
         ) {
-          return null;
+          if (candidate || body === candidateText) {
+            return null;
+          }
+          prepared = pendingProtocol.slice(releasedProtocol);
+          const openerEnd = pendingProtocol.indexOf(">") + 1;
+          const tailStart = pendingProtocol.length - OPEN_REASONING_RETAINED_TAIL;
+          if (
+            tailStart > openerEnd &&
+            stripReasoningForSilenceCheck(pendingProtocol, true).trim()
+          ) {
+            pendingProtocol =
+              pendingProtocol.slice(0, openerEnd) + pendingProtocol.slice(tailStart);
+          }
+          releasedProtocol = pendingProtocol.length;
+        } else {
+          prepared = pendingProtocol.slice(releasedProtocol);
+          protocolResolved = true;
         }
-        prepared = pendingProtocol;
-        protocolResolved = true;
       }
-      pendingProtocol = "";
+      if (protocolResolved) {
+        pendingProtocol = "";
+        releasedProtocol = 0;
+      }
     }
     sourceAppend = sourceAppend === "" && prepared === raw ? raw : undefined;
     sourceText += prepared;

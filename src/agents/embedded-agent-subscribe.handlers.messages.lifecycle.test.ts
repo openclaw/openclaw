@@ -950,3 +950,44 @@ it("preserves phase-aware voice and reply directives while deferring final media
   });
   expect(ctx.state.pendingAssistantReplyDirectives).toBeUndefined();
 });
+
+describe("model-framed silent replies after reasoning", () => {
+  const chunks = ["<th", "ink>qu", "iet</th", "ink>\n<chan", "nel|>NO_", "REPLY"];
+  const silentMessage = (text: string) =>
+    makeAgentAssistantMessage({ api: "ollama", content: [{ type: "text", text }] });
+
+  it.each([false, true])("keeps NO_REPLY out of the stream snapshot (final=%s)", (final) => {
+    const snapshot = extractAssistantStreamSnapshot(
+      createMessageUpdateContext(),
+      silentMessage(chunks.join("")),
+      { final },
+    );
+    expect(snapshot.text).not.toContain("NO_REPLY");
+    expect(snapshot.blockText).not.toContain("NO_REPLY");
+  });
+
+  it("keeps NO_REPLY out of streamed and final delivery", async () => {
+    const ctx = createMessageEndContext({ onAgentEvent, onBlockReply });
+    let text = "";
+    for (const delta of chunks) {
+      text += delta;
+      const partial = silentMessage(text);
+      await updateMessage(ctx, {
+        message: partial,
+        assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta, partial },
+      });
+      const snapshot = extractAssistantStreamSnapshot(ctx, partial, { final: false });
+      expect(snapshot.text).not.toContain("NO_REPLY");
+      expect(snapshot.blockText).not.toContain("NO_REPLY");
+      expect(ctx.state.assistantStream?.text ?? "").not.toContain("NO_REPLY");
+    }
+    await endMessage(ctx, { message: silentMessage(text) });
+    await ctx.flushBlockReplyBuffer();
+    expect(events().map((event) => String(event.data.text ?? ""))).not.toContainEqual(
+      expect.stringContaining("NO_REPLY"),
+    );
+    expect(onBlockReply.mock.calls.map(([reply]) => String(reply?.text ?? ""))).not.toContainEqual(
+      expect.stringContaining("NO_REPLY"),
+    );
+  });
+});

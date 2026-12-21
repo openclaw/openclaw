@@ -400,6 +400,24 @@ it("holds model-framed silence inside a split final envelope", () => {
   expect(accumulator.consume("", { final: true })).toBeNull();
 });
 
+it.each([
+  [["<think>quiet</think>\n<channel|>NO_REPLY"]],
+  [["<th", "ink>qu", "iet</th", "ink>\n<chan", "nel|>NO_", "REPLY"]],
+])("holds model-framed silence after reasoning: %j", (chunks) => {
+  const accumulator = createStreamingDirectiveAccumulator();
+  const streamed = chunks.map((chunk) => accumulator.consume(chunk)?.text ?? "");
+  streamed.push(accumulator.consume("", { final: true })?.text ?? "");
+  expect(streamed.join("")).not.toContain("NO_REPLY");
+  expect(accumulator.sourceText).not.toContain("NO_REPLY");
+});
+
+it("releases reasoning and visible text that follows it", () => {
+  const accumulator = createStreamingDirectiveAccumulator();
+  const chunks = ["<th", "ink>qu", "iet</th", "ink>\n<chan", "nel|>Hello"];
+  const streamed = chunks.map((chunk) => accumulator.consume(chunk)?.text ?? "").join("");
+  expect(streamed + (accumulator.consume("", { final: true })?.text ?? "")).toBe(chunks.join(""));
+});
+
 it("streams split indented code framing as visible text", () => {
   const accumulator = createStreamingDirectiveAccumulator();
   const chunks = ["    <chan", "nel|>NO_", "REPLY"];
