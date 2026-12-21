@@ -2,6 +2,7 @@ import type { AgentRunTerminalReplySnapshot } from "../../agents/agent-run-termi
 import { hasVisibleAgentPayload } from "../../agents/embedded-agent-runner/message-visibility.js";
 import { createMissingReplyNotice, type ReplyExpectation } from "../../agents/reply-completion.js";
 import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
+import { collectReplyMediaEntries } from "../../infra/outbound/reply-media-entries.js";
 import { resolveOutboundMediaUrls } from "../../infra/outbound/reply-payload-parts.js";
 import { renderMessagePresentationFallbackText } from "../../interactive/payload.js";
 import {
@@ -129,8 +130,14 @@ function buildStrandedReplyRetryPrompt(
         : undefined,
     });
     const mediaUrls = resolveOutboundMediaUrls(payload);
+    const mediaEntries = collectReplyMediaEntries(payload, mediaUrls);
     const attachments = payload.attachments?.flatMap((attachment) => {
-      const media = attachment.path ?? attachment.url ?? attachment.mediaUrl ?? attachment.filePath;
+      const media =
+        attachment.path ??
+        attachment.url ??
+        attachment.mediaUrl ??
+        attachment.filePath ??
+        mediaEntries.find((entry) => entry.attachment === attachment)?.url;
       return media
         ? [{ media, type: attachment.type, name: attachment.name, mimeType: attachment.mimeType }]
         : [];

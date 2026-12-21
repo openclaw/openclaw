@@ -83,14 +83,28 @@ it("reports retained speech without an audio artifact instead of exposing it as 
   }
 });
 
-it("keeps a materialized speech reply as audio", () => {
+it.each([
+  {
+    name: "referenced",
+    media: {
+      mediaUrl: "https://example.com/voice.ogg",
+      attachments: [{ mediaUrl: "https://example.com/voice.ogg", type: "audio" as const }],
+    },
+  },
+  {
+    name: "staged",
+    media: {
+      mediaUrls: ["https://example.com/voice.ogg"],
+      attachments: [{ mimeType: "audio/ogg" }],
+    },
+  },
+])("keeps $name materialized speech as audio", ({ name, media }) => {
   const recovery = recover({
     payloads: [
       setReplyPayloadMetadata(
         {
-          mediaUrl: "https://example.com/voice.ogg",
+          ...media,
           audioAsVoice: true,
-          attachments: [{ mediaUrl: "https://example.com/voice.ogg", type: "audio" }],
         },
         { precedingInputAnswer: true, tts: { tagged: true, text: "Spoken earlier answer." } },
       ),
@@ -103,6 +117,9 @@ it("keeps a materialized speech reply as audio", () => {
   if (recovery.kind === "retry") {
     expect(recovery.run.prompt).toContain("https://example.com/voice.ogg");
     expect(recovery.run.prompt).toContain('"asVoice":true');
+    if (name === "staged") {
+      expect(recovery.run.prompt).toContain('"mimeType":"audio/ogg"');
+    }
     expect(recovery.run.prompt).not.toContain("Spoken earlier answer.");
   }
 });
