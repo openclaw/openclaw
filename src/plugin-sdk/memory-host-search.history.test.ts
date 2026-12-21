@@ -298,7 +298,15 @@ it("imports both independent configured histories under self visibility without 
   }));
 
 it("rejects closed and disconnected history readers", () =>
-  withChildAudience(true, async ({ audience }) => {
+  withChildAudience(true, async ({ audience, root, storePath }) => {
+    await persistSessionTranscriptTurn(
+      { agentId: "main", sessionId: root.sessionId, sessionKey: AUDIENCE_ROOT_KEY, storePath },
+      {
+        messages: [{ message: { role: "user", content: "Keep the blue notebook." } }],
+        touchSessionEntry: true,
+        updateMode: "none",
+      },
+    );
     const connection = new AbortController();
     const client = {
       ...createMemoryOperatorClient(["operator.admin"]),
@@ -312,7 +320,9 @@ it("rejects closed and disconnected history readers", () =>
       );
     const reader = await open();
     try {
-      await expect(reader.listSources()).resolves.toEqual([]);
+      await expect(reader.listSources()).resolves.toContainEqual(
+        expect.objectContaining({ id: sessionPathForSessionIdentity("main", root.sessionId) }),
+      );
     } finally {
       reader.close();
     }
