@@ -8,6 +8,7 @@ import OpenClawProtocol
 import os
 import OSLog
 import Speech
+@preconcurrency import WebRTC
 
 @MainActor
 private final class StreamFailureBox {
@@ -129,6 +130,107 @@ final class TalkModeManager {
     private static let preferredInputDeviceIDKey = "talk.preferredInputDeviceID"
     var isEnabled: Bool = false
     private(set) var isMicrophoneMuted: Bool = false
+    private(set) var isCameraSharing = false
+    private(set) var isCameraChanging = false
+    private(set) var isFrontCamera = false
+    private(set) var cameraError: String?
+    private(set) var cameraVideoTrack: RTCVideoTrack?
+    private var cameraRequestGeneration = 0
+
+    var canShareCamera: Bool {
+        self.isEnabled && !self.isStarting && self.runtimeRoute == .realtimeWebRTC && self.realtimeSession != nil
+    }
+
+    func toggleCameraSharing() async {
+        if self.isCameraSharing { self.stopCameraSharing()
+            return
+        }
+        await self.startCameraSharing()
+    }
+
+    func switchCamera() async {
+        guard self.isCameraSharing, !self.isCameraChanging else { return }
+        self.isFrontCamera.toggle()
+        await self.startCameraSharing()
+    }
+
+    func stopCameraSharing() {
+        self.cameraRequestGeneration += 1
+        self.realtimeSession?.stopCamera()
+        self.cameraVideoTrack = nil
+        self.isCameraSharing = false
+        self.isCameraChanging = false
+    }
+
+    private func startCameraSharing() async {
+        guard self.canShareCamera, !self.isCameraChanging, let original = self.realtimeSession else { return }
+        self.cameraRequestGeneration += 1
+        let generation = self.cameraRequestGeneration
+        self.isCameraChanging = true
+        self.cameraError = nil
+        defer {
+            if self.cameraRequestGeneration == generation { self.isCameraChanging = false }
+        }
+        let permitted = await TalkRealtimeCamera.requestPermission { [weak self] in
+            guard let self else { return false }
+            return self.cameraRequestGeneration == generation && self.isEnabled && self.foregroundPushToTalkAllowed
+                && self.realtimeSession === original
+        }
+        guard self.cameraRequestGeneration == generation, self.isEnabled,
+              self.foregroundPushToTalkAllowed else { return }
+        guard permitted else {
+            self.stopCameraSharing()
+            self.cameraError = String(localized: "Camera access is required. Allow it in Settings to share video.")
+            return
+        }
+        do {
+            if !original.supportsCameraSharing {
+                guard let gateway, let route = await gateway.currentRoute(),
+                      self.cameraRequestGeneration == generation, self.realtimeSession === original
+                else { return }
+                self.isStarting = true
+                defer { self.isStarting = false }
+                try await self.closeRealtimeVoiceForReplacement(
+                    gateway: gateway,
+                    route: route,
+                    sessionKey: self.mainSessionKey,
+                    preservingCameraRequest: true)
+                guard self.cameraRequestGeneration == generation, self.isEnabled,
+                      self.foregroundPushToTalkAllowed else { return }
+                let attemptID = self.startAttemptID
+                switch await self.startRealtimeIfAvailable(attemptID: attemptID, videoEnabled: true) {
+                case .started:
+                    break
+                case let .unavailable(issue):
+                    self.cameraError = issue.message
+                    _ = await self.startRealtimeIfAvailable(attemptID: attemptID)
+                    return
+                case .ignored:
+                    return
+                }
+            }
+            guard let session = self.realtimeSession,
+                  self.cameraRequestGeneration == generation, self.isEnabled, self.foregroundPushToTalkAllowed
+            else { return }
+            try await session.startCamera(front: self.isFrontCamera) { [weak self, weak session] in
+                guard let self, let session else { return false }
+                return self.cameraRequestGeneration == generation && self.isEnabled && self.foregroundPushToTalkAllowed
+                    && self.realtimeSession === session
+            }
+            guard self.cameraRequestGeneration == generation, self.realtimeSession === session else { return }
+            self.cameraVideoTrack = session.cameraVideoTrack
+            self.isCameraSharing = true
+        } catch is CancellationError {
+            return
+        } catch {
+            guard self.cameraRequestGeneration == generation else { return }
+            self.realtimeSession?.stopCamera()
+            self.cameraVideoTrack = nil
+            self.isCameraSharing = false
+            self.cameraError = error.localizedDescription
+        }
+    }
+
     var isListening: Bool = false
     var isSpeaking: Bool = false
     var isUserSpeechDetected: Bool = false
@@ -1109,6 +1211,7 @@ final class TalkModeManager {
     /// Suspends microphone usage without disabling Talk Mode.
     /// Used when the app backgrounds (or when we need to temporarily release the mic).
     func suspendForBackground(keepActive: Bool = false) {
+        self.stopCameraSharing()
         let keepContinuousActive = keepActive && self.canKeepContinuousTalkActiveInBackground
         self.foregroundAudioCaptureAllowed = keepContinuousActive
         self.foregroundPushToTalkAllowed = false
@@ -2400,7 +2503,8 @@ final class TalkModeManager {
 
     private func startRealtimeIfAvailable(
         attemptID: Int,
-        voiceChange: TalkVoiceChangeEvent? = nil) async -> RealtimeStartResult
+        voiceChange: TalkVoiceChangeEvent? = nil,
+        videoEnabled: Bool = false) async -> RealtimeStartResult
     {
         if self.realtimeSession != nil {
             return .started
@@ -2418,7 +2522,7 @@ final class TalkModeManager {
             await prefetchTask.value
         }
         guard self.isCurrentStartAttempt(attemptID) else { return .ignored }
-        let prefetchedSession = voiceChange == nil ? self.consumePrefetchedRealtimeSession() : nil
+        let prefetchedSession = voiceChange == nil && !videoEnabled ? self.consumePrefetchedRealtimeSession() : nil
         let sessionKey = self.mainSessionKey
         let voiceSessionGeneration = self.realtimeVoiceSessionGeneration
         let session = TalkRealtimeWebRTCSession(
@@ -2437,11 +2541,12 @@ final class TalkModeManager {
         self.audioSessionIsActive = true
         do {
             try await session.start(
-                provider: self.realtimeProvider,
-                model: self.realtimeModelId,
+                provider: videoEnabled ? "openai" : self.realtimeProvider,
+                model: videoEnabled ? "gpt-live-1.2" : self.realtimeModelId,
                 voice: voiceChange?.voice ?? self.realtimeVoiceSelection?.selectedVoice ?? self.realtimeVoiceId,
                 supportsVoiceSelection: supportsVoiceSelection,
                 voiceChangeID: voiceChange?.changeid,
+                videoEnabled: videoEnabled,
                 prefetchedSession: prefetchedSession)
             if voiceChange != nil || gateChimeInput {
                 try await session.waitUntilReady()
@@ -2860,8 +2965,10 @@ final class TalkModeManager {
     private func closeRealtimeVoiceForReplacement(
         gateway: GatewayNodeSession,
         route: GatewayNodeSessionRoute,
-        sessionKey: String) async throws
+        sessionKey: String,
+        preservingCameraRequest: Bool = false) async throws
     {
+        if !preservingCameraRequest { self.stopCameraSharing() }
         let direct = self.realtimeSession
         let relay = self.realtimeRelaySession
         let ids = Set([
@@ -3003,6 +3110,7 @@ final class TalkModeManager {
     }
 
     private func stopRealtimeSession() {
+        self.stopCameraSharing()
         let realtimeSession = self.realtimeSession
         if self.activeRealtimeVoiceSession == nil {
             // A stopped create may have returned its ID before the manager adopted it.
@@ -4605,6 +4713,7 @@ extension TalkModeManager: TalkRealtimeWebRTCSessionDelegate {
 
     func realtimeSessionDidFinish(_ session: TalkRealtimeWebRTCSession) {
         guard session === self.realtimeSession else { return }
+        self.stopCameraSharing()
         self.realtimeSession = nil
         self.handleRealtimeSessionFinish()
     }

@@ -1,7 +1,8 @@
 ---
-summary: "Talk controls and behavior in the macOS, Apple Watch, and Android clients"
+summary: "Talk controls and behavior in the macOS, iOS, Apple Watch, and Android clients"
 read_when:
   - Using Talk from the macOS menu bar or overlay
+  - Sharing live camera video from iOS
   - Setting up standalone voice on Apple Watch
   - Using dictation, voice notes, or Talk on Android
 title: "Talk client UI"
@@ -20,7 +21,8 @@ sidebarTitle: "Client UI"
 ## iOS UI
 
 - An empty, idle Chat composer shows **Start voice conversation** in the same slot as **Send** and **Stop response**. While Talk is live, **End voice conversation** sits with the call controls and stops listening and playback without canceling accepted agent work. **Stop response** stays reachable during and after the call while there is a reply to stop; if a sendable follow-up takes its place, clear the draft to show Stop again.
-- On iPhone, Talk has no camera controls. To attach a photo, end Talk and tap **+** → **Camera** in Chat.
+- Configure `talk.realtime.mode: "realtime"`, `talk.realtime.provider: "openai"`, and `talk.realtime.transport: "webrtc"` on the Gateway for native WebRTC Talk. Use an OpenAI Platform API key with GPT-Live-1.2 access. The default speech mode does not show camera controls.
+- During native WebRTC Talk, tap the camera icon in the Chat header to start a GPT-Live-1.2 video conversation. The full-screen call shows agent status in the center and the camera feed in a bottom-right tile. Allow camera access, use the tile to frame the scene, and use **Switch camera** on the tile for the front or rear camera. The top controls offer chat, speaker, microphone, video, and **End**. **Stop sharing camera** keeps voice connected and shows **Camera off** in the tile. Returning to Chat keeps the call and current camera-sharing state; tap the header camera icon to reopen the call. Camera sharing stops when the app leaves the foreground or the call ends. Camera errors appear beside the controls.
 
 ## Apple status chimes
 
