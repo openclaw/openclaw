@@ -14,7 +14,6 @@ import { theme } from "../../packages/terminal-core/src/theme.js";
 import { captureRuntimeConfigAsyncReader, mutateConfigFileWithRetry } from "../config/config.js";
 import { isLoopbackHost } from "../gateway/net.js";
 import { formatErrorMessage, readErrorCause } from "../infra/errors.js";
-import { formatCliFailureLines } from "./failure-output.js";
 import { cancelUnreadResponseBody, readResponseWithLimit } from "../infra/http-body.js";
 import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
 import { normalizeHostname } from "../infra/net/hostname.js";
@@ -33,6 +32,7 @@ import { decodePairingSetupCode, encodePairingSetupCode } from "../pairing/setup
 import { defaultRuntime } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { formatCliCommand } from "./command-format.js";
+import { formatCliFailureLines } from "./failure-output.js";
 import { formatDocsHelp, formatHelpExamples } from "./help-format.js";
 import { addNodeCommandOptions } from "./node-cli/command-options.js";
 import { runNodeDaemonInstall } from "./node-cli/daemon.js";
@@ -383,11 +383,7 @@ export function registerConnectCli(program: Command): void {
         for (const line of formatCliFailureLines({
           title: "OpenClaw failed to connect.",
           error,
-          // The failure formatter derives the command path (and --debug
-          // visibility) from argv; embed the parsed command so connect
-          // failures keep their reason line even when the process argv does
-          // not reflect the CLI invocation, as under embedded or test hosts.
-          argv: ["openclaw", "connect", ...(opts.debug ? ["--debug"] : [])],
+          argv: [process.execPath, "openclaw", "connect", ...(opts.debug ? ["--debug"] : [])],
         })) {
           defaultRuntime.error(line);
         }

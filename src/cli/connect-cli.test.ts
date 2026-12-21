@@ -72,8 +72,7 @@ function joinResponse(contentType: string, finalUrl?: string) {
 }
 
 function failureOutput(): string {
-  return mocks.runtime.error.mock.calls.map((call) => String(call[0])).join("
-");
+  return mocks.runtime.error.mock.calls.map((call) => String(call[0])).join("\n");
 }
 
 function expectFailure(message: unknown) {
@@ -180,7 +179,7 @@ describe("connect cli", () => {
   it("reports node enrollment errors without falling back to bootstrap pairing", async () => {
     mocks.runNodeJoin.mockRejectedValueOnce(new Error("Node invitation expired."));
     await runConnect(["openclaw-node://join#synthetic-invitation"]);
-    expect(mocks.runtime.error).toHaveBeenCalledWith("Node invitation expired.");
+    expect(failureOutput()).toContain("Reason: Node invitation expired.");
     expect(mocks.runtime.exit).toHaveBeenCalledWith(1);
     expect(mocks.runNodeHost).not.toHaveBeenCalled();
     expect(mocks.fetchWithSsrFGuard).not.toHaveBeenCalled();
@@ -465,52 +464,21 @@ describe("connect cli", () => {
     expect(mocks.runNodeDaemonInstall).not.toHaveBeenCalled();
   });
 
-  it("OPENCLAW_DEBUG=1 keeps the documented diagnostics: reason plus stack", async () => {
+  it.each([
+    { mode: "plain", args: [], env: undefined, debug: false },
+    { mode: "--debug", args: ["--debug"], env: undefined, debug: true },
+    { mode: "OPENCLAW_DEBUG", args: [], env: "1", debug: true },
+  ])("reports startup failures in $mode mode", async ({ args, env, debug }) => {
+    vi.stubEnv("OPENCLAW_DEBUG", env);
     mocks.runNodeHost.mockRejectedValueOnce(
       new Error("bootstrap failed", { cause: new Error("socket hang up") }),
     );
-    const previousDebug = process.env.OPENCLAW_DEBUG;
-    process.env.OPENCLAW_DEBUG = "1";
-    try {
-      await runConnect([setupCode(), "--service", "--session-host"]);
-    } finally {
-      if (previousDebug === undefined) {
-        delete process.env.OPENCLAW_DEBUG;
-      } else {
-        process.env.OPENCLAW_DEBUG = previousDebug;
-      }
-    }
+    await runConnect([setupCode(), "--service", "--session-host", ...args]);
 
     const output = failureOutput();
-    expect(output).toContain("bootstrap failed");
-    // The nested cause must survive: printing only the outer stack and
-    // message would lose the actual failure (socket hang up).
-    expect(output).toContain("socket hang up");
-    expect(output).toContain("Stack:");
-    expect(mocks.runtime.exit).toHaveBeenCalledWith(1);
-    expect(mocks.runNodeDaemonInstall).not.toHaveBeenCalled();
-  });
-
-  it("without diagnostics keeps the plain reason and omits the nested error and stack", async () => {
-    mocks.runNodeHost.mockRejectedValueOnce(
-      new Error("bootstrap failed", { cause: new Error("socket hang up") }),
-    );
-    const previousDebug = process.env.OPENCLAW_DEBUG;
-    delete process.env.OPENCLAW_DEBUG;
-    try {
-      await runConnect([setupCode(), "--service", "--session-host"]);
-    } finally {
-      if (previousDebug === undefined) {
-        delete process.env.OPENCLAW_DEBUG;
-      } else {
-        process.env.OPENCLAW_DEBUG = previousDebug;
-      }
-    }
-
-    const output = failureOutput();
-    expect(output).toContain("bootstrap failed");
-    expect(output).not.toContain("socket hang up");
-    expect(output).not.toContain("Stack:");
+    expect(output).toContain("Reason: bootstrap failed");
+    expect(output.includes("socket hang up")).toBe(debug);
+    expect(output.includes("Stack:")).toBe(debug);
     expect(mocks.runtime.exit).toHaveBeenCalledWith(1);
     expect(mocks.runNodeDaemonInstall).not.toHaveBeenCalled();
   });
