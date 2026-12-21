@@ -36,6 +36,10 @@ separate search provider. If you select a provider, OpenClaw uses it instead.
 Turning off web search also stops new searches in resumed jobs. OpenClaw
 fetches pages separately to check the evidence.
 
+To research only the links you provide, ask the agent to use those links
+without searching the web. For tool calls, set `sources.web` to `false`
+and put the links in `sources.urls`.
+
 Each query Deep Research sends to a search provider uses one search slot.
 Claude may perform several lookups for that query. The model-call budget
 covers planning, extraction, and review.
