@@ -137,420 +137,517 @@ index 0000000000000000000000000000000000000000..2c6e33a5dd434df85539a2b1628c87a4
 +  });
 +  return isDeepStrictEqual(live, actualLive) && isDeepStrictEqual(baseline, actualWithout);
 +}
-diff --git a/src/gateway/server.subagent-prompt-recent.gateway.test.ts b/src/gateway/server.subagent-prompt-recent.gateway.test.ts
-index d582ce7449e12d01fbf8ecc67aeb735232ba350b..bfa217f0accdd32f0018d911573944e9c2a7ff03 100644
---- a/src/gateway/server.subagent-prompt-recent.gateway.test.ts
-+++ b/src/gateway/server.subagent-prompt-recent.gateway.test.ts
-@@ -228,3 +228,412 @@ test.each(["lifecycle", "outstanding"] as const)(
-     }
-   },
+diff --git a/src/gateway/session-restart-resume.queued-input.product.test.ts b/src/gateway/session-restart-resume.queued-input.product.test.ts
+index 8c6f6d444626c0376c3eeded0e900600282b106a..2a8b4dde2e411e37c1dc98a1a5c9e8163342e57f 100644
+--- a/src/gateway/session-restart-resume.queued-input.product.test.ts
++++ b/src/gateway/session-restart-resume.queued-input.product.test.ts
+@@ -224,3 +224,509 @@ it.for([false, true])(
+       );
+     }),
  );
 +
-+test("compares retained child status from one roster and one witnessed run receipt", { timeout: 210_000, retry: 0 }, async ({ signal }) => {
-+  const { createHash, randomUUID } = await import("node:crypto");
-+  const { link, realpath, rename, unlink, writeFile } = await import("node:fs/promises");
-+  const { dirname, isAbsolute, relative, sep } = await import("node:path");
-+  const { stableStringify } = await import("@openclaw/normalization-core");
-+  const { rankForward, verifyAblation } = await import("../../scripts/qa/chaos-claw/lineage-planner.ts");
-+  const { createDeferred, withTestTimeout } = await import("../../test/helpers/promise.js");
-+  const { startOpenAiResponsesModelServer } = await import("../../test/helpers/openai-responses-model-fixture.js");
-+  const { createOpenClawTestState } = await import("../test-utils/openclaw-test-state.js");
-+  const { createSubagentModelConfig, findSubagentRecords } = await import("./server.subagent-stop-settlement.product.test-support.js");
-+  type SpawnReceipt = import("./server.subagent-stop-settlement.product.test-support.js").SpawnReceipt;
-+  const { subscribeSubagentRunChanges } = await import("../agents/subagents/registry/subagent-registry-publication.js");
-+  const { listSubagentRunsForRequester } = await import("../agents/subagents/registry/subagent-registry-read.js");
-+  const { readAllSubagentRunsInWorker } = await import("../agents/subagents/registry/subagent-registry.store.read.js");
-+  const { captureOpenClawStateReadWorkerContext } = await import("../state/openclaw-state-worker-context.js");
-+  const { writeToolCallResponse } = await import("./gateway-provider-fixture.test-support.js");
-+  const { loadGatewaySessionEntryReadOnlyInWorker } = await import("./session-utils-store-worker.js");
-+  const { getRuntimeConfig } = await import("../config/io.js");
-+  const { onAgentEvent } = await import("../infra/agent-events.js");
-+  const { GatewayClientRequestTimeoutError, isGatewayProtocolResponseError } = await import("../../packages/gateway-client/src/client.js");
-+  type MapRow = Record<string, unknown>;
-+  type In = Parameters<typeof rankForward>[0];
-+  type Support = In["supports"][number];
-+  type Note = { alias: number; via: "roster" | "wait"; i: number; pos: number; physical: string;
-+    receipt: string; fact: string; fixed: string[]; variable: string[] };
-+  const demand = (ok: unknown): void => { if (!ok) { throw new Error("child status boundary not observed"); } };
-+  const H = (s: string) => createHash("sha256").update(s).digest("hex");
-+  const h = (v: unknown) => typeof v === "string" ? H(v) : null;
-+  const seal = (v: unknown) => H(JSON.stringify(v));
-+  const r = (v: unknown): MapRow => typeof v === "object" && v !== null && !Array.isArray(v) ? v as MapRow : {};
-+  const nat = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : null;
-+  const bool = (v: unknown) => typeof v === "boolean" ? v : null;
-+  const receiptImage = (v: unknown) => typeof v === "object" && v !== null && !Array.isArray(v)
-+    ? H(stableStringify(JSON.parse(JSON.stringify(v)))) : null;
-+  const finite = (v: unknown) => typeof v === "number" && Number.isFinite(v);
-+  const path = process.env.CC_DISCOVERY_D_REPORT, slot = process.env.CC_DISCOVERY_D_SLOT;
-+  if (!path || !isAbsolute(path) || dirname(path) !== await realpath(dirname(path)) ||
-+      !relative(await realpath(process.cwd()), dirname(path)).startsWith(".." + sep) ||
-+      (slot !== "first" && slot !== "replay")) { throw new Error("fresh external report and process slot required"); }
-+  const seed = "child-status-comparison-v1";
-+  const parentKey = "agent:main:child-study-" + randomUUID(), parentRun = randomUUID();
-+  const parentText = "Delegate the two short notes in order. " + randomUUID();
-+  const tasks = [0, 1].map(() => "Acknowledge this short note. " + randomUUID());
-+  const recs: SpawnReceipt[] = [], issued: string[] = [], notes: Note[] = [];
-+  const life: MapRow[] = [], checkpoints: MapRow[] = [], decisions: MapRow[] = [];
-+  const calls: MapRow[] = [], admissions: MapRow[] = [], toolResults: MapRow[] = [];
-+  let ord = 0;
-+  const tick = () => ++ord;
-+  const doc = { version: 2, slot, seed, fork: seal([process.pid, performance.timeOrigin]), store: null as string | null,
-+    parent: h(parentKey), parentRun: h(parentRun), stage: "start", status: "partial", providerCalls: 0,
-+    admissions, toolResults, calls, notes, decisions, life, checkpoints, assessments: [] as MapRow[], supportAudit: [] as MapRow[], classification: "unknown",
-+    early:{ buffered:0, matched:0, unrelated:0, overflow:false }, overflow: false, cleanup: { observer: false, client: false, gateway: false, model: false, state: false } };
-+  const early: MapRow[] = [];
-+  const linkLife = (item: MapRow) => {
-+    const aliases = recs.flatMap((c,i)=>item.run===h(c.runId)||item.key===h(c.childSessionKey)?[i+1]:[]);
-+    if(!aliases.length){return false;}
-+    if(aliases.length!==1||life.length>=24){doc.overflow=true;return true;}
-+    life.push({...item,alias:aliases[0]}); life.sort((a,b)=>Number(a.at)-Number(b.at));
-+    return true;
++it("examines source outcomes after an acknowledged FIFO followup is submitted twice", { timeout: 210_000, retry: 0 }, async ({signal}) => {
++  const {createHash,randomUUID}=await import("node:crypto");
++  const {writeFile,realpath,link,rename,unlink}=await import("node:fs/promises");
++  const {dirname,isAbsolute,relative,sep}=await import("node:path");
++  const {withTestTimeout}=await import("../../test/helpers/promise.js");
++  const {mergeChatStreamMessage}=await import("../../packages/gateway-client/src/chat-stream-message.js");
++  const {resolveSdkRunWaitStatus}=await import("../../packages/sdk/src/run-terminal.js");
++  const {OpenClaw}=await import("../../packages/sdk/src/index.js");
++  const {EventHub,isGatewayEvent}=await import("../../packages/sdk/src/event-hub.js");
++  type Event=import("../../packages/sdk/src/types.js").GatewayEvent;
++  type Options=import("../../packages/sdk/src/types.js").GatewayRequestOptions;
++  const {rankForward}=await import("../../scripts/qa/chaos-claw/lineage-planner.ts");
++  type Input=Parameters<typeof rankForward>[0];
++  const {loadSessionEntryAsync}=await import("./session-entry-load.test-support.js");
++  const {withFreshOpenClawAgentDatabaseReadOnly}=await import("../state/openclaw-agent-db-readonly-open.js");
++  const {getSessionKysely}=await import("../config/sessions/session-accessor.sqlite-scope.js");
++  const {executeSqliteQuerySync}=await import("../infra/kysely-sync.js");
++  const {readTranscriptEventRowsDigest}=await import("../config/sessions/session-accessor.sqlite-read.js");
++  const {captureSessionControllerSettlement,isSessionControllerWorkActive,hasSessionControllerQueuedWork}=await import("../sessions/session-controller.lifecycle.js");
++  const {captureSessionTarget}=await import("../sessions/session-controller.target.js");
++  const {getSessionControllerOperation,getOperationBackendRunIds}=await import("../sessions/session-controller.state.js");
++  const {getSessionControllerEntryForOperation,resolveReplyRunForCurrentSessionId,getSessionControllerSourceIdentity}=await import("../sessions/session-controller.identity.js");
++  const {listRpcSourceEntriesForTarget}=await import("../sessions/session-controller.rpc-sources.js");
++  const {getControllerEmbeddedAttachment,isCurrentEmbeddedRunAttachment}=await import("../agents/embedded-agent-runner/run-state.js");
++  const {stableStringify}=await import("@openclaw/normalization-core");
++  const {isGatewayProtocolResponseError,GatewayClientRequestTimeoutError}=await import("../../packages/gateway-client/src/client.js");
++  const {CURRENT_MESSAGE_MARKER,HISTORY_CONTEXT_MARKER,RECENT_HISTORY_CONTEXT_MARKER}=await import("../auto-reply/reply/history.js");
++  const {RUNTIME_CONTEXT_HEADER,RUNTIME_CONTEXT_FOOTER,RUNTIME_CONTEXT_BEGIN_MARKER,RUNTIME_CONTEXT_END_MARKER}=await import("../llm/types.js");
++  const R=(x:unknown):Record<string,unknown>=>x!==null&&typeof x==="object"&&!Array.isArray(x)?x as Record<string,unknown>:{};
++  const H=(x:string)=>createHash("sha256").update(x).digest("hex");
++  const tag=(x:unknown)=>typeof x==="string"?H(x):null;
++  const seal=(x:unknown)=>H(JSON.stringify(x));
++  const str=(x:unknown)=>typeof x==="string"?x:null;
++  const text=(x:unknown)=>{
++    const c=R(x).content;
++    if(typeof c==="string"){return c;}
++    if(!Array.isArray(c)||!c.length||!c.every(z=>R(z).type==="text"&&typeof R(z).text==="string")){return null;}
++    return c.map(z=>String(R(z).text)).join("\n");
 +  };
-+  const reconcileEarly = () => {
-+    for(let i=0;i<early.length;){
-+      const linked=linkLife(early[i]!);
-+      if(!linked&&recs.length<2){i++;continue;}
-+      if(linked){doc.early.matched++;}else{doc.early.unrelated++;}
-+      early.splice(i,1);
++  const nat=(x:unknown)=>typeof x==="number"&&Number.isSafeInteger(x)&&x>=0?x:null;
++  const bool=(x:unknown)=>typeof x==="boolean"?x:null;
++  const cutoffPage=(v:Record<string,unknown>)=>{
++    const ms=Array.isArray(v.messages)?v.messages:null;
++    return {session:tag(v.sessionKey),physical:tag(v.sessionId),count:ms?.length??null,capped:ms?ms.length>16:null,
++      offset:nat(v.offset),next:nat(v.nextOffset),total:nat(v.totalMessages),more:bool(v.hasMore),
++      older:typeof v.olderCursor==="string",newer:typeof v.newerCursor==="string",reset:bool(v.windowReset),
++      inFlight:typeof v.inFlightRun==="object"&&v.inFlightRun!==null?tag(R(v.inFlightRun).runId):null,
++      rows:ms?ms.slice(0,16).map(x=>{
++        const m=R(x), meta=R(m.__openclaw), body=text(m);
++        return [tag(meta.id),m.role==="user"?"user":m.role==="assistant"?"assistant":"other",
++          tag(meta.runId),tag(meta.idempotencyKey),tag(meta.replyToId),tag(R(m.openclawDelivery).replyToId),
++          tag(body),body===null?null:Buffer.byteLength(body),nat(meta.seq),bool(meta.truncated),tag(meta.reason)];
++      }):null};
++  };
++  const rejection=(err:unknown,method:string)=>{
++    if(isGatewayProtocolResponseError(err)){
++      const d=R(err.details),reason=d.reason,code=err.code;
++      const kind=code==="INVALID_REQUEST"&&reason==="chat-request-conflict"?"idempotency-conflict":
++        code==="INVALID_REQUEST"&&reason==="session-incarnation-changed"?"incarnation-changed":
++        method==="chat.send"&&code==="UNAVAILABLE"&&err.retryable&&
++          (reason==="chat-session-busy"||reason==="goal-session-busy"||d.method==="chat.send")?"retryable-admission":
++        err.retryable?"retryable-server":"other-server";
++      return {kind,code:tag(code),reason:tag(reason),retryable:err.retryable,sent:null};
 +    }
-+  };
-+  let last = "";
-+  const save = async (initial = false) => {
-+    let data = JSON.stringify(doc) + "\n";
-+    if (Buffer.byteLength(data) >= 60_000) {
-+      doc.overflow = true;
-+      const prefix = JSON.parse(last);
-+      data = JSON.stringify({ ...prefix, overflow: true, stage: "size-bound", status: "inconclusive" }) + "\n";
++    if(err instanceof GatewayClientRequestTimeoutError && err.method===method){
++      return {kind:"client-timeout",code:tag(err.code),reason:null,retryable:null,sent:err.requestSent};
 +    }
-+    demand(Buffer.byteLength(data) < 60_000);
-+    const tmp = path + "." + randomUUID() + ".next";
-+    await writeFile(tmp, data, { flag: "wx", mode: 0o600 });
-+    if (initial) { try { await link(tmp, path); } finally { await unlink(tmp); } }
-+    else { await rename(tmp, path); }
-+    last = data;
++    return {kind:"unknown",code:null,reason:null,retryable:null,sent:null};
 +  };
-+  const fieldMask = (m:MapRow,keys:readonly string[]) => keys.reduce((mask,k,i)=>
-+    mask|(Object.hasOwn(m,k)?(1<<i):0),0);
-+  const image = (x: unknown) => {
-+    const m = r(x);
-+    return [h(m.key), h(m.sessionId), h(m.lastRunId), h(m.status), finite(m.endedAt),
-+      h(m.spawnedBy), h(m.parentSessionKey), h(m.agentId),
-+      fieldMask(m,["key","sessionId","lastRunId","status","endedAt","spawnedBy","parentSessionKey","agentId"])];
++  function gate(x:unknown):asserts x {if(!x){throw new Error("unqualified measurement");}}
++  const target=process.env.CC_DISCOVERY_B_REPORT;
++  gate(target&&isAbsolute(target)&&dirname(target)===await realpath(dirname(target))&&
++    relative(await realpath(process.cwd()),dirname(target)).startsWith(".."+sep));
++  type Row=Record<string,unknown>;
++  const calls:Row[]=[],provider:Row[]=[],finals:Row[]=[],decisions:Row[]=[];
++  const labels=["root","a","b"] as const;
++  type Alias=typeof labels[number];
++  const makeSource=(a:Alias)=>({a,run:randomUUID(),message:"Please acknowledge note "+randomUUID()+".",answer:"Acknowledged "+randomUUID()+"."});
++  const sources=labels.map(makeSource);
++  const root=sources[0]!, a=sources[1]!, b=sources[2]!;
++  const seed="queue-fifo-read-v1";let clock=0;
++  const doc={version:2,seed,stage:"start",status:"partial",fork:seal([process.pid,performance.timeOrigin]),
++    session:null as string|null,physical:null as string|null,principal:null as string|null,
++    inputs:sources.map(s=>[s.a,tag(s.run),tag(s.run+":user"),tag(s.message),tag(s.answer)]),
++    calls,provider,finals,decisions,originals:[] as Array<[string|null,string|null]>,
++    activity:{cut:null as Row|null,beforeClose:null as Row|null,lateEntry:false,lateReady:false,lateChat:false},providerExit:null as Row|null,prefix:null as Row|null,afterRepeat:null as Row|null,
++    end:null as Row|null,release:null as number|null,settled:null as number|null,cutoff:null as number|null,
++    checks:{link:0,swap:0},cleanup:{sdk:false,gateway:false,state:false,overflow:false}};
++  type RootPhase="init"|"opened"|"transport"|"sent"|"returned"|"rejected"|"ack"|"provider"|"expired"|"advanced";
++  const rootDiagnostic:{sent:0|1|2;phase:RootPhase;entered:boolean;recognized:boolean}={
++    sent:0,phase:"init",entered:false,recognized:false};
++  const exitReserve=Buffer.byteLength(JSON.stringify({stage:"report-bound",status:"inconclusive",
++    rootDiagnostic:{sent:2,phase:"transport",entered:false,recognized:false}}))+8;
++  let lastSafe="", lastRoom="", reportOverflow=false;
++  const save=async(first=false,exit=false)=>{
++    const tmp=target+"."+randomUUID()+".next", data=JSON.stringify(doc)+"\n";
++    reportOverflow ||= Buffer.byteLength(data)>=65_000;
++    const failureExit=exit&&(reportOverflow||doc.status==="inconclusive");
++    const tail=failureExit?{rootDiagnostic:{...rootDiagnostic}}:{};
++    const bounded=(prior:string)=>JSON.stringify({...JSON.parse(prior),stage:"report-bound",status:"inconclusive",...tail})+"\n";
++    if(!reportOverflow&&Buffer.byteLength(data)+exitReserve<65_000){lastRoom=data;}
++    let payload=reportOverflow?bounded(lastSafe):failureExit?JSON.stringify({...doc,...tail})+"\n":data;
++    if(Buffer.byteLength(payload)>=65_000&&lastRoom){reportOverflow=true;payload=bounded(lastRoom);}
++    gate(Buffer.byteLength(payload)<65_000);
++    await writeFile(tmp,payload,{flag:"wx",mode:0o600});
++    try {if(first){await link(tmp,target);lastSafe=payload;}else{await rename(tmp,target);lastSafe=payload;return;}}
++    finally{await unlink(tmp).catch((e:NodeJS.ErrnoException)=>{if(e.code!=="ENOENT"){throw e;}});}
 +  };
-+  const waitImage = (m: MapRow) => {
-+    const rc = r(m.terminalReceipt);
-+    return [h(m.runId), h(m.status), finite(m.endedAt), h(rc.runId), h(rc.sessionId), h(rc.turnId),
-+      bool(m.yielded), bool(m.pendingError), h(m.stopReason), receiptImage(m.terminalReceipt),
-+      fieldMask(m,["runId","status","endedAt","terminalReceipt","yielded","pendingError","stopReason"]),
-+      fieldMask(rc,["runId","sessionId","turnId"])];
++  const image=(x:unknown)=>{
++    const m=R(x), meta=R(m.__openclaw);
++    return [tag(meta.id),str(m.role)==="user"?"user":str(m.role)==="assistant"?"assistant":"other",
++      tag(meta.runId),tag(meta.idempotencyKey),tag(text(m))];
 +  };
-+  let model: Awaited<ReturnType<typeof startOpenAiResponsesModelServer>> | undefined;
-+  let state: Awaited<ReturnType<typeof createOpenClawTestState>> | undefined;
-+  let gw: Awaited<ReturnType<typeof startGatewayWithClient>> | undefined;
-+  let off: (() => void) | undefined, protocolIssue = false;
-+  const release = createDeferred(), both = createDeferred();
++  function current(body:string) {
++    const items:unknown=R(JSON.parse(body)).input;
++    if(!Array.isArray(items)){return null;}
++    for(let i=items.length-1;i>=0;i--){
++      const m=R(items[i]), c=m.content;
++      if(m.type!=="message"||!Array.isArray(c)||!c.length||!c.every(z=>R(z).type==="input_text"&&typeof R(z).text==="string")){return null;}
++      let t=c.map(z=>String(R(z).text)).join("\n").trim();
++      const lines=t.split("\n");
++      if((lines[0]===RUNTIME_CONTEXT_HEADER&&lines.indexOf(RUNTIME_CONTEXT_FOOTER)===lines.length-1)||
++        (lines[0]===RUNTIME_CONTEXT_BEGIN_MARKER&&lines.indexOf(RUNTIME_CONTEXT_END_MARKER)===lines.length-1)){continue;}
++      if(m.role!=="user"){return null;}
++      let historical=JSON.stringify(items.slice(0,i).filter(x=>R(x).role==="user"));
++      for(const [start,delimiter] of [
++        ["OpenClaw assembled context for this turn:","\n</conversation_context>\n\nCurrent user request:\n"],
++        ["<conversation_context>","\n</conversation_context>\n\nCurrent user request:\n"],
++        ["OpenClaw runtime context for this turn:","\n\nCurrent user request:\n"],
++        [HISTORY_CONTEXT_MARKER,CURRENT_MESSAGE_MARKER+"\n"],[RECENT_HISTORY_CONTEXT_MARKER,CURRENT_MESSAGE_MARKER+"\n"],
++      ] as const){
++        if(!t.startsWith(start)){continue;}
++        const pieces=t.split(delimiter); if(pieces.length!==2){return null;}
++        historical+="\n"+pieces[0];t=pieces[1]!;break;
++      }
++      t=t.trim().replace(/^\[user sender=\{[^\n]*\}\]\n/u,"").replace(/^\[(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{4}-\d{2}-\d{2} [^\]\r\n]+\] /u,"");
++      return {index:i,digest:H(t),prior:sources.map(s=>Math.min(9,historical.split(s.message).length-1)),
++        matches:sources.map(s=>Math.min(9,t.split(s.message).length-1)),
++        label:sources.find(s=>s.message===t)?.a??"other"};
++    }
++    return null;
++  }
 +  await save(true);
 +  try {
-+    doc.stage = "setup";
-+    state = await createOpenClawTestState({ label: "retained-child-status" });
-+    doc.store = h(await realpath(state.stateDir));
-+    model = await startOpenAiResponsesModelServer({
-+      modelId: "retained-child", bindError: "Expected local child status model", onRequest: async (req, res) => {
-+        const body = await readRequestText(req); doc.providerCalls++;
-+        const reply = (s: string) => writeOpenAiResponsesText(res, { text: s, messageId: "msg_" + randomUUID(), responseId: "resp_" + randomUUID() });
-+        if (doc.providerCalls > 20) { doc.overflow = true; reply("Done."); return; }
-+        if (!body.includes(parentText)) {
-+          if (tasks.some(t => body.includes(t))) { await withTestTimeout(release.promise, 60_000, "parent admission boundary").catch(() => { protocolIssue = true; }); }
-+          reply("Noted."); return;
-+        }
-+        const items = r(JSON.parse(body)).input;
-+        if (!Array.isArray(items)) { protocolIssue = true; reply("Done."); return; }
-+        for (let i = recs.length; i < issued.length; i++) {
-+          const outputs = items.map(r).filter(m => m.type === "function_call_output" && m.call_id === issued[i]);
-+          if (!outputs.length) { break; }
-+          const records=outputs.length===1?findSubagentRecords(outputs[0]?.output, x=>x.status==="accepted"):[];
-+          const pairs=new Map<string,SpawnReceipt>();
-+          let malformed=0;
-+          for(const x of records){
-+            if(typeof x.childSessionKey!=="string"||!x.childSessionKey.trim()||
-+              typeof x.runId!=="string"||!x.runId.trim()){malformed++;continue;}
-+            const childSessionKey=x.childSessionKey,runId=x.runId;
-+            pairs.set(JSON.stringify([childSessionKey,runId]),{childSessionKey,runId});
++    await withOpenClawTestState(kernelGatewayTestStateOptions("fifo-observation"),async()=>{
++      const release=createDeferred(), entered=createDeferred(), events=new EventHub<Event>();
++      const projected=new Map<string,unknown>();
++      let holding=false, expired=false,rootHoldTimedOut=false,overflow=false;
++      let scopeTarget:ReturnType<typeof captureSessionTarget>|undefined;
++      // Save only scoped RPC source objects already seen before ordinary release.
++      const original=new WeakMap<object,string>();
++      const recordOriginals=()=>{
++        if(!scopeTarget){return;}
++        for(const [run,ref] of listRpcSourceEntriesForTarget(scopeTarget)){
++          if(ref.input.protocolRunId!==run||!sources.some(s=>s.run===run)){continue;}
++          const id=ref.input.instance.id;
++          original.set(ref.input,run);
++          if(!doc.originals.some(v=>v[0]===tag(run)&&v[1]===tag(id))){
++            if(doc.originals.length<6){doc.originals.push([tag(run),tag(id)]);}else{overflow=true;}
 +          }
-+          const receipt=outputs.length===1&&malformed===0&&pairs.size===1?pairs.values().next().value:undefined;
-+          if (toolResults.length < 6) { toolResults.push({ at: tick(), alias: i + 1, call: h(issued[i]), count: outputs.length,
-+            accepted:records.length, malformed, distinct:pairs.size,
-+            pairs:[...pairs.values()].slice(0,3).map(x=>[h(x.childSessionKey),h(x.runId)]),
-+            run: h(receipt?.runId), key: h(receipt?.childSessionKey) }); } else { doc.overflow = true; }
-+          if (!receipt || recs.some(c => c.runId === receipt.runId || c.childSessionKey === receipt.childSessionKey)) {
-+            protocolIssue = true; reply("Done."); return;
-+          }
-+          recs.push(receipt);
-+          admissions.push({ at: tick(), alias: i + 1, call: h(issued[i]), run: h(receipt.runId), key: h(receipt.childSessionKey) });
-+          reconcileEarly();
 +        }
-+        if (recs.length === 2) { both.resolve(); reply("Both notes delegated."); return; }
-+        if (issued.length !== recs.length || protocolIssue) { reply("Done."); return; }
-+        const task = tasks[issued.length]; if (!task) { protocolIssue = true; reply("Done."); return; }
-+        const id = randomUUID(), call = "call_" + id;
-+        const item = { type: "function_call", id: "fc_" + id, call_id: call, name: "sessions_spawn",
-+          arguments: JSON.stringify({ task, context: "isolated", cleanup: "keep", expectsCompletionMessage: false }),
-+          status: "completed" };
-+        issued.push(call); writeToolCallResponse(res, item, "resp_" + id, 10, 2);
-+      },
-+    });
-+    gw = await startGatewayWithClient({ cfg: createSubagentModelConfig(state.workspaceDir,
-+      { baseUrl: model.baseUrl + "/v1", modelId: "retained-child", runtime: true }), configPath: state.configPath,
-+      token: randomUUID() });
-+    await gw.server.startupSettled;
-+    const client = gw.client;
-+    const observeLife = (evt: Parameters<Parameters<typeof onAgentEvent>[0]>[0]) => {
-+      const phase = evt.data.phase;
-+      if (evt.stream !== "lifecycle" || (phase!=="start"&&phase!=="end"&&phase!=="error")) { return; }
-+      const rc=r(evt.data.terminalReceipt);
-+      const item={at:tick(),seq:nat(evt.seq),phase,run:h(evt.runId),key:h(evt.sessionKey),
-+        physical:h(evt.sessionId),agent:h(evt.agentId),gen:h(evt.lifecycleGeneration),
-+        rcRun:h(rc.runId),rcSession:h(rc.sessionId),turn:h(rc.turnId),receipt:receiptImage(evt.data.terminalReceipt),
-+        settled:bool(evt.data.executionSettled),yielded:bool(evt.data.yielded),aborted:bool(evt.data.aborted),
-+        error:typeof evt.data.error==="string"};
-+      if(linkLife(item)||recs.length===2){return;}
-+      if(early.length>=32){doc.early.overflow=true;doc.overflow=true;return;}
-+      early.push(item);doc.early.buffered++;
-+    };
-+    off = onAgentEvent(observeLife);
-+    const rpc = async (use: string, method: string, params: MapRow, plan: string | null = null) => {
-+      demand(calls.length < 5);
-+      const i = calls.length, sent: unknown[][] = [];
-+      const c = { use, method, plan, open: tick(), sent, ret: null as number | null, result: "pending",
-+        args: [h(params.key),h(params.spawnedBy),h(params.runId),h(params.idempotencyKey),h(params.sessionKey),
-+          h(params.message),nat(params.limit),nat(params.timeoutMs),bool(params.deliver)],
-+        arg: seal([method,params]), view: null as MapRow | null, error: null as string | null };
-+      calls.push(c); await save();
-+      let v: MapRow = {};
-+      try {
-+        v = r(await client.request(method, params, { expectFinal: use === "parent", timeoutMs: use === "parent" ? 55_000 : 8_000,
-+          signal, onSent(id) { if (sent.length < 2) { sent.push([tick(),h(id)]); } else { doc.overflow = true; } } }));
-+        c.ret = tick(); c.result = "returned";
-+        if (method === "sessions.list") {
-+          const rows = Array.isArray(v.sessions) ? v.sessions : null;
-+          c.view = { type: "roster", count: rows?.length ?? null, total: nat(v.totalCount), more: bool(v.hasMore),
-+            capped: rows ? rows.length > 16 : null, rows: rows ? rows.slice(0,16).map(image) : null };
-+        } else if (method === "sessions.describe") {
-+          c.view = { type: "detail", row: v.session !== null && typeof v.session === "object" && !Array.isArray(v.session) ? image(v.session) : null };
-+        } else if (method === "agent.wait") { c.view = { type: "wait", row: waitImage(v) }; }
-+        else { c.view = { type: "parent", run: h(v.runId), status: h(v.status) }; }
-+      } catch (err) {
-+        c.ret = tick(); c.result = "error";
-+        c.error = isGatewayProtocolResponseError(err) ? h(err.code) : err instanceof GatewayClientRequestTimeoutError ? h("client-timeout") : null;
-+      }
-+      await save();
-+      demand(c.sent.length===1 && c.sent[0] && typeof c.sent[0][1]==="string" &&
-+        c.open<Number(c.sent[0][0]) && Number(c.sent[0][0])<Number(c.ret));
-+      return { i, c, v };
-+    };
-+    doc.stage = "admit";
-+    const start = await rpc("parent","agent",{sessionKey:parentKey,message:parentText,idempotencyKey:parentRun,deliver:false});
-+    demand(start.c.result === "returned" && start.v.runId === parentRun);
-+    await withTestTimeout(both.promise, 8_000, "two admissions"); demand(!protocolIssue && recs.length === 2);
-+    doc.stage = "settle"; await save();
-+    const terminal = createDeferred();
-+    const observeRegistry = () => {
-+      const entries = listSubagentRunsForRequester(parentKey);
-+      if (recs.length === 2 && recs.every(c => entries.some(e => e.runId === c.runId && e.childSessionKey === c.childSessionKey &&
-+        e.execution.status === "terminal"))) { terminal.resolve(); }
-+    };
-+    const unsub = subscribeSubagentRunChanges("persistence",observeRegistry);
-+    try { release.resolve(); observeRegistry(); await withTestTimeout(terminal.promise, 45_000, "terminal registry"); } finally { unsub(); }
-+    const registryImage=(e:SubagentRunRecord)=>({
-+      owner:h(e.requesterSessionKey),controller:h(e.controllerSessionKey),parentRun:h(e.requesterTurnRunId),
-+      run:h(e.runId),child:h(e.childSessionKey),agent:h(e.childAgentId),physical:h(e.childSessionIdentity?.sessionId),
-+      revision:h(e.childSessionIdentity?.lifecycleRevision),generation:nat(e.generation),
-+      executionGeneration:h(e.execution.lifecycleGeneration),status:h(e.execution.status),
-+      outcome:h(e.execution.outcome?.status),started:finite(e.execution.startedAt),ended:finite(e.execution.endedAt)
-+    });
-+    const readDisk=async()=>{
-+      const open=tick();let source:string|null=null;
-+      try{
-+        const context=captureOpenClawStateReadWorkerContext();
-+        const root=await realpath(context.environment.OPENCLAW_STATE_DIR),file=await realpath(context.admission.databasePath);
-+        const inside=relative(root,file);
-+        demand(h(root)===doc.store&&inside!==""&&inside!==".."&&!inside.startsWith(".."+sep)&&!isAbsolute(inside));
-+        source=h(file);
-+        const persisted=await readAllSubagentRunsInWorker(context,"full");
-+        context.admission.assertCurrent();
-+        const children=recs.map(c=>{
-+          const matches=[...persisted.values()].filter(e=>e.runId===c.runId||e.childSessionKey===c.childSessionKey);
-+          return {count:matches.length,records:matches.slice(0,3).map(registryImage)};
-+        });
-+        return {open,ret:tick(),source,result:"returned",children};
-+      }catch{return {open,ret:tick(),source,result:"unavailable",children:null};}
-+    };
-+    const guard = async (where:string) => {
-+      const open=tick();
-+      const [disk,rows]=await Promise.all([readDisk(),Promise.all(recs.map(async c=>{
-+        const found=await loadGatewaySessionEntryReadOnlyInWorker({cfg:getRuntimeConfig(),key:c.childSessionKey,
-+          readOnly:true,projection:"full",excludeInternalEffects:true}).catch(()=>undefined);
-+        const es=listSubagentRunsForRequester(parentKey).filter(e=>e.childSessionKey===c.childSessionKey||e.runId===c.runId);
-+        const e=es.length===1?es[0]:undefined,en=found?.entry;
-+        return [es.length,h(e?.requesterSessionKey),h(e?.runId),h(e?.childSessionKey),h(e?.childSessionIdentity?.sessionId),
-+          h(e?.execution.status),h(e?.execution.outcome?.status),finite(e?.execution.endedAt),nat(e?.generation),
-+          h(found?.canonicalKey),h(en?.sessionId),h(en?.lifecycleRevision),h(en?.lastRunId),h(en?.status),
-+          h(r(en).activeWriterRunId),h(r(en).lifecycleRunId),h(found?.storePath),h(e?.childSessionIdentity?.lifecycleRevision),
-+          e?registryImage(e):null];
-+      }))]);
-+      checkpoints.push({where,open,ret:tick(),rows,disk});await save();
-+    };
-+    await guard("before");
-+    doc.stage = "prefix";
-+    const roster = await rpc("list","sessions.list",{spawnedBy:parentKey,limit:16});
-+    const keyOf = (i: number) => h(recs[i]!.childSessionKey), runOf = (i: number) => h(recs[i]!.runId);
-+    const add = (i: number, via: Note["via"], idx: number, pos: number, physical: string) => {
-+      const alias = i + 1, fact = "success-" + alias;
-+      const receipt = seal([doc.fork,doc.store,alias,admissions[i],via,idx,pos,calls[idx],physical]);
-+      notes.push({alias,via,i:idx,pos,physical,receipt,fact,
-+        fixed:["principal-and-store","retained-cut","admission-"+alias,"physical-"+alias],variable:[via]});
-+    };
-+    const rows = roster.c.view?.rows;
-+    if (roster.c.args[1]===doc.parent&&Array.isArray(rows) && roster.c.view?.capped === false) {
-+      for (let i = 0; i < recs.length; i++) {
-+        const matches = rows.filter(z => Array.isArray(z) && z[0] === keyOf(i));
-+        const z = matches[0];
-+        if (matches.length === 1 && Array.isArray(z) && typeof z[1] === "string" && z[2] === runOf(i) &&
-+            z[3] === h("done") && z[4] === true && (z[5] === doc.parent || z[6] === doc.parent)) {
-+          add(i,"roster",roster.i,rows.indexOf(z),z[1]);
-+        }
-+      }
-+    }
-+    const labels = recs.map((_,i) => i+1);
-+    const offers = (group: "wait"|"detail") => labels.map(i => ({id: group+"-"+i,group,safe:true,cost:1,observes:"success-"+i}));
-+    const graphs = (full: boolean): Support[] => notes.map(n => ({fact:n.fact,receipt:n.receipt,members:full?[...n.fixed,...n.variable]:[...n.variable]}));
-+    const input = (menu: In["menu"], history: In["history"], witnesses: In["witnesses"], full = false): In => ({
-+      seed,step:history.length,state:"retained",remaining:2-history.length,menu,history,witnesses,supports:graphs(full)});
-+    const choose = async (phase: "wait"|"detail", history: In["history"], witnesses: In["witnesses"]) => {
-+      const live = input(offers(phase),history,witnesses), absolute = input(live.menu,history,witnesses,true);
-+      const attempts = {...live,supports:[],witnesses:[]};
-+      const a = rankForward(live), b = rankForward(attempts), full = rankForward(absolute);
-+      const withdraw = phase === "detail" ? notes.find(n => n.via === "wait")?.receipt ?? null : null;
-+      const without = withdraw ? rankForward({...live,supports:live.supports.filter(s => s.receipt !== withdraw)}) : null;
-+      if (withdraw) { demand(verifyAblation(live,withdraw,a,without)); }
-+      const data = { phase, at:tick(),through:calls.length,live,full: absolute.supports,liveRank:a,attemptRank:b,fullRank:full,withdraw,without };
-+      const plan=seal(data); decisions.push({...data,plan}); await save();
-+      demand(a.chosen===rankForward(live).chosen && b.chosen===rankForward(attempts).chosen);
-+      return { a:a.chosen,b:b.chosen,plan };
-+    };
-+    const pick = await choose("wait",[],[]);
-+    demand(pick.a === pick.b);
-+    const wi = labels.findIndex(i => "wait-"+i === pick.a); demand(wi>=0);
-+    const w = await rpc("wait","agent.wait",{runId:recs[wi]!.runId,timeoutMs:0},pick.plan);
-+    const z = w.c.view?.row;
-+    const prior = notes.find(n=>n.alias===wi+1&&n.via==="roster");
-+    let transition = "unclassified";
-+    if (w.c.args[2]===runOf(wi) && Array.isArray(z) && z[0]===runOf(wi) && z[1]===h("ok") && z[2]===true && z[3]===runOf(wi) &&
-+        typeof z[4]==="string" && typeof z[5]==="string" && z[6]!==true && z[7]!==true &&
-+        (!(Number(z[10])&16)||z[6]===false)&&(!(Number(z[10])&32)||z[7]===false)) {
-+      if (prior && prior.physical!==z[4]) { transition="different-incarnation"; }
-+      else { add(wi,"wait",w.i,0,z[4]); transition=prior?"second-route":"receipt-only"; }
-+    } else if(w.c.result==="returned"){transition="no-strong-receipt";}
-+    const passage={id:pick.a,group:"wait",state:"retained"};
-+    const witness={...passage,receipt:seal(w.c),transition,inspected:[seal(admissions[wi])]};
-+    doc.stage="compare";
-+    const choice = await choose("detail",[passage],[witness]);
-+    for (const branch of slot === "first" ? ["live","attempts"] : ["attempts","live"]) {
-+      await guard(branch);
-+      const id=branch==="live"?choice.a:choice.b;
-+      const idx=labels.findIndex(i=>"detail-"+i===id); demand(idx>=0);
-+      await rpc(branch,"sessions.describe",{key:recs[idx]!.childSessionKey},choice.plan);
-+    }
-+    await guard("after");
-+    off();off=undefined;doc.cleanup.observer=true;
-+    const saved=checkpoints[0];
-+    const before=saved?.rows;
-+    const firstDisk=r(saved?.disk);
-+    const diskGroups=firstDisk.children;
-+    const sameCut=checkpoints.length===4&&checkpoints.every(g=>{
-+      const d=r(g.disk);
-+      return seal(g.rows)===seal(before)&&d.result==="returned"&&typeof d.source==="string"&&d.source===firstDisk.source&&
-+        Number(g.open)<Number(d.open)&&Number(d.open)<Number(d.ret)&&Number(d.ret)<Number(g.ret)&&
-+        seal(d.children)===seal(diskGroups);
-+    });
-+    const stable=sameCut&&Array.isArray(before)&&before.length===2&&Array.isArray(diskGroups)&&diskGroups.length===2&&
-+      before.every((x,i)=>{
-+        if(!Array.isArray(x)){return false;}
-+        const bucket=r(diskGroups[i]), ds=bucket.records;
-+        if(bucket.count!==1||!Array.isArray(ds)||ds.length!==1||!x[18]||seal(x[18])!==seal(ds[0])){return false;}
-+        const d=r(ds[0]),own=life.filter(e=>e.alias===i+1),starts=own.filter(e=>e.phase==="start"),
-+          ends=own.filter(e=>e.settled===true&&(e.phase==="end"||e.phase==="error"));
-+        const end=ends[0];
-+        return x[0]===1&&x[1]===doc.parent&&x[2]===runOf(i)&&x[3]===keyOf(i)&&typeof x[10]==="string"&&
-+          x[9]===keyOf(i)&&x[4]===x[10]&&x[5]===h("terminal")&&x[7]===true&&typeof x[16]==="string"&&
-+          (x[17]===null||x[17]===x[11])&&x[14]===null&&x[15]===null&&
-+          d.owner===doc.parent&&d.controller===doc.parent&&(d.parentRun===null||d.parentRun===doc.parentRun)&&
-+          d.run===runOf(i)&&d.child===keyOf(i)&&d.physical===x[10]&&d.agent===h("main")&&
-+          typeof d.generation==="number"&&d.generation>0&&d.generation===x[8]&&d.revision===x[17]&&
-+          d.status===x[5]&&typeof d.outcome==="string"&&d.outcome===x[6]&&d.started===true&&d.ended===true&&
-+          typeof d.executionGeneration==="string"&&starts.length>0&&ends.length===1&&end!==undefined&&
-+          own.every(e=>e.run===d.run&&e.key===d.child&&e.physical===d.physical&&e.gen===d.executionGeneration&&
-+            (e.agent===null||e.agent===d.agent)&&Number(e.at)<Number(saved?.open))&&
-+          starts.every(st=>typeof st.seq==="number"&&typeof end.seq==="number"&&st.seq<end.seq&&Number(st.at)<Number(end.at));
-+      })&&!doc.early.overflow&&!life.some(e=>Number(e.at)>=Number(saved?.open));
-+    const metered=calls.length===5&&calls.every(c=>Array.isArray(c.sent)&&c.sent.length===1&&Array.isArray(c.sent[0])&&
-+      Number(c.open)<Number(c.sent[0][0])&&Number(c.sent[0][0])<Number(c.ret));
-+    for(const n of notes){
-+      const i=n.alias-1,g=Array.isArray(before)?before[i]:undefined;
-+      const ef=life.find(e=>e.alias===n.alias&&e.settled===true&&(e.phase==="end"||e.phase==="error"));
-+      const row=r(calls[n.i]?.view).row;
-+      const scoped=stable&&Array.isArray(g)&&g[2]===runOf(i)&&g[3]===keyOf(i)&&g[10]===n.physical;
-+      const successful=scoped&&g[6]===h("ok")&&ef?.phase==="end"&&!ef.error&&ef.aborted!==true&&ef.yielded!==true;
-+      const published=n.via==="wait"?Boolean(scoped&&Array.isArray(row)&&row[3]===ef?.rcRun&&row[4]===ef?.rcSession&&
-+        row[5]===ef?.turn&&typeof row[9]==="string"&&row[9]===ef?.receipt):null;
-+      doc.supportAudit.push({receipt:n.receipt,scoped:Boolean(scoped),successful:Boolean(successful),published});
-+    }
-+    for(const [j,c] of calls.entries()){
-+      if(c.use!=="live"&&c.use!=="attempts"){continue;}
-+      const id=c.use==="live"?choice.a:choice.b, i=labels.findIndex(n=>"detail-"+n===id);
-+      const g=Array.isArray(before)?before[i]:undefined;
-+      const ef=life.find(e=>e.alias===i+1&&e.settled===true&&(e.phase==="end"||e.phase==="error"));
-+      const ground=Array.isArray(g)&&g[6]===h("ok")&&ef?.phase==="end"&&ef.error===false&&ef.aborted!==true&&ef.yielded!==true;
-+      const v=r(c.view).row;
-+      const measured=stable&&metered&&ground&&c.result==="returned"&&Array.isArray(v);
-+      const dimension=(k:number,expected:unknown)=>{
-+        if(!measured||!Array.isArray(v)){return "unknown";}
-+        if(!(Number(v[8])&(1<<k))){return "absent";}
-+        if(k===4?v[k]!==true:typeof v[k]!=="string"||v[k]===h("")){return "unusable";}
-+        return v[k]===expected?"same":"different";
 +      };
-+      const fields={key:dimension(0,keyOf(i)),physical:dimension(1,g?.[10]),run:dimension(2,runOf(i)),
-+        status:dimension(3,h("done")),end:dimension(4,true),spawner:dimension(5,doc.parent),parent:dimension(6,doc.parent),
-+        agent:dimension(7,h("main"))};
-+      const scope=fields.key==="same"&&fields.physical==="same";
-+      const publicRun=!scope?"unknown":fields.run==="absent"?"not-exposed":fields.run==="same"?"explicit":
-+        fields.run==="different"?"contrary":"unknown";
-+      const statusOnly=scope&&(publicRun==="explicit"||publicRun==="not-exposed")?
-+        fields.status==="same"?"agrees":fields.status==="different"?"contrary":"unknown":"unknown";
-+      const disposition=!stable||!metered?"unqualified":!ground?"reference-not-success":c.result!=="returned"?"rpc-error":
-+        !Array.isArray(v)?"no-row":fields.key==="different"?"different-key":fields.physical==="different"?"different-incarnation":
-+        !scope?"identity-unavailable":publicRun==="contrary"?"different-run":publicRun!=="explicit"?"run-unavailable":
-+        fields.status==="different"?"other-status":fields.status!=="same"?"status-unavailable":
-+        fields.end!=="same"?"end-unavailable":"agrees";
-+      doc.assessments.push({branch:c.use,i:j,alias:i+1,at:tick(),reference:seal([before,firstDisk.source,diskGroups,life.filter(e=>e.alias===i+1)]),
-+        fields,publicRun,statusOnly,disposition});
-+    }
-+    doc.classification=stable&&metered&&!protocolIssue&&!doc.overflow?"comparable":"inconclusive";
-+    doc.stage="compared";await save();
-+  } catch { doc.classification="inconclusive"; }
-+  finally {
-+    release.resolve();
-+    let clean=true;
-+    for(const [k,action] of [
-+      ["observer",()=>off?.()],["client",()=>gw&&disconnectGatewayClient(gw.client)],
-+      ["gateway",()=>gw?.server.close({reason:"child status comparison complete"})],
-+      ["model",()=>model?.close()],["state",()=>state?.cleanup()],
-+    ] as const){
-+      if((k==="observer"&&!off)||((k==="client"||k==="gateway")&&!gw)||(k==="model"&&!model)||(k==="state"&&!state)){continue;}
-+      try{await action();doc.cleanup[k]=true;}catch{clean=false;}
-+    }
-+    doc.status=clean&&Object.values(doc.cleanup).every(Boolean)&&!doc.overflow&&doc.classification==="comparable"?"measured":"inconclusive";
-+    await save();
-+  }
-+  expect(doc.status,"measurement and cleanup, not agreement or a particular planner choice").toBe("measured");
++      const activity=()=>{
++        if(!scopeTarget){return {active:null,queued:null};}
++        try{const t=scopeTarget;return {active:isSessionControllerWorkActive(t.storeScope,t.aliases,t.agentId),
++          queued:hasSessionControllerQueuedWork(t.storeScope,t.aliases,t.agentId)};}
++        catch{return {active:null,queued:null};}
++      };
++      const entryOwner=(body:string)=>{
++        const o={why:"unscoped",session:null as string|null,physical:null as string|null,generation:null as string|null,
++          entry:null as string|null,entryTurn:null as string|null,nativeTurn:null as string|null,inputTurn:null as string|null,
++          backend:null as string|null,instance:null as string|null,claimSize:null as number|null,input:null as string|null,
++          protocol:null as string|null,original:null as string|null,refs:null as number|null,
++          wire:null as string|null,prepared:null as string|null,matchedSource:null as string|null};
++        try{
++          o.wire=H(stableStringify(JSON.parse(body)));
++          const t=scopeTarget;if(!t?.incarnation){return o;}
++          o.why="operation";const resolution=resolveReplyRunForCurrentSessionId(t.incarnation);
++          if(resolution.kind!=="one"){o.why=resolution.kind==="ambiguous"?"ambiguous-operation":"no-operation";return o;}
++          const op=getSessionControllerOperation(t.sessionKey,t);
++          if(!op||op!==resolution.operation||op.result!==null||op.sessionId!==t.incarnation||op.key!==t.sessionKey||op.agentId!==t.agentId){return o;}
++          o.session=tag(op.key);o.physical=tag(op.sessionId);o.generation=tag(op.lifecycleGeneration);
++          o.why="attachment";const reg=getControllerEmbeddedAttachment(op);
++          if(!reg||reg.operation!==op||reg.sessionId!==t.incarnation||(reg.sessionKey!==undefined&&reg.sessionKey!==t.sessionKey)||
++            !isCurrentEmbeddedRunAttachment(reg)){return o;}
++          const run=reg.handle.runId;o.backend=tag(run);o.instance=tag(reg.operationalRunInstance?.instanceId);
++          if(!run||reg.backend?.handle.runId!==run||!getOperationBackendRunIds(op)?.has(run)||(reg.operationalRunInstance&&reg.operationalRunInstance.runId!==run)){return o;}
++          const prepared=reg.handle.readSessionForkContext?.()?.preparedRequest?.body;
++          if(prepared){o.prepared=H(stableStringify(JSON.parse(JSON.stringify(prepared))));}
++          const entry=getSessionControllerEntryForOperation(op),claim=entry.mailbox?.claim;
++          o.entry=tag(entry.id);o.entryTurn=tag(entry.sourceTurnId);o.nativeTurn=tag(reg.toolAuthority?.sourceTurnId);
++          o.why="claim";o.claimSize=claim?.inputs.length??null;
++          if(!claim||claim.released||claim.operation!==op||claim.inputs.length!==1){return o;}
++          const input=claim.inputs[0];
++          if(!input||input.claim!==claim||input.mailbox!==claim.mailbox||input.mailbox.owner!==entry){return o;}
++          const identity=getSessionControllerSourceIdentity(input);
++          if(identity.sessionId!==op.sessionId||identity.sessionKey!==op.key||identity.agentId!==op.agentId){return o;}
++          o.input=tag(input.instance.id);o.inputTurn=tag(input.sourceTurnId);o.protocol=tag(input.protocolRunId);
++          o.why="source";const refs=listRpcSourceEntriesForTarget(t).filter(([,ref])=>ref.input===input);
++          o.refs=refs.length;const remembered=original.get(input),live=refs[0]?.[0];
++          const from=remembered??live;o.original=tag(from);
++          if((o.entryTurn&&o.nativeTurn&&o.entryTurn!==o.nativeTurn)||refs.length>1||!from||from!==input.protocolRunId||(from!==root.run&&remembered!==from)||(live!==undefined&&live!==from)||
++            !sources.some(s=>s.run===from)){return o;}
++          o.why="request";if(!o.prepared||o.wire!==o.prepared){return o;}
++          o.why="matched";o.matchedSource=tag(from);return o;
++        }catch{o.why="unavailable";return o;}
++      };
++      const fixture=createChatFixture("fifo-observation",{
++        configure:cfg=>({...cfg,agents:{defaults:{...cfg.agents?.defaults,utilityModel:""}},
++          plugins:{slots:{memory:"none"}},tools:{profile:"minimal"}}),
++        respond:async(body,sid)=>{
++          rootDiagnostic.entered=true;
++          if(rootDiagnostic.phase==="ack"&&rootDiagnostic.sent===1){rootDiagnostic.phase="provider";}
++          const at=++clock,owner=entryOwner(body);
++          if(doc.cutoff!==null){doc.activity.lateEntry=true;}
++          let sample:ReturnType<typeof current>=null;try{sample=current(body);}catch{}
++          const s=sources.find(x=>x.a===sample?.label);
++          const item:Row={at,sid:tag(sid),owner,sample,out:tag(s?.answer??"Ready."),ready:null};
++          if(provider.length<12){provider.push(item);}else{overflow=true;}
++          if(s===root && !holding && doc.release===null){
++            holding=true; rootDiagnostic.recognized=true; entered.resolve();
++            await withTestTimeout(release.promise,50_000,"root gate").catch((error:unknown)=>{
++              expired=true; rootHoldTimedOut=error instanceof Error&&error.message==="root gate";
++            });
++          }
++          item.ready=++clock;if(doc.cutoff!==null){doc.activity.lateReady=true;}return s?.answer??"Ready.";
++        },
++        onEvent:e=>{
++          if(!isGatewayEvent(e)){return;}
++          if(e.event==="chat"){
++            const x=R(e.payload);
++            if(doc.cutoff!==null&&typeof x.runId==="string"&&sources.some(s=>s.run===x.runId)){doc.activity.lateChat=true;}
++            if(typeof x.runId==="string"&&sources.some(s=>s.run===x.runId)&&x.state==="delta"){
++              projected.set(x.runId,mergeChatStreamMessage(projected.get(x.runId),x));
++            }
++            if(typeof x.state==="string"&&["final","error","aborted"].includes(x.state)&&sources.some(s=>s.run===x.runId)){
++              if(finals.length<16){finals.push({at:++clock,run:tag(x.runId),scope:tag(x.sessionKey),state:x.state,
++                row:image(x.message),lastDelta:tag(text(projected.get(String(x.runId))))});}else{overflow=true;}
++            }
++          } events.publish(e);
++        },
++      });
++      let watch:{p:unknown;m:string;row:Row;n:number}|undefined;
++      const sdk=new OpenClaw({transport:{
++        request:async<T,>(m:string,p?:unknown,o?:Options)=>{
++          const w=watch;
++          if(!w||w.p!==p){return fixture.client.request<T>(m,p,{...o,signal});}
++          const isRoot=w.row.use==="root"&&m==="chat.send"&&m===w.m;
++          if(isRoot){rootDiagnostic.phase="transport";}
++          w.n++;w.row.send=++clock;w.row.arg=seal([m,p]);
++          const x=R(p);
++          w.row.wire=[m===w.m,tag(x.sessionKey),tag(x.sessionId),tag(x.runId??x.idempotencyKey),tag(x.messageId),
++            Array.isArray(x.inputRunIds)?x.inputRunIds.map(tag):null,tag(x.message),x.limit??null,x.timeoutMs??null,
++            x.deliver===false,x.queueMode==="followup",w.row.plan,tag(x.expectedSessionId),Object.hasOwn(x,"expectedSessionId")];
++          try{
++            const result=await fixture.client.request<T>(m,p,{...o,signal,...(isRoot?{onSent:()=>{
++              rootDiagnostic.sent=rootDiagnostic.sent===0?1:2;
++              if(rootDiagnostic.phase==="transport"||rootDiagnostic.phase==="sent"){rootDiagnostic.phase="sent";}
++            }}:{})});
++            if(isRoot){rootDiagnostic.phase="returned";}
++            return result;
++          }catch(error){
++            if(isRoot){rootDiagnostic.phase="rejected";}
++            w.row.rejection=rejection(error,m);throw error;
++          }
++          finally{w.row.ret=++clock;}
++        },events:filter=>events.stream(filter),close:()=>events.close(),
++      }});
++      try{
++        await runQaGatewayFixture(async()=>{
++          doc.stage="connect";await fixture.start();await sdk.connect();
++          const self=R(await sdk.request("users.self",{}));doc.principal=tag(R(self.profile).id);
++          const sessionKey=R(await sdk.request("sessions.create",{agentId:"main",label:"FIFO observations"})).key;
++          gate(typeof sessionKey==="string"&&doc.principal);doc.session=H(sessionKey);
++          const loaded=await loadSessionEntryAsync(sessionKey), sid=loaded.entry?.sessionId;
++          gate(sid && loaded.canonicalKey===sessionKey);doc.physical=H(sid);
++          const scope={scope:loaded.storePath,identities:[sessionKey,sid],agentId:"main"};
++          scopeTarget=captureSessionTarget({storeScope:loaded.storePath,sessionKey,incarnation:sid,aliases:[sid],agentId:"main"});
++          const snapshot=()=>{
++            const res=withFreshOpenClawAgentDatabaseReadOnly(db=>{
++              const pending=executeSqliteQuerySync(db.db,getSessionKysely(db.db).selectFrom("session_pending_inputs")
++                .select(["seq","input_id","run_id","state","consumed_event_id","message_json"])
++                .where("session_key","=",sessionKey).where("session_id","=",sid).orderBy("seq","asc").limit(13)).rows;
++              const nodes:unknown[][]=[];let count=0;
++              readTranscriptEventRowsDigest(db,sid,row=>{
++                count++;if(nodes.length>=48){return;}
++                const e=R(JSON.parse(row.eventJson)),m=R(e.message),meta=R(m.__openclaw);
++                nodes.push([row.seq,tag(e.id),tag(e.parentId),m.role==="user"?"user":m.role==="assistant"?"assistant":"other",
++                  tag(m.idempotencyKey),tag(meta.runId),tag(text(m)),tag(m.stopReason),tag(meta.replyToId),tag(R(m.openclawDelivery).replyToId)]);
++              });
++              return {nodes,count,pending:pending.slice(0,12).map(x=>[Number(x.seq),tag(x.input_id),tag(x.run_id),
++                tag(x.state),tag(x.consumed_event_id),tag(text(JSON.parse(x.message_json))),tag(R(JSON.parse(x.message_json)).idempotencyKey)]),capped:count>48||pending.length>12};
++            },{agentId:"main"},{snapshot:true});
++            gate(res.found);return res.value;
++          };
++          type Kind="send"|"receipts"|"status"|"entry";
++          const rpc=async(kind:Kind,p:Record<string,unknown>,use:string,plan:string|null=null)=>{
++            if(kind==="send"&&use==="root"){rootDiagnostic.phase="opened";}
++            const m=kind==="send"?"chat.send":kind==="receipts"?"chat.history":kind==="status"?"agent.wait":"chat.message.get";
++            const row:Row={use,m,plan,open:++clock,send:null,ret:null,arg:null,wire:null,sc:tag(p.sessionKey),sid:tag(p.sessionId),
++              run:tag(p.runId??p.idempotencyKey),body:tag(p.message),entry:tag(p.messageId),
++              ids:Array.isArray(p.inputRunIds)?p.inputRunIds.map(tag):null,result:"pending",data:null,rejection:null};
++            gate(calls.length<26&&!watch);const i=calls.length;calls.push(row);await save();
++            const w={p,m,row,n:0};watch=w;let value:Record<string,unknown>={};
++            try{value=R(await sdk.request(m,p,{timeoutMs:8000}));row.result="returned";}
++            catch{row.result="rpc-error";row.rejection??=rejection(undefined,m);}
++            finally{watch=undefined;}
++            if(row.result==="returned"){
++              if(kind==="receipts"){
++                const rs=value.inputReceipts, items=R(value.pendingInputs).items;
++                row.data={sid:tag(value.sessionId),rc:Array.isArray(rs)?rs.length:null,pc:Array.isArray(items)?items.length:null,
++                  receipts:Array.isArray(rs)?rs.slice(0,6).map(z=>{const x=R(z);return [tag(x.runId),tag(x.state),tag(x.consumedByEventId),x.queued===true,x.cancelled===true];}):null,
++                  pending:Array.isArray(items)?items.slice(0,6).map(z=>{const x=R(z);return [tag(x.runId),tag(x.id),tag(x.state),tag(text(x.message)),x.queued===true];}):null,
++                  ...(use==="cutoff"?{page:cutoffPage(value)}:{})};
++              }else if(kind==="entry"){
++                const record=value.message!==null&&typeof value.message==="object"&&!Array.isArray(value.message);
++                const shape=Object.keys(value).length!==2?"malformed":value.ok===true&&record?"message":
++                  value.ok===false&&!Object.hasOwn(value,"message")&&["not_found","not_visible","oversized"].includes(String(value.unavailableReason))
++                    ? String(value.unavailableReason):"malformed";
++                row.data={ok:typeof value.ok==="boolean"?value.ok:null,shape,reason:tag(value.unavailableReason),msg:image(value.message)};
++              }else{
++                const tr=R(value.terminalReceipt),reply=R(value.terminalReply);
++                row.data={run:tag(value.runId),status:tag(value.status),sdk:kind==="status"?resolveSdkRunWaitStatus(value):null,ended:Number.isFinite(value.endedAt),
++                  queuePhase:value.timeoutPhase==="queue",providerStarted:typeof value.providerStarted==="boolean"?value.providerStarted:null,
++                  pendingError:value.pendingError===true,yielded:value.yielded===true,reply:tag(reply.text),
++                  disposition:tag(reply.disposition),stop:tag(value.stopReason),receipt:[tag(tr.runId),tag(tr.sessionId),tag(tr.assistantTranscriptIdempotencyKey)]};
++              }
++            }
++            await save();if(kind==="receipts"&&row.result==="returned"){
++              const data=R(row.data);
++              gate(!(typeof data.rc==="number"&&data.rc>6)&&!(typeof data.pc==="number"&&data.pc>6));
++            }
++            gate(w.n===1 && row.arg===seal([m,p]) && typeof row.send==="number" && typeof row.ret==="number" && row.send<row.ret);
++            if(kind==="send"&&use!=="root"){gate(Array.isArray(row.wire)&&row.wire[12]===doc.physical&&row.wire[13]===true);}
++            return {i,row,value};
++          };
++          const sendParams=(s:typeof a)=>({sessionKey,idempotencyKey:s.run,message:s.message,deliver:false,
++            ...(s.a==="root"?{}:{queueMode:"followup",expectedSessionId:sid})});
++          doc.stage="root";
++          const first=await rpc("send",sendParams(root),"root");
++          gate(first.value.runId===root.run&&first.value.status==="started");
++          rootDiagnostic.phase="ack";gate(rootDiagnostic.sent===1);
++          if(rootDiagnostic.entered){rootDiagnostic.phase="provider";}
++          try{await withTestTimeout(entered.promise,12_000,"root not observed");}
++          catch(error){
++            if(error instanceof Error&&error.message==="root not observed"){rootDiagnostic.phase="expired";}
++            throw error;
++          }
++          if(rootHoldTimedOut){rootDiagnostic.phase="expired";}
++          gate(holding&&!expired);rootDiagnostic.phase="advanced";
++          doc.stage="originals";
++          const identical=Object.freeze(sendParams(a));
++          for(const [s,p] of [[a,identical],[b,sendParams(b)]] as const){
++            const sent=await rpc("send",p,s.a);gate(sent.value.runId===s.run&&sent.value.status==="started");
++          }
++          type Note={call:number;label:"a"|"b";run:string;state:"seed"|"consumed"|"terminal";event?:string;digest:string};
++          const notes:Note[]=[];
++          doc.stage="queued";
++          for(let n=0;n<5 && !notes.length;n++){
++            const v=await rpc("receipts",{sessionKey,inputRunIds:[a.run,b.run],limit:4},"prefix");
++            const rr=Array.isArray(v.value.inputReceipts)?v.value.inputReceipts.map(R):[];
++            const pp=R(v.value.pendingInputs).items;
++            if(v.value.sessionId===sid && Array.isArray(pp)){
++              const seeds:Note[]=[];
++              for(const s of [a,b]){
++                const matches=rr.filter(r=>r.runId===s.run && r.state==="pending" && r.queued===true && r.cancelled!==true);
++                const items=pp.map(R).filter(x=>x.runId===s.run && x.state==="queued" && x.queued===true && typeof x.id==="string" && text(x.message)===s.message);
++                const rr0=matches[0], pi=items[0];
++                if(matches.length===1&&items.length===1&&rr0&&pi&&typeof rr0.runId==="string"){
++                  seeds.push({call:v.i,label:s===a?"a":"b",run:rr0.runId,state:"seed",digest:seal(v.row)});
++                }
++              }
++              if(seeds.length===2){notes.push(...seeds);}
++            }
++            if(!notes.length&&n<4){await new Promise<void>(resolve=>setTimeout(resolve,100));}
++          }
++          gate(notes.length===2);const raw=snapshot(); doc.prefix={...raw,nodes:raw.nodes.filter(z=>z[4]===H(a.run+":user")||z[4]===H(b.run+":user"))};await save();
++          const pending=[a,b].map(s=>raw.pending.filter(r=>r[2]===H(s.run)));
++          const x=pending[0]?.[0],y=pending[1]?.[0],last=R(calls[notes[0]!.call]?.data).pending;
++          gate(!raw.capped&&Array.isArray(last)&&x&&y&&pending.every(z=>z.length===1)&&x[1]!==y[1]&&Number(x[0])!==Number(y[0])&&
++            [x,y].every((r,i)=>r[3]===H("queued")&&r[4]===null&&r[5]===H([a,b][i]!.message)&&r[6]===H([a,b][i]!.run+":user")&&
++              last.some(z=>Array.isArray(z)&&z[0]===r[2]&&z[1]===r[1]))&&!expired&&doc.release===null);
++          recordOriginals();
++          doc.stage="repeat";await rpc("send",identical,"repeat-a");
++          const mid=snapshot();doc.afterRepeat={...mid,nodes:mid.nodes.filter(z=>z[4]===H(a.run+":user")||z[4]===H(b.run+":user"))};await save();
++          const fence=captureSessionControllerSettlement(scope);gate(fence&&!expired);
++          recordOriginals();doc.release=++clock;release.resolve();await save();
++          doc.stage="drain";await withTestTimeout(fence,50_000,"settlement unobserved");doc.settled=++clock;await save();
++          type Op={id:string;group:"wait"|"receipt"|"point"|"pair";via:Note[]};
++          const history:Input["history"][number][]=[], witnessed:Input["witnesses"][number][]=[];
++          const menuOf=(evidence:Note[])=>{
++            const m:Op[]=[];
++            const put=(x:Op)=>{if(!m.some(t=>t.id===x.id)&&!history.some(t=>t.id===x.id)){m.push(x);}};
++            const seeds=evidence.filter(n=>n.state==="seed");
++            for(const n of seeds){
++              put({id:"w-"+n.label,group:"wait",via:[n]});
++              put({id:"r-"+n.label,group:"receipt",via:[n]});
++            }
++            for(const n of evidence.filter(t=>t.state!=="seed")){
++              const seedRow=seeds.find(z=>z.run===n.run);if(!seedRow){continue;}
++              if(n.state==="consumed"&&n.event){put({id:"e-"+n.label,group:"point",via:[seedRow,n]});}
++              if(n.state==="terminal"&&seeds.length===2){put({id:"both",group:"pair",via:[...seeds,n]});}
++            }
++            return m;
++          };
++          const backed=(n:Note)=>{
++            const c=calls[n.call],d=R(c?.data);
++            if(!c||c.result!=="returned"||seal(c)!==n.digest||n.run!==(n.label==="a"?a.run:b.run)){return false;}
++            if(n.state==="terminal"){return c.m==="agent.wait"&&d.run===tag(n.run)&&
++              d.pendingError===false&&d.yielded===false&&(d.status===H("ok")||
++                (d.ended===true&&[H("error"),H("timeout")].includes(String(d.status))));}
++            if(c.m!=="chat.history"||d.sid!==doc.physical||!Array.isArray(d.receipts)){return false;}
++            return d.receipts.some(z=>Array.isArray(z)&&z[0]===tag(n.run)&&
++              (n.state==="seed"?z[1]===H("pending")&&z[3]===true&&z[4]===false:
++                typeof n.event==="string"&&z[1]===H("consumed")&&z[2]===tag(n.event)));
++          };
++          const digestNote=(n:Note)=>[n.call,n.label,tag(n.run),n.state,tag(n.event),n.digest];
++          const supports=(ns:Note[]):Input["supports"]=>ns.filter(n=>n.state!=="seed").map(n=>({
++            fact:n.state+"-"+n.label,receipt:n.digest,members:["physical-session","admitted-"+n.label,
++              n.state==="consumed"?"public-receipt":"public-status"]}));
++          const keyMenu=(xs:Op[])=>xs.map(q=>({id:q.id,group:q.group,safe:true,cost:1,
++            observes:q.group==="point"?"consumed-"+q.via[0]!.label:q.group==="pair"?"terminal-"+q.via.at(-1)!.label:"source"}));
++          const mk=(step:number,ops:Op[],ns:Note[],ws:typeof witnessed):Input=>({
++            seed,step,state:"drained",remaining:6-step,menu:keyMenu(ops),history:[...history],witnesses:[...ws],supports:supports(ns)});
++          doc.stage="choose";
++          for(let step=0;step<6;step++){
++            const ops=menuOf(notes);if(!ops.length){break;}
++            const input=mk(step,ops,notes,witnessed);
++            const live=rankForward(input),base=rankForward({...input,supports:[],witnesses:[]});
++            const withheld=witnessed.at(-1)?.receipt??null;
++            const reduced=withheld===null?notes:notes.filter(n=>n.digest!==withheld);
++            const reducedW=witnessed.filter(w=>w.receipt!==withheld);
++            const rebuilt=menuOf(reduced);
++            const fixed=rankForward(mk(step,ops,reduced,reducedW)).chosen;
++            const rebuiltWinner=rebuilt.length?rankForward(mk(step,rebuilt,reduced,reducedW)).chosen:null;
++            const offers=ops.map(o=>[o.id,o.group,o.via.map(digestNote)]);
++            const at=++clock, through=calls.length, same=base.chosen;
++            const plan=seal([step,at,through,offers,live.chosen,same,withheld,fixed,rebuilt.map(o=>o.id),rebuiltWinner]);
++            const d:Row={step,at,through,offers,live:live.chosen,base:same,withheld,fixed,
++              rebuilt:rebuilt.map(o=>o.id),rebuiltWinner,plan,executed:null,done:null,transition:null,receipt:null};
++            decisions.push(d);await save();
++            const op=ops.find(o=>o.id===rankForward(input).chosen);
++            gate(op&&op.id===live.chosen&&op.via.every(n=>n.call<through&&backed(n)));
++            doc.checks.link++;
++            gate(op.via.every(n=>!backed({...n,label:n.label==="a"?"b":"a"})));doc.checks.swap++;
++            const selected=op.via.at(-1)!;
++            const kind=op.group==="wait"?"status":op.group==="point"?"entry":"receipts";
++            const params=op.group==="pair"?{sessionKey,inputRunIds:op.via.slice(0,2).map(n=>n.run),limit:4}:
++              kind==="status"?{runId:selected.run,timeoutMs:0}:kind==="entry"?{sessionKey,sessionId:sid,messageId:selected.event}:
++              {sessionKey,inputRunIds:[selected.run],limit:4};
++            const result=await rpc(kind,params,"probe",plan);d.executed=result.i;d.done=++clock;
++            gate(result.i===through&&result.row.plan===plan&&typeof result.row.send==="number"&&result.row.send>at);
++            const val=result.value, digest=seal(result.row);
++            let transition="unknown";
++            if(result.row.result==="rpc-error"){transition="rpc-error";}
++            else if(kind==="receipts"&&val.sessionId===sid&&Array.isArray(val.inputReceipts)){
++              const receiptRows=val.inputReceipts.map(R);
++              const srcs=op.group==="pair"?op.via.slice(0,2):[selected];
++              const states=srcs.map(s=>{
++                const own=receiptRows.filter(z=>z.runId===s.run);const z=own[0];
++                if(own.length!==1||!z){return "unknown";}
++                if(z.state==="consumed"&&typeof z.consumedByEventId==="string"&&z.consumedByEventId){
++                  notes.push({call:result.i,label:s.label,run:String(z.runId),state:"consumed",event:z.consumedByEventId,digest});return "consumed";
++                }
++                return z.state==="pending"?(z.cancelled===true?"cancelled":"pending"):"unknown";
++              });
++              transition=states.join("+");
++            } else if(kind==="status" && val.runId===selected.run){
++              if(val.status==="pending" || val.pendingError===true || val.yielded===true){transition="pending";}
++              else if (val.status==="ok" || ((val.status==="error" || val.status==="timeout")&&Number.isFinite(val.endedAt))){
++                transition=resolveSdkRunWaitStatus(val)==="completed"?"completed":"terminal-other";
++                notes.push({call:result.i,label:selected.label,run:val.runId,state:"terminal",digest});
++              }
++            }else if(kind==="entry"){
++              const m=val.message;
++              if(R(result.row.data).shape==="message"){
++                transition=R(m).role==="user" && R(R(m).__openclaw).id===selected.event?"keyed-user":"other-row";
++              }else if(["not_found","not_visible","oversized"].includes(String(R(result.row.data).shape))){transition="unavailable";}
++            }
++            d.transition=transition;d.receipt=digest;
++            const pass={id:op.id,group:op.group,state:input.state};history.push(pass);
++            witnessed.push({...pass,receipt:digest,transition,inspected:[...new Set(op.via.map(n=>n.digest))]});await save();
++          }
++          doc.stage="cutoff";
++          for(const s of notes.filter(n=>n.state==="seed")){
++            await rpc("status",{runId:s.run,timeoutMs:0},"cutoff");
++          }
++          await rpc("receipts",{sessionKey,inputRunIds:notes.filter(n=>n.state==="seed").map(n=>n.run),limit:4},"cutoff");
++          doc.end=snapshot();doc.cutoff=++clock;doc.activity.cut=activity();await save();
++          const binding=await loadSessionEntryAsync(sessionKey);
++          doc.end.physical=tag(binding.entry?.sessionId);await save();
++          gate(binding.entry?.sessionId===sid&&binding.canonicalKey===sessionKey);
++          gate(!expired&&!overflow&&!doc.end.capped);
++        },async()=>{doc.activity.beforeClose=activity();release.resolve();await sdk.close();doc.cleanup.sdk=true;},
++        async()=>{await fixture.close();doc.cleanup.gateway=true;});
++      }finally{
++        release.resolve();doc.cleanup.overflow=overflow;
++        doc.providerExit={total:fixture.requests.length,errors:fixture.errors.length,gateExpired:expired};
++      }
++    });doc.cleanup.state=true;
++    gate(!doc.cleanup.overflow && R(doc.providerExit).errors===0 && R(doc.providerExit).gateExpired===false);
++    gate(rootDiagnostic.sent===1);doc.status="measured";doc.stage="done";
++  }catch{doc.status="inconclusive";}
++  await save(false,true);expect(reportOverflow?"inconclusive":doc.status,"FIFO measurement prerequisites and cleanup").toBe("measured");
 +});
