@@ -163,6 +163,17 @@ Use a dedicated Nextcloud user with an app password, writable Files storage, and
 
 Use the message tool's `silent: true` option to post without Talk notifications, including mentions. Silent attachments require the server's `media-caption` capability (Talk 18+); without it the send fails.
 
+## Starting an agent turn in another room
+
+Use the message tool with `action: "send"`, `run: true`, and an explicit Talk room
+token to post a request and start a turn in that room's existing OpenClaw session.
+The destination must be a group or public room with its own session for the
+sending agent. Configure `apiUser` and `apiPassword` (or `apiPasswordFile`) for the
+sending Talk account, with access to the destination room, so OpenClaw can
+verify the room before posting. Direct chats, rooms that share a session across
+accounts, and rooms whose type cannot be verified are refused before posting.
+Plain sends don't require this room check.
+
 ## Configuration reference (Nextcloud Talk)
 
 Keys live under `channels.nextcloud-talk`. Full configuration: [Configuration](/gateway/configuration)
