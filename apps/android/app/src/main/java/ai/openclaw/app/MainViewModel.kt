@@ -1353,6 +1353,42 @@ class MainViewModel internal constructor(
 
   internal fun startTalkAfterPermission(target: SelectedTalkTarget): Unit = ensureRuntime().startTalkAfterPermission(target)
 
+  internal data class TalkAudioState(
+    val microphoneMuted: Boolean,
+    val playbackEnabled: Boolean,
+  )
+
+  internal fun currentTalkAudioState(): TalkAudioState =
+    TalkAudioState(
+      microphoneMuted = ensureRuntime().talkMicrophoneMuted.value,
+      playbackEnabled = speakerEnabled.value,
+    )
+
+  internal suspend fun shouldStartWebRtcTalk(target: SelectedTalkTarget): Boolean = ensureRuntime().shouldStartWebRtcTalk(target)
+
+  internal fun requireLiveCameraTransport(target: SelectedTalkTarget) {
+    ensureRuntime().requireLiveCameraTransport(target)
+  }
+
+  internal fun prepareLiveCameraSession(target: SelectedTalkTarget): ai.openclaw.app.voice.LiveCameraSession = ensureRuntime().prepareLiveCameraSession(target, ::reportLiveCameraCleanupFailure)
+
+  private fun reportLiveCameraCleanupFailure() {
+    Toast.makeText(getApplication(), nativeString("Live camera stopped. Gateway cleanup could not be confirmed; reconnect if the call still appears active."), Toast.LENGTH_LONG).show()
+  }
+
+  internal fun closeLiveCameraSession(session: ai.openclaw.app.voice.LiveCameraSession) {
+    session.stop()
+    viewModelScope.launch {
+      try {
+        session.close()
+      } catch (failure: CancellationException) {
+        throw failure
+      } catch (_: Exception) {
+        reportLiveCameraCleanupFailure()
+      }
+    }
+  }
+
   fun setTalkModeEnabled(enabled: Boolean): Unit = ensureRuntime().setTalkModeEnabled(enabled)
 
   fun setTalkMicrophoneMuted(muted: Boolean): Unit = ensureRuntime().setTalkMicrophoneMuted(muted)
