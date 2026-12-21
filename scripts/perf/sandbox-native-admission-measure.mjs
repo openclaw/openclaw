@@ -8,6 +8,7 @@ import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
 import { applyMockOpenAiModelConfig } from "../e2e/lib/fixtures/mock-openai-config.mjs";
 import { parseJsonOutputValues } from "../e2e/lib/json-output.mjs";
@@ -406,7 +407,7 @@ try {
     ]);
   await record({
     type: "manifest",
-    workload: run("git", ["rev-parse", "HEAD"]).trim(),
+    workloadSha256: await digest(fileURLToPath(import.meta.url)),
     before: packages.before.identity,
     after: packages.after.identity,
     stable: values.stable,
