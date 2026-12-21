@@ -53,11 +53,14 @@ vi.mock("../channels/plugins/index.js", () => ({
   getLoadedChannelPlugin: getChannelPlugin,
 }));
 
-vi.mock("../agents/lazy-exec-tool.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../agents/lazy-exec-tool.js")>()),
-  createLazyExecTool: createExec,
-  resolveExecToolConfig: vi.fn(() => ({})),
-}));
+vi.mock("../agents/lazy-exec-tool.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../agents/lazy-exec-tool.js")>();
+  return {
+    ...actual,
+    createLazyExecTool: createExec,
+    resolveExecToolConfig: vi.fn(actual.resolveExecToolConfig),
+  };
+});
 
 import { resolveGatewayScopedTools } from "./tool-resolution.js";
 
@@ -377,6 +380,14 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
     expect(presentation?.description).toContain("node-only");
     expect(presentation?.parameters).toHaveProperty("properties.host.enum", ["node"]);
   });
+
+  it.each(["strict", "relaxed"] as const)(
+    "passes node exec autoReviewBinding %s from resolved config",
+    async (autoReviewBinding) => {
+      await resolveNodeExecTools({ cfg: { tools: { exec: { autoReviewBinding } } } });
+      expect(createExec.mock.calls[0]?.[0]).toMatchObject({ host: "node", autoReviewBinding });
+    },
+  );
 
   it.each([
     ["anthropic", "deny"],

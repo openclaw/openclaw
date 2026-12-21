@@ -6,6 +6,7 @@ import { detectInlineEvalInSegments } from "../infra/command-analysis/risks.js";
 import type { SystemRunApprovalPlan } from "../infra/exec-approvals.js";
 import { planShellAuthorization } from "../infra/exec-authorization-plan.js";
 import { buildReviewedShellCommandFromPlan } from "../infra/exec-authorization-render.js";
+import type { ExecAutoReviewBinding } from "../infra/exec-auto-review.js";
 import {
   realpathForExec,
   resolveCommandResolutionFromArgv,
@@ -156,6 +157,7 @@ async function prepareNodeShellExecutableBinding(params: {
   shellPayloadIndex: number;
   cwd: string | undefined;
   env?: NodeJS.ProcessEnv;
+  autoReviewBinding?: ExecAutoReviewBinding;
 }): Promise<
   | { ok: true; argv: string[]; binding: SystemRunMutableFileBinding; commandText: string }
   | SystemRunBindingFailure
@@ -202,6 +204,7 @@ async function prepareNodeShellExecutableBinding(params: {
     argv: params.argv,
     cwd: params.cwd,
     shellCommand: params.shellCommand,
+    autoReviewBinding: params.autoReviewBinding,
   });
   if (params.shellCommand.includes("--script-shell")) {
     return originalSnapshot.ok
@@ -218,6 +221,7 @@ async function prepareNodeShellExecutableBinding(params: {
           argv: candidate.sourceSegment.argv,
           cwd: params.cwd,
           shellCommand: null,
+          autoReviewBinding: params.autoReviewBinding,
         })
       : null;
   if (
@@ -253,6 +257,7 @@ async function prepareNodeShellExecutableBinding(params: {
     },
     cwd: params.cwd,
     env: params.env,
+    autoReviewBinding: params.autoReviewBinding,
   });
   if (!prepared.ok) {
     return { ...prepared, reason: "unsupported-command-shape" };
@@ -271,6 +276,7 @@ async function prepareNodeShellExecutableBinding(params: {
       argv: candidate.sourceSegment.argv,
       cwd: params.cwd,
       shellCommand: null,
+      autoReviewBinding: params.autoReviewBinding,
     }));
   const directScriptBinding =
     directScriptSnapshot.ok &&
@@ -342,6 +348,7 @@ export async function buildSystemRunApprovalPlan(
     cwd?: unknown;
     agentId?: unknown;
     sessionKey?: unknown;
+    autoReviewBinding?: ExecAutoReviewBinding;
   },
   bindApproval = true,
 ): Promise<{ ok: true; plan: SystemRunApprovalPlan } | SystemRunBindingFailure> {
@@ -391,6 +398,7 @@ export async function buildSystemRunApprovalPlan(
           shellCommand: command.shellPayload ?? "",
           shellPayloadIndex,
           cwd: hardening.cwd,
+          autoReviewBinding: params.autoReviewBinding,
         })
       : null;
   if (shellBinding && !shellBinding.ok) {
@@ -405,6 +413,7 @@ export async function buildSystemRunApprovalPlan(
         argv: hardening.argv,
         cwd: hardening.cwd,
         shellCommand: shellBinding ? null : shellPayload,
+        autoReviewBinding: params.autoReviewBinding,
       })
     : { ok: true as const, snapshot: null };
   if (!mutableFileOperand.ok) {
@@ -437,6 +446,7 @@ export async function revalidateApprovedExecutionPaths(params: {
   approvedCwdSnapshot?: ApprovedCwdSnapshot;
   mutableFileOperand?: SystemRunApprovalPlan["mutableFileOperand"];
   executableBinding?: SystemRunMutableFileBinding;
+  autoReviewBinding?: ExecAutoReviewBinding;
 }): Promise<{ kind: "cwd" | "script" | "executable"; message: string } | undefined> {
   if (
     params.approvedCwdSnapshot &&
@@ -458,6 +468,7 @@ export async function revalidateApprovedExecutionPaths(params: {
     const current = await revalidateSystemRunMutableFileBinding({
       binding: params.executableBinding,
       cwd: params.cwd,
+      autoReviewBinding: params.autoReviewBinding,
     });
     if (!current.ok) {
       return { kind: "executable", message: current.message };

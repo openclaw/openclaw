@@ -166,6 +166,7 @@ function pickSystemRunParams(raw: Record<string, unknown>): Record<string, unkno
     "needsScreenRecording",
     "agentId",
     "sessionKey",
+    "autoReviewBinding",
     "runId",
     "suppressNotifyOnExit",
   ]) {

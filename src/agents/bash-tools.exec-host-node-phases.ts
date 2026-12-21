@@ -298,6 +298,7 @@ export function buildNodeSystemRunInvoke(params: {
       approved: params.approved,
       approvalDecision: params.approvalDecision ?? undefined,
       approvalSource: params.approvalSource,
+      ...(request.autoReviewBinding === "relaxed" ? { autoReviewBinding: "relaxed" } : {}),
       runId,
       suppressNotifyOnExit:
         params.suppressNotifyOnExit === true || request.notifyOnExit === false ? true : undefined,
@@ -413,6 +414,7 @@ export async function prepareNodeSystemRun(params: {
         ...(params.target.env !== undefined ? { env: params.target.env } : {}),
         executionContext: params.target.executionContext,
         ...(params.request.strictInlineEval === true ? { strictInlineEval: true } : {}),
+        ...(params.request.autoReviewBinding === "relaxed" ? { autoReviewBinding: "relaxed" } : {}),
         agentId: params.request.agentId,
         sessionKey: params.request.sessionKey,
       },

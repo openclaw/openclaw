@@ -34,6 +34,7 @@ import {
   EXEC_AUTO_REVIEW_SHELL_STARTUP_WARNING,
   formatExecAutoReviewAssessment,
   resolveExecAutoReviewDecision,
+  type ExecAutoReviewBinding,
 } from "../infra/exec-auto-review.js";
 import {
   requestExecHostViaSocket,
@@ -264,6 +265,12 @@ async function parseSystemRunPhase(opts: HandleSystemRunInvokeOptions) {
   ) {
     return invalid("approvalSource invalid");
   }
+  const autoReviewBinding: ExecAutoReviewBinding | undefined =
+    opts.params.autoReviewBinding === "relaxed"
+      ? "relaxed"
+      : opts.params.autoReviewBinding === "strict"
+        ? "strict"
+        : undefined;
   const approvalDecision = resolveExecApprovalDecision(opts.params.approvalDecision);
   const approved = opts.params.approved === true;
   if (
@@ -361,6 +368,7 @@ async function parseSystemRunPhase(opts: HandleSystemRunInvokeOptions) {
     ): Promise<null> => sendSystemRunDenied(opts, execution, message, reason, permissionDetails),
     approvalDecision,
     approvalSource: validatedApprovalSource,
+    autoReviewBinding,
     delayedApprovalPolicySnapshot,
     envOverrides,
     env: { ...env, ...buildExecRoutingEnv(opts.params.executionContext) },
@@ -510,9 +518,9 @@ async function evaluateSystemRunPolicyPhase(
   }
 
   if (!policy.allowed) {
-    const autoReviewBlockedByShellStartup = segments.some((segment) =>
-      hasPosixShellStartupBeforeInlineCommand(segment.argv),
-    );
+    const autoReviewBlockedByShellStartup =
+      parsed.autoReviewBinding !== "relaxed" &&
+      segments.some((segment) => hasPosixShellStartupBeforeInlineCommand(segment.argv));
     const autoReviewEligibility = resolveUnpinnedAutoApprovalEligibility({
       authorizationPlan: await planExecAuthorization({
         analysis: await analyzeArgvCommand({ argv: parsed.argv, cwd: parsed.cwd, env: parsed.env }),
@@ -521,6 +529,7 @@ async function evaluateSystemRunPolicyPhase(
         env: parsed.env,
       }),
       binding: executableBinding,
+      autoReviewBinding: parsed.autoReviewBinding,
     });
     if (effectivePolicy.autoReview && ask !== "always") {
       if (autoReviewBlockedByShellStartup) {
@@ -699,6 +708,7 @@ async function revalidateSystemRunApprovedPathBindings(
       | SystemRunMutableFileBinding
       | undefined,
     mutableFileOperand: phase.approvalPlan?.mutableFileOperand,
+    autoReviewBinding: phase.autoReviewBinding,
   });
   if (!failure) {
     return true;
@@ -732,6 +742,7 @@ async function executeSystemRunPhase(
               : phase.argv,
           cwd: phase.cwd,
           shellCommand: phase.shellPayload,
+          autoReviewBinding: phase.autoReviewBinding,
         })
       : null;
   const planScriptBinding = phase.approvalPlan?.executableBinding?.operands.some(
