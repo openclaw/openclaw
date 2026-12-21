@@ -1,6 +1,7 @@
 package ai.openclaw.app.voice
 
 import ai.openclaw.app.chat.SelectedTalkTarget
+import ai.openclaw.app.gateway.GatewayRequestOutcomeUnknown
 import ai.openclaw.app.gateway.GatewaySession
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,7 +29,8 @@ internal class LiveCameraSession(
   val terminatedByGateway = terminalEvent.asStateFlow()
   private val closed get() = stopped.get()
   private var allocationAttempted = false
-  private var allocationCompleted = false
+  private var allocationEnqueued = false
+  private var createSettled = false
   private var remoteClosed = false
 
   fun isCurrent(): Boolean = !closed && lease.isCurrent() && isSelected()
@@ -58,8 +60,9 @@ internal class LiveCameraSession(
         ) { enqueue ->
           check(isCurrent()) { "Live camera conversation changed." }
           enqueue()
+          allocationEnqueued = true
         }
-      allocationCompleted = true
+      createSettled = true
       check(isCurrent()) { "Live camera conversation changed." }
       val session = Json.parseToJsonElement(created).jsonObject
       check(session.string("transport") == "webrtc" && session.string("voiceSessionId") == voiceSessionId) {
@@ -78,6 +81,9 @@ internal class LiveCameraSession(
         )
       check(isCurrent()) { "Live camera conversation changed." }
       return answer
+    } catch (failure: GatewayRequestOutcomeUnknown) {
+      createSettled = true
+      throw failure
     } finally {
       if (!isCurrent()) withContext(NonCancellable) { closeRemote() }
     }
@@ -104,11 +110,11 @@ internal class LiveCameraSession(
 
   suspend fun close() {
     stop()
-    if (allocationCompleted) closeRemote()
+    if (createSettled) closeRemote()
   }
 
   private suspend fun closeRemote() {
-    if (!allocationAttempted || remoteClosed || !lease.isCurrent()) return
+    if (!allocationEnqueued || remoteClosed || !lease.isCurrent()) return
     remoteClosed = true
     lease.request(
       "talk.client.close",

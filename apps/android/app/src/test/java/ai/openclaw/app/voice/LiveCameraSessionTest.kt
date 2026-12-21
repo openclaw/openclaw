@@ -1,6 +1,8 @@
 package ai.openclaw.app.voice
 
 import ai.openclaw.app.chat.SelectedTalkTarget
+import ai.openclaw.app.gateway.GatewayRequestNotEnqueued
+import ai.openclaw.app.gateway.GatewayRequestOutcomeUnknown
 import ai.openclaw.app.gateway.GatewaySession
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
@@ -90,6 +92,36 @@ class LiveCameraSessionTest {
       assertTrue(opening.await().isFailure)
       assertEquals(0, exchanges)
       assertEquals(listOf("talk.client.create", "talk.client.close"), calls)
+    }
+
+  @Test
+  fun closesUncertainEnqueuedCreateOnItsOriginalLease() =
+    runTest {
+      for (enqueued in listOf(false, true)) {
+        val requests = mutableListOf<Pair<String, JsonObject>>()
+        val lease =
+          GatewaySession.RequestLease(endpointStableId = "gateway") { method, params, _, enqueue ->
+            val request = Json.parseToJsonElement(checkNotNull(params)).jsonObject
+            requests.add(method to request)
+            if (method == "talk.client.create") {
+              if (!enqueued) throw GatewayRequestNotEnqueued("not sent")
+              enqueue {}
+              throw GatewayRequestOutcomeUnknown("response lost")
+            }
+            enqueue {}
+            "{}"
+          }
+        val session = LiveCameraSession(lease, target, { true }, {})
+        val failure = runCatching { session.connect(offer) }.exceptionOrNull()
+        assertTrue(if (enqueued) failure is GatewayRequestOutcomeUnknown else failure is GatewayRequestNotEnqueued)
+        session.close()
+        session.close()
+        assertEquals(if (enqueued) listOf("talk.client.create", "talk.client.close") else listOf("talk.client.create"), requests.map { it.first })
+        if (enqueued) {
+          assertEquals(requests.first().second["voiceSessionId"], requests.last().second["voiceSessionId"])
+          assertEquals(JsonPrimitive(target.callKey), requests.last().second["sessionKey"])
+        }
+      }
     }
 
   @Test

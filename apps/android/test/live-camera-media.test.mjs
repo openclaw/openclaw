@@ -98,7 +98,7 @@ test("camera starts only on request and detaches without ending voice", async ()
   assert.equal(media.sentTracks.at(-1), media.tracks[1]);
   assert.equal(media.preview.playCount, 2);
   await media.camera.stopCamera();
-  assert.equal(media.tracks[0].stopped, true);
+  assert.equal(media.tracks[1].stopped, true);
   assert.equal(media.preview.srcObject, null);
   assert.equal(media.preview.hidden, true);
   assert.equal(media.sentTracks.at(-1), null);
