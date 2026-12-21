@@ -10,6 +10,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as hostMemory from "../infra/host-memory.js";
 import * as sqlite from "../infra/node-sqlite.js";
 import * as sqliteInspection from "../infra/sqlite-readonly-worker.js";
+import * as sqliteIdentity from "../infra/sqlite-worker-identity.js";
 import { sqliteWorkerPreloadEnv } from "../infra/sqlite-worker-preload.test-support.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "./openclaw-agent-db-contract.js";
@@ -41,6 +42,47 @@ function observeChild() {
   child.once("close", closed);
   return { child, closed };
 }
+
+it.each([false, true])(
+  "settles snapshot cancellation before starting a reader (before identity lookup: %s)",
+  async (beforeLookup) => {
+    const pathname = createSource("CREATE TABLE probe(value TEXT); PRAGMA user_version = 1;");
+    const identity = await sqliteIdentity.readDatabasePathIdentity(pathname);
+    const pendingIdentity = createDeferred<typeof identity>();
+    const started = createDeferred();
+    const lookup = vi.spyOn(sqliteIdentity, "readDatabasePathIdentity").mockImplementation(() => {
+      started.resolve();
+      return pendingIdentity.promise;
+    });
+    const controller = new AbortController();
+    const failure = new Error("snapshot identity lookup cancelled");
+    const readers = vi.mocked(spawn).mock.results.length;
+    if (beforeLookup) {
+      controller.abort(failure);
+    }
+    const inspection = inspectStateSchemaSnapshot(
+      { pathname, supportedVersion: OPENCLAW_STATE_SCHEMA_VERSION, purpose: "runtime" },
+      pathname,
+      { ...process.env, OPENCLAW_STATE_DIR: path.dirname(pathname) },
+      controller.signal,
+    );
+    try {
+      if (!beforeLookup) {
+        await withTestTimeout(started.promise, 5_000, "identity lookup did not start");
+        controller.abort(failure);
+      }
+      await expect(
+        withTestTimeout(inspection, 1_000, "identity lookup delayed cancellation"),
+      ).rejects.toBe(failure);
+      expect(lookup).toHaveBeenCalledTimes(beforeLookup ? 0 : 1);
+      expect(vi.mocked(spawn).mock.results).toHaveLength(readers);
+    } finally {
+      lookup.mockRestore();
+      pendingIdentity.resolve(identity);
+      await Promise.allSettled([inspection]);
+    }
+  },
+);
 
 it("bounds pooled snapshot admission while preserving a caller-owned deadline", async () => {
   const pathname = createSource("CREATE TABLE probe(value TEXT); PRAGMA user_version = 1;");

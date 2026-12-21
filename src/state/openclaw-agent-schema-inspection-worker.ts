@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import type { FileIdentityStat } from "@openclaw/fs-safe/advanced";
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
+import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import {
   assertChildRuntimeAvailable,
   observeChildRuntime,
@@ -60,8 +61,14 @@ export async function inspectStateSchemaSnapshot(
   env: NodeJS.ProcessEnv,
   signal?: AbortSignal,
 ): Promise<StateSchemaInspection> {
+  const callerSignal = resolveSqliteInspectionSignal(signal);
+  callerSignal?.throwIfAborted();
   const inspect = async () => {
-    const identity = await readDatabasePathIdentity(snapshotPath);
+    const identity = await racePromiseWithAbortSignal(
+      () => readDatabasePathIdentity(snapshotPath),
+      resolveSqliteInspectionSignal(signal),
+      (aborted) => aborted.reason,
+    );
     const snapshotIdentity = readSqliteIntegrityFileIdentity(snapshotPath);
     const result = await runSqliteReadOnlyOperation(
       snapshotPath,
@@ -88,7 +95,6 @@ export async function inspectStateSchemaSnapshot(
   }
   const { timeoutMs, size } = readSqliteInspectionBudget("schema inspection", input.pathname);
   const deadline = new AbortController();
-  const callerSignal = resolveSqliteInspectionSignal(signal);
   const timeout = setTimeout(() => {
     deadline.abort(
       sqliteInspectionTimeoutError("schema inspection", input.pathname, timeoutMs, size),
