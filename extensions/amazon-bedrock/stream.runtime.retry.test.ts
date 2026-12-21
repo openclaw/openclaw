@@ -15,6 +15,8 @@ it("preserves SDK Document and blob normalization without policy preparation", a
   signal,
 }) => {
   const requests: unknown[] = [];
+  let codecWorkAtRequest: number[] | undefined;
+  let observeRequest: (() => void) | undefined;
   await withServer(
     (request, response) => {
       let body = "";
@@ -24,6 +26,7 @@ it("preserves SDK Document and blob normalization without policy preparation", a
       });
       request.on("end", () => {
         requests.push(JSON.parse(body));
+        observeRequest?.();
         response.writeHead(500, {
           "content-type": "application/json",
           "x-amzn-errortype": "InternalServerException",
@@ -45,6 +48,10 @@ it("preserves SDK Document and blob normalization without policy preparation", a
           throw new Error("Expected the pinned Bedrock SDK payload codec");
         }
         const createSerializer = vi.spyOn(codec, "createSerializer");
+        const createDeserializer = vi.spyOn(codec, "createDeserializer");
+        observeRequest = () => {
+          codecWorkAtRequest = [createSerializer.mock.calls.length, createDeserializer.mock.calls.length];
+        };
         vi.spyOn(bedrockClient, "createBedrockStreamClient").mockResolvedValue(client);
         const document = { text: "fixture", values: [1, true, null, { nested: "value" }] };
         const result = await streamSimpleBedrock(
@@ -93,6 +100,7 @@ it("preserves SDK Document and blob normalization without policy preparation", a
         expect(requests[0]).not.toHaveProperty("unknownCycle");
         expect(requests[0]).not.toHaveProperty("modelId");
         expect(createSerializer).not.toHaveBeenCalled();
+        expect(codecWorkAtRequest).toEqual([0, 0]);
       } finally {
         client.destroy();
       }

@@ -90,7 +90,10 @@ function runPdfFallback(message: AssistantMessage, fallback: () => Promise<strin
   });
 }
 
-afterEach(resetGlobalHookRunner);
+afterEach(() => {
+  resetGlobalHookRunner();
+  vi.restoreAllMocks();
+});
 
 it.for(["denial", "cyclic Document", "model replacement"] as const)(
   "stops Converse send and model fallback after background policy %s",
@@ -166,15 +169,25 @@ it.for([
   { status: 403, errorType: "AccessDeniedException" },
   { status: 500, errorType: "InternalServerException" },
 ])(
-  "preserves Converse SDK normalization and ordinary $errorType fallback",
+  "consumes Converse SDK normalization once and preserves ordinary $errorType fallback",
   async ({ status, errorType }, { signal }) => {
     const requests: unknown[] = [];
+    const bodies: string[] = [];
+    const readNested = vi.fn(() => {
+      if (readNested.mock.calls.length > 1) {
+        throw new Error("Document getter was consumed twice");
+      }
+      return "value";
+    });
     const send = vi.fn<ConverseProxyTransport["send"]>(async (request) => {
       const body = request.body;
       if (typeof body !== "string" && !(body instanceof Uint8Array)) {
         throw new Error("Expected serialized Converse JSON");
       }
-      requests.push(JSON.parse(typeof body === "string" ? body : new TextDecoder().decode(body)));
+      const json = typeof body === "string" ? body : new TextDecoder().decode(body);
+      bodies.push(json);
+      requests.push(JSON.parse(json));
+      expect(request.path).toBe(`/model/${encodeURIComponent(model.id)}/converse-stream`);
       return {
         statusCode: status,
         headers: { "content-type": "application/json", "x-amzn-errortype": errorType },
@@ -187,8 +200,32 @@ it.for([
       }
       Reflect.set(event.payload, "additionalModelRequestFields", {
         text: "fixture",
-        values: [1, true, null, { nested: "value" }],
+        values: [
+          1,
+          true,
+          null,
+          {
+            get nested() {
+              return readNested();
+            },
+          },
+        ],
         bytes: new Uint8Array([1, 2, 3]),
+        large: 9007199254740993n,
+        date: new Date("2026-01-01T00:00:00.000Z"),
+      });
+      Reflect.set(event.payload, "messages", [
+        {
+          role: "user",
+          content: [
+            { text: "Inspect the fixture" },
+            { image: { format: "png", source: { bytes: new Uint8Array([1, 2, 3]) } } },
+          ],
+        },
+      ]);
+      Reflect.set(event.payload, "inferenceConfig", {
+        maxTokens: 128,
+        unknown: "stripped",
       });
       Reflect.set(event.payload, "unknownCycle", event.payload);
       return { payload: event.payload };
@@ -203,13 +240,26 @@ it.for([
     expect(result.errorCode).not.toBe("model_request_policy_denied");
     expect(requests).toHaveLength(1);
     expect(requests[0]).toMatchObject({
-      messages: [{ role: "user", content: [{ text: "Inspect the fixture" }] }],
+      messages: [
+        {
+          role: "user",
+          content: [
+            { text: "Inspect the fixture" },
+            { image: { format: "png", source: { bytes: "AQID" } } },
+          ],
+        },
+      ],
+      inferenceConfig: { maxTokens: 128 },
       additionalModelRequestFields: {
         text: "fixture",
         values: [1, true, null, { nested: "value" }],
         bytes: "AQID",
+        date: 1767225600,
       },
     });
+    expect(readNested).toHaveBeenCalledOnce();
+    expect(bodies[0]).toContain('"large":9007199254740993');
+    expect(requests[0]).not.toHaveProperty("inferenceConfig.unknown");
     expect(requests[0]).not.toHaveProperty("unknownCycle");
     expect(requests[0]).not.toHaveProperty("modelId");
     const fallback = vi.fn(async () => "fallback response");
@@ -217,6 +267,53 @@ it.for([
       result: "fallback response",
     });
     expect(fallback).toHaveBeenCalledOnce();
+  },
+);
+
+it.for(["failure", "abort"] as const)(
+  "owns Converse SDK decoding %s without sending or falling back",
+  async (mode, { signal }) => {
+    const controller = new AbortController();
+    const send = vi.fn<ConverseProxyTransport["send"]>();
+    const parse = JSON.parse;
+    const decode = vi.fn(() => {
+      if (mode === "abort") {
+        controller.abort();
+      }
+      throw new Error("fixture SDK decode failure");
+    });
+    vi.spyOn(JSON, "parse").mockImplementation((text, reviver) => {
+      if (String(text).includes('"sdkDecodeFixture"')) {
+        return decode();
+      }
+      return parse(text, reviver);
+    });
+    installPolicy((event) => {
+      if (typeof event.payload !== "object" || event.payload === null) {
+        throw new Error("Expected a Converse request object");
+      }
+      Reflect.set(event.payload, "additionalModelRequestFields", { sdkDecodeFixture: true });
+      return { payload: event.payload };
+    });
+    const result = await runConverse(
+      { signal: AbortSignal.any([signal, controller.signal]) },
+      { endpoint: model.baseUrl, apiKey: "test-converse-token", send },
+    );
+    expect(decode).toHaveBeenCalledOnce();
+    expect(send).not.toHaveBeenCalled();
+    if (mode === "abort") {
+      expect(result.stopReason).toBe("aborted");
+      expect(result.errorCode).not.toBe("model_request_policy_denied");
+    } else {
+      expect(result).toMatchObject({
+        stopReason: "error",
+        errorCode: "model_request_policy_denied",
+        errorMessage: "fixture SDK decode failure",
+      });
+      const fallback = vi.fn(async () => "unexpected fallback");
+      await expect(runPdfFallback(result, fallback)).rejects.toThrow("fixture SDK decode failure");
+      expect(fallback).not.toHaveBeenCalled();
+    }
   },
 );
 

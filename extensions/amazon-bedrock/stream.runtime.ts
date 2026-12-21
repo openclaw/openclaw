@@ -8,6 +8,7 @@ import {
   type ContentBlockStopEvent,
   ConversationRole,
   ConverseStreamCommand,
+  type ConverseStreamCommandInput,
   type ConverseStreamMetadataEvent,
   ImageFormat,
   type Message,
@@ -392,11 +393,11 @@ function streamBedrock(
       const nextCommandInput = await applyProviderPayloadHook(options, commandInput, model);
       commandInput = nextCommandInput as typeof commandInput;
       sentMessages = commandInput.messages?.length ?? 0;
-      const command = new ConverseStreamCommand(commandInput);
+      let command = new ConverseStreamCommand(commandInput);
       const policyGuard = getModelRequestPolicyGuard(options);
       if (policyGuard) {
         const config = client.config;
-        policyGuard(() => {
+        const { inputSchema, encoded, deserializer } = policyGuard(() => {
           const operation = command.schema;
           const inputSchemaRef = Array.isArray(operation) ? operation[4] : undefined;
           const codec = config.protocol?.getPayloadCodec();
@@ -408,8 +409,25 @@ function streamBedrock(
           const serializer = codec.createSerializer();
           serializer.setSerdeContext(config);
           serializer.write(inputSchema, command.input);
-          serializer.flush();
+          const encoded = serializer.flush();
+          const deserializer = codec.createDeserializer();
+          deserializer.setSerdeContext(config);
+          return { inputSchema, encoded, deserializer };
         });
+        const normalizedInput = await applyProviderPayloadHook(
+          {
+            signal: options.signal,
+            onPayload: () => deserializer.read(inputSchema, encoded),
+          },
+          command.input,
+          model,
+        ).catch((error: unknown) => {
+          options.signal?.throwIfAborted();
+          return policyGuard(() => {
+            throw error;
+          });
+        });
+        command = new ConverseStreamCommand(normalizedInput as ConverseStreamCommandInput);
       }
 
       const response = await client.send(command, { abortSignal: options.signal });
