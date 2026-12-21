@@ -480,6 +480,7 @@ export async function prepareUpdate(params: {
               npm: nodeNpm ? [nodeNpm] : resolveNpmCommand([]),
             });
       if (!prepared.ok) {
+        params.signal?.throwIfAborted();
         return await fail(
           prepared.reason,
           firstSwitch

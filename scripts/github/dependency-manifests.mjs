@@ -10,7 +10,7 @@ import { loadSecurityReviewPolicy } from "./security-review-policy.mjs";
  * @typedef {{ path: string, fields: string[], previousPath?: string, maintainerUpdateOnly?: boolean }} DependencyManifestChange
  */
 
-const dependencyDeclarationFields = [
+export const dependencyDeclarationFields = [
   "dependencies",
   "devDependencies",
   "optionalDependencies",
@@ -104,14 +104,23 @@ async function isMaintainerUpdateOnly(
   headManifest,
   fields,
   isExistingDependency,
+  added,
 ) {
   const { isReleaseManifest } = loadSecurityReviewPolicy();
-  if (!baseManifest || !headManifest) {
+  if (
+    (!baseManifest && !added) ||
+    !headManifest ||
+    typeof headManifest !== "object" ||
+    Array.isArray(headManifest)
+  ) {
     return false;
   }
   for (const field of fields) {
-    const base = baseManifest[field];
+    const base = baseManifest?.[field];
     const head = headManifest[field];
+    if (added && (field === "name" || field === "version")) {
+      continue;
+    }
     if (field === "version") {
       if (
         !isReleaseManifest(path) ||
@@ -290,7 +299,7 @@ export async function collectDependencyManifestChanges(api, { owner, repo, pullR
       ? await readJsonFileAtRef(api, { owner, repo, path: headPath, ref: pullRequest.head?.sha })
       : null;
     const fields = dependencyFieldChanges(baseManifest, headManifest);
-    if (fields.length > 0 || basePath !== headPath) {
+    if (fields.length > 0 || basePath !== headPath || file.status === "added") {
       changes.push({
         path: headPath,
         fields,
@@ -302,6 +311,7 @@ export async function collectDependencyManifestChanges(api, { owner, repo, pullR
             headManifest,
             fields,
             isExistingDependency,
+            file.status === "added" && baseManifest === null,
           )),
         ...(basePath !== headPath ? { previousPath: basePath } : {}),
       });

@@ -53,7 +53,7 @@ import {
   setActiveChatRun,
   setChatRunOwner,
 } from "./history-merge.ts";
-import { resetChatInputHistoryNavigation, type ChatInputHistoryState } from "./input-history.ts";
+import { type ChatInputHistoryState, clearSubmittedChatInput } from "./input-history.ts";
 import {
   materializeVisibleStreamState,
   type ToolStreamReconciliationState,
@@ -170,6 +170,7 @@ type ChatAbortHost = ChatAbortRunState &
     pendingAbort?: PendingChatAbort | null;
     chatReplyTarget?: ChatReplyTarget | null;
     composerDraftChanged?: () => void;
+    autoRetryRunId?: string;
     cancelScheduledRetry?: () => void;
     sessions?: Partial<Pick<SessionCapability, "deletionState">>;
   };
@@ -415,6 +416,7 @@ export async function replayPendingChatAbort(host: ChatAbortHost): Promise<boole
 }
 
 export async function handleAbortChat(host: ChatAbortHost, opts?: ChatAbortOptions): Promise<void> {
+  host.autoRetryRunId = undefined;
   host.cancelScheduledRetry?.();
   const scope = resolveStoredUiConversationIdentity(host, host.sessionKey);
   chatOutboxOwner(host).admissions.cancelRequests(host, { sessionKey: host.sessionKey });
@@ -428,10 +430,8 @@ export async function handleAbortChat(host: ChatAbortHost, opts?: ChatAbortOptio
     return;
   }
   if (!opts?.preserveDraft) {
-    host.chatMessage = "";
-    host.chatMentions = [];
+    clearSubmittedChatInput(host);
     host.chatReplyTarget = null;
-    resetChatInputHistoryNavigation(host);
     host.composerDraftChanged?.();
   }
   if (pendingAbort) {

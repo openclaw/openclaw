@@ -10,7 +10,7 @@ import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { formatSlackFileReference } from "../../file-reference.js";
-import type { SlackFile, SlackMessageEvent } from "../../types.js";
+import { slackBatch, type SlackFile, type SlackMessageEvent } from "../../types.js";
 import { resolveSlackMessageText } from "../block-text.js";
 import { resolveSlackCommandSource } from "../commands.js";
 import type { SlackMediaResult } from "../media-types.js";
@@ -117,8 +117,19 @@ export async function resolveSlackMessageContent(params: {
         .join("\n") || undefined;
   }
 
-  const primaryText = resolveSlackMessageText(params.message);
-  const textParts = [primaryText, attachmentContent?.text, botAttachmentText];
+  const forwards = attachmentContent?.textByAttachment;
+  const batch = params.message[slackBatch];
+  const textParts =
+    batch && forwards?.size
+      ? batch.flatMap(({ text, attachments }) => [
+          text,
+          attachments
+            ?.map((attachment) => forwards.get(attachment))
+            .filter(Boolean)
+            .join("\n\n"),
+        ])
+      : [resolveSlackMessageText(params.message), forwards && [...forwards.values()].join("\n\n")];
+  textParts.push(botAttachmentText);
   const { renderedMentions, render } = await resolveSlackUserMentions(
     textParts,
     params.resolveUserName,

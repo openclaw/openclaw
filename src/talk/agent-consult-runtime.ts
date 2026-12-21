@@ -18,6 +18,7 @@ import {
   inheritSessionCreationPolicy,
 } from "../config/sessions/session-entry-provenance.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import { formatSessionWorkStartChange } from "../config/sessions/work-start-error.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { RuntimeLogger, PluginRuntimeCore } from "../plugins/runtime/types-core.js";
 import {
@@ -437,11 +438,13 @@ async function runRealtimeVoiceAgentConsult(
         sessionKey: params.sessionKey,
         readConsistency: "latest",
       });
-      const changed = initialSessionEntry
-        ? !currentEntry || currentEntry.sessionId !== initialSessionEntry.sessionId
-        : Boolean(currentEntry);
-      if (changed) {
-        throw new Error(`Session "${params.sessionKey}" changed while starting work. Retry.`);
+      const change = initialSessionEntry
+        ? !currentEntry
+          ? "session removed"
+          : currentEntry.sessionId !== initialSessionEntry.sessionId && "session replaced"
+        : currentEntry && "session created";
+      if (change) {
+        throw new Error(formatSessionWorkStartChange(params.sessionKey, change));
       }
       const archivedSessionError = resolveSessionWorkStartError(params.sessionKey, currentEntry);
       if (archivedSessionError) {

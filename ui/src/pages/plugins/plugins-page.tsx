@@ -1,7 +1,9 @@
+import { Show } from "solid-js";
+import { LoadingState } from "../../components/solid/loading-state.tsx";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { PluginsPageView } from "./plugins-page-view.tsx";
 import { createPluginsPage } from "./plugins-page.ts";
-import type { PluginsRouteData } from "./route-data.ts";
+import { isPluginPromptLink, type PluginsRouteData } from "./route-data.ts";
 import "../../styles/carapace-control-ui.css";
 import "../../styles/plugins.css";
 
@@ -17,12 +19,28 @@ export function PluginsPage(props: PluginsPageProps) {
     surface: () => props.surface ?? "settings",
   });
   return (
-    <openclaw-plugins-page
-      ref={(element) => {
-        host = element;
-      }}
+    <Show
+      when={
+        props.surface !== "discovery" ||
+        (props.routeData && !isPluginPromptLink(props.routeData.location, context.basePath))
+      }
+      fallback={
+        <div
+          ref={(element) => {
+            host = element;
+          }}
+        >
+          <LoadingState route composer />
+        </div>
+      }
     >
-      <PluginsPageView page={page} />
-    </openclaw-plugins-page>
+      <openclaw-plugins-page
+        ref={(element) => {
+          host = element;
+        }}
+      >
+        <PluginsPageView page={page} />
+      </openclaw-plugins-page>
+    </Show>
   );
 }
