@@ -68,11 +68,13 @@ export function extractAssistantStreamSnapshot<T extends AssistantHistoryMessage
     const previousIndex = parts.at(-1)?.index;
     parts.push({ separator, index });
     rawText += part;
+    const hidden = index !== undefined && nativeToolMarkerBlocks.has(index);
     const preparedStart = protocol.sourceText.length;
-    protocol.consume(part, { final: final && options?.final !== false });
+    if (!hidden) {
+      protocol.consume(part, { final: final && options?.final !== false });
+    }
     const preparedPart = protocol.sourceText.slice(preparedStart);
     const preparedFinal = phase === "final_answer" && !ctx.params.enforceFinalTag;
-    const hidden = index !== undefined && nativeToolMarkerBlocks.has(index);
     const visible = hidden
       ? ""
       : preparedFinal
