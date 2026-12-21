@@ -129,6 +129,9 @@ it("does not route ordinary model names through Flux", () => {
 });
 
 it.each([
+  ["flux-general-multi-v1.5", " en ", undefined, "en"],
+  ["flux-general-multi-v1.0", " en ", "fr", "fr"],
+  ["flux-general-multi-v1.5", " auto ", undefined, null],
   ["flux-general-multi", " en ", undefined, "en"],
   ["flux-general-multi", " en ", "fr", "fr"],
   ["flux-general-multi", " auto ", undefined, null],
