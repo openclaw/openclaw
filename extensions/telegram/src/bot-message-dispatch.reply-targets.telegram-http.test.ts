@@ -17,6 +17,7 @@ import { readVisibleSessionTranscriptMessageEntries } from "openclaw/plugin-sdk/
 import { makeAgentAssistantMessage } from "openclaw/plugin-sdk/test-fixtures";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { telegramApiEndpointId } from "./api-root.js";
 import {
   createTelegramDispatchHttpFixture,
   telegramReplyId,
@@ -483,98 +484,122 @@ describe("Telegram quote selection and accepted reply targets through HTTP", () 
     });
     expect([...visibleMessages.keys()]).toEqual([3]);
   });
-  it("retains provider time and General-topic provenance in accepted transcript projections", async () => {
-    await withOpenClawTestState({ prefix: "telegram-general-projection-" }, async (state) => {
-      const context = createContext();
-      const sessionKey = "agent:default:telegram:group:-1001:topic:1";
-      const storePath = path.join(state.stateDir, "sessions.json");
-      const scope = { agentId: "default", sessionKey, sessionId: "general-projection", storePath };
-      const entry = { sessionId: scope.sessionId, updatedAt: Date.now() };
-      await patchSessionEntry({ ...scope, fallbackEntry: entry, update: () => entry });
-      const chat = {
-        id: -1001,
-        type: "supergroup",
-        title: "Forum",
-        is_forum: true,
-      } satisfies Message["chat"];
-      Object.assign(context, {
-        chatId: -1001,
-        isGroup: true,
-        isForum: true,
-        replyThreadId: 1,
-        threadSpec: { scope: "forum", id: 1 },
-      });
-      context.msg = { ...context.msg, chat, message_thread_id: 1, is_topic_message: true };
-      Object.assign(context.primaryCtx, {
-        me: { id: 123456, is_bot: true, first_name: "Fixture Bot", username: "fixture_bot" },
-      });
-      context.route.sessionKey = sessionKey;
-      Object.assign(context.ctxPayload, {
-        SessionKey: sessionKey,
-        ChatType: "group",
-        From: "telegram:-1001:topic:1",
-        To: "telegram:-1001:topic:1",
-        OriginatingChannel: "telegram",
-        OriginatingTo: "telegram:-1001:topic:1",
-      });
-      let sourceId: string | undefined;
-      await dispatchProgressTurn(
-        async () => {
-          expect(
-            sessionDeliveryOrigin(
-              getSessionEntry({ storePath, sessionKey, readConsistency: "latest" }),
-            ),
-          ).toMatchObject({
-            provider: "telegram",
-            to: "telegram:-1001:topic:1",
-          });
-          sourceId = SessionManager.open(scope, state.stateDir).appendMessage(
-            makeAgentAssistantMessage({
-              content: [{ type: "text", text: "The General-topic answer." }],
-              timestamp: Date.now(),
-            }),
-          );
-        },
-        {
-          mode: "off",
-          toolProgress: false,
-          context,
-          finalReply: { text: "The General-topic answer." },
-          cfg: {
-            session: { store: storePath },
-            messages: { groupChat: { visibleReplies: "automatic" } },
+  it.each(["verified", "unknown"])(
+    "retains provider time and checks General-topic transcript provenance with a %s server",
+    async (server) => {
+      await withOpenClawTestState({ prefix: "telegram-general-projection-" }, async (state) => {
+        const context = createContext();
+        const sessionKey = "agent:default:telegram:group:-1001:topic:1";
+        const storePath = path.join(state.stateDir, "sessions.json");
+        const scope = {
+          agentId: "default",
+          sessionKey,
+          sessionId: "general-projection",
+          storePath,
+        };
+        const entry = { sessionId: scope.sessionId, updatedAt: Date.now() };
+        await patchSessionEntry({ ...scope, fallbackEntry: entry, update: () => entry });
+        const chat = {
+          id: -1001,
+          type: "supergroup",
+          title: "Forum",
+          is_forum: true,
+        } satisfies Message["chat"];
+        Object.assign(context, {
+          chatId: -1001,
+          isGroup: true,
+          isForum: true,
+          replyThreadId: 1,
+          threadSpec: { scope: "forum", id: 1 },
+        });
+        context.msg = { ...context.msg, chat, message_thread_id: 1, is_topic_message: true };
+        Object.assign(context.primaryCtx, {
+          me: { id: 123456, is_bot: true, first_name: "Fixture Bot", username: "fixture_bot" },
+        });
+        context.route.sessionKey = sessionKey;
+        Object.assign(context.ctxPayload, {
+          SessionKey: sessionKey,
+          ChatType: "group",
+          AccountId: context.route.accountId,
+          From: "telegram:group:-1001:topic:1",
+          // General has a thread identity but sends to the chat without a topic suffix.
+          To: "telegram:-1001",
+          OriginatingChannel: "telegram",
+          OriginatingTo: "telegram:-1001",
+          MessageThreadId: 1,
+          ConversationRoutePeerId: "-1001:topic:1",
+          ...(server === "verified"
+            ? { ConversationRouteThreadOwnerId: telegramApiEndpointId(http.apiRoot) }
+            : {}),
+        });
+        let sourceId: string | undefined;
+        await dispatchProgressTurn(
+          async () => {
+            expect(
+              sessionDeliveryOrigin(
+                getSessionEntry({ storePath, sessionKey, readConsistency: "latest" }),
+              ),
+            ).toMatchObject({
+              provider: "telegram",
+              to: "telegram:-1001",
+            });
+            sourceId = SessionManager.open(scope, state.stateDir).appendMessage(
+              makeAgentAssistantMessage({
+                content: [{ type: "text", text: "The General-topic answer." }],
+                timestamp: Date.now(),
+              }),
+            );
           },
-          telegramCfg: { name: "Configured Agent" },
-        },
-      );
-      expect(acceptedCalls.filter(({ method }) => method === "sendMessage")).toEqual([
-        {
-          method: "sendMessage",
-          fields: expect.objectContaining({ chat_id: "-1001", text: "The General-topic answer." }),
-        },
-      ]);
-      const cache = createTelegramMessageCache({
-        scope: resolveTelegramMessageCacheScope(storePath),
+          {
+            mode: "off",
+            toolProgress: false,
+            context,
+            finalReply: { text: "The General-topic answer." },
+            cfg: {
+              session: { store: storePath },
+              messages: { groupChat: { visibleReplies: "automatic" } },
+            },
+            telegramCfg: { name: "Configured Agent" },
+          },
+        );
+        expect(acceptedCalls.filter(({ method }) => method === "sendMessage")).toEqual([
+          {
+            method: "sendMessage",
+            fields: expect.objectContaining({
+              chat_id: "-1001",
+              text: "The General-topic answer.",
+            }),
+          },
+        ]);
+        const cache = createTelegramMessageCache({
+          scope: resolveTelegramMessageCacheScope(storePath),
+        });
+        const cached = await cache.get({ accountId: "default", chatId: -1001, messageId: "1" });
+        expect(cached).toMatchObject({
+          body: "The General-topic answer.",
+          sender: "Configured Agent (you)",
+          senderId: "123456",
+          timestamp: 1_700_000_000_000,
+          threadBinding: { kind: "provider-observed-v1", threadSpec: { scope: "forum", id: 1 } },
+        });
+        expect(sourceId).toBeTruthy();
+        if (server === "verified") {
+          expect(cached?.promptContextProjectionMarker).toEqual({
+            kind: "valid",
+            projection: { transcriptMessageId: sourceId, partIndex: 0, finalPart: true },
+          });
+        } else {
+          expect(cached?.promptContextProjectionMarker).toBeUndefined();
+        }
+        await expect(
+          cache.readHistoryWindow({ accountId: "default", chatId: -1001, threadId: 2, limit: 10 }),
+        ).resolves.toEqual([]);
+        await expect(wasSentByBot("-1001", 1, { session: { store: storePath } })).resolves.toBe(
+          true,
+        );
       });
-      await expect(
-        cache.get({ accountId: "default", chatId: -1001, messageId: "1" }),
-      ).resolves.toMatchObject({
-        body: "The General-topic answer.",
-        sender: "Configured Agent (you)",
-        senderId: "123456",
-        timestamp: 1_700_000_000_000,
-        threadBinding: { kind: "provider-observed-v1", threadSpec: { scope: "forum", id: 1 } },
-        promptContextProjectionMarker: {
-          kind: "valid",
-          projection: { transcriptMessageId: sourceId, partIndex: 0, finalPart: true },
-        },
-      });
-      await expect(
-        cache.readHistoryWindow({ accountId: "default", chatId: -1001, threadId: 2, limit: 10 }),
-      ).resolves.toEqual([]);
-      await expect(wasSentByBot("-1001", 1, { session: { store: storePath } })).resolves.toBe(true);
-    });
-  });
+    },
+  );
 
   it("keeps accepted quoted delivery visible when history finalization fails", async () => {
     await withOpenClawTestState({ prefix: "telegram-history-failure-" }, async (state) => {
