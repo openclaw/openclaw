@@ -44,7 +44,7 @@ export type BrowserStateRuntime = {
   gateway?: PluginRuntime["gateway"];
   system?: Pick<PluginRuntime["system"], "captureSessionEventTarget" | "enqueueSessionEvent">;
   loginRequests?: Map<string, BrowserLoginRequest>;
-  activeTabObservers?: Map<AbortController, string>;
+  activeTabObservers?: Map<AbortController, { targetId: string; inputBrowser?: string }>;
   dashboardOperations: Map<string, Promise<void>>;
   gatewayEvents?: OpenClawPluginGatewayEvents;
   sessionDashboards?: Map<string, SessionBrowserDashboard>;
@@ -60,6 +60,8 @@ const {
 });
 
 export { getBrowserStateRuntime, getOptionalBrowserStateRuntime, setBrowserStateRuntime };
+
+const INPUT_INTERRUPTED = "The user stepped in during browser input.";
 
 export function createBrowserTabObservation(operatorUi = false) {
   const runtime = getOptionalBrowserStateRuntime();
@@ -77,8 +79,17 @@ export function createBrowserTabObservation(operatorUi = false) {
       }
       controller.signal.throwIfAborted();
       if (runtime) {
-        (runtime.activeTabObservers ??= new Map()).set(controller, targetId);
+        (runtime.activeTabObservers ??= new Map()).set(controller, { targetId });
       }
+    },
+    startInput(browser: string) {
+      const tab = runtime?.activeTabObservers?.get(controller);
+      if (tab) {
+        tab.inputBrowser = browser;
+      }
+    },
+    get interrupted() {
+      return controller.signal.reason === INPUT_INTERRUPTED;
     },
     release() {
       runtime?.activeTabObservers?.delete(controller);
@@ -86,9 +97,18 @@ export function createBrowserTabObservation(operatorUi = false) {
   };
 }
 
+export function interruptBrowserInput(browser: string, targetId?: string) {
+  const runtime = getOptionalBrowserStateRuntime();
+  for (const [controller, tab] of runtime?.activeTabObservers ?? []) {
+    if (tab.inputBrowser === browser && (!targetId || tab.targetId === targetId)) {
+      controller.abort(INPUT_INTERRUPTED);
+    }
+  }
+}
+
 export function stopBrowserTabObservations(runtime: BrowserStateRuntime, targetId: string) {
   for (const [controller, selected] of runtime.activeTabObservers ?? []) {
-    if (selected === targetId) {
+    if (selected.targetId === targetId) {
       controller.abort();
     }
   }

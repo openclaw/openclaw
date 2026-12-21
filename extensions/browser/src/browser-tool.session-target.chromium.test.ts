@@ -19,7 +19,7 @@ const PROFILE = "session-target-fixture";
 let restoreHome: (() => Promise<void>) | undefined;
 let server: ReturnType<typeof createServer> | undefined;
 
-async function useIsolatedManagedBrowser() {
+async function useIsolatedManagedBrowser(onInput?: () => void) {
   restoreHome = (await createTempHomeEnv("openclaw-browser-session-target-")).restore;
   initializeBrowserSessionTabStore({
     state: {
@@ -40,9 +40,14 @@ async function useIsolatedManagedBrowser() {
       ssrfPolicy: { dangerouslyAllowPrivateNetwork: true },
     },
   });
-  server = createServer((_req, res) => {
+  server = createServer((req, res) => {
+    if (req.url === "/typed") {
+      onInput?.();
+      res.end();
+      return;
+    }
     res.writeHead(200, { "content-type": "text/html" });
-    res.end("<title>fixture</title>");
+    res.end(`<title>fixture</title><input oninput="if (this.value.length === 1) fetch('/typed')">`);
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -75,6 +80,35 @@ afterEach(async () => {
 describe.runIf(process.env.OPENCLAW_BROWSER_SESSION_TARGET_E2E === "1")(
   "Browser tool targetless actions on a shared profile",
   () => {
+    it("reports partial input when the user takes control during typing", async () => {
+      const typed = Promise.withResolvers<void>();
+      const origin = await useIsolatedManagedBrowser(typed.resolve);
+      const tool = createBrowserTool({ agentId: "main", agentSessionKey: "agent:main:typing" });
+      await tool.execute("start", { action: "start", profile: PROFILE });
+      await tool.execute("open", { action: "open", url: origin, profile: PROFILE });
+      const typing = tool.execute("type", {
+        action: "act",
+        profile: PROFILE,
+        kind: "type",
+        slowly: true,
+        selector: "input",
+        text: "Please reserve a window seat",
+      });
+      await Promise.race([typed.promise, typing]);
+      const connection = new AbortController();
+      try {
+        await dispatchBrowserControlRequest({
+          method: "POST",
+          path: "/control",
+          query: { profile: PROFILE },
+          requester: { connId: "panel", signal: connection.signal, isCurrent: () => true },
+        });
+        expect((await typing).details).toMatchObject({ status: "interrupted" });
+      } finally {
+        connection.abort();
+      }
+    });
+
     it("keeps each session on its own tab and survives a sibling closing its tab", async () => {
       const origin = await useIsolatedManagedBrowser();
       const profile = PROFILE;

@@ -85,13 +85,16 @@ export function withBrowserProfileCapabilities(
             );
           }
           const scope = getBrowserRequestScope();
+          const toolTab = scope?.toolTab;
           const readOnlyWait = path === "/act" && body.kind === "wait" && !body.fn;
-          if (!req.requester && scope?.toolTab && !readOnlyWait) {
+          if (!req.requester && toolTab && !readOnlyWait) {
             return await withBrowserRequestScope(
               {
                 ...scope,
-                beforeTabInput: (targetId, signal) =>
-                  waitForBrowserOperator(state, profile, targetId, signal),
+                beforeTabInput: async (targetId, signal) => {
+                  const key = await waitForBrowserOperator(state, profile, targetId, signal);
+                  toolTab.startInput(key);
+                },
               },
               () => Promise.resolve(handler(...args)),
             );

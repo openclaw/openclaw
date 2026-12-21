@@ -752,6 +752,13 @@ export function createBrowserTool(
         );
         toolTab.signal.throwIfAborted();
       } catch (error) {
+        if (toolTab.interrupted) {
+          return jsonResult({
+            status: "interrupted",
+            message:
+              "The user stepped in during this action. Earlier steps may have completed. Take a fresh snapshot before continuing.",
+          });
+        }
         if (toolTab.signal.aborted) {
           return jsonResult({
             status: "login_pending",

@@ -1,4 +1,5 @@
 import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
+import { interruptBrowserInput } from "../browser-runtime-state.js";
 import { BrowserError } from "./errors.js";
 import type { ResolvedBrowserProfile } from "./profile.types.js";
 import type { BrowserRequest } from "./routes/types.js";
@@ -6,8 +7,6 @@ import type { BrowserServerState } from "./server-context.types.js";
 
 export const BROWSER_OPERATOR_CONTROL_MESSAGE =
   "Browser input paused while the operator has control; wait until they release control in the Browser panel";
-export const BROWSER_OPERATOR_INTERRUPTED_MESSAGE =
-  "The user stepped in during this action. Earlier steps may have completed. Take a fresh snapshot before continuing.";
 const BROWSER_OPERATOR_CONTROL_IDLE_MS = 5 * 60_000;
 const TAB_INPUT_IDLE_MS = 4_000;
 
@@ -81,6 +80,7 @@ export function recordBrowserOperatorInput(
       }
     }
     activeUntil.set(targetId, now + TAB_INPUT_IDLE_MS);
+    interruptBrowserInput(browserKey(profile), targetId);
   }
 }
 
@@ -89,12 +89,12 @@ export async function waitForBrowserOperator(
   profile: ResolvedBrowserProfile,
   targetId: string,
   signal?: AbortSignal,
-): Promise<boolean> {
-  const control = controls.get(state)?.get(browserKey(profile));
+): Promise<string> {
+  const browser = browserKey(profile);
+  const control = controls.get(state)?.get(browser);
   if (!control) {
-    return false;
+    return browser;
   }
-  let waited = false;
   for (;;) {
     signal?.throwIfAborted();
     if (control.controller) {
@@ -102,9 +102,8 @@ export async function waitForBrowserOperator(
     }
     const remaining = (control.activeUntil.get(targetId) ?? 0) - Date.now();
     if (remaining <= 0) {
-      return waited;
+      return browser;
     }
-    waited = true;
     await sleepWithAbort(remaining, signal);
   }
 }
@@ -131,6 +130,7 @@ export function takeBrowserOperatorControl(
 ): BrowserOperatorControlStatus {
   const control = profileControl(state, profile);
   control.activeUntil.clear();
+  interruptBrowserInput(browserKey(profile));
   if (control.controller?.connId === requester.connId) {
     control.controller.lastInputAt = Date.now();
     return readBrowserOperatorControl(state, profile, requester.connId);
