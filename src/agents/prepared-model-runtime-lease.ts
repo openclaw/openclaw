@@ -22,6 +22,7 @@ import {
   PreparedModelRuntimeCatalogSupersededError,
 } from "./prepared-model-runtime.errors.js";
 import {
+  PreparedModelRuntimeCatalogSupersededError,
   PreparedModelRuntimeOwnerNotPublishedError,
   PreparedModelRuntimePublicationSupersededError,
   ownerKey,
@@ -171,8 +172,6 @@ export async function acquirePreparedModelRuntimeLeaseFromOwners(
             runOutsidePluginRuntimeGenerationScope(() => acquire(unpinnedOptions)),
           ));
     } catch (error) {
-      // A selected generation was captured before execution, so no model or tool work is
-      // pinned to it yet. Admitted generations (explicit or inherited scope) never leave.
       if (
         !(error instanceof PreparedModelRuntimePublicationSupersededError) ||
         (provenance === "ephemeral" &&

@@ -495,6 +495,27 @@ describe("remote catalog publication boundaries", () => {
   }
   afterEach(() => setRemoteModelCatalogOverlaySourcesForTest());
 
+  it("rebuilds read-only inventory when the accepted catalog changes during preparation", async () => {
+    await setup();
+    const gate = createEnteredGate();
+    mocks.prepareStaticCatalog.mockImplementationOnce(async () => {
+      await gate.wait();
+      return { entries: [] };
+    });
+    const admission = acquireReadOnly(inputFor("inventory", config, { loadRuntimePlugins: true }), {
+      catalogMode: "static",
+    });
+    try {
+      await gate.entered;
+      expect(await applyRemoteModelCatalogUpdate(() => config)).toBe("published");
+    } finally {
+      gate.release();
+    }
+    await using lease = await admission;
+    expect(lease.pluginGeneration.remoteCatalog?.generatedAt).toBe(300);
+    expect(lease.snapshot.isCurrent()).toBe(true);
+  });
+
   function holdPricing() {
     const preparing = createDeferred();
     const commit = createDeferred();
