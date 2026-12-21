@@ -1,18 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import { resolveConfigPath } from "../config/paths.js";
-import { applyPluginAutoEnable } from "../config/plugin-auto-enable.js";
-import { configMayNeedPluginAutoEnable } from "../config/plugin-auto-enable.shared.js";
 import {
   getRuntimeConfigSnapshot,
   getRuntimeConfigSourceSnapshot,
 } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.js";
-import {
-  createPluginActivationSource,
-  normalizePluginsConfig,
-  resolveEffectivePluginActivationState,
-} from "../plugins/config-state.js";
+import { resolveBundledCompatActivationInputs } from "../plugins/activation-context.js";
+import { resolveEffectivePluginActivationState } from "../plugins/config-state.js";
 import { isPluginEnabledByDefaultForPlatform } from "../plugins/default-enablement.js";
 import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
 import { resolvePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
@@ -68,22 +63,19 @@ function readFacadeBoundaryConfigSafely(): OpenClawConfig {
 
 function getFacadeBoundaryResolvedConfig() {
   const rawConfig = readFacadeBoundaryConfigSafely();
-  const autoEnabled = configMayNeedPluginAutoEnable(rawConfig, process.env)
-    ? applyPluginAutoEnable({
-        config: rawConfig,
-        env: process.env,
-      })
-    : {
-        config: rawConfig,
-        autoEnabledReasons: {} as Record<string, string[]>,
-      };
-  const config = autoEnabled.config;
+  const { config, normalized, activationSource, autoEnabledReasons } =
+    resolveBundledCompatActivationInputs({
+      rawConfig,
+      env: process.env,
+      applyAutoEnable: true,
+      resolveBundledPluginIds: () => [],
+    });
   return {
     rawConfig,
     config,
-    normalizedPluginsConfig: normalizePluginsConfig(config?.plugins),
-    activationSource: createPluginActivationSource({ config: rawConfig }),
-    autoEnabledReasons: autoEnabled.autoEnabledReasons,
+    normalizedPluginsConfig: normalized,
+    activationSource,
+    autoEnabledReasons,
   };
 }
 

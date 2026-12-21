@@ -1,6 +1,10 @@
 import { getPublishedConfigRuntimeEnvState } from "../config/config-env-vars.js";
 import { applyPluginAutoEnable } from "../config/plugin-auto-enable.js";
-import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { getRuntimeConfigCapture } from "../config/runtime-config-capture-state.js";
+import {
+  getRuntimeConfigSnapshot,
+  getRuntimeConfigSourceSnapshot,
+} from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isDeeplyFrozenPlainData } from "../shared/immutable-data.js";
 import { withBundledPluginEnablementCompat } from "./bundled-compat.js";
@@ -88,12 +92,19 @@ export function resolveBundledCompatActivationInputs(params: BundledCompatActiva
   let autoEnabledReasons = params.autoEnabledReasons;
 
   if (params.applyAutoEnable && rawConfig !== undefined) {
-    const capturedConfig =
-      rawConfig === getRuntimeConfigSnapshot()
-        ? getRuntimeConfigSnapshot({ capture: true })!
-        : isDeeplyFrozenPlainData(rawConfig)
-          ? rawConfig
-          : undefined;
+    const runtimeConfig = getRuntimeConfigSnapshot();
+    const capturedRuntime =
+      runtimeConfig &&
+      (rawConfig === runtimeConfig || rawConfig === getRuntimeConfigSourceSnapshot())
+        ? getRuntimeConfigSnapshot({ capture: true })
+        : null;
+    const capturedConfig = capturedRuntime
+      ? rawConfig === runtimeConfig
+        ? capturedRuntime
+        : getRuntimeConfigCapture(capturedRuntime)?.source
+      : isDeeplyFrozenPlainData(rawConfig)
+        ? rawConfig
+        : undefined;
     const currentSnapshot =
       params.manifestRegistry && !capturedConfig
         ? undefined
