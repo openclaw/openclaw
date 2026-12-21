@@ -5,10 +5,13 @@ import {
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
+  advanceAccumulatedStreamText,
   streamSegmentUsesAccumulatedText,
+  trimAccumulatedStreamPrefix,
   type ChatStreamSegment,
 } from "../../lib/chat/chat-types.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
+import { resolveMessageRole } from "../../lib/chat/message-normalizer.ts";
 import type { ChatState } from "./chat-state-contract.ts";
 import { knownStreamCausalInterval } from "./stream-causal-boundary.ts";
 import type { ToolStreamReconciliationState } from "./stream-reconciliation.ts";
@@ -36,105 +39,113 @@ function pruneAccumulatedStreamSegments(
   });
 }
 
+function matchesNativePreamble(saved: string[], text: string, keyed: boolean) {
+  if (keyed) {
+    return saved.at(-1) === text;
+  }
+  let remaining = text;
+  for (const note of saved.toReversed()) {
+    if (remaining === note) {
+      return true;
+    }
+    if (!remaining.endsWith("\n\n" + note)) {
+      return false;
+    }
+    remaining = remaining.slice(0, -note.length - 2);
+  }
+  return false;
+}
+
 export function reconcileNativeToolPreambles(
   state: ChatState,
   runId: string,
-  snapshot = "",
-  starts?: ReadonlyMap<string, number>,
+  starts?: ReadonlySet<string>,
 ) {
   const segments = state.chatStreamSegments;
-  if (
-    !snapshot &&
-    !segments.some(
-      (part) => !part.persisted && part.runId === runId && part.itemId && part.toolCallId,
-    )
-  ) {
+  if (!segments.some((part) => part.runId === runId && part.toolCallId && !part.persisted)) {
     return;
   }
-  const messages = state.chatMessages;
+  const messages = state.chatMessages.filter(
+    (message) =>
+      asOptionalRecord(message)?.role !== "user" || resolveMessageRole(message) !== "toolResult",
+  );
   const interval = knownStreamCausalInterval(messages, runId);
-  if (!interval && !starts?.size) {
-    return;
-  }
-  const imported = new Map<string, string>();
+  const boundaries =
+    starts ??
+    new Set(
+      segments.flatMap((part) =>
+        part.runId === runId && part.toolCallId ? [part.toolCallId] : [],
+      ),
+    );
+  const imported = new Map<string, string[]>();
   const preceding: string[] = [];
-  let covered = 0;
-  for (const message of interval ? messages.slice(interval.start, interval.end) : messages) {
+  const current: string[] = [];
+  for (const [index, message] of messages.entries()) {
     const identity = readSessionMessageIdentity(message);
-    if (!interval && identity?.role === "user") {
-      break;
-    }
     if (
       asOptionalRecord(message)?.provider !== "claude-cli" ||
       !identity?.isImported ||
       identity.role !== "assistant" ||
-      (identity.runId && identity.runId !== runId)
+      (identity.runId && identity.runId !== runId) ||
+      (!identity.runId && interval && index < interval.start)
     ) {
-      preceding.length = 0;
+      if (identity?.role !== "user" || (interval && index < interval.start)) {
+        preceding.length = 0;
+      }
+      current.length = 0;
       continue;
     }
     const text = extractText(message)?.trim();
     if (text) {
-      preceding.push(text);
+      current.push(text);
     }
     const [call] = extractToolMessageRefs(message);
     if (!call) {
       continue;
     }
-    const end = starts?.get(call.id);
-    if (preceding.length && (!starts || end !== undefined)) {
-      const preamble = preceding.join("\n\n");
-      imported.set(call.id, preamble);
-      if (
-        end &&
-        end > covered &&
-        end <= snapshot.length &&
-        snapshot.slice(covered, end).trim() === preamble
-      ) {
-        covered = end;
+    if (current.length) {
+      preceding.push(current.join("\n\n"));
+    }
+    if (boundaries.has(call.id)) {
+      if (current.length) {
+        imported.set(call.id, preceding.splice(0));
+      } else {
+        preceding.length = 0;
       }
     }
-    preceding.length = 0;
+    current.length = 0;
   }
   if (!imported.size) {
     return;
   }
-  const prefix = snapshot.slice(0, covered);
-  const durable = state.chatStream?.startsWith(prefix) ? prefix : "";
-  const retained: ChatStreamSegment[] = [];
-  let marked = false;
-  for (const part of segments) {
+  let previous: string | null = null;
+  let retained: typeof segments | undefined;
+  for (const [index, part] of segments.entries()) {
     const { toolCallId, itemId, text } = part;
-    const native = part.runId === runId && toolCallId && imported.get(toolCallId);
-    if (native && !itemId && durable && durable.startsWith(text)) {
+    if (part.runId !== runId) {
       continue;
     }
-    if (native && itemId && native === text.trim()) {
-      imported.delete(toolCallId);
-      if (!part.persisted) {
-        marked = true;
-        retained.push({ ...part, persisted: true });
-        continue;
-      }
+    const note = itemId ? text : trimAccumulatedStreamPrefix(text, previous);
+    if (!itemId) {
+      previous = advanceAccumulatedStreamText(previous, text);
     }
-    retained.push(part);
+    const saved = toolCallId && imported.get(toolCallId);
+    if (!toolCallId || !saved) {
+      continue;
+    }
+    if (!matchesNativePreamble(saved, note.trim(), Boolean(itemId))) {
+      continue;
+    }
+    imported.delete(toolCallId);
+    if (part.persisted) {
+      continue;
+    }
+    retained ??= segments.slice();
+    retained[index] = { ...part, persisted: true };
   }
-  if (
-    durable &&
-    !retained.some(
-      (part) => !part.itemId && part.persisted && part.runId === runId && part.text === durable,
-    )
-  ) {
-    retained.push({
-      runId,
-      text: durable,
-      ts: state.chatStreamStartedAt ?? Date.now(),
-      persisted: true,
-    });
-  } else if (!marked && retained.length === segments.length) {
-    return;
+  if (retained) {
+    state.chatStreamSegments = retained;
   }
-  state.chatStreamSegments = retained;
 }
 
 export function prunePersistedAssistantStreamSegments(

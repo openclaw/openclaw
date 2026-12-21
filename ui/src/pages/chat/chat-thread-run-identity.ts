@@ -4,7 +4,7 @@ import {
 } from "@openclaw/gateway-client/browser";
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import type { ChatItem } from "../../lib/chat/chat-types.ts";
+import type { ChatItem, ChatStreamSegment } from "../../lib/chat/chat-types.ts";
 import { normalizeRoleForGrouping } from "../../lib/chat/message-normalizer.ts";
 import type { ChatProjection, TurnInsertionBounds } from "./chat-thread-items.ts";
 import { chatItemStartsUserTurn, isInterSessionMessage } from "./chat-turn-boundary.ts";
@@ -198,6 +198,47 @@ export function resolveRunInsertionBounds(
     }
   }
   return currentTurnBounds?.afterKey ? { beforeKey: currentTurnBounds.afterKey } : null;
+}
+
+export function activeReplyBounds(
+  items: ChatItem[],
+  bounds: TurnInsertionBounds | undefined,
+  runId: string | null | undefined,
+  segments: readonly ChatStreamSegment[],
+) {
+  if (!runId || !bounds?.beforeKey) {
+    return bounds;
+  }
+  const call = segments.findLast(
+    (part) => part.persisted && part.runId === runId && part.toolCallId,
+  )?.toolCallId;
+  if (!call) {
+    return bounds;
+  }
+  let afterKey: string | undefined;
+  for (
+    let i = items.findIndex((item) => item.key === bounds.beforeKey) + 1;
+    i < items.length;
+    i++
+  ) {
+    const item = items[i];
+    if (!item) {
+      continue;
+    }
+    if (afterKey && chatItemStartsUserTurn(item)) {
+      return { afterKey, beforeKey: item.key };
+    }
+    if (
+      item.kind === "message" &&
+      readSessionMessageIdentity(item.message)?.isImported &&
+      extractToolMessageRefs(item.message).some(
+        (ref) => ref.id === call && (!ref.runId || ref.runId === runId),
+      )
+    ) {
+      afterKey = item.key;
+    }
+  }
+  return afterKey ? { afterKey } : bounds;
 }
 
 export function applyPersistedToolInvocationBounds(
