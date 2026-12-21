@@ -20,7 +20,12 @@ import { generateUUID } from "../../lib/uuid.ts";
 import { discardChatAttachmentDataUrls } from "./attachment-payload-store.ts";
 import { readChatResetTargetAccess, reserveSteerOrder } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
-import { chatHistoryRequests, setChatError } from "./chat-history-state.ts";
+import {
+  chatHistoryRequests,
+  pendingChatBranchChange,
+  resolveChatRefreshSendLeaf,
+  setChatError,
+} from "./chat-history-state.ts";
 import { loadChatHistory, refreshChatHistoryAfterRetry } from "./chat-history.ts";
 import { captureChatNativeRuntimeRecovery } from "./chat-model-recovery.runtime.ts";
 import {
@@ -48,7 +53,11 @@ import {
   updateQueuedSendItem,
   waitForQueuedChatHistory,
 } from "./chat-send-queue-state.ts";
-import { requestChatSend, requestStoredChatSend } from "./chat-send-request.ts";
+import {
+  prepareChatSendSettings,
+  requestChatSend,
+  requestStoredChatSend,
+} from "./chat-send-request.ts";
 import { beginChatSending } from "./chat-send-state.ts";
 import {
   chatOfflineQueueStorageError,
@@ -116,6 +125,7 @@ export async function sendPreparedChatQueueItem(
     queued.retryLifecycleRevision !== undefined && !options?.verifyBackgroundRetry
       ? retryOwnerIsCurrent
       : undefined;
+  let settingsPrepared = false;
   return settleDeliverySettings(
     host,
     queued,
@@ -124,12 +134,18 @@ export async function sendPreparedChatQueueItem(
     options,
     async function deliver(settledItem, backgroundRetryLeaf): Promise<QueuedChatSendResult> {
       const queueSessionKey = queued.sessionKey ?? queuedSessionKey;
-      if (checkRetry && host.chatLoading) {
+      const refreshTarget = options?.refreshTarget;
+      if (
+        (refreshTarget && pendingChatBranchChange(host)) ||
+        (host.chatLoading &&
+          (checkRetry ||
+            (refreshTarget && resolveChatRefreshSendLeaf(host, refreshTarget) === undefined)))
+      ) {
         const ready = await waitForQueuedChatHistory(host, settledItem, queueSessionKey, options);
         if (ready === "storage-failed") {
           return ready;
         }
-        if (!checkRetry()) {
+        if (!retryOwnerIsCurrent()) {
           return "failed";
         }
         if (!ready) {
@@ -151,7 +167,7 @@ export async function sendPreparedChatQueueItem(
       const expectedLeafEntryId =
         backgroundRetryLeaf !== undefined
           ? backgroundRetryLeaf
-          : checkRetry
+          : checkRetry || refreshTarget
             ? resolveQueuedChatLeaf(host, settledItem, options)
             : initialLeafEntryId;
       const routingSessionKey = queued.routingSessionKey;
@@ -162,6 +178,22 @@ export async function sendPreparedChatQueueItem(
       }
       if (typeof prepared === "string") {
         return prepared;
+      }
+      if (refreshTarget && !settingsPrepared) {
+        const repair = prepareChatSendSettings(host, route, prepared.agentId, prepared.sessionId);
+        settingsPrepared = true;
+        if (repair) {
+          return settleDeliverySettings(
+            host,
+            settledItem,
+            storageMode,
+            queueSessionKey,
+            options,
+            deliver,
+            checkRetry,
+            repair,
+          );
+        }
       }
       if (!prepared.sendRunId || !prepared.sendState) {
         const sessionKey = prepared.sessionKey ?? queuedSessionKey;
@@ -376,6 +408,7 @@ export async function sendPreparedChatQueueItem(
             ? { requireIdle: true, retryAbortedAttempt: options?.retryAbortedAttempt }
             : {}),
           retryLifecycleRevision: sendingItem.retryLifecycleRevision,
+          settingsPrepared,
           ...(sendingItem.offlineTarget ? { expectedSessionId: sendingItem.sessionId } : {}),
           ...(sendingItem.sessionId ? { sessionId: sendingItem.sessionId } : {}),
           ...(prepared.intent ? { intent: prepared.intent, sessionId: prepared.sessionId } : {}),
@@ -544,7 +577,7 @@ export async function sendPreparedChatQueueItem(
                 sendingItem.sessionId &&
                 sendingItem.sessionId === host.currentSessionId
                   ? refreshChatHistoryAfterRetry(host, sendingItem.sessionId, runId, ownsRetry)
-                  : loadChatHistory(host);
+                  : loadChatHistory(host, { fresh: true });
               void history.then(() => flushStoredChatOutbox(host, chatOutboxDrainDependencies));
             }
           } else {
@@ -558,7 +591,7 @@ export async function sendPreparedChatQueueItem(
                   ),
               );
             if (prepared.queueMode !== "steer" && ack.messageSeq === undefined && setupHeld) {
-              void loadChatHistory(host, { deferBranches: true });
+              void loadChatHistory(host, { deferBranches: true, reconcileBeforeSend: true });
             }
           }
         }
