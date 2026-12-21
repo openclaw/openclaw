@@ -79,6 +79,7 @@ import {
   readOwnerView,
 } from "./membership-views.js";
 import { createNodeInviteOperations } from "./node-invites.js";
+import { ownerAttentionBaseline } from "./owner-attention.js";
 import { createRebindOperations } from "./rebind-operations.js";
 import { clientResetImpact, resetImpact } from "./remote-access-inventory.js";
 import { createTokenBindingOperations, type DeviceTokenRef } from "./token-binding-operations.js";
@@ -395,6 +396,42 @@ export function createOpenClawIdAuthority(
   return {
     load,
 
+    transitionPreparation(
+      action: "prepare" | "confirm" | "cancel",
+      attemptId: string,
+      guard: () => void,
+    ) {
+      return serialize(async () => {
+        const current = await load();
+        if (!current?.authority) {
+          return false;
+        }
+        const { upgrade, ...rest } = current;
+        if (action === "prepare") {
+          const attention = ownerAttentionBaseline(current);
+          await commit(
+            {
+              ...rest,
+              upgrade: { state: "preparing", attemptId, ...(attention ? { attention } : {}) },
+            },
+            guard,
+          );
+        } else {
+          if (!upgrade || "change" in upgrade || upgrade.attemptId !== attemptId) {
+            return false;
+          }
+          if (action === "confirm") {
+            if (upgrade.state !== "preparing") {
+              return false;
+            }
+            await commit({ ...rest, upgrade: { ...upgrade, state: "confirmed" } }, guard);
+          } else {
+            await commit(rest, guard, undefined, true);
+          }
+        }
+        return true;
+      });
+    },
     transitionUpgrade(expected: StoredClaw, next: StoredClaw, guard: () => void) {
       return serialize(async () => {
         if ((await load()) !== expected) {

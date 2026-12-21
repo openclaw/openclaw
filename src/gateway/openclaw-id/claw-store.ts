@@ -24,7 +24,7 @@ export type UpgradeMember = { accountId: string; role: string };
 export type ProtocolUpgrade = {
   attention?: { recoveryThrough: number; pending: string[] };
 } & (
-  | { state: "preparing" | "confirmed" }
+  | { state: "preparing" | "confirmed"; attemptId?: string }
   | {
       state: "switching" | "retiring" | "failed";
       storeKey: string;

@@ -358,6 +358,109 @@ it("keeps v1 admission until switch and discards cancelled or interrupted prepar
   }
 });
 
+async function preparedUpgrade() {
+  const write = vi.fn(writeStoredClaw);
+  const claw = await linkedClaw({ read: readStoredClaw, write });
+  const { authority, prep } = claw;
+  await authority.recordDiscovery({
+    owner_account_id: account.sub,
+    published_binding_seq: prep.binding_seq,
+  });
+  const received: string[] = [];
+  const onOwnerAttention = vi.fn(await linkedOwnerInbox(received));
+  const { service, log } = serviceFor(authority, config, claw.stateDir, { onOwnerAttention });
+  const setup = (await service.localSetup())!;
+  const connection = new AbortController();
+  setup.signedIn(connection.signal, account);
+  const begin = { action: "setup_key", hostname: prep.hostname };
+  const run = (params: unknown) => setup.run(connection.signal, params, () => {});
+  expect(await run(begin)).toBeTruthy();
+  return { claw, service, setup, connection, begin, run, write, log, received, onOwnerAttention };
+}
+
+it("delivers new v1 approvals after a mailbox write races upgrade cancellation", async ({
+  state: _state,
+}) => {
+  const { claw, run, received, onOwnerAttention } = await preparedUpgrade();
+  const { authority } = claw;
+  const [, cancellation] = await Promise.all([
+    authority.recordDiscovery({ mailbox_cursor: "cursor-2" }),
+    run({ action: "setup_cancel" }),
+  ]);
+  expect(cancellation).toEqual({ cancelled: true });
+  const stored = await readStoredClaw();
+  expect(stored?.discovery.mailbox_cursor).toBe("cursor-2");
+  expect(stored?.upgrade).toBeUndefined();
+  const email = "bob@example.test";
+  const { cap, inviteId, proofKey } = await ownerInvite(claw, { email });
+  await authority.registerInvite({ cap, proofKey }, "local_operator");
+  const { message } = await redemptionMail({
+    clawId: claw.clawId,
+    inviteId,
+    proofKey,
+    accountId: "bob",
+    email,
+  });
+  await authority.redeem(message.payload.redemption, message.from);
+  await Promise.all(onOwnerAttention.mock.results.map(({ value }) => value));
+  expect(received).toEqual(["Bob (bob@example.test) is asking to join."]);
+});
+
+it("keeps a replacement preparation when cancellation of the old attempt is queued", async ({
+  state: _state,
+}) => {
+  const { setup, run, begin } = await preparedUpgrade();
+  const replacement = new AbortController().signal;
+  setup.signedIn(replacement, account);
+  const [context, stale] = await Promise.all([
+    setup.run(replacement, begin, () => {}),
+    run({ action: "setup_cancel" }),
+  ]);
+  expect(context).toMatchObject({ hostname: begin.hostname });
+  expect(stale).toBeNull();
+  expect((await readStoredClaw())?.upgrade?.state).toBe("preparing");
+  expect(await setup.run(replacement, { action: "setup_cancel" }, () => {})).toEqual({
+    cancelled: true,
+  });
+});
+
+it("allows the same connection to cancel again after a rejected cleanup write", async ({
+  state: _state,
+}) => {
+  const { run, write } = await preparedUpgrade();
+  write.mockRejectedValueOnce(new Error("write failed"));
+  await expect(run({ action: "setup_cancel" })).rejects.toThrow("write failed");
+  expect((await readStoredClaw())?.upgrade?.state).toBe("preparing");
+  expect(await run({ action: "setup_cancel" })).toEqual({ cancelled: true });
+  expect((await readStoredClaw())?.upgrade).toBeUndefined();
+});
+
+it("warns on failed disconnect cleanup and reconciles the preparation on startup", async ({
+  state: _state,
+}) => {
+  const { claw, service, write, connection, log } = await preparedUpgrade();
+  write.mockRejectedValueOnce(new Error("write failed"));
+  connection.abort();
+  await claw.authority.recordDiscovery({ mailbox_cursor: "cursor-3" });
+  expect(log.warn).toHaveBeenCalledWith(
+    expect.stringContaining("restart the Gateway to resume v1 alerts"),
+  );
+  expect((await readStoredClaw())?.upgrade?.state).toBe("preparing");
+  await service.stop();
+  const restarted = createOpenClawIdService({
+    getConfig: () => config,
+    getStateDir: () => claw.stateDir,
+    getGatewayServer: () => undefined,
+    log,
+  });
+  try {
+    expect((await restarted.protocolStatus()).upgrade?.state).toBe("available");
+    expect((await readStoredClaw())?.upgrade).toBeUndefined();
+  } finally {
+    await restarted.stop();
+  }
+});
+
 it("delivers only recovery uses deferred by an interrupted upgrade", async ({ state: _state }) => {
   const { authority, prep, stateDir, w1 } = await linkedClaw({
     read: readStoredClaw,

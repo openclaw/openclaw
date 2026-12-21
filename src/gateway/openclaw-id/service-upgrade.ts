@@ -6,7 +6,6 @@ import { advance } from "./client-recovery-operations.js";
 import type { ClientTrust, ResetScheduler } from "./client-trust.js";
 import { createLiveAuthority } from "./live-authority.js";
 import { freshMemberGrant, requireRole } from "./live-membership.js";
-import { ownerAttentionBaseline } from "./owner-attention.js";
 import { createProductionAuthority } from "./production-authority.js";
 import type { OpenClawIdEffects } from "./service.js";
 import {
@@ -94,6 +93,7 @@ export async function stageUpgrade(params: {
   current: () => boolean;
   scheduler: () => ResetScheduler | undefined;
   effects: () => Promise<OpenClawIdEffects> | undefined;
+  warn: (message: string) => void;
   setHold: (reason: string | undefined) => void;
   switchNow: () => Promise<boolean>;
   discard: () => Promise<void>;
@@ -143,44 +143,39 @@ export async function stageUpgrade(params: {
   const production = createProductionAuthority(config, stateDir, params.lifetime, undefined, {
     hostname: original.hostname,
     accountId: ownerAccountId,
-    async prepare(guard) {
+    async prepare(attemptId, guard) {
       params.setHold(undefined);
       if (new URL(audience).protocol !== "https:") {
         throw new OpenClawIdSetupError("upgrade_requires_https");
       }
-      const record = check();
-      const attention = ownerAttentionBaseline(record);
-      await owner.transitionUpgrade(
-        record,
-        { ...record, upgrade: { state: "preparing", ...(attention ? { attention } : {}) } },
-        () => {
-          check();
-          guard();
-        },
-      );
+      return owner.transitionPreparation("prepare", attemptId, () => {
+        check();
+        guard();
+      });
     },
-    async cancel(guard) {
-      const record = check();
-      if (record.upgrade) {
-        await discardAttempt(owner, record, guard);
-      }
+    cancel(attemptId, guard) {
+      return owner.transitionPreparation("cancel", attemptId, () => {
+        params.lifetime.throwIfAborted();
+        guard();
+      });
+    },
+    onDisconnectFailure() {
+      params.warn(
+        "openclaw-id: upgrade cleanup failed after disconnect; restart the Gateway to resume v1 alerts",
+      );
     },
     validateMembers,
     async commit(successor, code, expiresAtMs, reinvite, guard) {
       try {
-        const record = check();
-        if (record.upgrade?.state !== "preparing") {
-          return false;
-        }
         const assertCurrent = () => {
           check();
           guard();
         };
-        await owner.transitionUpgrade(
-          record,
-          { ...record, upgrade: { ...record.upgrade, state: "confirmed" } },
-          assertCurrent,
-        );
+        if (
+          !(await owner.transitionPreparation("confirm", successor.binding.clawId, assertCurrent))
+        ) {
+          return false;
+        }
         const confirmed = check();
         const change = await prepareSwitch(
           confirmed,
@@ -221,7 +216,7 @@ export async function stageUpgrade(params: {
           {
             ...confirmed,
             upgrade: {
-              ...record.upgrade,
+              ...(confirmed.upgrade?.attention ? { attention: confirmed.upgrade.attention } : {}),
               state: "switching",
               change,
               storeKey,
@@ -243,11 +238,10 @@ export async function stageUpgrade(params: {
         );
         params.setHold(work.runs);
       } catch (error) {
-        const record = owner.current();
-        if (current() && record?.upgrade && !remotePaused(record)) {
-          await discardAttempt(owner, record, () => {
-            check();
-          });
+        if (current()) {
+          await owner.transitionPreparation("cancel", successor.binding.clawId, () =>
+            params.lifetime.throwIfAborted(),
+          );
         }
         await params.discard();
         throw error;

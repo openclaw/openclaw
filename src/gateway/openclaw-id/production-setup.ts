@@ -57,8 +57,9 @@ type Attempt = {
 export type UpgradeSetup = {
   hostname: string;
   accountId: string;
-  prepare: (guard: () => void) => Promise<void>;
-  cancel: (guard: () => void) => Promise<void>;
+  prepare: (attemptId: string, guard: () => void) => Promise<boolean>;
+  cancel: (attemptId: string, guard: () => void) => Promise<boolean>;
+  onDisconnectFailure: () => void;
   validateMembers: (members: UpgradeMember[]) => Promise<void>;
   commit: (
     successor: NonNullable<import("./claw-store.js").StoredClaw["client_trust"]>,
@@ -80,6 +81,15 @@ export function createProductionSetup(
   let attempt: Attempt | undefined;
   let confirming = false;
   let confirmed: { clawId: string; code: string; assertCurrent: () => void } | undefined;
+  const cancelAttempt = async (candidate: Attempt, guard: () => void) => {
+    if (upgrade && !(await upgrade.cancel(candidate.context.clawId, guard))) {
+      return false;
+    }
+    if (attempt === candidate) {
+      attempt = undefined;
+    }
+    return true;
+  };
   const account = (connection: object) => {
     const identity = accounts.get(connection);
     return identity &&
@@ -145,9 +155,7 @@ export function createProductionSetup(
           if (attempt?.connection !== connection) {
             return null;
           }
-          attempt = undefined;
-          await upgrade?.cancel(assertCurrent);
-          return { cancelled: true };
+          return (await cancelAttempt(attempt, assertCurrent)) ? { cancelled: true } : null;
         }
         if (params.action === "setup_key") {
           const { hostname } = params;
@@ -166,18 +174,24 @@ export function createProductionSetup(
             generation: randomBytes(16).toString("base64url"),
             grantId: randomBytes(16).toString("base64url"),
           };
-          await upgrade?.prepare(assertCurrent);
-          attempt = { connection, context };
+          if (upgrade && !(await upgrade.prepare(context.clawId, assertCurrent))) {
+            return null;
+          }
+          const candidate = { connection, context };
+          attempt = candidate;
           const abandon = async () => {
-            if (attempt?.context === context && !confirming) {
-              attempt = undefined;
-              await upgrade?.cancel(() => {});
+            if (attempt === candidate && !confirming) {
+              await cancelAttempt(candidate, () => {});
             }
           };
           if (upgrade) {
-            connection.addEventListener("abort", () => void abandon().catch(() => {}), {
-              once: true,
-            });
+            connection.addEventListener(
+              "abort",
+              () => void abandon().catch(upgrade.onDisconnectFailure),
+              {
+                once: true,
+              },
+            );
           }
           try {
             assertCurrent();
@@ -275,29 +289,32 @@ export function createProductionSetup(
           if (params.action === "setup_commit" && !(await api.commitSetup(connection, params))) {
             return null;
           }
-          attempt = undefined;
           assertCurrent();
           if (upgrade) {
             const successor = authority.current()?.client_trust;
-            return successor &&
-              (await upgrade.commit(
-                successor,
-                code,
-                approval.expiresAtMs,
-                reinvite ?? [],
-                assertCurrent,
-              ))
-              ? { published: true, clawId }
-              : null;
+            if (!successor) {
+              return null;
+            }
+            const published = await upgrade.commit(
+              successor,
+              code,
+              approval.expiresAtMs,
+              reinvite ?? [],
+              assertCurrent,
+            );
+            if (attempt === candidate) {
+              attempt = undefined;
+            }
+            return published ? { published: true, clawId } : null;
           }
+          attempt = undefined;
           const publication = await authority.clientRecovery.publish(signal);
           return publication?.state === "published" ? { published: true, clawId } : null;
         } finally {
           confirmed = undefined;
           confirming = false;
-          if (upgrade && connection.aborted && attempt === candidate) {
-            attempt = undefined;
-            await upgrade.cancel(() => {});
+          if (upgrade && connection.aborted && candidate && attempt === candidate) {
+            await cancelAttempt(candidate, () => {});
           }
         }
       },

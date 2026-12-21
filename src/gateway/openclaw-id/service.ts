@@ -1338,6 +1338,7 @@ export function createOpenClawIdService(params: {
           owner,
           config,
           scheduler: () => params.resetScheduler?.(),
+          warn: params.log.warn,
           effects: getEffects,
           setHold(reason) {
             upgradeHold = reason;
