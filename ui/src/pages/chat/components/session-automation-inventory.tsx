@@ -4,7 +4,7 @@ import { gatewayPresentationScope } from "../../../app/gateway-presentation-scop
 import type { ApplicationGateway } from "../../../app/gateway.ts";
 import { canManageCronJob } from "../../../lib/cron/human-owner.ts";
 import { isCronInventoryInvalidation } from "../../../lib/cron/inventory-connection.ts";
-import { hasActiveSessionAutomations, readFullCronInventory } from "../../../lib/cron/inventory.ts";
+import { cachedSessionAutomations, readFullCronInventory } from "../../../lib/cron/inventory.ts";
 import { patchCronJobDefinition } from "../../../lib/cron/job-definition.ts";
 import { loadCompactCronJobsPage, retireCronJobsRequest } from "../../../lib/cron/jobs.ts";
 import { createCronReadState } from "../../../lib/cron/state.ts";
@@ -49,6 +49,7 @@ export function createSessionAutomationInventory(
     result: Promise<void>;
   }>();
   let readAccess = false;
+  const readOnlyJobs = new Set<string>();
   let pauseState: "idle" | "pending" | "failed" = "idle";
   let dirty = true;
   let retryPending = false;
@@ -88,6 +89,7 @@ export function createSessionAutomationInventory(
 
   function reset(source: ApplicationGateway | undefined, key: string, retain = false) {
     loadedBinding = binding();
+    readOnlyJobs.clear();
     pauseState = "idle";
     retry.reset();
     retryPending = false;
@@ -187,14 +189,18 @@ export function createSessionAutomationInventory(
     canCallGatewayMethod(gateway()?.snapshot, "cron.update", "operator.write", {
       requireAdvertisement: false,
     });
-  const canPause = () => {
-    if (!loaded() || !canWrite() || !cron.client || !cron.cronSessionFilter) {
+  const hasPauseTargets = () => {
+    if (!loaded() || !cron.client || !cron.cronSessionFilter) {
       return false;
     }
-    return cron.cronJobsHasMore
-      ? (hasActiveSessionAutomations(cron.client, cron.cronSessionFilter) ?? true)
-      : cron.cronJobs.some((job) => job.enabled && !job.autoDisabled);
+    const jobs = cron.cronJobsHasMore
+      ? cachedSessionAutomations(cron.client, cron.cronSessionFilter)
+      : cron.cronJobs;
+    return (
+      jobs?.some((job) => job.enabled && !job.autoDisabled && !readOnlyJobs.has(job.id)) ?? true
+    );
   };
+  const canPause = () => hasPauseTargets() && canWrite();
 
   async function pauseAll() {
     const current = cron;
@@ -237,8 +243,8 @@ export function createSessionAutomationInventory(
         if (!job.enabled || job.state.autoDisabled) {
           continue;
         }
-        if (!canManageCronJob(source, job) || !job.configRevision) {
-          failed = true;
+        if (!canManageCronJob(source, job)) {
+          readOnlyJobs.add(job.id);
           continue;
         }
         try {
@@ -270,7 +276,7 @@ export function createSessionAutomationInventory(
             return undefined;
           }
           const connection = createGatewayConnectionLifecycle(source.snapshot);
-          let writable = canWrite();
+          let hello = source.snapshot.hello;
           let identity = JSON.stringify(resolveUiConversationIdentity(source.snapshot, key));
           const current = () => gateway() === source && sessionKey() === key;
           const unsubscribe = source.subscribe((snapshot) => {
@@ -279,8 +285,9 @@ export function createSessionAutomationInventory(
             }
             const nextIdentity = JSON.stringify(resolveUiConversationIdentity(snapshot, key));
             const changed = connection.transition(snapshot);
-            if (writable !== canWrite()) {
-              writable = !writable;
+            if (hello !== snapshot.hello) {
+              hello = snapshot.hello;
+              readOnlyJobs.clear();
               publish();
             }
             const nextReadAccess = canPresentGatewayMethod(snapshot, "cron.list", "operator.read", {
@@ -296,6 +303,9 @@ export function createSessionAutomationInventory(
           });
           const unsubscribeEvents = source.subscribeEvents((event) => {
             if (current() && (event.event === "cron" || isCronInventoryInvalidation(event))) {
+              if (event.event !== "cron") {
+                readOnlyJobs.clear();
+              }
               dirty = true;
               void load({ event: event.event === "cron" ? event.payload : undefined });
             }
@@ -360,7 +370,7 @@ export function createSessionAutomationInventory(
     canPause,
     pauseState: () => {
       revision();
-      return pauseState;
+      return pauseState === "failed" && !hasPauseTargets() ? "idle" : pauseState;
     },
     pauseAll,
     connected: () => scope().connected,

@@ -329,18 +329,12 @@ function queryKey(params: CronListParams) {
   );
 }
 
-function cachedCronInventory(client: GatewayBrowserClient, params: CronListParams) {
-  const owner = getCronInventory(client);
-  const key = queryKey(inventoryQuery(params));
-  return params.compact ? owner.compact.get(key)?.value : owner.full.get(key)?.value;
-}
-
-export function hasActiveSessionAutomations(
+export function cachedSessionAutomations(
   client: GatewayBrowserClient,
   session: { sessionKey: string; sessionAgentId: string },
 ) {
-  const page = cachedCronInventory(client, { ...session, compact: true });
-  return page?.jobs.some((job) => job.enabled);
+  const key = queryKey(inventoryQuery({ ...session, compact: true }));
+  return getCronInventory(client).compact.get(key)?.value?.jobs;
 }
 
 export function cronInventoryHasJob(
@@ -355,6 +349,9 @@ export function cronInventoryHasJob(
   ) {
     return false;
   }
-  const page = cachedCronInventory(client, params);
+  const owner = getCronInventory(client);
+  const source = inventoryQuery(params);
+  const key = queryKey(source);
+  const page = params.compact ? owner?.compact.get(key)?.value : owner?.full.get(key)?.value;
   return page?.jobs.some((job) => job.id === payload.jobId) === true;
 }

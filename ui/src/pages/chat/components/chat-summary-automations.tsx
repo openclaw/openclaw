@@ -91,7 +91,7 @@ export function SessionPauseAll(props: { inventory: SessionAutomationInventory }
 
 export function SessionPauseError(props: { inventory: SessionAutomationInventory }) {
   return (
-    <Show when={props.inventory.pauseState() === "failed" && props.inventory.canPause()}>
+    <Show when={props.inventory.pauseState() === "failed"}>
       <div class="chat-summary__automation-error" role="alert">
         {t("chat.sessionAutomation.pauseFailed")}
       </div>

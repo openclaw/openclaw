@@ -523,6 +523,52 @@ it("pauses enabled session automations beyond the preview without opening them o
   expect(group.textContent).toContain("Paused");
 });
 
+it.each([false, true])(
+  "pauses only manageable jobs and reports interrupted writes: access lost=%s",
+  async (loseAccess) => {
+    const schedule = { kind: "every", everyMs: 600_000 } as const;
+    const jobs = [
+      createCronJob("mine", "My watch", { schedule, canManage: true }),
+      createCronJob("other", "Other watch", { schedule, canManage: loseAccess }),
+    ];
+    const pending = createDeferred<void>();
+    const request = createGatewayRequestMock(async (method, params) => {
+      if (method === "cron.list") {
+        const page = cronJobsListResponse(jobs);
+        return isRecord(params) && params.compact
+          ? { ...page, jobs: jobs.map(compactCronJobFixture) }
+          : page;
+      }
+      await pending.promise;
+      jobs[0].enabled = false;
+      return jobs[0];
+    });
+    const { gateway, publish } = automationGateway(request, ["operator.read", "operator.write"]);
+    const view = mountDetails({ pullRequestsGateway: gateway });
+    await advance();
+    view.getByRole("button", { name: /Pause all/ }).click();
+    await advance();
+    if (loseAccess) {
+      publish({
+        ...gateway.snapshot,
+        hello: {
+          type: "hello-ok",
+          protocol: 4,
+          auth: { role: "operator", scopes: ["operator.read"] },
+        },
+      });
+    }
+    pending.resolve();
+    await advance();
+    expect(
+      request.mock.calls.filter(([method]) => method === "cron.update").map(([, params]) => params),
+    ).toEqual([expect.objectContaining({ id: "mine", patch: { enabled: false } })]);
+    expect(view.getByRole("link", { name: /Other watch/ })).toBeDefined();
+    expect(view.queryByRole("alert") !== null).toBe(loseAccess);
+    expect(view.queryByRole("button", { name: /Pause all/ })).toBeNull();
+  },
+);
+
 it("keeps read-only automations visible and retires a pending pause on session change", async () => {
   const inventory = createDeferred<ReturnType<typeof cronJobsListResponse>>();
   const request = createGatewayRequestMock(async (_method, params) =>
