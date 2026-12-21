@@ -1527,7 +1527,7 @@ parse_args() {
     local number='(0|[1-9][0-9]*)'
     local prerelease="($number|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
     local build='[0-9A-Za-z-]+'
-    local version_pattern="^v?$number[.]$number[.]$number(-$prerelease([.]$prerelease)*)?([+]$build([.]$build)*)?$"
+    local version_pattern="^v?${number}[.]${number}[.]$number(-$prerelease([.]$prerelease)*)?([+]$build([.]$build)*)?$"
     if [[ "$USE_BETA" == 1 && -n "$VERSION_EXPLICIT" ]] &&
         { [[ "$OPENCLAW_VERSION" =~ $version_pattern ]] || is_explicit_package_install_spec "$OPENCLAW_VERSION"; }; then
         ui_info "Explicit version ${OPENCLAW_VERSION} takes precedence over --beta"
