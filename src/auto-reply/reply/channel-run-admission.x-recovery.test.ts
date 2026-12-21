@@ -12,6 +12,7 @@ import type {
   ResolveStableChannelMessageIngressParams,
 } from "../../channels/message-access/runtime-types.js";
 import { createHostChannelIngressRuntime } from "../../channels/message-access/runtime.js";
+import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import { isDeliveredCurrentSourceReply } from "../../infra/outbound/source-reply-mirror.js";
@@ -161,7 +162,10 @@ it.each([
         message: { body: post.text, rawBody: post.text },
       });
       if (scenario === "unrelated mutation") {
-        const { xPlugin } = await import("../../../extensions/x/channel-plugin-api.js");
+        const { xPlugin } = await loadBundledPluginFacade<{ xPlugin: ChannelPlugin }>({
+          pluginId: "x",
+          artifactBasename: "channel-plugin-api.ts",
+        });
         await withTestChannelRegistry(xPlugin, async () => {
           expect(context.MessageThreadId).toBe("500");
           const toolContext = buildThreadingToolContext({
