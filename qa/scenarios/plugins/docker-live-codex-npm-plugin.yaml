@@ -1,0 +1,27 @@
+title: Docker live Codex npm plugin
+
+scenario:
+  id: docker-live-codex-npm-plugin
+  surface: plugins
+  category: plugins.publishing-plugins
+  coverage:
+    secondary:
+      - plugins.install-sources
+      - clawhub.npm-pack-local-release-candidate-installs
+      - clawhub.codex
+  objective: Verify the packed Codex plugin installs into the packaged candidate and completes real turns.
+  successCriteria:
+    - The plugin installs from its npm package and loads.
+    - Real Codex turns complete and persist their session binding in SQLite.
+  docsRefs:
+    - docs/plugins/codex-harness.md
+  codeRefs:
+    - scripts/e2e/codex-npm-plugin-live-docker.sh
+    - scripts/e2e/lib/codex-npm-plugin-live/assertions.mjs
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts
+    summary: Runs the live-codex-npm-plugin Docker lane against the selected candidate.
+    args:
+      - --lane
+      - live-codex-npm-plugin

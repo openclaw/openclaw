@@ -225,9 +225,7 @@ describe("complete CI failure reporting", () => {
   });
 
   it("keeps Docker seed lanes complete and static evidence independent of attempt", () => {
-    expect(
-      ciStep("docker-seed-e2e", "Run Docker seed tier").env?.OPENCLAW_DOCKER_ALL_FAIL_FAST,
-    ).toBe("0");
+    expect(ciStep("docker-seed-e2e", "Run Docker seed tier").run).not.toContain("--fail-fast");
     for (const [job, name] of [
       ["check-shard", "Run check shard"],
       ["check-lint-hosted-core-shard", "Run hosted core lint stripe"],

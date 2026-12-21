@@ -1,0 +1,26 @@
+title: Published updater scoped restore
+
+scenario:
+  id: docker-published-driver-scoped-restore
+  surface: cli
+  category: cli.updates-and-upgrades
+  coverage:
+    secondary:
+      - cli.update-status-and-rpc
+      - cli.config-migration
+  objective: Verify a failed database migration restores only the affected store.
+  successCriteria:
+    - The malformed store stays inside its own transaction and is not migrated.
+    - The committed store keeps one scoped checkpoint.
+  docsRefs:
+    - docs/ci/scope-and-routing/selection.md
+  codeRefs:
+    - scripts/e2e/published-driver-update-docker.sh
+    - scripts/e2e/lib/upgrade-survivor/published-driver-scoped-restore.mjs
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts
+    summary: Runs the published-driver-scoped-restore Docker lane against the selected candidate.
+    args:
+      - --lane
+      - published-driver-scoped-restore

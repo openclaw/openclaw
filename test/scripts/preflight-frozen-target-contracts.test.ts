@@ -62,7 +62,6 @@ function fixture(
   copyFrozenTargetTooling(toolingRoot, [
     "scripts/lib/direct-run.mjs",
     "scripts/lib/numeric-options.mjs",
-    "scripts/lib/plugin-prerelease-test-plan.mts",
     "scripts/plan-release-workflow-matrix.mjs",
     "scripts/plan-targeted-docker-lane-groups.mjs",
     "scripts/lib/update-compat-contract.mjs",
@@ -218,7 +217,6 @@ describe("update-channel switch contracts", () => {
         const request = buildFrozenTargetWorkflowRequest({
           ADMISSION_INPUTS: JSON.stringify({
             docker_lanes: "update-channel-switch",
-            include_live_suites: false,
             include_release_path_suites: false,
             release_profile: "beta",
           }),

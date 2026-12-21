@@ -7064,7 +7064,7 @@ jobs:
           printf 'OPENCLAW_SCHEMA_DOWNGRADE_BASE_SHA=%s\n' "$fork" >> "$GITHUB_ENV"
 
       - name: Prepare Docker smoke package
-        if: (github.event_name == 'pull_request' || (inputs.release_gate && needs.preflight.outputs.ci_qualification != 'true') || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.preflight.outputs.ci_qualification == 'true' && needs.preflight.outputs.ci_shape == 'main') || needs.preflight.outputs.validation_tier == 'main' || (github.event_name == 'workflow_dispatch' && startsWith(inputs.dispatch_id, 'full-release-validation-') && github.repository == 'openclaw/openclaw')) && steps.shared_package.outputs.ready != 'true'
+        if: steps.shared_package.outputs.ready != 'true'
         run: |
           set -euo pipefail
           pnpm clean:dist
@@ -7075,18 +7075,48 @@ jobs:
             --output-name openclaw-current.tgz
           printf 'OPENCLAW_CURRENT_PACKAGE_TGZ=%s/openclaw-current.tgz\n' "$package_dir" >> "$GITHUB_ENV"
 
+      - name: Checkout trusted QA harness
+        if: needs.preflight.outputs.frozen_target == 'true'
+        uses: *ci_checkout
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .release-harness
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Setup trusted QA harness
+        if: needs.preflight.outputs.frozen_target == 'true'
+        uses: ./.ci-harness/.github/actions/setup-release-harness
+        with:
+          node-version: "24.24.0"
+
       - name: Run Docker seed tier
         env:
+          CANDIDATE_SHA: *checkout_sha
+          CONCURRENCY: ${{ (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) != 'github' && github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && 3 || 1 }}
+          DOCKER_SEED_LANES: ${{ needs.preflight.outputs.docker_seed_lanes }}
+          FROZEN_TARGET: *frozen_target
           OPENCLAW_DOCKER_E2E_CHANNEL_SWITCH_SOURCE_SHA: *checkout_sha
-          npm_config_logs_dir: ${{ runner.temp }}/docker-seed-npm-logs
-          OPENCLAW_DOCKER_ALL_LANES: ${{ needs.preflight.outputs.docker_seed_lanes }}
-          OPENCLAW_DOCKER_ALL_LIVE_MODE: skip
-          OPENCLAW_DOCKER_ALL_FAIL_FAST: "0"
-          OPENCLAW_DOCKER_E2E_ALLOW_UNRELEASED_CHANGELOG: "1"
+          OPENCLAW_DOCKER_E2E_REPO_ROOT: ${{ github.workspace }}
           OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE: auto-auth
-          OPENCLAW_DOCKER_ALL_PARALLELISM: &docker_parallelism ${{ (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) != 'github' && github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && 3 || 1 }}
-          OPENCLAW_DOCKER_ALL_TAIL_PARALLELISM: *docker_parallelism
-        run: pnpm test:docker:all
+          npm_config_logs_dir: ${{ runner.temp }}/docker-seed-npm-logs
+        run: |
+          set -euo pipefail
+          output=.artifacts/qa-e2e/docker
+          manifest="$RUNNER_TEMP/qa-docker-candidate/manifest.json"
+          OPENCLAW_CURRENT_PACKAGE_SHA256="$(sha256sum "$OPENCLAW_CURRENT_PACKAGE_TGZ" | cut -d' ' -f1)"
+          OPENCLAW_CURRENT_PACKAGE_VERSION="$(node -p 'require("./package.json").version')"
+          export OPENCLAW_CURRENT_PACKAGE_SHA256 OPENCLAW_CURRENT_PACKAGE_VERSION
+          if [[ "$FROZEN_TARGET" == "true" ]]; then
+            mkdir -p .artifacts/qa-e2e
+            trap 'cp -R "$output" "$GITHUB_WORKSPACE/$output"' EXIT
+            cd .release-harness
+          fi
+          OPENCLAW_DOCKER_ALL_BUILD=1 OPENCLAW_DOCKER_ALL_LANES="$DOCKER_SEED_LANES" \
+            OPENCLAW_DOCKER_E2E_SELECTED_SHA="$CANDIDATE_SHA" \
+            node scripts/test-docker-all.mjs --candidate-manifest="$manifest"
+          node --import tsx scripts/qa-lab.mts suite --docker-candidate "$manifest" \
+            --concurrency "$CONCURRENCY" --output-dir "$output"
 
       - name: Upload Docker seed npm diagnostics
         if: failure()
@@ -7096,14 +7126,15 @@ jobs:
           path: ${{ runner.temp }}/docker-seed-npm-logs
           if-no-files-found: ignore
 
-      - name: Upload sanitized upgrade survivor proof
-        if: always() && (contains(format(' {0} ', needs.preflight.outputs.docker_seed_lanes), ' published-upgrade-survivor ') || contains(format(' {0} ', needs.preflight.outputs.docker_seed_lanes), ' release-update-survivor '))
+      - name: Upload sanitized Docker seed proof
+        if: always()
         uses: *upload_artifact_v7
         with:
           name: docker-seed-upgrade-survivor-proof
           path: |
-            .artifacts/docker-tests/????????T??????Z/summary.json
-            .artifacts/docker-tests/????????T??????Z/failures.json
+            .artifacts/qa-e2e/docker/qa-evidence.json
+            .artifacts/qa-e2e/docker/script/occurrences/*/docker-e2e-*ms/summary.json
+            .artifacts/qa-e2e/docker/script/occurrences/*/docker-e2e-*ms/failures.json
             .artifacts/docker-tests/upgrade-survivor-*/summary.json
             .artifacts/docker-tests/upgrade-survivor-*/failure.json
             .artifacts/upgrade-survivor/release-update-survivor/migration-bulk-access.json

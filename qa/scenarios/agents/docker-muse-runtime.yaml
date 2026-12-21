@@ -1,0 +1,29 @@
+title: Docker Muse runtime
+
+scenario:
+  id: docker-muse-runtime
+  surface: agent-runtime
+  category: agent-runtime.external-runtimes-and-subagents
+  coverage:
+    secondary:
+      - agent-runtime.external-harness-selection-planning
+      - agent-runtime.runtime-override-session-continuity
+      - plugins.approval-requests
+  objective: Verify the packaged install runs Muse sessions with durable resume and fail-closed approvals.
+  successCriteria:
+    - Fresh and cached sessions work, reset creates a new native session, and a session resumes after a Gateway restart.
+    - Native approval allow and deny choices reach Muse, and a revoked wait forwards no allowance.
+    - An exec allowlist refusal happens before any Muse process starts.
+  docsRefs:
+    - docs/plugins/muse.md
+  codeRefs:
+    - scripts/e2e/muse-runtime-docker.sh
+    - scripts/e2e/lib/muse-runtime/run.sh
+    - scripts/e2e/lib/muse-runtime/deterministic.mjs
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts
+    summary: Runs the muse-runtime Docker lane against the selected candidate.
+    args:
+      - --lane
+      - muse-runtime

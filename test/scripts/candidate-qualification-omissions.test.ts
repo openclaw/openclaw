@@ -105,7 +105,7 @@ function workflowEnv() {
     TARGET_SHA: targetSha,
     TARGET_CONTEXT_REF: contextRef,
     RERUN_GROUP: "all",
-    LIVE_SUITE_FILTER: "",
+    SCENARIO_FILTER: "",
     RELEASE_PACKAGE_SPEC: "",
     PACKAGE_ACCEPTANCE_PACKAGE_SPEC: "",
   };

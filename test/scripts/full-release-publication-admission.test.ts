@@ -1001,9 +1001,9 @@ process.stdout.write(${JSON.stringify(
       json: JSON.stringify({ fullRef: toolingFullRef, ref: toolingRef, sha: toolingSha }),
     }),
     filters: successfulStep({
-      repo_live_suite_filter: "",
+      suite_scenarios: "",
       qa_filter_seen: "",
-      live_suite_filter: "",
+      scenario_filter: "",
       cross_os_suite_filter: "",
     }),
     candidate_request: successfulStep({ request_sha256: "" }),

@@ -1,0 +1,26 @@
+title: Docker live Codex conversation binding
+
+scenario:
+  id: docker-live-codex-bind
+  surface: channels
+  category: channels.conversation-routing-and-delivery
+  coverage:
+    secondary:
+      - channels.runtime-conversation-routing
+      - agent-runtime.external-harness-selection-planning
+  objective: Verify a Slack direct message can bind to a real Codex app-server conversation.
+  successCriteria:
+    - The direct message binds to Codex and its controls update the bound conversation.
+    - Image media paths are forwarded to Codex.
+  docsRefs:
+    - docs/plugins/codex-harness.md
+  codeRefs:
+    - scripts/test-live-codex-harness-docker.sh
+    - src/gateway/gateway-codex-bind.live.test.ts
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts
+    summary: Runs the live-codex-bind Docker lane against the selected candidate.
+    args:
+      - --lane
+      - live-codex-bind

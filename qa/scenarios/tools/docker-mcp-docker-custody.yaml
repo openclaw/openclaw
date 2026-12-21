@@ -1,0 +1,27 @@
+title: Docker MCP container custody
+
+scenario:
+  id: docker-mcp-docker-custody
+  surface: app-sdk
+  category: app-sdk.compatibility
+  coverage:
+    secondary:
+      - app-sdk.mcp-client-registry-transport-oauth-apps
+      - cli.diagnostics-export
+  objective: Verify OpenClaw cleans up only the MCP server containers it started.
+  successCriteria:
+    - Launched fixture containers carry the owning process identity.
+    - Interrupted and timed-out launches leave no owned container behind.
+    - An unrelated container is never claimed, and an unknown server name fails without recovery.
+  docsRefs:
+    - docs/cli/mcp.md
+  codeRefs:
+    - scripts/e2e/mcp-docker-custody-docker.sh
+    - scripts/e2e/lib/mcp-docker-custody/scenario.mjs
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts
+    summary: Runs the mcp-docker-custody Docker lane against the selected candidate.
+    args:
+      - --lane
+      - mcp-docker-custody

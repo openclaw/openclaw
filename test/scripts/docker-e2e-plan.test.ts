@@ -663,7 +663,6 @@ describe("scripts/lib/docker-e2e-plan", () => {
 
   it("partitions minimum package/update core without losing or duplicating proof", () => {
     const options = { profile: RELEASE_PATH_PROFILE, releaseProfile: "minimum" as const };
-    const aggregate = planFor({ ...options, releaseChunk: "package-update-core" });
     const partitions = [
       "package-update-onboarding",
       "package-update-migrations",
@@ -677,7 +676,6 @@ describe("scripts/lib/docker-e2e-plan", () => {
       2 + firstHopLaneNames.length,
     ]);
     expect(new Set(lanes.map((lane) => lane.name)).size).toBe(lanes.length);
-    expect(lanes.map(summarizeLane)).toEqual(aggregate.lanes.map(summarizeLane));
     const complete = planFor({ ...options, planReleaseAll: true });
     const packageNames = new Set(lanes.map((lane) => lane.name));
     expect(complete.lanes.filter((lane) => packageNames.has(lane.name))).toEqual(lanes);
@@ -692,43 +690,6 @@ describe("scripts/lib/docker-e2e-plan", () => {
     const selected = planFor({ selectedLaneNames: ["release-update-survivor"] });
     expect(selected.lanes).toHaveLength(1);
     expect(selected.needs.prepublishPluginRegistry).toBe(false);
-  });
-
-  it("keeps restart auth out of the legacy package/update aggregate", () => {
-    const aggregate = planFor({
-      profile: RELEASE_PATH_PROFILE,
-      releaseChunk: "package-update",
-    });
-
-    expect(aggregate.lanes.some((lane) => lane.name === "update-restart-auth")).toBe(false);
-  });
-
-  it("includes OpenWebUI exactly once in each legacy plugin aggregate", () => {
-    for (const releaseChunk of [
-      "plugins-runtime-core",
-      "plugins-runtime",
-      "plugins-integrations",
-    ]) {
-      const withOpenWebUI = planFor({
-        includeOpenWebUI: true,
-        profile: RELEASE_PATH_PROFILE,
-        releaseChunk,
-      });
-      const withoutOpenWebUI = planFor({
-        includeOpenWebUI: false,
-        profile: RELEASE_PATH_PROFILE,
-        releaseChunk,
-      });
-
-      expect(
-        withOpenWebUI.lanes.filter((lane) => lane.name === "openwebui"),
-        releaseChunk,
-      ).toHaveLength(1);
-      expect(
-        withoutOpenWebUI.lanes.map((lane) => lane.name),
-        releaseChunk,
-      ).not.toContain("openwebui");
-    }
   });
 
   it("keeps strict released readers in stable recovery coverage after latest advances", () => {

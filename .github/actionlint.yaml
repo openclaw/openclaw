@@ -39,7 +39,10 @@ paths:
   .github/workflows/ios-release-e2e.yml:
     ignore:
       - '^unexpected key "cache-mode" for "job" section\.'
-  .github/workflows/openclaw-live-and-e2e-checks-reusable.yml:
+  .github/workflows/prepare-docker-candidate.yml:
+    ignore:
+      - '^unexpected key "cache-mode" for "job" section\.'
+  .github/workflows/openclaw-qa-live-suites.yml:
     ignore:
       - '^unexpected key "cache-mode" for "job" section\.'
   .github/workflows/package-acceptance.yml:

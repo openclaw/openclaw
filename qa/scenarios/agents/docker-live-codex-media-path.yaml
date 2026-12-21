@@ -1,0 +1,25 @@
+title: Docker live Codex chat image
+
+scenario:
+  id: docker-live-codex-media-path
+  surface: media
+  category: media.media-understanding
+  coverage:
+    secondary:
+      - media.image-and-pdf-input-routing
+      - media.image-summary-image-understanding
+  objective: Verify the real Codex app server understands an image sent through Gateway chat.
+  successCriteria:
+    - The chat image probe returns an answer based on the attached image.
+  docsRefs:
+    - docs/plugins/codex-harness.md
+  codeRefs:
+    - scripts/test-live-codex-harness-docker.sh
+    - src/gateway/gateway-codex-harness.live.test.ts
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts
+    summary: Runs the live-codex-media-path Docker lane against the selected candidate.
+    args:
+      - --lane
+      - live-codex-media-path

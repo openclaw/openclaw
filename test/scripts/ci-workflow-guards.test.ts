@@ -2299,17 +2299,16 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
       "cache-mode": "${{ needs.preflight.outputs.cache_mode }}",
     });
     const run = requiredWorkflowStep(job.steps, "Run Docker seed tier");
-    const parallelism = run.env?.OPENCLAW_DOCKER_ALL_PARALLELISM;
-    expect(run).toMatchObject({
-      run: "pnpm test:docker:all",
-      env: {
-        OPENCLAW_DOCKER_ALL_LANES: "${{ needs.preflight.outputs.docker_seed_lanes }}",
-        OPENCLAW_DOCKER_ALL_LIVE_MODE: "skip",
-        OPENCLAW_DOCKER_E2E_ALLOW_UNRELEASED_CHANGELOG: "1",
-        OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE: "auto-auth",
-        OPENCLAW_DOCKER_ALL_TAIL_PARALLELISM: parallelism,
-      },
+    const parallelism = run.env?.CONCURRENCY as string | undefined;
+    expect(run.env).toMatchObject({
+      DOCKER_SEED_LANES: "${{ needs.preflight.outputs.docker_seed_lanes }}",
+      OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE: "auto-auth",
     });
+    for (const name of ["Checkout trusted QA harness", "Setup trusted QA harness"]) {
+      expect(requiredWorkflowStep(job.steps, name).if).toBe(
+        "needs.preflight.outputs.frozen_target == 'true'",
+      );
+    }
     expect(parallelism).toContain("&& 3 || 1");
     expect(run.env).not.toHaveProperty("OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC");
     expect(run.env).not.toHaveProperty("OPENCLAW_UPGRADE_SURVIVOR_SCENARIOS");
@@ -2325,18 +2324,12 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
         }),
       ).toBe(true);
     }
-    for (const releaseGate of [false, true]) {
-      for (const qualification of [false, true]) {
-        expect(
-          evaluateWorkflowExpression("${{ " + prepare.if + " }}", {
-            eventName: "workflow_dispatch",
-            releaseGate,
-            preflightOutputs: { ci_qualification: String(qualification) },
-            steps: noSharedPackage,
-          }),
-        ).toBe(releaseGate && !qualification);
-      }
-    }
+    expect(
+      evaluateWorkflowExpression("${{ " + prepare.if + " }}", {
+        eventName: "workflow_dispatch",
+        steps: noSharedPackage,
+      }),
+    ).toBe(true);
     const releaseChild = {
       eventName: "workflow_dispatch",
       repository: "openclaw/openclaw",
@@ -2409,20 +2402,18 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
     expect(previousReader.run).toContain("OPENCLAW_SCHEMA_DOWNGRADE_BASE_SHA=%s");
     expect(job.steps.indexOf(previousReader)).toBeLessThan(job.steps.indexOf(prepare));
     expect(run.env).not.toHaveProperty("GH_TOKEN");
-    const survivorProof = requiredWorkflowStep(
-      job.steps,
-      "Upload sanitized upgrade survivor proof",
-    );
+    const survivorProof = requiredWorkflowStep(job.steps, "Upload sanitized Docker seed proof");
     expect(survivorProof).toMatchObject({
-      if: `always() && (${baseline.if} || contains(format(' {0} ', needs.preflight.outputs.docker_seed_lanes), ' release-update-survivor '))`,
+      if: "always()",
       uses: UPLOAD_ARTIFACT_V7,
       with: { "include-hidden-files": true, "if-no-files-found": "warn" },
     });
     const proofPaths = String(survivorProof.with?.path).trim().split(/\s+/u);
     const uploaded = (file: string) => proofPaths.some((pattern) => minimatch(file, pattern));
     for (const file of [
-      ".artifacts/docker-tests/20260920T000000Z/summary.json",
-      ".artifacts/docker-tests/20260920T000000Z/failures.json",
+      ".artifacts/qa-e2e/docker/qa-evidence.json",
+      ".artifacts/qa-e2e/docker/script/occurrences/one/docker-e2e-1800000ms/summary.json",
+      ".artifacts/qa-e2e/docker/script/occurrences/one/docker-e2e-1800000ms/failures.json",
       ".artifacts/docker-tests/upgrade-survivor-baseline.123/failure.json",
       ".artifacts/docker-tests/upgrade-survivor-baseline.123/summary.json",
       ".artifacts/upgrade-survivor/release-update-survivor/healthy/summary.json",
@@ -2450,9 +2441,9 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
       ".artifacts/upgrade-survivor/release-update-survivor/healthy/backward-read-env.json",
       ".artifacts/upgrade-survivor/release-update-survivor/downgrade/schema-downgrade-baseline/state/openclaw.sqlite",
       ".artifacts/upgrade-survivor/release-update-survivor/downgrade/schema-downgrade-post-candidate/state/openclaw.sqlite",
-      ".artifacts/docker-tests/run/published-upgrade-survivor.log",
-      ".artifacts/docker-tests/20260920T000000Z/baseline-cache/package/summary.json",
-      ".artifacts/docker-tests/20260920T000000Z/baseline-cache/package/failures.json",
+      ".artifacts/qa-e2e/docker/script/occurrences/one/docker-e2e-1800000ms/published-upgrade-survivor.log",
+      ".artifacts/qa-e2e/docker/script/occurrences/one/docker-e2e-1800000ms/baseline-cache/package/summary.json",
+      ".artifacts/qa-e2e/docker/script/occurrences/one/docker-e2e-1800000ms/baseline-cache/package/failures.json",
       ".artifacts/docker-tests/upgrade-survivor-baseline.123/private/summary.json",
     ]) {
       expect(uploaded(file), file).toBe(false);
@@ -2589,14 +2580,35 @@ console.log(JSON.stringify(["2026.6.34", "2026.6.35", "2026.9.1", "2026.9.2", "2
         { mode: 0o755 },
       );
       writeFileSync(
-        path.join(bin, "pnpm"),
+        path.join(bin, "sha256sum"),
         `#!${process.execPath}
-if (process.argv.slice(2).join(" ") !== "test:docker:all") process.exit(2);
-require("node:fs").writeFileSync("scheduler-baseline", process.env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC ?? "missing");
-require("node:fs").writeFileSync("scheduler-scenario", process.env.OPENCLAW_UPGRADE_SURVIVOR_SCENARIOS ?? "missing");
-require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE ?? "missing");
+const fs = require("node:fs");
+const hash = require("node:crypto").createHash("sha256");
+console.log(hash.update(fs.readFileSync(process.argv[2])).digest("hex") + "  " + process.argv[2]);
 `,
         { mode: 0o755 },
+      );
+      writeFileSync(path.join(root, "candidate.tgz"), "candidate");
+      mkdirSync(path.join(root, "node_modules/tsx"), { recursive: true });
+      writeFileSync(path.join(root, "node_modules/tsx/index.js"), "");
+      const harnessRoot = fixture.frozen ? path.join(root, ".release-harness") : root;
+      mkdirSync(path.join(harnessRoot, "scripts"), { recursive: true });
+      writeFileSync(
+        path.join(harnessRoot, "scripts/test-docker-all.mjs"),
+        `import fs from "node:fs";
+const env = process.env;
+fs.writeFileSync(env.GITHUB_WORKSPACE + "/scheduler-baseline", env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC ?? "missing");
+fs.writeFileSync(env.GITHUB_WORKSPACE + "/scheduler-scenario", env.OPENCLAW_UPGRADE_SURVIVOR_SCENARIOS ?? "missing");
+fs.writeFileSync(env.GITHUB_WORKSPACE + "/scheduler-candidate", [env.OPENCLAW_CURRENT_PACKAGE_VERSION, env.OPENCLAW_CURRENT_PACKAGE_SHA256, env.OPENCLAW_DOCKER_ALL_BUILD].join(" "));
+`,
+      );
+      writeFileSync(
+        path.join(harnessRoot, "scripts/qa-lab.mts"),
+        `import fs from "node:fs";
+fs.writeFileSync(process.env.GITHUB_WORKSPACE + "/scheduler-restart", process.env.OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE ?? "missing");
+fs.mkdirSync(".artifacts/qa-e2e/docker", { recursive: true });
+fs.writeFileSync(".artifacts/qa-e2e/docker/qa-evidence.json", JSON.stringify(process.argv.slice(2)));
+`,
       );
       writeFileSync(path.join(root, "github-env"), "");
       const inheritedBaseline = run.env?.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC;
@@ -2613,6 +2625,12 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
             ...process.env,
             PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
             GITHUB_ENV: path.join(root, "github-env"),
+            GITHUB_WORKSPACE: root,
+            RUNNER_TEMP: root,
+            CANDIDATE_SHA: "a".repeat(40),
+            CONCURRENCY: "3",
+            DOCKER_SEED_LANES: "published-upgrade-survivor",
+            OPENCLAW_CURRENT_PACKAGE_TGZ: path.join(root, "candidate.tgz"),
             OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC:
               typeof inheritedBaseline === "string" ? inheritedBaseline : "",
             OPENCLAW_UPGRADE_SURVIVOR_SCENARIOS:
@@ -2644,6 +2662,22 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
           fixture.scenario ?? "legacy-operator-state",
         );
         expect(readFileSync(path.join(root, "scheduler-restart"), "utf8")).toBe("auto-auth");
+        expect(readFileSync(path.join(root, "scheduler-candidate"), "utf8")).toBe(
+          `${fixture.candidate} ${createHash("sha256").update("candidate").digest("hex")} 1`,
+        );
+        expect(
+          JSON.parse(
+            readFileSync(path.join(root, ".artifacts/qa-e2e/docker/qa-evidence.json"), "utf8"),
+          ),
+        ).toEqual([
+          "suite",
+          "--docker-candidate",
+          path.join(root, "qa-docker-candidate/manifest.json"),
+          "--concurrency",
+          "3",
+          "--output-dir",
+          ".artifacts/qa-e2e/docker",
+        ]);
       } else {
         expect(result.status).not.toBe(0);
         expect(result.stderr).toContain(

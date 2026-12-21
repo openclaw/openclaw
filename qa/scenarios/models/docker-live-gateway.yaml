@@ -1,0 +1,27 @@
+title: Docker live Gateway model profiles
+
+scenario:
+  id: docker-live-gateway
+  surface: models
+  category: agent-runtime.hosted-provider-execution
+  coverage:
+    secondary:
+      - agent-runtime.hosted-tool-use
+      - agent-runtime.hosted-provider-turns
+      - gateway.model-apis
+  objective: Verify a real Gateway runs meaningful prompts against real CLI-backed providers.
+  successCriteria:
+    - The Gateway completes meaningful prompts for the selected models with available credentials.
+    - Exec and read tool probes return the expected evidence.
+  docsRefs:
+    - contributing/help/testing/live-workflows.md
+  codeRefs:
+    - scripts/test-live-gateway-models-docker.sh
+    - src/gateway/gateway-models.profiles.live.test.ts
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts
+    summary: Runs the live-gateway Docker lane against the selected candidate.
+    args:
+      - --lane
+      - live-gateway

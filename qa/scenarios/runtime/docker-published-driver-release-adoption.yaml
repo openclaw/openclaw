@@ -1,0 +1,26 @@
+title: Published updater release adoption
+
+scenario:
+  id: docker-published-driver-release-adoption
+  surface: cli
+  category: cli.updates-and-upgrades
+  coverage:
+    secondary:
+      - cli.install-kind-switching
+      - cli.update-status-and-rpc
+  objective: Verify an install updated by the published release can adopt and switch managed releases.
+  successCriteria:
+    - The candidate trial commits after the published updater finishes.
+    - The follow-up release switch completes and the selected release serves.
+  docsRefs:
+    - docs/ci/scope-and-routing/selection.md
+  codeRefs:
+    - scripts/e2e/published-driver-update-docker.sh
+    - scripts/e2e/lib/upgrade-survivor/published-driver.mjs
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts
+    summary: Runs the published-driver-release-adoption Docker lane against the selected candidate.
+    args:
+      - --lane
+      - published-driver-release-adoption

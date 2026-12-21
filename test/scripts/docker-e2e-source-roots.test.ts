@@ -310,11 +310,6 @@ describe("Docker E2E source and harness inputs", () => {
     ]
   >([
     ["docker-selected-plugins.sh", ["Dockerfile", "Dockerfile", "Dockerfile"]],
-    [
-      "plugin-binding-command-escape-docker.sh",
-      ["scripts/e2e/plugin-binding-command-escape.Dockerfile"],
-      true,
-    ],
     ["qr-import-docker.sh", undefined, false, true],
     ["qr-import-docker.sh", undefined, false, false, true],
     ["agents-delete-shared-workspace-docker.sh", ["Dockerfile"]],

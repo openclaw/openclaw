@@ -98,6 +98,11 @@ import {
   readQaSuiteFailedOrSkippedScenarioCountFromFile,
   resolveQaReportOnlyOptionalScenarioNames,
 } from "./suite-summary.js";
+import {
+  isDockerE2eScenario,
+  resolveDockerCandidateScenarioIds,
+} from "./test-file-scenario-docker-batch.js";
+
 export { runQaLabUiCommand, runQaProviderServerCommand } from "./cli-server.runtime.js";
 
 const QA_CREDENTIAL_PAYLOAD_MAX_BYTES_ENV = "OPENCLAW_QA_CREDENTIAL_PAYLOAD_MAX_BYTES";
@@ -128,6 +133,7 @@ type QaScenarioRunCommandOptions = QaScenarioProviderCommandOptions & {
   concurrency?: number;
   allowFailures?: boolean;
   failFast?: boolean;
+  dockerCandidate?: string;
 };
 export type QaProfileCommandOptions = QaScenarioRunCommandOptions & {
   profile: string;
@@ -652,6 +658,7 @@ export async function runQaProfileCommand(opts: QaProfileCommandOptions) {
       alternateModel: opts.alternateModel,
       fastMode: opts.fastMode,
       failFast: opts.failFast,
+      dockerCandidate: opts.dockerCandidate,
       scenarioIds: scenarios.map((scenario) => scenario.id),
       explicitScenarioSelection: requestedScenarioIds.length > 0,
       concurrency: opts.concurrency,
@@ -716,7 +723,10 @@ async function withTemporaryQaProfileEnv<T>(profile: string, run: () => Promise<
 async function setQaSuiteCommandExitCode(
   summaryPath: string,
   scenarioIds: readonly string[],
-  opts: Pick<QaSuiteCommandOptions, "allowFailures" | "explicitScenarioSelection">,
+  opts: Pick<
+    QaSuiteCommandOptions,
+    "allowFailures" | "dockerCandidate" | "explicitScenarioSelection"
+  >,
 ) {
   const allowFailures = opts.allowFailures === true;
   // Actions partitions implicit profile membership with repeated --scenario flags.
@@ -729,9 +739,18 @@ async function setQaSuiteCommandExitCode(
     shardId &&
     matchesQaProfileEvidenceShard(profile, shardId, scenarioIds);
   const blockingScenarioCount = await readQaSuiteFailedOrSkippedScenarioCountFromFile(summaryPath, {
-    optionalScenarioNames:
-      (opts.explicitScenarioSelection ?? scenarioIds.length > 0) && !plannedShard
-        ? undefined
+    optionalScenarioNames: opts.dockerCandidate
+      ? new Set(
+          readQaScenarioPack()
+            .scenarios.filter(isDockerE2eScenario)
+            .map((scenario) => scenario.title),
+        )
+      : (opts.explicitScenarioSelection ?? scenarioIds.length > 0) && !plannedShard
+        ? new Set(
+            readQaScenarioPack()
+              .scenarios.filter((scenario) => scenario.execution.config?.frozenOmittable === true)
+              .map((scenario) => scenario.title),
+          )
         : resolveQaReportOnlyOptionalScenarioNames(readQaScenarioPack().scenarios),
     requireExecutedScenario: allowFailures,
   });
@@ -755,10 +774,17 @@ export async function runQaSuiteCommand(opts: QaSuiteCommandOptions) {
   const primaryModel = opts.primaryModel?.trim() || undefined;
   const alternateModel = opts.alternateModel?.trim() || undefined;
   const channelDriver = normalizeQaSuiteChannelDriver(opts.channelDriver);
-  const explicitScenarioIds = resolveQaParityPackScenarioIds({
+  const requestedScenarioIds = resolveQaParityPackScenarioIds({
     parityPack: opts.parityPack,
     scenarioIds: opts.scenarioIds,
   });
+  const explicitScenarioIds =
+    opts.dockerCandidate && requestedScenarioIds.length === 0
+      ? await resolveDockerCandidateScenarioIds(
+          path.resolve(opts.dockerCandidate),
+          readQaScenarioPack().scenarios,
+        )
+      : requestedScenarioIds;
   const liveChannelId = channelDriver === "live" ? opts.channel?.trim() : undefined;
   const { liveAdapterFactories, defaultChannel, resolveModuleFlowSupport } =
     resolveQaChannelDriverSelection(channelDriver);
@@ -801,6 +827,9 @@ export async function runQaSuiteCommand(opts: QaSuiteCommandOptions) {
   }
   if (runner !== "host" && runner !== "multipass") {
     throw new Error(`--runner must be one of host or multipass, got "${opts.runner}".`);
+  }
+  if (opts.dockerCandidate && runner !== "host") {
+    throw new Error("--docker-candidate requires --runner host.");
   }
   if (opts.preflight === true && runner !== "host") {
     throw new Error("--preflight requires --runner host.");
@@ -946,6 +975,9 @@ export async function runQaSuiteCommand(opts: QaSuiteCommandOptions) {
     repoRoot,
     outputDir: resolveRepoRelativeOutputDir(repoRoot, opts.outputDir),
     evidenceMode: opts.evidenceMode,
+    ...(opts.dockerCandidate
+      ? { dockerCandidateManifestPath: path.resolve(opts.dockerCandidate) }
+      : {}),
     transportId,
     channelDriver,
     ...(opts.expandScenarioChannels ? { expandScenarioChannels: true } : {}),

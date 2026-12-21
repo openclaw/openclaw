@@ -71,7 +71,7 @@ export function fullReleaseCandidateManifestFixture(
     requestSha256: canonicalTestSha256(request),
     producer: {
       repository: request.repository,
-      workflowPath: ".github/workflows/openclaw-live-and-e2e-checks-reusable.yml",
+      workflowPath: ".github/workflows/prepare-docker-candidate.yml",
       workflowSha: request.toolingSha,
       runId: "77",
       runAttempt: "1",
@@ -81,7 +81,7 @@ export function fullReleaseCandidateManifestFixture(
     },
     publisher: {
       repository: request.repository,
-      workflowPath: ".github/workflows/openclaw-live-and-e2e-checks-reusable.yml",
+      workflowPath: ".github/workflows/prepare-docker-candidate.yml",
       workflowSha: request.toolingSha,
       runId: "77",
       runAttempt: "1",

@@ -29,10 +29,9 @@ memory search; memory behavior stays covered by the QA parity suites.
 
 Full release live media shards use
 `ghcr.io/openclaw/openclaw-live-media-runner:ubuntu-24.04`, which already has
-`ffmpeg` and `ffprobe`. Docker live model/backend shards use the shared
-`ghcr.io/openclaw/openclaw-live-test:<sha>` image built once per selected
-commit, then pull it with `OPENCLAW_SKIP_DOCKER_BUILD=1` instead of rebuilding
-inside every shard.
+`ffmpeg` and `ffprobe`. Docker live model/backend shards load one shared
+live-test image, built once per selected commit and passed as a workflow
+artifact, and run with `OPENCLAW_SKIP_DOCKER_BUILD=1` instead of rebuilding it.
 
 - `pnpm openclaw qa suite`
   - Runs repo-backed QA scenarios directly on the host.

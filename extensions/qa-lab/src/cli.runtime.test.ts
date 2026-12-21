@@ -580,6 +580,23 @@ describe("qa cli", () => {
     });
   });
 
+  it.each([
+    ["Agent plugin Gateway E2E", "failure=target lacks the script (report-only)", 0],
+    ["Agent plugin Gateway E2E", "failure=setup did not run", 1],
+    ["Gateway E2E 1/4", "failure=target lacks the script (report-only)", 1],
+  ])("gates an explicitly selected skip of %s (%s)", async (name, details, exitCode) => {
+    await writeSuiteSummary({
+      run: { status: "completed" },
+      counts: { total: 2, passed: 1, failed: 0, skipped: 1 },
+      scenarios: [QA_PASSING_SUITE_SCENARIO, { name, details, status: "skip" as const }],
+    });
+    await runSuite({
+      providerMode: "mock-openai",
+      scenarioIds: ["repo-e2e-agent-plugin-gateway", "repo-e2e-gateway-1"],
+    });
+    expect(process.exitCode).toBe(exitCode);
+  });
+
   it("filters QA-channel-pinned scenarios from an implicit Crabline driver profile", async () => {
     await writeJson(suiteEvidencePath, makeQaEvidence());
     await runProfile({

@@ -1,0 +1,27 @@
+title: Docker MCP channel bridge
+
+scenario:
+  id: docker-mcp-channels
+  surface: app-sdk
+  category: app-sdk.compatibility
+  coverage:
+    secondary:
+      - app-sdk.mcp-server-exposure
+      - channels.runtime-conversation-routing
+  objective: Verify the packaged stdio MCP bridge exposes Gateway conversations to a real client.
+  successCriteria:
+    - The bridge connects to a seeded Gateway and serves conversations, messages, and attachments.
+    - Claude channel notifications reach the client as raw frames.
+  docsRefs:
+    - docs/cli/mcp/serve.md
+  codeRefs:
+    - scripts/e2e/mcp-channels-docker.sh
+    - scripts/e2e/mcp-channels-seed.ts
+    - test/e2e/qa-lab/runtime/mcp-channels-docker-client.ts
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts
+    summary: Runs the mcp-channels Docker lane against the selected candidate.
+    args:
+      - --lane
+      - mcp-channels

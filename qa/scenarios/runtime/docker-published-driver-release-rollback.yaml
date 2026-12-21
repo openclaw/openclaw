@@ -1,0 +1,26 @@
+title: Published updater release rollback
+
+scenario:
+  id: docker-published-driver-release-rollback
+  surface: cli
+  category: cli.updates-and-upgrades
+  coverage:
+    secondary:
+      - cli.install-kind-switching
+      - cli.update-status-and-rpc
+  objective: Verify a faulted follow-up release returns the install to the previous release.
+  successCriteria:
+    - The faulted update reports failure and the launcher rolls back its trial.
+    - Rollback leaves a terminal receipt, the durable session, and the previous release unchanged.
+  docsRefs:
+    - docs/ci/scope-and-routing/selection.md
+  codeRefs:
+    - scripts/e2e/published-driver-update-docker.sh
+    - scripts/e2e/lib/upgrade-survivor/published-driver.mjs
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts
+    summary: Runs the published-driver-release-rollback Docker lane against the selected candidate.
+    args:
+      - --lane
+      - published-driver-release-rollback

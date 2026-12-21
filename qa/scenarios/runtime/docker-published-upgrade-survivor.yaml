@@ -1,0 +1,30 @@
+title: Docker published upgrade survivor
+
+scenario:
+  id: docker-published-upgrade-survivor
+  surface: cli
+  category: cli.updates-and-upgrades
+  coverage:
+    secondary:
+      - cli.update-status-and-rpc
+      - cli.config-migration
+      - containers.release-path-install
+  objective: Verify configured state from a published release survives its own updater installing the candidate.
+  successCriteria:
+    - The pinned published baseline is installed, configured, and validated before the update.
+    - The candidate update and Doctor preserve configuration, sessions, and workspace state.
+    - Gateway startup, `/healthz`, `/readyz`, and RPC status pass on the updated install.
+  docsRefs:
+    - docs/cli/update.md
+    - contributing/help/testing-updates-plugins.md
+  codeRefs:
+    - scripts/e2e/upgrade-survivor-docker.sh
+    - scripts/e2e/lib/upgrade-survivor/run.sh
+    - scripts/e2e/lib/upgrade-survivor/assertions.mjs
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts
+    summary: Runs the published-upgrade-survivor Docker lane against the selected candidate.
+    args:
+      - --lane
+      - published-upgrade-survivor

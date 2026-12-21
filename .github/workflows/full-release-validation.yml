@@ -83,7 +83,8 @@ on:
           - install-smoke
           - cross-os
           - windows-node
-          - live-e2e
+          - qa-suites
+          - qa-docker
           - package
           - qualified-package
           - qa-parity
@@ -100,8 +101,8 @@ on:
         required: false
         default: true
         type: boolean
-      live_suite_filter:
-        description: Optional exact live/E2E suite id (live-cache checks prompt-cache reuse), or comma-separated QA live lane ids (qa-live-matrix, qa-live-telegram, qa-live-discord, qa-live-whatsapp, qa-live-slack); blank runs all selected live suites
+      scenario_filter:
+        description: Optional comma-separated QA Lab scenario ids for qa-suites (live-cache checks prompt-cache reuse), or QA live lane ids for qa-live (qa-live-matrix, qa-live-buzz, qa-live-telegram, qa-live-discord, qa-live-whatsapp, qa-live-slack); blank runs every selected scenario
         required: false
         default: ""
         type: string
@@ -205,7 +206,7 @@ jobs:
       extension_test_exclude_patterns_json: ${{ steps.publication_dispatch.outputs.extension_test_exclude_patterns_json }}
       qualification_baselines_json: ${{ steps.publication_dispatch.outputs.qualification_baselines_json }}
       publication_artifact_source_json: ${{ steps.publication_dispatch.outputs.publication_artifact_source_json }}
-      live_suite_filter: ${{ steps.filters.outputs.live_suite_filter }}
+      scenario_filter: ${{ steps.filters.outputs.scenario_filter }}
       cross_os_suite_filter: ${{ steps.filters.outputs.cross_os_suite_filter }}
       candidate_required: ${{ steps.candidate_request.outputs.required }}
       target_version: ${{ steps.release_inputs.outputs.target_version }}
@@ -389,7 +390,7 @@ jobs:
         id: filters
         env:
           RERUN_GROUP: ${{ inputs.rerun_group }}
-          RAW_LIVE_SUITE_FILTER: ${{ inputs.live_suite_filter }}
+          RAW_SCENARIO_FILTER: ${{ inputs.scenario_filter }}
           RAW_CROSS_OS_SUITE_FILTER: ${{ inputs.cross_os_suite_filter }}
           RELEASE_FILTER_VALIDATOR: workflow/scripts/github/validate-release-suite-filters.sh
         run: |
@@ -397,13 +398,13 @@ jobs:
           source "$RELEASE_FILTER_VALIDATOR"
           validate_release_suite_filters \
             "$RERUN_GROUP" \
-            "$RAW_LIVE_SUITE_FILTER" \
+            "$RAW_SCENARIO_FILTER" \
             "$RAW_CROSS_OS_SUITE_FILTER" \
             controller
           {
-            printf 'live_suite_filter=%s\n' "$RELEASE_FILTER_LIVE_SUITE_FILTER"
+            printf 'scenario_filter=%s\n' "$RELEASE_FILTER_SCENARIO_FILTER"
             printf 'cross_os_suite_filter=%s\n' "$RELEASE_FILTER_CROSS_OS_SUITE_FILTER"
-            printf 'repo_live_suite_filter=%s\n' "$RELEASE_FILTER_REPO_LIVE_SUITE_FILTER"
+            printf 'suite_scenarios=%s\n' "$RELEASE_FILTER_SUITE_SCENARIOS"
             printf 'qa_filter_seen=%s\n' "$RELEASE_FILTER_QA_FILTER_SEEN"
           } >> "$GITHUB_OUTPUT"
 
@@ -424,7 +425,6 @@ jobs:
           RELEASE_PACKAGE_SPEC: ${{ inputs.release_package_spec }}
           PACKAGE_ACCEPTANCE_PACKAGE_SPEC: ${{ inputs.package_acceptance_package_spec }}
           RERUN_GROUP: ${{ inputs.rerun_group }}
-          LIVE_SUITE_FILTER: ${{ steps.filters.outputs.live_suite_filter }}
         run: |
           set -euo pipefail
           input="${RUNNER_TEMP}/full-release-candidate-request-input.json"
@@ -469,16 +469,12 @@ jobs:
           release_artifact_required=false
           if [[ "$RERUN_GROUP" == "build-only" ]]; then
             release_artifact_required=true
-          elif [[ "$RERUN_GROUP" =~ ^(all|cross-os|windows-node)$ &&
+          elif [[ "$RERUN_GROUP" =~ ^(all|cross-os|windows-node|qa-docker)$ &&
                 -z "${RELEASE_PACKAGE_SPEC// }" ]]; then
             release_artifact_required=true
           elif [[ "$RERUN_GROUP" =~ ^(all|package|qualified-package)$ &&
                   -z "${RELEASE_PACKAGE_SPEC// }" &&
                   -z "${PACKAGE_ACCEPTANCE_PACKAGE_SPEC// }" ]]; then
-            release_artifact_required=true
-          elif [[ "$RERUN_GROUP" == "live-e2e" &&
-                  -z "${LIVE_SUITE_FILTER// }" &&
-                  -z "${RELEASE_PACKAGE_SPEC// }" ]]; then
             release_artifact_required=true
           fi
           required=false
@@ -624,7 +620,7 @@ jobs:
           PUBLICATION_TARGET_SHA: ${{ steps.resolve.outputs.sha }}
           PUBLICATION_TARGET_CONTEXT: ${{ inputs.target_context_ref }}
           PUBLICATION_COVERAGE_POLICY: ${{ steps.release_inputs.outputs.coverage_policy }}
-          PUBLICATION_LIVE_FILTER: ${{ steps.filters.outputs.live_suite_filter }}
+          PUBLICATION_SCENARIO_FILTER: ${{ steps.filters.outputs.scenario_filter }}
           PUBLICATION_CROSS_OS_FILTER: ${{ steps.filters.outputs.cross_os_suite_filter }}
           PUBLICATION_SKIP_TELEGRAM: ${{ steps.release_inputs.outputs.skip_package_telegram_e2e }}
         run: |
@@ -675,7 +671,7 @@ jobs:
           ADMISSION_TOOLING_ROOT: ${{ github.workspace }}/workflow
           ADMISSION_TOOLING_SHA: ${{ github.sha }}
           ADMISSION_WORKFLOW_REF: ${{ github.workflow_ref }}
-          ADMISSION_REPO_LIVE_SUITE_FILTER: ${{ steps.filters.outputs.repo_live_suite_filter }}
+          ADMISSION_SUITE_SCENARIOS: ${{ steps.filters.outputs.suite_scenarios }}
           ADMISSION_QA_FILTER_SEEN: ${{ steps.filters.outputs.qa_filter_seen }}
           ADMISSION_COVERAGE_POLICY: ${{ steps.release_inputs.outputs.coverage_policy }}
           ADMISSION_CANDIDATE_REQUEST_DIGEST: ${{ steps.candidate_request.outputs.request_sha256 }}
@@ -903,7 +899,7 @@ jobs:
           CI_RELEASE_SCOPE: ${{ steps.release_inputs.outputs.ci_release_scope }}
           ALLOW_UNRELEASED_CHANGELOG: ${{ inputs.allow_unreleased_changelog || (inputs.target_context_ref == '' && (inputs.ref == 'main' || inputs.ref == 'refs/heads/main')) }}
           RERUN_GROUP: ${{ inputs.rerun_group }}
-          LIVE_SUITE_FILTER: ${{ steps.filters.outputs.live_suite_filter }}
+          SCENARIO_FILTER: ${{ steps.filters.outputs.scenario_filter }}
           CROSS_OS_SUITE_FILTER: ${{ steps.filters.outputs.cross_os_suite_filter }}
           PLUGIN_PRERELEASE_NODE_EXCLUDE_PATTERNS_JSON: ${{ inputs.plugin_prerelease_node_exclude_patterns_json }}
           EXTENSION_TEST_EXCLUDE_PATTERNS_JSON: ${{ steps.publication_dispatch.outputs.extension_test_exclude_patterns_json }}
@@ -925,8 +921,8 @@ jobs:
             echo "- Package Acceptance Telegram E2E deferred: \`${SKIP_PACKAGE_TELEGRAM_E2E}\`"
             echo "- Allow Unreleased changelog packaging: \`${ALLOW_UNRELEASED_CHANGELOG}\`"
             echo "- Rerun group: \`${RERUN_GROUP}\`"
-            if [[ -n "${LIVE_SUITE_FILTER// }" ]]; then
-              echo "- Live suite filter: \`${LIVE_SUITE_FILTER}\`"
+            if [[ -n "${SCENARIO_FILTER// }" ]]; then
+              echo "- Scenario filter: \`${SCENARIO_FILTER}\`"
             fi
             if [[ -n "${CROSS_OS_SUITE_FILTER// }" ]]; then
               echo "- Cross-OS suite filter: \`${CROSS_OS_SUITE_FILTER}\`"
@@ -950,7 +946,7 @@ jobs:
             else
               echo "- Plugin prerelease: skipped by rerun group"
             fi
-            if [[ "$RERUN_GROUP" == "all" || "$RERUN_GROUP" == "install-smoke" || "$RERUN_GROUP" == "cross-os" || "$RERUN_GROUP" == "windows-node" || "$RERUN_GROUP" == "live-e2e" || "$RERUN_GROUP" == "package" || "$RERUN_GROUP" == "qualified-package" || "$RERUN_GROUP" == "qa-parity" || "$RERUN_GROUP" == "qa-live" ]]; then
+            if [[ "$RERUN_GROUP" == "all" || "$RERUN_GROUP" == "install-smoke" || "$RERUN_GROUP" == "cross-os" || "$RERUN_GROUP" == "windows-node" || "$RERUN_GROUP" == "qa-suites" || "$RERUN_GROUP" == "qa-docker" || "$RERUN_GROUP" == "package" || "$RERUN_GROUP" == "qualified-package" || "$RERUN_GROUP" == "qa-parity" || "$RERUN_GROUP" == "qa-live" ]]; then
               echo "- Release/live/Docker/package/QA: \`OpenClaw Release Checks\`"
             else
               echo "- Release/live/Docker/package/QA: skipped by rerun group"
@@ -1154,7 +1150,7 @@ jobs:
           PROVIDER: ${{ inputs.provider }}
           MODE: ${{ inputs.mode }}
           TARGET_CONTEXT_REF: ${{ inputs.target_context_ref }}
-          LIVE_SUITE_FILTER: ${{ needs.resolve_target.outputs.live_suite_filter }}
+          SCENARIO_FILTER: ${{ needs.resolve_target.outputs.scenario_filter }}
           CROSS_OS_SUITE_FILTER: ${{ needs.resolve_target.outputs.cross_os_suite_filter }}
           RELEASE_PACKAGE_SPEC: ${{ inputs.release_package_spec }}
           PACKAGE_ACCEPTANCE_PACKAGE_SPEC: ${{ inputs.package_acceptance_package_spec }}
@@ -1186,7 +1182,7 @@ jobs:
             --arg provider "$PROVIDER" \
             --arg mode "$MODE" \
             --arg targetContextRef "$TARGET_CONTEXT_REF" \
-            --arg liveSuiteFilter "$LIVE_SUITE_FILTER" \
+            --arg liveSuiteFilter "$SCENARIO_FILTER" \
             --arg crossOsSuiteFilter "$CROSS_OS_SUITE_FILTER" \
             --arg releasePackageSpec "$RELEASE_PACKAGE_SPEC" \
             --arg packageAcceptancePackageSpec "$PACKAGE_ACCEPTANCE_PACKAGE_SPEC" \
@@ -1658,8 +1654,8 @@ jobs:
                 echo "- Release soak lanes: \`${RUN_RELEASE_SOAK}\`"
                 echo "- Rerun group: \`${RERUN_GROUP}\`"
                 echo "- Phase: \`${PHASE}\`"
-                if [[ -n "${LIVE_SUITE_FILTER// }" ]]; then
-                  echo "- Live suite filter: \`${LIVE_SUITE_FILTER}\`"
+                if [[ -n "${SCENARIO_FILTER// }" ]]; then
+                  echo "- Scenario filter: \`${SCENARIO_FILTER}\`"
                 fi
                 if [[ -n "${CROSS_OS_SUITE_FILTER// }" ]]; then
                   echo "- Cross-OS suite filter: \`${CROSS_OS_SUITE_FILTER}\`"
@@ -1695,8 +1691,8 @@ jobs:
                   args+=(-f allow_frozen_target_scenario_omissions=true)
                 fi
               fi
-              if [[ -n "${LIVE_SUITE_FILTER// }" ]]; then
-                args+=(-f live_suite_filter="$LIVE_SUITE_FILTER")
+              if [[ -n "${SCENARIO_FILTER// }" ]]; then
+                args+=(-f scenario_filter="$SCENARIO_FILTER")
               fi
               if [[ -n "${CROSS_OS_SUITE_FILTER// }" ]]; then
                 args+=(-f cross_os_suite_filter="$CROSS_OS_SUITE_FILTER")
@@ -1844,7 +1840,7 @@ jobs:
   release_checks_independent:
     name: Run release checks independent validation
     needs: [resolve_target, plugin_compatibility_readiness, evidence_reuse, npm_preflight_first]
-    if: ${{ always() && (needs.resolve_target.outputs.preflight_first != 'true' || (!cancelled() && needs.npm_preflight_first.result == 'success')) && github.run_attempt == 1 && needs.resolve_target.result == 'success' && needs.plugin_compatibility_readiness.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.evidence_reuse.result) && contains(fromJSON('["all","install-smoke","live-e2e","qa-parity","qa-live"]'), inputs.rerun_group) && needs.evidence_reuse.outputs.reuse != 'true' }}
+    if: ${{ always() && (needs.resolve_target.outputs.preflight_first != 'true' || (!cancelled() && needs.npm_preflight_first.result == 'success')) && github.run_attempt == 1 && needs.resolve_target.result == 'success' && needs.plugin_compatibility_readiness.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.evidence_reuse.result) && contains(fromJSON('["all","install-smoke","qa-suites","qa-parity","qa-live"]'), inputs.rerun_group) && needs.evidence_reuse.outputs.reuse != 'true' }}
     runs-on: *linux_runner_ubuntu
     timeout-minutes: 15
     outputs:
@@ -1876,7 +1872,7 @@ jobs:
           FAIL_FAST: ${{ inputs.fail_fast }}
           ALLOW_UNRELEASED_CHANGELOG: ${{ inputs.allow_unreleased_changelog || (inputs.target_context_ref == '' && (inputs.ref == 'main' || inputs.ref == 'refs/heads/main')) }}
           RERUN_GROUP: ${{ inputs.rerun_group }}
-          LIVE_SUITE_FILTER: ${{ needs.resolve_target.outputs.live_suite_filter }}
+          SCENARIO_FILTER: ${{ needs.resolve_target.outputs.scenario_filter }}
           CROSS_OS_SUITE_FILTER: ${{ needs.resolve_target.outputs.cross_os_suite_filter }}
           RELEASE_PACKAGE_SPEC: ${{ inputs.release_package_spec }}
           PACKAGE_ACCEPTANCE_PACKAGE_SPEC: ${{ inputs.package_acceptance_package_spec }}
@@ -1896,7 +1892,7 @@ jobs:
         candidate_acquisition,
         npm_preflight_first,
       ]
-    if: ${{ always() && (needs.resolve_target.outputs.preflight_first != 'true' || (!cancelled() && needs.npm_preflight_first.result == 'success')) && github.run_attempt == 1 && needs.resolve_target.result == 'success' && needs.plugin_compatibility_readiness.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.evidence_reuse.result) && (needs.resolve_target.outputs.release_candidate_artifact_required != 'true' || (needs.candidate_acquisition.result == 'success' && needs.candidate_acquisition.outputs.state == 'ready')) && (contains(fromJSON('["all","cross-os","windows-node","package","qualified-package"]'), inputs.rerun_group) || (inputs.rerun_group == 'live-e2e' && needs.resolve_target.outputs.live_suite_filter == '')) && needs.evidence_reuse.outputs.reuse != 'true' }}
+    if: ${{ always() && (needs.resolve_target.outputs.preflight_first != 'true' || (!cancelled() && needs.npm_preflight_first.result == 'success')) && github.run_attempt == 1 && needs.resolve_target.result == 'success' && needs.plugin_compatibility_readiness.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.evidence_reuse.result) && (needs.resolve_target.outputs.release_candidate_artifact_required != 'true' || (needs.candidate_acquisition.result == 'success' && needs.candidate_acquisition.outputs.state == 'ready')) && contains(fromJSON('["all","cross-os","windows-node","qa-docker","package","qualified-package"]'), inputs.rerun_group) && needs.evidence_reuse.outputs.reuse != 'true' }}
     runs-on: *linux_runner_ubuntu
     timeout-minutes: 15
     outputs:
@@ -1928,7 +1924,7 @@ jobs:
           FAIL_FAST: ${{ inputs.fail_fast }}
           ALLOW_UNRELEASED_CHANGELOG: ${{ inputs.allow_unreleased_changelog || (inputs.target_context_ref == '' && (inputs.ref == 'main' || inputs.ref == 'refs/heads/main')) }}
           RERUN_GROUP: ${{ inputs.rerun_group }}
-          LIVE_SUITE_FILTER: ${{ needs.resolve_target.outputs.live_suite_filter }}
+          SCENARIO_FILTER: ${{ needs.resolve_target.outputs.scenario_filter }}
           CROSS_OS_SUITE_FILTER: ${{ needs.resolve_target.outputs.cross_os_suite_filter }}
           RELEASE_PACKAGE_SPEC: ${{ inputs.release_package_spec }}
           PACKAGE_ACCEPTANCE_PACKAGE_SPEC: ${{ inputs.package_acceptance_package_spec }}
@@ -2553,7 +2549,6 @@ jobs:
           RELEASE_PACKAGE_SPEC: ${{ inputs.release_package_spec }}
           PACKAGE_ACCEPTANCE_PACKAGE_SPEC: ${{ inputs.package_acceptance_package_spec }}
           NPM_TELEGRAM_PACKAGE_SPEC: ${{ inputs.npm_telegram_package_spec }}
-          LIVE_SUITE_FILTER: ${{ needs.resolve_target.outputs.live_suite_filter }}
           NORMAL_CI_RESULT: ${{ needs.normal_ci.result }}
           NORMAL_CI_RUN_ID: ${{ needs.normal_ci.outputs.run_id }}
           NORMAL_CI_RUN_ATTEMPT: ${{ needs.normal_ci.outputs.run_attempt }}
@@ -2634,7 +2629,6 @@ jobs:
               --arg npmTelegramPackageSpec "$NPM_TELEGRAM_PACKAGE_SPEC" \
               --arg coveragePolicy "$COVERAGE_POLICY" \
               --arg targetVersion "$TARGET_VERSION" \
-              --arg liveSuiteFilter "$LIVE_SUITE_FILTER" \
               --arg resolveTargetResult "$RESOLVE_TARGET_RESULT" \
               --arg candidateRequired "$CANDIDATE_REQUIRED" \
               --arg candidateAcquisitionResult "$CANDIDATE_ACQUISITION_RESULT" \
@@ -2707,7 +2701,6 @@ jobs:
                 releasePackageSpec: $releasePackageSpec,
                 packageAcceptancePackageSpec: $packageAcceptancePackageSpec,
                 npmTelegramPackageSpec: $npmTelegramPackageSpec,
-                liveSuiteFilter: $liveSuiteFilter,
                 resolveTargetResult: $resolveTargetResult,
                 candidateRequired: $candidateRequired,
                 candidateAcquisitionResult: $candidateAcquisitionResult,
@@ -3037,7 +3030,7 @@ jobs:
           PROVIDER: ${{ inputs.provider }}
           MODE: ${{ inputs.mode }}
           TARGET_CONTEXT_REF: ${{ inputs.target_context_ref }}
-          LIVE_SUITE_FILTER: ${{ needs.resolve_target.outputs.live_suite_filter }}
+          SCENARIO_FILTER: ${{ needs.resolve_target.outputs.scenario_filter }}
           CROSS_OS_SUITE_FILTER: ${{ needs.resolve_target.outputs.cross_os_suite_filter }}
           RELEASE_PACKAGE_SPEC: ${{ inputs.release_package_spec }}
           PACKAGE_ACCEPTANCE_PACKAGE_SPEC: ${{ inputs.package_acceptance_package_spec }}

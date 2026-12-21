@@ -15,7 +15,7 @@ import {
 
 const QA_DOCKER_E2E_LANE_SCRIPT = "test/e2e/qa-lab/runtime/docker-e2e-lane.ts";
 const DOCKER_CANDIDATE_ENV_KEY =
-  /^(?:OPENCLAW_DOCKER_E2E_SELECTED_SHA|OPENCLAW_CURRENT_PACKAGE_(?:TGZ|VERSION|SHA256)|OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_(?:DIR|CANDIDATE_VERSION|MANIFEST_SHA256))$/u;
+  /^(?:OPENCLAW_DOCKER_E2E_(?:SELECTED_SHA|REPO_ROOT|(?:(?:BARE|FUNCTIONAL)_)?IMAGE)|OPENCLAW_CURRENT_PACKAGE_(?:TGZ|VERSION|SHA256)|OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_(?:DIR|CANDIDATE_VERSION|MANIFEST_SHA256))$/u;
 const dockerRegistrySchema = z.strictObject({
   dir: z.string(),
   candidateVersion: z.string(),
@@ -27,21 +27,41 @@ const dockerPackageSchema = z.strictObject({
   version: z.string(),
   sha256: z.string(),
 });
+const dockerImageReferenceSchema = z.string().regex(/^(?:[^\s@]+@)?sha256:[0-9a-f]{64}$/u);
 const dockerCandidateManifestSchema = z.strictObject({
   schema: z.literal("openclaw.qa-docker-candidate/v1"),
   schemaVersion: z.literal(1),
   sourceSha: z.string(),
+  sourceRoot: z.string(),
   candidate: z
     .strictObject({
       package: dockerPackageSchema,
       registry: dockerRegistrySchema.nullable(),
     })
     .nullable(),
+  images: z
+    .strictObject({
+      bare: dockerImageReferenceSchema.nullable(),
+      functional: dockerImageReferenceSchema.nullable(),
+    })
+    .nullable(),
+  execution: z
+    .strictObject({
+      lanes: z.array(z.string().min(1)).min(1),
+      allowUnsupportedLanes: z.boolean(),
+      upgradeBaseline: z.string().nullable(),
+      upgradeBaselines: z.string().nullable(),
+      upgradeScenarios: z.string().nullable(),
+    })
+    .nullable(),
 });
 
 export type QaPreparedDockerEvidence = {
+  origin: "checkout" | "supplied";
   receipt: QaEvidenceOccurrence["receipts"][number];
   environment: Readonly<Record<string, string>>;
+  imagesSupplied: boolean;
+  lanes: Readonly<Record<string, readonly string[]>> | null;
 };
 
 function candidateEnvironment(env: NodeJS.ProcessEnv) {
@@ -74,9 +94,10 @@ type QaDockerScenario = QaSeedScenarioWithSource & {
 type QaDockerBatchResult = {
   durationMs: number;
   failureMessage?: string;
+  laneLogPaths: string[];
   logPath: string;
   scenario: QaDockerScenario;
-  status: "fail" | "pass";
+  status: "fail" | "pass" | "skipped";
 };
 
 export function dockerE2eLaneName(scenario: QaSeedScenarioWithSource) {
@@ -106,11 +127,47 @@ export function dockerLaneName(scenario: QaSeedScenarioWithSource) {
   return scenario.execution.dockerLane ?? dockerE2eLaneName(scenario);
 }
 
+function owningLane(name: string, lanes: readonly string[]) {
+  return lanes
+    .filter((lane) => name === lane || name.startsWith(`${lane}-`))
+    .toSorted((left, right) => right.length - left.length)[0];
+}
+
+export async function resolveDockerCandidateScenarioIds(
+  manifestPath: string,
+  scenarios: readonly QaSeedScenarioWithSource[],
+) {
+  const manifest = dockerCandidateManifestSchema.parse(
+    JSON.parse(await fs.readFile(manifestPath, "utf8")),
+  );
+  if (!manifest.execution) {
+    throw new Error("Docker candidate manifest does not select lanes; pass --scenario");
+  }
+  const catalog = scenarios.flatMap((scenario) => {
+    const lane = dockerLaneName(scenario);
+    return lane ? [{ batched: isDockerE2eScenario(scenario), id: scenario.id, lane }] : [];
+  });
+  const families = catalog.map(({ lane }) => lane);
+  return [
+    ...new Set(
+      manifest.execution.lanes.map((name) => {
+        const candidates = catalog.filter(({ lane }) => lane === owningLane(name, families));
+        const owner = candidates.find(({ batched }) => batched) ?? candidates[0];
+        if (!owner) {
+          throw new Error(`No QA scenario owns Docker lane ${name}`);
+        }
+        return owner.id;
+      }),
+    ),
+  ];
+}
+
 export async function prepareDockerE2eEnvironment(params: {
   env: NodeJS.ProcessEnv;
   outputDir: string;
   repoRoot: string;
   scenarios: readonly QaSeedScenarioWithSource[];
+  suppliedManifestPath?: string;
   onPrepared?: (evidence: QaPreparedDockerEvidence) => void;
 }): Promise<Readonly<NodeJS.ProcessEnv> | undefined> {
   const laneNames = [
@@ -135,26 +192,45 @@ export async function prepareDockerE2eEnvironment(params: {
     }
   }
   await fs.mkdir(prepDir);
-  const result = await runQaScenarioCommandLifecycle({
-    command: process.execPath,
-    args: ["scripts/test-docker-all.mjs", `--prepare-only=${manifestPath}`],
-    cwd: params.repoRoot,
-    env: {
-      ...env,
-      OPENCLAW_DOCKER_ALL_LANES: laneNames.join(","),
-      OPENCLAW_DOCKER_ALL_LOG_DIR: prepDir,
-      OPENCLAW_DOCKER_E2E_REPO_ROOT: params.repoRoot,
-    },
-  });
-  if (result.exitCode !== 0) {
-    throw new Error(
-      result.failureMessage || result.stderr.trim() || "Docker candidate prep failed",
-    );
+  if (params.suppliedManifestPath) {
+    await fs.copyFile(params.suppliedManifestPath, manifestPath);
+  } else {
+    const result = await runQaScenarioCommandLifecycle({
+      command: process.execPath,
+      args: ["scripts/test-docker-all.mjs", `--prepare-only=${manifestPath}`],
+      cwd: params.repoRoot,
+      env: {
+        ...env,
+        OPENCLAW_DOCKER_ALL_LANES: laneNames.join(","),
+        OPENCLAW_DOCKER_ALL_LOG_DIR: prepDir,
+        OPENCLAW_DOCKER_E2E_REPO_ROOT: params.repoRoot,
+      },
+    });
+    if (result.exitCode !== 0) {
+      throw new Error(
+        result.failureMessage || result.stderr.trim() || "Docker candidate prep failed",
+      );
+    }
   }
   const manifestBytes = await fs.readFile(manifestPath);
   const manifest = dockerCandidateManifestSchema.parse(JSON.parse(manifestBytes.toString()));
+  const { execution } = manifest;
+  const lanes = execution
+    ? Object.fromEntries(
+        laneNames.map((family) => {
+          const selected = execution.lanes.filter((name) => owningLane(name, laneNames) === family);
+          if (selected.length === 0) {
+            throw new Error(`Docker candidate manifest does not select lane ${family}`);
+          }
+          return [family, selected];
+        }),
+      )
+    : null;
   const publish = (environment: Readonly<NodeJS.ProcessEnv>) => {
     params.onPrepared?.({
+      origin: params.suppliedManifestPath ? "supplied" : "checkout",
+      imagesSupplied: manifest.images !== null,
+      lanes,
       environment: Object.freeze(candidateEnvironment(environment)),
       receipt: {
         id: `docker-candidate:${preparationId}`,
@@ -184,8 +260,29 @@ export async function prepareDockerE2eEnvironment(params: {
     });
     return environment;
   };
-  env.OPENCLAW_DOCKER_E2E_REPO_ROOT = params.repoRoot;
+  env.OPENCLAW_DOCKER_E2E_REPO_ROOT = manifest.sourceRoot;
+  if (execution) {
+    Object.assign(env, {
+      OPENCLAW_ALLOW_FROZEN_TARGET_SCENARIO_OMISSIONS: execution.allowUnsupportedLanes ? "1" : "0",
+      OPENCLAW_DOCKER_E2E_SELECTED_SHA: manifest.sourceSha,
+      OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC: execution.upgradeBaseline ?? "",
+      OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPECS: execution.upgradeBaselines ?? "",
+      OPENCLAW_UPGRADE_SURVIVOR_SCENARIOS: execution.upgradeScenarios ?? "",
+    });
+  }
+  if (manifest.images) {
+    Object.assign(env, {
+      OPENCLAW_DOCKER_E2E_REQUIRE_LOCAL_IMAGE: "1",
+      ...(manifest.images.bare ? { OPENCLAW_DOCKER_E2E_BARE_IMAGE: manifest.images.bare } : {}),
+      ...(manifest.images.functional
+        ? { OPENCLAW_DOCKER_E2E_FUNCTIONAL_IMAGE: manifest.images.functional }
+        : {}),
+    });
+  }
   if (manifest.candidate === null) {
+    if (params.suppliedManifestPath && !execution) {
+      throw new Error("Supplied Docker candidate manifest does not contain a package");
+    }
     return publish(Object.freeze(env));
   }
   if (params.scenarios.some((scenario) => !dockerLaneName(scenario))) {
@@ -221,20 +318,6 @@ export async function prepareDockerE2eEnvironment(params: {
   );
 }
 
-function laneMatches(
-  selectedLane: string,
-  resultLane: string | undefined,
-  resolvedLaneNames: readonly string[],
-) {
-  return (
-    resultLane === selectedLane ||
-    (!resolvedLaneNames.includes(selectedLane) &&
-      resultLane !== undefined &&
-      resolvedLaneNames.includes(resultLane) &&
-      resultLane.startsWith(`${selectedLane}-`))
-  );
-}
-
 export function splitDockerE2eScenarioBatches(scenarios: readonly QaDockerScenario[]) {
   const batches: QaDockerScenario[][] = [];
   const lanes = new Set<string>();
@@ -253,7 +336,9 @@ export function splitDockerE2eScenarioBatches(scenarios: readonly QaDockerScenar
 }
 
 export async function runDockerE2eBatch(params: {
+  candidate?: Pick<QaPreparedDockerEvidence, "imagesSupplied" | "lanes">;
   commandTimeoutMs: number;
+  concurrency?: number;
   env: NodeJS.ProcessEnv;
   onCommandOutput?: QaScenarioCommandExecution["onOutput"];
   outputDir: string;
@@ -264,10 +349,11 @@ export async function runDockerE2eBatch(params: {
     lane: dockerE2eLaneName(scenario)!,
     scenario,
   }));
-  const laneNames = selected.map(({ lane }) => lane);
-  if (new Set(laneNames).size !== laneNames.length) {
+  if (new Set(selected.map(({ lane }) => lane)).size !== selected.length) {
     throw new Error("repeated Docker lanes require separate execution batches");
   }
+  const requestedLanes = (lane: string) => params.candidate?.lanes?.[lane] ?? [lane];
+  const laneNames = selected.flatMap(({ lane }) => requestedLanes(lane));
   const batchId = `${params.commandTimeoutMs}ms`;
   const dockerOutputDir = path.join(params.outputDir, `docker-e2e-${batchId}`);
   const logPath = path.join(params.outputDir, `docker-e2e-batch-${batchId}.log`);
@@ -282,11 +368,14 @@ export async function runDockerE2eBatch(params: {
       cwd: params.repoRoot,
       env: {
         ...params.env,
-        OPENCLAW_DOCKER_ALL_BUILD: "1",
+        OPENCLAW_DOCKER_ALL_BUILD: params.candidate?.imagesSupplied ? "0" : "1",
         OPENCLAW_DOCKER_ALL_FAIL_FAST: "0",
         OPENCLAW_DOCKER_ALL_LANES: laneNames.join(","),
         OPENCLAW_DOCKER_ALL_LANE_TIMEOUT_MS: String(params.commandTimeoutMs),
         OPENCLAW_DOCKER_ALL_LOG_DIR: dockerOutputDir,
+        ...(params.concurrency === undefined
+          ? {}
+          : { OPENCLAW_DOCKER_ALL_PARALLELISM: String(params.concurrency) }),
         OPENCLAW_DOCKER_ALL_PROFILE: "all",
         OPENCLAW_DOCKER_ALL_TIMINGS_FILE: path.join(dockerOutputDir, "lane-timings.json"),
       },
@@ -310,7 +399,7 @@ export async function runDockerE2eBatch(params: {
     | {
         failures?: Array<{ name?: string }>;
         lanes?: Array<{ elapsedSeconds?: number; name?: string; status?: number }>;
-        selectedLanes?: string[];
+        omittedUnsupportedLanes?: string[];
       }
     | undefined;
   try {
@@ -318,34 +407,44 @@ export async function runDockerE2eBatch(params: {
   } catch {}
   const lanes = summary?.lanes ?? [];
   const failures = summary?.failures ?? [];
-  const resolvedLaneNames = summary?.selectedLanes ?? [];
+  const omitted = summary?.omittedUnsupportedLanes ?? [];
   const unexplainedFailure =
     commandResult.exitCode !== 0 &&
     (failures.length === 0 ||
-      failures.some(
-        (failure) =>
-          !laneNames.some((laneName) => laneMatches(laneName, failure.name, resolvedLaneNames)),
-      ));
+      failures.some((failure) => !owningLane(failure.name ?? "", laneNames)));
   return selected.map(({ lane, scenario }) => {
-    const matchingLanes = lanes.filter((result) =>
-      laneMatches(lane, result.name, resolvedLaneNames),
-    );
+    const requested = requestedLanes(lane);
+    const belongs = (name = "") => requested.includes(owningLane(name, laneNames) ?? "");
+    const matchingLanes = lanes.filter((result) => belongs(result.name));
     const failedLane = matchingLanes.find((result) => result.status !== 0);
+    const missing = requested.find(
+      (name) =>
+        ![...matchingLanes.map((result) => result.name ?? ""), ...omitted].some(
+          (observed) => owningLane(observed, laneNames) === name,
+        ),
+    );
+    const unsupported =
+      commandResult.exitCode === 0 && matchingLanes.length === 0 && missing === undefined;
     const failureMessage = unexplainedFailure
       ? commandResult.failureMessage || "Docker E2E scheduler failed before reporting lane results"
       : failedLane
         ? `${failedLane.name ?? lane} exited with ${String(failedLane.status ?? 1)}`
-        : matchingLanes.length === 0
-          ? `Docker E2E scheduler returned no result for ${lane}`
-          : undefined;
+        : missing !== undefined
+          ? `Docker E2E scheduler returned no result for ${missing}`
+          : unsupported
+            ? `The selected target does not support ${lane} (report-only)`
+            : undefined;
     const result: QaDockerBatchResult = {
       durationMs: Math.max(
         1,
         ...matchingLanes.map((entry) => Math.max(0, entry.elapsedSeconds ?? 0) * 1000),
       ),
+      laneLogPaths: matchingLanes.flatMap(({ name }) =>
+        name ? [path.join(dockerOutputDir, `${name}.log`)] : [],
+      ),
       logPath,
       scenario,
-      status: failureMessage ? "fail" : "pass",
+      status: unsupported ? "skipped" : failureMessage ? "fail" : "pass",
     };
     if (failureMessage) {
       result.failureMessage = failureMessage;

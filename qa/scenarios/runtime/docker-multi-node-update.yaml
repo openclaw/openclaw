@@ -1,0 +1,27 @@
+title: Docker update across Node installations
+
+scenario:
+  id: docker-multi-node-update
+  surface: cli
+  category: cli.updates-and-upgrades
+  coverage:
+    secondary:
+      - cli.managed-gateway-restart
+      - cli.supported-node-runtime
+      - cli.package-manager-installs
+  objective: Verify an update run under a second Node installation keeps the service and package on the same install.
+  successCriteria:
+    - OpenClaw is installed under the first Node and updated with the second one active.
+    - The managed service entrypoint resolves to the package that was updated.
+  docsRefs:
+    - docs/install/node.md
+  codeRefs:
+    - scripts/e2e/multi-node-update-docker.sh
+    - scripts/e2e/lib/doctor-install-switch/assert-exec-start.mjs
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts
+    summary: Runs the multi-node-update Docker lane against the selected candidate.
+    args:
+      - --lane
+      - multi-node-update

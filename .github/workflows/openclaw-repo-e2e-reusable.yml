@@ -98,8 +98,7 @@ jobs:
             echo 'enabled=1' >> "$GITHUB_OUTPUT"
           fi
 
-      - &checkout_harness
-        name: Checkout trusted artifact harness
+      - name: Checkout trusted artifact harness
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ inputs.workflow_repository }}
@@ -149,10 +148,10 @@ jobs:
           retention-days: 7
 
   test:
-    name: Repo E2E (${{ matrix.name }})${{ inputs.test_runtime == 'bun' && ' (Bun advisory)' || '' }}
+    name: Repo E2E (${{ matrix.label }})${{ inputs.test_runtime == 'bun' && ' (Bun advisory)' || '' }}
     needs: build
     runs-on: *linux_runner_xlarge
-    timeout-minutes: 90
+    timeout-minutes: ${{ matrix.timeout_minutes }}
     strategy:
       fail-fast: false
       max-parallel: 4
@@ -160,14 +159,25 @@ jobs:
         include: ${{ fromJSON(inputs.suites) }}
     steps:
       - *checkout_target
-      - *checkout_harness
+      - name: Checkout trusted artifact harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.workflow_repository }}
+          ref: ${{ inputs.workflow_sha }}
+          path: .release-harness
+          fetch-depth: 1
+          persist-credentials: false
       - name: Setup Node environment
         uses: ./.github/actions/setup-node-env
         with:
           cache-mode: restore
           node-version: "24.24.0"
           install-bun: "true"
-          native-secret-service: ${{ startsWith(matrix.command, 'pnpm test:e2e:gateway') && 'true' || 'false' }}
+          native-secret-service: ${{ startsWith(matrix.suite_id, 'repo-e2e-gateway') && 'true' || 'false' }}
+      - name: Setup trusted release harness
+        uses: ./.release-harness/.github/actions/setup-release-harness
+        with:
+          node-version: "24.24.0"
       - name: Download repo E2E build
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -185,10 +195,10 @@ jobs:
         with:
           cache-mode: restore
       - name: Install Playwright WebKit for Control UI E2E
-        if: startsWith(matrix.command, 'pnpm test:ui:e2e')
+        if: startsWith(matrix.suite_id, 'repo-e2e-ui')
         uses: ./.release-harness/.github/actions/setup-playwright-webkit
       - name: Install media tools for Control UI E2E
-        if: startsWith(matrix.command, 'pnpm test:ui:e2e')
+        if: startsWith(matrix.suite_id, 'repo-e2e-ui')
         timeout-minutes: 10
         shell: bash
         run: |
@@ -227,26 +237,28 @@ jobs:
           # Reuse only deployment fixtures; retain every ordinary UI shard file.
           OPENCLAW_UI_E2E_DEPLOYMENT_ARTIFACT_ROOT: ${{ github.workspace }}/dist/control-ui
           OPENCLAW_UI_E2E_DIAGNOSTIC_DIR: .artifacts/control-ui-e2e-timeouts/repo-e2e-${{ strategy.job-index }}-attempt-${{ github.run_attempt }}
-          TARGET_REQUIRED_SCRIPT: ${{ matrix.target_script || '' }}
+          SUITE_ID: ${{ matrix.suite_id }}
+        shell: bash
+        working-directory: .release-harness
         run: |
           set -euo pipefail
-          if [[ -n "$TARGET_REQUIRED_SCRIPT" ]] && ! node -e '
-            const packageJson = JSON.parse(require("node:fs").readFileSync("package.json", "utf8"));
-            if (typeof packageJson.scripts?.[process.argv[1]] !== "string") process.exit(1);
-          ' "$TARGET_REQUIRED_SCRIPT"; then
-            if [[ "$OPENCLAW_ALLOW_FROZEN_TARGET_SCENARIO_OMISSIONS" != "1" ]]; then
-              echo "::error::Selected target does not provide required repo E2E capability: $TARGET_REQUIRED_SCRIPT."
-              exit 1
-            fi
-            echo "::notice::Skipping $TARGET_REQUIRED_SCRIPT: selected target does not provide this newer repo E2E capability."
-            exit 0
-          fi
-          ${{ matrix.command }}
+          export OPENCLAW_QA_LIVE_SOURCE_ROOT="$GITHUB_WORKSPACE"
+          node --import tsx scripts/qa-lab.mts suite --scenario "$SUITE_ID" --output-dir .artifacts/qa-e2e/repo
+
+      - name: Upload repo E2E evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.suite_id }}-${{ inputs.ref }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .release-harness/.artifacts/qa-e2e/repo/
+          include-hidden-files: true
+          retention-days: 14
+          if-no-files-found: warn
 
       - name: Run FRV UI overflow
         if: >-
           !cancelled() && needs.build.outputs.ui_overflow == '1' &&
-          matrix.target_script == 'test:e2e:agent-plugin-gateway' &&
+          matrix.suite_id == 'repo-e2e-agent-plugin-gateway' &&
           (steps.run_suite.outcome == 'success' || steps.run_suite.outcome == 'failure')
         env: *repo_e2e_env
         run: pnpm test:ui:e2e --shard=5/5

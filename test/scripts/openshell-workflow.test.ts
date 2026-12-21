@@ -6,11 +6,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
-const LIVE_E2E_WORKFLOW_PATH = ".github/workflows/openclaw-live-and-e2e-checks-reusable.yml";
+const QA_LIVE_WORKFLOW_PATH = ".github/workflows/openclaw-qa-live-suites.yml";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 function workflowSteps() {
-  return parse(readFileSync(LIVE_E2E_WORKFLOW_PATH, "utf8")).jobs.validate_special_e2e
+  return parse(readFileSync(QA_LIVE_WORKFLOW_PATH, "utf8")).jobs.validate_openshell_e2e
     .steps as Array<{
     name?: string;
     run?: string;

@@ -51,5 +51,4 @@ jobs:
       published_upgrade_survivor_baselines: ${{ inputs.baselines || 'supported-lines' }}
       published_upgrade_survivor_scenarios: ${{ inputs.scenarios || 'plugin-deps-cleanup legacy-operator-state' }}
       shared_image_artifact_namespace: update-migration
-      shared_image_policy: no-push-artifact
       telegram_mode: none

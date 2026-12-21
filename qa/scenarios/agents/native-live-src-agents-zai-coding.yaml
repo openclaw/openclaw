@@ -1,0 +1,37 @@
+title: Native live Z.AI Coding Plan
+
+scenario:
+  id: native-live-src-agents-zai-coding
+  surface: agent-runtime
+  category: agent-runtime.hosted-provider-execution
+  coverage:
+    secondary:
+      - agent-runtime.hosted-provider-turns
+      - agent-runtime.provider-specific-model-options
+  objective: Verify agent turns against the Z.AI Coding Plan endpoint.
+  successCriteria:
+    - Coding Plan turns complete with the Coding Plan credential and endpoint.
+  docsRefs:
+    - contributing/help/testing/live-workflows.md
+  codeRefs:
+    - scripts/test-live-shard.mts
+    - src/agents/zai.live.test.ts
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/live-suite.ts
+    summary: Runs the native-live-src-agents-zai-coding live shard against the selected candidate with real providers.
+    timeoutMs: 900000
+    config:
+      liveRunner: native
+      releaseProfiles:
+        - stable
+        - full
+    args:
+      - --scenario
+      - native-live-src-agents-zai-coding
+      - --shard
+      - native-live-src-agents-zai-coding
+      - --env
+      - ZAI_CODING_LIVE_TEST=1
+      - --artifact-base
+      - ${outputDir}

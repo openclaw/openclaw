@@ -1,27 +1,18 @@
-import {
-  formatQaDockerE2eLaneUsage,
-  listQaDockerE2eLaneNames,
-  parseQaDockerE2eLaneArgs,
-  runQaDockerE2eLane,
-} from "./docker-e2e-lane.fixture.ts";
+import { spawnSync } from "node:child_process";
 
-const args = parseQaDockerE2eLaneArgs(process.argv.slice(2));
-if (args.kind === "help") {
-  console.log(formatQaDockerE2eLaneUsage());
-  process.exit(0);
-}
-if (args.kind === "list") {
-  console.log(listQaDockerE2eLaneNames().join("\n"));
-  process.exit(0);
-}
-
-const result = runQaDockerE2eLane(args.laneName);
-
-if (result.error) {
-  console.error(result.error);
+const [flag, lane] = process.argv.slice(2);
+if (flag !== "--lane" || !lane) {
+  console.error(
+    "Usage: node --import tsx test/e2e/qa-lab/runtime/docker-e2e-lane.ts --lane <name>",
+  );
   process.exit(1);
 }
-if (result.signal) {
-  process.kill(process.pid, result.signal);
+
+const result = spawnSync(process.execPath, ["scripts/test-docker-all.mjs"], {
+  env: { ...process.env, OPENCLAW_DOCKER_ALL_LANES: lane },
+  stdio: "inherit",
+});
+if (result.error) {
+  throw result.error;
 }
 process.exit(result.status ?? 1);

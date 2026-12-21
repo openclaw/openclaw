@@ -1,0 +1,29 @@
+title: Docker update first-hop compatibility
+
+scenario:
+  id: docker-update-first-hop-compat
+  surface: cli
+  category: cli.updates-and-upgrades
+  coverage:
+    secondary:
+      - cli.update-status-and-rpc
+      - cli.package-manager-installs
+  objective: Verify every recorded published updater can install the candidate and that the installed candidate can perform the next update.
+  successCriteria:
+    - Each recorded source release updates to the candidate with a completed receipt for the expected version.
+    - The candidate owns release admission and refuses an unsupported target without changing the install.
+    - The updated candidate completes a second hop to a later package.
+  docsRefs:
+    - docs/cli/update.md
+    - contributing/help/testing-updates-plugins.md
+  codeRefs:
+    - scripts/e2e/update-first-hop-compat-docker.sh
+    - scripts/e2e/lib/update-first-hop-package-fixtures.mjs
+    - scripts/e2e/lib/upgrade-survivor/update-first-hop-compat.sh
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts
+    summary: Runs the update-first-hop-compat Docker lane against the selected candidate.
+    args:
+      - --lane
+      - update-first-hop-compat

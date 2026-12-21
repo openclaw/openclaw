@@ -1,0 +1,29 @@
+title: Docker root-managed VPS upgrade
+
+scenario:
+  id: docker-root-managed-vps-upgrade
+  surface: cli
+  category: linux-host.deployment-targets
+  coverage:
+    secondary:
+      - linux-host.vps
+      - linux-host.update-path
+      - cli.update-status-and-rpc
+  objective: Verify a published install owned by root on a VPS-style host updates to the candidate and stays usable.
+  successCriteria:
+    - The published baseline is installed and updated as uid 0.
+    - The updated CLI remains usable by the root-managed host.
+    - Configured state survives and the Gateway health and RPC probes pass.
+  docsRefs:
+    - docs/install/updating.md
+    - contributing/help/testing-updates-plugins.md
+  codeRefs:
+    - scripts/e2e/upgrade-survivor-docker.sh
+    - scripts/e2e/lib/upgrade-survivor/run.sh
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts
+    summary: Runs the root-managed-vps-upgrade Docker lane against the selected candidate.
+    args:
+      - --lane
+      - root-managed-vps-upgrade

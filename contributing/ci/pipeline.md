@@ -616,9 +616,9 @@ Page deletions and renames preserve this targeting. Explicit Node owners for
 Markdown inputs remain selected; workspace templates under
 `docs/reference/templates/` and unowned source inputs retain the full fallback.
 
-When `docker-seed-e2e` selects the published upgrade survivor, it uploads
-`docker-seed-upgrade-survivor-proof` even after a failure. The artifact contains
-scheduler summaries and sanitized survivor reports. Failed reports include
+`docker-seed-e2e` uploads `docker-seed-upgrade-survivor-proof` even after a
+failure. The artifact contains QA Lab evidence, Docker lane summaries and
+sanitized survivor reports. Failed reports include
 bounded, redacted baseline and candidate agent-turn output. Both successful and
 failed legacy-operator reports keep bounded, redacted formerly bundled Doctor
 proof output and registry logs; private scenario state and raw logs remain
@@ -675,9 +675,9 @@ Main, including hourly `validation_tier=main` dispatches, prepares its smoke tar
 `scripts/package-openclaw-for-docker.mjs --skip-build`. This retains all runtime
 JavaScript, plugin assets, Control UI, metadata, and public SDK declarations;
 the shared packer still runs its complete tarball integrity check. The
-scheduler consumes that tarball through `OPENCLAW_CURRENT_PACKAGE_TGZ` without
-rebuilding it. Full Release Validation children use the same smoke package;
-ordinary full-tier manual CI retains the declaration-complete full package build.
+job pins that tarball by SHA-256 and QA Lab runs the selected Docker scenarios
+against it without rebuilding. Full Release Validation children and manual CI
+prepare it the same way. Frozen targets run QA Lab from the workflow revision.
 
 Ordinary upstream manual CI retains the survivor and adds
 `cron-mcp-cleanup`, `mcp-channels`, `mcp-code-mode-gateway`, and

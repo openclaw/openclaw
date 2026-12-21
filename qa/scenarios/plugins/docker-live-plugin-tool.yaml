@@ -1,0 +1,26 @@
+title: Docker live plugin tool
+
+scenario:
+  id: docker-live-plugin-tool
+  surface: plugins
+  category: plugins.provider-and-tool-plugins
+  coverage:
+    secondary:
+      - plugins.tool-plugin-live-openai
+      - plugins.install-sources
+  objective: Verify a real OpenAI turn calls a tool from a plugin installed through npm pack.
+  successCriteria:
+    - The fixture plugin installs under the managed npm root with an npm-pack record.
+    - The live agent turn calls the plugin tool and the transcript records the call.
+  docsRefs:
+    - docs/plugins/building-plugins.md
+  codeRefs:
+    - scripts/e2e/live-plugin-tool-docker.sh
+    - scripts/e2e/lib/live-plugin-tool/assertions.mjs
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts
+    summary: Runs the live-plugin-tool Docker lane against the selected candidate.
+    args:
+      - --lane
+      - live-plugin-tool

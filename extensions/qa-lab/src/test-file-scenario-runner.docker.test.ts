@@ -11,6 +11,7 @@ import type {
 import {
   dockerE2eLaneName,
   prepareDockerE2eEnvironment as prepareActualDockerE2eEnvironment,
+  resolveDockerCandidateScenarioIds,
   type QaPreparedDockerEvidence,
 } from "./test-file-scenario-docker-batch.js";
 import {
@@ -48,12 +49,15 @@ function candidateManifest(repoRoot?: string, registry = false, packageName = "c
     schema: "openclaw.qa-docker-candidate/v1",
     schemaVersion: 1,
     sourceSha: "a".repeat(40),
+    sourceRoot: repoRoot ?? "/checkout",
     candidate: repoRoot
       ? {
           package: { ...packageInfo, path: path.join(repoRoot, packageName) },
           registry: registry ? { ...registryInfo, dir: path.join(repoRoot, "registry") } : null,
         }
       : null,
+    images: null as { bare: string | null; functional: string | null } | null,
+    execution: null as Record<string, unknown> | null,
   };
 }
 
@@ -263,6 +267,249 @@ it("keeps prepared Docker receipts immutable and rejects launch/environment mism
     );
     expect(runCommand).not.toHaveBeenCalled();
   }
+});
+
+it("runs a supplied release candidate from its own checkout without repacking or rebuilding", async () => {
+  const repoRoot = await makeTempRepo("qa-docker-supplied-");
+  const candidateRoot = await makeTempRepo("qa-docker-supplied-source-");
+  const manifestPath = path.join(candidateRoot, "manifest.json");
+  const images = { bare: `sha256:${"d".repeat(64)}`, functional: `sha256:${"e".repeat(64)}` };
+  const manifestBytes = JSON.stringify({
+    ...candidateManifest(candidateRoot, true),
+    images,
+    execution: {
+      lanes: ["update-restart-auth"],
+      allowUnsupportedLanes: false,
+      upgradeBaseline: "openclaw@2026.7.1",
+      upgradeBaselines: null,
+      upgradeScenarios: null,
+    },
+  });
+  await fs.writeFile(manifestPath, manifestBytes);
+  const scenario = makeDockerE2eScenario("one", "update-restart-auth");
+  const prepareCommand = vi.fn(async () => commandResult());
+  const captured: QaPreparedDockerEvidence[] = [];
+  const env = await prepare(repoRoot, {
+    env: {
+      OPENCLAW_CURRENT_PACKAGE_TGZ: "/stale.tgz",
+      OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC: "openclaw@latest",
+    },
+    scenarios: [scenario],
+    suppliedManifestPath: manifestPath,
+    onPrepared: (evidence) => captured.push(evidence),
+    runCommand: prepareCommand,
+  });
+  expect(prepareCommand).not.toHaveBeenCalled();
+  expect(captured[0]!.receipt.artifact.sha256).toBe(
+    createHash("sha256").update(manifestBytes).digest("hex"),
+  );
+
+  const toolingSha = "f".repeat(40);
+  const owner = createQaEvidenceInvocation({
+    scenarios: [scenario],
+    channel: null,
+    launch: {
+      ...captured[0]!.receipt.identity,
+      source: { ref: toolingSha, integrity: null },
+      package: null,
+    },
+  });
+  const runCommand = vi.fn(async (command: QaScenarioCommandExecution) => {
+    await writeSummary(command, { "update-restart-auth": 1 });
+    return commandResult(1);
+  });
+  const result = await run(repoRoot, {
+    env,
+    envMode: "replace",
+    preparedDockerEvidence: captured[0],
+    evidenceAnchors: owner.anchors,
+    concurrency: 3,
+    scenarios: [scenario],
+    runCommand,
+  });
+  expect(runCommand.mock.calls[0]![0]).toMatchObject({
+    cwd: repoRoot,
+    env: {
+      OPENCLAW_DOCKER_ALL_BUILD: "0",
+      OPENCLAW_DOCKER_ALL_PARALLELISM: "3",
+      OPENCLAW_DOCKER_E2E_REPO_ROOT: candidateRoot,
+      OPENCLAW_DOCKER_E2E_SELECTED_SHA: "a".repeat(40),
+      OPENCLAW_CURRENT_PACKAGE_TGZ: path.join(candidateRoot, "candidate.tgz"),
+      OPENCLAW_DOCKER_E2E_BARE_IMAGE: images.bare,
+      OPENCLAW_DOCKER_E2E_FUNCTIONAL_IMAGE: images.functional,
+      OPENCLAW_DOCKER_E2E_REQUIRE_LOCAL_IMAGE: "1",
+      OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC: "openclaw@2026.7.1",
+    },
+  });
+  expect(result.results[0]?.status).toBe("fail");
+  const observed = result.evidence.occurrences.find((entry) =>
+    entry.receipts.some((receipt) => receipt.id === captured[0]!.receipt.id),
+  );
+  expect(observed?.launch.source.ref).toBe(toolingSha);
+});
+
+it("skips a lane the frozen target does not support but fails one that silently vanished", async () => {
+  const repoRoot = await makeTempRepo("qa-docker-omitted-");
+  const result = await run(repoRoot, {
+    scenarios: [
+      makeDockerE2eScenario("omitted", "update-corrupt-plugin"),
+      makeDockerE2eScenario("vanished", "plugin-update"),
+    ],
+    runCommand: async (command) => {
+      await fs.writeFile(
+        path.join(command.env.OPENCLAW_DOCKER_ALL_LOG_DIR!, "summary.json"),
+        JSON.stringify({
+          failures: [],
+          lanes: [],
+          selectedLanes: ["update-corrupt-plugin", "plugin-update"],
+          omittedUnsupportedLanes: ["update-corrupt-plugin"],
+        }),
+      );
+      return commandResult();
+    },
+  });
+  expect(result.results.map(({ status, failureMessage }) => [status, failureMessage])).toEqual([
+    ["skipped", "The selected target does not support update-corrupt-plugin (report-only)"],
+    ["fail", "Docker E2E scheduler returned no result for plugin-update"],
+  ]);
+});
+
+it("runs exactly the lane variants a supplied candidate selects", async () => {
+  const repoRoot = await makeTempRepo("qa-docker-variants-");
+  const manifestPath = path.join(repoRoot, "manifest.json");
+  const lanes = ["plugins-offline", "update-first-hop-compat-a", "update-first-hop-compat-b"];
+  await fs.writeFile(
+    manifestPath,
+    JSON.stringify({
+      ...candidateManifest(repoRoot),
+      images: { bare: `sha256:${"d".repeat(64)}`, functional: null },
+      execution: {
+        lanes,
+        allowUnsupportedLanes: false,
+        upgradeBaseline: null,
+        upgradeBaselines: null,
+        upgradeScenarios: null,
+      },
+    }),
+  );
+  const scenarios = [
+    makeDockerE2eScenario("hops", "update-first-hop-compat"),
+    makeDockerE2eScenario("live-plugins", "plugins"),
+    makeDockerE2eScenario("plugins", "plugins-offline"),
+  ];
+  expect(await resolveDockerCandidateScenarioIds(manifestPath, scenarios)).toEqual([
+    "plugins",
+    "hops",
+  ]);
+  await expect(resolveDockerCandidateScenarioIds(manifestPath, [scenarios[2]!])).rejects.toThrow(
+    "No QA scenario owns Docker lane update-first-hop-compat-a",
+  );
+  const selected = [scenarios[0]!, scenarios[2]!];
+  let preparedDockerEvidence: QaPreparedDockerEvidence | undefined;
+  const env = await prepare(repoRoot, {
+    scenarios: selected,
+    suppliedManifestPath: manifestPath,
+    onPrepared: (evidence) => {
+      preparedDockerEvidence = evidence;
+    },
+  });
+  const runCommand = vi.fn(async (command: QaScenarioCommandExecution) => {
+    await writeSummary(command, { "plugins-offline": 0, "update-first-hop-compat-a": 0 });
+    return commandResult();
+  });
+  const result = await run(repoRoot, {
+    env,
+    envMode: "replace",
+    preparedDockerEvidence,
+    scenarios: selected,
+    runCommand,
+  });
+  const command = runCommand.mock.calls[0]![0];
+  expect(command.env.OPENCLAW_DOCKER_ALL_LANES!.split(",").toSorted()).toEqual(lanes);
+  expect(command.env.OPENCLAW_DOCKER_ALL_BUILD).toBe("0");
+  expect(result.results.map(({ status, failureMessage }) => [status, failureMessage])).toEqual([
+    ["fail", "Docker E2E scheduler returned no result for update-first-hop-compat-b"],
+    ["pass", undefined],
+  ]);
+  expect(
+    result.evidence.entries.map(({ test, execution }) => [
+      test.id,
+      execution?.artifacts.slice(1).map((artifact) => path.basename(artifact.path)),
+    ]),
+  ).toEqual([
+    ["hops", ["update-first-hop-compat-a.log"]],
+    ["plugins", ["plugins-offline.log"]],
+  ]);
+});
+
+it("keeps the candidate's exact lanes in fail-fast runs and stops after a failure", async () => {
+  const repoRoot = await makeTempRepo("qa-docker-fail-fast-");
+  const manifestPath = path.join(repoRoot, "manifest.json");
+  const shard = "bundled-plugin-install-uninstall-0";
+  await fs.writeFile(
+    manifestPath,
+    JSON.stringify({
+      ...candidateManifest(repoRoot),
+      images: { bare: `sha256:${"d".repeat(64)}`, functional: null },
+      execution: {
+        lanes: [shard, "gateway-network", "plugins-offline"],
+        allowUnsupportedLanes: false,
+        upgradeBaseline: null,
+        upgradeBaselines: null,
+        upgradeScenarios: null,
+      },
+    }),
+  );
+  const scenarios = [
+    makeDockerE2eScenario("shard", "bundled-plugin-install-uninstall"),
+    makeDockerE2eScenario("network", "gateway-network"),
+    makeDockerE2eScenario("plugins", "plugins-offline"),
+  ];
+  let preparedDockerEvidence: QaPreparedDockerEvidence | undefined;
+  const env = await prepare(repoRoot, {
+    scenarios,
+    suppliedManifestPath: manifestPath,
+    onPrepared: (evidence) => {
+      preparedDockerEvidence = evidence;
+    },
+  });
+  const launched: Array<string | undefined> = [];
+  const result = await run(repoRoot, {
+    env,
+    envMode: "replace",
+    failFast: true,
+    preparedDockerEvidence,
+    scenarios,
+    runCommand: async (command) => {
+      const lane = command.env.OPENCLAW_DOCKER_ALL_LANES;
+      launched.push(lane);
+      const exitCode = lane === "gateway-network" ? 1 : 0;
+      if (lane) {
+        await writeSummary(command, { [lane]: exitCode });
+      }
+      return commandResult(exitCode);
+    },
+  });
+  expect(launched).toEqual([shard, "gateway-network"]);
+  expect(result.results.map(({ scenario, status }) => [scenario.id, status])).toEqual([
+    ["shard", "pass"],
+    ["network", "fail"],
+  ]);
+});
+
+it("refuses a supplied manifest without a package instead of packing the checkout", async () => {
+  const repoRoot = await makeTempRepo("qa-docker-supplied-empty-");
+  const manifestPath = path.join(repoRoot, "manifest.json");
+  await fs.writeFile(manifestPath, JSON.stringify(candidateManifest()));
+  const runCommand = vi.fn(async () => commandResult());
+  await expect(
+    prepare(repoRoot, {
+      scenarios: [makeDockerE2eScenario("one", "update-restart-auth")],
+      suppliedManifestPath: manifestPath,
+      runCommand,
+    }),
+  ).rejects.toThrow("does not contain a package");
+  expect(runCommand).not.toHaveBeenCalled();
 });
 
 describe("qa test file scenario runner", () => {

@@ -1,0 +1,38 @@
+title: Agent plugin Gateway E2E
+
+scenario:
+  id: repo-e2e-agent-plugin-gateway
+  surface: plugins
+  category: plugins.provider-and-tool-plugins
+  coverage:
+    secondary:
+      - plugins.tool-plugin-mcp-tools
+  objective: Verify a Gateway loads an agent plugin and serves its MCP tools.
+  successCriteria:
+    - The Gateway installs the agent plugin and completes a turn that uses its MCP tool.
+  docsRefs:
+    - docs/plugins/bundles.md
+  codeRefs:
+    - scripts/agent-plugin-gateway-e2e.ts
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/live-suite.ts
+    summary: Runs the agent plugin Gateway suite with a mocked provider.
+    timeoutMs: 4500000
+    config:
+      frozenOmittable: true
+      liveRunner: runtime
+      releaseProfiles:
+        - beta
+        - minimum
+        - stable
+        - full
+    args:
+      - --scenario
+      - repo-e2e-agent-plugin-gateway
+      - --package-script
+      - test:e2e:agent-plugin-gateway
+      - --provider-mode
+      - mock-openai
+      - --artifact-base
+      - ${outputDir}

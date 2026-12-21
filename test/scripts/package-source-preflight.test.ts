@@ -114,7 +114,7 @@ function runSourceRequirement(step: WorkflowStep, env: Record<string, string>) {
 }
 
 function runLiveArtifactTupleValidation(packageEnv: Record<string, string>) {
-  const workflow = readWorkflow(".github/workflows/openclaw-live-and-e2e-checks-reusable.yml");
+  const workflow = readWorkflow(".github/workflows/prepare-docker-candidate.yml");
   const step = workflowStep(workflow, "validate_selected_ref", "Validate selected ref");
   const f = workflowFixture("openclaw-live-artifact-tuple-");
   const selectedSha = "a".repeat(40);
@@ -132,10 +132,9 @@ exit 64`,
   const result = f.run(
     step,
     {
-      INPUT_REF: "main",
-      PROVIDED_BARE_IMAGE: "ghcr.io/openclaw/openclaw:test",
+      INPUT_REF: selectedSha,
       SELECTED_SHA: selectedSha,
-      SHARED_IMAGE_POLICY: "existing-only",
+      SHARED_IMAGE_ARTIFACT_NAMESPACE: "test",
       TRUSTED_WORKFLOW_SHA: selectedSha,
       ...packageEnv,
     },
@@ -153,7 +152,6 @@ function createReleaseInputCapture() {
   copyFrozenTargetTooling(tooling, [
     "scripts/plan-release-workflow-matrix.mjs",
     "scripts/lib/direct-run.mjs",
-    "scripts/lib/plugin-prerelease-test-plan.mts",
     "scripts/plan-targeted-docker-lane-groups.mjs",
     "scripts/lib/update-compat-contract.mjs",
     "scripts/lib/numeric-options.mjs",
@@ -328,10 +326,7 @@ it("normalizes release-check package mode and guards the source resolver", () =>
 });
 
 it("resolves source requirements and orders preflight before setup", () => {
-  const { step, before } = jobSteps(
-    "openclaw-live-and-e2e-checks-reusable",
-    "prepare_docker_e2e_image",
-  );
+  const { step, before } = jobSteps("prepare-docker-candidate", "prepare_docker_e2e_image");
   const sourceRequirement = step("Resolve source package requirement");
   const prepareOnlyPreflight = step("Validate prepare-only Docker E2E package source metadata");
   const plannedPreflight = step("Validate Docker E2E package source metadata");

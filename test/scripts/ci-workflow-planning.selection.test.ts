@@ -2047,7 +2047,7 @@ describe("ci workflow guards", () => {
       const packageStep = workflow.jobs["docker-seed-e2e"].steps.find((step: WorkflowStep) =>
         step.run?.includes("scripts/package-openclaw-for-docker.mjs"),
       );
-      expect(evaluateWorkflowCondition(packageStep.if, context)).toBe(!release);
+      expect(evaluateWorkflowCondition(packageStep.if, context)).toBe(true);
     },
   );
 

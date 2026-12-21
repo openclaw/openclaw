@@ -1031,13 +1031,9 @@ process.stdout.write(JSON.stringify({
     ).toMatchObject({ required: false });
   });
 
-  it("requires live-e2e candidate preparation only without a suite filter", () => {
-    expect(plan({ rerunGroup: "live-e2e" }).gates.at(-1)).toMatchObject({ required: true });
-    expect(plan({ liveSuiteFilter: "discord", rerunGroup: "live-e2e" }).gates.at(-1)).toMatchObject(
-      {
-        required: false,
-      },
-    );
+  it("requires candidate preparation for qa-docker and not for qa-suites", () => {
+    expect(plan({ rerunGroup: "qa-docker" }).gates.at(-1)).toMatchObject({ required: true });
+    expect(plan({ rerunGroup: "qa-suites" }).gates.at(-1)).toMatchObject({ required: false });
   });
 
   it("rejects subprocess candidate target mismatch against trusted plan inputs", () => {

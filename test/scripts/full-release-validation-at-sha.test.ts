@@ -617,7 +617,7 @@ describe("full-release-validation-at-sha", () => {
     const value = "spaces 'quotes' \"double\" = & ? $() `command`\n\u00e9\u65e5\u672c";
     const result = runSuccessfully(fixture, [
       "-f",
-      `live_suite_filter=${value}`,
+      `scenario_filter=${value}`,
       "-f",
       "run_release_soak=true",
       "-f",
@@ -630,7 +630,7 @@ describe("full-release-validation-at-sha", () => {
       inputs: intent.request.wireInputs,
     });
     expect(payload.body.inputs).toMatchObject({
-      live_suite_filter: value,
+      scenario_filter: value,
       cross_os_suite_filter: "",
       run_release_soak: "true",
       reuse_evidence: "false",
@@ -697,7 +697,7 @@ describe("full-release-validation-at-sha", () => {
 
   it("rejects oversized UTF-8 inputs before payload preparation or remote mutation", () => {
     const fixture = createDispatchFixture();
-    const result = fixture.run(["-f", `live_suite_filter=${"\u00e9".repeat(34_000)}`]);
+    const result = fixture.run(["-f", `scenario_filter=${"\u00e9".repeat(34_000)}`]);
     expectDispatchFailure(result, "Dispatch request exceeds its byte limit");
     expect(fixture.readPayloadEvents()).toEqual([]);
     expect(fixture.calls().filter((call) => ghApiMethod(call) !== "GET")).toEqual([]);
@@ -1060,7 +1060,7 @@ describe("full-release-validation-at-sha", () => {
           run_release_soak: false,
           fail_fast: false,
           reuse_evidence: true,
-          live_suite_filter: "",
+          scenario_filter: "",
           cross_os_suite_filter: "",
         },
         wireInputs: { run_release_soak: "false", fail_fast: "false", reuse_evidence: "true" },

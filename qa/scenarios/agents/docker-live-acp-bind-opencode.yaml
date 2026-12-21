@@ -1,0 +1,26 @@
+title: Docker live ACP OpenCode binding
+
+scenario:
+  id: docker-live-acp-bind-opencode
+  surface: app-sdk
+  category: app-sdk.compatibility
+  coverage:
+    secondary:
+      - app-sdk.acp-acpx-harness-sessions
+      - channels.runtime-conversation-routing
+  objective: Verify a conversation binds to a real OpenCode agent over ACP and receives its replies.
+  successCriteria:
+    - The conversation binds to OpenCode and later messages route to the bound session.
+    - The reply is correlated with the routed user turn in the transcript.
+  docsRefs:
+    - docs/tools/acp-agents.md
+  codeRefs:
+    - scripts/test-live-acp-bind-docker.sh
+    - src/gateway/gateway-acp-bind.live.test.ts
+  execution:
+    kind: script
+    path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts
+    summary: Runs the live-acp-bind-opencode Docker lane against the selected candidate.
+    args:
+      - --lane
+      - live-acp-bind-opencode

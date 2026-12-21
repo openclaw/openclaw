@@ -289,7 +289,8 @@ const LEGACY_CHILD_SPECS = Object.freeze([
       "install-smoke",
       "cross-os",
       "windows-node",
-      "live-e2e",
+      "qa-suites",
+      "qa-docker",
       "package",
       "qa-parity",
       "qa-live",
@@ -340,7 +341,7 @@ const CHILD_SPECS = Object.freeze([
     displayName: "OpenClaw Release Checks",
     key: "releaseChecksIndependent",
     parentJobName: "Run release checks independent validation",
-    rerunGroups: ["all", "install-smoke", "live-e2e", "qa-parity", "qa-live"],
+    rerunGroups: ["all", "install-smoke", "qa-suites", "qa-parity", "qa-live"],
     suffix: "-release-checks-independent",
     workflow: "openclaw-release-checks.yml",
   },
@@ -349,7 +350,7 @@ const CHILD_SPECS = Object.freeze([
     displayName: "OpenClaw Release Checks",
     key: "releaseChecksCandidate",
     parentJobName: "Run release checks candidate validation",
-    rerunGroups: ["all", "cross-os", "windows-node", "live-e2e", "package", "qualified-package"],
+    rerunGroups: ["all", "cross-os", "windows-node", "qa-docker", "package", "qualified-package"],
     suffix: "-release-checks-candidate",
     workflow: "openclaw-release-checks.yml",
   },
@@ -1034,19 +1035,15 @@ function candidatePreparationRequired(input) {
   ) {
     return false;
   }
-  if (
-    [
-      "all",
-      "plugin-prerelease",
-      "cross-os",
-      "windows-node",
-      "package",
-      "qualified-package",
-    ].includes(input.rerunGroup)
-  ) {
-    return true;
-  }
-  return input.rerunGroup === "live-e2e" && !stringValue(input.liveSuiteFilter).trim();
+  return [
+    "all",
+    "plugin-prerelease",
+    "cross-os",
+    "windows-node",
+    "qa-docker",
+    "package",
+    "qualified-package",
+  ].includes(input.rerunGroup);
 }
 
 function releaseExecutionChildRequired(spec, input, npmTelegramForAll) {
@@ -1059,13 +1056,6 @@ function releaseExecutionChildRequired(spec, input, npmTelegramForAll) {
   switch (spec.key) {
     case "npmTelegram":
       return input.rerunGroup === "npm-telegram" || npmTelegramForAll;
-    case "releaseChecksCandidate":
-      return (
-        ["all", "cross-os", "windows-node", "package", "qualified-package"].includes(
-          input.rerunGroup,
-        ) ||
-        (input.rerunGroup === "live-e2e" && !stringValue(input.liveSuiteFilter).trim())
-      );
     default:
       return spec.rerunGroups.includes(input.rerunGroup);
   }
@@ -1090,9 +1080,14 @@ function canonicalSkippedPlanChild(spec, { evidenceReuse, expected }) {
   };
 }
 
+export function recordedRerunGroupSelectsChild(spec, rerunGroup) {
+  const groups = rerunGroup === "live-e2e" ? ["qa-suites", "qa-docker"] : [rerunGroup];
+  return groups.some((group) => spec.rerunGroups.includes(group));
+}
+
 function executionPlanChildRequired(spec, rerunGroup) {
   if (spec.key !== "npmTelegram") {
-    return spec.rerunGroups.includes(rerunGroup);
+    return recordedRerunGroupSelectsChild(spec, rerunGroup);
   }
   return rerunGroup === "all" || rerunGroup === "npm-telegram";
 }
@@ -3250,7 +3245,7 @@ export function qualificationChildDispatchInputs(
       add("skip_package_telegram_e2e", scope.skipPackageTelegramE2e);
       add("rerun_group", "all");
       for (const key of [
-        "live_suite_filter",
+        "scenario_filter",
         "cross_os_suite_filter",
         "release_package_spec",
         "package_acceptance_package_spec",

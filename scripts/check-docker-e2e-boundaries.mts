@@ -24,11 +24,7 @@ const livePackageBackedLanes = new Set([
   "openai-chat-tools",
   "openwebui",
 ]);
-const sourceCheckoutImageLanes = new Set([
-  "container-image-upgrade",
-  "docker-selected-plugins",
-  "plugin-binding-command-escape",
-]);
+const sourceCheckoutImageLanes = new Set(["container-image-upgrade", "docker-selected-plugins"]);
 
 function readText(relativePath: string) {
   return fs.readFileSync(path.join(ROOT_DIR, relativePath), "utf8");

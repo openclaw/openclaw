@@ -1147,6 +1147,7 @@ async function runUnifiedQaSuite(params: {
             ...(kind === "script" && params.googleUltraStateDir
               ? { googleUltraStateDir: params.googleUltraStateDir }
               : {}),
+            concurrency: params.runParams?.concurrency,
             ...(params.runParams?.failFast ? { failFast: true } : {}),
             ...(shouldLogQaSuiteProgress()
               ? { progress: (message: string) => writeQaSuiteProgress(true, message) }
@@ -1300,6 +1301,7 @@ async function runUnifiedQaSuite(params: {
         outputDir,
         repoRoot,
         scenarios: scriptScenarios,
+        suppliedManifestPath: params.runParams?.dockerCandidateManifestPath,
         onPrepared: (evidence) => {
           preparedDockerEvidence = evidence;
         },

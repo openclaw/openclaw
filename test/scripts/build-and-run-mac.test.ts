@@ -251,7 +251,6 @@ const portableScripts = [
   "scripts/e2e/openai-image-auth-docker.sh",
   "scripts/e2e/openai-web-search-minimal-docker.sh",
   "scripts/e2e/openwebui-docker.sh",
-  "scripts/e2e/plugin-binding-command-escape-docker.sh",
   "scripts/e2e/plugin-lifecycle-matrix-docker.sh",
   "scripts/e2e/plugin-update-unchanged-docker.sh",
   "scripts/e2e/plugins-docker.sh",
