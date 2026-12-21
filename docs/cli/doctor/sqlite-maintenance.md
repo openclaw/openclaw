@@ -48,8 +48,8 @@ help even when the Gateway itself runs as a user service.
 ## Outdated worker instructions
 
 If a resumed worker still follows instructions you replaced, stop the Gateway
-and run `openclaw doctor --fix`. OpenClaw also checks older sessions when it
-starts after an upgrade.
+and run `openclaw doctor --fix`. Upgrades and Gateway startup don't run this
+check, because it reads every saved session.
 
 Before removing generated instructions, OpenClaw verifies a backup of the
 affected database, including archived history. Keep the backup at the reported

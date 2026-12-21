@@ -8,3 +8,13 @@ Read the [update contract](../../docs/install/updating.md#update-implementation-
 - Keep `launcher.ts` frozen. Use Node built-ins only. It starts trials, commits on ready or rolls back. The switched Gateway records outcomes.
 - Follow the [source-comment rule](../../AGENTS.md#design) in the updater. Preserve wire records used as inputs and expectations in the [frozen launcher contract tests](frozen-contract.test.ts).
 - Fix release updates here. Fix shared [bridge](../cli/update-cli/AGENTS.md) behavior in both owners in one PR.
+- **Keep the update window independent of stored history.** Startup after an
+  update and update-driven Doctor runs (`OPENCLAW_UPDATE_IN_PROGRESS=1`) do work
+  that scales with the change, not with database size: no whole-database copy,
+  snapshot or backup, and no full SQLite integrity check. The one exception is
+  the reader-floor recovery image. A data repair that must scan every
+  session, decompress archives or back up a database runs only from explicit
+  `openclaw doctor`. A full copy of a 124 GB agent database once kept a team
+  Gateway down for 7 minutes, so judge startup work on the largest real store,
+  not a small fixture. Owners: `src/commands/doctor-startup-migrations.ts`,
+  `src/commands/doctor-session-transcripts.ts`.
