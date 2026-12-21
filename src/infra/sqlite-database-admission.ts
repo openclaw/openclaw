@@ -33,6 +33,7 @@ import { getSqliteNativeAdmissionFacts } from "./sqlite-native-admission.js";
 import { hasSqlitePostCommitScope, stageSqliteTransactionState } from "./sqlite-post-commit.js";
 import { settleSqliteRowWatchWrite } from "./sqlite-row-watch.js";
 import { sqliteSchemaOwners } from "./sqlite-schema-scope.js";
+import { isSqliteAdmissionFileSharedInProcess } from "./sqlite-worker-identity.js";
 
 export {
   readSqliteDatabaseAdmissions,
@@ -528,6 +529,9 @@ export function* captureSqliteDatabaseDescriptorCustodyLocations(): Iterable<str
 export function retireSqliteDatabaseDescriptorCustody(): void {
   withSqliteDatabaseAdmissionSettlement(() => {
     for (const [identity, custody] of state.registry.descriptors) {
+      if (isSqliteAdmissionFileSharedInProcess(custody)) {
+        continue;
+      }
       if (!state.registry.retireDescriptor(identity, {})) {
         throw new Error(
           `OpenClaw state database descriptor custody remains held for ${custody.location}.`,
