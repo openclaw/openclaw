@@ -985,7 +985,6 @@ openclaw-desktop-panel {
       text-overflow: ellipsis;
     }
     .desktop-touch-action--control {
-      flex-shrink: 0;
       padding-inline: 1px;
     }
     .desktop-touch-action--control .desktop-touch-action__icon {
@@ -1000,8 +999,8 @@ openclaw-desktop-panel {
     }
     .desktop-document .desktop-touch-toolbar select.desktop-sizing {
       min-width: 44px;
-      width: 88px;
-      flex-shrink: 1;
+      max-width: 88px;
+      flex: 1 0 44px;
     }
     .desktop-touch-toolbar,
     .desktop-touch-actions {
