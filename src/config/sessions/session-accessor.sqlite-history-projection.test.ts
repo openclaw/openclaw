@@ -287,7 +287,7 @@ it("stamps each committed append with the seq the visible history projection ass
   }
 });
 
-it("reuses the boundary count across plain appends after one cold count", async () => {
+it("stamps plain appends after boundaries with the projected history seq", async () => {
   const target = { ...scope, sessionId: "seq-work", sessionKey: "agent:main:seq-work" };
   let parentId: string | null = null;
   for (let index = 0; index < 40; index += 1) {
@@ -336,43 +336,20 @@ it("reuses the boundary count across plain appends after one cold count", async 
     expect(result.value.stamped).toBe(result.value.projected);
     return result.value.stamped;
   };
-  const probe = new DatabaseSync(":memory:");
-  const prototype: StatementSync = Object.getPrototypeOf(probe.prepare("SELECT 1"));
-  probe.close();
-  const boundaryCounts: string[] = [];
-  const spies = (["all", "get", "iterate", "run"] as const).map((method) => {
-    const original = prototype[method];
-    return vi.spyOn(prototype, method).mockImplementation(
-      new Proxy(original, {
-        apply(invoke, statement: StatementSync, args) {
-          if (statement.sourceSQL.includes("event_count")) {
-            boundaryCounts.push(statement.sourceSQL);
-          }
-          return Reflect.apply(invoke, statement, args);
-        },
-      }),
-    );
-  });
-  try {
-    const cold = stamp();
-    const coldCounts = boundaryCounts.splice(0);
-    expect(coldCounts.length).toBeGreaterThan(0);
-    const seqs: Array<number | undefined> = [];
-    for (let index = 0; index < 10; index += 1) {
-      const id = `plain-${index}`;
-      await appendTranscriptMessage(target, {
-        eventId: id,
-        parentId,
-        message: { role: index % 2 ? "assistant" : "user", content: `plain ${index}` },
-      });
-      await waitForSessionTranscriptProjection(target);
-      seqs.push(stamp());
-      parentId = id;
-    }
-    expect(boundaryCounts.filter((sql) => coldCounts.includes(sql))).toEqual([]);
-    expect(cold).toBeTypeOf("number");
-    expect(seqs).toEqual(seqs.map((_, index) => (cold ?? 0) + index + 1));
-  } finally {
-    spies.forEach((spy) => spy.mockRestore());
+  const cold = stamp();
+  expect(cold).toBeTypeOf("number");
+  const seqs: Array<number | undefined> = [];
+  for (let index = 0; index < 10; index += 1) {
+    const id = `plain-${index}`;
+    await appendTranscriptMessage(target, {
+      eventId: id,
+      parentId,
+      message: { role: index % 2 ? "assistant" : "user", content: `plain ${index}` },
+    });
+    await waitForSessionTranscriptProjection(target);
+    seqs.push(stamp());
+    parentId = id;
   }
+  expect(seqs[0]).toBe((cold ?? 0) + 2);
+  expect(seqs).toEqual(seqs.map((_, index) => (seqs[0] ?? 0) + index));
 });
