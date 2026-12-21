@@ -189,6 +189,28 @@ describe("transcribeGoogleVertexAudio", () => {
     expect(headers.has("x-goog-api-key")).toBe(false);
   });
 
+  it("uses ADC when request.auth selects provider-default", async () => {
+    const { fetchFn, getRequest } = createRequestCaptureJsonFetch({
+      candidates: [{ content: { parts: [{ text: "provider-default-adc" }] } }],
+    });
+
+    const result = await transcribeGoogleVertexAudio({
+      buffer: Buffer.from("audio"),
+      fileName: "voice.wav",
+      apiKey: "unused",
+      request: { auth: { mode: "provider-default" } },
+      timeoutMs: 1000,
+      fetchFn,
+    });
+
+    expect(result).toEqual({ text: "provider-default-adc", model: "gemini-2.5-flash" });
+    expect(resolveGoogleVertexAuthorizedUserHeadersMock).toHaveBeenCalledOnce();
+    const headers = new Headers(getRequest().init?.headers);
+    expect(headers.get("authorization")).toBe("Bearer adc-token");
+    expect(headers.get("x-goog-user-project")).toBe("quota-project");
+    expect(headers.has("x-goog-api-key")).toBe(false);
+  });
+
   it("preserves an explicit caller Authorization header without calling ADC", async () => {
     const { fetchFn, getRequest } = createRequestCaptureJsonFetch({
       candidates: [{ content: { parts: [{ text: "proxied" }] } }],

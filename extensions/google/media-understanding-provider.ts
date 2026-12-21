@@ -204,7 +204,10 @@ export async function transcribeGoogleVertexAudio(
   if (!usesExplicitApiKeyHeader) {
     headers.delete("x-goog-api-key");
   }
-  const hasExplicitRequestAuth = explicitAuth !== undefined || headers.has("authorization");
+  const hasExplicitRequestAuth =
+    explicitAuth?.mode === "authorization-bearer" ||
+    explicitAuth?.mode === "header" ||
+    headers.has("authorization");
   if (!hasExplicitRequestAuth) {
     const adcHeaders = await resolveGoogleVertexAuthorizedUserHeaders(params.fetchFn);
     headers.set("authorization", adcHeaders.Authorization);

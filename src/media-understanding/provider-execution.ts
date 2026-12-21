@@ -344,7 +344,7 @@ export async function resolveProviderExecutionAuth(params: {
     });
     const effectiveProviderConfig =
       requestContext.baseUrl && requestContext.baseUrl !== providerConfig?.baseUrl
-        ? { ...providerConfig, baseUrl: requestContext.baseUrl }
+        ? { models: [], ...providerConfig, baseUrl: requestContext.baseUrl }
         : providerConfig;
     const context = {
       config: params.cfg,
