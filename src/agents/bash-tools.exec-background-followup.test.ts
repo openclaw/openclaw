@@ -768,19 +768,22 @@ test("keeps a stored exit result through a full wake queue and delivers it once 
   });
   const stored = vi.spyOn(owedResults, "owe");
   const withheld = vi.spyOn(owedResults, "withhold");
+  // Exits from earlier tests can settle late; only this conversation's row matters.
+  const ownCall = ([owed]: [owedResults.Owed, ...unknown[]]) => owed.to.sessionKey === sessionKey;
   const release = path.join(state.workspaceDir, "release-full-queue-exit");
   const others = fillWakeQueue(sessionKey);
   try {
     const exec = backgroundExec(sessionKey, { agentId: "main" });
     runningSession((await exec("full-queue-exit", waitForRelease(release))).details);
     await fs.writeFile(release, "release");
-    await vi.waitFor(() => expect(stored).toHaveBeenCalled(), WAKE_WAIT);
-    await withinTest(expectDefined(stored.mock.results[0], "owed write").value, signal);
+    await vi.waitFor(() => expect(stored.mock.calls.some(ownCall)).toBe(true), WAKE_WAIT);
+    const ownWrite = stored.mock.results[stored.mock.calls.findIndex(ownCall)];
+    await withinTest(expectDefined(ownWrite, "owed write").value, signal);
     // The refused admission settles within a few reads of the stored row.
     await new Promise<void>((resolve) => {
       setTimeout(resolve, 1_500);
     });
-    expect(withheld).not.toHaveBeenCalled();
+    expect(withheld.mock.calls.filter(ownCall)).toEqual([]);
     expect(await owedResults.shouldWake(chat)).toBe(true);
   } finally {
     consumeSelectedSystemEventEntries(sessionKey, others);
@@ -790,7 +793,7 @@ test("keeps a stored exit result through a full wake queue and delivers it once 
     /^Exec completed .*code 0, [^\n]+\nWAITER_DONE$/,
   );
   await vi.waitFor(async () => expect(await owedResults.shouldWake(chat)).toBe(false), WAKE_WAIT);
-  expect(withheld).not.toHaveBeenCalled();
+  expect(withheld.mock.calls.filter(ownCall)).toEqual([]);
   await withinTest(waitForExecScope(sessionKey), signal);
 });
 
