@@ -498,7 +498,7 @@ classification and transcript filename parsing) and `node-crypto-runtime`
     | --- | --- |
     | `plugin-sdk/codex-mcp-projection` | Bundled Codex: project user MCP server config into Codex thread config |
     | `plugin-sdk/codex-session-transcript-runtime` | Bundled Codex: transcript-mirror writes and owner-bound context reads |
-    | `plugin-sdk/ssrf-runtime-internal` | Configured loopback requests from bundled Ollama/browser and the official `@openclaw/llama-cpp-provider` package |
+    | `plugin-sdk/ssrf-runtime-internal` | Configured loopback requests and managed local-service state for bundled Ollama/browser and the official `@openclaw/llama-cpp-provider` package |
 
   </Accordion>
 </AccordionGroup>

@@ -360,6 +360,7 @@ export async function launchCronRun(
             ? "fired"
             : "dropped",
   );
+  let terminalSettlement: Promise<void> | undefined;
   const finalized = await finalizeCompletedCronRunOutcomes(
     state,
     [
@@ -393,8 +394,9 @@ export async function launchCronRun(
     ],
     {
       discardWhenStopped: true,
-      onReceiptSettlement: (settlement) => {
+      onReceiptSettlement: (settlement, terminal = settlement) => {
         pending.receiptSettlement = settlement;
+        terminalSettlement = terminal;
       },
     },
   );
@@ -414,8 +416,8 @@ export async function launchCronRun(
     });
   }
   pending.removeCancellation?.();
-  if (options.runId && !options.terminalTracker?.emitted && pending.receiptSettlement) {
-    void pending.receiptSettlement.then(
+  if (options.runId && !options.terminalTracker?.emitted && terminalSettlement) {
+    void terminalSettlement.then(
       () => pending.completion.resolve({ ok: true, ran: true }),
       (error: unknown) => pending.completion.reject(error),
     );

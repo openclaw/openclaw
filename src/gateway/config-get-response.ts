@@ -10,6 +10,7 @@ import type { GatewayConfigRevisionProjector } from "./config-revision-token.js"
 export type ConfigDisclosureTier = "admin" | "read";
 
 type ConfigGetResponse = Awaited<ReturnType<typeof createConfigGetResponse>>;
+const failedRevisions = new WeakMap<GatewayConfigRevisionProjector, string>();
 const configGetResponseCache = new Map<
   ConfigDisclosureTier,
   {
@@ -53,6 +54,9 @@ async function createConfigGetResponse(
   const appliedConfigHash = getRuntimeConfigAppliedHash();
   return {
     ...disclosed,
+    ...(snapshot.hash && failedRevisions.get(revisionProjector) === snapshot.hash
+      ? { applyFailed: true }
+      : {}),
     hash: disclosed.hash ? revisionProjector.projectRawHash(disclosed.hash) : disclosed.hash,
     configRevisionHash: snapshot.valid
       ? revisionProjector.projectResolvedHash(hashRuntimeConfigValue(snapshot.sourceConfig))
@@ -69,8 +73,14 @@ export async function readConfigGetResponse(params: {
   revisionProjector: GatewayConfigRevisionProjector;
 }): Promise<ConfigGetResponse> {
   const tier = params.disclosure;
+  // Startup and the reload watcher record config health. A read records nothing,
+  // so it never waits behind shared-state writes.
   const readResponse = async () =>
-    createConfigGetResponse(await readConfigFileSnapshot(), tier, params.revisionProjector);
+    createConfigGetResponse(
+      await readConfigFileSnapshot({ observe: false }),
+      tier,
+      params.revisionProjector,
+    );
   const getHotReloadStatus = params.getHotReloadStatus;
   if (!getHotReloadStatus || getHotReloadStatus() !== "active") {
     return readResponse();
@@ -105,6 +115,16 @@ export async function readConfigGetResponse(params: {
   }
 }
 
-export function invalidateConfigGetResponseCache(): void {
+export function invalidateConfigGetResponseCache(
+  gateway?: GatewayConfigRevisionProjector,
+  failedHash?: string,
+): void {
   configGetResponseCache.clear();
+  if (gateway) {
+    if (failedHash) {
+      failedRevisions.set(gateway, failedHash);
+    } else {
+      failedRevisions.delete(gateway);
+    }
+  }
 }
