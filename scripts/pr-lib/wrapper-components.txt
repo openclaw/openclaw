@@ -2533,6 +2533,7 @@ src/state/openclaw-state-schema-inspection.ts
 src/state/openclaw-state-schema-legacy.ts
 src/state/openclaw-state-schema-preflight.ts
 src/state/openclaw-state-schema-publication.ts
+src/state/openclaw-state-schema-snapshot.worker.ts
 src/state/openclaw-state-schema.sql
 src/state/openclaw-state-schema.ts
 src/state/openclaw-state-worker-context.capture.ts

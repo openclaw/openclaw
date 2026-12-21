@@ -30,9 +30,13 @@ import {
   type GatewayLockHandle,
 } from "../infra/gateway-lock.js";
 import { resolveEffectiveHomeDir } from "../infra/home-dir.js";
+import { readPackageName } from "../infra/package-json.js";
+import { packageReleaseGlobalRoot } from "../infra/package-release-slot-path.js";
+import { isOpenClawOwnedPackagePrefix } from "../infra/package-release-slot.js";
 import {
   lstatIfExists,
   pathEntryExists as pathExists,
+  realpathOrResolve,
   resolveIdentityPathViaExistingAncestorSync,
 } from "../infra/path-existence.js";
 import { resolveSqliteDatabaseFilePaths } from "../infra/sqlite-files.js";
@@ -797,6 +801,22 @@ async function resolveStateCleanupWorkspaces(
       ? await resolveMacosInstallationPaths(cleanup.env ?? process.env, opts.preserveInstallation)
       : undefined;
   const paths = new Set([...workspaceTargets.keys(), ...(kept?.preserveInstallations ?? [])]);
+  if (opts?.preserveInstallation === "cli") {
+    const launcher = path.join(stateDir, "bin", "openclaw");
+    const tools = path.join(stateDir, "tools");
+    const node = path.join(tools, "node");
+    const prefix = await realpathOrResolve(node);
+    if (
+      path.dirname(prefix) === tools &&
+      isOpenClawOwnedPackagePrefix(prefix, stateDir) &&
+      (await lstatIfExists(launcher))?.isFile() &&
+      (await readPackageName(path.join(packageReleaseGlobalRoot(prefix), "openclaw"))) ===
+        "openclaw"
+    ) {
+      paths.add(launcher);
+      paths.add(node);
+    }
+  }
   const present = opts?.dryRun ? [...paths] : await existingPaths([...paths]);
   present.push(...(await existingPaths(kept?.preserveEntries ?? [])));
   const dependencies = await collectCleanupPathDependencies(present);
