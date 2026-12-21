@@ -23,13 +23,21 @@ import {
   isRpcSourceExecuting,
   type RpcSourceRef,
 } from "./session-controller.rpc-sources.js";
+import { findSessionControllerEntries } from "./session-controller.state.js";
 
 type RpcCancellationPublication = {
   owner: RpcCancellationOwner;
+  isReplaySuperseded(): boolean;
   event?: object;
   persistence?: Promise<void>;
 };
 const publishing = new AsyncLocalStorage<RpcCancellationPublication>();
+type ReceiptIdentity = Readonly<{ sessionId: string; lifecycleRevision: string }>;
+const receiptIdentities = new WeakMap<object, ReceiptIdentity>();
+
+export function getTerminalCancellationReceiptIdentity(event: object): ReceiptIdentity | undefined {
+  return receiptIdentities.get(event);
+}
 
 function getProjectingRpcCancellationSource(ref: RpcSourceRef, runId: string) {
   if (
@@ -148,7 +156,41 @@ export function captureRpcCancellationPublication(
       }
     },
   };
-  const publication: RpcCancellationPublication = { owner };
+  const isReplaySuperseded = () => {
+    if (
+      getAgentRunLifecycleGeneration() !== lifecycleGeneration ||
+      context.lifecycleGeneration !== lifecycleGeneration
+    ) {
+      throw new Error("Terminal cancellation replay lost its lifecycle generation");
+    }
+    if (!ref.input.abortSignal.aborted) {
+      throw new Error("Terminal cancellation replay has no cancellation signal");
+    }
+    const registered = getAgentRunContext(runId);
+    const currentRpc = getRpcSourceForGateway(runId, gateway);
+    const controllerReplaced = findSessionControllerEntries(id.sessionKey, ref.input.target).some(
+      (entry) => entry.active !== undefined && entry.active !== operation,
+    );
+    const sourceGeneration = getRpcSourceLifecycleGeneration(ref);
+    const current = getRpcSourceIdentity(ref);
+    return (
+      (registered && registered !== context) ||
+      (currentRpc && currentRpc !== ref) ||
+      (sourceGeneration !== undefined && sourceGeneration !== lifecycleGeneration) ||
+      controllerReplaced ||
+      (ref.input.claim && ref.input.claim !== claim) ||
+      (claim.operation && claim.operation !== operation) ||
+      ref.input.protocolRunId !== runId ||
+      context.sessionKey !== id.sessionKey ||
+      context.sessionId !== id.sessionId ||
+      context.agentId !== id.agentId ||
+      current.agentId !== id.agentId ||
+      current.sessionKey !== id.sessionKey ||
+      current.sessionId !== id.sessionId ||
+      current.storePath !== id.storePath
+    );
+  };
+  const publication: RpcCancellationPublication = { owner, isReplaySuperseded };
   return (publish: () => void) => {
     const saveClaim =
       getAgentRunLifecycleGeneration() === lifecycleGeneration &&
@@ -225,6 +267,13 @@ export function bindRpcCancellationPersistence(
   }
   publication.event = event;
   publication.persistence = persistence;
+  receiptIdentities.set(
+    event,
+    Object.freeze({
+      sessionId: publication.owner.sessionId,
+      lifecycleRevision: publication.owner.lifecycleRevision,
+    }),
+  );
   return true;
 }
 
@@ -243,7 +292,8 @@ export function captureTerminalCancellationTarget(
     entry?: SessionEntry;
   },
 ) {
-  const owner = publishing.getStore()?.owner,
+  const publication = publishing.getStore();
+  const owner = publication?.owner,
     source = selection.capturedReadSource,
     entry = selection.entry;
   if (
@@ -277,7 +327,7 @@ export function captureTerminalCancellationTarget(
     throw new Error("Terminal cancellation target changed before selection");
   }
   const allowSessionWrite = selection.storeKeys.length === 1 && isUnsharedTerminalTarget(entry);
-  return (
+  const bind = (
     operation: SessionEntryPatchOperation,
     readOriginalActivity: () => Promise<number | undefined>,
     options?: { allowSessionWrite?: false; deletionGuard?: () => void },
@@ -291,12 +341,23 @@ export function captureTerminalCancellationTarget(
     ) {
       throw new Error("Terminal cancellation operation differs from its reserved event");
     }
+    const deletionGuard = options?.deletionGuard;
     bindTerminalCancellationTarget(operation, {
       ...owner,
-      ...(options?.deletionGuard ? { assertCurrent: options.deletionGuard } : {}),
+      ...(deletionGuard
+        ? {
+            assertCurrent() {
+              deletionGuard();
+              if (publication.isReplaySuperseded()) {
+                throw new Error("Terminal cancellation replay lost its RPC owner");
+              }
+            },
+          }
+        : {}),
       source: Object.freeze({ ...source }),
       readOriginalActivity,
       allowSessionWrite: allowSessionWrite ? options?.allowSessionWrite : false,
     });
   };
+  return { bind, isReplaySuperseded: () => publication.isReplaySuperseded() };
 }

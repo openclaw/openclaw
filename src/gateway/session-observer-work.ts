@@ -15,7 +15,11 @@ import { resolveSessionSubscriptionKey } from "./session-subscription-keys.js";
 export type SessionObserverEventSteps = Generator<
   | { sessionKey: string; agentId: string; reader?: SessionObserverRead }
   | { work: Promise<unknown> }
-  | { cancellation: Promise<void>; stillCurrent: () => boolean; discard: () => void },
+  | {
+      cancellation: Promise<void>;
+      stillCurrent: () => boolean;
+      discard: (saveRejected?: boolean) => void;
+    },
   void,
   SessionEntry | undefined
 >;
@@ -123,7 +127,7 @@ export function createSessionObserverWork(params: {
               try {
                 await pending.cancellation;
               } catch {
-                pending.discard();
+                pending.discard(true);
                 return;
               }
               if (disposal || !pending.stillCurrent()) {

@@ -27,6 +27,7 @@ import { readLifecycleWriteCustody } from "../../infra/lifecycle-write-custody.j
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import type { createSqliteWorkerLifecycle } from "../../infra/sqlite-worker-broker-lifecycle.js";
 import { SqliteWorkerBroker } from "../../infra/sqlite-worker-broker.js";
+import type { StoreClient } from "../../infra/sqlite-worker-broker.types.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import {
   appendWorkerRow,
@@ -38,6 +39,7 @@ import * as queueOwner from "../../shared/store-writer-queue.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
 import { isAgentDatabaseClosing } from "../../state/openclaw-agent-db-resources.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import type { AgentDatabaseExecutionScope } from "../../state/openclaw-agent-execution-contract.js";
 import { captureOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
 import { agentDatabaseWriteAdmissionState } from "../../state/openclaw-agent-write-admission-state.js";
 import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
@@ -625,6 +627,160 @@ describe.skipIf(!mixedAgentConnection).each([false, true])(
     );
   },
 );
+
+function saveNativeMarker(worker: AgentDatabaseExecutionScope, sessionKey: string) {
+  return worker.execute({
+    type: "session.entry.patch.commit",
+    input: {
+      sessionKey,
+      selection: { kind: "entry", sessionKey, exact: true },
+      operationLabel: "session-entry.patch",
+      validateCanonicalKeys: false,
+      operation: { kind: "fields", patch: { abortedLastRun: true } },
+    },
+  });
+}
+
+function savedNativeMarker(target: ReturnType<typeof prepareWindow>) {
+  return withObserver(
+    async (db) =>
+      (
+        await db.query(
+          `SELECT entry_json::jsonb->>'abortedLastRun' AS aborted FROM ${target.schema}.session_nodes WHERE session_key=$1 AND current_session_id=$2`,
+          [target.scope.sessionKey, target.scope.sessionId],
+        )
+      ).rows,
+  );
+}
+
+describe.skipIf(!mixedAgentConnection)("PostgreSQL prepared peer loss", () => {
+  useMixedAgentPair("postgres", "postgres");
+
+  it("keeps an unrelated primary write admitted when its prepared peer exits", async () => {
+    const target = prepareWindow();
+    const execution = captureOpenClawAgentDatabaseExecution({
+      agentId: "main",
+      path: target.scope.storePath,
+    });
+    const source = createSessionWorkerExecutionSource(() => execution.assertCurrent(), "retired");
+    using observation = vi.spyOn(SqliteWorkerBroker.prototype, "isAvailable");
+    const lost = vi.fn();
+    const unlisten = execution.onTerminal(lost);
+    const entered = createDeferred();
+    const release = createDeferred();
+    let write: Promise<unknown> | undefined;
+    try {
+      const { sessionId, sessionKey } = target.scope;
+      await execution.prepare({
+        ...source,
+        sessionWrite: { kind: "append", sessionId, sessionKey },
+      });
+      const primary = execution.captureGenerationClaim();
+      const broker = observation.mock.contexts.at(-1);
+      assert(broker instanceof SqliteWorkerBroker);
+      const stores: Map<object, StoreClient> = Reflect.get(broker, "stores");
+      const peer = [...stores.values()].find(
+        ({ actor }) =>
+          actor.databasePath === target.scope.storePath &&
+          actor.slot.carrierClass === "postgres-session",
+      );
+      assert(peer, "expected the prepared optional peer");
+      write = execution.runExisting(source, async (worker) => {
+        await worker.execute({ type: "session.entry.read", input: { sessionKeys: [sessionKey] } });
+        entered.resolve();
+        await release.promise;
+        await saveNativeMarker(worker, sessionKey);
+      });
+      await awaitGateBeforeSettlement(
+        entered.promise,
+        write,
+        "primary did not enter its operation",
+      );
+      await peer.actor.slot.worker.terminate();
+      await peer.actor.nativeStopped;
+      release.resolve();
+      await write;
+      expect(await savedNativeMarker(target)).toEqual([{ aborted: "true" }]);
+      primary.assertCurrent();
+      expect(execution.captureGenerationClaim().incarnation).toBe(primary.incarnation);
+      expect(lost).not.toHaveBeenCalled();
+      const lane = execution.reserveSessionLane?.();
+      try {
+        expect(lane?.canUsePeer).toBe(false);
+      } finally {
+        lane?.release();
+      }
+    } finally {
+      release.resolve();
+      await Promise.allSettled([write]);
+      unlisten();
+      await execution.release();
+    }
+  });
+});
+
+describe.skipIf(!mixedAgentConnection)("PostgreSQL terminal peer dispatch", () => {
+  useMixedAgentPair("postgres", "postgres");
+
+  it.for(["unposted refusal", "posted failure"] as const)(
+    "settles a selected terminal lane once after %s",
+    async (boundary) => {
+      const target = prepareWindow();
+      const execution = captureOpenClawAgentDatabaseExecution({
+        agentId: "main",
+        path: target.scope.storePath,
+      });
+      const source = createSessionWorkerExecutionSource(() => execution.assertCurrent(), "retired");
+      using observation = vi.spyOn(SqliteWorkerBroker.prototype, "isAvailable");
+      try {
+        await execution.prepare(source);
+        const claim = execution.captureGenerationClaim();
+        const lane = execution.reserveSessionLane?.();
+        assert(lane?.canUseStopPeer);
+        try {
+          lane.acquire(2);
+          const broker = observation.mock.contexts.at(-1);
+          assert(broker instanceof SqliteWorkerBroker);
+          const lifecycle = Reflect.get(broker, "lifecycle") as ReturnType<
+            typeof createSqliteWorkerLifecycle
+          >;
+          const acquire = lifecycle.acquireSlot;
+          using opens = vi.spyOn(lifecycle, "acquireSlot").mockImplementation(async (...args) => {
+            if (boundary === "unposted refusal" && args[0].sessionPeerOf) {
+              throw new SqliteWorkerError("Optional Stop capacity", "overloaded");
+            }
+            return acquire(...args);
+          });
+          let entered = 0;
+          const result = execution.runExisting(
+            { ...source, sessionWrite: { kind: "terminal-cancellation", ...target.scope, lane } },
+            async (worker) => {
+              entered++;
+              await saveNativeMarker(worker, target.scope.sessionKey);
+              if (boundary === "posted failure") {
+                throw new SqliteWorkerError("Lost save acknowledgment", "outcome-unknown");
+              }
+              return true;
+            },
+          );
+          if (boundary === "posted failure") {
+            await expect(result).rejects.toMatchObject({ code: "outcome-unknown" });
+          } else {
+            await expect(result).resolves.toBe(true);
+          }
+          expect(opens.mock.calls.filter(([options]) => options.sessionPeerOf)).toHaveLength(1);
+          expect(entered).toBe(1);
+          expect(await savedNativeMarker(target)).toEqual([{ aborted: "true" }]);
+          claim.assertCurrent();
+        } finally {
+          lane.release();
+        }
+      } finally {
+        await execution.release();
+      }
+    },
+  );
+});
 
 describe.skipIf(!mixedAgentConnection)("PostgreSQL session lane review", () => {
   useMixedAgentPair("postgres", "postgres");

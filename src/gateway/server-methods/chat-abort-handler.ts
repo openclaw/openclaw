@@ -454,11 +454,15 @@ export async function handleChatAbortRequestWithLifecycle(
   const respondRunStop = async (
     descendants: Parameters<typeof descendantAbortError>[0],
     stopped: boolean | undefined,
+    selectedSession = abortSession,
   ): Promise<void> => {
     const error = descendantAbortError(descendants, "Parent run");
     return error
       ? respond(false, undefined, error)
-      : await respondWithWorkerRuns(stopped ? [runId] : []);
+      : await respondWithWorkerRuns(
+          stopped ? [runId] : [],
+          abortSession.ok ? selectedSession : abortSession,
+        );
   };
   const runSessionSnapshot = async (input: SessionControllerInput) => {
     if (chatOwners.has(input.mailbox.owner)) {
@@ -519,7 +523,7 @@ export async function handleChatAbortRequestWithLifecycle(
         },
       });
       await stopped.completed;
-      await respondRunStop(descendants, aborted);
+      await respondRunStop(descendants, aborted, selectedSession);
       return;
     }
     const embeddedAgentId =

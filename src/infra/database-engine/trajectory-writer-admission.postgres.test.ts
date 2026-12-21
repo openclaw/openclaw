@@ -460,20 +460,12 @@ describe.skipIf(!mixedAgentConnection)("trajectory writer admission", () => {
     const execution = await executionOwner.captureOpenClawAgentDatabaseExecutionAsync(a.options);
     const entered = createDeferredCore();
     const release = createDeferredCore();
-    const selected = createDeferredCore();
     const work: Promise<unknown>[] = [];
-    const capture = executionOwner.captureOpenClawAgentDatabaseExecutionAsync;
-    using discovery = vi
-      .spyOn(executionOwner, "captureOpenClawAgentDatabaseExecutionAsync")
-      .mockImplementationOnce(async (...args) => {
-        await selected.promise;
-        return capture(...args);
-      });
+    using discovery = vi.spyOn(executionOwner, "captureOpenClawAgentDatabaseExecutionAsync");
     const maintenance = runOpenClawAgentPreparedWriteAdmission(
       async () => {
         entered.resolve();
         await release.promise;
-        selected.resolve();
         return { options: a.options, identity: execution.capturedIdentity };
       },
       () => a.rows(observer),
@@ -481,8 +473,14 @@ describe.skipIf(!mixedAgentConnection)("trajectory writer admission", () => {
     work.push(maintenance);
     try {
       await entered.promise;
+      const predecessor = agentDatabaseWriteAdmissionState.acquisition;
+      expect(predecessor).toBeDefined();
       const flush = a.sink.flush();
       work.push(flush);
+      await expect
+        .poll(() => agentDatabaseWriteAdmissionState.acquisition !== predecessor)
+        .toBe(true);
+      expect(discovery).not.toHaveBeenCalled();
       release.resolve();
       const [rows] = await Promise.all([maintenance, flush]);
       expect(discovery).toHaveBeenCalledOnce();
@@ -490,7 +488,6 @@ describe.skipIf(!mixedAgentConnection)("trajectory writer admission", () => {
       expect(await a.rows(observer)).toEqual([{ event: a.event }]);
     } finally {
       release.resolve();
-      selected.resolve();
       await Promise.allSettled(work);
       await observer.end();
       await execution.release();
@@ -551,6 +548,17 @@ describe.skipIf(!mixedAgentConnection)("trajectory writer admission", () => {
   it("settles a nested terminal cutoff behind two full writer prefixes", async () => {
     const a = await fixture();
     const observer = await connect();
+    const table = a.schema + ".trajectory_runtime_events";
+    await observer.query(`
+      CREATE TABLE ${a.schema}.flush_order (ordinal bigint GENERATED ALWAYS AS IDENTITY, event_type text);
+      CREATE FUNCTION ${a.schema}.record_flush() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        INSERT INTO ${a.schema}.flush_order(event_type) VALUES (NEW.event_json::jsonb->>'type');
+        RETURN NEW;
+      END $$;
+      CREATE TRIGGER record_flush AFTER INSERT ON ${table}
+        FOR EACH ROW EXECUTE FUNCTION ${a.schema}.record_flush();
+    `);
     const entered = createDeferredCore();
     const flushNow = createDeferredCore();
     const release = createDeferredCore();
@@ -583,14 +591,27 @@ describe.skipIf(!mixedAgentConnection)("trajectory writer admission", () => {
       }
       flushNow.resolve();
       await expect.poll(() => outcome).toBe("committed");
+      const committed = await observer.query(
+        `SELECT event_type FROM ${a.schema}.flush_order ORDER BY ordinal`,
+      );
+      expect(committed.rows.map((row) => row.event_type)).toEqual([
+        a.event.type,
+        "first",
+        "second",
+        "session.ended",
+      ]);
       expect((await a.rows(observer)).map(({ event }) => event.type)).toEqual(["session.ended"]);
     } finally {
       flushNow.resolve();
       release.resolve();
       await held;
-      await Promise.allSettled(earlier);
+      const outcomes = await Promise.allSettled(earlier);
       await nested;
       await observer.end();
+      expect(outcomes).toEqual([
+        { status: "fulfilled", value: undefined },
+        { status: "fulfilled", value: undefined },
+      ]);
     }
   });
 });

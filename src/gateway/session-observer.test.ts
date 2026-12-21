@@ -5,6 +5,7 @@ import type { InternalSessionEntry as SessionEntry } from "../config/sessions/ty
 import * as pluginMetadata from "../plugins/current-plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
+import * as receipts from "../sessions/terminal-cancellation-save.js";
 import { defaultPrepareModel, type SessionObserverRead } from "./session-observer-model.js";
 import * as observerReads from "./session-observer-read.js";
 import {
@@ -253,7 +254,7 @@ function exactCancellation() {
       aborted: true,
       status: "cancelled",
       stopReason: "rpc",
-      startedAt: 0,
+      startedAt: 1,
       endedAt: 40_000,
     },
   });
@@ -1437,7 +1438,7 @@ it.for([0, Infinity])(
   async (startedAt) => {
     vi.setSystemTime(35_000);
     const { save, terminal, observedCancellationSave } = exactCancellation();
-    terminal.data.startedAt = startedAt;
+    terminal.data.startedAt = 1 + startedAt;
     const h = createHarness({ observedCancellationSave });
     try {
       await emitEvent(h, "tool", { phase: "start", name: "read", args: { path: "last.ts" } });
@@ -1803,7 +1804,7 @@ it.for(["before-save", "after-persist"] as const)(
   },
 );
 
-it.for(["hidden", "failed-final", "newer-save"] as const)(
+it.for(["hidden", "failed-final", "newer-save", "already-failed"] as const)(
   "retires a confirmed Stop above both stored and live revisions: %s",
   async (mode) => {
     const { save, terminal, observedCancellationSave } = exactCancellation();
@@ -1846,6 +1847,9 @@ it.for(["hidden", "failed-final", "newer-save"] as const)(
       expect(h.completeModel).toHaveBeenCalledTimes(3);
       h.broadcastToConnIds.mockClear();
       h.persistDigest.mockClear();
+      if (mode === "already-failed") {
+        row.observerDigest = { ...row.observerDigest!, health: "failed" };
+      }
       if (mode === "newer-save") {
         row.observerDigest = persistedLiveDigest({
           sessionId: row.sessionId,
@@ -1880,3 +1884,145 @@ it.for(["hidden", "failed-final", "newer-save"] as const)(
     }
   },
 );
+
+it.for(["first", "retained", "matching"] as const)(
+  "binds Stop synthesis to the captured receipt lifecycle: %s",
+  async (mode) => {
+    const { save, terminal, observedCancellationSave } = exactCancellation();
+    const row: SessionEntry = {
+      sessionId: "session-id",
+      lifecycleRevision: "row-revision",
+      updatedAt: 0,
+      ...(mode === "retained" ? {} : { lastRunId: terminal.runId, status: "killed" as const }),
+      observerDigest: persistedLiveDigest({
+        sessionId: "session-id",
+        lifecycleRevision: "row-revision",
+      }),
+    };
+    terminal.sessionId = row.sessionId;
+    const identity = vi
+      .spyOn(receipts, "getTerminalCancellationReceiptIdentity")
+      .mockImplementation((event) =>
+        event === terminal
+          ? {
+              sessionId: row.sessionId,
+              lifecycleRevision: mode === "matching" ? "row-revision" : "saved-revision",
+            }
+          : undefined,
+      );
+    const h = createHarness({ observedCancellationSave, readSession: vi.fn(() => row) });
+    try {
+      if (mode === "retained") {
+        await emitEvent(h, "lifecycle", { phase: "start" });
+      }
+      await h.observer.handleEventAsync(terminal);
+      save.resolve();
+      await advance(0);
+      expect(h.completeModel).not.toHaveBeenCalled();
+      expect(h.persistDigest).toHaveBeenCalledTimes(mode === "matching" ? 1 : 0);
+      expect(h.broadcastToConnIds).toHaveBeenCalledTimes(mode === "matching" ? 1 : 0);
+    } finally {
+      identity.mockRestore();
+      save.resolve();
+    }
+  },
+);
+
+it("terminalizes the newest same-run digest saved while Stop was parked", async () => {
+  const { save, terminal, observedCancellationSave } = exactCancellation();
+  const row: SessionEntry = { sessionId: "session-id", lifecycleRevision: "rev-a", updatedAt: 0 };
+  terminal.sessionId = row.sessionId;
+  const h = createHarness({
+    observedCancellationSave,
+    readSession: vi.fn(() => row),
+    persistDigest: vi.fn(async ({ digest }: PersistDigestParams) => {
+      row.observerDigest = digest;
+      return true;
+    }),
+  });
+  try {
+    await preamble(h, "Before Stop");
+    expectBroadcast(h, { revision: 1, headline: "Before Stop" });
+    await h.observer.handleEventAsync(terminal);
+    row.observerDigest = persistedLiveDigest({
+      sessionId: row.sessionId,
+      lifecycleRevision: row.lifecycleRevision,
+      headline: "Newer save",
+    });
+    save.resolve();
+    await advance(0);
+    expectBroadcast(h, { headline: "Newer save", revision: 8, health: "failed" });
+    expect(h.completeModel).not.toHaveBeenCalled();
+  } finally {
+    save.resolve();
+  }
+});
+
+it("carries the last live revision across a rejected parked Stop", async () => {
+  const { save, terminal, observedCancellationSave } = exactCancellation();
+  const row: SessionEntry = { sessionId: "session-id", lifecycleRevision: "rev-a", updatedAt: 0 };
+  const h = createHarness({
+    observedCancellationSave,
+    readSession: vi.fn(() => row),
+    persistDigest: vi.fn(async ({ digest }: PersistDigestParams) => {
+      row.observerDigest = digest;
+      return true;
+    }),
+  });
+  try {
+    await startAndAddToolNotes(h.observer);
+    await advance(12_000);
+    await addToolNotes(h);
+    await advance(12_000);
+    expectBroadcast(h, { revision: 2 });
+    expect(row.observerDigest?.revision).toBe(1);
+    await h.observer.handleEventAsync(terminal);
+    h.broadcastToConnIds.mockClear();
+    save.reject(new Error("Unconfirmed save"));
+    await advance(0);
+    expect(h.broadcastToConnIds).not.toHaveBeenCalled();
+    await preamble(h, "Next run", { runId: "next-run" });
+    expectBroadcast(h, { revision: 3, headline: "Next run", runId: "next-run" });
+  } finally {
+    save.resolve();
+  }
+});
+
+it.for(["unknown", "short", "long"] as const)(
+  "ignores the unknown RPC start when assessing a stopped run: %s",
+  async (mode) => {
+    const { save, terminal, observedCancellationSave } = exactCancellation();
+    terminal.sessionId = "session-id";
+    terminal.data.startedAt = 0;
+    const row: SessionEntry = {
+      sessionId: terminal.sessionId,
+      lifecycleRevision: "rev",
+      updatedAt: 40_000,
+      status: "killed",
+      lastRunId: terminal.runId,
+      startedAt: mode === "long" ? 1_000 : mode === "short" ? 35_000 : undefined,
+    };
+    const h = createHarness({ observedCancellationSave, readSession: vi.fn(() => row) });
+    try {
+      await h.observer.handleEventAsync(terminal);
+      save.resolve();
+      await advance(0);
+      expect(h.completeModel).toHaveBeenCalledTimes(mode === "long" ? 1 : 0);
+      expect(h.broadcastToConnIds).toHaveBeenCalledTimes(mode === "long" ? 1 : 0);
+    } finally {
+      save.resolve();
+    }
+  },
+);
+
+it("does not lengthen a short watched RPC Stop without a captured receipt", async () => {
+  vi.setSystemTime(35_000);
+  const { terminal } = exactCancellation();
+  terminal.data.startedAt = 0;
+  const h = createHarness();
+  await emitEvent(h, "tool", { phase: "start", name: "read" });
+  await h.observer.handleEventAsync(terminal);
+  await advance(0);
+  expect(h.completeModel).not.toHaveBeenCalled();
+  expect(h.broadcastToConnIds).not.toHaveBeenCalled();
+});

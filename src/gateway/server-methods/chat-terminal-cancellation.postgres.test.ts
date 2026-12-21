@@ -32,6 +32,7 @@ import {
   getAgentRunContextOwnership,
   registerAgentRunContext,
 } from "../../infra/agent-run-registry.js";
+import * as registry from "../../infra/agent-run-registry.js";
 import { resetDatabaseEngineSelectionForTest } from "../../infra/database-engine/context.test-support.js";
 import { dropPostgresTestSchemas } from "../../infra/postgres-sync/schema-cleanup.test-support.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
@@ -39,6 +40,7 @@ import type { SqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-o
 import * as workerStore from "../../infra/sqlite-worker-store.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
+import * as drainAdmission from "../../process/gateway-work-admission.js";
 import * as deletionAdmission from "../../sessions/session-agent-work-admission.js";
 import * as stopNotification from "../../sessions/session-run-stopped.js";
 import * as cancellationPublisher from "../../sessions/terminal-cancellation-save.js";
@@ -95,6 +97,9 @@ it
     "fallback-current",
     "fallback-read-once",
     "receipt-replay-current",
+    "receipt-replay-new-claim",
+    "receipt-replay-guard-error",
+    "receipt-restart-drain",
     "selection-foreign-source",
     "fallback-activity",
     "fallback-queue",
@@ -134,8 +139,9 @@ it
       mode === "trajectory-same-session" ||
       mode === "trajectory-maintenance";
     const missingReceipt = mode === "receipt-missing";
-    const deferredReceipt = mode === "receipt-deferred" || mode === "receipt-replay-current";
-    const selectionMode = mode.startsWith("selection-") || deferredReceipt;
+    const deferredReceipt = mode === "receipt-deferred" || mode.startsWith("receipt-replay-");
+    const selectionMode =
+      mode.startsWith("selection-") || deferredReceipt || mode === "receipt-restart-drain";
     let deletionOwner: deletionAdmission.SessionWorkAdmissionClosure | undefined;
     type RetainedEvent = {
       event: Parameters<typeof lifecycleStateOwner.prepareGatewaySessionLifecycleEvent>[0]["event"];
@@ -335,6 +341,16 @@ it
         .spyOn(lifecycleStateOwner, "prepareGatewaySessionLifecycleEvent")
         .mockImplementation((params) => {
           const exact = cancellationPublisher.isCapturedRpcCancellationEvent(params.event);
+          if (exact && mode === "receipt-restart-drain" && params.event.runId === runId) {
+            const draining = vi
+              .spyOn(drainAdmission, "getGatewayRestartDrainSignal")
+              .mockReturnValue(AbortSignal.abort());
+            try {
+              return prepareLifecycle(params);
+            } finally {
+              draining.mockRestore();
+            }
+          }
           const persist = prepareLifecycle(params);
           if (exact && mode === "provider-cleanup" && params.event.runId === runId) {
             return async () => {
@@ -1877,7 +1893,33 @@ it
       await expect(stop).rejects.toMatchObject({ code: "UNAVAILABLE", gatewayCode: "UNAVAILABLE" });
       expect(replied).toBe(false);
       await annotate(JSON.stringify({ mode, phase: "deferred-reserved-save-refused" }));
+      if (mode === "receipt-replay-current") {
+        expect(
+          cancellationPublisher.getTerminalCancellationReceiptIdentity(reserved.event),
+        ).toEqual({
+          sessionId: a,
+          lifecycleRevision: selectionObserved?.revision,
+        });
+        expect(
+          cancellationPublisher.getTerminalCancellationReceiptIdentity({ ...reserved.event }),
+        ).toBeUndefined();
+      }
       const pendingOwner = deletionOwner!;
+      if (mode === "receipt-replay-new-claim") {
+        registry.clearAgentRunContext(runId, reserved.event.lifecycleGeneration);
+        const successor = registry.claimAgentRunContext(
+          runId,
+          {
+            sessionId: a,
+            sessionKey: target,
+            agentId: "main",
+            lifecycleGeneration: reserved.event.lifecycleGeneration,
+          },
+          { trackOwner: true, ownsContext: true, exclusive: true },
+        );
+        expect(successor).toBeTruthy();
+        cleanup.defer(() => registry.releaseAgentRunContext(runId, successor));
+      }
       deletionAdmission.sessionWorkAdmissionClosures.delete(pendingOwner);
       try {
         if (mode === "receipt-deferred") {
@@ -1893,11 +1935,22 @@ it
       // Exercise the exact closure registered for deletion replay, outside its publishing context.
       deletionAdmission.sessionWorkAdmissionClosures.delete(pendingOwner);
       try {
+        const denied = new Error("fixture: rollback lease lost");
         const replay = reserved.write.persist(() => {
+          if (mode === "receipt-replay-guard-error") {
+            throw denied;
+          }
           replayGuardChecks++;
         });
-        if (mode === "receipt-deferred") {
-          await expect(replay).rejects.toThrow(/Terminal cancellation/);
+        if (mode === "receipt-replay-guard-error") {
+          await expect(replay).rejects.toThrow(denied.message);
+          expect(committed).toEqual([]);
+        } else if (mode === "receipt-replay-new-claim") {
+          await replay;
+          expect(await row()).toMatchObject({ id: a, writer: runId, status: saved.status });
+          expect(committed).toEqual([]);
+        } else if (mode === "receipt-deferred") {
+          await replay;
           expect(await row()).toMatchObject({ id: a, writer: "successor" });
           expect(committed).toEqual([]);
         } else {

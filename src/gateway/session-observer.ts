@@ -14,6 +14,7 @@ import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { getTerminalCancellationReceiptIdentity } from "../sessions/terminal-cancellation-save.js";
 import {
   createSessionObserverAudience,
   createSessionObserverAudienceLifecycle,
@@ -85,9 +86,11 @@ function matchesRetainedStopWriter(session: SessionEntry, runId: string): boolea
 
 function bindSavedStopReader(
   reader: SessionObserverRead,
-  runId: string,
+  event: SessionObserverEvent,
   retained?: Pick<SessionObserverState, "sessionId" | "lifecycleRevision">,
 ): SessionObserverRead {
+  const receipt = getTerminalCancellationReceiptIdentity(event);
+  const { runId } = event;
   let owner = retained;
   return {
     ...reader,
@@ -95,6 +98,7 @@ function bindSavedStopReader(
       reader.withRead((session) => {
         if (
           !session ||
+          (receipt && !isSameSessionObserverLifecycle(receipt, session)) ||
           (owner && !isSameSessionObserverLifecycle(owner, session)) ||
           !(retained ? matchesRetainedStopWriter(session, runId) : ownsSavedStop(session, runId))
         ) {
@@ -636,6 +640,9 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
       return;
     }
     const lifecyclePhase = event.stream === "lifecycle" ? event.data.phase : undefined;
+    const reportedStart = asFiniteNumber(event.data.startedAt);
+    const unknownRpcStart =
+      lifecyclePhase === "end" && event.data.stopReason === "rpc" && reportedStart === 0;
     const terminal =
       settledError || isDefinitiveRunLifecycle({ phase: lifecyclePhase, data: event.data });
     if (lifecyclePhase === "error" && !terminal) {
@@ -736,21 +743,30 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
         (!firstStop || pendingFirstStops.get(scope) === event) &&
         pendingTerminalRuns.get(event.runId) === retained &&
         !work.resetting.has(scope);
-      const discard = () => {
+      const discard = (saveRejected = false) => {
         if (pendingFirstStops.get(scope) === event) {
           pendingFirstStops.delete(scope);
         }
         if (retained && pendingTerminalRuns.get(event.runId) === retained) {
+          if (saveRejected) {
+            rememberSessionObserverRevisionFloor(
+              revisionFloors,
+              scope,
+              snapshotSessionObserverRevisionFloor(retained),
+            );
+          }
           pendingTerminalRuns.delete(event.runId);
         }
       };
       const notes = acceptedCancellations.get(event.runId)?.finalNotes;
+      if (reader) {
+        reader = bindSavedStopReader(retained?.reader ?? reader, event, retained);
+      }
       yield { cancellation: primary, stillCurrent, discard };
       if (!reader) {
         discard();
         return;
       }
-      reader = bindSavedStopReader(retained?.reader ?? reader, event.runId, retained);
       if (
         (retained || firstStop) &&
         audience.classify(sessionKey, agentId) === "direct" &&
@@ -767,8 +783,8 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
           return;
         }
         const startedAt = Math.min(
-          asFiniteNumber(event.data.startedAt) ?? Infinity,
-          asFiniteNumber(retained ? retained.startedAt : session.startedAt) ?? Infinity,
+          unknownRpcStart ? Infinity : (reportedStart ?? Infinity),
+          asFiniteNumber(retained?.startedAt) ?? (asFiniteNumber(session.startedAt) || Infinity),
         );
         const longRun =
           (asFiniteNumber(event.data.endedAt) ?? event.ts) - startedAt >= FINAL_DIGEST_MIN_RUN_MS;
@@ -945,7 +961,13 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
       state = undefined;
     }
     if (!state && admissionRoute && session) {
-      state = lifecycle.admit(event, sessionKey, agentId, session);
+      const admissionEvent = unknownRpcStart
+        ? {
+            ...event,
+            data: { ...event.data, startedAt: asFiniteNumber(session.startedAt) || event.ts },
+          }
+        : event;
+      state = lifecycle.admit(admissionEvent, sessionKey, agentId, session);
       state.reader = reader;
       state.sessionPrimary = admissionRoute.sessionPrimary;
       state.sessionSelection = admissionRoute.sessionSelection;
@@ -983,9 +1005,8 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
       state.consecutiveFailures = 0;
     }
     state.lastActivityAt = event.ts;
-    const eventStartedAt = asFiniteNumber(event.data.startedAt);
-    if (eventStartedAt !== undefined) {
-      state.startedAt = Math.min(state.startedAt, eventStartedAt);
+    if (!unknownRpcStart && reportedStart !== undefined) {
+      state.startedAt = Math.min(state.startedAt, reportedStart);
     }
     noteSessionActivityEvent(state, event);
     const preamble = preamblePublisher.handle(state, event);

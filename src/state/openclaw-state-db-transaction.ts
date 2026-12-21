@@ -27,6 +27,11 @@ export function runManagedStateTransaction<T>(
       "Cannot join an unmanaged shared-state transaction; enter through runOpenClawStateWriteTransaction before BEGIN.",
     );
   }
+  if (database.isTransaction && options.withCommit) {
+    throw new Error(
+      "A nested managed write cannot enforce a commit guard; guard the outer transaction instead.",
+    );
+  }
   const transaction = () =>
     withSqlitePostCommitPublications(database, () => {
       const outer = !database.isTransaction;
@@ -34,11 +39,16 @@ export function runManagedStateTransaction<T>(
         managedStateTransactions.add(database);
       }
       try {
-        if (options.singleStatement === "concurrent" && isPostgresSqlConnection(database)) {
-          return database.runTransaction(operation, {
-            concurrent: true,
-            withCommit: options.withCommit,
-          });
+        if (options.singleStatement && isPostgresSqlConnection(database)) {
+          if (options.singleStatement === "concurrent") {
+            return database.runTransaction(operation, {
+              concurrent: true,
+              withCommit: options.withCommit,
+            });
+          }
+          return options.withCommit
+            ? database.runTransaction(operation, { withCommit: options.withCommit })
+            : runSqliteSingleStatementSync(database, operation);
         }
         return options.singleStatement && !options.withCommit
           ? runSqliteSingleStatementSync(database, operation)

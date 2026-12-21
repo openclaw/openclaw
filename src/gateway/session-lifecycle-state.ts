@@ -77,6 +77,7 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
   const requiresCommitReceipt = isCapturedRpcCancellationEvent(params.event);
   const runId = params.event.runId;
   const resumeOnShutdown =
+    !requiresCommitReceipt &&
     getGatewayRestartDrainSignal().aborted &&
     !(
       runId &&
@@ -138,8 +139,48 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
               agentId: sessionEntry.agentId,
               path: sessionEntry.storePath,
             },
-            persist: (assertCommitAllowed) =>
-              persistPreparedGatewaySessionLifecycleEvent(
+            persist: async (assertCommitAllowed) => {
+              if (target && requiresCommitReceipt) {
+                assertCommitAllowed();
+                if (target.isReplaySuperseded()) {
+                  return;
+                }
+                const refreshed = await runSessionReadWithCapacityWait(
+                  load,
+                  TERMINAL_LIFECYCLE_READ_CAPACITY_WAIT_MS,
+                );
+                assertCommitAllowed();
+                const original = sessionEntry.capturedReadSource;
+                const current = refreshed.capturedReadSource;
+                if (
+                  !original ||
+                  !current ||
+                  current.databaseIdentity !== original.databaseIdentity ||
+                  current.databaseBirthtime !== original.databaseBirthtime ||
+                  current.agentId !== original.agentId ||
+                  current.path !== original.path ||
+                  refreshed.canonicalKey !== sessionEntry.canonicalKey ||
+                  !refreshed.storeKeys.includes(sessionEntry.canonicalKey) ||
+                  !refreshed.entry
+                ) {
+                  throw new Error(
+                    "Terminal cancellation replay could not confirm its original physical target",
+                    { cause: error },
+                  );
+                }
+                const row = refreshed.entry;
+                if (
+                  target.isReplaySuperseded() ||
+                  (row.sessionId && row.sessionId !== sessionEntry.entry?.sessionId) ||
+                  (row.lifecycleRevision &&
+                    row.lifecycleRevision !== sessionEntry.entry?.lifecycleRevision) ||
+                  (row.activeWriterRunId && row.activeWriterRunId !== params.event.runId) ||
+                  (row.lifecycleRunId && row.lifecycleRunId !== params.event.runId)
+                ) {
+                  return;
+                }
+              }
+              await persistPreparedGatewaySessionLifecycleEvent(
                 { ...params, assertCommitAllowed },
                 phase,
                 sessionEntry,
@@ -147,7 +188,8 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
                 resumeOnShutdown,
                 restartOperatorSource,
                 { target, requiresCommitReceipt, deletionGuard: assertCommitAllowed },
-              ),
+              );
+            },
           },
         ) ||
         requiresCommitReceipt
@@ -328,7 +370,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
         : undefined,
     },
   };
-  candidate?.(operation, readActivity, {
+  candidate?.bind(operation, readActivity, {
     allowSessionWrite: allowSessionWrite ? undefined : false,
     ...(deletionGuard ? { deletionGuard } : {}),
   });

@@ -20,6 +20,7 @@ type StoreWriterTask = {
   waitingSharedKeys?: readonly string[];
   order: number;
   drainingResources?: readonly number[];
+  drainRechecked?: boolean;
   exclusiveUntil?: Promise<void>;
   fn: (selected?: string) => Promise<unknown>;
   resolve: (value: unknown) => void;
@@ -219,6 +220,7 @@ async function drainStoreWriterQueue(queues: StoreWriterQueues, storePath: strin
           }
         } else if (
           ![...keys].some(exclusiveConflict) &&
+          !pending.waitingKeys?.some(exclusiveConflict) &&
           (!pending.sharedKeys || ![...pending.sharedKeys].some(sharedConflict))
         ) {
           selected = pending.alternatives?.find((key) => !exclusiveConflict(key));
@@ -241,10 +243,13 @@ async function drainStoreWriterQueue(queues: StoreWriterQueues, storePath: strin
             }
             continue;
           }
-          stalledDrain ||= resources.size > 0;
+          stalledDrain ||= !pending.drainRechecked && resources.size > 0;
         }
         if (!keys || pending.exclusiveUntil) {
           break;
+        }
+        for (const key of pending.waitingKeys ?? []) {
+          blocked.add(key);
         }
         for (const key of keys) {
           blocked.add(key);
@@ -259,7 +264,12 @@ async function drainStoreWriterQueue(queues: StoreWriterQueues, storePath: strin
           const remaining = drainDeadline - performance.now();
           if (remaining <= 0) {
             for (const pending of queue.pending) {
-              if (pending.drainingResources) {
+              if (
+                pending.drainingResources &&
+                !pending.drainRechecked &&
+                !pending.drainingResources.some((order) => resources.has(order))
+              ) {
+                pending.drainRechecked = true;
                 pending.drainingResources = [...resources];
               }
             }

@@ -280,8 +280,6 @@ function runStopCli(entry: string, output: string) {
   return spawnSync(
     testNodeExecPath,
     [
-      "--import",
-      "./scripts/tsx.mjs",
       "scripts/bench-gateway-concurrency.ts",
       "--entry",
       entry,
@@ -298,6 +296,7 @@ function runStopCli(entry: string, output: string) {
     {
       env: {
         ...process.env,
+        NODE_OPTIONS: "",
         OPENCLAW_BENCH_PRIVATE_DIR: "/tmp/session-stop-fixture",
         OPENCLAW_BENCH_POSTGRES_CONNECTION: "",
       },

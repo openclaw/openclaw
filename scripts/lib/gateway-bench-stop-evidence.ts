@@ -45,6 +45,17 @@ export async function readStopEvidence<T>(
   }
 }
 
+export async function stopDelay(ms: number, signal: AbortSignal): Promise<void> {
+  try {
+    await delay(ms, undefined, { signal });
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError" && error.cause === signal.reason) {
+      signal.throwIfAborted();
+    }
+    throw error;
+  }
+}
+
 export async function pollStopEvidence<T>(options: {
   read(): Promise<T>;
   accepts(value: T): boolean;
@@ -68,7 +79,7 @@ export async function pollStopEvidence<T>(options: {
     if (observation.matched) {
       return value;
     }
-    await delay(20, undefined, { signal: options.signal });
+    await stopDelay(20, options.signal);
   }
   throw new Error("Stop observation deadline exceeded");
 }
@@ -344,9 +355,7 @@ export async function releaseStopLock(options: {
     query(operation: string, sql: string): Promise<unknown>;
   };
 }) {
-  await delay(Math.max(0, options.scheduledAt - performance.now()), undefined, {
-    signal: options.signal,
-  });
+  await stopDelay(Math.max(0, options.scheduledAt - performance.now()), options.signal);
   const index = options.holder.queries.length;
   const pending = options.holder.query("release-holder", "ROLLBACK");
   const record = options.holder.queries[index];

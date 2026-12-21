@@ -370,7 +370,8 @@ export async function synthesizeSessionObserverTerminalDigest(params: {
     session?.observerDigest,
   ]
     .map((digest) => resolveSessionObserverDigestForLifecycle(digest, lifecycle))
-    .find((digest) => digest?.runId === runId);
+    .filter((digest): digest is SessionObserverDigest => digest?.runId === runId)
+    .toSorted((a, b) => b.revision - a.revision)[0];
   if (!previous) {
     return undefined;
   }
@@ -396,7 +397,8 @@ export async function synthesizeSessionObserverTerminalDigest(params: {
       })) === true
     );
   };
-  if (previous.health === health) {
+  const revisionFloor = params.source.revisionFloor ?? 0;
+  if (previous.health === health && previous.revision > revisionFloor) {
     if (previous.revision > (session?.observerDigest?.revision ?? 0)) {
       await persistBounded(previous);
     }
@@ -409,7 +411,7 @@ export async function synthesizeSessionObserverTerminalDigest(params: {
     runId,
     health,
     ...(terminalHeadline ? { headline: terminalHeadline } : {}),
-    revision: Math.max(previous.revision, params.source.revisionFloor ?? 0) + 1,
+    revision: Math.max(previous.revision, revisionFloor) + 1,
     updatedAt: Date.now(),
   };
   return (await persistBounded(digest)) ? digest : undefined;

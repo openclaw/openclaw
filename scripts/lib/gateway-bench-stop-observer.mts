@@ -2,12 +2,14 @@ import { channel } from "node:diagnostics_channel";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { isMainThread, threadId } from "node:worker_threads";
+import { stopHostCapturePath } from "./gateway-bench-stop-capture.mts";
 
 async function observe() {
   const directory = process.env.OPENCLAW_BENCH_STOP_OBSERVATIONS;
   if (!directory || !/^\/tmp\/session-stop-[a-zA-Z0-9]+\/observations$/.test(directory)) {
     throw new Error("Stop observations require the private fixture directory");
   }
+  const capturePath = stopHostCapturePath(directory, process.pid, threadId);
   const profiles =
     isMainThread && process.env.OPENCLAW_BENCH_STOP_CPU_PROFILE === "1"
       ? (await import("./gateway-bench-stop-profile.mts")).createStopCpuProfileObserver(directory)
@@ -155,11 +157,7 @@ async function observe() {
     try {
       sample();
       mkdirSync(directory, { recursive: true, mode: 0o700 });
-      writeFileSync(
-        path.join(directory, `${process.pid}-${threadId}.json`),
-        JSON.stringify(snapshot()),
-        { flag: "wx", mode: 0o600 },
-      );
+      writeFileSync(capturePath, JSON.stringify(snapshot()), { flag: "wx", mode: 0o600 });
     } catch {
       process.stderr.write("Stop observation artifact unavailable\n");
     }

@@ -14,6 +14,7 @@ const io = vi.hoisted(() => ({
   provider: undefined as undefined | ((req: object, res: object) => void),
   fixture: vi.fn(),
   stepHeldRelease: false,
+  birth: vi.fn<(pid: number) => number | null>(),
 }));
 
 vi.mock("node:timers/promises", async (original) => {
@@ -32,6 +33,10 @@ vi.mock("node:timers/promises", async (original) => {
   };
 });
 
+vi.mock("../../src/shared/pid-alive.ts", async (original) => ({
+  ...(await original<typeof import("../../src/shared/pid-alive.ts")>()),
+  getProcessStartTime: io.birth,
+}));
 vi.mock("pg", () => ({
   Client: class extends EventEmitter {
     async connect() {}
@@ -95,6 +100,11 @@ type Fault =
   | "poll-active-lifecycle"
   | "poll-foreign-writer"
   | "poll-blank-revision"
+  | "startup-blank-revision"
+  | "poll-successor-revision"
+  | "final-successor-revision"
+  | "foreign-abort"
+  | "rpc-abort"
   | "final-active-lifecycle"
   | "final-foreign-writer"
   | "late-terminal"
@@ -165,6 +175,8 @@ async function runStopFixture(
     },
     writableFinished: false,
   });
+  io.birth.mockReturnValue(222);
+  let eventMicros = 0;
   const child = { pid: 123, exitCode: null as number | null, signalCode: null };
   const fixture = {
     child: undefined as typeof child | undefined,
@@ -180,6 +192,35 @@ async function runStopFixture(
       fixture.child = child;
     }),
     cleanup: vi.fn(async () => {
+      if (startup.attempts.length > 1 && !startup.reject) {
+        const resource = (atMonotonicMicros: number) => ({
+          atMonotonicMicros,
+          rssBytes: 100,
+          cpu: { user: 1, system: 0 },
+          mainThreadCpu: { user: 1, system: 0 },
+        });
+        const capture = {
+          schemaVersion: 1,
+          pid: 123,
+          threadId: 0,
+          isMainThread: true,
+          sampleIntervalMs: 100,
+          dropped: 0,
+          invalid: 0,
+          resources: [resource(0), resource(Number.MAX_SAFE_INTEGER)],
+          events: [{ atMonotonicMicros: eventMicros, operation: "ready-child" }],
+        };
+        for (const [name, dropped] of [
+          ["123-111-0.json", 1],
+          ["123-0.json", 1],
+          ["123-222-0.json", 0],
+        ] as const) {
+          await writeFile(
+            path.join(dir, "observations", name),
+            JSON.stringify({ ...capture, dropped }),
+          );
+        }
+      }
       child.exitCode = 0;
       fixture.child = undefined;
     }),
@@ -202,6 +243,7 @@ async function runStopFixture(
     "missing-active-writer",
     "foreign-active-writer",
     "foreign-lifecycle-run",
+    "startup-blank-revision",
   ].includes(fault);
   let startupQueries = 0;
   let rejectLost: ((error: Error) => void) | undefined;
@@ -293,7 +335,13 @@ async function runStopFixture(
             ...(sql.includes(`'lifecycleRevision' AS "lifecycleRevision"`)
               ? {
                   lifecycleRevision:
-                    firstTerminal && fault === "poll-blank-revision" ? " " : "rev1",
+                    fault === "startup-blank-revision" ||
+                    (firstTerminal && fault === "poll-blank-revision")
+                      ? " "
+                      : (firstTerminal && fault === "poll-successor-revision") ||
+                          (drainReads > 0 && fault === "final-successor-revision")
+                        ? "rev2"
+                        : "rev1",
                 }
               : {}),
           },
@@ -458,6 +506,7 @@ async function runStopFixture(
               break;
             case "chat.abort":
               stopped = true;
+              eventMicros = Number(process.hrtime.bigint() / 1_000n);
               if (fault === "late-release-issue") {
                 clockOffset += 300;
               }
@@ -465,7 +514,16 @@ async function runStopFixture(
               response.emit("close");
               onEvent({
                 event: "chat",
-                payload: { runId: run, sessionKey: key, state: "aborted" },
+                payload: {
+                  runId: run,
+                  sessionKey: key,
+                  state: "aborted",
+                  ...(fault === "foreign-abort"
+                    ? { stopReason: "disconnect" }
+                    : fault === "rpc-abort"
+                      ? { stopReason: "rpc" }
+                      : {}),
+                },
               });
               value = { ok: true, aborted: true, runIds: [run] };
               break;
@@ -636,31 +694,33 @@ it.skipIf(process.platform !== "linux")(
 
 it
   .skipIf(process.platform !== "linux")
-  .each(["missing-active-writer", "foreign-active-writer", "foreign-lifecycle-run"] as const)(
-  "does not admit mismatched durable startup: %s",
-  async (fault) => {
-    const { sample, calls } = await runFault(fault);
-    expect(calls).not.toContain("chat.inject");
-    expect(calls).not.toContain("chat.abort");
-    expect(sample.startupReads[0]).toMatchObject({
-      matched: false,
-      value: {
-        writer:
-          fault === "missing-active-writer"
-            ? null
-            : fault === "foreign-active-writer"
-              ? "other"
-              : sample.runId,
-        lifecycleRunId: fault === "foreign-lifecycle-run" ? "other" : sample.runId,
-      },
-    });
-    expect(sample.timestamps.issue).toBeUndefined();
-    expect(sample.failures).toContainEqual({
-      operation: "sample",
-      error: expect.stringContaining("end mismatched startup control"),
-    });
-  },
-);
+  .each([
+    "missing-active-writer",
+    "foreign-active-writer",
+    "foreign-lifecycle-run",
+    "startup-blank-revision",
+  ] as const)("does not admit mismatched durable startup: %s", async (fault) => {
+  const { sample, calls } = await runFault(fault);
+  expect(calls).not.toContain("chat.inject");
+  expect(calls).not.toContain("chat.abort");
+  expect(sample.startupReads[0]).toMatchObject({
+    matched: false,
+    value: {
+      writer:
+        fault === "missing-active-writer"
+          ? null
+          : fault === "foreign-active-writer"
+            ? "other"
+            : sample.runId,
+      lifecycleRunId: fault === "foreign-lifecycle-run" ? "other" : sample.runId,
+    },
+  });
+  expect(sample.timestamps.issue).toBeUndefined();
+  expect(sample.failures).toContainEqual({
+    operation: "sample",
+    error: expect.stringContaining("end mismatched startup control"),
+  });
+});
 
 it.skipIf(process.platform !== "linux")(
   "records fresh post-release assistant correlation on a held append",
@@ -766,33 +826,37 @@ it.skipIf(process.platform !== "linux")(
 
 it
   .skipIf(process.platform !== "linux")
-  .each(["poll-active-lifecycle", "poll-foreign-writer", "poll-blank-revision"] as const)(
-  "keeps observing after a contradictory killed row: %s",
-  async (fault) => {
-    const { sample } = await runFault(fault);
-    const terminal = sample.durableReads.filter((read) => read.value?.status === "killed");
-    expect(terminal).toMatchObject([
-      {
-        matched: false,
-        value: {
-          run: sample.runId,
-          ...(fault === "poll-active-lifecycle"
-            ? { lifecycleRunId: sample.runId }
-            : fault === "poll-blank-revision"
-              ? { lifecycleRevision: " " }
+  .each([
+    "poll-active-lifecycle",
+    "poll-foreign-writer",
+    "poll-blank-revision",
+    "poll-successor-revision",
+  ] as const)("keeps observing after a contradictory killed row: %s", async (fault) => {
+  const { sample } = await runFault(fault);
+  const terminal = sample.durableReads.filter((read) => read.value?.status === "killed");
+  expect(terminal).toMatchObject([
+    {
+      matched: false,
+      value: {
+        run: sample.runId,
+        ...(fault === "poll-active-lifecycle"
+          ? { lifecycleRunId: sample.runId }
+          : fault === "poll-blank-revision"
+            ? { lifecycleRevision: " " }
+            : fault === "poll-successor-revision"
+              ? { lifecycleRevision: "rev2" }
               : { writer: "other" }),
-        },
       },
-      { matched: true, value: { run: sample.runId, lifecycleRunId: null, writer: null } },
-    ]);
-    expect(sample.timestamps.durable).toBe(terminal[1]!.completedAt);
-    expect(sample.failures).toEqual([]);
-  },
-);
+    },
+    { matched: true, value: { run: sample.runId, lifecycleRunId: null, writer: null } },
+  ]);
+  expect(sample.timestamps.durable).toBe(terminal[1]!.completedAt);
+  expect(sample.failures).toEqual([]);
+});
 
 it
   .skipIf(process.platform !== "linux")
-  .each(["final-active-lifecycle", "final-foreign-writer"] as const)(
+  .each(["final-active-lifecycle", "final-foreign-writer", "final-successor-revision"] as const)(
   "rejects contradictory final ownership after an independently valid poll: %s",
   async (fault) => {
     const { sample } = await runFault(fault);
@@ -805,7 +869,9 @@ it
       run: sample.runId,
       ...(fault === "final-active-lifecycle"
         ? { lifecycleRunId: sample.runId }
-        : { writer: "other" }),
+        : fault === "final-successor-revision"
+          ? { lifecycleRevision: "rev2" }
+          : { writer: "other" }),
     });
     expect(sample.failures).toContainEqual({
       operation: "sample",
@@ -923,6 +989,24 @@ it.skipIf(process.platform !== "linux")(
   },
 );
 
+it("preserves an independent cancellation during the evidence poll delay", async () => {
+  const controller = new AbortController();
+  const reason = new Error("peer observation failed");
+  const reads: StopRead<boolean>[] = [];
+  const poll = pollStopEvidence({
+    read: async () => {
+      setImmediate(() => controller.abort(reason));
+      return false;
+    },
+    accepts: Boolean,
+    reads,
+    signal: controller.signal,
+    deadlineAt: Infinity,
+  });
+  await expect(poll).rejects.toBe(reason);
+  expect(reads[0]).toMatchObject({ matched: false, value: false });
+});
+
 it.each([100, 101])(
   "checks the recorded completion against the inclusive deadline: %i",
   async (completion) => {
@@ -963,6 +1047,11 @@ it.skipIf(process.platform !== "linux").each([false, true])(
     expect(calls).toContain("chat.abort");
     expect(result.samples[0]?.reply?.ok).toBe(true);
     expect(result.gatewayGeneration).toEqual({ attempt: restart ? 2 : 1, pid: 123 });
+    if (restart) {
+      expect(result.samples[0]?.host?.events).toContainEqual(
+        expect.objectContaining({ operation: "ready-child" }),
+      );
+    }
     const settled = { pid: 123, outcome: "ready", startedAtMs: 150, deadlineMs: 500, elapsedMs: 5 };
     const retired = {
       pid: 123,
@@ -1012,5 +1101,25 @@ it.skipIf(process.platform !== "linux")(
     expect(JSON.stringify(result)).not.toContain("private fixture diagnostic");
     expect(result.samples).toEqual([]);
     expect(calls).not.toContain("chat.abort");
+  },
+);
+
+it.skipIf(process.platform !== "linux").each(["foreign-abort", "rpc-abort"] as const)(
+  "attributes public cancellation by explicit cause: %s",
+  async (fault) => {
+    const { result } = await runStopFixture(fault);
+    const sample = result.samples[0]!;
+    expect(sample.providerCloses).toBe(1);
+    if (fault === "foreign-abort") {
+      expect(sample.abortedEvents).toBe(0);
+      expect(sample.timestamps.publicAborted).toBeUndefined();
+      expect(sample.failures).toContainEqual({
+        operation: "public-cancellation",
+        error: expect.stringMatching(/deadline/i),
+      });
+    } else {
+      expect(sample.abortedEvents).toBe(1);
+      expect(sample.timestamps.publicAborted).toBeDefined();
+    }
   },
 );

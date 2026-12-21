@@ -655,3 +655,69 @@ it("reopens a free worker when a replacement holder stalls the drain of an older
   later.release();
   await later.pending;
 });
+
+it("keeps a later transcript for the same session behind a Board-blocked Stop", async () => {
+  const { write, held, order } = createQueue();
+  const board = held("snapshot", ["board"]);
+  await board.entered;
+  const stop = write("stop", async () => void order.push("stop"), {
+    keys: ["session"],
+    sharedKeys: ["board"],
+    resource: { alternatives: ["primary", "peer"], acquire: () => {} },
+  });
+  const transcript = write("append", async () => void order.push("append"), {
+    keys: ["transcript", "primary", "peer"],
+    waitingKeys: ["session"],
+    waitingSharedKeys: ["transcript"],
+  });
+  await nextTurn();
+  expect(order).toEqual(["snapshot"]);
+  board.release();
+  await Promise.all([board.pending, stop, transcript]);
+  expect(order).toEqual(["snapshot", "stop", "append"]);
+});
+
+it("does not renew a waiting edit's drain indefinitely across overlapping replacement holders", async () => {
+  const { write, held, order } = createQueue();
+  const pooled = (key: string) => {
+    const entered = makeGate();
+    const finish = makeGate();
+    const pending = write(
+      key,
+      async () => {
+        order.push(key);
+        entered.resolve();
+        await finish.promise;
+      },
+      { keys: [key], resource: { alternatives: ["primary", "peer"], acquire: () => {} } },
+    );
+    return { pending, entered: entered.promise, release: () => finish.resolve() };
+  };
+  const read = held("read", ["read"]);
+  await read.entered;
+  const edit = write("edit", async () => void order.push("edit"), { waitingKeys: ["b"] });
+  const first = pooled("first");
+  await first.entered;
+  read.release();
+  await read.pending;
+  await nextTurn();
+  const second = pooled("second");
+  await second.entered;
+  first.release();
+  await first.pending;
+  const third = pooled("third");
+  await third.entered;
+  second.release();
+  await second.pending;
+  const fourth = pooled("fourth");
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, 250);
+  });
+  expect(order).toEqual(["read", "first", "second", "third"]);
+  third.release();
+  await edit;
+  await fourth.entered;
+  fourth.release();
+  await Promise.all([third.pending, fourth.pending]);
+  expect(order.slice(-2)).toEqual(["edit", "fourth"]);
+});

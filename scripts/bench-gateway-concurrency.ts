@@ -3761,6 +3761,7 @@ async function main(): Promise<void> {
     const result = await readGatewayProtocolVersion(options.entry)
       .then(async (protocolVersion) => {
         failedPhase = "controller-preflight";
+        await import("./tsx.mjs");
         const { runGatewayStopBenchmark } = await import("./lib/gateway-bench-stop.ts");
         return runGatewayStopBenchmark({
           ...options,

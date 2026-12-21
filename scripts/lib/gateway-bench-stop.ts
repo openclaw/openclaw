@@ -4,7 +4,6 @@ import fs from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
-import { setTimeout as delay } from "node:timers/promises";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
 import { buildMockOpenAiResponsesProvider } from "../../src/gateway/test-openai-responses-model.js";
 import { runtimeProcessEntrypoints } from "../../src/infra/runtime-process-entrypoints.js";
@@ -24,6 +23,7 @@ import {
   buildGatewayBenchCommand,
   type GatewayBenchRuntimeOptions,
 } from "./gateway-bench-runtime.ts";
+import { stopHostCapturePath } from "./gateway-bench-stop-capture.mts";
 import {
   assertStopWarmupEvidence,
   assertStopReleaseTiming,
@@ -36,6 +36,7 @@ import {
   readStopEvidence,
   pollStopEvidence,
   releaseStopLock,
+  stopDelay,
   stopError,
   stopReadCoverage,
   StopDatabase,
@@ -194,12 +195,16 @@ type StopRow = {
   lifecycleRevision: string | null;
 };
 // SQL projects absent JSON fields as null. A stopped run may still own its writer.
-function ownsTerminalStop(row: StopRow, target: { sessionId: string; runId: string }): boolean {
+function ownsTerminalStop(
+  row: StopRow,
+  target: Pick<StopSample, "sessionId" | "runId" | "before">,
+): boolean {
   return (
     row.sid === target.sessionId &&
     row.status === "killed" &&
     row.run === target.runId &&
-    Boolean(row.lifecycleRevision?.trim()) &&
+    target.before !== undefined &&
+    row.lifecycleRevision === target.before.lifecycleRevision &&
     row.lifecycleRunId === null &&
     (row.writer === null || row.writer === target.runId)
   );
@@ -311,7 +316,10 @@ export async function runGatewayStopBenchmark(
   const cancel = () => controller.abort(new Error("Stop benchmark interrupted"));
   process.once("SIGINT", cancel);
   process.once("SIGTERM", cancel);
-  const timer = setTimeout(cancel, options.timeoutMs);
+  const timer = setTimeout(
+    () => controller.abort(new Error("Stop benchmark deadline exceeded")),
+    options.timeoutMs,
+  );
   const samples: StopSample[] = [];
   const errors: string[] = [];
   const phases: string[] = [];
@@ -349,6 +357,7 @@ export async function runGatewayStopBenchmark(
   const observationDirectory = path.join(root, "observations");
   const monotonicMicros = () => Number(process.hrtime.bigint() / 1_000n);
   let gatewayReadiness: ReturnType<typeof stopReadinessBrackets> = [];
+  let hostCapturePath: string | undefined;
   let gatewayGeneration: { pid: number; attempt: number } | undefined;
   let databaseVersion: string | undefined;
   let active: StopSample | undefined;
@@ -362,7 +371,7 @@ export async function runGatewayStopBenchmark(
       if (ready(value)) {
         return value;
       }
-      await delay(20, undefined, { signal: controller.signal });
+      await stopDelay(20, controller.signal);
     }
     throw new Error("Stop benchmark observation deadline exceeded");
   };
@@ -604,6 +613,7 @@ export async function runGatewayStopBenchmark(
         }),
       "Gateway process generation is missing or ambiguous",
     );
+    hostCapturePath = stopHostCapturePath(observationDirectory, gatewayPid, 0);
     gatewayGeneration = { pid: gatewayPid, attempt: gatewayReadiness.length };
     const client = await timedSetup("authenticatedConnection", () =>
       options.connect({
@@ -623,7 +633,8 @@ export async function runGatewayStopBenchmark(
           if (
             payload.runId === active.runId &&
             payload.sessionKey === active.sessionKey &&
-            payload.state === "aborted"
+            payload.state === "aborted" &&
+            (payload.stopReason === undefined || payload.stopReason === "rpc")
           ) {
             active.abortedEvents++;
             active.timestamps.publicAborted = performance.now();
@@ -784,6 +795,7 @@ export async function runGatewayStopBenchmark(
             sample.before = await pollStopEvidence({
               read: row,
               accepts: (value) =>
+                Boolean(value.lifecycleRevision?.trim()) &&
                 value.writer === sample.runId &&
                 value.lifecycleRunId === sample.runId &&
                 value.status !== "killed",
@@ -974,7 +986,7 @@ WHERE i.session_id=$1 AND i.event_type='message' AND e.message_role='assistant'`
                         rows[0]?.blockers[0] === holder,
                       sample.waiterReads,
                     );
-                    await delay(20, undefined, { signal });
+                    await stopDelay(20, signal);
                   }
                 } catch (error) {
                   if (!waiterPolling.signal.aborted || controller.signal.aborted) {
@@ -1257,19 +1269,21 @@ WHERE i.session_id=$1 AND i.event_type='message' AND e.message_role='assistant'`
     process.off("SIGINT", cancel);
     process.off("SIGTERM", cancel);
   }
-  if (gatewayGeneration && cleanup.gatewayJoined) {
+  if (gatewayGeneration && hostCapturePath && cleanup.gatewayJoined) {
     const gatewayPid = gatewayGeneration.pid;
-    try {
-      const observations: unknown = JSON.parse(
-        await fs.readFile(path.join(observationDirectory, `${gatewayPid}-0.json`), "utf8"),
-      );
-      if (options.profileOutput) {
+    if (options.profileOutput) {
+      try {
         await fs.cp(observationDirectory, path.resolve(options.profileOutput), {
           recursive: true,
           errorOnExist: true,
           force: false,
         });
+      } catch (error) {
+        errors.push(reportError(error));
       }
+    }
+    try {
+      const observations: unknown = JSON.parse(await fs.readFile(hostCapturePath, "utf8"));
       for (const sample of samples) {
         assert(sample.window, "Benchmark work window missing");
         sample.host = selectStopHostWindow(

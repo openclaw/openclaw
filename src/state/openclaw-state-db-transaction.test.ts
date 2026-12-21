@@ -81,3 +81,44 @@ it.each([true, "concurrent"] as const)(
     expect(database.prepare("SELECT value FROM entries").all()).toEqual([{ value: 7 }]);
   },
 );
+
+it("refuses a nested commit guard before running a write it cannot protect", () => {
+  using database = new DatabaseSync(":memory:");
+  database.exec("CREATE TABLE entries (value INTEGER NOT NULL)");
+  const insert = vi.fn(() => database.exec("INSERT INTO entries VALUES (1)"));
+  runManagedStateTransaction(
+    database,
+    () => {
+      expect(() =>
+        runManagedStateTransaction(database, insert, {
+          singleStatement: "concurrent",
+          withCommit: () => {
+            throw new Error("refused");
+          },
+        }),
+      ).toThrow(/nested.*commit guard/i);
+      expect(insert).not.toHaveBeenCalled();
+    },
+    {},
+  );
+  expect(database.prepare("SELECT value FROM entries").all()).toEqual([]);
+});
+
+it("does not forward extra lock options from a legacy guarded statement", () => {
+  using anchor = new DatabaseSync(":memory:");
+  const runTransaction = vi.fn(() => 7);
+  const database = Object.assign(anchor, {
+    [Symbol.for("openclaw.postgres-sync-connection")]: true,
+    anchor,
+    runTransaction,
+  });
+  const options = {
+    singleStatement: true,
+    withCommit: (commit: () => void) => commit(),
+    concurrent: true,
+    sessionId: "unexpected",
+  } as const;
+  const operation = () => 7;
+  expect(runManagedStateTransaction(database, operation, options)).toBe(7);
+  expect(runTransaction).toHaveBeenCalledWith(operation, { withCommit: options.withCommit });
+});

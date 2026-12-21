@@ -82,7 +82,7 @@ export function createStopCpuProfileObserver(directory: string) {
     assert(active, "CPU profile has not started");
     active = false;
 
-    let profile: unknown;
+    let main: ReturnType<typeof writeProfile> | undefined;
     let recordings: unknown[] = [];
     try {
       const results = await Promise.allSettled([
@@ -92,15 +92,20 @@ export function createStopCpuProfileObserver(directory: string) {
       const failures = results.flatMap((result) =>
         result.status === "rejected" ? [result.reason] : [],
       );
+      if (results[0].status === "fulfilled") {
+        try {
+          main = writeProfile(`${process.pid}.main.cpuprofile`, results[0].value.profile);
+        } catch (error) {
+          failures.push(error);
+        }
+      }
       if (results[1].status === "fulfilled") {
         recordings = readWorkerRecords(failures);
       }
       if (failures.length) {
         throw new AggregateError(failures, "CPU profile stop failed", { cause: failures[0] });
       }
-      const main = results[0];
-      assert(main.status === "fulfilled");
-      ({ profile } = main.value);
+      assert(main, "Main CPU profile missing");
     } finally {
       inspector.disconnect();
     }
@@ -140,7 +145,6 @@ export function createStopCpuProfileObserver(directory: string) {
       new Set(workerProfiles.map((worker) => worker.threadId)).size === workerProfiles.length,
       "Duplicate worker profile identity",
     );
-    const main = writeProfile(`${process.pid}.main.cpuprofile`, profile);
     assert(workerProfiles.length > 0, "No worker CPU profiles were observed");
     const complete = true;
     const result = { pid: process.pid, begin, end: now(), main, workers: workerProfiles, complete };

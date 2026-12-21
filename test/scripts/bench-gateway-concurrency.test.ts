@@ -2422,6 +2422,39 @@ describe("Stop benchmark phase accounting", () => {
 });
 
 it.skipIf(process.platform !== "linux")(
+  "keys the exit capture to the observer's process birth",
+  async () => {
+    const root = await mkdtemp("/tmp/session-stop-");
+    const directory = path.join(root, "observations");
+    try {
+      await mkdir(directory);
+      const result = spawnSync(
+        testNodeExecPath,
+        [
+          "--import",
+          "./scripts/lib/gateway-bench-stop-observer.mts",
+          "--input-type=module",
+          "-e",
+          'import { getProcessStartTime } from "./src/shared/pid-alive.ts"; console.log(JSON.stringify({ pid: process.pid, start: getProcessStartTime(process.pid) }));',
+        ],
+        {
+          env: { ...process.env, NODE_OPTIONS: "", OPENCLAW_BENCH_STOP_OBSERVATIONS: directory },
+          encoding: "utf8",
+        },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      const { pid, start } = JSON.parse(result.stdout);
+      expect(start).toBeGreaterThan(0);
+      const capture = JSON.parse(
+        await readFile(path.join(directory, `${pid}-${start}-0.json`), "utf8"),
+      );
+      expect(capture).toMatchObject({ pid, threadId: 0, isMainThread: true });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
+it.skipIf(process.platform !== "linux")(
   "profiles nested workers once despite repeated preload imports",
   async () => {
     const root = await mkdtemp("/tmp/session-stop-");
@@ -3093,6 +3126,12 @@ it.each([false, true])(
         expect(reply.error).toContain("worker stop failure");
         if (mainFails) {
           expect(reply.error).toMatch(/not connected/i);
+        } else {
+          const main = JSON.parse(
+            await readFile(path.join(directory, `${process.pid}.main.cpuprofile`), "utf8"),
+          );
+          expect(Array.isArray(main.nodes)).toBe(true);
+          expect(main.nodes.length).toBeGreaterThan(0);
         }
         expect(disconnected).toHaveBeenCalledTimes(beforeDisconnects + 1);
       } finally {
@@ -3148,7 +3187,12 @@ function syntheticInspectorWorkers(
       const starting =
         message.method === "Profiler.start" || message.method === "HeapProfiler.startSampling";
       const error = stopping ? worker.stopError : starting ? worker.startError : undefined;
-      const result = stopping ? { profile: { nodes: [{ id: 1 }], samples: [] } } : {};
+      const result =
+        message.method === "HeapProfiler.stopSampling"
+          ? { profile: { head: { id: 1, selfSize: 0, children: [] }, samples: [] } }
+          : message.method === "Profiler.stop"
+            ? { profile: { nodes: [{ id: 1 }], samples: [] } }
+            : {};
       const reply = () => {
         this.emit("NodeWorker.receivedMessageFromWorker", {
           params: {
@@ -3282,7 +3326,14 @@ it.each(["cpu", "heap"] as const)(
           expect(manifest.samplingIntervalBytes).toBe(8192);
         }
         for (const recording of manifest.workers.slice(1)) {
-          expect(JSON.parse(await readFile(recording.profilePath, "utf8")).nodes).toHaveLength(1);
+          const profile = JSON.parse(await readFile(recording.profilePath, "utf8"));
+          if (kind === "heap") {
+            expect(profile.head).toMatchObject({ id: 1, selfSize: 0, children: [] });
+            expect(profile).not.toHaveProperty("nodes");
+          } else {
+            expect(profile.nodes).toHaveLength(1);
+            expect(profile).not.toHaveProperty("head");
+          }
         }
       } finally {
         await workers.stop(kind);

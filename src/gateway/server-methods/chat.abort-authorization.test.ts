@@ -17,6 +17,7 @@ import {
   handleChatAbortRequest,
   handleChatAbortRequestWithLifecycle,
 } from "./chat-abort-handler.js";
+import * as abortSnapshot from "./chat-aborted-partial.js";
 import {
   createSingleAbortContext,
   expectAbortPayload,
@@ -143,6 +144,31 @@ describe("chat.abort authorization", () => {
     expect(error?.message).toContain(target.message);
     expect(rpcSourceTesting.get("run-1")).toBe(active);
     expect(active?.input.abortSignal.aborted).toBe(false);
+  });
+
+  it("preserves the selected snapshot error after stopping a reserved run owned elsewhere", async () => {
+    const context = createChatAbortContext();
+    const run = createActiveRun("agent:main:elsewhere", {
+      sessionId: "elsewhere-id",
+      agentId: "main",
+      runId: "reserved-elsewhere",
+      queued: true,
+      owner: { connId: "conn-owner", deviceId: "dev-owner" },
+    });
+    const error = new Error("fixture: reserved target lookup unavailable");
+    const prepare = abortSnapshot.prepareChatAbortSessionSnapshot;
+    using probe = vi
+      .spyOn(abortSnapshot, "prepareChatAbortSessionSnapshot")
+      .mockImplementation(async (input) => {
+        return input.key === "agent:main:elsewhere" ? { ok: false, error } : prepare(input);
+      });
+    const outcome = await Promise.allSettled([
+      abortAsOwner({ context, sessionKey: "main", runId: "reserved-elsewhere" }),
+    ]);
+    expect(probe).toHaveBeenCalledTimes(2);
+    expect(probe.mock.calls[1]?.[0].key).toBe("agent:main:elsewhere");
+    expect(run.input.abortSignal.aborted).toBe(true);
+    expect(outcome[0]).toMatchObject({ status: "rejected", reason: error });
   });
 
   it("cancels the admitted worker session after the selected store changes", async () => {
