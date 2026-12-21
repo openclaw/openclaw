@@ -199,7 +199,7 @@ async function runFailoverScenario(params: {
     },
     agents: {
       defaults: { model: { primary: "openai/mock-1", fallbacks: ["groq/mock-2"] } },
-      list: [{ id: "main" }],
+      entries: { main: {} },
     },
   };
 
