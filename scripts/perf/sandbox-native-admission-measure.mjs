@@ -181,7 +181,7 @@ for (const arm of ["stable", "before", "after"]) {
       ...(npmMajor >= 12 ? ["--allow-scripts=openclaw"] : []),
       arm === "stable" ? `openclaw@${values.stable}` : packages[arm].archive,
     ],
-    { stdio: "inherit" },
+    { stdio: "inherit", cwd: root },
   );
   roots[arm] = path.join(install, "lib/node_modules/openclaw");
   if (arm !== "stable")
