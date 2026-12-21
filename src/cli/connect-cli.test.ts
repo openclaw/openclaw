@@ -71,9 +71,18 @@ function joinResponse(contentType: string, finalUrl?: string) {
   return release;
 }
 
+function failureOutput(): string {
+  return mocks.runtime.error.mock.calls.map((call) => String(call[0])).join("
+");
+}
+
 function expectFailure(message: unknown) {
   expect(mocks.runNodeJoin).not.toHaveBeenCalled();
-  expect(mocks.runtime.error).toHaveBeenCalledWith(message);
+  if (typeof message === "string") {
+    expect(failureOutput()).toContain(message);
+  } else {
+    expect(failureOutput()).toEqual(message);
+  }
   expect(mocks.runtime.exit).toHaveBeenCalledWith(1);
   expect(mocks.runNodeHost).not.toHaveBeenCalled();
   expect(mocks.mutateConfigFileWithRetry).not.toHaveBeenCalled();
@@ -451,7 +460,30 @@ describe("connect cli", () => {
 
     expectBootstrap();
     expect(mocks.mutateConfigFileWithRetry).toHaveBeenCalledTimes(mutationCalls);
-    expect(mocks.runtime.error).toHaveBeenCalledWith(error);
+    expect(failureOutput()).toContain(error);
+    expect(mocks.runtime.exit).toHaveBeenCalledWith(1);
+    expect(mocks.runNodeDaemonInstall).not.toHaveBeenCalled();
+  });
+
+  it("OPENCLAW_DEBUG=1 keeps the documented diagnostics: reason plus stack", async () => {
+    mocks.runNodeHost.mockRejectedValueOnce(
+      new Error("bootstrap failed", { cause: new Error("socket hang up") }),
+    );
+    const previousDebug = process.env.OPENCLAW_DEBUG;
+    process.env.OPENCLAW_DEBUG = "1";
+    try {
+      await runConnect([setupCode(), "--service", "--session-host"]);
+    } finally {
+      if (previousDebug === undefined) {
+        delete process.env.OPENCLAW_DEBUG;
+      } else {
+        process.env.OPENCLAW_DEBUG = previousDebug;
+      }
+    }
+
+    const output = failureOutput();
+    expect(output).toContain("bootstrap failed");
+    expect(output).toContain("Stack:");
     expect(mocks.runtime.exit).toHaveBeenCalledWith(1);
     expect(mocks.runNodeDaemonInstall).not.toHaveBeenCalled();
   });
@@ -492,7 +524,7 @@ describe("connect cli", () => {
     await runConnect([`http://127.0.0.1/j/${"a".repeat(22)}`]);
 
     expectFailure("Cloudflare Access credentials require an HTTPS join URL.");
-    expect(String(mocks.runtime.error.mock.calls[0]?.[0])).not.toContain(clientSecret);
+    expect(failureOutput()).not.toContain(clientSecret);
     expect(mocks.fetchWithSsrFGuard).not.toHaveBeenCalled();
   });
 });
