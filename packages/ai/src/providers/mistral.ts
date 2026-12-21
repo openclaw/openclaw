@@ -115,7 +115,7 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
           request.signal.throwIfAborted();
           const headers = new Headers(request.headers);
           headers.delete("content-length");
-          return new Request(request, { body, headers });
+          return new Request(request, { method: request.method, body, headers });
         });
       }
       httpClient.addHook("response", async (response) => {

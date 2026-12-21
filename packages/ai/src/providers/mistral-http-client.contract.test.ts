@@ -143,11 +143,13 @@ describe("Mistral HTTPClient contract", () => {
     "preserves SDK DTO transforms without a background guard (foreground policy=%s)",
     async (foregroundPolicy) => {
       const requests = captureRequest(
-        sse(`data: ${JSON.stringify({
-          id: "dto-response",
-          model: model.id,
-          choices: [{ index: 0, delta: { content: "ok" }, finish_reason: "stop" }],
-        })}\n\n`),
+        sse(
+          `data: ${JSON.stringify({
+            id: "dto-response",
+            model: model.id,
+            choices: [{ index: 0, delta: { content: "ok" }, finish_reason: "stop" }],
+          })}\n\n`,
+        ),
       );
       const serialize = vi.fn(() => ({ bytes: new Uint8Array([1, 2, 3]) }));
       const options: NonNullable<Parameters<typeof streamMistral>[2]> = {
