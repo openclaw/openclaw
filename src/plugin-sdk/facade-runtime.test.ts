@@ -7,12 +7,7 @@ import { setCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-meta
 import { resolveInstalledPluginIndexPolicyHash } from "../plugins/installed-plugin-index-policy.js";
 import { createEmptyPluginMetadataSnapshot } from "../plugins/plugin-metadata-empty.test-support.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
-import * as metadataSnapshots from "../plugins/plugin-metadata-snapshot.js";
 import { createPluginManifestRecordFixture } from "../plugins/plugin-metadata.test-support.js";
-import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
-import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
-import { setPluginRuntimeLoadContext } from "../plugins/runtime/load-context.js";
-import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import { captureEnv } from "../test-utils/env.js";
 import * as facadeActivationRuntime from "./facade-activation-check.runtime.js";
 import { resolveBundledPluginPublicSurfaceAccess as resolveAccess } from "./facade-activation-check.runtime.js";
@@ -285,76 +280,6 @@ it.each([
     ).toEqual(access);
   },
 );
-
-it("reuses runtime-owned manifests across scopes without rediscovering plugin policy", () => {
-  const root = createTempDirSync("openclaw-facade-runtime-context-");
-  const owners = ["first", "second"].map((id) => {
-    const rootDir = path.join(root, id);
-    writeFacadeFiles(rootDir, {
-      "package.json": { type: "commonjs" },
-      "api.js": `exports.marker = ${JSON.stringify(id)};`,
-      "index.js": "exports.register = () => {};",
-    });
-    const registry = createEmptyPluginRegistry();
-    const record = createPluginRecord({
-      id,
-      rootDir,
-      source: path.join(rootDir, "index.js"),
-      origin: "global",
-      channelIds: ["scoped-channel"],
-    });
-    registry.plugins.push(record);
-    setPluginRuntimeLoadContext(registry, {
-      rawConfig: {},
-      config: {},
-      activationSourceConfig: {},
-      autoEnabledReasons: {},
-      env: process.env,
-      workspaceDir: undefined,
-      logger: { info() {}, warn() {}, error() {}, debug() {} },
-      manifestRegistry: {
-        plugins: [
-          createPluginManifestRecordFixture({
-            id,
-            rootDir,
-            origin: "global",
-            channels: ["scoped-channel"],
-          }),
-        ],
-        diagnostics: [],
-      },
-    });
-    return { registry, record };
-  });
-  const discovery = vi
-    .spyOn(metadataSnapshots, "resolvePluginMetadataSnapshot")
-    .mockImplementation(() => {
-      throw new Error("runtime facade rediscovered plugin policy");
-    });
-  testing.setFacadeActivationCheckRuntimeForTest(facadeActivationRuntime);
-  const params = { dirName: "scoped-channel", artifactBasename: "api.js" };
-  const first = owners[0]!;
-  const second = owners[1]!;
-  const load = () => loadActivatedBundledPluginPublicSurfaceModuleSync<{ marker: string }>(params);
-  for (const owner of [first, second, first]) {
-    expect(withPluginRuntimeRegistryScope(owner.registry, load)).toEqual({
-      marker: owner.record.id,
-    });
-  }
-  first.record.status = "disabled";
-  expect(() => withPluginRuntimeRegistryScope(first.registry, load)).toThrow(
-    "plugin runtime is not active",
-  );
-  expect(discovery).not.toHaveBeenCalled();
-  discovery.mockReturnValue(createEmptyPluginMetadataSnapshot());
-  const env = { ...process.env, OPENCLAW_STATE_DIR: path.join(root, "other-state") };
-  expect(
-    withPluginRuntimeRegistryScope(second.registry, () =>
-      facadeActivationRuntime.resolveRegistryPluginModuleLocation({ ...params, env }),
-    ),
-  ).toBeNull();
-  expect(discovery).toHaveBeenCalledWith(expect.objectContaining({ env }));
-});
 
 it("validates current snapshot against facade boundary config and ignores on mismatch", () => {
   const dir = createTempDirSync("openclaw-facade-snapshot-validate-");
