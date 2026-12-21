@@ -16,8 +16,7 @@ describe("GitHub identity issue-filing documentation", () => {
     expect(issueSection).toMatch(
       /\]\(\/web\/control-ui\/sessions-and-sidebar#register-an-existing-repository\)/u,
     );
-    expect(issueSection).toMatch(/Projects tab/u);
-    expect(issueSection).toMatch(/projects\.register/u);
+    expect(issueSection).toMatch(/unarchive/iu);
   });
 
   it("names the registration anchor in the sessions and sidebar page", () => {

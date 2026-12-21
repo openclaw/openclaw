@@ -19,12 +19,8 @@ their own conversation in a public project without a worktree, a PR, or GitHub
 credentials in the sandbox. Success returns the issue URL. If the result is
 unconfirmed, check the project’s issues before trying again.
 
-If the conversation is not bound to a registered GitHub project, the tool refuses
-without filing. An administrator can register the repository from the Sessions page
-**Projects tab** → **Register project**, or with
-`openclaw gateway call projects.register --params '{"path":"/abs/path"}'`
-(`operator.admin`). See [register an existing repository](/web/control-ui/sessions-and-sidebar#register-an-existing-repository)
-for the full instructions, then continue from an active conversation in that project.
+If needed, ask an administrator to [register the repository](/web/control-ui/sessions-and-sidebar#register-an-existing-repository).
+Open a conversation in that project or unarchive an existing one.
 
 To leave a top-level comment in that project's repository, call `github_publish`
 with `action: "create_comment"`, `issueNumber`, and a Markdown `body`. Eligible sessions,

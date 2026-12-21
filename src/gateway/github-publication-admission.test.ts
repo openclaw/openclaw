@@ -480,29 +480,23 @@ describe("project issue creation through the guest tool and registered Gateway m
   it("does not guess a repository in a conversation without a project", async () => {
     const { f, invoke } = await fixture(false);
     expect(loadSessionEntryReadOnly(f.guestSource.session)?.projectId).toBeUndefined();
-    const refused = invoke(input).catch((error: unknown) => error);
-    const error = await refused;
-    expect(error).toBeInstanceOf(Error);
-    const message = (error as Error).message;
-    expect(message).toMatch(/registered GitHub project/);
-    expect(message).toMatch(/Sessions.*Projects tab.*Register project/i);
-    expect(message).toMatch(/openclaw gateway call projects\.register/);
-    expect(message).toMatch(/operator\.admin/);
+    const refused = invoke(input);
+    await expect(refused).rejects.toThrow(/registered GitHub project/);
+    await expect(refused).rejects.toThrow(/If .*Sessions.*Projects.*Register project/);
+    await expect(refused).rejects.toThrow(
+      /operator\.admin.*openclaw gateway call projects\.register/,
+    );
+    await expect(
+      invoke({ action: "create_comment", issueNumber: 7, body: "Update" }),
+    ).rejects.toThrow(/Comment from .*If .*Register project/);
     expect(mocks.runCommand).not.toHaveBeenCalled();
   });
-  it("names the registration remedy when the bound conversation is archived", async () => {
-    const { f, invoke } = await fixture(true);
-    await upsertSessionEntryCore(f.guestSource.session, {
-      archivedAt: Date.now(),
-    });
-    expect(loadSessionEntryReadOnly(f.guestSource.session)?.archivedAt).toEqual(expect.any(Number));
-    const refused = invoke(input).catch((error: unknown) => error);
-    const error = await refused;
-    expect(error).toBeInstanceOf(Error);
-    const message = (error as Error).message;
-    expect(message).toMatch(/active conversation/i);
-    expect(message).toMatch(/Sessions.*Projects tab.*Register project/i);
-    expect(message).toMatch(/openclaw gateway call projects\.register/);
+  it("directs archived project conversations to unarchive, not register again", async () => {
+    const { f, invoke } = await fixture();
+    await upsertSessionEntryCore(f.guestSource.session, { archivedAt: Date.now() });
+    const refused = invoke(input);
+    await expect(refused).rejects.toThrow(/Unarchive.*active conversation/);
+    await expect(refused).rejects.not.toThrow(/Register project|projects\.register/);
     expect(mocks.runCommand).not.toHaveBeenCalled();
   });
   it("does not retry or claim success after a lost GitHub response", async () => {
