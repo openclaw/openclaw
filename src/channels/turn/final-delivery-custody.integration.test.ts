@@ -197,6 +197,37 @@ describe("final delivery custody end to end", () => {
     expectNoExtraMessage();
   });
 
+  it.each(["raw", "prepared"])(
+    "settles a permanent rejection during %s preparation before dispatch",
+    async (operation) => {
+      const error = new PlatformMessageNotDispatchedError("invalid destination", {
+        cause: undefined,
+        retryable: false,
+      });
+      const deliver = vi.fn(visible);
+      const onError = vi.fn();
+      queueFinal(operation === "prepared");
+      await dispatch({
+        deliver,
+        onError,
+        preparePayload: () => {
+          throw error;
+        },
+      });
+
+      expect(deliver).not.toHaveBeenCalled();
+      expect(onError).toHaveBeenCalledExactlyOnceWith(error, { kind: "final" });
+      expect(entry()?.pendingFinalDelivery?.deliveries).toEqual([
+        { id: completion.deliveryId, state: "suppressed" },
+      ]);
+      expect(peekSystemEvents(sessionKey)).toEqual([
+        "Your previous reply was not delivered: invalid destination",
+      ]);
+      await freshTurn();
+      expectNoExtraMessage();
+    },
+  );
+
   it.each([
     { failure: "rejected", operation: "raw", state: "suppressed" },
     { failure: "retryable", operation: "prepared", state: "prepared" },

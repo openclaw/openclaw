@@ -7,7 +7,10 @@ import {
   bindIngressLifecycleToReplyOptions,
   waitUntilAbort,
 } from "openclaw/plugin-sdk/channel-outbound";
-import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import {
+  formatErrorMessage,
+  PlatformMessageNotDispatchedError,
+} from "openclaw/plugin-sdk/error-runtime";
 import type { PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
 import { hasExplicitReplyTarget } from "openclaw/plugin-sdk/reply-reference";
 import type { GetReplyOptions, ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
@@ -543,11 +546,11 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
                   botShipName,
                   replyToIsExplicit ? "explicit" : "implicit",
                 );
-      } catch (error) {
-        // A throw during preparation is counted as a possible send. Suppress
-        // the invalid destination before custody or either sender takes it.
-        runtime.error?.(`[tlon] reply not sent: ${formatErrorMessage(error)}`);
-        return null;
+      } catch (cause) {
+        throw new PlatformMessageNotDispatchedError(formatErrorMessage(cause), {
+          cause,
+          retryable: false,
+        });
       }
       const payload = replyToId === input.replyToId ? input : { ...input, replyToId };
       const replyText = payload.text;

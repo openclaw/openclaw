@@ -184,7 +184,7 @@ async function expectApprovedDestination(to: string, root?: string) {
 describe("monitorTlonProvider club (group DM) sender identity", () => {
   it.each(["~bus", CLUB_ID])("queues a new chat root before sending to %s", async (whom) => {
     startMonitorDefaults({ dmAllowlist: ["~bus"], clubRules: { [CLUB_ID]: "allow" } });
-    await withMonitor(async (runtime) => {
+    await withMonitor(async () => {
       await sendChat({ whom, author: "~bus", text: "question", id: "~bus/5.678" });
       const [{ delivery }] = expectDefined(
         inboundRuntimeMock.dispatch.mock.calls[0],
@@ -193,15 +193,9 @@ describe("monitorTlonProvider club (group DM) sender identity", () => {
       const info = { kind: "final" };
       const to = whom === CLUB_ID ? `club:${CLUB_ID}` : whom;
       sseClientMock.poke.mockClear();
-      expect(
-        await delivery.preparePayload(
-          { text: "answer", replyToTag: true, replyToId: "~bus/1.23" },
-          info,
-        ),
-      ).toBeNull();
-      expect(runtime.error).toHaveBeenCalledWith(
-        expect.stringMatching(/reply not sent: .*root post ID/),
-      );
+      await expect(async () =>
+        delivery.preparePayload({ text: "answer", replyToTag: true, replyToId: "~bus/1.23" }, info),
+      ).rejects.toMatchObject({ retryable: false, message: expect.stringMatching(/root post ID/) });
       expect(sseClientMock.poke).not.toHaveBeenCalled();
       for (const [id, root] of [
         ["~bus/9012", "~bus/9.012"],
@@ -224,7 +218,7 @@ describe("monitorTlonProvider club (group DM) sender identity", () => {
 
   it.each(["~bus", CLUB_ID])("delivers /v3 chat replies for %s under their root", async (whom) => {
     startMonitorDefaults({ dmAllowlist: ["~bus"], clubRules: { [CLUB_ID]: "allow" } });
-    await withMonitor(async (runtime) => {
+    await withMonitor(async () => {
       const sendReply = (id: string) =>
         chatSubscription().event({
           whom,
@@ -302,10 +296,10 @@ describe("monitorTlonProvider club (group DM) sender identity", () => {
       }
       if (whom === "~bus") {
         sseClientMock.poke.mockClear();
-        expect(await prepare("~nec/1234")).toBeNull();
-        expect(runtime.error).toHaveBeenCalledWith(
-          expect.stringMatching(/reply not sent: .*participant/),
-        );
+        await expect(async () => prepare("~nec/1234")).rejects.toMatchObject({
+          retryable: false,
+          message: expect.stringMatching(/participant/),
+        });
         expect(sseClientMock.poke).not.toHaveBeenCalled();
       }
     });
