@@ -85,6 +85,7 @@ export type ModelFallbackProbeOptions = {
 };
 
 export type ModelFallbackRunOptions = ModelFallbackProbeOptions & {
+  previousAttempts?: readonly FallbackAttempt[];
   isFinalFallbackAttempt?: boolean;
   configuredFallbackProfileId?: string;
   modelRoutingProvenance: ModelFallbackAttemptProvenance;

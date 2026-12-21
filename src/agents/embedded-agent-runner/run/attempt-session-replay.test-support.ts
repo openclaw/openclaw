@@ -95,7 +95,7 @@ async function appendOversizedCacheSnapshot(manager: SessionManager) {
   state.frozen.add("prior-result");
   state.sourceHashByKey.set("prior-result", "synthetic-source");
   state.replacements.set("prior-result", {
-    content: [{ type: "text", text: "x".repeat(64_000) }],
+    texts: ["x".repeat(64_000)],
   });
   await persistToolResultProjections(state, (type, data) =>
     manager.appendCustomEntryAsync(type, data),
@@ -119,6 +119,7 @@ export async function withInterruptedTurn(
     partialText?: string;
     toolProgress?: boolean;
     settledPrefix?: boolean;
+    longPrefix?: boolean;
     oversizedMetadata?: boolean;
     compactedInput?: boolean;
     selectedOwner?: boolean;
@@ -166,7 +167,9 @@ export async function withInterruptedTurn(
       const seed = await SessionManager.openAsync(target, state.workspaceDir);
       await seed.appendMessageAsync({
         role: "user",
-        content: "Earlier settled question",
+        content: options.longPrefix
+          ? "Earlier settled question. ".repeat(8192)
+          : "Earlier settled question",
         timestamp: 1,
         idempotencyKey: `${runId}:earlier`,
       } as never);

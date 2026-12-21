@@ -1,5 +1,4 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import {
   createClaudeCliBackends,
   testing as cliBackendsTesting,
@@ -66,6 +65,7 @@ vi.mock("../../config/config.js", async () => {
   return { ...actual, mutateConfigFileWithRetry: effects.mutateConfigFileWithRetry };
 });
 
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { createGatewaySession } from "../session-create-service.js";
 import { TerminalSessionManager } from "../terminal/session-manager.js";
@@ -472,7 +472,7 @@ describe("sessions.patch personal model-account ownership", () => {
       };
       cfg.gateway = { roles: { default: "writer", definitions: { writer } } };
       const catalog = createDeferredCore<ReturnType<typeof catalogSnapshot>>();
-      const catalogEntered = createDeferredCore();
+      const catalogEntered = createTestCheckpoint();
       requestContext.loadGatewayModelCatalogSnapshot.mockImplementationOnce(() => {
         catalogEntered.resolve();
         return catalog.promise;
@@ -480,8 +480,7 @@ describe("sessions.patch personal model-account ownership", () => {
       const readCredential = vi.spyOn(userModelAccounts, "readUserModelAuthProfile");
       const pending = patch({ label: "Must not commit" });
       try {
-        await awaitGateBeforeSettlement(
-          catalogEntered.promise,
+        await catalogEntered.waitBefore(
           pending,
           `Personal ${loss} patch settled before loading the catalog`,
         );

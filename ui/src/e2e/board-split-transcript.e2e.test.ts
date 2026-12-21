@@ -289,35 +289,42 @@ suite.define(() => {
 
   it("activates Side chat from a split dashboard panel", async () => {
     const { page } = await newPage();
-    await installBoard(
-      page,
-      ["board.update", "chat.history", "sessions.companion.ask", "sessions.companion.state"],
-      {
-        methodResponses: {
-          "board.update": boardSnapshot(2),
-        },
-        historyMessages: [
-          { role: "user", content: "Keep the dashboard visible while I open a side chat." },
-          { role: "assistant", content: "The board chat is currently active." },
-        ],
+    const gateway = await installBoard(page, ["board.update", "chat.history", "sessions.create"], {
+      methodResponses: {
+        "board.update": boardSnapshot(2),
       },
-    );
+      historyMessages: [
+        { role: "user", content: "Keep the dashboard available while I open a side chat." },
+        { role: "assistant", content: "The board chat is currently active." },
+      ],
+    });
 
     await suite.openDashboard(page, sessionKey, false);
     const sidePanel = page.locator(".side-panel");
     await sidePanel.locator('[data-region-header="side"]').waitFor();
     await openChatSidePanelType(page, "Side chat");
-    await expectSidePanelTabs(page, ["Dashboard", "Side chat"]);
-
-    await sidePanel.locator(".tabstrip-tab").filter({ hasText: "Side chat" }).click();
-    await sidePanel.locator('[data-panel-slot="companion"]:not([hidden])').waitFor();
+    expect((await gateway.waitForRequest("sessions.create")).params).toMatchObject({
+      parentSessionKey: sessionKey,
+      fork: true,
+      surface: "side-chat",
+    });
+    await expect
+      .poll(() => page.getByRole("textbox", { name: "Chat composer", exact: true }).count())
+      .toBe(2);
     await expect
       .poll(() =>
         sidePanel
-          .locator('[data-panel-slot="dashboard"]')
-          .evaluate((panel) => panel.hasAttribute("hidden")),
+          .getByRole("tab", { name: "Dashboard", exact: true })
+          .getAttribute("aria-selected"),
       )
-      .toBe(true);
+      .toBe("true");
+    await sidePanel.locator('[data-panel-slot="dashboard"]:not([hidden])').waitFor();
+    await page
+      .locator('openclaw-chat-pane[aria-hidden="false"]')
+      .last()
+      .getByText("The board chat is currently active.", { exact: true })
+      .waitFor();
+    expect(await gateway.getRequests("sessions.create")).toHaveLength(1);
   }, 120_000);
 
   it("does not offer Discussion when the gateway has no discussion provider", async () => {

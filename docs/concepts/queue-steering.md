@@ -275,4 +275,4 @@ The built-in queue debounce applies to queued `followup` and `collect` delivery.
 - [Steer](/tools/steer)
 - [Messages](/concepts/messages)
 - [Agent loop](/concepts/agent-loop)
-- [Codex harness runtime](/plugins/codex-harness-runtime) - `turn/steer` behavior on the native Codex harness
+- [Codex queue steering and feedback upload](/plugins/codex-harness/queue-and-feedback#queue-steering) - `turn/steer` behavior on the native Codex harness

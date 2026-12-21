@@ -1,6 +1,7 @@
 import type http2 from "node:http2";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { restoreTimersAndEnvs } from "../test-utils/mock-cleanup.js";
 import {
   registerActiveManagedProxyUrl,
   stopActiveManagedProxyRegistration,
@@ -129,10 +130,7 @@ describe("connectApnsHttp2Session", () => {
     fakeTlsSocket.alpnProtocol = "h2";
   });
 
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreTimersAndEnvs);
 
   it("rejects an already invalidated direct APNs setup before opening a session", async () => {
     const controller = new AbortController();

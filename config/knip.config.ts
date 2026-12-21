@@ -41,21 +41,11 @@ const repositoryScriptEntries = [
   "scripts/ci-qa-runtime.mts!",
   "scripts/ci-vitest-worker-seed.mts!",
   "scripts/install.sh!",
+  "scripts/knowledge-recover-device.ts!",
   "scripts/bench-control-ui-http-auth.mts!",
   "scripts/bench-workspace-manifest.mts!",
   "scripts/e2e/heartbeat-installer-upgrade.mjs!",
-  "scripts/perf/ci-adaptive-scoring-measure.mjs!",
-  "scripts/perf/cron-run-history-sort-measure.mjs!",
-  "scripts/perf/postgres-recovery-update-measure.mjs!",
   "scripts/perf/ui-e2e-worker-affinity-measure.mts",
-  "scripts/perf/worker-launch-build.ts!",
-  "scripts/perf/worker-boot-measure.mts!",
-  "scripts/perf/worker-bundle-delta-measure.mjs!",
-  "scripts/perf/isolated-completion-registry-measure.ts!",
-  "scripts/perf/audit-retention-fixture.mjs!",
-  "scripts/perf/file-log-main-thread-measure.mjs!",
-  "scripts/perf/session-history-page-reads-measure.ts!",
-  "scripts/perf/session-archive-retention-measure.ts!",
   "scripts/diagnostics/windows-link-service.mjs!",
   "scripts/boat-release-runner.mjs!",
   // The Crabbox staging wrapper spawns this independent writer owner by path.
@@ -66,7 +56,6 @@ const repositoryScriptEntries = [
   "scripts/lib/mac-runtime-portability.mjs!",
   "scripts/lib/tsdown-memory-admission.mts!",
   "scripts/perf/agent-deletion-cancellation-measure.ts",
-  "scripts/perf/gateway-catalog-context-retention.mjs!",
   "scripts/perf/template-retirement-measure.mts",
   "scripts/windows-release-promotion.mjs!",
   "scripts/windows-gateway-release.mjs!",
@@ -75,15 +64,6 @@ const repositoryScriptEntries = [
   "scripts/finalize-installed-runtime.mjs!",
   // Performance drivers and their preloads are invoked directly from documented commands.
   "scripts/perf/**/*.{js,mjs,cjs,ts,mts,cts}!",
-  "scripts/perf/decision-tool-catalog-measure.ts!",
-  "scripts/perf/persisted-turn-admission-measure.ts!",
-  "scripts/perf/exec-safe-bin-io-measure.mjs!",
-  "scripts/perf/usage-cost-source-measure.mjs!",
-  "scripts/perf/clickclack-account-snapshot.ts!",
-  "scripts/perf/clickclack-credential-read.ts!",
-  "scripts/perf/github-managed-profile-read.ts!",
-  "scripts/perf/github-managed-profile-write.ts!",
-  "scripts/perf/worktree-fast-forward-measure.ts!",
   // Spawned directly by native-allocation-profile.test.ts.
   "test/scripts/fixtures/native-profile-census.mjs!",
   // Spawned directly by mantis-telegram-failure.test.ts.
@@ -101,10 +81,10 @@ const repositoryScriptEntries = [
   // Their source headers document standalone benchmark and measurement commands.
   "scripts/bench-ci-lint-plan.mts!",
   "scripts/bench-ci-planner.mts!",
+  "scripts/bench-ci-ui-workers.mts!",
   "scripts/bench-android-release-history.mts!",
   "scripts/bench-ios-release-note-overlap.mjs!",
   "scripts/bench-mobile-release-dependencies.mjs!",
-  "scripts/bench-duplicate-paragraphs.mts!",
   "scripts/bench-plugin-catalog.ts!",
   "scripts/bench-template-detail.mts!",
   "scripts/bench-session-source-notifications.mjs!",
@@ -115,30 +95,6 @@ const repositoryScriptEntries = [
   "scripts/lib/session-source-observer-preload.mjs!",
   "scripts/lib/usage-rollup-write-observer.cjs!",
   "scripts/lib/agent-planner-statistics-observer.cjs!",
-  "scripts/perf/agent-exec-cgroup-proof.ts!",
-  "scripts/perf/agent-startup-inspection.ts!",
-  "scripts/perf/anthropic-request-construction.ts!",
-  "scripts/perf/auth-file-watch-events-measure.ts!",
-  "scripts/perf/gateway-crash-record-measure.mts!",
-  "scripts/perf/native-pr-bootstrap-measure.mjs!",
-  "scripts/perf/ci-observation-collection-measure.mjs!",
-  "scripts/perf/native-image-replay-measure.ts!",
-  "scripts/perf/backup-verify-fixture.mjs!",
-  "scripts/perf/backup-verify-measure.mjs!",
-  "scripts/perf/board-read-admission-measure.ts!",
-  "scripts/perf/browser-protocol-retention.ts!",
-  "scripts/perf/browser-protocol-comparison.ts!",
-  "scripts/perf/browser-protocol-retention-preload.ts!",
-  "scripts/perf/fswatcher-retention-preload.mjs!",
-  "scripts/perf/podman-exec-measure.ts!",
-  "scripts/perf/responses-policy-fingerprint-measure.ts!",
-  "scripts/perf/cron-own-receipts-measure.mjs!",
-  "scripts/perf/spawn-broker-shutdown-measure.ts!",
-  "scripts/perf/state-private-store-modes-measure.mjs!",
-  "scripts/perf/workspace-inventory-spawn-measure.ts!",
-  "scripts/perf/sandbox-projection-fetch-measure.ts!",
-  // ws-compression-measure.ts forks the receiving peers by exact path.
-  "scripts/perf/ws-compression-peers.ts!",
   // catalog-compare-released.mts copies and spawns this sandboxed reader by path.
   "scripts/lib/catalog-compare-released-worker.mts!",
   // The prepublish registry executes this shared build-and-pack lifetime by path.
@@ -185,8 +141,6 @@ const repositoryScriptEntries = [
   "scripts/ci-adaptive-costs.mjs!",
   // The scheduled-run execution context design invokes this development replay by path.
   "scripts/dev/cron-context-replay.mts!",
-  // Standalone cron flake workload; invoke it by path for fresh-process samples.
-  "scripts/perf/repeat-cron-test.mjs!",
   // CI preflight executes the manifest from its trusted harness checkout.
   "scripts/ci-build-manifest.mjs!",
   // Full release validation invokes child-evidence reuse through a shell variable.
@@ -197,6 +151,7 @@ const repositoryScriptEntries = [
   "scripts/ci-production-audit.mjs!",
   // tsdown builds this private macOS app worker protocol entry by path.
   "src/node-host/mac-worker-entry.ts!",
+  "src/gateway/mac-remote-credentials.ts!",
   // CI imports this selector from its trusted harness inside an inline Node script.
   ".github/actions/git-owner/test-prerequisites.mjs!",
   // The frozen Node compatibility action invokes this exact-candidate repair by path.
@@ -254,8 +209,6 @@ const repositoryScriptEntries = [
   "scripts/compare-control-ui-update-cache.ts!",
   // The history-depth benchmark guide invokes this opt-in CLI by path.
   "scripts/bench-control-ui-history-depth.ts!",
-  // The hosted Doctor benchmark guide invokes this opt-in CLI by path.
-  "scripts/perf/hosted-doctor-measure.mts!",
   // scripts/control-ui-retention/README.md invokes this opt-in production census.
   "scripts/control-ui-retention/retention-suite.ts!",
   // scripts/README.md invokes this development-loop benchmark CLI by path.
@@ -267,17 +220,7 @@ const repositoryScriptEntries = [
   // The channel-turn benchmark guide invokes this opt-in CLI by path.
   "scripts/bench-channel-turn.mts!",
   "scripts/bench-provider-body-stream.mts!",
-  // Opt-in append benchmark CLI documented in its source header.
-  "scripts/perf/transcript-append-normalization-measure.ts!",
-  "scripts/perf/transcript-plan-stats.ts!",
-  "scripts/perf/session-actor-retention-seed.ts!",
-  "scripts/perf/session-cold-selection.ts!",
-  "scripts/perf/session-delete-diagnostics-measure.ts!",
-  "scripts/perf/slow-wait-holder-measure.ts!",
-  "scripts/perf/session-entry-projection-measure.ts!",
-  "scripts/perf/session-lifecycle-delete-sql-measure.ts!",
   // The source header documents this opt-in transcript assertion benchmark.
-  "scripts/perf/session-source-assertion-measure.ts!",
   // contributing/reference/test/performance.md invokes the Decision transport comparison driver.
   "scripts/bench-decision-transport.mts!",
   // contributing/reference/test/performance.md invokes the frozen-revision benchmark builder.
@@ -290,7 +233,6 @@ const repositoryScriptEntries = [
   "scripts/lib/gateway-bench-heap-profile.mjs!",
   // The performance guide and retained package-integrity rerun invoke these benchmarks by path.
   "scripts/bench-package-integrity.ts!",
-  "scripts/perf/cron-delivery-gateway-entry.ts!",
   // Maintained guides and source headers invoke these proof commands by exact path.
   "scripts/bench-control-ui-media.ts!",
   "scripts/bench-control-ui-css.ts!",
@@ -300,11 +242,6 @@ const repositoryScriptEntries = [
   "scripts/bench-dynamic-validators.mts!",
   "scripts/bench-standalone-wasm.mjs!",
   "scripts/generate-social-preview.mts!",
-  "scripts/perf/plugin-invocation-scope-measure.ts!",
-  "scripts/perf/prepared-plugin-lease-measure.mjs!",
-  "scripts/perf/plugin-state-polling.mts!",
-  "scripts/perf/prepared-repository-startup.mts!",
-  "scripts/perf/prepared-repository-node.mts!",
   "scripts/bench-codex-validators.mts!",
   "scripts/bench-control-ui-navigation.ts!",
   // Per-method delay census and cross-engine readiness comparison.
@@ -318,27 +255,9 @@ const repositoryScriptEntries = [
   // Maintained source headers, guides, and recorded proof commands invoke these exact roots.
   "scripts/bench-control-ui-route-leaks.ts!",
   "scripts/bench-plugin-views.ts!",
-  "scripts/perf/long-lived-error-stacks-measure.ts!",
-  "scripts/perf/mcp-http-dispatcher-measure.ts!",
-  "scripts/perf/prepared-gateway-startup-measure.mjs!",
-  "scripts/perf/sandbox-paths-measure.ts!",
-  "scripts/perf/github-publication-snapshot-measure.ts!",
-  "scripts/perf/github-detail-retention.ts!",
-  "scripts/perf/github-external-content.ts!",
-  "scripts/perf/tool-result-lifecycle-measure.ts!",
-  "scripts/perf/tool-search-retention.ts!",
-  "scripts/perf/code-mode-mcp-catalog-measure.ts!",
-  "scripts/perf/tool-catalog-rewrap-measure.ts!",
-  "scripts/perf/workspace-reconciliation-measure.ts!",
-  "scripts/perf/worker-workspace-preparation-measure.ts!",
-  "scripts/perf/workspace-snapshot-read-measure.ts!",
-  "scripts/perf/workspace-git-main-thread-measure.mjs!",
-  "scripts/perf/session-create-root-measure.mjs!",
-  "scripts/perf/reply-directives-stream-measure.ts!",
   // Maintained source headers invoke these standalone commands and external preload by exact path.
   "scripts/bench-control-ui-talk.ts!",
   // Maintained source headers invoke these standalone analysis commands by exact path.
-  "scripts/bench-inbound-metadata-stream.mts!",
   // Maintained guides and source headers invoke these focused workloads by exact path.
   "scripts/bench-memory-publication.mjs!",
   // Merged benchmark PRs and source headers invoke these retained workloads by exact path.
@@ -570,9 +489,6 @@ const repositoryScriptEntries = [
   "scripts/openclaw-release-ready.mjs!",
   // Oxlint loads this JS plugin by path from config/oxlint/boundary-guards.json.
   "scripts/oxlint-boundary-guards.mjs!",
-  // Standalone Linux workload compares pinned boundary-reference initialization.
-  "scripts/perf/boundary-reference-measure.mts!",
-  "scripts/perf/extension-boundary-compile-measure.mts!",
   "scripts/plugin-prerelease-liveish-matrix.mts!",
   "scripts/pre-commit/guard-staged-content.mjs!",
   // Frozen-target contract admission is invoked as a standalone Node CLI.
@@ -630,7 +546,7 @@ const repositoryScriptEntries = [
   "scripts/run-vitest-child.mts",
   // The isolated Vitest adapter executes this entry by path inside its container.
   "scripts/lib/vitest-isolated-entry.mts",
-  // docs/reference/fast-track-release-approval.md runs this manual-only Vitest config by path.
+  // The manual fast-track release approval runs this Vitest config by path.
   "test/manual-release-approval.config.ts",
   "test/manual-release-approval.checks.ts",
   "test/manual-build-only-workflow.checks.ts",

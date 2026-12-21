@@ -16,7 +16,12 @@ tool policy that allows `portal`. A conversation preview uses that conversation'
 access, tool policy, and attached worker. An `environmentId` alone doesn't grant
 access. API callers use `portal.session.open` with the conversation's `sessionKey`
 and `environmentId`; a refused worker target never falls back to the Gateway host.
-Explicit permanent portals still open from Gateway configuration.
+
+| Gateway environment variable | Type    | Default | Effect when set to `1`                                           |
+| ---------------------------- | ------- | ------- | ---------------------------------------------------------------- |
+| `OPENCLAW_DISABLE_PORTALS`   | Boolean | `false` | Disable permanent routes, ingress, and host and worker previews. |
+
+Restart after changes. Terminal, node commands, and app processes are unaffected.
 
 ## Quick start
 
@@ -35,16 +40,12 @@ reply. Later turns in the same worker environment can inspect or stop it with
 See [Worker background processes](/gateway/background-process#worker-environments)
 for process lifetime and capacity details.
 
-An agent can also use a temporary Crabbox attached to its existing conversation
-without moving the session's primary workspace. It passes the attachment's
-`environmentId` to the `portal` tool. When `screen` is exposed for the current
-turn, it uses `portal_show` with the returned `portalId` to request that exact
-preview in the chat side panel; `browser_show` opens the agent Browser panel,
-not the app preview. Without `screen`, use **Control UI → Portals** instead of
-claiming a side panel was opened. Commands for the app run through the Crabbox
-tool on that environment. Its managed background processes survive completed
-turns; stopping the attachment closes its apps and portals. The portal retains the same separate-origin network and
-access contract described below.
+An agent can attach a temporary Crabbox without moving the primary workspace.
+Run app commands through the Crabbox tool and pass its `environmentId` to `portal`.
+Use `screen` with `portal_show` and the returned `portalId` for the chat side panel;
+`browser_show` opens the agent Browser, not the app. Without `screen`, use **Control UI → Portals**.
+Managed background processes outlive turns. Stopping the attachment closes its apps
+and portals. The same separate-origin and access rules apply.
 
 Opening a route does not prove that the application is running or that a remote
 browser can reach it. The service includes machine-readable `exposure` facts in
@@ -379,7 +380,7 @@ broader collaborators retain the existing session-sharing rules. Required sandbo
 isolation and all sessions with `modelSelectionLocked: true` exclude this mode.
 Support for locked sessions requires a prepared session-ownership contract,
 including native and imported session ownership;
-the existing owner tool remains available under its ordinary policy. This does not change primary worker-turn
+the existing owner tool remains available under its ordinary policy. This does not change primary
 placement permissions or grant access to other attached environments.
 
 Scoped previews have their own resource identity. Opening the same application

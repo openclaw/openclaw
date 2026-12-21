@@ -63,6 +63,7 @@ export const worktreeOperations = {
   "worktrees.writeProvisionedSnapshot": worktreeRunEndMutation(
     "worktrees.writeProvisionedSnapshot",
     writeProvisionedSnapshotInDatabase,
+    { retryBusyBegin: true },
   ),
   "worktrees.retireMissing": (
     input: Parameters<typeof retireMissingWorktreeInWorker>[0],

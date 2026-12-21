@@ -206,6 +206,10 @@ function readDirectStatusCode(err: unknown): number | undefined {
   return undefined;
 }
 
+export function getFailoverHttpStatus(err: unknown): number | undefined {
+  return findErrorProperty(err, readDirectStatusCode);
+}
+
 function readStableProviderErrorType(raw: string): string | undefined {
   const value = raw.trim();
   return /^[A-Z][A-Z0-9_:-]*$/.test(value) &&

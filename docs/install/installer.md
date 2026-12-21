@@ -517,6 +517,8 @@ install unless Git already ignores them.
   <Step title="Refresh loaded gateway service">
     If a Gateway service is already loaded from that same prefix, the script runs
     `openclaw gateway install --force` with the service's recorded `--port`, if present.
+    For a converted npm install, an eligible newer installed package is prepared
+    through the release updater before activation, keeping the resident launcher.
     On Linux, a cleanly stopped service stays stopped and enabled: only its files are
     refreshed. Older CLIs that cannot refresh the files without starting the service
     leave its definition alone. Running services still restart, and a failed service

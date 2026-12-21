@@ -128,3 +128,34 @@ it("diagnoses a failed launch without synchronous runtime filesystem checks", as
   expect(error).toMatchObject({ code: "EACCES", path: process.execPath });
   expect(calls).toEqual([]);
 });
+
+it("hides the probe console window on the direct probe path", async () => {
+  vi.mocked(execFile).mockClear();
+  expect((await prepareChildRuntimeViability()).publish().available).toBe(true);
+  expect(execFile).toHaveBeenCalledWith(
+    process.execPath,
+    ["--version"],
+    expect.objectContaining({ windowsHide: true }),
+    expect.any(Function),
+  );
+});
+
+it.skipIf(!supportsSpawnBrokerCommandTransport())(
+  "hides the probe console window on the broker probe path",
+  async () => {
+    const broker = createSpawnBrokerHost();
+    try {
+      await broker.ready();
+      const probes = vi.spyOn(broker, "spawnExeca");
+      await runWithSpawnBroker(broker, async () => {
+        expect((await prepareChildRuntimeViability()).publish().available).toBe(true);
+      });
+      expect(probes).toHaveBeenCalledWith(
+        [process.execPath, "--version"],
+        expect.objectContaining({ windowsHide: true }),
+      );
+    } finally {
+      await broker.close();
+    }
+  },
+);

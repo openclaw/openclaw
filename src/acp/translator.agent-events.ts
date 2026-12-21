@@ -21,6 +21,7 @@ import {
   type GatewayExecApprovalEvent,
 } from "./permission-relay.js";
 import {
+  cumulativeSentText,
   ownedRunId,
   type AcpPendingApprovalRelay,
   type AcpPendingPrompt,
@@ -41,7 +42,7 @@ export class AcpTranslatorAgentEvents {
     private readonly log: (msg: string) => void,
   ) {}
 
-  async handleAgentEvent(payload: unknown): Promise<void> {
+  async handleAgentEvent(payload: unknown, source: "live" | "history"): Promise<void> {
     if (!isRecord(payload)) {
       return;
     }
@@ -109,6 +110,13 @@ export class AcpTranslatorAgentEvents {
         }
         preceding = retained.startsWith(answer) ? retained.slice(answer.length) : "";
         pending.sentText = retained;
+        if (
+          pending.liveTextInterval &&
+          !retained.startsWith(pending.liveTextInterval.retainedPrefix)
+        ) {
+          pending.liveTextInterval = undefined;
+        }
+        pending.retainedTextAfterReset = undefined;
         pending.streamMessage = mergeChatStreamMessage(pending.streamMessage, {
           deltaText: retained,
           replace: true,
@@ -178,6 +186,14 @@ export class AcpTranslatorAgentEvents {
         pending.toolCalls ??= new Map();
         if (pending.toolCalls.has(toolCallId)) {
           return;
+        }
+        if (source === "live" && pending.retainedTextAfterReset !== undefined) {
+          pending.liveTextInterval = {
+            cumulativeBeforeTool: cumulativeSentText(pending),
+            retainedPrefix: pending.retainedTextAfterReset,
+          };
+          pending.sentText = pending.retainedTextAfterReset;
+          pending.retainedTextAfterReset = undefined;
         }
         if (typeof data.textLengthBeforeTool === "number") {
           pending.textLengthBeforeTool = data.textLengthBeforeTool;

@@ -4,6 +4,14 @@ import { prepareChatHistoryRecoveryMessages } from "../gateway/chat-display-proj
 import { createNestedToolActivity } from "../sessions/nested-tool-activity.js";
 import { createPromptScenario } from "./translator.scenario.test-support.js";
 
+function messageChunks(sessionUpdate: ReturnType<typeof createPromptScenario>["sessionUpdate"]) {
+  return sessionUpdate.mock.calls.flatMap(([{ update }]) =>
+    update.sessionUpdate === "agent_message_chunk" && update.content.type === "text"
+      ? [update.content.text]
+      : [],
+  );
+}
+
 function spawn(parent: string, runId: string) {
   const receipt = {
     status: "accepted",
@@ -73,6 +81,29 @@ it("follows a Code Mode spawn only under the yielded run's history envelope", as
   );
 });
 
+it("keeps the full continuation answer when it starts like the previous run's narration", async () => {
+  const messages: unknown[] = [];
+  const h = createPromptScenario({
+    request: (method) => (method === "chat.history" ? { messages } : { status: "ok" }),
+  });
+  const { runId, result } = await h.active();
+  await h.chat(runId, { state: "delta", message: answer(runId, "Checking") });
+  await h.chat(runId, { state: "delta", replace: true, message: answer(runId, "") });
+  await h.event("agent", {
+    runId,
+    stream: "tool",
+    data: { phase: "start", name: "sessions_yield", toolCallId: "yield" },
+  });
+  messages.push(
+    spawn(runId, "a"),
+    completion("resume", "a"),
+    answer("resume", "Checking is done."),
+  );
+  await h.chat(runId, { yielded: true });
+  await expect(result).resolves.toEqual({ stopReason: "end_turn" });
+  expect(messageChunks(h.sessionUpdate)).toEqual(["Checking", "Checking is done."]);
+});
+
 it("follows only the yielded prompt's children across a second yield and one missed receipt", async () => {
   const messages: unknown[] = [];
   const waits: unknown[] = [];
@@ -103,13 +134,7 @@ it("follows only the yielded prompt's children across a second yield and one mis
   await vi.waitFor(() => expect(settlement).toHaveBeenCalledTimes(1));
   await expect(result).resolves.toEqual({ stopReason: "end_turn" });
   expect(waits).toEqual(["first", "second"]);
-  expect(
-    sessionUpdate.mock.calls.flatMap(([{ update }]) =>
-      update.sessionUpdate === "agent_message_chunk" && update.content.type === "text"
-        ? [update.content.text]
-        : [],
-    ),
-  ).toEqual(["A=20100 B=29"]);
+  expect(messageChunks(sessionUpdate)).toEqual(["A=20100 B=29"]);
 });
 
 function pendingYield(child: string, overrides: Record<string, unknown> = {}) {
@@ -158,12 +183,7 @@ async function staggeredPrompt(earlyMessages: unknown[], visible = false) {
   messages.push(early, ...earlyMessages);
   await h.event("session.message", { message: early });
   await nextEventLoopTurn();
-  const chunks = () =>
-    h.sessionUpdate.mock.calls.flatMap(([{ update }]) =>
-      update.sessionUpdate === "agent_message_chunk" && update.content.type === "text"
-        ? [update.content.text]
-        : [],
-    );
+  const chunks = () => messageChunks(h.sessionUpdate);
   return { ...h, ...active, messages, waits, chunks };
 }
 

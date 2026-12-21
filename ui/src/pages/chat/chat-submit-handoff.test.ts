@@ -7,10 +7,12 @@ import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { readStoredOutboxStore, storageTargetForComposer } from "../../lib/chat/outbox-store.ts";
+import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { createInitializationContext } from "./chat-application-context.test-support.ts";
+import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { findChatSendPayload, makeChatHost } from "./chat-host.test-support.ts";
 import { row, idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
@@ -23,6 +25,7 @@ import {
   flushChatQueueForEvent,
   moveQueuedChatMessage,
   resumeStoredChatOutboxes,
+  retryQueuedChatMessage,
   steerQueuedChatMessage,
 } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
@@ -47,6 +50,76 @@ afterEach(() => {
 });
 
 describe("chat submission handoff", () => {
+  it.each(["opener", "inherited", "steer"] as const)(
+    "retains the original display target for a %s across outbox recovery without sending it",
+    async (mode) => {
+      const dispatched = createDeferred();
+      const ack = createDeferred<unknown>();
+      const host = makeChatHost({
+        currentSessionId: "physical-session",
+        chatRunId: mode === "opener" ? null : "working",
+        chatFollowUpMode: "steer",
+        requestHandlers: {
+          "chat.send": () => {
+            dispatched.resolve();
+            return ack.promise;
+          },
+        },
+      });
+      const sending = handleSendChat(
+        host,
+        "Update the summary",
+        mode === "steer" ? { followUpMode: "steer" } : {},
+      );
+      await dispatched.promise;
+      const stored = expectDefined(listStoredChatOutboxes(host)[0]?.queue[0], "stored input");
+      ack.resolve({ runId: stored.sendRunId, status: "started" });
+      await sending;
+      expect(stored).toMatchObject({ displayTargetRunId: mode === "opener" ? null : "working" });
+      expect(findChatSendPayload(host)).not.toHaveProperty("displayTargetRunId");
+      if (mode === "inherited") {
+        expect(findChatSendPayload(host)).not.toHaveProperty("queueMode");
+      }
+    },
+  );
+
+  it.each([{ ids: [] }, { ids: ["one"] }, { ids: ["one", "two"] }])(
+    "remembers a session-level steer without guessing its target ($ids)",
+    async ({ ids }) => {
+      const dispatched = createDeferred();
+      const ack = createDeferred<unknown>();
+      const host = makeChatHost({
+        sessionKey: "main",
+        currentSessionId: "physical-session",
+        chatRunId: null,
+        sessionsResult: {
+          ...sessionsResult(
+            [row("main", { hasActiveRun: true, status: "running", activeRunIds: ids })],
+            0,
+          ),
+          path: "",
+        },
+        requestHandlers: {
+          "chat.send": () => {
+            dispatched.resolve();
+            return ack.promise;
+          },
+        },
+      });
+      const sending = handleSendChat(host, "Update the summary", { followUpMode: "steer" });
+      await dispatched.promise;
+      const stored = expectDefined(listStoredChatOutboxes(host)[0]?.queue[0], "stored steer");
+      ack.resolve({ runId: stored.sendRunId, status: "started" });
+      await sending;
+      expect(stored).toMatchObject({
+        displayTargetRunId: ids.length === 1 ? "one" : null,
+        waitingForInjection: true,
+      });
+      expect(findChatSendPayload(host)).not.toHaveProperty("waitingForInjection");
+      expect(host.chatMessages.at(-1)).toMatchObject({ __openclaw: { awaitingInjection: true } });
+    },
+  );
+
   it("keeps a setup-held original ahead of a steer through dispatch, custody, and persistence", async () => {
     const originalRunId = "setup-run";
     const original = {
@@ -213,6 +286,97 @@ describe("chat submission handoff", () => {
       await loadChatHistory(host, { deferBranches: true });
     });
     expect(findChatSendPayload(host)).not.toHaveProperty("queueMode");
+  });
+
+  it.each([
+    "branch",
+    "session",
+    "branch after idle submit",
+    "first confirmed leaf",
+    "empty view after idle submit",
+  ] as const)(
+    "keeps the submitted target when history changes the %s during the input yield",
+    async (change) => {
+      const late = change === "empty view after idle submit";
+      const empty = late || change === "first confirmed leaf";
+      const initial = idleChatHistory();
+      initial.sessionInfo.sessionId = "original";
+      if (!late) {
+        initial.sessionInfo.activeLeafEntryId = empty ? null : "displayed";
+      }
+      const refresh = createDeferred<ChatHistoryResult>();
+      const host = makeChatHost({
+        requestHandlers: {
+          "chat.history": vi.fn().mockResolvedValueOnce(initial).mockReturnValue(refresh.promise),
+          "chat.send": { status: "started" },
+        },
+      });
+      await loadChatHistory(host, { deferBranches: true });
+      const idleSubmit = late || change === "branch after idle submit";
+      const loading = idleSubmit ? undefined : loadChatHistory(host, { deferBranches: true });
+      host.chatMessage = "Against the displayed conversation";
+      await submitAcrossBrowserInput(host, async () => {
+        const read =
+          loading ?? loadChatHistory(host, { deferBranches: true, reconcileBeforeSend: !late });
+        refresh.resolve({
+          messages: empty ? [{ role: "assistant", content: "First reply" }] : [],
+          sessionInfo: {
+            ...initial.sessionInfo,
+            sessionId: change === "session" ? "replacement" : "original",
+            activeLeafEntryId: "other-branch",
+          },
+        });
+        await read;
+        expect(host.chatDisplayedLeafEntryId).toBe("other-branch");
+      });
+      if (change === "session") {
+        await flushChatQueueForEvent(host);
+        expect(host.request.mock.calls.filter(([method]) => method === "chat.send")).toEqual([]);
+        expect(host.chatQueue).toMatchObject([{ sendAttempts: 0 }]);
+      } else {
+        expect(findChatSendPayload(host)).toMatchObject({
+          sessionId: "original",
+          expectedLeafEntryId: empty ? "other-branch" : "displayed",
+        });
+      }
+    },
+  );
+
+  it("does not retarget a submitted message on a passive wake after branch recovery fails", async () => {
+    const initial = idleChatHistory();
+    initial.sessionInfo.sessionId = "original";
+    initial.sessionInfo.activeLeafEntryId = "displayed";
+    const next = {
+      ...initial,
+      sessionInfo: { ...initial.sessionInfo, activeLeafEntryId: "other-branch" },
+    };
+    const host = makeChatHost({
+      chatMessage: "For the displayed branch",
+      requestHandlers: {
+        "chat.history": vi
+          .fn()
+          .mockResolvedValueOnce(initial)
+          .mockRejectedValueOnce(new Error("No branch receipt"))
+          .mockResolvedValue(next),
+        "chat.send": { status: "started" },
+      },
+    });
+    await loadChatHistory(host, { deferBranches: true });
+    await submitAcrossBrowserInput(host, async () => {
+      await loadChatHistory(host, { deferBranches: true, reconcileBeforeSend: true });
+    });
+    await loadChatHistory(host, { deferBranches: true });
+    await flushChatQueueForEvent(host);
+    expect(host.chatDisplayedLeafEntryId).toBe("other-branch");
+    expect(host.request.mock.calls.filter(([method]) => method === "chat.send")).toEqual([]);
+    expect(host.chatQueue).toMatchObject([
+      { sendAttempts: 0, sendState: "failed", text: "For the displayed branch" },
+    ]);
+    const failed = expectDefined(host.chatQueue[0], "unsent message");
+    await retryQueuedChatMessage(host, failed.id, { source: "user" });
+    expect(host.request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(1);
+    expect(findChatSendPayload(host)).toMatchObject({ expectedLeafEntryId: "other-branch" });
+    host.sessions.dispose();
   });
 
   it("leaves inherited steering to the server when another view may have sent first", async () => {
@@ -451,7 +615,7 @@ describe("chat submission handoff", () => {
           [{ expected: queued, next: replacement }],
           queued.agentId,
         ),
-      ).toBe(true);
+      ).toBe("committed");
     });
 
     expect(accepted).toBe(true);

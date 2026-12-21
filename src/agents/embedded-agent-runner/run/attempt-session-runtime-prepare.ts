@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { withOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
 import { settleCurrentReadPreparations } from "../../../shared/current-read-authority.js";
@@ -172,6 +173,14 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
         ? toolSearchConfig.mode
         : "direct";
   const offersProjectMove = effectiveTools.some((tool) => tool.name === "session_project");
+  // A saved coordinator chat may still list sessions_send without revisionOf.
+  const offersWorkerRevision = uncompactedEffectiveTools.some(
+    (tool) =>
+      tool.name === "sessions_send" &&
+      "properties" in tool.parameters &&
+      isRecord(tool.parameters.properties) &&
+      Object.hasOwn(tool.parameters.properties, "revisionOf"),
+  );
   const promptRouteKey = buildSystemPromptRouteKey({
     provider: attempt.provider,
     model: attempt.modelId,
@@ -180,7 +189,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     baseUrl: attempt.model.baseUrl,
     personalProfile: attempt.sessionUserProfileId,
     harness: attempt.agentHarnessRuntimeOverride ?? attempt.agentHarnessId ?? "openclaw",
-    surface: offersProjectMove ? `${toolSurface}:project-move` : toolSurface,
+    surface: `${toolSurface}${offersProjectMove ? ":project-move" : ""}${offersWorkerRevision ? ":worker-review" : ""}`,
   });
   const rankingEnabled =
     usesSystemPromptSeries &&
@@ -246,6 +255,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     () =>
       prepareEmbeddedAttemptSessionManager({
         ...sessionPreparation,
+        recordPrepWait: input.setup.recordPrepWait,
         transcriptPolicy,
         sessionTarget: sessionLock.ownedTranscriptWriteContext.sessionTarget,
         runAbortSignal,
@@ -268,7 +278,9 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     const promptStateLease = retainEmbeddedSessionPromptState(attempt.sessionId);
     resources.promptStateLease = promptStateLease;
     const sessionPromptState = promptStateLease.state;
+    const rankingStartedAt = Date.now();
     await prepareUsageRanking(prepared.sessionManager, sessionPromptState);
+    input.setup.recordPrepWait?.("history.usage-ranking", rankingStartedAt);
     return { prepared, sessionPromptState };
   });
   const [{ prepared: preparedSessionManager, sessionPromptState }, systemPrompt] =
@@ -499,7 +511,11 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   const recordCurrentTurnImageFailure = (count: number) => {
     state.currentTurnImageFailureCount = Math.max(state.currentTurnImageFailureCount, count);
   };
+  const runtimePersistenceStartedAt = Date.now();
   await attempt.userTurnTranscriptRecorder?.waitForRuntimePersistence();
+  if (attempt.userTurnTranscriptRecorder) {
+    input.setup.recordPrepWait?.("stream-setup.user-turn-persistence", runtimePersistenceStartedAt);
+  }
   const boundary = await measureEmbeddedAgentPreparation(
     "attempt.history-boundary",
     () =>
@@ -513,6 +529,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           attempt,
           ...preparedSessionManager.userMessageBoundary,
           isRawModelRun: input.isRawModelRun,
+          recordPrepWait: input.setup.recordPrepWait,
           sessionManager,
           setActiveSessionSystemPrompt,
         }),
@@ -560,6 +577,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     onCurrentTurnImageFailure: recordCurrentTurnImageFailure,
     getPromptCacheRetention: () => transport.effectivePromptCacheRetention,
     getServerToolClearingEnabled: () => transport.serverToolClearingEnabled,
+    getSupportsNativeAudio: () => transport.supportsNativeAudio,
     toolResultPromptProjectionState,
     getSystemPrompt: () => state.systemPromptText,
     isOpenAIResponsesApi,

@@ -4,6 +4,10 @@ import { MessageChannel } from "node:worker_threads";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
+import {
+  type LentSqliteSnapshot,
+  withLentSqliteSnapshot,
+} from "../../infra/sqlite-snapshot-reuse.js";
 import { openSqliteReadOnlyDatabase } from "../../infra/sqlite-snapshot-source.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import {
@@ -220,7 +224,11 @@ export const authProfileOperations = {
     return result;
   },
   "authProfiles.readSources": (
-    input: { artifactPreserving: boolean; sources: AuthProfileReadSource[] },
+    input: {
+      artifactPreserving: boolean;
+      sources: AuthProfileReadSource[];
+      snapshot?: LentSqliteSnapshot;
+    },
     { stateOptions },
   ) => {
     const options = stateOptions();
@@ -231,7 +239,9 @@ export const authProfileOperations = {
           readAuthProfileSource(source, options),
         ]),
       );
-    const rows = input.artifactPreserving ? withArtifactPreservingStateReads(read) : read();
+    const rows = input.artifactPreserving
+      ? withArtifactPreservingStateReads(() => withLentSqliteSnapshot(input.snapshot, read))
+      : read();
     const { port1, port2 } = new MessageChannel();
     try {
       sendAuthProfileUpdateValue(port1, rows);

@@ -1,11 +1,15 @@
 import type { SessionTranscriptBoundedActiveContext } from "../../config/sessions/session-accessor.sqlite-contract.js";
 import type { SessionEntryCohortRequest } from "../../config/sessions/session-entry-read.types.js";
 import type { SessionTranscriptContextSelection } from "../../config/sessions/session-history-read.types.js";
+import type { SessionTranscriptHydrationReuse } from "../../config/sessions/session-transcript-hydration.js";
 import type { PreparedSessionTranscriptHydration } from "../../config/sessions/session-transcript-worker.types.js";
 import type { SessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 
 export const sessionManagerReadTranscriptBranch = Symbol.for(
   "openclaw.session-manager.read-transcript-branch",
+);
+export const sessionManagerSealModelContext = Symbol.for(
+  "openclaw.session-manager.seal-model-context",
 );
 export const sessionManagerReadPersistedCompaction = Symbol.for(
   "openclaw.session-manager.read-persisted-compaction",
@@ -27,6 +31,8 @@ export type PreparedSessionTranscriptReload = PreparedSessionTranscriptHydration
 export type SessionManagerTranscriptCohort = {
   selection: NonNullable<SessionEntryCohortRequest["transcript"]>;
   consume: (prepared: PreparedSessionTranscriptReload, assertView: () => void) => void;
+  readBeforeWriteSettlement?: boolean;
+  reuse?: SessionTranscriptHydrationReuse;
 };
 export type SessionManagerBoundedView = Pick<
   SessionTranscriptBoundedActiveContext,

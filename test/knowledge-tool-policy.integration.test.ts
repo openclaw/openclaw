@@ -40,13 +40,13 @@ import * as pluginTools from "../src/agents/openclaw-plugin-tools.js";
 import * as toolFactory from "../src/agents/openclaw-tools.js";
 import { holdParticipationTool } from "../src/agents/participation-access-hold.js";
 import { requestParticipationToolAccess } from "../src/agents/participation-access-request.js";
+import { createSandboxFsBridge } from "../src/agents/sandbox/fs-bridge.js";
 import { createLocalRemoteShellScriptRunner } from "../src/agents/sandbox/remote-fs-bridge.test-helpers.js";
 import { createSandboxTestContext } from "../src/agents/sandbox/test-fixtures.js";
 import { resolveSandboxToolPolicyForAgent } from "../src/agents/sandbox/tool-policy.js";
 import { createReadTool } from "../src/agents/sessions/tools/read.js";
 import { createSubagentRunRecord } from "../src/agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../src/agents/subagents/registry/subagent-registry-memory.js";
-import { createHostSandboxFsBridge } from "../src/agents/test-helpers/host-sandbox-fs-bridge.js";
 import { applyToolPolicyPipeline } from "../src/agents/tool-policy-pipeline.js";
 import { replaceWithEffectiveToolAllowlist } from "../src/agents/tool-policy.js";
 import { ToolSearchRuntime } from "../src/agents/tool-search-runtime.js";
@@ -118,7 +118,7 @@ it("prioritizes correction alongside new saves and their supporting reads", asyn
   );
 });
 
-async function openImport(text: string, name: "MEMORY.md" | "DREAMS.md" = "MEMORY.md") {
+async function openImport(text: string) {
   const f = await register();
   const workspace = f.f.root;
   vi.stubEnv("OPENCLAW_STATE_DIR", f.f.stateDir);
@@ -127,7 +127,7 @@ async function openImport(text: string, name: "MEMORY.md" | "DREAMS.md" = "MEMOR
   });
   const stores = createPluginStateRuntimeStores("knowledge", () => {});
   Object.assign(f.f.api.runtime.state, stores);
-  const sources = name === "DREAMS.md" ? (["dreams"] as const) : (["memory-md"] as const);
+  const sources = ["memory-md"] as const;
   const work = new MemoryScribeWork(sources);
   Object.assign(f.context, {
     workspaceDir: workspace,
@@ -136,7 +136,7 @@ async function openImport(text: string, name: "MEMORY.md" | "DREAMS.md" = "MEMOR
       knowledge_memory_import_progress: work.observe,
     },
   });
-  const file = { path: name, sha256: createHash("sha256").update(text).digest("hex") };
+  const file = { path: "MEMORY.md", sha256: createHash("sha256").update(text).digest("hex") };
   await writeFile(path.join(workspace, file.path), text);
   const checkpoints = stores.openKeyedStoreV2<string>(
     { namespace: "memory-import-progress", retention: "retained" },
@@ -294,11 +294,11 @@ it("resumes a partial transfer without duplicating rows or touching workspace pr
   expect((await f.tool(progress, { operation: "check" })).nextAction).toContain("read");
 });
 
-async function openDailyImport(excerpt: string) {
+async function openDailyImport(excerpt: string, note = "memory/2026-11-09-handover.md") {
   const { f, workspace } = await openImport("");
   const sources = ["daily-notes"] as const;
-  const note = "memory/2026-11-09-handover.md";
-  await mkdir(path.join(workspace, "memory"), { recursive: true });
+  f.context.config = { memory: { search: { enabled: false, extraPaths: ["custom-memory"] } } };
+  await mkdir(path.dirname(path.join(workspace, note)), { recursive: true });
   await writeFile(path.join(workspace, note), excerpt);
   const check = { operation: "check", files: [{ path: note }] };
   const start = () => {
@@ -307,8 +307,11 @@ async function openDailyImport(excerpt: string) {
       knowledge_scribe: { kind: "memory", sources },
       knowledge_memory_import_progress: work.observe,
     });
-    return wrapReadSourceCapture(createReadTool(workspace), workspace, (page) =>
-      work.observe({ completed: [], readPage: page }),
+    return wrapReadSourceCapture(
+      createReadTool(workspace),
+      workspace,
+      (page) => work.observe({ completed: [], readPage: page }),
+      { workspaceDir: workspace, sources },
     );
   };
   const submit = async (
@@ -343,6 +346,21 @@ async function openDailyImport(excerpt: string) {
   return { f, start, check, submit, note };
 }
 
+it.each([".", "dreams.md"])(
+  "excludes legacy root diaries from configured memory notes for %s",
+  async (extraPath) => {
+    const { f, start, note } = await openDailyImport("Ordinary note.", "memory/dreams.md");
+    for (const name of ["DREAMS.md", "dreams.md"]) {
+      await writeFile(path.join(f.f.root, name), "Retired diary.");
+    }
+    f.context.config = { memory: { search: { enabled: false, extraPaths: [extraPath] } } };
+    start();
+    expect(await f.tool(progress, { operation: "check" })).toMatchObject({
+      files: [{ path: note }],
+    });
+  },
+);
+
 const datedDelivery = "The courier arrived on 2026-11-08.";
 const statedVisit = "On 2026-11-09, the courier arrived.";
 const labelledVisit = "Nov 9, 2026: The courier arrived on Nov 8, 2026.";
@@ -357,6 +375,7 @@ it("imports source-relative dates without dating an undated fact", async () => {
   const undated = "The team prefers short handoffs.";
   const { f, submit, note } = await openDailyImport(
     [today, month, deadline, timed, offset, repair, undated].join("\n"),
+    "custom-memory/nested/2026-11-09-handover.md",
   );
   const items = [
     {
@@ -715,6 +734,7 @@ it("keeps a withdrawn claim withdrawn when an unchanged checkpointed note is ret
   const fact = "The reference kit is called Copper Wren.";
   const source = `Bench decision: ${fact}`;
   const { f, file, checkpoints, key } = await openImport(source);
+  await f.tool(progress, { operation: "check" });
   const save = (excerpt: string) =>
     f.tool(progress, {
       operation: "save",
@@ -738,53 +758,67 @@ it("keeps a withdrawn claim withdrawn when an unchanged checkpointed note is ret
   expect(inventory.completed).toEqual([file.path]);
 });
 
-it("refreshes the checked hash when DREAMS.md changes before the final page", async () => {
-  const { f, workspace, work } = await openImport("Old diary entry.", "DREAMS.md");
+it("refreshes the checked hash when MEMORY.md changes before the final page", async () => {
+  const { f, workspace, work } = await openImport("Old check-in.");
   const read = wrapReadSourceCapture(createReadTool(workspace), workspace, (readPage) =>
     work.observe({ completed: [], readPage }),
   );
-  await read.execute("original", { path: "DREAMS.md" });
-  await writeFile(path.join(workspace, "DREAMS.md"), "New inventory entry.");
+  await read.execute("original", { path: "MEMORY.md" });
+  await writeFile(path.join(workspace, "MEMORY.md"), "Routine check started.");
   const inventory = await f.tool(progress, { operation: "check" });
   expect(inventory.nextAction).toContain("Call OpenClaw’s read tool");
   const [file] = inventory.files;
-  await writeFile(path.join(workspace, file.path), "Edited diary entry.");
+  await writeFile(path.join(workspace, file.path), "Routine check finished.");
   const page = await read.execute("edited", { path: file.path });
   const readReceipt = expectDefined(
     page.content.find((c) => c.type === "text")?.text.match(/"readReceipt":"([^"]+)"/)?.[1],
-    "edited diary receipt",
+    "edited note receipt",
   );
-  const stale = await f.tool(progress, { operation: "complete", file, readReceipt });
-  expect(stale.completed).toEqual([]);
+  const complete = {
+    operation: "complete",
+    file,
+    readReceipt,
+    result: { noDurableFacts: "Only a routine check." },
+  };
+  await expect(f.tool(progress, complete)).rejects.toThrow("Check MEMORY.md again before saving");
   const check = { operation: "check", files: [{ path: file.path }] };
-  expect(stale.nextAction).toContain(JSON.stringify(check));
+  expect(work.continueIncomplete(work.report())).toContain(JSON.stringify(check));
   const refreshed = await f.tool(progress, check);
   expect(refreshed.files[0].sha256).not.toBe(file.sha256);
-  expect(
-    await f.tool(progress, { operation: "complete", file: refreshed.files[0], readReceipt }),
-  ).toMatchObject({ completed: [file.path] });
+  expect(await f.tool(progress, { ...complete, file: refreshed.files[0] })).toMatchObject({
+    completed: [file.path],
+  });
 });
 
-it("discards the receipt when a recheck finds DREAMS.md missing", async () => {
-  const text = "Diary entry.";
-  const { f, workspace, work } = await openImport(text, "DREAMS.md");
-  const check = { operation: "check", files: [{ path: "DREAMS.md" }] };
+it("discards the receipt when a recheck finds MEMORY.md missing", async () => {
+  const text = "Routine check finished.";
+  const { f, workspace, work } = await openImport(text);
+  const check = { operation: "check", files: [{ path: "MEMORY.md" }] };
   const [file] = (await f.tool(progress, check)).files;
   const read = wrapReadSourceCapture(createReadTool(workspace), workspace, (readPage) =>
     work.observe({ completed: [], readPage }),
   );
-  const page = await read.execute("diary", { path: file.path });
+  const page = await read.execute("note", { path: file.path });
   const readReceipt = expectDefined(
     page.content.find((c) => c.type === "text")?.text.match(/"readReceipt":"([^"]+)"/)?.[1],
-    "diary receipt",
+    "note receipt",
   );
-  const diary = path.join(workspace, file.path);
-  await unlink(diary);
+  const note = path.join(workspace, file.path);
+  await unlink(note);
   expect((await f.tool(progress, check)).files).toEqual([]);
-  const stale = await f.tool(progress, { operation: "complete", file, readReceipt });
-  await writeFile(diary, text);
+  const complete = {
+    operation: "complete",
+    file,
+    readReceipt,
+    result: { noDurableFacts: "Only a routine check." },
+  };
+  await writeFile(note, text);
   const restored = await f.tool(progress, check);
-  expect([stale.completed, restored.completed]).toEqual([[], []]);
+  expect(restored.files).toEqual([file]);
+  expect(await f.tool(progress, complete)).toMatchObject({
+    completed: [],
+    nextAction: expect.stringContaining("Call OpenClaw’s read tool"),
+  });
 });
 
 it.each([false, true])(
@@ -865,6 +899,35 @@ it.each([false, true])(
     const admission = mcp.prepareAdmission(runId, runId, { cfg });
     onTestFinished(() => admission.close());
     const sources = ["daily-notes"] as const;
+    const sandbox = bound
+      ? createSandboxTestContext({
+          overrides: {
+            tools: resolveSandboxToolPolicyForAgent(cfg, "main"),
+            workspaceDir: guest,
+            agentWorkspaceDir: guest,
+            containerWorkdir: guest,
+            backend: {
+              id: "fixture",
+              runtimeId: runId,
+              runtimeLabel: runId,
+              workdir: guest,
+              buildExecSpec: async ({ command, env, stdin }) => ({
+                argv: ["sh", "-c", command],
+                env,
+                cwd: guest,
+                stdinMode: stdin ? "pipe-open" : "pipe-closed",
+              }),
+              runShellCommand: createLocalRemoteShellScriptRunner(),
+            },
+          },
+          dockerOverrides: { workdir: guest },
+        })
+      : undefined;
+    if (sandbox?.backend) {
+      sandbox.fsBridge = createSandboxFsBridge({
+        sandbox: { ...sandbox, backend: sandbox.backend },
+      });
+    }
     const turn = await mintCliMcpClientGrant({ sessionId }, "main", {
       turnAudience: { memoryAudience: audience.audience },
       runtimeOwnerToken: runtime.ownerToken,
@@ -879,29 +942,7 @@ it.each([false, true])(
         toolBindings: { knowledge_scribe: { kind: "memory", sources } },
       },
       observeMemoryImport: new MemoryScribeWork(sources).observe,
-      preparedSandbox: bound
-        ? createSandboxTestContext({
-            overrides: {
-              tools: resolveSandboxToolPolicyForAgent(cfg, "main"),
-              workspaceDir: guest,
-              agentWorkspaceDir: workspace,
-              fsBridge: createHostSandboxFsBridge(guest),
-              backend: {
-                id: "fixture",
-                runtimeId: runId,
-                runtimeLabel: runId,
-                workdir: "/workspace",
-                buildExecSpec: async ({ command, env, stdin }) => ({
-                  argv: ["sh", "-c", command],
-                  env,
-                  cwd: guest,
-                  stdinMode: stdin ? "pipe-open" : "pipe-closed",
-                }),
-                runShellCommand: createLocalRemoteShellScriptRunner(),
-              },
-            },
-          })
-        : undefined,
+      preparedSandbox: sandbox,
       bundledTools: [createReadTool(workspace)],
     });
     onTestFinished(turn.cleanup);
@@ -913,7 +954,12 @@ it.each([false, true])(
       await mcp.request(runtime, { jsonrpc: "2.0", id: 1, method: "tools/list" }, grant),
     );
     expect(list.result?.tools?.map((tool) => tool.name)).not.toContain("knowledge_status");
-    const page = await call("read", { path: "/workspace/" + note });
+    if (bound) {
+      expect(list.result?.tools?.map((tool) => tool.name)).toEqual(
+        expect.arrayContaining(["read", progress]),
+      );
+    }
+    const page = await call("read", { path: path.join(guest, note) });
     if (!bound) {
       expect(page).toMatchObject({
         isError: true,

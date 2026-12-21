@@ -597,7 +597,7 @@ describe("image resizing", () => {
     maxBytes?: number;
     policy?: ImageCompressionModelPolicy;
   };
-  async function setupProvider(source: Buffer, options: ImageFixtureOptions = {}) {
+  async function setupProvider(source: Buffer, options: ImageFixtureOptions) {
     imagePolicy
       .mockReset()
       .mockResolvedValue(options.policy ?? { maxSidePx: 1600, preferredSidePx: 1400 });

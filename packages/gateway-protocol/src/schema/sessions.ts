@@ -483,6 +483,7 @@ export const SessionsRewindParamsSchema = closedObject({
 export const SessionsForkParamsSchema = closedObject(SessionsRewindParamsSchema.properties);
 
 const SessionEditorAttachmentSchema = closedObject({
+  type: Type.Optional(Type.Literal("native-audio")),
   mimeType: Type.String(),
   data: Type.String(),
   fileName: Type.Optional(Type.String()),

@@ -40,6 +40,7 @@ import type {
 import {
   COMPUTER_ACT_COMMAND,
   computerHostKey,
+  isComputerObservationAction,
   SCREENSHOT_QUALITY,
   SCREEN_SNAPSHOT_COMMAND,
 } from "./computer-tool-shared.js";
@@ -174,6 +175,17 @@ export class ComputerToolSession {
     if (this.options.contextEpoch) {
       delete this.options.contextEpoch.frameToolCallId;
       delete this.options.contextEpoch.frameImageIdentity;
+    }
+  }
+
+  retainFrame(target: ComputerTarget): void {
+    const state = this.computerState;
+    if (
+      state.kind !== "frame" ||
+      computerHostKey(state.target) !== computerHostKey(target) ||
+      state.target.screenIndex !== target.screenIndex
+    ) {
+      this.setTarget(target);
     }
   }
 
@@ -562,7 +574,13 @@ export class ComputerToolSession {
         }
       }
     }
-    this.prepareScreenshotTarget(params.resolved.target);
+    const dialogAction =
+      "dialogAction" in params.wireParams ? params.wireParams.dialogAction : undefined;
+    if (isComputerObservationAction(params.wireParams.action, dialogAction)) {
+      this.retainFrame(params.resolved.target);
+    } else {
+      this.prepareScreenshotTarget(params.resolved.target);
+    }
     if (params.purpose === "follow-up-observation") {
       this.observationState = undefined;
     }

@@ -28,11 +28,11 @@ closing the connection.
 Memory Core's publication worker uses `stageMemoryIndexSchemaExtension(db)` from
 the private `memory-core-host-engine-schema` facade before replacing derived
 indexes in a managed transaction. Successful commit republishes the already
-admitted memory table contracts, so a clean restart can reuse their seal without
-repeating schema setup. Full-index publication supplies the replacement's FTS
-availability; a missing required index leaves admission invalid for repair.
-Rollback publishes no replacement receipt, and an unclean restart still performs
-normal integrity and schema admission.
+admitted memory table contracts, so later readers in the same process reuse them
+without repeating schema setup. Full-index publication supplies the replacement's
+FTS availability; a missing required index leaves admission invalid for repair.
+Rollback publishes no replacement receipt, and a restart performs normal schema
+admission.
 
 Memory Core's `MemorySearchManager.statusAsync({ includeCounts: false })` returns
 in-process provider and index facts without database diagnostics. Query callers

@@ -37,7 +37,6 @@ function fixture(request: Parameters<typeof createTestGatewayClient>[0]) {
   const harness = createGatewayHarness(client);
   return {
     ...harness,
-    client,
     ...ownRoster(harness.gateway),
     emit: (payload: Record<string, unknown>) => harness.publishEvent("sessions.changed", payload),
   };

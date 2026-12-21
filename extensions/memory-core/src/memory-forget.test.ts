@@ -8,7 +8,7 @@ import {
   resolveOpenClawAgentSqlitePath,
 } from "openclaw/plugin-sdk/sqlite-runtime";
 import { describe, expect, it, vi } from "vitest";
-import { DREAMING_MEMORY_BACKUP_NAMESPACE } from "./dreaming-state.js";
+import { DREAMING_MEMORY_BACKUP_NAMESPACE } from "./memory-core-state.js";
 import { scrubMemoryContent } from "./memory-forget-content.js";
 import {
   memoryForgetHarness,
@@ -95,6 +95,140 @@ describe("memory forget line ending properties", () => {
       });
     },
   );
+
+  it.each([
+    "- Keep bullet",
+    "* Keep star",
+    "+ Keep plus",
+    "1. Keep numbered",
+    "23) Keep ordered",
+    "<!-- openclaw-memory-promotion:keep -->\r\n- Keep promoted note",
+    "<!-- openclaw-memory-lineage:keep -->\r\n<!-- openclaw-memory-promotion:keep -->\r\n- Keep lineage",
+  ])("keeps an adjacent entry after a plain session: %s", (entry) => {
+    const content = [
+      "Session ID: target",
+      "Forget prose",
+      "  - Forget nested detail",
+      entry,
+      "",
+    ].join("\r\n");
+    expect(
+      scrubMemoryContent({
+        content,
+        sessionIds: new Set(["target"]),
+        entryKeys: new Set(),
+        corpusSnippets: new Set(),
+        agentId: "main",
+      }),
+    ).toEqual({ content: `${entry}\r\n`, removedEntries: 1, removedLines: 0 });
+  });
+
+  it("processes a selected promotion separately after a plain session", () => {
+    const content = [
+      "Session ID: target",
+      "<!-- openclaw-memory-lineage:old -->",
+      "<!-- openclaw-memory-promotion:old -->",
+      "- Forget promoted note",
+      "  More detail",
+      "Keep prose",
+    ].join("\n");
+    expect(
+      scrubMemoryContent({
+        content,
+        sessionIds: new Set(["target"]),
+        entryKeys: new Set(["old"]),
+        corpusSnippets: new Set(),
+        agentId: "main",
+      }),
+    ).toEqual({ content: "Keep prose", removedEntries: 2, removedLines: 0 });
+  });
+
+  it("stops scrubbing plain Session ID blocks at blank lines and thematic breaks", () => {
+    const content = [
+      "# Long-Term Memory",
+      "",
+      "Session: 2026-12-17 10:00:00 UTC; Session Key: agent:main:main; Session ID: target; Source: cli",
+      "Temporary note from forgotten session.",
+      "",
+      "Important unrelated fact that must be preserved.",
+      "- Critical project detail",
+      "",
+      "Session ID: target",
+      "Another forgotten note.",
+      "---",
+      "Unrelated note after thematic break.",
+      "",
+      "Session ID: target",
+      "Spaced separator note.",
+      "* * *",
+      "Keep after spaced asterisks.",
+      "",
+      "Session ID: target",
+      "Indented separator note.",
+      "  ***",
+      "Keep after indented asterisks.",
+      "",
+    ].join("\n");
+
+    const result = scrubMemoryContent({
+      content,
+      entryKeys: new Set(),
+      sessionIds: new Set(["target"]),
+      corpusSnippets: new Set(),
+      agentId: "main",
+    });
+
+    expect(result.removedEntries).toBe(4);
+    expect(result.content).toContain("Important unrelated fact that must be preserved.");
+    expect(result.content).toContain("- Critical project detail");
+    expect(result.content).toContain("---\nUnrelated note after thematic break.");
+    expect(result.content).toContain("* * *\nKeep after spaced asterisks.");
+    expect(result.content).toContain("  ***\nKeep after indented asterisks.");
+    expect(result.content).not.toContain("Session ID: target");
+    expect(result.content).not.toContain("Temporary note from forgotten session.");
+    expect(result.content).not.toContain("Another forgotten note.");
+    expect(result.content).not.toContain("Spaced separator note.");
+    expect(result.content).not.toContain("Indented separator note.");
+  });
+
+  it("preserves heading-scoped and bullet-scoped Session ID removal", () => {
+    const content = [
+      "# Long-Term Memory",
+      "",
+      "## Session ID: target",
+      "Heading note to forget.",
+      "",
+      "Still inside heading to forget.",
+      "",
+      "## Keep Heading",
+      "Unrelated heading content.",
+      "- Session ID: target",
+      "  Indented continuation to forget.",
+      "- Keep unrelated bullet.",
+      "",
+    ].join("\n");
+
+    const result = scrubMemoryContent({
+      content,
+      entryKeys: new Set(),
+      sessionIds: new Set(["target"]),
+      corpusSnippets: new Set(),
+      agentId: "main",
+    });
+
+    expect(result).toEqual({
+      content: [
+        "# Long-Term Memory",
+        "",
+        "## Keep Heading",
+        "Unrelated heading content.",
+        "- Keep unrelated bullet.",
+        "",
+      ].join("\n"),
+      removedEntries: 2,
+      removedLines: 0,
+    });
+  });
 });
 
 describe("memory forget", () => {
@@ -446,9 +580,11 @@ describe("memory forget", () => {
       "~~~\nSession ID: target\nkeep this sample\n~~~\nHandwritten note.\n",
       `Unrelated example: ${example}`,
       example.replace("/target#", "/other#"),
+      `- ${example} See \`https://events.example.org/sessions/keynote\`,\`sessions/main/other#L1\`\n`,
+      "# https://events.example.org/conference(2026)/sessions/main/target\nKeep these notes.\n",
       `- ${example} See [main/sessions/main/other#L2-L4].\n` +
         `- [main/sessions/main/target#L1] See [minutes](sessions/main/other#L2) ${marker}\n` +
-        `- [main/sessions/main/target#L1] See [conversation](sessions/main/other) ${marker}\n`,
+        `- [main/sessions/main/target#L1] https://events.example.org/sessions/keynote [conversation](sessions/main/other) ${marker}\n`,
     ]) {
       expect(scrub(content)).toBe(content);
     }
@@ -629,12 +765,12 @@ describe("memory forget", () => {
   );
 
   it.each(["rollback", "forget"])(
-    "preserves existing indented Markdown on %s",
+    "removes an import containing a web URL and preserves indented Markdown on %s",
     async (operation) => {
       await seedMemoryForgetSession("indented");
       await h.append("indented", {
         role: "user",
-        content: "My next meeting is Thursday.",
+        content: "Private lunch after _https://events.example.org/sessions/keynote_",
         timestamp: Date.parse("2026-08-26T12:00:00.000Z"),
         __openclaw: { senderIsOwner: true },
       });
@@ -674,7 +810,7 @@ describe("memory forget", () => {
         timezone: "UTC",
         apply: true,
       });
-    const writes = await import("./short-term-promotion-memory-write.js");
+    const writes = await import("./memory-file-write.js");
     using failure = vi
       .spyOn(writes, "commitMemoryContent")
       .mockRejectedValueOnce(new Error("Interrupted before publication"));

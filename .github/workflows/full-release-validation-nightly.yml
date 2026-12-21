@@ -113,11 +113,12 @@ jobs:
         with:
           cache-mode: restore
           install-bun: "false"
-      - name: Verify small runner capacity
+      - name: Verify small runner capacity and frozen mock exports
         shell: bash
         run: |
           node --import ./scripts/tsx.mjs --input-type=module <<'NODE'
           import { availableParallelism } from "node:os";
+          import { checkFrozenMockExports } from "./scripts/check-test-mock-exports.mts";
           import { readProcessMemoryCapacity } from "./scripts/lib/process-memory.mts";
 
           const cpus = availableParallelism();
@@ -127,6 +128,7 @@ jobs:
           if (cpus !== 2 || capacityBytes === null || capacityBytes < 3 * gib || capacityBytes > 4 * gib) {
             throw new Error("Expected the small Boat runner with two CPUs and 3–4 GiB usable memory.");
           }
+          process.exitCode = checkFrozenMockExports(process.cwd(), process.env.GITHUB_SHA);
           NODE
 
   validate:

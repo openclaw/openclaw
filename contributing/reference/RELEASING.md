@@ -452,7 +452,7 @@ so later export-budget reductions cannot authorize their removal.
 
 <a id="package" />
 
-[Package Acceptance](https://docs.openclaw.ai/ci/release-validation/package-acceptance).
+[Package Acceptance](../ci/release-validation/package-acceptance.md).
 
 <a id="regular-release-publish-automation" />
 <a id="check-publication-gates" />

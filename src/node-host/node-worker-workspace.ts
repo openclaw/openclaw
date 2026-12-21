@@ -6,6 +6,7 @@ import { takeWorkspaceHashMemo } from "../gateway/worker-environments/workspace-
 import { isPathInside } from "../infra/path-guards.js";
 import { tightenPrivateDirRootSync } from "../infra/private-dir-mode.js";
 import { KeyedAsyncQueue } from "../plugin-sdk/keyed-async-queue.js";
+import type { NodeExecutionContext } from "../worker/node-execution-context.js";
 import type {
   NodeWorkerPreparedWorkspaceInput,
   NodeWorkerPreparedWorkspaceResult,
@@ -89,6 +90,7 @@ export class NodeWorkerWorkspaceRuntime {
   private readonly isolation?: NodeWorkerCommandIsolation;
   private readonly deviceFolders: NodeWorkerDeviceFolders;
   private readonly platformTrust?: NodeWorkerPlatformTrust;
+  readonly executionContext?: NodeExecutionContext;
   private readonly credentialScrubber?: NodeWorkerCredentialScrubber;
   private readonly prepared: NodeWorkerPreparedWorkspaceRuntime;
   private readonly acquireWorkspaceIdentity: ReturnType<typeof createNodeWorkerWorkspaceAcquirer>;
@@ -113,6 +115,7 @@ export class NodeWorkerWorkspaceRuntime {
       folders?: readonly string[];
       managedIdentityTransport?: NodeWorkerManagedIdentityTransport;
       platformTrust?: NodeWorkerPlatformTrust;
+      executionContext?: NodeExecutionContext;
       containerIsolation?: boolean;
       filesystemIsolation?: boolean;
     } = {},
@@ -128,6 +131,7 @@ export class NodeWorkerWorkspaceRuntime {
     const home = env.HOME ?? env.USERPROFILE ?? os.homedir();
     this.seedsRoot = path.resolve(home, ".openclaw-worker", "git-seeds");
     this.platformTrust = options.platformTrust;
+    this.executionContext = options.executionContext;
     this.env = snapshotNodeWorkerExecutionEnv(
       env,
       options.managedIdentityTransport,

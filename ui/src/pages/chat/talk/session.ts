@@ -69,7 +69,8 @@ export async function switchActiveRealtimeTalkCameras(
 export class RealtimeTalkSession {
   private transport: RealtimeTalkTransport | null = null;
   private selectedTransport: RealtimeTalkSessionResult["transport"] | undefined;
-  private pendingStartup: Pick<RealtimeTalkTransport, "stop"> | null = null;
+  private pendingStartup: Pick<RealtimeTalkTransport, "stop" | "drainsTranscriptsOnStop"> | null =
+    null;
   private closed = false;
   private closeCompletion: Promise<void> = Promise.resolve();
   private lifecycleGeneration = 0;
@@ -77,6 +78,7 @@ export class RealtimeTalkSession {
   private voiceSessionId: string | undefined;
   private transportGeneration = 0;
   private transcriptItems: ClientVoiceTranscriptQueue | undefined;
+  private readonly drainingTranscripts = new Set<ClientVoiceTranscriptQueue>();
   private transcriptQueue = VOICE_TRANSCRIPT_QUEUE_POLICY.createQueue();
   private clientVoiceSessionOwner: ClientVoiceSessionOwner | undefined;
   private canPlayWake: (() => boolean) | undefined;
@@ -430,28 +432,44 @@ export class RealtimeTalkSession {
     this.videoOperation += 1;
     this.rememberVideoEnabled(false);
     const detached = this.detachVoiceSession();
-    const transport = this.transport;
-    const pendingStartup = this.pendingStartup;
+    // A peer may already have received speech before it acknowledges startup and is promoted.
+    const transport = this.transport ?? this.pendingStartup;
+    const stopOptions = this.transport ? options : { ...options, emitClosed: false };
+    const drain = transport?.drainsTranscriptsOnStop && detached?.items;
+    if (drain) {
+      this.drainingTranscripts.add(drain);
+    }
     const completions: Promise<void>[] = [];
     this.transport = null;
     this.selectedTransport = undefined;
     this.pendingStartup = null;
     try {
-      completions.push(Promise.resolve(pendingStartup?.stop({ ...options, emitClosed: false })));
+      const stopped = Promise.resolve(transport?.stop(stopOptions));
+      // Keep only this retiring writer open until its last provider event, including failed stops.
+      completions.push(
+        detached && drain ? this.closeDrainingVoiceSession(stopped, detached) : stopped,
+      );
     } finally {
-      try {
-        completions.push(Promise.resolve(transport?.stop(options)));
-      } finally {
-        if (detached) {
-          completions.push(this.closeLogicalVoiceSession(detached));
-        }
+      if (detached && !drain) {
+        completions.push(this.closeLogicalVoiceSession(detached));
       }
     }
-    if (detached || transport || pendingStartup) {
+    if (detached || transport) {
       this.closeCompletion = Promise.all(completions).then(() => undefined);
       void this.closeCompletion.catch(() => undefined);
     }
     return this.closeCompletion;
+  }
+
+  private async closeDrainingVoiceSession(
+    stopped: Promise<void>,
+    detached: DetachedVoiceSession,
+  ): Promise<void> {
+    try {
+      await stopped;
+    } finally {
+      await this.closeLogicalVoiceSession(detached);
+    }
   }
 
   private closeUnadoptedVoiceSession(
@@ -522,8 +540,8 @@ export class RealtimeTalkSession {
     this.transcriptItems = transcripts;
     const isCurrent = () =>
       this.transportGeneration === owningGeneration && this.voiceSessionId === owningVoiceSessionId;
-    const applyTranscript = <T>(operation: () => T): T | undefined => {
-      if (!isCurrent()) {
+    const applyTranscript = <T>(operation: () => T, allowDraining = false): T | undefined => {
+      if (!isCurrent() && !(allowDraining && this.drainingTranscripts.has(transcripts))) {
         return undefined;
       }
       try {
@@ -548,14 +566,17 @@ export class RealtimeTalkSession {
         }
       },
       onTranscriptItem: (item) => {
-        const orders = applyTranscript(() => transcripts.observe(item));
-        if (orders?.length) {
+        const orders = applyTranscript(() => transcripts.observe(item), true);
+        if (orders?.length && isCurrent()) {
           this.callbacks.onTranscriptOrder?.(orders);
         }
       },
       onTranscript: (entry) => {
-        const published = applyTranscript(() => transcripts.publish(entry));
-        if (published) {
+        const published = applyTranscript(() => transcripts.publish(entry), entry.final);
+        if (
+          published &&
+          (isCurrent() || (this.closed && this.transportGeneration === owningGeneration))
+        ) {
           this.callbacks.onTranscript?.(published);
         }
       },
@@ -582,23 +603,27 @@ export class RealtimeTalkSession {
           voiceSessionId,
           generation: this.transportGeneration,
           transcriptQueue: this.transcriptQueue,
+          items: this.transcriptItems,
           owner: this.clientVoiceSessionOwner,
         }
       : undefined;
-    const missingItems = this.transcriptItems?.close() ?? [];
     this.transcriptItems = undefined;
-    this.transcriptQueue.seal();
     this.voiceSessionId = undefined;
     this.transcriptQueue = VOICE_TRANSCRIPT_QUEUE_POLICY.createQueue();
     this.clientVoiceSessionOwner = undefined;
-    if (missingItems.length > 0) {
-      const message = `Voice call closed with ${missingItems.length} unfinished transcript item(s); finalized speech was preserved.`;
-      console.warn(message);
-    }
     return detached;
   }
 
   private closeLogicalVoiceSession(detached: DetachedVoiceSession): Promise<void> {
+    if (detached.items) {
+      this.drainingTranscripts.delete(detached.items);
+    }
+    const missingItems = detached.items?.close() ?? [];
+    detached.transcriptQueue.seal();
+    if (missingItems.length > 0) {
+      const message = `Voice call closed with ${missingItems.length} unfinished transcript item(s); finalized speech was preserved.`;
+      console.warn(message);
+    }
     const owner = detached.owner;
     owner.beginDrain();
     const closing = detached.transcriptQueue
