@@ -44,9 +44,13 @@ describe("control-ui interaction budgets", () => {
       candidate:
         pass === 1
           ? makeSamples({ "CORE-PALETTE-OPEN": [40, 41, 42, 43, 44] })
-          : makeSamples({ "CORE-PALETTE-OPEN": [19, 20, 21, 22, 23] }),
+          : makeSamples({
+              "CORE-PALETTE-OPEN": [19, 20, 21, 22, 23],
+              "CORE-SETTINGS-OPEN": [50, 52, 54, 56, 58],
+            }),
     }));
     expect(transient.passed).toBe(true);
+    expect(transient.confirmedRegressions).toEqual([]);
     expect(transient.transientRegressions).toEqual(["CORE-PALETTE-OPEN"]);
 
     const confirmed = await evaluateControlUiInteractionBudgets(config, async () => ({

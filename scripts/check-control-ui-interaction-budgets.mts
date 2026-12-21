@@ -465,11 +465,13 @@ async function main() {
       }
       return { candidate, base };
     });
+    const confirmedSet = new Set(result.confirmedRegressions);
+    const ceilingSet = new Set(result.ceilingViolations);
     const summaryLines: string[] = [
-      "### Control UI interaction budgets",
+      `### Control UI interaction budgets (${result.passed ? "PASS" : "FAIL"})`,
       "",
-      "| Interaction | Base p50 | Cand p50 | Delta | Base p95 | Cand p95 | Ceiling | Status |",
-      "|---|---:|---:|---:|---:|---:|---:|---|",
+      "| Pass | Interaction | Base p50 | Cand p50 | Delta | Base p95 | Cand p95 | Ceiling | Pass status | Final |",
+      "|---:|---|---:|---:|---:|---:|---:|---:|---|---|",
     ];
     for (const p of result.passes) {
       console.log(`Pass ${p.pass}:`);
@@ -478,22 +480,23 @@ async function main() {
           r.deltaMs === null
             ? "-"
             : `${r.deltaMs >= 0 ? "+" : ""}${r.deltaMs.toFixed(1)}ms (${((r.rel ?? 0) * 100).toFixed(1)}%)`;
-        const ceilingFlag = r.ceilingExceeded
-          ? config.absoluteCeilingBlocking
-            ? "CEILING"
-            : "CEILING(advisory)"
-          : "";
-        const st = [r.regressed ? "REGRESSED" : "", ceilingFlag].filter(Boolean).join("+") || "OK";
+        const ceilingLabel = config.absoluteCeilingBlocking ? "CEILING" : "CEILING(advisory)";
+        const passSt =
+          [r.regressed ? "REGRESSED" : "", r.ceilingExceeded ? ceilingLabel : ""]
+            .filter(Boolean)
+            .join("+") || "OK";
+        const finalSt =
+          [confirmedSet.has(r.id) ? "REGRESSED" : "", ceilingSet.has(r.id) ? ceilingLabel : ""]
+            .filter(Boolean)
+            .join("+") || "OK";
         const baseP50 = r.ref ? `${r.ref.median.toFixed(1)}ms` : "-";
         const baseP95 = r.ref ? `${r.ref.p95.toFixed(1)}ms` : "-";
         console.log(
-          `  ${r.id.padEnd(21)} base=${baseP50} cand=${r.cand.median.toFixed(1)}ms delta=${d} base_p95=${baseP95} p95=${r.cand.p95.toFixed(1)}ms/${r.maxP95Ms}ms ${st}`,
+          `  ${r.id.padEnd(21)} base=${baseP50} cand=${r.cand.median.toFixed(1)}ms delta=${d} base_p95=${baseP95} p95=${r.cand.p95.toFixed(1)}ms/${r.maxP95Ms}ms ${passSt}`,
         );
-        if (p.pass === result.passes.length) {
-          summaryLines.push(
-            `| \`${r.id}\` | ${baseP50} | ${r.cand.median.toFixed(1)}ms | ${d} | ${baseP95} | ${r.cand.p95.toFixed(1)}ms | ${r.maxP95Ms}ms | ${st} |`,
-          );
-        }
+        summaryLines.push(
+          `| ${p.pass} | \`${r.id}\` | ${baseP50} | ${r.cand.median.toFixed(1)}ms | ${d} | ${baseP95} | ${r.cand.p95.toFixed(1)}ms | ${r.maxP95Ms}ms | ${passSt} | ${finalSt} |`,
+        );
       }
     }
     if (result.ceilingViolations.length && !config.absoluteCeilingBlocking) {
