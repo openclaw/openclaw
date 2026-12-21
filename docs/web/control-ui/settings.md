@@ -74,6 +74,8 @@ When a sign-in expires or a provider permanently rejects an account, **Notificat
 
 **Models** sets global defaults for every agent. **Settings → Agents → Overview → Model selection** uses the same **Model**, **Effort**, and **Speed** rows for one agent. **Inherit default** removes the override; picking the shared value pins it.
 
+**Models → Local models → Unload after** sets [`models.localModels.unloadAfterMs`](/gateway/local-model-services) for **Plugged in** and **On battery**.
+
 Expand **More settings** for these rows:
 
 | Row                    | Notes                                                                                                                                                                                                                                                         |

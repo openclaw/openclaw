@@ -289,6 +289,17 @@ const ModelProviderLocalServiceSchema = z
   })
   .optional();
 
+const LocalModelsConfigSchema = z
+  .strictObject({
+    unloadAfterMs: z
+      .strictObject({
+        pluggedIn: z.number().int().nonnegative().optional(),
+        onBattery: z.number().int().nonnegative().optional(),
+      })
+      .optional(),
+  })
+  .optional();
+
 const ModelProviderIconSchema = z.discriminatedUnion("source", [
   z.strictObject({ source: z.literal("file"), path: z.string().trim().min(1).max(4096) }),
   z.strictObject({
@@ -392,6 +403,7 @@ const ModelCatalogRefreshConfigSchema = z
 const ModelsConfigObjectSchema = z.strictObject({
   mode: z.union([z.literal("merge"), z.literal("replace")]).optional(),
   providers: ModelProvidersSchema.optional(),
+  localModels: LocalModelsConfigSchema,
   catalogRefresh: ModelCatalogRefreshConfigSchema,
   usage: z.strictObject({ cacheTtlMs: z.number().int().nonnegative().optional() }).optional(),
 });

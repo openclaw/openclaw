@@ -198,6 +198,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
     providerSetUp() ||
     props.decisionModels.length > 0;
   const defaultsBelow = () => first() === true && !savedDefaults();
+  const defaultsOnTop = () => first() === false || savedDefaults();
   const defaults = () => (
     <div id={MODEL_SETTINGS_TARGET_IDS.behavior}>
       <DefaultModels
@@ -258,6 +259,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
       {props.installedAgents}
       {props.modelPull}
       <Show when={hasDefaults() && defaultsBelow()}>{defaults()}</Show>
+      <Show when={defaultsBelow()}>{props.localModels}</Show>
     </>
   );
   return (
@@ -270,7 +272,8 @@ export function ModelProviders(props: ModelProvidersViewProps) {
             {t("modelProviders.readiness.signedInNoModels")}
           </InlineAlert>
         </Show>
-        <Show when={hasDefaults() && (first() === false || savedDefaults())}>{defaults()}</Show>
+        <Show when={hasDefaults() && defaultsOnTop()}>{defaults()}</Show>
+        <Show when={defaultsOnTop()}>{props.localModels}</Show>
         <Show
           when={first() !== undefined}
           fallback={
