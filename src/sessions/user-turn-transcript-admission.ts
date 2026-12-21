@@ -50,6 +50,7 @@ type AdmissionOwner = {
   invalidateSubmittedText: () => void;
   blocked: () => boolean;
   sentToProvider: () => boolean;
+  queuedRecordingTarget?: { provider: string; model: string; profileId?: string };
   promptProjection?: "captures" | "external";
   declarePromptProjection: (kind: "captures" | "external" | undefined) => void;
   refresh: (

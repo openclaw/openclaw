@@ -583,6 +583,7 @@ export async function handleDirectiveOnly(
         ),
         ...(modelSelection && modelSelectionUpdated
           ? {
+              explicitModelSelection: true,
               nextProvider: modelSelection.provider,
               nextModel: modelSelection.model,
               nextRouteResolution: "resolved",

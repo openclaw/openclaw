@@ -7,10 +7,17 @@ import {
   readRuntimePromptMediaFacts,
   type MediaFact,
 } from "../media/media-facts.js";
+import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.types.js";
 import { audioUploadText } from "./embedded-agent-runner/run/images.media-refs.js";
 import type { AgentMessage } from "./runtime/index.js";
 
+const transcribedTurns = new WeakMap<
+  UserTurnTranscriptRecorder,
+  { urls: (string | undefined)[]; transcripts: ReadonlyMap<string, string> }
+>();
+
 type UploadContext = {
+  userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
   config?: OpenClawConfig;
   modelSelectionLocked?: boolean;
   sessionKey?: string;
@@ -31,6 +38,17 @@ export async function transcribeAudioUploads(uploads: readonly MediaFact[], scop
   const audio = cfg?.tools?.media?.audio;
   if (!cfg || audio?.enabled === false || (scope.modelSelectionLocked && !audio)) {
     return undefined;
+  }
+  const turn = scope.userTurnTranscriptRecorder;
+  const prepared = turn && transcribedTurns.get(turn);
+  if (
+    prepared &&
+    prepared.urls.length === uploads.length &&
+    uploads.every((file, index) => file.url === prepared.urls[index])
+  ) {
+    signal?.throwIfAborted();
+    assertCurrent();
+    return prepared.transcripts;
   }
   const ctx: RuntimeMsgContext = {
     SessionKey: scope.sessionKey,
@@ -68,6 +86,9 @@ export async function transcribeAudioUploads(uploads: readonly MediaFact[], scop
     ) {
       transcripts.set(file.url, output.text);
     }
+  }
+  if (turn && transcripts.size) {
+    transcribedTurns.set(turn, { urls: uploads.map((file) => file.url), transcripts });
   }
   return transcripts;
 }

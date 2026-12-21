@@ -15,6 +15,11 @@ import {
   attachModelProviderRuntimePluginHandle,
   type ProviderRuntimePluginHandle,
 } from "../../../plugins/provider-hook-runtime.js";
+import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
+import {
+  createSqliteTranscriptTarget,
+  readTranscriptMessages,
+} from "../../../sessions/user-turn-transcript.test-support.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import {
   model as configuredModel,
@@ -117,6 +122,34 @@ describe("embedded provider image handoff", () => {
           },
         }),
       ).rejects.toThrow(/accepts audio input/);
+      expect(provider).toBeUndefined();
+      const target = createSqliteTranscriptTarget({ dir: testState.workspaceDir });
+      const media = [{ path: audioPath, contentType: "audio/wav", nativeAudio: true }] as const;
+      const recorder = createUserTurnTranscriptRecorder({
+        target,
+        message: {
+          role: "user",
+          content: "listen",
+          timestamp: 1,
+          idempotencyKey: "bound-recording:user",
+          __openclaw: { media, chatSendRuntime: { recordingRevision: "other-destination" } },
+        },
+      });
+      await recorder.persistApproved();
+      await expect(
+        prepareEmbeddedAttemptTransport({
+          ...transport,
+          attempt: {
+            ...transport.attempt,
+            media: [...media],
+            userTurnTranscriptRecorder: recorder,
+            fallbackActive: true,
+          },
+        }),
+      ).rejects.toThrow(/recording destination changed/i);
+      expect(await readTranscriptMessages(target)).toMatchObject([
+        { role: "user", excludeFromContext: true, __openclaw: { media } },
+      ]);
       expect(provider).toBeUndefined();
       await prepareEmbeddedAttemptTransport(transport);
       const videoPath = path.join(testState.workspaceDir, "previous.mp4");

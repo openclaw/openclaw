@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { acceptsAudioBlocks, type ProviderModel } from "@openclaw/ai/provider-types";
 import {
   findConfiguredProviderModel,
@@ -43,6 +44,21 @@ export function configuredModelSupportsNativeVideo(params: ConfiguredModelRef): 
 }
 
 type RecordingRoute = { api?: string; baseUrl?: string };
+
+export function recordingDestinationRevision(
+  target: RecordingRoute & {
+    agentId: string;
+    provider: string;
+    model: string;
+    runtime: string;
+    profileId?: string;
+  },
+) {
+  const { agentId, provider, model, runtime, profileId, api, baseUrl } = target;
+  return createHash("sha256")
+    .update(JSON.stringify([agentId, provider, model, runtime, profileId, api, baseUrl]))
+    .digest("base64url");
+}
 
 export function supportsRecordingInput(
   model: RecordingRoute & { provider: string; id: string; input?: readonly string[] },

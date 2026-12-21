@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { acceptsAudioBlocks } from "@openclaw/ai/provider-types";
 import type {
   ModelsListParams,
@@ -11,7 +10,7 @@ import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import { previewModelFallbackAttempt } from "../../agents/model-fallback-plan.js";
 import { resolveFallbackAuthProfileId } from "../../agents/model-fallback-rate-limit.js";
-import { supportsRecordingInput } from "../../agents/model-input.js";
+import { recordingDestinationRevision, supportsRecordingInput } from "../../agents/model-input.js";
 import {
   resolveDefaultModelForAgent,
   resolveModelFallbackAvailability,
@@ -225,18 +224,14 @@ export function recordingDecision(input: {
       return unavailable;
     }
   }
-  const revision = createHash("sha256")
-    .update(
-      JSON.stringify([
-        agentId,
-        provider,
-        model,
-        choice.agentRuntime?.id ?? "openclaw",
-        evaluation?.selectedProfileId ?? profile,
-        evaluation?.selectedRoute?.api ?? entry?.api,
-        evaluation?.selectedRoute?.baseUrl ?? entry?.baseUrl,
-      ]),
-    )
-    .digest("base64url");
+  const revision = recordingDestinationRevision({
+    agentId,
+    provider,
+    model,
+    runtime: choice.agentRuntime?.id ?? "openclaw",
+    profileId: evaluation?.selectedProfileId ?? profile,
+    api: evaluation?.selectedRoute?.api ?? entry?.api,
+    baseUrl: evaluation?.selectedRoute?.baseUrl ?? entry?.baseUrl,
+  });
   return { supported: true, revision };
 }

@@ -287,6 +287,7 @@ export async function runCliFallbackCandidate(
         const current = buildFallbackCandidateTurnParams(params);
         const input = audio
           ? await withAudioUploadPrompt(current, audio, {
+              userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
               config: params.runtimeConfig,
               modelSelectionLocked: params.candidateRun.modelSelectionLocked,
               agentId: params.candidateRun.agentId,

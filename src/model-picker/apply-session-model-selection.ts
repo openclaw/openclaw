@@ -470,6 +470,7 @@ export async function applySessionModelSelectionInternal(
     if (target) {
       refreshQueuedFollowupSession({
         target,
+        explicitModelSelection: true,
         nextProvider: provider,
         nextModel: model,
         nextRouteResolution: "resolved",

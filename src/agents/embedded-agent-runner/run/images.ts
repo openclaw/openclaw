@@ -636,7 +636,9 @@ async function materializeAudioFact(
   ) {
     if (current) {
       throw new Error(
-        "Unable to load the recording. Choose Record audio to record a new clip, then send it again.",
+        fact.audioUpload
+          ? "This upload is unavailable. Attach the original audio file again."
+          : "Unable to load the recording. Choose Record audio to record a new clip, then send it again.",
       );
     }
     return { type: "text", text: "(audio omitted: recording unavailable)" };

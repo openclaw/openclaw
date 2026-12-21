@@ -11,10 +11,12 @@ import { formatErrorMessage } from "../../../infra/errors.js";
 import { withGuardedFetchBeforeRequest } from "../../../infra/net/fetch-request-authority.js";
 import { createOpenAIServiceTierObservationWrapper } from "../../../llm/providers/stream-wrappers/openai-service-tier-observation.js";
 import { createCodexNativeWebSearchWrapper } from "../../../llm/providers/stream-wrappers/openai.js";
+import { isRecordedAudioFact } from "../../../media/media-facts.js";
 import { promptAudioInput } from "../../../media/prompt-image-input.js";
 import { sessionMediaLocalRoots } from "../../../media/session-media-local-roots.js";
 import type { ProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
 import { resolveProviderTextTransforms } from "../../../plugins/provider-runtime.js";
+import { getUserTurnTranscriptAdmissionOwner } from "../../../sessions/user-turn-transcript-admission.js";
 import {
   toolGrantNames,
   readToolGrant,
@@ -26,11 +28,13 @@ import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agent-runtime-id.js";
 import { projectAudioUploads, transcribeAudioUploads } from "../../audio-upload-fallback.js";
 import type { NativeWebSearchToolPolicyParams } from "../../codex-native-web-search-core.js";
 import type { subscribeEmbeddedAgentSession } from "../../embedded-agent-subscribe.js";
+import { AgentHarnessPreflightError } from "../../harness/errors.js";
 import { resolveImageSanitizationLimits } from "../../image-sanitization.js";
 import { resolveSelectedModelCredential } from "../../model-auth-selected-credential.js";
 import { applyAccountModelServiceTiers } from "../../model-catalog-service-tiers.js";
+import { recordModelFallbackStop } from "../../model-fallback-stop.js";
 import { resolveUltrafastFallback } from "../../model-fast-mode.js";
-import { resolveAttemptProviderInput } from "../../model-input.js";
+import { recordingDestinationRevision, resolveAttemptProviderInput } from "../../model-input.js";
 import { wrapStreamFnTextTransforms } from "../../plugin-text-transforms.js";
 import { registerProviderStreamForModel } from "../../provider-stream.js";
 import { resolveModelCallUrgency } from "../../run-trigger.js";
@@ -495,6 +499,40 @@ export async function prepareEmbeddedAttemptTransport(input: {
     input.assertCronRootCurrent?.();
     assertAccessCurrent?.();
   };
+  const recorder = attempt.userTurnTranscriptRecorder;
+  if (recorder && attempt.media?.some(isRecordedAudioFact)) {
+    const owner = getUserTurnTranscriptAdmissionOwner(recorder);
+    const submitted =
+      recorder.getPersistedMessage?.() ?? recorder.getPendingInputMessage?.() ?? recorder.message;
+    const revision = submitted?.["__openclaw"]?.chatSendRuntime?.recordingRevision;
+    if (revision && !owner?.sentToProvider()) {
+      const queued = owner?.queuedRecordingTarget;
+      const matches = queued
+        ? queued.provider === attempt.provider &&
+          queued.model === attempt.modelId &&
+          (!queued.profileId || queued.profileId === profileId)
+        : revision ===
+          recordingDestinationRevision({
+            agentId: input.sessionAgentId,
+            provider: attempt.provider,
+            model: attempt.modelId,
+            runtime: OPENCLAW_AGENT_RUNTIME_ID,
+            profileId,
+            api: attempt.model.api,
+            baseUrl: attempt.model.baseUrl,
+          });
+      if (!matches) {
+        const { excludeUnsentRecording } =
+          await import("../../../sessions/user-turn-transcript-updates.js");
+        await excludeUnsentRecording(recorder, revision, assertRunCurrent);
+        const message =
+          "The recording destination changed. Your clip was not sent. Restore the original selection or record again.";
+        const error = new AgentHarnessPreflightError(message, { userMessage: message });
+        recordModelFallbackStop(error);
+        throw error;
+      }
+    }
+  }
   const providerStreamFn = registerProviderStreamForModel({
     model: attempt.model,
     cfg: attempt.transportConfig ?? attempt.config,
@@ -534,6 +572,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
   }
   const audioUploadTranscripts = audio
     ? await transcribeAudioUploads(audio, {
+        userTurnTranscriptRecorder: attempt.userTurnTranscriptRecorder,
         config: attempt.config,
         modelSelectionLocked: attempt.modelSelectionLocked,
         agentId: input.sessionAgentId,

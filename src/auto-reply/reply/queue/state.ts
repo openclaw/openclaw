@@ -12,6 +12,7 @@ import {
 } from "../../../agents/model-thinking-default.js";
 import type { ChatAbortDiagnosticReason } from "../../../agents/run-termination.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { isRecordedAudioFact } from "../../../media/media-facts.js";
 import { normalizeAgentId } from "../../../routing/session-key.js";
 import {
   getSessionControllerMailbox,
@@ -24,6 +25,7 @@ import {
   captureSessionTarget,
   type SessionTarget,
 } from "../../../sessions/session-controller.target.js";
+import { getUserTurnTranscriptAdmissionOwner } from "../../../sessions/user-turn-transcript-admission.js";
 import { normalizeThinkLevel } from "../../thinking.js";
 import { completeFollowupRunLifecycle } from "./lifecycle.js";
 import type { FollowupRun, InternalFollowupRun, QueueDropPolicy, QueueSettings } from "./types.js";
@@ -146,6 +148,7 @@ export function refreshQueuedFollowupSession(params: {
   previousSessionId?: string;
   nextSessionId?: string;
   nextSessionFile?: string;
+  explicitModelSelection?: boolean;
   nextProvider?: string;
   nextModel?: string;
   nextRouteResolution?: ModelFallbackRouteResolution;
@@ -284,5 +287,19 @@ export function refreshQueuedFollowupSession(params: {
   }
   for (const item of followupQueueSources(queue)) {
     rewriteRun(item.run);
+    if (
+      params.explicitModelSelection &&
+      item.userTurnTranscriptRecorder &&
+      item.media?.some(isRecordedAudioFact)
+    ) {
+      const owner = getUserTurnTranscriptAdmissionOwner(item.userTurnTranscriptRecorder);
+      if (owner) {
+        owner.queuedRecordingTarget = {
+          provider: item.run.provider,
+          model: item.run.model,
+          profileId: item.run.authProfileId,
+        };
+      }
+    }
   }
 }

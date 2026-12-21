@@ -138,6 +138,7 @@ export function refreshSessionPatchQueuedSelection(params: {
     target,
     ...(modelSelectionChanged
       ? {
+          explicitModelSelection: true,
           nextProvider: model.provider,
           nextModel: model.model,
           nextRouteResolution: entry.modelOverrideRouteResolution,

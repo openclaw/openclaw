@@ -5,6 +5,7 @@ import {
 } from "../config/sessions/session-message-rewrite.js";
 import { readPersistedMediaFacts } from "../media/media-facts.js";
 import type { PersistedUserTurnMessage } from "./user-turn-input.types.js";
+import { getUserTurnTranscriptAdmissionOwner } from "./user-turn-transcript-admission.js";
 import {
   isUserMessage,
   prepareModelPromptProjection,
@@ -15,6 +16,7 @@ import type {
   NativeSteerInputIdentity,
   PreparedModelPromptProjection,
   UserTurnTranscriptAdmissionReceipt,
+  UserTurnTranscriptRecorder,
 } from "./user-turn-transcript.types.js";
 
 export async function confirmPersistedSteerTargetRunId(
@@ -62,6 +64,43 @@ export async function confirmPersistedSteerTargetRunId(
     messageSeq: admission.activeMessagePosition + 1,
   });
   return { admission, message: rewritten.message };
+}
+
+export async function excludeUnsentRecording(
+  recorder: UserTurnTranscriptRecorder,
+  revision: string,
+  assertCurrent: () => void,
+) {
+  assertCurrent();
+  const owner = getUserTurnTranscriptAdmissionOwner(recorder);
+  const admission = owner?.receipt();
+  if (!admission || !owner) {
+    const pending = recorder.getPendingInputMessage?.();
+    if (pending && !recorder.hasPersisted()) {
+      await recorder.persistBlocked({ ...pending, excludeFromContext: true });
+    }
+    return;
+  }
+  const rewritten = await rewritePreparedTranscriptMessageAtAnchor(
+    admission,
+    (message) =>
+      isUserMessage(message) &&
+      message["__openclaw"]?.chatSendRuntime?.recordingRevision === revision &&
+      !owner.sentToProvider() &&
+      !message.excludeFromContext
+        ? { ...message, excludeFromContext: true as const }
+        : undefined,
+    { active: "sequence", assertCurrent },
+  );
+  if (rewritten) {
+    const next = { ...admission, generation: rewritten.generation };
+    owner.refresh(next, rewritten.message);
+    await publishTranscriptUpdate(next, {
+      message: rewritten.message,
+      messageId: next.entryId,
+      messageSeq: next.activeMessagePosition + 1,
+    });
+  }
 }
 
 type AudioApiKeyFailure = { reference: string; provider: string };
