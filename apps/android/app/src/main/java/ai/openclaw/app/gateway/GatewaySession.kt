@@ -297,6 +297,10 @@ internal class GatewayRequestOutcomeUnknown(
   message: String,
 ) : IllegalStateException(message)
 
+internal class GatewayRealtimeOfferRejected(
+  val statusCode: Int,
+) : IllegalStateException("Live camera offer rejected ($statusCode)")
+
 internal enum class NodeEventSendOutcome {
   COMPLETED,
   DISCONNECTED,
@@ -1434,7 +1438,7 @@ class GatewaySession(
             .newCall(request.build())
         call.timeout().timeout(45, java.util.concurrent.TimeUnit.SECONDS)
         call.useCancellableResponse { response ->
-          check(response.isSuccessful) { "Live camera connection failed (${response.code}). Verify OpenAI Platform model access." }
+          if (!response.isSuccessful) throw GatewayRealtimeOfferRejected(response.code)
           val body = checkNotNull(response.body) { "Gateway returned no live camera answer." }
           val source = body.source()
           source.request(256 * 1024L + 1)

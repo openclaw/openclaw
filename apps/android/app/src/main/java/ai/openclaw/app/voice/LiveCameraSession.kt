@@ -28,6 +28,9 @@ internal class LiveCameraSession(
   private val voiceSessionId = UUID.randomUUID().toString()
   private val stopped = AtomicBoolean(false)
   private val terminalEvent = MutableStateFlow(false)
+  private var gatewayErrorSeen = false
+  var failedAtGateway = false
+    private set
   val terminatedByGateway = terminalEvent.asStateFlow()
   private val closed get() = stopped.get()
   private var allocationAttempted = false
@@ -105,7 +108,9 @@ internal class LiveCameraSession(
     val message = runCatching { Json.parseToJsonElement(payload) as? JsonObject }.getOrNull() ?: return
     if (message.string("voiceSessionId") != voiceSessionId) return
     val talkEvent = message["talkEvent"] as? JsonObject ?: return
+    if (talkEvent.string("type") == "session.error") gatewayErrorSeen = true
     if (talkEvent.string("type") == "session.closed") {
+      failedAtGateway = gatewayErrorSeen
       stop()
       terminalEvent.value = true
     }

@@ -184,7 +184,7 @@ class LiveCameraSessionTest {
     }
 
   @Test
-  fun gatewayTerminalEventStopsOnlyItsMatchingCameraCall() =
+  fun gatewayErrorWaitsForMatchingCloseAndPreservesFailureClassification() =
     runTest {
       var ownId: JsonPrimitive? = null
       var releases = 0
@@ -213,13 +213,18 @@ class LiveCameraSessionTest {
           put("voiceSessionId", id)
           put("talkEvent", buildJsonObject { put("type", JsonPrimitive(type)) })
         }.toString()
+      session.handleGatewayEvent("talk.event", event(JsonPrimitive("other-call"), "session.error"))
       session.handleGatewayEvent("talk.event", event(JsonPrimitive("other-call"), "session.closed"))
+      assertFalse(session.failedAtGateway)
       session.handleGatewayEvent("talk.event", event(checkNotNull(ownId), "session.error"))
       assertTrue(session.isCurrent())
+      assertFalse(session.terminatedByGateway.value)
+      assertFalse(session.failedAtGateway)
       assertEquals(0, releases)
       session.handleGatewayEvent("talk.event", event(checkNotNull(ownId), "session.closed"))
       assertFalse(session.isCurrent())
       assertTrue(session.terminatedByGateway.value)
+      assertTrue(session.failedAtGateway)
       assertEquals(1, releases)
     }
 

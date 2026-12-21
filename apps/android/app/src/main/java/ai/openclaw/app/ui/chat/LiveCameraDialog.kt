@@ -2,6 +2,7 @@ package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.chat.SelectedTalkTarget
+import ai.openclaw.app.gateway.GatewayRealtimeOfferRejected
 import ai.openclaw.app.gateway.GatewayRequestNotEnqueued
 import ai.openclaw.app.gateway.GatewayRequestOutcomeUnknown
 import ai.openclaw.app.gateway.GatewayRequestRejected
@@ -145,7 +146,11 @@ internal fun LiveCameraDialog(
     LaunchedEffect(stopped) {
       if (stopped) {
         stop()
-        onDismiss()
+        if (owner.failedAtGateway) {
+          error = nativeString("The Gateway ended live camera after an error. Check OpenAI Platform model access, then close and try again.")
+        } else {
+          onDismiss()
+        }
       }
     }
   }
@@ -349,10 +354,29 @@ internal fun LiveCameraDialog(
                               if (session === owner) {
                                 error =
                                   when (failure) {
-                                    is GatewayRequestOutcomeUnknown -> nativeString("Live camera stopped because the Gateway did not confirm the call. Reconnect the Gateway, then close and try again.")
-                                    is GatewayRequestRejected -> nativeString("The Gateway could not start live camera. Check Talk settings and OpenAI Platform model access, then close and try again.")
-                                    is IOException, is GatewayRequestNotEnqueued -> nativeString("Live camera could not connect. Check your connection, reconnect the Gateway, then close and try again.")
-                                    else -> nativeString("Live camera could not connect. Update the app and Gateway, then close and try again.")
+                                    is GatewayRealtimeOfferRejected -> {
+                                      if (failure.statusCode == 401) {
+                                        nativeString("Live camera authorization expired or was rejected. Close and try again; reconnect the Gateway if the problem continues.")
+                                      } else {
+                                        nativeString("The live camera provider could not start the call. Check OpenAI Platform model access, then close and try again shortly.")
+                                      }
+                                    }
+
+                                    is GatewayRequestOutcomeUnknown -> {
+                                      nativeString("Live camera stopped because the Gateway did not confirm the call. Reconnect the Gateway, then close and try again.")
+                                    }
+
+                                    is GatewayRequestRejected -> {
+                                      nativeString("The Gateway could not start live camera. Check Talk settings and OpenAI Platform model access, then close and try again.")
+                                    }
+
+                                    is IOException, is GatewayRequestNotEnqueued -> {
+                                      nativeString("Live camera could not connect. Check your connection, reconnect the Gateway, then close and try again.")
+                                    }
+
+                                    else -> {
+                                      nativeString("Live camera could not connect. Update the app and Gateway, then close and try again.")
+                                    }
                                   }
                                 stop()
                               }
