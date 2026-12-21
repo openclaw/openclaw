@@ -28,6 +28,7 @@ import type {
   CronToolsAllowProvenance,
 } from "../types.js";
 import { mergeCronDelivery, mergeCronFailureAlert } from "./delivery-merge.js";
+import { resolveFailureAlert } from "./failure-alerts.js";
 import { resolveInitialCronDelivery } from "./initial-delivery.js";
 import { normalizeDeclarativeLabel } from "./jobs-declarative.js";
 import { cloneCronJobForMutation } from "./jobs-mutation.js";
@@ -458,12 +459,20 @@ export function applyJobPatch(
     toolsAllowProvenance: opts?.toolsAllowProvenance,
     toolsAllowExecTarget: opts?.toolsAllowExecTarget,
   });
+  if ("failureAlert" in patch) {
+    job.failureAlert = mergeCronFailureAlert(
+      job.failureAlert,
+      patch.failureAlert,
+      (failureAlert) =>
+        resolveFailureAlert(
+          { deps: { cronConfig: opts?.cronConfig, defaultAgentId: opts?.defaultAgentId } },
+          { ...job, failureAlert },
+        )?.mode,
+    );
+  }
   if (patch.delivery) {
     const implicitMode = patch.delivery.mode ?? resolveCronDeliveryMode(job);
     job.delivery = mergeCronDelivery(job.delivery, patch.delivery, implicitMode);
-  }
-  if ("failureAlert" in patch) {
-    job.failureAlert = mergeCronFailureAlert(job.failureAlert, patch.failureAlert);
   }
   if (
     job.sessionTarget === "main" &&

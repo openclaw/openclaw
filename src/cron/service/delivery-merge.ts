@@ -230,6 +230,7 @@ export function mergeCronDelivery(
 export function mergeCronFailureAlert(
   existing: CronFailureAlert | false | undefined,
   patch: CronFailureAlertPatch | false | null | undefined,
+  resolveImplicitMode: (alert: CronFailureAlert) => CronFailureAlert["mode"] = () => "announce",
 ): CronFailureAlert | false | undefined {
   if (patch === false) {
     return false;
@@ -250,8 +251,18 @@ export function mergeCronFailureAlert(
   if ("channel" in patch) {
     next.channel = normalizeOptionalString(patch.channel);
   }
+  if ("mode" in patch) {
+    const mode = normalizeOptionalString(patch.mode);
+    next.mode = mode === "announce" || mode === "webhook" ? mode : undefined;
+  }
   if ("to" in patch) {
     next.to = normalizeOptionalString(patch.to);
+  } else if (base.to && ("mode" in patch || "channel" in patch)) {
+    const before = base.mode ?? resolveImplicitMode(base);
+    const after = next.mode ?? resolveImplicitMode(omitUndefinedFields(next));
+    if (before !== after) {
+      delete next.to;
+    }
   }
   if ("threadId" in patch) {
     next.threadId = normalizeOptionalThreadValue(patch.threadId);
@@ -268,10 +279,6 @@ export function mergeCronFailureAlert(
   if ("includeSkipped" in patch) {
     next.includeSkipped =
       typeof patch.includeSkipped === "boolean" ? patch.includeSkipped : undefined;
-  }
-  if ("mode" in patch) {
-    const mode = normalizeOptionalString(patch.mode);
-    next.mode = mode === "announce" || mode === "webhook" ? mode : undefined;
   }
   if ("accountId" in patch) {
     next.accountId = normalizeOptionalString(patch.accountId);
