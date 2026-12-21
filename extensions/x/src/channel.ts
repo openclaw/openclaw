@@ -131,6 +131,13 @@ export const xPlugin: ChannelPlugin<ResolvedXAccount> = {
     // A conversation ID can constrain the reply, but only X can confirm the
     // post belongs to it. Keep the post itself as the recipient for binding.
     deliveryThreadIds: { send: ({ threadId }) => resolveXConversationId(threadId) },
+    // The post selects the reply parent. The conversation scopes the receipt
+    // and must not replace that parent when the agent sends implicitly.
+    buildToolContext: ({ context, hasRepliedRef }) => ({
+      currentChannelId: context.To?.trim() || undefined,
+      currentThreadTs: context.MessageThreadId?.toString(),
+      hasRepliedRef,
+    }),
     resolveReplyToMode: createStaticReplyToModeResolver("all"),
   },
   actions: {
