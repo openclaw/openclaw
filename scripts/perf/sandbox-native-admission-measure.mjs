@@ -166,7 +166,7 @@ assert.notEqual(packages.before.identity.commit, packages.after.identity.commit)
 const shim = `#!/usr/bin/env node\nconst fs=require('node:fs');const {spawnSync}=require('node:child_process');const a=process.argv.slice(2);const ops=new Set(['info','ps','inspect','create','start','stop','rename','update','rm','exec','export','cp','pause','unpause','image','container']);const operation=a.find(x=>ops.has(x))||'other';const start=Date.now();const r=spawnSync(${JSON.stringify(realPodman)},["--remote=false",...a],{stdio:'inherit'});if(fs.existsSync(${JSON.stringify(path.join(proof, "measure"))}))fs.appendFileSync(${JSON.stringify(path.join(proof, "commands.jsonl"))},JSON.stringify({operation,args:a,trace:process.env.OPENCLAW_NATIVE_ADMISSION_TRACE,ms:Date.now()-start,code:r.status})+'\\n');if(r.error)process.stderr.write(String(r.error));process.exit(r.status??1);\n`;
 await fs.writeFile(path.join(proof, "bin/podman"), shim, { mode: 0o700 });
 const roots = {};
-const npmMajor = Number(run("npm", ["--version"]).split(".")[0]);
+const [npmMajor, npmMinor] = run("npm", ["--version"]).trim().split(".").map(Number);
 for (const arm of ["stable", "before", "after"]) {
   const install = path.join(root, `npm-${arm}`);
   run(
@@ -178,7 +178,7 @@ for (const arm of ["stable", "before", "after"]) {
       install,
       "--no-audit",
       "--no-fund",
-      ...(npmMajor >= 12 ? ["--allow-scripts=openclaw"] : []),
+      ...(npmMajor > 11 || (npmMajor === 11 && npmMinor >= 16) ? ["--allow-scripts=openclaw"] : []),
       arm === "stable" ? `openclaw@${values.stable}` : packages[arm].archive,
     ],
     { stdio: "inherit", cwd: root },
