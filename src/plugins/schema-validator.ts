@@ -7,6 +7,7 @@ import {
 } from "@openclaw/normalization-core/json-schema";
 import { createJsonSchemaValidator } from "@openclaw/normalization-core/json-schema-validator";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
+import { parseStrictFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { err as resultError, ok, type Result } from "@openclaw/normalization-core/result";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import { Format } from "typebox/format";
@@ -177,6 +178,65 @@ export type JsonSchemaValidationError = {
   allowedValues?: string[];
   allowedValuesHiddenCount?: number;
 };
+
+/**
+ * Coerce string-typed values to match the schema's declared scalar types
+ * before validation. JSON Schema alone does not coerce "30" to 30 when the
+ * schema declares `type: "integer"`, so any caller passing numeric arguments
+ * as JSON strings (e.g. dispatch_action integer params) hit "expected number,
+ * got string" errors even though the conversion is lossless.
+ *
+ * Rules: walk the schema; for each leaf where the schema declares `integer`,
+ * `number`, or `boolean` and the value is the opposite JSON string type,
+ * convert it. Strings that fail to parse, or values whose type already
+ * matches, are passed through unchanged. Recurses into nested `object`
+ * properties and `array` items declared by the schema. The value argument is
+ * mutated in place via structuredClone by the caller, so this helper does
+ * not need to clone again.
+ */
+export function coerceSchemaValueToSchema(value: unknown, schema: JsonSchemaValue): unknown {
+  if (schema == null || typeof schema !== "object" || value === null || value === undefined) {
+    return value;
+  }
+  const rawType = (schema as { type?: unknown }).type;
+  const types = Array.isArray(rawType) ? rawType : rawType ? [rawType] : [];
+  const isInteger = types.includes("integer");
+  const isNumber = isInteger || types.includes("number");
+  const isBoolean = types.includes("boolean");
+  if (isNumber && typeof value === "string") {
+    const parsed = parseStrictFiniteNumber(value);
+    if (parsed !== undefined && (isInteger ? Number.isSafeInteger(parsed) : true)) {
+      return parsed;
+    }
+  }
+  if (isBoolean && (typeof value === "string" || typeof value === "number")) {
+    if (value === "true" || value === true || value === 1) return true;
+    if (value === "false" || value === false || value === 0) return false;
+  }
+  const objectSchema = schema as { properties?: Record<string, JsonSchemaValue>; items?: JsonSchemaValue };
+  if (types.includes("object") && value && typeof value === "object" && !Array.isArray(value)) {
+    const properties = objectSchema.properties;
+    if (properties) {
+      for (const key of Object.keys(properties)) {
+        if (key in (value as Record<string, unknown>)) {
+          (value as Record<string, unknown>)[key] = coerceSchemaValueToSchema(
+            (value as Record<string, unknown>)[key],
+            properties[key],
+          );
+        }
+      }
+    }
+  }
+  if (types.includes("array") && Array.isArray(value)) {
+    const items = objectSchema.items;
+    if (items) {
+      for (let index = 0; index < value.length; index += 1) {
+        value[index] = coerceSchemaValueToSchema(value[index], items);
+      }
+    }
+  }
+  return value;
+}
 
 export function parseJsonSchemaIssuePath(
   path: JsonSchemaValidationError["path"],
@@ -392,10 +452,11 @@ export function validateJsonSchemaValue(params: {
   }
 
   const originalValue = params.sourceValue === undefined ? params.value : params.sourceValue;
+  const coercedValue = coerceSchemaValueToSchema(structuredClone(originalValue), params.schema);
   const value =
     params.applyDefaults && cached.hasDefaults
-      ? applyJsonSchemaDefaults(cached.validationSchema, structuredClone(originalValue))
-      : originalValue;
+      ? applyJsonSchemaDefaults(cached.validationSchema, coercedValue)
+      : coercedValue;
   const errors = checkSchema(cached.validate, value);
   if (
     errors &&
