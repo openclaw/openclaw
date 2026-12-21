@@ -1,4 +1,7 @@
-import { isGatewayRestartDraining } from "../../../process/gateway-work-admission.js";
+import {
+  GatewayDrainingError,
+  isGatewayRestartDraining,
+} from "../../../process/gateway-work-admission.js";
 import { isCronRunSessionKey } from "../../../sessions/session-key-utils.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
@@ -338,11 +341,13 @@ export const finalizeResumedAnnounceGiveUp = async (
     // Retry only the history write: the announcement already ended and must not run again.
     // A restart resumes the run through normal cleanup.
     const runtimeKey = getSubagentRunRuntimeKey(entry);
-    const retry = (delayMs: number) => {
+    const retry = (delayMs: number, drainDeferrals = 0) => {
       clearTimeout(context.scheduledResumeTimers.get(runtimeKey));
       const timer = setTimeout(() => {
-        void runWithSubagentCleanupWorkAdmission(() =>
-          context.runBackgroundWork(entry, async () => {
+        let admitted = false;
+        void runWithSubagentCleanupWorkAdmission(() => {
+          admitted = true;
+          return context.runBackgroundWork(entry, async () => {
             if (context.scheduledResumeTimers.get(runtimeKey) !== timer) {
               return;
             }
@@ -353,9 +358,16 @@ export const finalizeResumedAnnounceGiveUp = async (
               stateContext,
               historyRetry: true,
             });
-          }),
-        ).catch((error: unknown) => {
-          params.warn("subagent history settlement retry failed", { runId: entry.runId, error });
+          });
+        }).catch((error: unknown) => {
+          const deferred = !admitted && error instanceof GatewayDrainingError;
+          if (!deferred) {
+            params.warn("subagent history settlement retry failed", { runId: entry.runId, error });
+          }
+          // Admission removes the timer; before admission a replacement cancels this retry.
+          if (!admitted && context.scheduledResumeTimers.get(runtimeKey) !== timer) {
+            return;
+          }
           // Same policy as detached cleanup: stop for a retired source or a replaced attempt,
           // back off, and bound retries once the history write has committed.
           try {
@@ -366,6 +378,12 @@ export const finalizeResumedAnnounceGiveUp = async (
             return;
           }
           if (entry.cleanupCompletedAt) {
+            return;
+          }
+          if (deferred) {
+            // Refused admission did not run cleanup or spend a cleanup retry.
+            const count = drainDeferrals + 1;
+            retry(resolveAnnounceRetryDelayMs(count), count);
             return;
           }
           const failureCount = context.incrementCleanupFailureCount(entry);
