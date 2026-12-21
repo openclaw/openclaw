@@ -38,13 +38,18 @@ export function assertOpenAIRealtimeMediaOffer(sdp: string, supportsVideo = fals
   }
 }
 
+function mediaDirection(section: string): string | undefined {
+  return /^a=(sendrecv|sendonly|recvonly|inactive)[ \t]*$/imu.exec(section)?.[1]?.toLowerCase();
+}
+
 export function offersCameraInput(sdp: string): boolean {
-  return sdp
-    .split(/^m=/mu)
-    .slice(1)
-    .some(
-      (section) =>
-        /^video[ \t]+[1-9]\d*(?:[ \t/]|$)/iu.test(section) &&
-        !/^a=(?:inactive|recvonly)\s*$/imu.test(section),
-    );
+  const [session, ...sections] = sdp.split(/^m=/mu);
+  const inherited = mediaDirection(session ?? "") ?? "sendrecv";
+  return sections.some((section) => {
+    if (!/^video[ \t]+[1-9]\d*(?:[ \t/]|$)/iu.test(section)) {
+      return false;
+    }
+    const direction = mediaDirection(section) ?? inherited;
+    return direction === "sendonly" || direction === "sendrecv";
+  });
 }

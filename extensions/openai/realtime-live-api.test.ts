@@ -83,6 +83,7 @@ it.each([
   ["gpt-live-1.2", "9", "sendonly", false, true],
   ["gpt-live-1.2", "0", "sendonly", true, false],
   ["gpt-live-1.2", "9", "inactive", true, false],
+  ["gpt-live-1.2", "9", "", true, false],
   ["gpt-live-1.2", "", "", true, false],
 ] as const)(
   "negotiates %s camera input on port %s (%s, Gateway control %s)",
@@ -104,8 +105,10 @@ it.each([
           }
         : {}),
     });
+    const audio = SDP.replace("m=audio", "a=recvonly\r\nm=audio") + "a=sendrecv\r\n";
+    const videoDirection = direction ? `a=${direction}\r\n` : "";
     const sdp = port
-      ? `${SDP}m=video ${port} UDP/TLS/RTP/SAVPF 102\r\na=${direction}\r\na=rtpmap:102 H264/90000\r\n`
+      ? `${audio}m=video ${port} UDP/TLS/RTP/SAVPF 102\r\n${videoDirection}a=rtpmap:102 H264/90000\r\n`
       : SDP;
     const response = await answerOffer(fixture, reservation.clientSecret, sdp);
     if (model === "gpt-live-1") {
