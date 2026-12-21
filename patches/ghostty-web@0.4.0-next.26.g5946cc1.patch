@@ -1,0 +1,81 @@
+diff --git a/dist/ghostty-web.js b/dist/ghostty-web.js
+index 358f86dd50d..e4294bc252f 100644
+--- a/dist/ghostty-web.js
++++ b/dist/ghostty-web.js
+@@ -5815,14 +5815,20 @@ class dB {
+         const B = new Blob([A], { type: "text/plain" }), Q = new ClipboardItem({
+           "text/plain": B
+         });
+-        navigator.clipboard.write([Q]).catch((I) => {
++        navigator.clipboard.write([Q]).then(() => {
++          var I, E;
++          (E = (I = this.terminal.options).onCopy) == null || E.call(I);
++        }).catch((I) => {
+           console.warn("ClipboardItem write failed, trying writeText:", I), this.copyWithWriteText(A);
+         });
+         return;
+       } catch {
+       }
+     if (navigator.clipboard && navigator.clipboard.writeText) {
+-      navigator.clipboard.writeText(A).catch((B) => {
++      navigator.clipboard.writeText(A).then(() => {
++        var B, Q;
++        (Q = (B = this.terminal.options).onCopy) == null || Q.call(B);
++      }).catch((B) => {
+         console.warn("Clipboard writeText failed, trying execCommand:", B), this.copyWithExecCommand(A);
+       });
+       return;
+@@ -5833,7 +5839,10 @@ class dB {
+    * Copy using navigator.clipboard.writeText
+    */
+   copyWithWriteText(A) {
+-    navigator.clipboard && navigator.clipboard.writeText ? navigator.clipboard.writeText(A).catch((B) => {
++    navigator.clipboard && navigator.clipboard.writeText ? navigator.clipboard.writeText(A).then(() => {
++      var B, Q;
++      (Q = (B = this.terminal.options).onCopy) == null || Q.call(B);
++    }).catch((B) => {
+       console.warn("Clipboard writeText failed, trying execCommand:", B), this.copyWithExecCommand(A);
+     }) : this.copyWithExecCommand(A);
+   }
+@@ -5841,14 +5850,15 @@ class dB {
+    * Copy using legacy execCommand (fallback for older browsers)
+    */
+   copyWithExecCommand(A) {
+-    const B = document.activeElement;
++    var B, E;
++    const I = document.activeElement;
+     try {
+       const Q = this.textarea;
+       Q.value = A, Q.style.position = "fixed", Q.style.left = "-9999px", Q.style.top = "0", Q.style.width = "1px", Q.style.height = "1px", Q.style.opacity = "0", Q.focus(), Q.select(), Q.setSelectionRange(0, A.length);
+-      const I = document.execCommand("copy");
+-      B && B.focus(), I || console.warn("execCommand copy failed");
+-    } catch (Q) {
+-      console.warn("execCommand copy threw:", Q), B && B.focus();
++      const C = document.execCommand("copy");
++      I && I.focus(), C || console.warn("execCommand copy failed"), C && ((E = (B = this.terminal.options).onCopy) == null || E.call(B));
++    } catch (C) {
++      console.warn("execCommand copy threw:", C), I && I.focus();
+     }
+   }
+ }
+@@ -6104,6 +6114,7 @@ class PB {
+       allowTransparency: A.allowTransparency ?? !1,
+       convertEol: A.convertEol ?? !1,
+       disableStdin: A.disableStdin ?? !1,
++      onCopy: A.onCopy,
+       win32InputMode: A.win32InputMode ?? !1,
+       smoothScrollDuration: A.smoothScrollDuration ?? 0
+       // Deprecated: native-parity scrolling is immediate
+diff --git a/dist/index.d.ts b/dist/index.d.ts
+index e8cce713dcf..2e6e13b5ccb 100644
+--- a/dist/index.d.ts
++++ b/dist/index.d.ts
+@@ -1107,6 +1107,8 @@ declare interface ITerminalForUrlProvider {
+ }
+
+ export declare interface ITerminalOptions {
++    /** Called only after selection text was successfully written to the clipboard. */
++    onCopy?: () => void;
+     /**
+      * Restore native state when opening. Use trusted bytes from snapshot() on
+      * the same libghostty-vt version; keep them unchanged until open() returns.
