@@ -24,6 +24,7 @@ import {
   progressSendMark,
 } from "./embedded-agent-helpers/messaging-dedupe.js";
 import {
+  deliveredThreadIdKey,
   readDeliveredMessageText,
   readEmbeddedMessageDeliveryFact,
 } from "./embedded-agent-message-delivery.js";
@@ -332,34 +333,39 @@ export function extractMessagingToolSend(
 export function extractMessagingToolSendResult(
   pending: MessagingToolSend,
   result: unknown,
+  delivery = readEmbeddedMessageDeliveryFact(readToolResultDetails(result)?.messageDelivery),
 ): MessagingToolSend {
   const routedAccountId =
     pending.tool === "message"
       ? normalizeOptionalString(readToolResultDetails(result)?.accountId)
       : undefined;
   const text = readDeliveredMessageText(result);
-  const post = getProgressPost(
-    readEmbeddedMessageDeliveryFact(readToolResultDetails(result)?.messageDelivery),
-  );
+  const post = getProgressPost(delivery);
+  const providerId = normalizeChannelId(pending.provider);
+  const plugin = providerId ? getChannelPlugin(providerId) : undefined;
+  // A reply tag can change the root after the tool call starts. A message
+  // root identifies placement, whereas an address may identify a new peer.
+  const root =
+    plugin?.threading?.threadAddressing === "message"
+      ? delivery?.[deliveredThreadIdKey]
+      : undefined;
   const confirmed = {
     ...pending,
+    ...(root ? { threadId: root, threadImplicit: undefined, threadSuppressed: undefined } : {}),
     ...(post ? { [progressPostKey]: post } : {}),
     ...(routedAccountId ? { accountId: routedAccountId } : {}),
     ...(text !== undefined ? { [deliveredMessageTextKey]: text } : {}),
   };
-  const providerId = normalizeChannelId(confirmed.provider);
-  const extracted = providerId
-    ? getChannelPlugin(providerId)?.actions?.extractToolSendResult?.({
-        result,
-        send: {
-          to: confirmed.to ?? "",
-          accountId: confirmed.accountId,
-          threadId: confirmed.threadId,
-          threadImplicit: confirmed.threadImplicit,
-          threadSuppressed: confirmed.threadSuppressed,
-        },
-      })
-    : null;
+  const extracted = plugin?.actions?.extractToolSendResult?.({
+    result,
+    send: {
+      to: confirmed.to ?? "",
+      accountId: confirmed.accountId,
+      threadId: confirmed.threadId,
+      threadImplicit: confirmed.threadImplicit,
+      threadSuppressed: confirmed.threadSuppressed,
+    },
+  });
   if (!extracted?.to) {
     return confirmed;
   }

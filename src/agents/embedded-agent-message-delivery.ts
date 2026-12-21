@@ -102,7 +102,11 @@ function confirmedMessagePost(
   };
 }
 
+// Only a single core send can confirm placement. Creation and broadcast
+// facts also carry thread IDs, but those can belong to another recipient.
+export const deliveredThreadIdKey = Symbol.for("openclaw.messageDelivery.deliveredThreadId");
 export type EmbeddedMessageDeliveryFact = {
+  [deliveredThreadIdKey]?: string;
   status: "settled" | "suppressed" | "dryRun" | "failed";
   sourceReplyDelivered?: true;
   primaryPlatformMessageId?: string;
@@ -437,7 +441,7 @@ export function pluginBroadcastHasDelivery(value: unknown): boolean {
 
 function projectSend(
   result: MessageSendResult,
-  deliveredText?: string,
+  send?: Extract<MessageActionResult, { kind: "send" }>,
 ): EmbeddedMessageDeliveryFact {
   const delivery = result.result;
   const fact = projectReceiptDelivery(delivery);
@@ -455,12 +459,14 @@ function projectSend(
         : result.deliveryStatus === "sent" || fact.primaryPlatformMessageId
           ? "settled"
           : "failed";
+  const settled = status === "settled" && !partialDelivery && send && !send.dryRun;
   return {
     ...fact,
     status,
     partialDelivery,
-    ...(status === "settled" && !partialDelivery && deliveredText
-      ? { [deliveredMessageTextKey]: deliveredText }
+    ...(settled && send.deliveredText ? { [deliveredMessageTextKey]: send.deliveredText } : {}),
+    ...(settled && fact.createdThreadIds.length === 1
+      ? { [deliveredThreadIdKey]: fact.createdThreadIds[0] }
       : {}),
   };
 }
@@ -488,7 +494,7 @@ export function projectEmbeddedMessageDeliveryFact(
   }
   if (result.kind === "send") {
     return result.handledBy === "core" && result.sendResult
-      ? projectSend(result.sendResult, result.deliveredText)
+      ? projectSend(result.sendResult, result)
       : result.handledBy === "internal-source"
         ? {
             status: result.dryRun ? "dryRun" : "settled",
@@ -611,6 +617,12 @@ export function readEmbeddedMessageDeliveryFact(
   const post = getProgressPost(fact);
   return {
     status: fact.status,
+    ...(fact.status === "settled" &&
+    !fact.partialDelivery &&
+    deliveredThreadIdKey in fact &&
+    typeof fact[deliveredThreadIdKey] === "string"
+      ? { [deliveredThreadIdKey]: fact[deliveredThreadIdKey] }
+      : {}),
     ...(post ? { [progressPostKey]: post } : {}),
     ...(fact.status === "settled" && !fact.partialDelivery && fact.sourceReplyDelivered === true
       ? { sourceReplyDelivered: true as const }

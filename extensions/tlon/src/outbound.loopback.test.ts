@@ -256,7 +256,7 @@ describe("tlon outbound loopback", () => {
           : { threadId };
       expect(address?.threadId).toBe(threadId);
       if (quote && "threadId" in quote && to === "chat/~nec/general") {
-        const admitted = await tlonPlugin.message?.durableFinal?.admitDeferredDelivery?.({
+        const admitted = tlonPlugin.message?.durableFinal?.admitDeferredDelivery?.({
           cfg,
           channel: "tlon",
           to,
