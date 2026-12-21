@@ -20,6 +20,7 @@ import {
   prepareRemoteSetup,
   supportsOwnerKit,
   type FormerPeople,
+  type RemoteSetupApproval,
 } from "../../lib/openclaw-id/remote-setup.ts";
 import type { OpenClawIdSignedIn, OpenClawIdStatusResult } from "../../lib/openclaw-id/types.ts";
 import { openClawIdErrorCode } from "../../lib/openclaw-id/ui-error.ts";
@@ -92,6 +93,7 @@ type Step =
   | "address"
   | "kit"
   | "confirm"
+  | "expired"
   | "progress"
   | "failed"
   | "cancel"
@@ -99,6 +101,8 @@ type Step =
   | "done"
   | "unsupported";
 type Outcome = boolean | { search: string };
+// Leaves time for the Gateway and Discovery to accept the confirmation before the approval expires.
+const APPROVAL_MARGIN_MS = 15_000;
 type Options = {
   client: GatewayBrowserClient;
   gateway: ApplicationGateway;
@@ -124,6 +128,7 @@ export function showRemoteSetupDialog(options: Options) {
         null,
       );
       const [prepared, setPrepared] = createSignal<Setup>();
+      const [approval, setApproval] = createSignal<RemoteSetupApproval>();
       const [downloaded, setDownloaded] = createSignal(false);
       const [excluded, setExcluded] = createSignal(new Set<string>());
       const [awaitingPopup, setAwaitingPopup] = createSignal(false);
@@ -181,7 +186,7 @@ export function showRemoteSetupDialog(options: Options) {
         status().pendingSetup?.hostname ??
         checked()?.hostname ??
         status().link.hostname;
-      const code = () => prepared()?.bindingDigest.slice(0, 12);
+      const code = () => prepared()?.kitId;
       const current = () =>
         !modal.settled &&
         gateway.snapshot.phase === "connected" &&
@@ -194,6 +199,7 @@ export function showRemoteSetupDialog(options: Options) {
       let attempt = false;
       let running = false;
       let switching = false;
+      const signInExpired = () => account.exp * 1000 <= Date.now() + 60_000;
       const guard = () => {
         if (!current()) {
           throw new Error("Disconnected");
@@ -258,6 +264,7 @@ export function showRemoteSetupDialog(options: Options) {
         switching = false;
         options.attempt(inProgress);
         setPrepared(undefined);
+        setApproval(undefined);
         setDownloaded(false);
         setSaved(false);
         setMatched(false);
@@ -422,10 +429,33 @@ export function showRemoteSetupDialog(options: Options) {
         }
         void run(cancelAndClose);
       };
-      const publish = async (setup?: Setup) => {
+      const expire = () => {
+        setApproval(undefined);
+        setMatched(false);
+        setStep("expired");
+      };
+      const authorize = async () => {
+        const setup = prepared();
+        if (!setup) {
+          throw new Error("Missing setup");
+        }
+        if (signInExpired()) {
+          expire();
+          return;
+        }
+        guard();
+        setApproval(await setup.approve());
+        setMatched(false);
+        setStep("confirm");
+      };
+      const publish = async (setup?: RemoteSetupApproval) => {
         const pending = status().pendingSetup;
         if (!setup && !pending) {
           throw new Error("Missing setup");
+        }
+        if (setup && (signInExpired() || Date.now() + APPROVAL_MARGIN_MS >= setup.expiresAtMs)) {
+          expire();
+          return;
         }
         const proof = setup
           ? {
@@ -435,12 +465,10 @@ export function showRemoteSetupDialog(options: Options) {
             }
           : { action: "setup_resume", bindingDigest: pending?.bindingDigest };
         guard();
-        if (setup && Date.now() >= setup.expiresAtMs) {
-          throw new Error("Expired");
-        }
         switching = true;
         setStep("progress");
         setPrepared(undefined);
+        setApproval(undefined);
         try {
           await client.request("openclawId.authority", {
             ...proof,
@@ -520,7 +548,7 @@ export function showRemoteSetupDialog(options: Options) {
         try {
           signedIn = await signInWithOpenClawId({ client, basePath });
         } catch (error) {
-          if (current() && canRecover()) {
+          if (current() && (canRecover() || step() === "expired")) {
             setMessage(t("openclawId.error_signIn"));
             return;
           }
@@ -544,11 +572,17 @@ export function showRemoteSetupDialog(options: Options) {
           await cancelAndClose();
           return;
         }
+        if (step() === "expired" && signedIn.sub !== account.sub) {
+          setMessage(t("openclawId.remoteExpiredAccount"));
+          return;
+        }
         account = signedIn;
         checkAccount = guardOpenClawIdAccount(account);
         enrollmentCode = await requestOpenClawIdLinkCode(client, account);
         guard();
-        if (status().pendingSetup) {
+        if (step() === "expired") {
+          await authorize();
+        } else if (status().pendingSetup) {
           await publish();
         } else if (upgrade()) {
           await prepare();
@@ -573,6 +607,7 @@ export function showRemoteSetupDialog(options: Options) {
             }
             return;
           case "cancel":
+          case "expired":
           case "sign":
             await signIn();
             return;
@@ -581,12 +616,12 @@ export function showRemoteSetupDialog(options: Options) {
             return;
           case "kit":
             if (saved() && downloaded()) {
-              setStep("confirm");
+              await authorize();
             }
             return;
           case "confirm":
             if (matched()) {
-              await publish(prepared());
+              await publish(approval());
             }
             return;
           case "progress":
@@ -667,6 +702,7 @@ export function showRemoteSetupDialog(options: Options) {
           case "kit":
             return 2;
           case "confirm":
+          case "expired":
           case "progress":
             return 3;
           case "people":
@@ -684,6 +720,7 @@ export function showRemoteSetupDialog(options: Options) {
               address: "openclawId.remoteAddress",
               kit: upgrade() ? "openclawId.remoteUpgradeKit" : "openclawId.remoteKit",
               confirm: upgrade() ? "openclawId.remoteConfirmUpgrade" : "openclawId.remoteConfirm",
+              expired: "openclawId.remoteExpired",
               progress: upgrade() ? "openclawId.remoteUpgrade" : "openclawId.remoteSetup",
               failed: "openclawId.remoteFailed",
               cancel: "openclawId.remoteFailed",
@@ -705,6 +742,7 @@ export function showRemoteSetupDialog(options: Options) {
                   : "openclawId.continue",
               kit: "openclawId.continue",
               confirm: upgrade() ? "openclawId.remoteSwitch" : "openclawId.remoteFinish",
+              expired: "openclawId.remoteSignInAgain",
               progress: "common.refresh",
               failed: "openclawId.remoteAgain",
               cancel: "openclawId.remoteCancelSignIn",
@@ -906,6 +944,13 @@ export function showRemoteSetupDialog(options: Options) {
                       </>
                     )}
                   </Show>
+                </Match>
+                <Match when={step() === "expired"}>
+                  <p>{t("openclawId.remoteExpiredBody")}</p>
+                  <div class="remote-setup__binding">
+                    <strong>{hostname()}</strong>
+                    <code>{code()}</code>
+                  </div>
                 </Match>
                 <Match when={step() === "progress"}>
                   <Show when={!message()}>
