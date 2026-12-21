@@ -455,7 +455,8 @@ internal fun LiveCameraDialog(
   }
 }
 
-@SuppressLint("SetJavaScriptEnabled")
+// Compose supplies call authority and permission callbacks; this view is never inflated from XML.
+@SuppressLint("SetJavaScriptEnabled", "ViewConstructor")
 private class LiveCameraWebView(
   context: Context,
   private val isCurrent: () -> Boolean,
@@ -465,7 +466,6 @@ private class LiveCameraWebView(
   private var released = false
 
   init {
-    check(WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) { "Update Android System WebView to use live camera." }
     layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
     settings.apply {
       javaScriptEnabled = true
@@ -512,10 +512,14 @@ private class LiveCameraWebView(
           if (allowed) request.grant(request.resources) else request.deny()
         }
       }
-    WebViewCompat.addWebMessageListener(this, "OpenClawLiveCamera", setOf(LIVE_CAMERA_ORIGIN)) { _, message, origin, mainFrame, _ ->
-      if (!released && isCurrent() && mainFrame && origin.toString().trimEnd('/') == LIVE_CAMERA_ORIGIN && url == LIVE_CAMERA_URL) {
-        message.data?.takeIf { it.length <= 256 * 1024 }?.let { payload -> runCatching { JSONObject(payload) }.getOrNull()?.let(onMessage) }
+    if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+      WebViewCompat.addWebMessageListener(this, "OpenClawLiveCamera", setOf(LIVE_CAMERA_ORIGIN)) { _, message, origin, mainFrame, _ ->
+        if (!released && isCurrent() && mainFrame && origin.toString().trimEnd('/') == LIVE_CAMERA_ORIGIN && url == LIVE_CAMERA_URL) {
+          message.data?.takeIf { it.length <= 256 * 1024 }?.let { payload -> runCatching { JSONObject(payload) }.getOrNull()?.let(onMessage) }
+        }
       }
+    } else {
+      error("Update Android System WebView to use live camera.")
     }
     loadUrl(LIVE_CAMERA_URL)
   }
@@ -535,7 +539,9 @@ private class LiveCameraWebView(
   fun release() {
     if (released) return
     released = true
-    WebViewCompat.removeWebMessageListener(this, "OpenClawLiveCamera")
+    if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+      WebViewCompat.removeWebMessageListener(this, "OpenClawLiveCamera")
+    }
     stopLoading()
     destroy()
   }

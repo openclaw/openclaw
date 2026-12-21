@@ -67,6 +67,7 @@ import ai.openclaw.app.operatorScopesAllowRead
 import ai.openclaw.app.operatorScopesAllowWrite
 import ai.openclaw.app.providerDisplayName
 import ai.openclaw.app.providerQualifiedRef
+import ai.openclaw.app.requiresSetup
 import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 import ai.openclaw.app.selectedChatModelSendBlockingReason
 import ai.openclaw.app.ui.AppModalBottomSheet
@@ -1245,7 +1246,7 @@ internal fun ChatScreen(
       talkActive = talkActive,
       talkStarting = talkStarting,
       onToggleTalk = {
-        if (talkActive) {
+        if (talkActive || viewModel.talkSetupReadiness.value.launch.requiresSetup) {
           onToggleTalk()
         } else if (!talkStarting) {
           val target = viewModel.selectedTalkTarget()
