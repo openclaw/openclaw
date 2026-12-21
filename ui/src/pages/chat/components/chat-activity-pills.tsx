@@ -22,6 +22,7 @@ import type { GitHubPublicationView } from "../../../lib/sessions/github-publica
 import { projectProgressCardRuntime } from "../chat-progress-card-runtime.ts";
 import type { ChatActivityPillsProps } from "./chat-activity-pills-types.ts";
 import { visibleChatActivityPills } from "./chat-activity-pills-visibility.ts";
+import { goalContinuationLabel } from "./chat-goal-label.ts";
 import { chatPullRequestId, publicationPullRequestTarget } from "./chat-pull-requests.ts";
 import "./chat-activity-pills.css";
 
@@ -107,12 +108,16 @@ function goalView(input: NonNullable<ChatActivityPillsProps["goal"]>): PillView 
   switch (goal.status) {
     case "active":
       return {
-        label: input.executionConfirmed
-          ? t("chat.activityPills.goal.pursuing")
-          : t("chat.activityPills.goal.active"),
+        label:
+          goalContinuationLabel(goal) ??
+          (input.executionConfirmed
+            ? t("chat.activityPills.goal.pursuing")
+            : t("chat.activityPills.goal.active")),
         icon: "goal",
         tone: "ok",
-        shine: input.executionConfirmed,
+        shine: goal.continuation
+          ? goal.continuation.state === "continuing"
+          : input.executionConfirmed,
       };
     case "paused":
       return { label: t("chat.activityPills.goal.paused"), icon: "pause", tone: "muted" };

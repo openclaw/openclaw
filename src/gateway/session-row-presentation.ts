@@ -506,10 +506,6 @@ export function prepareProjectedSessionPresentation(
     if (readableTarget && !sharing.canReadTarget(readableTarget)) {
       return null;
     }
-    const yieldWait = readSessionRowYieldWait(
-      record.materialized,
-      readBackgroundActivity(record.materialized.source.backgroundProcessScope),
-    );
     const run = active(record);
     const preparedFacts = record.facts?.present();
     const childOwnerSessionKeys = resolveSessionChildOwners({
@@ -532,6 +528,13 @@ export function prepareProjectedSessionPresentation(
           )
         : undefined;
     const excludedChildKeys = options.excludedChildKeys ?? visibility?.excludedChildKeys;
+    const yieldWait = readSessionRowYieldWait(
+      record.materialized,
+      readBackgroundActivity(record.materialized.source.backgroundProcessScope),
+      now,
+      excludedChildKeys,
+      projection.physicalPaths,
+    );
     let excludedSwarmKeys = visibility?.excludedSwarmKeys;
     if (options.excludedChildKeys) {
       const excluded = new Set<string>();
@@ -626,7 +629,8 @@ export function prepareProjectedSessionPresentation(
       facts[23] = yieldWait.background.count;
       facts[24] = yieldWait.background.waiting;
       facts[25] = yieldWait.subagent;
-      facts.length = 26;
+      facts[26] = yieldWait.goalTurn;
+      facts.length = 27;
       if (run?.runIds) {
         for (const id of run.runIds) {
           facts.push(id);
@@ -770,7 +774,8 @@ export function prepareProjectedSessionPresentation(
       added?.length || removed?.length ? { added: added ?? [], removed: removed ?? [] } : undefined;
     recipientFacts[12] = hideParent;
     recipientFacts[13] = moves && JSON.stringify(moves);
-    recipientFacts.length = 14;
+    recipientFacts[14] = yieldWait.goalChildren;
+    recipientFacts.length = 15;
     const variants = signature === undefined ? undefined : views?.get(signature);
     const current = variants?.find((cached) => sameSessionRowFacts(cached.facts, recipientFacts));
     if (current) {

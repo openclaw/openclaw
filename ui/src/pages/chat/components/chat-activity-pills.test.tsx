@@ -66,6 +66,17 @@ it("reports a pursuing goal only after execution is confirmed and opens its curr
   expect(view.queryByRole("button", { name: /Pursuing goal/ })).toBeNull();
 });
 
+it("uses the Gateway child wait instead of stale local execution confirmation", () => {
+  const view = mountPills({
+    goal: {
+      value: { ...goal, continuation: { state: "waiting", childRuns: 1 } },
+      executionConfirmed: true,
+      onOpen: vi.fn(),
+    },
+  });
+  expect(view.button("Waiting on 1 child run: Verify the release")).toBeTruthy();
+});
+
 it("keeps a pending goal resume openable", () => {
   const onOpen = vi.fn();
   const view = mountPills({

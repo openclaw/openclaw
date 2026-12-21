@@ -14,6 +14,7 @@ import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
 import { buildGatewaySessionSnapshot } from "./session-event-payload.js";
+import { createSessionGoalFixture } from "./session-goal.test-support.js";
 import { projectPreparedSessionRunState } from "./session-row-prepared-read.js";
 import { buildSessionListRowMetadataContext } from "./session-utils-projection.js";
 import {
@@ -147,6 +148,58 @@ test("projects only an exact requester cohort and wake-armed command as separate
   } finally {
     deleteSession(command.id);
     subagentRuns.delete(child.runId);
+  }
+});
+
+test("projects live Goal waits without counting unrelated children or changing the saved Goal", () => {
+  const goal = createSessionGoalFixture("goal", "Finish the checklist");
+  const entry = { ...BASE_ENTRY, goal, lifecycleRevision: "current" };
+  const storePath = "goal-store";
+  const child = (
+    id: string,
+    overrides: Partial<Parameters<typeof createSubagentRunRecord>[0]> = {},
+  ) =>
+    createSubagentRunRecord({
+      runId: id,
+      childSessionKey: "agent:main:subagent:" + id,
+      requesterSessionKey: KEY,
+      requesterStorePath: storePath,
+      completionRequesterSessionId: entry.sessionId,
+      completionRequesterLifecycleRevision: entry.lifecycleRevision,
+      expectsCompletionMessage: true,
+      startedAt: START,
+      ...overrides,
+    });
+  const runs = [
+    child("running"),
+    child("waiting", { endedAt: START, pauseReason: "sessions_yield", waitForMessage: true }),
+    child("detached", { expectsCompletionMessage: false }),
+    child("stale", { completionRequesterSessionId: "replaced" }),
+    child("other", { requesterStorePath: "other-store" }),
+    child("missing-store", { requesterStorePath: undefined }),
+    child("missing-session", { completionRequesterSessionId: undefined }),
+    child("missing-generation", { completionRequesterLifecycleRevision: undefined }),
+  ];
+  const { inputs, presentation } = read(entry, { storePath });
+  const materialized = materializeSessionRow(inputs);
+  const present = (excludedChildKeys?: Set<string>) =>
+    presentSessionRow(materialized, { ...presentation, excludedChildKeys }).goal;
+  try {
+    for (const run of runs) {
+      subagentRuns.set(run.runId, run);
+    }
+    expect(present()).toMatchObject({ continuation: { state: "waiting", childRuns: 2 } });
+    expect(present(new Set(["agent:main:subagent:running"]))).toMatchObject({
+      continuation: { state: "waiting", childRuns: 1 },
+    });
+    subagentRuns.delete("running");
+    subagentRuns.delete("waiting");
+    expect(present()).toMatchObject({ status: "active", continuation: { state: "idle" } });
+    expect(goal).not.toHaveProperty("continuation");
+  } finally {
+    for (const run of runs) {
+      subagentRuns.delete(run.runId);
+    }
   }
 });
 

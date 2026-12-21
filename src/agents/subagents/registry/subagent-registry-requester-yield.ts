@@ -16,13 +16,21 @@ import { hasSubagentControllerInput } from "./subagent-controller-inputs.js";
 import { isSubagentRetirementSettled } from "./subagent-delivery-state.js";
 import { trackSubagentProgressYield } from "./subagent-progress-draft.js";
 import { SESSION_DELIVERY_DEADLINE_MS } from "./subagent-registry-helpers.js";
-import { getSubagentSessionReadLookup, subagentRuns } from "./subagent-registry-memory.js";
+import {
+  getSubagentRunsForRequesterSession,
+  getSubagentSessionReadLookup,
+  subagentRuns,
+} from "./subagent-registry-memory.js";
 import {
   mutateSubagentRuns,
   SubagentRegistryMutationRejectedError,
   SubagentRegistryWriteError,
 } from "./subagent-registry-persistence.js";
 import { getLatestSubagentRunByChildSessionKeyFromRuns } from "./subagent-registry-queries.js";
+import {
+  matchesLiveRequester,
+  resolveSessionYieldedRequesterRunId,
+} from "./subagent-registry-read.js";
 import { markSubagentRunPausedAfterYield } from "./subagent-registry-run-pause.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import {
@@ -202,7 +210,11 @@ export function listUnsettledRequesterChildrenInRuns(params: {
   }
   const excludedTurnRunId = params.excludeRequesterTurnRunId?.trim() || undefined;
   const latestByChildSessionKey = new Map<string, SubagentRunRecord>();
-  for (const entry of params.runs.values()) {
+  const candidates =
+    params.runs === subagentRuns
+      ? getSubagentRunsForRequesterSession(requesterSessionKey)
+      : params.runs.values();
+  for (const entry of candidates) {
     if (
       entry.requesterSessionKey === requesterSessionKey &&
       (!params.requesterAgentId || resolveRecordedRequester(entry) === params.requesterAgentId)
@@ -259,6 +271,29 @@ export function listUnsettledRequesterChildrenInRuns(params: {
     });
   }
   return children.toSorted((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0));
+}
+
+export function countUnsettledRequesterChildren(params: {
+  requesterSessionKey: string;
+  requesterAgentId: string;
+  storePath: string;
+  entry: Parameters<typeof matchesLiveRequester>[1];
+  excludedChildKeys?: ReadonlySet<string>;
+  now: number;
+}): number {
+  const runId = resolveSessionYieldedRequesterRunId(params.entry);
+  let count = 0;
+  for (const child of listUnsettledRequesterChildrenInRuns({ ...params, runs: subagentRuns })) {
+    const run = subagentRuns.get(child.runId);
+    if (
+      run &&
+      !params.excludedChildKeys?.has(child.childSessionKey) &&
+      matchesLiveRequester(run, params.entry, params.storePath, runId)
+    ) {
+      count++;
+    }
+  }
+  return count;
 }
 
 export function listAwaitedSubagentSpawningRunIds(params: {

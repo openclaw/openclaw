@@ -88,11 +88,16 @@ export async function executeChatGoalOperation(
     (!result.goal || result.goal.updatedAt >= row.goal.updatedAt)
   ) {
     if (rowAgentId) {
-      host.sessions.patchRowLocal(
-        row.key,
-        { goal: result.goal },
-        { agentId: rowAgentId, sessionId },
-      );
+      const goal =
+        "action" in params &&
+        (params.action === "edit" || params.action === "replace") &&
+        result.goal?.id === row.goal.id &&
+        result.goal.status === "active" &&
+        row.goal.status === "active" &&
+        row.goal.continuation
+          ? { ...result.goal, continuation: row.goal.continuation }
+          : result.goal;
+      host.sessions.patchRowLocal(row.key, { goal }, { agentId: rowAgentId, sessionId });
     }
     if (result.status === "started" && result.runId) {
       adoptStartedChatRun(host, result.runId, Date.now());

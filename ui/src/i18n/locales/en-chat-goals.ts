@@ -18,6 +18,11 @@ const enChatGoals = {
       admissionImmutable: "Retry or remove this request. To edit it, start a new goal.",
       replace: "Replace objective",
       resuming: "Resuming goal…",
+      continuing: "Continuing",
+      waitingOne: "Waiting on 1 child run",
+      waitingMany: "Waiting on {count} child runs",
+      idle: "Paused until next reply",
+      active: "Goal active",
     },
   },
 } satisfies TranslationMap;

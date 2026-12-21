@@ -12,11 +12,13 @@ import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import { resolveModelContextWindowProfile } from "../agents/model-context-window.js";
 import { buildSubagentRunReadIndexFromRuns } from "../agents/subagents/registry/subagent-registry-queries.js";
 import { readLiveSessionSubagentYieldWait } from "../agents/subagents/registry/subagent-registry-read.js";
+import { countUnsettledRequesterChildren } from "../agents/subagents/registry/subagent-registry-requester-yield.js";
 import { buildSessionSwarmSummary } from "../agents/subagents/registry/subagent-session-swarm-summary.js";
 import {
   sessionWorktreeAvailability,
   type SessionWorktreeObservation,
 } from "../agents/worktrees/session-lifecycle.js";
+import { readGoalTurnState } from "../auto-reply/reply/goal-continuation.js";
 import { resolveQueueSettingsCore } from "../auto-reply/reply/queue/settings.js";
 import { resolveEffectiveResponseUsage } from "../auto-reply/thinking.js";
 import {
@@ -296,6 +298,7 @@ export function readSessionRowInputs(params: {
     },
     presentation: {
       now,
+      active: params.active,
       subagentRuns: rowContext.subagentRuns,
       projectedAgentRuns: rowContext.projectedAgentRuns,
       projectedSubagentActivity: rowContext.projectedSubagentActivity,
@@ -593,8 +596,34 @@ type SessionRowMaterialization = ReturnType<typeof materializeSessionRow> & {
 export function readSessionRowYieldWait(
   { row, source }: SessionRowMaterialization,
   background = readBackgroundProcessActivity(source.backgroundProcessScope),
+  now = Date.now(),
+  excludedChildKeys?: ReadonlySet<string>,
+  physicalPaths?: Parameters<typeof readGoalTurnState>[0]["physicalPaths"],
 ) {
+  const { entry, storePath, agentId } = source;
+  const goal = entry?.goal;
+  const active = goal?.status === "active" && entry;
   return {
+    goalTurn: active
+      ? readGoalTurnState({
+          sessionKey: row.key,
+          agentId,
+          storePath,
+          sessionId: active.sessionId,
+          goalId: goal.id,
+          physicalPaths,
+        })
+      : undefined,
+    goalChildren: active
+      ? countUnsettledRequesterChildren({
+          requesterSessionKey: row.key,
+          requesterAgentId: agentId,
+          storePath,
+          entry: active,
+          now,
+          excludedChildKeys,
+        })
+      : 0,
     background,
     subagent: readLiveSessionSubagentYieldWait({
       sessionKey: row.key,
@@ -619,7 +648,10 @@ export function presentSessionRow(
   const { entry, freshSessionTotalTokens } = source;
   const { now } = options;
   row.snapshotAt = now;
-  applySessionYieldWait(row, options.yieldWait ?? readSessionRowYieldWait(materialized));
+  const yieldWait =
+    options.yieldWait ??
+    readSessionRowYieldWait(materialized, undefined, now, options.excludedChildKeys);
+  applySessionYieldWait(row, yieldWait);
   const subagentRuns =
     options.subagentRuns ?? buildSubagentRunReadIndexFromRuns({ ...source.subagentRunInputs, now });
   const { subagent, fields } =
@@ -651,6 +683,15 @@ export function presentSessionRow(
     totalTokensFresh: row.totalTokensFresh,
     totalTokensVersion: row.totalTokensFresh ? SESSION_TOTAL_TOKENS_VERSION : undefined,
   });
+  if (row.goal?.status === "active" && yieldWait.goalTurn) {
+    const { goalTurn, goalChildren } = yieldWait;
+    row.goal.continuation =
+      goalTurn === "continuing"
+        ? { state: "continuing" }
+        : goalChildren > 0
+          ? { state: "waiting", childRuns: goalChildren }
+          : { state: options.active || row.yieldWaitReasons?.length ? "active" : goalTurn };
+  }
   row.estimatedCostUsd =
     source.estimatedCostUsd ??
     asNonNegativeFiniteNumber(source.lightweight ? undefined : usage?.estimatedCostUsd);

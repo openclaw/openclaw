@@ -215,6 +215,29 @@ describe("Goal control requests", () => {
     expect(chatGoalPending(host)).toBeUndefined();
   });
 
+  it("keeps the live wait when a goal edit receipt follows the matching session update", async () => {
+    const edited: SessionGoal = {
+      ...goal,
+      status: "active",
+      objective: "Check the release",
+      updatedAt: 3,
+    };
+    const pending = createDeferred<{ status: string; goalId: string; goal: SessionGoal }>();
+    const host = goalHost({ "sessions.goal.update": () => pending.promise });
+    host.sessions.patchRowLocal(host.sessionKey, { goal: { ...goal, status: "active" } });
+    const request = mutateChatGoal(host, {
+      action: "edit",
+      goalId: goal.id,
+      objective: edited.objective,
+    });
+    await vi.waitFor(() => expect(host.request).toHaveBeenCalledOnce());
+    const live: SessionGoal = { ...edited, continuation: { state: "waiting", childRuns: 2 } };
+    host.sessions.patchRowLocal(host.sessionKey, { goal: live });
+    pending.resolve({ status: "updated", goalId: goal.id, goal: edited });
+    expect(await request).toBe(true);
+    expect(host.sessions.state.result?.sessions[0]?.goal).toEqual(live);
+  });
+
   it("rejects an oversized edit without blocking a corrected edit", async () => {
     const host = goalHost({
       "sessions.goal.update": (params: unknown) => {

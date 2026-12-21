@@ -283,6 +283,29 @@ export function resolveSessionYieldedRequesterRunId(
     : undefined;
 }
 
+export function matchesLiveRequester(
+  child: SubagentRunRecord,
+  entry: InternalSessionEntry,
+  storePath: string,
+  runId: string | undefined,
+) {
+  const sameTurn = runId !== undefined && hasRequesterWakeForRun(child, runId);
+  return (
+    ((sameTurn && !child.requesterStorePath) || child.requesterStorePath === storePath) &&
+    !subagentRuns.isCompletionAuthorityRetired(child) &&
+    matchesSessionGeneration(
+      {
+        exact: "transcript",
+        sessionId: child.completionRequesterSessionId || (sameTurn ? entry.sessionId : undefined),
+        lifecycleRevision:
+          child.completionRequesterLifecycleRevision ||
+          (sameTurn ? entry.lifecycleRevision : undefined),
+      },
+      entry,
+    )
+  );
+}
+
 export function readLiveSessionSubagentYieldWait({
   sessionKey,
   agentId,
@@ -311,25 +334,13 @@ export function readLiveSessionSubagentYieldWait({
   }
   for (const child of getSubagentRunsForRequesterSession(sessionKey)) {
     const wake = child.requesterSettleWake;
-    const sameTurn = hasRequesterWakeForRun(child, runId);
     if (
       wake?.requesterYieldBatch === true &&
       wake.requesterRunId &&
       wake.batchRunIds?.includes(child.runId) &&
       resolveRecordedRequester(child) === agentId &&
-      ((sameTurn && !child.requesterStorePath) || child.requesterStorePath === storePath) &&
       owesRequesterCompletion(child) &&
-      !subagentRuns.isCompletionAuthorityRetired(child) &&
-      matchesSessionGeneration(
-        {
-          exact: "transcript",
-          sessionId: child.completionRequesterSessionId || (sameTurn ? entry.sessionId : undefined),
-          lifecycleRevision:
-            child.completionRequesterLifecycleRevision ||
-            (sameTurn ? entry.lifecycleRevision : undefined),
-        },
-        entry,
-      )
+      matchesLiveRequester(child, entry, storePath, runId)
     ) {
       return "children";
     }

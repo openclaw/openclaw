@@ -15,6 +15,7 @@ import { registerChatGoalsOptionalEnglish } from "../../../i18n/locales/en-chat-
 import type { ChatGoalActionHandler } from "../../../lib/chat/chat-types.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
+import { goalContinuationLabel } from "./chat-goal-label.ts";
 
 registerEnglishCatalog(registerChatGoalsOptionalEnglish);
 
@@ -243,7 +244,9 @@ function GoalCard(props: Omit<ChatGoalProps, "goal"> & { goal: SessionGoal }) {
   const pauseReason = () =>
     canResume() && !props.expanded && !props.resuming ? props.goal.lastStatusNote : undefined;
   const statusLabel = () =>
-    props.resuming ? t("chat.goals.resuming") : formatGoalStatusLabel(props.goal.status);
+    props.resuming
+      ? t("chat.goals.resuming")
+      : (goalContinuationLabel(props.goal) ?? formatGoalStatusLabel(props.goal.status));
   return (
     <div
       class={[
@@ -253,7 +256,9 @@ function GoalCard(props: Omit<ChatGoalProps, "goal"> & { goal: SessionGoal }) {
       data-expanded={String(props.expanded)}
       role="group"
       aria-label={
-        props.resuming ? `${statusLabel()}: ${props.goal.objective}` : formatGoalDetail(props.goal)
+        props.resuming
+          ? `${statusLabel()}: ${props.goal.objective}`
+          : formatGoalDetail(props.goal, statusLabel())
       }
       aria-busy={props.resuming ? "true" : "false"}
     >
