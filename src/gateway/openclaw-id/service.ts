@@ -557,18 +557,15 @@ export function createOpenClawIdService(params: {
     try {
       const predecessor = owner.current();
       try {
-        if (predecessor?.upgrade?.state === "switching") {
-          const { quiescePredecessor } = await import("./upgrade-retirement.js");
-          upgradeHold = await quiescePredecessor(
-            predecessor,
-            params.resetScheduler?.(),
-            await getEffects(),
-            () => switchLifetime.signal.throwIfAborted(),
+        if (!initial && predecessor?.upgrade?.state === "switching") {
+          const { stopPredecessorRuns } = await import("./upgrade-retirement.js");
+          upgradeHold = await stopPredecessorRuns(predecessor, params.resetScheduler?.(), () =>
+            switchLifetime.signal.throwIfAborted(),
           );
         }
       } catch {
         upgradeHold =
-          "Check the automation scheduler and reconnect unavailable workers so the Gateway can confirm that work has stopped.";
+          "Check the automation scheduler so the Gateway can confirm that runs have stopped.";
       } finally {
         await stopRuntime();
       }
@@ -1233,6 +1230,10 @@ export function createOpenClawIdService(params: {
           owner,
           config: startupConfig,
           scheduler: () => params.resetScheduler?.(),
+          effects: getEffects,
+          setHold(reason) {
+            upgradeHold = reason;
+          },
           stateDir: params.getStateDir(),
           current: () => authority === owner && remoteEnabled() && !v2 && staging === pending,
           discard: async () => {
@@ -1502,7 +1503,7 @@ export function createOpenClawIdService(params: {
     loadTokenBindings: () => tokenBindings.loadAtStart(),
     retiringScheduleLineage() {
       const record = (authority ?? localOnly)?.current();
-      if (record?.authority && paused()) {
+      if (record?.authority && (paused() || record.upgrade?.state === "confirmed")) {
         return { clawId: record.claw_id, rootPub: record.authority.anchor.root_pub };
       }
       const intent = record?.client_trust?.pendingReset;

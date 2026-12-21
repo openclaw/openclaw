@@ -23,14 +23,15 @@ import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support
 import { prepareUserProfileRoleAuthority } from "../../state/user-channel-identity-operations.js";
 import { readOpenClawIdLinkedProfile } from "../../state/user-profile-openclaw-id.js";
 import { setCanonicalUserProfileRole } from "../../state/user-profile-writes.js";
-import type { OperatorStopResult } from "../chat-abort-stop-work.js";
 import { openclawIdHandlers } from "../server-methods/openclaw-id.js";
 import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { emptyRecord, readStoredClaw, writeStoredClaw } from "./claw-store.js";
 import type { DeliveryHead } from "./client-trust.js";
 import { linkedClaw, serviceFor } from "./openclaw-id.test-support.js";
-import { createOpenClawIdService } from "./service.js";
+import { createOpenClawIdRemovalEffects } from "./removal-effects.js";
+import { createOpenClawIdService, type OpenClawIdEffects } from "./service.js";
+import { readOpenClawIdTunnelPrincipal } from "./tunnel-principal.js";
 
 vi.mock("./tunnel-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./tunnel-runtime.js")>()),
@@ -60,6 +61,7 @@ async function start(
   inventory = true,
   discoveryUrl: string = config.discoveryUrl,
   withMembers = false,
+  worker?: "idle" | "running",
 ) {
   if (withMembers) {
     const previous = getRuntimeConfigSnapshot();
@@ -128,12 +130,25 @@ async function start(
       expect(result.ok).toBe(true);
     }
   }
+  const node = `iroh:${"aa".repeat(32)}` as const;
+  if (worker) {
+    const record = (await readStoredClaw())!;
+    record.authority!.nodes[node] = {
+      label: "Office",
+      listed_seq: 1,
+      added_by: "root",
+      last_seen: Math.floor(Date.now() / 1000),
+      description: { display_name: "Office", platform: "linux", commands: [], caps: [] },
+    };
+    await writeStoredClaw(record);
+  }
   const suspend = vi.fn(async () => ({ enabled: 2, disabled: 0, stopRequested: 0 }));
   const alerts = vi.fn();
-  const close = vi.fn();
-  const stopWork = vi.fn(async (): Promise<OperatorStopResult> => ({
-    status: "stopped",
-  }));
+  const close = vi.fn<(connections: readonly string[]) => void>();
+  const disconnected = (id: string) => close.mock.calls.some(([ids]) => ids.includes(id));
+  const stopWork = vi
+    .fn<NonNullable<OpenClawIdEffects["stopPredecessorWork"]>>()
+    .mockResolvedValue({ status: "stopped" });
   const stopJobs = vi.fn(async () => ({ stopRequested: 0 }));
   const reconcileNodes = vi.fn(async () => {});
   const restart = (protocol: "v1" | "v2" = "v2", offline = false, enabled = () => true) => {
@@ -159,8 +174,11 @@ async function start(
       }),
     });
     service.bindEffects(async () => ({
-      captureConnections: (keys) =>
-        keys.includes(w1) && !close.mock.calls.length ? ["remote"] : [],
+      captureConnections: (keys) => [
+        ...(keys.includes(w1) && !disconnected("remote") ? ["remote"] : []),
+        ...(keys.includes(node) && !disconnected("node") ? ["node"] : []),
+      ],
+      removeNodePairings: async () => {},
       closeConnections: close,
       stopPredecessorWork: stopWork,
       reconcileNodePairings: reconcileNodes,
@@ -177,6 +195,46 @@ async function start(
   const gateway = createContext([], () => ({
     gateway: { openclawId: { ...config, discoveryUrl } },
   }));
+  const admission = vi.fn();
+  if (worker) {
+    const placement = {
+      state: "active",
+      executionMode: "worker-turn",
+      agentId: "main",
+      sessionKey: "global",
+      sessionId: "session",
+      environmentId: "worker-17",
+      activeOwnerEpoch: 2,
+      generation: 3,
+    };
+    const context = Object.assign(gateway, {
+      workerSessionPlacementService: {
+        listAsync: async () => [placement],
+        prepareRuntimeRefresh: async () => ({
+          placement,
+          assertCurrent: () => {},
+          release: () => {},
+        }),
+      },
+      workerEnvironmentService: {
+        async observeProcesses() {
+          if (disconnected("node") || readOpenClawIdTunnelPrincipal(node)?.kind !== "node") {
+            throw new Error("Worker offline");
+          }
+          admission(await owner.isOwnerClient("tunnel", w1), owner.retiringScheduleLineage());
+          return {
+            processes: worker === "idle" ? [] : [{ status: "running", processId: "build-1" }],
+          };
+        },
+      },
+    });
+    const effects = createOpenClawIdRemovalEffects({
+      clients: () => [],
+      context: () => context,
+      log: gateway.logGateway,
+    });
+    stopWork.mockImplementation(effects.stopPredecessorWork!);
+  }
   const rpc = async (
     params: Record<string, unknown>,
     method = "openclawId.authority",
@@ -206,6 +264,7 @@ async function start(
     begin,
     run,
     close,
+    admission,
     stopWork,
     stopJobs,
     suspend,
@@ -275,6 +334,7 @@ for (const scenario of [
       begin,
       restart,
       close,
+      admission,
       stopWork,
       stopJobs,
       suspend,
@@ -287,6 +347,11 @@ for (const scenario of [
       scenario !== "no-inventory",
       config.discoveryUrl,
       scenario === "reinvite" || scenario === "omit",
+      scenario === "unconfirmed"
+        ? "running"
+        : scenario === "success" || scenario === "retry"
+          ? "idle"
+          : undefined,
     );
     let current = owner;
     try {
@@ -484,13 +549,6 @@ for (const scenario of [
         }
         throw new Error("No registration lease in fixture");
       });
-      if (scenario === "unconfirmed") {
-        stopWork.mockResolvedValue({
-          status: "unconfirmed",
-          workerIds: ["worker-17"],
-          runningProcesses: [{ workerId: "worker-17", processId: "build-1" }],
-        });
-      }
       if (scenario === "automation") {
         stopJobs.mockResolvedValueOnce({ stopRequested: 1 });
       }
@@ -635,6 +693,27 @@ for (const scenario of [
         }
         return;
       }
+      if (scenario === "unconfirmed") {
+        const [ok, , error] = await rpc(commit);
+        expect(ok).toBe(false);
+        expect(error.details.code).toBe("upgrade_work_unconfirmed");
+        const status = (await rpc({}, "openclawId.status"))[1];
+        expect(status.upgrade).toMatchObject({
+          state: "available",
+          reason: expect.stringMatching(/stop.*move or retire.*worker-17.*build-1/i),
+        });
+        for (const caller of ["remote", "reader"] as const) {
+          expect(JSON.stringify((await rpc({}, "openclawId.status", caller))[1])).not.toContain(
+            "worker-17",
+          );
+        }
+        expect(posts).toHaveLength(0);
+        expect((await readStoredClaw())?.upgrade).toBeUndefined();
+        expect(await owner.isOwnerClient("tunnel", w1)).toBe(true);
+        expect(close.mock.calls.flat(2)).not.toContain("node");
+        expect(await owner.localSetup()).toBeTruthy();
+        return;
+      }
       const result =
         scenario === "success"
           ? await rpc(commit).then(([ok, value]) => {
@@ -646,22 +725,6 @@ for (const scenario of [
         expect(result).toBeNull();
         expect(network).toHaveBeenCalledTimes(2);
         expect(await owner.isOwnerClient("tunnel", w1)).toBe(true);
-        return;
-      }
-      if (scenario === "unconfirmed") {
-        const status = (await rpc({}, "openclawId.status"))[1];
-        expect(status.upgrade).toMatchObject({
-          state: "switching",
-          reason: expect.stringMatching(/stop.*worker-17.*build-1/i),
-        });
-        for (const caller of ["remote", "reader"] as const) {
-          expect(JSON.stringify((await rpc({}, "openclawId.status", caller))[1])).not.toContain(
-            "worker-17",
-          );
-        }
-        expect(posts).toHaveLength(0);
-        expect((await readStoredClaw())?.upgrade?.state).toBe("switching");
-        expect(await owner.isOwnerClient("tunnel", w1)).toBe(false);
         return;
       }
       if (scenario === "automation" || scenario === "suspending") {
@@ -676,7 +739,15 @@ for (const scenario of [
         expect((await owner.protocolStatus()).protocol.active).toBe("v2");
         return;
       }
-      expect(close).toHaveBeenCalledExactlyOnceWith(["remote"]);
+      if (scenario === "success" || scenario === "retry") {
+        expect(admission).toHaveBeenCalledExactlyOnceWith(
+          false,
+          expect.objectContaining({ rootPub: expect.any(String) }),
+        );
+        expect(close.mock.calls.flat(2)).toEqual(["remote", "node"]);
+      } else {
+        expect(close).toHaveBeenCalledExactlyOnceWith(["remote"]);
+      }
       expect(stopWork).toHaveBeenCalled();
       expect(stopJobs).toHaveBeenCalled();
       expect(request).toBeDefined();
@@ -740,7 +811,7 @@ for (const scenario of [
           );
         }
         if (scenario === "expired") {
-          stopWork.mockResolvedValue({ status: "unconfirmed", workerIds: ["offline-worker"] });
+          stopJobs.mockResolvedValue({ stopRequested: 1 });
           const paused = (await readStoredClaw())!;
           await writeStoredClaw({
             ...paused,
@@ -778,6 +849,7 @@ for (const scenario of [
         }
         if (scenario === "retry") {
           expect(posts).toEqual([posts[0], posts[0]]);
+          expect(stopWork).toHaveBeenCalledTimes(1);
         }
       } else {
         expect(result).toEqual({ published: true, clawId: context.clawId });
@@ -788,7 +860,7 @@ for (const scenario of [
         hostname: begin.hostname,
         clawId: context.clawId,
       });
-      expect(close).toHaveBeenCalledWith(["remote"]);
+      expect(close.mock.calls.flat(2)).toContain("remote");
       expect(suspend).toHaveBeenCalled();
       expect((await readStoredClaw())?.authority).toBeNull();
       expect(JSON.stringify(await readStoredClaw())).not.toContain("test-token");

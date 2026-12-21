@@ -274,7 +274,8 @@ it("replays all predecessor effects after incomplete token revocation and fences
       "original",
     ),
   ).rejects.toThrow(/revocation incomplete/);
-  expect(effects.captureConnections).toHaveBeenCalledWith([owner, member, node, orphan]);
+  expect(effects.captureConnections).toHaveBeenNthCalledWith(1, [owner, member, orphan]);
+  expect(effects.captureConnections).toHaveBeenNthCalledWith(2, [node]);
   expect(effects.stopPredecessorWork).toHaveBeenCalledWith({
     clawId: record.claw_id,
     rootPub: record.authority!.anchor.root_pub,

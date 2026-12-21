@@ -58,10 +58,11 @@ the new recovery kit and compare the codes before confirming the switch. Until t
 switch starts, v1 keeps working. Cancelling or restarting the Gateway before then
 discards the attempt.
 
-During the switch, local access still works. If the local Control UI reports
-unconfirmed background work, reconnect the listed workers and stop the running
-processes. The Gateway checks again automatically. If it loses contact with
-Discovery, remote access pauses until the Gateway can verify the outcome. Check
+Local access still works during the switch. If the local Control UI reports
+unconfirmed background work, the switch hasn't started. Reconnect the listed
+workers and stop running processes, or move or retire the affected placements.
+Then start the upgrade again. If the Gateway loses contact with Discovery during
+the switch, remote access pauses until it can verify the outcome. Check
 `openclaw id status` again. If the upgrade is available again, start over in the
 local Control UI. Once v2 is active, you cannot switch back to v1.
 

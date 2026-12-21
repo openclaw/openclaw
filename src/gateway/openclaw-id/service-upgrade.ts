@@ -8,7 +8,12 @@ import { createLiveAuthority } from "./live-authority.js";
 import { freshMemberGrant, requireRole } from "./live-membership.js";
 import { createProductionAuthority } from "./production-authority.js";
 import type { OpenClawIdEffects } from "./service.js";
-import { formerPeople, retirePredecessor, upgradeImpact } from "./upgrade-retirement.js";
+import {
+  formerPeople,
+  quiescePredecessor,
+  retirePredecessor,
+  upgradeImpact,
+} from "./upgrade-retirement.js";
 import { prepareSwitch, resolveSwitch, type SwitchAttempt } from "./upgrade-switch.js";
 
 async function eligibleMembers(record: StoredClaw, owner: OpenClawIdAuthority) {
@@ -77,7 +82,9 @@ export async function describeProtocol(
           (state === "available" || state === "preparing" || state === "confirmed")
             ? { members: await eligibleMembers(record, localAdmin) }
             : {}),
-          ...(localAdmin && hold && (state === "switching" || state === "retiring")
+          ...(localAdmin &&
+          hold &&
+          (state === "available" || state === "switching" || state === "retiring")
             ? { reason: hold }
             : {}),
           ...(state === "failed"
@@ -98,16 +105,18 @@ export async function stageUpgrade(params: {
   stateDir: string;
   current: () => boolean;
   scheduler: () => ResetScheduler | undefined;
+  effects: () => Promise<OpenClawIdEffects> | undefined;
+  setHold: (reason: string | undefined) => void;
   switchNow: () => Promise<boolean>;
   discard: () => Promise<void>;
 }) {
   const { owner, config, stateDir, current } = params;
   const original = owner.current();
-  const accountId = registeredOwner(original);
+  const ownerAccountId = registeredOwner(original);
   if (
     !original?.authority ||
     !original.hostname ||
-    !accountId ||
+    !ownerAccountId ||
     !config.discoveryUrl ||
     remotePaused(original)
   ) {
@@ -122,7 +131,7 @@ export async function stageUpgrade(params: {
       record.pending_unlinks?.length ||
       record.claw_id !== original.claw_id ||
       record.hostname !== original.hostname ||
-      registeredOwner(record) !== accountId ||
+      registeredOwner(record) !== ownerAccountId ||
       remotePaused(record)
     ) {
       throw new Error("OpenClaw ID upgrade target changed");
@@ -150,8 +159,9 @@ export async function stageUpgrade(params: {
   };
   const production = createProductionAuthority(config, stateDir, undefined, {
     hostname: original.hostname,
-    accountId,
+    accountId: ownerAccountId,
     async prepare(guard) {
+      params.setHold(undefined);
       if (new URL(audience).protocol !== "https:") {
         throw new OpenClawIdSetupError("upgrade_requires_https");
       }
@@ -207,6 +217,16 @@ export async function stageUpgrade(params: {
         ) {
           throw new OpenClawIdSetupError("upgrade_inventory_unavailable");
         }
+        const work = await quiescePredecessor(
+          confirmed,
+          scheduler,
+          await params.effects(),
+          assertCurrent,
+        );
+        if (work.blocked) {
+          params.setHold(work.blocked);
+          throw new OpenClawIdSetupError("upgrade_work_unconfirmed");
+        }
         if (reinvite.length) {
           const latest = await selectMembers(reinvite.map((member) => member.accountId));
           if (latest.some((member, i) => member.role !== reinvite[i]?.role)) {
@@ -237,6 +257,7 @@ export async function stageUpgrade(params: {
             }
           },
         );
+        params.setHold(work.runs);
       } catch (error) {
         const record = owner.current();
         if (current() && record?.upgrade && !remotePaused(record)) {

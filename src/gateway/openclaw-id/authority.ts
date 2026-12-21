@@ -245,13 +245,14 @@ export function createOpenClawIdAuthority(
   };
 
   let detached = false;
+  const operatorsPaused = () => record?.upgrade?.state === "confirmed" || remotePaused(record);
   const commit = async (
     candidate: StoredClaw,
     assertCurrent?: () => void,
     requestedRoles?: ReadonlyMap<string, string>,
     transition = false,
   ) => {
-    if (detached || (remotePaused(record) && !transition)) {
+    if (detached || (operatorsPaused() && !transition)) {
       throw new Error("OpenClaw ID protocol switch in progress");
     }
     const retained = retainBrowserRequests(candidate, nowSeconds(), record);
@@ -359,6 +360,9 @@ export function createOpenClawIdAuthority(
         peerKey,
         authority: { ...source, listedSeq: node.listed_seq },
       };
+    }
+    if (operatorsPaused()) {
+      return undefined;
     }
     if (owner) {
       return {
@@ -491,7 +495,7 @@ export function createOpenClawIdAuthority(
       return () => {
         const state = record?.authority;
         return Boolean(
-          !remotePaused(record) &&
+          !operatorsPaused() &&
           !detached &&
           state &&
           activeOwnerDevices(state, nowSeconds()).some((device) =>

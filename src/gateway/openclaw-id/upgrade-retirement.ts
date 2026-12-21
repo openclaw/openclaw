@@ -131,6 +131,22 @@ function automationHold(result: { stopRequested: number } | undefined) {
     : `Check active runs in Automations. Waiting for ${stopRequested} ${stopRequested === 1 ? "run" : "runs"} to stop.`;
 }
 
+export async function stopPredecessorRuns(
+  record: StoredClaw,
+  scheduler: ResetScheduler | undefined,
+  guard: () => void,
+) {
+  const stage = record.upgrade;
+  if (
+    !scheduler?.stopOpenClawIdRuns ||
+    (stage?.state === "switching" && (await scheduler.prepareStoreKey?.()) !== stage.storeKey)
+  ) {
+    throw new Error("OpenClaw ID upgrade scheduler changed");
+  }
+  guard();
+  return automationHold(await scheduler.stopOpenClawIdRuns(lineage(predecessor(record))));
+}
+
 export async function quiescePredecessor(
   record: StoredClaw,
   scheduler: ResetScheduler | undefined,
@@ -141,27 +157,27 @@ export async function quiescePredecessor(
   const peers = new Set([
     ...Object.values(state.owner_devices).flatMap(({ cert }) => cert.body.peer_keys),
     ...Object.values(state.members).flatMap(({ peer_keys }) => peer_keys),
-    ...Object.keys(state.nodes),
     ...(record.token_bindings ?? []).map(({ peer_key }) => peer_key),
   ]);
-  if (!effects?.stopPredecessorWork || !scheduler?.stopOpenClawIdRuns) {
+  const nodes = Object.keys(state.nodes);
+  for (const node of nodes) {
+    peers.delete(node);
+  }
+  if (!effects?.stopPredecessorWork) {
     throw new Error("OpenClaw ID upgrade work cancellation unavailable");
   }
   guard();
-  const connections = effects.captureConnections([...peers]);
-  if (connections.length) {
-    effects.closeConnections(connections);
-  }
-  const source = lineage(state);
+  const disconnect = (keys: string[]) => {
+    const connections = effects.captureConnections(keys);
+    if (connections.length) {
+      effects.closeConnections(connections);
+    }
+  };
+  disconnect([...peers]);
+  const runs = await stopPredecessorRuns(record, scheduler, guard);
   guard();
-  const stage = record.upgrade;
-  if (stage?.state === "switching" && (await scheduler.prepareStoreKey?.()) !== stage.storeKey) {
-    throw new Error("OpenClaw ID upgrade scheduler changed");
-  }
+  const result = await effects.stopPredecessorWork(lineage(state));
   guard();
-  const runs = await scheduler.stopOpenClawIdRuns(source);
-  guard();
-  const result = await effects.stopPredecessorWork(source);
   if (result.status !== "stopped") {
     const workers = result.workerIds?.map((workerId) => {
       const ids = result.runningProcesses
@@ -169,11 +185,16 @@ export async function quiescePredecessor(
         .map((row) => row.processId);
       return ids?.length ? `${workerId} (${ids.join(", ")})` : workerId;
     });
-    return workers?.length
-      ? `Reconnect unavailable workers and stop running background processes on: ${workers.join(", ")}.`
-      : "Stop remaining background work and reconnect unavailable workers to finish the upgrade.";
+    return {
+      blocked: workers?.length
+        ? `Stop running processes and reconnect these workers, or move or retire their placements before trying again: ${workers.join(", ")}.`
+        : "Stop remaining background work and reconnect unavailable workers before trying again.",
+    };
   }
-  return automationHold(runs);
+  if (nodes.length) {
+    disconnect(nodes);
+  }
+  return { runs };
 }
 
 export async function retirePredecessor(

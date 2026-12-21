@@ -18,6 +18,8 @@ const setupFailures = {
   upgrade_requires_https: "Use an HTTPS Discovery address to upgrade remote access.",
   upgrade_binding_changed:
     "The claw no longer matches the approved setup. Check the address and start again.",
+  upgrade_work_unconfirmed:
+    "Check the local remote access status for background work to stop before upgrading.",
   upgrade_inventory_unavailable:
     "The automation inventory is unavailable or changed. Check Automations and try again.",
   upgrade_gateway_key_unavailable:
