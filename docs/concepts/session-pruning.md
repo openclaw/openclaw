@@ -67,8 +67,8 @@ justify the new cache write. When clearing occurs, OpenClaw logs this info line:
 ### Client-side pruning
 
 Amazon Bedrock, Google, Microsoft Foundry, OAuth, proxies, Vertex, and other
-cache-TTL-eligible routes keep client-side pruning. New pruning rounds open on
-context size, whether or not the cache TTL has elapsed:
+cache-TTL-eligible routes keep client-side pruning. With no \`ttl\` set, new pruning
+rounds open on context size alone. A configured \`ttl\` also delays them:
 
 1. With no `ttl` set, a round opens as soon as the size check below passes. With `ttl` set to a positive duration, a round also waits for that long since the last successful model request, which refreshes the clock at its start time, including tool-loop requests. `ttl: 0` disables new rounds. Existing projections still replay unchanged.
 2. Estimate total context size against the model's context window. Below roughly 30% usage, pruning is skipped.
