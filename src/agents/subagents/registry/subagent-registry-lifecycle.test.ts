@@ -487,6 +487,28 @@ describe("subagent registry lifecycle hardening", () => {
     internalSessionEffectsMocks.removeInternalSessionEffectsSession.mockClear();
   });
 
+  it.each(["in place", "by replacement"])(
+    "retires a collector only through its current alias after a refresh %s",
+    (refresh) => {
+      const entry = createRunEntry({ collect: true, swarmRunId: "previous" });
+      const controller = createLifecycleController({ entry });
+      onTestFinished(() => controller.clearRuntimeState());
+      const identity = getSubagentRunRuntimeKey(entry);
+      controller.options.resumedRuns.add(identity);
+      controller.bumpCleanupGeneration(entry);
+      const current =
+        refresh === "in place" ? entry : copySubagentRunRuntimeOwner(entry, { ...entry });
+      current.swarmRunId = "current";
+      controller.bumpCleanupGeneration(current);
+      controller.options.runs.delete(current.runId);
+
+      controller.pruneRetiredRuns(["previous"]);
+      expect(controller.options.resumedRuns.has(identity)).toBe(true);
+      controller.pruneRetiredRuns(["current"]);
+      expect(controller.options.resumedRuns.has(identity)).toBe(false);
+    },
+  );
+
   it("prunes published retirements in tracking order without visiting unrelated runs", async () => {
     const first = createRunEntry({ runId: "retire-first", collect: true, swarmRunId: "collector" });
     const second = createRunEntry({ runId: "retire-second" });

@@ -57,6 +57,11 @@ import {
 } from "./subagent-run-liveness.js";
 import { getSubagentSessionStartedAt } from "./subagent-session-metrics.js";
 
+export function hasSingleRunWakeBatch(entry: SubagentRunRecord): boolean {
+  const batch = entry.requesterSettleWake?.batchRunIds;
+  return batch?.length === 1 && batch[0] === entry.runId;
+}
+
 export async function adoptSubagentRunForRequesterTurnInRuns(params: {
   expected: SubagentRunRecord;
   requesterSessionKey: string;
@@ -86,8 +91,7 @@ export async function adoptSubagentRunForRequesterTurnInRuns(params: {
           !hasSubagentControllerInput(entry) &&
           (entry.requesterSettleWake?.batchRunIds === undefined
             ? entry.requesterSettleWake?.requesterYieldBatch !== true
-            : entry.requesterSettleWake.batchRunIds.length === 1 &&
-              entry.requesterSettleWake.batchRunIds[0] === entry.runId) &&
+            : hasSingleRunWakeBatch(entry)) &&
           (entry.requesterSettleWake?.requesterYieldBatch !== true ||
             entry.requesterSettleWake.rearmGeneration !== undefined) &&
           (entry.delivery?.status === "pending" || entry.delivery?.status === "failed")
