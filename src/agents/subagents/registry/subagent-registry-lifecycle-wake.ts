@@ -3,7 +3,10 @@ import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { dropParkedGoal } from "../../../auto-reply/reply/goal-continuation.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context-store.js";
 import { isOperatorAuthorityUnavailable } from "../../../infra/operator-authority-error.js";
-import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
+import {
+  hasSqliteWorkerOutcomeUnknown,
+  isSqliteWorkerError,
+} from "../../../infra/sqlite-worker-contract.js";
 import { isGatewayRestartDrainError } from "../../../process/gateway-work-admission.js";
 import { getCurrentSessionControllerOwner } from "../../../sessions/session-controller.context.js";
 import {
@@ -41,6 +44,7 @@ import {
   assertSubagentRegistryWriteSourceCurrent,
   assertSubagentRegistryWriteOutcomeKnown,
   mutateSubagentRuns,
+  SubagentRegistryWriteError,
 } from "./subagent-registry-persistence.js";
 import {
   assertRequesterSettleWakeBatchCurrent,
@@ -554,6 +558,9 @@ export function scheduleRequesterSettleWake(
                 error.refusal.code === "agent-database-inspection-pending") ||
                 error instanceof SubagentAnnouncePreparationConflictError ||
                 (error instanceof WorkerTaskError && error.code === "overloaded") ||
+                (error instanceof SubagentRegistryWriteError &&
+                  error.outcome === "not-committed" &&
+                  isSqliteWorkerError(error.cause, "overloaded")) ||
                 isOperatorAuthorityUnavailable(error));
             const safeError = buildSafeLifecycleErrorMeta(error);
             if (retryPreparation) {
