@@ -539,6 +539,38 @@ describe("applyModelDefaults catalog seeding", () => {
     },
   );
 
+  it("uses same-provider token limits without rewriting gateway model IDs or transport", () => {
+    const id = "openai/gpt-5.6-sol";
+    const openai = { baseUrl: customUrl, api: "openai-completions", models: [{ id, name: id }] };
+    const parsed = validateConfigObjectRaw({ models: { providers: { openai } } });
+    assert(parsed.ok);
+    const model = materializedModel(parsed.config, catalogRegistry);
+    expect(model).toMatchObject({
+      id,
+      contextWindow: 400_000,
+      contextTokens: 272_000,
+      maxTokens: 128_000,
+      reasoning: false,
+    });
+    expect(model.compat).toBeUndefined();
+  });
+
+  it.each([
+    ["gpt-5.6-sol", {}, 4096],
+    ["openai/gpt-5.6-sol", {}, 4096],
+    ["gpt-5.6-sol", { maxTokens: 8192 }, 8192],
+    ["gpt-5.6-sol", { contextWindow: 2048 }, 2048],
+  ] as const)("applies the provider output default to %s with %j", (id, overrides, expected) => {
+    const openai = {
+      baseUrl: customUrl,
+      maxTokens: 4096,
+      models: [{ id, name: id, ...overrides }],
+    };
+    const parsed = validateConfigObjectRaw({ models: { providers: { openai } } });
+    assert(parsed.ok);
+    expect(materializedModel(parsed.config, catalogRegistry).maxTokens).toBe(expected);
+  });
+
   it("keeps authored metadata authoritative over the catalog row", () => {
     const model = materializedModel(
       withModels([

@@ -39,6 +39,7 @@ import {
   findSessionControllerEntry,
   sessionControllers,
 } from "./session-controller.state.js";
+import { rpcSourcesByOwner } from "./session-controller.storage.js";
 import { captureSessionTarget, type SessionTarget } from "./session-controller.target.js";
 
 export {
@@ -184,6 +185,7 @@ export function claimSessionControllerInput(
   const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
   const abort = () => retireSessionControllerInput(input);
   input.ready = (claim) => {
+    input.reject = undefined;
     signal?.removeEventListener("abort", abort);
     pending.resolve(claim);
   };
@@ -517,6 +519,24 @@ export function retargetSessionControllerSource(
     previous.priority = undefined;
   }
   input.mailbox = next;
+  const previousSources = rpcSourcesByOwner.get(previous.owner);
+  if (previousSources) {
+    for (const [ref, runId] of previousSources) {
+      if (ref.input !== input) {
+        continue;
+      }
+      previousSources.delete(ref);
+      let nextSources = rpcSourcesByOwner.get(next.owner);
+      if (!nextSources) {
+        nextSources = new Map();
+        rpcSourcesByOwner.set(next.owner, nextSources);
+      }
+      nextSources.set(ref, runId);
+    }
+    if (previousSources.size === 0) {
+      rpcSourcesByOwner.delete(previous.owner);
+    }
+  }
   input.sequence = ++next.nextSequence;
   next.entries.push(input);
   if (input.policy.mode === "interrupt") {

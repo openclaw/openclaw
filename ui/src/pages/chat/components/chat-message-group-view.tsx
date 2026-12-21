@@ -121,7 +121,7 @@ function PreparedMessage(props: {
   const isStreaming = () =>
     props.group.isStreaming && props.index === props.group.messages.length - 1;
   const options = createMemo(() => {
-    const actionDetails = prepared().actions;
+    const { actions: actionDetails, pendingDelivery } = prepared();
     let assistantMessageDisclosure: AssistantMessageDisclosure | undefined;
     const fullMessage = actionDetails?.fullMessage;
     if (fullMessage) {
@@ -148,6 +148,7 @@ function PreparedMessage(props: {
           ? props.options.firstBubbleKey
           : (props.group.messages.find((message) => message.hasVisibleContent)?.key ?? null),
       isStreaming: isStreaming(),
+      pendingDelivery,
       entryId,
       showToolCalls: props.options.showToolCalls ?? true,
       assistantMessageDisclosure,
@@ -405,8 +406,7 @@ function FramedMessage(props: { frame: MessageGroupFrame; item: GroupMessage; in
         ? avatar
         : undefined,
   }));
-  const earlierSteer = () =>
-    props.index < frame().lastMessageIndex && options().pendingSteer?.(props.item.message);
+  const earlierSteer = () => props.index < frame().lastMessageIndex && prepared().pendingSteer;
   const showActions = () =>
     !earlierSteer() &&
     prepared().ownsActions &&
@@ -570,7 +570,9 @@ function FramedMessageGroup(props: {
                     frame().isPeerGroup ||
                     (frame().showSenderName && frame().avatarPlacement !== "footer"),
                   ),
-                "chat-group-footer--send-status": Boolean(frame().pendingSteer),
+                "chat-group-footer--send-status": Boolean(
+                  frame().pendingSteer?.sendNow && options().onSteerNow,
+                ),
               },
             ]}
           >

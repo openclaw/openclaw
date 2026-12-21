@@ -4,8 +4,9 @@ import type {
   SpawnSyncReturns,
 } from "node:child_process";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
 import "../test-utils/prepare-compiled-subprocesses.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import type { GatewayServiceState } from "../daemon/service-types.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { captureEnv } from "../test-utils/env.js";
@@ -319,7 +320,7 @@ it("does not request restart after its lifecycle retires during preflight", asyn
 it("does not request restart after its lifecycle retires during the runtime probe", async ({
   signal,
 }) => {
-  const entered = createDeferredCore();
+  const entered = createTestCheckpoint();
   const probe = createDeferredCore<ProbeResult>();
   let current = true;
   io.probe.mockImplementationOnce(() => {
@@ -328,14 +329,7 @@ it("does not request restart after its lifecycle retires during the runtime prob
   });
   const pending = recover(systemd, true, () => current);
   try {
-    await withinTest(
-      awaitGateBeforeSettlement(
-        entered.promise,
-        pending,
-        "Recovery skipped the native runtime probe",
-      ),
-      signal,
-    );
+    await entered.waitBefore(pending, "Recovery skipped the native runtime probe", signal);
     expect(io.restart).not.toHaveBeenCalled();
     current = false;
     probe.resolve(probeResult("v24.20.0\n"));

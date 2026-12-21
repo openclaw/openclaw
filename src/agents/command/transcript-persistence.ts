@@ -19,11 +19,19 @@ import {
   type UserTurnTranscriptRecorder,
 } from "../../sessions/user-turn-transcript.js";
 import {
+  prepareModelPromptProjection,
+  readModelPromptProjection,
+} from "../../sessions/user-turn-transcript.message.js";
+import {
   classifyAgentRunTerminalOutcome,
   type AgentRunTerminalOutcome,
 } from "../agent-run-terminal-outcome.js";
 import { cliUsageItemId } from "../cli-runner/assistant-identity.js";
-import { resolveCliTranscriptUsage, type CliTranscriptUsage } from "../cli-transcript-usage.js";
+import {
+  buildCliTranscriptCounters,
+  resolveCliTranscriptUsage,
+  type CliTranscriptUsage,
+} from "../cli-transcript-usage.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../harness/hook-helpers.js";
 import { projectAgentHarnessTranscriptMessageForDisplay } from "../harness/transcript-visibility.js";
@@ -78,20 +86,11 @@ function resolveTranscriptUsage(usage: PersistTextTurnTranscriptParams["assistan
   if (!usage) {
     return ACP_TRANSCRIPT_USAGE;
   }
-  const resolved = buildUsageWithNoCost({
-    input: usage.input,
-    output: usage.output,
-    cacheRead: usage.cacheRead,
-    cacheWrite: usage.cacheWrite,
-    totalTokens: usage.total,
-  });
+  const resolved = buildCliTranscriptCounters(usage);
   if (usage.cost) {
     Object.assign(resolved.cost, usage.cost);
   }
-  if (usage.cacheWrite1h) {
-    resolved.cacheWrite1h = usage.cacheWrite1h;
-  }
-  return usage.contextUsage ? { ...resolved, contextUsage: usage.contextUsage } : resolved;
+  return resolved;
 }
 
 async function persistTextTurnTranscript(
@@ -101,7 +100,7 @@ async function persistTextTurnTranscript(
   const replyText = params.skipAssistantTurn === true ? "" : params.finalText;
   const persistAssistantUsage =
     params.skipAssistantTurn !== true && params.assistantUsageOnly === true;
-  const userMessage =
+  let userMessage =
     params.userMessage ??
     (await params.userTurnTranscriptRecorder?.resolveMessage()) ??
     (promptText
@@ -111,6 +110,14 @@ async function persistTextTurnTranscript(
           provenance: params.inputProvenance,
         })
       : undefined);
+  if (
+    userMessage &&
+    !params.userTurnTranscriptRecorder &&
+    userMessage.content !== params.body &&
+    readModelPromptProjection(userMessage) === undefined
+  ) {
+    userMessage = prepareModelPromptProjection(userMessage, params.body) ?? userMessage;
+  }
   if (!userMessage && !replyText && !persistAssistantUsage) {
     return { kind: "persisted", sessionEntry: params.sessionEntry };
   }

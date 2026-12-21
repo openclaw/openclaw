@@ -503,7 +503,6 @@ async function runTuiUnlocked(
   const localBtwRunIds = createTuiRunIdTracker();
 
   const deliverDefault = opts.deliver ?? false;
-  const autoMessage = opts.message?.trim();
   const thinkingLevelOverride = normalizeThinkLevel(opts.thinking);
   let dynamicSlashCommands: CommandEntry[] = [];
   let dynamicSlashCommandsKey: string | null = null;
@@ -1100,11 +1099,12 @@ async function runTuiUnlocked(
     rememberSessionKey: (sessionKey) =>
       sessionRestore.pending ? undefined : sessionMemory.remember(sessionKey),
     flushEditorSubmit: () => submitBurst.flush(),
-    onSessionSelection: () => {
+    onSessionSelection: (history) => {
       sessionRestore.supersede();
       updateHeaderAndEditor();
       updateFooter();
       tui.requestRender();
+      return sendInitialMessage({ history });
     },
   });
   const {
@@ -1259,6 +1259,7 @@ async function runTuiUnlocked(
   const {
     handleCommand,
     sendMessage,
+    sendInitialMessage,
     captureMessageAdmission,
     resolveMessageAdmission,
     reportBlockedMessageSubmit,
@@ -1511,19 +1512,10 @@ async function runTuiUnlocked(
       );
       tui.requestRender();
       scheduleDynamicSlashCommandsRefresh();
-      if (!state.autoMessageSent && autoMessage && !sessionRestore.pending) {
-        state.autoMessageSent = true;
-        if (sessionRestore.missingAfterRetry) {
-          chatLog.addSystem(
-            "initial message not sent — remembered chat deleted; choose a chat and resend",
-          );
-        } else if (resolveMessageAdmission(autoMessage).status === "blocked") {
-          chatLog.addSystem("initial message not sent — retry it after the session is ready");
-        } else {
-          await sendMessage(autoMessage, opts.initialMessageTimeoutMs);
-          if (!isCurrent()) {
-            return;
-          }
+      if (!sessionRestore.pending) {
+        await sendInitialMessage({ missingAfterRetry: sessionRestore.missingAfterRetry });
+        if (!isCurrent()) {
+          return;
         }
       }
       updateFooter();

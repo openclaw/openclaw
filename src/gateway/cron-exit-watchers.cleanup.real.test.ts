@@ -5,12 +5,9 @@ import {
   type FixtureReceiptChannel,
 } from "../../test/helpers/fixture-receipts.js";
 import { isProcessAlive, waitForDead } from "../../test/helpers/process-wait.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { waitForGate } from "../agents/entered-gate.test-support.js";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import {
@@ -153,12 +150,10 @@ it.skipIf(process.platform !== "linux" || Boolean(process.versions.bun))(
 
     watchers.reconcile([job]);
     const run = await withinTest(spawned.promise, signal);
-    await withinTest(
-      awaitGateBeforeSettlement(
-        receipts.waitFor(leakReadyPath, "ready"),
-        run.wait(),
-        "watched command settled before its escaped descendant was ready",
-      ),
+    await waitForGate(
+      receipts.waitFor(leakReadyPath, "ready"),
+      run.wait(),
+      "watched command settled before its escaped descendant was ready",
       signal,
     );
     const leakedPid = Number(readFileSync(leakPidPath, "utf8"));

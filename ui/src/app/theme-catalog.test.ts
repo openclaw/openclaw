@@ -24,7 +24,7 @@ import {
   createGatewayStoreTestStore,
   GATEWAY_STORE_TEST_HELLO,
 } from "./gateway-store.test-support.ts";
-import { loadSettings, patchSettings } from "./settings.ts";
+import { loadSettings, patchSettings, settingsKeyForGateway } from "./settings.ts";
 import { currentThemeBranding, setCurrentThemeBranding } from "./theme-branding.ts";
 
 const descriptor: ThemeDescriptor = {
@@ -174,6 +174,12 @@ it("applies routed profile updates and plugin hot reloads, restoring an unavaila
       "--bg: #111122;",
     );
     expect(applicationTheme.catalog?.themes).toContainEqual(descriptor);
+    const cacheKey = settingsKeyForGateway(applicationTheme.settings.gatewayUrl) + ":palette";
+    expect(JSON.parse(localStorage.getItem(cacheKey) ?? "null")).toMatchObject({
+      theme: descriptor.id,
+      fixedMode: "dark",
+      dark: { bg: "#111122" },
+    });
     expect(applicationTheme.branding.mascot).toBe("claw");
 
     response = catalog({
@@ -262,6 +268,7 @@ it("applies routed profile updates and plugin hot reloads, restoring an unavaila
     await vi.waitFor(() => expect(document.documentElement.dataset.themeId).toBe("claw"));
     expect(applicationTheme.settings.theme).toBe(descriptor.id);
     expect(applicationTheme.catalog?.unavailableId).toBe(descriptor.id);
+    expect(localStorage.getItem(cacheKey)).toBeNull();
     expect(applicationTheme.branding.mascot).toBe("claw");
     expect(document.documentElement.dataset.themeMascot).toBe("claw");
     expect(document.documentElement.dataset.themeAvatarHat).toBeUndefined();

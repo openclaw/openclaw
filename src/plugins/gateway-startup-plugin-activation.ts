@@ -148,7 +148,7 @@ function hasManifestSetupCredential(
   );
 }
 
-function hasExplicitHookPolicyConfig(
+export function hasExplicitHookPolicyConfig(
   entry: NormalizedPluginsConfig["entries"][string] | undefined,
 ): boolean {
   return (

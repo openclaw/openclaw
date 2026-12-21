@@ -2,6 +2,7 @@ import { chromium, type Browser } from "playwright";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 import { applyMergePatch } from "../../../src/config/merge-patch.js";
 import { sourceConfigSnapshot } from "../lib/config/config-snapshot.test-support.ts";
+import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import {
   canRunPlaywrightChromium,
   defaultControlUiFeatureMethods,
@@ -647,6 +648,16 @@ describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
         });
         await expect.poll(() => modelPickerValue(utility)).toBe(choice.value);
         await page.reload();
+        await expect
+          .poll(() =>
+            evaluateControlUiContext(
+              page,
+              (application) =>
+                Boolean(application.runtimeConfig.state.configSnapshot) &&
+                !application.runtimeConfig.state.configLoading,
+            ),
+          )
+          .toBe(true);
         const moreSettings = defaults.locator("[data-models-more-settings]");
         await moreSettings.waitFor();
         if ((await moreSettings.getAttribute("aria-expanded")) !== "true") {

@@ -157,6 +157,7 @@ export function isGatewayUnreachableSocketError(error: Error): boolean {
 export function createGatewayUnreachableTransportError(params: {
   cause: Error;
   connectionDetails: GatewayConnectionDetails;
+  requestDispatched?: boolean;
 }): GatewayTransportError {
   const code = extractErrorCodeOrErrno(params.cause);
   return new GatewayTransportError({
@@ -164,6 +165,7 @@ export function createGatewayUnreachableTransportError(params: {
     reason: firstGatewayErrorLine(params.cause.message),
     socketCode: code,
     connectionDetails: params.connectionDetails,
+    requestDispatched: params.requestDispatched,
     message: [
       `Gateway not reachable at ${projectGatewayUrlForDiagnostics(params.connectionDetails.url)}${code ? ` (${code})` : ""}.`,
       "Start it with `openclaw gateway run` or check `openclaw gateway status`.",

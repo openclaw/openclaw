@@ -50,6 +50,18 @@ export function resolveRunEntryCliRuntime(params: {
   };
 }
 
+export function isExplicitCliSelection(
+  params: Parameters<typeof resolveRunEntryCliRuntime>[0] & {
+    modelOverrideSource?: SessionEntry["modelOverrideSource"];
+    runtimeOverrideSource?: SessionEntry["agentRuntimeOverrideSource"];
+  },
+) {
+  return (
+    (params.modelOverrideSource === "user" || params.runtimeOverrideSource === "user") &&
+    resolveRunEntryCliRuntime(params).useCliExecution
+  );
+}
+
 export function resolveRunEntryCandidateRoute(
   params: Parameters<typeof resolveRunEntryCliRuntime>[0],
 ): RunEntryCandidateRoute {
@@ -180,6 +192,9 @@ export function createRunEntryCandidatePlanner(params: {
       model,
       level: configuredLevel,
       catalog,
+      // The admitted row can differ from the user's spelling. Resolving it
+      // again by literal ID would discard the profile's wire identity.
+      catalogResolver: row ? () => row : undefined,
       agentRuntime: runtime,
       preparedModelProfile,
     });

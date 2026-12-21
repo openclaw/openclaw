@@ -21,6 +21,7 @@ import {
   createPrometheusMetricStore,
   type PrometheusMetricStore,
 } from "./prometheus-metric-store.js";
+import { createControlUiInteractionRecorder } from "./service-control-ui-interactions.js";
 import {
   createGatewayWsMetricsRecorder,
   recordGatewayWsConnections,
@@ -219,7 +220,7 @@ function recordDiagnosticEvent(
       const labels = {
         channel: normalizeDiagnosticValue(evt.channel),
         error_category:
-          evt.type === "harness.run.error"
+          evt.type === "harness.run.error" || evt.outcome === "error"
             ? normalizeDiagnosticValue(evt.errorCategory, "other")
             : "none",
         harness: normalizeDiagnosticValue(evt.harnessId),
@@ -593,6 +594,8 @@ export function createDiagnosticsPrometheusExporter() {
       `diagnostics-prometheus: series budget reached for ${family}; new label sets are being dropped. See openclaw_prometheus_family_series_dropped_total.`,
     );
   });
+  const recordInteractions = createControlUiInteractionRecorder(store);
+  let acceptingInteractions = false;
   let subscriptions: Array<(() => void) | undefined> = [];
   let internalDiagnostics: TrustedExporterDiagnosticsBridge | undefined;
   let readTurnObjectCensus: TrustedExporterDiagnosticsBridge["readTurnObjectCensus"];
@@ -628,6 +631,7 @@ export function createDiagnosticsPrometheusExporter() {
       logger = ctx.logger;
       reserveMainGcHistograms(store);
       const enabled = isDiagnosticsEnabled(ctx.config);
+      acceptingInteractions = enabled;
       readTurnObjectCensus = enabled ? ctx.internalDiagnostics?.readTurnObjectCensus : undefined;
       cleanup = enabled ? ctx.internalDiagnostics?.collectAgentCleanupMetrics?.() : undefined;
       registry = enabled ? ctx.internalDiagnostics?.collectAgentRunRegistryMetrics?.() : undefined;
@@ -717,6 +721,7 @@ export function createDiagnosticsPrometheusExporter() {
       cleanup = undefined;
       registry = undefined;
       outboundHttp = undefined;
+      acceptingInteractions = false;
       readTurnObjectCensus = undefined;
       store.reset();
       logger = undefined;
@@ -900,6 +905,12 @@ export function createDiagnosticsPrometheusExporter() {
         );
       }
     }),
+    recordControlUiInteractions(params: unknown): { accepted: number } | undefined {
+      if (!acceptingInteractions) {
+        return undefined;
+      }
+      return recordInteractions(params);
+    },
     service,
   };
 }

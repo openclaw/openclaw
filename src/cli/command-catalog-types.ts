@@ -3,6 +3,7 @@ export type CliPluginRegistryScope =
   | "all"
   | "channels"
   | "configured-channels"
+  | "local-agent"
   | "memory"
   | "sandbox-backends"
   | "sandbox-management";

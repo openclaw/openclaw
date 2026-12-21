@@ -31,8 +31,8 @@ function fixtureGit(cwd: string, args: string[]) {
   return result.stdout.trim();
 }
 
-function initRepo(dirs = tempDirs) {
-  const repoDir = join(dirs.make("openclaw-pr-gates-"), "repo");
+function initRepo() {
+  const repoDir = join(retryTemplates.make("openclaw-pr-gates-"), "repo");
   mkdirSync(repoDir);
   const git = (...args: string[]) => fixtureGit(repoDir, args);
   git("init", "-q", "-b", "main");
@@ -54,7 +54,7 @@ function commitFile(repoDir: string, path: string, text: string, message = "chan
 
 function makeRetryRepo() {
   if (!retryTemplate) {
-    const { repoDir, git } = initRepo(retryTemplates);
+    const { repoDir, git } = initRepo();
     git(
       "-c",
       "maintenance.auto=false",

@@ -5,6 +5,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { CommandProcessCleanupError } from "../process/exec-result.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import type { ExecResult } from "./exec-file.js";
 import { ServiceOwnershipRefusalError } from "./service-inspection-error.js";
 import {
@@ -127,7 +128,7 @@ type ServiceOverrides = Omit<
 function serviceArgs(
   env: ServiceArgs["env"],
   kind: "gateway" | "node",
-  overrides: ServiceOverrides = {},
+  overrides: ServiceOverrides,
 ): ServiceArgs {
   return {
     env,
@@ -386,10 +387,7 @@ beforeEach(() => {
   existsSync.mockReturnValue(false);
   systemOwnership.mockReset().mockResolvedValue();
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 it("discovers the default private runtime directory from the effective UID", async () => {

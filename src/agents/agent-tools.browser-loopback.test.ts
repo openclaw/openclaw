@@ -15,6 +15,7 @@ import { createOpenClawTools } from "./openclaw-tools.js";
 import { resolveOpenClawPluginToolInputs } from "./openclaw-tools.plugin-context.js";
 import { createAgentToolsSandboxContext } from "./test-helpers/agent-tools-sandbox-context.js";
 import { createHostSandboxFsBridge } from "./test-helpers/host-sandbox-fs-bridge.js";
+import { createPluginOnlyToolConstructionPlan } from "./test-helpers/tool-construction-plan.js";
 
 describe("assembled browser loopback authority", () => {
   type Options = NonNullable<Parameters<typeof createOpenClawCodingTools>[0]>;
@@ -143,13 +144,7 @@ describe("assembled browser loopback authority", () => {
             ...options,
             ...(pluginOnly
               ? {
-                  toolConstructionPlan: {
-                    includeBaseCodingTools: false,
-                    includeShellTools: false,
-                    includeChannelTools: false,
-                    includeOpenClawTools: false,
-                    includePluginTools: true,
-                  },
+                  toolConstructionPlan: createPluginOnlyToolConstructionPlan(),
                 }
               : {}),
           });

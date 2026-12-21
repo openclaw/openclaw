@@ -1,3 +1,4 @@
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import type { AssistantHistoryMessage } from "../../llm/types.js";
 import { isTerminalAssistantError } from "../../llm/utils/retry.js";
@@ -41,6 +42,31 @@ export function classifyAssistantFailoverReason(
   return resolveAssistantFailoverFacts(msg, opts)?.reason ?? null;
 }
 
+function isNvidiaDegradedFunctionError(
+  signal: FailoverSignal,
+  errorBody: string | undefined,
+): boolean {
+  if (
+    signal.provider !== "nvidia" ||
+    signal.status !== 400 ||
+    (signal.code !== undefined && signal.code !== "400") ||
+    signal.errorType?.trim().toLowerCase() === "invalid_request_error"
+  ) {
+    return false;
+  }
+  const body = signal.message?.match(
+    /^400(?::\s*|\s+)(\{[\s\S]*\})(?:; Retry-After: \S+ seconds)?$/,
+  )?.[1];
+  const detail = body ? safeParseJsonRecord(body)?.detail : undefined;
+  const response = safeParseJsonRecord(errorBody ?? "");
+  return (
+    typeof detail === "string" &&
+    response?.detail === detail &&
+    (response?.param === undefined || response.param === null) &&
+    /^Function id '[^']+': DEGRADED function cannot be invoked$/i.test(detail)
+  );
+}
+
 export function resolveAssistantFailoverFacts(
   msg: AssistantHistoryMessage | undefined,
   opts?: { provider?: string; providerOwner?: PreparedProviderFailoverOwner | null },
@@ -54,9 +80,13 @@ export function resolveAssistantFailoverFacts(
     provider: providerOwner?.id ?? opts?.provider,
     nowMs,
   });
-  const reason = failoverReasonFromClassification(
+  const classifiedReason = failoverReasonFromClassification(
     classifyFailoverSignal(signal, { providerPlugin: providerOwner }),
   );
+  const reason =
+    classifiedReason === "format" && isNvidiaDegradedFunctionError(signal, msg.errorBody)
+      ? "server_error"
+      : classifiedReason;
   const retryAfterMs = signal.retryAfterMs;
   return {
     reason,
@@ -76,6 +106,9 @@ export function isBillingAssistantError(msg: AssistantHistoryMessage | undefined
 export function isAuthAssistantError(msg: AssistantHistoryMessage | undefined): boolean {
   return msg?.stopReason === "error" && isAuthErrorMessage(msg.errorMessage ?? "");
 }
-export function isFailoverAssistantError(msg: AssistantHistoryMessage | undefined): boolean {
-  return classifyAssistantFailoverReason(msg) !== null;
+export function isFailoverAssistantError(
+  msg: AssistantHistoryMessage | undefined,
+  opts?: { provider?: string; providerOwner?: PreparedProviderFailoverOwner | null },
+): boolean {
+  return classifyAssistantFailoverReason(msg, opts) !== null;
 }

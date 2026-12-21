@@ -3,12 +3,13 @@ import {
   formatIrohEndpointKey,
   generateEd25519Signer,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import { createOpenClawIdAuthority } from "./authority.js";
+import { memberAddition } from "./member-addition.test-support.js";
 import { MEMBER_ROLE_PRESETS } from "./member-role-presets.test-support.js";
 import { linkedClaw, memoryStore, ownerInvite, serviceFor } from "./openclaw-id.test-support.js";
 import { resolveOpenClawIdTunnelPrincipal } from "./tunnel-principal.js";
@@ -57,13 +58,7 @@ it.each(["tunnel", "local_operator"] as const)(
       expect((await claw.authority.load())?.authority?.invites).toEqual({});
       await service.submitStatement(
         channel,
-        await claw.sign({
-          op: "add",
-          account_id: "member",
-          role: "viewer",
-          peer_keys: [peer],
-          invite_id: null,
-        }),
+        await claw.sign(memberAddition("member", "viewer", [peer], null)),
       );
       spawnCommand.mockClear();
       expect(
@@ -102,13 +97,7 @@ it.each(["tunnel", "local_operator"] as const)(
     try {
       await service.submitStatement(
         channel,
-        await claw.sign({
-          op: "add",
-          account_id: "member",
-          role: "operator",
-          peer_keys: [peer],
-          invite_id: null,
-        }),
+        await claw.sign(memberAddition("member", "operator", [peer], null)),
       );
       expect(
         await service.submitStatement(
@@ -159,21 +148,14 @@ it.each(["initial load", "queued import"])(
     const peer = formatIrohEndpointKey(new Uint8Array(32).fill(21));
     expect(
       await claw.authority.submit(
-        await claw.sign({
-          op: "add",
-          account_id: "member",
-          role: "operator",
-          peer_keys: [peer],
-          invite_id: null,
-        }),
+        await claw.sign(memberAddition("member", "operator", [peer], null)),
         "tunnel",
       ),
     ).toMatchObject({ ok: true });
     const stored = (await base.read())!;
     delete stored.member_profile_roles;
     await base.write(stored);
-    const reached = createDeferredCore();
-    const resume = createDeferredCore();
+    const gate = createEnteredGate();
     let enabled = operation === "initial load";
     let pause = true;
     const owner = createOpenClawIdAuthority(
@@ -181,8 +163,7 @@ it.each(["initial load", "queued import"])(
         ...base,
         async write(next, assertCurrent, roles) {
           if (pause && next.member_profile_roles?.member) {
-            reached.resolve();
-            await resume.promise;
+            await gate.hold();
           }
           await base.write(next, assertCurrent, roles);
         },
@@ -196,10 +177,10 @@ it.each(["initial load", "queued import"])(
       }
       const pending =
         operation === "initial load" ? owner.load() : owner.initializeMemberProfileRoles();
-      await reached.promise;
+      await gate.entered;
       enabled = false;
       const rejected = expect(pending).rejects.toThrow("member role import changed");
-      resume.resolve();
+      gate.release();
       await rejected;
       expect((await base.read())?.member_profile_roles).toBeUndefined();
       expect((await owner.load())?.member_profile_roles).toBeUndefined();
@@ -209,7 +190,7 @@ it.each(["initial load", "queued import"])(
       expect((await base.read())?.member_profile_roles).toEqual({ member: true });
       expect(owner.current()?.member_profile_roles).toEqual({ member: true });
     } finally {
-      resume.resolve();
+      gate.release();
     }
   },
 );
@@ -242,15 +223,13 @@ it("summarizes session access, required sandbox and administrator access without
 
 it("commits a started profile role change after deletion and reports its undefined label", async () => {
   const base = memoryStore();
-  const reached = createDeferredCore();
-  const resume = createDeferredCore();
+  const gate = createEnteredGate();
   let pause = false;
   const claw = await linkedClaw({
     ...base,
     write: async (next, assertCurrent, roles) => {
       if (pause) {
-        reached.resolve();
-        await resume.promise;
+        await gate.hold();
       }
       await base.write(next, assertCurrent, roles);
     },
@@ -261,23 +240,17 @@ it("commits a started profile role change after deletion and reports its undefin
   try {
     await service.submitStatement(
       "tunnel",
-      await claw.sign({
-        op: "add",
-        account_id: "member",
-        role: "operator",
-        peer_keys: [peer],
-        invite_id: null,
-      }),
+      await claw.sign(memberAddition("member", "operator", [peer], null)),
     );
     expect(await resolveOpenClawIdTunnelPrincipal(peer)).toMatchObject({ role: "operator" });
     const change = await claw.sign({ op: "set_role", account_id: "member", role: "viewer" });
     pause = true;
     const pending = service.submitStatement("tunnel", change);
-    await reached.promise;
+    await gate.entered;
     setRuntimeConfigSnapshot({
       gateway: { roles: { definitions: { operator: MEMBER_ROLE_PRESETS.operator } } },
     });
-    resume.resolve();
+    gate.release();
     expect(await pending).toMatchObject({ ok: true });
     expect(claw.authority.current()?.authority?.members.member?.role).toBe("viewer");
     expect((await base.read())?.authority?.members.member?.role).toBe("viewer");
@@ -287,7 +260,7 @@ it("commits a started profile role change after deletion and reports its undefin
       { accountId: "member", role: "viewer", roleDefined: false },
     ]);
   } finally {
-    resume.resolve();
+    gate.release();
     await service.stop();
   }
 });

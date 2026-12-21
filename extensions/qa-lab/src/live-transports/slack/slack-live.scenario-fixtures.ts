@@ -158,6 +158,12 @@ export function buildSlackProgressCommentaryRun(
     input: [
       `<@${sutUserId}> This is a Slack progress protocol test. First, emit an assistant commentary message whose entire text is exactly ${commentaryMarker}.`,
       "Do not call any tool until that commentary message is complete.",
+      // Compact progress can render the execution title instead of command details.
+      ...(expectation.toolProgress === "draft"
+        ? [
+            `Set the exec title argument exactly \`Check Slack progress ${toolMarker}\`. Do not repeat the title in chat.`,
+          ]
+        : []),
       `Then use the exec tool exactly once to run this exact command: \`printf '%s' '${toolMarker}' >/dev/null; sleep 5; printf '%s\\n' '${outputMarker}'\`.`,
       `After the command finishes, reply with only this exact marker: ${finalMarker}`,
     ].join(" "),

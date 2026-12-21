@@ -18,6 +18,8 @@ export type RunFailureCause = {
   provider: string;
   model?: string;
   failoverReason?: string;
+  providerRuntimeFailureKind?: "connection" | "dns";
+  httpStatus?: number;
   /** Absolute provider retry deadline in Unix milliseconds. */
   rateLimitResetAt?: number;
   code?: (typeof RUN_FAILURE_CAUSE_CODES)[number];
@@ -124,6 +126,18 @@ export function readRunFailureCause(value: unknown): RunFailureCause | undefined
   const model = readCauseField(source?.model);
   const failoverReason = readCauseField(source?.failoverReason);
   const rateLimitResetAt = asDateTimestampMs(source?.rateLimitResetAt);
+  const httpStatus =
+    typeof source?.httpStatus === "number" &&
+    Number.isInteger(source.httpStatus) &&
+    source.httpStatus >= 400 &&
+    source.httpStatus <= 599
+      ? source.httpStatus
+      : undefined;
+  const providerRuntimeFailureKind =
+    source?.providerRuntimeFailureKind === "connection" ||
+    source?.providerRuntimeFailureKind === "dns"
+      ? source.providerRuntimeFailureKind
+      : undefined;
   const code = RUN_FAILURE_CAUSE_CODES.find(
     (candidate) => candidate === source?.code || candidate === source?.providerErrorCode,
   );
@@ -132,6 +146,8 @@ export function readRunFailureCause(value: unknown): RunFailureCause | undefined
         provider,
         ...(model && { model }),
         ...(failoverReason && { failoverReason }),
+        ...(providerRuntimeFailureKind && { providerRuntimeFailureKind }),
+        ...(providerRuntimeFailureKind && httpStatus !== undefined && { httpStatus }),
         ...(failoverReason === "rate_limit" &&
         rateLimitResetAt !== undefined &&
         rateLimitResetAt > 0

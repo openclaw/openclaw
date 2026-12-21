@@ -1,5 +1,9 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { formatMediaUnderstandingBody } from "../../../packages/media-understanding-common/src/format.js";
+import {
+  formatAudioTranscriptForDisplay,
+  formatAudioTranscripts,
+  formatMediaUnderstandingBody,
+} from "../../../packages/media-understanding-common/src/format.js";
 import { resolveAgentConfig } from "../../agents/agent-scope.js";
 import type { CurrentInboundPromptContext } from "../../agents/embedded-agent-runner/run/params.js";
 import { appendCurrentInboundContext } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
@@ -19,7 +23,11 @@ import { copyChannelParticipantAdmissionEvidence } from "../../channels/message-
 import { resolveCronSessionWorkspaceOwnershipError } from "../../cron/run-authority.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
-import { normalizeMediaFacts, type MediaFact } from "../../media/media-facts.js";
+import {
+  normalizeMediaFacts,
+  resolveMediaFactKind,
+  type MediaFact,
+} from "../../media/media-facts.js";
 import { MESSAGE_TOOL_ONLY_DELIVERY_HINT } from "../../plugin-sdk/message-tool-delivery-hints.js";
 import {
   isAcpSessionKey,
@@ -54,7 +62,12 @@ import {
   hasReplyTargetContext,
 } from "./get-reply-run-helpers.js";
 import type { RunPreparedReplyParams } from "./get-reply-run.types.js";
-import { buildInboundDeliveryGuidance, buildSourceConversationContexts } from "./groups.js";
+import {
+  buildInboundDeliveryGuidance,
+  buildSourceConversationContexts,
+  defaultGroupActivation,
+  resolveGroupRequireMention,
+} from "./groups.js";
 import { CURRENT_MESSAGE_MARKER } from "./history.js";
 import { markInboundContextLabel } from "./inbound-context-marker.js";
 import { hasInboundMedia } from "./inbound-media.js";
@@ -67,6 +80,7 @@ import {
   resolveInboundUserContextPromptJoiner,
 } from "./inbound-meta.js";
 import { normalizeInboundTextNewlines } from "./inbound-text.js";
+import { prepareReplyConversation } from "./prompt-session-context.js";
 import { resolveQueueSettings } from "./queue/settings-runtime.js";
 import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
 import { readReplySourceInput } from "./reply-source-binding.js";
@@ -151,12 +165,37 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     inputProvenance: promptSessionCtx.InputProvenance,
     scheduledAutomation: opts?.scheduledAutomation !== undefined,
   });
+  // An internal turn carries its producer's route. The session-stable prompt describes the
+  // session's recorded conversation, so every turn in the session renders the same bytes;
+  // the event's own route still decides delivery.
+  const storedConversation =
+    isSyntheticTurn &&
+    sessionEntry &&
+    (sessionEntry.delivery?.kind === "internal" || sessionEntry.delivery?.kind === "external")
+      ? prepareReplyConversation({
+          sessionEntry,
+          ctx: {
+            InternalTurnSource: "event",
+            ChatType:
+              sessionEntry.delivery?.kind === "internal" ? sessionEntry.chatType : undefined,
+          },
+        })
+      : undefined;
+  const stored = storedConversation?.fields.ChatType ? storedConversation : undefined;
+  const stableConversationCtx = stored
+    ? {
+        ...promptSessionCtx,
+        ...stored.fields,
+        Provider: stored.fields.Provider ?? promptSessionCtx.Provider,
+        Surface: stored.fields.Surface ?? promptSessionCtx.Surface,
+      }
+    : promptSessionCtx;
   const sessionPromptSourceReplyDeliveryMode =
-    opts?.sessionPromptSourceReplyDeliveryMode ??
+    (stored ? undefined : opts?.sessionPromptSourceReplyDeliveryMode) ??
     (isSyntheticTurn && sessionEntry
       ? await resolveSessionStableReplyMode({
           cfg,
-          ctx: { ...promptSessionCtx, CommandAuthorized: false },
+          ctx: { ...stableConversationCtx, CommandAuthorized: false },
           sessionEntry,
           sessionAgentId: agentId,
           sessionKey,
@@ -222,10 +261,22 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
       cfg,
       scheduledAutomation: opts?.scheduledAutomation !== undefined,
     });
+  const isStableGroupChat =
+    stableConversationCtx.ChatType === "group" || stableConversationCtx.ChatType === "channel";
+  const stableGroup = !isStableGroupChat
+    ? undefined
+    : stored
+      ? {
+          activation: stored.activation,
+          defaultActivation: defaultGroupActivation(
+            await resolveGroupRequireMention({ cfg, group: stored.group }),
+          ),
+        }
+      : { activation: conversation.activation, defaultActivation };
   const { sourceConversationContextByMode, assessedConversationContextByMode } =
     buildSourceConversationContexts({
-      sessionCtx: promptSessionCtx,
-      group: isGroupChat ? { activation: conversation.activation, defaultActivation } : undefined,
+      sessionCtx: stableConversationCtx,
+      group: stableGroup,
       participationEligible: Boolean(groupParticipation),
     });
   const sessionPromptMode = sessionPromptSourceReplyDeliveryMode ?? "automatic";
@@ -261,6 +312,14 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     inboundMetaPrompt,
     sessionStableConversationContext,
     execOverridePromptHint,
+    sessionEntry?.createdSurface === "side-chat" && sessionEntry.forkSource
+      ? [
+          "## Side chat",
+          `This conversation started as a side chat. Parent session key: ${JSON.stringify(sessionEntry.forkSource.sessionKey)}.`,
+          "Treat inherited history as background, not an assignment. Answer the user here. The parent may still be working independently; check its current history when needed and permitted.",
+          "Do not continue the parent's work or send conclusions back unless the user asks. Handle new requests under this session's normal permissions.",
+        ].join("\n")
+      : undefined,
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -673,11 +732,8 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
             if (latest === undefined) {
               return undefined;
             }
-            const raw = (
-              readChannelCommandSource(sessionCtx)?.text ??
-              sessionCtx.RawBody ??
-              ""
-            ).trim();
+            const caption = readChannelCommandSource(sessionCtx)?.text ?? sessionCtx.RawBody ?? "";
+            const raw = caption.trim();
             const outputs = sessionCtx.MediaUnderstanding ?? [];
             const render = (body: string) =>
               normalizeInboundTextNewlines(formatMediaUnderstandingBody({ body, outputs }));
@@ -702,10 +758,50 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
               return [body, retained.trim(), retainedPages].filter(Boolean).join("\n\n");
             };
             const agentText = replace(baseBodyFinal);
-            const transcriptText =
-              ctx.MediaUnderstandingTranscriptText === undefined
-                ? agentText
-                : replace(ctx.MediaUnderstandingTranscriptText);
+            const rebuildTranscript = () => {
+              if (ctx.MediaUnderstandingTranscriptText === undefined) {
+                return agentText;
+              }
+              const text = normalizeInboundTextNewlines(ctx.MediaUnderstandingTranscriptText);
+              if (latest === raw) {
+                return text;
+              }
+              const transcriptMedia = normalizeMediaFacts(sessionCtx.media);
+              const audio = outputs.filter((output) => output.kind === "audio.transcription");
+              if (audio.length > 0 || sessionCtx.Transcript?.trim()) {
+                const transcript =
+                  audio.length > 0
+                    ? formatAudioTranscripts(
+                        audio.filter(
+                          (output) =>
+                            transcriptMedia[output.attachmentIndex]?.transcribed === true &&
+                            transcriptMedia[output.attachmentIndex]?.source !== "quote",
+                        ),
+                      )
+                    : transcriptMedia.some(
+                          (fact) =>
+                            fact.transcribed &&
+                            fact.source === "quote" &&
+                            resolveMediaFactKind(fact) === "audio",
+                        )
+                      ? ""
+                      : (sessionCtx.Transcript ?? "");
+                const display = normalizeInboundTextNewlines(
+                  formatAudioTranscriptForDisplay({ caption, transcript }),
+                );
+                const prior = pages && text.endsWith(pages) ? text.slice(0, -pages.length) : text;
+                if (prior === display || (pages && prior === display.trim())) {
+                  return [
+                    formatAudioTranscriptForDisplay({ caption: latest, transcript }),
+                    retainedPages,
+                  ]
+                    .filter(Boolean)
+                    .join("\n\n");
+                }
+              }
+              return replace(ctx.MediaUnderstandingTranscriptText);
+            };
+            const transcriptText = rebuildTranscript();
             if (agentText === undefined || transcriptText === undefined) {
               return undefined;
             }

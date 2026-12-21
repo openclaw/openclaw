@@ -38,7 +38,6 @@ import {
 import {
   AUTHENTICATED_REF_REFRESH_IMPLEMENTATION_JS,
   AUTHENTICATED_REF_REFRESH_JS,
-  isWorkerGitInspectionCommand,
   parseNodeWorkerGitInspectionCommand,
   workerGitInspectionArgv,
 } from "../worker/workspace-git-policy.js";
@@ -172,6 +171,16 @@ export function nodeWorkerGitExecutable(env: NodeJS.ProcessEnv): string {
   return executable;
 }
 
+function workspaceInternalCommandArgv(argv: string[], env: NodeJS.ProcessEnv): string[] {
+  if (argv[0] === "node") {
+    return [process.execPath, ...argv.slice(1)];
+  }
+  if (argv[0] === "git") {
+    return [nodeWorkerGitExecutable(env), ...argv.slice(1)];
+  }
+  return argv;
+}
+
 export async function runWorkspaceCommand(params: {
   workspaceDir: string;
   homeDir: string;
@@ -184,12 +193,7 @@ export async function runWorkspaceCommand(params: {
 }): Promise<string> {
   const maxOutputBytes = params.maxOutputBytes ?? 128 * 1024;
   const baseEnv = workspaceInternalCommandEnv(params.homeDir);
-  const inspection = isWorkerGitInspectionCommand(params.argv);
-  const argv = inspection
-    ? [process.execPath, ...params.argv.slice(1)]
-    : params.argv[0] === "git"
-      ? [nodeWorkerGitExecutable(baseEnv), ...params.argv.slice(1)]
-      : params.argv;
+  const argv = workspaceInternalCommandArgv(params.argv, baseEnv);
   const result = await withNodeWorkerFilesystemCommands({ ...params, env: baseEnv }, () =>
     runCommandWithTimeout(argv, {
       executionIntent: "gateway-internal",
@@ -280,6 +284,7 @@ export function projectWorkspaceOperationResult(
 
 export async function executeNodeWorkerWorkspaceCommand(params: {
   input: NodeWorkerWorkspaceExecInput;
+  containerIsolation: boolean;
   workspaceDir: string;
   homeDir: string;
   env: NodeJS.ProcessEnv;
@@ -305,21 +310,14 @@ export async function executeNodeWorkerWorkspaceCommand(params: {
     throw new Error("INVALID_REQUEST: workspace Git inspection does not match its owner");
   }
   const trustedArgv = trustedGitRefresh
-    ? [process.execPath, "-e", AUTHENTICATED_REF_REFRESH_IMPLEMENTATION_JS]
+    ? ["node", "-e", AUTHENTICATED_REF_REFRESH_IMPLEMENTATION_JS]
     : inspection
-      ? [
-          process.execPath,
-          ...workerGitInspectionArgv(
-            inspection.root,
-            inspection.baseCommit,
-            inspection.operation,
-          ).slice(1),
-        ]
+      ? workerGitInspectionArgv(inspection.root, inspection.baseCommit, inspection.operation)
       : undefined;
-  const commandEnv = workspaceCommandEnv(homeDir, env);
-  if (trustedArgv) {
-    commandEnv.PATH = env.PATH;
-  }
+  const internal = params.containerIsolation || trustedArgv !== undefined;
+  const commandEnv = internal
+    ? workspaceInternalCommandEnv(homeDir, env)
+    : workspaceCommandEnv(homeDir, env);
   if (input.quiescence) {
     if (input.argv[1] !== workspaceDir) {
       throw new Error("INVALID_REQUEST: workspace quiescence root does not match its owner");
@@ -428,7 +426,9 @@ export async function executeNodeWorkerWorkspaceCommand(params: {
     return projectWorkspaceOperationResult(workspaceDir, stdout, input.argv);
   }
   const output = await params.processes.execute({
-    input: trustedArgv ? { ...input, argv: trustedArgv } : input,
+    input: internal
+      ? { ...input, argv: workspaceInternalCommandArgv(trustedArgv ?? input.argv, commandEnv) }
+      : input,
     ...(trustedArgv ? { temporaryHome: true as const } : {}),
     assertCurrent: params.assertCurrent,
     workspaceDir,

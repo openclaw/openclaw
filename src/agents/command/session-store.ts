@@ -14,7 +14,7 @@ import {
 } from "../../config/sessions/goals-transitions.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { reduceSessionBookkeeping } from "../../config/sessions/session-entry-patch-operation.js";
-import { COMPACTION_RUN_USAGE_CLEAR_PATCH } from "../../config/sessions/session-entry-projection.js";
+import { SESSION_RUN_USAGE_CLEAR_PATCH } from "../../config/sessions/session-entry-projection.js";
 import { projectSessionUsageSnapshot } from "../../config/sessions/session-entry-usage.js";
 import { projectSessionSnapshotChanges } from "../../config/sessions/session-snapshot-merge.js";
 import {
@@ -324,7 +324,7 @@ export async function recordCliCompactionInStore(params: {
   next.updatedAt = Date.now();
   const tokensAfterCompaction = asNonNegativeFiniteNumber(params.tokensAfter);
   next.contextBudgetStatus = undefined;
-  Object.assign(next, COMPACTION_RUN_USAGE_CLEAR_PATCH);
+  Object.assign(next, SESSION_RUN_USAGE_CLEAR_PATCH);
   if (tokensAfterCompaction !== undefined) {
     next.totalTokens = Math.floor(tokensAfterCompaction);
     next.totalTokensFresh = true;

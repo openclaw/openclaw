@@ -716,8 +716,11 @@ export async function deliverFollowupDecision(params: {
         for (const correlation of turn.queued.deliveryCorrelations ?? []) {
           correlation.onReplyDelivered?.(payload);
         }
-        await observe(payload);
-        if (!result.ok) {
+        if (result.ok) {
+          await observe(payload);
+        } else {
+          pending = true;
+          await onObservedReplyDelivery?.(false);
           logVerbose(
             `followup queue: route-reply partially failed after delivery: ${
               result.error ?? "unknown error"

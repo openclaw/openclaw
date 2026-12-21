@@ -68,7 +68,7 @@ import { testing as registryTesting } from "./subagent-registry.test-helpers.js"
 
 const fixture = useSubagentControlFixture();
 beforeEach(() => captureRuntimeConfigAsyncReader()());
-function seedSession(sessionKey: string, entry: Partial<SessionEntry> = {}, agentId = "main") {
+function seedSession(sessionKey: string, entry: Partial<SessionEntry>, agentId = "main") {
   sessions.replaceSessionEntrySync(
     { agentId, sessionKey },
     { sessionId: `${sessionKey.split(":").at(-1)}-session`, updatedAt: Date.now(), ...entry },

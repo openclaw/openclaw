@@ -1,14 +1,24 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { getInternalToolExecutionPreparer } from "../../../../packages/agent-core/src/internal-hooks.js";
+import { normalizeTestText } from "../../../../test/helpers/normalize-text.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/io.js";
+import { replaceSessionEntry } from "../../../config/sessions/session-accessor.entry.js";
+import { loadSessionEntry } from "../../../config/sessions/session-accessor.js";
+import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { setActivePluginRegistry } from "../../../plugins/runtime.js";
 import { getPluginToolMeta, setPluginToolMeta } from "../../../plugins/tool-metadata.js";
+import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
 } from "../../../test-utils/channel-plugins.js";
+import {
+  createOpenClawTestState,
+  type OpenClawTestState,
+} from "../../../test-utils/openclaw-test-state.js";
+import { normalizeSessionDeliveryState } from "../../../utils/delivery-context.shared.js";
 import {
   readRunOperatorAuthority,
   prepareSystemAgentRunAdmission,
@@ -86,6 +96,7 @@ async function prepareTools(
   config: OpenClawConfig = baseConfig,
   dispatchTool?: string,
   cellCode?: string,
+  dispatchArgs: unknown = { command: "true" },
 ) {
   setRuntimeConfigSnapshot(config);
   await using resources = new AsyncDisposableStack();
@@ -165,7 +176,7 @@ async function prepareTools(
     : undefined;
   const target = dispatchTool && tools.find((tool) => tool.name === dispatchTool);
   const dispatched = target
-    ? await rewrapToolWithBeforeToolCallHook(target).execute("dispatch", { command: "true" })
+    ? await rewrapToolWithBeforeToolCallHook(target).execute("dispatch", dispatchArgs)
     : undefined;
   const refusals = await Promise.all(
     tools.map(
@@ -726,4 +737,133 @@ it("keeps exact names on the direct catalog when Code Mode is configured", async
     { ...baseConfig, tools: { ...baseConfig.tools, codeMode: true } },
   );
   expect(run.codeMode).toBe(false);
+});
+
+describe("embedded current-session status fallback chain", () => {
+  let state: OpenClawTestState;
+  beforeAll(async () => {
+    state = await createOpenClawTestState({ label: "embedded-status", scenario: "minimal" });
+  });
+  afterAll(async () => await state.cleanup());
+
+  async function renderCurrentStatus(
+    params: {
+      entry?: Partial<SessionEntry>;
+      attempt?: Partial<EmbeddedRunAttemptInternalParams>;
+      channelModel?: boolean;
+      recorded?: boolean;
+    } = {},
+  ) {
+    const config: OpenClawConfig = {
+      ...baseConfig,
+      plugins: { enabled: false },
+      agents: {
+        entries: { main: {} },
+        defaults: {
+          workspace: state.workspaceDir,
+          model: { primary: "origin/default", fallbacks: ["backup/rescue"] },
+          models: { "backup/rescue": { alias: "channel-backup" } },
+        },
+      },
+      ...(params.channelModel
+        ? { channels: { modelByChannel: { telegram: { owner: "channel-backup" } } } }
+        : {}),
+    };
+    setRuntimeConfigSnapshot(config);
+    const scope = { agentId: "main", sessionKey };
+    await replaceSessionEntry(scope, {
+      sessionId: "scheduled-tools-allow",
+      updatedAt: 1,
+      chatType: "direct",
+      delivery: normalizeSessionDeliveryState({
+        origin: { provider: "telegram", from: "telegram:owner", nativeDirectUserId: "owner" },
+        context: { channel: "telegram", to: "telegram:owner" },
+      }),
+      ...params.entry,
+    });
+    const before = structuredClone(expectDefined(loadSessionEntry(scope), "saved status session"));
+    const recorder = createUserTurnTranscriptRecorder({
+      input: { text: "Show status", timestamp: 1, provenance: { kind: "external_user" } },
+      target: { ...scope, sessionId: before.sessionId, sessionEntry: before, config },
+    });
+    const provider = params.attempt?.provider ?? "backup";
+    const modelId = params.attempt?.modelId ?? "rescue";
+    const run = await prepareTools(
+      {
+        trigger: "user",
+        senderIsOwner: true,
+        provider,
+        modelId,
+        model: makeProviderModelFixture({
+          provider,
+          id: modelId,
+          api: "openai-completions",
+          baseUrl: "https://example.test/v1",
+        }),
+        userTurnTranscriptRecorder: params.recorded === false ? undefined : recorder,
+        exactToolGrant: { mode: "exact", allow: ["session_status"] },
+        ...params.attempt,
+      },
+      config,
+      "session_status",
+      undefined,
+      {},
+    );
+    const result = expectDefined(run.dispatched, "embedded session_status result");
+    const text = normalizeTestText(
+      result.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n"),
+    );
+    expect(text).toContain(`Model: ${provider}/${modelId}`);
+    expect(loadSessionEntry(scope)).toEqual(before);
+    return text.match(/Fallback chain: ([^\n]+)/)?.[1];
+  }
+
+  it.each([
+    { provider: "backup", modelId: "rescue" },
+    { provider: "origin", modelId: "default" },
+  ])("keeps the unpinned channel origin while $provider/$modelId is active", async (attempt) => {
+    expect(
+      await renderCurrentStatus({
+        channelModel: true,
+        entry: { modelProvider: "backup", model: "rescue" },
+        attempt: { ...attempt, inputProvenance: { kind: "external_user" } },
+      }),
+    ).toBe("origin/default");
+  });
+
+  it.each<{
+    name: string;
+    attempt?: Partial<EmbeddedRunAttemptInternalParams>;
+    entry?: Partial<SessionEntry>;
+    recorded?: boolean;
+    expected?: string;
+  }>([
+    { name: "untagged human input", expected: "backup/rescue" },
+    { name: "turn with backups disabled", attempt: { modelFallbacksOverride: [] } },
+    { name: "host event", attempt: { trigger: "event" } },
+    {
+      name: "parent assignment",
+      attempt: { inputProvenance: { kind: "inter_session", sourceRelation: "parent" } },
+    },
+    { name: "internal prompt", attempt: { skipPreparedUserTurnMessage: true } },
+    { name: "one-shot command", attempt: { oneShotCliRun: true } },
+    { name: "locked selection", entry: { modelSelectionLocked: true } },
+    { name: "unattributed user input", recorded: false, expected: "backup/rescue" },
+    {
+      name: "host event carrying the original input",
+      attempt: { trigger: "event", inputProvenance: { kind: "external_user" } },
+    },
+  ])("uses recorded provenance without relaxing $name", async (scenario) => {
+    expect(
+      await renderCurrentStatus({
+        ...scenario,
+        entry: {
+          providerOverride: "child",
+          modelOverride: "chosen",
+          modelOverrideSource: "user",
+          ...scenario.entry,
+        },
+      }),
+    ).toBe(scenario.expected);
+  });
 });

@@ -253,15 +253,31 @@ function snippet(hit: WorkerSearchHit) {
   return stripComments(value, start, end, hit.compactCommentContinues);
 }
 
-function leanHit(hit: FullHit, withSnippet: boolean): LeanHit {
+function leanHit(
+  hit: FullHit,
+  withSnippet: boolean,
+  fences?: SearchOutput["writeFences"],
+): LeanHit {
   const r = hit.record;
+  const hash = hashPrefix(hit.citation.hash);
   return {
     id: r.id,
     ...(r.kind === "claim" && withSnippet ? {} : { title: r.title }),
     ...(r.kind === "page" ? {} : { kind: r.kind }),
     type: r.type,
     revision: hit.citation.revision,
-    hash: hashPrefix(hit.citation.hash),
+    hash,
+    ...(fences && r.kind !== "page"
+      ? {
+          correctionRef: [
+            r.id,
+            hit.citation.revision,
+            hash,
+            fences.expectedVaultId,
+            fences.expectedOntologyFingerprint,
+          ].join(":"),
+        }
+      : {}),
     ...inactive(r.lifecycle),
     ...(withSnippet ? { snippet: snippet(hit) } : {}),
     ...(hit.via ? { via: { id: hit.via.id, revision: hit.via.revision } } : {}),
@@ -271,7 +287,7 @@ function leanHit(hit: FullHit, withSnippet: boolean): LeanHit {
 const leanSearch = (o: SearchOutput): Static<typeof LeanSearchOutput> => ({
   ...(o.writeFences ? { writeFences: o.writeFences } : {}),
   ...(o.queryMode === "any" ? { queryMode: o.queryMode } : {}),
-  hits: o.hits.map((h) => leanHit(h, true)),
+  hits: o.hits.map((h) => leanHit(h, true, o.writeFences)),
   resultCount: o.resultCount,
   total: o.total,
   ...paging(o.nextOffset, o.offset, o.index.snapshot),

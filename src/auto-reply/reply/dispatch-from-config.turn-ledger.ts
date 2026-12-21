@@ -60,9 +60,13 @@ export async function requireQueuedReplyDelivery(params: {
   }
 }
 
-export function createReplyTurnLedger(dispatcher: ReplyDispatcher) {
+export function createReplyTurnLedger(
+  dispatcher: ReplyDispatcher,
+  options?: { onTerminalDelivered?: () => void },
+) {
   const outcomes = new Set<ReplyDispatchDeliveryOutcome>();
   let pendingDelivery = false;
+  let observedPartial = false;
   let terminalDelivery: ReplyDeliveryState = "missing";
   const mayHaveDelivered = () => outcomes.has("delivered") || outcomes.has("failed-deliver");
   const recordDelivery = (
@@ -70,12 +74,14 @@ export function createReplyTurnLedger(dispatcher: ReplyDispatcher) {
     payload: ReplyPayload,
     outcome: ReplyDispatchDeliveryOutcome,
     pending: boolean,
+    partial = false,
   ) => {
     pendingDelivery ||= pending;
     if (!hasOutboundReplyContent(payload, { trimText: true })) {
       return;
     }
     outcomes.add(outcome);
+    observedPartial ||= partial;
     const terminalFailureNotice =
       kind === "final" && payload.isError === true && payload.isStatusNotice === true;
     if (kind === "tool" || (!isReplyPayloadTerminalContent(payload) && !terminalFailureNotice)) {
@@ -83,6 +89,7 @@ export function createReplyTurnLedger(dispatcher: ReplyDispatcher) {
     }
     if (outcome === "delivered" && !pending) {
       terminalDelivery = "delivered";
+      options?.onTerminalDelivered?.();
     } else if (
       terminalDelivery !== "delivered" &&
       (pending || outcome === "failed-deliver" || outcome === "recovery-owned")
@@ -132,6 +139,7 @@ export function createReplyTurnLedger(dispatcher: ReplyDispatcher) {
         payload,
         outcome,
         result.queueCustody === "held" || result.ambiguous === true || outcome === "recovery-owned",
+        result.delivered && !result.ambiguous && !result.ok,
       );
     },
     async settleQueued(abortSignal?: AbortSignal): Promise<LedgerSettleResult> {
@@ -164,7 +172,8 @@ export function createReplyTurnLedger(dispatcher: ReplyDispatcher) {
       return "settled";
     },
     mayHaveDelivered,
-    hasObservedDelivery: () => outcomes.has("delivered"),
+    hasObservedDelivery: () => observedPartial || outcomes.has("delivered"),
+    hasObservedPartialDelivery: () => observedPartial,
     canAttemptFallback: () =>
       !mayHaveDelivered() && !pendingDelivery && !outcomes.has("recovery-owned"),
     resolveTerminalDelivery: () => terminalDelivery,

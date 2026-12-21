@@ -130,4 +130,12 @@ it("retains runtime-only input without attributing it to a human through the rea
   });
   expect(users.at(-1)).not.toHaveProperty("display", false);
   expect(users.at(-1)).not.toHaveProperty("provenance");
+
+  const installRecord = path.join(workspaceDir, "node_modules", ".modules.yaml");
+  await fs.writeFile(installRecord, "layoutVersion: 5\n");
+  const installedAt = new Date(Date.now() - 60_000);
+  await fs.utimes(installRecord, installedAt, installedAt);
+  input.attempt = { ...input.attempt, prompt: "after a lockfile change" };
+  await runEmbeddedAttemptPromptPhase(input, promptState);
+  expect(requests.at(-1)).toContain("dependencies are older than pnpm-lock.yaml");
 });
