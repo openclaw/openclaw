@@ -3,15 +3,15 @@ import { listen } from "../../../lib/reactive/listener.ts";
 import type {
   HighlightBlockMatches,
   HighlightViewport,
-  SearchHighlightMatcher,
-} from "./chat-search-highlight-matcher.ts";
+  HighlightPaneMatcher,
+} from "./chat-search-highlight.types.ts";
 import { subscribeTranscriptScroll } from "./chat-transcript-scroll-events.ts";
 
 const CHAT_SEARCH_HIGHLIGHT = "openclaw-chat-search";
 
 type BlockHighlight = { ranges: Set<Range>; result?: HighlightBlockMatches };
 type PaneHighlight = {
-  matcher: SearchHighlightMatcher;
+  matcher: HighlightPaneMatcher;
   blocks: Map<HTMLElement, BlockHighlight>;
   dirty: Set<HTMLElement>;
   queryChanged: boolean;
@@ -162,7 +162,7 @@ function visitElements(node: Node, visit: (element: HTMLElement) => void): void 
 export function createHighlightPane(
   root: HTMLElement,
   textBlocks: ReadonlySet<HTMLElement>,
-  matcher: SearchHighlightMatcher,
+  matcher: HighlightPaneMatcher,
 ) {
   const observer = new MutationObserver((records) => {
     for (const record of records) {
@@ -246,7 +246,7 @@ export function createHighlightPane(
       detach(pane, element);
       publish();
     },
-    update(next: SearchHighlightMatcher) {
+    update(next: HighlightPaneMatcher) {
       if (pane.matcher !== next) {
         pane.matcher = next;
         pane.queryChanged = true;
