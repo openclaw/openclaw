@@ -40,9 +40,7 @@ export function createCodexAttemptLifecycleController(
   };
   let modelResponse: ModelResponse | undefined;
   let independentTerminalRelease: TerminalToolRelease | undefined;
-  // An accepted yield or recorded collector result ends the run even when a sibling tool in the
-  // same response is non-terminal.
-  let acceptedRunEnd: TerminalToolRelease | undefined;
+  let acceptedYield: TerminalToolRelease | undefined;
   let lastClosedResponseId: string | undefined;
   let terminalSteeringDrainPending = false;
   const resolveAuthoredResponse = () => {
@@ -71,7 +69,7 @@ export function createCodexAttemptLifecycleController(
       state.terminalDynamicToolReleaseCheckScheduled ||
       terminalSteeringDrainPending ||
       (!state.pendingTerminalDynamicToolRelease &&
-        !acceptedRunEnd &&
+        !acceptedYield &&
         !state.currentTurnHadNonTerminalDynamicToolResult &&
         !resolveAuthoredResponse())
     ) {
@@ -97,13 +95,13 @@ export function createCodexAttemptLifecycleController(
           ? undefined
           : independentTerminalRelease;
       }
-      const pendingRelease = state.pendingTerminalDynamicToolRelease ?? acceptedRunEnd;
+      const pendingRelease = state.pendingTerminalDynamicToolRelease ?? acceptedYield;
       const deliveredFinal = pendingRelease?.response.finalSourceReplyDelivered === true;
       const authored = deliveredFinal ? undefined : resolveAuthoredResponse();
       if (
         !authored &&
         (deliveredFinal || pendingRelease?.response.success === true) &&
-        (deliveredFinal || acceptedRunEnd || !state.currentTurnHadNonTerminalDynamicToolResult) &&
+        (deliveredFinal || acceptedYield || !state.currentTurnHadNonTerminalDynamicToolResult) &&
         state.activeAppServerTurnRequests === 0 &&
         pendingOpenClawDynamicToolCompletionIds.size === 0
       ) {
@@ -119,7 +117,7 @@ export function createCodexAttemptLifecycleController(
       if (
         !authored &&
         !deliveredFinal &&
-        !acceptedRunEnd &&
+        !acceptedYield &&
         state.currentTurnHadNonTerminalDynamicToolResult
       ) {
         state.pendingTerminalDynamicToolRelease = undefined;
@@ -147,10 +145,10 @@ export function createCodexAttemptLifecycleController(
       }
       state.pendingTerminalDynamicToolRelease = undefined;
       independentTerminalRelease = undefined;
-      if (acceptedRunEnd?.call.tool === "sessions_yield" && resources.projectorRef.current) {
-        resources.projectorRef.current.locallyReleasedYieldCallId = acceptedRunEnd.call.callId;
+      if (acceptedYield && resources.projectorRef.current) {
+        resources.projectorRef.current.locallyReleasedYieldCallId = acceptedYield.call.callId;
       }
-      acceptedRunEnd = undefined;
+      acceptedYield = undefined;
       modelResponse = undefined;
       if (authored) {
         prompt.context.attemptTools.toolBridge.telemetry.messagingToolSourceReplyPayloads.push(
@@ -178,7 +176,13 @@ export function createCodexAttemptLifecycleController(
     });
     immediate.unref?.();
   };
-  const recordDynamicToolResult = (value: TerminalToolRelease) => {
+  const recordDynamicToolResult = (result: TerminalToolRelease) => {
+    // A recorded structured_output ends the collector run through its tool metadata, not a turn
+    // release: interrupting here would orphan the in-flight Codex call items of this response.
+    const value =
+      result.call.tool === "structured_output"
+        ? { ...result, response: { ...result.response, terminate: false } }
+        : result;
     if (
       value.response.success &&
       value.response.terminate === true &&
@@ -188,13 +192,12 @@ export function createCodexAttemptLifecycleController(
       independentTerminalRelease = value;
     }
     if (
+      value.call.tool === "sessions_yield" &&
       value.response.success &&
       value.response.terminate &&
-      (value.call.tool === "structured_output" ||
-        (value.call.tool === "sessions_yield" &&
-          prompt.context.attemptTools.toolState.yieldDetected))
+      prompt.context.attemptTools.toolState.yieldDetected
     ) {
-      acceptedRunEnd = value;
+      acceptedYield = value;
     }
     const modelCall = modelResponse?.calls.get(value.call.callId);
     if (modelCall) {

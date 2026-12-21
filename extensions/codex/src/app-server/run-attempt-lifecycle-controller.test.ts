@@ -345,20 +345,12 @@ describe("Codex terminal dynamic-tool release", () => {
     },
   );
 
-  it.each([
-    ["sessions_yield", "yield"],
-    ["sessions_yield", "read"],
-    ["structured_output", "yield"],
-    ["structured_output", "read"],
-  ] as const)(
-    "ends an accepted %s after a sibling read when %s finishes first",
-    async (tool, first) => {
+  it.each(["yield", "read"] as const)(
+    "ends an accepted yield after a sibling read when %s finishes first",
+    async (first) => {
       await using harness = createTerminalReleaseHarness({ yieldDetected: true });
       const results = {
-        yield:
-          tool === "sessions_yield"
-            ? terminalYieldResult(true)
-            : dynamicToolResult("structured_output", { success: true, terminate: true }),
+        yield: terminalYieldResult(true),
         read: dynamicToolResult("read", { success: true }),
       };
       await harness.observeResponse([results.yield.call.callId, results.read.call.callId]);
@@ -382,22 +374,26 @@ describe("Codex terminal dynamic-tool release", () => {
     },
   );
 
-  it("continues after a rejected structured_output beside a sibling read", async () => {
-    await using harness = createTerminalReleaseHarness();
-    const results = [
-      dynamicToolResult("structured_output", { success: false, terminate: true }),
-      dynamicToolResult("read", { success: true }),
-    ];
-    await harness.observeResponse(results.map((result) => result.call.callId));
-    for (const result of results) {
-      harness.controller.recordDynamicToolResult(result);
-      harness.controller.scheduleTerminalDynamicToolReleaseCheck();
-      await yieldImmediate();
-    }
+  it.each([[["structured_output"]], [["structured_output", "read"]]] as const)(
+    "leaves the turn running after a recorded structured_output in %j",
+    async (callIds) => {
+      await using harness = createTerminalReleaseHarness();
+      await harness.observeResponse([...callIds]);
+      for (const callId of callIds) {
+        harness.controller.recordDynamicToolResult(
+          dynamicToolResult(callId, {
+            success: true,
+            ...(callId === "structured_output" ? { terminate: true } : {}),
+          }),
+        );
+        harness.controller.scheduleTerminalDynamicToolReleaseCheck();
+        await yieldImmediate();
+      }
 
-    expect(harness.state.completed).toBe(false);
-    expect(harness.request).not.toHaveBeenCalled();
-  });
+      expect(harness.request).not.toHaveBeenCalled();
+      expect(harness.state.completed).toBe(false);
+    },
+  );
 
   it("keeps steering open when the yield result fails", async () => {
     const harness = createTerminalReleaseHarness();

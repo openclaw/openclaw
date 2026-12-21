@@ -236,7 +236,7 @@ collect with `agents_wait` or an awaited `agents.run()`. Do not use `sessions_yi
 - **One-shot:** a `sessions_send` to a collector fails. To continue the work, start a new child with the context it needs, with a larger `runTimeoutSeconds` if the previous one timed out. Omit `collect` if the work needs follow-up turns.
 - **Approvals:** a child never opens an operator approval prompt. An action that needs approval is denied, and the child can report the denial.
 - **Restart:** if OpenClaw cannot recover the requester for a queued collector after a restart, it records a failed launch and asks you to submit the task again.
-- **Structured output:** a valid `structured_output` call ends the child's run, so the child writes no closing text. The child's payload is validated against your JSON Schema. A string `result` that fails is decoded once as JSON and accepted if the decoded value matches. An invalid payload gets one corrective nudge. If none validates, the completion keeps the raw text, leaves `structured` unset, and includes `schemaError`; later `structured_output` calls return `reason: "retry_budget_exhausted"`.
+- **Structured output:** a valid `structured_output` call is the child's result, so the child needs no closing text. The child's payload is validated against your JSON Schema. A string `result` that fails is decoded once as JSON and accepted if the decoded value matches. An invalid payload gets one corrective nudge. If none validates, the completion keeps the raw text, leaves `structured` unset, and includes `schemaError`; later `structured_output` calls return `reason: "retry_budget_exhausted"`.
 
 The target agent is `agentId` on the call, then `tools.swarm.defaultAgentId`, then the requesting agent.
 
