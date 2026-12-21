@@ -1,9 +1,13 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
-import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import {
+  appendTranscriptMessage,
+  upsertSessionEntryCore,
+} from "../config/sessions/session-accessor.js";
 import { readSessionMembersInWorker } from "../config/sessions/session-sharing-store.js";
 import { addSessionMember } from "../config/sessions/session-sharing-store.native.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { registerRpcSource } from "../sessions/session-controller.rpc-sources.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
@@ -14,8 +18,9 @@ import { authorizeOperatorScopesForMethod } from "./method-scopes.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { createRequestGatewayMethodRegistry } from "./server-methods.js";
 import { authorizeGatewayRequestPreDispatch } from "./server-methods/request-authorization.js";
+import { sessionReadHandlers } from "./server-methods/sessions-read.js";
 import { seedSharedProfileSession } from "./server-methods/sessions-sharing-state.test-support.js";
-import type { GatewayClient, GatewayRequestContext } from "./server-methods/types.js";
+import type { GatewayClient, GatewayRequestContext, RespondFn } from "./server-methods/types.js";
 import { bindSessionRowProjection } from "./session-row-projection-access.js";
 import { createSessionRowProjection } from "./session-row-projection.js";
 import { resolveSessionMutationAuthorizationAsync } from "./session-sharing-authorization-async.js";
@@ -25,6 +30,8 @@ import {
   authorizeIncognitoSessionTarget,
   authorizeResolvedSessionMutationAsync,
   createSessionListEntryFilter,
+  createProfileSessionEntryFilter,
+  createSessionDirectEntryFilter,
   resolveSessionSharingRole,
   resolveSessionSharingTargetAsync,
   resolveSessionVisibility,
@@ -69,49 +76,73 @@ function isListed(
 }
 
 describe("session sharing policy", () => {
-  it("reserves communication changes for the direct human creator or administrator", async () => {
-    await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
-      const cfg = rolePolicyConfig();
-      setRuntimeConfigSnapshot(cfg);
-      const creator = roleClient("write", "communication-creator");
-      const peer = roleClient("write", "communication-peer");
-      using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
-      const creatorId = creator.authenticatedUserProfile?.profileId;
-      if (!creatorId) {
-        throw new Error("expected verified creator");
-      }
-      const scope = { agentId: "main", sessionKey: "agent:main:communication" };
-      await seedSharedProfileSession(scope.sessionKey, "communication-session", creatorId);
-      const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
-      const authorize = (requestClient: GatewayClient, many = false) =>
-        captureMutationAuthorization({
-          client: requestClient,
-          method: many ? "sessions.patchMany" : "sessions.patch",
-          requestParams: many
-            ? { targets: [{ key: scope.sessionKey }], patch: { communication: null } }
-            : { key: scope.sessionKey, communication: { receive: "never" } },
-          context,
-        });
-      for (const many of [false, true]) {
-        expect((await authorize(peer, many)).error).toMatchObject({ code: "FORBIDDEN" });
-        expect((await authorize(creator, many)).error).toBeNull();
-      }
-      const admin = roleClient("write", "communication-admin");
-      admin.connect.scopes = ["operator.admin"];
-      expect((await authorize(admin)).error).toBeNull();
-      expect(
-        (await authorize({ ...admin, internal: { syntheticClient: true } })).error,
-      ).toMatchObject({
-        code: "FORBIDDEN",
-        message: "Session communication settings require a direct human request.",
-      });
-      const admitted = await authorize(creator);
-      creator.authenticatedUserProfile = peer.authenticatedUserProfile;
-      expect(() => admitted.authorization?.assertCurrent()).toThrow(
-        SessionMutationAuthorizationChangedError,
+  it.each(["communication", "access"] as const)(
+    "reserves %s changes for the direct human creator or administrator",
+    async (field) => {
+      await withOpenClawTestState(
+        { scenario: "minimal", prepareProfileCatalog: true },
+        async () => {
+          const cfg = rolePolicyConfig();
+          setRuntimeConfigSnapshot(cfg);
+          const creator = roleClient("write", "communication-creator");
+          const peer = roleClient("write", "communication-peer");
+          using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+          const creatorId = creator.authenticatedUserProfile?.profileId;
+          if (!creatorId) {
+            throw new Error("expected verified creator");
+          }
+          const scope = { agentId: "main", sessionKey: "agent:main:communication" };
+          await upsertSessionEntryCore(scope, {
+            sessionId: "communication-session",
+            updatedAt: 1,
+            visibility: "shared",
+            createdActor: { type: "human", source: "profile", id: creatorId },
+          });
+          const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
+          const updates =
+            field === "access"
+              ? [{ access: { mode: "creator" } }, { access: null }]
+              : [{ communication: null }];
+          const authorize = (requestClient: GatewayClient, many = false, update = updates[0]) =>
+            captureMutationAuthorization({
+              client: requestClient,
+              method: many ? "sessions.patchMany" : "sessions.patch",
+              requestParams: many
+                ? { targets: [{ key: scope.sessionKey }], patch: update }
+                : {
+                    key: scope.sessionKey,
+                    ...(field === "communication"
+                      ? { communication: { receive: "never" } }
+                      : update),
+                  },
+              context,
+            });
+          const admin = roleClient("write", "communication-admin");
+          admin.connect.scopes = ["operator.admin"];
+          for (const many of [false, true]) {
+            for (const update of updates) {
+              expect((await authorize(peer, many, update)).error).toMatchObject({
+                code: "FORBIDDEN",
+              });
+              expect((await authorize(creator, many, update)).error).toBeNull();
+              expect((await authorize(admin, many, update)).error).toBeNull();
+            }
+          }
+          expect(
+            (await authorize({ ...admin, internal: { syntheticClient: true } })).error,
+          ).toMatchObject({
+            code: "FORBIDDEN",
+            message: "Session communication and access settings require a direct human request.",
+          });
+          const admitted = await authorize(creator);
+          creator.authenticatedUserProfile = peer.authenticatedUserProfile;
+          expect(() => admitted.authorization?.assertCurrent()).toThrow(
+            SessionMutationAuthorizationChangedError,
+          );
+        },
       );
-    });
-  });
+    },
+  );
 
   it.each(["view", "invited"] as const)(
     "keeps %s membership reads while limiting narrow writes to the caller's own rows",
@@ -599,6 +630,12 @@ describe("session sharing policy", () => {
 
   it("returns retryable unavailability from direct session guards while profile sync is pending", async () => {
     const pending = client({ githubSyncPending: true });
+    expect(
+      createSessionDirectEntryFilter({ client: pending })?.("agent:main:foreign-draft", {
+        visibility: "draft",
+        createdActor: { type: "human", source: "profile", id: "foreign" },
+      }),
+    ).toBe(false);
     const ownedTarget = target({ type: "human", id: "profile-owner" });
     const incognitoTarget = {
       ...ownedTarget,
@@ -934,4 +971,223 @@ describe("session sharing policy", () => {
     });
     expect(error).toBeNull();
   });
+});
+
+it.each([false, true])(
+  "keeps exact read visibility and explicit audience consistent through dispatch (resident: %s)",
+  async (resident) => {
+    await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+      const cfg = rolePolicyConfig();
+      setRuntimeConfigSnapshot(cfg);
+      const creator = roleClient("none", `read-creator-${resident}`);
+      const selected = roleClient("view", `read-selected-${resident}`);
+      const excluded = roleClient("view", `read-excluded-${resident}`);
+      const invited = roleClient("invited", `read-invited-${resident}`);
+      const uninvited = roleClient("invited", `read-uninvited-${resident}`);
+      const closed = roleClient("none", `read-closed-${resident}`);
+      using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+      const id = (participant: GatewayClient) => participant.authenticatedUserProfile!.profileId;
+      const scope = { agentId: "main", sessionKey: "agent:main:read-audience" };
+      await upsertSessionEntryCore(scope, {
+        sessionId: "read-audience",
+        updatedAt: 1,
+        visibility: "shared",
+        createdActor: { type: "human", source: "profile", id: id(creator) },
+        access: {
+          mode: "audience",
+          profileIds: [id(selected), id(invited), id(uninvited), id(closed)],
+        },
+      });
+      for (const member of [invited, excluded]) {
+        addSessionMember(scope, { identityId: id(member), addedBy: id(creator) });
+      }
+      const content = "Synthetic confidential read-audience message";
+      await appendTranscriptMessage(
+        { ...scope, sessionId: "read-audience" },
+        {
+          message: { role: "user", content, timestamp: 1 },
+        },
+      );
+      const projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
+      try {
+        await projection.ensureMaterialized();
+        const context = bindSessionRowProjection(
+          createDirectChatContext({ getRuntimeConfig: () => cfg }),
+          () => (resident ? projection : undefined),
+        );
+        // Reads require a projection at the handler even when pre-dispatch used worker facts.
+        const readContext = resident
+          ? context
+          : bindSessionRowProjection(
+              createDirectChatContext({ getRuntimeConfig: () => cfg }),
+              () => projection,
+            );
+        const methodRegistry = createRequestGatewayMethodRegistry();
+        for (const [participant, visible, admitted] of [
+          [creator, true, true],
+          [selected, true, true],
+          [excluded, false, true],
+          [invited, true, true],
+          [uninvited, false, false],
+          [closed, false, false],
+        ] as const) {
+          for (const [method, requestParams] of [
+            ["sessions.get", { key: scope.sessionKey }],
+            ["sessions.preview", { keys: [scope.sessionKey] }],
+          ] as const) {
+            const result = await authorizeGatewayRequestPreDispatch({
+              client: participant,
+              method,
+              requestParams,
+              context,
+              methodRegistry,
+            });
+            try {
+              if (!admitted) {
+                expect(result.error, method).toMatchObject({ code: "INVALID_REQUEST" });
+                continue;
+              }
+              expect(result.error, method).toBeNull();
+              // A view-capped caller reaches the read handler, which must independently
+              // enforce the explicit audience before and after the transcript read.
+              const respond = vi.fn<RespondFn>();
+              const handler = sessionReadHandlers[method];
+              if (!handler) {
+                throw new Error(`Missing ${method} handler`);
+              }
+              await handler({
+                req: { type: "req", id: "read-audience", method },
+                params: requestParams,
+                client: participant,
+                context: readContext,
+                respond,
+                sessionMutationAuthorization: result.sessionMutationAuthorization,
+                isWebchatConnect: () => false,
+              });
+              expect(respond, method).toHaveBeenCalledOnce();
+              expect(respond.mock.calls[0]?.[0], method).toBe(true);
+              expect(respond.mock.calls[0]?.[1], method).toMatchObject(
+                method === "sessions.get"
+                  ? {
+                      messages: visible ? [expect.objectContaining({ role: "user", content })] : [],
+                    }
+                  : {
+                      previews: [
+                        visible
+                          ? {
+                              key: scope.sessionKey,
+                              status: "ok",
+                              items: [{ role: "user", text: content }],
+                            }
+                          : { key: scope.sessionKey, status: "missing", items: [] },
+                      ],
+                    },
+              );
+              if (!visible) {
+                expect(JSON.stringify(respond.mock.calls), method).not.toContain(content);
+              }
+            } finally {
+              result.sessionMutationAuthorization?.release?.();
+              result.sessionAccessAuthority?.release();
+            }
+          }
+        }
+      } finally {
+        projection?.dispose();
+      }
+    });
+  },
+);
+
+it("separates confidential audience admission from roleless participation and explicit ceilings", async () => {
+  await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+    const owner = ensureProfileForEmail("ceiling-creator@example.test");
+    const selected = ensureProfileForEmail("ceiling-selected@example.test");
+    const outsider = ensureProfileForEmail("ceiling-outsider@example.test");
+    using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+    const confidential = target({ type: "human", id: owner.id });
+    confidential.entry = {
+      ...confidential.entry,
+      visibility: "shared",
+      access: { mode: "audience", profileIds: [selected.id] },
+    };
+    for (const cap of [undefined, "write", "view", "invited", "none"] as const) {
+      const cfg: OpenClawConfig = cap
+        ? {
+            gateway: {
+              roles: {
+                default: "scoped",
+                definitions: {
+                  scoped: {
+                    agents: "*" as const,
+                    scopes: ["operator.read", "operator.write"],
+                    sessions: { others: cap },
+                  },
+                },
+              },
+            },
+          }
+        : {};
+      setRuntimeConfigSnapshot(cfg);
+      const admitted = authorizeSessionSharingTarget({
+        cfg,
+        target: confidential,
+        client: client({ user: selected.id }),
+        isMember: false,
+      });
+      if (cap === undefined || cap === "write") {
+        expect(admitted).toBeNull();
+      } else {
+        expect(admitted).not.toBeNull();
+      }
+      expect(
+        authorizeSessionSharingTarget({
+          cfg,
+          target: confidential,
+          client: client({ user: outsider.id }),
+          isMember: false,
+        }),
+      ).toMatchObject({ code: "INVALID_REQUEST" });
+      if (cap === "invited") {
+        expect(
+          authorizeSessionSharingTarget({
+            cfg,
+            target: confidential,
+            client: client({ user: selected.id }),
+            isMember: true,
+          }),
+        ).toBeNull();
+      }
+    }
+  });
+});
+
+it("does not let invited membership override or revive a source ACL", () => {
+  const key = "agent:main:telegram:group:-100123";
+  const entry = {
+    createdActor: { type: "human" as const, source: "profile" as const, id: "creator" },
+    access: { mode: "source" as const },
+    visibility: "shared" as const,
+  };
+  const cfg: OpenClawConfig = {
+    session: {
+      sharing: {
+        accessPolicy: {
+          default: "creator",
+          groups: [
+            { agentId: "main", channel: "telegram", peerId: "-100123", profileIds: ["selected"] },
+          ],
+        },
+      },
+    },
+  };
+  const filter = (profileId: string, current: OpenClawConfig) =>
+    createProfileSessionEntryFilter(
+      { profileId, sessionCap: "invited", cfg: current },
+      (actor) => actor?.type === "human" && actor.source === "profile" && actor.id === profileId,
+    );
+  expect(filter("selected", cfg)(key, entry, true)).toBe(true);
+  expect(filter("outsider", cfg)(key, entry, true)).toBe(false);
+  expect(filter("selected", {})(key, entry, true)).toBe(false);
+  expect(filter("creator", {})(key, entry, true)).toBe(true);
 });

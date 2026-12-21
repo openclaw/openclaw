@@ -9,13 +9,27 @@ import { buildControlUiChannelAvatarUrl } from "./control-ui-contract.js";
 import { finishFailedGatewayHttpResponse } from "./http-common.js";
 import { HTTP_IMAGE_MAX_BYTES } from "./http-image-response.js";
 import { APNG_BYTES } from "./http-image.test-support.js";
+import { bindHttpResponseAuthority } from "./http-request-authority.js";
 
 const mocks = vi.hoisted(() => ({
   authorize: vi.fn(),
   loadEntry: vi.fn(),
   resolveReference: vi.fn(),
   readMedia: vi.fn(),
+  readSharing: vi.fn(),
 }));
+
+// The confidential suite exercises the full SQLite entry predicate.
+vi.mock("../config/sessions/session-entry-source-authority.js", async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import("../config/sessions/session-entry-source-authority.js")>();
+  return {
+    ...original,
+    captureSessionEntrySourceAssertion: () => ({
+      prepareSessionSource: async () => ({ assertCurrent() {}, release() {} }),
+    }),
+  };
+});
 
 vi.mock("./http-utils.js", () => ({
   authorizeControlUiSessionOwnerReadRequestOrReply: (...args: unknown[]) =>
@@ -38,6 +52,11 @@ vi.mock("../media/media-reference.js", () => ({
 
 vi.mock("../media/store.js", () => ({
   readMediaBuffer: (...args: unknown[]) => mocks.readMedia(...args),
+}));
+
+// mock-isolation: image-format cases isolate DB workers; real-policy suite covers confidential ACL.
+vi.mock("./session-sharing-preparation.js", () => ({
+  prepareSessionMutationFacts: async () => ({ readCurrent: mocks.readSharing, release() {} }),
 }));
 
 const { handleChannelAvatarHttpRequest } = await import("./channel-avatar-http.js");
@@ -91,15 +110,27 @@ describe("handleChannelAvatarHttpRequest", () => {
   });
 
   let sessionVisible = true;
+  let authorityCurrent = true;
 
   beforeEach(() => {
     sessionVisible = true;
-    mocks.authorize.mockReset().mockImplementation(() => ({
-      authMethod: "token",
-      operatorScopes: ["operator.admin", "operator.read"],
-      canReadSession: () => sessionVisible,
-    }));
+    authorityCurrent = true;
+    mocks.authorize.mockReset().mockImplementation(({ res }: { res: ServerResponse }) =>
+      bindHttpResponseAuthority(
+        {
+          authMethod: "token",
+          operatorScopes: ["operator.admin", "operator.read"],
+          canReadSession: () => sessionVisible,
+        },
+        res,
+        () => authorityCurrent,
+      ),
+    );
     mocks.loadEntry.mockReset().mockResolvedValue({ entry: avatarEntry() });
+    mocks.readSharing.mockReset().mockReturnValue({
+      target: { entry: avatarEntry() },
+      membership: new Set<string>(),
+    });
     mocks.resolveReference.mockReset().mockResolvedValue({
       id: "channel-avatar.png",
       normalizedSource: AVATAR_REFERENCE,
@@ -268,6 +299,29 @@ describe("handleChannelAvatarHttpRequest", () => {
       expect(mocks.readMedia).toHaveBeenCalledTimes(1);
     },
   );
+
+  it("rejects expired requester authority while avatar bytes are loading", async () => {
+    const entered = createDeferredCore();
+    const release = createDeferredCore();
+    mocks.readMedia.mockImplementationOnce(async () => {
+      entered.resolve();
+      await release.promise;
+      return { buffer: PNG_BYTES };
+    });
+    const pending = fetch(avatarRoute("agent:main:revoked-authority"));
+    try {
+      await entered.promise;
+      authorityCurrent = false;
+      release.resolve();
+      const response = await pending;
+      expect(response.status).toBe(401);
+      expect(response.headers.get("etag")).toBeNull();
+      expect(response.headers.get("content-type") ?? "").not.toMatch(/^image\//);
+    } finally {
+      release.resolve();
+      await pending;
+    }
+  });
 
   it("shares one cold load across concurrent GET and HEAD requests", async () => {
     const arrived = createDeferredCore();

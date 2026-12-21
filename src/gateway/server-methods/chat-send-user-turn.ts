@@ -47,7 +47,10 @@ import type { PreparedChatSendAttachments } from "./chat-send-attachments.js";
 import { isChatSendTextCommand, type NormalizedChatSendRequest } from "./chat-send-request.js";
 import type { PreparedChatSendSession } from "./chat-send-session.js";
 import { resolveChatSendCallerContext } from "./gateway-client-identity.js";
-import { isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
+import {
+  isAttendedControlUiSessionCreator,
+  isSyntheticGatewayCaller,
+} from "./gateway-personal-caller.js";
 import type { GatewayRequestContext, GatewayRequestHandlerOptions } from "./types.js";
 
 const audioPreflightLoader = createLazyImportLoader(
@@ -325,6 +328,13 @@ export function prepareChatSendUserTurn(params: {
   const { originatingChannel, originatingTo, accountId, messageThreadId, explicitDeliverRoute } =
     admission.originatingRoute;
   const creation = resolveOperatorSessionCreation(client);
+  const attendedProfileOperator =
+    (!request.systemInputProvenance || request.systemInputProvenance.kind === "external_user") &&
+    isAttendedControlUiSessionCreator(client) &&
+    creation.via === "operator" &&
+    creation.actor?.type === "human" &&
+    creation.actor.source === "profile" &&
+    creation.actor.id === client?.authenticatedUserProfile?.profileId;
   admission.assertWorkAdmissionCurrent?.();
   const sandbox = session.cfg ? resolveCreatorSandbox(session.cfg, creation) : undefined;
   const ctx: MsgContext = {
@@ -360,7 +370,7 @@ export function prepareChatSendUserTurn(params: {
         },
     ...(suppressCommands ? { CommandInterpretationSuppressed: true } : {}),
     MessageSid: session.clientRunId,
-    SessionCreation: { ...creation, ...(sandbox ? { sandbox } : {}) },
+    SessionCreation: { ...creation, attendedProfileOperator, ...(sandbox ? { sandbox } : {}) },
     ...resolveChatSendCallerContext(client, request.clientInfo, originatingChannel),
     GatewayRunToolBindings: request.toolBindings,
     TurnGrant: admission.operatorAuthority?.grant,
@@ -493,7 +503,11 @@ export function prepareChatSendUserTurn(params: {
           library,
         );
         admission.assertWorkAdmissionCurrent?.();
-        ctx.SessionCreation = { ...prepared, ...(sandbox ? { sandbox } : {}) };
+        ctx.SessionCreation = {
+          ...prepared,
+          attendedProfileOperator,
+          ...(sandbox ? { sandbox } : {}),
+        };
       }
     },
     applyApprovedText: (text: string) => {

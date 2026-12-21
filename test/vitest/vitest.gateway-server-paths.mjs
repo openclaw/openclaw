@@ -2,6 +2,8 @@ import { cliProcessTestFiles } from "./vitest.cli-process-paths.mjs";
 import { databaseWorkerCoreTestFiles } from "./vitest.database-worker-core-paths.mjs";
 
 export const gatewayPluginTestFiles = [
+  "test/plugins/session-catalog-native-import.test.ts",
+  "test/plugins/session-catalog-privacy.test.ts",
   "test/plugins/browser-session-authority.gateway.test.ts",
   "test/plugins/chat-abort-codex.gateway.test.ts",
   "test/plugins/codex-model-catalog.gateway.test.ts",
@@ -24,10 +26,12 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/agents-create.inference-authority.integration.test.ts",
   "src/gateway/approval-fixture.test.ts",
   "src/gateway/assistant-human-mentions.test.ts",
+  "src/gateway/assistant-media-policy.standalone.http.test.ts",
   "src/gateway/auth-token-store-ref.test.ts",
   "src/gateway/board-http.test.ts",
   "src/gateway/board-store.test.ts",
   "src/gateway/call-device-auth.worker.test.ts",
+  "src/gateway/channel-avatar-http.confidential.test.ts",
   "src/gateway/chat-auth-readiness.integration.test.ts",
   "src/gateway/chat-display-projection.cron.test.ts",
   "src/gateway/chat-send-goal-first-turn.test.ts",
@@ -296,6 +300,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/session-create-collision.test.ts",
   "src/gateway/session-create-display-name.test.ts",
   "src/gateway/session-create-preparation.test.ts",
+  "src/gateway/session-create-source-policy-publication.test.ts",
   "src/gateway/session-create-target.test.ts",
   "src/gateway/session-database-retention.test.ts",
   "src/gateway/session-groups.registration.test.ts",
@@ -377,6 +382,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/session-workspace-carry.test.ts",
   "src/gateway/session-yield-sweep.test.ts",
   "src/gateway/sessions-history-http.membership.test.ts",
+  "src/gateway/sessions-history-http.confidential.test.ts",
   "src/gateway/sessions-history-http.model-policy.test.ts",
   "src/gateway/sessions-history-http.physical-source.test.ts",
   "src/gateway/sessions-resolve-store.test.ts",

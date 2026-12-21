@@ -76,6 +76,7 @@ import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
 import { dispatchSharedRead } from "../shared-read-responses.js";
 import { cronHandlers } from "./cron.js";
 import { createCronJob } from "./cron.validation.test-support.js";
+import { initializeSessionReadContext } from "./sessions-read-cache.test-support.js";
 import type { GatewayClient, RespondFn } from "./types.js";
 
 const gatewayCall = vi.hoisted(() => vi.fn());
@@ -198,6 +199,7 @@ function createPolicyFixture(storePath: string) {
     directClient?: GatewayClient,
     signal?: AbortSignal,
   ) => {
+    await initializeSessionReadContext(context);
     const client = directClient ?? createSyntheticPluginRuntimeClient({ scopes });
     if (identity) {
       client.internal = { ...client.internal, agentRuntimeIdentity: identity };

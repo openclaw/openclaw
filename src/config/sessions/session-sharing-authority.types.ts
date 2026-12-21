@@ -4,7 +4,7 @@ import type { SessionEntry } from "./types.js";
 
 export type SessionSharingExpectedEntry = Pick<
   SessionEntry,
-  "sessionId" | "createdActor" | "visibility" | "incognito"
+  "sessionId" | "createdActor" | "visibility" | "incognito" | "access"
 >;
 
 export type SessionMentionInvitation = {

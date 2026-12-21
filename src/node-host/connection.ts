@@ -15,6 +15,7 @@ import {
   NODE_WORKER_ENVIRONMENT_SESSION_VERSION,
   NODE_WORKER_STATUS_WAIT_VERSION,
   NODE_WORKER_REQUESTER_PROCESS_STOP_VERSION,
+  NODE_WORKER_REQUESTER_PROCESS_STOP_LIFECYCLE_VERSION,
   NODE_WORKER_PORTAL_STREAM_VERSION,
   NODE_WORKER_PREPARED_WORKSPACE_VERSION,
   NODE_WORKER_NATIVE_INFERENCE_VERSION,
@@ -363,6 +364,15 @@ export function startNodeHostConnection({
                 : {}),
               ...(gatewayCapabilities.has(GATEWAY_SERVER_CAPS.NODE_WORKER_REQUESTER_PROCESS_STOP)
                 ? { requesterProcessStop: NODE_WORKER_REQUESTER_PROCESS_STOP_VERSION }
+                : {}),
+              ...(gatewayCapabilities.has(GATEWAY_SERVER_CAPS.NODE_WORKER_REQUESTER_PROCESS_STOP) &&
+              gatewayCapabilities.has(
+                GATEWAY_SERVER_CAPS.NODE_WORKER_REQUESTER_PROCESS_STOP_LIFECYCLE,
+              )
+                ? {
+                    requesterProcessStopLifecycle:
+                      NODE_WORKER_REQUESTER_PROCESS_STOP_LIFECYCLE_VERSION,
+                  }
                 : {}),
               ...(gatewayCapabilities.has(GATEWAY_SERVER_CAPS.NODE_WORKER_STATUS_WAIT)
                 ? { statusWait: NODE_WORKER_STATUS_WAIT_VERSION }

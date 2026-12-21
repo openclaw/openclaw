@@ -21,6 +21,7 @@ import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import { recordSessionStateEventAsync } from "../../sessions/session-state-events.js";
 import { upsertSessionUpstreamLinkAsync } from "../../sessions/session-upstream-links.js";
 import { authorizeGatewaySessionCreation } from "../operator-role-policy.js";
+import { requireSessionRowProjection } from "../session-row-projection-access.js";
 import { resolveAgentIdOrRespondError } from "./agent-id-shared.js";
 import { respondError } from "./response.js";
 import {
@@ -43,7 +44,10 @@ import {
   isSessionCatalogShareRoutePublished,
   resolveSessionCatalogRoute,
 } from "./session-catalog-route.js";
-import { resolveSessionCatalogThreadVisibility } from "./session-catalog-visibility.js";
+import {
+  isSessionCatalogThreadVisibilityCurrent,
+  resolveSessionCatalogThreadVisibility,
+} from "./session-catalog-visibility.js";
 import type {
   GatewayRequestContext,
   GatewayRequestHandlerOptions,
@@ -106,7 +110,10 @@ function respondCatalogError(error: unknown, respond: RespondFn): void {
 async function authorizeSessionCatalogThread(
   access: "read" | "mutate",
   provider: SessionCatalogProvider,
-  options: Pick<GatewayRequestHandlerOptions, "client" | "context" | "respond"> & {
+  options: Pick<
+    GatewayRequestHandlerOptions,
+    "client" | "context" | "respond" | "hasCurrentClientAuthority" | "signal"
+  > & {
     params: SessionCatalogLocator & { agentId?: string };
   },
 ) {
@@ -121,21 +128,103 @@ async function authorizeSessionCatalogThread(
   }
   const { agentId } = resolvedAgent;
   const allowHomeFallback = allowProcessHomeFallback(context.logGateway);
-  const sourceVisibility = await resolveSessionCatalogThreadVisibility({
-    access,
-    allowProcessHomeFallback: allowHomeFallback,
-    audience: provider.audience,
-    client,
-    context,
-    fallbackAgentId: agentId,
-    hostId: request.hostId,
-    list: (listRequest) => listSessionCatalogProvider(provider, { ...listRequest, agentId }),
-    listNodes: createSessionCatalogRequestNodeSnapshot(),
-    ...(request.sourceHomeId ? { sourceHomeId: request.sourceHomeId } : {}),
-    threadId: request.threadId,
-  });
+  const readVisibility = () =>
+    resolveSessionCatalogThreadVisibility({
+      access,
+      allowProcessHomeFallback: allowHomeFallback,
+      audience: provider.audience,
+      client,
+      context,
+      fallbackAgentId: agentId,
+      hostId: request.hostId,
+      list: (listRequest) => listSessionCatalogProvider(provider, { ...listRequest, agentId }),
+      listNodes: createSessionCatalogRequestNodeSnapshot(),
+      ...(request.sourceHomeId ? { sourceHomeId: request.sourceHomeId } : {}),
+      threadId: request.threadId,
+    });
+  const sourceVisibility = await readVisibility();
   if (sourceVisibility) {
-    return { agentId, allowProcessHomeFallback: allowHomeFallback, sourceVisibility };
+    const captured = {
+      ...sourceVisibility,
+      ...(sourceVisibility.source
+        ? {
+            source: {
+              ...sourceVisibility.source,
+              entry: structuredClone(sourceVisibility.source.entry),
+            },
+          }
+        : {}),
+    };
+    const projection = requireSessionRowProjection(context);
+    const unboundSnapshot =
+      !sourceVisibility.source &&
+      !provider.audience &&
+      sourceVisibility.visibility.kind === "unrestricted" &&
+      !sourceVisibility.visibility.isAdmin
+        ? {
+            projection,
+            sharingRevision: projection.sharingRevision,
+            selectionRevision: projection.state.revision,
+          }
+        : undefined;
+    const isCurrent = () =>
+      !options.signal?.aborted &&
+      options.hasCurrentClientAuthority?.() !== false &&
+      isSessionCatalogThreadVisibilityCurrent({
+        captured,
+        unboundSnapshot,
+        audience: provider.audience,
+        client,
+        context,
+        fallbackAgentId: agentId,
+      });
+    const isAuthorityCurrent = () =>
+      !options.signal?.aborted &&
+      options.hasCurrentClientAuthority?.() !== false &&
+      isSessionCatalogThreadVisibilityCurrent({
+        captured,
+        audience: provider.audience,
+        client,
+        context,
+        fallbackAgentId: agentId,
+      });
+    const refreshUnboundRead = async () => {
+      if (
+        access !== "read" ||
+        !unboundSnapshot ||
+        isCurrent() ||
+        !isAuthorityCurrent() ||
+        requireSessionRowProjection(context) !== projection
+      ) {
+        return;
+      }
+      // A revision change invalidates the old lookup, not necessarily this thread.
+      // Repeat only the locator lookup. Never replay the provider's transcript read.
+      const sharing = projection.sharingRevision;
+      const selection = projection.state.revision;
+      const refreshed = await readVisibility();
+      if (
+        !refreshed ||
+        refreshed.source ||
+        refreshed.visibility.kind !== "unrestricted" ||
+        refreshed.visibility.isAdmin ||
+        !isAuthorityCurrent() ||
+        projection.sharingRevision !== sharing ||
+        projection.state.revision !== selection
+      ) {
+        return;
+      }
+      unboundSnapshot.sharingRevision = sharing;
+      unboundSnapshot.selectionRevision = selection;
+    };
+    return {
+      agentId,
+      allowProcessHomeFallback: allowHomeFallback,
+      refreshUnboundRead,
+      sourceVisibility,
+      isCurrent,
+      isAuthorityCurrent,
+    };
   }
   respondError(
     respond,
@@ -205,6 +294,15 @@ export const sessionCatalogHandlers: GatewayRequestHandlers = {
             }
           },
         });
+        await authorization.refreshUnboundRead();
+        if (!authorization.isCurrent()) {
+          respondError(
+            options.respond,
+            ErrorCodes.FORBIDDEN,
+            "session catalog thread is not visible to this caller",
+          );
+          return;
+        }
         if (result.ok) {
           options.respond(true, result.destination);
         } else {
@@ -242,6 +340,14 @@ export const sessionCatalogHandlers: GatewayRequestHandlers = {
           client,
           context,
         });
+        if (!authorization.isCurrent()) {
+          respondError(
+            respond,
+            ErrorCodes.FORBIDDEN,
+            "session catalog thread is not visible to this caller",
+          );
+          return;
+        }
         if (!result.ok) {
           respond(false, undefined, result.error);
           return;

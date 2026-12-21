@@ -699,3 +699,38 @@ test("sessions.create rejects children of model-selection-locked sessions", asyn
   }
   testState.sessionConfig = undefined;
 });
+
+test.each([true, false])(
+  "sessions.create keeps the Control UI default exclusive to authenticated web operators (controlUi=%s)",
+  async (authenticatedControlUi) => {
+    const { storePath } = await createSessionStoreDir();
+    const profile = ensureProfileForEmail("dashboard-default-owner@example.test");
+    const client = {
+      connect: gatewayConnect(["operator.read", "operator.write"]),
+      authenticatedUserProfile: gatewayProfile(profile.id, profile.displayName, profile.updatedAt),
+      internal: { authenticatedOperator: true, authenticatedControlUi },
+    } as never;
+    const cfg: OpenClawConfig = {
+      ...getRuntimeConfig(),
+      session: {
+        ...getRuntimeConfig().session,
+        sharing: { controlUiDefaultAccess: "creator" },
+      },
+    };
+    const key = "agent:main:dashboard:default-creator-acl";
+    const result = await directSessionReq(
+      "sessions.create",
+      { agentId: "main", key },
+      {
+        client,
+        context: { getRuntimeConfig: () => cfg },
+      },
+    );
+    expect(result.ok, JSON.stringify(result.error)).toBe(true);
+    const entry = loadSessionEntry({ agentId: "main", sessionKey: key, storePath });
+    expect(entry?.access).toEqual(authenticatedControlUi ? { mode: "creator" } : undefined);
+    expect(entry).toMatchObject({
+      createdActor: { type: "human", source: "profile", id: profile.id },
+    });
+  },
+);

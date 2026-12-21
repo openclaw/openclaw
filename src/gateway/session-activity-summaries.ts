@@ -84,7 +84,13 @@ const HOUR_MS = 3_600_000;
 const MODEL_TIMEOUT_MS = 20_000;
 const OMISSION_NOTICE = "(Some oversized messages were omitted.)";
 
-type RecapTarget = { agentId: string; sessionKey: string; sessionId: string; storePath: string };
+type RecapTarget = {
+  agentId: string;
+  sessionKey: string;
+  sessionId: string;
+  storePath: string;
+  lifecycleRevision?: string;
+};
 
 type Tracked = ActivitySummaryTarget & {
   sessionId: string;
@@ -398,6 +404,7 @@ export function createSessionActivitySummaries(deps: {
           sessionKey: state.key,
           sessionId: state.sessionId,
           storePath: admission.storePath ?? state.storePath,
+          lifecycleRevision: state.lifecycleRevision,
         },
       };
       publish(state, "updating");

@@ -7,6 +7,7 @@ import { applyLoggingConfig } from "../logging/logger.js";
 import {
   runOutsideGatewayRootWorkAdmission,
   runWithGatewayIndependentRootWorkAdmission,
+  runWithRetainedGatewayRootWork,
 } from "../process/gateway-work-admission.js";
 import { getActiveSecretsRuntimeSnapshotRevisionState } from "../secrets/runtime-state.js";
 import { resetSkillSnapshotConfigFingerprintCache } from "../skills/runtime/snapshot-config-fingerprint.js";
@@ -330,8 +331,26 @@ export function startManagedGatewayConfigReloader(
       const sessionStoresChanged =
         committedRuntimeConfig.session?.store !== nextCommittedRuntimeConfig.session?.store ||
         plan.changedPaths.some((path) => path === "env" || path.startsWith("env."));
+      const previousConfig = committedRuntimeConfig;
       committedRuntimeConfig = nextCommittedRuntimeConfig;
-      publishOperatorRoleConfigChange(params.resolveGatewayContext?.());
+      const context = params.resolveGatewayContext?.();
+      publishOperatorRoleConfigChange(context);
+      if (
+        context &&
+        !isDeepStrictEqual(
+          previousConfig.session?.sharing?.accessPolicy,
+          nextCommittedRuntimeConfig.session?.sharing?.accessPolicy,
+        )
+      ) {
+        // A source rule can remove a writer without a sessions.patch row commit.
+        void runWithRetainedGatewayRootWork(async () => {
+          const { stopForCommittedSourcePolicy } =
+            await import("./server-methods/session-audience-stop.js");
+          await stopForCommittedSourcePolicy(context, previousConfig, nextCommittedRuntimeConfig);
+        }).catch(() => {
+          context.logGateway.warn("Audience Stop unconfirmed after source policy change.");
+        });
+      }
       if (sessionStoresChanged) {
         publishSystemEventStoreConfig(nextCommittedRuntimeConfig);
       }

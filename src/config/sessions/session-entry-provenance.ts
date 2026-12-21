@@ -10,6 +10,7 @@ import { SESSION_EXPANDED_PARTICIPANT_LIMIT } from "../../../packages/gateway-pr
 import { buildAgentMainSessionKey } from "../../routing/session-key.js";
 import type { HookExternalContentSource } from "../../security/external-content.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
+import type { SessionDeliveryState } from "./types.js";
 
 export type SessionActor = SchemaContract<
   Pick<ProjectedSessionCreatedActor, "type" | "id" | "label">
@@ -328,3 +329,31 @@ export type SessionEntryProvenance = {
   pluginOwnerId?: string;
   hookExternalContentSource?: HookExternalContentSource;
 };
+
+/** Sharing retains route identity, not changing reply/display delivery context. */
+export function projectSessionSharingDelivery(
+  delivery: SessionDeliveryState | undefined,
+): SessionDeliveryState | undefined {
+  if (delivery?.kind !== "external") {
+    return delivery;
+  }
+  const { route, origin } = delivery;
+  return {
+    kind: "external",
+    context: {},
+    route: {
+      channel: route.channel,
+      accountId: route.accountId,
+      target: route.target ? { to: route.target.to } : undefined,
+      thread: route.thread ? { id: route.thread.id } : undefined,
+    },
+    origin: {
+      provider: origin.provider,
+      chatType: origin.chatType,
+      accountId: origin.accountId,
+      nativeChannelId: origin.nativeChannelId,
+      nativeDirectUserId: origin.nativeDirectUserId,
+      threadId: origin.threadId,
+    },
+  };
+}

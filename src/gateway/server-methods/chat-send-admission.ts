@@ -62,6 +62,7 @@ import {
   respondChatSessionRoutingChanged,
   SESSION_INCARNATION_CHANGED,
 } from "./chat-send-admission-errors.js";
+import { prepareChatSendInitialEntry } from "./chat-send-creation.js";
 import { prepareChatSendInterruptAdmission } from "./chat-send-interrupt-admission.js";
 import {
   isDirectChatSession,
@@ -82,7 +83,6 @@ import {
 } from "./chat-send-reservation.js";
 import { bindChatSendPreparedSession } from "./chat-send-session-binding.js";
 import { captureAdmittedChatSendSessionSettings } from "./chat-send-session-settings.js";
-import { prepareChatSendSessionEntry } from "./chat-send-session.js";
 import { captureChatSendReplyTargets, prepareActiveSteerInput } from "./chat-send-steer-target.js";
 import {
   admitChatSendUploads,
@@ -198,16 +198,9 @@ export async function admitChatSend(
   let retryComparison = reserved.retryComparison;
   const uploadAdmission = reserved.uploadAdmission;
   const { retrying } = reserved;
-  const preparedGoalEntry =
-    request.goalStart && !entry && !requestedSessionId
-      ? await prepareChatSendSessionEntry({
-          cfg: session.cfg,
-          client,
-          agentId,
-          getRuntimeConfig: context.getRuntimeConfig,
-        }).catch(clearReservationAndThrow)
-      : undefined;
-  let admittedSessionId = preparedGoalEntry?.entry.sessionId ?? backingSessionId ?? clientRunId;
+  const preparedInitialEntry =
+    await prepareChatSendInitialEntry(params).catch(clearReservationAndThrow);
+  let admittedSessionId = preparedInitialEntry?.entry.sessionId ?? backingSessionId ?? clientRunId;
   let replyTargets: ReturnType<typeof captureChatSendReplyTargets> | undefined;
   let gatewayWorkAdmission: Awaited<ReturnType<typeof beginSessionEffect>> | undefined;
   let localInputAdmission = false;
@@ -380,20 +373,24 @@ export async function admitChatSend(
         }
         admittedSessionId = latestSessionId ?? backingSessionId ?? clientRunId;
         replyTargets ??= captureChatSendReplyTargets(request, steer.target, admittedRunAbort.entry);
-        if (request.goalStart && !latestEntry && !requestedSessionId) {
-          const prepared = preparedGoalEntry!;
+        if (preparedInitialEntry && !latestEntry && !requestedSessionId) {
+          const prepared = preparedInitialEntry;
           const sessionId = prepared.entry.sessionId;
-          const { goal } = applySessionGoalOperation(
-            prepared.entry,
-            {
-              action: "start",
-              operationId: clientRunId,
-              goalId: deriveSessionGoalStartId(sessionId, clientRunId),
-              objective: request.goalStart.objective,
-            },
-            Date.now(),
-          );
-          initialSessionEntry = { ...prepared.entry, goal };
+          if (request.goalStart) {
+            const { goal } = applySessionGoalOperation(
+              prepared.entry,
+              {
+                action: "start",
+                operationId: clientRunId,
+                goalId: deriveSessionGoalStartId(sessionId, clientRunId),
+                objective: request.goalStart.objective,
+              },
+              Date.now(),
+            );
+            initialSessionEntry = { ...prepared.entry, goal };
+          } else {
+            initialSessionEntry = prepared.entry;
+          }
           assertInitialSkillSelection = prepared.assertSkillSelection;
           admittedSessionId = sessionId;
         }
