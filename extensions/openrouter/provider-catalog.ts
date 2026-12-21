@@ -186,9 +186,7 @@ function buildOpenRouterLiveModel(
     reasoning: reasoning?.reasoning ?? supportsReasoning,
     ...(profile?.thinkingLevelMap ? { thinkingLevelMap: profile.thinkingLevelMap } : {}),
     input: inputModalities.length
-      ? inputModalities.includes("image")
-        ? ["text", "image"]
-        : ["text"]
+      ? ["text", ...inputModalities.filter((kind) => kind === "image" || kind === "audio")]
       : (defaults?.input ?? ["text"]),
     ...(hasParameters || profile?.compat
       ? {

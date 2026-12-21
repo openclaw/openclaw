@@ -1,5 +1,9 @@
 export type { ApiProvider } from "@openclaw/ai";
-export { resolveProviderContext } from "@openclaw/ai/provider-types";
+export {
+  PROVIDER_CONTEXT_HANDOFF,
+  PROVIDER_MODEL_INPUT,
+  resolveProviderContext,
+} from "@openclaw/ai/provider-types";
 export { resolveOpenAIRequestReasoning } from "../../packages/ai/src/providers/openai-request-reasoning.js";
 export {
   resolveOpenAIModelReasoningEfforts,

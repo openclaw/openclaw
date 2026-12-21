@@ -16,6 +16,8 @@ export function acceptsAudioBlocks(api: string | undefined): boolean {
   return (
     api === "openai-responses" ||
     api === "openclaw-openai-responses-transport" ||
+    api === "openai-completions" ||
+    api === "google-generative-ai" ||
     api === "google-interactions"
   );
 }

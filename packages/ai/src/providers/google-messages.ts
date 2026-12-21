@@ -1,5 +1,6 @@
 import type { Part } from "@google/genai";
 import { isImageWithMediaPayload } from "../media-payload.js";
+import { AUDIO_OMISSION, invalidAudioReason } from "../provider-transcript-transform.js";
 import type { ProviderContext, ProviderModel, VideoContent } from "../provider-types.js";
 import {
   coerceTransportToolCallArguments,
@@ -93,6 +94,15 @@ export function projectGoogleMessages(params: {
         if (item.type === "text") {
           return { text: sanitizeText(item.text) || " " };
         }
+        if (item.type === "audio") {
+          const reason =
+            model.api === "google-generative-ai" && model.input.includes("audio")
+              ? invalidAudioReason(item)
+              : AUDIO_OMISSION;
+          if (reason) {
+            return { text: reason };
+          }
+        }
         if (managed && item.type === "video") {
           return (
             params.videoPart?.(item) ?? { text: "(video omitted: native video slot unavailable)" }
@@ -107,7 +117,7 @@ export function projectGoogleMessages(params: {
       });
       const visibleParts =
         managed && !model.input.includes("image")
-          ? parts.filter((part) => !part.inlineData)
+          ? parts.filter((_, index) => sourceContent[index]?.type !== "image")
           : parts;
       if (visibleParts.length === 0) {
         visibleParts.push({ text: " " });

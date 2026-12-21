@@ -121,7 +121,7 @@ describe("OpenRouter provider catalog", () => {
     expect(provider.models.find((model) => model.id === "acme/partial-pricing")).toMatchObject({
       name: "Partial Pricing Fixture",
       reasoning: true,
-      input: ["text", "image"],
+      input: ["text", "image", "audio"],
       compat: { supportsTools: true },
       contextWindow: 1_048_576,
       maxTokens: 65_536,

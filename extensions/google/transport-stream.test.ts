@@ -5,7 +5,12 @@ import path from "node:path";
 import { gzipSync } from "node:zlib";
 import { expectDefined } from "@openclaw/normalization-core";
 import { toErrorObject as toLintErrorObject } from "openclaw/plugin-sdk/error-runtime";
-import type { Model, ProviderContext } from "openclaw/plugin-sdk/llm";
+import {
+  PROVIDER_CONTEXT_HANDOFF,
+  PROVIDER_MODEL_INPUT,
+  type Model,
+  type ProviderContext,
+} from "openclaw/plugin-sdk/llm";
 import { onLlmRequestActivity } from "openclaw/plugin-sdk/provider-stream-shared";
 import { withProviderAcceptanceObserver } from "openclaw/plugin-sdk/provider-transport-runtime";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -129,10 +134,7 @@ function withProviderContextHandoff(
   options: Record<string, unknown>,
   handoff: () => Promise<ProviderContext>,
 ): Record<string, unknown> {
-  return new Proxy(options, {
-    get: (target, property, receiver) =>
-      typeof property === "symbol" ? handoff : Reflect.get(target, property, receiver),
-  });
+  return { ...options, [PROVIDER_CONTEXT_HANDOFF]: handoff };
 }
 
 async function runGoogleVertexStreamResult(params: {
@@ -815,6 +817,65 @@ describe("google transport stream", () => {
 
     expect(onActivity).toHaveBeenCalledTimes(chunks.length);
   });
+
+  it.each([true, false])(
+    "sends routed GenerateContent audio only when advertised (%s)",
+    async (supported) => {
+      mockGoogleTextResponse();
+      const handoff = vi.fn(async (): Promise<ProviderContext> => ({
+        messages: [
+          {
+            role: "user",
+            timestamp: 1,
+            content: [
+              { type: "text", text: "listen" },
+              { type: "audio", mimeType: "audio/wav", data: "UklGRg==" },
+              { type: "image", mimeType: "image/png", data: "private-image" },
+              { type: "audio", mimeType: "audio/mpeg", data: "SUQz" },
+              { type: "audio", mimeType: "audio/aac", data: "invalid" },
+            ],
+          },
+        ],
+      }));
+      const result = await runGeminiStreamResult({
+        model: buildGeminiModel({
+          provider: "clawrouter",
+          id: "fixture",
+          baseUrl: "https://fixture.invalid/v1/native/google-gemini/v1beta",
+        }),
+        options: withProviderContextHandoff(
+          { apiKey: "fixture", [PROVIDER_MODEL_INPUT]: supported ? ["text", "audio"] : ["text"] },
+          handoff,
+        ),
+      });
+      expect(result.errorMessage).toBeUndefined();
+      expect(handoff).toHaveBeenCalledTimes(supported ? 1 : 0);
+      expect(guardedFetchMock).toHaveBeenCalledOnce();
+      const call = requireMockCall(guardedFetchMock, 0, "guarded fetch");
+      const url =
+        "https://fixture.invalid/v1/native/google-gemini/v1beta/models/fixture:streamGenerateContent?alt=sse";
+      expect(call[0]).toBe(url);
+      const body: unknown = await new Request(
+        url,
+        requireRequestInit(call, "guarded fetch"),
+      ).json();
+      expect(body).toMatchObject({
+        contents: [
+          {
+            role: "user",
+            parts: supported
+              ? [
+                  { text: "listen" },
+                  { inlineData: { mimeType: "audio/wav", data: "UklGRg==" } },
+                  { inlineData: { mimeType: "audio/mpeg", data: "SUQz" } },
+                  { text: "(audio omitted: expected WAV or MP3 audio)" },
+                ]
+              : [{ text: "hello" }],
+          },
+        ],
+      });
+    },
+  );
 
   it("resolves qualified AI Studio video after payload hooks and preserves part order", async () => {
     mockGoogleTextResponse();

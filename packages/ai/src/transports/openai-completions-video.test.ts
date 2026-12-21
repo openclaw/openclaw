@@ -37,7 +37,7 @@ it.each([
   ["managed", true],
   ["managed", false],
 ] satisfies [EntryPoint, boolean][])(
-  "sends %s video (supported=%s)",
+  "sends %s video and audio (supported=%s)",
   async (entryPoint, supported) => {
     let request: Request | undefined;
     configureAiTransportHost({
@@ -60,14 +60,25 @@ it.each([
       messages: [{ role: "user", content: "canonical turn", timestamp: 1 }],
     };
     const providerContext: ProviderContext = {
-      messages: [{ role: "user", content: [{ ...prompt }, { ...video }], timestamp: 1 }],
+      messages: [
+        {
+          role: "user",
+          content: [
+            { ...prompt },
+            { ...video },
+            { type: "audio", mimeType: "audio/wav", data: "UklGRg==" },
+            { type: "audio", mimeType: "audio/mpeg", data: "SUQz" },
+          ],
+          timestamp: 1,
+        },
+      ],
     };
     const handoff = vi.fn(async () => providerContext);
     const options = {
       apiKey: "test-key",
       maxTokens: 8_192,
       [PROVIDER_CONTEXT_HANDOFF]: handoff,
-      [PROVIDER_MODEL_INPUT]: supported ? ["text", "image", "video"] : undefined,
+      [PROVIDER_MODEL_INPUT]: supported ? ["text", "image", "video", "audio"] : undefined,
     } satisfies ProviderStreamOptions;
     const stream = entryPoints[entryPoint](model, context, options);
     if (stream instanceof Promise) {
@@ -84,7 +95,21 @@ it.each([
     }
     const body = await request.json();
     expect(body.messages).toEqual([
-      { role: "user", content: [prompt, supported ? videoUrl : omittedVideo] },
+      {
+        role: "user",
+        content: supported
+          ? [
+              prompt,
+              videoUrl,
+              { type: "input_audio", input_audio: { data: "UklGRg==", format: "wav" } },
+              { type: "input_audio", input_audio: { data: "SUQz", format: "mp3" } },
+            ]
+          : [
+              prompt,
+              omittedVideo,
+              { type: "text", text: "(audio omitted: provider does not support audio input)" },
+            ],
+      },
     ]);
     expect(body.max_completion_tokens).toBe(8_192);
   },
