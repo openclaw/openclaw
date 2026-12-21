@@ -9,6 +9,7 @@ import { resolveGlobalSingleton } from "./global-singleton.js";
 
 const MAX_WRITERS_PER_TURN = 4;
 const WRITER_TURN_BUDGET_MS = 4;
+const POOLED_DRAIN_GRACE_MS = 100;
 
 type StoreWriterTask = {
   batchOwner?: object;
@@ -198,6 +199,7 @@ async function drainStoreWriterQueue(queues: StoreWriterQueues, storePath: strin
   let changed = createDeferredCore();
   queue.wake = () => changed.resolve();
   let first = true;
+  let drainDeadline: number | undefined;
   try {
     while (queue.pending.length > 0 || active.size > 0) {
       const blocked = new Set<string>();
@@ -205,6 +207,7 @@ async function drainStoreWriterQueue(queues: StoreWriterQueues, storePath: strin
       const exclusiveConflict = (key: string) =>
         heldKeys.has(key) || blocked.has(key) || heldShared.has(key) || blockedShared.has(key);
       const sharedConflict = (key: string) => heldKeys.has(key) || blocked.has(key);
+      let stalledDrain = false;
       let task: StoreWriterTask | undefined;
       let selected: string | undefined;
       for (const pending of queue.pending) {
@@ -238,6 +241,7 @@ async function drainStoreWriterQueue(queues: StoreWriterQueues, storePath: strin
             }
             continue;
           }
+          stalledDrain ||= resources.size > 0;
         }
         if (!keys || pending.exclusiveUntil) {
           break;
@@ -250,10 +254,27 @@ async function drainStoreWriterQueue(queues: StoreWriterQueues, storePath: strin
         }
       }
       if (!task) {
-        await changed.promise;
+        if (stalledDrain && queue.pending.length > 1) {
+          drainDeadline ??= performance.now() + POOLED_DRAIN_GRACE_MS;
+          const remaining = drainDeadline - performance.now();
+          if (remaining <= 0) {
+            for (const pending of queue.pending) {
+              if (pending.drainingResources) {
+                pending.drainingResources = [...resources];
+              }
+            }
+            drainDeadline = undefined;
+            continue;
+          }
+          await raceWithTimeout(changed.promise, remaining, () => undefined);
+        } else {
+          drainDeadline = undefined;
+          await changed.promise;
+        }
         changed = createDeferredCore();
         continue;
       }
+      drainDeadline = undefined;
       let wait: Promise<void> | undefined;
       while ((wait = claimStoreWriterTurn(first))) {
         await wait;

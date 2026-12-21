@@ -603,3 +603,55 @@ it("keeps the waiting transcript's own session ordered without blocking a disjoi
   await later.entered;
   expect(order.at(-1)).toBe("later");
 });
+
+it("reopens a free worker when a replacement holder stalls the drain of an older edit", async () => {
+  const { write, held, order } = createQueue();
+  const initial = held("read", ["held"]);
+  await initial.entered;
+  const edit = write("edit", async () => void order.push("edit"), { waitingKeys: ["edited"] });
+  const pooled = (key: string) => {
+    const entered = makeGate();
+    const finish = makeGate();
+    const pending = write(
+      key,
+      async () => {
+        order.push(key);
+        entered.resolve();
+        await finish.promise;
+      },
+      { keys: [key], resource: { alternatives: ["primary", "peer"], acquire: () => {} } },
+    );
+    return { pending, entered: entered.promise, release: () => finish.resolve() };
+  };
+  const first = pooled("first");
+  await first.entered;
+  initial.release();
+  await initial.pending;
+  await nextTurn();
+  const blocked = pooled("blocked");
+  await blocked.entered;
+  first.release();
+  await first.pending;
+  const same = held("same", ["edited"]);
+  const stop = pooled("stop");
+  const maintenance = held("maintenance");
+  const later = pooled("later");
+  await nextTurn();
+  expect(order).toEqual(["read", "first", "blocked"]);
+  await expect.poll(() => order.includes("stop")).toBe(true);
+  expect(order).toEqual(["read", "first", "blocked", "stop"]);
+  blocked.release();
+  await blocked.pending;
+  stop.release();
+  await stop.pending;
+  await edit;
+  await same.entered;
+  expect(order.at(-2)).toBe("edit");
+  same.release();
+  await maintenance.entered;
+  expect(order.at(-1)).toBe("maintenance");
+  maintenance.release();
+  await later.entered;
+  later.release();
+  await later.pending;
+});
