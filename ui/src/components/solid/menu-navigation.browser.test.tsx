@@ -616,6 +616,17 @@ function coldKey(target: Element, value: string) {
   return event;
 }
 
+it("skips search row scans when a cold menu receives a modifier", () => {
+  const { handle } = mountColdMenu();
+  expect(handle.open()).toBe(true);
+  const alpha = item("Alpha");
+  alpha.focus();
+  using closest = vi.spyOn(item("Gamma"), "closest");
+  expect(coldKey(alpha, "Shift").defaultPrevented).toBe(false);
+  expect(document.activeElement).toBe(alpha);
+  expect(closest).not.toHaveBeenCalled();
+});
+
 it("defers cold button pointer focus until click without suppressing context menus", () => {
   const { handle, button } = mountColdMenu();
   const down = (mouseButton: number) => {

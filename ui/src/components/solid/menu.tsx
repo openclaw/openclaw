@@ -331,11 +331,12 @@ export function Menu(props: BranchProps): JSX.Element {
     if (!(target instanceof HTMLElement) || !ownsMenuTarget(overlay, target)) {
       return;
     }
-    const search = searchInput();
-    const first = ownItems().find(
-      (item) =>
-        !search || Boolean(search.compareDocumentPosition(item) & Node.DOCUMENT_POSITION_FOLLOWING),
-    );
+    const search = event.key === "ArrowUp" || event.key === "ArrowDown" ? searchInput() : undefined;
+    const first =
+      search &&
+      ownItems().find((item) =>
+        Boolean(search.compareDocumentPosition(item) & Node.DOCUMENT_POSITION_FOLLOWING),
+      );
     if (
       (target === search && event.key === "ArrowDown") ||
       (target === first && search && event.key === "ArrowUp")
