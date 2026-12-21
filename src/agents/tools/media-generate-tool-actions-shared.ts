@@ -7,6 +7,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { listLiveGenerationModels } from "../../media-generation/live-models.js";
 import { getProviderEnvVarsCore } from "../../secrets/provider-env-vars.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
+import type { MediaGenerationDuplicateRequest } from "../media-generation-task-status-shared.js";
 import type { AnyAgentTool } from "./common.js";
 import { isCapabilityProviderConfiguredAsync, resolveGenerateAction } from "./media-tool-shared.js";
 import { prepareToolAuthProfileStore } from "./model-config.helpers.js";
@@ -276,7 +277,7 @@ export function createMediaGenerateTaskActions<Task>(
   params: MediaGenerateTaskStatusParams<Task> & {
     findDuplicateTask: (
       sessionKey?: string,
-      request?: { prompt?: string; requestKey?: string; agentId?: string },
+      request?: MediaGenerationDuplicateRequest,
     ) => Promise<Task | undefined>;
   },
 ) {
@@ -290,7 +291,7 @@ export function createMediaGenerateTaskActions<Task>(
     createDuplicateGuardResult(
       this: void,
       sessionKey?: string,
-      request?: { prompt?: string; requestKey?: string; agentId?: string },
+      request?: MediaGenerationDuplicateRequest,
     ) {
       return createMediaGenerateDuplicateGuardResult({ sessionKey, ...request, ...params });
     },
@@ -302,9 +303,10 @@ export async function createMediaGenerateDuplicateGuardResult<Task>(params: {
   prompt?: string;
   requestKey?: string;
   agentId?: string;
+  modelOverride?: string;
   findDuplicateTask: (
     sessionKey?: string,
-    params?: { prompt?: string; requestKey?: string; agentId?: string },
+    params?: MediaGenerationDuplicateRequest,
   ) => Promise<Task | undefined>;
   buildStatusText: TaskStatusTextBuilder<Task>;
   buildStatusDetails: (task: Task) => Record<string, unknown>;
@@ -312,6 +314,7 @@ export async function createMediaGenerateDuplicateGuardResult<Task>(params: {
   const blockingTask = await params.findDuplicateTask(params.sessionKey, {
     prompt: params.prompt,
     requestKey: params.requestKey,
+    modelOverride: params.modelOverride,
     agentId: params.agentId,
   });
   if (!blockingTask) {
