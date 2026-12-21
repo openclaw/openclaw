@@ -700,7 +700,9 @@ export async function handleSendChat(
     recordHistory();
 
     queued = chatOutboxOwner(host).stage(host, admission.scope, queued);
-    if (!inlineEdit) {
+    const preserveScrolledUpReader =
+      (isChatBusy(host) || hasDirectSessionRun(host)) && host.chatFollowLocked;
+    if (!inlineEdit && !preserveScrolledUpReader) {
       scheduleChatScroll(host, true, true, { source: "manual" });
     }
     const admissionResult = chatOutboxOwner(host).admit(

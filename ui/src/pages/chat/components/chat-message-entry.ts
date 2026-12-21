@@ -17,6 +17,14 @@ export class ChatMessageEntryAnimations {
     return this.projected;
   }
 
+  get latestPendingKey(): string | null {
+    let last: string | null = null;
+    for (const key of this.pending) {
+      last = key;
+    }
+    return last;
+  }
+
   project(items: ReturnType<typeof buildCachedChatItems>): ReadonlyMap<string, string | null> {
     if (this.input === items) {
       return this.projected;

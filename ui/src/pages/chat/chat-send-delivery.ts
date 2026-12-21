@@ -326,7 +326,11 @@ export async function deliverChatQueueItem(
         )
       : await drain(item);
   }
-  if (deliveryConnectionIsCurrent() && routeVisible(deliveryAgentId)) {
+  if (
+    deliveryConnectionIsCurrent() &&
+    routeVisible(deliveryAgentId) &&
+    !((isChatBusy(host) || hasDirectSessionRun(host)) && host.chatFollowLocked)
+  ) {
     scheduleChatScroll(host, true, true);
   }
   if (result === "sent" && routeVisible(deliveryAgentId) && !host.chatRunId) {

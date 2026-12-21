@@ -148,6 +148,10 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
   };
   #rowKeys: readonly string[] = [];
   #acceptedRows: readonly TranscriptRow[] | null = null;
+  #sendFloorStartKey: string | null = null;
+  #sendFloorMessageKey: string | null = null;
+  #sendFloorStartOffset: number | null = null;
+  #sendFloorLockedKey: string | null = null;
   readonly searchReturn = new TranscriptSearchReturn(
     this.messageElements.elements,
     ({ messageKey, rowKey, top }) => {
@@ -201,6 +205,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     });
     this.virtualizer = new Virtualizer({
       onChange: (view, sync) => {
+        this.#syncSendFloorPadding();
         const redraw = view.isScrolling && this.isPositionSettled && !this.searchReturn.hasPrepend;
         const { contentElement: inner, headerHeight: top, offsetState } = this;
         const moved = redraw && inner && this.layout.commitRange(inner, view.getTotalSize() + top);
@@ -377,8 +382,60 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     this.entryAnimations.didCommit();
     this.layout.connect(this.scrollElement, this.callbacks);
     this.#positionRail.update();
+    this.#syncSendFloorPadding(true);
     const { _willUpdate: updateVirtualizer } = this.virtualizer;
     updateVirtualizer();
+    if (this.contentElement && !this.initialRange.pending) {
+      const rangeChanged = this.layout.commitRange(
+        this.contentElement,
+        this.virtualizer.getTotalSize() + this.headerHeight,
+      );
+      if (
+        this.#sendFloorStartKey &&
+        this.scrollElement &&
+        !this.#position.ownsReader &&
+        this.offsetState.pendingScrollOffset === null &&
+        !this.offsetState.touchActive
+      ) {
+        const floorIndex = this.#rowKeys.indexOf(this.#sendFloorStartKey);
+        const floorStart =
+          floorIndex >= 0 ? this.virtualizer.measurementsCache[floorIndex]?.start : undefined;
+        if (typeof floorStart === "number") {
+          const previousFloorStart = this.#sendFloorStartOffset;
+          this.#sendFloorStartOffset = floorStart;
+          if (
+            previousFloorStart !== null &&
+            floorStart > previousFloorStart &&
+            floorStart - previousFloorStart <= this.scrollElement.clientHeight
+          ) {
+            const delta = floorStart - previousFloorStart;
+            const max = Math.max(
+              0,
+              this.scrollElement.scrollHeight - this.scrollElement.clientHeight,
+            );
+            const target = Math.min(max, this.scrollElement.scrollTop + delta);
+            if (Math.abs(target - this.scrollElement.scrollTop) >= 1) {
+              this.offsetState.maintenanceScrollOffset = target;
+              this.scrollElement.scrollTop = target;
+              this.virtualizer.scrollOffset = target;
+              this.#endAnchor.capture(this.scrollElement);
+            }
+          }
+        }
+      } else if (!this.#sendFloorStartKey) {
+        this.#sendFloorStartOffset = null;
+      }
+      if (
+        rangeChanged &&
+        this.canFollowEnd &&
+        !this.#position.ownsReader &&
+        this.offsetState.pendingScrollOffset === null &&
+        !this.offsetState.touchActive &&
+        this.#endAnchor.holdsEnd(this.scrollElement)
+      ) {
+        this.#endAnchor.reconcile(this.scrollElement, true, false, this.#followEnd);
+      }
+    }
     this.#rowRefs.observeConnected();
     this.searchReturn.commitSearchReturn(this.callbacks.onRequestEnd ?? this.#followEnd);
     this.#position.queueReconcile();
@@ -434,6 +491,13 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
   };
 
   disconnect(): void {
+    this.#sendFloorStartKey = null;
+    this.#sendFloorMessageKey = null;
+    this.#sendFloorStartOffset = null;
+    this.#sendFloorLockedKey = null;
+    if (this.virtualizer.options.paddingEnd) {
+      this.virtualizer.setOptions({ ...this.virtualizer.options, paddingEnd: 0 });
+    }
     this.initialRange.disconnect();
     this.renderer.disconnect(() => this.connected);
     this.layout.disconnect();
@@ -473,6 +537,13 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     this.#rowRefs.clear();
     this.#rowKeys = [];
     this.#acceptedRows = null;
+    this.#sendFloorStartKey = null;
+    this.#sendFloorMessageKey = null;
+    this.#sendFloorStartOffset = null;
+    this.#sendFloorLockedKey = null;
+    if (this.virtualizer.options.paddingEnd) {
+      this.virtualizer.setOptions({ ...this.virtualizer.options, paddingEnd: 0 });
+    }
     this.initialRange.releaseRows();
     this.initialRange.rowIndexes.clear();
     this.#messageReveal.resetRows();
@@ -537,6 +608,57 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
           snapshot.entryKeys,
           snapshot.announce && !this.offsetState.pendingScrollOffset,
         );
+        const sentKey =
+          !this.initialRange.pending && snapshot.announce && !this.offsetState.pendingScrollOffset
+            ? this.entryAnimations.latestPendingKey
+            : undefined;
+        if (sentKey) {
+          const scrollEl = this.scrollElement;
+          const nearBottomForSendFloor =
+            !scrollEl || scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight <= 120;
+          const sentRowKey = nearBottomForSendFloor
+            ? (messageRows.get(sentKey) ?? renderKeyRows.get(sentKey))
+            : undefined;
+          const previousTurnStreaming = this.#acceptedRows?.some((row) => row.streaming) === true;
+          const activeFloorStillOpen =
+            previousTurnStreaming &&
+            Boolean(this.#sendFloorStartKey) &&
+            nextKeys.includes(this.#sendFloorStartKey!) &&
+            (this.virtualizer.options.paddingEnd ?? 0) > 120;
+          if (sentRowKey && nextKeys.includes(sentRowKey) && !activeFloorStillOpen) {
+            if (this.#sendFloorStartKey !== sentRowKey) {
+              this.#sendFloorStartOffset = null;
+              this.#sendFloorLockedKey = null;
+            }
+            this.#sendFloorStartKey = sentRowKey;
+            this.#sendFloorMessageKey = sentKey;
+          }
+        }
+        if (this.#sendFloorStartKey && !nextKeys.includes(this.#sendFloorStartKey)) {
+          const remapped = this.#sendFloorMessageKey
+            ? (messageRows.get(this.#sendFloorMessageKey) ??
+              renderKeyRows.get(this.#sendFloorMessageKey))
+            : undefined;
+          if (remapped && nextKeys.includes(remapped)) {
+            if (this.#sendFloorLockedKey === this.#sendFloorStartKey) {
+              this.#sendFloorLockedKey = remapped;
+            }
+            this.#sendFloorStartKey = remapped;
+          } else {
+            const previousIndex = this.#rowKeys.indexOf(this.#sendFloorStartKey);
+            const fallbackKey =
+              previousIndex >= 0 && previousIndex < nextKeys.length
+                ? nextKeys[previousIndex]
+                : null;
+            if (this.#sendFloorLockedKey === this.#sendFloorStartKey) {
+              this.#sendFloorLockedKey = fallbackKey ?? null;
+            }
+            this.#sendFloorStartKey = fallbackKey ?? null;
+            if (!this.#sendFloorStartKey) {
+              this.#sendFloorMessageKey = null;
+            }
+          }
+        }
         this.#acceptedRows = rows;
         this.#messageReveal.committed = { byId: messageRows, byKey: renderKeyRows };
         this.#position.remap(renderKeyRows, nextKeys);
@@ -556,6 +678,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
           this.#appliedHeaderHeight = this.headerHeight;
           const extractRange = this.initialRange.extract.bind(this.initialRange);
           commitTranscriptRows(this.virtualizer, nextKeys, headerDelta, extractRange);
+          this.#syncSendFloorPadding(false);
         } else {
           this.#appliedHeaderHeight = reconcileTranscriptHeaderMargin(
             this.virtualizer,
@@ -734,6 +857,74 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
 
   readonly handleFocusIn = this.#position.handleFocusIn;
   readonly handleFocusOut = this.#position.handleFocusOut;
+
+  #syncSendFloorPadding(allowShrink = true): void {
+    const viewportHeight = this.scrollElement?.clientHeight ?? 0;
+    const startIndex = this.#sendFloorStartKey
+      ? this.#rowKeys.indexOf(this.#sendFloorStartKey)
+      : -1;
+    const currentPaddingEnd = this.virtualizer.options.paddingEnd ?? 0;
+    let paddingEnd = 0;
+    let hasUnmeasured = false;
+    if (startIndex > 0 && viewportHeight > 0) {
+      let turnHeight = 0;
+      const measurements = this.virtualizer.measurementsCache;
+      const lockedForCurrentKey =
+        this.#sendFloorLockedKey === this.#sendFloorStartKey && currentPaddingEnd > 0;
+      for (let i = startIndex; i < this.#rowKeys.length; i++) {
+        const key = this.#rowKeys[i];
+        let measured = key !== undefined ? this.virtualizer.itemSizeCache.get(key) : undefined;
+        if (measured === undefined && this.#threadInnerElement) {
+          const domRow = this.#threadInnerElement.querySelector<HTMLElement>(`[data-index="${i}"]`);
+          const rectHeight = domRow?.getBoundingClientRect().height ?? 0;
+          if (rectHeight > 0) {
+            measured = rectHeight;
+          }
+        }
+        if (measured !== undefined) {
+          turnHeight += measured;
+          continue;
+        }
+        hasUnmeasured = true;
+        // Avoid overestimating a freshly mounted prompt/indicator before its first DOM measurement,
+        // which would otherwise under-allocate paddingEnd and cause an upward jump once measured.
+        turnHeight +=
+          i === startIndex
+            ? 56
+            : Math.min(
+                measurements[i]?.size ??
+                  this.#acceptedRows?.[i]?.estimatedSize ??
+                  CHAT_TRANSCRIPT_ESTIMATED_ROW_PX,
+                60,
+              );
+      }
+      paddingEnd = Math.max(0, Math.round(viewportHeight * 0.75) - Math.round(turnHeight));
+      if (lockedForCurrentKey && paddingEnd > currentPaddingEnd) {
+        paddingEnd = currentPaddingEnd;
+      }
+      if ((!allowShrink || hasUnmeasured) && paddingEnd < currentPaddingEnd) {
+        paddingEnd = currentPaddingEnd;
+      }
+      if (paddingEnd > 0 && !lockedForCurrentKey) {
+        this.#sendFloorLockedKey = this.#sendFloorStartKey;
+      } else if (paddingEnd === 0) {
+        this.#sendFloorLockedKey = null;
+      }
+    } else {
+      this.#sendFloorLockedKey = null;
+    }
+    if (currentPaddingEnd !== paddingEnd) {
+      this.virtualizer.setOptions({ ...this.virtualizer.options, paddingEnd });
+      const { _willUpdate: updateVirtualizer } = this.virtualizer;
+      updateVirtualizer();
+      if (this.contentElement) {
+        this.layout.commitRange(
+          this.contentElement,
+          this.virtualizer.getTotalSize() + this.headerHeight,
+        );
+      }
+    }
+  }
 
   #queueLayout(): void {
     const initial = this.initialRange.pending && this.#rowKeys.length > 0;

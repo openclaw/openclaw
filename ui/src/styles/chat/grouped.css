@@ -6,7 +6,7 @@
 
 @keyframes chat-message-enter {
   from {
-    transform: translateY(8px);
+    transform: translateY(var(--chat-entry-distance, 36px));
   }
   to {
     transform: translateY(0);
@@ -15,7 +15,7 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .chat-bubble--enter {
-    animation: chat-message-enter 180ms var(--ease-out) backwards;
+    animation: chat-message-enter 200ms cubic-bezier(0.35, 0, 0.4, 1) backwards;
   }
 }
 
