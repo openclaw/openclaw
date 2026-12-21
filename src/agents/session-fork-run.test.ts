@@ -13,6 +13,7 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { readRunExecutionGrant } from "./admitted-run-context.js";
+import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { modelConfig } from "./context-config.test-support.js";
 import { listSessionForkTools } from "./embedded-agent-runner/session-fork-request.js";
 import * as embeddedAgent from "./embedded-agent.js";
@@ -417,6 +418,48 @@ describe("assertSessionForkRunSucceeded", () => {
 describe("settled fork cache identity and fastMode propagation", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("releases the operator hold when a cache read has no pinned prompt", async () => {
+    const release = vi.fn();
+    const retain = vi.fn(() => release);
+    await withSessionState("missing-fork-pin", async ({ scope, state: fixture }) => {
+      const manager = SessionManager.open(scope);
+      const { anchor } = await manager.appendMessageWithTranscriptAnchorAsync({
+        role: "user",
+        content: "Can you review this?",
+        timestamp: 1,
+      });
+      expect(anchor).toBeDefined();
+      const outcome = await runSessionFork(
+        {
+          config: {},
+          source: anchor!,
+          prompt: " ",
+          tools: [],
+          runId: "missing-fork-pin",
+          owner: "core:prompt-cache-keep-warm",
+          model,
+          workspaceDir: fixture.workspaceDir,
+          cachePrewarm: true,
+          operatorAuthority: createTestOperatorAuthority({
+            profileId: "reviewer",
+            scopes: [],
+            retain,
+          }),
+          timeoutMs: 30_000,
+        },
+        async (result) => result,
+      );
+      expect(outcome).toMatchObject({
+        ok: false,
+        error: expect.objectContaining({
+          message: "A cache read needs a settled session with its pinned prompt and no tools.",
+        }),
+      });
+      expect(retain).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledOnce();
+    });
   });
 
   async function runSettledPrewarmFixture(params: {
