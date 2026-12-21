@@ -76,6 +76,7 @@ type FinalizeOnboardingOptions = {
 };
 
 const HATCH_TUI_TIMEOUT_MS = 5 * 60 * 1000;
+const SKIP_HEALTH_STARTUP_DEADLINE_MS = 45_000;
 
 async function startSessionGatewayForOnboarding(params: {
   port: number;
@@ -470,8 +471,11 @@ export async function finalizeSetupWizard(
   }
 
   const requestedServiceFailed = opts.installDaemon === true && gateway.status === "failed";
+  const startedService = gateway.status === "ready" && gateway.action !== "reused";
+  const skipHealth = opts.skipHealth && !sessionGateway;
+  const setupSignal = getAsyncWorkSignal();
   try {
-    if (!opts.skipHealth || sessionGateway) {
+    if (!skipHealth) {
       const showHealthCheckHelp = () =>
         prompter.note(
           [
@@ -489,7 +493,9 @@ export async function finalizeSetupWizard(
         tlsEnabled: nextConfig.gateway?.tls?.enabled === true,
       });
       const probeOptions = {
-        signal: readinessAbort.signal,
+        signal: setupSignal
+          ? AbortSignal.any([setupSignal, readinessAbort.signal])
+          : readinessAbort.signal,
         url: probeLinks.wsUrl,
         token: settings.authMode === "token" ? settings.gatewayToken : undefined,
         password: probePassword,
@@ -499,7 +505,7 @@ export async function finalizeSetupWizard(
           ? probeGatewayReachable(probeOptions)
           : waitForGatewayReachable({
               ...probeOptions,
-              ...(sessionGateway || (gateway.status === "ready" && gateway.action !== "reused")
+              ...(sessionGateway || startedService
                 ? resolveGatewayStartupTiming()
                 : { deadlineMs: 15_000 }),
             });
@@ -511,6 +517,7 @@ export async function finalizeSetupWizard(
             }),
           ])
         : readiness);
+      setupSignal?.throwIfAborted();
       if (gatewayProbe.ok && !opts.skipHealth) {
         try {
           const healthConfig: OpenClawConfig =
@@ -591,12 +598,21 @@ export async function finalizeSetupWizard(
     };
     const displayLinks = await resolveAdvertisedControlUiLinks(controlUiLinkOptions);
     const probeLinks = resolveLocalControlUiProbeLinks(controlUiLinkOptions);
-    if ((opts.skipHealth && !sessionGateway) || (!gatewayProbe.ok && gateway.status !== "failed")) {
-      gatewayProbe = await probeGatewayReachable({
+    if (skipHealth || (!gatewayProbe.ok && gateway.status !== "failed")) {
+      const probeOptions = {
         url: probeLinks.wsUrl,
         token: settings.authMode === "token" ? settings.gatewayToken : undefined,
         password: probePassword,
-      });
+        signal: setupSignal,
+      };
+      gatewayProbe =
+        skipHealth && startedService
+          ? await waitForGatewayReachable({
+              ...probeOptions,
+              deadlineMs: SKIP_HEALTH_STARTUP_DEADLINE_MS,
+            })
+          : await probeGatewayReachable(probeOptions);
+      setupSignal?.throwIfAborted();
     }
     const controlUiEnabled =
       nextConfig.gateway?.controlUi?.enabled ?? baseConfig.gateway?.controlUi?.enabled ?? true;
