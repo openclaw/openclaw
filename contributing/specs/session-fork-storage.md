@@ -1,0 +1,150 @@
+---
+title: Copy-on-write session forks
+summary: "Draft: share fixed transcript history between independent conversations without copying every event at fork time."
+read_when:
+  - Designing session forks or changing transcript ownership
+  - Reviewing deletion, compaction, recovery, or access for shared history
+---
+
+# Copy-on-write session forks
+
+**Draft, 2026-12-21.** Proposal only. No schema, retention change, or rollout is approved. Update the evidence and decision log when a result changes the design.
+
+## What a fork promises
+
+A fork is an independent conversation. The original keeps its identity, permissions, participants, draft and running work. Later messages stay private to each branch. Closing Side Chat preserves the session.
+
+Side Chat inherits completed history. Forking at a user message excludes it and returns it to the editor. Preserve branch order and effective model context even after the original rewinds or disappears.
+
+## Evidence and alternatives
+
+**Observed, 2026-12-20.** One Side Chat inherited 13,616 events (117,630,453 UTF-8 bytes, 32,724,340 compressed payload bytes). The Gateway spent 12.728 s in `sessions.create`. Writer execution accounted for 10.770 s, including a 10.189 s transaction and 57 ms native commit. Writer queue wait was zero. These durations overlap. They do not measure browser rendering or isolate the cost of each index.
+
+[Source planning](../../src/config/sessions/session-accessor.sqlite-parent-plan.ts) decodes the transcript to select the branch. The [fork worker](../../src/config/sessions/session-parent-fork.worker.ts) hydrates selected events and appends them under a new identity. This explains why a small active model context can still produce a large write.
+
+- **Independent copies** simplify reads, deletion and repair. Every fork repeats the inherited payloads and projection work.
+- **Bulk copy** reused encoded payloads with mapped `INSERT … SELECT`. In five interleaved pairs after warm-up on an isolated copy, median writer time fell from 13.185 s to 3.157 s. Hot read through commit fell from 14.266 s to 4.420 s. The experiment checked branch transformations, search, usage and identity. It used prepared arrays, excluded the full RPC and worker handoff, and retained duplicate storage. Treat this as a stopgap experiment, not a release benchmark.
+- **Temporary Side Chat** could seed a memory actor from bounded context and retrieve older evidence at a fixed boundary. It needs an explicit lifetime, permission checks and behavior when history disappears. It changes the product promise. Incognito alone does not make a durable source a valid memory fork.
+- **Shared immutable history** avoids copying unchanged events. It makes readers, mutations and reclamation responsible for preserving independent snapshots. This is the direction to investigate.
+
+## Proposed model
+
+A **session** owns access and lifecycle. A **head** identifies one version of its ordered history. A **segment** holds immutable events. A **tail** holds appends exclusive to one session. A fork records its source for provenance; a read never follows the source session's live head.
+
+```text
+Before: A owns [1 … 8 | 9 in progress]
+
+After:  S = [1 … 8]                       shared and frozen
+        A = S + [9 in progress]           same session and active run
+        B = S + []                        new session
+
+Later:  T = [B1, B2]                      frozen when B forks
+        A = S + [9, 10]
+        B = S + T + [B3]
+        C = S + T + [C1]
+```
+
+Keep ordinary appends direct. At the first eligible fork, describe the shared prefix in place. Rewriting a shared event creates a private replacement.
+
+A sequence number cannot capture alternate branches, resets, tool pairing or compaction. Sharing bytes does not lower model token usage, bypass admission, isolate files or guarantee cache hits.
+
+## What deletion has to preserve
+
+**Verified on the baseline branch.** The [agent schema](../../src/state/openclaw-agent-schema.sql) associates a session key with a node and each session ID with a window. A key can have several generations. The cascade runs from `session_nodes` through `session_windows` to `transcript_events`, then to event identities and active positions. Cold archive metadata also depends on the window. [Window deletion](../../src/config/sessions/session-accessor.sqlite-lifecycle-state.ts) explicitly removes the transcript index and schedules trajectory log removal. [Entry removal](../../src/config/sessions/session-accessor.sqlite-entry-store.ts) can preserve windows when clearing the visible entry.
+
+**Consequence:** a child pointer to `(parentSessionId, throughSeq)` breaks under physical deletion. Keeping the parent window forever would protect the wrong data, including messages written after the cut. A foreign key that blocks deletion exchanges data loss for a parent the user cannot remove.
+
+Trace: [Gateway](../../src/gateway/server-methods/sessions-delete.ts), [planner](../../src/config/sessions/session-accessor.sqlite-deletion-plan.ts), [lifecycle](../../src/config/sessions/session-accessor.sqlite-lifecycle.ts), [eviction](../../src/config/sessions/session-history-eviction.ts).
+
+| Operation                             | Required behavior with shared history                                                                                                                                                                 |
+| ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Archive or unarchive                  | Change visibility. Keep the history owner. A cold-storage transition is separate.                                                                                                                     |
+| Reset, rewind, switch                 | Change the visible or model window. Preserve history required by retained versions and other forks. A reset can keep the same ID.                                                                     |
+| Rollover                              | Create a new window. Release the old one only when retention permits. Never resolve a fork by looking up the latest ID for a key.                                                                     |
+| Delete with `deleteTranscript: false` | Preserve the metadata-only removal path. Never infer that retained windows are dead from a missing sidebar row.                                                                                       |
+| Ordinary delete                       | Preserve required recovery archives and publication retries. For an already cold file, preserve the [separate file custody rules](../../docs/reference/session-management-compaction/maintenance.md). |
+| Permanent purge                       | Require the exact expected session ID. Plan all owned generations, honor in-flight protections, and do not create a new recovery archive. Never purge a surviving fork's history.                     |
+| Budget eviction                       | Apply eligibility to logical generations first. Reclaim only unowned bytes and remeasure physical usage. Skipping a shared prefix may leave the store above budget.                                   |
+
+### Proposed ownership rule
+
+Give each retained window an ordered list of **spans**. A span maps a logical interval to a physical block and a half-open range `[lo, hi)` within it. A block has a storage identity independent of any session key or window. Only its exclusive writer may extend the tail. Never reuse an offset still visible to another head. Give the child its own header, provenance, and any rewritten boundary events.
+
+For the first prototype, store direct spans for each window, including history needed by inactive versions. A fork copies span descriptors, not events. Work grows with fragmentation. This avoids recursive parent lookups, cycles, and deletion that must rewrite descendants. Compare a persistent tree of spans only if measurements show descriptor copying dominates. Do not build one reference per message or make a mutable counter the only evidence of ownership.
+
+**Example.** A owns events `[0,12)`. B forks through event 3 and owns `[0,4)`. C keeps `[0,2)` and `[6,9)` after selecting another path. Purging A leaves `[0,4)` and `[6,9)`. It releases `[4,6)` and `[9,12)`. Purging C next releases `[6,9)`. A whole-block count would keep the gaps, and using the largest endpoint would keep `[4,6)`. A session owner must never be able to enumerate the other owners or read the gaps.
+
+### Proposed delete transaction
+
+1. **Plan outside the writer.** Resolve the exact target, aliases and generations through the lifecycle owner. Account for [previous sessions, usage families and compaction checkpoints](../../src/config/sessions/session-accessor.sqlite-references.ts), route and in-flight references. Prepare any required archive from the logical transcript, including inherited events, with a source revision. Do not archive the whole backing block.
+2. **Revalidate at commit.** Under the admitted writer, check authority, session incarnation, lifecycle and transcript revisions, and ownership of each affected range. Abort stale plans. If a fork commits first, its spans survive. If removal commits first, the fork must not publish from a stale plan. A reused key never authorizes reuse of the previous generation.
+3. **Transfer ownership atomically.** Save the required verified archive or establish its durable owner before dropping spans. Capture affected block IDs before cascades. Remove only the retiring logical mappings, projections, search visibility and session-specific state. The same transaction must either reclaim unreachable data or durably record the authorized cleanup work. Publish changes only after commit. Preserve the existing per-generation recovery boundaries for multi-generation operations.
+4. **Reclaim the difference.** For each touched block, merge surviving ranges ordered by start and subtract their union from the released ranges. Include any durable export, repair or pending-publication owners that still depend on the block. Recheck ownership in the deleting transaction. For a large fan-out, plan from bounded pages outside the writer and reject a stale block revision. Every addition, removal or reuse must change that revision. Never free on incomplete evidence.
+5. **Finish dependent cleanup.** Remove uncovered search postings and retire external files only when their own owners release them. Retry publication and cleanup idempotently after a crash. Do not report purge complete while it still depends on deferred removal of private content. If synchronous reclamation is too costly, keep independent copies for that path until maintainers accept a different completion contract.
+
+A purge removes a session's ownership. It cannot promise erasure from independent forks, prior backups, external engines or free pages in a database file. Never expose sibling names, counts or access through a purge result. Preserve the distinction between logical bytes, exclusively reclaimable bytes and filesystem space returned.
+
+### Evidence from disposable SQLite models
+
+On 2026-12-21, Node 26.15.1 and SQLite 3.54.1 loaded the repository agent schema in memory with foreign keys enabled. Deleting a synthetic source node left the child window intact but reduced a pointer join from one payload to zero. This tests the cascade directly, not the Gateway's eligibility checks.
+
+A second model added independent payload rows and a window-to-span table. A, B and C used the ranges above; D owned `[1,3)` and `[7,8)`. Across all 24 deletion orders, each of 96 steps first rolled back a delete, then committed it with two cleanup passes. Surviving reads and the remaining union matched explicit event lists. A new owner added before reclamation retained its rows. These were serial transactions, not a concurrency proof.
+
+A separate read-only microbenchmark counted uncovered integer keys in `[0,13616)`. Owner `i` held `[0,6808-i)`, starting at zero. With an index on `(block, lo, hi)`, compare a correlated `NOT EXISTS` per event to reading sorted spans once, merging them and counting the uncovered gap by primary key. Both returned 6,808. Median milliseconds, five runs after one warm-up:
+
+| Owners | Per event | Merge then count |
+| -----: | --------: | ---------------: |
+|      1 |     1.717 |            0.145 |
+|     16 |     6.006 |            0.150 |
+|    256 |    70.492 |            0.323 |
+|  1,024 |   300.677 |            0.614 |
+
+This favorable single-gap case excludes payload I/O, index updates, deletes and concurrent writers. Test many disjoint gaps and skewed fan-out before sizing batches. The [workspace manifest sweep](../reference/database-schemas/storage-changes.md#local-workspace-manifest-storage) already pages through roots and rechecks publication before removal. Reuse that discipline, not its retention delay or whole-pack granularity.
+
+## Reads, writes and recovery
+
+**Fork publication.** Start with one agent and one physical store. Prepare the selected branch and cut against a fixed revision. Commit the child entry, ordered spans, private boundary events and publication facts together. A replay returns the committed snapshot, even after the source changes. Preserve physical copies across databases and for unsupported transformations. Incognito stays in memory. Never put durable references into an expiring memory actor or share data across tenants via a global deduplication index.
+
+**Branch selection.** The [branch builder](../../src/config/sessions/session-accessor.sqlite-parent-fork.ts) merges visible and opaque append paths, normalizes parent links and retained context, preserves labels and may synthesize missing tool results. Keep those outputs private when bytes differ. Distinguish the last completed reply from its committed context changes. An isolated busy-parent reproduction lost a digest and replayed retired text. Separate fix `3ba04f280460` advances across recognized model metadata to a committed compaction without crossing pending messages. Run that regression with the storage candidate; the fix is not in this draft's baseline branch.
+
+**Avoid a hidden scan.** Maintain the selected leaf, append parent, completed context boundary and admission inputs as part of committed writes where possible. If those facts cannot prove an equivalent cut, use the full planner. Measure how often that happens. A metadata-only write still has linear end-to-end cost if planning decodes every payload.
+
+**Logical reads.** Translate ordered logical positions to bounded physical ranges in the storage owner. Keep cursor identity, message IDs, reactions, attachment resolution, reset filters and idempotency scoped to the logical window. Check access to the child before disclosure, never infer it from shared storage. Preserve late revocation checks. One SQLite [WAL snapshot](https://sqlite.org/wal.html) covers a single read transaction. Do not hold it across UI pages. Extend [sliced export validation](../../src/config/sessions/session-accessor.sqlite-export-slices.ts) to the complete head revision. Across transactions, restart or reject a stale read under the caller's contract. Protect external files separately. Test equivalent PostgreSQL behavior under its transaction adapter.
+
+**Indexes and writes.** [Active projections](../../src/config/sessions/session-accessor.sqlite-projection-read.ts) join by session and sequence. [Full-text search](../../src/config/sessions/session-transcript-fts.ts) tracks session-specific rows. Sharing compressed payloads alone leaves linear projection work. Prototype block-local postings joined to authorized spans before ranking, snippets, counts or limits. Return a hit per eligible logical session, not per physical row. Preserve branch-specific identity overrides and keep inherited usage out of child charges. Route [rewrites](../../src/config/sessions/session-accessor.sqlite-transcript-rewrite.ts), [suffix replacement](../../src/config/sessions/session-accessor.sqlite-transcript-suffix.ts), repairs and manual trimming through the same owner. Do not mutate a shared row in place.
+
+**Cold data and backups.** Prefer self-contained cold exports per logical window first. Verify content and publish its durable replacement before releasing hot spans. Cold conversion may duplicate bytes. Avoid sharing a cold file until independently deletable ranges, backup consistency and restore verification work. Inventory spill files, media, delivery artifacts, native provider bindings and plugin-owned data separately. A transcript span cannot grant access to a source-only file. Missing shared data must fail explicitly for affected readers; never substitute another branch or silently use a shorter prompt.
+
+## Migration and rollout proposal
+
+The logical model can promote an ordinary transcript lazily. The physical schema cannot safely promise zero conversion cost for legacy rows.
+
+- **Preferred experiment:** give new writes independent block ownership from creation, with one exclusive extent for ordinary sessions. Upgrade old data through a reviewed migration or convert an eligible legacy window once under maintenance custody. Until converted, use independent forks. Keep one logical reader contract. Measure the cost on sessions that never fork.
+- **Alternative:** rebuild the event table and dependent foreign keys during upgrade. This avoids mixed ownership after activation but can rewrite the entire store, grow the WAL and require temporary space proportional to history. Measure downtime and disk headroom before choosing it.
+- **Reject binding lifetime to a hidden parent.** Copying surviving fragments only at parent deletion moves the expensive operation into purge, which may then require free space precisely when the disk is full.
+
+Follow the [storage review checkpoint](../reference/database-schemas/storage-changes.md#review-checkpoint-for-material-changes). Test upgrades from supported stores, repeat migration, interrupt it, and restore a verified backup into a different path. Set the [reader floor](../../docs/reference/database-schemas/versioning.md) before an older reader could mistake a private tail for the full history. Disabling new sharing does not undo shared writes. Keep the capable reader or materialize and verify every head in an approved conversion. Restoring a pre-upgrade backup alone loses subsequent writes.
+
+## Experiments and open decisions
+
+1. Build a disposable same-store prototype before proposing DDL. Compare direct spans to independent copies for linear cuts, fragmented paths, deep forks and repeated rewrites. Verify no inherited payload writes for an eligible linear fork and no extra per-event ownership records for an ordinary append.
+2. Run a differential oracle over randomized fork, switch, trim, reset, compact, restore and delete sequences. Compare ordered events, visible pages, provider requests, search results, export and usage after each operation. Include sibling revocation, page-boundary cursors, recycled keys and a fork racing the last release. Crash before and after archive publication and cleanup. Check missing, overlapping and orphaned spans explicitly.
+3. Measure cold and warm p50/p95 RPC, writer hold, unrelated writer latency, first prompt, backscroll, search, peak memory, WAL growth, backup size and purge time. Use the incident shape plus empty, deep, wide and 512 MiB cases. The [large-worker test](../../src/config/sessions/session-accessor.parent-fork-worker.test.ts) asserts physical copies; retain that proof for the copy path and add equivalent logical reads and allocation checks for sharing. Set numerical budgets from these comparisons before rollout.
+4. Resolve the release blockers: permitted purge completion semantics, ownership of external artifacts, migration space and downgrade policy, projection strategy, and acceptable ordinary-session overhead. Validate automatic overflow compaction and external engine summary recovery separately. Do not infer those guarantees from manual compaction or a short plugin transcript.
+
+## Verification record
+
+Local commits `1af0392b3e83`, `681c75d8d3c8` and `204711c535a2` test independent copies. Repeat with synthetic data on both storage layouts.
+
+- [Gateway lifecycle](../../test/e2e/qa-lab/runtime/session-fork-lifecycle.e2e.test.ts): concurrent forks, message cuts, backscroll, rewind, branch switch, archive, reset, purge, search, export snapshot, generated compaction, provider requests and restart. Eight generations and 16 surviving branches retained their histories after the ancestors were purged.
+- [First model request](../../test/e2e/qa-lab/runtime/session-fork-first-request.e2e.test.ts): an oversized fork retains recent decisions within budget. The lifecycle suite also checks a test context engine. Set `OPENCLAW_E2E_LOSSLESS_CLAW_DIR` to a trusted, built plugin directory for the optional Lossless Claw case. Version 1.2.0 passed with isolated storage and post-restart prompts. This does not exercise every plugin recovery or summarization path.
+- [Access](../../src/gateway/server.session-fork-access.test.ts): an invited writer can create an independent fork. Revoking source access blocks reads and new forks there. It neither revokes the guest's fork nor grants its contents to the original owner.
+- [Retry](../../src/config/sessions/session-accessor.parent-fork.test.ts) and [writer exit](../../src/config/sessions/session-parent-fork.crash.test.ts): same-store and cross-store replay, no child before commit, complete child after commit.
+- [Eviction](../../src/config/sessions/session-history-eviction.test.ts) and [cold backup](../../src/snapshot/session-cold-storage-backup.test.ts): reclaim an old source generation and restore a full backup with divergent history after removing access to the original database.
+
+## Decision log
+
+- **2026-12-20, agreed:** establish a passing behavioral baseline before changing storage. Explore bulk copy and temporary sessions independently.
+- **2026-12-21, agreed:** keep the external engine test opt-in. Keep the compaction-boundary repair independent of storage work.
+- **2026-12-21, proposed:** promote only history that a fork needs. Preserve a direct path for ordinary sessions. Decide the physical layout after testing deletion and reader costs.
+- **2026-12-21, research:** a parent-window pointer fails the cascade probe. Prototype independent blocks and direct range ownership first. No change to purge semantics is authorized.
