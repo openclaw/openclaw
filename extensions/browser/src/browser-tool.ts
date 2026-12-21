@@ -756,7 +756,7 @@ export function createBrowserTool(
           return jsonResult({
             status: "interrupted",
             message:
-              "The user stepped in during this action. Earlier steps may have completed. Take a fresh snapshot before continuing.",
+              "The user stepped in on this tab. Earlier steps may have completed. Take a fresh snapshot and continue from the current page.",
           });
         }
         if (toolTab.signal.aborted) {

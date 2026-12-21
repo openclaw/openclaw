@@ -811,6 +811,7 @@ it("waits for the last panel input on the selected tab before closing it", async
   const delayed = [
     { kind: "press", key: "Enter" },
     { kind: "type", selector: "input:focus", text: "Draft only", submit: true },
+    { kind: "click", ref: "e4" },
   ].map((action) => {
     const toolTab = createBrowserTabObservation();
     const result = withBrowserRequestScope({ toolTab }, () =>

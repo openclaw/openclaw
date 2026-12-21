@@ -90,14 +90,9 @@ export function withBrowserProfileCapabilities(
             path === "/wait/download" || (path === "/act" && body.kind === "wait" && !body.fn);
           if (!req.requester && toolTab && !readOnlyWait) {
             const needsFreshTarget =
-              path === "/act" &&
-              (body.selector ||
-                body.startSelector ||
-                body.endSelector ||
-                body.fn ||
-                ["clickCoords", "press", "insertText", "batch"].includes(
-                  toStringOrEmpty(body.kind),
-                ));
+              (path === "/act" && body.kind !== "resize" && body.kind !== "close") ||
+              path === "/download" ||
+              path.startsWith("/hooks/");
             return await withBrowserRequestScope(
               {
                 ...scope,
