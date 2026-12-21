@@ -513,6 +513,7 @@ describe("X account monitor", () => {
       SenderName: "@config_maintainer",
       MessageSid: "501",
       ReplyToId: "501",
+      MessageThreadId: "500",
       RawBody: "@roboclawbot please help",
       To: "x:501",
     });

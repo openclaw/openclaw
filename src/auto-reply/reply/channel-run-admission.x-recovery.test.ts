@@ -5,14 +5,17 @@ import {
   copyChildSessionPublication,
   readChildSessionPublication,
 } from "../../channels/message-access/child-session-publication.js";
+import { withTestChannelRegistry } from "../../channels/message-access/host-ingress.test-support.js";
 import type {
   ChannelIngressContextBinding,
   ResolvedChannelMessageIngress,
   ResolveStableChannelMessageIngressParams,
 } from "../../channels/message-access/runtime-types.js";
 import { createHostChannelIngressRuntime } from "../../channels/message-access/runtime.js";
+import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
+import { isDeliveredCurrentSourceReply } from "../../infra/outbound/source-reply-mirror.js";
 import type { PluginRuntime } from "../../plugins/runtime/types.js";
 import { resolveAgentRoute } from "../../routing/resolve-route.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
@@ -24,6 +27,7 @@ import {
   getRawExecuteAgentTurnForTest,
   setupAgentRunnerExecutionTestState,
 } from "./agent-runner-execution.test-support.js";
+import { buildThreadingToolContext } from "./agent-runner-utils.js";
 
 type XPost = { id: string; author_id: string; conversation_id: string; text: string };
 type Publication = ResolveStableChannelMessageIngressParams["childSessionPublication"];
@@ -152,11 +156,45 @@ it.each([
         channelIngress: authorization.ingress,
         from: "x:group:500",
         sender: { id: "30" },
-        conversation: { kind: "group", id: "500" },
+        conversation: { kind: "group", id: post.conversation_id, threadId: post.conversation_id },
         route: { agentId: route.agentId, routeSessionKey: route.sessionKey },
-        reply: { to: "x:501" },
+        reply: { to: "x:501", replyToId: post.id, messageThreadId: post.conversation_id },
         message: { body: post.text, rawBody: post.text },
       });
+      if (scenario === "unrelated mutation") {
+        const { xPlugin } = await loadBundledPluginFacade<{ xPlugin: ChannelPlugin }>({
+          pluginId: "x",
+          artifactBasename: "channel-plugin-api.ts",
+        });
+        await withTestChannelRegistry(xPlugin, async () => {
+          expect(context.MessageThreadId).toBe("500");
+          const toolContext = buildThreadingToolContext({
+            sessionCtx: context,
+            config: cfg,
+            hasRepliedRef: undefined,
+          });
+          expect(toolContext).toMatchObject({
+            currentChannelId: "x:501",
+            currentMessageId: "501",
+            currentThreadTs: "500",
+          });
+          const matches = (parent: string, threadId: string) =>
+            isDeliveredCurrentSourceReply({
+              channel: "x",
+              action: "send",
+              cfg,
+              sessionKey: route.sessionKey,
+              toolContext,
+              actionParams: { target: "x:" + parent, message: "answer" },
+              deliveredPayload: {
+                receipt: { threadId, replyToId: parent, platformMessageIds: ["601"] },
+              },
+            });
+          expect(matches("501", "500")).toBe(true);
+          expect(matches("502", "500")).toBe(false);
+          expect(matches("501", "599")).toBe(false);
+        });
+      }
       const followup = createFollowupRun();
       followup.run.sessionKey = route.sessionKey;
       followup.run.config = cfg;

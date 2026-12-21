@@ -133,6 +133,7 @@ it.each([
   } else {
     const result = await xPlugin.outbound!.sendMedia!(ctx);
     expect(result.receipt?.parts[0]?.kind).toBe("media");
+    expect(result.receipt).toMatchObject({ threadId: "500", replyToId: "501" });
   }
   expect(test.posts()).toEqual([posted(text, ["701"])]);
   expect(test.requests.at(-1)?.path).toBe("/2/tweets");
@@ -143,6 +144,88 @@ it.each([
     });
   }
 });
+
+it.each([
+  {
+    label: "resolved parent",
+    params: {},
+    reply: { source: "explicit" as const, replyToId: "502" },
+    reason: /one X reply target/,
+  },
+  { label: "parent alias", params: { reply_to: "502" }, reason: /one X reply target/ },
+  { label: "conversation alias", params: { thread_id: "600" }, reason: /reply target/ },
+  { label: "numeric parent alias", params: { reply_to: 502 }, reason: /replyTo required/ },
+  { label: "numeric conversation alias", params: { thread_id: 600 }, reason: /threadId required/ },
+])("checks the X $label before posting", async ({ params, reply, reason }) => {
+  const test = await mediaFixture();
+  await expect(
+    xPlugin.actions!.handleAction!({
+      channel: "x",
+      action: "send",
+      cfg: config,
+      reply,
+      params: { to: test.context.to, message: "answer", ...params },
+    }),
+  ).rejects.toThrow(reason);
+  expect(test.requests).toEqual([]);
+});
+
+it("keeps the canonical X parent when aliases conflict", async () => {
+  const test = await mediaFixture();
+  await xPlugin.actions!.handleAction!({
+    channel: "x",
+    action: "send",
+    cfg: config,
+    params: {
+      to: test.context.to,
+      message: "answer",
+      threadId: "500",
+      thread_id: "600",
+      replyTo: "501",
+      reply_to: "502",
+    },
+  });
+  expect(test.posts()).toEqual([{ text: "answer", reply: { in_reply_to_tweet_id: "501" } }]);
+});
+
+it.each([undefined, "500"])(
+  "pairs the last X post with its own parent and preserves the source for thread %s",
+  async (threadId) => {
+    const test = await mediaFixture();
+    const result = await xPlugin.actions!.handleAction!({
+      channel: "x",
+      action: "send",
+      cfg: config,
+      params: { to: test.context.to, message: "a".repeat(300), ...(threadId ? { threadId } : {}) },
+    });
+    expect(test.posts()).toEqual([
+      { text: "a".repeat(280), reply: { in_reply_to_tweet_id: "501" } },
+      { text: "a".repeat(20), reply: { in_reply_to_tweet_id: "901" } },
+    ]);
+    const summary = { ok: true, messageId: "902", threadId: "500", replyToId: "901" };
+    expect(result.details).toMatchObject({
+      ...summary,
+      receipt: {
+        threadId: "500",
+        replyToId: "501",
+        platformMessageIds: ["901", "902"],
+        parts: [
+          {
+            platformMessageId: "901",
+            replyToId: "501",
+            raw: { target: { kind: "conversation", id: "501" } },
+          },
+          {
+            platformMessageId: "902",
+            replyToId: "901",
+            raw: { target: { kind: "conversation", id: "501" } },
+          },
+        ],
+      },
+    });
+    expect(result.content).toEqual([{ type: "text", text: JSON.stringify(summary) }]);
+  },
+);
 
 it("uploads a gallery once and attaches it only to the first caption chunk", async () => {
   const test = await mediaFixture();
@@ -303,7 +386,7 @@ it.each([
     expect(result).toMatchObject({
       status: "partial_failed",
       sentBeforeError: true,
-      receipt: { platformMessageIds: ["901"] },
+      receipt: { platformMessageIds: ["901"], threadId: "500", replyToId: "501" },
       payloadOutcomes: [{ status: "failed", sentBeforeError: true }],
     });
   },

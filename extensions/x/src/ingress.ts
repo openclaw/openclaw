@@ -108,7 +108,7 @@ export async function resolveXIngress(
       entryIdPrefix: "x-entry",
     },
     subject: { stableId: post.author_id },
-    conversation: { kind: "group", id: post.conversation_id },
+    conversation: { kind: "group", id: post.conversation_id, threadId: post.conversation_id },
     contextBinding,
     childSessionPublication,
     event: { kind: "message", authMode: "inbound", mayPair: false },
