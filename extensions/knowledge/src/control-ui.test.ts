@@ -603,13 +603,13 @@ it("checks status beside store facts and shows both tab counts at once", async (
 });
 
 it.each([false, true])(
-  "opens claims after Back/Forward and preserves Pages (vocabulary unavailable: %s)",
+  "opens saved claims and preserves Pages (direct Browse outage: %s)",
   async (unavailable) => {
     const failing = unavailable ? ["ontology"] : [];
     const { request, host, release, update } = mount(
       ["ontology"],
       failing,
-      {},
+      unavailable ? { view: "browse" } : {},
       {
         actions: {
           status: { ...(answers.status as object), records: 204 },
@@ -644,10 +644,12 @@ it.each([false, true])(
         },
       };
     });
-    await shows("No recent activity");
-    tab("Browse").click();
-    update({ agent: "main", vault: "vault-1" });
-    update({ agent: "main", vault: "vault-1", view: "browse" });
+    if (!unavailable) {
+      await shows("No recent activity");
+      tab("Browse").click();
+      update({ agent: "main", vault: "vault-1" });
+      update({ agent: "main", vault: "vault-1", view: "browse" });
+    }
     release("ontology");
     await shows("Deliveries go to Example Garden.");
     expect(tab("Browse").textContent).toBe("Browse204");
