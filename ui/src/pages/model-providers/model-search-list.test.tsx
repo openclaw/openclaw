@@ -211,6 +211,23 @@ it("shows the Gateway's message with a Retry that sends the current query once",
   ]);
 });
 
+it("reserves no result area until there is a query, and collapses it again when cleared", async () => {
+  const pending = createDeferred<unknown>();
+  const view = mount(async () => pending.promise);
+  const results = () => view.container.querySelector(".model-pull-search__results");
+  expect(searchBox(view)).toBeTruthy();
+  expect(results()).toBeNull();
+
+  type(view, "qwen");
+  await elapse(300);
+  await waitForSolid(() => expect(results()).not.toBeNull());
+  pending.resolve({ models: [{ name: "docker.io/ai/qwen3" }] });
+  await waitForSolid(() => expect(view.getByText("docker.io/ai/qwen3")).toBeTruthy());
+
+  type(view, "");
+  await waitForSolid(() => expect(results()).toBeNull());
+});
+
 it("disables Retry with the search box while a pull runs", async () => {
   const pull = createDeferred<unknown>();
   const request = vi.fn<GatewayRequestHandler>(async (method) => {

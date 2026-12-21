@@ -37,6 +37,9 @@ function failureForStatus(status: number): string {
   if (status === 401 || status === 403) {
     return "llmman requires an API key, which the pull card does not send. Find models with llmman search in a terminal.";
   }
+  if (status === 404) {
+    return "Search isn't available on this llmman server. You can still type a model reference below and press Pull.";
+  }
   return status === 502
     ? "llmman could not reach the model registries. Try again shortly."
     : `llmman could not search models (HTTP ${status}).`;

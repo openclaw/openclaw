@@ -145,7 +145,11 @@ describe("ollama.pull.search", () => {
     [502, "model registries"],
     [401, "requires an API key, which the pull card does not send"],
     [403, "llmman search"],
-    [404, "HTTP 404"],
+    [
+      404,
+      "Search isn't available on this llmman server. You can still type a model reference below and press Pull.",
+    ],
+    [500, "HTTP 500"],
   ])("reports HTTP %s with a short message", async (status, message) => {
     const root = await listen(reply({ error: "no" }, status));
 

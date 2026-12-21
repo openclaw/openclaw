@@ -48,46 +48,50 @@ export function ModelSearch(props: {
           onInput={(event) => search.setQuery(event.currentTarget.value)}
         />
       </label>
-      <div class="model-pull-search__results">
-        <Show
-          when={state().phase === "loading" || (state().phase === "ready" && !state().rows.length)}
-        >
-          <div class="model-pull-search__note muted" role="status">
-            {state().phase === "loading"
-              ? t("modelProviders.pull.searching")
-              : t("modelProviders.pull.searchEmpty")}
-          </div>
-        </Show>
-        <Show when={state().phase === "error"}>
-          <div class="model-pull-search__note muted" role="alert">
-            <span>{state().message}</span>
-            <button
-              type="button"
-              class="btn btn--sm"
-              disabled={props.disabled}
-              onClick={() => search.retry()}
-            >
-              {t("modelProviders.pull.searchRetry")}
-            </button>
-          </div>
-        </Show>
-        <For each={state().rows}>
-          {(row) => (
-            <button
-              type="button"
-              class="model-pull-search__row"
-              disabled={props.disabled}
-              onClick={() => props.onSelect(row.name)}
-            >
-              <span>{row.name}</span>
-              <span class="model-pull-search__meta muted">
-                <span>{popularityLabel(row)}</span>
-                <span data-fit={fitTier(row.fit)}>{memoryLabel(row)}</span>
-              </span>
-            </button>
-          )}
-        </For>
-      </div>
+      <Show when={state().phase !== "idle"}>
+        <div class="model-pull-search__results">
+          <Show
+            when={
+              state().phase === "loading" || (state().phase === "ready" && !state().rows.length)
+            }
+          >
+            <div class="model-pull-search__note muted" role="status">
+              {state().phase === "loading"
+                ? t("modelProviders.pull.searching")
+                : t("modelProviders.pull.searchEmpty")}
+            </div>
+          </Show>
+          <Show when={state().phase === "error"}>
+            <div class="model-pull-search__note muted" role="alert">
+              <span>{state().message}</span>
+              <button
+                type="button"
+                class="btn btn--sm"
+                disabled={props.disabled}
+                onClick={() => search.retry()}
+              >
+                {t("modelProviders.pull.searchRetry")}
+              </button>
+            </div>
+          </Show>
+          <For each={state().rows}>
+            {(row) => (
+              <button
+                type="button"
+                class="model-pull-search__row"
+                disabled={props.disabled}
+                onClick={() => props.onSelect(row.name)}
+              >
+                <span>{row.name}</span>
+                <span class="model-pull-search__meta muted">
+                  <span>{popularityLabel(row)}</span>
+                  <span data-fit={fitTier(row.fit)}>{memoryLabel(row)}</span>
+                </span>
+              </button>
+            )}
+          </For>
+        </div>
+      </Show>
     </div>
   );
 }
