@@ -4,7 +4,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { prepareColdArchiveInProcess } from "./session-cold-storage-prepare-process.js";
 
 const child = Object.assign(new EventEmitter(), { stderr: new PassThrough(), send: vi.fn() });
-vi.mock("../../process/spawn-broker/context-state.js", () => ({
+vi.mock("../../process/spawn-broker/context-state.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../process/spawn-broker/context-state.js")>()),
   getSpawnBroker: () => ({ spawn: () => child }),
 }));
 afterEach(() => {
@@ -60,7 +61,7 @@ it.each([false, true])(
       await expect(preparing).resolves.toEqual([]);
     }
     expect(output.read()).toEqual(diagnostic);
-    expect(emitWarning.mock.calls.map(([warning]) => String(warning))).toEqual([]);
+    expect(emitWarning).not.toHaveBeenCalled();
     expect(counts()).toEqual(before);
     expect(output.writableEnded).toBe(false);
     expect(maxAfterAttach).toBe(1);
