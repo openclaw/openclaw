@@ -7,6 +7,7 @@ import {
   mediaDeviceErrorName,
   realtimeTalkDeviceIssueMessage,
   type RealtimeTalkDeviceKind,
+  type RealtimeTalkInputDevice,
 } from "./input.ts";
 
 function realtimeTalkAbortReason(signal: AbortSignal): Error {
@@ -175,4 +176,67 @@ export async function openRealtimeTalkCamera(
   options: { signal?: AbortSignal } = {},
 ): Promise<MediaStream> {
   return openRealtimeTalkMedia("videoinput", videoDeviceId, options.signal);
+}
+
+function normalizeDevices(
+  devices: MediaDeviceInfo[],
+  kind: RealtimeTalkDeviceKind,
+): RealtimeTalkInputDevice[] {
+  const normalized: RealtimeTalkInputDevice[] = [];
+  const seen = new Set<string>();
+  for (const device of devices) {
+    const deviceId = device.deviceId.trim();
+    if (device.kind !== kind || !deviceId || deviceId === "default" || seen.has(deviceId)) {
+      continue;
+    }
+    seen.add(deviceId);
+    normalized.push({
+      deviceId,
+      label:
+        device.label.trim() ||
+        t(
+          kind === "audioinput"
+            ? "chat.composer.microphoneFallback"
+            : "chat.composer.cameraFallback",
+          { number: String(normalized.length + 1) },
+        ),
+    });
+  }
+  return normalized;
+}
+
+function deviceDetailsHidden(devices: MediaDeviceInfo[], kind: RealtimeTalkDeviceKind): boolean {
+  const inputs = devices.filter((device) => device.kind === kind);
+  return inputs.length === 0 || inputs.some((device) => !device.deviceId || !device.label);
+}
+
+export async function resolveRealtimeTalkDevices(
+  devices: MediaDevices,
+  entries: MediaDeviceInfo[],
+  kind: RealtimeTalkDeviceKind,
+  requestPermission: () => boolean,
+) {
+  const permissionRequired = deviceDetailsHidden(entries, kind);
+  if (!permissionRequired || !devices.getUserMedia || !requestPermission()) {
+    return { devices: normalizeDevices(entries, kind), permissionRequired, issue: null };
+  }
+
+  try {
+    const probe = await devices.getUserMedia(
+      kind === "audioinput" ? { audio: true } : { video: true },
+    );
+    probe.getTracks().forEach((track) => track.stop());
+    const refreshed = await devices.enumerateDevices();
+    return {
+      devices: normalizeDevices(refreshed, kind),
+      permissionRequired: deviceDetailsHidden(refreshed, kind),
+      issue: null,
+    };
+  } catch (error) {
+    return {
+      devices: normalizeDevices(entries, kind),
+      permissionRequired,
+      issue: deviceIssueFromError(error),
+    };
+  }
 }
