@@ -406,7 +406,7 @@ export function createDiagnosticsOtelService(
                   ...(headers ? { headers } : {}),
                   ...(metricHttpAgentOptions ? { httpAgentOptions: metricHttpAgentOptions } : {}),
                 }),
-                { emitExporterEvent, signal: "metrics" },
+                { emitExporterEvent, signal: "metrics", logger: ctx.logger, url: metricUrl },
               )
             : undefined;
           const metricInterval =
@@ -441,7 +441,7 @@ export function createDiagnosticsOtelService(
                   ...(headers ? { headers } : {}),
                   ...(traceHttpAgentOptions ? { httpAgentOptions: traceHttpAgentOptions } : {}),
                 }),
-                { emitExporterEvent, signal: "traces" },
+                { emitExporterEvent, signal: "traces", logger: ctx.logger, url: traceUrl },
               )
             : undefined;
           if (traceExporter) {

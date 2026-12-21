@@ -102,3 +102,94 @@ it("does not misclassify a synchronous consumer callback failure", () => {
   ).toThrow("consumer callback failed");
   expect(events).toEqual([]);
 });
+
+it("logs first success, rate-limited outage summaries, and recovery to the gateway logger", () => {
+  let now = 1_000;
+  let nextResult: ExportResult = { code: ExportResultCode.SUCCESS };
+  const exporter = {
+    export(_items: unknown, cb: (result: ExportResult) => void) {
+      cb(nextResult);
+    },
+    shutdown: vi.fn(async () => undefined),
+  };
+  const logger = { info: vi.fn(), warn: vi.fn() };
+
+  observeOtlpExporterHealth(exporter, {
+    emitExporterEvent: createExporterHealthEventEmitter(publish),
+    signal: "logs",
+    logger,
+    url: "http://user:secret@otel-collector:4318/v1/logs?api_key=leak",
+    now: () => now,
+  });
+
+  // First success logs once and strips credentials/query params from the target URL.
+  exporter.export([], vi.fn());
+  exporter.export([], vi.fn());
+  expect(logger.info).toHaveBeenCalledTimes(1);
+  expect(logger.info).toHaveBeenCalledWith(
+    "diagnostics-otel: logs export to http://otel-collector:4318/v1/logs succeeded",
+  );
+
+  // Outage: logs first failure, suppresses bursts, and summarizes after 5m.
+  const timeout = Object.assign(new Error("connect ETIMEDOUT 10.0.0.1:4319"), {
+    code: "ETIMEDOUT",
+  });
+  nextResult = { code: ExportResultCode.FAILED, error: timeout };
+  exporter.export([], vi.fn());
+  exporter.export([], vi.fn());
+  exporter.export([], vi.fn());
+  expect(logger.warn).toHaveBeenCalledTimes(1);
+  expect(logger.warn).toHaveBeenCalledWith(
+    "diagnostics-otel: logs export to http://otel-collector:4318/v1/logs failed: " +
+      "code=ETIMEDOUT connect ETIMEDOUT 10.0.0.1:4319. " +
+      "Further failures are summarized every 5m until an export succeeds.",
+  );
+
+  now += 300_000;
+  exporter.export([], vi.fn());
+  expect(logger.warn).toHaveBeenCalledTimes(2);
+  expect(logger.warn).toHaveBeenLastCalledWith(
+    "diagnostics-otel: logs export to http://otel-collector:4318/v1/logs still failing: " +
+      "3 batch(es) failed in the last 300s, 4 since the first failure " +
+      "(last error: code=ETIMEDOUT connect ETIMEDOUT 10.0.0.1:4319)",
+  );
+
+  // Recovery logs once with total failed batch count.
+  nextResult = { code: ExportResultCode.SUCCESS };
+  exporter.export([], vi.fn());
+  expect(logger.info).toHaveBeenLastCalledWith(
+    "diagnostics-otel: logs export to http://otel-collector:4318/v1/logs recovered after 4 failed batch(es)",
+  );
+});
+
+it("redacts sensitive values in failure messages and isolates logger errors", () => {
+  const exporter = {
+    export(_items: unknown, cb: (result: ExportResult) => void) {
+      cb({
+        code: ExportResultCode.FAILED,
+        error: new Error("auth rejected Bearer sk-ant-api03-secretvalue1234567890"),
+      });
+    },
+    shutdown: vi.fn(async () => undefined),
+  };
+  const logger = {
+    info: vi.fn(),
+    warn: vi.fn(() => {
+      throw new Error("logger sink broken");
+    }),
+  };
+
+  observeOtlpExporterHealth(exporter, {
+    emitExporterEvent: createExporterHealthEventEmitter(publish),
+    signal: "traces",
+    logger,
+    url: "http://127.0.0.1:4319/v1/traces",
+  });
+
+  const resultCb = vi.fn();
+  expect(() => exporter.export([], resultCb)).not.toThrow();
+  expect(resultCb).toHaveBeenCalledOnce();
+  expect(logger.warn).toHaveBeenCalledOnce();
+  const loggedMessage = String(logger.warn.mock.calls[0]?.[0] ?? "");
+  expect(loggedMessage).not.toContain("sk-ant-api03-secretvalue1234567890");
+});

@@ -75,7 +75,7 @@ export function createDiagnosticsLogExporter(params: {
         ...(headers ? { headers } : {}),
         ...(logHttpAgentOptions ? { httpAgentOptions: logHttpAgentOptions } : {}),
       }),
-      { emitExporterEvent, signal: "logs" },
+      { emitExporterEvent, signal: "logs", logger, url: logUrl },
     );
     const logProcessor = new BatchLogRecordProcessor({
       exporter: logExporter,
