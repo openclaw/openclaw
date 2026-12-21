@@ -26,7 +26,7 @@ describe("Gateway core reload policy", () => {
       [v1, v2],
       [v2, v1],
       [v2, v2],
-    ]) {
+    ] as const) {
       expect(
         buildGatewayReloadPlan(
           ["gateway.openclawId.discoveryUrl", "gateway.openclawId.loaderDomain"],
