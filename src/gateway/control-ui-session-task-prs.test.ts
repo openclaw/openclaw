@@ -715,3 +715,77 @@ it("keeps a known cold URL when GitHub metadata fails, and ignores a replaced se
   await fixture.subscriptions.pollNow();
   await vi.waitFor(() => expect(latest()?.taskPullRequestCount).toBe(0));
 });
+
+it("reuses unrestricted task publication lineage selection across connections and isolates interleaved targets", async () => {
+  const otherKey = "agent:main:dashboard:interleaved-target";
+  const childA = "agent:main:subagent:child-a";
+  const childB = "agent:main:subagent:child-b";
+  await fixture.seed(childA, fixture.profile.id, {
+    sessionId: "child-a-id",
+    spawnedBy: sessionKey,
+    updatedAt: 2,
+  });
+  await fixture.seed(otherKey, fixture.profile.id, {
+    sessionId: "other-root-id",
+    updatedAt: 3,
+  });
+  await fixture.seed(childB, fixture.profile.id, {
+    sessionId: "child-b-id",
+    spawnedBy: otherKey,
+    updatedAt: 4,
+  });
+  const projection = getSessionRowProjection(fixture.context)!;
+  await projection.ensureMaterialized();
+  const rootA = projection.describe({ key: sessionKey, agentId: "main" })!;
+  const rootB = projection.describe({ key: otherKey, agentId: "main" })!;
+
+  const selectSpy = vi.spyOn(projection, "selectEntries");
+  const watcherA1 = prepareTaskPublicationSessions(projection, rootA, () => undefined);
+  const watcherA2 = prepareTaskPublicationSessions(projection, rootA, () => undefined);
+  const watcherB1 = prepareTaskPublicationSessions(projection, rootB, () => undefined);
+  const watcherB2 = prepareTaskPublicationSessions(projection, rootB, () => undefined);
+
+  expect(watcherA1.sessions.map((entry) => entry.sessionKey)).toEqual(
+    [sessionKey, childA].toSorted(),
+  );
+  expect(watcherA2.sessions).toBe(watcherA1.sessions);
+  expect(watcherB1.sessions.map((entry) => entry.sessionKey)).toEqual(
+    [otherKey, childB].toSorted(),
+  );
+  expect(watcherB2.sessions).toBe(watcherB1.sessions);
+  // Each root's child lookup should only run once across both connections at the same revision.
+  const callsForRootA = selectSpy.mock.calls.filter(
+    ([query]) =>
+      (query as { parentSessionKey?: { key?: string } }).parentSessionKey?.key === sessionKey,
+  );
+  const callsForRootB = selectSpy.mock.calls.filter(
+    ([query]) =>
+      (query as { parentSessionKey?: { key?: string } }).parentSessionKey?.key === otherKey,
+  );
+  expect(callsForRootA).toHaveLength(1);
+  expect(callsForRootB).toHaveLength(1);
+
+  // Interleaved assertCurrent across both targets after an unrelated session bumps taskPublicationRevision
+  await fixture.seed("agent:main:dashboard:unrelated-bump", fixture.profile.id, {
+    sessionId: "unrelated-bump-id",
+    updatedAt: 5,
+  });
+  await projection.ensureMaterialized();
+  selectSpy.mockClear();
+  watcherA1.assertCurrent();
+  watcherB1.assertCurrent();
+  watcherA2.assertCurrent();
+  watcherB2.assertCurrent();
+  expect(
+    selectSpy.mock.calls.filter(
+      ([query]) =>
+        (query as { parentSessionKey?: { key?: string } }).parentSessionKey?.key === sessionKey,
+    ),
+  ).toHaveLength(1);
+  expect(
+    selectSpy.mock.calls.filter(
+      ([query]) =>
+        (query as { parentSessionKey?: { key?: string } }).parentSessionKey?.key === otherKey,
+    ),
+  ).toHaveLength(1);
+});
