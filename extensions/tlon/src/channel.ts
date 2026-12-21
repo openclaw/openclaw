@@ -30,6 +30,7 @@ import {
   parseTlonTarget,
   resolveTlonOutboundTarget,
   resolveTlonReplyTransport,
+  resolveTlonSelectedRoot,
   resolveTlonThreadRoot,
   tlonTargetId,
 } from "./targets.js";
@@ -51,13 +52,7 @@ function resolveTlonActionTarget({
   if (!peer) {
     throw new Error(`Invalid Tlon target. Use ${formatTargetHint()}`);
   }
-  // Older DM and club sends can carry a numeric quote without a root author.
-  // Keep those flat. The thread command still requires a resolved root.
-  if (peer.kind !== "group" && threadId == null && normalizeTlonPostId(replyTo)) {
-    return { peer, root: undefined };
-  }
-  const root = resolveTlonThreadRoot(peer, threadId ?? replyTo, replyTo, undefined, "explicit");
-  return { peer, root };
+  return { peer, root: resolveTlonSelectedRoot(peer, threadId, replyTo) };
 }
 
 function resolveTlonOutboundSessionRoute(params: ChannelOutboundSessionRouteParams) {

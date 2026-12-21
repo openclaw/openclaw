@@ -136,6 +136,15 @@ export function isTlonDmPost(id: string, peer: string, ownShip: string) {
   return id.startsWith(peer + "/") || id.startsWith(ownShip + "/");
 }
 
+// An explicit reply can select a new root. A legacy numeric chat quote
+// lacks an author, so only the ordinary flat send can carry it.
+export function resolveTlonSelectedRoot(target: TlonTarget, threadId: unknown, replyTo: unknown) {
+  if (target.kind !== "group" && threadId == null && normalizeTlonPostId(replyTo)) {
+    return undefined;
+  }
+  return resolveTlonThreadRoot(target, threadId ?? replyTo, replyTo, undefined, "explicit");
+}
+
 export function resolveTlonReplyTransport(params: {
   to?: string;
   threadId?: string | number | null;
@@ -154,8 +163,11 @@ export function resolveTlonReplyTransport(params: {
     replyToId === currentMessageId ||
     (quote !== undefined && quote === normalize(currentMessageId));
   if (threadId == null) {
-    const peer = params.replyToIsExplicit && !current ? parseTlonTarget(params.to) : null;
-    const root = peer && peer.kind !== "group" && normalizeTlonChatPostId(replyToId);
+    const peer = params.replyToIsExplicit ? parseTlonTarget(params.to) : null;
+    const root =
+      peer && (peer.kind === "group" || !current)
+        ? resolveTlonSelectedRoot(peer, undefined, replyToId)
+        : undefined;
     return root ? { threadId: root, replyToId: root } : null;
   }
   const selected = params.replyToIsExplicit && !current && replyToId != null ? replyToId : threadId;

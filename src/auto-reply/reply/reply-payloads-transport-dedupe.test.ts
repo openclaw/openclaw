@@ -14,6 +14,11 @@ const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: Chann
   artifactBasename: "api.ts",
 });
 
+const { tlonPlugin } = await loadBundledPluginFacade<{ tlonPlugin: ChannelPlugin }>({
+  pluginId: "tlon",
+  artifactBasename: "api.ts",
+});
+
 const flatPlugin: ChannelPlugin = {
   ...createChannelTestPluginBase({ id: "test-flat" }),
   threading: {
@@ -25,7 +30,7 @@ beforeEach(() => {
   resetPluginRuntimeStateForTest();
   setActivePluginRegistry(
     createTestRegistry(
-      [telegramPlugin, flatPlugin].map((plugin) => ({
+      [telegramPlugin, flatPlugin, tlonPlugin].map((plugin) => ({
         pluginId: plugin.id,
         plugin,
         source: "test",
@@ -35,6 +40,28 @@ beforeEach(() => {
 });
 afterEach(() => resetPluginRuntimeStateForTest());
 
+it.each([
+  ["DM same root", "~bus", undefined, "~bus/1234", "~bus/1.234", 0],
+  ["DM flat tool send", "~bus", undefined, "~bus/1234", undefined, 1],
+  ["club same root", "club:0v1.abcde", undefined, "~bus/1234", "~bus/1.234", 0],
+  ["club other root", "club:0v1.abcde", undefined, "~bus/1234", "~bus/2.345", 1],
+  ["DM current quote", "~bus", "~zod/1.234", "~bus/5678", "~zod/1.234", 0],
+  ["DM implicit original", "~bus", "~zod/1.234", "~bus/9012", undefined, 1],
+  ["group same root", "chat/~nec/general", undefined, "1.234", "1234", 0],
+  ["flat numeric quote", "~bus", undefined, "1234", undefined, 0],
+] as const)("matches Tlon delivery for %s", (_name, to, thread, quote, threadId, count) =>
+  expectRemaining("tlon", "all", {
+    origin: `tlon:${to}`,
+    thread,
+    quote,
+    to,
+    threadId,
+    threadImplicit: !threadId,
+    count,
+    currentMessageId: to.startsWith("chat/") ? "5678" : "~bus/5.678",
+  }),
+);
+
 async function expectRemaining(
   provider: string,
   mode: "off" | "all" | undefined,
@@ -43,13 +70,26 @@ async function expectRemaining(
     thread?: string | number;
     to: string;
     threadId?: string;
+    quote?: string;
+    currentMessageId?: string;
+    threadImplicit?: boolean;
     count: number;
   },
 ) {
   const text = "The completed answer.";
-  const sentTargets = [{ tool: "message", provider, to: row.to, threadId: row.threadId, text }];
+  const sentTargets = [
+    {
+      tool: "message",
+      provider,
+      to: row.to,
+      threadId: row.threadId,
+      threadImplicit: row.threadImplicit,
+      text,
+    },
+  ];
   const route = {
-    payloads: [{ text }],
+    payloads: [{ text: row.quote ? `[[reply_to:${row.quote}]] ${text}` : text }],
+    currentMessageId: row.currentMessageId,
     messageProvider: provider,
     originatingTo: row.origin,
     originatingThreadId: row.thread,
@@ -61,7 +101,7 @@ async function expectRemaining(
     blockReplyPipeline: null,
     replyToMode: mode ?? "off",
     replyToChannel: provider,
-    currentMessageId: mode && "current-message",
+    currentMessageId: row.currentMessageId ?? (mode && "current-message"),
     messagingToolSentTargets: sentTargets,
   });
   const queued = resolveFollowupDeliveryPayloads({

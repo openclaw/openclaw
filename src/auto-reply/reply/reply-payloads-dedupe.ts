@@ -37,6 +37,7 @@ type MessagingToolDedupeRouteParams = {
   messagingToolSentTargets?: MessagingToolSend[];
   originatingTo?: string;
   originatingDeliveryTo?: string;
+  currentMessageId?: string;
   originatingThreadId?: string | number;
   replyToId?: string;
   replyToIsExplicit?: boolean;
@@ -126,6 +127,8 @@ function resolveOriginThreadIdForPayload(
   const transport = resolveReplyTransport({
     cfg: params.config,
     accountId: params.accountId,
+    to: params.originatingDeliveryTo ?? params.originatingTo,
+    currentMessageId: params.currentMessageId,
     threadId: originThreadId,
     replyToId,
     replyToIsExplicit: params.replyToIsExplicit,
@@ -159,6 +162,11 @@ export function getMatchingMessagingToolReplyTargets(
     provider,
     accountId: originAccount,
   });
+  // An implicit tool send belonged to the original thread. An explicit
+  // reply tag on the final payload can select a different destination.
+  const implicitThreadId = params.replyToIsExplicit
+    ? stringifyRouteThreadId(params.originatingThreadId)
+    : originThreadId;
   return sentTargets.filter((target) => {
     const targetProvider = normalizeProviderForComparison(target.provider);
     if (targetProvider && targetProvider !== "message" && targetProvider !== provider) {
@@ -187,7 +195,7 @@ export function getMatchingMessagingToolReplyTargets(
     const targetRoute = {
       ...originRoute,
       to: targetTo,
-      threadId: target.threadId ?? (target.threadImplicit ? originThreadId : undefined),
+      threadId: target.threadId ?? (target.threadImplicit ? implicitThreadId : undefined),
     };
     if (channelRouteTargetsMatchExact({ left: originRoute, right: targetRoute })) {
       return true;
