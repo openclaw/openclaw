@@ -473,7 +473,7 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
     mutate: (members) => {
       const entries = children(members);
       if (!entries.length) {
-        return;
+        return undefined;
       }
       batchRunIds = entries.map((entry) => entry.runId).toSorted();
       for (const entry of entries) {
@@ -539,7 +539,7 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
             entry.requesterSettleWake!.batchRunIds = retained;
           }
           rearmGeneration = generationId;
-          return;
+          return undefined;
         }
         throw new SubagentRegistryWriteError(
           "committed",
