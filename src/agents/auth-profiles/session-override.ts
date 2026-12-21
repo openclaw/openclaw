@@ -350,12 +350,13 @@ async function resolveSessionAuthProfileOverride(
     profileId: sessionEntry.authProfileOverride,
   });
   const providers = uniqueProviders(provider, params.acceptedProviderIds);
+  const sessionModel = sessionEntry.model ?? params.modelId;
   const orderResolutions = providers.map((candidateProvider) =>
     resolveAuthProfileOrderWithMetadata({
       cfg,
       store,
       provider: candidateProvider,
-      forModel: sessionEntry.model,
+      forModel: sessionModel,
     }),
   );
   const order = [...new Set(orderResolutions.flatMap((resolution) => resolution.profileIds))];
@@ -467,7 +468,7 @@ async function resolveSessionAuthProfileOverride(
   }
 
   const isProfileUnavailableForSessionModel = (profileId: string) =>
-    isProfileInCooldown(store, profileId, undefined, sessionEntry.model);
+    isProfileInCooldown(store, profileId, undefined, sessionModel);
   const currentUnavailable = current ? isProfileUnavailableForSessionModel(current) : false;
   const compactionCount = sessionEntry.compactionCount ?? 0;
   const retryableHigherPriorityProfile =
