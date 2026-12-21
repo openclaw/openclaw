@@ -71,6 +71,22 @@ export function resolveRecoveryArtifact(
   );
 }
 
+function isIntactFullOriginal(move: SessionSqliteMigrationMove): boolean {
+  const recorded = move.artifact?.identity;
+  const stat = statMigrationPath(move.archivePath, { bigint: true });
+  return Boolean(
+    recorded &&
+    stat?.isFile() &&
+    stat.nlink === 1n &&
+    move.kind === "database-backup" &&
+    move.artifact?.disposal.state === "retained" &&
+    !move.archivePath.endsWith(".scoped.bak") &&
+    String(stat.ino) === recorded.ino &&
+    String(stat.mtimeNs) === recorded.mtimeNs &&
+    Number(stat.size) === recorded.size,
+  );
+}
+
 export function isSettledInterruptedDisposal(move: SessionSqliteMigrationMove): boolean {
   const disposal = move.artifact?.disposal;
   return (
@@ -189,14 +205,16 @@ export function collectRecoveryInventory(params: {
                 ? target.sqlitePath === expected.path && target.agentId === expected.agentId
                 : path.dirname(target.sqlitePath) === path.dirname(expected.path))));
         if (
+          trusted &&
           target.databaseIdentity &&
           manifest.completedAt &&
           target.validationBeforeArchive === "passed" &&
           target.issues.every(isSessionSqliteMigrationWarning) &&
-          target.completedMoves.every((move) => statMigrationPath(move.archivePath)?.isFile())
+          target.completedMoves.length > 0 &&
+          target.completedMoves.every(isIntactFullOriginal)
         ) {
           const at = Math.max(
-            Date.parse(manifest.completedAt),
+            Date.parse(manifest.startedAt),
             latestOriginalAt.get(target.sqlitePath) ?? 0,
           );
           latestOriginalAt.set(target.sqlitePath, at);

@@ -316,7 +316,9 @@ it("offers originals once a later app-published release trial commits without an
   ]);
 });
 
-async function previewAfterLaterMigration(removeNewerOriginal = false) {
+async function previewAfterLaterMigration(
+  newerOriginal?: "missing" | "truncated" | "scoped" | "captured-before-older-completed",
+) {
   const destination = path.join(stateDir, "agents", "main", "agent", "openclaw-agent.sqlite");
   fs.mkdirSync(path.dirname(destination), { recursive: true });
   {
@@ -328,8 +330,19 @@ async function previewAfterLaterMigration(removeNewerOriginal = false) {
   const archives = [older, newer].map(
     (stored) => stored.manifest.targets[0]!.completedMoves[0]!.archivePath,
   );
-  if (removeNewerOriginal) {
+  if (newerOriginal === "missing") {
     fs.unlinkSync(archives[1]!);
+  } else if (newerOriginal === "truncated") {
+    fs.truncateSync(archives[1]!, 0);
+  } else if (newerOriginal === "scoped") {
+    const scoped = archives[1]!.replace(/\.bak$/u, ".scoped.bak");
+    fs.renameSync(archives[1]!, scoped);
+    const text = fs.readFileSync(newer.manifestPath, "utf8").replaceAll(archives[1]!, scoped);
+    fs.writeFileSync(newer.manifestPath, text);
+  } else if (newerOriginal === "captured-before-older-completed") {
+    older.manifest.startedAt = new Date(Date.now() - 120_000).toISOString();
+    older.manifest.completedAt = new Date(Date.now() + 10_000).toISOString();
+    fs.writeFileSync(older.manifestPath, JSON.stringify(older.manifest, null, 2));
   }
   return outcomes(await inspectSessionSqliteRecovery({ cfg: {}, env }), archives).map((row) =>
     row.slice(0, 2),
@@ -343,10 +356,20 @@ it("offers originals superseded by a later verified migration of the same databa
   ]);
 });
 
-it("keeps the older original when the later migration's original is gone", async () => {
-  expect((await previewAfterLaterMigration(true))[0]).toEqual([
-    "protected",
-    "awaiting-later-completed-update",
+it.each(["missing", "truncated", "scoped"] as const)(
+  "keeps the older original when the later original is %s",
+  async (newerOriginal) => {
+    expect((await previewAfterLaterMigration(newerOriginal))[0]).toEqual([
+      "protected",
+      "awaiting-later-completed-update",
+    ]);
+  },
+);
+
+it("orders migration originals by capture time, not completion time", async () => {
+  expect(await previewAfterLaterMigration("captured-before-older-completed")).toEqual([
+    ["protected", "awaiting-later-completed-update"],
+    ["protected", "awaiting-later-completed-update"],
   ]);
 });
 
