@@ -260,6 +260,9 @@ export async function runPortableResearch(
     }
   };
   const addSource = (source: Omit<ResearchSource, "id" | "fingerprint">) => {
+    if (source.url && sources.some((item) => item.url === source.url)) {
+      return;
+    }
     const remaining = 60_000 - retainedBytes;
     const originalBytes = Buffer.byteLength(source.text);
     if (originalBytes > remaining) {

@@ -145,8 +145,9 @@ session's normal tool policy.
 Use `sources.allowDomains` / `denyDomains` to select accepted evidence.
 Denied domains take precedence. These are evidence filters, not a network
 firewall: search and redirect transports retain their own network policies.
-Duplicate source text counts once. The retained corpus is limited to 60,000
-UTF-8 bytes; omitted or unreadable material is reported as a gap.
+Deep Research counts identical text or links that lead to the same final URL
+as one source. Each fetch still counts toward the budget. Deep Research keeps
+up to 60,000 UTF-8 bytes and reports omitted or unreadable material as a gap.
 
 Supply `sources.documents: [{ "title": "...", "text": "..." }]` for local-text
 research. Documents disable public search by default; explicitly set
