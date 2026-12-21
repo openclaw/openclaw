@@ -83,7 +83,7 @@ it.each([
     await updateCommand({ tag: targetMetadata.version, yes: true, dryRun: true, json });
 
     const output = json ? JSON.stringify(lastJson()) : log.mock.calls.flat().join("\n");
-    expect(output).toContain("SECURITY WARNING");
+    expect(output.split("SECURITY WARNING").length - 1).toBe(1);
     expect(output).toContain(`Node.js ${version}`);
     expect(output).not.toContain("Would refuse update");
     expectUnstaged();
