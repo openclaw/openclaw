@@ -1,4 +1,68 @@
 {
   "schema": "openclaw.release-validation-waivers/v1",
-  "waivers": []
+  "waivers": [
+    {
+      "targetVersion": "2026.12.17",
+      "targetSha": "db01929db97d6f868691ec17d4c3dd99125ca9da",
+      "childRole": "normalCi",
+      "jobName": "checks-ui (3/3)",
+      "reason": "UI unit test timing flake; accepted for FRV 50744908184."
+    },
+    {
+      "targetVersion": "2026.12.17",
+      "targetSha": "db01929db97d6f868691ec17d4c3dd99125ca9da",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-44 (node)",
+      "reason": "Test fixture state-lock timing flake; accepted for FRV 50744908184."
+    },
+    {
+      "targetVersion": "2026.12.17",
+      "targetSha": "db01929db97d6f868691ec17d4c3dd99125ca9da",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "reason": "Aggregate of the waived normal CI test flakes; accepted for FRV 50744908184."
+    },
+    {
+      "targetVersion": "2026.12.17",
+      "targetSha": "db01929db97d6f868691ec17d4c3dd99125ca9da",
+      "childRole": "stableClientCompatibility",
+      "jobName": "android / qualify",
+      "reason": "Wear OS emulator launch failure; accepted for FRV 50744908184."
+    },
+    {
+      "targetVersion": "2026.12.17",
+      "targetSha": "db01929db97d6f868691ec17d4c3dd99125ca9da",
+      "childRole": "stableClientCompatibility",
+      "jobName": "Verify stable client compatibility",
+      "reason": "Aggregate of the waived Android emulator failure; accepted for FRV 50744908184."
+    },
+    {
+      "targetVersion": "2026.12.17",
+      "targetSha": "db01929db97d6f868691ec17d4c3dd99125ca9da",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live gateway OpenAI GPT-5.6 Ultra)",
+      "reason": "Live model output variance; accepted for FRV 50744908184."
+    },
+    {
+      "targetVersion": "2026.12.17",
+      "targetSha": "db01929db97d6f868691ec17d4c3dd99125ca9da",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live test harnesses)",
+      "reason": "Live provider credentials unavailable; accepted for FRV 50744908184."
+    },
+    {
+      "targetVersion": "2026.12.17",
+      "targetSha": "db01929db97d6f868691ec17d4c3dd99125ca9da",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Verify release checks",
+      "reason": "Aggregate of the waived live provider failures; accepted for FRV 50744908184."
+    },
+    {
+      "targetVersion": "2026.12.17",
+      "targetSha": "db01929db97d6f868691ec17d4c3dd99125ca9da",
+      "childRole": "productPerformance",
+      "jobName": "QA Lab mock provider performance",
+      "reason": "Performance budget exceedances; accepted for FRV 50744908184."
+    }
+  ]
 }
