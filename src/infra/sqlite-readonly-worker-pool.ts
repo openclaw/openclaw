@@ -11,6 +11,7 @@ import { createSqliteLifecycleAggregateError } from "./sqlite-lifecycle-errors.j
 import { sqliteReadOnlyOperationRequiresProcessRetirement } from "./sqlite-readonly-operation-lifecycle.js";
 import {
   readOnlyWorkerScope,
+  shouldReuseBusySqliteAuthReader,
   type SqliteReadOnlyWorkerScope,
 } from "./sqlite-readonly-worker-context.js";
 import type {
@@ -146,6 +147,12 @@ export function createSqliteReadOnlyWorkerPool(
     launch: SqliteReadOnlyWorkerLaunch,
   ): Promise<(typeof scopedReadWorkers)[number]> {
     assertBrokerOpen(launch);
+    const preferBusyReader =
+      options.mode === "auth-profile-rows" &&
+      options.source === "canonical" &&
+      !options.artifactPreserving &&
+      launch.transport.kind === "native" &&
+      shouldReuseBusySqliteAuthReader();
     const stateful =
       options.mode === "operation" &&
       (options.command.type === "pageCache.begin" || options.command.type === "pageCache.step");
@@ -184,19 +191,25 @@ export function createSqliteReadOnlyWorkerPool(
           !candidate.session.isRetired() &&
           (candidate.queued > 0 || candidate.idleSince !== undefined),
       );
+      // Released capacity or a new launch serves a read sooner than waiting out that close, so a
+      // closing slot is taken only as the last fallback below.
+      const usable = compatible.filter(
+        (candidate) =>
+          !candidate.session || candidate.queued > 0 || candidate.idleSince !== undefined,
+      );
       const leastQueued = (slots: typeof compatible) =>
         slots.reduce((best, candidate) => (candidate.queued < best.queued ? candidate : best));
       let slot = live.find((candidate) => candidate.queued === 0);
-      const pressure = !slot && compatible.length > 0 && isMemoryPressureHigh();
+      const pressure = !slot && usable.length > 0 && isMemoryPressureHigh();
       // Under pressure, share a reserved reader (live or a pending replacement) before claiming
-      // another closing slot, so reclaimed memory is not undone by parallel restarts.
-      const reserved = compatible.filter((candidate) => candidate.queued > 0);
-      if (!slot && pressure && reserved.length > 0) {
+      // another slot, so reclaimed memory is not undone by parallel restarts.
+      const reserved = usable.filter((candidate) => candidate.queued > 0);
+      if (!slot && (pressure || preferBusyReader) && reserved.length > 0) {
         slot = leastQueued(reserved);
       }
-      slot ??= compatible.find((candidate) => candidate.queued === 0);
+      slot ??= usable.find((candidate) => candidate.queued === 0);
       if (!slot && pressure) {
-        slot = leastQueued(compatible);
+        slot = leastQueued(usable);
       }
       if (!slot) {
         const batch = pressureBatchFor(launch);
@@ -380,10 +393,11 @@ export function createSqliteReadOnlyWorkerPool(
           if (
             !stateful &&
             ((options.mode === "operation" &&
-              sqliteReadOnlyOperationRequiresProcessRetirement(options.command.type)) ||
+              sqliteReadOnlyOperationRequiresProcessRetirement(options.command.type, value)) ||
               !getSqliteRuntimeCapabilities().explicitSqliteCloseReleasesNativeResources)
           ) {
             await closeSlot(selected);
+            options.signal?.throwIfAborted();
           }
           return value;
         } catch (error) {

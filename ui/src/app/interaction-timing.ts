@@ -406,7 +406,6 @@ export function startControlUiInteractionTiming(
   const markInitialPresentation = (): void => {
     initialPresentationSeen = true;
   };
-  onAppOpenClaimAttempt = markInitialPresentation;
 
   const onDocumentVisibilityChange = (): void => {
     if (isDocumentHidden()) {
@@ -660,11 +659,17 @@ export function startControlUiInteractionTiming(
     }
   };
 
+  const onAppOpenClaim = (): void => {
+    syncGatewayState();
+    markInitialPresentation();
+  };
+  onAppOpenClaimAttempt = onAppOpenClaim;
+
   const unsubscribeGateway = gateway.subscribe(syncGatewayState);
   syncGatewayState();
 
   return () => {
-    if (onAppOpenClaimAttempt === markInitialPresentation) {
+    if (onAppOpenClaimAttempt === onAppOpenClaim) {
       onAppOpenClaimAttempt = null;
     }
     stopDocumentVisibility();

@@ -16,7 +16,6 @@ import { requestActiveCronJobCancellation } from "../cron/active-jobs.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
   matchesOperatorStartedWork,
-  type OperatorStartedWorkSelector,
   type SessionWriteStartFacts,
 } from "../infra/exec-request-context.js";
 import type { GatewayAccessGrantTerminationResult } from "../plugins/gateway-access-policy.types.js";
@@ -42,13 +41,22 @@ import {
 } from "./chat-abort-lifecycle-internal.js";
 import { createChatAbortOps } from "./chat-abort-ops.js";
 import { createChatAbortSignalReason } from "./chat-abort.js";
+import { sameScheduleLineage } from "./openclaw-id/schedule-lineage.js";
 import { accessLossStopText } from "./operator-refusal.js";
 import { stopExactClientRun } from "./server-methods/chat-abort-exact-run.js";
 import { prepareChatAbortSessionSnapshot } from "./server-methods/chat-aborted-partial.js";
 import { injectGatewayAssistantMessage } from "./server-methods/chat-inject.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { captureGatewayScopeMatcher } from "./session-runtime-scope.js";
-import { stopWorkerProcessesStartedBy } from "./worker-environments/stop-requester-processes.js";
+import {
+  stopWorkerProcessesStartedBy,
+  type AccessLossSelector,
+  type RunningWorkerProcess,
+} from "./worker-environments/stop-requester-processes.js";
+
+export type OperatorStopResult = GatewayAccessGrantTerminationResult & {
+  runningProcesses?: RunningWorkerProcess[];
+};
 
 type AccessLossStopReason = "access-removed" | "access-reduced";
 
@@ -61,7 +69,7 @@ type ScheduledWorkSelector = {
   reason: string;
 };
 
-type OperatorStopParams = OperatorStartedWorkSelector & {
+type OperatorStopParams = AccessLossSelector & {
   session?: ChatRef & { sessionId: string };
   stopReason: AccessLossStopReason;
   lostWriteAccess?: (initiator: AdmittedRunOperatorAuthority) => boolean;
@@ -72,7 +80,7 @@ export function stopWorkStartedBy(selector: ScheduledWorkSelector): { stopReques
 export function stopWorkStartedBy(
   context: GatewayRequestContext,
   params: OperatorStopParams,
-): Promise<GatewayAccessGrantTerminationResult>;
+): Promise<OperatorStopResult>;
 export function stopWorkStartedBy(
   ...args: [ScheduledWorkSelector] | [GatewayRequestContext, OperatorStopParams]
 ) {
@@ -92,13 +100,18 @@ export function stopWorkStartedBy(
 async function stopOperatorWork(
   context: GatewayRequestContext,
   params: OperatorStopParams,
-): Promise<GatewayAccessGrantTerminationResult> {
+): Promise<OperatorStopResult> {
   const { session: selectedSession } = params;
   const startedBy = (
     identity: { sessionKey?: string; agentId?: string; sessionId?: string; storePath?: string },
     initiator?: AdmittedRunOperatorAuthority,
   ) =>
-    matchesOperatorStartedWork(params, initiator) &&
+    ("openclawIdLineage" in params
+      ? Boolean(
+          initiator?.openclawIdPrincipal?.authority &&
+          sameScheduleLineage(params.openclawIdLineage, initiator.openclawIdPrincipal.authority),
+        )
+      : matchesOperatorStartedWork(params, initiator)) &&
     (!params.lostWriteAccess || Boolean(initiator && params.lostWriteAccess(initiator))) &&
     (selectedSession === undefined || matchesSessionTranscriptAddress(identity, selectedSession));
   const matchesGateway = captureGatewayScopeMatcher(context.resolveGatewayContext);
@@ -149,7 +162,7 @@ async function stopOperatorWork(
     context.logGateway.warn(`Commands stopped after access loss: ${formatErrorMessage(error)}`);
   });
   const workerResult = await stopWorkerProcessesStartedBy(context, params).catch(
-    (error: unknown): { unconfirmed: boolean; workerIds: string[] } => {
+    (error: unknown): Awaited<ReturnType<typeof stopWorkerProcessesStartedBy>> => {
       settlementFailures.push(error);
       context.logGateway.warn(
         `Worker commands stopped after access loss: ${formatErrorMessage(error)}`,
@@ -157,7 +170,7 @@ async function stopOperatorWork(
       return { unconfirmed: true, workerIds: [] };
     },
   );
-  const { workerIds } = workerResult;
+  const { workerIds, runningProcesses } = workerResult;
   const bySession = new Map<
     string,
     {
@@ -269,7 +282,11 @@ async function stopOperatorWork(
     }
   }
   return settlementFailures.length || workerResult.unconfirmed
-    ? { status: "unconfirmed", ...(workerIds.length ? { workerIds } : {}) }
+    ? {
+        status: "unconfirmed",
+        ...(workerIds.length ? { workerIds } : {}),
+        ...(runningProcesses ? { runningProcesses } : {}),
+      }
     : { status: "stopped" };
 }
 

@@ -1251,7 +1251,7 @@ jobs:
           import { appendFileSync, readFileSync } from "node:fs";
           import { compareReleaseVersions, parseReleaseVersion } from "./scripts/lib/release-version.mjs";
           import { isPackageRecoveryScenario, parseUpgradeSurvivorScenarios } from "./scripts/lib/upgrade-survivor-policy.mjs";
-          import { RELEASE_PACKAGE_ACCEPTANCE_LANES } from "./scripts/plan-release-workflow-matrix.mjs";
+          import { createReleaseCheckSelection } from "./scripts/plan-release-workflow-matrix.mjs";
 
           const candidate = parseReleaseVersion(process.env.CANDIDATE_VERSION);
           const workflow = parseReleaseVersion(JSON.parse(readFileSync("package.json", "utf8")).version);
@@ -1302,7 +1302,7 @@ jobs:
             .join(" ");
           const lanes = process.env.PACKAGE_ACCEPTANCE_LANES;
           const sourceUpdate = supportsReleaseUpdate && process.env.RELEASE_PHASE === "candidate" &&
-            lanes === RELEASE_PACKAGE_ACCEPTANCE_LANES &&
+            lanes === createReleaseCheckSelection().package_acceptance_lanes &&
             ref === process.env.CANDIDATE_SOURCE_SHA && ref === process.env.GITHUB_SHA &&
             (!context || context === `release/${candidate.baseVersion}`) &&
             candidate.version === workflow.version;

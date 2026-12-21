@@ -209,27 +209,54 @@ export function Menu(props: BranchProps): JSX.Element {
       return false;
     },
   });
-  const registeredElements = (): HTMLElement[] =>
-    [...new Set([...binding.items(false), ...(props.controls?.elements ?? [])])]
-      .filter((element) => overlay.surface.contains(element))
-      .toSorted(compareMenuElements);
+  const registeredElements = (): HTMLElement[] => {
+    const items = binding.items(false);
+    const controls = props.controls?.elements;
+    if (!controls?.size) {
+      return items;
+    }
+    const elements = new Set(items);
+    for (const control of controls) {
+      if (overlay.surface.contains(control)) {
+        elements.add(control);
+      }
+    }
+    return [...elements];
+  };
   const formControls = (): HTMLElement[] =>
-    registeredElements().filter(
-      (control) =>
-        control.matches(MENU_FORM_CONTROL_SELECTOR) &&
-        ownsMenuTarget(overlay, control) &&
-        (control.tabIndex >= 0 || control.closest('[role^="menuitem"]')) &&
-        !control.matches(':disabled, [aria-disabled="true"]') &&
-        !control.closest("[inert]") &&
-        control.checkVisibility({ checkVisibilityCSS: true }),
-    );
+    registeredElements()
+      .filter(
+        (control) =>
+          control.matches(MENU_FORM_CONTROL_SELECTOR) &&
+          ownsMenuTarget(overlay, control) &&
+          (control.tabIndex >= 0 || control.closest('[role^="menuitem"]')) &&
+          !control.matches(':disabled, [aria-disabled="true"]') &&
+          !control.closest("[inert]") &&
+          control.checkVisibility({ checkVisibilityCSS: true }),
+      )
+      .toSorted(compareMenuElements);
+  // Keyed moves can change DOM order without re-registering controls.
+  const firstRegistered = <T extends HTMLElement>(select: (node: HTMLElement) => T | undefined) => {
+    let first: T | undefined;
+    for (const node of registeredElements()) {
+      const match = select(node);
+      if (
+        match &&
+        match.closest('[role="menu"]') === overlay.surface &&
+        (!first || compareMenuElements(match, first) < 0)
+      ) {
+        first = match;
+      }
+    }
+    return first;
+  };
   const focusItem = (intent: "first" | "last") => {
     const initial =
       intent === "first"
-        ? registeredElements().find(
-            (node) =>
-              node.matches("[data-initial-focus], [autofocus]") &&
-              node.closest('[role="menu"]') === overlay.surface,
+        ? firstRegistered((node) =>
+            node.hasAttribute("data-initial-focus") || node.hasAttribute("autofocus")
+              ? node
+              : undefined,
           )
         : undefined;
     const target =
@@ -277,11 +304,8 @@ export function Menu(props: BranchProps): JSX.Element {
     pointerFocus: () => props.pointerFocus ?? "menu",
   });
   const searchInput = () =>
-    registeredElements().find(
-      (node): node is HTMLInputElement =>
-        node instanceof HTMLInputElement &&
-        node.hasAttribute("data-search") &&
-        node.closest('[role="menu"]') === overlay.surface,
+    firstRegistered((node) =>
+      node instanceof HTMLInputElement && node.hasAttribute("data-search") ? node : undefined,
     );
   const searchKeydown = nativeListener(
     "keydown",

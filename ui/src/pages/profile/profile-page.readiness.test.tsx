@@ -196,3 +196,82 @@ it.each(["delayed", "rejected"] as const)(
     }
   },
 );
+
+it("keeps profile app_open across a superseded identity read when preferences change mid-flight", async () => {
+  const firstIdentity = createDeferred<{ profile: typeof modelAccountProfile }>();
+  const secondIdentity = createDeferred<{ profile: typeof modelAccountProfile }>();
+  let selfCallCount = 0;
+  const recorded: Array<{ interaction?: string; outcome?: string }> = [];
+  const request = mockRpc({
+    "users.self": () => {
+      selfCallCount += 1;
+      return selfCallCount === 1 ? firstIdentity.promise : secondIdentity.promise;
+    },
+    "users.prefs.get": () => ({ status: "ok", entries: {} }),
+    "users.listModelAccounts": () => ({
+      profileId: modelAccountProfile.id,
+      accounts: [],
+      links: [],
+    }),
+    "users.github.status": () => disconnectedGitHub,
+    [CONTROL_UI_INTERACTIONS_METHOD]: (params: unknown) => {
+      if (params && typeof params === "object" && "samples" in params) {
+        const samples = (params as { samples?: typeof recorded }).samples;
+        if (Array.isArray(samples)) {
+          recorded.push(...samples);
+        }
+      }
+      return { accepted: 1 };
+    },
+  });
+  const harness = createConnectedContext(request as GatewayBrowserClient["request"], {
+    id: modelAccountProfile.id,
+    name: "Ada",
+  });
+  harness.emitHello(gatewayHelloForMethods([CONTROL_UI_INTERACTIONS_METHOD], ["operator.write"]));
+  const stopTiming = startControlUiInteractionTiming(
+    harness.context.gateway,
+    {
+      getState: () => ({ location: { pathname: "/profile" } }),
+      subscribe: () => () => {},
+    },
+    "",
+    () => true,
+  );
+  const page = mountProfilePage(harness.context);
+  try {
+    await waitForSolid(() => {
+      expect(selfCallCount).toBe(1);
+    });
+    // A preference-changed event while users.self #1 is pending supersedes the initial read.
+    harness.emitEvent({
+      type: "event",
+      event: "users.prefs.changed",
+      payload: { profileId: modelAccountProfile.id },
+    });
+    await waitForSolid(() => {
+      expect(selfCallCount).toBe(2);
+    });
+    firstIdentity.resolve({ profile: modelAccountProfile });
+    secondIdentity.resolve({ profile: modelAccountProfile });
+    await waitForSolid(() => {
+      expect(page.textContent).toContain("ada@example.test");
+    });
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => resolve());
+    });
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(
+      recorded
+        .filter((s) => s.interaction === "app_open")
+        .map((s) => `${String(s.interaction)}:${String(s.outcome)}`),
+    ).toEqual(["app_open:ok"]);
+  } finally {
+    Reflect.deleteProperty(document, "visibilityState");
+    firstIdentity.resolve({ profile: modelAccountProfile });
+    secondIdentity.resolve({ profile: modelAccountProfile });
+    stopTiming();
+    page.unmount();
+  }
+});

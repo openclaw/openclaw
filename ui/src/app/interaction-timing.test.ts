@@ -481,6 +481,37 @@ describe("startControlUiInteractionTiming", () => {
     } finally {
       stopDeferred();
     }
+
+    const racedGw = createFakeGateway();
+    const racedRouter = createFakeRouter("/settings/advanced");
+    const racedClaim: { handle: ReturnType<typeof claimControlUiAppOpen> } = { handle: null };
+    const unsubscribeEarly = racedGw.gateway.subscribe(() => {
+      if (racedGw.gateway.snapshot.phase === "connected" && !racedClaim.handle) {
+        racedClaim.handle = claimControlUiAppOpen();
+      }
+    });
+    const stopRaced = startControlUiInteractionTiming(
+      racedGw.gateway,
+      racedRouter.router,
+      "",
+      () => true,
+    );
+    try {
+      racedGw.setPhase("connected");
+      expect(racedClaim.handle).not.toBeNull();
+      vi.advanceTimersByTime(350);
+      racedClaim.handle?.finish("ok");
+      flushRaf();
+      await vi.advanceTimersByTimeAsync(10_000);
+      const racedSamples = extractSamples(racedGw.requests);
+      expect(racedSamples.map((s) => `${String(s.interaction)}:${String(s.outcome)}`)).toEqual([
+        "app_open:ok",
+      ]);
+      expect(Number(racedSamples[0]?.durationMs)).toBeGreaterThanOrEqual(350);
+    } finally {
+      unsubscribeEarly();
+      stopRaced();
+    }
   });
 
   it("retires app_open on hidden startup and when initial non-chat page loaded before late advertisement", async () => {
