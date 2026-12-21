@@ -483,7 +483,34 @@ describe("connect cli", () => {
 
     const output = failureOutput();
     expect(output).toContain("bootstrap failed");
+    // The nested cause must survive: printing only the outer stack and
+    // message would lose the actual failure (socket hang up).
+    expect(output).toContain("socket hang up");
     expect(output).toContain("Stack:");
+    expect(mocks.runtime.exit).toHaveBeenCalledWith(1);
+    expect(mocks.runNodeDaemonInstall).not.toHaveBeenCalled();
+  });
+
+  it("without diagnostics keeps the plain reason and omits the nested error and stack", async () => {
+    mocks.runNodeHost.mockRejectedValueOnce(
+      new Error("bootstrap failed", { cause: new Error("socket hang up") }),
+    );
+    const previousDebug = process.env.OPENCLAW_DEBUG;
+    delete process.env.OPENCLAW_DEBUG;
+    try {
+      await runConnect([setupCode(), "--service", "--session-host"]);
+    } finally {
+      if (previousDebug === undefined) {
+        delete process.env.OPENCLAW_DEBUG;
+      } else {
+        process.env.OPENCLAW_DEBUG = previousDebug;
+      }
+    }
+
+    const output = failureOutput();
+    expect(output).toContain("bootstrap failed");
+    expect(output).not.toContain("socket hang up");
+    expect(output).not.toContain("Stack:");
     expect(mocks.runtime.exit).toHaveBeenCalledWith(1);
     expect(mocks.runNodeDaemonInstall).not.toHaveBeenCalled();
   });

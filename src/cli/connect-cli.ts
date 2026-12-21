@@ -383,6 +383,11 @@ export function registerConnectCli(program: Command): void {
         for (const line of formatCliFailureLines({
           title: "OpenClaw failed to connect.",
           error,
+          // The failure formatter derives the command path (and --debug
+          // visibility) from argv; embed the parsed command so connect
+          // failures keep their reason line even when the process argv does
+          // not reflect the CLI invocation, as under embedded or test hosts.
+          argv: ["openclaw", "connect", ...(opts.debug ? ["--debug"] : [])],
         })) {
           defaultRuntime.error(line);
         }
