@@ -339,4 +339,36 @@ describe("browser tool tab persistence", () => {
     await expect(sessionTabs.latest()).resolves.toBeUndefined();
     expect(latestSessionBrowserTab).not.toHaveBeenCalled();
   });
+  it("finds the tab a bridge call just opened when no profile was requested", async () => {
+    const tracked: Array<{ targetId?: string; profile?: string }> = [];
+    const registry = {
+      latestSessionBrowserTab: vi.fn(async (params: { profile?: string }) => {
+        const match = tracked.findLast((tab) => tab.profile === params.profile);
+        return match?.targetId ? { targetId: match.targetId } : undefined;
+      }),
+      trackSessionBrowserTab: vi.fn(async (params: { targetId?: string; profile?: string }) => {
+        tracked.push({ targetId: params.targetId, profile: params.profile });
+        return undefined;
+      }),
+      touchSessionBrowserTab: vi.fn(),
+      untrackSessionBrowserTab: vi.fn(),
+      selectedSessionBrowserTab: vi.fn(),
+      selectSessionBrowserTab: vi.fn(),
+      clearSessionBrowserTabSelection: vi.fn(),
+      adoptSessionBrowserTabReplacement: vi.fn(),
+    };
+    const sessionTabs = createBrowserToolSessionTabs({
+      sessionKey: "agent:main:main",
+      defaultProfile: "openclaw",
+      baseUrl: "http://127.0.0.1:9999",
+      registry,
+    });
+
+    await sessionTabs.trackOpened(
+      { targetId: "BRIDGE-TAB", resolvedProfile: "sandbox-default" },
+      vi.fn(),
+    );
+
+    await expect(sessionTabs.latest()).resolves.toEqual({ targetId: "BRIDGE-TAB" });
+  });
 });

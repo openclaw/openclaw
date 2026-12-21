@@ -65,10 +65,12 @@ export function createBrowserToolSessionTabs(params: {
     params.nodeRoute && !params.isHostFallbackActive?.()
       ? params.nodeRoute
       : { kind: "browser-control", ...(params.baseUrl ? { baseUrl: params.baseUrl } : {}) };
+  const isBridgeWithoutProfile = (route: BrowserSessionTabRoute) =>
+    route.kind === "browser-control" && Boolean(route.baseUrl) && !params.requestedProfile;
   const trackedProfile = (route: BrowserSessionTabRoute) =>
     route.kind === "node-proxy"
       ? (params.routeProfile?.() ?? params.requestedProfile)
-      : route.baseUrl && !params.requestedProfile
+      : isBridgeWithoutProfile(route)
         ? undefined
         : (params.requestedProfile ?? params.defaultProfile);
   const identity = (targetId: string) => {
@@ -141,7 +143,8 @@ export function createBrowserToolSessionTabs(params: {
       const route = trackedRoute();
       const fallbackProfile = trackedProfile(route);
       const opened = readOpenedTab(result);
-      const profile = opened.profile ?? fallbackProfile;
+      const openedProfile = opened.profile ?? fallbackProfile;
+      const profile = isBridgeWithoutProfile(route) ? undefined : openedProfile;
       try {
         await params.registry.trackSessionBrowserTab({
           sessionKey,
@@ -162,7 +165,7 @@ export function createBrowserToolSessionTabs(params: {
           throw trackingError;
         }
         try {
-          await closeTab(opened.targetId, profile);
+          await closeTab(opened.targetId, openedProfile);
         } catch (closeError) {
           throw Object.assign(
             new Error("Failed to register browser tab cleanup and close the newly opened tab", {

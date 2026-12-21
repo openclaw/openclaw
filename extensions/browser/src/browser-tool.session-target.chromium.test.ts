@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -8,6 +9,8 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTempHomeEnv } from "../test-support.js";
 import { createBrowserTool } from "./browser-tool.js";
+import { startBrowserBridgeServer, stopBrowserBridgeServer } from "./browser/bridge-server.js";
+import { resolveBrowserConfig } from "./browser/config.js";
 import { getPlaywrightCore } from "./browser/playwright-core.runtime.js";
 import { closeTrackedBrowserTabsForSessions } from "./browser/session-tab-registry.js";
 import {
@@ -627,5 +630,85 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SESSION_TARGET_E2E === "1")(
         server.close();
       }
     }, 90_000);
+
+    it("keeps each session on its own page through a real sandbox bridge without a profile", async () => {
+      restoreHome = (await createTempHomeEnv("openclaw-browser-session-bridge-")).restore;
+      const cdpPort = await getFreePort();
+      const hostPort = await getFreePort();
+      const { server, origin } = await startFixtureServer();
+      const executablePath =
+        process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ??
+        getPlaywrightCore().chromium.executablePath();
+      setRuntimeConfigSnapshot({});
+      const bridge = await startBrowserBridgeServer({
+        resolved: resolveBrowserConfig({
+          enabled: true,
+          defaultProfile: PROFILE,
+          headless: true,
+          noSandbox: true,
+          executablePath,
+          ssrfPolicy: { dangerouslyAllowPrivateNetwork: true },
+          profiles: { [PROFILE]: { cdpPort, color: "#FF4500" } },
+        }),
+        port: 0,
+        authToken: randomBytes(32).toString("hex"),
+      });
+      const bridgeTool = (session: string) =>
+        createBrowserTool({
+          agentSessionKey: `agent:main:${session}`,
+          sandboxBridgeUrl: bridge.baseUrl,
+          allowHostControl: false,
+        });
+      try {
+        const sessionA = bridgeTool("session-a");
+        const sessionB = bridgeTool("session-b");
+        await sessionA.execute("start", { action: "start" });
+        const openedA = await sessionA.execute("open-a", { action: "open", url: `${origin}/a` });
+        const openedB = await sessionB.execute("open-b", { action: "open", url: `${origin}/b` });
+        const tabA = (openedA.details as { targetId: string }).targetId;
+        const tabB = (openedB.details as { targetId: string }).targetId;
+        expect(tabA).not.toBe(tabB);
+
+        const navigated = await sessionA.execute("nav-a", {
+          action: "navigate",
+          url: `${origin}/a-next`,
+        });
+        expect(navigated.details).toMatchObject({ targetId: tabA, url: `${origin}/a-next` });
+        expect((await listPageTargets(cdpPort)).find((t) => t.id === tabB)?.url).toBe(
+          `${origin}/b`,
+        );
+
+        const before = await listPageTargetIds(cdpPort);
+        await fetch(
+          `http://127.0.0.1:${cdpPort}/json/new?${encodeURIComponent(`${origin}/a-next`)}`,
+          {
+            method: "PUT",
+          },
+        );
+        await fetch(`http://127.0.0.1:${cdpPort}/json/close/${tabA}`);
+        const replacement = (await listPageTargetIds(cdpPort)).find(
+          (id) => id !== tabA && !before.includes(id),
+        );
+        expect(replacement).toBeTypeOf("string");
+
+        setFixtureProfiles({ [PROFILE]: hostPort }, PROFILE);
+        const afterHostProfile = await sessionA.execute("nav-a-replaced", {
+          action: "navigate",
+          url: `${origin}/a-replaced`,
+        });
+        expect(afterHostProfile.details).toMatchObject({ url: `${origin}/a-replaced` });
+        expect((await listPageTargets(cdpPort)).find((t) => t.id === tabB)?.url).toBe(
+          `${origin}/b`,
+        );
+
+        await sessionA.execute("close-a", { action: "close" });
+        const live = await listPageTargetIds(cdpPort);
+        expect(live).not.toContain(replacement);
+        expect(live).toContain(tabB);
+      } finally {
+        await stopBrowserBridgeServer(bridge.server);
+        server.close();
+      }
+    }, 120_000);
   },
 );
