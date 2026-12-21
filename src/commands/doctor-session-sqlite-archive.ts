@@ -310,7 +310,7 @@ export function tryArchiveImportedSessionDirectory(params: {
   }
   requireDirectorySync(syncDirectorySync(parentPath), "Session SQLite migration archive parent");
   assertCurrent();
-  recordCompletedMigrationMoves(activeRun, target, moves);
+  manifestTarget.completedMoves = [...manifestTarget.plannedMoves];
   report.archivedLegacyStoreFiles!.push(index.archivePath);
   for (const move of moves) {
     if (move.kind !== "legacy-store") {

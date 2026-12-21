@@ -16,6 +16,7 @@ import { readMigrationArtifactIdentity } from "../infra/session-sqlite-migration
 import {
   assertSafeSessionSqliteMigrationMove,
   createSessionSqliteMigrationRun,
+  updateMigrationManifestTarget,
   writeSessionSqliteMigrationManifest,
   readSessionSqliteMigrationManifest,
   resolveSessionSqliteMigrationRunsDir,
@@ -496,6 +497,30 @@ it("round-trips a large recovery manifest without allocating a manifest-sized st
   }
   fs.writeFileSync(run.manifestPath, legacy);
   expect(readSessionSqliteMigrationManifest(run.manifestPath)).toEqual(run.manifest);
+  {
+    using publications = vi.spyOn(replaceFile, "replaceFileAtomicSync");
+    updateMigrationManifestTarget(
+      run,
+      target,
+      target.issues.map((issue) => ({ ...issue })),
+      {
+        validationBeforeArchive: target.validationBeforeArchive,
+      },
+    );
+    expect(publications).not.toHaveBeenCalled();
+    for (const issue of [
+      { code: "import_failed", message: "Import interrupted" },
+      { code: "archive_failed", message: "Import interrupted" },
+      { code: "archive_failed", message: "Import interrupted", sessionKey: "agent:main:main" },
+    ]) {
+      updateMigrationManifestTarget(run, target, [issue], { validationBeforeArchive: "failed" });
+      expect(readSessionSqliteMigrationManifest(run.manifestPath)).toEqual(run.manifest);
+      expect(run.manifest.targets[0]).toMatchObject({
+        issues: [issue],
+        validationBeforeArchive: "failed",
+      });
+    }
+  }
   for (const malformed of [
     initial + "{}",
     initial.slice(0, -1),

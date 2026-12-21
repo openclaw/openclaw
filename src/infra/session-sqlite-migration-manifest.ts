@@ -265,6 +265,21 @@ export function updateMigrationManifestTarget(
   if (!activeRun || !manifestTarget) {
     return;
   }
+  if (
+    (!updates.validationBeforeArchive ||
+      updates.validationBeforeArchive === manifestTarget.validationBeforeArchive) &&
+    issues.length === manifestTarget.issues.length &&
+    issues.every((issue, index) => {
+      const previous = manifestTarget.issues[index]!;
+      return (
+        issue.code === previous.code &&
+        issue.message === previous.message &&
+        issue.sessionKey === previous.sessionKey
+      );
+    })
+  ) {
+    return;
+  }
   manifestTarget.issues = issues.map((issue) => ({ ...issue }));
   if (updates.validationBeforeArchive) {
     manifestTarget.validationBeforeArchive = updates.validationBeforeArchive;

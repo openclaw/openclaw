@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
+import * as nodeSqlite from "../../infra/node-sqlite.js";
 import { createTranscriptEventReader } from "../../infra/session-sqlite-migration-readers.js";
 import { captureSqliteDatabaseDescriptorCustodyLocations } from "../../infra/sqlite-database-admission.js";
 import * as sqliteDirectories from "../../infra/sqlite-private-directory.js";
@@ -474,7 +475,34 @@ it("repairs an identical repeated event and reruns idempotently", async () => {
   await withOpenClawTestState({ label: "import-identical-replay" }, async (state) => {
     const scope = { ...target(state, "replay"), repairLegacyTranscript: true };
     const events = [header("replay"), turn("root", null, "user", "root"), repeated, repeated];
-    const imported = await importEvents(scope, events);
+    const preparations: Map<string, number>[] = [];
+    const open = nodeSqlite.openPrivateNodeSqliteDatabase;
+    vi.spyOn(nodeSqlite, "openPrivateNodeSqliteDatabase").mockImplementation((...args) => {
+      const db = open(...args);
+      if (path.basename(args[0]) === "transcripts.sqlite") {
+        const counts = new Map<string, number>();
+        preparations.push(counts);
+        const prepare = db.prepare.bind(db);
+        db.prepare = (sql) => {
+          counts.set(sql, (counts.get(sql) ?? 0) + 1);
+          return prepare(sql);
+        };
+      }
+      return db;
+    });
+    const other = target(state, "other");
+    const otherEvents = [
+      header("other"),
+      turn("root", null, "user", "other root"),
+      turn("repeated", "root", "assistant", "other answer"),
+    ];
+    const [imported] = await importSqliteSessionRowsBatch([
+      { ...scope, readTranscriptEvents: readEvents(events) },
+      { ...other, repairLegacyTranscript: true, readTranscriptEvents: readEvents(otherEvents) },
+    ]);
+    expect(loadTranscriptEventsSync({ ...other, sessionId: "other" })).toEqual(otherEvents);
+    expect(preparations).toHaveLength(1);
+    expect(new Set(preparations[0]!.values())).toEqual(new Set([1]));
     const recovery = { complete: true, events: 3, repaired: true };
     expect(imported).toMatchObject({ recovery, transcriptEvents: 3 });
     expect(
@@ -491,6 +519,11 @@ it("repairs an identical repeated event and reruns idempotently", async () => {
         database.db,
         "SELECT event_id, COUNT(*) AS count FROM transcript_event_identities GROUP BY event_id ORDER BY event_id",
       ),
-    ).toEqual(["repeated", "replay", "root"].map((event_id) => ({ event_id, count: 1 })));
+    ).toEqual([
+      { event_id: "other", count: 1 },
+      { event_id: "repeated", count: 2 },
+      { event_id: "replay", count: 1 },
+      { event_id: "root", count: 2 },
+    ]);
   });
 });

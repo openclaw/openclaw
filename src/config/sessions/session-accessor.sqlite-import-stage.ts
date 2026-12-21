@@ -2,7 +2,7 @@ import { hash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { openPrivateNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import { createPrivateSqliteTempDirectorySync } from "../../infra/sqlite-private-directory.js";
@@ -33,6 +33,7 @@ export function withSqliteSessionImportStage<T>(run: (stage: SqliteSessionImport
     database.exec(`
       PRAGMA cache_size = -2048;
       PRAGMA temp_store = FILE;
+      BEGIN;
       CREATE TABLE rows (
         source INTEGER NOT NULL, seq INTEGER NOT NULL, event_json TEXT NOT NULL,
         PRIMARY KEY (source, seq)
@@ -44,7 +45,6 @@ export function withSqliteSessionImportStage<T>(run: (stage: SqliteSessionImport
       CREATE TABLE selected (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, parent_id TEXT, visible INTEGER NOT NULL) WITHOUT ROWID;
       CREATE TABLE user_keys (id TEXT PRIMARY KEY, visible_key TEXT, stripped_key TEXT) WITHOUT ROWID;
       CREATE INDEX user_keys_visible ON user_keys(visible_key);
-      BEGIN;
     `);
     return run(new SqliteSessionImportStage(database));
   } finally {
@@ -59,6 +59,7 @@ export class SqliteSessionImportStage {
   private readonly findSeen;
   private readonly insertSeen;
   private rejected = false;
+  private readonly repairStatements = new Map<string, StatementSync>();
 
   constructor(private readonly database: DatabaseSync) {
     this.insert = database.prepare("INSERT INTO rows VALUES (?, ?, ?)");
@@ -119,21 +120,30 @@ export class SqliteSessionImportStage {
     return event;
   }
 
+  private prepareRepair(sql: string): StatementSync {
+    let statement = this.repairStatements.get(sql);
+    if (!statement) {
+      statement = this.database.prepare(sql);
+      this.repairStatements.set(sql, statement);
+    }
+    return statement;
+  }
+
   repairLegacyTranscript(source: number) {
     this.database.exec(
       "DELETE FROM tree; DELETE FROM tree_sets; DELETE FROM selected; DELETE FROM user_keys;",
     );
     type Node = SessionTranscriptTreeNode<Record<string, unknown>>;
-    const put = this.database.prepare("INSERT OR REPLACE INTO tree VALUES (?, ?)");
-    const get = this.database.prepare("SELECT node_json FROM tree WHERE id = ?");
+    const put = this.prepareRepair("INSERT OR REPLACE INTO tree VALUES (?, ?)");
+    const get = this.prepareRepair("SELECT node_json FROM tree WHERE id = ?");
     const lookup = (id: string): Node | undefined => {
       const row = get.get(id);
       // SAFETY: tree is private scratch data written exclusively from the typed scanner below.
       return row ? (JSON.parse(String(row.node_json)) as Node) : undefined;
     };
-    const setInsert = this.database.prepare("INSERT OR IGNORE INTO tree_sets VALUES (?, ?)");
-    const setHas = this.database.prepare("SELECT 1 FROM tree_sets WHERE kind = ? AND id = ?");
-    const setClear = this.database.prepare("DELETE FROM tree_sets WHERE kind = ?");
+    const setInsert = this.prepareRepair("INSERT OR IGNORE INTO tree_sets VALUES (?, ?)");
+    const setHas = this.prepareRepair("SELECT 1 FROM tree_sets WHERE kind = ? AND id = ?");
+    const setClear = this.prepareRepair("DELETE FROM tree_sets WHERE kind = ?");
     const diskSet = (kind: string) => ({
       add: (id: string) => {
         setInsert.run(kind, id);
@@ -144,11 +154,9 @@ export class SqliteSessionImportStage {
       },
     });
     const repeatedRows = diskSet("repeated");
-    const user = this.database.prepare("INSERT OR REPLACE INTO user_keys VALUES (?, ?, ?)");
-    const readRow = this.database.prepare(
-      "SELECT event_json FROM rows WHERE source = ? AND seq = ?",
-    );
-    const update = this.database.prepare(
+    const user = this.prepareRepair("INSERT OR REPLACE INTO user_keys VALUES (?, ?, ?)");
+    const readRow = this.prepareRepair("SELECT event_json FROM rows WHERE source = ? AND seq = ?");
+    const update = this.prepareRepair(
       "UPDATE rows SET event_json = ? WHERE source = ? AND seq = ?",
     );
     const normalizedRows = diskSet("normalized");
@@ -249,24 +257,22 @@ export class SqliteSessionImportStage {
       resetDescendantIds: diskSet("reset"),
       invalidLeafControlIds: diskSet("invalid"),
     });
-    for (const pending of this.database
-      .prepare("SELECT id FROM tree_sets WHERE kind = 'normalized'")
-      .iterate()) {
+    for (const pending of this.prepareRepair(
+      "SELECT id FROM tree_sets WHERE kind = 'normalized'",
+    ).iterate()) {
       const seq = Number(pending.id);
       const eventJson = storedEventJson(seq);
       if (eventJson !== undefined) {
         update.run(eventJson, source, seq);
       }
     }
-    this.database
-      .prepare(
-        `DELETE FROM rows WHERE source = ? AND CAST(seq AS TEXT) IN (
+    this.prepareRepair(
+      `DELETE FROM rows WHERE source = ? AND CAST(seq AS TEXT) IN (
           SELECT id FROM tree_sets WHERE kind = 'repeated'
         )`,
-      )
-      .run(source);
-    const select = this.database.prepare("INSERT OR REPLACE INTO selected VALUES (?, ?, ?, ?)");
-    const selected = this.database.prepare("SELECT 1 FROM selected WHERE id = ?");
+    ).run(source);
+    const select = this.prepareRepair("INSERT OR REPLACE INTO selected VALUES (?, ?, ?, ?)");
+    const selected = this.prepareRepair("SELECT 1 FROM selected WHERE id = ?");
     const walk = (leaf: string | null, visible: boolean): boolean => {
       const seen = diskSet("walk");
       seen.clear();
@@ -315,22 +321,20 @@ export class SqliteSessionImportStage {
     const valid = walk(leaf, true);
     const broken =
       valid &&
-      this.database
-        .prepare(`
+      this.prepareRepair(`
       SELECT 1 FROM user_keys inactive
       JOIN user_keys active
       JOIN selected s ON s.id = active.id AND s.visible = 1
         AND inactive.stripped_key = COALESCE(s.parent_id, '') || char(0) || active.visible_key
       WHERE NOT EXISTS (SELECT 1 FROM selected WHERE id = inactive.id) LIMIT 1
-    `)
-        .get() !== undefined;
+    `).get() !== undefined;
     if (broken && headerSeq !== undefined) {
       if (navigation.hasExplicitLeafUpdate) {
         if (!walk(navigation.appendParentId, false)) {
           recognized = false;
         }
       }
-      const chosen = this.database.prepare("SELECT seq, parent_id FROM selected ORDER BY seq");
+      const chosen = this.prepareRepair("SELECT seq, parent_id FROM selected ORDER BY seq");
       for (const selectedRow of chosen.iterate()) {
         const row = readRow.get(source, selectedRow.seq!);
         // SAFETY: selected rows came from the record-checked navigation pass in this spool.
@@ -343,9 +347,7 @@ export class SqliteSessionImportStage {
       let controlSeq: number | null = null;
       if (terminalControl) {
         controlSeq = Number(terminalControl.entry.importSeq);
-        const last = this.database
-          .prepare("SELECT id FROM selected ORDER BY seq DESC LIMIT 1")
-          .get();
+        const last = this.prepareRepair("SELECT id FROM selected ORDER BY seq DESC LIMIT 1").get();
         const row = readRow.get(source, controlSeq);
         // SAFETY: selected rows came from the record-checked navigation pass in this spool.
         const event = JSON.parse(String(row!.event_json)) as Record<string, unknown>;
@@ -357,26 +359,31 @@ export class SqliteSessionImportStage {
               ? navigation.appendParentId
               : (last?.id ?? null);
         update.run(JSON.stringify(event), source, controlSeq);
-        const next = this.database
-          .prepare("SELECT MAX(seq) + 1 AS seq FROM rows WHERE source = ?")
-          .get(source);
-        this.database
-          .prepare("UPDATE rows SET seq = ? WHERE source = ? AND seq = ?")
-          .run(next!.seq!, source, controlSeq);
+        const next = this.prepareRepair(
+          "SELECT MAX(seq) + 1 AS seq FROM rows WHERE source = ?",
+        ).get(source);
+        this.prepareRepair("UPDATE rows SET seq = ? WHERE source = ? AND seq = ?").run(
+          next!.seq!,
+          source,
+          controlSeq,
+        );
         controlSeq = Number(next!.seq);
       }
-      this.database
-        .prepare(`DELETE FROM rows WHERE source = ? AND seq <> ?
-        AND (? IS NULL OR seq <> ?) AND seq NOT IN (SELECT seq FROM selected)`)
-        .run(source, headerSeq, controlSeq, controlSeq);
+      this.prepareRepair(`DELETE FROM rows WHERE source = ? AND seq <> ?
+        AND (? IS NULL OR seq <> ?) AND seq NOT IN (SELECT seq FROM selected)`).run(
+        source,
+        headerSeq,
+        controlSeq,
+        controlSeq,
+      );
       changed = true;
     }
     if (!valid || navigation.hasInvalidLeafControl || headerSeq === undefined) {
       recognized = false;
     }
-    const count = this.database
-      .prepare("SELECT COUNT(*) AS count FROM rows WHERE source = ?")
-      .get(source);
+    const count = this.prepareRepair("SELECT COUNT(*) AS count FROM rows WHERE source = ?").get(
+      source,
+    );
     return { repaired: changed, branchRepaired: broken, events: Number(count!.count), recognized };
   }
 }
