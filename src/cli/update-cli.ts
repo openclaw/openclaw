@@ -10,6 +10,7 @@ import { isJsonOutputModeActive } from "./json-output-mode.js";
 import { setCommandJsonMode } from "./program/json-mode.js";
 import { getProgramContext } from "./program/program-context.js";
 import type { UpdateCommandOptions } from "./update-cli/shared.js";
+import { formatUpdateCommandStateCorruptionDiagnosis } from "./update-cli/update-command-state-corruption.js";
 import { UPDATE_OPTION_SPECS } from "./update-option-specs.js";
 export type {
   UpdateCommandOptions,
@@ -27,6 +28,9 @@ function handleUpdateCommandError(error: unknown): void {
     throw error;
   }
   defaultRuntime.error(formatErrorMessage(error));
+  for (const line of formatUpdateCommandStateCorruptionDiagnosis(error, process.env) ?? []) {
+    defaultRuntime.error(line);
+  }
   defaultRuntime.exit(1);
 }
 
