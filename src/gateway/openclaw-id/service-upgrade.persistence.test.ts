@@ -1,3 +1,5 @@
+import fs from "node:fs/promises";
+import { join } from "node:path";
 import { afterEach, expect, vi, onTestFinished } from "vitest";
 import {
   clientRecoveryPublicKey,
@@ -28,7 +30,7 @@ import { createContext } from "../server-plugin-in-process-dispatch.test-support
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { emptyRecord, readStoredClaw, writeStoredClaw } from "./claw-store.js";
 import type { DeliveryHead } from "./client-trust.js";
-import { linkedClaw, serviceFor } from "./openclaw-id.test-support.js";
+import { linkedClaw, ownerInvite, redemptionMail, serviceFor } from "./openclaw-id.test-support.js";
 import { createOpenClawIdRemovalEffects } from "./removal-effects.js";
 import { createOpenClawIdService, type OpenClawIdEffects } from "./service.js";
 import { readOpenClawIdTunnelPrincipal } from "./tunnel-principal.js";
@@ -1017,6 +1019,42 @@ it("omits exception text from setup diagnostics", async ({ state: _state }) => {
   } finally {
     await owner.stop();
   }
+});
+
+it("restores pending v1 approvals when upgrade key setup fails", async ({ state: _state }) => {
+  const claw = await linkedClaw();
+  const { authority, prep, stateDir } = claw;
+  await authority.recordDiscovery({
+    owner_account_id: account.sub,
+    published_binding_seq: prep.binding_seq,
+  });
+  const email = "bob@example.test";
+  const { cap, inviteId, proofKey } = await ownerInvite(claw, { email });
+  await authority.registerInvite({ cap, proofKey }, "local_operator");
+  const { message } = await redemptionMail({
+    clawId: claw.clawId,
+    inviteId,
+    proofKey,
+    accountId: "bob",
+    email,
+  });
+  await authority.redeem(message.payload.redemption, message.from);
+  const { service } = serviceFor(authority, config);
+  const pending = (await service.linkStatus()).invites;
+  expect(pending).toMatchObject([{ status: "pending" }]);
+  const setup = (await service.localSetup())!;
+  const connection = new AbortController().signal;
+  setup.signedIn(connection, account);
+  await fs.writeFile(join(stateDir, "openclaw-id", "gateway-v2.key"), "short", {
+    mode: 0o600,
+    flag: "wx",
+  });
+  await expect(
+    setup.run(connection, { action: "setup_key", hostname: prep.hostname }, () => {}),
+  ).rejects.toThrow("not a 32-byte key");
+  expect((await service.protocolStatus()).upgrade?.state).toBe("available");
+  expect((await service.linkStatus()).invites).toEqual(pending);
+  expect(await setup.run(connection, { action: "setup_cancel" }, () => {})).toBeNull();
 });
 
 it("offers an upgrade after v1 registration completes in the same process", async ({

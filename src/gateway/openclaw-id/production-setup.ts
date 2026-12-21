@@ -165,22 +165,30 @@ export function createProductionSetup(
             grantId: randomBytes(16).toString("base64url"),
           };
           await upgrade?.prepare(assertCurrent);
-          assertCurrent();
           attempt = { connection, context };
+          const abandon = async () => {
+            if (attempt?.context === context && !confirming) {
+              attempt = undefined;
+              await upgrade?.cancel(() => {});
+            }
+          };
           if (upgrade) {
-            connection.addEventListener(
-              "abort",
-              () => {
-                if (attempt?.context === context && !confirming) {
-                  attempt = undefined;
-                  void upgrade.cancel(() => {}).catch(() => {});
-                }
-              },
-              { once: true },
-            );
+            connection.addEventListener("abort", () => void abandon().catch(() => {}), {
+              once: true,
+            });
           }
-          const gateway = await api.setupKey(connection);
-          return gateway && { ...context, ...gateway, scopeDigest: await ownerScopeDigest() };
+          try {
+            assertCurrent();
+            const gateway = await api.setupKey(connection);
+            if (gateway) {
+              return { ...context, ...gateway, scopeDigest: await ownerScopeDigest() };
+            }
+          } catch (error) {
+            await abandon();
+            throw error;
+          }
+          await abandon();
+          return null;
         }
         const candidate = attempt;
         if (params.action === "setup_prepare") {
