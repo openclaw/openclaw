@@ -196,9 +196,9 @@ to the first compatible release so older hosts skip the plugin. If you also
 support older hosts, leave the viewer method disabled there. Never substitute
 a write grant for a missing read grant.
 
-For a viewer, register a read method and use the authenticated caller's existing
-session access. The Gateway checks the role, agent and session visibility,
-including invitation requirements.
+Register a read method for direct requests from authenticated viewers. Agent
+turns and plugin service work cannot open a viewer. The Gateway checks the
+viewer's role, agent access and session visibility, including invitations.
 
 ```typescript
 api.registerGatewayMethod("my-plugin.session.view", handleView, {

@@ -331,11 +331,11 @@ describe("session resource admission", () => {
         handler,
       }),
     ]);
-    const read = () =>
+    const read = (client = test.client, respond = vi.fn()) =>
       handleGatewayRequest({
         req: { type: "req", id: "read", method, params: { sessionKey: key } },
-        respond: vi.fn(),
-        client: test.client,
+        respond,
+        client,
         context: test.context,
         methodRegistry: registry,
         isWebchatConnect: () => false,
@@ -343,6 +343,31 @@ describe("session resource admission", () => {
     await read();
     expect(views).toHaveLength(0);
     member.mockReturnValue(true);
+    for (const source of [
+      {
+        operatorRunAuthority: createTestOperatorAuthority({
+          profileId: "alice",
+          scopes: ["operator.sessions.read"],
+          readCurrentRoleFacts: () => ({ assignedRole: "reader" }),
+          signal: test.grant.signal,
+        }),
+      },
+      {
+        syntheticClient: true,
+        agentToolCaller: { agentId: "main", sessionKey: key, assertCurrent: vi.fn() },
+      },
+    ] satisfies GatewayClient["internal"][]) {
+      const respond = vi.fn();
+      await read({ ...test.client, internal: { ...test.client.internal, ...source } }, respond);
+      expect(respond).toHaveBeenCalledWith(
+        false,
+        undefined,
+        expect.objectContaining({
+          message: "Open the session directly as an authenticated viewer.",
+        }),
+      );
+      expect(views).toHaveLength(0);
+    }
     await read();
     expect(views).toHaveLength(1);
     views[0]!.assertCurrent();

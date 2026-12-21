@@ -137,6 +137,12 @@ export async function prepareGatewaySessionAccessAuthority(request: {
   if (!client || (client.internal?.syntheticClient && !owner) || (tool && !tool.assertCurrent)) {
     denied("Session resources require an authenticated operator or an admitted agent run.");
   }
+  if (
+    params.policy.mode === "read" &&
+    (!profileId || actor?.kind === "system" || originalRun || owner)
+  ) {
+    denied("Open the session directly as an authenticated viewer.");
+  }
   if (owner && (owner.sessionKey !== sessionKey || owner.agentId !== parsed.agentId)) {
     denied("An agent can only access resources in its own conversation.");
   }
@@ -257,9 +263,10 @@ export async function prepareGatewaySessionAccessAuthority(request: {
     const viewer: GatewayClient | undefined =
       params.policy.mode === "read" && profile
         ? {
-            ...policyClient,
+            ...client,
+            connect: policyClient.connect,
+            internal: { ...client.internal, operatorRoleActor: actor },
             preparedSessionProfile: { ...profile, aliases: new Set(profile.aliases) },
-            internal: { ...policyClient.internal, operatorRunAuthority: undefined },
           }
         : undefined;
     const resolveToolPolicy = (current: typeof original) =>
