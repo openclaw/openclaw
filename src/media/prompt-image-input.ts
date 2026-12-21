@@ -1,4 +1,6 @@
 import { readPersistedMediaImageLayout } from "../agents/embedded-agent-runner/run/prompt-image-metadata.js";
+import { readUnsentTurnRecordings } from "../sessions/reply-operation-steered-input.js";
+import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.types.js";
 import {
   applyRunHydrationSuppression,
@@ -15,6 +17,7 @@ type PromptInput = {
   media?: readonly MediaFact[];
   inputAttachmentMedia?: readonly MediaFact[];
   userTurnTranscriptRecorder?: Pick<UserTurnTranscriptRecorder, "message">;
+  replyOperation?: ReplyOperation;
 };
 
 function recordedMedia(input?: PromptInput) {
@@ -24,7 +27,10 @@ function recordedMedia(input?: PromptInput) {
 
 export function promptAudioInput(input?: PromptInput, recorded = recordedMedia(input)) {
   const sources = [input?.media, input?.inputAttachmentMedia, recorded];
-  if (sources.some((media) => media?.some(isRecordedAudioFact))) {
+  if (
+    sources.some((media) => media?.some(isRecordedAudioFact)) ||
+    (input?.replyOperation && readUnsentTurnRecordings(input.replyOperation).length > 0)
+  ) {
     return "recording";
   }
   const uploads = sources.find((media) => media?.some((fact) => fact.nativeAudio));

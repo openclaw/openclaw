@@ -494,16 +494,19 @@ async function executeAgentTurnInternalLoop(
         continue;
       }
     }
-    const stoppedOrFailed =
-      cycle.kind === "aborted"
-        ? cycle.reason === "user"
-        : cycle.kind === "final" || cycle.terminalRunFailed;
-    if (stoppedOrFailed) {
+    if (cycle.kind !== "completed" || cycle.terminalRunFailed) {
       const recordings = readUnsentTurnRecordings(
         params.replyOperation,
         params.followupRun.userTurnTranscriptRecorder ?? params.opts?.userTurnTranscriptRecorder,
       );
       for (const recording of recordings) {
+        if (
+          cycle.kind === "aborted" &&
+          cycle.reason !== "user" &&
+          !recording.recorder.getAdmissionReceipt()
+        ) {
+          continue;
+        }
         const { excludeUnsentRecording } =
           await import("../../sessions/user-turn-transcript-updates.js");
         await excludeUnsentRecording(recording.recorder, recording.revision, () =>

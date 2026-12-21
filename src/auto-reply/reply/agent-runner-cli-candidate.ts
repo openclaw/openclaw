@@ -29,7 +29,6 @@ import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth
 import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import { promptAudioInput } from "../../media/prompt-image-input.js";
 import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../sessions/input-provenance.js";
-import { readUnsentTurnRecordings } from "../../sessions/reply-operation-steered-input.js";
 import { readToolGrant } from "../../shared/tool-grant.js";
 import { createAgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal.js";
 import { resolveRunAuthProfile } from "./agent-runner-auth-profile.js";
@@ -73,9 +72,10 @@ export async function runCliFallbackCandidate(
   const turn = params.turn;
   const audio = promptAudioInput({
     media: turn.followupRun.media,
+    replyOperation: turn.replyOperation,
     userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
   });
-  if (audio === "recording" || readUnsentTurnRecordings(turn.replyOperation).length > 0) {
+  if (audio === "recording") {
     const message =
       "This CLI cannot send recordings. Choose a model that accepts audio input and try again.";
     throw new AgentHarnessPreflightError(message, { userMessage: message });

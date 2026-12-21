@@ -19,6 +19,8 @@ import {
 } from "../../plugins/hook-runner-global.js";
 import type { PluginHookName } from "../../plugins/hook-types.js";
 import { createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
+import { trackSteeredRecording } from "../../sessions/reply-operation-steered-input.js";
+import { createReplyOperation } from "../../sessions/session-controller.js";
 import type { UserTurnInput } from "../../sessions/user-turn-input.types.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { createSqliteTranscriptTarget } from "../../sessions/user-turn-transcript.test-support.js";
@@ -230,6 +232,50 @@ it.each(["media", "inputAttachmentMedia", "recorder"])(
       userMessage: expect.stringMatching(/recording/),
     });
     expect(nativeStart).not.toHaveBeenCalled();
+  },
+);
+
+it.each([false, true])(
+  "checks a recording steered into a text turn before plugin fallback (confirmed: %s)",
+  async (confirmed) => {
+    const { attempt, nativeStart } = await prepareRememberedOwnerConsent();
+    const replyOperation = createReplyOperation({
+      sessionId: attempt.sessionId,
+      sessionKey: "agent:main:remembered-owner",
+      resetTriggered: false,
+    });
+    try {
+      const recorder = createUserTurnTranscriptRecorder({
+        target: createSqliteTranscriptTarget({ dir: trajectoryTempDirs.make("steered-audio-") }),
+        message: {
+          role: "user",
+          content: "",
+          timestamp: 1,
+          idempotencyKey: "steered:recording",
+          __openclaw: {
+            media: [{ url: "media://inbound/clip.wav", nativeAudio: true }],
+            chatSendRuntime: { recordingRevision: "selected" },
+          },
+        },
+      });
+      await recorder.persistApproved();
+      trackSteeredRecording(replyOperation, recorder);
+      if (confirmed) {
+        recorder.markSentToProvider?.();
+      }
+      const run = runAgentHarnessAttempt({ ...attempt, replyOperation, fallbackActive: true });
+      if (confirmed) {
+        await run;
+      } else {
+        await expect(run).rejects.toMatchObject({
+          name: "AgentHarnessPreflightError",
+          userMessage: expect.stringMatching(/recording/),
+        });
+      }
+      expect(nativeStart).toHaveBeenCalledTimes(confirmed ? 1 : 0);
+    } finally {
+      replyOperation.complete();
+    }
   },
 );
 

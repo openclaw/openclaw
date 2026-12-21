@@ -540,13 +540,16 @@ it.each([
 );
 
 it.each([
-  { steered: false, confirmed: false },
-  { steered: false, confirmed: true },
-  { steered: true, confirmed: false },
-  { steered: true, confirmed: true },
+  { reason: "user", steered: false, confirmed: false },
+  { reason: "user", steered: false, confirmed: true },
+  { reason: "user", steered: true, confirmed: false },
+  { reason: "user", steered: true, confirmed: true },
+  { reason: "restart", steered: false, confirmed: false },
+  { reason: "restart", steered: true, confirmed: false },
+  { reason: "restart", steered: false, confirmed: true },
 ])(
-  "settles a stopped recording without losing the clip (steered: $steered, confirmed: $confirmed)",
-  async ({ steered, confirmed }) => {
+  "settles a stopped recording without losing the clip ($reason, steered: $steered, confirmed: $confirmed)",
+  async ({ reason, steered, confirmed }) => {
     await withOpenClawTestState({ label: "recording-stop" }, async ({ workspaceDir }) => {
       const transcript = createSqliteTranscriptTarget({ dir: workspaceDir });
       const media = [{ url: "media://inbound/clip.wav", nativeAudio: true as const }];
@@ -569,7 +572,11 @@ it.each([
         if (confirmed) {
           recorder.markSentToProvider?.();
         }
-        replyOperation.abortByUser();
+        if (reason === "restart") {
+          replyOperation.abortForRestart();
+        } else {
+          replyOperation.abortByUser();
+        }
         return { payloads: [], meta: { aborted: true } };
       });
       try {
@@ -577,8 +584,11 @@ it.each([
           replyOperation,
           opts: steered ? {} : { userTurnTranscriptRecorder: recorder },
         });
-        expect(outcome).toMatchObject({ kind: "aborted", reason: "user" });
-        expect(replyOperation.result).toEqual({ kind: "aborted", code: "aborted_by_user" });
+        expect(outcome).toMatchObject({ kind: "aborted", reason });
+        expect(replyOperation.result).toEqual({
+          kind: "aborted",
+          code: reason === "restart" ? "aborted_for_restart" : "aborted_by_user",
+        });
         const messages = await readTranscriptMessages(transcript);
         expect(messages).toMatchObject([{ role: "user", __openclaw: { media } }]);
         expect(messages[0]?.excludeFromContext).toBe(confirmed ? undefined : true);
