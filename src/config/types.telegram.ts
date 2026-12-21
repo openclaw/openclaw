@@ -36,7 +36,9 @@ export type TelegramNetworkConfig = {
 
 export type TelegramInlineButtonsScope = "off" | "dm" | "group" | "all" | "allowlist";
 
-export type TelegramPreviewStreamingConfig = ChannelPreviewStreamingConfig;
+export type TelegramPreviewStreamingConfig = ChannelPreviewStreamingConfig & {
+  progress?: { toolTiming?: boolean };
+};
 
 export type TelegramExecApprovalConfig = ChannelExecApprovalConfig;
 

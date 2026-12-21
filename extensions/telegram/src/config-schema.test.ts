@@ -13,6 +13,14 @@ function expectTelegramConfigIssue(config: unknown, path: string) {
   }
 }
 
+it("accepts a boolean tool timing option for Telegram progress drafts", () => {
+  expectTelegramConfigValid({ streaming: { progress: { toolTiming: true } } });
+  expectTelegramConfigIssue(
+    { streaming: { progress: { toolTiming: "yes" } } },
+    "streaming.progress.toolTiming",
+  );
+});
+
 describe("telegram config schema", () => {
   it('rejects dmPolicy="open" without allowFrom "*"', () => {
     expectTelegramConfigIssue(

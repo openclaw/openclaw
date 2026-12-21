@@ -26,6 +26,7 @@ import type { TelegramDraftStream } from "./draft-stream.js";
 import type { DraftLaneState } from "./lane-delivery-text-deliverer.js";
 import { hasTelegramNetworkErrorCode, TelegramRequestNotStartedError } from "./network-errors.js";
 import { renderTelegramProgressDraftPreview } from "./progress-draft-preview.js";
+import { createTelegramToolTiming } from "./progress-timing.js";
 import { editMessageTelegram } from "./send.js";
 
 type BufferedDispatchParams = Parameters<typeof dispatchReplyWithBufferedBlockDispatcher>[0];
@@ -69,6 +70,12 @@ export function createProgressState(
   draftState: TelegramProgressDraftState,
   getTurn: () => Turn,
 ): TelegramProgressStateSlice {
+  const toolTiming =
+    config.streamMode === "progress" &&
+    config.telegramCfg.streaming?.progress?.toolTiming &&
+    config.telegramCfg.streaming.progress.toolProgress
+      ? createTelegramToolTiming(config.cfg.agents?.defaults?.userTimezone)
+      : undefined;
   const progressCompositor = createChannelProgressDraftCompositor({
     preparedItems: true,
     showWorkStatus: true,
@@ -101,6 +108,7 @@ export function createProgressState(
       draftState.answerLane.finalized = false;
       draftState.answerLane.stream?.updatePreview(
         renderTelegramProgressDraftPreview(options.snapshot, {
+          toolTiming,
           toolProgress: progressCompositor.previewToolProgressEnabled,
           richMessages: config.richMessages,
           silent: config.streamMode === "progress",
@@ -143,6 +151,7 @@ export function createProgressState(
   return {
     verboseProgressActive: async () => false,
     progressCompositor,
+    toolTiming,
     previewLifecycle,
     commentaryProgressEnabled: progressCompositor.commentaryProgressEnabled,
     progressPreambleEnabled:
@@ -235,6 +244,7 @@ export function retainProgressDraft(turn: Turn, stream: TelegramDraftStream) {
       }
       stream.updatePreview(
         renderTelegramProgressDraftPreview(options.snapshot, {
+          toolTiming: turn.toolTiming,
           toolProgress: compositor.previewToolProgressEnabled,
           richMessages: turn.richMessages,
           silent: turn.streamMode === "progress",
@@ -252,8 +262,13 @@ export function retainProgressDraft(turn: Turn, stream: TelegramDraftStream) {
     });
   };
   return {
-    push: (item: Parameters<Turn["progressCompositor"]["pushItemEvent"]>[0]) =>
-      enqueue(() => compositor.pushItemEvent(item)),
+    push: (item: Parameters<Turn["progressCompositor"]["pushItemEvent"]>[0]) => {
+      const observed = turn.toolTiming?.capture(item);
+      enqueue(() => {
+        observed?.();
+        return compositor.pushItemEvent(item);
+      });
+    },
     retire: () => {
       retired = true;
       enqueue(async () => {
@@ -373,6 +388,7 @@ export async function handleItemEvent(
   turn: Turn,
   payload: CallbackPayload<"onItemEvent">,
 ): Promise<boolean> {
+  const observed = turn.toolTiming?.capture(payload);
   let rendered = false;
   await enqueueDraftEvent(turn, async () => {
     if (turn.previewLifecycle.finalStarted) {
@@ -388,6 +404,7 @@ export async function handleItemEvent(
       await rotateAnswerLaneForNewMessage(turn);
       turn.progressCompositor.resetActivity();
     }
+    observed?.();
     rendered =
       (payload.kind === "preamble" ||
         payload.kind === "model-wait" ||

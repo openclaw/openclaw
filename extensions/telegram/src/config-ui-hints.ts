@@ -70,6 +70,10 @@ export const telegramChannelConfigUiHints = {
     },
     progress: { includeCommentary: true, commentaryOrder: "after-command" },
   }),
+  "streaming.progress.toolTiming": {
+    label: "Tool timing",
+    help: "Show local start times and elapsed durations on individual tool rows in progress mode (default: false). Does not enable the tool log.",
+  },
   richMessages: {
     label: "Telegram Rich Messages",
     help: "Opt into Bot API 10.3 rich text sends and edits, including native tables and rich media. Default: false because some current Telegram clients render these messages as unsupported.",

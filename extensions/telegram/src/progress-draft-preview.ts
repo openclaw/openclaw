@@ -14,6 +14,7 @@ import { resolveTelegramAccount } from "./accounts.js";
 import type { TelegramDraftPreview } from "./draft-stream-message.js";
 import { escapeTelegramHtml, renderTelegramHtmlText } from "./format.js";
 import { resolveTelegramPreviewStreamMode } from "./preview-streaming.js";
+import type { TelegramToolTiming } from "./progress-timing.js";
 import type { InputRichBlock, RichText } from "./rich-block-model.js";
 import { markdownToTelegramRichBlocks } from "./rich-blocks.js";
 import { buildTelegramRichBlocksPlan } from "./rich-message.js";
@@ -62,6 +63,7 @@ function markdownProgressText(text: string): ProgressText {
 function progressLineText(
   line: ChannelProgressDraftCompositorLine,
   maxLineChars: number,
+  timing?: TelegramToolTiming,
 ): ProgressText {
   const compact = (text: string) => compactChannelProgressDraftLine(text, maxLineChars);
   if (
@@ -72,7 +74,9 @@ function progressLineText(
     return markdownProgressText(text);
   }
   const tool = Boolean(line.toolName);
-  const label = [line.icon, line.label].filter(Boolean).join(" ");
+  const when = tool ? timing?.read(line) : undefined;
+  const suffix = when ? `· ${when.duration ?? "⏳"}` : undefined;
+  const label = [line.icon, when?.stamp, line.label].filter(Boolean).join(" ");
   const detail =
     line.detail && line.detail !== line.label
       ? line.detail
@@ -80,17 +84,27 @@ function progressLineText(
         ? line.text
         : undefined;
   const status =
-    line.status && line.status !== "completed" && line.status !== line.detail
+    line.status &&
+    line.status !== "completed" &&
+    !(when && line.status === "running") &&
+    line.status !== line.detail
       ? line.status
       : undefined;
-  const fixedChars = Array.from(label).length + (status ? Array.from(status).length + 1 : 0);
+  const fixedChars =
+    Array.from(label).length +
+    (suffix ? Array.from(suffix).length + 1 : 0) +
+    (status ? Array.from(status).length + 1 : 0);
   if (fixedChars >= maxLineChars) {
+    if (when) {
+      return progressLineText(line, maxLineChars);
+    }
     return literalProgressText(compact([label, detail, status].filter(Boolean).join(" ")));
   }
   const heading = tool
     ? joinProgressText(
         [
           ...(line.icon ? [literalProgressText(line.icon)] : []),
+          ...(when ? [literalProgressText(when.stamp, "bold")] : []),
           literalProgressText(line.label, "bold"),
         ],
         " ",
@@ -108,6 +122,9 @@ function progressLineText(
   if (status) {
     parts.push(literalProgressText(status, "italic"));
   }
+  if (suffix) {
+    parts.push(literalProgressText(suffix));
+  }
   return joinProgressText(parts, " ");
 }
 
@@ -119,6 +136,7 @@ export function renderTelegramProgressDraftPreview(
     maxLineChars: number;
     toolProgress: boolean;
     silent?: boolean;
+    toolTiming?: TelegramToolTiming;
   },
 ): TelegramDraftPreview {
   const { maxLines, maxLineChars } = options;
@@ -167,7 +185,7 @@ export function renderTelegramProgressDraftPreview(
   if (visibleLines.length) {
     addParagraph(
       joinProgressText(
-        visibleLines.map((line) => progressLineText(line, maxLineChars)),
+        visibleLines.map((line) => progressLineText(line, maxLineChars, options.toolTiming)),
         "\n",
       ),
     );

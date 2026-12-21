@@ -28,6 +28,7 @@ import type {
   LaneName,
   LaneTextDeliverer,
 } from "./lane-delivery-text-deliverer.js";
+import type { TelegramToolTiming } from "./progress-timing.js";
 import type { createTelegramReasoningStepState } from "./reasoning-lane-coordinator.js";
 
 export type DispatchTelegramMessageParams = {
@@ -139,6 +140,7 @@ export type TelegramProgressStateSlice = {
   verboseProgressActive: () => Promise<boolean>;
   previewLifecycle: LivePreviewLifecycle<ReplyPayload, number>;
   progressCompositor: TelegramProgressCompositor;
+  toolTiming?: TelegramToolTiming;
   commentaryProgressEnabled: boolean;
   progressPreambleEnabled: boolean | undefined;
 };
