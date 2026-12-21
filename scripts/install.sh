@@ -3465,6 +3465,7 @@ install_openclaw() {
         ui_warn "npm install did not produce a usable OpenClaw package; retrying"
         if ! install_openclaw_npm "${install_spec}" || ! ensure_openclaw_bin_link; then
             ui_error "npm install did not produce a usable OpenClaw package"
+            ui_info "If the requested version is not published, or npm cannot reach the registry, run \`npm view openclaw dist-tags\` and retry with latest, beta, or an exact published version."
             restore_openclaw_bin_backup || ui_error "Could not restore the previous openclaw command"
             return 1
         fi
