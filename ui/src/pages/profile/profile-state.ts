@@ -19,6 +19,7 @@ import { userProfileDisplayName } from "../../../../src/shared/user-profile-disp
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context-types.ts";
 import {
+  claimControlUiAppOpen,
   claimControlUiSettingsOpen,
   classifyControlUiErrorOutcome,
 } from "../../app/interaction-timing.ts";
@@ -192,7 +193,7 @@ export class ProfileState {
     const client = this.client;
     if (!client || !this.identityReady || !this.canRead || this.identityLoading) {
       if (this.connected && (!this.canRead || this.ownProfile !== null)) {
-        claimControlUiSettingsOpen()?.finish("ok");
+        (claimControlUiSettingsOpen() ?? claimControlUiAppOpen())?.finish("ok");
       }
       return;
     }
@@ -219,6 +220,7 @@ export class ProfileState {
     let profileLoaded = false;
     let settingsOutcome: "ok" | "error" | "timeout" = "ok";
     const settingsTiming = claimControlUiSettingsOpen();
+    let appOpenTiming = settingsTiming ? null : claimControlUiAppOpen();
     try {
       const profile = await this.context.gateway.loadSelfProfile();
       if (requestId !== this.identityRequestId) {
@@ -233,6 +235,8 @@ export class ProfileState {
       this.gitCoauthorEnabled = true;
       this.prAttributionEnabled = false;
       this.publish();
+      appOpenTiming?.finish("ok");
+      appOpenTiming = null;
       const { loadUserPreferences } = await import("../../app/user-prefs-request.ts");
       if (requestId !== this.identityRequestId) {
         return;
@@ -277,8 +281,10 @@ export class ProfileState {
         this.identityLoading = false;
         this.publish();
         settingsTiming?.finish(settingsOutcome);
+        appOpenTiming?.finish(settingsOutcome);
       } else {
         settingsTiming?.cancel();
+        appOpenTiming?.cancel();
       }
     }
   }

@@ -155,6 +155,22 @@ function isDiagnosticsDisabledError(error: unknown): boolean {
   );
 }
 
+function isRetryableRefusalError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null || !("code" in error)) {
+    return false;
+  }
+  return (
+    error.code === "UNAVAILABLE" &&
+    "retryable" in error &&
+    error.retryable === true &&
+    !isDiagnosticsDisabledError(error)
+  );
+}
+
+function isPresentationTimedInitialRoute(routeId: string | null): boolean {
+  return routeId === "chat" || (routeId !== null && SETTINGS_TIMED_ROUTE_IDS.has(routeId));
+}
+
 function isDocumentHidden(): boolean {
   return typeof document !== "undefined" && document.visibilityState === "hidden";
 }
@@ -215,6 +231,7 @@ export function startControlUiInteractionTiming(
   let pendingSettingsOpen: ControlUiInteractionHandle | null = null;
   let paletteHandle: ControlUiInteractionHandle | null = null;
   let flushInFlight = false;
+  let retryBackoffActive = false;
 
   const isEligible = (snapshot: GatewaySnapshot): boolean =>
     !serverDisabled &&
@@ -252,6 +269,7 @@ export function startControlUiInteractionTiming(
     if (!detachActive) {
       if (clearQueue) {
         queue.length = 0;
+        retryBackoffActive = false;
       }
       return;
     }
@@ -260,6 +278,7 @@ export function startControlUiInteractionTiming(
     cleanup();
     if (clearQueue) {
       queue.length = 0;
+      retryBackoffActive = false;
     }
   };
 
@@ -272,13 +291,32 @@ export function startControlUiInteractionTiming(
       return;
     }
     const samples = queue.splice(0);
+    const requestRevision = lastRevision;
     flushInFlight = true;
     void snapshot.client
       .request(CONTROL_UI_INTERACTIONS_METHOD, { samples })
+      .then(() => {
+        if (requestRevision === lastRevision) {
+          retryBackoffActive = false;
+        }
+      })
       .catch((error: unknown) => {
         if (isDiagnosticsDisabledError(error)) {
           serverDisabled = true;
           detachCollection(true);
+          return;
+        }
+        if (
+          isRetryableRefusalError(error) &&
+          !disposed &&
+          !serverDisabled &&
+          requestRevision === lastRevision
+        ) {
+          retryBackoffActive = true;
+          const available = Math.max(0, MAX_QUEUED_SAMPLES - queue.length);
+          if (available > 0) {
+            queue.unshift(...samples.slice(Math.max(0, samples.length - available)));
+          }
         }
       })
       .finally(() => {
@@ -299,7 +337,7 @@ export function startControlUiInteractionTiming(
       queue.shift();
     }
     queue.push({ interaction, outcome, durationMs: normalized });
-    if (queue.length >= FLUSH_BATCH_THRESHOLD) {
+    if (!retryBackoffActive && queue.length >= FLUSH_BATCH_THRESHOLD) {
       flush();
     }
   };
@@ -495,6 +533,21 @@ export function startControlUiInteractionTiming(
         return;
       }
 
+      if (appOpenPending) {
+        if (!prevPath && nextPath) {
+          if (!isPresentationTimedInitialRoute(nextRouteId)) {
+            appOpenPending = false;
+            appOpenConsumed = true;
+            if (!isDocumentHidden()) {
+              createHandle("app_open", bootStartedAtMs)?.finish("ok");
+            }
+          }
+        } else if (prevPath) {
+          appOpenPending = false;
+          appOpenConsumed = true;
+        }
+      }
+
       if (nextSessionRouteKey !== prevSessionRouteKey) {
         pendingSwitch?.cancel();
         pendingSwitch = null;
@@ -562,7 +615,7 @@ export function startControlUiInteractionTiming(
       if (snapshot.phase === "connected") {
         const currentPath = readRouterPathname(router);
         const currentRouteId = currentPath ? routeIdFromPath(currentPath, basePath) : null;
-        if (currentPath && currentRouteId !== "chat") {
+        if (currentPath && !isPresentationTimedInitialRoute(currentRouteId)) {
           initialPresentationSeen = true;
         }
       }
@@ -590,7 +643,7 @@ export function startControlUiInteractionTiming(
         } else {
           const currentPath = readRouterPathname(router);
           const currentRouteId = currentPath ? routeIdFromPath(currentPath, basePath) : null;
-          if (!currentPath || currentRouteId === "chat") {
+          if (!currentPath || isPresentationTimedInitialRoute(currentRouteId)) {
             appOpenPending = true;
           } else {
             appOpenConsumed = true;

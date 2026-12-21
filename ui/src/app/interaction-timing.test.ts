@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import type { ApplicationGateway } from "./gateway.ts";
 import {
   CONTROL_UI_INTERACTIONS_METHOD,
@@ -308,17 +309,33 @@ describe("startControlUiInteractionTiming", () => {
     }
   });
 
-  it("resumes exports after transient UNAVAILABLE busy errors and stops only on diagnostics-disabled", async () => {
+  it("preserves samples across retryable UNAVAILABLE busy errors (including batches > half queue) and does not retry non-retryable UNAVAILABLE", async () => {
     vi.useFakeTimers();
     let callCount = 0;
+    const holdCall3 = createDeferred<unknown>();
     const { gateway, requests, setPhase } = createFakeGateway(
       [CONTROL_UI_INTERACTIONS_METHOD],
       async () => {
         callCount += 1;
         if (callCount === 1) {
-          throw Object.assign(new Error("busy"), { code: "UNAVAILABLE" });
+          throw Object.assign(new Error("busy"), { code: "UNAVAILABLE", retryable: true });
         }
         if (callCount === 2) {
+          return { accepted: 2 };
+        }
+        if (callCount === 3) {
+          return await holdCall3.promise;
+        }
+        if (callCount === 4) {
+          throw Object.assign(new Error("busy-160"), { code: "UNAVAILABLE", retryable: true });
+        }
+        if (callCount === 5) {
+          return { accepted: 160 };
+        }
+        if (callCount === 6) {
+          throw Object.assign(new Error("ambiguous"), { code: "UNAVAILABLE", retryable: false });
+        }
+        if (callCount === 7) {
           return { accepted: 1 };
         }
         throw Object.assign(new Error("disabled"), {
@@ -327,7 +344,7 @@ describe("startControlUiInteractionTiming", () => {
         });
       },
     );
-    const { router } = createFakeRouter("/profile");
+    const { router } = createFakeRouter("/overview");
     const stop = startControlUiInteractionTiming(gateway, router, "", () => true);
 
     try {
@@ -341,20 +358,128 @@ describe("startControlUiInteractionTiming", () => {
       flushRaf();
       await vi.advanceTimersByTimeAsync(10_000);
       expect(requests).toHaveLength(2);
+      const secondBatch = extractSamples([requests[1]!]);
+      expect(secondBatch.map((s) => `${String(s.interaction)}:${String(s.outcome)}`)).toEqual([
+        "app_open:ok",
+        "search_palette:ok",
+      ]);
+
+      // Build a 160-sample refused batch (> half of 256-sample queue) and verify zero samples are dropped.
+      for (let i = 0; i < 64; i += 1) {
+        beginControlUiInteraction("session_edit")?.finish("ok");
+      }
+      flushRaf();
+      expect(requests).toHaveLength(3);
+      for (let i = 0; i < 96; i += 1) {
+        beginControlUiInteraction("session_edit")?.finish("ok");
+      }
+      flushRaf();
+      holdCall3.reject(
+        Object.assign(new Error("busy-64"), { code: "UNAVAILABLE", retryable: true }),
+      );
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(requests).toHaveLength(4);
+      expect(extractSamples([requests[3]!])).toHaveLength(160);
+
+      // New samples arriving between the 160-sample refusal and the 10 s timer must NOT fire extra flushes.
+      for (let i = 0; i < 3; i += 1) {
+        beginControlUiInteraction("session_edit")?.finish("ok");
+      }
+      flushRaf();
+      await Promise.resolve();
+      expect(requests).toHaveLength(4);
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(requests).toHaveLength(5);
+      expect(extractSamples([requests[4]!])).toHaveLength(163);
+
+      // Non-retryable UNAVAILABLE must NOT re-queue (avoid double-counting already-ingested batch).
+      notifyControlUiPaletteOpen();
+      notifyControlUiPaletteVisible();
+      flushRaf();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(requests).toHaveLength(6);
+
+      beginControlUiInteraction("stop")?.finish("ok");
+      flushRaf();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(requests).toHaveLength(7);
+      expect(
+        extractSamples([requests[6]!]).map((s) => `${String(s.interaction)}:${String(s.outcome)}`),
+      ).toEqual(["stop:ok"]);
+
+      // diagnostics-disabled stops collection permanently.
+      notifyControlUiPaletteOpen();
+      notifyControlUiPaletteVisible();
+      flushRaf();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(requests).toHaveLength(8);
 
       notifyControlUiPaletteOpen();
       notifyControlUiPaletteVisible();
       flushRaf();
       await vi.advanceTimersByTimeAsync(10_000);
-      expect(requests).toHaveLength(3);
-
-      notifyControlUiPaletteOpen();
-      notifyControlUiPaletteVisible();
-      flushRaf();
-      await vi.advanceTimersByTimeAsync(10_000);
-      expect(requests).toHaveLength(3);
+      expect(requests).toHaveLength(8);
     } finally {
+      holdCall3.resolve({ accepted: 0 });
       stop();
+    }
+  });
+
+  it("binds app_open to initial settings presentation and settles non-chat routes that resolve after connect", async () => {
+    vi.useFakeTimers();
+
+    // Direct load of /profile must wait for profile presentation claim instead of finishing at connect.
+    const profileGw = createFakeGateway();
+    const profileRouter = createFakeRouter("/profile");
+    const stopProfile = startControlUiInteractionTiming(
+      profileGw.gateway,
+      profileRouter.router,
+      "",
+      () => true,
+    );
+    try {
+      profileGw.setPhase("connected");
+      flushRaf();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(extractSamples(profileGw.requests)).toEqual([]);
+
+      vi.advanceTimersByTime(500);
+      claimControlUiAppOpen()?.finish("ok");
+      flushRaf();
+      await vi.advanceTimersByTimeAsync(10_000);
+      const profileSamples = extractSamples(profileGw.requests);
+      expect(profileSamples.map((s) => `${String(s.interaction)}:${String(s.outcome)}`)).toEqual([
+        "app_open:ok",
+      ]);
+      expect(Number(profileSamples[0]?.durationMs)).toBeGreaterThanOrEqual(10_500);
+    } finally {
+      stopProfile();
+    }
+
+    // Connected before router resolves, then landing on a non-chat/non-settings route settles app_open immediately.
+    const deferredGw = createFakeGateway();
+    const deferredRouter = createFakeRouter(null);
+    const stopDeferred = startControlUiInteractionTiming(
+      deferredGw.gateway,
+      deferredRouter.router,
+      "",
+      () => true,
+    );
+    try {
+      deferredGw.setPhase("connected");
+      vi.advanceTimersByTime(250);
+      deferredRouter.navigate("/overview");
+      flushRaf();
+      await vi.advanceTimersByTimeAsync(10_000);
+      const deferredSamples = extractSamples(deferredGw.requests);
+      expect(deferredSamples.map((s) => `${String(s.interaction)}:${String(s.outcome)}`)).toEqual([
+        "app_open:ok",
+      ]);
+      expect(Number(deferredSamples[0]?.durationMs)).toBeGreaterThanOrEqual(250);
+      expect(claimControlUiAppOpen()).toBeNull();
+    } finally {
+      stopDeferred();
     }
   });
 
