@@ -112,8 +112,6 @@ export {
   PreparedModelRuntimePublicationSupersededError,
 };
 
-export class PreparedModelRuntimeCatalogSupersededError extends PreparedModelRuntimePublicationSupersededError {}
-
 export function resolveConfiguredOwner(
   owners: Map<string, PreparedModelRuntimeOwner>,
   rawInput: PreparedModelRuntimeInput,
