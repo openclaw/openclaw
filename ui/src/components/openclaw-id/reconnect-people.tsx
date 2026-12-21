@@ -21,9 +21,10 @@ import { AutomationResetReview } from "../automation-reset-review.tsx";
 import { showConfirmDialog } from "../confirm-dialog.ts";
 import { EnrollmentReview } from "./enrollment-dialog.tsx";
 
+type ReviewMatch = "issued" | "inferred" | { label: string; code: string };
 type Invitation = { inviteId: string; expiresAtMs: number } & (
   | { value: string; review?: never }
-  | { review: string; value?: never }
+  | { review: string; match: ReviewMatch; value?: never }
 );
 type Person = FormerPeople["members"][number] | FormerPeople["nodes"][number];
 
@@ -39,11 +40,12 @@ function reconcileInvitations(
   const live = new Map(invites.map((invite) => [invite.inviteId, invite]));
   const next = new Map<string, Invitation>();
   const unmatched = new Map<string, Person>();
-  const review = (key: string, invite: MembershipInvite) => {
+  const review = (key: string, invite: MembershipInvite, match: ReviewMatch) => {
     next.set(key, {
       inviteId: invite.inviteId,
       expiresAtMs: invite.expiresAtMs,
       review: joinRequestSearch(invite),
+      match,
     });
   };
   for (const [index, person] of rows.entries()) {
@@ -52,9 +54,10 @@ function reconcileInvitations(
     }
     const key = personKey(person, index);
     const local = issued.get(key);
-    const invite = local && live.get(local.inviteId);
+    const invite =
+      local && (!local.review || local.match === "issued") ? live.get(local.inviteId) : undefined;
     if (invite?.pending) {
-      review(key, invite);
+      review(key, invite, "issued");
     } else if (invite && local?.value) {
       next.set(key, local);
     } else {
@@ -64,20 +67,32 @@ function reconcileInvitations(
       live.delete(invite.inviteId);
     }
   }
+  const nodeRows = Map.groupBy(unmatched, ([, person]) =>
+    "name" in person ? person.name : undefined,
+  );
+  const requests = Map.groupBy(live.values(), (invite) =>
+    invite.pending?.request.target.role === "node" ? invite.label : undefined,
+  );
   for (const invite of live.values()) {
-    const target = invite.pending?.request.target;
-    if (!target) {
+    const pending = invite.pending;
+    if (!pending) {
       continue;
     }
-    for (const [key, person] of unmatched) {
-      if (
-        "accountId" in person
-          ? target.role === "member" && target.accountId === person.accountId
-          : target.role === "node" && invite.label === person.name
-      ) {
-        review(key, invite);
-        unmatched.delete(key);
-        break;
+    const target = pending.request.target;
+    if (target.role === "member") {
+      const key = `member:${target.accountId}`;
+      if (unmatched.delete(key)) {
+        review(key, invite, "inferred");
+      }
+    } else if (target.role === "node") {
+      const candidates = nodeRows.get(invite.label);
+      if (!candidates?.length) {
+        continue;
+      }
+      if (candidates.length === 1 && requests.get(invite.label)?.length === 1) {
+        review(candidates[0]![0], invite, "inferred");
+      } else {
+        review(`request:${invite.inviteId}`, invite, { label: invite.label, code: pending.code });
       }
     }
   }
@@ -226,6 +241,24 @@ export function ReconnectPeople(props: {
       ),
     );
   };
+  const separateRequests = createMemo(() =>
+    [...results().values()].flatMap((invitation) =>
+      invitation.review && typeof invitation.match === "object"
+        ? [{ ...invitation.match, search: invitation.review }]
+        : [],
+    ),
+  );
+  const ReviewButton = (request: { label: string; search: string }) => (
+    <button
+      type="button"
+      class="btn primary"
+      aria-label={`${t("openclawId.remoteReview")} · ${request.label}`}
+      disabled={props.busy}
+      onClick={() => props.review(request.search)}
+    >
+      {t("openclawId.remoteReview")}
+    </button>
+  );
   const labels = {
     waiting: "openclawId.remoteWaiting",
     paired: "openclawId.remotePaired",
@@ -316,15 +349,10 @@ export function ReconnectPeople(props: {
                   }
                 >
                   {(search) => (
-                    <button
-                      type="button"
-                      class="btn primary"
-                      aria-label={`${t("openclawId.remoteReview")} · ${"accountId" in person ? person.label : person.name}`}
-                      disabled={props.busy}
-                      onClick={() => props.review(search())}
-                    >
-                      {t("openclawId.remoteReview")}
-                    </button>
+                    <ReviewButton
+                      label={"accountId" in person ? person.label : person.name}
+                      search={search()}
+                    />
                   )}
                 </Show>
                 <Show when={actionable() && !review()}>
@@ -379,6 +407,19 @@ export function ReconnectPeople(props: {
               </div>
             );
           }}
+        </For>
+        <For each={separateRequests()}>
+          {(request) => (
+            <div class="remote-setup__row">
+              <div>
+                <strong>{request.label}</strong>
+                <small>
+                  {t("openclawId.remoteNode")} · <code>{request.code}</code>
+                </small>
+              </div>
+              <ReviewButton label={`${request.label} · ${request.code}`} search={request.search} />
+            </div>
+          )}
         </For>
       </div>
       <Show when={error()}>{(key) => <p role="alert">{t(key())}</p>}</Show>

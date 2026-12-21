@@ -428,6 +428,63 @@ it.each([
   expect(request).not.toHaveBeenCalledWith("openclawId.formerPeople", { dismiss: true });
 });
 
+it("keeps exact node requests but separates same-name requests on reopen", async () => {
+  const studio = { name: "Studio", state: "waiting" } as const;
+  const people = {
+    ownerDevices: [],
+    members: [],
+    nodes: [studio, { ...studio }],
+    pendingInvites: 0,
+  };
+  const { invites, updatePeople, result, reopen } = open(active, active, people);
+  await click("Pair again");
+  await shows("Run this command");
+  await click("Pair again");
+  await waitForSolid(() => expect(document.querySelectorAll("textarea")).toHaveLength(2));
+  const requests = ["other", "one", "two"].map((id, index) => {
+    const invite = redeemed("node", id, "Studio");
+    invite.pending.code = `ABCD-234${index}`;
+    return invite;
+  });
+  invites.splice(0, invites.length, ...requests);
+  updatePeople({ ...people });
+  await click("Review in Access");
+  expect(await result).toEqual({ search: "?request=node%3Aone" });
+  for (const { inviteId, pending } of requests) {
+    const reopened = reopen();
+    await shows("Review in Access");
+    const buttons = [...document.querySelectorAll("button")];
+    expect(buttons.filter((button) => button.textContent === "Pair again")).toHaveLength(2);
+    const reviews = buttons.filter((button) => button.textContent === "Review in Access");
+    expect(reviews).toHaveLength(3);
+    const review = reviews.find((button) =>
+      button.getAttribute("aria-label")?.includes(pending.code),
+    );
+    expect(review).toBeTruthy();
+    review!.click();
+    expect(await reopened).toEqual({ search: `?request=node%3A${inviteId}` });
+  }
+});
+
+it.each([
+  [2, 1],
+  [1, 2],
+])("does not infer a node match for %i rows and %i requests", async (rows, count) => {
+  const { invites } = open(active, active, {
+    ownerDevices: [],
+    members: [],
+    pendingInvites: 0,
+    nodes: Array.from({ length: rows }, () => ({ name: "Studio", state: "waiting" })),
+  });
+  for (let i = 0; i < count; i++) {
+    invites.push(redeemed("node", `request-${i}`, "Studio"));
+  }
+  await shows("Review in Access");
+  const actions = [...document.querySelectorAll("button")].map((button) => button.textContent);
+  expect(actions.filter((text) => text === "Pair again")).toHaveLength(rows);
+  expect(actions.filter((text) => text === "Review in Access")).toHaveLength(count);
+});
+
 it.each(["member", "node"])(
   "recovers the remaining %s review after visiting Access",
   async (kind) => {
