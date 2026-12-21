@@ -397,6 +397,7 @@ async function persistExpectedSessionTranscriptTurn(
           expectedWriterRunId:
             options.expectedWriterRunId ?? inheritedWriterFence?.expectedWriterRunId,
           expectedSessionState: options.expectedSessionState,
+          expectedPrimaryConversationRef: options.expectedPrimaryConversationRef,
           assertCurrent: options.assertCurrent,
           acceptedResultGuard: options.acceptedResultGuard,
           expectedSessionId,

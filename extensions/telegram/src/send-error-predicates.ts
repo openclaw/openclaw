@@ -6,6 +6,13 @@ function resolveTelegramErrorDescription(error: unknown): string {
     ? error.description
     : formatErrorMessage(error);
 }
+export function isTelegramChatNotFoundError(error: unknown): boolean {
+  return (
+    isRecord(error) &&
+    error.error_code === 400 &&
+    error.description === "Bad Request: chat not found"
+  );
+}
 
 export function isTelegramMessageTooLongError(error: unknown): boolean {
   return (

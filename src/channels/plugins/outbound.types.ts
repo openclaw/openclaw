@@ -82,6 +82,7 @@ export type ChannelOutboundTargetRef = {
   to: string;
   accountId?: string | null;
   threadId?: string | number | null;
+  threadOwnerId?: string | null;
 };
 
 type ChannelOutboundFormattedContext = ChannelOutboundContext & {

@@ -131,9 +131,9 @@ export const restartHandlers: GatewayRequestHandlers = {
     }
     const requester = restartParams.requester;
     const chat = requester?.channel && !isInternalMessageChannel(requester.channel);
-    const owner = chat
-      ? await prepareCommandOwnerAuthority(options.context.getRuntimeConfig(), requester)
-      : undefined;
+    const configAtRequest =
+      chat || restartParams.sessionKey ? options.context.getRuntimeConfig() : {};
+    const owner = chat ? await prepareCommandOwnerAuthority(configAtRequest, requester) : undefined;
     const assertOwnerCurrent = () => {
       if (!chat) {
         return;
@@ -148,6 +148,17 @@ export const restartHandlers: GatewayRequestHandlers = {
     };
     const { sessionKey, deliveryContext, threadId, note } =
       parseRestartRequestParams(restartParams);
+    assertOwnerCurrent();
+    const notice = sessionKey
+      ? await (
+          await import("../update-run-notice-target.js")
+        ).prepareRestartNotice({
+          cfg: configAtRequest,
+          sessionKey,
+          explicitDeliveryContext: deliveryContext,
+          threadId,
+        })
+      : undefined;
     let revision: number | undefined;
     const clearNotice = async () => {
       if (revision !== undefined) {
@@ -165,7 +176,7 @@ export const restartHandlers: GatewayRequestHandlers = {
             emitHooks: {
               assertCurrent: assertOwnerCurrent,
               beforeEmit: async () => {
-                if (!sessionKey) {
+                if (!sessionKey || !notice) {
                   return;
                 }
                 revision = (
@@ -174,11 +185,11 @@ export const restartHandlers: GatewayRequestHandlers = {
                     status: "ok",
                     ts: Date.now(),
                     sessionKey,
-                    deliveryContext,
-                    threadId,
+                    deliveryContext: notice.deliveryContext,
+                    threadId: notice.threadId,
                     message: note ?? "Gateway restarted.",
                     continuation: null,
-                    stats: { mode: "gateway.restart", reason },
+                    stats: { mode: "gateway.restart", reason, noticeThread: notice.noticeThread },
                   })
                 ).revision;
               },

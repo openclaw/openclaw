@@ -29,7 +29,6 @@ vi.mock("../send-context.js", async (importOriginal) => ({
       account: { accountId: "default", token: "123:abc" },
       api: { raw: { sendWidget } },
     }),
-  resolveAndPersistChatId: async () => "111",
 }));
 vi.mock("../send-outbound.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../send-outbound.js")>()),

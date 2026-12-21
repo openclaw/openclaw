@@ -40,6 +40,7 @@ import {
   normalizeTelegramChatId,
   normalizeTelegramLookupTarget,
   TELEGRAM_INVALID_TOPIC_ID_MESSAGE,
+  type TelegramTarget,
 } from "./targets.js";
 import { resolveTelegramBotUserIdFromToken } from "./token-fingerprint.js";
 import { isTelegramTopicBotCurrent } from "./token.js";
@@ -220,28 +221,52 @@ async function resolveChatId(
   }
 }
 
-export async function resolveAndPersistChatId(
-  context: Pick<TelegramApiContext, "cfg" | "api">,
+export async function resolveTelegramChatTarget(
+  context: Pick<TelegramApiContext, "account" | "api">,
   params: {
-    lookupTarget: string;
+    target: TelegramTarget;
     persistTarget: string;
     verbose?: boolean;
     gatewayClientScopes?: readonly string[];
   },
-): Promise<string> {
-  const chatId = await resolveChatId(params.lookupTarget, {
+) {
+  const { accountId } = context.account;
+  const options = context.api.options;
+  const apiRoot = options?.apiRoot;
+  const canPersist = options && !options.buildUrl && options.environment !== "test";
+  const { target } = params;
+  const chatId = await resolveChatId(target.chatId, {
     api: context.api,
     verbose: params.verbose,
   });
-  await maybePersistResolvedTelegramTarget({
-    cfg: context.cfg,
-    rawTarget: params.persistTarget,
-    resolvedChatId: chatId,
-    verbose: params.verbose,
-    gatewayClientScopes: params.gatewayClientScopes,
-    ...(params.gatewayClientScopes === undefined ? { trustedInternalWriteback: true } : {}),
-  });
-  return chatId;
+  let writeback: Promise<void> | undefined;
+  return {
+    chatId,
+    persist: (confirmed: Omit<TelegramTarget, "chatType">) => {
+      if (
+        !canPersist ||
+        confirmed.chatId !== chatId ||
+        (target.messageThreadId !== undefined &&
+          target.messageThreadId !== confirmed.messageThreadId) ||
+        (target.directMessagesTopicId !== undefined &&
+          target.directMessagesTopicId !== confirmed.directMessagesTopicId)
+      ) {
+        return Promise.resolve();
+      }
+      writeback ??= maybePersistResolvedTelegramTarget({
+        accountId,
+        apiRoot,
+        rawTarget: params.persistTarget,
+        resolvedChatId: chatId,
+        messageThreadId: confirmed.messageThreadId,
+        directMessagesTopicId: confirmed.directMessagesTopicId,
+        verbose: params.verbose,
+        gatewayClientScopes: params.gatewayClientScopes,
+        ...(params.gatewayClientScopes === undefined ? { trustedInternalWriteback: true } : {}),
+      });
+      return writeback;
+    },
+  };
 }
 
 export function normalizeMessageId(raw: string | number): number {

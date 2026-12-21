@@ -582,25 +582,24 @@ terminal queue row replayable again.
 
 ## Deferred delivery admission
 
-Use `message.durableFinal.admitDeferredDelivery(...)` when a resolved account
-cannot safely accept core-managed outbound or deferred delivery. Core calls
-this hook synchronously before live outbound work, including paths that skip
-queue persistence, and again before replaying a recovered intent. The context
-includes `cfg`, `channel`, `to`, `accountId`, and a `phase` of `live` or
-`recovery`.
+Core calls `message.durableFinal.admitDeferredDelivery` before live sends
+(including unqueued sends) and recovery. Check `cfg`, `channel`, `to`,
+`accountId` and `threadId` synchronously. Omit it or return
+`{ status: "allowed" }` to proceed.
 
-Return `{ status: "allowed" }` to continue. Return
-`{ status: "permanent_rejection", reason }` when the delivery must not be
-persisted, sent directly, or replayed. A live rejection fails before queue
-creation, message hooks, or platform work. A recovery rejection marks the
-queued record failed and skips reconciliation and replay. Omitting the hook
-means allowed.
+Return `{ status: "permanent_rejection", reason }` to stop before hooks,
+enqueue or dispatch. Recovery fails the row before reconciliation or replay.
 
-The hook is a synchronous admission decision, not a send path. Read only
-already-loaded config or runtime state; do not perform network, filesystem, or
-other asynchronous I/O. Contract tests should exercise both phases and both
-result variants through `ChannelMessageDurableFinalAdapter` from
-`openclaw/plugin-sdk/channel-outbound`.
+For bound routes, have `prepareDeliveryThreadOwner` return a non-secret
+endpoint ID or `null` for the verified default. For movable addresses, implement
+`resolveNoticeRecipient(phase)`. During `capture`, resolve and retry
+within that request. During `verify`, core compares the stable destination before
+enqueueing. Return `null` for changed or missing recipients. Throw on temporary
+errors. Startup can retry verification only for confirmed recipients.
+
+Reject `queued.unownedLifecycleNotice` on owner-bound routes. Check skipped
+notices with `openclaw update status`. Test `live` and `recovery` with
+`ChannelMessageDurableFinalAdapter` from `openclaw/plugin-sdk/channel-outbound`.
 
 ## Compatibility dispatch
 

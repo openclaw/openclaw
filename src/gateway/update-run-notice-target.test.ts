@@ -101,7 +101,7 @@ it("authorizes linked admins through Discord's direct-recipient grammar and curr
           to: target.route.to,
           accountId: "team",
         });
-        return true;
+        return { delivered: true };
       });
     try {
       const notify = await createUpdateRunNotifier(run, () => cfg, {}, admitted);
@@ -162,8 +162,9 @@ it.each(["1712345678.123456", undefined])(
       expect(target.deliveryContext.threadId).toBe(threadId);
       const replay = await resolveUpdateRunNoticeTarget({
         cfg,
-        sessionKey,
+        sessionKey: sessionKey + ":thread:999.000001",
         session,
+        captured: { channel: "slack", accountId: "default", to: "U12345678", ownerId: "workspace" },
         explicitDeliveryContext: target.deliveryContext,
       });
       expect(replay).toMatchObject({

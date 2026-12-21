@@ -36,6 +36,7 @@ export type BackgroundSessionResultProvenance =
 export async function commitBackgroundResultToSession(params: {
   agentId: string;
   sessionKey: string;
+  expectedPrimaryConversationRef?: string;
   text: string;
   prepareDisplayContent?: () => Promise<readonly Record<string, unknown>[] | undefined>;
   onMessageCommitted?: SessionTranscriptTurnPersistOptions["onMessageCommitted"];
@@ -145,6 +146,7 @@ export async function commitBackgroundResultToSession(params: {
             cwd: current.spawnedCwd,
             expectedSessionId: sessionId,
             expectedLifecycleRevision: current.lifecycleRevision ?? null,
+            expectedPrimaryConversationRef: params.expectedPrimaryConversationRef,
             assertCurrent: () => {
               owner.assertCurrent();
               params.assertCurrent?.();

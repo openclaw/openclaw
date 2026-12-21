@@ -47,6 +47,36 @@ describe("managed handoff sentinel owner", () => {
   ) =>
     recordManagedHandoffSentinelOutcome({ ...handoffOutcome, ...overrides }, process.env, () => {});
 
+  it.each([null, "original-server"])(
+    "retains the notice thread owner %s after a managed handoff",
+    async (ownerId) => {
+      await withRestartSentinelStateDir(async () => {
+        const noticeThread = {
+          channel: "matrix",
+          to: "#operators:example",
+          resolvedTo: "!operator:example",
+          accountId: "work",
+          threadId: "89",
+          ownerId,
+        };
+        const written = await writeRestartSentinel({
+          ...handoffPayload,
+          stats: { ...handoffPayload.stats, noticeThread },
+        });
+        const inspected = await inspectManagedHandoffSentinel(handoff);
+        expect(inspected).toEqual({ sentinel: null, revision: written.revision });
+        expect((await readRestartSentinel())?.payload.stats?.noticeThread).toEqual(noticeThread);
+        const outcome = await recordOutcome({
+          expectedRevision: inspected.revision,
+          completedStatus: "error",
+          restored: true,
+        });
+        expect(outcome.kind).toBe("recorded");
+        expect((await readRestartSentinel())?.payload.stats?.noticeThread).toEqual(noticeThread);
+      });
+    },
+  );
+
   it("records a managed recovery through the writer while preserving the child failure", async () => {
     await withRestartSentinelStateDir(async () => {
       await writeRestartSentinel({

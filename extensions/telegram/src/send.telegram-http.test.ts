@@ -22,7 +22,7 @@ import {
   recordSessionMetaFromInbound,
   resolveStorePath,
 } from "openclaw/plugin-sdk/session-store-runtime";
-import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
+import { withOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { getOrCreateAccountThrottler } from "./account-throttler.js";
 import { apiThrottler } from "./bot.runtime.js";
@@ -36,9 +36,11 @@ import {
 } from "./runtime.test-support.js";
 import { sendLogger } from "./send-context.js";
 import {
+  controlForumTopicTelegram,
   createForumTopicTelegram,
   deleteMessageTelegram,
   editForumTopicTelegram,
+  editMessageReplyMarkupTelegram,
   editMessageTelegram,
   pinMessageTelegram,
   reactMessageTelegram,
@@ -60,12 +62,12 @@ import {
   updateTopicMetadata,
 } from "./topic-name-cache.js";
 
-function withTopicStore(run: () => Promise<void>) {
-  return withOpenClawTestState({ prefix: "telegram-topic-rename-" }, async () => {
+function withTopicStore(run: (state: OpenClawTestState) => Promise<void>) {
+  return withOpenClawTestState({ prefix: "telegram-topic-rename-" }, async (state) => {
     setTelegramPluginStateRuntimeForTests();
     resetTelegramTopicNameCacheForTest();
     try {
-      await run();
+      await run(state);
     } finally {
       resetTelegramTopicNameCacheForTest();
       clearTelegramRuntimeForTest();
@@ -641,6 +643,618 @@ describe("Telegram physical send acceptance over HTTP", () => {
     expect(requests.map(({ fields }) => fields.chat_id)).toEqual(["@fixture", "-100123"]);
   });
 
+  function observeTargetWriteback() {
+    const read = vi
+      .spyOn(configMutation, "readConfigFileSnapshotForWrite")
+      .mockRejectedValue(new Error("isolated"));
+    const load = vi.spyOn(cronStore, "loadCronStore").mockResolvedValue({ version: 1, jobs: [] });
+    return { read, load };
+  }
+
+  it("keeps typing transient until a named topic receives a confirmed message", async () => {
+    const { read, load } = observeTargetWriteback();
+    fixture.responseFor = (method) =>
+      method === "getChat"
+        ? { id: -100123, type: "supergroup", title: "Resolved" }
+        : method === "unpinChatMessage"
+          ? true
+          : undefined;
+    const opts = { cfg, api: bot.api };
+    const to = "@fixture:topic:77";
+    await sendTypingTelegram(to, opts);
+    expect(read).not.toHaveBeenCalled();
+    expect(load).not.toHaveBeenCalled();
+
+    rejections.push("", "Bad Request: CHAT_WRITE_FORBIDDEN");
+    await expect(sendMessageTelegram(to, "refused", opts)).rejects.toThrow("CHAT_WRITE_FORBIDDEN");
+    expect(read).not.toHaveBeenCalled();
+    expect(load).not.toHaveBeenCalled();
+
+    await sendMessageTelegram(to, "accepted", opts);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(load).toHaveBeenCalledTimes(1);
+    await unpinMessageTelegram("@fixture", undefined, opts);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(requests.map(({ method }) => method)).toEqual([
+      "getChat",
+      "sendChatAction",
+      "getChat",
+      "sendMessage",
+      "getChat",
+      "sendMessage",
+      "getChat",
+      "unpinChatMessage",
+    ]);
+  });
+
+  it.each([
+    ["createForumTopic", "refused", /CHAT_WRITE_FORBIDDEN/],
+    ["createForumTopic", "response lost", /did not confirm topic creation/],
+    ["createForumTopic", "no ID", /did not confirm topic creation/],
+    ["createForumTopic", "accepted", undefined],
+    ["sendMessage", "refused", /CHAT_WRITE_FORBIDDEN/],
+    ["sendMessage", "no ID", /no message_id/],
+    ["sendMessage", "other topic", /expected topic 77/],
+    ["sendMessage", "multipart", undefined],
+    ["sendSticker", "accepted", undefined],
+  ] as const)(
+    "waits for named target confirmation on %s when %s",
+    async (method, outcome, error) => {
+      const { read, load } = observeTargetWriteback();
+      const beforeResponse: number[] = [];
+      fixture.handleRequest = (operation) => {
+        if (operation !== "getChat") {
+          beforeResponse.push(read.mock.calls.length);
+        }
+        return false;
+      };
+      fixture.responseFor = (operation) => {
+        if (operation === "getChat") {
+          return { id: -100123, type: "supergroup", title: "Resolved" };
+        }
+        if (outcome === "no ID") {
+          return {};
+        }
+        if (outcome === "other topic") {
+          return {
+            message_id: 5,
+            message_thread_id: 88,
+            chat: { id: -100123, type: "supergroup" },
+          };
+        }
+        return operation === "createForumTopic"
+          ? { message_thread_id: 77, name: "Planning", icon_color: 7322096 }
+          : undefined;
+      };
+      if (outcome === "refused" || outcome === "response lost") {
+        rejections.push(
+          "",
+          outcome === "refused" ? "Bad Request: CHAT_WRITE_FORBIDDEN" : { resetConnection: true },
+        );
+      }
+      const opts = { cfg, api: bot.api, gatewayClientScopes: ["operator.admin"] };
+      const sending =
+        method === "createForumTopic"
+          ? createForumTopicTelegram("@fixture", "Planning", opts)
+          : method === "sendSticker"
+            ? sendStickerTelegram("@fixture", "file-id", opts)
+            : sendMessageTelegram(
+                "@fixture:topic:77",
+                outcome === "multipart" ? "x".repeat(5000) : "Hello",
+                opts,
+              );
+      if (error) {
+        await expect(sending).rejects.toThrow(error);
+      } else {
+        await sending;
+      }
+      const multipart = outcome === "multipart";
+      expect(requests.map((request) => request.method)).toEqual([
+        "getChat",
+        method,
+        ...(multipart ? [method] : []),
+      ]);
+      expect(beforeResponse).toEqual(multipart ? [0, 1] : [0]);
+      expect(read).toHaveBeenCalledTimes(error ? 0 : 1);
+      expect(load).toHaveBeenCalledTimes(error ? 0 : 1);
+    },
+  );
+
+  it.each([
+    ["thread override", "@fixture:topic:77", -100123, 88, false],
+    ["wrong chat", "@fixture:topic:77", -100456, 77, false],
+    ["inbox override", "@fixture:topic:77", -100123, 77, true],
+    ["inbox override ID", "@fixture:direct-topic:77", -100123, 88, true],
+  ] as const)("keeps the named topic after a send with %s", async (_, to, chatId, id, inbox) => {
+    const { read, load } = observeTargetWriteback();
+    fixture.responseFor = (method) =>
+      method === "getChat"
+        ? { id: -100123, type: "supergroup" }
+        : {
+            message_id: 5,
+            chat: { id: chatId, type: "supergroup" },
+            ...(inbox ? { direct_messages_topic: { topic_id: id } } : { message_thread_id: id }),
+          };
+    const delivered = await sendMessageTelegram(to, "Builds", {
+      cfg,
+      api: bot.api,
+      ...(inbox ? { directMessagesTopicId: id } : { messageThreadId: id }),
+    });
+    expect(delivered.chatId).toBe(String(chatId));
+    expect(delivered.receipt?.parts[0]?.threadId).toBe(String(id));
+    expect(requests.map(({ method }) => method)).toEqual(["getChat", "sendMessage"]);
+    expect(requests[1]?.fields).toMatchObject({
+      chat_id: "-100123",
+      [inbox ? "direct_messages_topic_id" : "message_thread_id"]: id,
+    });
+    expect(read).not.toHaveBeenCalled();
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "createForumTopic",
+    "editForumTopic",
+    "setMessageReaction",
+    "deleteMessage",
+    "editMessageText",
+  ] as const)(
+    "keeps the named topic after %s confirms only the chat or a different topic",
+    async (method) => {
+      const { read, load } = observeTargetWriteback();
+      fixture.responseFor = (operation) => {
+        if (operation === "getChat") {
+          return { id: -100123, type: "supergroup" };
+        }
+        if (operation === "createForumTopic") {
+          return { message_thread_id: 88, name: "Builds", icon_color: 7322096 };
+        }
+        if (operation === "editMessageText") {
+          return {
+            message_id: 321,
+            chat: { id: -100123, type: "supergroup" },
+            is_topic_message: true,
+            message_thread_id: 88,
+          };
+        }
+        return undefined;
+      };
+      const opts = { cfg, api: bot.api };
+      const to = "@fixture:topic:77";
+      switch (method) {
+        case "createForumTopic":
+          await createForumTopicTelegram(to, "Builds", opts);
+          break;
+        case "editForumTopic":
+          await editForumTopicTelegram(to, 88, { ...opts, name: "Builds" });
+          break;
+        case "setMessageReaction":
+          await reactMessageTelegram(to, 321, "👍", opts);
+          break;
+        case "deleteMessage":
+          await deleteMessageTelegram(to, 321, opts);
+          break;
+        case "editMessageText":
+          await editMessageTelegram(to, 321, "Builds", opts);
+          break;
+      }
+      expect(requests.map((request) => request.method)).toEqual(["getChat", method]);
+      expect(read).not.toHaveBeenCalled();
+      expect(load).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["create", "createForumTopic", "parent"],
+    ["edit", "editForumTopic", "topic"],
+    ["close", "closeForumTopic", "topic"],
+    ["reopen General", "reopenGeneralForumTopic", "general"],
+    ["message deletion", "deleteMessage", "unknown"],
+    ["message reaction", "setMessageReaction", "unknown"],
+    ["message pin", "pinChatMessage", "unknown"],
+    ["message unpin", "unpinChatMessage", "unknown"],
+    ["boolean edit", "editMessageText", "unknown"],
+    ["forum message", "editMessageText", "topic"],
+    ["General message", "editMessageCaption", "general"],
+    ["ordinary reply", "editMessageReplyMarkup", "parent"],
+    ["implicit forum reply", "sendMessage", "topic"],
+    ["implicit General reply", "sendMessage", "general"],
+    ["ordinary group reply", "sendMessage", "parent"],
+  ] as const)("checks destination evidence for topic %s", async (mode, operation, selected) => {
+    await withTopicStore(async (state) => {
+      const to = "@fixture";
+      const numeric = "-100123";
+      await state.writeConfig({
+        channels: { telegram: { ...cfg.channels.telegram, defaultTo: to } },
+      });
+      const path = await cronStore.resolveCronStorePathAsync();
+      const job = {
+        name: "Builds",
+        enabled: true,
+        createdAtMs: 1,
+        updatedAtMs: 2,
+        schedule: { kind: "every", everyMs: 60_000 },
+        sessionTarget: "isolated",
+        wakeMode: "next-heartbeat",
+        payload: { kind: "agentTurn", message: "Builds" },
+        state: {},
+      } as const;
+      const delivery = { mode: "announce", channel: "telegram", to } as const;
+      await cronStore.saveCronStore(path, {
+        version: 1,
+        jobs: [
+          { ...job, id: "parent", delivery },
+          { ...job, id: "general", delivery: { ...delivery, threadId: 1 } },
+          { ...job, id: "topic", delivery: { ...delivery, threadId: 77 } },
+          { ...job, id: "other", delivery: { ...delivery, threadId: 88 } },
+          { ...job, id: "alert", delivery, failureAlert: { threadId: 77 } },
+        ],
+      });
+      fixture.responseFor = (method) => {
+        const chat = { id: -100123, type: "supergroup" };
+        if (method === "getChat") {
+          return chat;
+        }
+        if (method === "createForumTopic") {
+          return { message_thread_id: 77, name: "Builds", icon_color: 7322096 };
+        }
+        if (
+          selected === "unknown" ||
+          method === "editForumTopic" ||
+          method === "closeForumTopic" ||
+          method === "reopenGeneralForumTopic"
+        ) {
+          return true;
+        }
+        return {
+          message_id: 321,
+          chat:
+            selected === "parent" || mode === "implicit forum reply"
+              ? chat
+              : { ...chat, is_forum: true },
+          ...(mode === "implicit forum reply" ? { is_topic_message: true } : {}),
+          ...(selected === "general" ? {} : { message_thread_id: 77 }),
+        };
+      };
+      const opts = { cfg, api: bot.api, gatewayClientScopes: ["operator.admin"] };
+      if (operation === "sendMessage") {
+        const sent = await sendMessageTelegram(to, "Builds", { ...opts, replyToMessageId: 456 });
+        expect(requests[1]?.fields).toMatchObject({
+          reply_to_message_id: 456,
+          allow_sending_without_reply: true,
+        });
+        expect(requests[1]?.fields).not.toHaveProperty("reply_parameters");
+        expect(requests[1]?.fields).not.toHaveProperty("message_thread_id");
+        expect(sent.receipt?.threadId).toBe(selected === "topic" ? "77" : undefined);
+      } else if (operation === "createForumTopic") {
+        expect(await createForumTopicTelegram(to, "Builds", opts)).toMatchObject({ topicId: 77 });
+      } else if (operation === "editForumTopic") {
+        await editForumTopicTelegram(to, 77, { ...opts, name: "Builds" });
+      } else if (operation === "closeForumTopic" || operation === "reopenGeneralForumTopic") {
+        const close = operation === "closeForumTopic";
+        await controlForumTopicTelegram(
+          close ? "thread-close" : "thread-reopen",
+          { chatId: to, threadId: close ? 77 : 1 },
+          opts,
+        );
+      } else if (operation === "deleteMessage") {
+        await deleteMessageTelegram(to, 321, opts);
+      } else if (operation === "setMessageReaction") {
+        await reactMessageTelegram(to, 321, "👍", opts);
+      } else if (operation === "pinChatMessage") {
+        await pinMessageTelegram(to, 321, opts);
+      } else if (operation === "unpinChatMessage") {
+        await unpinMessageTelegram(to, 321, opts);
+      } else if (operation === "editMessageReplyMarkup") {
+        await editMessageReplyMarkupTelegram(to, 321, [], opts);
+      } else {
+        await editMessageTelegram(to, 321, "Builds", {
+          ...opts,
+          editMode: operation === "editMessageCaption" ? "caption" : "text",
+        });
+      }
+      expect(requests.map(({ method }) => method)).toEqual(["getChat", operation]);
+      const { snapshot } = await configMutation.readConfigFileSnapshotForWrite();
+      const parent = selected === "parent" ? numeric : to;
+      expect(snapshot.runtimeConfig.channels?.telegram?.defaultTo).toBe(parent);
+      const { jobs } = await cronStore.loadCronStore(path);
+      expect(Object.fromEntries(jobs.map((row) => [row.id, row.delivery?.to]))).toEqual({
+        parent,
+        general: selected === "general" ? numeric : to,
+        topic: selected === "topic" ? numeric : to,
+        other: to,
+        alert: to,
+      });
+    });
+  });
+
+  it("keeps an addressed topic even when creation returns the same ID", async () => {
+    const { read, load } = observeTargetWriteback();
+    fixture.responseFor = (method) =>
+      method === "getChat"
+        ? { id: -100123, type: "supergroup" }
+        : { message_thread_id: 77, name: "Builds", icon_color: 7322096 };
+    expect(
+      await createForumTopicTelegram("@fixture:topic:77", "Builds", { cfg, api: bot.api }),
+    ).toMatchObject({ topicId: 77 });
+    expect(requests.map(({ method }) => method)).toEqual(["getChat", "createForumTopic"]);
+    expect(read).not.toHaveBeenCalled();
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["embedded", "absent", undefined],
+    ["embedded", "disabled", false],
+    ["split", "absent", undefined],
+    ["split", "disabled", false],
+  ] as const)(
+    "keeps a %s General alias when the returned forum flag is %s",
+    async (address, _, flag) => {
+      const { read, load } = observeTargetWriteback();
+      fixture.responseFor = (method) =>
+        method === "getChat"
+          ? { id: -100123, type: "supergroup" }
+          : {
+              message_id: 5,
+              chat: { id: -100123, type: "supergroup", is_forum: flag },
+            };
+      const split = address === "split";
+      const sent = await sendMessageTelegram(split ? "@fixture" : "@fixture:topic:1", "General", {
+        cfg,
+        api: bot.api,
+        ...(split ? { messageThreadId: 1 } : {}),
+      });
+      expect(requests.map(({ method }) => method)).toEqual(["getChat", "sendMessage"]);
+      expect(requests[1]?.fields).not.toHaveProperty("message_thread_id");
+      expect(sent.receipt?.parts[0]?.threadId).toBe("1");
+      expect(read).not.toHaveBeenCalled();
+      expect(load).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["forum", "topic", "bare"])(
+    "saves a confirmed chat for %s without a wire topic ID",
+    async (mode) => {
+      const { read, load } = observeTargetWriteback();
+      fixture.responseFor = (method) =>
+        method === "getChat"
+          ? { id: -100123, type: "supergroup" }
+          : {
+              message_id: 5,
+              chat: { id: -100123, type: "supergroup", is_forum: mode === "forum" || undefined },
+              is_topic_message: mode === "topic" || undefined,
+            };
+      await sendMessageTelegram(mode === "bare" ? "@fixture" : "@fixture:topic:1", "General", {
+        cfg,
+        api: bot.api,
+      });
+      expect(requests.map(({ method }) => method)).toEqual(["getChat", "sendMessage"]);
+      expect(requests[1]?.fields).not.toHaveProperty("message_thread_id");
+      expect(read).toHaveBeenCalledOnce();
+      expect(load).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    ["private reply", "topic", { message_thread_id: 77 }, false],
+    ["private topic", "topic", { message_thread_id: 77, is_topic_message: true }, true],
+    [
+      "inbox topic",
+      "direct-topic",
+      { direct_messages_topic: { topic_id: 77 }, message_thread_id: 88 },
+      true,
+    ],
+    ["missing inbox topic", "parent", { message_thread_id: 77 }, false],
+  ] as const)(
+    "checks the returned %s before saving an edited address",
+    async (_, scope, fields, expected) => {
+      const { read, load } = observeTargetWriteback();
+      const chat =
+        scope === "topic"
+          ? { id: 123, type: "private" }
+          : { id: -100123, type: "supergroup", is_direct_messages: true };
+      fixture.responseFor = (method) =>
+        method === "getChat" ? chat : { message_id: 321, chat, ...fields };
+      await editMessageTelegram(
+        scope === "parent" ? "@fixture" : `@fixture:${scope}:77`,
+        321,
+        "Builds",
+        { cfg, api: bot.api },
+      );
+      expect(requests.map(({ method }) => method)).toEqual(["getChat", "editMessageText"]);
+      expect(read).toHaveBeenCalledTimes(expected ? 1 : 0);
+      expect(load).toHaveBeenCalledTimes(expected ? 1 : 0);
+    },
+  );
+
+  it("saves matching forum and inbox destinations only in their own namespaces", async () => {
+    const { read, load } = observeTargetWriteback();
+    fixture.responseFor = (method) => {
+      if (method === "getChat") {
+        return { id: -100123, type: "supergroup" };
+      }
+      if (method === "sendMessage") {
+        return {
+          message_id: 5,
+          chat: { id: -100123, type: "supergroup" },
+          direct_messages_topic: { topic_id: 77 },
+        };
+      }
+      if (method === "editMessageText") {
+        return {
+          message_id: 321,
+          chat: { id: -100123, type: "supergroup" },
+          is_topic_message: true,
+          message_thread_id: 77,
+        };
+      }
+      return undefined;
+    };
+    const opts = { cfg, api: bot.api };
+    await editForumTopicTelegram("@fixture:topic:77", 77, { ...opts, name: "Builds" });
+    expect(read).toHaveBeenCalledTimes(1);
+    await editMessageTelegram("@fixture:topic:77", 321, "Builds", opts);
+    expect(read).toHaveBeenCalledTimes(2);
+    await sendMessageTelegram("@fixture:direct-topic:77", "Builds", opts);
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(load).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    "veto",
+    "abort",
+    "invalid reaction",
+    "forbidden delete",
+    "already deleted",
+    "deleted",
+    "allowed",
+  ] as const)("retains a named destination without message placement for %s", async (decision) => {
+    const { read, load } = observeTargetWriteback();
+    fixture.responseFor = (method) =>
+      method === "getChat" ? { id: -100123, type: "supergroup", title: "Resolved" } : undefined;
+    const controller = new AbortController();
+    const refused = new Error("reaction refused");
+    const errors = {
+      "invalid reaction": "REACTION_INVALID",
+      "forbidden delete": "MESSAGE_DELETE_FORBIDDEN",
+      "already deleted": "message to delete not found",
+    };
+    const deleting =
+      decision === "forbidden delete" || decision === "already deleted" || decision === "deleted";
+    if (
+      decision === "invalid reaction" ||
+      decision === "forbidden delete" ||
+      decision === "already deleted"
+    ) {
+      rejections.push("", `Bad Request: ${errors[decision]}`);
+    }
+    const options = {
+      cfg,
+      api: bot.api,
+      signal: controller.signal,
+      gatewayClientScopes: ["operator.admin"],
+      onPlatformSendDispatch: async () => {
+        expect(requests.map(({ method }) => method)).toEqual(["getChat"]);
+        if (decision === "veto") {
+          throw refused;
+        }
+        if (decision === "abort") {
+          controller.abort(refused);
+        }
+      },
+    };
+    const action = deleting
+      ? deleteMessageTelegram("@fixture", 321, options)
+      : reactMessageTelegram("@fixture", 321, "👍", options);
+    const accepted =
+      decision === "allowed" || decision === "deleted" || decision === "already deleted";
+    if (decision === "veto" || decision === "abort") {
+      await expect(action).rejects.toBe(refused);
+      expect(requests.map(({ method }) => method)).toEqual(["getChat"]);
+    } else {
+      await expect(action).resolves.toEqual(
+        accepted
+          ? { ok: true }
+          : {
+              ok: false,
+              warning: expect.stringContaining(
+                deleting ? "MESSAGE_DELETE_FORBIDDEN" : "Reaction unavailable",
+              ),
+            },
+      );
+      expect(requests.map(({ method }) => method)).toEqual([
+        "getChat",
+        deleting ? "deleteMessage" : "setMessageReaction",
+      ]);
+    }
+    expect(read).not.toHaveBeenCalled();
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "editMessageText",
+    "editMessageCaption",
+    "editMessageReplyMarkup",
+    "editForumTopic",
+    "editGeneralForumTopic",
+  ] as const)("retains named targets after an unchanged %s", async (method) => {
+    const { read, load } = observeTargetWriteback();
+    fixture.responseFor = (operation) =>
+      operation === "getChat" ? { id: -100123, type: "supergroup" } : undefined;
+    const topic = method === "editForumTopic" || method === "editGeneralForumTopic";
+    rejections.push(
+      "",
+      topic ? "Bad Request: TOPIC_NOT_MODIFIED" : "Bad Request: message is not modified",
+    );
+    const opts = { cfg, api: bot.api, gatewayClientScopes: ["operator.admin"] };
+    const result = topic
+      ? await editForumTopicTelegram("@fixture", method === "editGeneralForumTopic" ? 1 : 77, {
+          ...opts,
+          name: "Builds",
+        })
+      : method === "editMessageReplyMarkup"
+        ? await editMessageReplyMarkupTelegram("@fixture", 321, [], opts)
+        : await editMessageTelegram("@fixture", 321, "Builds", {
+            ...opts,
+            editMode: method === "editMessageCaption" ? "caption" : "text",
+          });
+    expect(result.ok).toBe(true);
+    expect(requests.map((request) => request.method)).toEqual(["getChat", method]);
+    expect(read).not.toHaveBeenCalled();
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it("delivers through an opaque client without assigning it a server for saved aliases", async () => {
+    const { read, load } = observeTargetWriteback();
+    fixture.responseFor = (method) =>
+      method === "getChat" ? { id: -100123, type: "supergroup" } : undefined;
+    await sendMessageTelegram("@fixture", "Hello", {
+      cfg,
+      api: {
+        getChat: bot.api.getChat.bind(bot.api),
+        sendMessage: bot.api.sendMessage.bind(bot.api),
+      },
+      gatewayClientScopes: ["operator.admin"],
+    });
+
+    expect(requests.map((request) => request.method)).toEqual(["getChat", "sendMessage"]);
+    expect(read).not.toHaveBeenCalled();
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it.each([77, 88])(
+    "preserves a confirmed target when a receipt observer fails on topic %i",
+    async (topic) => {
+      const { read, load } = observeTargetWriteback();
+      fixture.responseFor = (method) =>
+        method === "getChat"
+          ? { id: -100123, type: "supergroup" }
+          : { message_id: 5, message_thread_id: topic, chat: { id: -100123, type: "supergroup" } };
+      const failure = new Error("receipt store unavailable");
+      const observed: Array<string | undefined> = [];
+      const error = await sendMessageTelegram("@fixture:topic:77", "x".repeat(5000), {
+        cfg,
+        api: bot.api,
+        gatewayClientScopes: ["operator.admin"],
+        onDeliveryResult: async (result) => {
+          observed.push(result.receipt?.parts[0]?.threadId);
+          throw failure;
+        },
+      }).catch((cause: unknown) => cause);
+      expect(isChannelPartialDeliveryError(error)).toBe(true);
+      if (!isChannelPartialDeliveryError(error)) {
+        throw error;
+      }
+      expect(error).toMatchObject({ message: failure.message });
+      expect(error.deliveryResult.messageIds).toEqual(["5"]);
+      expect(error.deliveryResult.receipt?.parts[0]?.threadId).toBe(String(topic));
+      expect(observed).toEqual([String(topic)]);
+      expect(requests.map((request) => request.method)).toEqual(["getChat", "sendMessage"]);
+      expect(read).toHaveBeenCalledTimes(topic === 77 ? 1 : 0);
+      expect(load).toHaveBeenCalledTimes(topic === 77 ? 1 : 0);
+    },
+  );
+
   it("resolves topic-qualified mutations to the base chat while preserving reaction variants", async () => {
     fixture.responseFor = (method) =>
       method === "getChat" ? { id: -100123, type: "supergroup", title: "Resolved" } : undefined;
@@ -693,8 +1307,10 @@ describe("Telegram physical send acceptance over HTTP", () => {
   });
 
   it("preserves captured forum-topic authority after awaited target preparation", async () => {
+    const { read, load } = observeTargetWriteback();
     let platformCurrent = true;
     const options = {
+      gatewayClientScopes: ["operator.admin"],
       cfg,
       api: bot.api,
       assertPlatformSendAuthorized: () => {
@@ -715,6 +1331,8 @@ describe("Telegram physical send acceptance over HTTP", () => {
       createForumTopicTelegram("@platformbound", "Bound topic", options),
     ).rejects.toThrow("Platform request authority revoked");
     expect(requests).toEqual([{ method: "getChat", fields: { chat_id: "@platformbound" } }]);
+    expect(read).not.toHaveBeenCalled();
+    expect(load).not.toHaveBeenCalled();
   });
 
   it("matches private topic titles before editing a shared account session", async () => {
@@ -976,6 +1594,10 @@ describe("Telegram physical send acceptance over HTTP", () => {
   it("validates forum names by code points rather than UTF-16 length", async () => {
     const opts = { cfg, api: bot.api };
     const name = "😀".repeat(128);
+    fixture.responseFor = (method) =>
+      method === "createForumTopic"
+        ? { message_thread_id: 78, name, icon_color: 7322096 }
+        : undefined;
     await createForumTopicTelegram("telegram:group:-100123:topic:77", name, opts);
     await editForumTopicTelegram("-100123", 77, { ...opts, name, iconCustomEmojiId: " 123 " });
     await sendTypingTelegram("-100123:topic:77", opts);

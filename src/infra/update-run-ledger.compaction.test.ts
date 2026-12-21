@@ -76,6 +76,9 @@ describe("update run ledger compaction", () => {
     const notices = [
       "validating",
       "notice:ack",
+      "notice:ack:delivery",
+      "notice:activating:delivery",
+      "notice:verifying:delivery",
       "previous generation restoration",
       "warning:post-plugin doctor",
       "warning:post-stop-checks",

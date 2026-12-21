@@ -8,6 +8,21 @@ export type TelegramThreadSpec = {
   scope: "direct-messages" | "dm" | "forum" | "none";
 };
 
+export function resolveTelegramSupergroupThreadScope(chat: {
+  type?: string;
+  is_direct_messages?: boolean;
+  is_forum?: boolean;
+}): "direct-messages" | "forum" | undefined {
+  if (chat.type !== "supergroup") {
+    return undefined;
+  }
+  return chat.is_direct_messages === true
+    ? "direct-messages"
+    : chat.is_forum === true
+      ? "forum"
+      : undefined;
+}
+
 export function resolveTelegramSendThreadSpec(params: {
   targetMessageThreadId?: number;
   targetDirectMessagesTopicId?: number;

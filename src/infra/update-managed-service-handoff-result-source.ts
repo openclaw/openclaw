@@ -163,6 +163,7 @@ async function recordManagedUpdateOutcome(reason, restored, completedStatus, exp
   const fallbackPayload = {
     kind: "update", status, ts: Date.now(), message: meta.note,
     stats: { mode: "unknown", root: params.updateLeaseKey, handoffId: params.handoffId,
+      ...(meta.noticeThread ? { noticeThread: meta.noticeThread } : {}),
       ...(params.runId ? { runId: params.runId } : {}), reason, steps: [], durationMs: 0 },
     ...(meta.sessionKey ? { sessionKey: meta.sessionKey } : {}),
     ...(meta.threadId ? { threadId: meta.threadId } : {}),

@@ -23,7 +23,7 @@ import { resolveAgentScopedOutboundMediaAccess } from "../../media/read-capabili
 import { extractToolPayload } from "../../plugin-sdk/tool-payload.js";
 import {
   commitConfirmedVisibleMessage,
-  pluginActionSendRecorded,
+  pluginActionHistoryHandled,
   runPluginActionHistoryScope,
 } from "../../sessions/confirmed-visible-message.js";
 import { formatErrorMessage } from "../errors.js";
@@ -133,6 +133,7 @@ async function tryHandleWithPluginAction(params: {
       action: params.action,
       mediaAccess,
       reply: params.reply,
+      transcriptRoute: params.ctx.transcriptRoute,
     }),
   );
   if (!handled) {
@@ -225,7 +226,7 @@ export async function executeSendAction(params: SendActionParams): Promise<{
           onHandled: async (deliveryFact) => {
             try {
               await params.ctx.onSendAccepted?.();
-              if (!deliveryFact || deliveryFact.partialDelivery || pluginActionSendRecorded()) {
+              if (!deliveryFact || deliveryFact.partialDelivery || pluginActionHistoryHandled()) {
                 return;
               }
               if (deliveryFact.createdThreadIds.length > 1) {
@@ -244,6 +245,7 @@ export async function executeSendAction(params: SendActionParams): Promise<{
                 accountId: params.ctx.accountId ?? undefined,
                 threadId,
                 route: threadChanged ? undefined : params.ctx.transcriptRoute,
+                expectedThreadOwnerId: params.ctx.transcriptRoute?.threadOwnerId,
                 producer: producerSession,
                 payload: { ...defaultPayload, text: pluginMessage },
                 deliveryId:

@@ -20,6 +20,14 @@ import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js"
 import { resolveDeliveryQueueStateEnv } from "../delivery-queue-state-context.js";
 import { computeBackoffMs } from "../delivery-recovery.shared.js";
 import {
+  createUpdateRun,
+  finishUpdateRun,
+  getUpdateRun,
+  recordUpdateRunStep,
+  recordUpdateRunVerification,
+} from "../update-run-ledger.js";
+import { renderUpdateRunSummary } from "../update-run-notice.js";
+import {
   OutboundDeliveryError,
   PlatformMessageNotDispatchedError,
   type OutboundPayloadDeliveryOutcome,
@@ -735,6 +743,365 @@ describe("delivery-queue recovery", () => {
       await closeStateDatabaseForTest();
       expect((await recover({ deliver })).result).toEqual(RECOVERY_SUMMARY.empty);
       expect(auditEvents).toHaveLength(1);
+    },
+  );
+  it.each(["startup", "drain"] as const)(
+    "identifies only unowned retained lifecycle notices during %s",
+    async (phase) => {
+      const key = "agent:main:example:group:room:topic:89";
+      const restart = "restart-sentinel-notice:" + key + ":123";
+      const uuid = "3aebec39-23f4-4a99-b77e-e53b8d5c4fdb";
+      const seen: string[] = [];
+      resolveOutboundChannelMessageAdapterMock.mockReturnValue({
+        durableFinal: {
+          admitDeferredDelivery: ({
+            to,
+            queued,
+          }: {
+            to: string;
+            queued?: { unownedLifecycleNotice?: boolean };
+          }) => {
+            if (queued?.unownedLifecycleNotice) {
+              seen.push(to);
+              return { status: "permanent_rejection", reason: "unknown lifecycle notice" };
+            }
+            return { status: "allowed" };
+          },
+        },
+      });
+      const inputs = [
+        ...["ack", "activating", "verifying", "finished"].map(
+          (kind) => "update-run-" + kind + ":" + uuid,
+        ),
+        restart,
+        "restart-sentinel-notice:another:123",
+        restart + "x",
+        restart + "0",
+        restart + "1",
+        restart + "2",
+        "update-run-finished:other",
+        "update-run-parking:" + uuid,
+        "reply:" + uuid,
+      ];
+      for (const [index, id] of inputs.entries()) {
+        const preparedBatch = createUnmodifiedPreparedOutboundBatch([{ text: "notice" }]);
+        if (id === restart + "1") {
+          preparedBatch.deliveryThreadOwnerId = null;
+        }
+        if (id === restart + "2") {
+          preparedBatch.threadOwnerId = "selected";
+        }
+        await enqueueOnce(id, {
+          session: { key, agentId: "main" },
+          threadId: "89",
+          to: "room-" + index,
+          preparedBatch,
+          completionRetention: id === restart + "0" ? undefined : "permanent",
+        });
+      }
+      if (phase === "startup") {
+        expect((await recover({ deliver })).result).toMatchObject({
+          failed: 5,
+          recovered: inputs.length - 5,
+        });
+      } else {
+        await drainForOwnerCheck();
+      }
+      expect(seen.toSorted()).toEqual(["room-0", "room-1", "room-2", "room-3", "room-4"]);
+      expect(deliver).toHaveBeenCalledTimes(inputs.length - 5);
+      expect(await loadPendingDeliveries(tmpDir())).toHaveLength(0);
+    },
+  );
+  it.each([
+    "startup",
+    "drain",
+    "resume",
+    "pinned-public",
+    "pinned-dispatch",
+    "pinned-resume",
+  ] as const)(
+    "records a rejected retained completion when settling recovery on %s",
+    async (phase) => {
+      const options = { env: resolveDeliveryQueueStateEnv(tmpDir()) };
+      const sessionKey = "agent:main:example:group:room:topic:89";
+      const deliveryContext = {
+        channel: "demo-channel-a",
+        to: "room",
+        accountId: "work",
+        threadId: "89",
+      } as const;
+      const pinned = phase.startsWith("pinned-");
+      const ownerId = phase === "pinned-public" ? null : "endpoint";
+      const noticeThread = pinned ? { ...deliveryContext, ownerId } : undefined;
+      const run = createUpdateRun(
+        { trigger: "chat", origin: { deliveryContext, sessionKey, noticeThread } },
+        options,
+      );
+      finishUpdateRun(run.runId, { status: "succeeded" }, options);
+      const id = "update-run-finished:" + run.runId;
+      const preparedBatch = createUnmodifiedPreparedOutboundBatch([{ text: "notice" }]);
+      if (pinned) {
+        preparedBatch.deliveryThreadOwnerId = ownerId;
+      }
+      await enqueueOnce(id, {
+        ...deliveryContext,
+        preparedBatch,
+        session: { key: sessionKey, agentId: "main" },
+        completionRetention: "permanent",
+      });
+      const dispatched = phase === "pinned-dispatch" || phase === "pinned-resume";
+      resolveOutboundChannelMessageAdapterMock.mockReturnValue({
+        durableFinal: {
+          admitDeferredDelivery: () =>
+            dispatched
+              ? { status: "allowed" }
+              : {
+                  status: "permanent_rejection",
+                  reason: "owner unavailable",
+                },
+        },
+      });
+      if (dispatched) {
+        deliver.mockRejectedValueOnce(permanentRejection);
+      }
+      if (phase === "resume" || phase === "pinned-resume") {
+        using finalize = vi
+          .spyOn(deliveryQueueStorage, "finalizeDeliveryFailureSettlement")
+          .mockRejectedValueOnce(new Error("interrupted before commit"));
+        await recover({ deliver });
+        expect(finalize).toHaveBeenCalledOnce();
+        expect(readQueuedEntry(tmpDir(), id)).toMatchObject({
+          recoveryState: "settlement_pending",
+        });
+        expect(getUpdateRun(run.runId, options)?.verification.noticeDelivered).toBeUndefined();
+        await closeStateDatabaseForTest();
+      }
+      if (phase === "drain") {
+        await drainForOwnerCheck();
+      } else {
+        await recover({ deliver });
+      }
+      expect(readOutboundQueueStatus(tmpDir(), id)).toBe("failed");
+      expect(readQueuedEntry(tmpDir(), id)).not.toHaveProperty("preparedBatch");
+      await closeStateDatabaseForTest();
+      const saved = getUpdateRun(run.runId, options);
+      assert(saved, "the update run should survive recovery");
+      expect(saved.verification.noticeDelivered).toBe(false);
+      expect(renderUpdateRunSummary(saved)).toContain(
+        "The completion notice was not delivered to chat.",
+      );
+      expect((await recover({ deliver })).result).toEqual(RECOVERY_SUMMARY.empty);
+      expect(getUpdateRun(run.runId, options)).toEqual(saved);
+      expect(deliver).toHaveBeenCalledTimes(dispatched ? 1 : 0);
+    },
+  );
+  it.each(["implicit", "different", "explicit", "conflicting", "pinned", "interrupted"] as const)(
+    "checks queued completion placement with %s transport",
+    async (mode) => {
+      const options = { env: resolveDeliveryQueueStateEnv(tmpDir()) };
+      const threadId = "1730100555.124500";
+      const deliveryContext = { channel: "slack", to: "C12345678", accountId: "work", threadId };
+      const pinned = mode === "pinned";
+      const noticeThread = pinned ? { ...deliveryContext, ownerId: null } : undefined;
+      const { runId } = createUpdateRun(
+        { trigger: "chat", origin: { deliveryContext, noticeThread } },
+        options,
+      );
+      finishUpdateRun(runId, { status: "succeeded" }, options);
+      const id = "update-run-finished:" + runId;
+      const preparedBatch = createUnmodifiedPreparedOutboundBatch([{ text: "notice" }]);
+      if (pinned) {
+        preparedBatch.deliveryThreadOwnerId = null;
+      }
+      await enqueueOnce(id, {
+        ...deliveryContext,
+        threadId: mode === "conflicting" ? "1730100555.124501" : undefined,
+        reply:
+          mode === "explicit"
+            ? { source: "explicit", replyToId: threadId }
+            : {
+                source: "implicit",
+                mode: "all",
+                replyToId: mode === "different" ? "1730100555.124501" : threadId,
+              },
+        completionRetention: "permanent",
+        preparedBatch,
+      });
+      resolveOutboundChannelMessageAdapterMock.mockReturnValue({
+        durableFinal: {
+          admitDeferredDelivery: () => ({
+            status: "permanent_rejection",
+            reason: "access revoked",
+          }),
+        },
+      });
+      if (mode === "interrupted") {
+        using finalize = vi
+          .spyOn(deliveryQueueStorage, "finalizeDeliveryFailureSettlement")
+          .mockRejectedValueOnce(new Error("before commit"));
+        await recover({ deliver });
+        expect(finalize).toHaveBeenCalledOnce();
+        expect(getUpdateRun(runId, options)?.verification.noticeDelivered).toBeUndefined();
+        await closeStateDatabaseForTest();
+      }
+      await recover({ deliver });
+      await closeStateDatabaseForTest();
+      expect(readOutboundQueueStatus(tmpDir(), id)).toBe("failed");
+      expect(deliver).not.toHaveBeenCalled();
+      const saved = getUpdateRun(runId, options);
+      assert(saved, "missing update run");
+      const matches = mode === "implicit" || mode === "interrupted";
+      expect(saved.verification.noticeDelivered).toBe(matches ? false : undefined);
+      expect(
+        renderUpdateRunSummary(saved).includes("The completion notice was not delivered"),
+      ).toBe(matches);
+    },
+  );
+
+  it.each([
+    ["ack", "pending"],
+    ["ack", "finished"],
+    ["ack", "race"],
+    ["ack", "mismatch"],
+    ["ack", "unknown"],
+    ["activating", "pending"],
+    ["verifying", "finished"],
+  ] as const)(
+    "settles queued %s delivery independently of custody during %s",
+    async (milestone, mode) => {
+      const options = { env: resolveDeliveryQueueStateEnv(tmpDir()) };
+      const route = { channel: "demo-channel-a", to: "room", accountId: "work", threadId: "89" };
+      const { runId } = createUpdateRun(
+        { trigger: "chat", origin: { deliveryContext: route } },
+        options,
+      );
+      const step = { step: "notice:" + milestone, status: "completed" as const };
+      if (mode !== "race") {
+        recordUpdateRunStep(runId, step, options);
+      }
+      if (mode === "finished") {
+        finishUpdateRun(runId, { status: "succeeded" }, options);
+        recordUpdateRunVerification(runId, { noticeDelivered: true }, options);
+      }
+      const id = "update-run-" + milestone + ":" + runId;
+      await enqueueOnce(id, {
+        ...route,
+        threadId: mode === "mismatch" ? "90" : "89",
+        completionRetention: "permanent",
+      });
+      if (mode === "unknown") {
+        setQueuedEntryState(tmpDir(), id, {
+          retryCount: 0,
+          recoveryState: "unknown_after_send",
+          platformSendStartedAt: Date.now(),
+        });
+      }
+      resolveOutboundChannelMessageAdapterMock.mockReturnValue({
+        durableFinal: {
+          admitDeferredDelivery: () => ({
+            status: "permanent_rejection",
+            reason: "owner unavailable",
+          }),
+        },
+      });
+      await drainForOwnerCheck();
+      if (mode === "race") {
+        recordUpdateRunStep(runId, step, options);
+      }
+      await closeStateDatabaseForTest();
+      const saved = getUpdateRun(runId, options);
+      assert(saved, "missing update run");
+      expect(readOutboundQueueStatus(tmpDir(), id)).toBe("failed");
+      expect(deliver).not.toHaveBeenCalled();
+      expect(saved.steps).toContainEqual(expect.objectContaining(step));
+      const rejected = mode !== "unknown" && mode !== "mismatch";
+      expect(
+        saved.steps
+          .filter((item) => item.step === step.step + ":delivery")
+          .map((item) => item.status),
+      ).toEqual(rejected ? ["skipped"] : []);
+      expect(saved.verification.noticeDelivered).toBe(mode === "finished" ? true : undefined);
+      expect(renderUpdateRunSummary(saved).includes("acknowledgement was not delivered")).toBe(
+        rejected && milestone === "ack",
+      );
+      await recover({ deliver });
+      expect(getUpdateRun(runId, options)).toEqual(saved);
+    },
+  );
+
+  it.each([
+    "ack",
+    "account",
+    "recipient",
+    "topic",
+    "owner",
+    "session",
+    "unknown",
+    "delivered",
+    "running",
+    "cli",
+  ] as const)(
+    "preserves existing update notice evidence for %s during queue rejection",
+    async (mode) => {
+      const options = { env: resolveDeliveryQueueStateEnv(tmpDir()) };
+      const sessionKey = "agent:main:example:group:room:topic:89";
+      const route = {
+        channel: "demo-channel-a",
+        to: "room",
+        accountId: "work",
+        threadId: "89",
+      } as const;
+      const { runId } = createUpdateRun(
+        {
+          trigger: mode === "cli" ? "cli" : "chat",
+          origin: {
+            deliveryContext: route,
+            sessionKey,
+            noticeThread: mode === "owner" ? { ...route, ownerId: null } : undefined,
+          },
+        },
+        options,
+      );
+      if (mode !== "running") {
+        finishUpdateRun(runId, { status: "succeeded" }, options);
+      }
+      if (mode === "delivered") {
+        recordUpdateRunVerification(runId, { noticeDelivered: true }, options);
+      }
+      const saved = getUpdateRun(runId, options);
+      const id = (mode === "ack" ? "update-run-ack:" : "update-run-finished:") + runId;
+      const preparedBatch = createUnmodifiedPreparedOutboundBatch([{ text: "notice" }]);
+      if (mode === "owner" || mode === "unknown") {
+        preparedBatch.deliveryThreadOwnerId = "other";
+      }
+      await enqueueOnce(id, {
+        ...route,
+        preparedBatch,
+        accountId: mode === "account" ? "other" : route.accountId,
+        to: mode === "recipient" ? "other" : route.to,
+        threadId: mode === "topic" ? "90" : route.threadId,
+        session: { key: mode === "session" ? "agent:main:other" : sessionKey, agentId: "main" },
+        completionRetention: "permanent",
+      });
+      if (mode === "unknown") {
+        setQueuedEntryState(tmpDir(), id, {
+          retryCount: 0,
+          recoveryState: "unknown_after_send",
+          platformSendStartedAt: Date.now(),
+        });
+      }
+      resolveOutboundChannelMessageAdapterMock.mockReturnValue({
+        durableFinal: {
+          admitDeferredDelivery: () => ({
+            status: "permanent_rejection",
+            reason: "owner unavailable",
+          }),
+        },
+      });
+      await recover({ deliver });
+      expect(readOutboundQueueStatus(tmpDir(), id)).toBe("failed");
+      expect(deliver).not.toHaveBeenCalled();
+      expect(getUpdateRun(runId, options)).toEqual(saved);
     },
   );
   it("rejects blocked rows before backoff or reconciliation", async () => {

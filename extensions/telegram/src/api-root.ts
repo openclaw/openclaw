@@ -1,4 +1,5 @@
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
+import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import type { TelegramThreadSpec } from "./thread-spec.js";
 
 const DEFAULT_TELEGRAM_API_ROOT = "https://api.telegram.org";
@@ -38,20 +39,38 @@ export function telegramApiEndpointId(apiRoot?: string): string {
   return prefix === DEFAULT_TELEGRAM_API_ROOT + "/" ? "telegram" : sha256Hex(prefix).slice(0, 32);
 }
 
-// Forum topics belong to the endpoint across bots. Preserve existing public
-// Telegram forum references. Private topics also belong to one particular bot.
+// A forum or channel inbox can be reached by several bots on one server.
+// Keep the default endpoint implicit in existing public topic references.
 export function telegramTopicOwnerId(
   scope: TelegramThreadSpec["scope"],
   endpoint: string,
   botUserId?: number,
 ) {
-  if (scope === "forum") {
+  if (scope === "forum" || scope === "direct-messages") {
     return endpoint === "telegram" ? undefined : endpoint;
   }
   if (scope !== "dm" || !botUserId) {
     return undefined;
   }
   return endpoint === "telegram" ? String(botUserId) : `${botUserId}.${endpoint}`;
+}
+
+export function telegramTopicDeliveryOwner(owner: string | null | undefined, direct: boolean) {
+  if (!direct && (owner === null || (owner !== "telegram" && isTelegramApiEndpointId(owner)))) {
+    return { expectedApiEndpointId: owner ?? "telegram", expectedBotUserId: undefined };
+  }
+  if (direct && owner) {
+    const [bot, endpoint = "telegram"] = owner.split(".");
+    const id = parseStrictPositiveInteger(bot);
+    if (
+      id &&
+      isTelegramApiEndpointId(endpoint) &&
+      telegramTopicOwnerId("dm", endpoint, id) === owner
+    ) {
+      return { expectedApiEndpointId: endpoint, expectedBotUserId: id };
+    }
+  }
+  throw new Error("Invalid Telegram topic owner. Select the topic again before sending.");
 }
 
 export function isTelegramCloudApiRoot(apiRoot?: string): boolean {

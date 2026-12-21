@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { fetchTelegramChatId, lookupTelegramChatId } from "./api-fetch.js";
+import { getOrCreateAccountThrottler, releaseAccountThrottler } from "./account-throttler.js";
+import { fetchTelegramChatId, lookupTelegramChat, lookupTelegramChatId } from "./api-fetch.js";
 
 const getChat = (fetchImpl?: typeof fetch) =>
   fetchTelegramChatId({ token: "abc", chatId: "@user", fetchImpl });
@@ -51,7 +52,66 @@ it("keeps the getChat timeout active until the response body read settles", asyn
   await expect(lookup).resolves.toBeNull();
   expect(observedSignal?.aborted).toBe(true);
 });
-it.each(["success", "transport failure"])(
+it.each([
+  [400, 400, "Bad Request: chat not found", "missing"],
+  [200, 400, "Bad Request: chat not found", "missing"],
+  [400, 400, "Bad Request: unrelated", "unavailable"],
+  [400, 401, "Bad Request: chat not found", "unavailable"],
+  [503, 400, "Bad Request: chat not found", "unavailable"],
+] as const)(
+  "classifies getChat status %i and error %i (%s)",
+  async (status, code, description, expected) => {
+    proxyMocks.undiciFetch.mockReset();
+    proxyMocks.undiciFetch.mockResolvedValueOnce(
+      Response.json({ ok: false, error_code: code, description }, { status }),
+    );
+    await expect(
+      lookupTelegramChat({
+        token: "abc",
+        chatId: "@user",
+        network: { autoSelectFamily: false },
+      }),
+    ).resolves.toEqual({ status: expected });
+  },
+);
+
+it("honors a notice flood beyond capture without retrying or rebinding on verification", async () => {
+  const token = "notice-flood";
+  const params = { token, chatId: "@user", network: { autoSelectFamily: false } };
+  const { floodGate } = getOrCreateAccountThrottler(token);
+  proxyMocks.undiciFetch
+    .mockReset()
+    .mockResolvedValueOnce(
+      Response.json({ ok: false, error_code: 429, parameters: { retry_after: 60 } }),
+    );
+  try {
+    for (const noticePhase of ["capture", "verify"] as const) {
+      await expect(lookupTelegramChat({ ...params, noticePhase })).resolves.toEqual({
+        status: "unavailable",
+      });
+    }
+    expect(proxyMocks.undiciFetch).toHaveBeenCalledOnce();
+    expect(floodGate.remainingMs()).toBeGreaterThan(5_000);
+  } finally {
+    await releaseAccountThrottler(token);
+  }
+});
+
+it.each([401, 429, 503])("keeps ordinary getChat single attempt for HTTP %i", async (status) => {
+  proxyMocks.undiciFetch
+    .mockReset()
+    .mockResolvedValueOnce(Response.json({ ok: false, error_code: status }, { status }));
+  await expect(
+    lookupTelegramChatId({
+      token: "abc",
+      chatId: "@user",
+      network: { autoSelectFamily: false },
+    }),
+  ).resolves.toBeNull();
+  expect(proxyMocks.undiciFetch).toHaveBeenCalledOnce();
+});
+
+it.each(["success", "transport failure", "missing chat"])(
   "lookupTelegramChatId closes its owned transport after %s",
   async (outcome) => {
     proxyMocks.undiciFetch.mockReset();
@@ -59,6 +119,13 @@ it.each(["success", "transport failure"])(
     if (expected) {
       proxyMocks.undiciFetch.mockResolvedValueOnce(
         Response.json({ ok: true, result: { id: 12345 } }),
+      );
+    } else if (outcome === "missing chat") {
+      proxyMocks.undiciFetch.mockResolvedValueOnce(
+        Response.json(
+          { ok: false, error_code: 400, description: "Bad Request: chat not found" },
+          { status: 400 },
+        ),
       );
     } else {
       proxyMocks.undiciFetch.mockRejectedValueOnce(new Error("network failed"));

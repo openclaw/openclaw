@@ -1,5 +1,7 @@
 import { expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
+import { createRestartSentinelSessionFixture } from "../server-restart-sentinel.test-support.js";
 
 const configMocks = vi.hoisted(() => ({
   replaceConfigFile: vi.fn(async () => ({ nextConfig: {}, persistedHash: "persisted-hash" })),
@@ -78,6 +80,63 @@ it.each([
         changedPaths: paths,
       }),
     ).toBe(awaited);
+  },
+);
+
+it.each([
+  ["work", "gateway.port", true],
+  ["other", "gateway.port", true],
+  ["work", "transcripts.autoStart", false],
+] as const)(
+  "checks the config restart recipient against the %s account for %s",
+  async (accountId, path, requiresRestart) => {
+    const lookup = await import("../session-utils-store-worker.js");
+    const lifecycle = await import("../../infra/outbound/lifecycle-notice-route.js");
+    const sessionKey = "agent:main:config-notice";
+    using read = vi.spyOn(lookup, "loadGatewaySessionEntryReadOnlyInWorker").mockResolvedValue({
+      ...createRestartSentinelSessionFixture(sessionKey, {
+        sessionId: "config-notice",
+        updatedAt: 1,
+        delivery: normalizeSessionDeliveryState({
+          context: { channel: "telegram", to: "123", accountId: "work", threadId: "89" },
+        }),
+      }),
+      agentId: "main",
+    });
+    const destination = { channel: "telegram", to: "123", accountId: "work" };
+    const noticeThread =
+      accountId === "work"
+        ? { ...destination, threadId: "89", ownerId: "original-bot" }
+        : undefined;
+    using capture = vi
+      .spyOn(lifecycle, "captureRestartNoticeThread")
+      .mockResolvedValue(noticeThread);
+    const result = await resolveGatewayConfigRestartWriteResult({
+      requestParams: { sessionKey, deliveryContext: { channel: "telegram", accountId } },
+      kind: "config-patch",
+      mode: "config.patch",
+      configPath: "openclaw.json",
+      changedPaths: [path],
+      previousConfig: runtimeConfig,
+      nextConfig: requiresRestart ? authoredConfig : { ...runtimeConfig, ...transcripts },
+      client: null,
+    });
+    expect(capture).toHaveBeenCalledOnce();
+    const [cfg, route] = capture.mock.calls[0] ?? [];
+    expect(cfg).toBe(runtimeConfig);
+    expect(route?.accountId).toBe(accountId);
+    expect(route?.to).toBe(accountId === "work" ? "123" : undefined);
+    expect(route?.threadId).toBe(accountId === "work" ? "89" : undefined);
+    expect(read).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ key: sessionKey, cfg: runtimeConfig }),
+    );
+    expect(result.sentinelPersisted).toBe(true);
+    expect(result.payload.stats?.requiresRestart).toBe(requiresRestart);
+    expect(result.payload.stats?.noticeThread).toEqual(noticeThread);
+    expect(result.payload.deliveryContext).toEqual(
+      noticeThread ? destination : { channel: "telegram", accountId },
+    );
+    expect(result.payload.threadId).toBe(noticeThread?.threadId);
   },
 );
 

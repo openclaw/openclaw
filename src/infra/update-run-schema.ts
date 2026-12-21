@@ -154,6 +154,17 @@ const UpdateRollbackOutcomeSchema = z.object({
 export type UpdateRollbackOutcome = z.infer<typeof UpdateRollbackOutcomeSchema>;
 
 const text = z.string().max(UPDATE_RUN_TEXT_LIMIT);
+
+export const LifecycleNoticeThreadSchema = z.object({
+  channel: text.min(1),
+  to: text.min(1),
+  resolvedTo: text.min(1).optional(),
+  accountId: text.min(1),
+  threadId: text.optional(),
+  ownerId: text.min(1).nullable().optional(),
+});
+export type LifecycleNoticeThread = z.infer<typeof LifecycleNoticeThreadSchema>;
+
 const admissionCheck = z.object({
   name: text,
   status: UpdateAdmissionCheckSchema.shape.status,
@@ -301,6 +312,7 @@ export const UpdateRunRecordSchema = z.object({
       .optional(),
     sessionKey: text.optional(),
     noticeSurface: z.literal("app").optional(),
+    noticeThread: LifecycleNoticeThreadSchema.optional(),
     deliveryContext: z
       .object({
         channel: text.optional(),

@@ -1,4 +1,8 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  ChannelMessageAdapterShape,
+  ChannelMessageDurableFinalAdapter,
+} from "../channels/message/types.js";
 import type { ChannelOutboundAdapter } from "../channels/plugins/types.public.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
@@ -32,7 +36,7 @@ const {
 } = vi.hoisted(() => ({
   sendDurableMessageBatch: vi.fn(),
   recoveryDeliver: vi.fn(),
-  resolveOutboundChannelMessageAdapter: vi.fn(() => undefined),
+  resolveOutboundChannelMessageAdapter: vi.fn<() => ChannelMessageAdapterShape | undefined>(),
   sleep: vi.fn(async () => {}),
   hookRunner: {
     hasHooks: vi.fn((name?: string) => name === "message_sent"),
@@ -42,7 +46,8 @@ const {
 }));
 
 // mock-isolation: Keep real queue ownership while replacing external transport.
-vi.mock("../channels/message/runtime.js", () => ({
+vi.mock("../channels/message/runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../channels/message/runtime.js")>()),
   sendDurableMessageBatchCore: sendBatch,
 }));
 
@@ -133,7 +138,7 @@ describe("restart sentinel notice recovery", () => {
     setTestEnvValue("OPENCLAW_STATE_DIR", stateDir);
     sendBatch.mockReset();
     recover.mockReset();
-    mocks.resolveOutboundChannelMessageAdapter.mockClear();
+    mocks.resolveOutboundChannelMessageAdapter.mockReset();
     mocks.sleep.mockClear();
     hooks.hasHooks.mockClear();
     hooks.hasHooks.mockImplementation((name?: string) => name === "message_sent");
@@ -168,8 +173,8 @@ describe("restart sentinel notice recovery", () => {
     return getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, queueId, stateDir);
   }
 
-  function sendLifecycleNotice(deliveryIntentId: string, matrix = false) {
-    return sendGatewayLifecycleNotice({
+  async function sendLifecycleNotice(deliveryIntentId: string, matrix = false) {
+    const { delivered } = await sendGatewayLifecycleNotice({
       cfg: {},
       deps: {},
       channel: matrix ? "matrix" : "whatsapp",
@@ -178,6 +183,7 @@ describe("restart sentinel notice recovery", () => {
       ...(matrix ? {} : { sessionKey: "agent:main:main" }),
       deliveryIntentId,
     });
+    return delivered;
   }
 
   it.each(["owner", "owner-crash", "suppressed", "non-owner", "no-owners", "control-ui"] as const)(
@@ -311,6 +317,131 @@ describe("restart sentinel notice recovery", () => {
       expect(queueStatus(id)).toBe("failed");
     },
   );
+
+  it.each(["previous", null] as const)(
+    "reports a skipped acknowledgement after permanent dispatch rejection for %s",
+    async (ownerId) => {
+      const { createUpdateRunNotifier } = await import("./update-run-notice.runtime.js");
+      await useRealDelivery();
+      const cfg = { commands: { ownerAllowFrom: ["matrix:@owner:example.org"] } };
+      const deliveryContext = {
+        channel: "matrix",
+        to: "@owner:example.org",
+        accountId: "default",
+        threadId: "89",
+      };
+      const noticeThread = { ...deliveryContext, ownerId };
+      const run = runs.createUpdateRun({
+        trigger: "chat",
+        origin: { deliveryContext, noticeThread },
+      });
+      let endpoint: string | null = ownerId;
+      mocks.resolveOutboundChannelMessageAdapter.mockReturnValue({
+        durableFinal: {
+          admitDeferredDelivery: () => ({
+            status: "allowed",
+            prepareDeliveryThreadOwner: () => endpoint,
+          }),
+        },
+      });
+      hooks.hasHooks.mockImplementation(
+        (name) => name === "message_sending" || name === "message_sent",
+      );
+      hooks.runMessageSending.mockImplementationOnce(async () => {
+        endpoint = "replacement";
+        return undefined;
+      });
+      const attempts: unknown[] = [];
+      useMatrixPlugin(async ({ threadOwnerId }) => {
+        attempts.push({ threadOwnerId, endpoint });
+        throw notDispatched(false);
+      });
+      const notify = await createUpdateRunNotifier(run, () => cfg, {});
+      const expected = { delivered: false, owned: false, skipped: true };
+      expect(await notify(run, "ack")).toEqual(expected);
+      expect(attempts).toEqual([{ threadOwnerId: ownerId, endpoint: "replacement" }]);
+      const id = "update-run-ack:" + run.runId;
+      expect(queueStatus(id)).toBe("failed");
+      stateDb.closeOpenClawStateDatabaseForTest();
+      const persisted = runs.getUpdateRun(run.runId);
+      if (!persisted) {
+        throw new Error("missing acknowledged update");
+      }
+      expect(persisted.verification.noticeDelivered).toBeUndefined();
+      expect(persisted.steps).toContainEqual(
+        expect.objectContaining({
+          step: "notice:ack",
+          status: "skipped",
+          detail: expect.stringContaining("before dispatch"),
+        }),
+      );
+      const again = await createUpdateRunNotifier(persisted, () => cfg, {});
+      expect(await again(persisted, "ack")).toEqual(expected);
+      expect(sendBatch).toHaveBeenCalledOnce();
+      expect(hooks.runMessageSent).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("keeps the promised completion after recovery rejects a queued acknowledgement", async () => {
+    const { createUpdateRunNotifier } = await import("./update-run-notice.runtime.js");
+    const { drainPendingDeliveriesCore } =
+      await import("../infra/outbound/delivery-queue-recovery.js");
+    await useRealDelivery();
+    const cfg = { commands: { ownerAllowFrom: ["matrix:@owner:example.org"] } };
+    const deliveryContext = {
+      channel: "matrix",
+      to: "@owner:example.org",
+      accountId: "default",
+      threadId: "89",
+    };
+    const run = runs.createUpdateRun({ trigger: "chat", origin: { deliveryContext } });
+    const sendText = vi
+      .fn()
+      .mockRejectedValueOnce(notDispatched(true))
+      .mockRejectedValueOnce(notDispatched(false))
+      .mockResolvedValue({ channel: "matrix", messageId: "completed" });
+    useMatrixPlugin(sendText);
+    const id = "update-run-ack:" + run.runId;
+    const notify = await createUpdateRunNotifier(run, () => cfg, {});
+    expect(await notify(run, "ack")).toEqual({ delivered: false, owned: true });
+    expect(queueStatus(id)).toBe("pending");
+    expect(runs.getUpdateRun(run.runId)?.steps).toContainEqual(
+      expect.objectContaining({ step: "notice:ack", status: "completed" }),
+    );
+    await drainPendingDeliveriesCore({
+      cfg,
+      stateDir,
+      drainKey: id,
+      logLabel: "update acknowledgement",
+      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      deliver: runOutboundDeliveryInternal,
+      selectEntry: (entry) => ({ match: entry.id === id, bypassBackoff: true }),
+    });
+    expect(queueStatus(id)).toBe("failed");
+    stateDb.closeOpenClawStateDatabaseForTest();
+    const saved = runs.getUpdateRun(run.runId);
+    if (!saved) {
+      throw new Error("Missing queued update");
+    }
+    const successor = await createUpdateRunNotifier(saved, () => cfg, {});
+    expect(await successor(saved, "ack")).toEqual({
+      delivered: false,
+      owned: false,
+      skipped: true,
+    });
+    expect(saved.steps).toContainEqual(
+      expect.objectContaining({ step: "notice:ack:delivery", status: "skipped" }),
+    );
+    expect(saved.steps).toContainEqual(
+      expect.objectContaining({ step: "notice:ack", status: "completed" }),
+    );
+    expect(saved.verification.noticeDelivered).toBeUndefined();
+    expect(sendText).toHaveBeenCalledTimes(2);
+    const finished = runs.finishUpdateRun(run.runId, { status: "succeeded" });
+    expect(await successor(finished, "finished")).toEqual({ delivered: true, owned: true });
+    expect(sendText).toHaveBeenCalledTimes(3);
+    expect(runs.getUpdateRun(run.runId)?.verification.noticeDelivered).toBe(true);
+  });
 
   it("does not acknowledge an exhausted queue entry", async () => {
     const { createUpdateRunNotifier } = await import("./update-run-notice.runtime.js");
@@ -544,6 +675,357 @@ describe("restart sentinel notice recovery", () => {
         status: outcome === "retry recovery" ? "completed" : "failed",
       });
       expect(await queue.loadPendingDelivery(queued.id, replacement)).toBeNull();
+    },
+  );
+
+  it.each(["original-endpoint", null, "alias-endpoint"] as const)(
+    "settles a pinned completion rejected during immediate delivery for %s",
+    async (ownerId) => {
+      await useRealDelivery();
+      const resolvedTo = ownerId === "alias-endpoint" ? "!resolved:example" : undefined;
+      const route = {
+        channel: "matrix",
+        to: resolvedTo ? "#operator:example" : "!operator:example",
+        accountId: "work",
+        threadId: "89",
+      };
+      const noticeThread = { ...route, ownerId, resolvedTo };
+      const run = runs.createUpdateRun({
+        trigger: "chat",
+        origin: { deliveryContext: route, noticeThread },
+      });
+      runs.finishUpdateRun(run.runId, { status: "succeeded" });
+      const id = "update-run-finished:" + run.runId;
+      let endpoint: string | null = ownerId;
+      mocks.resolveOutboundChannelMessageAdapter.mockReturnValue({
+        durableFinal: {
+          admitDeferredDelivery: () => ({
+            status: "allowed",
+            prepareDeliveryThreadOwner: () => endpoint,
+            ...(resolvedTo ? { resolveNoticeRecipient: async () => resolvedTo } : {}),
+          }),
+        },
+      });
+      hooks.hasHooks.mockImplementation(
+        (name) => name === "message_sending" || name === "message_sent",
+      );
+      hooks.runMessageSending.mockImplementationOnce(async () => {
+        endpoint = "replacement";
+        return undefined;
+      });
+      const attempts: unknown[] = [];
+      useMatrixPlugin(async ({ threadOwnerId, to }) => {
+        attempts.push({ threadOwnerId, endpoint, to });
+        throw notDispatched(false);
+      });
+      const request = {
+        ...route,
+        noticeThread,
+        cfg: {},
+        deps: {},
+        message: "finished",
+        deliveryIntentId: id,
+      };
+      expect(await sendGatewayLifecycleNotice(request)).toEqual({
+        delivered: false,
+        rejectionReason: expect.stringContaining("before dispatch"),
+      });
+      expect(attempts).toEqual([
+        { threadOwnerId: ownerId, endpoint: "replacement", to: resolvedTo ?? route.to },
+      ]);
+      expect(queueStatus(id)).toBe("failed");
+      expect(hooks.runMessageSent).toHaveBeenCalledOnce();
+      stateDb.closeOpenClawStateDatabaseForTest();
+      expect(runs.getUpdateRun(run.runId)?.verification.noticeDelivered).toBe(false);
+      expect(await sendGatewayLifecycleNotice(request)).toEqual({ delivered: false });
+      expect(sendBatch).toHaveBeenCalledOnce();
+      expect(hooks.runMessageSent).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("preserves an uncertain completion when a later part is rejected", async () => {
+    const route = { channel: "matrix", to: "!operator:example" };
+    const run = runs.createUpdateRun({ trigger: "chat", origin: { deliveryContext: route } });
+    runs.finishUpdateRun(run.runId, { status: "succeeded" });
+    const id = "update-run-finished:" + run.runId;
+    useMatrixPlugin(async () => ({ channel: "matrix", messageId: "partial" }));
+    sendBatch.mockResolvedValueOnce({
+      status: "partial_failed",
+      results: [{ channel: "matrix", messageId: "partial" }],
+      sentBeforeError: true,
+      error: notDispatched(false),
+    });
+    expect(await sendLifecycleNotice(id, true)).toBe(false);
+    expect(await queue.loadPendingDelivery(id)).toMatchObject({
+      recoveryState: "unknown_after_send",
+    });
+    expect(runs.getUpdateRun(run.runId)?.verification.noticeDelivered).toBeUndefined();
+    expect(hooks.runMessageSent).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { kind: "restart", owner: "original-endpoint" },
+    { kind: "update", owner: null },
+  ])("retains the live thread owner through a $kind notice", async ({ kind, owner }) => {
+    useMatrixPlugin(async () => ({ channel: "matrix", messageId: "notice" }));
+    let endpoint = owner;
+    const prepareDeliveryThreadOwner = vi.fn(async () => endpoint);
+    const admit = vi.fn<NonNullable<ChannelMessageDurableFinalAdapter["admitDeferredDelivery"]>>(
+      () => ({ status: "allowed", prepareDeliveryThreadOwner }),
+    );
+    mocks.resolveOutboundChannelMessageAdapter.mockReturnValue({
+      durableFinal: { admitDeferredDelivery: admit },
+    });
+    hooks.hasHooks.mockImplementation((name) => name === "message_sending");
+    hooks.runMessageSending.mockImplementationOnce(async () => {
+      endpoint = "replacement-endpoint";
+      return undefined;
+    });
+    const { captureLifecycleNoticeThread } =
+      await import("../infra/outbound/lifecycle-notice-route.js");
+    const target = {
+      channel: "matrix",
+      to: "!operator:example",
+      accountId: "work",
+      threadId: "89",
+    };
+    const noticeThread = await captureLifecycleNoticeThread({}, target);
+    expect(noticeThread).toEqual({ ...target, ownerId: owner });
+    expect(prepareDeliveryThreadOwner).toHaveBeenCalledOnce();
+    admit.mockClear();
+    prepareDeliveryThreadOwner.mockClear();
+    const notice = {
+      noticeThread,
+      ...noticeRequest(target.channel, target.to),
+      ...target,
+      deliveryIntentId: "owned-notice",
+    };
+    const observed: unknown[] = [];
+    sendBatch.mockImplementationOnce(
+      async (request: DeliveryRequest & { preparedBatch?: unknown }) => {
+        const pending = await queue.loadPendingDelivery(notice.deliveryIntentId);
+        observed.push(pending?.preparedBatch, request.preparedBatch);
+        await markAttempt(request);
+        return { status: "sent", results: [{ channel: "matrix", messageId: "notice" }] };
+      },
+    );
+    if (kind === "restart") {
+      const queued = await enqueueRestartSentinelNotice(notice);
+      await deliverRestartSentinelNotice({
+        ...notice,
+        deps: {},
+        summary: "restart",
+        queueId: queued.id,
+      });
+    } else {
+      await sendGatewayLifecycleNotice({ ...notice, deps: {} });
+    }
+    expect(admit).toHaveBeenCalledExactlyOnceWith({
+      cfg: notice.cfg,
+      channel: notice.channel,
+      to: notice.to,
+      accountId: notice.accountId,
+      threadId: notice.threadId,
+      phase: "live",
+    });
+    expect(prepareDeliveryThreadOwner).toHaveBeenCalledOnce();
+    expect(hooks.runMessageSending).toHaveBeenCalledOnce();
+    const expected = { deliveryBindingsApplied: true, deliveryThreadOwnerId: owner };
+    expect(observed).toMatchObject([expected, expected]);
+  });
+
+  it.each([
+    { scenario: "bot changed", saved: "bot-a", current: "bot-b" },
+    { scenario: "custom server removed", saved: "custom", current: null },
+    { scenario: "custom server added", saved: null, current: "custom" },
+    { scenario: "missing capture", saved: undefined, current: null },
+    { scenario: "another topic", saved: "bot-a", current: "bot-a", moved: true },
+  ])(
+    "rejects an unconfirmed notice before queue preparation ($scenario)",
+    async ({ saved, current, moved }) => {
+      useMatrixPlugin(async () => ({ channel: "matrix", messageId: "notice" }));
+      hooks.hasHooks.mockImplementation((name) => name === "message_sending");
+      mocks.resolveOutboundChannelMessageAdapter.mockReturnValue({
+        durableFinal: {
+          admitDeferredDelivery: () => ({
+            status: "allowed",
+            prepareDeliveryThreadOwner: () => current,
+          }),
+        },
+      });
+      const target = {
+        channel: "matrix",
+        to: "!operator:example",
+        accountId: "work",
+        threadId: "89",
+      };
+      const deliveryIntentId = "unconfirmed-notice";
+      const notice = {
+        ...noticeRequest(target.channel, target.to),
+        ...target,
+        deliveryIntentId,
+        noticeThread: saved === undefined ? undefined : { ...target, ownerId: saved },
+        threadId: moved ? "90" : target.threadId,
+      };
+      expect(await enqueueRestartSentinelNotice(notice)).toMatchObject({
+        created: false,
+        rejectionReason: expect.stringContaining("original notice thread"),
+      });
+      expect(await queue.findDeliveryIntentOwner(deliveryIntentId)).toMatchObject({
+        namespace: "preparing",
+        status: "completed",
+      });
+      expect(await queue.loadPendingDelivery(deliveryIntentId)).toBeNull();
+      expect(hooks.runMessageSending).not.toHaveBeenCalled();
+      expect(sendBatch).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps a failed capture unverified when the next bot becomes available", async () => {
+    useMatrixPlugin(async () => ({ channel: "matrix", messageId: "notice" }));
+    const target = {
+      channel: "matrix",
+      to: "!operator:example",
+      accountId: "work",
+      threadId: "89",
+    };
+    const prepare = vi
+      .fn<() => string>()
+      .mockImplementationOnce(() => {
+        throw new Error("unavailable bot");
+      })
+      .mockReturnValue("new-bot");
+    mocks.resolveOutboundChannelMessageAdapter.mockReturnValue({
+      durableFinal: {
+        admitDeferredDelivery: () => ({ status: "allowed", prepareDeliveryThreadOwner: prepare }),
+      },
+    });
+    const { captureLifecycleNoticeThread } =
+      await import("../infra/outbound/lifecycle-notice-route.js");
+    const noticeThread = await captureLifecycleNoticeThread({}, target);
+    expect(noticeThread).toEqual(target);
+    const result = await enqueueRestartSentinelNotice({
+      ...noticeRequest(),
+      ...target,
+      noticeThread,
+    });
+    expect(result).toMatchObject({
+      created: false,
+      rejectionReason: expect.stringContaining("original notice thread"),
+    });
+    expect(prepare).toHaveBeenCalledOnce();
+    expect(await queue.loadPendingDelivery(result.id)).toBeNull();
+  });
+
+  it.each([null, "bot-a"])(
+    "persists notice owner %s from the update ledger through the restart handoff",
+    async (ownerId) => {
+      const { resolveUpdateRestartNoticeMeta } = await import("../infra/update-restart-notice.js");
+      const deliveryContext = {
+        channel: "matrix",
+        to: "!operator:example",
+        accountId: "work",
+        threadId: "89",
+      };
+      const noticeThread = { ...deliveryContext, ownerId };
+      const run = runs.createUpdateRun({
+        trigger: "chat",
+        origin: { sessionKey: "agent:main:example", deliveryContext, noticeThread },
+      });
+      const { toPublicUpdateRun } = await import("../infra/update-run-record.js");
+      expect(toPublicUpdateRun(run).origin).not.toHaveProperty("noticeThread");
+      const saved = runs.getUpdateRun(run.runId);
+      expect(saved?.origin.noticeThread).toEqual(noticeThread);
+      expect(resolveUpdateRestartNoticeMeta(saved, {})).toMatchObject({ noticeThread });
+      expect(
+        resolveUpdateRestartNoticeMeta(saved, { sessionKey: "agent:main:elsewhere" }),
+      ).not.toHaveProperty("noticeThread");
+    },
+  );
+
+  it("settles a rejected notice before modifiers or queue publication", async () => {
+    hooks.hasHooks.mockImplementation((name) => name === "message_sending");
+    const reject = vi.fn(() => ({
+      status: "permanent_rejection" as const,
+      reason: "unavailable account",
+    }));
+    mocks.resolveOutboundChannelMessageAdapter.mockReturnValue({
+      durableFinal: { admitDeferredDelivery: reject },
+    });
+    const deliveryIntentId = "rejected-notice";
+    const notice = { ...noticeRequest(), deliveryIntentId };
+    const [first, waiting] = await Promise.all([
+      enqueueRestartSentinelNotice(notice),
+      enqueueRestartSentinelNotice(notice),
+    ]);
+    expect(first).toEqual({
+      id: deliveryIntentId,
+      created: false,
+      rejectionReason: "unavailable account",
+    });
+    expect(waiting).toEqual(first);
+    expect(reject).toHaveBeenCalledOnce();
+    expect(await queue.findDeliveryIntentOwner(deliveryIntentId)).toMatchObject({
+      namespace: "preparing",
+      status: "completed",
+    });
+    mocks.resolveOutboundChannelMessageAdapter.mockReset();
+    expect(await enqueueRestartSentinelNotice(notice)).toMatchObject({
+      id: deliveryIntentId,
+      created: false,
+      rejectionReason: expect.any(String),
+    });
+    expect(hooks.runMessageSending).not.toHaveBeenCalled();
+    expect(await queue.loadPendingDelivery(deliveryIntentId)).toBeNull();
+    expect(sendBatch).not.toHaveBeenCalled();
+  });
+
+  it.each(["permanent", "transient"])(
+    "settles a %s update notice decision across gateway starts",
+    async (mode) => {
+      const { createUpdateRunNotifier } = await import("./update-run-notice.runtime.js");
+      useMatrixPlugin(async () => ({ channel: "matrix", messageId: "notice" }));
+      const cfg = { commands: { ownerAllowFrom: ["matrix:@owner:example.org"] } };
+      const run = runs.createUpdateRun({
+        trigger: "chat",
+        origin: {
+          deliveryContext: { channel: "matrix", to: "@owner:example.org", accountId: "default" },
+        },
+      });
+      runs.recordUpdateRunStep(run.runId, { step: "notice:ack", status: "completed" });
+      const finished = runs.finishUpdateRun(run.runId, { status: "succeeded" });
+      const id = `update-run-finished:${run.runId}`;
+      const rejected = mode === "permanent";
+      mocks.resolveOutboundChannelMessageAdapter.mockReturnValue({
+        durableFinal: {
+          admitDeferredDelivery: () => {
+            if (rejected) {
+              return { status: "permanent_rejection", reason: "account unavailable" };
+            }
+            throw new Error("temporary preparation failure");
+          },
+        },
+      });
+      const notify = await createUpdateRunNotifier(finished, () => cfg, {});
+      expect(await notify(finished, "finished")).toEqual({ delivered: false, owned: rejected });
+      expect(await queue.findDeliveryIntentOwner(id)).toMatchObject({
+        namespace: "preparing",
+        status: rejected ? "completed" : "pending",
+      });
+      expect(runs.getUpdateRun(run.runId)?.verification.noticeDelivered).toBe(
+        rejected ? false : undefined,
+      );
+      expect(sendBatch).not.toHaveBeenCalled();
+      mocks.resolveOutboundChannelMessageAdapter.mockReset();
+      sendBatch.mockImplementation(async (request) => {
+        await markAttempt(request);
+        return { status: "sent", results: [{ channel: "matrix", messageId: "notice" }] };
+      });
+      const restored = runs.getUpdateRun(run.runId)!;
+      const next = await createUpdateRunNotifier(restored, () => cfg, {});
+      expect(await next(restored, "finished")).toEqual({ delivered: !rejected, owned: true });
+      expect(sendBatch).toHaveBeenCalledTimes(rejected ? 0 : 1);
+      expect(runs.getUpdateRun(run.runId)?.verification.noticeDelivered).toBe(!rejected);
     },
   );
 

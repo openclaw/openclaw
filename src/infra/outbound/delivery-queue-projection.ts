@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { z } from "zod";
 import type { DeliveryQueueEntryState } from "../delivery-queue-sqlite.types.js";
 import {
   COMMAND_OWNER_OUTBOUND_DELIVERY_QUEUE_NAME,
@@ -7,6 +8,31 @@ import {
 } from "./delivery-queue-namespaces.js";
 import type { OutboundDeliverySnapshot } from "./delivery-queue-storage.types.js";
 import type { QueuedDelivery, QueuedDeliveryPayload } from "./delivery-queue-types.js";
+import { preparedThreadOwnerId } from "./prepared-batch.js";
+
+// v2026.12.16 retained notices permanently under these stable IDs.
+export function resolveLifecycleNotice(entry: QueuedDelivery) {
+  if (entry.completionRetention !== "permanent") {
+    return undefined;
+  }
+  const ownerId = preparedThreadOwnerId(entry.preparedBatch);
+  const key = entry.session?.key;
+  const prefix = key && "restart-sentinel-notice:" + key + ":";
+  if (prefix && entry.id.startsWith(prefix)) {
+    const revision = entry.id.slice(prefix.length);
+    return /^[1-9][0-9]*$/u.test(revision) && Number.isSafeInteger(Number(revision))
+      ? { kind: "restart" as const, ownerId }
+      : undefined;
+  }
+  const run = /^update-run-(ack|activating|verifying|finished):(.+)$/u.exec(entry.id);
+  if (!run?.[1]) {
+    return undefined;
+  }
+  const id = z.uuid().safeParse(run[2]);
+  return id.success
+    ? { kind: "update" as const, milestone: run[1], runId: id.data, ownerId }
+    : undefined;
+}
 
 export function projectQueuedDeliveryOptions(params: QueuedDeliveryPayload) {
   return {

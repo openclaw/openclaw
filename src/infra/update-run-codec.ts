@@ -60,6 +60,9 @@ const RETAINED_STEP_NAMES = [
   "notice:ack",
   "notice:activating",
   "notice:verifying",
+  "notice:ack:delivery",
+  "notice:activating:delivery",
+  "notice:verifying:delivery",
   "notice:finished",
   "previous generation restoration",
   "post-update verification",
@@ -323,6 +326,7 @@ function boundedOriginJsonWithNamespaces(origin: UpdateRunRecord["origin"]): str
     requester,
     sessionKey,
     deliveryContext,
+    noticeThread,
     campaignId,
     ...admissionDiagnostics
   } = origin;
@@ -339,12 +343,13 @@ function boundedOriginJsonWithNamespaces(origin: UpdateRunRecord["origin"]): str
   if (Buffer.byteLength(retained) > JSON_BYTES) {
     return hasNamespaces ? undefined : throwOversizedReceipts();
   }
-  const routing = { requester, sessionKey, deliveryContext, campaignId };
-  const hasAdmission =
+  const routing = { requester, sessionKey, deliveryContext, noticeThread, campaignId };
+  const preserveRouting =
+    noticeThread !== undefined ||
     origin.admission !== undefined ||
     origin.candidateAdmission !== undefined ||
     origin.releaseAdmission !== undefined;
-  const identities = hasAdmission
+  const identities = preserveRouting
     ? JSON.stringify({
         driver,
         previousDrivers,
@@ -357,7 +362,9 @@ function boundedOriginJsonWithNamespaces(origin: UpdateRunRecord["origin"]): str
         ...routing,
       })
     : retained;
-  const diagnostics = hasAdmission ? admissionDiagnostics : { ...admissionDiagnostics, ...routing };
+  const diagnostics = preserveRouting
+    ? admissionDiagnostics
+    : { ...admissionDiagnostics, ...routing };
   const diagnosticBudget =
     JSON_BYTES - Buffer.byteLength(identities) + 2 - (identities === "{}" ? 0 : 1);
   if (

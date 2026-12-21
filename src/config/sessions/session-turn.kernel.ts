@@ -121,7 +121,11 @@ export function createSessionTranscriptTurnKernel(
         let result: SqliteExpectedSessionTranscriptTurnResult;
         validateSelected?.(fresh, resolved);
         const currentEntry = resolveExpectedEntry(fresh);
-        if (!currentEntry) {
+        if (
+          !currentEntry ||
+          (options.expectedPrimaryConversationRef !== undefined &&
+            fresh?.row.window?.primary_conversation_id !== options.expectedPrimaryConversationRef)
+        ) {
           result = sqliteSessionTranscriptTurnRebound(fresh, options.sessionFile);
           return { result: resultForTarget(result) };
         }

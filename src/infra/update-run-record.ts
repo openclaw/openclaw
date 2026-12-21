@@ -104,6 +104,23 @@ export function summarizeUpdateStepFailure(
 
 export type UpdateRunRecord = z.infer<typeof UpdateRunRecordSchema>;
 
+export function hasUpdateChatOrigin(
+  run: Partial<Pick<UpdateRunRecord, "trigger" | "origin">>,
+): boolean {
+  return run.trigger === "chat" || Boolean(run.origin?.requester?.channel);
+}
+
+export function wasUpdateNoticeRejected(
+  steps: readonly UpdateRunStep[] | undefined,
+  milestone: string,
+): boolean {
+  return (
+    steps?.some(
+      (step) => step.step === "notice:" + milestone + ":delivery" && step.status === "skipped",
+    ) ?? false
+  );
+}
+
 export const UPDATE_RUN_REPAIRED_STEP = "finalize:repaired-run";
 
 export function isUpdateRepairRun(run: Pick<UpdateRunRecord, "steps">): boolean {
@@ -113,6 +130,7 @@ export function isUpdateRepairRun(run: Pick<UpdateRunRecord, "steps">): boolean 
 
 export function toPublicUpdateRun(record: UpdateRunRecord): PublicUpdateRunRecord {
   const origin = { ...record.origin };
+  delete origin.noticeThread;
   delete origin.updateRecoveryCapture;
   delete origin.windowsUserSid;
   delete origin.managedHandoff;

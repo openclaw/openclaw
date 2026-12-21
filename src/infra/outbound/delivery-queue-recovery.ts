@@ -60,6 +60,7 @@ import {
   cancelDeliveryQueueMediaRetention,
   createDeliveryQueueMediaRetention,
 } from "./delivery-queue-media-staging.js";
+import { resolveLifecycleNotice } from "./delivery-queue-projection.js";
 import {
   buildReconciledSentResult,
   buildUnknownSendContext,
@@ -259,7 +260,7 @@ async function recordRecoveryFailure(
   return "failed";
 }
 
-async function settleQueuedFailure(
+export async function settleQueuedFailure(
   params: {
     entry: QueuedDelivery;
     cfg: OpenClawConfig;
@@ -1045,6 +1046,7 @@ async function processQueuedRecovery(
     }
     return "continue";
   }
+  const notice = resolveLifecycleNotice(entry);
   const resolveAdmission = await prepareDeferredDeliveryAdmission(
     {
       cfg: opts.cfg,
@@ -1057,6 +1059,7 @@ async function processQueuedRecovery(
         sessionKey: entry.session?.key,
         conversationType: entry.session?.conversationType,
         deliveryBindingsApplied: entry.preparedBatch.deliveryBindingsApplied === true,
+        ...(notice && notice.ownerId === undefined ? { unownedLifecycleNotice: true } : {}),
         hasRequester: Boolean(
           entry.session?.requesterSenderId ||
           (entry.session?.requesterAccountId &&
@@ -1163,7 +1166,16 @@ async function processQueuedRecovery(
     }
   }
   if (admission.status !== "allowed") {
-    const settled = await settleQueuedFailure({ ...opts, error: admission.reason }, stateContext);
+    const settled = await settleQueuedFailure(
+      {
+        ...opts,
+        error: admission.reason,
+        ...(notice?.kind === "update" && !needsReconciliation && !entry.deliveryCompletion
+          ? { rejectionError: admission.reason }
+          : {}),
+      },
+      stateContext,
+    );
     const logLabel = context.kind === "startup" ? "Recovery" : context.logLabel;
     if (settled === "already-gone") {
       log.info(
