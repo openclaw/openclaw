@@ -10,6 +10,7 @@ import { normalizeInboundTextNewlines } from "../../auto-reply/reply/inbound-tex
 import type { FinalizedMsgContext } from "../../auto-reply/templating.js";
 import { isSessionTranscriptProjectionUnavailableError } from "../../config/sessions/session-accessor.js";
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import type { SessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import {
   readRecentUserAssistantTextForSession,
   readRecentUserAssistantTurnsForSession,
@@ -97,16 +98,17 @@ export async function hasSessionModelContextText(params: {
       const { SessionManager } = await import("../../agents/sessions/session-manager.js");
       let manager: Awaited<ReturnType<typeof SessionManager.openModelContextAsync>>;
       try {
-        manager = await SessionManager.openModelContextAsync(
-          {
-            agentId: params.agentId,
-            sessionKey: params.sessionKey,
-            sessionId: read.value.sessionId,
-            storePath: owner.source?.path ?? owner.scope?.storePath ?? params.storePath,
-            env: owner.scope?.env,
-          },
-          { limits: resolveEmbeddedSessionContextLimits({}), signal: params.signal },
-        );
+        const target: SessionTranscriptTargetBinding = {
+          agentId: params.agentId,
+          sessionKey: params.sessionKey,
+          sessionId: read.value.sessionId,
+          storePath: owner.source?.path ?? owner.scope?.storePath ?? params.storePath,
+          env: owner.scope?.env,
+        };
+        manager = await SessionManager.openModelContextAsync(target, {
+          limits: resolveEmbeddedSessionContextLimits({}),
+          signal: params.signal,
+        });
       } catch (error) {
         if (error instanceof RangeError || isSessionTranscriptProjectionUnavailableError(error)) {
           return false;
