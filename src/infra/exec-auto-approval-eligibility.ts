@@ -3,7 +3,6 @@ import { EXEC_AUTO_REVIEW_DISPATCH_IDENTITY_WARNING } from "./exec-auto-review.j
 import { resolveExecWrapperTrustPlan } from "./exec-wrapper-trust-plan.js";
 import type { SystemRunMutableFileBinding } from "./system-run-approval-binding.js";
 
-/** Original-text review requires proof of every dispatch, not just its policy projection. */
 export function resolveUnpinnedAutoApprovalEligibility(params: {
   authorizationPlan: ExecAuthorizationPlan | undefined;
   binding: SystemRunMutableFileBinding | undefined;
@@ -21,7 +20,6 @@ export function resolveUnpinnedAutoApprovalEligibility(params: {
     return ineligible;
   }
   for (const candidate of candidates) {
-    // A projected payload omits the transport shell and its dispatch semantics.
     if (candidate.transport.kind !== "direct") {
       return ineligible;
     }

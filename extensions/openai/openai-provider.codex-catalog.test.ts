@@ -144,7 +144,6 @@ describe("OpenAI ChatGPT OAuth catalog", () => {
       expect(openai?.baseUrl).toBe("https://chatgpt.com/backend-api/codex");
       const shown = openai?.models.map((model) => model.id) ?? [];
       expect(shown).toEqual(["gpt-5.6-sol", "gpt-5.5", "gpt-5.6-terra", "gpt-5.3-codex-spark"]);
-      // Entitlement keeps hidden rows that the picker omits.
       const hidden = ["codex-auto-review", "codex-internal-fallback"];
       expect(result.outcomes?.[0]?.listedModelIds).toEqual([...shown, ...hidden]);
       expect(openai?.models.find((model) => model.id === "gpt-5.6-sol")).toMatchObject({
@@ -353,7 +352,6 @@ describe("OpenAI ChatGPT OAuth catalog", () => {
     } finally {
       parseSpy.mockRestore();
     }
-    // Cross the job boundary before collection; the cached projection stays available.
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
     });

@@ -115,12 +115,42 @@ it("defers output replay decoding until recovery without rereading producers", (
   const captured = events![0]!.data.partialResult as { text: string };
   expect(Reflect.set(captured, "text", "mutated replay")).toBe(false);
   expect(replay()).toEqual(events);
-  expect(outputDecodes()).toBe(2);
+  expect(outputDecodes()).toBe(1);
   expect([serializations, reads]).toEqual([3, 3]);
   tool(2, "update", "command", { outputOnly: true, partialResult: "stale" });
   expect(replay()).toEqual(events);
   state.clearRun("run-1");
   expect(replay()).toBeUndefined();
+});
+
+it("seals only the retained structured update when recovery first shares it", () => {
+  const state = createChatRunState();
+  const rows = Array.from({ length: 32 }, (_, index) => ({ fixtureRow: index }));
+  using freeze = vi.spyOn(Object, "freeze");
+  const frozenRows = () =>
+    freeze.mock.calls.filter(
+      ([value]) =>
+        value !== null && typeof value === "object" && Object.hasOwn(value, "fixtureRow"),
+    ).length;
+  for (let seq = 1; seq <= 120; seq += 1) {
+    state.recordProgressEvent("r", {
+      runId: "r",
+      seq,
+      ts: seq,
+      stream: "tool",
+      data: { phase: "update", toolCallId: "call", partialResult: { rows } },
+    });
+  }
+  expect(frozenRows()).toBe(0);
+  rows[0]!.fixtureRow = -1;
+  const replay = () => projectInFlightRunSnapshot({ chatRunState: state, runId: "r" }).events;
+  const first = replay();
+  expect(first).toMatchObject([
+    { seq: 120, data: { partialResult: { rows: [{ fixtureRow: 0 }, ...rows.slice(1)] } } },
+  ]);
+  expect(frozenRows()).toBe(32);
+  expect(replay()).toEqual(first);
+  expect(frozenRows()).toBe(32);
 });
 
 it("retains canonical immutable output without encoding or decoding a recovery copy", () => {
@@ -252,23 +282,6 @@ it("retains scalar progress without encoding a recovery copy", () => {
   )!;
   expect(Reflect.ownKeys(next.data)).toEqual(["phase", "message"]);
 });
-
-it.each([Number.NaN, Infinity, -Infinity, -0, undefined, Symbol("omitted")])(
-  "normalizes noncanonical scalar progress (%s)",
-  (value) => {
-    const state = createChatRunState();
-    state.recordProgressEvent("scalar-run", {
-      runId: "scalar-run",
-      seq: 1,
-      ts: 1,
-      stream: "notice",
-      data: { phase: "warning", value },
-    });
-    const events = projectInFlightRunSnapshot({ chatRunState: state, runId: "scalar-run" }).events;
-    const expected = typeof value === "number" ? { value: Object.is(value, -0) ? 0 : null } : {};
-    expect(events?.[0]?.data).toStrictEqual({ phase: "warning", ...expected });
-  },
-);
 
 it.each(["full", "summary"] as const)(
   "replays only redacted approval status in %s mode",

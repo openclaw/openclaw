@@ -18,7 +18,6 @@ async function warnCleanup(file: string, error: unknown, signal?: AbortSignal): 
   if (error instanceof Error && "code" in error && error.code === "ENOENT") {
     return;
   }
-  // Keep logging out of the setup/doctor cold-load closure.
   const { createSubsystemLogger } = await import("openclaw/plugin-sdk/logging-core");
   createSubsystemLogger("llama-cpp").warn(
     `Could not clean up stale download ${file}: ${String(error)}`,
@@ -46,11 +45,6 @@ async function cleanupStaleEntries(
   match: (name: string) => "file" | "directory" | undefined,
   signal?: AbortSignal,
 ): Promise<void> {
-  // Installs are only serialized in-process. Keep anything modified in the last
-  // ten minutes: active downloads update their partial's mtime as they write.
-  // Extraction parents may be old while descendants are still being written,
-  // so require the entire tree to be idle. A >10-minute stalled writer may lose
-  // its staging files and need a retry; this deliberately is not resume support.
   signal?.throwIfAborted();
   const cutoff = Date.now() - STALE_DOWNLOAD_MS;
   try {
@@ -104,7 +98,6 @@ export async function cleanupLlamaCppSetupDownloads(
   cacheDir: string,
   signal?: AbortSignal,
 ): Promise<void> {
-  // The configured cache may be shared. An arbitrary basename does not identify our download.
   const destinations = [
     DEFAULT_LLAMA_CPP_EMBEDDING_CACHE_FILE,
     ...LLAMA_CPP_MODEL_RECIPES.flatMap(({ artifact, draft }) =>

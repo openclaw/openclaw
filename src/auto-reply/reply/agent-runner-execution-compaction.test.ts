@@ -74,11 +74,16 @@ describe("executeAgentTurn: compaction events", () => {
   it.each([
     { summaryRefused: undefined, text: "/new or a larger model" },
     { summaryRefused: true, text: "Context trimmed because the summarizer refused" },
+    {
+      summaryRefused: undefined,
+      historyDropped: true,
+      text: "Older conversation history was not in view",
+    },
   ])(
     "warns about degraded compaction with notices disabled (refused=$summaryRefused)",
-    async ({ summaryRefused, text }) => {
+    async ({ summaryRefused, historyDropped, text }) => {
       const onCompactionNoticePayload = vi.fn();
-      mockCompaction({}, { qualityDegraded: true, summaryRefused });
+      mockCompaction({}, { qualityDegraded: true, summaryRefused, historyDropped });
       const result = await executeTestTurn(undefined, { onCompactionNoticePayload });
       expect(result.kind).toBe("success");
       expect(onCompactionNoticePayload).toHaveBeenCalledOnce();

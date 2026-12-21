@@ -33,7 +33,6 @@ const preparedRunStates = new WeakMap<
   }
 >();
 
-/** Each immutable materialized source belongs to one key; replacement retires its query. */
 export function projectPreparedSessionRunState(
   key: string,
   source: SessionRunSource,
@@ -91,25 +90,19 @@ export type SessionRowSelectionPreparationOptions = {
 
 export type SessionRowPreparationOptions = {
   includeAncestors?: boolean;
-  /** Prepare the queried durable entries without acquiring display or placement facts. */
   metadataOnly?: boolean;
-  /** Queries select canonical durable roster keys; private exact reads use the default path. */
   selection?: boolean | SessionRowSelectionPreparationOptions;
-  /** The caller authorizes from committed sharing facts read at request start. */
   committedAccess?: boolean;
 };
 
-/** Synchronous selection reenters through the existing exact worker preparation owner. */
 export class SessionRowFactsPending extends Error {
   constructor(readonly queries: readonly records.Lookup[]) {
     super("Session row facts require worker reconciliation");
   }
 }
 
-/** Only failed row materialization can request a catalog rebind, never its consumer. */
 export class SessionRowCatalogPending extends Error {
   constructor() {
-    // RPC formatters include causes; keep model-facing plugin errors out of the response.
     super("Session model catalog is unavailable; refresh and try again.");
   }
 }
@@ -148,6 +141,8 @@ export type SessionRowReadView = {
     record: records.MaterializedRow,
     options?: records.SnapshotOptions,
   ): ReturnType<typeof records.present>;
+  readSidebarMoveAncestors?(): ReadonlySet<string>;
+  readSidebarChildren?(key: string): records.EntryRow[] | undefined;
   selectEntries(query: { key: string }): records.EntryRow[];
   readonly physicalPaths: (locator: string, agentId?: string) => readonly string[];
   readonly state: Readonly<{
@@ -201,7 +196,6 @@ export function readPreparedSessionRows<T>(
   if (!isActive()) {
     throw new Error("Session row read view is no longer active");
   }
-  // Durable facts were admitted by the worker owner; private rows use the memory actor.
   let state = owner.state;
   const privateRows = new Map<string, records.MaterializedRow | undefined>();
   const childSelections = new Map<string, records.EntryRow[]>();
@@ -246,7 +240,6 @@ export function readPreparedSessionRows<T>(
       throw new Error("Session changed while preparing its description; retry the request");
     }
   }
-  // Targeted materialization may refresh the owner's metadata context. Capture its final facts.
   const preparedState = owner.state;
   const physicalPaths = owner.physicalPaths;
   state = {
@@ -317,6 +310,16 @@ export function readPreparedSessionRows<T>(
       assertActive();
       return owner.present(record, options);
     },
+    readSidebarMoveAncestors() {
+      assertActive();
+      return privateRows.size
+        ? new Set<string>()
+        : (owner.readSidebarMoveAncestors?.() ?? new Set<string>());
+    },
+    readSidebarChildren(key) {
+      assertActive();
+      return privateRows.size ? undefined : owner.readSidebarChildren?.(key);
+    },
     selectEntries(query) {
       assertActive();
       if (privateRows.size > 0) {
@@ -359,7 +362,6 @@ export function readPreparedSessionRows<T>(
   }
 }
 
-/** Consume prepared facts with the request's cancellation scope. */
 export async function withReadySessionRows<T>(
   owner: {
     withPreparedExactRows<U>(
@@ -387,7 +389,6 @@ export async function withReadySessionRows<T>(
   return result;
 }
 
-// Child summaries share the same membership boundary as top-level rows.
 export function prepareLinkedSessionEntryFilter(
   projection: SessionRowReadView,
   filter:

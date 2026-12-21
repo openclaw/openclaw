@@ -8,6 +8,8 @@ scenario:
   execution:
     kind: flow
     channel: matrix
+    suiteIsolation: isolated
+    isolationReason: Kicks and rejoins the SUT and needs its own homeserver membership and sync history, independent of catchup and restart probes.
     timeoutMs: 75000
     retryCount: 0
     config:

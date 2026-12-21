@@ -5,7 +5,6 @@ import type {
   CronDeliveryTrace,
   CronResolvedDeliveryState,
   CronNextCheckProposal,
-  CronScriptEvidence,
   CronRunOutcome,
   CronRunTelemetry,
 } from "../types.js";
@@ -27,7 +26,6 @@ export type RunCronAgentTurnResult = {
   deliverySuppressionReason?: NormalizeReplySkipReason;
   delivery?: CronDeliveryTrace;
   nextCheck?: CronNextCheckProposal;
-  scriptEvidence?: CronScriptEvidence;
 } & CronRunOutcome &
   CronRunTelemetry;
 

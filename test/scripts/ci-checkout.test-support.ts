@@ -69,8 +69,6 @@ export function renderGitTestClock(
   } = {},
 ): string {
   let source = initialSource;
-  // Change Python before shell quoting, so injected clock literals cannot alter
-  // the generated argument or reintroduce a pipe-backed source transport.
   const embedded = /^(run_owner ')([\s\S]*?)('\n# End generated CI Git owner\.)$/mu;
   if (embedded.test(source)) {
     return source.replace(embedded, (_match, prefix: string, body: string, suffix: string) => {
@@ -86,8 +84,6 @@ export function renderGitTestClock(
     if (source.split(boundary).length !== 2) {
       throw new Error("Missing unique Git owner cleanup cancellation boundary");
     }
-    // Only the selected actor arms this exact child. Keep the real signal,
-    // descendant drain, and owner's cancellation checkpoints intact.
     source = source.replace(
       boundary,
       `${boundary}
@@ -99,16 +95,12 @@ export function renderGitTestClock(
                     json.dump(child.pid, receipt)`,
     );
   }
-  // Command deadlines and TERM grace are independent. Real-clock callers keep
-  // real grace unless they explicitly opt into the fixture's immediate escalation.
   if (!(options.realDrain ?? options.realClock)) {
     source = source.replace(
       "kill_at = deadline - cleanup_seconds / 2",
       "kill_at = time.monotonic()",
     );
   }
-  // Keep the owner's cancellation checkpoints and requested backoff duration,
-  // but advance its policy clock without sleeping. Cancellation proofs opt out.
   if (options.virtualBackoff ?? !options.realClock) {
     source = source.replace(
       /def backoff\(seconds\):\n[\s\S]*?(?=\n\ndef |$)/u,
@@ -135,8 +127,6 @@ export function renderGitTestClock(
   if (options.realClock && options.readyFetchClockAdvanceSeconds === undefined) {
     return source;
   }
-  // Only a ready, deliberately stalled tree advances the fetch clock. Real
-  // process startup and teardown retain their independent wall-clock watchdogs.
   source = source
     .replace(
       "def run_git(",
@@ -162,7 +152,6 @@ def run_git(`,
       .replace(/fetch_timeout_seconds = [^\n]+/u, "fetch_timeout_seconds = 2")
       .replace(/\btimeout=(?:30|60|120)(?=[,)])/gu, "timeout=2")
       .replace(/--((?:checkout-)?git) 120\b/gu, "--$1 2")
-      // Keep pre-fix standalone shell bodies executable for red/green proof.
       .replaceAll("120s git", "2s git")
       .replaceAll("sleep $((attempt * 2))", 'echo "fixture backoff: $((attempt * 2))"')
       .replaceAll("sleep $((attempt * 5))", "sleep 0.05")
@@ -185,8 +174,6 @@ export async function withCiCheckoutFixture<T>(
   prepare: (root: string) => NodeJS.ProcessEnv | void,
   inspect: (report: Report, result: CloseResult, stderr: string, root: string) => T | Promise<T>,
 ): Promise<T> {
-  // Detached writers can outlive Vitest's oc-vt TMPDIR. Retained diagnostics must
-  // start outside that recursively deleted namespace, including on setup failure.
   const artifacts = fileURLToPath(new URL("../../.artifacts/ci-checkout/", import.meta.url));
   mkdirSync(artifacts, { recursive: true });
   const root = realpathSync(mkdtempSync(path.join(artifacts, "checkout ")));
@@ -206,7 +193,6 @@ export async function withCiCheckoutFixture<T>(
   }
   let stderr = "";
   let closeResult: CloseResult | undefined;
-  // An error can precede close, including failed spawn. Never reject this join.
   const closed = new Promise<CloseResult>((resolve) => {
     supervisor.once("close", (code, exitSignal) => {
       closeResult = { code, signal: exitSignal };
@@ -229,10 +215,6 @@ export async function withCiCheckoutFixture<T>(
   let report: Report | undefined;
   let onAbort = () => {};
   try {
-    // The owning test bounds the run; a slow host never races a fixture deadline.
-    // Vitest does not unwind a suspended body on timeout, so its abort must reject
-    // this join to reach cleanup. Same contract as withinTest, kept inline because
-    // the outer-runner proof loads this module in plain Node.
     const completed = await new Promise<CloseResult>((resolve, reject) => {
       onAbort = () => {
         const reason: unknown = signal.reason;
@@ -249,14 +231,10 @@ export async function withCiCheckoutFixture<T>(
   } finally {
     signal.removeEventListener("abort", onAbort);
     if (report) {
-      // A consumer assertion failure does not revoke the producer's release receipt.
       rmSync(root, { recursive: true, force: true });
     } else {
-      // Keep IPC attached through termination: explicit disconnect can suppress Node's close.
-      // Let lease-bound Git descendants stop even if the supervisor cannot run cleanup.
       rmSync(path.join(root, "lease"), { force: true });
       if (!closeResult && supervisor.connected) {
-        // A cancelled run still has a live owner: let it retire its shell group and actors.
         supervisor.send({ type: "ci-checkout:cancel" }, () => {});
         await joinClose(Date.now() + 4_000);
       }
@@ -270,8 +248,6 @@ export async function withCiCheckoutFixture<T>(
         (process.platform === "win32"
           ? termination?.processTreeState === "terminated"
           : inspectManagedProcessGroup(supervisor, { errorPolicy: "indeterminate" }) === "dead");
-      // SIGKILL retires this direct child; retain its native close rather than
-      // abandoning the join when a loaded host delays event delivery.
       await closed;
       while (!groupDead()) {
         const remaining = deadline - Date.now();

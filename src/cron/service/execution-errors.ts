@@ -1,5 +1,8 @@
 import { formatEmbeddedAgentExecutionPhase } from "../../agents/embedded-agent-runner/execution-phase.js";
-import { renderStorageFailureSummary } from "../../agents/failover/assistant-request-failure-copy.js";
+import {
+  appendFailoverErrorDetail,
+  renderStorageFailureSummary,
+} from "../../agents/failover/assistant-request-failure-copy.js";
 import { extractErrorCode, formatErrorMessageWithCode } from "../../infra/errors.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import {
@@ -9,6 +12,9 @@ import {
   isCronTimeoutErrorText,
 } from "../execution-error-constants.js";
 import type { CronAgentExecutionStarted, CronRunErrorClassification } from "../types.js";
+
+const STARTUP_TIMEOUT_RECOVERY =
+  "check this automation's run history for a later attempt before retrying.";
 
 function formatCronTimeoutMessage(message: string, execution?: CronAgentExecutionStarted): string {
   const phase = formatEmbeddedAgentExecutionPhase(execution?.phase);
@@ -24,7 +30,7 @@ export function timeoutErrorMessage(execution?: CronAgentExecutionStarted): stri
 }
 
 export function setupTimeoutErrorMessage(execution?: CronAgentExecutionStarted): string {
-  return formatCronTimeoutMessage(CRON_SETUP_TIMEOUT_ERROR, execution);
+  return `${formatCronTimeoutMessage(CRON_SETUP_TIMEOUT_ERROR, execution)} — ${STARTUP_TIMEOUT_RECOVERY}`;
 }
 
 export function isSetupTimeoutErrorText(error: string): boolean {
@@ -32,7 +38,7 @@ export function isSetupTimeoutErrorText(error: string): boolean {
 }
 
 export function preExecutionTimeoutErrorMessage(execution?: CronAgentExecutionStarted): string {
-  return formatCronTimeoutMessage(CRON_PRE_EXECUTION_TIMEOUT_ERROR, execution);
+  return `${formatCronTimeoutMessage(CRON_PRE_EXECUTION_TIMEOUT_ERROR, execution)} — ${STARTUP_TIMEOUT_RECOVERY}`;
 }
 
 export function resolveCronAbortReasonText(reason: unknown): string | undefined {
@@ -70,5 +76,5 @@ export function normalizeCronRunErrorText(err: unknown): string {
   ) {
     return resolveCronAbortReasonText(err) ?? timeoutErrorMessage();
   }
-  return formatErrorMessageWithCode(err);
+  return appendFailoverErrorDetail(formatErrorMessageWithCode(err), err);
 }

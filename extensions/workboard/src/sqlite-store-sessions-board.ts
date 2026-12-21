@@ -35,7 +35,6 @@ type SessionsBoardDatabase = {
   };
 };
 
-// Match the previous defaults as persisted by contract normalization, including field/value order.
 const PREVIOUS_DEFAULT_RULES = new Map(
   Object.entries({
     "needs-input": { health: ["waiting-on-user"] },
@@ -76,11 +75,9 @@ export class WorkboardSqliteSessionsBoardStore {
         const added = new Set(referenceEdits.added);
         const scope = { ...sessions.scope };
         let preserved = false;
-        // Merge against the live stored spec, including references added by another writer.
         for (const field of SESSION_REFERENCE_FIELDS) {
           const before = new Set(current.sessions.scope?.[field]);
           const desired = new Set(scope[field]);
-          // A concurrent removal must not turn an unchanged reference into an unverified add.
           for (const key of desired) {
             if (!before.has(key) && !added.has(key)) {
               throw new Error("Could not verify the saved session references. Refresh and retry.");

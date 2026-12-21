@@ -11,12 +11,10 @@ import type { SlackMonitorContext } from "../context.js";
 import type { SlackEventScope } from "../event-scope.js";
 
 export type SlackMessageSourceOptions = {
-  /** `block_action`: an agent-button tap, admitted as the tapper's message. */
   source: "message" | "app_mention" | "block_action";
   wasMentioned?: boolean;
   relayIdentity?: SlackSendIdentity;
   senderAuthentication?: "verified" | "asserted";
-  /** Non-serializable listener scope for a validated enterprise event. */
   eventScope?: SlackEventScope;
 };
 
@@ -31,6 +29,9 @@ export type PreparedSlackMessage = {
   channelConfig: SlackChannelConfigResolved | null;
   replyTarget: string;
   ctxPayload: FinalizedMsgContext;
+  readQueuedThreadStarter?: (
+    signal: AbortSignal,
+  ) => Promise<{ body: string; label: string } | undefined>;
   turn: {
     record: InboundReplyRecordOptions;
   };

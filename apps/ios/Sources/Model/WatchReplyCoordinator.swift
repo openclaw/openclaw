@@ -324,7 +324,8 @@ final class WatchReplyCoordinator {
                     entry,
                     outcome: side.isError
                         ? .failed(code: "gateway_run_failed", message: text)
-                        : .reply(text: text))
+                        : .reply(text: text),
+                    isSideAnswer: !side.isError)
                 return
             }
             let observation = result?.observation
@@ -367,10 +368,17 @@ final class WatchReplyCoordinator {
         }
     }
 
-    private func finish(_ entry: OpenClawWatchMessageEntry, outcome: OpenClawWatchChatDeliveryOutcome) async {
+    private func finish(
+        _ entry: OpenClawWatchMessageEntry,
+        outcome: OpenClawWatchChatDeliveryOutcome,
+        isSideAnswer: Bool = false) async
+    {
         do {
             guard try await self.journal.recordTerminal(
-                entry, outcome: outcome, nowMs: WatchMessagingPayloadCodec.nowMs()) == .applied
+                entry,
+                outcome: outcome,
+                isSideAnswer: isSideAnswer,
+                nowMs: WatchMessagingPayloadCodec.nowMs()) == .applied
             else {
                 return
             }

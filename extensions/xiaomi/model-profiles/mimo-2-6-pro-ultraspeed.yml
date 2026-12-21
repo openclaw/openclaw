@@ -1,0 +1,22 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: xiaomi-mimo-2-6-pro-ultraspeed
+  sources:
+    - uri: https://github.com/openclaw/openclaw/blob/dff313435c7617c66459d48f489d9cd608e3d4c0/extensions/xiaomi/index.ts#L45-L58
+      revision: dff313435c7617c66459d48f489d9cd608e3d4c0
+    - uri: https://github.com/openclaw/openclaw/blob/dff313435c7617c66459d48f489d9cd608e3d4c0/extensions/xiaomi/openclaw.plugin.json#L68-L81
+      revision: dff313435c7617c66459d48f489d9cd608e3d4c0
+extends: openclaw/base
+appliesTo:
+  providers: [xiaomi]
+  runtimes: [embedded]
+  tasks: [chat]
+spec:
+  common:
+    behavior:
+      chat:
+        defaults:
+          reasoning:
+            level: high

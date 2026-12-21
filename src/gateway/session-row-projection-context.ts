@@ -21,7 +21,6 @@ import {
 } from "./session-utils-projection.js";
 import { refreshSessionRowProfiles, replaceSessionRowFacts } from "./session-utils-row.js";
 
-/** Registry and display facts have their own lifecycle, independent of stored row acquisition. */
 export function createSessionRowProjectionContext(
   subagents: SubagentSessionListReadView,
   owner: {
@@ -75,7 +74,6 @@ export function createSessionRowProjectionContext(
     if (registryRevision === undefined) {
       subagentRevision++;
     }
-    // Keep maps local to this projection; independent builders still own fresh indexes.
     const projectedAgentRuns =
       agentRunRevision === runRevision ? current.projectedAgentRuns : buildProjectedAgentRunIndex();
     const projectedSubagentActivity =
@@ -130,7 +128,6 @@ export function createSessionRowProjectionContext(
       });
     },
     adoptPresentationConfig(rows: Iterable<records.Row>, cfg: records.Inputs["cfg"]) {
-      // Display commits replace config ownership without rebuilding facts or waiting for readers.
       for (const row of rows) {
         if (row.materialized && row.materialized.source.cfg !== cfg) {
           row.materialized = replaceSessionRowFacts(row.materialized, undefined, { cfg });
@@ -149,6 +146,9 @@ export function createSessionRowProjectionContext(
     get current(): SessionListRowContext {
       return current;
     },
+    get runLinkRevision() {
+      return subagentIndex.revision;
+    },
     subagentInputs,
     get configuredAgentIds() {
       return configuredAgentIds;
@@ -161,7 +161,6 @@ export function createSessionRowProjectionContext(
         return subagentRevision;
       },
     },
-    /** True means the publication changes only these derived facts. */
     invalidate(change: SessionRowChange): boolean {
       if (!("all" in change)) {
         if (
@@ -189,7 +188,6 @@ export function createSessionRowProjectionContext(
         case "worker-placements":
         case "agent-runs":
         case "sessions":
-          // Registries are presented live; stored writes publish their own exact keys.
           return true;
         case "stores":
         case "config":
@@ -255,8 +253,6 @@ export function createSessionRowProjectionContext(
             referenced,
           );
           if (row.parents !== parents) {
-            // Only a changed relationship invalidates child lists. Run progress and
-            // unrelated publications must not rebuild every resident row's children.
             for (const ref of row.parents) {
               invalidatePresentation(referenced(ref));
             }

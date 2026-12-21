@@ -1,6 +1,3 @@
-/* The standalone page hands the shell's bounded content height down to the
-   rail + preview, so a tall window is used instead of stopping at the layout
-   minimum. Embedded presentation keeps its own full-height rules below. */
 main.content:where(.content--portals-page) {
   display: flex;
   flex-direction: column;
@@ -25,7 +22,6 @@ main.content:where(.content--portals-page) .portals-empty {
   flex: 1 1 auto;
 }
 
-/* Match the header column; the shell already supplies the gutter on phones. */
 openclaw-portals-page:not([embedded]) > .portals-empty,
 openclaw-portals-page:not([embedded]) > .portals-layout {
   width: 100%;
@@ -34,8 +30,6 @@ openclaw-portals-page:not([embedded]) > .portals-layout {
   padding-inline: var(--settings-header-inline-padding, var(--space-4));
 }
 
-/* The preview's own 480px frame floor keeps the layout tall enough to scroll in
-   short windows; there is no viewport-offset cap. */
 .portals-layout {
   display: grid;
   grid-template-columns: minmax(210px, 260px) minmax(0, 1fr);
@@ -43,10 +37,6 @@ openclaw-portals-page:not([embedded]) > .portals-layout {
   flex: 1 1 auto;
 }
 
-/* Beside the Portals sidebar the open portal is one card filling the rest of the page: its
-   address and controls on top, then the frame inset with concentric corners. */
-/* Like the side-by-side layout, a short window scrolls rather than squeezing the frame below
-   its own floor. */
 .portals-opened {
   --portals-opened-inset: 8px;
   display: flex;
@@ -247,9 +237,6 @@ openclaw-portals-page:not([embedded]) > .portals-layout {
   color: var(--accent);
 }
 
-/* Expanded: the shell's content area holds only the preview, edge to edge. The rail beside
-   the content area stays as the person left it; the page header and portal list step out
-   while the same preview element stays mounted. */
 main.content:where(.content--portal-expanded) {
   padding: 0;
 }
@@ -272,7 +259,6 @@ openclaw-portals-page:not([embedded]) > .portals-layout--expanded {
   min-height: 0;
 }
 
-/* The unpinned expanded bar holds only the title and its two controls. */
 .portals-layout--expanded .portals-preview__title {
   max-width: none;
   flex: 1 1 auto;

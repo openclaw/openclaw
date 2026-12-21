@@ -155,6 +155,25 @@ describe("prepareDelegatedSystemAgentApproval", () => {
         "operator configuration",
       ],
     ],
+    [
+      {
+        kind: "config-set",
+        path: "agents.list.0.tools.openclaw.autoApproveChanges",
+        value: "true",
+      },
+      { agents: { entries: { research: { tools: { openclaw: { autoApproveChanges: false } } } } } },
+      ["Exact approval is required", "future approval behavior"],
+    ],
+    [
+      { kind: "config-unset", path: "agents.list[0].tools.openclaw.autoApproveChanges" },
+      { tools: { openclaw: { autoApproveChanges: true } } },
+      ["Exact approval is required"],
+    ],
+    [
+      { kind: "config-set", path: "agents.list", value: '[{"id":"research"}]' },
+      undefined,
+      ["may change tools.openclaw.autoApproveChanges or its per-agent overrides"],
+    ],
     ...[true, false].map((global): [SystemAgentOperation, OpenClawConfig, string[]] => [
       { kind: "config-unset", path: "agents.entries.research.tools.openclaw.autoApproveChanges" },
       {
@@ -201,6 +220,7 @@ describe("prepareDelegatedSystemAgentApproval", () => {
       );
       const id = await queue(undefined, true);
       try {
+        expect(session.engine.resolveOperatorApproval).not.toHaveBeenCalled();
         const record = await manager.getSnapshot(id);
         for (const part of parts) {
           expect(record?.request.description).toContain(part);

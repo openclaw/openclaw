@@ -454,6 +454,29 @@ describe("installScheduledTask", () => {
     await fs.mkdir(parsedScriptPath.dir, { recursive: true });
     await fs.writeFile(scriptPath, "@echo off\n", "utf8");
     await fs.writeFile(launcherPath, 'CreateObject("WScript.Shell")\n', "utf8");
+    const id = "0b5c1a52-7f3e-4d2a-9c41-6e8f2d7b3a10";
+    const backups = [
+      `${scriptPath}.reconcile-${id}.bak`,
+      `${scriptPath}.reconcile-${id}.receipt.bak`,
+      `${scriptPath}.task.xml.reconcile-${id}.bak`,
+      `${launcherPath}.reconcile-${id}.bak`,
+    ];
+    for (const backup of backups) {
+      await fs.writeFile(backup, "backup", "utf8");
+    }
+    await fs.writeFile(
+      backups[1]!,
+      JSON.stringify({
+        id,
+        files: [scriptPath, launcherPath].map((sourcePath) => ({
+          sourcePath,
+          before: null,
+          after: null,
+        })),
+        guards: [],
+        task: { beforeSha256: "0".repeat(64), afterPolicySha256: "0".repeat(64) },
+      }),
+    );
 
     await uninstallScheduledTask({
       env,
@@ -461,7 +484,7 @@ describe("installScheduledTask", () => {
     });
 
     const remaining: string[] = [];
-    for (const candidate of [scriptPath, launcherPath]) {
+    for (const candidate of [scriptPath, launcherPath, ...backups]) {
       try {
         await fs.access(candidate);
         remaining.push(candidate);
@@ -556,28 +579,35 @@ describe("installScheduledTask", () => {
 
   it.for([
     {
-      kind: "new",
-      responses: [
-        missingTaskResponse,
-        okSchtasksResponse,
-        okSchtasksResponse,
-        accessDeniedResponse,
-      ],
-      commands: ["/Query", "/Query", "/Create", "/Query", "/Run", "/Query", "/Change", "/End"],
-      runIndex: 4,
+      description: "with stderr",
+      response: accessDeniedResponse,
+      message: "schtasks run failed: ERROR: Access is denied.",
+    },
+    {
+      description: "with no output",
+      response: { code: 1, stdout: "", stderr: "" },
+      message:
+        "schtasks run failed: exit code 1 with no output. Check the TaskScheduler/Operational log in Event Viewer.",
     },
   ])(
-    "propagates /Run failure after registering a $kind task",
-    async ({ responses, commands, runIndex }, { profile: { env } }) => {
-      schtasksResponses.push(...responses);
+    "propagates /Run failure $description after registering a new task",
+    async ({ response, message }, { profile: { env } }) => {
+      schtasksResponses.push(missingTaskResponse, okSchtasksResponse, okSchtasksResponse, response);
       await expect(installDefaultGatewayTask(env)).rejects.toMatchObject({
-        errors: expect.arrayContaining([
-          expect.objectContaining({ message: "schtasks run failed: ERROR: Access is denied." }),
-        ]),
+        errors: expect.arrayContaining([expect.objectContaining({ message })]),
       });
       expectInitialTaskQuery();
-      expect(schtasksCalls.map((call) => call[0])).toEqual(commands);
-      expectTaskRunCall(runIndex);
+      expect(schtasksCalls.map((call) => call[0])).toEqual([
+        "/Query",
+        "/Query",
+        "/Create",
+        "/Query",
+        "/Run",
+        "/Query",
+        "/Change",
+        "/End",
+      ]);
+      expectTaskRunCall(4);
     },
   );
 

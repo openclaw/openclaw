@@ -1,4 +1,3 @@
-// QA Lab tests cover suite model-pair resolution.
 import { describe, expect, it } from "vitest";
 import { buildQaGatewayConfig } from "./qa-gateway-config.js";
 import { buildQaSuiteSummaryJson } from "./suite-artifacts.js";

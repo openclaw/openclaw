@@ -1,5 +1,4 @@
 // @vitest-environment node
-// Control UI tests cover run lifecycle behavior.
 import { describe, expect, it, vi } from "vitest";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
@@ -29,7 +28,7 @@ function activeSession(overrides: Partial<GatewaySessionRow> = {}) {
   return sessionRow({ hasActiveRun: true, status: "running", ...overrides });
 }
 
-function makeHost(over: Partial<ReconcileHost> = {}): ReconcileHost {
+function makeHost(over: Partial<ReconcileHost>): ReconcileHost {
   return {
     sessionKey: "s1",
     chatRunId: null,
@@ -78,6 +77,40 @@ function completeLocalRun() {
   }
   return host;
 }
+
+it("resolves the selected global agent once per scan, including after a switch", () => {
+  const reconcileRunTerminal = vi.fn(() => false);
+  let selected = "main";
+  let reads = 0;
+  const host = {
+    ...makeHost({
+      sessionKey: "global",
+      chatRunId: "run",
+      agentsList: { defaultId: "main", scope: "global" },
+      sessions: { reconcileRunTerminal },
+      sessionsResult: sessionsResult([
+        { key: "agent:other:main", kind: "direct", updatedAt: 1 },
+        { key: "agent:work:main", kind: "direct", updatedAt: 1 },
+        { key: "agent:main:main", kind: "direct", updatedAt: 1 },
+      ]),
+    }),
+    get assistantAgentId() {
+      reads += 1;
+      return selected;
+    },
+  };
+
+  expect(reconcileChatRunAfterSessionStatePublication(host)).toBe(false);
+  expect(reads).toBe(1);
+
+  selected = "work";
+  reads = 0;
+  reconcileChatRunLifecycle(host, { yielded: true, agentId: selected });
+  expect(reads).toBe(1);
+  expect(reconcileRunTerminal).toHaveBeenCalledWith(
+    expect.objectContaining({ sessionKeys: ["global", "agent:work:main"] }),
+  );
+});
 
 describe("reconcileChatRunFromSessionRow transient projections", () => {
   it.each(["done", "interrupted"] as const)(

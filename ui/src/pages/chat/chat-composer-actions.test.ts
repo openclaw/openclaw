@@ -40,6 +40,14 @@ function activeRun(overrides: Partial<ChatComposerProps> = {}): Partial<ChatComp
   return { canAbort: true, onAbort: vi.fn(), ...overrides };
 }
 
+function renderRunShortcut(
+  draft: string,
+  followUpMode: ChatComposerProps["followUpMode"],
+  overrides: Partial<ChatComposerProps> = {},
+) {
+  return renderComposer(activeRun({ draft, followUpMode, sendShortcut: "enter", ...overrides }));
+}
+
 function pressComposerKey(container: Element, key: string, modifiers: KeyboardEventInit = {}) {
   const event = new KeyboardEvent("keydown", {
     bubbles: true,
@@ -66,12 +74,7 @@ describe("renderChatComposer controls", () => {
     "uses compact non-Mac alternate-send hints on %s",
     (platform) => {
       vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
-      const { container } = renderComposer({
-        ...activeRun(),
-        draft: "Follow up",
-        followUpMode: "steer",
-        sendShortcut: "enter",
-      });
+      const { container } = renderRunShortcut("Follow up", "steer");
       const hints = Array.from(container.querySelectorAll("kbd"), (key) => key.textContent);
       expect(hints).toContain(platform === "MacIntel" ? "⌘/Ctrl+Enter" : "CtrlEnter");
     },
@@ -191,7 +194,6 @@ describe("renderChatComposer controls", () => {
     const locked = vi.spyOn(dictation, "locksComposer", "get").mockReturnValue(true);
     vi.spyOn(dictation, "finalizing", "get").mockReturnValue(finalizing);
     const finishForSend = vi.spyOn(dictation, "finishForSend").mockResolvedValue(true);
-    // Commits arrive only after the capture module, which places transcripts, has loaded.
     vi.spyOn(dictation, "placeTranscript").mockImplementation(placeComposerDictation);
     const update = vi.spyOn(dictation, "update");
     renderComposerInto(container, props);
@@ -295,11 +297,12 @@ describe("renderChatComposer controls", () => {
     expect(button(view.container, t("chat.composer.dictationCapability")).disabled).toBe(true);
   });
 
-  it("offers Steer only for eligible queued messages during an active run", async () => {
+  it("allows explicit Steer on paused messages but skips them on empty Enter", async () => {
     const onQueueSteer = vi.fn();
     const { container } = renderComposer({
       ...activeRun(),
       onQueueSteer,
+      pausedQueueIds: new Set(["queued-1", "waiting-idle-1"]),
       queue: [
         queued("queued-1"),
         queued("pending-1", { createdAt: 2, pendingRunId: "run-1" }),
@@ -313,6 +316,8 @@ describe("renderChatComposer controls", () => {
       expect(buttons).toHaveLength(2);
       return buttons;
     });
+    pressComposerEnter(container);
+    expect(onQueueSteer).not.toHaveBeenCalled();
     steer[0]?.click();
     steer[1]?.click();
     expect(onQueueSteer.mock.calls).toEqual([["queued-1"], ["waiting-idle-1"]]);
@@ -324,10 +329,10 @@ describe("renderChatComposer controls", () => {
     const { container, onSend } = renderComposer({
       ...activeRun(),
       onQueueSteer,
+      pausedQueueIds: new Set(["paused"]),
       queue: [
+        queued("paused", { createdAt: 5, sendState: "waiting-idle" }),
         queued("later", { createdAt: 30, sessionKey: "main" }),
-        // Pending rows may omit sessionKey; the Enter path matches the queue
-        // chip's visible surface, so this row stays eligible.
         queued("pending-unscoped", { createdAt: 10 }),
         queued("failed", { createdAt: 2, sessionKey: "main", sendState: "failed" }),
       ],
@@ -370,12 +375,8 @@ describe("renderChatComposer controls", () => {
     "submits %s as %s with modified Enter",
     (followUpMode, alternateMode, draft, getAttachments, liveDraft) => {
       const onTypingChange = vi.fn();
-      const { container, onSend } = renderComposer({
-        ...activeRun(),
-        draft,
-        followUpMode,
+      const { container, onSend } = renderRunShortcut(draft, followUpMode, {
         getAttachments,
-        sendShortcut: "enter",
         onTypingChange,
       });
       if (liveDraft !== undefined) {
@@ -399,10 +400,7 @@ describe("renderChatComposer controls", () => {
   ] as const)(
     "keeps ordinary send semantics for shortcut=%s mode=%s alt=%s",
     (sendShortcut, followUpMode, altKey) => {
-      const { container, onSend } = renderComposer({
-        ...activeRun(),
-        draft: "Keep the ordinary send path",
-        followUpMode,
+      const { container, onSend } = renderRunShortcut("Keep the ordinary send path", followUpMode, {
         sendShortcut,
       });
 
@@ -413,12 +411,7 @@ describe("renderChatComposer controls", () => {
   );
 
   it("keeps newline keys, including repeats, for enter", () => {
-    const { container, onSend } = renderComposer({
-      ...activeRun(),
-      draft: "Keep editing",
-      followUpMode: "queue",
-      sendShortcut: "enter",
-    });
+    const { container, onSend } = renderRunShortcut("Keep editing", "queue");
 
     for (const repeat of [false, true]) {
       const event = pressComposerEnter(container, {
@@ -437,6 +430,7 @@ describe("renderChatComposer controls", () => {
       [{}, t("chat.runControls.send")],
       [activeRun({ followUpMode: "interrupt" }), t("chat.runControls.send")],
       [activeRun({ connected: false }), t("chat.runControls.queue")],
+      [activeRun({ canSteerNow: false }), t("chat.runControls.queue")],
       [
         activeRun({ followUpMode: "steer", suggestionComposer: true, sendShortcut: undefined }),
         t("chat.sessionSuggestions.suggest"),

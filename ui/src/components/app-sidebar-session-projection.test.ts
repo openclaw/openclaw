@@ -42,6 +42,35 @@ it("reuses the held Home lookup across routed lineage changes", () => {
   expect(projection.mainSessionRow("agent:work:main", rows, successor)).toBeNull();
   expect(projection.mainSessionRow("main", [], successor)).toBe(successor);
 });
+
+it("reuses one roster across interleaved Home keys without holding lineage", () => {
+  const key = vi.fn(() => "agent:main:chat");
+  const chat = {
+    get key() {
+      return key();
+    },
+    kind: "direct" as const,
+  };
+  const main = { key: "main", kind: "direct" as const };
+  const work = { ...main, key: "AGENT:WORK:MAIN" };
+  const rows = [main, chat, work, { ...work, key: "agent:work:main" }];
+  const missing = { ...main, key: "agent:other:main" };
+
+  expect(projection.mainSessionRow("agent:main:main", rows, null)).toBe(main);
+  expect(key).not.toHaveBeenCalled();
+  expect(projection.mainSessionRow("agent:work:main", rows, null)).toBe(work);
+  expect(projection.mainSessionRow(missing.key, rows, missing)).toBe(missing);
+  expect(key).toHaveBeenCalledTimes(1);
+  key.mockClear();
+  expect(projection.mainSessionRow("agent:main:main", rows, null)).toBe(main);
+  expect(projection.mainSessionRow(missing.key, rows, null)).toBeNull();
+  expect(projection.mainSessionRow("agent:work:main", rows, null)).toBe(work);
+  expect(key).not.toHaveBeenCalled();
+  expect(projection.mainSessionRow(missing.key, [missing, chat, work, main], null)).toBe(missing);
+  expect(key).not.toHaveBeenCalled();
+  expect(projection.mainSessionRow(missing.key, [...rows, missing], null)).toBe(missing);
+});
+
 const project = (rows: SidebarRecentSession[], overrides: Partial<ProjectionInput> = {}) =>
   projection.project(projectionInput(rows, overrides));
 const sectionIds = (rows: SidebarRecentSession[], overrides: Partial<ProjectionInput>) =>
@@ -172,7 +201,6 @@ describe("SidebarSessionProjection personal pins", () => {
         projectionInput(rows, { grouping, pinnedKeys }),
       );
       const ungrouped = sections.find((section) => section.id === "ungrouped")!;
-      // Archived pins stay in place so the archived view can still list them.
       expect(ungrouped.rows.map((row) => row.key)).toEqual([
         "agent:main:archived",
         "agent:main:plain",
@@ -415,7 +443,6 @@ it("reveals late active ancestry once per navigation without changing other disc
   projectTree([root, unrelated]);
   expect(treeProjection.children.isFullyShown(root.key)).toBe(true);
   expect(treeProjection.children.isExpanded(middle.key)).toBe(false);
-  // A partial refresh is not a navigation away from the selected session.
   projectTree([
     {
       ...root,

@@ -128,7 +128,7 @@ rollback, and custom-bin behavior.
 
 Bun blocks dependency lifecycle scripts unless explicitly trusted. For this repo, the commonly blocked scripts are not required:
 
-- `baileys` `preinstall`: checks Node major >= 20 (OpenClaw accepts Node 24.16.0+ on 24.x or 26.1.0+, with 24.22.1+/26.12.1+ strongly recommended for security)
+- `baileys` `preinstall`: checks Node major >= 20 (OpenClaw accepts Node 24.16.0+ on 24.x or 26.1.0+, with 24.24.0+/26.15.1+ strongly recommended for security)
 - `protobufjs` `postinstall`: emits warnings about incompatible version schemes (no build artifacts)
 
 If you hit a runtime issue that needs these scripts, trust them explicitly:
@@ -141,7 +141,7 @@ bun pm trust baileys protobufjs
 
 On macOS, run `brew install sqlite` first: OpenClaw on Bun refuses Apple's system SQLite, which also lacks native vector search. Bun 1.4.3 can retain SQLite handles and WAL/shared-memory files after close; use Node when prompt file release matters. See [Bun compatibility](/install/bun-compatibility) for library selection, requirements, and limitations.
 
-Some package scripts hardcode `pnpm` internally (for example `check:docs`, `ui:*`, `protocol:check`). Running them via `bun run` still shells out to `pnpm`, so just run those via `pnpm` directly.
+Some package scripts hardcode `pnpm` internally (for example `check:docs`, `ui:*`). Running them via `bun run` still shells out to `pnpm`, so just run those via `pnpm` directly.
 
 Repository npm packaging helpers run the packaged npm CLI directly under Bun,
 including on Windows. They do not require npm beside the Bun executable. An

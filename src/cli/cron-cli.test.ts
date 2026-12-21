@@ -445,6 +445,15 @@ it("keeps the ambiguous cron show name error when a matching row has no schedule
   expectRuntimeErrorContaining("Multiple automations match this name.");
 });
 
+it("keeps both legacy wake modes and leaves unrelated edits alone", async () => {
+  expect((await namedAdd("--system-event", "tick")).wakeMode).toBe("now");
+  expect((await namedAdd("--system-event", "tick", "--wake", "next-heartbeat")).wakeMode).toBe(
+    "next-heartbeat",
+  );
+  expect(await edit("--wake", "now")).toMatchObject({ wakeMode: "now" });
+  expect(await edit("--name", "renamed")).not.toHaveProperty("wakeMode");
+});
+
 it("creates a configured agent job from a positional cron schedule and prompt", async () => {
   const params = await addOptions(
     {
@@ -482,6 +491,17 @@ it("creates a configured agent job from a positional cron schedule and prompt", 
     delivery: telegramDelivery,
   });
   expect(defaultRuntime.error).not.toHaveBeenCalled();
+});
+
+it("prints an edit warning separately from the saved job JSON", async () => {
+  resetGatewayMock();
+  const warning = "Some waiting webhook notices may not be delivered.";
+  callGatewayFromCli.mockImplementation(async (method: string, opts: unknown, params?: unknown) =>
+    method === "cron.update" ? { id: "job-1", warning } : defaultGatewayMock(method, opts, params),
+  );
+  await parse([...EDIT, "--at", "+30m"]);
+  expectRuntimeErrorContaining(warning);
+  expect(JSON.parse(stdoutText())).toEqual({ id: "job-1" });
 });
 
 it("keeps the default-agent warning off JSON stdout and preserves an empty tool grant", async () => {
@@ -528,6 +548,27 @@ it("creates a one-shot webhook system event with an explicit keep policy", async
     bestEffort: undefined,
   });
   expect(defaultRuntime.error).not.toHaveBeenCalled();
+});
+
+it("leaves main messages without delivery unless requested", async () => {
+  const job = await namedAdd("--session", "main", "--message", "report");
+  expect(job.delivery).toBeUndefined();
+});
+
+it.each([
+  ["announce", []],
+  ["none", ["--no-deliver"]],
+  ["webhook", ["--webhook", "https://example.invalid/hook"]],
+] as const)("uses %s for best-effort main messages with %j", async (mode, args) => {
+  const job = await namedAdd(
+    "--session",
+    "main",
+    "--message",
+    "report",
+    "--best-effort-deliver",
+    ...args,
+  );
+  expect(job.delivery).toEqual(expect.objectContaining({ mode, bestEffort: true }));
 });
 
 it("creates exact system events with a tool allowlist", async () => {

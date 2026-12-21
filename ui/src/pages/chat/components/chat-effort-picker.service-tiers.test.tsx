@@ -94,7 +94,6 @@ it("keeps Ultrafast selectable while showing and clearing a provider downgrade",
 });
 
 it("keeps an uncommitted reasoning preview when other picker props refresh", async () => {
-  // jsdom has no Web Animations API; the browser suite owns motion proof.
   const media = window.matchMedia("(prefers-reduced-motion: reduce)");
   Object.defineProperty(media, "matches", { value: true });
   vi.spyOn(window, "matchMedia").mockReturnValue(media);
@@ -112,7 +111,7 @@ it("keeps an uncommitted reasoning preview when other picker props refresh", asy
       sessionsResult: null,
       session: {
         thinkingDefault: "high",
-        thinkingLevels: ["low", "high", "ultra"].map((id) => ({ id, label: id })),
+        thinkingLevels: ["low", "high", "xhigh"].map((id) => ({ id, label: id })),
       },
     }),
     fastMode: {
@@ -133,11 +132,11 @@ it("keeps an uncommitted reasoning preview when other picker props refresh", asy
   slider.value = "2";
   slider.dispatchEvent(new Event("input", { bubbles: true }));
   flush();
-  expect(slider.getAttribute("aria-valuetext")).toBe("Ultra");
+  expect(slider.getAttribute("aria-valuetext")).toBe("Extra high");
   view.update(options(true));
   expect(host.querySelector("[data-chat-thinking-slider]")).toBe(slider);
-  expect([slider.value, slider.getAttribute("aria-valuetext")]).toEqual(["2", "Ultra"]);
+  expect([slider.value, slider.getAttribute("aria-valuetext")]).toEqual(["2", "Extra high"]);
   expect(onThinkingSelect).not.toHaveBeenCalled();
   slider.dispatchEvent(new Event("change", { bubbles: true }));
-  expect(onThinkingSelect).toHaveBeenCalledExactlyOnceWith("ultra", "reasoning-preview");
+  expect(onThinkingSelect).toHaveBeenCalledExactlyOnceWith("xhigh", "reasoning-preview");
 });

@@ -129,10 +129,11 @@ type SystemAgentReply = {
 };
 
 export type GatewaySystemAgentSession = {
+  workerSession?: import("../../system-agent/worker-session.js").SystemAgentWorkerSession;
   engine: {
     handle: (
       message: string,
-      options?: { uiContext?: { page: string } },
+      options?: import("../../system-agent/chat-engine.js").SystemAgentChatTurnOptions,
     ) => Promise<SystemAgentReply>;
     answerWizard: (answer: WizardAnswer) => Promise<SystemAgentReply>;
     cancelWizard: (cancel: SystemAgentWizardCancel) => Promise<SystemAgentReply>;
@@ -185,6 +186,7 @@ type GatewayKernelContext = {
   cron: GatewayCronServiceContract;
   cronStorePath: string;
   getRuntimeConfig: () => OpenClawConfig;
+  isSessionOrchestrator?: (agentId: string) => boolean;
   agentDatabaseStartup?: import("../../state/agent-database-preparation-context.js").AgentDatabasePreparation;
   restartResumeWindows?: import("../../infra/gateway-boot-lifecycle.js").GatewayRestartResumeWindows;
   restartLoopBreakerTripped?: boolean;
@@ -327,7 +329,7 @@ type GatewayTransportContext = {
     opts?: GatewayBroadcastOpts,
   ) => void;
   nodeSendToAllSubscribed: (event: string, payload: unknown) => void;
-  nodeSubscribe: (nodeId: string, sessionKey: string, connId?: string) => void;
+  nodeSubscribe: (nodeId: string, sessionKey: string, connId?: string) => boolean;
   nodeUnsubscribe: (nodeId: string, sessionKey: string, connId?: string) => void;
   nodeUnsubscribeAll: (nodeId: string) => void;
   hasConnectedTalkNode: () => Promise<boolean>;
@@ -356,6 +358,7 @@ type GatewayTransportContext = {
   }) => void;
   disconnectClientsUsingSharedGatewayAuth?: () => void;
   terminalSessions?: TerminalSessionManager;
+  gatewayLocalTerminalBlockReason?: string;
   subscribeSessionEvents: (connId: string) => void;
   unsubscribeSessionEvents: (connId: string) => void;
   forgetConnectionAncestors: (connId: string) => void;
@@ -435,6 +438,7 @@ export type GatewayRequestContext = GatewayKernelContext &
   GatewayResidentBridgeContext & {
     trackExecution: typeof import("../../shared/async-work-scope.js").trackAsyncWork;
     localEmbedded?: true;
+    oneShotCliSessionKey?: string;
     loadReplyDispatchRuntime?: (params: {
       agentId: string;
       abortSignal?: AbortSignal;
@@ -614,6 +618,9 @@ type GatewayBroadcastStateVersion = {
 };
 
 export type NotificationRunFacts = Readonly<{
+  iosCompletion?: NonNullable<
+    import("../../infra/agent-run-registry.types.js").AgentRunContext["iosCompletion"]
+  > & { sessionId: string; sessionKey: string; agentId?: string };
   automation: boolean;
   replied?: true;
   replyOrigin?: Readonly<{ channel: string; accountId?: string; to?: string }>;
@@ -629,6 +636,8 @@ export type GatewayBroadcastOpts = {
   prepareSessionProjection?: PrepareSessionEventProjection;
   sessionSubscriptionVerified?: boolean;
   questionRecipient?: (client: GatewayClient) => boolean;
+  questionPending?: () => boolean;
+  ordinaryQuestionNotice?: true;
   questionRequesterSessionKey?: (client: GatewayClient) => string | null | undefined;
   participationApprovalRecipient?: (client: GatewayClient) => boolean;
   stateVersion?: GatewayBroadcastStateVersion;

@@ -78,7 +78,11 @@ import type {
   PluginHookResolveExecEnvContext,
   PluginHookResolveExecEnvEvent,
 } from "./hook-types.js";
-import { getPluginValueInstance, runPluginCleanup } from "./plugin-instance-scope.js";
+import {
+  getPluginValueInstance,
+  pluginInstanceState,
+  runPluginCleanup,
+} from "./plugin-instance-scope.js";
 import {
   KNOWLEDGE_INDEX_REGISTRATION_ID,
   PROJECT_MEMORY_BUDGET_MS,
@@ -498,12 +502,11 @@ export function createHookRunner(
       return undefined;
     }
 
-    const dispatchEvent =
-      (hookName === "before_prompt_build" || hookName === "agent_turn_prepare") &&
-      "messages" in event &&
-      Array.isArray(event.messages)
-        ? clonePromptHookEvent(hookName, { ...event, messages: event.messages })
-        : event;
+    const assertActive = () => {
+      policy.assertHandlerBoundaryActive?.();
+      readClaimingHookAdmission(ctx)?.assertCurrent?.();
+    };
+    let dispatchEvent: HookEvent<K> | undefined;
 
     logger?.debug?.(`[hooks] running ${hookName} (${selectedHooks.length} handlers, sequential)`);
 
@@ -518,8 +521,21 @@ export function createHookRunner(
       for (let registration = selection.current(hook); registration;) {
         const current = registration;
         registration = undefined;
-        policy.assertHandlerBoundaryActive?.();
-        readClaimingHookAdmission(ctx)?.assertCurrent?.();
+        assertActive();
+        const budget = current.pluginId === "knowledge" ? policy.projectMemoryBudget : undefined;
+        if (budget?.exhausted && current.registrationId !== KNOWLEDGE_INDEX_REGISTRATION_ID) {
+          logger?.debug?.(
+            `[hooks] ${hookName} handler from ${current.pluginId} skipped: project memory budget exhausted (${PROJECT_MEMORY_BUDGET_MS}ms)`,
+          );
+          assertActive();
+          continue;
+        }
+        dispatchEvent ??=
+          (hookName === "before_prompt_build" || hookName === "agent_turn_prepare") &&
+          "messages" in event &&
+          Array.isArray(event.messages)
+            ? clonePromptHookEvent(hookName, { ...event, messages: event.messages })
+            : event;
         try {
           const handlerEvent = policy.eventForHandler
             ? policy.eventForHandler(dispatchEvent, result)
@@ -549,22 +565,18 @@ export function createHookRunner(
                   projectHookTurnTaint(hookName, handlerContext(cacheOnly)),
                 ),
               );
-            outcome =
-              policy.projectMemoryBudget && current.pluginId === "knowledge"
-                ? await policy.projectMemoryBudget.run(async (remainingMs) => {
-                    if (!remainingMs) {
-                      if (current.registrationId === KNOWLEDGE_INDEX_REGISTRATION_ID) {
-                        return await withHookTimeout(invoke(true), 1);
-                      }
-                      throw new Error(`timed out after ${PROJECT_MEMORY_BUDGET_MS}ms`);
-                    }
-                    const timeoutMs = Math.min(
-                      remainingMs,
-                      clampPositiveTimerTimeoutMs(current.timeoutMs) ?? remainingMs,
-                    );
-                    return await withHookTimeout(invoke(), timeoutMs);
-                  })
-                : await awaitHook(current, invoke(), modifyingHookTimeoutMsByHook[hookName]);
+            outcome = budget
+              ? await budget.run(async (remainingMs) => {
+                  if (!remainingMs) {
+                    return await withHookTimeout(invoke(true), 1);
+                  }
+                  const timeoutMs = Math.min(
+                    remainingMs,
+                    clampPositiveTimerTimeoutMs(current.timeoutMs) ?? remainingMs,
+                  );
+                  return await withHookTimeout(invoke(), timeoutMs);
+                })
+              : await awaitHook(current, invoke(), modifyingHookTimeoutMsByHook[hookName]);
           } finally {
             invocation?.abort(new Error("prompt hook invocation is no longer active"));
           }
@@ -599,8 +611,7 @@ export function createHookRunner(
           }
           handleHookError({ hookName, pluginId: current.pluginId, error: err });
         }
-        policy.assertHandlerBoundaryActive?.();
-        readClaimingHookAdmission(ctx)?.assertCurrent?.();
+        assertActive();
       }
       if (shouldStop) {
         break;
@@ -663,15 +674,34 @@ export function createHookRunner(
         let replaced = false;
         try {
           const invokeHandler = async (): Promise<TResult | void> => {
-            const promise = selection.invoke(current, () =>
-              (current.handler as (event: unknown, ctx: unknown) => Promise<TResult | void>)(
-                event,
-                ctx,
-              ),
-            );
-            const outcome = await awaitHook(current, promise);
-            replaced = outcome === HOOK_REPLACED;
-            return outcome === HOOK_REPLACED ? undefined : outcome;
+            const reportProgress = "reportProgress" in ctx ? ctx.reportProgress : undefined;
+            let handlerActive = true;
+            const handlerContext =
+              typeof reportProgress === "function"
+                ? {
+                    ...ctx,
+                    reportProgress: (detail?: string) => {
+                      if (handlerActive) {
+                        reportProgress(detail);
+                      }
+                    },
+                  }
+                : ctx;
+            try {
+              const promise = selection.invoke(current, () =>
+                (current.handler as (event: unknown, ctx: unknown) => Promise<TResult | void>)(
+                  event,
+                  handlerContext,
+                ),
+              );
+              const outcome = await awaitHook(current, promise);
+              replaced = outcome === HOOK_REPLACED;
+              return outcome === HOOK_REPLACED ? undefined : outcome;
+            } finally {
+              // Timed-out work can continue while the chain awaits its next handler.
+              // Retire progress with the host's await, not the underlying promise.
+              handlerActive = false;
+            }
           };
           handlerResult = runHandler ? await runHandler(invokeHandler) : await invokeHandler();
         } catch (err) {
@@ -694,6 +724,9 @@ export function createHookRunner(
     return firstError ? { status: "error", error: firstError } : { status: "declined" };
   }
 
+  const isInitialPromptBuildHook = (registration: PluginHookRegistration<"before_prompt_build">) =>
+    !registration.requiresToolAuthority;
+
   async function runBeforePromptBuild(
     event: PluginHookBeforePromptBuildEvent,
     ctx: PluginHookAgentContext,
@@ -701,7 +734,7 @@ export function createHookRunner(
   ): Promise<PluginHookBeforePromptBuildResult | undefined> {
     return runModifyingHook("before_prompt_build", event, ctx, {
       mergeResults: (acc, next, hook) => mergeBeforePromptBuild(acc, next, hook.pluginId, ctx),
-      includeRegistration: (registration) => !registration.requiresToolAuthority,
+      includeRegistration: isInitialPromptBuildHook,
       projectMemoryBudget,
     });
   }
@@ -898,22 +931,25 @@ export function createHookRunner(
           if (acc?.block === true) {
             return acc;
           }
-          const approvalAlreadyRequested = acc?.requireApproval !== undefined;
+          let requireApproval = acc?.requireApproval;
           let params = next.params ?? acc?.params;
-          if (approvalAlreadyRequested) {
+          if (requireApproval) {
             params = acc?.params;
-          } else if (next.requireApproval && params !== undefined) {
-            params = cloneHookIsolationValue("before_tool_call", params);
+          } else if (next.requireApproval) {
+            requireApproval = { ...next.requireApproval, pluginId: reg.pluginId };
+            const owner = getPluginValueInstance(reg.handler);
+            if (owner?.pluginId === reg.pluginId) {
+              pluginInstanceState.values.setHost(requireApproval, owner);
+            }
+            if (params !== undefined) {
+              params = cloneHookIsolationValue("before_tool_call", params);
+            }
           }
           return {
             params,
             block: stickyTrue(acc?.block, next.block),
             blockReason: next.blockReason ?? acc?.blockReason,
-            requireApproval:
-              acc?.requireApproval ??
-              (next.requireApproval
-                ? { ...next.requireApproval, pluginId: reg.pluginId }
-                : undefined),
+            requireApproval,
           };
         },
         shouldStop: (result) => result.block === true,
@@ -984,6 +1020,8 @@ export function createHookRunner(
       mergeResults: mergeAgentTurnPrepare,
     }),
     runBeforePromptBuild,
+    hasBeforePromptBuildHooks: (ctx?: Partial<HookContext<"before_prompt_build">>): boolean =>
+      getHooksForName(registry, "before_prompt_build", ctx).some(isInitialPromptBuildHook),
     runAuthorizedPromptBuild,
     hasAuthorizedPromptBuildHooks: (
       ctx?: Partial<HookContext<"before_prompt_build">>,
@@ -1068,6 +1106,10 @@ export function createHookRunner(
     ) => runVoidHook("after_tool_call", event, ctx, {}, event.toolName),
     runToolResultPersist,
     runBeforeMessageWrite,
+    runPublicSessionPublished: bindVoidHook("public_session_published"),
+    runPublicSessionCardMedia: bindModifyingHook("public_session_card_media", {
+      shouldStop: () => true,
+    }),
     runSessionStart: bindVoidHook("session_start"),
     runSessionEnd: (event: HookEvent<"session_end">, ctx: HookContext<"session_end">) =>
       runVoidHook("session_end", event, ctx, {}, undefined, (hook, context) =>

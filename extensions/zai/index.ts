@@ -97,16 +97,22 @@ function readRowDefaultReasoning(compat: unknown): SimpleReasoningLevel | undefi
 }
 
 function wrapZaiSimpleCompletionStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
-  // Direct completion wrappers are prepared once and reused across requests.
   return (model, context, options) => {
     const selectedReasoning =
       options?.reasoning ?? ctx.thinkingLevel ?? readRowDefaultReasoning(model.compat);
     const thinkingLevel =
       selectedReasoning ??
       resolveThinkingProfile({ provider: ctx.provider, modelId: model.id }).defaultLevel;
+    // The direct transport treats missing reasoning as disabled. A binary on default needs
+    // the same option as explicit on. Scalar levels are encoded by the wrapper instead.
+    const forwarded =
+      selectedReasoning ??
+      (thinkingLevel === "low" && !resolveZaiReasoningEffort(model.id, thinkingLevel)
+        ? thinkingLevel
+        : undefined);
     const nextOptions =
-      options?.reasoning === undefined && selectedReasoning && selectedReasoning !== "adaptive"
-        ? { ...options, reasoning: selectedReasoning }
+      options?.reasoning === undefined && forwarded && forwarded !== "adaptive"
+        ? { ...options, reasoning: forwarded }
         : options;
     return wrapZaiStreamFn({ ...ctx, modelId: model.id, thinkingLevel })(
       model,
@@ -269,7 +275,6 @@ export default defineSingleProviderPluginEntry({
               const def = buildZaiModelDefinition({ id: modelId });
               return {
                 name: def.name,
-                // Native models must never fall through to the OpenAI SDK's default host.
                 baseUrl: ctx.providerConfig?.baseUrl ?? template?.baseUrl ?? resolveZaiBaseUrl(),
                 api: "openai-completions",
                 provider: PROVIDER_ID,
@@ -302,6 +307,7 @@ export default defineSingleProviderPluginEntry({
       dropReasoningFromHistory: false,
     }),
     prepareExtraParams: (ctx) => defaultToolStreamExtraParams(ctx.extraParams),
+    resolveRequestOutputTokens: (_model, _options, transportLimit) => transportLimit,
     wrapStreamFn: wrapZaiStreamFn,
     wrapSimpleCompletionStreamFn: wrapZaiSimpleCompletionStreamFn,
     resolveThinkingProfile,

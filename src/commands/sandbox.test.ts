@@ -48,7 +48,7 @@ function createContainer(overrides: Partial<SandboxContainerInfo> = {}): Sandbox
   };
 }
 
-function createBrowser(overrides: Partial<SandboxBrowserInfo> = {}): SandboxBrowserInfo {
+function createBrowser(overrides: Partial<SandboxBrowserInfo>): SandboxBrowserInfo {
   return {
     containerName: "openclaw-browser-test",
     image: "openclaw/browser:latest",

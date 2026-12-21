@@ -27,7 +27,6 @@ async function checked(argv: string[], cwd: string): Promise<string> {
   return result.stdout.trim();
 }
 
-// Exercise the runtime account's filesystem permissions and quota independently of root/build.
 const runtimeProbe = `
 const fs = require('node:fs');
 const path = require('node:path');
@@ -92,7 +91,6 @@ export async function runImmutableBuild(params: {
     ) {
       throw new Error("Immutable build identity changed or has supplementary/runtime privileges.");
     }
-    // The toolchain is installation-owned, not a writable bin directory from the calling shell.
     for (let parent = build.toolchainPath; ; parent = path.dirname(parent)) {
       directoryIdentity(parent);
       if (parent === path.dirname(parent)) {
@@ -161,7 +159,6 @@ export async function runImmutableBuild(params: {
     "IOSchedulingClass=idle",
     "UMask=0077",
     `WorkingDirectory=${path.dirname(fileURLToPath(worker)).replaceAll("%", "%%")}`,
-    // Keep the active resolver file and optional resolved socket, not the host's buses.
     "TemporaryFileSystem=/run:ro",
     `BindReadOnlyPaths=-/run/systemd/resolve ${resolver}`,
     `ReadWritePaths=${stage}`,
@@ -230,7 +227,6 @@ export async function runImmutableBuild(params: {
   } catch (error) {
     attempt = { error };
   }
-  // Join the native cgroup before reporting either success or the original failure.
   try {
     if (!(await settle())) {
       throw new CommandProcessCleanupError();

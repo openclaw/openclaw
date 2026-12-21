@@ -16,7 +16,7 @@ scenario:
     - Each JSON finding carries a boolean verified field; missing current source evidence is verified false.
     - Agent verifies the generated JSON before finalizing.
   docsRefs:
-    - docs/help/testing.md
+    - contributing/help/testing.md
     - qa/scenarios/index.yaml
   codeRefs:
     - extensions/qa-lab/src/suite.ts

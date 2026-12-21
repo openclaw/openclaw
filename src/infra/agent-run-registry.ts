@@ -1,4 +1,3 @@
-// Owns process-local agent run context, ownership, and projection state.
 import { randomUUID } from "node:crypto";
 import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
 import {
@@ -48,7 +47,6 @@ export { getAgentRunContextOwnerStatus, getAgentRunLifecycleGeneration, readAgen
 
 const delegatedAuthorityFailures = new WeakMap<AgentRunDelegatedAuthority, { cause: unknown }>();
 
-/** Diagnostic only: a retained failure never restores a released claim. */
 export function readAgentRunDelegatedAuthorityFailure(
   authority: AgentRunDelegatedAuthority,
 ): { cause: unknown } | undefined {
@@ -79,17 +77,13 @@ function notifyDelegatedAuthorityClosed(
     const context = state.contexts.get(authority.operationalRunInstance.runId);
     context?.approvalLeases?.close(authority);
   }
-  // One observer cannot block closure or prevent other owners from canceling work.
   for (const handler of state.delegatedAuthorityClosedHandlers ?? []) {
     try {
       handler(authority, approvalReason);
-    } catch {
-      // Approval settlement cannot block the owner transition.
-    }
+    } catch {}
   }
 }
 
-/** Observe exact delegated-authority closure without displacing other lifecycle owners. */
 export function registerAgentRunDelegatedAuthorityClosedHandler(
   handler: (
     authority: AgentRunDelegatedAuthority,
@@ -100,12 +94,10 @@ export function registerAgentRunDelegatedAuthorityClosedHandler(
   return registerListener(handlers, handler);
 }
 
-/** Connects registry cleanup to the event sequencer without reversing ownership. */
 export function registerAgentRunSequenceResetHandler(handler: (runId: string) => void): void {
   getAgentRunRegistryState().sequenceResetHandler = handler;
 }
 
-/** Registers or merges per-run context used by later agent event emissions. */
 export function registerAgentRunContext(
   runId: string,
   context: AgentRunContext,
@@ -150,17 +142,26 @@ export function registerAgentRunContext(
   existing.completionSource ??= context.completionSource;
   existing.execSourceRunId ??= context.execSourceRunId;
   existing.replyOrigin ??= context.replyOrigin;
+  existing.iosCompletion ??= context.iosCompletion;
   existing.onRestartResumeSaved ??= context.onRestartResumeSaved;
   if (context.sessionEventDelivery === false) {
     existing.sessionEventDelivery = false;
   }
   existing.sessionEventScheduledOrigin ??= context.sessionEventScheduledOrigin;
+  if (!existing.sessionEventRequesterOrigin) {
+    existing.sessionEventRequesterOrigin = context.sessionEventRequesterOrigin;
+    existing.sessionEventRequesterSteerEligible = context.sessionEventRequesterOrigin
+      ? context.sessionEventRequesterSteerEligible
+      : undefined;
+  }
   existing.preserveSessionActivity ??= context.preserveSessionActivity;
   for (const key of [
     "isControlUiVisible",
     "projectSessionActive",
     "projectSessionLifecycle",
     "projectSessionMessages",
+    "projectNodePermissionNotices",
+    "replyOwnedByPeerSession",
   ] as const) {
     if (context[key] !== undefined) {
       existing[key] = context[key];
@@ -186,7 +187,6 @@ export function registerAgentRunContext(
   }
 }
 
-/** Claims a run id for a newly admitted execution, replacing stale ownership. */
 export function claimAgentRunContext(
   runId: string,
   context: AgentRunContext,
@@ -243,8 +243,6 @@ export function claimAgentRunContext(
       });
     }
   } else if (existingOwners?.lifecycleGeneration !== lifecycleGeneration) {
-    // Same-generation untracked claims refresh metadata inside the tracked
-    // execution. A new lifecycle replaces that ownership outright.
     state.owners.delete(runId);
   }
   if (existing?.lifecycleGeneration === lifecycleGeneration) {
@@ -262,17 +260,14 @@ export function claimAgentRunContext(
   return claimId;
 }
 
-/** Returns the currently registered context for a run, if it has not been cleared or swept. */
 export function getAgentRunContext(runId: string): AgentRunContext | undefined {
   return getAgentRunRegistryState().contexts.get(runId);
 }
 
-/** Cron retries its own occurrence; callers exclude an operation that accepted a person's reply. */
 export function isCronOwnedRestartRun(context: AgentRunContext | undefined): boolean {
   return Boolean(context?.cronRunsByJobId?.size);
 }
 
-/** Holds an existing run context only while its current execution awaits lane admission. */
 export function retainQueuedAgentRunContext(
   runId: string,
   lifecycleGeneration: string,
@@ -307,7 +302,6 @@ export function retainQueuedAgentRunContext(
       leases.delete(context);
     }
 
-    // A recycled run id or rotated lifecycle must not inherit the old queue's activity.
     if (
       state.contexts.get(runId) === context &&
       context.lifecycleGeneration === lifecycleGeneration &&
@@ -327,7 +321,6 @@ export function getAgentRunContextOwnership(runId: string): AgentRunContextOwner
   return getAgentRunRegistryState().owners.get(runId);
 }
 
-/** Claims approval authority for the exact admitted operational execution. */
 export function claimAgentRunDelegatedAuthority(
   operationalRunInstance: Readonly<{ instanceId: string; runId: string }>,
   assertSourceCurrent?: () => void,
@@ -343,7 +336,6 @@ export function claimAgentRunDelegatedAuthority(
       ? operationalRunInstance
       : Object.freeze({ instanceId, runId });
   const bound = state.contexts.get(runId);
-  // Check the binding before callbacks or liveness validation can retire it.
   if (
     bound?.delegatedAuthority?.operationalRunInstance.instanceId === instanceId &&
     bound.assertSourceCurrent !== assertSourceCurrent
@@ -358,8 +350,6 @@ export function claimAgentRunDelegatedAuthority(
   }
   const existing = state.contexts.get(runId)?.delegatedAuthority;
   if (existing) {
-    // Same-id replacement retires only the prior operational authority. Other
-    // legitimate run-context owners continue until their own lifecycle exits.
     releaseAgentRunContext(runId, existing.claimId);
   }
   const claimId = claimAgentRunContext(
@@ -391,7 +381,6 @@ export function claimAgentRunDelegatedAuthority(
   return authority;
 }
 
-/** Returns authority only while the exact lifecycle owner still holds its claim. */
 export function getActiveAgentRunDelegatedAuthority(
   operationalRunInstance: Readonly<{ instanceId: string; runId: string }>,
 ): AgentRunDelegatedAuthority | undefined {
@@ -411,7 +400,6 @@ function readActiveAgentRunDelegatedAuthority(
     !authority ||
     authority.operationalRunInstance.instanceId !== operationalRunInstance.instanceId ||
     authority.operationalRunInstance.runId !== operationalRunInstance.runId ||
-    // A clear request is projection state; the exact live claim still owns authority.
     getAgentRunContextOwnerStatus(
       operationalRunInstance.runId,
       authority.claimId,
@@ -438,13 +426,11 @@ function readActiveAgentRunDelegatedAuthority(
     if (!delegatedAuthorityFailures.has(authority)) {
       delegatedAuthorityFailures.set(authority, { cause: error });
     }
-    // A copied approval cannot outlive its source; retire the exact owner at detection.
     releaseAgentRunContext(operationalRunInstance.runId, authority.claimId);
     return undefined;
   }
 }
 
-/** Retain the exact source binding while its storage checks prepare outside writer grants. */
 export function captureAgentRunDelegatedSourceAssertion(
   authority: AgentRunDelegatedAuthority,
   refuse: () => never,
@@ -494,7 +480,6 @@ export function validateAgentRunDelegatedAuthority(
   );
 }
 
-/** Narrows an admitted run to one live tool generation without replacing its outer claim. */
 export function claimAgentRunApprovalAuthority(
   parent: AgentRunDelegatedAuthority,
   inputSignals: readonly AbortSignal[],
@@ -510,12 +495,10 @@ export function claimAgentRunApprovalAuthority(
   return leases.claim(context.delegatedAuthority, parent, inputSignals);
 }
 
-/** Compare-releases only the exact authority owned by one admitted execution. */
 export function releaseAgentRunDelegatedAuthority(authority: AgentRunDelegatedAuthority): boolean {
   const { runId, instanceId } = authority.operationalRunInstance;
   const context = getAgentRunContext(runId);
   const active = context?.delegatedAuthority;
-  // Cleanup compares ownership without asking a revoked source for permission to retire.
   if (
     !context ||
     !active ||
@@ -532,7 +515,6 @@ export function releaseAgentRunDelegatedAuthority(authority: AgentRunDelegatedAu
   return true;
 }
 
-/** Exact execution claims and scheduler queue leases, excluding UI projection metadata. */
 export function hasAgentRunContextExecutionOwner(runId: string): boolean {
   const state = getAgentRunRegistryState();
   const context = state.contexts.get(runId);
@@ -546,7 +528,6 @@ export function hasAgentRunContextExecutionOwner(runId: string): boolean {
   );
 }
 
-/** Counts admitted executions, excluding retained display-only context. */
 export function getActiveAgentRunContextCount(): number {
   let count = 0;
   for (const runId of getAgentRunRegistryState().contexts.keys()) {
@@ -557,7 +538,6 @@ export function getActiveAgentRunContextCount(): number {
   return count;
 }
 
-/** Live display projection also includes a producer's active-session marker. */
 export function hasLiveAgentRunContext(runId: string): boolean {
   const state = getAgentRunRegistryState();
   const context = state.contexts.get(runId);
@@ -615,13 +595,11 @@ export function resolveProjectedAgentRunProgressState(
   );
 }
 
-// Both the snapshot and its prepared queries are weak: cold rows never pin old run indexes.
 const preparedProgressStates = new WeakMap<
   ProjectedAgentRunIndex,
   WeakMap<object, ProjectedAgentRunState | null>
 >();
 
-/** Bind an immutable query once; each owner-published run index supplies its progress fact. */
 export function prepareProjectedAgentRunProgressState(
   query: Readonly<Parameters<typeof resolveAgentRunProjectionProgressState>[0]>,
 ) {
@@ -640,7 +618,6 @@ export function prepareProjectedAgentRunProgressState(
   };
 }
 
-/** Clears context state for a run that has ended or been discarded. */
 export function clearAgentRunContext(
   runId: string,
   lifecycleGeneration?: string,
@@ -660,7 +637,6 @@ export function clearAgentRunContext(
   ) {
     return;
   }
-  // A rejected claimant's cleanup must not evict the exclusive owner.
   if (owners?.exclusiveClaimId && owners.exclusiveClaimId !== claimId) {
     return;
   }
@@ -668,9 +644,10 @@ export function clearAgentRunContext(
     if (!lifecycleGeneration || owners.lifecycleGeneration === lifecycleGeneration) {
       const wasClearRequested = owners.clearRequested;
       owners.clearRequested = true;
+      if (!wasClearRequested && state.metrics) {
+        owners.clearRequestedAt = performance.now();
+      }
       for (const [ownerClaimId, listener] of owners.clearListeners ?? []) {
-        // A run-id-only terminal projection cannot identify a reused logical
-        // execution. Its exact outer close or abort owns capability revocation.
         if (ownerClaimId === existing?.delegatedAuthority?.claimId) {
           continue;
         }
@@ -683,6 +660,9 @@ export function clearAgentRunContext(
     return;
   }
   const removed = state.contexts.delete(runId);
+  if (removed && state.metrics) {
+    state.metrics.clears++;
+  }
   state.sequenceResetHandler?.(runId);
   clearAgentRunUsage(runId, lifecycleGeneration ?? existing?.lifecycleGeneration);
   if (removed) {
@@ -690,7 +670,6 @@ export function clearAgentRunContext(
   }
 }
 
-/** Releases one tracked owner and clears its context after the final owner exits. */
 export function releaseAgentRunContext(runId: string, claimId: string | undefined): void {
   if (!runId || !claimId) {
     return;
@@ -726,14 +705,12 @@ export function releaseAgentRunContext(runId: string, claimId: string | undefine
   }
 }
 
-/** Sweeps orphaned run contexts that exceeded the given TTL. */
 export function sweepStaleRunContexts(maxAgeMs = 30 * 60 * 1000): number {
   const state = getAgentRunRegistryState();
   const now = Date.now();
   let swept = 0;
   const retired: SessionLifecycleEvent[] = [];
   for (const [runId, context] of state.contexts) {
-    // Queue capacity waits are live ownership, but never protect a retired lifecycle.
     if (
       context.lifecycleGeneration === state.lifecycleGeneration &&
       (state.queuedRunContextLeases?.get(context) ?? 0) > 0
@@ -747,12 +724,12 @@ export function sweepStaleRunContexts(maxAgeMs = 30 * 60 * 1000): number {
     ) {
       continue;
     }
-    // Use lastActiveAt (refreshed on every event) to avoid sweeping active runs.
-    // Fall back to registeredAt, then treat missing timestamps as infinitely old.
     const lastSeen = context.lastActiveAt ?? context.registeredAt;
     const age = lastSeen ? now - lastSeen : Infinity;
     if (age > maxAgeMs) {
-      state.contexts.delete(runId);
+      if (state.contexts.delete(runId) && state.metrics) {
+        state.metrics.sweeps++;
+      }
       state.sequenceResetHandler?.(runId);
       clearAgentRunUsage(runId, context.lifecycleGeneration);
       state.owners.delete(runId);

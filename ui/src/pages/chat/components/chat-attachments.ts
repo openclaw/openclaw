@@ -43,10 +43,6 @@ const TEXT_ENTRY_INPUT_TYPES = new Set([
   "url",
 ]);
 
-// Native text/URL drop insertion is only meaningful on controls that can
-// actually accept it; anywhere else (disabled/readonly inputs, non-text
-// controls like checkbox/range) an uncancelled URL drop navigates the app
-// away and discards unsent drafts.
 function isEditableDropTarget(event: DragEvent): boolean {
   const target = event.target;
   if (!(target instanceof Element)) {
@@ -62,7 +58,6 @@ function isEditableDropTarget(event: DragEvent): boolean {
   return editable instanceof HTMLElement && editable.isContentEditable;
 }
 
-/** Decoded bytes already committed to the next send: ready attachments plus in-flight reads. */
 export function stagedAttachmentBytes(
   props: ChatAttachmentControlsProps,
   attachments: readonly ChatAttachment[] = currentAttachments(props),
@@ -105,6 +100,9 @@ export function chatAttachmentFromDataUrl(
 export function appendChatAttachmentFiles(
   candidates: readonly File[],
   props: ChatAttachmentControlsProps,
+  options?: Pick<ChatAttachment, "recordedAudio" | "recordingRevision"> & {
+    onSettled?: (attachment?: ChatAttachment) => void;
+  },
 ): number {
   if (!props.onAttachmentsChange || candidates.length === 0 || props.readSignal?.aborted) {
     return 0;
@@ -143,23 +141,17 @@ export function appendChatAttachmentFiles(
     },
     props.attachmentLimits,
     stagedBytes,
+    options,
   );
   entries.forEach((entry, index) => {
     const file = files[index];
     if (file) {
-      readChatAttachmentFile(file, entry, reads, props);
+      readChatAttachmentFile(file, entry, reads, props, options?.onSettled);
     }
   });
   return files.length;
 }
 
-// Chromium drops a native paste, after beforeinput and without input, when the
-// system clipboard changes while the paste event runs. Dictation tools such as
-// Wispr Flow restore the previous clipboard right after their Cmd+V, so the
-// event's own snapshot is the only reliable copy of the text. Native input
-// retires recovery even if a later edit restores the original value.
-// Like native paste, the recovered insert keeps to maxlength.
-// Accepted edge case: the recovered insert is outside the native undo stack.
 function recoverDroppedTextPaste(e: ClipboardEvent, text: string) {
   const target = e.target;
   if (!text || !(target instanceof HTMLTextAreaElement)) {
@@ -217,7 +209,6 @@ export function handleChatAttachmentPaste(
       showAttachmentRefusal(props);
       return;
     }
-    // Large text remains ordinary native paste instead of becoming a file.
     recoverDroppedTextPaste(e, text);
     return;
   }
@@ -242,7 +233,6 @@ export function handleChatAttachmentPaste(
       recoverDroppedTextPaste(e, text ?? "");
       return;
     }
-    // The card is composer presentation sent as message text, so upload limits do not apply.
     e.preventDefault();
     if (field && selected > 0) {
       deleteSelection(field);
@@ -274,8 +264,6 @@ type ChatAttachmentDropProps = ChatAttachmentControlsProps & {
   canCompose: boolean;
 };
 
-// Both composers share balanced nested drag state and cancel non-editable
-// text/URL drops so disabled surfaces cannot navigate away from a draft.
 export function createChatAttachmentDropHandlers(props: ChatAttachmentDropProps) {
   let depth = 0;
   const setActive = (event: DragEvent, active: boolean) => {

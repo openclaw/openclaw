@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { listDirectoryTreeStrictSync } from "../infra/directory-walk.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { mockLinuxMountInfo } from "../plugins/test-helpers/linux-mountinfo.js";
@@ -12,23 +12,20 @@ import {
 import { checkRelease } from "./check-release.js";
 
 let root: string;
-let env: NodeJS.ProcessEnv;
 let configPath: string;
 
 beforeEach(async () => {
   root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-check-release-"));
-  env = {
-    ...process.env,
-    OPENCLAW_STATE_DIR: root,
-    OPENCLAW_HOME: root,
-    HOME: root,
-    USERPROFILE: root,
-  };
   configPath = path.join(root, "openclaw.json");
+  for (const name of ["OPENCLAW_STATE_DIR", "OPENCLAW_HOME", "HOME", "USERPROFILE"]) {
+    vi.stubEnv(name, root);
+  }
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
   await fs.copyFile("test/fixtures/config-corpus/enabled-only.json", configPath);
   await fs.mkdir(path.join(root, "state"));
 });
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await fs.rm(root, { recursive: true, force: true });
 });
 
@@ -56,21 +53,19 @@ it.each([
     }
     const file = path.join(root, "state", "openclaw.sqlite");
     const db = openNodeSqliteDatabase(file);
-    // An older store need not have any current tables for metadata discovery.
     db.exec(`PRAGMA journal_mode = ${journalMode}`);
     db.exec("PRAGMA user_version=1");
     db.close();
     const before = await fs.readFile(file);
     const configBefore = await fs.readFile(configPath);
     const filesBefore = listDirectoryTreeStrictSync(root);
-    const result = await checkRelease({ env, configPath });
+    const result = await checkRelease();
     expect(result).toMatchObject({ ok: true });
     expect(result.surfaces).toContainEqual({ plugin: "openai", surface: "manifest" });
     expect(await fs.readFile(file)).toEqual(before);
     expect(await fs.readFile(configPath)).toEqual(configBefore);
     const filesAfter = listDirectoryTreeStrictSync(root);
     if (journalMode === "WAL") {
-      // Reading a stopped WAL database initializes SQLite's coordination sidecars.
       expect((await fs.stat(`${file}-wal`)).size).toBe(0);
       expect(
         filesAfter.filter(
@@ -94,7 +89,7 @@ it.runIf(process.platform === "linux")(
     );
     const mount = mockLinuxMountInfo([await fs.realpath(configPath)]);
     onTestFinished(() => mount.mockRestore());
-    expect(await checkRelease({ env, configPath })).toMatchObject({
+    expect(await checkRelease()).toMatchObject({
       ok: false,
       reason: expect.stringContaining("single-file mount"),
     });
@@ -102,18 +97,17 @@ it.runIf(process.platform === "linux")(
 );
 
 it("accepts a config whose agents section has no entries, like every other config reader", async () => {
-  // `openclaw models set` on a fresh profile writes this shape; loading adds the implicit `main`.
   await fs.writeFile(
     configPath,
     JSON.stringify({ agents: { defaults: { model: { primary: "openai/gpt-5.5" } } } }),
   );
-  expect(await checkRelease({ env, configPath })).toMatchObject({ ok: true });
+  expect(await checkRelease()).toMatchObject({ ok: true });
 });
 
 it("admits an unavailable configured plugin path and reports its typed warning", async () => {
   const missing = path.join(root, "missing-plugin");
   await fs.writeFile(configPath, JSON.stringify({ plugins: { load: { paths: [missing] } } }));
-  const result = await checkRelease({ env, configPath });
+  const result = await checkRelease();
   expect(result.ok).toBe(true);
   expect(result.warnings).toContainEqual({
     code: "configured-plugin-path-unavailable",
@@ -134,7 +128,7 @@ it.each(["state", "agent"] as const)(
     );
     db.close();
     const before = await fs.readFile(file);
-    expect(await checkRelease({ env, configPath })).toMatchObject({
+    expect(await checkRelease()).toMatchObject({
       ok: false,
       reason: expect.stringContaining(
         kind === "state"

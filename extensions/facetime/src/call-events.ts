@@ -33,8 +33,6 @@ type FaceTimeCallStatusData = {
   transport?: ReturnType<typeof normalizeCallTransport>;
 };
 
-// Verified against the current TelephonyUtilities TUCall state machine. Native
-// ended evidence remains authoritative; every unlisted numeric state fails closed.
 const TU_CALL_STATUS = {
   outgoingCreated: 0,
   active: 1,
@@ -43,7 +41,6 @@ const TU_CALL_STATUS = {
   disconnected: 6,
 } as const;
 
-/** A caller listed in `allowedCallers`; owner status comes from `commands.ownerAllowFrom`. */
 export type AuthenticatedFaceTimeCaller = {
   senderId: string;
 };
@@ -159,7 +156,6 @@ function canonicalizeFaceTimeHandle(value: string): string {
   return stripped.includes("@") ? stripped : stripped.replace(/[^\d+]/g, "");
 }
 
-/** The `commands.ownerAllowFrom` entry, and the sender id, for one FaceTime handle. */
 export function faceTimeSenderId(handle: string): string {
   return `facetime:${canonicalizeFaceTimeHandle(handle)}`;
 }
@@ -258,8 +254,6 @@ export function isOutgoingRingingCall(event: FaceTimeCallStatusEvent): boolean {
 }
 
 export function isEndedCall(event: FaceTimeCallStatusEvent): boolean {
-  // TUCall may publish disconnected before dateEnded is populated. Waiting for
-  // that timestamp retains a dead carrier and blocks subsequent incoming calls.
   return event.data.has_ended === true || event.data.call_status === TU_CALL_STATUS.disconnected;
 }
 

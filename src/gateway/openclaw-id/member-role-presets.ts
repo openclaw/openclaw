@@ -14,10 +14,6 @@ import {
 } from "../operator-scopes.js";
 import type { OpenClawIdStatus } from "./service-status.js";
 
-/**
- * Ordinary editable definitions installed when OpenClaw ID is activated. `admin` gives the
- * Roles page a role to hand administrators before a default role puts everyone under roles.
- */
 const MEMBER_ROLE_PRESETS: Record<
   "admin" | "operator" | "viewer" | "guest",
   GatewayOperatorRoleDefinition
@@ -51,12 +47,10 @@ function missingMemberRolePresets(config: OpenClawConfig) {
   );
 }
 
-/** Names needed by diagnostics; preset definitions remain owned by this module. */
 export function listMissingMemberRolePresets(config: OpenClawConfig): string[] {
   return missingMemberRolePresets(config).map(([name]) => name);
 }
 
-/** Shared activation/Doctor transform: add missing presets without changing existing policy. */
 export function withMissingMemberRolePresets(config: OpenClawConfig): OpenClawConfig {
   if (!isOpenClawIdEnabled(config.gateway?.openclawId)) {
     return config;
@@ -78,13 +72,11 @@ export function withMissingMemberRolePresets(config: OpenClawConfig): OpenClawCo
   };
 }
 
-/** Seeds once per activation, never on ordinary definition edits or deletions. */
 export function createMemberRolePresetActivation(log: { warn: (message: string) => void }) {
   let active = false;
   let failure: string | undefined;
   let activationRequiresRestart = false;
   return {
-    /** Observe saved-but-unapplied activation through the existing config owner. */
     observeConfigApplication(this: void, config: OpenClawConfig, runtimeApplied: boolean): void {
       const liveConfig = getRuntimeConfigSnapshot();
       const liveDefinitions = liveConfig?.gateway?.roles?.definitions;
@@ -121,15 +113,12 @@ export function createMemberRolePresetActivation(log: { warn: (message: string) 
         const { replaceConfigFile, withConfigMutationExclusive } =
           await import("../../config/mutate.js");
         return await withConfigMutationExclusive(async (config) => {
-          // Read the latest authored config under its normal writer lock.
           const sourceConfig = withMissingMemberRolePresets(config);
           if (sourceConfig === config) {
             return false;
           }
           await replaceConfigFile({
             sourceConfig,
-            // Reconcile can run inside a managed reload. Publish the write but
-            // never wait for the recursive runtime-application receipt here.
             afterWrite: { mode: "auto" },
           });
           return true;

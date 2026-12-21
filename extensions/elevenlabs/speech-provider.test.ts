@@ -20,6 +20,7 @@ vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => ({
 }));
 
 const DIRECTIVE_POLICY = createSpeechDirectivePolicy();
+const DEFAULT_VOICE_ID = "pMsXgVXv3BLzUgSXRplE";
 
 const request = {
   text: "hello",
@@ -90,6 +91,101 @@ describe("elevenlabs speech provider", () => {
     expect(config?.voiceId).toBeUndefined();
   });
 
+  it.each([
+    ["default", undefined, undefined, undefined, DEFAULT_VOICE_ID],
+    ["blank", " ", " ", " ", DEFAULT_VOICE_ID],
+    ["TTS", "ttsVoice123", undefined, " ", "ttsVoice123"],
+    ["Talk", "ttsVoice123", "talkVoice123", undefined, "talkVoice123"],
+    ["per-call", "ttsVoice123", "talkVoice123", " callVoice123 ", "callVoice123"],
+  ] as const)(
+    "sends the %s voice on the ElevenLabs Talk request",
+    async (_source, ttsVoice, talkVoice, callVoice, expected) => {
+      const talkProviderConfig = { voiceId: talkVoice };
+      const providerConfig = expectDefined(
+        provider.resolveTalkConfig?.({
+          cfg: {},
+          baseTtsConfig: {
+            providers: { elevenlabs: { ...request.providerConfig, voiceId: ttsVoice } },
+          },
+          talkProviderConfig,
+          timeoutMs: request.timeoutMs,
+        }),
+        "resolved Talk config",
+      );
+      const providerOverrides = provider.resolveTalkOverrides?.({
+        talkProviderConfig,
+        params: { voiceId: callVoice },
+      });
+      await provider.synthesize({
+        ...request,
+        target: "audio-file",
+        providerConfig,
+        providerOverrides,
+      });
+      const { url } = sentRequest();
+      expect(url.pathname).toBe(`/v1/text-to-speech/${expected}`);
+      expect(url.searchParams.get("output_format")).toBe("mp3_44100_128");
+    },
+  );
+
+  it("uses the default voice for Opus voice notes", async () => {
+    const result = await provider.synthesize(request);
+    const { url } = sentRequest();
+    expect(url.pathname).toBe(`/v1/text-to-speech/${DEFAULT_VOICE_ID}`);
+    expect(url.searchParams.get("output_format")).toBe("opus_48000_64");
+    expect(result).toMatchObject({ fileExtension: ".opus", voiceCompatible: true });
+  });
+
+  it("uses the generated speed and playback format within each delivery mode", async () => {
+    vi.resetModules();
+    vi.doMock("./model-profiles/speech.generated.js", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("./model-profiles/speech.generated.js")>();
+      return {
+        ...actual,
+        ELEVENLABS_SPEECH_DEFAULTS: {
+          ...actual.ELEVENLABS_SPEECH_DEFAULTS,
+          speed: 1.1,
+          outputFormat: "opus",
+        },
+      };
+    });
+    try {
+      const factory = await import("./speech-provider-factory.js");
+      const profiled = factory.buildElevenLabsSpeechProvider({ formatErrorMessage });
+      const providerConfig = { ...request.providerConfig, voiceSettings: { speed: 0.9 } };
+      const providerOverrides = { voiceSettings: { speed: 0.8 }, outputFormat: "mp3_44100_128" };
+      for (const [method, target, settings, expected, format] of [
+        ["synthesize", "audio-file", {}, 1.1, "opus_48000_64"],
+        ["synthesize", "voice-note", {}, 1.1, "opus_48000_64"],
+        ["streamSynthesize", "audio-file", {}, 1.1, "opus_48000_64"],
+        ["synthesizeTelephony", "telephony", {}, 1.1, "pcm_22050"],
+        ["synthesize", "audio-file", { providerConfig }, 0.9, "opus_48000_64"],
+        [
+          "streamSynthesize",
+          "audio-file",
+          { providerConfig, providerOverrides },
+          0.8,
+          "mp3_44100_128",
+        ],
+      ] as const) {
+        fetchMock.mockClear();
+        mockResponse(new Response(new Uint8Array([1, 2, 3])));
+        const synthesize = expectDefined(profiled[method], method);
+        const result = await synthesize({ ...request, target, ...settings });
+        if ("release" in result) {
+          await result.release?.();
+        }
+        const { body, url } = sentRequest();
+        expect(url.searchParams.get("output_format")).toBe(format);
+        expect(result.outputFormat).toBe(format);
+        expect(body, `${method} ${target}`).toHaveProperty("voice_settings.speed", expected);
+      }
+    } finally {
+      vi.doUnmock("./model-profiles/speech.generated.js");
+      vi.resetModules();
+    }
+  });
+
   it("keeps general speech playable when a raw output format is saved", async () => {
     const config = provider.resolveConfig?.({
       cfg: {},
@@ -103,7 +199,10 @@ describe("elevenlabs speech provider", () => {
       target: "audio-file",
       providerConfig: expectDefined(config, "resolved ElevenLabs config"),
     });
-    expect(sentRequest().url.searchParams.get("output_format")).toBe("mp3_44100_128");
+    expect(config?.voiceId).toBeUndefined();
+    const { url } = sentRequest();
+    expect(url.pathname).toBe(`/v1/text-to-speech/${DEFAULT_VOICE_ID}`);
+    expect(url.searchParams.get("output_format")).toBe("mp3_44100_128");
     expect(result.outputFormat).toBe("mp3_44100_128");
   });
 
@@ -148,7 +247,9 @@ describe("elevenlabs speech provider", () => {
         },
         providerOverrides: { modelId, voiceSettings: { speed: 0.5 } },
       });
-      const { body } = sentRequest();
+      const { body, url } = sentRequest();
+      expect(url.pathname).toBe(`/v1/text-to-speech/${DEFAULT_VOICE_ID}`);
+      expect(url.searchParams.get("output_format")).toBe("pcm_22050");
       expect(body).toHaveProperty("model_id", expectedModel);
       expect(body).toHaveProperty("voice_settings", {
         stability: 0.5,

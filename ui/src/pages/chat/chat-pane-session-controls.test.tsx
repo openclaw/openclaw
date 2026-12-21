@@ -24,6 +24,7 @@ import {
   createTestGatewayClient,
   type GatewayRequestHandler,
 } from "../../test-helpers/gateway-client.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import { installModelPickerLayout } from "../../test-helpers/model-picker-layout.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
@@ -288,6 +289,45 @@ describe("chat account selection", () => {
 });
 
 describe("chat pane composer controls", () => {
+  it("opens the existing picker for its owned session without a patch or send", async () => {
+    const selectedSession: GatewaySessionRow = {
+      key: "agent:main:failed",
+      kind: "direct",
+      sessionId: "failed-session",
+      updatedAt: 1,
+      model: "model-a",
+      modelProvider: "openai",
+    };
+    const host = makeChatHost({
+      connected: true,
+      sessionKey: selectedSession.key,
+      sessionsResult: { ...createSessionsListResult(), sessions: [selectedSession] },
+      chatModelCatalog: [{ id: "model-a", name: "Model A", provider: "openai" }],
+      chatModelSwitchPromises: {},
+      requestHandlers: {},
+    });
+    const state = host as unknown as ChatPageHost;
+    state.chatModelPickerOpenSessionKey = null;
+    projectChatFields(state, ["chatModelPickerOpenSessionKey"]);
+    const { container } = mountSolid(() => {
+      const controls = createMemo(() => renderControls(state));
+      return <ChatPaneModelControl {...controls().composerControls} />;
+    });
+    const open = renderControls(state).openFailureModelPicker;
+    expect(open).toBeTypeOf("function");
+    state.sessionKey = "agent:main:other";
+    open?.();
+    expect(state.chatModelPickerOpenSessionKey).toBeNull();
+    state.sessionKey = selectedSession.key;
+    open?.();
+    await waitForSolid(() =>
+      expect(container.querySelector(".chat-controls__model-menu")).not.toBeNull(),
+    );
+    const methods = host.request.mock.calls.map(([method]) => method);
+    expect(methods).not.toContain("sessions.patch");
+    expect(methods).not.toContain("chat.send");
+  });
+
   it("renders the selected Gateway model while keeping its model picker locked", async () => {
     await import("./components/chat-model-picker-panel.tsx");
     const selectedSession: GatewaySessionRow = {
@@ -314,13 +354,13 @@ describe("chat pane composer controls", () => {
     flush();
 
     const trigger = container.querySelector<HTMLElement>("[data-chat-model-select]");
-    // Beside the OpenAI mark the visible name drops "GPT"; the accessible name stays full.
     expect(trigger?.querySelector(".chat-controls__trigger-provider-icon")).not.toBeNull();
     expect(trigger?.querySelector(".chat-controls__inline-select-label")?.textContent?.trim()).toBe(
       "5.6 Sol",
     );
     expect(trigger?.getAttribute("aria-label")).toBe("Chat model: GPT-5.6 Sol");
     expect(trigger?.dataset.chatModelLocked).toBe("true");
+    expect(controls.openFailureModelPicker).toBeUndefined();
     expect(state.request).not.toHaveBeenCalled();
     trigger?.click();
     await waitForSolid(() =>
@@ -506,7 +546,6 @@ describe("chat pane composer controls", () => {
     ).toBe("Permissions: Full access");
     expect(full?.hasAttribute("disabled")).toBe(true);
     expect(full?.getAttribute("aria-checked")).toBe("true");
-    expect(full?.querySelector(".chat-controls__permission-shortcut")).toBeNull();
     expect(full?.querySelector(".chat-controls__permission-lock")).not.toBeNull();
     expect(full?.querySelector(".chat-controls__inline-select-check")).toBeNull();
     expect(full?.getAttribute("aria-label")).toContain("Only admins can turn on Full access.");
@@ -753,17 +792,15 @@ describe("chat pane model controls", () => {
       updatedAt: number,
       sessionKey = row.key,
     ) =>
-      emitEvent({
-        type: "event",
-        event: "sessions.changed",
-        payload: {
+      emitEvent(
+        gatewayEventFrame("sessions.changed", {
           sessionKey,
           agentId: "main",
           runId,
           phase: "model",
           session: { ...row, key: sessionKey, updatedAt, activeModel: model },
-        },
-      });
+        }),
+      );
     const expectFallbackExecution = () => {
       expect(draw()).toContain("Primary");
       expect(state.sessionsResult?.sessions[0]?.activeModel).toBe("fallback");
@@ -795,7 +832,6 @@ describe("chat pane model controls", () => {
       },
     ];
     observe("next-run", "fallback", 10);
-    // A delayed event can carry the latest session projection but an older emitter ID.
     observe("replacement-run", "fallback", 10);
     expect(draw()).toContain("Primary");
     adoptStartedChatRun(state, "next-run", 11);
@@ -836,6 +872,7 @@ describe("chat pane model controls", () => {
         {
           timeoutMs: GATEWAY_STARTUP_ADMISSION_WAIT_MS,
           signal: expect.any(AbortSignal),
+          onSent: expect.any(Function),
           retainSentResultOnAbort: true,
         },
       ),

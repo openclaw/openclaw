@@ -1,5 +1,3 @@
-// Device-token fallback for HTTP operator auth: a bearer token may be a paired
-// device's Control UI operator token instead of the shared Gateway credential.
 import type { PairedDeviceTokenIdentity } from "../infra/device-pairing-core.types.js";
 import { resolveAuthenticatedDeviceTokenIdentity } from "../infra/device-pairing-identity.js";
 import { deviceAuthTokenForWire } from "../infra/device-pairing-token-utils.js";
@@ -13,7 +11,6 @@ import { verifyGatewayDeviceToken, type PairedDeviceAccess } from "./person-devi
 const CONTROL_UI_OPERATOR_READ_SCOPE = "operator.read";
 const CONTROL_UI_OPERATOR_ROLE = "operator";
 
-/** The paired device token an HTTP request authenticated with: which device, and its scopes. */
 export type HttpOperatorDeviceToken = {
   identity: Readonly<PairedDeviceTokenIdentity>;
   scopes: string[];
@@ -21,11 +18,6 @@ export type HttpOperatorDeviceToken = {
   pairedDeviceAccess?: PairedDeviceAccess;
 };
 
-/**
- * Returns the paired device whose Control UI operator token matches `token`, or
- * null when none matches, verification fails or the token is bound to an
- * OpenClaw ID tunnel peer.
- */
 export async function verifyHttpOperatorDeviceToken(
   token: string,
   requiredSharedGatewaySessionGeneration: string | undefined,
@@ -49,16 +41,12 @@ export async function verifyHttpOperatorDeviceToken(
       deviceId: device.deviceId,
       token,
       role: CONTROL_UI_OPERATOR_ROLE,
-      // Verify the whole observed grant so a concurrent scope reduction cannot
-      // leave the HTTP request with authority from the earlier pairing snapshot.
       scopes: [readScope, ...operatorToken.scopes, ...requiredScopes],
       requiredSharedGatewaySessionGeneration,
       expectedVerifiedIdentity,
     });
-    // HTTP fallback is ordinary ingress only; tunnel-bound tokens cannot escape their peer.
     const identity = { deviceId: device.deviceId, role: CONTROL_UI_OPERATOR_ROLE };
     const peer = await checkDeviceTokenPeer({ ...identity, peerKey: undefined });
-    // The same accepted-token identity a WebSocket device-token session records.
     const accepted = resolveAuthenticatedDeviceTokenIdentity(device, {
       role: CONTROL_UI_OPERATOR_ROLE,
       publicKey: device.publicKey,

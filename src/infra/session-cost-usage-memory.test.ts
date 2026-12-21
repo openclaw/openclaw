@@ -16,6 +16,10 @@ import { resolveMemorySessionTargetsInWorker } from "../config/sessions/session-
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
+import {
+  createUsageCostPublicationDeadline,
+  loadCostUsageSummary,
+} from "./session-cost-usage-cache-runtime.js";
 import { runSessionActorUsage } from "./session-cost-usage-memory.js";
 import { resolveUsageCostPricingFingerprint } from "./session-cost-usage-pricing-context.js";
 import { loadSessionLogs, loadSessionUsageTimeSeries } from "./session-cost-usage-reporting.js";
@@ -27,18 +31,11 @@ import {
 } from "./session-cost-usage-rollup-codec.js";
 import { prepareUsageCostWorker, runUsageCostWorker } from "./session-cost-usage-worker-runtime.js";
 
-vi.mock("node:sqlite", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:sqlite")>()),
-  DatabaseSync: vi.fn(function () {
-    throw new Error("Memory usage opened SQLite");
-  }),
-}));
-vi.mock("node:worker_threads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:worker_threads")>()),
-  Worker: vi.fn(function () {
-    throw new Error("Memory usage allocated a worker");
-  }),
-}));
+const memoryIO = await vi.hoisted(
+  () => import("../test-utils/memory-session-io-guard.test-support.js"),
+);
+vi.mock("node:sqlite", memoryIO.sqlite("Memory usage opened SQLite"));
+vi.mock("node:worker_threads", memoryIO.worker("Memory usage allocated a worker"));
 
 const dayBucket = { mode: "utc-offset", utcOffsetMinutes: 0 } as const;
 const runUsage = (
@@ -135,7 +132,6 @@ async function fixture(
     binding,
     append,
     sessionFile,
-    ...target,
     refresh: () => refreshUsage(binding),
     report: (files = [sessionFile]) => runUsage(binding, sessionReport(files)),
     snapshot: (input: SessionActorMemoryUsageReads["session.usage.snapshot"]["input"]) =>
@@ -197,6 +193,35 @@ function sessionReport(sessionFiles: string[], pricingFingerprint = "fixture") {
 }
 
 describe("actor memory usage", () => {
+  it("includes an appended charge in the first deadline-bound private aggregate", async () => {
+    const { binding, append } = await fixture();
+    await runWithSessionActorStorage(binding, async () => {
+      const agentId = "main";
+      await append(5);
+      await runUsageCostWorker(prepareUsageCostWorker({ agentId }), { kind: "refresh" });
+      await append(7);
+      const report = () =>
+        loadCostUsageSummary({
+          agentId,
+          startMs: Date.UTC(2026, 9, 1),
+          endMs: Date.UTC(2026, 9, 2),
+          publicationDeadline: createUsageCostPublicationDeadline(),
+        });
+      await expect(report()).resolves.toMatchObject({
+        totals: { totalCost: 0.06 },
+        cacheStatus: { status: "fresh" },
+      });
+
+      await append(9);
+      const restore = failSessionActorMemoryPublication(sessionKey);
+      try {
+        await expect(report()).rejects.toMatchObject({ name: "SessionActorStorageCommittedError" });
+      } finally {
+        restore();
+      }
+    });
+  });
+
   it.each(["valid", "missing", "corrupt", "oversized-header"] as const)(
     "defers an oversized current body or repairs %s cache data through the actor owner",
     async (mode) => {

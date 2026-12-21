@@ -1,4 +1,3 @@
-// Imessage test support covers parse notification plugin behavior.
 import { describe, expect, it } from "vitest";
 import { parseIMessageNotification } from "./parse-notification.js";
 

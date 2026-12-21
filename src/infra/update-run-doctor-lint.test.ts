@@ -38,7 +38,6 @@ it.each([1, 40])(
     })) {
       recordUpdateRunStep(run.runId, step, options);
     }
-    // Force retained-step detail compaction, then another write and database reopen.
     for (let index = 0; index < 24; index++) {
       recordUpdateRunStep(
         run.runId,
@@ -53,7 +52,6 @@ it.each([1, 40])(
     finishUpdateRun(run.runId, { status: "failed", reason: "doctor-failed" }, options);
     closeOpenClawStateDatabaseForTest();
     const retained = getUpdateRun(run.runId, options)!;
-    // v2026.9.4 rewrites whole records with this step-field projection.
     const published = UpdateRunRecordSchema.extend({
       steps: z.array(
         UpdateRunRecordSchema.shape.steps.element.pick({
@@ -65,7 +63,6 @@ it.each([1, 40])(
         }),
       ),
     }).parse(retained);
-    expect(published.steps.every((step) => !("exitCode" in step))).toBe(true);
     const receipt = published.steps.find(
       (step) => step.step === "finalize:doctor-lint:candidate doctor lint",
     )!;

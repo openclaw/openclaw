@@ -10,10 +10,8 @@ import { normalizeFinalAssistantMessage } from "./terminal-message-identity.ts";
 const GITHUB_URL_CANDIDATE = /https:\/\/github\.com\/[^\s<>()\]}'"`]+/giu;
 const PR_REFRESH_RECEIPT_LIMIT = 200;
 const PR_REFRESH_RECEIPT_MAX_CHARS = 4_096;
-// GitHub caps owners at 39 and repos at 100 chars; 256 covers a split PR URL.
 const STREAM_PR_LINK_TAIL_CHARS = 256;
 
-// History cleanup also calls this owner; its port must not depend on page/event types.
 export type PullRequestRefreshHost = UiSessionDefaultsHost & {
   client: GatewayBrowserClient | null;
   connectionEpoch: number;
@@ -74,13 +72,9 @@ function requestRefresh(
   if (remember && owner.receipts.has(key)) {
     return;
   }
-  // Hidden or disconnected panes may decline. Remember actual queue admission,
-  // never presentation acceptance or an attempted callback that did no work.
   if (state.refreshSessionPullRequests?.({ refresh: true, automatic: true }) !== true) {
     return;
   }
-  // Persisted IDs and run keys can still be oversized. Never truncate a receipt:
-  // doing so could suppress a genuinely different final.
   if (!remember) {
     return;
   }
@@ -93,12 +87,10 @@ function requestRefresh(
   }
 }
 
-/** Structural replacement can keep the session ID; ordinary history does not retire receipts. */
 export function retirePullRequestRefreshes(state: object): void {
   refreshOwners.delete(state);
 }
 
-/** The first streamed link queues a refresh; the final can include later PR changes. */
 export function refreshPullRequestsForStreamedLinks(
   state: PullRequestRefreshHost,
   runId: string | undefined,
@@ -117,7 +109,6 @@ export function refreshPullRequestsForStreamedLinks(
   }
 }
 
-/** Only a repeated emitted final is redundant; history and stream receipts cannot consume it. */
 export function refreshPullRequestsForFinalReply(
   state: PullRequestRefreshHost,
   runId: string | undefined,

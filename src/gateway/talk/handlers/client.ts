@@ -188,7 +188,6 @@ export const talkClientHandlers: GatewayRequestHandlers = {
               preparedRequester.assertCurrent();
             }
           };
-          // SDK callbacks may read SQLite; keep them outside the worker admission grants.
           if (preparedRequester.opaqueCommitGuard) {
             requester.assertCurrent();
           }
@@ -216,9 +215,6 @@ export const talkClientHandlers: GatewayRequestHandlers = {
           physicalSource.assertCurrent();
           assertStoreCurrent?.();
           request.sessionMutationAuthorization?.assertCurrent();
-          // Shipped clients may consult without ever creating a voice session (old app,
-          // restarted gateway, ambiguous open records). Implicitly create one instead of
-          // erroring so voice identity and mutation evidence stay always-on.
           let selectedVoiceSessionId =
             explicitVoiceSessionId ??
             relaySessionId ??
@@ -229,7 +225,6 @@ export const talkClientHandlers: GatewayRequestHandlers = {
               physicalSource.options,
             );
             physicalSource.assertCurrent();
-            // Another consult may have created and bound this connection during the read.
             selectedVoiceSessionId =
               (connId ? readLegacyVoiceBinding(connId, params.sessionKey) : undefined) ?? inferred;
           }
@@ -301,7 +296,6 @@ export const talkClientHandlers: GatewayRequestHandlers = {
               "relay-owned voice sessions require relaySessionId and connection ownership",
             );
           }
-          // Only validated calls may replace the legacy client's connection binding.
           if (connId && !relaySessionId) {
             physicalSource.assertCurrent();
             rememberLegacyVoiceBinding({ connId, sessionKey: params.sessionKey, voiceSessionId });
@@ -316,7 +310,6 @@ export const talkClientHandlers: GatewayRequestHandlers = {
       };
       let preparedVoiceSession: Awaited<ReturnType<typeof prepareVoiceSession>>;
       try {
-        // Legacy selection and publication share the writer FIFO; relay flushes cannot hold it.
         preparedVoiceSession = relaySessionId
           ? await prepareVoiceSession()
           : await runOpenClawAgentWriteAdmission(voiceOptions, (_identity, assertCurrent) =>
@@ -381,8 +374,6 @@ export const talkClientHandlers: GatewayRequestHandlers = {
         }
         const normalizedTalk = request.context.getRuntimeConfig().talk;
         const authority = resolveTalkAgentConsultAuthority(request.client);
-        // Only an explicitly requested voice ID scopes replay. An implicit record
-        // may be regenerated after close/reconnect; chat still owns that call's replay.
         const idempotencyKey =
           "talk-" +
           sha256Hex(
@@ -461,13 +452,9 @@ export const talkClientHandlers: GatewayRequestHandlers = {
             },
           } satisfies GatewayRequestHandlerOptions;
           if (request.client && chatSendOptions.client) {
-            // Capability projection does not create a new authenticated principal.
             transferGatewayLocalUserIngress(request.client, chatSendOptions.client);
             transferGatewayOperatorSourceIdentity(request.client, chatSendOptions.client);
           }
-          // Speech owns normal history; detached transports leave the accepted answer to Chat.
-          // Hide the generated prompt from chat, but retain it in model history after dispatch
-          // so later requests preserve the session prefix (as native consults already do).
           const chatSendResult = handleTrustedInternalChatSend(chatSendOptions, undefined, {
             toolsAllow: authority.toolsAllow,
             transcript: { display: false },

@@ -200,7 +200,6 @@ describe("UsagePage cache convergence", () => {
 
       expect(Boolean(page.querySelector(".usage-loading-card"))).toBe(!committed);
       expect(Boolean(page.querySelector(".usage-overview-card"))).toBe(committed);
-      // Badges keep their slots; uncomputed totals show placeholders, never values.
       expect(
         [...page.querySelectorAll(".usage-summary-strip .usage-metric-badge strong")].every(
           (node) => node.textContent === "—",
@@ -395,7 +394,6 @@ describe("UsagePage cache convergence", () => {
       }
       await settleUsageTimers(page);
       expect(usageCalls(request)).toHaveLength(3);
-      // The initial open and the manual refresh read provider plans; a rollup does not.
       expect(usageCalls(request, "usage.status")).toHaveLength(2);
       expect(page.querySelector(".usage-cache-warning")).toBeNull();
       expect(page.read().data.error).toBeNull();
@@ -551,7 +549,6 @@ describe("UsagePage provider usage outcome", () => {
     const { page } = await createUsagePageFixture(request, false);
     page.routeData = {
       ...createPendingUsageRouteData(page.context.gateway, "2026-08-07"),
-      // The route's session read failed, so it carries no loaded timestamp.
       loadedAtMs: null,
       error: "usage unavailable",
     };
@@ -559,7 +556,6 @@ describe("UsagePage provider usage outcome", () => {
     await vi.waitFor(() => expect(usageCalls(request, "usage.status")).toHaveLength(1));
     await page.updateComplete;
     const sessionReads = usageCalls(request, "sessions.usage").length;
-    // Provider plans finishing must not mark the failed session read fresh.
     window.dispatchEvent(new Event("focus"));
     await vi.waitFor(() =>
       expect(usageCalls(request, "sessions.usage").length).toBeGreaterThan(sessionReads),
@@ -593,14 +589,12 @@ describe("UsagePage provider usage outcome", () => {
       const { page } = await createUsagePageFixture(request, false);
       page.routeData = {
         ...createPendingUsageRouteData(page.context.gateway, "2026-08-07"),
-        // A preload leaves fresh session usage; the page still reads provider plans itself.
         loadedAtMs: loadSource === "preload" ? Date.now() : null,
       };
       await page.updateComplete;
       if (loadSource === "direct") {
         await page.refresh();
       }
-      // Provider plans load on the page for both entry paths.
       await vi.waitFor(() => {
         if (failed) {
           expect(page.read().data.providerUsageUnavailable).toBe(true);

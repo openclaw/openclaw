@@ -27,6 +27,7 @@ const hoisted = vi.hoisted(() => ({
   invalidateComputerFrameIfMissing: vi.fn(),
   isCacheTtlEligibleProvider: vi.fn(() => false),
   readLastCacheTtlTimestamp: vi.fn(() => null as number | null),
+  resolveContextEngineCapabilities: vi.fn(),
 }));
 
 vi.mock("../tool-result-context-guard.js", () => ({
@@ -37,6 +38,13 @@ vi.mock("../../tools/computer-tool-shared.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../tools/computer-tool-shared.js")>()),
   invalidateComputerFrameIfMissing: hoisted.invalidateComputerFrameIfMissing,
 }));
+vi.mock("../context-engine-capabilities.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../context-engine-capabilities.js")>();
+  hoisted.resolveContextEngineCapabilities.mockImplementation(
+    actual.resolveContextEngineCapabilities,
+  );
+  return { ...actual, resolveContextEngineCapabilities: hoisted.resolveContextEngineCapabilities };
+});
 vi.mock("../cache-ttl.js", () => ({
   readCacheTtlEntries: () => [],
   isCacheTtlEligibleProvider: hoisted.isCacheTtlEligibleProvider,
@@ -88,7 +96,6 @@ const cacheModel = makeProviderModelFixture({
 function assistant(
   text: string,
   stopReason: AssistantMessage["stopReason"] = "stop",
-  timestamp = 1,
 ): AssistantMessage {
   return makeAgentAssistantMessage({
     content: [{ type: "text", text }],
@@ -96,7 +103,7 @@ function assistant(
     provider: cacheModel.provider,
     model: cacheModel.id,
     stopReason,
-    timestamp,
+    timestamp: 1,
   });
 }
 
@@ -219,8 +226,33 @@ describe("installEmbeddedAttemptContextGuards", () => {
     expect(removeLoopHook).toHaveBeenCalledOnce();
   });
 
+  it("passes the owning plugin id to mid-turn runtime context for LLM policy", () => {
+    installEmbeddedAttemptContextGuards(
+      createInput({
+        activeContextEngine: { info: { id: "test-engine", ownsCompaction: true } },
+        getPromptCache: () => undefined,
+        getPromptCacheRetention: () => "short",
+        resolveActiveContextEnginePluginId: () => "lossless-claw",
+      }) as never,
+    );
+    const loopOptions = hoisted.installContextEngineLoopHook.mock.calls[0]?.[0];
+    hoisted.resolveContextEngineCapabilities.mockClear();
+
+    const runtimeContext = loopOptions.getRuntimeContext({
+      messages: [],
+      prePromptMessageCount: 0,
+    });
+
+    expect(runtimeContext.llm).toBeDefined();
+    expect(hoisted.resolveContextEngineCapabilities).toHaveBeenCalledWith(
+      expect.objectContaining({
+        contextEnginePluginId: "lossless-claw",
+        purpose: "context-engine.after-turn",
+      }),
+    );
+  });
+
   it("prices tool-loop assembly from the provider-measured request and reports the engine's request", () => {
-    // Budget pricing reads only the agent's tool list from the session.
     const activeSession = {
       agent: { transformContext: undefined, state: { tools: [] } },
     } as unknown as AgentSession;
@@ -422,8 +454,6 @@ describe("installEmbeddedAttemptContextGuards", () => {
       });
       const earlierProjection = "[trimmed by an earlier client-side prune]";
       if (serverClearing) {
-        // A projection made before this route took over (proxy/OAuth turn, or restored
-        // from the transcript marker) must keep replaying under server clearing.
         const key = "tool:old-tool:1";
         input.toolResultPromptProjectionState.replacements.set(key, {
           content: [{ type: "text", text: earlierProjection }],

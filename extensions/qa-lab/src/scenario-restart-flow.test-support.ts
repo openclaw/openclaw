@@ -6,7 +6,6 @@ import { startAgentRun } from "./suite-runtime-agent-process.js";
 
 type RestartFlowFault = "none" | "duplicate resume" | "duplicate delivery";
 
-/** Exercises the loaded orchestration, not Gateway shutdown or resume admission. */
 export function createRestartFlowFixture(fault: RestartFlowFault = "none") {
   const state = createQaBusState();
   const events: string[] = [];

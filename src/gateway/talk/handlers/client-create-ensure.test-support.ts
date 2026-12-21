@@ -9,8 +9,9 @@ import {
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
-import { createDeferred, withinTest } from "../../../../test/helpers/promise.js";
+import { withinTest } from "../../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../../test/helpers/sqlite-statement-execution-counter.js";
+import { createEnteredGate } from "../../../agents/entered-gate.test-support.js";
 import {
   loadSessionEntry,
   replaceSessionEntry,
@@ -232,8 +233,7 @@ export function registerClientCreateEnsureTests(harness: EnsureHarness) {
         }
         changed = true;
       };
-      const prepared = createDeferred();
-      const resume = createDeferred();
+      const preparedGate = createEnteredGate();
       const prepare = sharingGrants.prepareSessionSharingWorkerGrant;
       const ensure = voiceWriters.ensureClientVoiceAgentSessionEntry;
       const interception =
@@ -256,8 +256,7 @@ export function registerClientCreateEnsureTests(harness: EnsureHarness) {
                   const grant = await prepare(params);
                   if (entryChange) {
                     if (params.transactionSource) {
-                      prepared.resolve();
-                      await resume.promise;
+                      await preparedGate.hold();
                     }
                   } else {
                     mutate();
@@ -271,7 +270,7 @@ export function registerClientCreateEnsureTests(harness: EnsureHarness) {
         if (entryChange) {
           await withinTest(
             Promise.race([
-              prepared.promise,
+              preparedGate.entered,
               pending.then(() => {
                 throw new Error(
                   "Creation finished before its authority wait: " +
@@ -282,7 +281,7 @@ export function registerClientCreateEnsureTests(harness: EnsureHarness) {
             signal,
           );
           mutate();
-          resume.resolve();
+          preparedGate.release();
         }
         await pending;
         if (fixture.reply?.[0]) {
@@ -305,7 +304,7 @@ export function registerClientCreateEnsureTests(harness: EnsureHarness) {
         expect(fixture.reply?.[0], fixture.reply?.[2]?.message).toBe(change === "display");
         expect(fixture.cancelBrowserSession).toHaveBeenCalledTimes(change === "display" ? 0 : 1);
       } finally {
-        resume.resolve();
+        preparedGate.release();
         try {
           await pending;
         } finally {

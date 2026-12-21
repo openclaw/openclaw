@@ -1,4 +1,3 @@
-// Private IPC observer for state-read-gateway-boot.ts; no listener or runtime seam.
 import { readdirSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
