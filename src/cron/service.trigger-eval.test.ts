@@ -371,7 +371,7 @@ describe("cron trigger evaluation", () => {
     expect(h.runIsolatedAgentJob).not.toHaveBeenCalled();
     vi.mocked(h.runIsolatedAgentJob).mockImplementationOnce(async () => {
       await h.cron.update(job.id, { schedule: { kind: "every", everyMs: 60_000 } });
-      return { status: "ok", delivered: true };
+      return { status: "ok" as const, delivered: true };
     });
     await runWhenDue(h.cron, job.id);
     expect(h.runIsolatedAgentJob).toHaveBeenCalledOnce();
