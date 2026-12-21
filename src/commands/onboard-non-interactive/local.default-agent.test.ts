@@ -7,6 +7,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { RuntimeEnv } from "../../runtime.js";
 import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
+import { withEnvAsync } from "../../test-utils/env.js";
 import type { OnboardOptions } from "../onboard-types.js";
 
 const mocks = vi.hoisted(() => ({
@@ -353,7 +354,12 @@ describe("runNonInteractiveLocalSetup default-agent ownership", () => {
   });
 
   it.each([
-    { label: "no model", agentEntry: {}, expectsHint: true },
+    {
+      label: "no model",
+      agentEntry: {},
+      expectsHint: true,
+      expectsCommand: "openclaw models set <provider/model>",
+    },
     {
       label: "native model",
       agentEntry: {},
@@ -365,27 +371,36 @@ describe("runNonInteractiveLocalSetup default-agent ownership", () => {
       agentEntry: { runtime: { type: "acp", acp: { agent: "claude" } } },
       expectsHint: false,
     },
+    {
+      label: "named profile",
+      agentEntry: {},
+      profile: "lab",
+      expectsHint: true,
+      expectsCommand: "openclaw --profile lab models set <provider/model>",
+    },
   ] as const)(
     "human completion states whether AI is connected ($label)",
-    async ({ agentEntry, model, expectsHint }) =>
-      withTempHome(async () => {
-        const baseConfig: OpenClawConfig = {
-          agents: {
-            entries: { ops: agentEntry },
-            ...(model ? { defaults: { model } } : {}),
-          },
-        };
-        await runLocal({ authChoice: "skip" }, baseConfig);
+    async ({ agentEntry, model, profile, expectsHint, expectsCommand }) =>
+      withEnvAsync({ OPENCLAW_PROFILE: profile }, () =>
+        withTempHome(async () => {
+          const baseConfig: OpenClawConfig = {
+            agents: {
+              entries: { ops: agentEntry },
+              ...(model ? { defaults: { model } } : {}),
+            },
+          };
+          await runLocal({ authChoice: "skip" }, baseConfig);
 
-        const lines = vi.mocked(runtime.log).mock.calls.map((call) => String(call[0]));
-        const hint = lines.find((line) => line.includes("No model is configured"));
-        if (expectsHint) {
-          expect(hint).toBeDefined();
-          expect(hint).toContain("openclaw models set <provider/model>");
-        } else {
-          expect(hint).toBeUndefined();
-        }
-      }),
+          const lines = vi.mocked(runtime.log).mock.calls.map((call) => String(call[0]));
+          const hint = lines.find((line) => line.includes("No model is configured"));
+          if (expectsHint) {
+            expect(hint).toBeDefined();
+            expect(hint).toContain(`run \`${expectsCommand}\``);
+          } else {
+            expect(hint).toBeUndefined();
+          }
+        }),
+      ),
   );
 
   it("creates a role team through non-interactive onboarding and keeps coordinator ownership", async () => {

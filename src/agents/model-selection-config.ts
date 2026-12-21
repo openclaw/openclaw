@@ -24,8 +24,21 @@ import {
   resolveConfiguredModelRef,
 } from "./model-selection-shared.js";
 
-export const NO_MODEL_CONFIGURED_MESSAGE =
-  "No model is configured. Choose one in Settings → Models, send `/model <provider/model>` in chat, or run `openclaw models set <provider/model>`.";
+const NO_MODEL_CONFIGURED_LEAD =
+  "No model is configured. Choose one in Settings → Models, send `/model <provider/model>` in chat";
+
+/**
+ * Completion and warning text for a missing model. CLI surfaces pass a
+ * profile-aware command so the printed remedy targets the same config the run
+ * just wrote; non-CLI consumers keep the default wording.
+ */
+export function formatNoModelConfiguredMessage(
+  setModelCommand = "openclaw models set <provider/model>",
+): string {
+  return `${NO_MODEL_CONFIGURED_LEAD}, or run \`${setModelCommand}\`.`;
+}
+
+export const NO_MODEL_CONFIGURED_MESSAGE = formatNoModelConfiguredMessage();
 
 export function resolveDefaultModelForAgent(
   params: {
