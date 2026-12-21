@@ -91,6 +91,7 @@ describe("transcribeGoogleVertexAudio", () => {
     );
     expect(provider).toMatchObject({
       id: "google-vertex",
+      autoSelect: false,
       capabilities: ["audio"],
       defaultModels: { audio: "gemini-2.5-flash" },
       resolveAuth: expect.any(Function),
@@ -101,11 +102,23 @@ describe("transcribeGoogleVertexAudio", () => {
       source: "google-vertex-adc",
     });
 
+    vi.stubEnv("GOOGLE_CLOUD_LOCATION", "");
+    expect(provider?.resolveAuth?.({ provider: "google-vertex" })).toBeNull();
+    expect(
+      provider?.resolveAuth?.({
+        provider: "google-vertex",
+        providerConfig: { baseUrl: "https://us-central1-aiplatform.googleapis.com", models: [] },
+      }),
+    ).toEqual({
+      kind: "none",
+      source: "google-vertex-adc",
+    });
+
     vi.stubEnv("GOOGLE_CLOUD_PROJECT", "");
     expect(provider?.resolveAuth?.({ provider: "google-vertex" })).toBeNull();
   });
 
-  it("uses the unprefixed global Vertex host and supports baseUrl-derived location", async () => {
+  it("uses the unprefixed global Vertex host via GCLOUD_PROJECT", async () => {
     vi.stubEnv("GOOGLE_CLOUD_PROJECT", "");
     vi.stubEnv("GCLOUD_PROJECT", "vertex-project");
     vi.stubEnv("GOOGLE_CLOUD_LOCATION", "global");
@@ -124,6 +137,56 @@ describe("transcribeGoogleVertexAudio", () => {
     expect(getRequest().url).toBe(
       "https://aiplatform.googleapis.com/v1/projects/vertex-project/locations/global/publishers/google/models/gemini-2.5-flash:generateContent",
     );
+  });
+
+  it("derives location from baseUrl when GOOGLE_CLOUD_LOCATION is unset", async () => {
+    vi.stubEnv("GOOGLE_CLOUD_LOCATION", "");
+    const { fetchFn, getRequest } = createRequestCaptureJsonFetch({
+      candidates: [{ content: { parts: [{ text: "from-baseurl" }] } }],
+    });
+
+    const result = await transcribeGoogleVertexAudio({
+      buffer: Buffer.from("audio"),
+      fileName: "voice.wav",
+      apiKey: "unused",
+      baseUrl: "https://us-central1-aiplatform.googleapis.com",
+      timeoutMs: 1000,
+      fetchFn,
+    });
+
+    expect(result).toEqual({ text: "from-baseurl", model: "gemini-2.5-flash" });
+    expect(getRequest().url).toBe(
+      "https://us-central1-aiplatform.googleapis.com/v1/projects/vertex-project/locations/us-central1/publishers/google/models/gemini-2.5-flash:generateContent",
+    );
+  });
+
+  it("honors custom-header request.auth without invoking ADC or attaching Bearer", async () => {
+    const { fetchFn, getRequest } = createRequestCaptureJsonFetch({
+      candidates: [{ content: { parts: [{ text: "custom-header-proxy" }] } }],
+    });
+
+    const result = await transcribeGoogleVertexAudio({
+      buffer: Buffer.from("audio"),
+      fileName: "voice.wav",
+      apiKey: "unused",
+      baseUrl: "https://vertex-proxy.example.com",
+      request: {
+        auth: {
+          mode: "header",
+          headerName: "X-Proxy-Key",
+          value: "proxy-secret-value",
+        },
+      },
+      timeoutMs: 1000,
+      fetchFn,
+    });
+
+    expect(result).toEqual({ text: "custom-header-proxy", model: "gemini-2.5-flash" });
+    expect(resolveGoogleVertexAuthorizedUserHeadersMock).not.toHaveBeenCalled();
+    const headers = new Headers(getRequest().init?.headers);
+    expect(headers.get("x-proxy-key")).toBe("proxy-secret-value");
+    expect(headers.has("authorization")).toBe(false);
+    expect(headers.has("x-goog-api-key")).toBe(false);
   });
 
   it("preserves an explicit caller Authorization header without calling ADC", async () => {

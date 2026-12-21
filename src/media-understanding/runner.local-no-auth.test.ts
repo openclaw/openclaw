@@ -190,3 +190,91 @@ it.each([
     });
   },
 );
+
+it("passes the effective media baseUrl to resolveAuth when models.providers lacks baseUrl", async () => {
+  authControl.forceMissingProvider = true;
+  authControl.store = { version: 1, profiles: {} };
+  const observedBaseUrls: Array<string | undefined> = [];
+  await withTestDir({ prefix: "openclaw-media-effective-baseurl-" }, async (agentDir) => {
+    const result = await runMediaFixture("audio", "openclaw-media-effective-baseurl", {
+      agentDir,
+      cfg: {
+        tools: {
+          media: {
+            models: [
+              {
+                provider: "google-vertex",
+                model: "gemini-2.5-flash",
+                baseUrl: "https://us-central1-aiplatform.googleapis.com",
+              },
+            ],
+          },
+        },
+      },
+      providerRegistry: buildProviderRegistry({
+        "google-vertex": {
+          id: "google-vertex",
+          autoSelect: false,
+          capabilities: ["audio"],
+          resolveAuth: (ctx) => {
+            observedBaseUrls.push(ctx.providerConfig?.baseUrl);
+            return ctx.providerConfig?.baseUrl
+              ? { kind: "none", source: "google-vertex-adc" }
+              : null;
+          },
+          transcribeAudio: async ({ model }) => ({ text: "ok", model }),
+        },
+      }),
+    });
+    expect(result.decision.outcome).toBe("success");
+    expect(observedBaseUrls).toEqual(["https://us-central1-aiplatform.googleapis.com"]);
+  });
+});
+
+it("keeps autoSelect: false providers out of automatic audio routing even when active for chat", async () => {
+  authControl.forceMissingProvider = false;
+  authControl.store = {
+    version: 1,
+    profiles: {
+      "google-vertex:default": {
+        type: "api_key",
+        provider: "google-vertex",
+        key: "gcp-vertex-credentials",
+      },
+      "openai:default": { type: "api_key", provider: "openai", key: "openai-key" },
+    },
+  };
+  const vertexTranscribe = vi.fn(async () => ({ text: "vertex" }));
+  const openaiTranscribe = vi.fn(async () => ({ text: "openai-transcript" }));
+  await withEnvAsync({ OPENAI_API_KEY: "test-openai-key" }, async () => {
+    await withTestDir({ prefix: "openclaw-media-autoselect-false-" }, async (agentDir) => {
+      const result = await runMediaFixture("audio", "openclaw-media-autoselect-false", {
+        agentDir,
+        activeModel: { provider: "google-vertex", model: "gemini-2.5-flash" },
+        cfg: {},
+        providerRegistry: buildProviderRegistry({
+          "google-vertex": {
+            id: "google-vertex",
+            autoSelect: false,
+            capabilities: ["audio"],
+            defaultModels: { audio: "gemini-2.5-flash" },
+            transcribeAudio: vertexTranscribe,
+          },
+          openai: {
+            id: "openai",
+            capabilities: ["audio"],
+            autoPriority: { audio: 10 },
+            defaultModels: { audio: "gpt-4o-mini-transcribe" },
+            transcribeAudio: openaiTranscribe,
+          },
+        }),
+      });
+      expect(result.decision.outcome).toBe("success");
+      expect(vertexTranscribe).not.toHaveBeenCalled();
+      expect(openaiTranscribe).toHaveBeenCalledOnce();
+      expect(result.outputs).toMatchObject([
+        { provider: "openai", model: "gpt-4o-mini-transcribe", text: "openai-transcript" },
+      ]);
+    });
+  });
+});

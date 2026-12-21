@@ -198,8 +198,14 @@ export async function transcribeGoogleVertexAudio(
       transport: "media-understanding",
     });
 
-  headers.delete("x-goog-api-key");
-  if (!headers.has("authorization")) {
+  const explicitAuth = params.request?.auth;
+  const usesExplicitApiKeyHeader =
+    explicitAuth?.mode === "header" && explicitAuth.headerName.toLowerCase() === "x-goog-api-key";
+  if (!usesExplicitApiKeyHeader) {
+    headers.delete("x-goog-api-key");
+  }
+  const hasExplicitRequestAuth = explicitAuth !== undefined || headers.has("authorization");
+  if (!hasExplicitRequestAuth) {
     const adcHeaders = await resolveGoogleVertexAuthorizedUserHeaders(params.fetchFn);
     headers.set("authorization", adcHeaders.Authorization);
     if (adcHeaders["x-goog-user-project"] && !headers.has("x-goog-user-project")) {

@@ -336,10 +336,20 @@ export async function resolveProviderExecutionAuth(params: {
         }
       }
     }
+    const requestContext = resolveProviderRequestContext({
+      cfg: params.cfg,
+      entry: params.entry,
+      config: params.cfg.tools?.media?.[params.capability],
+      providerId: params.providerId,
+    });
+    const effectiveProviderConfig =
+      requestContext.baseUrl && requestContext.baseUrl !== providerConfig?.baseUrl
+        ? { ...providerConfig, baseUrl: requestContext.baseUrl }
+        : providerConfig;
     const context = {
       config: params.cfg,
       provider: params.providerId,
-      providerConfig,
+      providerConfig: effectiveProviderConfig,
     };
     const providerAuth = params.provider?.resolveAuth?.(context);
     if (providerAuth?.kind === "none") {

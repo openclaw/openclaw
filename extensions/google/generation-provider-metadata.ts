@@ -157,6 +157,7 @@ export function createGoogleVertexMediaUnderstandingProviderMetadata(): Omit<
 > {
   return {
     id: "google-vertex",
+    autoSelect: false,
     capabilities: ["audio"],
     defaultModels: { ...GOOGLE_VERTEX_MEDIA_UNDERSTANDING_DEFAULT_MODELS },
     resolveAuth: (ctx) =>

@@ -76,6 +76,7 @@ export type MediaUnderstandingProviderAuthContext = ProviderResolveSyntheticAuth
 
 export type MediaUnderstandingProvider = MediaUnderstandingProviderMetadata & {
   id: string;
+  autoSelect?: boolean;
   inheritConfiguredImageCapability?: boolean;
   sharedEntryCapabilities?: MediaUnderstandingCapability[];
   resolveAuth?: (
