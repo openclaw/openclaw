@@ -2,9 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CommandProcessCleanupError } from "../process/exec-result.js";
 import {
   boxSessionBusAddress,
+  clearContainerMarkers,
   distroboxTestEnv,
   hostUserBusAddress,
   selectTestTransport,
+  setContainerMarker,
   setHostUserRuntime,
 } from "../test-utils/container-host-fs.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
@@ -12,7 +14,6 @@ import { resolveContainerHostServiceBlock } from "./container-host.js";
 import { ServiceOwnershipRefusalError } from "./service-inspection-error.js";
 import { GatewayServiceAuthorityError } from "./service-update-authority.js";
 
-const runFiles = vi.hoisted(() => new Map<string, string>());
 const resolveSystemdUserTransport = vi.hoisted(() => vi.fn());
 
 vi.mock("./systemd-user-transport.js", async (importOriginal) => ({
@@ -20,29 +21,11 @@ vi.mock("./systemd-user-transport.js", async (importOriginal) => ({
   resolveSystemdUserTransport,
 }));
 
-vi.mock("node:fs", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:fs")>();
-  const { withHostUserRuntime } = await import("../test-utils/container-host-fs.js");
-  const isRunFile = (file: unknown): file is string =>
-    typeof file === "string" &&
-    (file.startsWith("/run/.") || file === "/etc/profile.d/distrobox_profile.sh");
-  return {
-    ...withHostUserRuntime(actual),
-    existsSync: (file: Parameters<typeof actual.existsSync>[0]) =>
-      isRunFile(file) ? runFiles.has(file) : actual.existsSync(file),
-    readFileSync: (...args: Parameters<typeof actual.readFileSync>) => {
-      const [file] = args;
-      if (!isRunFile(file)) {
-        return actual.readFileSync(...args);
-      }
-      const text = runFiles.get(file);
-      if (text === undefined) {
-        throw Object.assign(new Error(`ENOENT: ${file}`), { code: "ENOENT" });
-      }
-      return text;
-    },
-  };
-});
+vi.mock("node:fs", async (importOriginal) =>
+  (await import("../test-utils/container-host-fs.js")).withHostUserRuntime(
+    await importOriginal<typeof import("node:fs")>(),
+  ),
+);
 
 const podmanContainerEnv = 'engine="podman-5.4.0"\nname="dev-box"\nid="abc"\nrootless=1\n';
 const toolboxEnv = {
@@ -51,8 +34,8 @@ const toolboxEnv = {
 };
 
 function enterToolbox() {
-  runFiles.set("/run/.containerenv", podmanContainerEnv);
-  runFiles.set("/run/.toolbxenv", "");
+  setContainerMarker("/run/.containerenv", podmanContainerEnv);
+  setContainerMarker("/run/.toolbxenv", "");
 }
 
 function block(
@@ -70,7 +53,7 @@ describe("resolveContainerHostServiceBlock", () => {
   });
 
   afterEach(() => {
-    runFiles.clear();
+    clearContainerMarkers();
     setHostUserRuntime("absent");
     vi.restoreAllMocks();
   });
@@ -91,9 +74,9 @@ describe("resolveContainerHostServiceBlock", () => {
 
   it("distinguishes direct distrobox attachments from ordinary containers with a shared bus", async () => {
     const env = { ...distroboxTestEnv, DISTROBOX_ENTER_PATH: undefined };
-    runFiles.set("/run/.containerenv", podmanContainerEnv);
+    setContainerMarker("/run/.containerenv", podmanContainerEnv);
     expect(await block(env)).toBeUndefined();
-    runFiles.set("/etc/profile.d/distrobox_profile.sh", "");
+    setContainerMarker("/etc/profile.d/distrobox_profile.sh", "");
     expect((await block(env))?.message).toContain('distrobox container "dev-box"');
     setHostUserRuntime("private");
     expect(await block(env)).toBeUndefined();
@@ -113,7 +96,7 @@ describe("resolveContainerHostServiceBlock", () => {
   it.each(["/run/.toolbxenv", "/run/.toolboxenv"])(
     "identifies a sanitized, unnamed Toolbx by %s only with a shared manager",
     async (marker) => {
-      runFiles.set(marker, "");
+      setContainerMarker(marker, "");
       expect((await block({}))?.message).toContain("inside the Toolbx container.");
       setHostUserRuntime("private");
       expect(await block({})).toBeUndefined();
@@ -295,7 +278,7 @@ describe("resolveContainerHostServiceBlock", () => {
   });
 
   it("ignores relative distrobox paths and Toolbx variables without a marker", async () => {
-    runFiles.set("/run/.containerenv", podmanContainerEnv);
+    setContainerMarker("/run/.containerenv", podmanContainerEnv);
     expect(await block({ ...distroboxTestEnv, DISTROBOX_ENTER_PATH: "distrobox-enter" })).toBe(
       undefined,
     );

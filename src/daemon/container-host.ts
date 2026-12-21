@@ -111,12 +111,14 @@ export function detectServiceContainer(env: NodeJS.ProcessEnv): ContainerHost | 
   return undefined;
 }
 
+export type ContainerHostServiceBlock = { message: string; hints: string[] };
+
 export async function resolveContainerHostServiceBlock(params: {
   service: "gateway" | "node";
   wrapperPath?: string;
   env?: NodeJS.ProcessEnv;
   isInstalled?: () => Promise<boolean>;
-}): Promise<{ message: string; hints: string[] } | undefined> {
+}): Promise<ContainerHostServiceBlock | undefined> {
   if (params.wrapperPath?.trim()) {
     return undefined;
   }
