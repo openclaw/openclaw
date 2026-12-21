@@ -324,6 +324,7 @@ async function previewAfterLaterMigration(
     | "scoped"
     | "reversed-clock"
     | "pending-recovery"
+    | "pending-trial"
     | "captured-before-older-completed",
 ) {
   const destination = path.join(stateDir, "agents", "main", "agent", "openclaw-agent.sqlite");
@@ -357,6 +358,20 @@ async function previewAfterLaterMigration(
     const runtime = { root: stateDir, nodePath: process.execPath, version: "1.0.0", buildId: null };
     createRetainedUpdateRecovery({ runId, from: runtime, to: runtime }, { env });
     await closeOpenClawStateDatabaseAsync();
+  } else if (newerOriginal === "pending-trial") {
+    await writeTrial(
+      {
+        v: 2,
+        runId: randomUUID(),
+        target: "releases/next/openclaw",
+        previous: "releases/current/openclaw",
+        version: "2026.12.12",
+        createdAt: Date.now(),
+        attempts: 1,
+        phase: "trial",
+      },
+      resolvePrefix(env),
+    );
   } else if (newerOriginal === "captured-before-older-completed") {
     older.manifest.startedAt = new Date(Date.now() - 120_000).toISOString();
     older.manifest.completedAt = new Date(Date.now() + 10_000).toISOString();
@@ -386,6 +401,13 @@ it.each(["missing", "truncated", "scoped", "reversed-clock"] as const)(
 
 it("keeps both originals while an update recovery is pending", async () => {
   expect(await previewAfterLaterMigration("pending-recovery")).toEqual([
+    ["protected", "awaiting-later-completed-update"],
+    ["protected", "awaiting-later-completed-update"],
+  ]);
+});
+
+it("keeps both originals while a release trial without update history is unsettled", async () => {
+  expect(await previewAfterLaterMigration("pending-trial")).toEqual([
     ["protected", "awaiting-later-completed-update"],
     ["protected", "awaiting-later-completed-update"],
   ]);

@@ -112,6 +112,7 @@ export function collectRecoveryInventory(params: {
   readHistory?: boolean;
   updateReceipts?: boolean;
   committedTrialAt?: number;
+  unsettledTrial?: boolean;
 }) {
   const entries = (directory: string) =>
     params.scan?.directory(directory) ?? fs.readdirSync(directory, { withFileTypes: true });
@@ -244,7 +245,9 @@ export function collectRecoveryInventory(params: {
       params.updateReceipts)
   ) {
     const history = readCompletedUpdateHistory(params.env);
-    settledHistory = Boolean(history && !history.hasPendingRecovery && !history.hasUnfinishedRun);
+    settledHistory = Boolean(
+      history && !history.hasPendingRecovery && !history.hasUnfinishedRun && !params.unsettledTrial,
+    );
     supersededBefore = Math.max(
       history?.latestCompletedStartedAt ?? 0,
       history?.latestVerifiedFinishedAt ?? 0,
@@ -638,6 +641,7 @@ function readUpdateCleanupInventory(params: {
   scan?: RecoveryInventoryScan;
   readHistory?: boolean;
   committedTrialAt?: number;
+  unsettledTrial?: boolean;
 }) {
   const stateDir = path.dirname(
     canonicalMigrationFilePath(path.join(resolveStateDir(params.env), "anchor")),
@@ -696,12 +700,15 @@ export async function collectUpdateCleanupInventoryAsync(
   const trial = admitted ? await readTrial(prefix).catch(() => null) : null;
   const committed = trial?.phase === "committed" && trial.outcome?.status === "succeeded";
   const committedTrialAt = committed && Number.isFinite(trial.createdAt) ? trial.createdAt : 0;
+  const unsettledTrial = trial
+    ? trial.phase !== "committed" && trial.phase !== "rolled-back"
+    : false;
   const read = () =>
     withArtifactPreservingStateReads(() =>
       withOpenClawStateDatabaseReadSnapshot(
         async () => {
           await getActiveOpenClawStateDatabaseReadSnapshotAsync({ env: params.env });
-          return readUpdateCleanupInventory({ ...params, committedTrialAt });
+          return readUpdateCleanupInventory({ ...params, committedTrialAt, unsettledTrial });
         },
         { env: params.env },
       ),
