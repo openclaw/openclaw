@@ -29,6 +29,7 @@ import {
   resetGatewayWorkAdmission,
 } from "../../process/gateway-work-admission.js";
 import { markReplyOperationUserReplyAccepted } from "../../sessions/reply-operation-accepted-reply.js";
+import { trackSteeredRecording } from "../../sessions/reply-operation-steered-input.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import {
@@ -538,9 +539,14 @@ it.each([
   },
 );
 
-it.each([false, true])(
-  "settles a stopped recording without losing the clip (confirmed: %s)",
-  async (confirmed) => {
+it.each([
+  { steered: false, confirmed: false },
+  { steered: false, confirmed: true },
+  { steered: true, confirmed: false },
+  { steered: true, confirmed: true },
+])(
+  "settles a stopped recording without losing the clip (steered: $steered, confirmed: $confirmed)",
+  async ({ steered, confirmed }) => {
     await withOpenClawTestState({ label: "recording-stop" }, async ({ workspaceDir }) => {
       const transcript = createSqliteTranscriptTarget({ dir: workspaceDir });
       const media = [{ url: "media://inbound/clip.wav", nativeAudio: true as const }];
@@ -557,6 +563,9 @@ it.each([false, true])(
       await recorder.persistApproved();
       const replyOperation = runningOperation("main", transcript.sessionId);
       state.runEmbeddedAgentMock.mockImplementationOnce(async () => {
+        if (steered) {
+          trackSteeredRecording(replyOperation, recorder);
+        }
         if (confirmed) {
           recorder.markSentToProvider?.();
         }
@@ -566,7 +575,7 @@ it.each([false, true])(
       try {
         const { outcome } = await runRawTurn({
           replyOperation,
-          opts: { userTurnTranscriptRecorder: recorder },
+          opts: steered ? {} : { userTurnTranscriptRecorder: recorder },
         });
         expect(outcome).toMatchObject({ kind: "aborted", reason: "user" });
         expect(replyOperation.result).toEqual({ kind: "aborted", code: "aborted_by_user" });

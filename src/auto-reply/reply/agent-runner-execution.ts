@@ -41,8 +41,8 @@ import {
   isCronExecutionInputProvenance,
   internalTurnRunProjection,
 } from "../../sessions/input-provenance.js";
+import { readUnsentTurnRecordings } from "../../sessions/reply-operation-steered-input.js";
 import { markReplyOperationExecutionStarted } from "../../sessions/session-controller.js";
-import { readUnsentRecording } from "../../sessions/user-turn-transcript-admission.js";
 import {
   ERROR_DETAILS_SEPARATOR,
   isProviderErrorDetailsEnabled,
@@ -499,10 +499,11 @@ async function executeAgentTurnInternalLoop(
         ? cycle.reason === "user"
         : cycle.kind === "final" || cycle.terminalRunFailed;
     if (stoppedOrFailed) {
-      const recording = readUnsentRecording(
+      const recordings = readUnsentTurnRecordings(
+        params.replyOperation,
         params.followupRun.userTurnTranscriptRecorder ?? params.opts?.userTurnTranscriptRecorder,
       );
-      if (recording) {
+      for (const recording of recordings) {
         const { excludeUnsentRecording } =
           await import("../../sessions/user-turn-transcript-updates.js");
         await excludeUnsentRecording(recording.recorder, recording.revision, () =>

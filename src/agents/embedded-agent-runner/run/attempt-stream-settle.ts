@@ -15,7 +15,7 @@ import { promptAudioInput } from "../../../media/prompt-image-input.js";
 import { sessionMediaLocalRoots } from "../../../media/session-media-local-roots.js";
 import type { ProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
 import { resolveProviderTextTransforms } from "../../../plugins/provider-runtime.js";
-import { readUnsentRecording } from "../../../sessions/user-turn-transcript-admission.js";
+import { readUnsentTurnRecordings } from "../../../sessions/reply-operation-steered-input.js";
 import {
   toolGrantNames,
   readToolGrant,
@@ -498,8 +498,13 @@ export async function prepareEmbeddedAttemptTransport(input: {
     input.assertCronRootCurrent?.();
     assertAccessCurrent?.();
   };
-  const recording = readUnsentRecording(attempt.userTurnTranscriptRecorder);
-  if (recording && !(await recordingMatchesAttempt(recording, attempt, input.sessionAgentId))) {
+  for (const recording of readUnsentTurnRecordings(
+    attempt.replyOperation,
+    attempt.userTurnTranscriptRecorder,
+  )) {
+    if (await recordingMatchesAttempt(recording, attempt, input.sessionAgentId)) {
+      continue;
+    }
     const { excludeUnsentRecording } =
       await import("../../../sessions/user-turn-transcript-updates.js");
     await excludeUnsentRecording(recording.recorder, recording.revision, assertRunCurrent);

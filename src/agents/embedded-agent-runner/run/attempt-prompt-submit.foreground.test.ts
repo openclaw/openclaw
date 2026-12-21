@@ -10,6 +10,8 @@ import { upsertSessionEntryCore } from "../../../config/sessions/session-accesso
 import { memorySessionActorOwners } from "../../../config/sessions/session-actor-memory-owner.js";
 import { acquireSessionActorStorage } from "../../../config/sessions/session-actor-storage-acquisition.js";
 import type { Context } from "../../../llm/types.js";
+import { trackSteeredRecording } from "../../../sessions/reply-operation-steered-input.js";
+import { createReplyOperation } from "../../../sessions/session-controller.js";
 import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
 import { readUnsentRecording } from "../../../sessions/user-turn-transcript-admission.js";
 import { excludeUnsentRecording } from "../../../sessions/user-turn-transcript-updates.js";
@@ -454,6 +456,57 @@ it.each(["none", "http", "stream"])(
     });
   },
 );
+
+it("only confirms steered recordings carried by the responding request", async () => {
+  await withOpenClawTestState({ label: "recording-steer" }, async ({ workspaceDir }) => {
+    const target = createSqliteTranscriptTarget({ dir: workspaceDir, sessionId });
+    const replyOperation = createReplyOperation({
+      sessionId,
+      sessionKey: target.sessionKey,
+      resetTriggered: false,
+    });
+    const makeClip = async (idempotencyKey: string) => {
+      const message = {
+        ...makeUserMessage("listen", 1),
+        idempotencyKey,
+        __openclaw: {
+          media: [{ url: "media://inbound/clip.wav", nativeAudio: true as const }],
+          chatSendRuntime: { recordingRevision: "selected" },
+        },
+      };
+      const recorder = createUserTurnTranscriptRecorder({ target, message });
+      await recorder.persistApproved();
+      trackSteeredRecording(replyOperation, recorder);
+      return { message, recorder };
+    };
+    try {
+      const sent = await makeClip("steer:sent");
+      const waiting = await makeClip("steer:waiting");
+      const { activeSession } = createSession();
+      const failure = new Error("stream interrupted");
+      activeSession.agent.streamFn = async (_model, _context, options) => {
+        await notifyProviderStreamOpened({ options, cancelStream: vi.fn() });
+        throw failure;
+      };
+      const attempt = { sessionId, replyOperation };
+      await expect(
+        submitEmbeddedAttemptPrompt({
+          ...createBaseInput(),
+          activeSession,
+          attempt,
+          promptActiveSession: async (_prompt, options) => {
+            options?.preflightResult?.(true);
+            await activeSession.agent.streamFn(testModel, { messages: [{ ...sent.message }] }, {});
+          },
+        }),
+      ).rejects.toBe(failure);
+      expect(readUnsentRecording(sent.recorder)).toBeUndefined();
+      expect(readUnsentRecording(waiting.recorder)?.revision).toBe("selected");
+    } finally {
+      replyOperation.complete();
+    }
+  });
+});
 
 describe("provider retry and cold history", () => {
   const provider = { id: "fixture", label: "Fixture", auth: [] };

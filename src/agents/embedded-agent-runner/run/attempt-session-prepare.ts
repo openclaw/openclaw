@@ -11,6 +11,7 @@ import {
   normalizeInputProvenance,
   shouldPreserveUserFacingSessionStateForInputProvenance,
 } from "../../../sessions/input-provenance.js";
+import { trackSteeredRecording } from "../../../sessions/reply-operation-steered-input.js";
 import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
 import { createPreparedEmbeddedAgentSettingsManager } from "../../agent-project-settings.js";
 import { isAgentToolRepeatGuardEnabled } from "../../agent-scope.js";
@@ -592,6 +593,9 @@ export async function prepareEmbeddedAttemptSessionManager(
     onUserMessagePersisted: (message, runtimeMessage) => {
       latestPersistedUserMessage = message;
       latestRuntimeUserMessage = runtimeMessage;
+      if (latestUserTurnTranscriptRecorder !== attempt.userTurnTranscriptRecorder) {
+        trackSteeredRecording(attempt.replyOperation, latestUserTurnTranscriptRecorder);
+      }
       if (runtimeMessage) {
         userTranscriptContextRegistry.record(
           runtimeMessage,

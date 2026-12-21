@@ -6,7 +6,7 @@ import {
   type SessionSourceAssertion,
 } from "../../../config/sessions/session-source-authority.js";
 import type { ImageContent, UserMessage } from "../../../llm/types.js";
-import { readUnsentRecording } from "../../../sessions/user-turn-transcript-admission.js";
+import { readUnsentTurnRecordings } from "../../../sessions/reply-operation-steered-input.js";
 import { readModelPromptProjection } from "../../../sessions/user-turn-transcript.message.js";
 import type { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
 import { isTextContentBlock } from "../../content-blocks.js";
@@ -89,6 +89,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
     | "skipPreparedUserTurnMessage"
     | "afterRepetition"
     | "suppressNextUserMessagePersistence"
+    | "replyOperation"
     | "userTurnTranscriptRecorder"
     | "inputAlreadyDelivered"
     | "abortSignal"
@@ -284,9 +285,31 @@ export async function submitEmbeddedAttemptPrompt(input: {
               });
             }
             attemptDispatched = true;
-            const recording = readUnsentRecording(projectionRecorder);
-            if (recording) {
-              const confirm = () => recording.recorder.markSentToProvider?.();
+            const recordings = readUnsentTurnRecordings(attempt.replyOperation, projectionRecorder);
+            if (!recordings.some(({ recorder }) => recorder === projectionRecorder)) {
+              projectionRecorder?.markSentToProvider?.();
+            }
+            const submitted = recordings.filter(({ recorder }) => {
+              if (recorder === projectionRecorder) {
+                return true;
+              }
+              const key = persistedUserTurnKey(recorder);
+              return (
+                key &&
+                context.messages.some(
+                  (message) =>
+                    message.role === "user" &&
+                    "idempotencyKey" in message &&
+                    message.idempotencyKey === key,
+                )
+              );
+            });
+            if (submitted.length) {
+              const confirm = () => {
+                for (const { recorder } of submitted) {
+                  recorder.markSentToProvider?.();
+                }
+              };
               requestOptions = withProviderAcceptanceObserver<NonNullable<typeof options>>(
                 {
                   ...options,
@@ -301,8 +324,6 @@ export async function submitEmbeddedAttemptPrompt(input: {
                   }
                 },
               );
-            } else {
-              projectionRecorder?.markSentToProvider?.();
             }
           }
           input.startProviderRequestPreparation?.();
