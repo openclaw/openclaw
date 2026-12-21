@@ -13,7 +13,7 @@ Talk mode covers these runtime shapes:
 - **iOS Talk (realtime)**: client-owned WebRTC for OpenAI realtime configs that select `webrtc` transport or omit transport. This path includes framed and frameless transcript/audio events. Explicit `gateway-relay`, `provider-websocket`, and non-OpenAI realtime configs stay on the Gateway-owned relay. Non-realtime configs use the native speech loop.
 - **Apple Watch standalone Talk**: native WebRTC/Opus over UDP with Gateway-owned call control (`gateway-control-v1`). The Watch uses the Gateway's configured realtime provider. It keeps tools and transcript ownership on the Gateway. Unsupported configurations fail visibly without a relay fallback.
 - **Browser Talk**: `talk.client.create` for client-owned `webrtc`/`provider-websocket` sessions, or `talk.session.create` for Gateway-owned `gateway-relay` sessions. `managed-room` is reserved for Gateway handoff and walkie-talkie rooms.
-- **Android Talk (realtime)**: Android uses the Gateway-owned relay (`talk.session.create`) when `talk.catalog` reports the realtime group ready, including supported GPT-Live models advertised through `talk.config`. Android never opens a client-owned WebRTC session. Unlisted GPT-Live routes and explicit `stt-tts` mode use native Talk.
+- **Android Talk (realtime)**: voice-only Talk uses the Gateway-owned relay (`talk.session.create`) when `talk.catalog` reports the realtime group ready. With OpenAI WebRTC Talk configured for `gpt-live-1.2`, the Talk waveform opens a Gateway-controlled call with optional camera sharing. Unlisted GPT-Live routes and explicit `stt-tts` mode use native Talk.
 - **Transcription-only clients**: `talk.session.create({ mode: "transcription", transport: "gateway-relay", brain: "none" })`, then `talk.session.appendAudio` and `talk.session.close` for captions/dictation without an assistant voice response. One-shot uploaded voice notes still use the [media understanding](/nodes/media-understanding) audio path.
 
 Control UI dictation stops capture immediately, then waits for the provider's
@@ -166,7 +166,7 @@ for configuration and the limits on host-enforced meeting participation.
 | Voice Call and telephony    | Platform-key backend WebSocket                                                                 |
 | iOS client-owned Talk       | Native WebRTC voice; live camera with public `gpt-live-1.2`                                    |
 | Apple Watch standalone Talk | Gateway-controlled WebRTC implemented; physical Watch verification pending                     |
-| Android realtime Talk       | Gateway-advertised released routes use relay; Android live audio verification pending          |
+| Android realtime Talk       | Released voice routes use relay; live camera uses WebRTC; physical verification pending        |
 
 These rows describe transport paths, not account entitlement. For model capability limits, see [Discord voice policies](/channels/discord/voice-channels#voice-channels)
 and [Voice Call tools](/plugins/voice-call#realtime-voice-conversations).

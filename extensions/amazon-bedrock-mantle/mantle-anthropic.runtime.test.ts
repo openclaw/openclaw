@@ -215,6 +215,13 @@ describe("createMantleAnthropicStreamFn", () => {
     });
   });
 
+  it.each(["claude-opus-5-6", "claude-sonnet-5-6"])("defaults %s to adaptive medium", (id) => {
+    expect(captureStreamOptions(createReasoningModel(id, id))).toMatchObject({
+      thinkingEnabled: true,
+      effort: "medium",
+    });
+  });
+
   it("defaults Mythos 5 to adaptive high reasoning", () => {
     const options = captureStreamOptions(
       createReasoningModel("claude-mythos-5", "Claude Mythos 5", {
@@ -273,7 +280,13 @@ describe("createMantleAnthropicStreamFn", () => {
         expect((await capture(id, "high")).output_config).toMatchObject({ effort: "high" });
         expect((await capture(id, "minimal")).output_config).toMatchObject({ effort: "low" });
       }
-      for (const id of ["claude-sonnet-5", "claude-mythos-5", "claude-mythos-preview"]) {
+      for (const id of [
+        "claude-opus-5-6",
+        "claude-sonnet-5-6",
+        "claude-sonnet-5",
+        "claude-mythos-5",
+        "claude-mythos-preview",
+      ]) {
         expect((await capture(id, "off")).output_config).toMatchObject({ effort: "low" });
       }
       for (const level of ["max", "xhigh"] as const) {
