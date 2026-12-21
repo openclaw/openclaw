@@ -17,7 +17,33 @@ A failed CUA action is never retried through Peekaboo.
 
 **Cloud sessions.** In a [cloud session](/gateway/cloud-sessions#desktop-and-computer-control), the tool always uses the session's own desktop. A conversation whose agent stays on the Gateway can attach a temporary Crabbox by passing its `environmentId` on the first `computer` call; a missing or stopped attachment never redirects input to another computer. See [Cloud Worker Desktop](/gateway/cloud-workers/desktop).
 
-When you take control of a cloud environment in the Desktop panel, agent input pauses and pending input is cancelled, but the agent can still see the screen. Ask it to resume and it calls `action: "take_control"`, which makes your viewer view-only. You can take control back at any time. Interrupted actions are not replayed.
+Taking control in the Desktop panel pauses ordinary agent input to that desktop. Cloud environments also cancel pending input; input already dispatched on a Gateway host or paired node may finish. The agent can still observe the screen. When asked to resume, it calls `action: "take_control"` to return your viewer to view-only and capture a fresh screenshot of the same desktop. You can take control again at any time. Interrupted actions are not replayed.
+
+## Show the desktop on a phone
+
+On a compatible iOS or Android build that advertises `ui-desktop-commands`, ask
+the agent to show the selected desktop. The agent uses
+`screen` with `action: "desktop_show"` and an exact `environmentId`: `gateway`,
+`node:<nodeId>`, or the task's cloud environment ID. The native viewer opens
+view-only in the requesting foreground conversation. **Take control** explicitly
+enables human input. Hiding or reopening the viewer never answers a question.
+A real human-only blocker can instead use the same source in an
+[`ask_user` manual-step handoff](/tools/ask-user#required-manual-steps).
+
+This reuses existing authenticated desktop streaming on macOS, Windows, and
+Linux. Configure the existing Screen Sharing/VNC service and computer provider
+for the **same interactive desktop**. macOS Screen Sharing, Windows TightVNC,
+and Linux TigerVNC remain platform setup prerequisites; the mobile handoff does
+not install them, grant OS permissions, unlock a machine, or create a desktop.
+A Gateway running as a service outside the graphical session may have no usable
+desktop. Windows secure/UAC screens and locked sessions can be unavailable.
+Managed desktop creation remains Linux-only.
+
+External VNC and native computer providers do not inherently identify the same
+framebuffer. Verify that alignment before claiming a human-to-agent recheck;
+the managed Gateway route continues to refuse an external-VNC mismatch. Android
+connections saved with a TLS fingerprint continue to refuse embedded pages;
+use a separately authorized supported trust route for positive viewer tests.
 
 ## Requirements
 

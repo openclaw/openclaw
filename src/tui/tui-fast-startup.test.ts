@@ -63,7 +63,8 @@ const { FakeTerminal, terminalRef } = vi.hoisted(() => {
   };
 });
 
-vi.mock("./tui-process-terminal.js", () => ({
+vi.mock("./tui-process-terminal.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./tui-process-terminal.js")>()),
   TuiProcessTerminal: class MockTuiProcessTerminal extends FakeTerminal {
     constructor() {
       super();

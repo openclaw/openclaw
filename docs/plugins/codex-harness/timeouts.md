@@ -61,6 +61,12 @@ seconds for other actions. With 30 seconds of completion grace, the dynamic
 tool watchdog allows 210 seconds for uploads and 630 seconds for other
 actions. Stop and turn deadlines still apply.
 
+Crabbox creation, shutdown and remote commands use their existing operation
+budgets instead of the ordinary 90 second watchdog. Creation allows its initial
+status read plus the 20 minute creation request. Shutdown allows ten minutes;
+remote commands allow their preparation and command budgets. The watchdog adds
+30 seconds for completion. Stop and authority cancellation still apply.
+
 Foreground `node_exec` uses the exec tool's resolved command and node transport
 budget instead of the ordinary 90 second default or 600 second cap. An omitted
 `timeoutSeconds` inherits the exec tool's runtime, per-agent, or global default
