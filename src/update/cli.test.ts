@@ -2,7 +2,6 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
-import * as clack from "@clack/prompts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
 import * as terminal from "../cli/terminal-interactivity.js";
@@ -35,6 +34,12 @@ import type { prepareUpdate } from "./run.js";
 import { createTrialPending, resolvePrefix, switchLink, writeTrial } from "./store.js";
 import * as releaseStore from "./store.js";
 import type * as TargetModule from "./target.js";
+
+const clackPrompts = vi.hoisted(() => ({ confirm: vi.fn() }));
+vi.mock("@clack/prompts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@clack/prompts")>()),
+  confirm: clackPrompts.confirm,
+}));
 
 vi.mock("../version.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../version.js")>()),
@@ -1048,7 +1053,7 @@ it.runIf(process.platform === "linux").each([
     );
     vi.spyOn(systemdLauncher, "inspectSystemdLauncherDropIn").mockResolvedValue(launcherDropIn);
     vi.spyOn(terminal, "isTerminalInteractive").mockReturnValue(true);
-    const confirm = vi.spyOn(clack, "confirm").mockResolvedValue(confirmed);
+    const confirm = clackPrompts.confirm.mockReset().mockResolvedValue(confirmed);
     const run = runReleaseUpdateCli({ json: false, yes, restart: true, runningRoot: root });
     if (yes) {
       await expect(run).rejects.toThrow("install mismatch");
