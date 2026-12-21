@@ -90,21 +90,21 @@ it.each([
   async (model, port, direction, gatewayOwned, expectsCamera) => {
     const fetchImpl = liveFetch();
     const fixture = liveBroker({ fetchImpl });
-    const reservation = await reserveBrowserSession(fixture.realtime, {
-      providerConfig: {},
-      model,
-      runAgentConsult: fixture.runAgentConsult,
-      ...(gatewayOwned
+    const sessionRequest = { providerConfig: {}, model, runAgentConsult: fixture.runAgentConsult };
+    const reservation = await reserveBrowserSession(
+      fixture.realtime,
+      gatewayOwned
         ? {
-            clientControl: { owner: "gateway" as const },
+            ...sessionRequest,
+            clientControl: { owner: "gateway" },
             gatewayControl: {
               bindBridge: vi.fn(),
               bindControl: vi.fn(),
-              handleDelegationInput: () => "consult" as const,
+              handleDelegationInput: () => "consult",
             },
           }
-        : {}),
-    });
+        : sessionRequest,
+    );
     const audio = SDP.replace("m=audio", "a=recvonly\r\nm=audio") + "a=sendrecv\r\n";
     const videoDirection = direction ? `a=${direction}\r\n` : "";
     const sdp = port
