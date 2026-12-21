@@ -49,7 +49,7 @@ export function sessionWorktreeAvailability(
   return "unavailable";
 }
 
-class SessionWorktreeUnavailableError extends SessionWorkStartInvalidatedError {
+export class SessionWorktreeUnavailableError extends SessionWorkStartInvalidatedError {
   constructor(
     id: string,
     label: string | undefined,
