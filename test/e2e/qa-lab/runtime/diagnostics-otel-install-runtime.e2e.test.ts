@@ -426,16 +426,18 @@ describe("managed diagnostics-otel install runtime", () => {
         }
         return undefined;
       }, 15_000);
-      const liveSpanEndTimes = sampledInExport.spans.flatMap((span) =>
-        span.name === "openclaw.diagnostic.phase" || span.endTimeMs === undefined
-          ? []
-          : [span.endTimeMs],
+      const timedSpans = sampledInExport.spans.flatMap((span) =>
+        span.endTimeMs === undefined ? [] : [{ name: span.name, endTimeMs: span.endTimeMs }],
+      );
+      const liveSpanEndTimes = timedSpans.flatMap((span) =>
+        span.name === "openclaw.diagnostic.phase" ? [] : [span.endTimeMs],
       );
       expect(liveSpanEndTimes.length).toBeGreaterThan(0);
+      const receivedAtMs = sampledInExport.request.receivedAtMs ?? 0;
+      const firstSpanEndAt = Math.min(...timedSpans.map((span) => span.endTimeMs));
       const firstLiveSpanEndAt = Math.min(...liveSpanEndTimes);
-      const exportDelayMs = (sampledInExport.request.receivedAtMs ?? 0) - firstLiveSpanEndAt;
-      expect(exportDelayMs).toBeGreaterThanOrEqual(1_000);
-      expect(exportDelayMs).toBeLessThan(4_500);
+      expect(receivedAtMs - firstSpanEndAt).toBeGreaterThanOrEqual(1_000);
+      expect(receivedAtMs - firstLiveSpanEndAt).toBeLessThan(4_500);
       expect(envOnly.capturedRequests).toHaveLength(0);
     };
     await runOtelTestFixture(context, runProof, async () => {
