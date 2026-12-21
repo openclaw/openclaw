@@ -360,7 +360,7 @@ function renderConnectionChoices(error = null) {
       : "Most people choose this computer. OpenClaw installs everything and keeps your assistant running in the background."),
     dot: error ? "error" : "idle",
     eyebrow: "CHOOSE YOUR GATEWAY",
-    keepLineBreaks: Boolean(error),
+    keepLineBreaks: Boolean(error) && firstRunBuild?.platform === "linux",
     title: "Where should your assistant live?",
   });
   show(elements.connectionChoices, true);
@@ -637,7 +637,7 @@ async function install() {
       description: message,
       dot: "error",
       eyebrow: "SETUP ISSUE",
-      keepLineBreaks: true,
+      keepLineBreaks: firstRunBuild?.platform === "linux",
       showInstall: true,
       title: "OpenClaw needs attention",
     });
