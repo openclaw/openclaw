@@ -19,7 +19,7 @@ import {
   type SandboxContainerEngine,
   type SandboxContainerEngineTarget,
 } from "./container-engine.js";
-import { containerState } from "./container-inspect.js";
+import { containerState, inspectContainerStates } from "./container-inspect.js";
 import { resolveDockerSourceNamespace, type InspectedSandboxMount } from "./docker-mount-source.js";
 import {
   getSandboxHostPathPolicyKey,
@@ -81,6 +81,7 @@ export function createSharedWorkspaceMigrationInventory() {
     string,
     Promise<Array<{ id: string; name?: string; cutover: boolean }>>
   >();
+  const inspections = new Map<string, ReturnType<typeof inspectContainerStates>>();
   const retired = new Set<string>();
   const retainedRoots = new Set<string>();
   const engineProbes = new Map<string, Promise<string | undefined>>();
@@ -98,6 +99,20 @@ export function createSharedWorkspaceMigrationInventory() {
     retainRoot,
     isRetired: (engine: SandboxContainerEngine, id: string) =>
       retired.has(JSON.stringify([engineKey(engine), id])),
+    async inspect(engine: SandboxContainerEngine, ids: readonly string[], signal: AbortSignal) {
+      const key = engineKey(engine);
+      let pending = inspections.get(key);
+      if (!pending) {
+        pending = inspectContainerStates(engine, ids, signal);
+        inspections.set(key, pending);
+      }
+      const states = await racePromiseWithAbortSignal(pending, signal);
+      signal.throwIfAborted();
+      if (ids.some((id) => !states.has(id))) {
+        throw new Error("Shared sandbox inventory changed during admission.");
+      }
+      return states;
+    },
     retainedRoots: () => [...retainedRoots],
     takeRetainedRoots() {
       const roots = [...retainedRoots];
@@ -597,6 +612,11 @@ export async function assertLegacySharedWorkspaceRetired(
       }
     }
     params.assertCurrent();
+    const legacyIds = listed
+      .filter(({ id, cutover }) => !cutover && !inventory.isRetired(engine, id))
+      .map(({ id }) => id);
+    const states = await inventory.inspect(engine, legacyIds, probeSignal());
+    params.assertCurrent();
     for (const { id, name, cutover } of listed) {
       if (cutover || inventory.isRetired(engine, id)) {
         continue;
@@ -610,9 +630,9 @@ export async function assertLegacySharedWorkspaceRetired(
       const recorded =
         reconciled?.migration ?? (runtime ? recordedMigrations.get(runtime) : undefined);
       const migration = recorded?.id === id ? recorded : undefined;
-      const state = await containerState(engine, id, { strict: true, signal: probeSignal() });
+      const state = states.get(id);
       params.assertCurrent();
-      if (!state.exists || state.sharedWorkspaceCutover) {
+      if (!state?.exists || state.sharedWorkspaceCutover) {
         continue;
       }
       if (

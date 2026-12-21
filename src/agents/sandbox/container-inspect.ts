@@ -142,21 +142,18 @@ export async function dockerContainerState(name: string) {
   return await containerState(DOCKER_SANDBOX_ENGINE, name);
 }
 
+const containerStateFormat =
+  '{"Id":{{json .ID}},"State":{{json .State}},"Labels":{{json .Config.Labels}},"ReadonlyRootfs":{{json .HostConfig.ReadonlyRootfs}},"Mounts":{{json .Mounts}},"Tmpfs":{{json .HostConfig.Tmpfs}}}';
+
 export async function containerState(
   engine: SandboxContainerEngine,
   name: string,
   options: { strict?: boolean; includePaused?: boolean; signal?: AbortSignal } = {},
 ) {
-  const result = await execContainer(
-    engine,
-    [
-      "inspect",
-      "-f",
-      '{"Id":{{json .ID}},"State":{{json .State}},"Labels":{{json .Config.Labels}},"ReadonlyRootfs":{{json .HostConfig.ReadonlyRootfs}},"Mounts":{{json .Mounts}},"Tmpfs":{{json .HostConfig.Tmpfs}}}',
-      name,
-    ],
-    { allowFailure: true, signal: options.signal },
-  );
+  const result = await execContainer(engine, ["inspect", "-f", containerStateFormat, name], {
+    allowFailure: true,
+    signal: options.signal,
+  });
   if (result.code !== 0) {
     if (
       options.strict &&
@@ -170,7 +167,10 @@ export async function containerState(
     }
     return { exists: false as const, running: false };
   }
-  const data: unknown = JSON.parse(result.stdout);
+  return parseContainerState(JSON.parse(result.stdout), options.includePaused);
+}
+
+function parseContainerState(data: unknown, includePaused = false) {
   if (!isRecord(data) || typeof data.Id !== "string" || !/^[a-f0-9]{64}$/u.test(data.Id)) {
     throw new Error("Container inspect did not return an immutable container ID.");
   }
@@ -185,7 +185,7 @@ export async function containerState(
   return {
     exists: true as const,
     running: data.State.Running,
-    ...(options.includePaused ? { paused: data.State.Paused } : {}),
+    ...(includePaused ? { paused: data.State.Paused } : {}),
     id: data.Id,
     readOnlyRoot: data.ReadonlyRootfs === true,
     configHash: typeof configHash === "string" && configHash ? configHash : null,
@@ -197,6 +197,44 @@ export async function containerState(
       isRecord(data.Labels) && data.Labels[SANDBOX_SHARED_WORKSPACE_CUTOVER_LABEL] === "1",
     mounts: parseInspectedSandboxMounts(data.Mounts, data.Tmpfs),
   };
+}
+
+export async function inspectContainerStates(
+  engine: SandboxContainerEngine,
+  ids: readonly string[],
+  signal?: AbortSignal,
+): Promise<Map<string, Awaited<ReturnType<typeof containerState>>>> {
+  const uniqueIds = [...new Set(ids)];
+  if (uniqueIds.some((id) => !/^[a-f0-9]{64}$/u.test(id))) {
+    throw new Error("Container inventory requires immutable container IDs.");
+  }
+  const states = new Map<string, Awaited<ReturnType<typeof containerState>>>();
+  for (let offset = 0; offset < uniqueIds.length; offset += 64) {
+    const selected = uniqueIds.slice(offset, offset + 64);
+    const result = await execContainer(
+      engine,
+      ["inspect", "-f", containerStateFormat, ...selected],
+      { allowFailure: true, signal },
+    );
+    if (result.code !== 0) {
+      for (const id of selected) {
+        states.set(id, await containerState(engine, id, { strict: true, signal }));
+      }
+      continue;
+    }
+    const remaining = new Set(selected);
+    for (const line of result.stdout.trim().split(/\r?\n/u).filter(Boolean)) {
+      const state = parseContainerState(JSON.parse(line));
+      if (!remaining.delete(state.id)) {
+        throw new Error("Container inventory returned an unexpected or duplicate runtime.");
+      }
+      states.set(state.id, state);
+    }
+    if (remaining.size !== 0) {
+      throw new Error("Container inventory did not return every requested runtime.");
+    }
+  }
+  return states;
 }
 
 function isPodmanContainerNotFound(stderr: string): boolean {

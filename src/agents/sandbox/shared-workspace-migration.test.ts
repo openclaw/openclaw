@@ -1830,6 +1830,79 @@ it.each(["docker", "podman"] as const)(
   },
 );
 
+it.each(["docker", "podman"] as const)(
+  "batches legacy %s inspections within each fresh workspace admission",
+  async (backend) => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    owner.assertCurrent();
+    legacyExists = false;
+    config.agents!.defaults!.sandbox!.backend = backend;
+    config.agents!.defaults!.sandbox!.workspaceAccess = "ro";
+    vi.mocked(resolveDockerSourceNamespace).mockResolvedValue([
+      { type: "bind", source: state.root, destination: state.root, writable: true },
+    ]);
+    const ids = Array.from({ length: 85 }, (_, index) =>
+      (index + 1).toString(16).padStart(64, "0"),
+    );
+    const exposingId = "e".repeat(64);
+    let exposeRoot = false;
+    const execute = vi.mocked(execContainer).getMockImplementation()!;
+    vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+      if (args[0] === "ps") {
+        return {
+          code: 0,
+          stdout: [...ids, ...(exposeRoot ? [exposingId] : [])]
+            .map((id) => `${id}\tlegacy-${id}\t`)
+            .join("\n"),
+          stderr: "",
+        };
+      }
+      if (args[0] === "inspect") {
+        return {
+          code: 0,
+          stdout: args
+            .slice(3)
+            .map((id) =>
+              JSON.stringify({
+                Id: id,
+                State: { Running: false, Paused: false },
+                Labels: { "openclaw.sessionKey": "agent:other:main" },
+                ReadonlyRootfs: true,
+                Mounts: [
+                  {
+                    Type: "bind",
+                    Source: id === exposingId ? root : path.join(state.root, "foreign", id),
+                    Destination: "/workspace",
+                    RW: true,
+                  },
+                ],
+              }),
+            )
+            .join("\n"),
+          stderr: "",
+        };
+      }
+      return await execute(engine, args, options);
+    });
+    await prepare();
+    await prepare();
+    expect(vi.mocked(execContainer).mock.calls.filter(([, args]) => args[0] === "ps")).toHaveLength(
+      2,
+    );
+    expect(
+      vi.mocked(execContainer).mock.calls.filter(([, args]) => args[0] === "inspect"),
+    ).toHaveLength(4);
+    exposeRoot = true;
+    await expect(prepare()).rejects.toThrow("belongs to another or unfinished state owner");
+    expect(vi.mocked(execContainer).mock.calls.filter(([, args]) => args[0] === "ps")).toHaveLength(
+      3,
+    );
+    expect(
+      vi.mocked(execContainer).mock.calls.filter(([, args]) => args[0] === "inspect"),
+    ).toHaveLength(6);
+  },
+);
+
 it("admits a workspace when the Gateway namespace proves a foreign legacy mount is disjoint", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
   owner.assertCurrent();
