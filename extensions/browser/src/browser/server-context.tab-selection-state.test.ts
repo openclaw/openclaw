@@ -808,12 +808,23 @@ it("waits for the last panel input on the selected tab before closing it", async
   await vi.advanceTimersByTimeAsync(250);
   controller.abort();
   expect((await cancelled).status).not.toBe(200);
+  const toolTab = createBrowserTabObservation();
+  const enter = withBrowserRequestScope({ toolTab }, () =>
+    dispatcher.dispatch({
+      method: "POST",
+      path: "/act",
+      body: { kind: "press", key: "Enter", targetId: "app" },
+    }),
+  );
   const pending = close("app");
   await vi.advanceTimersByTimeAsync(500);
   input();
   await vi.advanceTimersByTimeAsync(3_500);
   expect(closed).toEqual(new Set(["ABCDEF123456"]));
+  expect(toolTab.signal.aborted).toBe(false);
   await vi.advanceTimersByTimeAsync(500);
+  await enter;
+  expect(toolTab.interrupted).toBe(true);
   await expect(pending).resolves.toMatchObject({ status: 200 });
   expect(closed.has("ABC999")).toBe(true);
 });

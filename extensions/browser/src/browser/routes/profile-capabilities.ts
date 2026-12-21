@@ -88,12 +88,23 @@ export function withBrowserProfileCapabilities(
           const toolTab = scope?.toolTab;
           const readOnlyWait = path === "/act" && body.kind === "wait" && !body.fn;
           if (!req.requester && toolTab && !readOnlyWait) {
+            const needsFreshTarget =
+              path === "/act" &&
+              ["clickCoords", "press", "insertText", "batch"].includes(toStringOrEmpty(body.kind));
             return await withBrowserRequestScope(
               {
                 ...scope,
                 beforeTabInput: async (targetId, signal) => {
-                  const key = await waitForBrowserOperator(state, profile, targetId, signal);
-                  toolTab.startInput(key);
+                  const { browser, waited } = await waitForBrowserOperator(
+                    state,
+                    profile,
+                    targetId,
+                    signal,
+                  );
+                  if (waited && needsFreshTarget) {
+                    toolTab.interrupt();
+                  }
+                  toolTab.startInput(browser);
                 },
               },
               () => Promise.resolve(handler(...args)),

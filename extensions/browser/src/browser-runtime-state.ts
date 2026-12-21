@@ -88,6 +88,10 @@ export function createBrowserTabObservation(operatorUi = false) {
         tab.inputBrowser = browser;
       }
     },
+    interrupt() {
+      controller.abort(INPUT_INTERRUPTED);
+      controller.signal.throwIfAborted();
+    },
     get interrupted() {
       return controller.signal.reason === INPUT_INTERRUPTED;
     },

@@ -89,21 +89,20 @@ export async function waitForBrowserOperator(
   profile: ResolvedBrowserProfile,
   targetId: string,
   signal?: AbortSignal,
-): Promise<string> {
+): Promise<{ browser: string; waited: boolean }> {
   const browser = browserKey(profile);
   const control = controls.get(state)?.get(browser);
-  if (!control) {
-    return browser;
-  }
+  let waited = false;
   for (;;) {
     signal?.throwIfAborted();
-    if (control.controller) {
+    if (control?.controller) {
       throw new BrowserError(BROWSER_OPERATOR_CONTROL_MESSAGE, 409);
     }
-    const remaining = (control.activeUntil.get(targetId) ?? 0) - Date.now();
+    const remaining = (control?.activeUntil.get(targetId) ?? 0) - Date.now();
     if (remaining <= 0) {
-      return browser;
+      return { browser, waited };
     }
+    waited = true;
     await sleepWithAbort(remaining, signal);
   }
 }
