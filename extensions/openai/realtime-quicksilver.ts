@@ -5,7 +5,7 @@ import { OPENAI_GPT_LIVE_SUBSCRIPTION_DEFAULTS } from "./model-profiles/gpt-live
 
 export function resolveGptLiveSessionTtlMinutes(value: unknown): number {
   if (value === undefined) {
-    return 60;
+    return 30;
   }
   if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 120) {
     throw new Error("OpenAI GPT-Live sessionTtlMinutes must be an integer from 1 to 120");

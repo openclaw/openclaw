@@ -83,8 +83,8 @@ function createGaFetch(callId: string) {
 
 describe("GPT-Live offer broker", () => {
   it.each([
-    { providerConfig: {}, minutes: 60 },
-    { providerConfig: { sessionTtlMinutes: 45 }, minutes: 45 },
+    { providerConfig: {}, minutes: 30 },
+    { providerConfig: { sessionTtlMinutes: 60 }, minutes: 60 },
   ])("retires browser Talk at $minutes minutes", async ({ providerConfig, minutes }) => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     const { realtime, redeem, runAgentConsult } = makeBroker();

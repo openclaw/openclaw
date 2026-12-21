@@ -139,9 +139,9 @@ registered in full mode. A restrictive `plugins.allow` list fails session
 creation with "OpenAI GPT-Live
 browser session broker is unavailable".
 
-GPT-Live Talk sessions last up to **60 minutes** by default. Set
+GPT-Live Talk sessions last up to **30 minutes** by default. Set
 `talk.realtime.providers.openai.sessionTtlMinutes` to a whole number from 1 to 120
-for browser WebRTC and Gateway relay sessions. Set it to `30` to keep the previous
+for browser WebRTC and Gateway relay sessions. Set it to `60` for a one-hour
 limit. An earlier provider expiry still ends the session. Longer calls can use
 more provider quota.
 

@@ -645,8 +645,8 @@ describe("OpenAI Talk account defaults", () => {
           rawConfig: { model: "gpt-live-1", sessionTtlMinutes },
           surface,
         });
-      expect(await resolve()).toMatchObject({ sessionTtlMinutes: 60 });
-      expect(await resolve(30)).toMatchObject({ sessionTtlMinutes: 30 });
+      expect(await resolve()).toMatchObject({ sessionTtlMinutes: 30 });
+      expect(await resolve(60)).toMatchObject({ sessionTtlMinutes: 60 });
       await expect(resolve(0)).rejects.toThrow("sessionTtlMinutes");
       await expect(resolve(1.5)).rejects.toThrow("sessionTtlMinutes");
       await expect(resolve(121)).rejects.toThrow("sessionTtlMinutes");
