@@ -559,7 +559,7 @@ describe("prepared Docker publication", () => {
         checkRunId: "7",
         readApi: (endpoint: string) => {
           const response = fixture.readApi(endpoint);
-          if (!response.jobs) {
+          if (!("jobs" in response) || !response.jobs) {
             return response;
           }
           const jobs = [...extraJobs, ...response.jobs];
