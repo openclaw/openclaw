@@ -1,5 +1,6 @@
 import type { z } from "zod";
 import { UPDATE_RUN_PHASES } from "../../packages/gateway-protocol/src/update-run-vocabulary.js";
+import { legacyStateMigrationStepLayout } from "./state-migrations.step-layout.js";
 import { CANARY_CHECKS, isPublicUpdateFailureCode } from "./update-failure-public-codes.js";
 import type { UpdateFailureFactSchema } from "./update-run-schema.js";
 import { resolvePublicUpdateStepId } from "./update-step-identity.js";
@@ -12,6 +13,18 @@ type PublicFailureIdentifiers = Pick<
 const NATIVE_CHECKS = new Set<string>([
   ...UPDATE_RUN_PHASES,
   ...CANARY_CHECKS,
+  ...legacyStateMigrationStepLayout.map(([id]) => id),
+  "state-dir",
+  "state-schema",
+  "config-machine-state",
+  "migration-detection",
+  "agent-migration-targets",
+  "profile-workspace",
+  "plugin-migration-preparation",
+  "orphan-session-keys",
+  "retired-core-state",
+  "gateway-stop",
+  "gateway-restoration",
   "doctor",
   "lint",
   "config-write",

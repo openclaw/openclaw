@@ -39,3 +39,21 @@ it("publishes the fixed lease code while redacting the internal class", async ()
     projectPublicUpdateFailureIdentifiers({ check: "doctor", code, errorName: code }),
   ).resolves.toEqual({ check: "doctor", code: "[redacted-error-class]" });
 });
+
+it.each([
+  { check: "state-schema", code: "step-refused" },
+  { check: "sessions", code: "blocked-by-prior-refusal" },
+  { check: "gateway-restoration", code: "doctor-gateway-rpc-verification-failed" },
+  { check: "gateway-stop", code: "stale-gateway-stop-failed" },
+])("names the refused repair step $check in public reports", async (fact) => {
+  await expect(projectPublicUpdateFailureIdentifiers(fact)).resolves.toEqual(fact);
+});
+
+it.each(["plugin:private-plugin:state", "core:managed-worktree:private-id"])(
+  "keeps the user-specific repair step %s private",
+  async (check) => {
+    await expect(
+      projectPublicUpdateFailureIdentifiers({ check, code: "step-refused" }),
+    ).resolves.toEqual({ check: "[redacted-check]", code: "step-refused" });
+  },
+);
