@@ -79,10 +79,12 @@ export async function postSessionGitHubProjectItem(
   });
   const { entry, agentId, canonicalKey } = selected.readCurrent();
   if (!entry?.projectId || entry.archivedAt !== undefined) {
+    const remedy =
+      'Register the repository first: Control UI → Sessions → Projects tab → Register project, or `openclaw gateway call projects.register --params \'{"path":"/abs/path"}\'` (requires operator.admin).';
     throw new Error(
       isComment
-        ? "Comment from an active conversation in the intended registered GitHub project. No worktree is needed."
-        : "File the issue from an active conversation in the intended registered GitHub project. No worktree is needed.",
+        ? `Comment from an active conversation in the intended registered GitHub project. No worktree is needed. ${remedy}`
+        : `File the issue from an active conversation in the intended registered GitHub project. No worktree is needed. ${remedy}`,
     );
   }
   const admitted = await admitGitHubPublicationRequester(

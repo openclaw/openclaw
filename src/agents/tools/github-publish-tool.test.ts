@@ -47,6 +47,7 @@ it("offers issue creation without workspace publication, but not in observation-
   const input = { action: "create_issue", title: "Report", body: "Details" };
   const tool = createGitHubPublishTool({ publicationAvailable: false });
   expect(Value.Check(tool.parameters, input)).toBe(true);
+  expect(tool.description).toContain("- create_issue: title/body (registered project).");
   expect(Value.Check(createGitHubPublishTool({ observationOnly: true }).parameters, input)).toBe(
     false,
   );
