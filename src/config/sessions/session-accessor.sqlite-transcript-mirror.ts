@@ -14,8 +14,13 @@ import { readSessionTranscriptRunId } from "../../sessions/transcript-events.js"
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { chunkItems } from "../../utils/chunk-items.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
+import {
+  resolveHistoryMessageSequence,
+  resolveVisibleHistoryProjection,
+} from "./session-accessor.sqlite-history-projection.js";
 import { readCurrentProjectionSnapshot } from "./session-accessor.sqlite-projection-read.js";
 import { readTranscriptEventMessage } from "./session-accessor.sqlite-read.js";
+import { resolveVisibleMessagePositions } from "./session-accessor.sqlite-reset-window.js";
 import { getSessionKysely, type ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import {
   createTranscriptEntryAnchor,
@@ -308,19 +313,23 @@ export function readTranscriptMirrorFacts(
         }
       }
       const stamped = pendingAnchors.some(({ committed }) => committed)
-        ? readCurrentProjectionSnapshot(database, resolved, (current) =>
-            pendingAnchors.map(({ anchor, committed }) =>
+        ? readCurrentProjectionSnapshot(database, resolved, (current) => {
+            const visible = resolveVisibleMessagePositions(current);
+            const history = resolveVisibleHistoryProjection(current);
+            const displaySeqOf = (anchor: TranscriptEntryAnchor) =>
+              resolveHistoryMessageSequence(visible, history, anchor.activeMessagePosition);
+            return pendingAnchors.map(({ anchor, committed }) =>
               committed
                 ? stampCommittedTranscriptEntryAnchor(
                     database,
                     resolved,
                     anchor,
                     committed,
-                    current,
+                    displaySeqOf,
                   )
                 : anchor,
-            ),
-          )
+            );
+          })
         : undefined;
       pendingAnchors.forEach(({ idempotencyKey, anchor, committed }, index) => {
         const value =

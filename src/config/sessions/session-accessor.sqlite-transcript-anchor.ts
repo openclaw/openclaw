@@ -75,7 +75,10 @@ type TranscriptWriterActiveCounts = Readonly<{
   activeMessageCount: number;
 }>;
 
-type DisplaySeqSource = TranscriptWriterActiveCounts | CurrentTranscriptProjection | null;
+type DisplaySeqSource =
+  | TranscriptWriterActiveCounts
+  | ((anchor: TranscriptEntryAnchor) => number | undefined)
+  | null;
 
 function readCommittedDisplaySeq(
   database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,
@@ -91,8 +94,8 @@ function readCommittedDisplaySeq(
     entryId: anchor.entryId,
     messagePosition: anchor.activeMessagePosition,
   };
-  if (source && "resolved" in source) {
-    return resolveVisibleHistoryMessageSequenceAt(source, entry);
+  if (typeof source === "function") {
+    return source(anchor);
   }
   if (source && source.activeEventCount === source.activeMessageCount) {
     return anchor.activeMessagePosition + 1;
