@@ -123,6 +123,20 @@ Inbound policy defaults to `disabled`. To enable inbound calls, set:
 }
 ```
 
+| `inboundPolicy` | Who can call                                                                                                                                                   |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `disabled`      | Nobody.                                                                                                                                                        |
+| `allowlist`     | Numbers in `allowFrom`, plus recently called numbers when realtime [callbacks](/plugins/voice-call/realtime-and-streaming#per-call-briefs-and-errands) are on. |
+| `pairing`       | Numbers in `allowFrom` only.                                                                                                                                   |
+| `open`          | Anyone.                                                                                                                                                        |
+
+<Note>
+`inboundPolicy: "pairing"` does not work like [DM pairing](/channels/pairing):
+an unknown caller is rejected, with no pairing code and no approval request.
+To let someone call, add their number to `allowFrom`. While `allowFrom` is
+empty, every call is rejected.
+</Note>
+
 <Warning>
 `inboundPolicy: "allowlist"` is a low-assurance caller-ID screen. The plugin
 normalizes the provider-supplied `From` value and compares it to `allowFrom`.
