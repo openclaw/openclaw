@@ -47,7 +47,7 @@ extension OpenClawChatComposer {
 
     var stopButtonFill: Color {
         #if os(iOS)
-        OpenClawChatTheme.accent
+        Color(uiColor: OpenClawIOSBrand.accent)
         #else
         OpenClawChatTheme.danger
         #endif
@@ -55,7 +55,7 @@ extension OpenClawChatComposer {
 
     var sendButtonFill: Color {
         #if os(iOS)
-        CleanChatComposerMetrics.sendFill
+        Color(uiColor: OpenClawNativePalette.color(.primary, fallback: UIColor(CleanChatComposerMetrics.sendFill)))
         #else
         self.userAccent ?? OpenClawChatTheme.userBubble
         #endif
@@ -72,7 +72,8 @@ extension OpenClawChatComposer {
 
     var sendButtonForeground: Color {
         #if os(iOS)
-        return CleanChatComposerMetrics.sendInk(enabled: self.canSendMessage || self.composerChrome == .full)
+        let ink = OpenClawNativePalette.primaryForeground
+        return self.canSendMessage || self.composerChrome == .full ? ink : ink.opacity(0.7)
         #else
         let disabledInk: Color = self.composerChrome == .full ? .white : .secondary.opacity(0.55)
         return self.canSendMessage ? OpenClawChatTheme.userText(on: self.userAccent) : disabledInk
@@ -390,7 +391,7 @@ struct ChatComposerPrimaryButton: View {
 
     private func ink(for role: ChatComposerPrimaryRole) -> Color {
         switch role {
-        case .talk: .white
+        case .talk: OpenClawNativePalette.primaryForeground
         case .send: self.send.ink
         case .stop: self.stop.ink
         }
@@ -399,7 +400,7 @@ struct ChatComposerPrimaryButton: View {
     private func fill(for role: ChatComposerPrimaryRole) -> AnyShapeStyle {
         switch role {
         case .talk:
-            AnyShapeStyle(OpenClawChatTheme.accent.opacity(self.talkControl?.isGatewayConnected == true ? 1 : 0.4))
+            AnyShapeStyle(self.send.fill.opacity(self.talkControl?.isGatewayConnected == true ? 1 : 0.4))
         case .send:
             AnyShapeStyle(self.send.isEnabled ? self.send.fill : self.send.disabledFill)
         case .stop:

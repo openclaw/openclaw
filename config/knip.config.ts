@@ -46,6 +46,7 @@ const repositoryScriptEntries = [
   "scripts/bench-workspace-manifest.mts!",
   "scripts/e2e/heartbeat-installer-upgrade.mjs!",
   "scripts/perf/ui-e2e-worker-affinity-measure.mts",
+  "scripts/ios-theme-palettes.mjs!",
   "scripts/diagnostics/windows-link-service.mjs!",
   "scripts/boat-release-runner.mjs!",
   // The Crabbox staging wrapper spawns this independent writer owner by path.

@@ -108,8 +108,8 @@ struct ChatPluginRecommendationTile: View {
         Text("Install")
             .font(OpenClawType.caption.weight(.semibold))
             .padding(.horizontal, 12).padding(.vertical, 5)
-            .foregroundStyle(Color.white)
-            .background(OpenClawBrand.accent, in: Capsule())
+            .foregroundStyle(OpenClawNativePalette.primaryForeground)
+            .background(OpenClawBrand.accentFill, in: Capsule())
     }
 
     @ViewBuilder private var icon: some View {

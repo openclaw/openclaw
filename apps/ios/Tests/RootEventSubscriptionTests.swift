@@ -88,9 +88,11 @@ struct RootEventSubscriptionTests {
         #expect(receivedEvents == expectedEvents)
     }
 
-    @Test func `preference changes only read affected state`() async throws {
-        let model = NodeAppModel()
-        let gatewayID = "manual|preferences-test.invalid|80"
+    private func connectPreferences(
+        _ model: NodeAppModel,
+        gatewayID: String,
+        writable: Bool) async throws -> GatewayTestWebSocketTask
+    {
         model.connectedGatewayID = gatewayID
         let socket = GatewayTestWebSocketTask(sendHook: { socket, message, index in
             guard index > 0 else { return }
@@ -103,16 +105,39 @@ struct RootEventSubscriptionTests {
             }
             let frame = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
             let params = frame["params"] as? [String: Any]
+            if method == "users.prefs.set" {
+                let entries = try #require(params?["entries"] as? [String: Any])
+                if entries["ui.theme"] != nil {
+                    try socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.errorResponseData(
+                        id: id,
+                        code: "INVALID_REQUEST",
+                        message: "Profile preference limit reached",
+                        details: ["code": "USER_PREFS_LIMIT_EXCEEDED", "limit": 128, "currentCount": 128])))
+                    return
+                }
+                #expect(entries["ui.accent"] is NSNull || entries["ui.themeMode"] as? String == "light")
+            }
             let keys = params?["keys"] as? [String]
             let payload = switch (method, keys?.first) {
+            case ("users.self", _): #"{"profile":{"id":"alice"}}"#
+            case ("users.prefs.set", _): #"{"status":"ok"}"#
             case ("config.get", _): ##"{"config":{"ui":{"seamColor":"#123456"}}}"##
-            case ("users.prefs.get", "ui.accent"): ##"{"status":"ok","entries":{"ui.accent":"#445566"}}"##
+            case ("users.prefs.get", "ui.theme"):
+                ##"{"status":"ok","entries":{"ui.theme":"tide","ui.themeMode":"dark","ui.accent":"#445566"}}"##
             case ("users.prefs.get", IOSSidebarPins.preferenceKey):
                 #"{"status":"ok","entries":{"ui.railShortcuts":["session:agent:main:pinned"]}}"#
             default:
                 "{}"
             }
             socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.okResponseData(id: id, payload: payload)))
+        }, receiveHook: { socket, index in
+            if index == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
+            let id = try #require(socket.snapshotConnectRequestID())
+            return .data(GatewayWebSocketTestSupport.connectOkData(
+                id: id,
+                methods: writable ? ["config.get", "users.prefs.get", "users.prefs.set", "users.self"] :
+                    ["config.get", "users.prefs.get"],
+                scopes: writable ? ["operator.read", "operator.write"] : ["operator.read"]))
         })
         var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
         options.allowStoredDeviceAuth = false
@@ -125,20 +150,36 @@ struct RootEventSubscriptionTests {
             onConnected: {},
             onDisconnected: { _ in },
             onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
+        return socket
+    }
+
+    @Test func `preference changes only read affected state`() async throws {
+        let suite = "RootEventSubscriptionTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = NodeAppModel(appearanceDefaults: defaults)
+        let gatewayID = "manual|preferences-test.invalid|80"
+        let socket = try await self.connectPreferences(model, gatewayID: gatewayID, writable: false)
 
         for (keys, expectedReads) in [
-            (["ui.theme"], 0),
+            (["ui.unrelated"], 0),
+            (["ui.theme"], 2),
+            (["ui.themeMode"], 2),
             ([IOSSidebarPins.preferenceKey], 1),
             (["ui.accent"], 2),
             ([IOSSidebarPins.preferenceKey, "ui.accent"], 3),
         ] {
             let before = socket.snapshotSendCount()
+            model.appearanceModel.applyRemote([:], revisions: model.appearanceModel.revisions, protected: [])
             await model.handleOperatorGatewayServerEvent(EventFrame(
                 type: "event", event: "users.prefs.changed", payload: AnyCodable(["keys": keys])))
             #expect(socket.snapshotSendCount() - before == expectedReads, "Changed keys: \(keys)")
+            let readsAppearance = expectedReads >= 2
+            #expect(model.appearanceModel.family == (readsAppearance ? .tide : .claw))
+            #expect(model.appearanceModel.preference == (readsAppearance ? .dark : .system))
+            #expect(model.appearanceModel.accentPreference == (readsAppearance ? "#445566" : nil))
         }
         #expect(model.personalSidebarPins.orderedKeys == ["agent:main:pinned"])
-        #expect(model.gatewayAccentColorHex == "#445566")
 
         for (paths, expectedReads) in [
             (["logging.level", "logging.consoleLevel"], 0),
@@ -146,21 +187,59 @@ struct RootEventSubscriptionTests {
             (["ui.prefs"], 2), (["session.scope"], 2), (["env"], 2), ([], 2),
         ] {
             let before = socket.snapshotSendCount()
-            model.gatewayAccentColorHex = "#112233"
+            model.appearanceModel.applyRemote(
+                [.accent: "#112233"], revisions: model.appearanceModel.revisions, protected: [])
             await model.handleOperatorGatewayServerEvent(EventFrame(
                 type: "event", event: "config.changed", payload: AnyCodable(["changedPaths": paths])))
             #expect(socket.snapshotSendCount() - before == expectedReads, "Changed paths: \(paths)")
-            #expect(model.gatewayAccentColorHex == (expectedReads == 0 ? "#112233" : "#445566"))
+            #expect(model.appearanceModel.accentPreference == (expectedReads == 0 ? "#112233" : "#445566"))
         }
 
         for event in ["config.changed", "users.prefs.changed"] {
             let before = socket.snapshotSendCount()
-            model.gatewayAccentColorHex = nil
+            model.appearanceModel.applyRemote([.accent: nil], revisions: model.appearanceModel.revisions, protected: [])
             await model.handleOperatorGatewayServerEvent(EventFrame(
                 type: "event", event: event, payload: AnyCodable([:] as [String: String])))
             #expect(socket.snapshotSendCount() - before == 2)
-            #expect(model.gatewayAccentColorHex == "#445566")
+            #expect(model.appearanceModel.accentPreference == "#445566")
         }
+        await model.operatorSession.disconnect()
+    }
+
+    @Test func `appearance sync isolates opaque owners and drains past a rejected preference`() async throws {
+        let suite = "RootEventSubscriptionTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = NodeAppModel(appearanceDefaults: defaults)
+        let appearance = model.appearanceModel
+        appearance.prepareSync(scope: .init(gatewayID: "gateway-\u{00E9}", profileID: "alice"))
+        appearance.selectFamily(.rose)
+        let foreign = try #require(appearance.pending.first)
+        let socket = try await self.connectPreferences(model, gatewayID: "gateway-e\u{0301}", writable: true)
+        let before = socket.snapshotSendCount()
+        await model.handleOperatorGatewayServerEvent(EventFrame(
+            type: "event", event: "users.prefs.changed", payload: AnyCodable(["keys": ["ui.theme"]])))
+        #expect(socket.snapshotSendCount() - before == 3)
+        #expect(appearance.family == .tide)
+        #expect(appearance.pending == [foreign])
+
+        appearance.selectFamily(.beacon)
+        let rejected = try #require(appearance.pending.last)
+        appearance.selectAccent(nil)
+        let writes = socket.snapshotSendCount()
+        _ = try await IOSDeviceSettingsActions.set(
+            .appearance,
+            value: .string("light"),
+            appModel: model,
+            appearanceModel: appearance,
+            confirm: { _ in true },
+            isCurrent: { true })
+        #expect(appearance.preference == .light)
+        #expect(socket.snapshotSendCount() == writes)
+        await model.syncAppearancePreferences().value
+        #expect(socket.snapshotSendCount() - writes == 3)
+        #expect(appearance.pending == [foreign, rejected])
+        #expect(model.toasts.current?.toast.kind == .warning)
         await model.operatorSession.disconnect()
     }
 }

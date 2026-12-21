@@ -4,6 +4,8 @@ import { createComponent } from "solid-js";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../../api/types.ts";
+// The lazily loaded modal shares window-lifetime focus listeners. Initialize them before leak tracking starts.
+import "../../../lib/programmatic-focus.ts";
 import { childSessionListQuery } from "../../../lib/sessions/child-session-data.ts";
 import {
   createTestSessionCapability,

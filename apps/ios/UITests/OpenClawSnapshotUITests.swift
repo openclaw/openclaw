@@ -1289,7 +1289,11 @@ extension OpenClawSnapshotUITests {
 
     func testLocalDeviceSettingsWorkWithoutDashboard() throws {
         func openOfflineSettings(appearance: String?) throws -> XCUIApplication {
-            self.launchApp(for: Self.settingsFallbackTarget, appearance: appearance, screenshotMode: false)
+            self.launchApp(
+                for: Self.settingsFallbackTarget,
+                appearance: appearance,
+                screenshotMode: false,
+                additionalArguments: ["-appearance.accentHex", "#12ab34"])
             let app = try XCTUnwrap(self.app)
             // A previously onboarded device without a saved connection opens its details first.
             let connection = app.navigationBars.containing(.staticText, identifier: "Settings.Title.gateway").firstMatch
@@ -1315,7 +1319,27 @@ extension OpenClawSnapshotUITests {
         XCTAssertFalse(app.secureTextFields.firstMatch.exists)
         self.attachScreenshot(named: "native-settings-light")
 
+        let deviceSettings = app.buttons["SettingsHub.DeviceSettings"]
+        XCTAssertTrue(deviceSettings.waitForExistence(timeout: 5))
+        deviceSettings.tap()
+        XCTAssertTrue(app.buttons["LocalDeviceSettings.Theme"].waitForExistence(timeout: 5))
+        let accent = app.buttons["LocalDeviceSettings.Accent"]
+        XCTAssertTrue(accent.exists)
+        self.attachScreenshot(named: "native-settings-custom-accent")
+        XCTAssertEqual(accent.value as? String, "#12ab34")
+        accent.tap()
+        app.buttons["#ffc233"].tap()
+        XCTAssertEqual(accent.value as? String, "#ffc233")
+        accent.tap()
+        app.buttons["#12ab34"].tap()
+        XCTAssertEqual(accent.value as? String, "#12ab34")
+        app.navigationBars.containing(.staticText, identifier: "Settings.Title.deviceSettings")
+            .firstMatch.buttons["BackButton"].tap()
+
         let keepAwake = app.switches["SettingsHub.KeepAwake"]
+        for _ in 0..<8 where !keepAwake.isHittable {
+            app.swipeUp()
+        }
         let original = try XCTUnwrap(keepAwake.value as? String)
         keepAwake.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
         self.waitForValue(original == "1" ? "0" : "1", of: keepAwake, timeout: 5)

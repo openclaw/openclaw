@@ -5,6 +5,9 @@ export type ThemeColor = {
 
 export function resolveThemeColor(styles: CSSStyleDeclaration, property: string): string {
   const value = styles.getPropertyValue(property).trim();
+  if (/^#[\da-f]{6}ff$/iu.test(value)) {
+    return value.slice(0, 7).toLowerCase();
+  }
   if (!value || /^#[\da-f]{6}$/iu.test(value)) {
     return value.toLowerCase();
   }

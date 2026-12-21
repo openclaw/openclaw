@@ -5,6 +5,7 @@ import { beforeEach, expect, it, vi, type Mock } from "vitest";
 import { collectMcpAppStyleVariables } from "../components/mcp-app-theme.ts";
 import { projectTheme } from "../lib/reactive/theme.ts";
 import { createApplicationTheme } from "./bootstrap-theme.ts";
+import { applyControlUiAccent } from "./control-ui-presentation.ts";
 import { createGatewayStoreTestStore } from "./gateway-store.test-support.ts";
 import { loadSettings, patchSettings, saveSettings } from "./settings.ts";
 
@@ -42,6 +43,81 @@ beforeEach(({ onTestFinished }) => {
 });
 
 const pendingPalette = () => document.getElementById("openclaw-theme-palette-tide")!;
+
+it("keeps native palette authoritative across web edits, Gateway branding, and native updates", () => {
+  theme.dispose();
+  const { gateway } = createGatewayStoreTestStore({ settings: loadSettings() });
+  const host = { platform: "ios", formFactor: "phone" };
+  const appearance = {
+    theme: "tide",
+    themeMode: "dark",
+    variables: {
+      "--bg": "#10151bff",
+      "--primary": "#5ab6d8ff",
+      "--accent": "#5ab6d8ff",
+      "--accent-foreground": "#0b1116ff",
+      "--primary-foreground": "#0b1116ff",
+      "--chat-send-foreground": "#0b1116ff",
+      "--text": "#c9d2daff",
+    },
+  };
+  vi.stubGlobal("__OPENCLAW_NATIVE_EMBED__", host);
+  const claw = document.head.appendChild(document.createElement("style"));
+  claw.textContent = ":root { --accent: #ff6b66; --primary: #ff6b66; }";
+  document.documentElement.classList.add("openclaw-native-ios");
+  const applyHostVariables = () => {
+    for (const [name, value] of Object.entries(appearance.variables)) {
+      document.documentElement.style.setProperty(name, value);
+    }
+  };
+  try {
+    theme = createApplicationTheme(loadSettings(), gateway);
+    document.getElementById("openclaw-theme-palette-native-ios")!.dispatchEvent(new Event("load"));
+    const style = document.documentElement.style;
+    const clawHover = style.getPropertyValue("--chat-send-hover-bg");
+    const clawActive = style.getPropertyValue("--sidebar-rail-action-active-bg");
+    vi.stubGlobal("__OPENCLAW_NATIVE_APPEARANCE__", appearance);
+    applyHostVariables();
+    window.dispatchEvent(new Event("openclaw:native-appearance-changed"));
+    document.getElementById("openclaw-theme-palette-native-ios")!.dispatchEvent(new Event("load"));
+    expect(style.getPropertyValue("--chat-send-hover-bg")).not.toBe(clawHover);
+    expect(style.getPropertyValue("--sidebar-rail-action-active-bg")).not.toBe(clawActive);
+    expect(style.getPropertyValue("--chat-send-hover-bg")).toMatch(/^#[a-f0-9]{6}$/i);
+    expect(style.getPropertyValue("--sidebar-rail-action-active-bg")).toMatch(/^#[a-f0-9]{6}$/i);
+    expect(document.documentElement.dataset.theme).toBe("tide");
+    expect(document.documentElement.style.getPropertyValue("--primary")).toBe("#5ab6d8ff");
+    patchSettings({ theme: "rose", themeMode: "light", accent: "#abcdef" });
+    applyControlUiAccent("#ffffff");
+    expect(theme.settings.theme).toBe("rose");
+    expect(document.documentElement.dataset.theme).toBe("tide");
+    expect(document.documentElement.style.getPropertyValue("--primary")).toBe("#5ab6d8ff");
+    appearance.theme = "beacon";
+    appearance.variables["--primary"] = "#ffc233";
+    applyHostVariables();
+    window.dispatchEvent(new Event("openclaw:native-appearance-changed"));
+    document.getElementById("openclaw-theme-palette-native-ios")!.dispatchEvent(new Event("load"));
+    expect(document.documentElement.dataset.theme).toBe("beacon");
+    expect(document.documentElement.style.getPropertyValue("--primary")).toBe("#ffc233");
+    appearance.theme = "tide";
+    appearance.themeMode = "light";
+    Object.assign(appearance.variables, {
+      "--bg": "#f7f9fb",
+      "--accent": "#ffc233",
+      "--ring": "#000000",
+    });
+    applyHostVariables();
+    window.dispatchEvent(new Event("openclaw:native-appearance-changed"));
+    document.getElementById("openclaw-theme-palette-native-ios")!.dispatchEvent(new Event("load"));
+    expect(document.documentElement.style.getPropertyValue("--accent")).toBe("#ffc233");
+    expect(document.documentElement.style.getPropertyValue("--ring")).toBe("#000000");
+  } finally {
+    claw.remove();
+    theme.dispose();
+    gateway.stop();
+    document.documentElement.classList.remove("openclaw-native-ios");
+    vi.unstubAllGlobals();
+  }
+});
 
 it("publishes authored selection without reapplying the previous document appearance", () => {
   const root = document.documentElement;

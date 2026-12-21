@@ -137,10 +137,16 @@
           if (!nativeIOS) return;
         }
         try {
-          var t = nativeIOS ? "claw" : s?.theme;
+          if (nativeIOS) {
+            s = window.__OPENCLAW_NATIVE_APPEARANCE__;
+            for (const [name, value] of Object.entries(s?.variables || {})) {
+              root.style.setProperty(name, value);
+            }
+          }
+          var t = s?.theme;
           var legacy = LEGACY[t]?.split(":");
           var theme = Object.hasOwn(THEMES, t) ? t : legacy?.[0] || "claw";
-          var mode = nativeIOS ? "system" : s?.themeMode || legacy?.[1];
+          var mode = s?.themeMode || legacy?.[1];
           if (mode !== "light" && mode !== "dark") {
             mode = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
           }

@@ -180,7 +180,7 @@ Open **Automations** in the sidebar to create, edit, pause, run, or delete sched
 
 Open **Settings** in the sidebar. **Appearance**, **Voice & Talk**, **Permissions**, **Accessories**, and **Keep screen awake** work without a Dashboard connection.
 
-- **Appearance**: **System** (default), **Light**, or **Dark**.
+- **Appearance**: **System** (default), **Light**, or **Dark**. Open [Device Settings](#appearance) for themes and accent colors.
 - **Notifications**: alerts, **Live Activities**, and [Agent finished](#agent-finished-alerts).
 - **Voice & Talk**: Voice Wake, Talk, background listening, and speakerphone. The Gateway's Talk configuration owns provider, voice, and speech language (`talk.speechLocale`).
 - **Accessories**: Apple Watch and ESP setup. **About** has **Diagnostics**.
@@ -199,6 +199,26 @@ The sidebar opens these Gateway pages in the embedded Dashboard. They need a con
 | Instances           | `/settings/devices` |
 
 If the Gateway answers with a plain-text or JSON HTTP error (for example with `gateway.controlUi.enabled: false`), the app shows **Dashboard unavailable** with the HTTP status and **Reload**. If a page does not support the iOS app, a banner asks you to update the Gateway.
+
+### Appearance
+
+Open **Settings → Device Settings** to choose a built-in theme, **System**,
+**Light**, or **Dark**, and an accent color. The default Claw family keeps the
+native iOS surfaces and text colors, even when you change just its accent. The
+other built-in families use Android-derived colors. Navigation, controls,
+typography, and Dynamic Type stay native; themes do not select different fonts.
+
+When your Gateway connection has a writable profile, appearance uses the same
+`ui.theme`, `ui.themeMode`, and `ui.accent` preferences as Android and the Dashboard.
+Missing profile values inherit Gateway appearance defaults. Offline edits made
+after identifying a writable profile remain queued for that Gateway and profile;
+they are never sent to another profile. Without a writable profile, changes stay
+local. Previously saved device-only light/dark choices stay local until you change
+them with a writable profile connected.
+
+Embedded Dashboard pages consume the same resolved appearance as native screens
+without changing saved web font preferences. Plugin and personal theme rendering
+is not supported by this native palette projection.
 
 ## Share extension
 

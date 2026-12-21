@@ -24,6 +24,7 @@
   --accent-hover: #ff7b73;
   --accent-active: var(--accent-hover);
   --accent-subtle: color-mix(in srgb, var(--accent) 12%, transparent);
+  --accent-glow: color-mix(in srgb, var(--accent) 20%, transparent);
   --primary: #c63e38;
   --primary-foreground: #fff;
   --primary-hover: #b73833;
@@ -47,6 +48,7 @@
   --accent: #b73833;
   --accent-foreground: #fff;
   --accent-hover: #a63732;
+  --accent-glow: color-mix(in srgb, var(--accent) 12%, transparent);
   --primary: #b73833;
   --primary-hover: #a63732;
   --ok: #137a3e;

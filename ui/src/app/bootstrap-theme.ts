@@ -8,7 +8,7 @@ import { listen } from "../lib/reactive/listener.ts";
 import type { ApplicationGateway, ApplicationTheme, ApplicationThemePalette } from "./context.ts";
 import { applyControlUiAccent, syncControlUiSystemChrome } from "./control-ui-presentation.ts";
 import { syncCustomThemeStyleTag } from "./custom-theme.ts";
-import { nativeEmbedHost } from "./native-web-chrome.ts";
+import { nativeAppearance, nativeEmbedHost } from "./native-web-chrome.ts";
 import { backgroundPreferenceStorageKey } from "./settings-background.ts";
 import {
   bindUiPreferences,
@@ -18,7 +18,8 @@ import {
   type UiPreferences,
   type UiSettings,
 } from "./settings.ts";
-import { syncThemeBackgroundArtwork } from "./theme-background-artwork.ts";
+import { retryControlUiImport } from "./stale-chunk-reload.ts";
+import type { syncThemeBackgroundArtwork } from "./theme-background-artwork.ts";
 import { currentThemeBranding, setCurrentThemeBranding } from "./theme-branding.ts";
 import type { CatalogTheme, createThemeCatalog, ThemeCatalogSnapshot } from "./theme-catalog.ts";
 import { resolveTheme, syncThemePaletteStylesheet, type ThemeMode } from "./theme.ts";
@@ -34,9 +35,12 @@ function subscribeMediaQuery(query: string, onChange: () => void): () => void {
   return listen(globalThis.matchMedia(query), "change", onChange);
 }
 
+let syncArtwork: typeof syncThemeBackgroundArtwork | undefined;
+
 function applyThemePresentation(
   settings: UiPreferences,
-  catalogTheme?: CatalogTheme | null,
+  catalogTheme: CatalogTheme | null | undefined,
+  isCurrent: () => boolean,
 ): "light" | "dark" {
   const root = globalThis.document?.documentElement;
   const dynamic = settings.theme.includes("/");
@@ -60,7 +64,20 @@ function applyThemePresentation(
   root.dataset.theme = resolvedTheme;
   root.dataset.themeMode = resolvedMode;
   const branding = themeBranding(settings, catalogTheme);
-  syncThemeBackgroundArtwork(root, branding, resolvedMode, settings.background?.visibility);
+  const visibility = settings.background?.visibility;
+  if (syncArtwork) {
+    syncArtwork(root, branding, resolvedMode, visibility);
+  } else if (branding.artwork?.backgrounds?.[resolvedMode]?.url) {
+    // The built-in and native palettes do not need the plugin artwork loader.
+    void retryControlUiImport(() => import("./theme-background-artwork.ts"))
+      .then(({ syncThemeBackgroundArtwork }) => {
+        syncArtwork = syncThemeBackgroundArtwork;
+        if (isCurrent()) {
+          syncArtwork(root, branding, resolvedMode, visibility);
+        }
+      })
+      .catch(() => {});
+  }
   root.dataset.themeMascot = branding.mascot;
   if (branding.avatarHat) {
     root.dataset.themeAvatarHat = branding.avatarHat;
@@ -116,18 +133,21 @@ export function createApplicationTheme(
   const { token: _token, ...initialPreferences } = initialSettings;
   let settings: UiPreferences = initialPreferences;
   const nativeIOS = typeof window !== "undefined" && nativeEmbedHost()?.platform === "ios";
-  const presentationPreferences = (): UiPreferences =>
-    nativeIOS
-      ? {
-          ...settings,
-          theme: "claw",
-          themeMode: "system",
-          accent: "theme",
-          fontUi: "system",
-          fontChat: "system",
-          customTheme: undefined,
-        }
-      : settings;
+  const presentationPreferences = (): UiPreferences => {
+    if (!nativeIOS) {
+      return settings;
+    }
+    const appearance = nativeAppearance();
+    return {
+      ...settings,
+      theme: appearance?.theme ?? "claw",
+      themeMode: appearance?.themeMode ?? "system",
+      accent: "theme",
+      fontUi: "system",
+      fontChat: "system",
+      customTheme: undefined,
+    };
+  };
   let appliedPalette: ApplicationThemePalette | null = null;
   let systemThemeCleanup: (() => void) | undefined;
   const listeners = createChangeListeners();
@@ -153,7 +173,11 @@ export function createApplicationTheme(
       appliedPalette = {
         revision: generation,
         theme: presentation.theme,
-        resolvedMode: applyThemePresentation(presentation, catalogTheme),
+        resolvedMode: applyThemePresentation(
+          presentation,
+          catalogTheme,
+          () => generation === presentationGeneration,
+        ),
       };
       if (preferencesPublished) {
         listeners.publish();
@@ -276,6 +300,12 @@ export function createApplicationTheme(
       refresh();
     }
   });
+  const stopNativeAppearance = nativeIOS
+    ? listen(window, "openclaw:native-appearance-changed", () => {
+        publish();
+        syncSystemThemeListener();
+      })
+    : undefined;
   syncSystemThemeListener();
   publish();
   void loadCatalog();
@@ -323,6 +353,7 @@ export function createApplicationTheme(
       disposed = true;
       catalog?.dispose();
       stopPreferences();
+      stopNativeAppearance?.();
       stopStorage?.();
       stopGateway();
       presentationGeneration += 1;

@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import {
   applyControlUiAccent,
   applyControlUiOperatorSeamColor,
@@ -67,6 +67,38 @@ it("keeps the ring visible on both the page and an elevated control surface", ()
   const ring = style.getPropertyValue("--ring");
   expect(contrast(ring, "#ffffff")).toBeGreaterThanOrEqual(3);
   expect(contrast(ring, "#707070")).toBeGreaterThanOrEqual(3);
+});
+
+it("derives readable native button states without replacing the host colors or focus ring", () => {
+  const style = document.documentElement.style;
+  const variables = {
+    "--accent": "#707070ff",
+    "--primary": "#707070ff",
+    "--primary-foreground": "#ffffffff",
+    "--accent-foreground": "#ffffffff",
+    "--chat-send-foreground": "#ffffffff",
+    "--ring": "#123456",
+  };
+  vi.stubGlobal("__OPENCLAW_NATIVE_EMBED__", { platform: "ios", formFactor: "phone" });
+  vi.stubGlobal("__OPENCLAW_NATIVE_APPEARANCE__", { theme: "claw", themeMode: "light", variables });
+  try {
+    for (const [name, value] of Object.entries(variables)) {
+      style.setProperty(name, value);
+    }
+    applyControlUiAccent("#ffc233");
+    expect(style.getPropertyValue("--ring")).toBe("#123456");
+    for (const family of ["accent", "primary"]) {
+      expect(style.getPropertyValue(`--${family}`)).toBe("#707070ff");
+      for (const state of ["hover", "active"]) {
+        const background = style.getPropertyValue(`--${family}-${state}`);
+        expect(background).toMatch(/^#[a-f0-9]{6}$/i);
+        expect(background).not.toBe("#707070");
+        expect(contrast(background, "#ffffff")).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it("preserves authored icon ink through inherited, custom, and reset accents", () => {
