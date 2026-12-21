@@ -20,6 +20,9 @@ import {
   getRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support.js";
+import { prepareUserProfileRoleAuthority } from "../../state/user-channel-identity-operations.js";
+import { readOpenClawIdLinkedProfile } from "../../state/user-profile-openclaw-id.js";
+import { setCanonicalUserProfileRole } from "../../state/user-profile-writes.js";
 import type { OperatorStopResult } from "../chat-abort-stop-work.js";
 import { openclawIdHandlers } from "../server-methods/openclaw-id.js";
 import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
@@ -333,6 +336,10 @@ for (const scenario of [
       let request: unknown;
       let persisted: unknown;
       let handover: object = {};
+      const clearRole = async (accountId: string) => {
+        const profile = (await readOpenClawIdLinkedProfile(accountId))!;
+        await setCanonicalUserProfileRole(profile.profileId, null);
+      };
       const member = scenario === "reinvite" ? await createBrowserDevice(nativeMlDsa87) : undefined;
       let head: DeliveryHead | undefined;
       let rows: unknown;
@@ -376,6 +383,9 @@ for (const scenario of [
           request = JSON.parse(String(init?.body));
           handover = stage.change.request.predecessor;
           posts.push(init?.body);
+          if (member) {
+            await clearRole("blair");
+          }
           if (initial && ["lost", "retry", "expired", "conflict"].includes(scenario)) {
             throw new Error("lost response");
           }
@@ -512,7 +522,11 @@ for (const scenario of [
         return;
       }
       if (scenario === "reinvite" || scenario === "omit") {
-        for (const accountIds of [["unknown"], ["alex", "alex"], ["owner"]]) {
+        await clearRole("casey");
+        expect((await rpc({}, "openclawId.status"))[1].upgrade.members).toEqual(
+          expectedMembers.slice(0, 2),
+        );
+        for (const accountIds of [["unknown"], ["alex", "alex"], ["owner"], ["casey"]]) {
           const [ok, , failure] = await rpc({ ...commit, reinvite: { accountIds } });
           expect(ok).toBe(false);
           expect(failure.details.code).toBe("upgrade_members_changed");
@@ -611,6 +625,14 @@ for (const scenario of [
           )[1],
         ).toEqual({ ok: true });
         expect((await snapshot()).ownerDevices).toEqual([{ label: "phone", state: "reconnected" }]);
+        await current.stop();
+        current = restart();
+        expect((await current.protocolStatus()).protocol.active).toBe("v2");
+        expect((await readStoredClaw())?.member_profile_roles).toEqual({ alex: true, blair: true });
+        for (const id of ["blair", "casey"]) {
+          const profile = (await readOpenClawIdLinkedProfile(id))!;
+          expect((await prepareUserProfileRoleAuthority(profile.profileId))?.role).toBeNull();
+        }
         return;
       }
       const result =

@@ -22,8 +22,11 @@ async function eligibleMembers(record: StoredClaw, owner: OpenClawIdAuthority) {
     return [];
   }
   const profiles = await owner.memberProfiles(rows.map((row) => row.accountId));
-  const members = rows.map((row) => {
+  const members = rows.flatMap((row) => {
     const profile = profiles[row.accountId];
+    if (!profile?.effectiveRole && record.member_profile_roles?.[row.accountId]) {
+      return [];
+    }
     return {
       accountId: row.accountId,
       label: profile?.displayName || row.label,
@@ -347,6 +350,7 @@ export async function advanceUpgrade(
       hostname: record.hostname,
       upgradedEndpoint: true,
       formerPeople: record.formerPeople,
+      ...(grants.length ? { member_profile_roles: record.member_profile_roles } : {}),
       client_trust: active,
     },
     guard,
