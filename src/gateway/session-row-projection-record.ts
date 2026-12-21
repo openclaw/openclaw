@@ -227,23 +227,25 @@ export const physical = (storePath: string, key: string) => `physical:${storePat
 export const logicalSessionRowIdentity = (agentId: string, key: string) =>
   `logical:${agentId}\0${key}`;
 const noDependents: readonly string[] = [];
+/** References under which `byParent` indexes the children of `row`. */
+export function parentReferences(row: Row) {
+  const logicalRef = logicalSessionRowIdentity(row.agentId, row.key);
+  return row.key === "global" || row.key === "unknown"
+    ? [logicalRef, physical(row.storeTarget.storePath, row.key)]
+    : [logicalRef];
+}
 export function dependents(
   row: Row,
   byParent: ReadonlyMap<string, Set<string>>,
   referenced?: (reference: string) => Row | undefined,
 ): Iterable<string> {
-  const logicalRef = logicalSessionRowIdentity(row.agentId, row.key);
-  const indexed = byParent.get(logicalRef);
-  const logical = indexed && (!referenced || referenced(logicalRef) === row) ? indexed : undefined;
-  if (row.key !== "global" && row.key !== "unknown") {
-    return logical ?? noDependents;
-  }
-  const physicalRef = physical(row.storeTarget.storePath, row.key);
-  const local = byParent.get(physicalRef);
-  if (!local || (referenced && referenced(physicalRef) !== row)) {
-    return logical ?? noDependents;
-  }
-  return logical ? new Set([...logical, ...local]) : local;
+  const indexed = parentReferences(row).flatMap((ref) => {
+    const children = byParent.get(ref);
+    return children && (!referenced || referenced(ref) === row) ? [children] : [];
+  });
+  return indexed.length < 2
+    ? (indexed[0] ?? noDependents)
+    : new Set([...indexed[0]!, ...indexed[1]!]);
 }
 export type RelatedRows = "parents" | "children" | "all";
 
