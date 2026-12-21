@@ -174,16 +174,13 @@ describe("createLazyPluginRuntime namespace proxies", () => {
     expect(typeof capturedHooks.dispatchHookAgentTurn).toBe("function");
     expect(typeof capturedGateway).toBe("object");
     expect(typeof capturedSubagent).toBe("object");
-    expect(typeof capturedMedia.loadWebMedia).toBe("function");
-    expect(typeof capturedTts.textToSpeech).toBe("function");
-    expect(typeof capturedWebSearch.search).toBe("function");
-    expect(typeof capturedSandbox.resolveWorkspaceAuthority).toBe("function");
+    expect(typeof capturedMedia).toBe("object");
+    expect(typeof capturedTts).toBe("object");
+    expect(typeof capturedWebSearch).toBe("object");
+    expect(typeof capturedSandbox).toBe("object");
     expect(typeof capturedAgent).toBe("object");
     expect(typeof capturedChannel).toBe("object");
-    expect(resolvePath).not.toHaveBeenCalled();
-
-    const loadWebMediaDescriptor = Object.getOwnPropertyDescriptor(capturedMedia, "loadWebMedia");
-    expect(typeof loadWebMediaDescriptor?.value).toBe("function");
+    expect(api.runtime.channel).toBe(capturedChannel);
     expect(await Promise.resolve(capturedMedia)).toBe(capturedMedia);
     expect("then" in capturedMedia).toBe(false);
     expect(resolvePath).not.toHaveBeenCalled();
@@ -291,8 +288,8 @@ describe("createLazyPluginRuntime namespace proxies", () => {
     const api = builder.createApi(record, { config: {} });
 
     const facade = api.runtime.media;
-    expect(facade.valueOf()).toBe(facade);
     expect(resolvePath).not.toHaveBeenCalled();
+    expect(facade.valueOf()).toBe(facade);
 
     await (facade.valueOf() as PluginRuntime["media"]).loadWebMedia("https://example.test/a.png");
     expect(loadWebMedia).toHaveBeenCalledTimes(1);

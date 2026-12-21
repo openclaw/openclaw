@@ -51,22 +51,6 @@ function createRuntimeRegistryRelease(held: PluginRegistry[]) {
   };
 }
 
-function createDeferredScopedNamespace<T extends object>(
-  resolveTarget: () => T,
-  onError: (error: unknown) => never,
-): T {
-  let touched = false;
-  return createDeferredObjectProxy({
-    resolve: () => {
-      const target = resolveTarget();
-      touched = true;
-      return target;
-    },
-    isResolved: () => touched,
-    onError,
-  });
-}
-
 export function createPluginRuntimeResolver(state: PluginRegistryState) {
   const { registry, registryParams } = state;
   const pluginRuntimes = new WeakMap<PluginRecord, PluginRuntime>();
@@ -237,11 +221,7 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
         return result;
       });
     const facades = createPluginRuntimeFacades(invokeSelectedRuntime);
-    let scopedChannelRuntime:
-      | { source: PluginRuntime["channel"]; value: PluginRuntime["channel"] }
-      | undefined;
     const deferredNamespacesBySource = new WeakMap<object, object>();
-    const deferredChannelsBySource = new WeakMap<object, PluginRuntime["channel"]>();
     const annotatedNamespaces = new WeakMap<object, object>();
     const getDeferredNamespace = <TSource extends object, TScoped extends object>(
       prop: PropertyKey,
@@ -256,16 +236,16 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
         }
       }
       let built: TScoped | undefined;
-      const proxy = createDeferredScopedNamespace(
-        () => (built ??= buildScoped(source)),
-        (error) => annotateRuntimeResolutionError(record, prop, error),
-      );
+      const proxy = createDeferredObjectProxy({
+        resolve: () => (built ??= buildScoped(source)),
+        onError: (error) => annotateRuntimeResolutionError(record, prop, error),
+      });
       if (cacheBySource) {
         deferredNamespacesBySource.set(source, proxy);
       }
       return proxy;
     };
-    const runtimeHandler: ProxyHandler<PluginRuntime> = {
+    const runtime = new Proxy(registryParams.runtime, {
       get(_target, prop, receiver) {
         const getRuntimeProperty = () => readRuntimeProperty(record, prop, receiver);
         const getAnnotatedNamespace = () => {
@@ -277,10 +257,10 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
           if (existing) {
             return existing;
           }
-          const proxy = createDeferredScopedNamespace(
-            () => raw,
-            (error) => annotateRuntimeResolutionError(record, prop, error),
-          );
+          const proxy = createDeferredObjectProxy({
+            resolve: () => raw,
+            onError: (error) => annotateRuntimeResolutionError(record, prop, error),
+          });
           annotatedNamespaces.set(raw, proxy);
           return proxy;
         };
@@ -390,29 +370,14 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
           });
         }
         if (prop === "channel") {
-          const rawChannel: PluginRuntime["channel"] = getRuntimeProperty();
-          const existing = deferredChannelsBySource.get(rawChannel);
-          if (existing) {
-            return existing;
-          }
-          const proxy = createDeferredScopedNamespace(
-            () => {
-              const channel = channelRuntime.resolve(record);
-              if (scopedChannelRuntime?.source === channel) {
-                return scopedChannelRuntime.value;
-              }
-              const value = createScopedPluginChannelRuntime(
-                channel,
-                invokeSelectedRuntime,
-                assertRuntimeCurrent,
-              );
-              scopedChannelRuntime = { source: channel, value };
-              return value;
-            },
-            (error) => annotateRuntimeResolutionError(record, prop, error),
+          const channel = channelRuntime.resolve(record);
+          return getDeferredNamespace(prop, channel, (pinnedChannel) =>
+            createScopedPluginChannelRuntime(
+              pinnedChannel,
+              invokeSelectedRuntime,
+              assertRuntimeCurrent,
+            ),
           );
-          deferredChannelsBySource.set(rawChannel, proxy);
-          return proxy;
         }
         if (prop === "decisions") {
           return {
@@ -820,15 +785,6 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
           },
           false,
         );
-      },
-    };
-    const runtime = new Proxy(registryParams.runtime, {
-      get(target, prop, receiver) {
-        try {
-          return runtimeHandler.get!(target, prop, receiver);
-        } catch (error) {
-          return annotateRuntimeResolutionError(record, prop, error);
-        }
       },
     });
     if (registrationMode === "full") {

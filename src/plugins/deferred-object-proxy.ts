@@ -1,14 +1,18 @@
 export function createDeferredObjectProxy<T extends object>(params: {
   resolve: () => T;
-  isResolved: () => boolean;
+  isResolved?: () => boolean;
   onError?: (error: unknown) => never;
 }): T {
-  const { resolve, isResolved, onError } = params;
+  const { resolve, onError } = params;
+  let touched = false;
+  const isResolved = params.isResolved ?? (() => touched);
   const target = {} as T;
 
   const run = <R>(fn: (owner: T) => R): R => {
     try {
-      return fn(resolve());
+      const owner = resolve();
+      touched = true;
+      return fn(owner);
     } catch (error) {
       if (onError) {
         return onError(error);
