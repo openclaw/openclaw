@@ -305,8 +305,18 @@ describe("sessions.changed coalescing", () => {
         entered.resolve();
         return ready ? undefined : preparation;
       });
-      projection.withPreparedExactRows = (queries, consume) =>
-        placement.withPreparedRows(
+      const lastPublished = createDeferred();
+      vi.mocked(context.broadcastToConnIds).mockImplementation((_event, payload) => {
+        if (payload.sessionKey === keys.at(-1)) {
+          lastPublished.resolve();
+        }
+      });
+      projection.withPreparedExactRows = async (queries, consume) => {
+        // Different sessions progress independently while an earlier row is still preparing.
+        if (queries(projection.state.cfg)[0]?.key === keys[0]) {
+          await lastPublished.promise;
+        }
+        return placement.withPreparedRows(
           projection,
           () => true,
           (query) => projection.capture(query),
@@ -314,6 +324,7 @@ describe("sessions.changed coalescing", () => {
           () => undefined,
           consume,
         );
+      };
       const producer = new AsyncWorkScope();
       try {
         binding.run("publisher", () =>
@@ -330,11 +341,19 @@ describe("sessions.changed coalescing", () => {
         release.resolve();
         await flushPendingSessionsChangedEvents(context);
         expect(preparationBindings).toEqual(new Set(["publisher"]));
-        expect(broadcasts(context).map(([, payload]) => payload)).toMatchObject(
-          keys.map((key) => ({ sessionKey: key, session: { key, label: "committed" } })),
-        );
+        const payloads = broadcasts(context).map(([, payload]) => payload);
+        expect(payloads).toHaveLength(keys.length);
+        for (const key of keys) {
+          expect(payloads).toContainEqual(
+            expect.objectContaining({
+              sessionKey: key,
+              session: expect.objectContaining({ key, label: "committed" }),
+            }),
+          );
+        }
       } finally {
         release.resolve();
+        lastPublished.resolve();
         await flushPendingSessionsChangedEvents(context);
         placement.dispose();
         projection.dispose();
