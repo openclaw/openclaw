@@ -47,6 +47,12 @@ export type TelegramMessageContextOptions = {
   promptContextAmbientWatermark?: TelegramAmbientTranscriptWatermark;
   ambientTranscriptBody?: string;
   bufferedMessages?: readonly Message[];
+  /**
+   * The collector's join decisions for `bufferedMessages`: index `i` is true
+   * when message `i` continues message `i - 1` without a paragraph break
+   * (a fragment the platform cut at its length limit).
+   */
+  bufferedFragmentContinuations?: readonly boolean[];
   spooledReplay?: boolean;
   isolateSpooledReplaySettlement?: boolean;
   channelIngressResolvers?: readonly TelegramChannelIngressResolver[];

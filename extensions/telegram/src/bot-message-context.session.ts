@@ -228,6 +228,7 @@ export async function buildTelegramInboundContextPayload(
   const messageTimestamp = msg.date ? msg.date * 1000 : undefined;
   const replyTarget = describeReplyTarget(msg);
   const bufferedMessages = options?.bufferedMessages ?? [];
+  const bufferedFragmentContinuations = options?.bufferedFragmentContinuations;
   const hasMultiMessageBatch = bufferedMessages.length > 1;
   const shouldRenderBufferedBody = hasMultiMessageBatch && options?.ingressBuffer !== "text-batch";
   const forwardOrigin = shouldRenderBufferedBody ? null : normalizeForwardedContext(msg);
@@ -338,13 +339,19 @@ export async function buildTelegramInboundContextPayload(
     }
     return [visibleEntry];
   });
+  const continuesBufferedFragment = bufferedFragmentContinuations
+    ? (previous: Message) => {
+        const index = bufferedMessages.indexOf(previous);
+        return index >= 0 && bufferedFragmentContinuations[index + 1] === true;
+      }
+    : undefined;
   const bufferedBodySegments = shouldRenderBufferedBody
     ? groupBufferedTypedFragments(bufferedMessages).flatMap((group) => {
         const first = group[0];
         if (!first) {
           return [];
         }
-        const textParts = joinTelegramTextFragments(group);
+        const textParts = joinTelegramTextFragments(group, continuesBufferedFragment);
         const bufferedMedia = resolveTelegramPrimaryMedia(first);
         const segmentBody =
           renderTelegramTextEntities(textParts.text, textParts.entities) ||

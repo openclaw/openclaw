@@ -1,3 +1,4 @@
+import type { Message } from "grammy/types";
 import {
   buildMentionRegexes,
   projectChannelCommandText,
@@ -291,13 +292,35 @@ export async function resolveTelegramInboundBody(params: {
   const mentionTextParts = mentionMessages
     ? joinTelegramTextParts(
         mentionMessages.filter((message) => !message.contact),
-        "\n",
+        (previous, next) => {
+          // A contact carries its own mention text, but the typed fragments
+          // around it keep the collector's joins, so a mention split across a
+          // long paste still resolves.
+          const previousIndex = mentionMessages.indexOf(previous);
+          const nextIndex = mentionMessages.indexOf(next);
+          return previousIndex >= 0 &&
+            nextIndex === previousIndex + 1 &&
+            options?.bufferedFragmentContinuations?.[nextIndex] === true
+            ? ""
+            : "\n";
+        },
       )
     : messageTextParts;
   const hasAnyMention = mentionTextParts.entities.some((ent) => ent.type === "mention");
+  // Contacts are skipped by hasBotMention, so a typed mention that only
+  // resolves once the fragments are joined is checked on the joined text.
+  const mentionProbe = mentionMessages
+    ? ({
+        ...mentionMessages[0],
+        text: mentionTextParts.text,
+        entities: mentionTextParts.entities,
+        contact: undefined,
+      } as Message)
+    : undefined;
   const explicitlyMentioned = botUsername
     ? mentionMessages
-      ? mentionMessages.some((message) => hasBotMention(message, botUsername, primaryCtx.me?.id))
+      ? mentionMessages.some((message) => hasBotMention(message, botUsername, primaryCtx.me?.id)) ||
+        Boolean(mentionProbe && hasBotMention(mentionProbe, botUsername, primaryCtx.me?.id))
       : hasBotMention(msg, botUsername, primaryCtx.me?.id)
     : false;
   const mentionText = mentionMessages || !msg.contact ? mentionTextParts.text : "";

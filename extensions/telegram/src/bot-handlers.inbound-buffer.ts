@@ -209,13 +209,26 @@ export function createTelegramInboundBuffers({
         dispatch: async (lifecycle) => {
           const participants = spooledReplayParticipants(bufferedEntries);
           try {
-            const assembleText = (messages: readonly Message[]) =>
-              joinTelegramTextFragments(messages, (previous) => {
-                const previousEntry = bufferedEntries.find(
-                  (entry: TelegramDebounceEntry) => entry.msg.message_id === previous.message_id,
+            // Join decisions are made once, against the messages the collector
+            // received, so an edit before dispatch cannot move a fragment
+            // boundary. Index i is a boundary between message i - 1 and i.
+            const fragmentContinuations = bufferedEntries.map(
+              (entry: TelegramDebounceEntry, index: number) => {
+                const previousEntry = index > 0 ? bufferedEntries[index - 1] : undefined;
+                return Boolean(
+                  previousEntry &&
+                  !entry.msg.forward_origin &&
+                  !previousEntry.msg.forward_origin &&
+                  isNearLimit(previousEntry),
                 );
-                return previousEntry ? isNearLimit(previousEntry) : false;
-              });
+              },
+            );
+            const continuesPrevious = (messages: readonly Message[]) => (previous: Message) => {
+              const index = messages.indexOf(previous);
+              return index >= 0 && fragmentContinuations[index + 1] === true;
+            };
+            const assembleText = (messages: readonly Message[]) =>
+              joinTelegramTextFragments(messages, continuesPrevious(messages));
             const refreshed = await refreshBufferedMessages(
               bufferedEntries,
               bufferedEntries[0]?.commandContext,
@@ -274,6 +287,7 @@ export function createTelegramInboundBuffers({
                         : {}),
                       ambientTranscriptBody: formatTelegramAmbientTranscriptBody(messages),
                       bufferedMessages: messages,
+                      bufferedFragmentContinuations: fragmentContinuations,
                       preparedCommandSource: textParts?.commandSource,
                     }
                   : {}),

@@ -1094,6 +1094,42 @@ describe("Telegram durable ingress coalescing", () => {
     }
   });
 
+  it("uses the collector's fragment joins in the visible body after an edit before a forward", async () => {
+    const { monitor } = await createMonitor();
+    useIngressTimers();
+    try {
+      monitor.start();
+      const first = textUpdate({ updateId: 1_401, messageId: 1, text: "x".repeat(4096) });
+      await monitor.admit(first);
+      await monitor.waitForIdle();
+      await monitor.admit(textUpdate({ updateId: 1_402, messageId: 2, text: "ture" }));
+      await monitor.waitForIdle();
+      await monitor.admit(
+        forwardedTextUpdate({ updateId: 1_403, messageId: 3, text: "Forwarded note" }),
+      );
+      await monitor.waitForIdle();
+      await monitor.admit({
+        update_id: 1_404,
+        edited_message: {
+          ...first.message,
+          edit_date: first.message.date,
+          text: "Shorter fix",
+        },
+      });
+      await monitor.waitForIdle();
+      expect(downstreamTurns).not.toHaveBeenCalled();
+      const dispatched = captureNextDownstreamTurn();
+      await vi.advanceTimersByTimeAsync(1_000);
+      const turn = await dispatched;
+      await monitor.waitForDeferredClaims();
+      expect(turn.RawBody).toBe("Shorter fixture\nForwarded note");
+      expect(turn.BodyForAgent).toContain("Shorter fixture");
+      await tombstones(1_401, 1_402, 1_403);
+    } finally {
+      await monitor.stop();
+    }
+  });
+
   it.each([
     { readState: "pending", holdBeforeDeadline: false },
     { readState: "holding just before the deadline", holdBeforeDeadline: true },
