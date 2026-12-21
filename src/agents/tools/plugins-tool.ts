@@ -248,19 +248,31 @@ export function createPluginsTool(options?: {
             );
           }
           const version = readToolStringParam(params, "version");
-          const expectedPluginId = readToolStringParam(params, "expectedPluginId");
+          let expectedPluginId = readToolStringParam(params, "expectedPluginId");
           const expectedIntegrity = readToolStringParam(params, "expectedIntegrity");
           if (action === "update") {
             const target = source === "official" ? required("pluginId") : required("packageName");
-            const installed =
-              source === "official"
-                ? Object.hasOwn(await loadInstalledPluginIndexInstallRecords(), target)
-                : (await resolveInstalledClawHubPlugin({ clawhubPackage: target })).status !==
-                  "missing";
-            if (!installed) {
-              throw new ToolInputError(
-                `Plugin ${JSON.stringify(target)} is not installed, so there is nothing to update. Use the install action instead.`,
-              );
+            const notInstalled = `Plugin ${JSON.stringify(target)} is not installed, so there is nothing to update. Use the install action instead.`;
+            if (source === "official") {
+              if (!Object.hasOwn(await loadInstalledPluginIndexInstallRecords(), target)) {
+                throw new ToolInputError(notInstalled);
+              }
+            } else {
+              const installed = await resolveInstalledClawHubPlugin({ clawhubPackage: target });
+              if (installed.status === "missing") {
+                throw new ToolInputError(notInstalled);
+              }
+              if (installed.status === "ambiguous") {
+                throw new ToolInputError(
+                  `ClawHub package ${JSON.stringify(target)} matches several installed plugins (${installed.pluginIds.join(", ")}). Update it with the CLI.`,
+                );
+              }
+              if (expectedPluginId !== undefined && expectedPluginId !== installed.pluginId) {
+                throw new ToolInputError(
+                  `ClawHub package ${JSON.stringify(target)} is installed as plugin ${JSON.stringify(installed.pluginId)}, not ${JSON.stringify(expectedPluginId)}.`,
+                );
+              }
+              expectedPluginId = installed.pluginId;
             }
           }
           method = "plugins.install";
