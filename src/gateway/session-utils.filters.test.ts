@@ -139,6 +139,15 @@ it("lists awaited commands without inventing runs or exposing detached and priva
       client,
       opts: { activeOnly: true },
     });
+  const running = async () =>
+    (
+      await listProjectedSessions({
+        projection,
+        context: requestContext(cfg),
+        client,
+        opts: { includeOwnerSessionCounts: true, limit: 1 },
+      })
+    ).ownerSessionCounts;
   expect((await active()).sessions).toEqual([]);
   for (const command of commands.filter((candidate) => candidate.id !== "detached")) {
     await markProcessAwaitedByYield(command, command.id);
@@ -152,8 +161,10 @@ it("lists awaited commands without inventing runs or exposing detached and priva
     yieldWaitReasons: ["background-command"],
   });
   expect(waiting[0]?.status).toBeUndefined();
+  expect(await running()).toEqual([{ profileId: adaId, open: 3, running: 1 }]);
   await Promise.all(retireExecYieldWake("awaited", sessionKey("awaited"), "main"));
   expect((await active()).sessions).toEqual([]);
+  expect(await running()).toEqual([{ profileId: adaId, open: 3, running: 0 }]);
   await markProcessAwaitedByYield(commands[0]!, "awaited");
   expect((await active()).sessions).toHaveLength(1);
   markExited(commands[0]!, 0, null, "completed");
