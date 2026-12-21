@@ -20,6 +20,7 @@ export function createSessionRowProjectionArchive(params: {
   put: (row: records.Row) => void;
   release: (id: string) => void;
   invalidateFacts: (row: records.Row) => void;
+  invalidateChildLinks?: (id: string) => void;
   config: () => records.Inputs["cfg"];
   context: () => Parameters<typeof records.readSessionRowLineage>[3];
   referenced: NonNullable<Parameters<typeof records.readSessionRowLineage>[4]>;
@@ -101,6 +102,7 @@ export function createSessionRowProjectionArchive(params: {
     if (relations !== "children") {
       for (const parent of row.parents) {
         for (const id of byKey.get(parent) ?? []) {
+          params.invalidateChildLinks?.(id);
           const current = params.rows.get(id);
           if (!records.ready(current)) {
             continue;

@@ -76,6 +76,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     byAgent = new Map<string, Set<string>>();
   const byParent = new Map<string, Set<string>>(),
     byKey = new Map<string, Set<string>>();
+  const childLinksCache = rowRelations.createSessionRowChildLinksCache(byKey);
   const indexes = { byStore, byAgent, byParent, byKey };
   const referenced = (ref: string) =>
     rowIdentities.firstReferenced(ref, rows, byKey, stores.keys());
@@ -206,6 +207,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       row.publishedSource = undefined;
       rowFacts.invalidate(row, true);
     },
+    invalidateChildLinks: childLinksCache.evict,
   });
   function remove(id: string) {
     archive.forget(id);
@@ -213,6 +215,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     pendingLinks.delete(id);
     const row = rows.get(id);
     if (row) {
+      childLinksCache.evict(id);
       childRows.remove(row);
       rowFacts.track(row, undefined);
       revisions.invalidate(true);
@@ -220,7 +223,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       invalidateRowMembership(row);
       archive.markRelated(row);
       creators.update(row);
-      rowIdentities.indexSessionRow(row, indexes, true);
+      rowIdentities.indexSessionRow(row, indexes, true, undefined, childLinksCache.invalidateRef);
       restoredRuns.update(row.storedEntry);
       rows.delete(id);
       revisions.publishFacts(row);
@@ -235,6 +238,9 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
   function put(row: records.Row) {
     const rowId = records.identity(row);
     const previous = rows.get(rowId);
+    if (!row.materialized) {
+      childLinksCache.evict(rowId);
+    }
     restoredRuns.update(previous?.storedEntry, row.storedEntry);
     childRows.replace(row);
     creators.update(previous, row);
@@ -254,7 +260,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       pendingLinks.delete(rowId);
     }
     rowFacts.track(row, row.unresolvedDatabaseFacts);
-    rowIdentities.indexSessionRow(row, indexes, false, previous);
+    rowIdentities.indexSessionRow(row, indexes, false, previous, childLinksCache.invalidateRef);
     placementFacts.update(row, previous, (sessionId) =>
       [...(byKey.get(`id:${sessionId}`) ?? [])].flatMap((id) => rows.get(id) ?? []),
     );
@@ -330,6 +336,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     },
     setStores(next) {
       stores = next;
+      childLinksCache.clear();
     },
     publish(nextScope, read) {
       scope = nextScope;
@@ -459,6 +466,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       referenced,
       readEntry: readSessionRowEntry,
       acquireEntry,
+      childLinksCache,
     });
   function materialize(
     row: records.Row,
@@ -502,6 +510,9 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       materializedSequence: ++materializedCount,
       ...metadata.materializedRevisions,
     });
+    if (databaseFacts !== undefined && rows.get(records.identity(row)) === row) {
+      childLinksCache.remember(row);
+    }
     if (!isIncognitoSessionKey(row.key) && records.ready(row)) {
       publishTranscriptFacts(row, databaseFacts);
     }
@@ -616,7 +627,17 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     describeArchived: (row) => archive.describe(row),
     isCurrent,
     materializePrivate: (row, repository) => materialize(row, undefined, undefined, repository),
-    preparePresentation: (row) => metadata.preparePresentation(row, readChildLinks),
+    preparePresentation(row) {
+      const before = row.subagentRevision;
+      metadata.preparePresentation(row, readChildLinks);
+      if (
+        !row.privateSource &&
+        row.subagentRevision !== before &&
+        rows.get(records.identity(row)) === row
+      ) {
+        childLinksCache.remember(row);
+      }
+    },
   });
   function dispose() {
     disposed = true;
@@ -624,6 +645,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     registryRead.dispose();
     disposeRefresh();
     metadata.dispose();
+    childLinksCache.clear();
     childRows.clear();
     catalog.dispose();
     membership.dispose();

@@ -209,3 +209,47 @@ it("does not retain a superseded child entry through a held parent display row",
     ).toEqual([child]);
   });
 });
+
+it("releases cached childLinks when archived parents are demoted", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    const archivedParents = Array.from(
+      { length: 105 },
+      (_, index) => `agent:main:archived-parent-${index}`,
+    );
+    for (const [index, key] of archivedParents.entries()) {
+      writeEntry(key, {
+        sessionId: `archived-parent-${index}`,
+        updatedAt: index + 1,
+        archivedAt: index + 1,
+      });
+      writeEntry(`agent:main:subagent:archived-child-${index}`, {
+        sessionId: `archived-child-${index}`,
+        updatedAt: index + 1,
+        parentSessionKey: key,
+        spawnedBy: key,
+      });
+    }
+
+    using _ = holdForeground();
+    using projection = await createTestProjection({ cfg, modelCatalog: [] });
+    await projection.ensureMaterialized();
+
+    await listProjectedSessions({
+      projection,
+      opts: { archived: true, limit: 1, offset: 104 },
+    });
+    let firstArchivedLinks: WeakRef<object> | undefined;
+    {
+      const firstRow = projection.describe({ agentId: "main", key: archivedParents[0]! });
+      expect(firstRow?.materialized.source.childLinks?.length).toBe(1);
+      firstArchivedLinks = new WeakRef(firstRow!.materialized.source.childLinks!);
+    }
+    await listProjectedSessions({
+      projection,
+      opts: { archived: true, limit: 104, offset: 0 },
+    });
+    await expectCollected(firstArchivedLinks);
+  });
+});

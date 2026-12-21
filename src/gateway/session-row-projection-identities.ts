@@ -238,6 +238,7 @@ export function indexSessionRow(
   },
   deleting = false,
   previous?: Row,
+  onParentRefChange?: (ref: string) => void,
 ) {
   if (previous === row) {
     return;
@@ -282,9 +283,13 @@ export function indexSessionRow(
     updateIndex(byStore, row.storeTarget.storePath);
     updateIndex(byAgent, row.agentId);
     updateIndex(byKey, `key:${row.key}`);
-    updateIndex(byKey, logicalSessionRowIdentity(row.agentId, row.key));
+    const logicalRef = logicalSessionRowIdentity(row.agentId, row.key);
+    onParentRefChange?.(logicalRef);
+    updateIndex(byKey, logicalRef);
     if (row.key === "global" || row.key === "unknown") {
-      updateIndex(byKey, physical(row.storeTarget.storePath, row.key));
+      const physicalRef = physical(row.storeTarget.storePath, row.key);
+      onParentRefChange?.(physicalRef);
+      updateIndex(byKey, physicalRef);
     }
   }
   const sessionIndexChanged = replaceIndex(
@@ -348,11 +353,13 @@ export function indexSessionRow(
   for (const parent of previous?.parents ?? []) {
     if (!row.parents.has(parent)) {
       updateIndex(byParent, parent, true);
+      onParentRefChange?.(parent);
     }
   }
   for (const parent of row.parents) {
     if (!previous?.parents.has(parent)) {
       updateIndex(byParent, parent);
+      onParentRefChange?.(parent);
     }
   }
 }

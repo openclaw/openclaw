@@ -67,11 +67,13 @@ import { createPreparedGatewayModelCatalog } from "./server-model-catalog-view.j
 import { prepareSessionRowPublication } from "./session-row-presentation.js";
 import { bindSessionRowProjection } from "./session-row-projection-access.js";
 import * as materialization from "./session-row-projection-materialize.js";
+import * as records from "./session-row-projection-record.js";
 import {
   createTestProjection,
   holdForeground,
 } from "./session-row-projection.read-fixture.test-support.js";
 import { listProjectedSessions } from "./session-utils-list.js";
+import * as rowProjection from "./session-utils-projection.js";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -787,5 +789,144 @@ it("refreshes a child without revisiting parents whose child facts stayed the sa
     ]);
     expect(projection.materializedCount - beforeMove).toBe(1);
     expect(describe(unrelated).materialized).toBe(other);
+  });
+});
+
+it("reuses resident childLinks across parent re-materializations and invalidates only affected parent buckets", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = { agents: { entries: { main: {} } } } as OpenClawConfig;
+    const agentId = "main";
+    const parentA = "agent:main:dashboard:cache-parent-a";
+    const parentB = "agent:main:dashboard:cache-parent-b";
+    const childA0 = "agent:main:subagent:cache-child-a0";
+    const childA1 = "agent:main:subagent:cache-child-a1";
+    const childB0 = "agent:main:subagent:cache-child-b0";
+    const write = (sessionKey: string, entry: SessionEntry) =>
+      replaceSessionEntrySync({ agentId, sessionKey }, entry);
+
+    write(parentA, { sessionId: "parent-a", updatedAt: 1, label: "A0" });
+    write(parentB, { sessionId: "parent-b", updatedAt: 1, label: "B0" });
+    write(childA0, {
+      sessionId: "child-a0",
+      parentSessionKey: parentA,
+      spawnedBy: parentA,
+      updatedAt: 1,
+      totalTokens: 10,
+    });
+    write(childA1, {
+      sessionId: "child-a1",
+      parentSessionKey: parentA,
+      spawnedBy: parentA,
+      updatedAt: 1,
+    });
+    write(childB0, {
+      sessionId: "child-b0",
+      parentSessionKey: parentB,
+      spawnedBy: parentB,
+      updatedAt: 1,
+    });
+
+    using _ = holdForeground();
+    using projection = await createTestProjection({ cfg, modelCatalog: [] });
+    await projection.ensureMaterialized();
+    const describe = (sessionKey: string) => projection.describe({ agentId, key: sessionKey })!;
+    const originalLinksA = describe(parentA).materialized.source.childLinks;
+    const originalLinksB = describe(parentB).materialized.source.childLinks;
+    expect(originalLinksA?.map((link) => link.key)).toEqual([childA0, childA1]);
+    expect(originalLinksB?.map((link) => link.key)).toEqual([childB0]);
+
+    using dependents = vi.spyOn(records, "dependents");
+    const scansFor = (key: string) =>
+      dependents.mock.calls.filter(([row]) => row.key === key).length;
+
+    // 1. Repeated parent-only updates reuse cached childLinks with 0 dependent scans.
+    for (let i = 2; i <= 5; i++) {
+      write(parentA, { sessionId: "parent-a", updatedAt: i, label: `A${i}` });
+      await projection.ensureMaterialized();
+      expect(describe(parentA).materialized.source.childLinks).toBe(originalLinksA);
+    }
+    expect(scansFor(parentA)).toBe(0);
+
+    // 2. Non-childLink child update (totalTokens) keeps parentA's childLinks cache hot
+    //    and runs sameSessionRowChildLinkEntry only once (in acquireSessionRowEntry).
+    using childLinkCompare = vi.spyOn(rowProjection, "sameSessionRowChildLinkEntry");
+    write(childA0, {
+      sessionId: "child-a0",
+      parentSessionKey: parentA,
+      spawnedBy: parentA,
+      updatedAt: 1,
+      totalTokens: 99,
+    });
+    write(parentA, { sessionId: "parent-a", updatedAt: 6, label: "A6" });
+    await projection.ensureMaterialized();
+    expect(describe(parentA).materialized.source.childLinks).toBe(originalLinksA);
+    expect(scansFor(parentA)).toBe(0);
+    expect(childLinkCompare).toHaveBeenCalledTimes(1);
+
+    // 3. Child-link field change (updatedAt) invalidates only parentA; parentB stays cached.
+    write(childA0, {
+      sessionId: "child-a0",
+      parentSessionKey: parentA,
+      spawnedBy: parentA,
+      updatedAt: 20,
+      totalTokens: 99,
+    });
+    write(parentB, { sessionId: "parent-b", updatedAt: 2, label: "B2" });
+    await projection.ensureMaterialized();
+    expect(describe(parentA).materialized.source.childLinks?.[0]?.entry.updatedAt).toBe(20);
+    expect(describe(parentB).materialized.source.childLinks).toBe(originalLinksB);
+    expect(scansFor(parentA)).toBe(1);
+    expect(scansFor(parentB)).toBe(0);
+
+    // Follow-up parent-only edit after presentation-only refresh reuses the repopulated cache.
+    const refreshedLinksA = describe(parentA).materialized.source.childLinks;
+    write(parentA, { sessionId: "parent-a", updatedAt: 7, label: "A7" });
+    await projection.ensureMaterialized();
+    expect(describe(parentA).materialized.source.childLinks).toBe(refreshedLinksA);
+    expect(scansFor(parentA)).toBe(1);
+
+    // 4. Reparenting childA1 from parentA to parentB invalidates both parent buckets.
+    write(childA1, {
+      sessionId: "child-a1",
+      parentSessionKey: parentB,
+      spawnedBy: parentB,
+      updatedAt: 30,
+    });
+    await projection.ensureMaterialized();
+    expect(describe(parentA).materialized.source.childLinks?.map((link) => link.key)).toEqual([
+      childA0,
+    ]);
+    expect(describe(parentB).materialized.source.childLinks?.map((link) => link.key)).toEqual([
+      childA1,
+      childB0,
+    ]);
+
+    // 5. Repeated create/delete cycles retire cached entries and reflect deleted children.
+    const storePath = describe(parentB).storeTarget.storePath;
+    for (let cycle = 0; cycle < 3; cycle++) {
+      const transientParent = `agent:main:dashboard:transient-parent-${cycle}`;
+      const transientChild = `agent:main:subagent:transient-child-${cycle}`;
+      write(transientParent, { sessionId: `transient-p-${cycle}`, updatedAt: 40 + cycle });
+      write(transientChild, {
+        sessionId: `transient-c-${cycle}`,
+        parentSessionKey: transientParent,
+        spawnedBy: transientParent,
+        updatedAt: 40 + cycle,
+      });
+      await projection.ensureMaterialized();
+      expect(
+        describe(transientParent).materialized.source.childLinks?.map((link) => link.key),
+      ).toEqual([transientChild]);
+      for (const key of [transientChild, transientParent]) {
+        await deleteSessionEntryLifecycle({
+          agentId,
+          storePath,
+          archiveTranscript: false,
+          target: { canonicalKey: key, storeKeys: [key] },
+        });
+      }
+      await projection.ensureMaterialized();
+      expect(projection.describe({ agentId, key: transientParent })).toBeUndefined();
+    }
   });
 });

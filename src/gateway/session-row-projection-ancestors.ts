@@ -25,6 +25,38 @@ import type { SessionChildLink } from "./session-utils-core.js";
 import { projectGatewaySessionRunState } from "./session-utils-display.js";
 import { reuseSessionRowChildLinks } from "./session-utils-projection.js";
 
+export function createSessionRowChildLinksCache(byKey: ReadonlyMap<string, ReadonlySet<string>>) {
+  const byRow = new Map<string, ReturnType<typeof reuseSessionRowChildLinks>>();
+  return {
+    get: (rowId: string) => byRow.get(rowId),
+    evict: (rowId: string) => {
+      byRow.delete(rowId);
+    },
+    invalidateRef: (ref: string) => {
+      const ids = byKey.get(ref);
+      if (!ids) {
+        return;
+      }
+      for (const rowId of ids) {
+        byRow.delete(rowId);
+      }
+    },
+    remember(row: records.Row) {
+      const links = row.materialized?.source.childLinks;
+      if (!links?.length) {
+        byRow.delete(records.identity(row));
+        return;
+      }
+      byRow.set(records.identity(row), links);
+    },
+    clear() {
+      byRow.clear();
+    },
+  };
+}
+
+export type SessionRowChildLinksCache = ReturnType<typeof createSessionRowChildLinksCache>;
+
 export function createSessionRowRelationReads(owner: {
   env: NodeJS.ProcessEnv;
   inOwnerContext: ReturnType<typeof AsyncLocalStorage.snapshot>;
@@ -40,6 +72,7 @@ export function createSessionRowRelationReads(owner: {
   referenced: (reference: string) => records.Row | undefined;
   readEntry: (row: records.Row) => records.Row["storedEntry"];
   acquireEntry: (row: records.Row, entry: records.Row["storedEntry"]) => records.Row | undefined;
+  childLinksCache?: SessionRowChildLinksCache;
 }) {
   return {
     *pendingLinkedRows(
@@ -167,6 +200,16 @@ export function createSessionRowRelationReads(owner: {
       );
     },
     readChildLinks(this: void, row: records.Row, residentOnly = false) {
+      const cache = owner.childLinksCache;
+      if (residentOnly && cache) {
+        const rowId = records.identity(row);
+        if (owner.rows.get(rowId) === row) {
+          const cached = cache.get(rowId);
+          if (cached) {
+            return cached;
+          }
+        }
+      }
       const children = records.dependents(
         row,
         owner.byParent,
