@@ -24,13 +24,26 @@ export const GatewayProcessNamespaceSchema = z.discriminatedUnion("platform", [
 type ProcessNamespace = z.infer<typeof GatewayProcessNamespaceSchema>;
 let processNamespace: { platform: NodeJS.Platform; value: ProcessNamespace | null } | undefined;
 
+/**
+ * Boot identity and PID namespace are fixed for the process, but the hostname is not: a Linux host
+ * with no static hostname boots as `agenticlinux` and DHCP or hostnamed renames it while the
+ * Gateway runs. Records pair this host with a fresh `os.hostname()`, so a cached host would make
+ * them contradict themselves and classify as unknown forever.
+ */
+function withCurrentHost(value: ProcessNamespace | null): ProcessNamespace | null {
+  const currentHost = value ? os.hostname() : undefined;
+  return value && currentHost && currentHost !== value.host
+    ? { ...value, host: currentHost }
+    : value;
+}
+
 export function readGatewayLockProcessNamespace(): ProcessNamespace | null {
   if (
     processNamespace?.platform === process.platform &&
     (processNamespace.value !== null ||
       (process.platform !== "linux" && process.platform !== "android"))
   ) {
-    return processNamespace.value;
+    return withCurrentHost(processNamespace.value);
   }
   try {
     const boot =
