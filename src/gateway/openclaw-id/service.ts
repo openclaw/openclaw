@@ -897,8 +897,8 @@ export function createOpenClawIdService(params: {
     if (signal.aborted || paused()) {
       return undefined;
     }
-    let record = owner.current();
-    if (record?.client_trust?.delivery && config?.discoveryUrl) {
+    const initial = owner.current();
+    if (initial?.client_trust?.delivery && config?.discoveryUrl) {
       const outcome = await owner.clientRecovery.publish(signal).catch(() => ({
         state: "failed" as const,
         code: "publication_pending",
@@ -911,7 +911,7 @@ export function createOpenClawIdService(params: {
       return outcome;
     }
     const relayUrl = homeRelayUrl ?? config?.relayUrls?.[0] ?? config?.relayUrl;
-    if (!config?.discoveryUrl || !relayUrl || !record?.authority) {
+    if (!config?.discoveryUrl || !relayUrl || !initial?.authority) {
       return undefined;
     }
     const [{ publishClaw }, { createDiscoveryClient }] = await Promise.all([
@@ -931,12 +931,16 @@ export function createOpenClawIdService(params: {
     const { signer } = key;
     const code = rebindPublication.code(enrollmentCode);
     const client = createDiscoveryClient({ baseUrl: config.discoveryUrl, signer, signal });
-    const { reconcileRegistration } = await import("./registration-recovery.js");
+    const { reconcileRegistration, registrationClawChanged } =
+      await import("./registration-recovery.js");
     const recoveryFailure = await reconcileRegistration(owner, client, code !== undefined);
-    if (signal.aborted) {
+    const record = owner.current();
+    if (record && record.claw_id !== initial.claw_id) {
+      return registrationClawChanged();
+    }
+    if (signal.aborted || !record) {
       return undefined;
     }
-    record = owner.current()!;
     const outcome =
       recoveryFailure ??
       (await publishClaw({
