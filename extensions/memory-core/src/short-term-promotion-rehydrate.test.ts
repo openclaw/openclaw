@@ -87,6 +87,40 @@ describe("rehydratePromotionCandidate", () => {
     expect(rehydrated?.snippet).not.toContain("scratch note");
   });
 
+  it("keeps literal comment syntax inside Markdown inline code spans", async () => {
+    const snippet = "Write `<!-- example -->` on its own line.";
+    await writeNote(["# Daily", "", "Write `<!-- example -->` on its own line.", "Tail line."]);
+
+    const rehydrated = await rehydratePromotionCandidate(
+      workspaceDir,
+      makeCandidate({ snippet, startLine: 3, endLine: 3 }),
+    );
+
+    expect(rehydrated?.startLine).toBe(3);
+    expect(rehydrated?.endLine).toBe(3);
+    // Backticked comment syntax is visible literal text, not a comment node: it
+    // must survive into durable MEMORY.md instead of being stripped.
+    expect(rehydrated?.snippet).toBe("Write `<!-- example -->` on its own line.");
+  });
+
+  it("still strips real comments around literal comment syntax in a code span", async () => {
+    const snippet = "Alpha <!-- hidden --> keeps `<!-- visible -->` literal.";
+    await writeNote([
+      "# Daily",
+      "",
+      "Alpha <!-- hidden --> keeps `<!-- visible -->` literal.",
+      "Tail line.",
+    ]);
+
+    const rehydrated = await rehydratePromotionCandidate(
+      workspaceDir,
+      makeCandidate({ snippet, startLine: 3, endLine: 3 }),
+    );
+
+    // The bare comment is invisible; the backticked one is visible literal text.
+    expect(rehydrated?.snippet).toBe("Alpha keeps `<!-- visible -->` literal.");
+  });
+
   it("orphans the candidate when only a fragment of the recorded text survives", async () => {
     const snippet = "Alpha sentence one. Beta sentence two. Gamma sentence three.";
     await writeNote([

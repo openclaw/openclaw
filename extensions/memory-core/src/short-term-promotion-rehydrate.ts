@@ -20,15 +20,81 @@ function normalizeRangeSnippet(lines: string[], startLine: number, endLine: numb
   return normalizeSnippet(lines.slice(startIndex, endIndex).join(" "));
 }
 
-const HTML_COMMENT_RE = /<!--[\s\S]*?-->/gu;
+/**
+ * Returns the index just past the closing backtick run of a code span opened at
+ * openIndex, or -1 when the opening run never closes and is literal text
+ * instead. Only a backtick run of the same length closes a code span.
+ */
+function findCodeSpanEnd(raw: string, openIndex: number, openLength: number): number {
+  let index = openIndex + openLength;
+  while (index < raw.length) {
+    if (raw[index] === "`") {
+      let runLength = 1;
+      while (raw[index + runLength] === "`") {
+        runLength += 1;
+      }
+      if (runLength === openLength) {
+        return index + runLength;
+      }
+      index += runLength;
+      continue;
+    }
+    index += 1;
+  }
+  return -1;
+}
+
+/**
+ * Strips real HTML comment nodes while leaving comment syntax inside Markdown
+ * inline code spans (`<!-- example -->`) as visible literal text. Whichever
+ * construct opens first wins, mirroring Markdown precedence: a comment opened
+ * outside a code span swallows backticks until its `-->`, while a backtick run
+ * opened first keeps comment syntax literal. Stripped comments collapse to one
+ * space, so text without code spans compares exactly as plain comment removal.
+ */
+function stripHtmlCommentsOutsideCodeSpans(raw: string): string {
+  let kept = "";
+  let anchor = 0;
+  let index = 0;
+  while (index < raw.length) {
+    const char = raw[index] ?? "";
+    if (char === "<" && raw.startsWith("<!--", index)) {
+      const closeIndex = raw.indexOf("-->", index + 4);
+      if (closeIndex !== -1) {
+        kept += `${raw.slice(anchor, index)} `;
+        index = closeIndex + 3;
+        anchor = index;
+        continue;
+      }
+      // An unclosed comment opener is literal text, not a comment node.
+      index += 4;
+      continue;
+    }
+    if (char !== "`") {
+      index += 1;
+      continue;
+    }
+    let openLength = 1;
+    while (raw[index + openLength] === "`") {
+      openLength += 1;
+    }
+    const spanEnd = findCodeSpanEnd(raw, index, openLength);
+    // An unmatched backtick run is literal text; a matched run keeps its whole
+    // content visible, comment syntax included.
+    index = spanEnd === -1 ? index + openLength : spanEnd;
+  }
+  return kept + raw.slice(anchor);
+}
 
 /**
  * Comparison-only normalization. Comments are invisible to a reader and any tool
  * can add or remove one between recording and rehydration, so they must not decide
- * whether a stored range still matches the lines it was recorded from.
+ * whether a stored range still matches the lines it was recorded from. Comment
+ * syntax inside a Markdown inline code span stays: a reader sees that literal
+ * text, so it keeps deciding matches and survives into the emitted snippet.
  */
 function normalizeComparableSnippet(raw: string): string {
-  return normalizeSnippet(raw.replace(HTML_COMMENT_RE, " "));
+  return normalizeSnippet(stripHtmlCommentsOutsideCodeSpans(raw));
 }
 
 function lineRangesOverlap(
