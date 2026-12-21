@@ -1,8 +1,8 @@
 import type { SessionGoal } from "../../../api/types.ts";
-import { registerChatGoalsEnglish } from "../../../i18n/locales/en-chat-goals.ts";
+import { registerChatGoalsOptionalEnglish } from "../../../i18n/locales/en-chat-goals-optional.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 
-registerEnglishCatalog(registerChatGoalsEnglish);
+registerEnglishCatalog(registerChatGoalsOptionalEnglish);
 
 export function goalContinuationLabel(goal: SessionGoal) {
   const continuation = goal.status === "active" ? goal.continuation : undefined;

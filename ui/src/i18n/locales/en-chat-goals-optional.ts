@@ -5,6 +5,11 @@ import { en } from "./en.ts";
 const enChatGoalsOptional = {
   chat: {
     goals: {
+      continuing: "Continuing",
+      waitingOne: "Waiting on 1 child run",
+      waitingMany: "Waiting on {count} child runs",
+      idle: "Paused until next reply",
+      active: "Goal active",
       cancel: "Cancel goal entry",
       replaceTitle: "Replace goal objective?",
       replaceCompletedMessage: "Do you want to replace the current goal with the new goal?",
