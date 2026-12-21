@@ -167,7 +167,10 @@ export async function settleRestartInterruptedSubagentRun(params: {
     return false;
   }
   let answer;
-  if (entry.expectsCompletionMessage === true && !entry.completion?.terminalReply) {
+  if (
+    (entry.expectsCompletionMessage === true || entry.collect) &&
+    !entry.completion?.terminalReply
+  ) {
     try {
       answer = await retryAsync(() => readSubagentRunFinalAnswerEvidence(entry), { attempts: 2 });
     } catch (error) {
