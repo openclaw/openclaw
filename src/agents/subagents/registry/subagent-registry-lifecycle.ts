@@ -358,37 +358,46 @@ export class SubagentLifecycleController {
 
   isCleanupGeneration = (entry: SubagentRunRecord, generation: number): boolean =>
     this.cleanupGenerations.get(getSubagentRunRuntimeKey(entry)) === generation;
-  isCleanupGenerationCurrent = (entry: SubagentRunRecord, generation: number): boolean => {
+  private currentCleanupOwner(
+    entry: SubagentRunRecord,
+    generation: number,
+  ): SubagentRunRecord | undefined {
     const current = getCurrentSubagentRunOwner(this.options.runs, entry);
-    return (
-      current !== undefined &&
+    return current &&
       !isSubagentPausedByYield(current) &&
       this.isCleanupGeneration(entry, generation)
-    );
-  };
+      ? current
+      : undefined;
+  }
+  isCleanupGenerationCurrent = (entry: SubagentRunRecord, generation: number): boolean =>
+    this.currentCleanupOwner(entry, generation) !== undefined;
   isCleanupAttemptCurrent = (entry: SubagentRunRecord, generation: number): boolean =>
-    getCurrentSubagentRunOwner(this.options.runs, entry)?.cleanupHandled === true &&
-    this.isCleanupGenerationCurrent(entry, generation);
+    this.currentCleanupOwner(entry, generation)?.cleanupHandled === true;
   captureActiveCleanupForReadback = (entry: SubagentRunRecord): (() => void) => {
     const identity = getSubagentRunRuntimeKey(entry);
     const generation = this.cleanupGenerations.get(identity);
-    const ownsCleanup = () =>
-      this.activeCleanupAttempts.has(identity) ||
-      (generation !== undefined &&
-        this.scheduledResumeTimers.get(identity)?.historyGeneration === generation);
-    if (
-      generation === undefined ||
-      !ownsCleanup() ||
-      !this.isCleanupAttemptCurrent(entry, generation)
-    ) {
+    if (generation === undefined) {
+      return () => {};
+    }
+    const readbackOwner = () => {
+      if (!this.activeCleanupAttempts.has(identity)) {
+        const retry = this.scheduledResumeTimers.get(identity);
+        if (
+          retry?.historyGeneration === undefined ||
+          !this.isCleanupGeneration(entry, retry.historyGeneration)
+        ) {
+          return undefined;
+        }
+      }
+      return this.currentCleanupOwner(entry, generation);
+    };
+    if (readbackOwner()?.cleanupHandled !== true) {
       return () => {};
     }
     return () => {
-      const current = getCurrentSubagentRunOwner(this.options.runs, entry);
+      const current = readbackOwner();
       if (
         !current ||
-        !ownsCleanup() ||
-        !this.isCleanupGenerationCurrent(entry, generation) ||
         current.cleanupHandled ||
         current.cleanupCompletedAt ||
         isDeliverySuspended(current)
