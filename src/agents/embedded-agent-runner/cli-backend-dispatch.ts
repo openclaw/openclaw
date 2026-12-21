@@ -125,6 +125,7 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
           config,
           agentDir,
           selected: { authProfileId: params.authProfileId },
+          forModel: params.model,
           ...(nativeFork ? { sessionBinding: nativeFork.binding } : {}),
         })
       : params.authProfileId;

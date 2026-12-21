@@ -27,25 +27,42 @@ export function cliBackendAcceptsAuthProfileForwarding(params: {
   return backend?.id === GOOGLE_GEMINI_CLI_PROVIDER_ID || backend?.id === CLAUDE_CLI_PROVIDER_ID;
 }
 
+const CLAUDE_CLI_CONTEXT_WINDOW_SUFFIX = "[1m]";
+
+function normalizeCliCooldownModelId(
+  cliProvider: string,
+  canonicalProvider: string | undefined,
+  model: string | undefined,
+): string | undefined {
+  let trimmed = model?.trim();
+  if (
+    cliProvider.trim().toLowerCase() === CLAUDE_CLI_PROVIDER_ID &&
+    trimmed?.endsWith(CLAUDE_CLI_CONTEXT_WINDOW_SUFFIX)
+  ) {
+    trimmed = trimmed.slice(0, -CLAUDE_CLI_CONTEXT_WINDOW_SUFFIX.length).trim();
+  }
+  if (!trimmed) {
+    return undefined;
+  }
+  return canonicalProvider ? normalizeStaticProviderModelId(canonicalProvider, trimmed) : trimmed;
+}
+
 /**
  * Names a CLI run's model as its provider's canonical model ID, so a cooldown recorded under a
- * native alias such as `opus` also holds when a fresh chat names the same model by its full ID.
+ * native alias such as `opus`, or with Claude's `[1m]` context window, also holds when a fresh
+ * chat names the same model another way.
  */
 export function resolveCliCooldownModelId(
   cliProvider: string,
   model: string | undefined,
   config?: OpenClawConfig,
 ): string | undefined {
-  const trimmed = model?.trim();
-  if (!trimmed) {
-    return undefined;
-  }
-  const provider = resolveCliRuntimeCanonicalProvider({
+  const canonicalProvider = resolveCliRuntimeCanonicalProvider({
     runtime: cliProvider,
     config,
     includeSetupRegistry: true,
   });
-  return provider ? normalizeStaticProviderModelId(provider, trimmed) : trimmed;
+  return normalizeCliCooldownModelId(cliProvider, canonicalProvider, model);
 }
 
 export function selectCliExecutionAuthProfile(params: {
@@ -131,10 +148,10 @@ export function selectCliExecutionAuthProfile(params: {
       store,
       provider,
       preferredProfile: selectedAuthProfileId,
-      forModel: resolveCliCooldownModelId(
+      forModel: normalizeCliCooldownModelId(
         params.cliExecutionProvider,
+        canonicalProvider,
         params.forModel,
-        params.config,
       ),
       readinessMode: params.readinessMode,
       authAliasLookupParams: { metadataSnapshot: params.metadataSnapshot },

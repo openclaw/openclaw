@@ -470,6 +470,7 @@ export function createCronPromptExecutor(
                       config: params.cfgWithAgentDefaults,
                       agentDir: params.agentDir,
                       sessionBinding: cliSessionBinding,
+                      forModel: modelOverride,
                       selected: liveAuth?.authProfileId
                         ? {
                             authProfileId: liveAuth.authProfileId,

@@ -291,6 +291,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     config: params.cfg,
     agentDir: params.agentDir,
     selected: harnessAuthSelection,
+    forModel: params.modelOverride,
   });
   const authProfileId =
     allowCliAuthProfileForwarding && !cliAuthNeedsSessionBinding
