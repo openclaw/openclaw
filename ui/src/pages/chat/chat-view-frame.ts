@@ -56,6 +56,7 @@ export type ChatProps = Omit<
   | "runActive"
   | "runWorking"
   | "runFinalizing"
+  | "runFinishing"
   | "startupLabel"
   | "fallbackModel"
   | "fallbackWaiting"
@@ -287,6 +288,7 @@ export function createChatViewFrame(
     runActive: props.runActive === true,
     runWorking,
     runFinalizing: !isSessionRunVisuallyActive(true, props.startupStatus?.phase),
+    runFinishing: props.startupStatus?.phase === "finishing",
     get startupLabel() {
       return startupLabel();
     },

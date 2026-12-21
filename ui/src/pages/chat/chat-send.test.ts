@@ -4720,12 +4720,19 @@ describe("handleSendChat", () => {
             sendAttempts: 1,
             sendState: "failed",
             queueMode: "steer",
+            displayTargetRunId: "finished-run",
+            waitingForInjection: true,
           }),
         ],
         requestHandlers: {
           "chat.startup": retryHistory("original", "Previous turn"),
           "chat.history": () => history.promise,
-          "chat.send": (params: unknown) => sendAck(params, "steer retry", "started"),
+          "chat.send": (params: unknown) => {
+            const retry = listStoredChatOutboxes(host)[0]?.queue[0];
+            expect.soft(retry?.displayTargetRunId).toBeNull();
+            expect.soft(retry?.waitingForInjection).toBeUndefined();
+            return sendAck(params, "steer retry", "started");
+          },
         },
       });
       admitHostQueueItems(host);
