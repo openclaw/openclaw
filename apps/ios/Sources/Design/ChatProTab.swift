@@ -152,7 +152,7 @@ struct ChatProTab: View {
         .onChange(of: self.viewModel?.activeDesktopHandoffs ?? [], initial: true) { _, handoffs in
             if let desktopHandoff, !handoffs.contains(desktopHandoff) {
                 self.desktopHandoff = nil
-                self.showsQuestionDesktop = false
+                self.hideQuestionDesktop()
             }
             self.presentPendingDesktopIfNeeded()
         }
@@ -164,7 +164,7 @@ struct ChatProTab: View {
                   intent.authorityGeneration == self.appModel.operatorAuthorityGeneration
             else { return }
             guard intent.open else {
-                self.showsQuestionDesktop = false
+                self.hideQuestionDesktop()
                 return
             }
             self.desktopHandoff = nil
@@ -176,7 +176,7 @@ struct ChatProTab: View {
         .onChange(of: self.appModel.chatPresentation.presentationID) { _, _ in
             self.desktopCommand = nil
             self.desktopHandoff = nil
-            self.showsQuestionDesktop = false
+            self.hideQuestionDesktop()
             self.lastAutomaticallyPresentedDesktop = nil
             self.presentPendingDesktopIfNeeded()
         }
@@ -244,6 +244,12 @@ struct ChatProTab: View {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
+    private func hideQuestionDesktop() {
+        guard self.showsQuestionDesktop else { return }
+        self.showsQuestionDesktop = false
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+
     @ViewBuilder
     private var questionDesktop: some View {
         if self.hasCurrentQuestionDesktop,
@@ -264,9 +270,7 @@ struct ChatProTab: View {
                     // native content keeps the return action visible and accessible.
                     HStack(spacing: 16) {
                         OpenClawRoundNavigationButton {
-                            self.showsQuestionDesktop = false
-                            UIApplication.shared.sendAction(
-                                #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                            self.hideQuestionDesktop()
                         } glyph: {
                             Image(systemName: "chevron.backward")
                                 .font(.system(size: 18, weight: .semibold))
