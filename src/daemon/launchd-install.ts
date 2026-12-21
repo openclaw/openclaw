@@ -25,6 +25,7 @@ import { waitForLaunchAgentUnloaded } from "./launchd-stop.js";
 import { assertNoSystemLaunchDaemonOwnership } from "./launchd-system.js";
 import { formatLine, normalizeWindowsPathSeparators, writeFormattedLines } from "./output.js";
 import { resolveDaemonHomeDir } from "./paths.js";
+import { removeReconcileBackups } from "./service-stage.js";
 import type { GatewayServiceInstallArgs, GatewayServiceManageArgs } from "./service-types.js";
 import {
   assertGatewayServiceUpdateCurrent,
@@ -50,6 +51,7 @@ export async function uninstallLaunchAgent({
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
       throw createLaunchAgentRemovalError(error);
     }
+    await removeReconcileBackups(plistPath);
     stdout.write(`LaunchAgent not found at ${plistPath}\n`);
     return;
   }
@@ -70,6 +72,7 @@ export async function uninstallLaunchAgent({
         await fs.lstat(plistPath);
       } catch (accessError) {
         if ((accessError as NodeJS.ErrnoException).code === "ENOENT") {
+          await removeReconcileBackups(plistPath);
           stdout.write(`LaunchAgent not found at ${plistPath}\n`);
           return;
         }
@@ -78,6 +81,7 @@ export async function uninstallLaunchAgent({
     }
     throw createLaunchAgentRemovalError(error);
   }
+  await removeReconcileBackups(plistPath);
 }
 
 function createLaunchAgentRemovalError(error: unknown): Error {

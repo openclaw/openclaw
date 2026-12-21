@@ -1641,6 +1641,49 @@ describe("systemd service install and uninstall", () => {
     ]);
   });
 
+  it("removes reconcile backups of the unit and its environment file", async () => {
+    const { env, stateDir, unitPath, envFilePath } = await fixture("user");
+    await fs.mkdir(stateDir, { recursive: true });
+    const id = "0b5c1a52-7f3e-4d2a-9c41-6e8f2d7b3a10";
+    const other = "7d2e9f04-1b6a-4c3e-8f5d-2a9b0c7e4d61";
+    const kept = [
+      path.join(path.dirname(unitPath), `other.service.reconcile-${other}.bak`),
+      `${envFilePath}.reconcile-${other}.bak`,
+      `${unitPath}.reconcile-manual.bak`,
+    ];
+    const backups = [
+      `${unitPath}.reconcile-${id}.bak`,
+      `${unitPath}.reconcile-${id}.receipt.bak`,
+      `${envFilePath}.reconcile-${id}.bak`,
+    ];
+    for (const file of [unitPath, ...kept, ...backups]) {
+      await writeUnit(file, "definition");
+    }
+    await fs.writeFile(
+      `${unitPath}.reconcile-${id}.receipt.bak`,
+      JSON.stringify({
+        id,
+        files: [unitPath, envFilePath].map((sourcePath) => ({
+          sourcePath,
+          before: null,
+          after: null,
+        })),
+        guards: [],
+      }),
+    );
+    execFileMock.mockImplementation(async (_command, args) =>
+      nativeExit(args.includes("--property=FragmentPath") ? `${unitPath}\n` : ""),
+    );
+
+    await uninstallSystemdService({ env, stdout: captureOutput().stdout });
+
+    await expectFiles({
+      [unitPath]: null,
+      ...Object.fromEntries(kept.map((file) => [file, "definition"])),
+      ...Object.fromEntries(backups.map((file) => [file, null])),
+    });
+  });
+
   it("refuses to remove the unit when systemctl disable fails", async () => {
     const detail =
       "Failed to disable unit: Access denied.\nUnit openclaw-node.service is not active.";
