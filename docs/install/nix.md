@@ -80,6 +80,8 @@ defaults write ai.openclaw.mac openclaw.nixMode -bool true
 - Doctor does not report or download configured plugins that have no install. Nix provides plugins declaratively. Doctor still repairs plugin installs that already have an install record.
 - The UI shows a read-only Nix mode banner.
 
+Without Nix mode, plugins under `/nix/store` still load when store optimisation has hardlinked their files, as long as the store path is owned by root and the Gateway can't write to it. Multi-user Nix installs meet both conditions. The file-owner check still applies.
+
 ### Telemetry
 
 First-party `nix-openclaw` sets `OPENCLAW_NIX_MODE=1`, which suppresses daily

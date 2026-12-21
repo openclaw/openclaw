@@ -536,8 +536,9 @@ revision even when browser code is unchanged.
 the Control UI. Paths are relative to the plugin root. Entries and stylesheets must name compiled
 JavaScript and CSS. Assets follow the Gateway's authentication policy, are
 captured as immutable revisions, and refresh only through the explicit UI reload
-flow. Bundled plugins and Nix-store plugins in Nix mode can load hardlinked
-assets and reload hardlinked manifests under the shared plugin-file policy.
+flow. Bundled plugins and immutable Nix-store plugins can load hardlinked
+assets and reload hardlinked manifests under the shared plugin-file policy
+(see [Nix-mode runtime behavior](/install/nix#what-changes-in-nix-mode)).
 Mutable external plugin roots and CLI packing still reject hardlinks.
 
 Native UI is available by default for enabled plugins. The existing
