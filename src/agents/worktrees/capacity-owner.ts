@@ -28,7 +28,7 @@ import {
   readWorktreeCleanupState,
 } from "./registry-read.js";
 import { worktreeGcRevision } from "./registry-read.kernel.js";
-import { workspaceByteLimitDeferral, worktreeCleanupProtection } from "./registry-retirement.js";
+import { workspaceGcProtection, worktreeCleanupProtection } from "./registry-retirement.js";
 import { worktreeForegroundSweep } from "./run-end-lifecycle.js";
 import { worktreeRunLeaseScope } from "./run-lease-owner.js";
 import type { ManagedWorktreeRecord } from "./types.js";
@@ -284,9 +284,9 @@ export function createWorktreeCapacityOwner({
           }
         } catch (error) {
           guard.commitGuard?.();
-          const byteLimit = workspaceByteLimitDeferral(error);
-          if (byteLimit) {
-            progress.protect("limits", record.id, byteLimit.reason);
+          const refusal = workspaceGcProtection(error);
+          if (refusal) {
+            progress.protect("limits", record.id, refusal.reason, refusal.detail);
           } else {
             progress.error("limits", error, record.id);
           }

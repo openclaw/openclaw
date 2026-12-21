@@ -160,8 +160,6 @@ export async function handleToolsInvokeHttpRequest(
     if (res.writableEnded || res.destroyed) {
       return true;
     }
-    // Tool resolution or entry hit a plugin generation that was replaced or retired mid-request.
-    // No plugin code of this call ran; a retry resolves against the live generation.
     if (readPluginToolRefusedBeforeEntry(error) !== undefined && !res.headersSent) {
       sendRetryLater(res, "A plugin was reloaded during this request. Please retry.");
       return true;

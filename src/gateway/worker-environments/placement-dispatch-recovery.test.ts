@@ -19,6 +19,7 @@ import {
   WORKER_PROTOCOL_FEATURES,
 } from "./placement-lifecycle.test-support.js";
 import { createWorkerSessionPlacementStore } from "./placement-store.js";
+import { placementTransition } from "./placement-suite.test-support.js";
 import * as support from "./service.test-support.js";
 import { WorkerTunnelOwnerDisconnectedError } from "./tunnel-contract.js";
 import type { WorkerTunnelManager } from "./tunnel.js";
@@ -146,12 +147,7 @@ describe("worker placement restart recovery", () => {
       const original = await createHarness(support.testState.stateDb, placements);
       const active = await original.placements.seedActive(2, "remote-exec");
       assert(active.state === "active");
-      await placements.startDrain({
-        sessionId: active.sessionId,
-        environmentId: active.environmentId,
-        ownerEpoch: active.activeOwnerEpoch,
-        expectedGeneration: active.generation,
-      });
+      await placements.startDrain(placementTransition(active));
       expect(await placements.listPendingWorkspaceResultsAsync()).toEqual([]);
 
       const restarted = await createHarness(support.testState.stateDb, placements, {
@@ -234,12 +230,7 @@ describe("worker placement restart recovery", () => {
       if (scenario === "claimed turn") {
         await placements.claimTurn(makeClaimInput(active, "live-worker"));
       }
-      const draining = await placements.startDrain({
-        sessionId: active.sessionId,
-        environmentId: active.environmentId,
-        ownerEpoch: active.activeOwnerEpoch,
-        expectedGeneration: active.generation,
-      });
+      const draining = await placements.startDrain(placementTransition(active));
       if (scenario === "replaced owner") {
         harness.markEnvironmentOwnerEpoch(3);
       } else if (scenario === "detached owner") {
@@ -757,12 +748,7 @@ describe("worker placement restart recovery", () => {
       const active = await original.placements.seedActive(2, "remote-exec");
       assert(active.state === "active", "expected an active placement");
       if (reclaim) {
-        await placementStore.startDrain({
-          sessionId: active.sessionId,
-          environmentId: active.environmentId,
-          ownerEpoch: active.activeOwnerEpoch,
-          expectedGeneration: active.generation,
-        });
+        await placementStore.startDrain(placementTransition(active));
       }
       const claimInput = makeClaimInput(active, reclaim ? "reclaim-unchanged" : "unchanged-turn");
       const claim = reclaim

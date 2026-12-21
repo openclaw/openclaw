@@ -24,6 +24,7 @@ import {
   seedSubagentCompletionOwner,
   requesterWakeDriver,
   settleRequesterCompletionBatch,
+  updateCompletionOwner,
 } from "./subagent-completion-admission.test-helpers.js";
 import { subagentTerminalTransition } from "./subagent-terminal-transition.js";
 
@@ -168,6 +169,69 @@ it("gives the announce give-up's provider failure as a plain reason, never the r
     seedSubagentCompletionOwner({ subagent: child });
     await settleSubagentCompletionInHistory({ subagent: child });
     await expectIdleParentNotice(scope, " because the AI service reached its usage limit");
+  }));
+
+function setPendingGeneration(runId: string, generation: number) {
+  return updateCompletionOwner(runId, (current) => ({
+    ...current,
+    delivery: { status: "pending", generation },
+  }));
+}
+
+it.each([1, 2])(
+  "checks a legacy child result against delivery generation %i before writing history",
+  (generation) =>
+    withOpenClawTestState({ label: "child-status-generation" }, async (state) => {
+      const scope = await seedRequester(state);
+      await SessionManager.openAsync(scope);
+      const child = completedChild(scope);
+      child.delivery = { status: "pending" };
+      seedSubagentCompletionOwner({ subagent: child });
+      await setPendingGeneration(child.runId, generation);
+      const settle = settleSubagentCompletionInHistory({ subagent: child });
+      if (generation === 1) {
+        await expect(settle).resolves.toBe(true);
+        await expectIdleParentNotice(scope);
+        expect(subagentRuns.get(child.runId)?.delivery?.status).toBe("delivered");
+      } else {
+        await expect(settle).rejects.toThrow("Subagent completion delivery generation changed");
+        expect(await customRows(scope, "subagent-completion")).toEqual([]);
+        expect(await customRows(scope, "subagent-completion-notice")).toEqual([]);
+        expect(subagentRuns.get(child.runId)?.delivery).toMatchObject({
+          status: "pending",
+          generation,
+        });
+      }
+    }),
+);
+
+it("keeps a newer delivery pending when a saved child status is restored", () =>
+  withOpenClawTestState({ label: "child-status-restore-generation" }, async (state) => {
+    const scope = await seedRequester(state);
+    await SessionManager.openAsync(scope);
+    const child = completedChild(scope);
+    child.delivery = { status: "pending", generation: 1 };
+    seedSubagentCompletionOwner({ subagent: child });
+    await settleSubagentCompletionInHistory({ subagent: child });
+    seedSubagentCompletionOwner({ subagent: child });
+    const append = sessionAccessor.appendSessionTranscriptReport;
+    using writer = vi
+      .spyOn(sessionAccessor, "appendSessionTranscriptReport")
+      .mockImplementationOnce(async (...args) => {
+        const result = await append(...args);
+        await setPendingGeneration(child.runId, 2);
+        return result;
+      });
+    await expect(restoreSavedChildStatuses(scope, [child], () => {})).rejects.toThrow(
+      "Subagent completion delivery generation changed",
+    );
+    writer.mockRestore();
+    expect(subagentRuns.get(child.runId)?.delivery).toMatchObject({
+      status: "pending",
+      generation: 2,
+    });
+    await expectIdleParentNotice(scope);
+    expect(await customRows(scope, "subagent-completion")).toHaveLength(1);
   }));
 
 it.for(["missing", "current", "stable"])("recovers once with a %s notice", (notice) =>

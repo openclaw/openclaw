@@ -951,7 +951,6 @@ function maybeEmitFailureAlert(
   ) {
     return;
   }
-  recordUnresolvedFailure(params.job, params.failureNotificationDetail);
   const consecutiveCount = params.streakCount ?? params.consecutiveCount;
   const terminal = params.terminalOneShot === true;
   const authRunEnded =
@@ -1140,13 +1139,16 @@ export function finalizeCronFailureNotifications(
   if (aborted && !params.result.hadPotentialSideEffects) {
     return;
   }
-  const incident = recordUnresolvedFailure(params.job, params.result.failureNotificationDetail);
-  const streakCount =
-    params.result.status === "error"
-      ? aborted || params.result.interruptedByRestart
-        ? 1
-        : recordErrorStreak(incident, params.job, params.result)
-      : undefined;
+  let streakCount: number | undefined;
+  if (params.result.status !== "skipped") {
+    const incident = recordUnresolvedFailure(params.job, params.result.failureNotificationDetail);
+    if (params.result.status === "error") {
+      streakCount =
+        aborted || params.result.interruptedByRestart
+          ? 1
+          : recordErrorStreak(incident, params.job, params.result);
+    }
+  }
   if (params.replay) {
     return;
   }

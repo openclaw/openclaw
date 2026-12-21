@@ -37,6 +37,21 @@ export type GrantDelivery = {
   } | null;
 };
 
+export function pendingInitialSetup(trust: ClientTrust | undefined) {
+  const pending = trust?.delivery?.pending;
+  return trust?.publicBinding &&
+    !trust.pendingReset &&
+    !trust.delivery?.accepted &&
+    pending?.request?.kind === "setup" &&
+    pending.receipt
+    ? {
+        request: pending.request,
+        hostname: trust.publicBinding.hostname,
+        bindingDigest: trust.binding.bindingDigest,
+      }
+    : null;
+}
+
 export type ResetPublication = {
   request: ResetRequest;
   evidence: ResetEvidence;
