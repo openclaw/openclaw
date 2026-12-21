@@ -8,7 +8,10 @@ import {
   validateExecApprovalRequestParams,
   validateExecApprovalResolveParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/users.js";
+import { readAdmittedLinkedDiscordProfileId } from "../../auto-reply/requester-profile.js";
 import { resolveExecCommandHighlighting } from "../../config/exec-command-highlighting.js";
+import { getActiveAgentRunDelegatedAuthority } from "../../infra/agent-run-registry.js";
 import { sanitizeApprovalScope, type ApprovalScope } from "../../infra/approval-scope.js";
 import { resolveCommandAnalysisSummaryForDisplay } from "../../infra/command-analysis/explain.js";
 import { lookupCronRunExecSource } from "../../infra/cron-run-exec-source.js";
@@ -365,6 +368,19 @@ export function createExecApprovalHandlers(
           rejectRequest("Protected exec approval binding is unavailable.");
           return;
         }
+        const protectedRun =
+          protectedExec && trustedAgentRuntime
+            ? getActiveAgentRunDelegatedAuthority(trustedAgentRuntime.operationalRunInstance)
+                ?.operationalRunInstance
+            : undefined;
+        const protectedRequester = protectedRun && readAdmittedLinkedDiscordProfileId(protectedRun);
+        if (
+          protectedExec &&
+          (!protectedRequester || protectedRequester === GATEWAY_OWNER_PROFILE_ID)
+        ) {
+          rejectRequest("Protected input requires a verified linked Discord requester.");
+          return;
+        }
         let record: ReturnType<typeof manager.create>;
         try {
           record = protectedExec
@@ -388,6 +404,9 @@ export function createExecApprovalHandlers(
           runtimeConfig,
         );
         bindApprovalRequesterMetadata({ record, client });
+        if (protectedRequester) {
+          record.requestedByProfileId = protectedRequester;
+        }
         if (trustedAgentRuntime) {
           record.agentRuntimeDelegatedAuthority = trustedAgentRuntime.delegatedAuthority;
           bindAudit?.(record, {

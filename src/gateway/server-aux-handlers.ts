@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { resolveProjectedMcpCodexToolApprovalMode } from "../agents/mcp-codex-tool-approval.js";
+import { readAdmittedLinkedDiscordProfileId } from "../auto-reply/requester-profile.js";
 import { getRuntimeConfig } from "../config/io.js";
 import type { AgentRunApprovalClosureReason } from "../infra/agent-run-approval-leases.js";
 import {
   type AgentRunDelegatedAuthority,
+  getActiveAgentRunDelegatedAuthority,
   registerAgentRunDelegatedAuthorityClosedHandler,
 } from "../infra/agent-run-registry.js";
 import type { ApprovalNativeRouteCoordinator } from "../infra/approval-native-route-coordinator.js";
@@ -191,10 +193,18 @@ export function createGatewayAuxHandlers(
     const approval = execApprovalManager.getLocalSnapshot(options.approvalId);
     const claim = approval && execApprovalManager.readProtectedStdinClaim(approval);
     const requesterId = approval?.requestedByProfileId;
+    const runtime = approval?.agentRuntimeDelegatedAuthority;
+    const readCurrentRequester = () => {
+      const run =
+        runtime &&
+        getActiveAgentRunDelegatedAuthority(runtime.operationalRunInstance)?.operationalRunInstance;
+      return run && readAdmittedLinkedDiscordProfileId(run);
+    };
     if (
       !approval ||
       !claim ||
       !requesterId ||
+      readCurrentRequester() !== requesterId ||
       approval.request.runId !== options.runId ||
       options.signal?.aborted
     ) {
@@ -207,7 +217,12 @@ export function createGatewayAuxHandlers(
       submissions: protectedCommandSubmissions,
       claim,
       approved: { ...options, hostId: "gateway", requesterId },
-      assertCurrent: options.assertCurrent,
+      assertCurrent: () => {
+        options.assertCurrent();
+        if (readCurrentRequester() !== requesterId) {
+          throw new Error("Protected input requester is no longer current.");
+        }
+      },
       revalidate: options.revalidate,
       signal: options.signal,
       observeExit: (result) => {

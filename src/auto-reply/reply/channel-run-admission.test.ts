@@ -15,6 +15,12 @@ import { prepareGatewayLocalUserIngress } from "../../gateway/local-user-ingress
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import { resetAgentRunRegistryForTest } from "../../infra/agent-run-registry.js";
 import { bindGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
+import {
+  bindRequesterProfile,
+  readAdmittedLinkedDiscordProfileId,
+  transferRequesterProfile,
+} from "../requester-profile.js";
+import type { MsgContext } from "../templating.js";
 import { prepareChannelRunAdmission } from "./channel-run-admission.js";
 
 const identityConfig = { logging: { audit: { executionIdentity: true } } } as const;
@@ -252,3 +258,35 @@ it("does not consume a cancelled pre-admission carrier", async () => {
   );
   expect(consumeChannelAdmissionEvidence(evidence)).toMatchObject({ ingressState: "present" });
 });
+
+it.each([
+  ["linked Discord", { Provider: "discord" }, "linked-person"],
+  ["Discord bot", { Provider: "discord", SenderIsBot: true }, undefined],
+  [
+    "internal Discord",
+    { Provider: "discord", InputProvenance: { kind: "internal_system" } },
+    undefined,
+  ],
+  ["other channel", { Provider: "telegram" }, undefined],
+] as const)(
+  "preserves only native linked Discord input across admission: %s",
+  async (_, input, expected) => {
+    const ctx: MsgContext = { ...input, SenderId: "channel-sender", AccountId: "default" };
+    let current = true;
+    bindRequesterProfile(ctx, {
+      id: "linked-person",
+      displayName: null,
+      isCurrent: () => current,
+    });
+    const run = {};
+    transferRequesterProfile(ctx, {}, run);
+    const prepared = prepare({ cfg: {}, sourceContext: run });
+    const admitted = await prepared.admit("embedded");
+    expect(readAdmittedLinkedDiscordProfileId(admitted.operationalRunInstance)).toBe(expected);
+    expect(
+      readAdmittedLinkedDiscordProfileId({ ...admitted.operationalRunInstance }),
+    ).toBeUndefined();
+    current = false;
+    expect(readAdmittedLinkedDiscordProfileId(admitted.operationalRunInstance)).toBeUndefined();
+  },
+);
