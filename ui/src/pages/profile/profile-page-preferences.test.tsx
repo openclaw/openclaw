@@ -101,11 +101,8 @@ it.each([
         "users.prefs.get",
         "users.channelIdentity",
         "users.channelIdentity",
-        "users.channelIdentity",
-        "users.channelIdentity",
       ].toSorted(),
     );
-    expect(page.querySelector(".identity-github-form")).toBeNull();
     if (updated === undefined) {
       return;
     }
@@ -121,8 +118,6 @@ it.each([
         "users.listModelAccounts",
         "users.prefs.get",
         "users.prefs.set",
-        "users.channelIdentity",
-        "users.channelIdentity",
         "users.channelIdentity",
         "users.channelIdentity",
       ].toSorted(),

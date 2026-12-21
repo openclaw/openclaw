@@ -1,6 +1,11 @@
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import {
+  channelCredentialsUnavailable,
+  channelHealthAccounts,
+  channelStopped,
+} from "../../lib/channel-health.ts";
 import type { CustodianSessionVariant } from "./session-lifecycle.ts";
 
 export type CustodianEventNudge = {
@@ -120,14 +125,6 @@ const CONSEQUENTIAL_CHANNEL_STATES = new Set([
   "stuck",
   "terminal-disconnect",
 ]);
-const CHANNEL_AUTH_STATUS_KEYS = [
-  "tokenStatus",
-  "botTokenStatus",
-  "appTokenStatus",
-  "signingSecretStatus",
-  "userTokenStatus",
-] as const;
-
 function classifyChannelAccount(
   channelId: string,
   label: string,
@@ -137,7 +134,7 @@ function classifyChannelAccount(
     return null;
   }
   const canonical = channelId.toLowerCase();
-  if (CHANNEL_AUTH_STATUS_KEYS.some((key) => account[key] === "configured_unavailable")) {
+  if (channelCredentialsUnavailable(account)) {
     return {
       severity: 3,
       kind: "channel-auth",
@@ -156,19 +153,8 @@ function classifyChannelAccount(
   if (healthState === "terminal-disconnect" || asRecord(account.probe)?.ok === false) {
     return degraded;
   }
-  if (healthState === "not-running" && account.running === false) {
-    const reconnectAttempts =
-      typeof account.reconnectAttempts === "number" ? account.reconnectAttempts : 0;
-    const lastStartAt = typeof account.lastStartAt === "number" ? account.lastStartAt : undefined;
-    const lastStopAt = typeof account.lastStopAt === "number" ? account.lastStopAt : undefined;
-    if (
-      account.restartPending === false &&
-      lastStopAt !== undefined &&
-      (lastStartAt === undefined || lastStopAt >= lastStartAt) &&
-      reconnectAttempts < 10
-    ) {
-      return null;
-    }
+  if (healthState === "not-running" && channelStopped(account)) {
+    return null;
   }
   if (
     account.connected !== true &&
@@ -211,13 +197,7 @@ export function classifyCustodianHealthNudge(payload: unknown): CustodianEventNu
       continue;
     }
     const label = typeof labels?.[channelId] === "string" ? labels[channelId] : channelId;
-    const accounts = asRecord(channel.accounts);
-    const accountCandidates = accounts
-      ? Object.values(accounts)
-          .map(asRecord)
-          .filter((value) => value !== null)
-      : [];
-    const candidates = accountCandidates.length > 0 ? accountCandidates : [channel];
+    const candidates = channelHealthAccounts(channel);
     for (const account of candidates) {
       const nudge = classifyChannelAccount(channelId, label, account);
       if (nudge && (!best || nudge.severity > best.severity)) {

@@ -154,6 +154,9 @@ function buildComputerToolDescription(
             ...(hasAccessibilityObservation ? ["accessibility"] : []),
           ].join(" and ")} data.`
         : "",
+    hasAction("run_steps")
+      ? 'When labels suffice, get_window_state with includeScreenshot:false skips capture. Use run_steps with windowRef and observationId, omitting deliveryMode. Every step needs a current elementRef, e.g. [{"type":"notes","elementRef":"fieldRef"},{"click":"buttonRef"}]. Type before clicks. To type after a click, use the returned view in a new call.'
+      : "",
     hasWindowState && hasAccessibilityObservation && hasAction("get_accessibility_tree")
       ? "Use `get_accessibility_tree` for unfiltered desktop discovery. For a window subtree or `query`, `depth`, and `maxElements` filters, use `get_window_state` with `windowRef`."
       : "",
@@ -162,10 +165,13 @@ function buildComputerToolDescription(
       ? "Window inputs follow `details.coordinateSpace`: `image-pixels` uses the delivered image; accessibility bounds retain provider-native units."
       : "",
     hasBackground && hasForeground
-      ? 'For window input, use `deliveryMode:"background"` first. Escalate to foreground only after that attempt reports ineffective or refused.'
+      ? 'For single window actions, try `deliveryMode:"background"` first. Use foreground only if refused or ineffective.'
       : hasBackground
         ? 'For window input, use the advertised `deliveryMode:"background"` path.'
         : "",
+    hasAction("run_steps") && hasAction("bring_to_front")
+      ? "Use bring_to_front before formatting text in an inactive window. Background controls can report success without changing the document."
+      : "",
     hasAction("hold_key")
       ? "Use `hold_key` for a bounded keyboard hold when sustained input is needed."
       : hasAction("key")
@@ -215,6 +221,21 @@ function projectComputerActResultMetadata(result: ComputerActResult) {
     ...result,
     ...(observation ? { observation } : {}),
     ...(details ? { details } : {}),
+  };
+}
+
+function computerFailureDetails(action: ComputerToolAction, result: ComputerActResult) {
+  if (action !== "run_steps" || result.ok) {
+    return {};
+  }
+  const step = result.details?.failedStep;
+  const recovery = result.details?.recovery;
+  return {
+    ok: false,
+    error:
+      typeof step === "number" && typeof recovery === "string"
+        ? `Step ${step} failed. ${recovery}`
+        : "Batch failed. Check the window before continuing.",
   };
 }
 
@@ -434,6 +455,18 @@ export function createComputerTool(options?: {
         const action = readToolStringParam(params, "action", {
           required: true,
         }) as ComputerToolAction;
+        // Parse the action before target lookup can prepare an attached desktop.
+        const wireParams = isComputerActAction(action)
+          ? buildComputerActParams({ action, input: params, executionId, refWidth: referenceWidth })
+          : undefined;
+        const waitSeconds =
+          action === "wait"
+            ? (readFiniteNumberParam(params, "duration", {
+                min: 0,
+                max: MAX_WAIT_SECONDS,
+                message: `duration must be 0-${MAX_WAIT_SECONDS} seconds for wait`,
+              }) ?? 1)
+            : undefined;
         const gatewayOpts = readGatewayCallOptions(params);
         const resolved = await session.resolveTarget({
           action,
@@ -457,7 +490,16 @@ export function createComputerTool(options?: {
           observationAction = action,
           precedingAction?: { action: ComputerToolAction; result: ComputerActResult },
         ) => {
-          session.setTarget(resolved.target);
+          if (
+            !result.ok ||
+            result.observation?.base64 ||
+            precedingAction ||
+            !isComputerObservationAction(action, params.dialogAction)
+          ) {
+            session.setTarget(resolved.target);
+          } else {
+            session.retainFrame(resolved.target);
+          }
           const target = resolved.target;
           const observation = result.observation;
           const { content, image, dimensions } = await projectComputerImage({
@@ -503,6 +545,7 @@ export function createComputerTool(options?: {
             details: {
               ...computerTargetDetails(target),
               action: precedingAction?.action ?? observationAction,
+              ...computerFailureDetails(action, precedingAction?.result ?? result),
               screenIndex: target.screenIndex,
               result: precedingAction
                 ? projectComputerActResultMetadata(precedingAction.result)
@@ -523,15 +566,9 @@ export function createComputerTool(options?: {
               "Agent took control of this desktop; the operator can take control again.",
             );
           }
-          if (action === "wait") {
-            const seconds =
-              readFiniteNumberParam(params, "duration", {
-                min: 0,
-                max: MAX_WAIT_SECONDS,
-                message: `duration must be 0-${MAX_WAIT_SECONDS} seconds for wait`,
-              }) ?? 1;
-            await sleep(Math.round(seconds * 1000), signal);
-            noteLines.push(`waited ${seconds}s`);
+          if (waitSeconds !== undefined) {
+            await sleep(Math.round(waitSeconds * 1000), signal);
+            noteLines.push(`waited ${waitSeconds}s`);
           }
           return await captureAndDeliverScreenshot({
             noteLines,
@@ -542,17 +579,9 @@ export function createComputerTool(options?: {
           });
         }
 
-        if (!isComputerActAction(action)) {
+        if (!wireParams) {
           throw new Error(`Unknown action: ${action}`);
         }
-        const wireParams = buildComputerActParams({
-          action,
-          input: params,
-          executionId,
-          screenIndex: resolved.target.screenIndex,
-          displayFrameId: resolved.frame?.displayFrameId,
-          refWidth: referenceWidth,
-        });
         const actResult = await session.invokeComputerAct({
           resolved,
           wireParams,
@@ -603,6 +632,7 @@ export function createComputerTool(options?: {
               action,
               screenIndex: resolved.target.screenIndex,
               result: actResult,
+              ...computerFailureDetails(action, actResult),
               ...(permissionMissing ? { permissionMissing } : {}),
             },
           );

@@ -12,6 +12,7 @@ import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authori
 import { AsyncWorkScope, getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
+import { expectCollected, expectLiveObjects } from "../test-utils/retention.js";
 import { withSessionTurn } from "./session-controller.admission.js";
 import { registerReplyOperationSuccessorBarrier } from "./session-controller.barriers.js";
 import { deferSessionControllerClaimBeforeExecution } from "./session-controller.mailbox-claim.js";
@@ -736,6 +737,18 @@ describe("early source injection custody", () => {
 });
 
 describe("committed source withdrawal", () => {
+  it("releases a held input after its owner explicitly cancels it", async () => {
+    const cancel = vi.fn();
+    const input = earlySource({ cancel });
+    const hold = holdSessionControllerSourceWithdrawal(input);
+    const reason = new Error("input producer completed");
+    expect(abortSessionControllerInput(input, reason, () => {}, true)).toBe(true);
+    await captureSessionControllerSourceSettlement(input);
+    expect(input.withdrawalHolds).toBe(0);
+    expect(hold.commit(reason)).toBe(false);
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(reason);
+  });
+
   it("commits after revocation and retirement without touching a same-ID successor", async () => {
     const authority = new AbortController();
     const cancel = vi.fn();
@@ -791,6 +804,44 @@ describe("committed source withdrawal", () => {
     expect(hold.commit("late callback")).toBe(false);
     expect(selected).toHaveBeenCalledOnce();
   });
+});
+
+it("releases a settled mailbox claim and tool authority while the reply operation is still referenced", async () => {
+  const ownerWork = createDeferredCore();
+  const {
+    operation: completedOperation,
+    settledClaim,
+    settledAuthority,
+  } = await (async () => {
+    const input = reserveSessionControllerSource(key, { policy: { mode: "followup" } });
+    const claim = await claimSessionControllerTask(input, () => {});
+    const operation = activeOperation("settled-claim", { mailboxClaim: claim });
+    const authority = {
+      requesterPrincipalKey: "requester",
+      fingerprint: () => "fingerprint",
+      fingerprintAsync: async () => "fingerprint",
+      project: () => "fingerprint",
+    };
+    await operation.bindToolAuthoritySnapshotAsync(authority);
+    operation.completeWithAfterClearBarrier(ownerWork.promise);
+    await releaseClaim(claim);
+    await input.settlement.promise;
+    return {
+      operation,
+      settledClaim: new WeakRef(claim),
+      settledAuthority: new WeakRef(authority),
+    };
+  })();
+
+  try {
+    expect(completedOperation.result?.kind).toBe("completed");
+    await expectLiveObjects([settledAuthority], 1);
+  } finally {
+    ownerWork.resolve();
+  }
+  await completedOperation.ownerSettlement;
+  await expectCollected(settledClaim, settledAuthority);
+  expect(completedOperation.requesterPrincipalKey).toBe("requester");
 });
 
 describe("exact source cancellation authority", () => {

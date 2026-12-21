@@ -33,6 +33,11 @@ function formatSlackThreadLabelSnippet(text: string): string {
   return truncateUtf16Safe(text.replace(/\s+/g, " "), 80);
 }
 
+export function formatSlackThreadLabel(roomLabel: string, body: string) {
+  const snippet = formatSlackThreadLabelSnippet(body);
+  return `Slack thread ${roomLabel}${snippet ? `: ${snippet}` : ""}`;
+}
+
 type SlackSessionResetFreshness =
   | {
       state: "missing";
@@ -198,8 +203,7 @@ export async function resolveSlackThreadContextData(params: {
 
   if (starter?.text && includeStarterContext) {
     threadStarterBody = starter.text;
-    const snippet = formatSlackThreadLabelSnippet(starter.text);
-    threadLabel = `Slack thread ${params.roomLabel}${snippet ? `: ${snippet}` : ""}`;
+    threadLabel = formatSlackThreadLabel(params.roomLabel, starter.text);
     if (
       shouldSeedInitialThreadContext &&
       !params.effectiveDirectMedia &&
@@ -283,14 +287,13 @@ export async function resolveSlackThreadContextData(params: {
     }
 
     const enrichedStarter = threadStarterBody && threadStarterBody !== starter?.text;
-    const includeChannelStarter =
+    const includeRoomStarter =
       params.historyLimit !== undefined &&
-      !params.isGroupDm &&
       threadStarterBody &&
       threadHistory.length > 0 &&
       !params.excludedMessageIds?.has(currentBotRootTs);
     const rootContext =
-      starter && (includeBotStarterAsRootContext || enrichedStarter || includeChannelStarter)
+      starter && (includeBotStarterAsRootContext || enrichedStarter || includeRoomStarter)
         ? { ...starter, ts: currentBotRootTs }
         : null;
     const threadHistoryWithRoot =

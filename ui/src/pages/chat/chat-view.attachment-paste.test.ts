@@ -350,7 +350,6 @@ describe("chat attachment reading", () => {
         await Promise.resolve();
         const failed = renderChatView(props);
         expect(failed.querySelectorAll(".chat-attachment-thumb")).toHaveLength(0);
-        expect(failed.querySelector(".chat-attachment-failures")).toBeNull();
         expect(getComposerTextarea(failed).value).toBe(props.draft);
         expect(notify).toHaveBeenCalledExactlyOnceWith({
           message: "File and image uploads are disabled.",

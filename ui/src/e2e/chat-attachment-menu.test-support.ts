@@ -6,7 +6,7 @@ const mac = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)";
 const safari = "Version/18.0 Mobile/15E148 Safari/604.1";
 const android = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko)";
 
-export type AttachmentBrowserFixture = {
+type AttachmentBrowserFixture = {
   name: string;
   userAgent: string;
   platform: string;

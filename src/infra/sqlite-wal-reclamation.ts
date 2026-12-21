@@ -13,6 +13,7 @@ const vacuumPageBudgets = new WeakMap<DatabaseSync, number>();
 
 export type SqliteWalReclamationOptions = {
   maxPages?: number;
+  yieldAfterCheckpointMs?: number;
   checkpointMode?: SqliteWalCheckpointMode;
   beforeMutation?: () => void;
   onCommit?: () => void;
@@ -74,22 +75,30 @@ export function reclaimSqliteWalFreePages(
 ): SqliteWalReclamationResult {
   const result = createSqliteWalReclamationResult();
   const checkpoint = () => {
+    let elapsed = 0;
+    const runTimedCheckpoint = (checkpointMode: SqliteWalCheckpointMode) => {
+      const startedAt = performance.now();
+      try {
+        return runCheckpoint(checkpointMode);
+      } finally {
+        elapsed += performance.now() - startedAt;
+      }
+    };
     options.beforeMutation?.();
-    const startedAt = performance.now();
     try {
       const mode = options.checkpointMode ?? "TRUNCATE";
-      let completed = runCheckpoint(mode);
+      let completed = runTimedCheckpoint(mode);
       result.checkpointCalls++;
+      result.checkpointIncomplete += Number(!completed);
       if (!completed && mode === "TRUNCATE") {
         options.beforeMutation?.();
-        completed = runCheckpoint("PASSIVE");
+        completed = runTimedCheckpoint("PASSIVE");
         result.checkpointCalls++;
+        result.checkpointIncomplete += Number(!completed);
       }
       result.checkpointCompleted = completed;
-      result.checkpointIncomplete += Number(!completed);
       return completed;
     } finally {
-      const elapsed = performance.now() - startedAt;
       result.checkpointMs += elapsed;
       result.checkpointMaxMs = Math.max(result.checkpointMaxMs, elapsed);
     }
@@ -99,7 +108,11 @@ export function reclaimSqliteWalFreePages(
     return result;
   }
   return runWithSqliteBusyTimeout(database, 0, () => {
-    if (!checkpoint() || options.maxPages === 0) {
+    if (
+      !checkpoint() ||
+      options.maxPages === 0 ||
+      result.checkpointMs >= (options.yieldAfterCheckpointMs ?? Infinity)
+    ) {
       return result;
     }
     const before = readSqliteFreePageCount(database, result);

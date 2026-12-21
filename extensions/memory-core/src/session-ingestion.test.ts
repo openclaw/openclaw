@@ -26,17 +26,14 @@ function recordLine(...args: Parameters<typeof messageRecord>) {
 function corpusSource(
   overrides: Partial<Parameters<typeof sessionIngestionSourceFromCorpus>[0]> = {},
 ) {
-  return sessionIngestionSourceFromCorpus(
-    {
-      agentId: "main",
-      artifactKind: "active-session",
-      sessionFile: path.join(os.tmpdir(), "foo.jsonl.jsonl"),
-      sessionId: "foo.jsonl",
-      sessionKind: "interactive",
-      ...overrides,
-    },
-    "backfill",
-  );
+  return sessionIngestionSourceFromCorpus({
+    agentId: "main",
+    artifactKind: "active-session",
+    sessionFile: path.join(os.tmpdir(), "foo.jsonl.jsonl"),
+    sessionId: "foo.jsonl",
+    sessionKind: "interactive",
+    ...overrides,
+  });
 }
 
 async function createArchive() {

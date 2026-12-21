@@ -4,6 +4,7 @@ import { inspectMattermostAccount, listMattermostAccountIds } from "./accounts.j
 import {
   createMattermostClient,
   fetchMattermostMe,
+  parseMattermostApiStatus,
   type MattermostChannel,
   type MattermostClient,
   type MattermostUser,
@@ -103,39 +104,48 @@ export async function listMattermostDirectoryPeers(
   try {
     const me = await fetchMattermostMe(client);
     const teams = await client.request<{ id: string }[]>("/users/me/teams");
-    const team = teams[0];
-    if (!team) {
+    if (!teams.length) {
       return [];
     }
-    const teamId = team.id;
     const q = normalizeLowercaseStringOrEmpty(params.query);
 
-    let users: MattermostUser[];
-    if (q) {
-      users = await client.request<MattermostUser[]>("/users/search", {
+    const teamReq = <T>(...a: Parameters<MattermostClient["request"]>) =>
+      client.request<T[]>(...a).catch((e: unknown): T[] | Promise<T[]> => {
+        const ok = [403, 404].includes(parseMattermostApiStatus(e) ?? 0);
+        return ok ? [] : Promise.reject(e instanceof Error ? e : new Error(String(e)));
+      });
+    const search = (teamId: string) =>
+      teamReq<MattermostUser>("/users/search", {
         method: "POST",
         body: JSON.stringify({ term: q, team_id: teamId }),
       });
-    } else {
-      const pageSize = 200;
-      const userIds: string[] = [];
+    const pageSize = 200;
+    const ids = new Set<string>();
+    const users: MattermostUser[] = [];
+    for (const { id: teamId } of teams) {
+      if (q) {
+        users.push(...(await search(teamId)).filter((u) => !ids.has(u.id) && ids.add(u.id)));
+        continue;
+      }
       for (let page = 0; ; page += 1) {
-        const pageMembers = await client.request<ReadonlyArray<{ user_id: string }>>(
+        const pageMembers = await teamReq<{ user_id: string }>(
           `/teams/${teamId}/members?page=${page}&per_page=${pageSize}`,
         );
         for (const member of pageMembers) {
           if (member.user_id !== me.id) {
-            userIds.push(member.user_id);
+            ids.add(member.user_id);
           }
         }
         if (pageMembers.length < pageSize) {
           break;
         }
       }
+    }
+    if (!q) {
+      const userIds = [...ids];
       if (!userIds.length) {
         return [];
       }
-      users = [];
       for (let index = 0; index < userIds.length; index += pageSize) {
         const userIdBatch = userIds.slice(index, index + pageSize);
         users.push(

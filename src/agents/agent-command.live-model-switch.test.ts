@@ -60,6 +60,7 @@ import {
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
 } from "./run-termination.js";
+import { sessionManagerReleaseTranscript } from "./sessions/session-manager-core.js";
 import { rejectOnNextAbort } from "./test-helpers/abort-signal.js";
 
 const state = vi.hoisted(() => ({
@@ -558,7 +559,8 @@ vi.mock("./auth-profiles/session-override.js", () => ({
     state.clearSessionAuthProfileOverrideMock(...args),
 }));
 
-vi.mock("./defaults.js", () => ({
+vi.mock("./defaults.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./defaults.js")>()),
   DEFAULT_CONTEXT_TOKENS: 200_000,
   DEFAULT_MODEL: "claude",
   DEFAULT_PROVIDER: "anthropic",
@@ -1358,6 +1360,50 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
 
     expectAttempt({ providerOverride: "anthropic", configuredAuthProfileId: "anthropic:backup" });
   });
+
+  it.each(["model", "login", "runtime"])(
+    "drops launch backups on a worker %s switch",
+    async (change) => {
+      const sessionKey = "agent:main:subagent:worker";
+      const fallbacks = ["anthropic/claude"];
+      state.runtimeConfigMock = {
+        agents: {
+          defaults: {
+            ...state.defaultRuntimeConfig.agents.defaults,
+            model: "anthropic/claude",
+            subagents: { model: { fallbacks } },
+          },
+        },
+      };
+      state.resolvedSessionKeyMock = sessionKey;
+      setupStoredSession(
+        {
+          spawnDepth: 1,
+          providerOverride: "openai",
+          modelOverride: "gpt-5.4",
+          modelOverrideSource: "user",
+          modelOverrideFallbackOriginProvider: "openai",
+          modelOverrideFallbackOriginModel: "gpt-5.4",
+        },
+        commandPaths.sessions,
+        sessionKey,
+      );
+      const model = change === "model" ? "claude" : "gpt-5.4";
+      setupModelSwitchRetry({
+        provider: "openai",
+        model,
+        agentRuntimeOverride: change === "runtime" ? "codex" : undefined,
+        authProfileId: change === "login" ? "openai:work" : undefined,
+        authProfileIdSource: change === "login" ? "user" : undefined,
+      });
+      mockSuccessfulModelAttempts();
+      await runBasicAgentCommand({ sessionKey, lane: "subagent" });
+
+      const [launch, retry] = state.runWithModelFallbackMock.mock.calls;
+      expect(launch?.[0]).toMatchObject({ model: "gpt-5.4", fallbacksOverride: fallbacks });
+      expect(retry?.[0]).toMatchObject({ model, fallbacksOverride: [] });
+    },
+  );
 
   it("rejects live model switches for locked sessions without retrying", async () => {
     setupModelSwitchRetry({
@@ -3282,8 +3328,13 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
             ...createSqliteTranscriptTarget({ dir: commandDirectories.make() }),
             config: state.defaultRuntimeConfig,
           };
+      const canonical = "Transcript:\nCompare the notes\n\nKeep this caption";
+      const rich =
+        "Compare the notes\n\nQuoted reference budget is 42\n\n[Image]\nDescription:\nA lighthouse";
+      const media = [{ path: "/tmp/voice.ogg", contentType: "audio/ogg", transcribed: true }];
+      let submitted = "";
       const recorder = createUserTurnTranscriptRecorder({
-        input: { text: "accepted ACP input", idempotencyKey: "acp-input:user" },
+        input: { text: canonical, media, idempotencyKey: "acp-input:user" },
         target: () => target,
       });
       const onExecutionStarted = vi.fn(() => {
@@ -3291,6 +3342,7 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       });
       state.acpRunTurnMock.mockImplementationOnce(async (params: unknown) => {
         const callbacks = params as {
+          text: string;
           onBeforePrompt?: () => Promise<void> | void;
           onLifecycle?: (event: { type: string; at: number }) => void;
           onEvent?: (event: unknown) => void;
@@ -3298,13 +3350,20 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
         expect(onExecutionStarted).not.toHaveBeenCalled();
         await callbacks.onBeforePrompt?.();
         expect(onExecutionStarted).toHaveBeenCalledOnce();
+        submitted = callbacks.text;
+        expect(submitted).toContain(rich);
+        expect(recorder.getPersistedMessage?.()).toMatchObject({
+          content: canonical,
+          __openclaw: { media, modelPromptProjection: { version: 1, text: submitted } },
+        });
         callbacks.onLifecycle?.({ type: "prompt_submitted", at: Date.now() });
         callbacks.onEvent?.({ type: "text_delta", stream: "output", text: "done" });
         callbacks.onEvent?.({ type: "done", stopReason: "end_turn" });
       });
 
       const pending = agentCommand({
-        message: "accepted ACP input",
+        message: rich,
+        transcriptMessage: canonical,
         sessionKey: "agent:main:main",
         userTurnTranscriptRecorder: recorder,
         onExecutionStarted,
@@ -3316,6 +3375,32 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       } else {
         await pending;
         expect(onExecutionStarted).toHaveBeenCalledTimes(1);
+        const { SessionManager } = await import("./sessions/session-manager.js");
+        const { loadCliSessionPromptContext } = await import("./cli-runner/session-history.js");
+        const savedTarget = expectDefined(target, "saved ACP target");
+        const session = await SessionManager.openAsync(savedTarget);
+        session[sessionManagerReleaseTranscript]();
+        const reopened = await SessionManager.openAsync(savedTarget);
+        try {
+          expect(
+            reopened.buildSessionContext().messages.filter((message) => message.role === "user"),
+          ).toMatchObject([
+            {
+              content: canonical,
+              __openclaw: { media, modelPromptProjection: { version: 1, text: submitted } },
+            },
+          ]);
+        } finally {
+          reopened[sessionManagerReleaseTranscript]();
+        }
+        const replay = await loadCliSessionPromptContext({
+          sessionTarget: savedTarget,
+          allowRawTranscriptReseed: true,
+          rawTranscriptReseedReason: "missing-transcript",
+        });
+        expect(replay.reseedMessages.filter((message) => message.role === "user")).toMatchObject([
+          { content: submitted },
+        ]);
       }
     },
   );

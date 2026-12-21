@@ -12,6 +12,7 @@ import {
   resolveQaRuntimeModelPair,
 } from "./model-selection.runtime.js";
 import {
+  defaultQaProfileProviderMode,
   resolveQaRunProfileExecutionSelection,
   resolveQaRunProfileMembership,
 } from "./profile-planning.js";
@@ -189,7 +190,7 @@ export function normalizeQaRunSelection(
   );
   const profile = profileDefaults.id;
   const providerMode = normalizeQaProviderMode(
-    payload.providerMode ?? (profile === "smoke-ci" ? "mock-openai" : undefined),
+    payload.providerMode ?? defaultQaProfileProviderMode(profileDefaults.channelDriver),
   );
   const models = resolveQaRuntimeModelPair({
     providerMode,
@@ -337,6 +338,7 @@ export function resolveQaLabRunPlan(params: {
   });
   const profileExecution = resolveQaRunProfileExecutionSelection({
     scenarios: laneScenarios,
+    explicitScenarioSelection,
     providerMode: selection.providerMode,
     primaryModel: selection.primaryModel,
     channelDriver: selection.channelDriver,

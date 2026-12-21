@@ -43,7 +43,6 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { INTERNAL_MESSAGE_CHANNEL, isOperatorUiClient } from "../../utils/message-channel.js";
 import { discardPreparedInboundMedia } from "../chat-attachments.js";
 import { errorShapeFromError } from "../error-shape.js";
-import { ADMIN_SCOPE } from "../operator-scopes.js";
 import { createAgentRunModelSelectionHandler } from "../server-methods/agent-run-model-selection.js";
 import { resolveSessionRuntimeCwd } from "../server-methods/agent-session-reset.js";
 import { resolveChatSendCallerContext } from "../server-methods/gateway-client-identity.js";
@@ -345,7 +344,6 @@ async function executeAgentRun(
             context: params.context,
             signal: abortController.signal,
             assertCurrent: assertDispatchCurrent,
-            runSetupScript: params.client?.connect.scopes?.includes(ADMIN_SCOPE) === true,
           });
           assertDispatchCurrent();
           workspaceOverride = resolveIngressWorkspaceOverrideForSessionRun({
@@ -474,7 +472,9 @@ async function executeAgentRun(
               commandRuntimeContext: {
                 config: replyDispatchRuntime.config,
                 pluginGeneration: replyDispatchRuntime.pluginGeneration,
-                freshChild: params.freshChild,
+                ...(params.client?.internal?.agentRunTracking === "native_subagent"
+                  ? { nativeSubagentLaunch: true }
+                  : {}),
               },
               cronCreatorAuthority: prepared.cronCreatorAuthority,
               ingressOpts: {
@@ -490,6 +490,9 @@ async function executeAgentRun(
                 to: params.delivery.resolvedTo,
                 sessionId: params.resolvedSessionId,
                 sessionKey: params.resolvedSessionKey,
+                oneShotCliRun:
+                  gatewayContext?.oneShotCliSessionKey !== undefined &&
+                  gatewayContext.oneShotCliSessionKey === params.resolvedSessionKey,
                 thinking: prepared.effectiveThinking,
                 deliver: params.delivery.deliver,
                 deliveryTargetMode: params.delivery.deliveryTargetMode,
@@ -526,6 +529,8 @@ async function executeAgentRun(
                 bootstrapContextMode: params.request.bootstrapContextMode,
                 bootstrapContextRunKind: params.effectiveBootstrapContextRunKind,
                 toolsAllow: pluginSubagentToolsAllow,
+                senderPermissionMode:
+                  params.client?.internal?.agentToolCaller?.senderPermissionMode,
                 runtimePluginToolGrant,
                 trustedInternalHandoff: prepared.trustedInternalHandoff,
                 acpTurnSource: params.request.acpTurnSource,
@@ -559,6 +564,11 @@ async function executeAgentRun(
                   }
                   if (prepared.activeRunAbort.registered) {
                     prepared.activeRunAbort.bindAgentRunDelegatedAuthority(authority);
+                    if (prepared.activeRunAbort.entry) {
+                      // Restart recovery resumes this run under the same ceiling.
+                      prepared.activeRunAbort.entry.adapter.permissionCeiling =
+                        admittedRunContext.executionGrant?.permissionCeiling;
+                    }
                   }
                 },
                 internalDeliverySuppressErrors:

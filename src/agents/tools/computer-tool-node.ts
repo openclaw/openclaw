@@ -10,6 +10,7 @@ import type {
   ScreenSnapshotParams,
 } from "../../plugins/computer-use-contract.js";
 import {
+  COMPUTER_ACT_V1_ACTION_NAMES,
   COMPUTER_CONTRACT_MISMATCH,
   COMPUTER_STALE_OBSERVATION,
   parseComputerActResult,
@@ -39,6 +40,7 @@ import type {
 import {
   COMPUTER_ACT_COMMAND,
   computerHostKey,
+  isComputerObservationAction,
   SCREENSHOT_QUALITY,
   SCREEN_SNAPSHOT_COMMAND,
 } from "./computer-tool-shared.js";
@@ -173,6 +175,17 @@ export class ComputerToolSession {
     if (this.options.contextEpoch) {
       delete this.options.contextEpoch.frameToolCallId;
       delete this.options.contextEpoch.frameImageIdentity;
+    }
+  }
+
+  retainFrame(target: ComputerTarget): void {
+    const state = this.computerState;
+    if (
+      state.kind !== "frame" ||
+      computerHostKey(state.target) !== computerHostKey(target) ||
+      state.target.screenIndex !== target.screenIndex
+    ) {
+      this.setTarget(target);
     }
   }
 
@@ -413,7 +426,12 @@ export class ComputerToolSession {
       this.heldButtonTarget?.screenIndex ??
       targetForHost?.screenIndex ??
       0;
-    return { target: { ...binding.host, screenIndex }, frame, capabilities };
+    // Only native screen coordinates are bound to the validated desktop frame.
+    return {
+      target: { ...binding.host, screenIndex },
+      frame: needsFrame ? frame : undefined,
+      capabilities,
+    };
   }
 
   async takeControl(
@@ -527,6 +545,12 @@ export class ComputerToolSession {
     const invokeTimeoutMs = durationMs ? durationMs + 10_000 : undefined;
     params.signal?.throwIfAborted();
     const commandParams: Record<string, unknown> = { ...params.wireParams };
+    if (COMPUTER_ACT_V1_ACTION_NAMES.includes(params.wireParams.action)) {
+      commandParams.screenIndex = params.resolved.target.screenIndex;
+      if (params.resolved.frame?.displayFrameId) {
+        commandParams.displayFrameId = params.resolved.frame.displayFrameId;
+      }
+    }
     const imageCoordinates =
       commandParams.windowRef &&
       commandParams.observationId === this.observationState?.observationId
@@ -550,7 +574,13 @@ export class ComputerToolSession {
         }
       }
     }
-    this.prepareScreenshotTarget(params.resolved.target);
+    const dialogAction =
+      "dialogAction" in params.wireParams ? params.wireParams.dialogAction : undefined;
+    if (isComputerObservationAction(params.wireParams.action, dialogAction)) {
+      this.retainFrame(params.resolved.target);
+    } else {
+      this.prepareScreenshotTarget(params.resolved.target);
+    }
     if (params.purpose === "follow-up-observation") {
       this.observationState = undefined;
     }

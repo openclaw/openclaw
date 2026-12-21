@@ -85,6 +85,7 @@ type Fixture = {
   capped?: boolean;
   completedBeforeSweep?: boolean;
   registry?: (Record<string, unknown> | null)[];
+  tarball?: number[];
   ledger?: ({ status: string; conclusion?: string } | number)[];
   dispatchFails?: boolean;
   dispatchFailAt?: number;
@@ -149,7 +150,9 @@ with (root / 'calls').open('a') as calls:
 children = config.get('children', [])
 def parent(run_id):
     return dict(id=int(run_id), repository=dict(full_name='${repo}'), head_repository=dict(full_name='${repo}'), event='workflow_dispatch', path='.github/workflows/openclaw-release-publish.yml', run_attempt=2 if run_id == '100' else 1, status='in_progress' if run_id == '100' else 'completed', conclusion=None if run_id == '100' else 'failure', run_started_at='2026-09-24T01:00:00Z') | config.get('parent', {})
-if binary == 'curl':
+if binary == 'curl' and args[-1] == 'https://registry.npmjs.org/openclaw/-/openclaw-2026.9.6.tgz':
+    print(advance('tarball', config.get('tarball') or [206]))
+elif binary == 'curl':
     doc = advance('registry', config.get('registry') or [None])
     if doc is None: fail('registry unavailable', 22)
     emit(doc)
@@ -762,14 +765,15 @@ it.each([
 it.each([
   { resume: false, visible: true, sync: "absent" },
   { resume: true, visible: true, sync: "absent" },
+  { resume: false, visible: true, sync: "absent", tarballMissing: true },
   { resume: false, visible: false, sync: "absent" },
   { resume: false, visible: true, sync: "late" },
   { resume: true, visible: true, sync: "timeout" },
   { resume: false, visible: false, sync: "absent", childFailed: true },
 ])(
-  "gates verification on child completion, registry visibility and own sync ($resume, $visible, $sync, $childFailed)",
-  ({ resume, visible: isVisible, sync, childFailed }) => {
-    const transientRegistry = isVisible && !resume && sync === "absent";
+  "gates verification on child completion, registry visibility and own sync ($resume, $visible, $sync, $childFailed, $tarballMissing)",
+  ({ resume, visible: isVisible, sync, childFailed, tarballMissing }) => {
+    const transientRegistry = isVisible && !resume && sync === "absent" && !tarballMissing;
     const harness = `
 ${noops("resolve_clawhub_release_plan", "verify_release_tag_target", "record_postpublish_diagnostics", "upload_dependency_evidence_release_asset", "upload_release_evidence_assets", "append_release_proof_to_github_release")}
 verify_published_release() {
@@ -785,6 +789,7 @@ verify_published_release() {
             : terminal("success", job("publish_openclaw_npm", "success")),
         ],
       },
+      tarball: tarballMissing ? [404] : transientRegistry ? [404, 206] : [200],
       registry: transientRegistry
         ? [null, {}, { versions: { "2026.9.6": {} } }, visible]
         : [isVisible ? visible : { ...visible, "dist-tags": { latest: "2026.9.5" } }],
@@ -816,7 +821,9 @@ verify_published_release() {
       ...(sync !== "absent" ? { RELEASE_LEDGER_TOKEN: "fixture-ledger" } : {}),
       ...(sync === "timeout" ? { RELEASE_NPM_DIST_TAG_SYNC_TIMEOUT_SECONDS: "900" } : {}),
     });
-    expect(result.status, result.stderr).toBe(isVisible && sync !== "timeout" ? 0 : 1);
+    expect(result.status, result.stderr).toBe(
+      isVisible && !tarballMissing && sync !== "timeout" ? 0 : 1,
+    );
     const registryReads = result.calls.filter((call) => call.binary === "curl");
     if (childFailed) {
       expect(result.outputs).not.toContain("accepted_core_npm_run_id=");
@@ -827,7 +834,17 @@ verify_published_release() {
     if (!resume) {
       expect(result.outputs).toContain("accepted_core_npm_run_id=93\n");
     }
-    expect(registryReads).toHaveLength(transientRegistry ? 4 : 1);
+    expect(registryReads).toHaveLength(transientRegistry ? 7 : isVisible ? 2 : 1);
+    expect(
+      registryReads.filter((call) =>
+        call.args.includes("https://registry.npmjs.org/openclaw/-/openclaw-2026.9.6.tgz"),
+      ),
+    ).toHaveLength(transientRegistry ? 2 : isVisible ? 1 : 0);
+    if (tarballMissing) {
+      expect(result.stderr).toContain("tarball HTTP 404");
+      expect(result.summary).not.toMatch(/VERIFIED|npm beta floor/);
+      return;
+    }
     expect(registryReads[0]?.args).toContain("Cache-Control: no-cache");
     if (sync === "timeout") {
       expect(result.stderr).toContain(

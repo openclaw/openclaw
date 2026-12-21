@@ -15,15 +15,17 @@ The Knowledge UI is a read-only inspector of vault records, even when agent
 writes are enabled. The Scribes tab is the exception: it starts and controls
 scribe sessions and their automations, never vault records directly.
 **Ask** starts a new session with the selected agent and sends your request as its
-first message, with the exact observed record ID, revision, and hash attached.
-The dialog shows only the editable request. Native UI from an enabled bundled plugin
-does not need the **Custom plugin UI** Labs setting.
+first message, with the record ID, revision, and hash attached. The Knowledge
+page does not need the **Custom plugin UI** Labs setting.
 
 ## Knowledge page
 
 Open **Knowledge** from the Control UI sidebar.
 
 - **Recent** and **Browse** list records; **Search** runs keyword retrieval.
+- **Browse** counts current pages, claims, and connections. It opens **Pages** when
+  pages exist, or **Claims** when claims are saved without pages. Choosing a view
+  keeps that choice when you reload or return to Browse.
 - **Scribes** lists, starts, and controls [scribes](/plugins/knowledge/scribes).
 - Entity pages show a **Timeline** derived from records (one row per dated
   source, with that source's note about the entity and its claim count), linked
@@ -33,9 +35,8 @@ Open **Knowledge** from the Control UI sidebar.
 - An agent selector chooses whose effective store to view. It changes only what
   you see; it does not change membership or create a store.
 
-**Original file** downloads a retained source. When the browser offers a save
-picker, the completion message waits for the file write to finish. Otherwise,
-OpenClaw hands the file to browser downloads; check there to confirm it was saved.
+**Original file** downloads a retained source. Without a browser save picker,
+check browser downloads to confirm it was saved.
 
 **Settings** has four sections:
 
@@ -53,8 +54,7 @@ Store membership changes need `operator.admin`. The page shows only private
 partitions; Knowledge kept for individual sessions isn’t browsable.
 
 Views refresh on change events, on reconnect, and every 30 seconds while
-visible. When a refresh crosses to a different store, the page clears the old
-store's results instead of showing them under the new label.
+visible.
 
 ## Page addresses
 
@@ -67,11 +67,10 @@ The page stores its navigation in Control UI `p.*` query parameters:
 - `p.scribe` (with `p.view=scribes`) opens one scribe's detail.
 - `p.view`, `p.section`, `p.kind`, `p.type`, `p.q`, `p.filter`, `p.history`,
   `p.origin`, `p.offset`, `p.upper`, `p.before`, and `p.back` keep the view,
-  search, filters, settings section, and pagination. Invalid values reset to safe
+  search, filters, settings section, and pagination. Invalid values reset to
   defaults.
 
-Refresh and browser back/forward restore the addressed view. Expansion state,
-scroll position, and unsent Ask requests are not part of the address.
+Refresh and browser back/forward restore the addressed view.
 
 ## Links in chat
 
@@ -82,11 +81,9 @@ a Control UI served at the origin root:
 [Title](/plugin?plugin=knowledge&id=overview&p.agent=AGENT&p.vault=VAULT&p.record=RECORD)
 ```
 
-Values are URL-encoded observed identities: `agent` and `vault` from the current
-scoped status, and the record ID from a read or verified save. The writing agent
-(`writtenByAgentId`) is not the viewing scope. A known Control UI base path is
-preserved; when the deployment or scope is unknown, agents fall back to a readable
-title with the record ID. Links open the full page, not a source line. Saved page
+Values are URL-encoded: `agent` and `vault` from the current scoped status, and
+the record ID from a read or save. A known Control UI base path is preserved;
+otherwise agents fall back to a readable title with the record ID. Saved page
 bodies keep using portable wikilinks.
 
 ## Session activity panel
@@ -95,25 +92,21 @@ The **Knowledge** chat side panel lists records the agent found, read, or change
 in the current session. Open it from the host's side-panel controls. Each
 card shows the title, action, and time. Filter All, Reads, or Writes, switch the
 order, load earlier entries, and select a card for a read-only preview. **Back
-to activity** returns to the event you selected, even while the preview is
-loading or after you follow a link to another record. **Open full page** opens
-the displayed record on the Knowledge page.
+to activity** returns to the event you selected. **Open full page** opens the
+displayed record on the Knowledge page.
 
-- Provenance comes only from host tool context: agent, session key, session
-  incarnation, and tool-call ID. Tool inputs cannot set it.
-- Every publication records one write event per affected record in the same
-  transaction as its history. Retries do not duplicate events.
-- Record reads, exact lookups, searches, record lists, and connection queries
-  record the returned identities on a best-effort basis. Searches and lists show
-  as Found or Listed, not as full reads. A logging failure never fails a read.
+- Writes are always recorded. Reads, lookups, searches, lists, and connection
+  queries are recorded on a best-effort basis; searches and lists show as Found
+  or Listed.
+- Provenance comes from host tool context (agent, session, tool call); tool
+  inputs cannot set it.
 - Operator inspection, provider projections, evidence downloads, and
-  revision-history reads are not recorded. This is not a security audit log.
+  revision-history reads are not
+  recorded. This is not a security audit log.
 - Events live in the store's `state.sqlite` and cannot be rebuilt from Markdown
-  or Git. There is no backfill for older sessions and no retention pruning.
-- The panel shows private-store activity, filtered by agent, session key, and
-  incarnation, so a session reset does not mix activity. Withdrawn, removed, and
-  dependency-hidden records are not shown. A preview shows current content, not
-  the revision captured by the event.
+  or Git. They are not pruned.
+- The panel shows private-store activity for this session only; a session reset
+  starts a new list. Withdrawn, removed, and dependency-hidden records are not
+  shown. A preview shows current content, not the revision at the time.
 
-The panel polls every 10 seconds only while it is visible, connected, and on the
-newest entries. Browsing older entries is not interrupted by background refresh.
+The panel refreshes every 10 seconds while visible and on the newest entries.

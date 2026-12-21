@@ -289,6 +289,7 @@ describe("google gemini cli backend auth bridge", () => {
             },
             hooksConfig: { enabled: true, marker: "preserved" },
             skills: { enabled: true, marker: "preserved" },
+            security: { folderTrust: { enabled: false } },
           })}\n`,
           "utf8",
         );
@@ -334,8 +335,31 @@ describe("google gemini cli backend auth bridge", () => {
             agents?: { overrides?: Record<string, Record<string, unknown>> };
             hooksConfig?: Record<string, unknown>;
             skills?: Record<string, unknown>;
-            security?: { auth?: { selectedType?: string } };
+            security?: { auth?: { selectedType?: string }; folderTrust?: { enabled?: boolean } };
+            adminPolicyPaths?: string[];
           };
+          // Gemini CLI 0.60.0+ skips a system settings file that root does not own.
+          expect(
+            JSON.parse(
+              await fs.readFile(path.join(preparedHome, ".gemini", "settings.json"), "utf8"),
+            ),
+          ).toEqual(settings);
+          const adminPolicyPath = path.join(
+            path.dirname(systemSettingsPath ?? ""),
+            "admin-policy.toml",
+          );
+          expect(settings.adminPolicyPaths).toEqual([adminPolicyPath]);
+          expect(await fs.readFile(adminPolicyPath, "utf8")).toBe(
+            [
+              '[[rule]]\ntoolName = "*"\ndecision = "deny"\npriority = 100\n',
+              ...allowed.map(
+                (name) =>
+                  `[[rule]]\nmcpName = "openclaw"\ntoolName = "${name}"\ndecision = "allow"\npriority = 200\n`,
+              ),
+            ].join("\n"),
+          );
+          expect(settings.security?.folderTrust).toEqual({ enabled: true });
+          expect(prepared?.env?.GEMINI_CLI_TRUST_WORKSPACE).toBe("");
           expect(settings.tools?.core).toEqual(allowed.length > 0 ? ["mcp_openclaw_*"] : []);
           expect(settings.tools).not.toHaveProperty("allowed");
           expect(settings.tools?.discoveryCommand).toBe("");

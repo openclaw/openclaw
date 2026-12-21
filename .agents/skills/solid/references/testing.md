@@ -1,6 +1,6 @@
 # Testing Solid code
 
-Follow [writing tests](../../../../docs/help/testing/writing-tests.md), [test-audit](../../test-audit/SKILL.md), and [OpenClaw testing](../../openclaw-testing/SKILL.md). Keep assertions when you replace a harness; delete a test only when its behavior is gone.
+Follow [writing tests](../../../../contributing/help/testing/writing-tests.md), [test-audit](../../test-audit/SKILL.md), and [OpenClaw testing](../../openclaw-testing/SKILL.md). Keep assertions when you replace a harness; delete a test only when its behavior is gone.
 
 ## Helpers (`ui/src/test-helpers/`)
 

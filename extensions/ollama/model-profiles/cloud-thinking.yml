@@ -1,0 +1,20 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: ollama-cloud-thinking
+  sources:
+    - uri: https://github.com/openclaw/openclaw/blob/2ef78902915270e10c7d575d187f0c988f5048bb/extensions/ollama/provider-policy-api.ts#L70-L73
+      revision: 2ef78902915270e10c7d575d187f0c988f5048bb
+extends: openclaw/base
+appliesTo:
+  providers: [ollama-cloud]
+  runtimes: [embedded]
+  tasks: [chat]
+spec:
+  common:
+    behavior:
+      chat:
+        defaults:
+          reasoning:
+            level: "off"

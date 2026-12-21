@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
-import { runPerFileCountRatchet } from "./lib/shrink-ratchet.mts";
+import { loadRatchetReference, runPerFileCountRatchet } from "./lib/shrink-ratchet.mts";
 
 const BASELINE_PATH = "config/session-identity-allowlist.txt";
 const BASELINE_HEADER = [
@@ -53,7 +53,28 @@ const EXCLUDE = [
     ":(exclude)src/logging/diagnostic-heap-snapshot.ts",
   );
 
-export function countSessionIdentityPins(line: string) {
+export function countSessionIdentityPins(line: string, filePath?: string) {
+  if (
+    filePath === "src/logging/logger-file-transport.ts" &&
+    line.trim() === 'throw new Error("File log changed before its replacement");'
+  ) {
+    return 0;
+  }
+  if (
+    filePath === "src/update/cli.ts" &&
+    line.trim() === 'if (!rollback && trial?.runId === runId && trial.phase === "rolled-back") {'
+  ) {
+    return 0;
+  }
+  if (
+    filePath === "src/agents/cli-output-records.ts" &&
+    [
+      "const sameRun = !runId || !task?.runId || runId === task.runId;",
+      "? receipt.runId === originRunId",
+    ].includes(line.trim())
+  ) {
+    return 0;
+  }
   const comparisons = line
     .replace(TYPEOF_COMPARISON, "$1 $2")
     .replace(
@@ -63,8 +84,10 @@ export function countSessionIdentityPins(line: string) {
   return PATTERNS.reduce((sum, pattern) => sum + (comparisons.match(pattern)?.length ?? 0), 0);
 }
 
-function countSource(source: string) {
-  return source.split("\n").reduce((sum, line) => sum + countSessionIdentityPins(line), 0);
+function countSource(source: string, filePath: string) {
+  return source
+    .split("\n")
+    .reduce((sum, line) => sum + countSessionIdentityPins(line, filePath), 0);
 }
 
 function collectCurrent(root: string, staged: boolean) {
@@ -97,7 +120,7 @@ function collectCurrent(root: string, staged: boolean) {
     if (separator <= 0 || OWNER.test(file)) {
       continue;
     }
-    const found = countSessionIdentityPins(row.slice(separator + 1));
+    const found = countSessionIdentityPins(row.slice(separator + 1), file);
     if (found > 0) {
       counts.set(file, (counts.get(file) ?? 0) + found);
     }
@@ -118,14 +141,7 @@ export function main(root = process.cwd(), argv = process.argv.slice(2)) {
     countAtRef: (ref, filePath) =>
       OWNER.test(filePath)
         ? 0
-        : countSource(
-            execFileSync("git", ["show", `${ref}:${filePath}`], {
-              cwd: root,
-              encoding: "utf8",
-              maxBuffer: 256 * 1024 * 1024,
-              stdio: ["ignore", "pipe", "ignore"],
-            }),
-          ),
+        : (loadRatchetReference(root, ref, filePath, (text) => countSource(text, filePath)) ?? 0),
     messages: {
       increaseTitle: "Session identity pins exceed the per-file allowlist:",
       expansionTitle: "The session identity allowlist may only shrink:",

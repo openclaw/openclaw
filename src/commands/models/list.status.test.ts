@@ -222,6 +222,37 @@ function expectText(text: string, ...parts: string[]) {
   }
 }
 
+it.each([false, true])("keeps exact configured aliases (reverse=%s)", async (reverse) => {
+  const flat = "custom/model";
+  const nested = "custom/custom/model";
+  const ids = reverse ? ["custom/model", "model"] : ["model", "custom/model"];
+  const models = Object.fromEntries(
+    ids.map((id) => [`custom/${id}`, { alias: id === "model" ? "flat" : "nested" }]),
+  );
+  const cfg: OpenClawConfig = {
+    ...statusConfig(nested, [flat], false, {
+      models,
+      utilityModel: "nested",
+      modelPolicy: { allow: [flat, nested] },
+    }),
+    models: {
+      providers: {
+        custom: {
+          api: "openai-completions",
+          baseUrl: "https://custom.example/v1",
+          models: ids.map((id) => createModel(id)),
+        },
+      },
+    },
+  };
+  mocks.loadConfig.mockReturnValue(cfg);
+  const { payload } = await jsonStatus();
+  expect.soft(payload.resolvedDefault).toBe(nested);
+  expect.soft(payload.aliases).toEqual({ flat, nested });
+  expect.soft(payload.allowed).toEqual([nested, flat]);
+  expect.soft(payload.utilityModel.ref).toBe(nested);
+});
+
 it("keeps configured model controls out of text status while preserving JSON", async () => {
   const primary = "anthropic/claude-sonnet-4-6";
   const alias = "café\u001b[2J\nforged";

@@ -18,7 +18,7 @@ scenario:
   docsRefs:
     - docs/gateway/external-apps.md
     - docs/gateway/protocol.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - packages/sdk/package.json
     - packages/sdk/src/index.ts

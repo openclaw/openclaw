@@ -16,6 +16,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as runFixtures from "../../agents/admitted-run-context.test-support.js";
 import { splitExtraSystemPrompt } from "../../agents/internal-runtime-context.js";
+import { sessionManagerReleaseTranscript } from "../../agents/sessions/session-manager-core.js";
 import { createCronTool } from "../../agents/tools/cron-tool.js";
 import {
   getGatewayToolCallerIdentity,
@@ -854,12 +855,46 @@ describe("runPreparedReply media-only handling", () => {
     );
   });
 
+  it("admits fallback thinking during a primary probe", async () => {
+    const primary = { provider: "openai", model: "chat-latest" };
+    await runPrepared({
+      ...primary,
+      autoFallbackPrimaryProbe: {
+        ...primary,
+        fallbackProvider: "openai",
+        fallbackModel: "gpt-6.3-astra",
+      },
+      modelState: {
+        ...nonReasoningModelState(),
+        resolveThinkingCatalog: async (selection) =>
+          selection?.model === "gpt-6.3-astra"
+            ? [
+                {
+                  provider: "openai",
+                  id: selection.model,
+                  api: "openai-responses",
+                  baseUrl: "https://api.openai.com/v1",
+                  name: "Astra",
+                  reasoning: true,
+                  compat: {
+                    thinkingLevels: ["medium", "persistent"],
+                    supportedReasoningEfforts: ["medium", "persistent"],
+                  },
+                },
+              ]
+            : [],
+      },
+      resolvedThinkLevel: "persistent",
+      opts: { thinkingLevelOverride: "persistent" },
+    });
+    expect(requireRunReplyAgentCall().followupRun.run.thinkLevel).toBe("persistent");
+  });
+
   it.each(["explicit", "stored"] as const)(
     "validates %s thinking while preserving the stored preference",
     async (source) => {
       const sessionEntry: SessionEntry = {
         sessionId: "session-thinking",
-        sessionFile: "/tmp/session-thinking.jsonl",
         thinkingLevel: "high",
         updatedAt: 1,
       };
@@ -1030,6 +1065,218 @@ describe("runPreparedReply media-only handling", () => {
     });
   });
 
+  it.each([
+    ["", "A new caption", "", "", false],
+    ["", "Caption after description", "", "A lighthouse", false],
+    ["An old caption", "", "", "", false],
+    [
+      "See https://example.com/page",
+      "Explain https://example.com/page",
+      "Prepared page",
+      "",
+      false,
+    ],
+    ["Use the draft version", "Use the final version", "", "A lighthouse", true],
+    ["Use the draft version", "", "", "A lighthouse", true],
+    [
+      "See https://example.com/page",
+      "Explain https://example.com/page",
+      "Prepared page",
+      "A lighthouse",
+      true,
+    ],
+  ] as const)(
+    "refreshes a queued Telegram media caption from '%s' to '%s'",
+    async (initial, latest, page, description, audio) => {
+      resetFollowupTurnTestState();
+      const key = "agent:default:telegram:direct:123";
+      const media = [
+        { path: "/tmp/input.png", contentType: "image/png" },
+        ...(audio
+          ? [
+              { path: "/tmp/current.ogg", contentType: "audio/ogg" },
+              { path: "/tmp/quoted.ogg", contentType: "audio/ogg", source: "quote" as const },
+            ]
+          : []),
+      ];
+      let caption: string = initial;
+      const withPage = (text: string) => (page ? `${text}\n\n${page}` : text);
+      const saved = audio
+        ? withPage(`Transcript:\nCurrent speech${latest ? `\n\n${latest}` : ""}`)
+        : description
+          ? "[Image]\nUser text:\nCaption after description\nDescription:\nA lighthouse"
+          : withPage(latest);
+      const modelText = audio
+        ? withPage(
+            [
+              latest ? `User text:\n${latest}` : "",
+              "[Image]\nDescription:\nA lighthouse",
+              "[Audio 1/2]\nTranscript:\nCurrent speech",
+              "[Audio 2/2]\nTranscript:\nQuoted reference budget is 42",
+            ]
+              .filter(Boolean)
+              .join("\n\n"),
+          )
+        : saved;
+      const input = turn(withPage(initial), {
+        ...createProviderSurface("telegram"),
+        ChatType: "direct",
+        RawBody: initial,
+        CommandBody: initial,
+        ChannelContext: { chat: { commandSource: { text: initial, ranges: [] } } },
+        LinkUnderstanding: page ? [page] : undefined,
+        media,
+      });
+      if (description) {
+        const { applyMediaUnderstanding } = await import("../../media-understanding/apply.js");
+        const runner = await import("../../media-understanding/runner.js");
+        const runCapability = vi
+          .spyOn(runner, "runCapability")
+          .mockImplementation(async ({ capability }) => ({
+            decision: {
+              capability,
+              outcome: "success",
+              attachments:
+                audio && capability === "audio"
+                  ? [
+                      { attachmentIndex: 1, attempts: [] },
+                      { attachmentIndex: 2, attempts: [] },
+                    ]
+                  : [],
+            },
+            outputs:
+              capability === "image"
+                ? [
+                    {
+                      kind: "image.description",
+                      attachmentIndex: 0,
+                      provider: "test",
+                      text: description,
+                    },
+                  ]
+                : audio && capability === "audio"
+                  ? [
+                      {
+                        kind: "audio.transcription",
+                        attachmentIndex: 1,
+                        provider: "test",
+                        text: "Current speech",
+                      },
+                      {
+                        kind: "audio.transcription",
+                        attachmentIndex: 2,
+                        provider: "test",
+                        text: "Quoted reference budget is 42",
+                      },
+                    ]
+                  : [],
+          }));
+        try {
+          input.ctx.Body = "[Telegram Ada]";
+          input.ctx.agentText = initial;
+          await applyMediaUnderstanding({ ctx: input.ctx, cfg: {} });
+        } finally {
+          runCapability.mockRestore();
+        }
+        expect(input.ctx.RawBody).toBe(initial || "[Telegram Ada]");
+        expect(input.ctx.agentText).toContain(description);
+        if (audio && page) {
+          input.ctx.agentText = withPage(input.ctx.agentText ?? "");
+          input.ctx.MediaUnderstandingTranscriptText = withPage(
+            input.ctx.MediaUnderstandingTranscriptText ?? "",
+          );
+        }
+        Object.assign(input.sessionCtx, input.ctx, { BodyStripped: input.ctx.agentText });
+      }
+      await runPrepared({
+        ...input,
+        selectPreparedLinks: page ? () => page : undefined,
+        sessionKey: key,
+        opts: {
+          turnAdoptionLifecycle: {
+            admission: "exclusive",
+            readQueuedEdit: async () => caption,
+            onAdopted: () => {},
+          },
+        },
+      });
+      const { followupRun } = requireRunReplyAgentCall();
+      await replaceSessionEntry(
+        { agentId: "default", sessionKey: key, storePath: resolveSessionStorePathCore() },
+        { sessionId: followupRun.run.sessionId, updatedAt: 1 },
+      );
+      expect(enqueueFollowupRun(key, followupRun, { mode: "followup", debounceMs: 0 })).toBe(true);
+      caption = latest;
+      if (audio) {
+        getFollowupTurnTestState().execute.mockImplementationOnce(async () => {
+          await followupRun.userTurnTranscriptRecorder?.persistApproved();
+          return { runId: "audio", outcome: { kind: "rejected", payload: { text: "done" } } };
+        });
+      }
+      let failure: unknown;
+      scheduleFollowupDrain(key, async (queued) => {
+        try {
+          await executeQueuedFollowupTurnForTest(queued, { runId: "photo", admit: true });
+        } catch (error) {
+          failure = error;
+        }
+      });
+      await expectDefined(followupRun.controllerInput, "queued photo").settlement.promise;
+      expect(failure).toBeUndefined();
+      expect(getFollowupTurnTestState().execute).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          commandBody: expect.stringContaining(modelText || "[User sent media without caption]"),
+          transcriptCommandBody: expect.stringContaining(
+            saved || "[User sent media without caption]",
+          ),
+        }),
+      );
+      const persistedMedia = media.map(({ path, contentType }) =>
+        expect.objectContaining({
+          path,
+          contentType,
+          ...(contentType === "audio/ogg" ? { transcribed: true } : {}),
+        }),
+      );
+      expect(followupRun.userTurnTranscriptRecorder?.message).toMatchObject({
+        content: saved,
+        __openclaw: { media: persistedMedia },
+      });
+      if (audio) {
+        expect(input.ctx.media?.[2]).toMatchObject({
+          path: "/tmp/quoted.ogg",
+          source: "quote",
+          transcribed: true,
+        });
+        const { SessionManager } = await import("../../agents/sessions/session-manager.js");
+        const session = await SessionManager.openAsync({
+          agentId: "default",
+          sessionKey: key,
+          sessionId: followupRun.run.sessionId,
+          storePath: resolveSessionStorePathCore(),
+        });
+        try {
+          const users = session
+            .buildSessionContext()
+            .messages.filter((message) => message.role === "user");
+          expect(users).toHaveLength(1);
+          expect(users[0]).toMatchObject({
+            content: saved,
+            __openclaw: {
+              media: persistedMedia,
+            },
+          });
+          if (latest) {
+            const [call] = getFollowupTurnTestState().execute.mock.calls;
+            expect(call?.[0].commandBody.split(latest)).toHaveLength(2);
+          }
+        } finally {
+          session[sessionManagerReleaseTranscript]();
+        }
+      }
+    },
+  );
+
   it("uses the thread starter when history is absent", async () => {
     const params = baseParams({ isNewSession: false });
     for (const context of [params.ctx, params.sessionCtx]) {
@@ -1178,7 +1425,7 @@ describe("runPreparedReply media-only handling", () => {
     });
 
     expect(result).toEqual({
-      text: "I didn't receive any text in your message. Please resend or add a caption.",
+      text: "OpenClaw received no text. Send a message with text or add a caption.",
     });
     expect(vi.mocked(runReplyAgent)).not.toHaveBeenCalled();
   });
@@ -1188,6 +1435,24 @@ describe("runPreparedReply media-only handling", () => {
     OriginatingTo: "webchat:local",
     ChatType: "direct",
   };
+
+  it.each([
+    { label: "message text", text: "A typed message", images: undefined },
+    {
+      label: "an image caption",
+      text: "A typed caption",
+      images: [{ type: "image" as const, data: "AAAA", mimeType: "image/png" }],
+    },
+  ])("prepares a reply when the next message contains $label", async ({ text, images }) => {
+    const result = await runPrepared({
+      ...turn(text, {}, { ...webchatRoute, Provider: "webchat" }),
+      opts: { images },
+    });
+
+    expect(result).toEqual({ text: "ok" });
+    expect(vi.mocked(runReplyAgent)).toHaveBeenCalledOnce();
+    expectTurnText(requireRunReplyAgentCall(), text);
+  });
 
   it("allows webchat pure-image turns when image content is carried outside MediaPath", async () => {
     mockInboundUserContext(

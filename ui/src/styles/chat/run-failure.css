@@ -20,13 +20,17 @@
 
 .chat-run-failure--card {
   width: 480px;
-}
 
-.chat-run-failure--card .chat-run-failure__body {
-  padding: 15px var(--space-4);
-  border: 1px solid var(--border);
-  border-radius: 13px;
-  background: transparent;
+  & .lazy-view-error__detail {
+    font: inherit;
+  }
+
+  & .chat-run-failure__body {
+    padding: 15px var(--space-4);
+    border: 1px solid var(--border);
+    border-radius: 13px;
+    background: transparent;
+  }
 }
 
 .chat-run-failure__heading {
@@ -63,7 +67,8 @@
   flex: none;
 }
 
-.chat-run-failure__description {
+.chat-run-failure__description,
+.chat-run-failure__details {
   margin: 7px 0 0;
   overflow-wrap: anywhere;
   text-wrap: pretty;
@@ -85,10 +90,10 @@
   .chat-run-failure__action {
     white-space: normal;
     text-align: center;
-  }
 
-  .chat-run-failure__action:not(:only-child) {
-    flex: 1 1 auto;
+    &:not(:only-child) {
+      flex: 1 1 auto;
+    }
   }
 }
 

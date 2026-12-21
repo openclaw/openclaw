@@ -1,6 +1,4 @@
 import { asNonNegativeFiniteNumber } from "@openclaw/normalization-core/number-coercion";
-import { asNullableObjectRecord as readCostRecord } from "@openclaw/normalization-core/record-coerce";
-import { isTranscriptOnlyOpenClawAssistantMessage } from "../../../../../src/shared/transcript-only-openclaw-assistant.js";
 import type { GatewaySessionRow, ModelCatalogResult } from "../../../api/types.ts";
 import type { ApplicationGateway } from "../../../app/gateway.ts";
 import { formatCompactTokenCount } from "../../../lib/format.ts";
@@ -10,17 +8,6 @@ import type { ChatSessionStateSnapshot } from "../chat-session-state-snapshot.ts
 import type { ContextCompactProps } from "./chat-context-compact.tsx";
 
 const CONTEXT_NOTICE_RATIO = 0.85;
-
-export function latestAssistantProvider(messages: unknown[] | undefined): string | null {
-  for (let index = (messages?.length ?? 0) - 1; index >= 0; index -= 1) {
-    const message = readCostRecord(messages?.[index]);
-    if (message?.role !== "assistant" || isTranscriptOnlyOpenClawAssistantMessage(message)) {
-      continue;
-    }
-    return typeof message.provider === "string" ? message.provider.trim() || null : null;
-  }
-  return null;
-}
 
 export function getContextNoticeViewModel(
   session: GatewaySessionRow | undefined,

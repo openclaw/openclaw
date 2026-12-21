@@ -11,6 +11,11 @@ import {
   buildPublicSessionWidgetUrl,
 } from "./control-ui-public-session-attachments.js";
 import { isSecurePublicSessionIngress } from "./control-ui-public-session-ingress.js";
+import {
+  getPublicSessionCardMedia,
+  publicSessionCardMediaMaxAge,
+  publicSessionPlayerUrls,
+} from "./control-ui-public-session-player.js";
 import { projectPublicSessionItems } from "./control-ui-public-session-project.js";
 import {
   isPublicSessionShareActive,
@@ -37,7 +42,7 @@ import type { GatewayAttributedIngress } from "./ingress-attribution.js";
 import { withReadySessionRows } from "./session-row-prepared-read.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 
-export { PUBLIC_SESSION_CONTENT_SECURITY_POLICY };
+export { PUBLIC_SESSION_CONTENT_SECURITY_POLICY, buildPublicSessionMediaBaseUrl };
 
 export async function servePublicSessionRepresentation(params: {
   req: IncomingMessage;
@@ -47,6 +52,8 @@ export async function servePublicSessionRepresentation(params: {
   locator: PublicSessionShareLocator;
   projection: SessionRowProjection;
   offset: number;
+  playerOrigin?: string;
+  playerToken?: string;
   requestKey: string;
   document: Pick<
     Parameters<typeof renderPublicSessionDocument>[0],
@@ -62,7 +69,9 @@ export async function servePublicSessionRepresentation(params: {
   unavailable: (status: 404 | 429 | 503, retryAfterSeconds?: number) => true | Promise<true>;
 }): Promise<true> {
   const { req, res, config, gate, locator, projection, offset, unavailable } = params;
+  let cardMaxAgeMs: number | undefined;
   const result = await gate.run({
+    cacheMaxAgeMs: () => cardMaxAgeMs,
     kind: "transcript",
     publicationKey: locator.shareId,
     sessionKey: locator.sessionKey,
@@ -91,8 +100,28 @@ export async function servePublicSessionRepresentation(params: {
           }
         }
       }
+      const media =
+        params.playerToken && params.playerOrigin?.startsWith("https://")
+          ? await getPublicSessionCardMedia(locator, session.title)
+          : undefined;
+      cardMaxAgeMs = publicSessionCardMediaMaxAge(media);
+      const player =
+        media && params.playerOrigin && params.playerToken
+          ? publicSessionPlayerUrls(
+              {
+                origin: params.playerOrigin,
+                basePath: params.document.assetBasePath,
+                token: params.playerToken,
+                gate,
+                config,
+                locator,
+              },
+              media,
+            )
+          : undefined;
       return renderPublicSessionDocument({
         ...session,
+        player,
         ...params.document,
         widgetUrls,
         isLatest: offset === 0,
@@ -279,6 +308,8 @@ export async function serveControlUiPublicChat(params: {
       locator,
       projection,
       offset,
+      playerOrigin: origin,
+      playerToken: token,
       requestKey: JSON.stringify([
         "canonical",
         share.id,

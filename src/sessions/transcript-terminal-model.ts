@@ -26,6 +26,32 @@ export function readSessionTranscriptTerminalModel(
     : null;
 }
 
+export function isSessionTranscriptModelArtifact(value: unknown): boolean {
+  const message = asOptionalRecord(value);
+  return Boolean(
+    message &&
+    (isTranscriptArtifactProvider(message.provider) ||
+      (message.excludeFromContext === true &&
+        asOptionalRecord(message["__openclaw"])?.contextFreeCommand === true)),
+  );
+}
+
+export function readSessionTranscriptTerminalModelFromTail(
+  events: readonly { event: unknown }[],
+  newestContiguousEventCount = events.length,
+): SessionTranscriptTerminalModel | null {
+  const first = events.length - newestContiguousEventCount;
+  for (let index = events.length - 1; index >= first; index -= 1) {
+    const event = events[index]?.event;
+    const message = asOptionalRecord(asOptionalRecord(event)?.message);
+    if (isSessionTranscriptModelArtifact(message)) {
+      continue;
+    }
+    return readSessionTranscriptTerminalModel(event);
+  }
+  return null;
+}
+
 export function isSessionTranscriptTerminalModel(
   value: unknown,
 ): value is SessionTranscriptTerminalModel {

@@ -468,7 +468,7 @@ export function normalizeMessage(message: unknown): NormalizedMessage {
       if (segment.type === "media") {
         const url = segment.url;
         const ext = getMediaFileExtension(url);
-        const mimeType = ext ? MIME_BY_EXT[ext] : undefined;
+        const mimeType = ext && Object.hasOwn(MIME_BY_EXT, ext) ? MIME_BY_EXT[ext] : undefined;
         const inferredKind = mediaKindFromMime(mimeType);
         const kind =
           !inferredKind || inferredKind === "sticker" || inferredKind === "unknown"

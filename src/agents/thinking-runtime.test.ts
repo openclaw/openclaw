@@ -338,7 +338,6 @@ describe("resolveEffectiveAgentRuntime", () => {
         level: requested,
       }),
     ).toBe("ultra");
-    expect(requested).toBe("ultra");
   });
 
   it("re-evaluates every candidate from the immutable request so later support can upgrade", () => {

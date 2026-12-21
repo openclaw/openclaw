@@ -664,7 +664,7 @@ it("moves a key across collapsed subscriptions and keeps credit and recovery det
   expectAbsent(container, gripSelector);
   click(row, "[data-models-sign-in-again]");
   click(row, ".model-providers__profile-logout");
-  expect(onSignInAgain).toHaveBeenCalledOnce();
+  expect(onSignInAgain).toHaveBeenCalledWith("openai", "failed@example.com");
   expect(onRequestLogout).toHaveBeenCalledWith(
     expect.objectContaining({ target: { provider: "openai", profileIds: [failed.profileId] } }),
   );
@@ -689,16 +689,4 @@ it("disables account recovery while busy or read-only and hides unavailable sign
   update(providerCard, { ...viewProps, canSignInAgain: () => false });
   expect(button()).toBeNull();
   expect(text(rowFor(container, failed.profileId))).toContain("Access unconfirmed");
-});
-
-it("starts the account's provider sign-in from its row", () => {
-  const providerCard = card({ profiles: [failed] });
-  const onConnect = vi.fn();
-  const { container } = mountSolid(() => (
-    <ProviderRow {...props({ onConnect, canConnect: () => true })} card={providerCard} />
-  ));
-  click(container, ".provider-row__summary");
-  flush();
-  click(rowFor(container, failed.profileId), "[data-models-sign-in-again]");
-  expect(onConnect).toHaveBeenCalledWith(providerCard);
 });

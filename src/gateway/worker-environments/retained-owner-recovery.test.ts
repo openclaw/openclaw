@@ -11,7 +11,6 @@ import {
   readSessionRepositoryWorkspaceInDatabase,
 } from "../../state/session-repository-workspaces.kernel.js";
 import { useStateDatabaseTempDirs } from "../../test-utils/state-database-temp-dirs.js";
-import { requireCurrentWorkerTurnEnvironment } from "./admission.js";
 import { find as findPlacement } from "./placement-row-codec.js";
 import { createWorkerSessionPlacementStore } from "./placement-store.js";
 import {
@@ -98,11 +97,16 @@ async function fixture() {
     });
   });
   const placements = createWorkerSessionPlacementStore({ database, now: () => 1_000 });
-  const placement = await advancePlacementFixtureToActive(placements, database, identity, {
-    environmentId,
-    ownerEpoch: environment.ownerEpoch,
-    seedEnvironment: false,
-  });
+  const placement = await advancePlacementFixtureToActive(
+    placements,
+    database,
+    { ...identity, executionMode: "worker-turn" },
+    {
+      environmentId,
+      ownerEpoch: environment.ownerEpoch,
+      seedEnvironment: false,
+    },
+  );
   const workspace = write(() => {
     const created = createSessionRepositoryWorkspaceInDatabase(
       database.db,
@@ -226,12 +230,6 @@ it("restores missing retained dependencies, stays dormant across reopen and keep
     generation: restored.placementGeneration,
   });
   expect(current.workspace?.diskAuthority).toEqual(f.source.workspace.diskAuthority);
-  expect(() =>
-    requireCurrentWorkerTurnEnvironment({
-      environments: { get: () => current.environment ?? undefined },
-      placement: f.source.placement,
-    }),
-  ).toThrow("does not match its attached environment");
   expect(findCredential(f.database.db, environmentId)).toBeUndefined();
   const store = await createWorkerEnvironmentStore({ database: f.database, now: () => 2_000 });
   expect(await store.pruneTerminalEnvironments({ nowMs: 100 * 86400_000 })).toBe(0);

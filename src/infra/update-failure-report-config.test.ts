@@ -146,3 +146,52 @@ it("keeps scrubbed candidate details local while publishing the fixed config cau
     /Configuration unavailable|private-tenant|private-owner|\/home\//u,
   );
 });
+
+it.each([false, true])(
+  "keeps unrecognized key names out of reports while the local refusal names them (candidate=%s)",
+  async (candidate) => {
+    const raw = { skills: { "private-key": "private-value" } };
+    const validated = validateConfigObjectRaw(raw);
+    expect(validated.ok).toBe(false);
+    if (validated.ok) {
+      throw new Error("Fixture must fail validation");
+    }
+    const failure = createUpdateConfigFailure(
+      createConfigFileSnapshot({
+        path: "/home/private-operator/private-config.json",
+        exists: true,
+        raw: JSON.stringify(raw),
+        parsed: raw,
+        sourceConfig: {},
+        runtimeConfig: {},
+        valid: false,
+        issues: validated.issues,
+        warnings: [],
+        legacyIssues: [],
+      }),
+    );
+    expect(failure.message).toContain("private-key");
+    const facts = candidate
+      ? [{ check: "candidate-admission", code: "invalid-config", message: failure.message }]
+      : failure.failureFacts;
+    const body = (
+      await prepareUpdateFailureReport(
+        failedUpdateRun({
+          reason: "invalid-config",
+          steps: [
+            {
+              step: "invalid-config",
+              status: "failed",
+              exitCode: 1,
+              stderrTail: failure.message,
+              failureFacts: facts.map((fact) => createUpdateFailureFact(fact, {})),
+            },
+          ],
+        }),
+        context,
+      )
+    ).body;
+    expect(body).toContain("skills: unrecognized key <key>");
+    expect(body).not.toMatch(/private-key|private-value|private-operator|private-config/);
+  },
+);

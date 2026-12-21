@@ -35,6 +35,7 @@ it("settles a streamless native spawn failure and releases its execution scope",
       scopeKey: "failed-native-relay",
     }),
   ]);
+  await vi.waitFor(() => expect(spawnProcess).toHaveBeenCalledOnce());
   const failure = Object.assign(new Error(`spawn ${process.execPath} EMFILE`), { code: "EMFILE" });
   child.emit("error", failure);
   child.emit("close", -24, null);

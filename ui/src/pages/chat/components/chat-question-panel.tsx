@@ -1,12 +1,4 @@
-import {
-  action,
-  createMemo,
-  createOptimistic,
-  createSignal,
-  onSettled,
-  Show,
-  untrack,
-} from "solid-js";
+import { createMemo, createSignal, onSettled, Show, untrack } from "solid-js";
 import type { QuestionDraft } from "../../../app/question-prompt.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { nextRadio } from "../../../components/solid/radio-navigation.ts";
@@ -46,7 +38,7 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
   const [currentQuestionIndex, setCurrentQuestionIndex] = createSignal(0);
   const [uncontrolledCollapsed, setUncontrolledCollapsed] = createSignal(initialModel.collapsed);
   const [draftRevision, setDraftRevision] = createSignal(0);
-  const [pendingKind, setPendingKind] = createOptimistic<"submit" | "skip" | null>(null);
+  const [pendingKind, setPendingKind] = createSignal<"submit" | "skip" | null>(null);
   let resolving = false;
   let panel: HTMLElement | undefined;
   let expandButton: HTMLButtonElement | undefined;
@@ -122,13 +114,6 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
       freeText: value,
     });
   };
-  const presentResolution = action(function* (
-    kind: "submit" | "skip",
-    result: void | Promise<void>,
-  ) {
-    setPendingKind(kind);
-    yield result;
-  });
   const resolve = async (kind: "submit" | "skip") => {
     const value = model();
     if (value.disabled || value.submitting || resolving) {
@@ -155,13 +140,15 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
       run = onSkip;
     }
     resolving = true;
+    // The callback owns its updates; a presentation action would hold queue
+    // progress until the transport settles.
+    setPendingKind(kind);
     try {
-      const result = run();
-      await Promise.resolve();
-      await presentResolution(kind, result);
+      await run();
     } catch {
     } finally {
       resolving = false;
+      setPendingKind(null);
     }
   };
   const advanceOrSubmit = (item: QuestionPanelQuestion) => {

@@ -285,34 +285,13 @@ describe("parseExecApprovalRequested command spans", () => {
 });
 
 describe("isStaleApprovalResolutionError", () => {
-  it("detects already-resolved approval errors", () => {
-    expect(
-      isStaleApprovalResolutionError(
-        createGatewayError("approval already resolved", {
-          reason: "APPROVAL_ALREADY_RESOLVED",
-        }),
-      ),
-    ).toBe(true);
-  });
-
-  it("detects unknown or expired approval errors", () => {
-    expect(
-      isStaleApprovalResolutionError(createGatewayError("unknown or expired approval id")),
-    ).toBe(true);
-  });
-
-  it("detects missing approval errors", () => {
-    expect(
-      isStaleApprovalResolutionError(
-        createGatewayError("approval not found", {
-          reason: "APPROVAL_NOT_FOUND",
-        }),
-      ),
-    ).toBe(true);
-  });
-
-  it("ignores unrelated approval resolve errors", () => {
-    expect(isStaleApprovalResolutionError(createGatewayError("gateway unavailable"))).toBe(false);
+  it.each([
+    ["approval already resolved", { reason: "APPROVAL_ALREADY_RESOLVED" }, true],
+    ["unknown or expired approval id", undefined, true],
+    ["approval not found", { reason: "APPROVAL_NOT_FOUND" }, true],
+    ["gateway unavailable", undefined, false],
+  ])("classifies %j as stale=%s", (message, details, expected) => {
+    expect(isStaleApprovalResolutionError(createGatewayError(message, details))).toBe(expected);
   });
 });
 
