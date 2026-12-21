@@ -155,6 +155,7 @@ it("keeps a saved recording without a destination until the user retries it", as
   expect(host.chatQueue[0]).toMatchObject({
     sendState: "failed",
     sendAttempts: 0,
+    sendError: expect.stringMatching(/verify.*recording.*Play.*Retry/iu),
     attachments: [{ recordedAudio: true }],
   });
   expect(shouldRenderQueuedSendInThread(host.chatQueue[0]!)).toBe(true);

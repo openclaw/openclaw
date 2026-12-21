@@ -1,4 +1,3 @@
-import { retryControlUiImport } from "../../../app/stale-chunk-reload.ts";
 import { t } from "../../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
@@ -40,6 +39,38 @@ type RealtimeTalkDeviceDiscovery = {
 };
 
 export type RealtimeTalkDeviceKind = "audioinput" | "videoinput";
+
+function normalizeDevices(
+  devices: MediaDeviceInfo[],
+  kind: RealtimeTalkDeviceKind,
+): RealtimeTalkInputDevice[] {
+  const normalized: RealtimeTalkInputDevice[] = [];
+  const seen = new Set<string>();
+  for (const device of devices) {
+    const deviceId = device.deviceId.trim();
+    if (device.kind !== kind || !deviceId || deviceId === "default" || seen.has(deviceId)) {
+      continue;
+    }
+    seen.add(deviceId);
+    normalized.push({
+      deviceId,
+      label:
+        device.label.trim() ||
+        t(
+          kind === "audioinput"
+            ? "chat.composer.microphoneFallback"
+            : "chat.composer.cameraFallback",
+          { number: String(normalized.length + 1) },
+        ),
+    });
+  }
+  return normalized;
+}
+
+function deviceDetailsHidden(devices: MediaDeviceInfo[], kind: RealtimeTalkDeviceKind): boolean {
+  const inputs = devices.filter((device) => device.kind === kind);
+  return inputs.length === 0 || inputs.some((device) => !device.deviceId || !device.label);
+}
 
 const deviceIssueByMediaErrorName = new Map<string, RealtimeTalkDeviceIssue>([
   ["NotAllowedError", "permission-blocked"],
@@ -95,17 +126,37 @@ async function discoverRealtimeTalkDevices(
     return { devices: [], permissionRequired: false, issue };
   }
   const permissionRequestedAtStart = requestPermission();
+  let entries: MediaDeviceInfo[];
   try {
-    const [entries, { resolveRealtimeTalkDevices }] = await Promise.all([
-      devices.enumerateDevices(),
-      retryControlUiImport(() => import("./capture.ts")),
-    ]);
-    return resolveRealtimeTalkDevices(devices, entries, kind, requestPermission);
+    entries = await devices.enumerateDevices();
   } catch (error) {
     if (!permissionRequestedAtStart && requestPermission()) {
       return discoverRealtimeTalkDevices(requestPermission, kind);
     }
     return { devices: [], permissionRequired: false, issue: deviceIssueFromError(error) };
+  }
+  const permissionRequired = deviceDetailsHidden(entries, kind);
+  if (!permissionRequired || !devices.getUserMedia || !requestPermission()) {
+    return { devices: normalizeDevices(entries, kind), permissionRequired, issue: null };
+  }
+
+  try {
+    const probe = await devices.getUserMedia(
+      kind === "audioinput" ? { audio: true } : { video: true },
+    );
+    probe.getTracks().forEach((track) => track.stop());
+    entries = await devices.enumerateDevices();
+    return {
+      devices: normalizeDevices(entries, kind),
+      permissionRequired: deviceDetailsHidden(entries, kind),
+      issue: null,
+    };
+  } catch (error) {
+    return {
+      devices: normalizeDevices(entries, kind),
+      permissionRequired,
+      issue: deviceIssueFromError(error),
+    };
   }
 }
 

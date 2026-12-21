@@ -1279,10 +1279,10 @@ suite.define(() => {
       expect(await gateway.getRequests("talk.session.create")).toHaveLength(1);
     }));
 
-  it("lists microphones after an interrupted picker download without reloading", () =>
+  it("lists microphones without reloading when the recorder download is unavailable", () =>
     suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
       const capture = controlUiE2eBuiltModuleRequest("ui/src/pages/chat/talk/capture.ts");
-      await page.route(capture, (route) => route.abort("failed"), { times: 1 });
+      await page.route(capture, (route) => route.abort("failed"));
       await openDictation(page);
       await button(page, "Dictation", true).hover();
       const origin = await page.evaluate(() => performance.timeOrigin);

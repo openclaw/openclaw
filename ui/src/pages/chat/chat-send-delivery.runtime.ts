@@ -283,7 +283,10 @@ export async function sendPreparedChatQueueItem(
         !options?.userInitiated &&
         attachments.some((clip) => clip.recordedAudio && !clip.recordingRevision)
       ) {
-        return setState(queuedChatRejectionState(queued), t("chat.queue.destinationMismatch"))
+        return setState(
+          queuedChatRejectionState(queued),
+          t("chat.queue.recordingDestinationUnknown"),
+        )
           ? "failed"
           : storageFailed();
       }
