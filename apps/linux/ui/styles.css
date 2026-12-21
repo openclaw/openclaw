@@ -27,6 +27,8 @@ h1 {
   font-size: 14px;
   line-height: 1.5;
   overflow-wrap: anywhere;
+}
+#description.keep-line-breaks {
   white-space: pre-line;
 }
 .status-row,
