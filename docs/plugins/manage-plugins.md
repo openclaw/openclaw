@@ -231,11 +231,11 @@ uninstall, and reload plugins. It installs and updates official catalog plugin I
 packages; `version` applies only to ClawHub packages. Installing from local, npm, Git, or archive
 sources needs the CLI.
 
-- `install` stops without changes when the plugin is already installed. `update` replaces that
-  install from the requested source, for example to move a ClawHub plugin to a newer version, like
-  `/plugins install --force` in chat. It keeps plugin configuration and an authored
-  `plugins.entries.<id>.enabled: false`, and still applies capability consent and
-  `security.installPolicy`.
+- `install` stops without changes when the plugin is already installed. `update` refuses a plugin
+  that is not installed and otherwise replaces that install from the requested source, for example
+  to move a ClawHub plugin to a newer version, like `/plugins install --force` in chat. It keeps
+  plugin configuration and an authored `plugins.entries.<id>.enabled: false`, and still applies
+  capability consent and `security.installPolicy`.
 - After editing an installed local TypeScript plugin, use `reload` with its plugin ID. When the
   current turn uses that plugin, use `reloadAndResume`: it ends the turn, reloads, then resumes the
   same conversation. Do not repeat a change that already completed.

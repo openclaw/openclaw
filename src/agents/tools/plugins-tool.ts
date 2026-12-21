@@ -5,11 +5,13 @@ import { GatewayClientRequestError } from "../../../packages/gateway-client/src/
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
 import { captureExecRequestOwners } from "../../infra/exec-request-context.js";
 import { boundedJsonUtf8Bytes } from "../../infra/json-utf8-bytes.js";
+import { loadInstalledPluginIndexInstallRecords } from "../../plugins/installed-plugin-index-records.js";
 import type { PluginRuntimeApplication } from "../../plugins/lifecycle.js";
 import {
   loadFreshManagedPluginMetadata,
   type listManagedPlugins,
 } from "../../plugins/management-service.js";
+import { resolveInstalledClawHubPlugin } from "../../plugins/plugin-install-preflight.js";
 import { formatSelectedEntry } from "../../plugins/reload-entry-guidance.js";
 import { resolveReplyRunForCurrentSessionId } from "../../sessions/session-controller.identity.js";
 import { findSessionControllerOperationByRunId } from "../../sessions/session-controller.queries.js";
@@ -248,6 +250,19 @@ export function createPluginsTool(options?: {
           const version = readToolStringParam(params, "version");
           const expectedPluginId = readToolStringParam(params, "expectedPluginId");
           const expectedIntegrity = readToolStringParam(params, "expectedIntegrity");
+          if (action === "update") {
+            const target = source === "official" ? required("pluginId") : required("packageName");
+            const installed =
+              source === "official"
+                ? Object.hasOwn(await loadInstalledPluginIndexInstallRecords(), target)
+                : (await resolveInstalledClawHubPlugin({ clawhubPackage: target })).status !==
+                  "missing";
+            if (!installed) {
+              throw new ToolInputError(
+                `Plugin ${JSON.stringify(target)} is not installed, so there is nothing to update. Use the install action instead.`,
+              );
+            }
+          }
           method = "plugins.install";
           request = {
             source,

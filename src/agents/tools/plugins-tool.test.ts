@@ -1,6 +1,7 @@
 import { validateToolArguments } from "@openclaw/llm-core/validation";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { GatewayClientRequestError } from "../../../packages/gateway-client/src/request-error.js";
+import * as installRecords from "../../plugins/installed-plugin-index-records.js";
 import * as refreshes from "../plugin-runtime-refresh.js";
 import { callAgentToolGatewayRequest } from "./in-process-gateway.js";
 import { createPluginsTool } from "./plugins-tool.js";
@@ -137,6 +138,9 @@ it.each([
   "accepts $args.action from $args.source at the tool schema; only update replaces",
   async ({ args, params }) => {
     callGateway.mockResolvedValue({ runtime, restartRequired: false });
+    using _ = vi
+      .spyOn(installRecords, "loadInstalledPluginIndexInstallRecords")
+      .mockResolvedValue({ "local-tool": { source: "clawhub", clawhubPackage: "local-tool" } });
     const tool = createPluginsTool();
     const validated = validateToolArguments(tool, {
       type: "toolCall",
@@ -150,6 +154,19 @@ it.each([
     );
   },
 );
+
+it.each([
+  { source: "clawhub", packageName: "local-tool" },
+  { source: "official", pluginId: "local-tool" },
+])("refuses to update a plugin from $source that is not installed", async (args) => {
+  using _ = vi
+    .spyOn(installRecords, "loadInstalledPluginIndexInstallRecords")
+    .mockResolvedValue({ other: { source: "clawhub", clawhubPackage: "other" } });
+  await expect(execute({ action: "update", ...args })).rejects.toThrow(
+    'Plugin "local-tool" is not installed, so there is nothing to update.',
+  );
+  expect(callGateway).not.toHaveBeenCalled();
+});
 
 it("rejects an official version before dispatch", async () => {
   await expect(
