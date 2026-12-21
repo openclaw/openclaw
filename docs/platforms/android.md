@@ -258,7 +258,7 @@ Open **Overview** from the sidebar's **Pages** menu to find the **Files** card. 
 
 ## Review command approvals
 
-An operator connection with `operator.admin`, or a paired `operator.approvals` connection targeted by the Gateway, can review pending exec requests under **Settings -> Approvals**. The app shows security warnings and the decisions offered by each request. The first answer from any surface wins; Android shows that saved result.
+Tap **Review** beside **Waiting for approval** in chat or open **Settings → Approvals**. You need `operator.admin` or a paired `operator.approvals` connection targeted by the Gateway. Review the command, warnings and available decisions. Android shows the first decision from any device.
 
 ## Answer agent questions
 

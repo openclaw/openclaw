@@ -1462,8 +1462,8 @@ class MainViewModel internal constructor(
     }
   }
 
-  fun openGatewaySettings() {
-    requestedSettingsRouteState.value = SettingsRoute.Gateway
+  internal fun openSettingsRoute(route: SettingsRoute) {
+    requestedSettingsRouteState.value = route
     _requestedHomeDestination.value = HomeDestination.Settings
   }
 
@@ -1492,8 +1492,7 @@ class MainViewModel internal constructor(
     withContext(Dispatchers.Main) {
       if (!isCurrent()) return@withContext
       Toast.makeText(nodeApp, nativeString("Gateway unavailable"), Toast.LENGTH_LONG).show()
-      requestedSettingsRouteState.value = SettingsRoute.Gateway
-      _requestedHomeDestination.value = HomeDestination.Settings
+      openSettingsRoute(SettingsRoute.Gateway)
     }
 
   fun setGatewayConnectionEnabled(

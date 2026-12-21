@@ -1172,7 +1172,7 @@ internal fun OpenClawSidebar(
     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
       Box(Modifier.weight(1f)) {
         SidebarGatewayControl(viewModel, connection, palette) {
-          viewModel.openGatewaySettings()
+          viewModel.openSettingsRoute(SettingsRoute.Gateway)
           onClose()
         }
       }

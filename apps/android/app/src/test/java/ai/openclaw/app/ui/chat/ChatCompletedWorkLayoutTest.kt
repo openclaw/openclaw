@@ -2,6 +2,8 @@ package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.AndroidScreenshotFixture
 import ai.openclaw.app.AndroidScreenshotScene
+import ai.openclaw.app.GatewayExecApprovalInboxState
+import ai.openclaw.app.GatewayExecApprovalSummary
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NodeApp
 import ai.openclaw.app.NodeRuntime
@@ -13,6 +15,8 @@ import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.closeNodeRuntimeTestFixture
 import ai.openclaw.app.drainWithMainLooper
 import ai.openclaw.app.i18n.nativeString
+import ai.openclaw.app.i18n.verbatimText
+import ai.openclaw.app.ui.SettingsRoute
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import ai.openclaw.app.ui.design.ClawTheme
 import android.content.Context
@@ -50,6 +54,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -271,6 +276,37 @@ class ChatCompletedWorkLayoutTest {
     composeRule.runOnIdle { runtime.disconnect() }
     composeRule.waitUntil { composeRule.runOnIdle { !model.gatewayConnectionDisplay.value.isConnected } }
     composeRule.onNodeWithText("Agent browser").assertDoesNotExist()
+  }
+
+  @Test
+  fun liveCommandOffersReviewOnlyWhileThisChatNeedsApproval() {
+    showToolResults(emptyList())
+    val inbox = ReflectionHelpers.getField<MutableStateFlow<GatewayExecApprovalInboxState>>(runtime, "mutableExecApprovalInbox")
+    val approval =
+      GatewayExecApprovalSummary(
+        id = "approval",
+        sessionKey = SESSION,
+        commandText = verbatimText("uptime"),
+        allowedDecisions = listOf("allow-once", "deny"),
+        createdAtMs = System.currentTimeMillis(),
+        expiresAtMs = null,
+      )
+    composeRule.runOnIdle {
+      controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"tool","data":{"phase":"start","name":"exec","toolCallId":"cmd","args":{"command":"uptime"}}}""")
+      inbox.value = GatewayExecApprovalInboxState(listOf(approval))
+    }
+    composeRule.waitUntil { composeRule.runOnIdle { model.chatPendingToolCalls.value.size == 1 && model.execApprovalInbox.value == inbox.value } }
+    val waiting = composeRule.onNodeWithText(nativeString("Waiting for approval"))
+    waiting.assertIsDisplayed()
+    composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction()).performClick()
+    composeRule.onNodeWithText(nativeString("OpenClaw is working"), useUnmergedTree = true).assertDoesNotExist()
+    composeRule.onNodeWithText(nativeString("Review")).performClick()
+    assertEquals(SettingsRoute.Approvals, model.requestedSettingsRoute.value)
+
+    composeRule.runOnIdle { inbox.value = GatewayExecApprovalInboxState(listOf(approval.copy(id = "other", sessionKey = OTHER_SESSION))) }
+    composeRule.waitUntil { composeRule.runOnIdle { model.execApprovalInbox.value == inbox.value } }
+    waiting.assertDoesNotExist()
+    composeRule.onNode(hasText("uptime") and hasClickAction()).assert(hasText(nativeString("OpenClaw is working")))
   }
 
   @Test

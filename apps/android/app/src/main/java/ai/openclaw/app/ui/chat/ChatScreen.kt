@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.GatewayAgentSummary
+import ai.openclaw.app.GatewayApprovalKind
 import ai.openclaw.app.GatewayModelSummary
 import ai.openclaw.app.GatewayModelUnavailableReason
 import ai.openclaw.app.MainViewModel
@@ -71,6 +72,7 @@ import ai.openclaw.app.ui.AppModalBottomSheet
 import ai.openclaw.app.ui.FoldAwareDropdownMenu
 import ai.openclaw.app.ui.FoldAwareMenuItem
 import ai.openclaw.app.ui.ProviderSignInDialog
+import ai.openclaw.app.ui.SettingsRoute
 import ai.openclaw.app.ui.TabletopPaneBounds
 import ai.openclaw.app.ui.copyGatewayDiagnosticsReport
 import ai.openclaw.app.ui.design.ClawAgentAvatar
@@ -88,6 +90,7 @@ import ai.openclaw.app.ui.localizedUppercase
 import ai.openclaw.app.ui.relativeSessionTime
 import ai.openclaw.app.ui.rememberWindowDisplayFeatureState
 import ai.openclaw.app.ui.sessionPresentationTitle
+import ai.openclaw.app.ui.sidebarAttentionSessionKey
 import ai.openclaw.app.ui.sidebarCatalogHosts
 import android.icu.text.BreakIterator
 import android.os.SystemClock
@@ -422,6 +425,7 @@ internal fun ChatScreen(
   val streamingAssistant by viewModel.chatStreamingAssistant.collectAsState()
   val pendingToolCalls by viewModel.chatToolActivities.collectAsState()
   val questions by viewModel.chatQuestions.collectAsState()
+  val approvalInbox by viewModel.execApprovalInbox.collectAsState()
   val progressCard by viewModel.chatProgressCard.collectAsState()
   val sessions by viewModel.chatSessions.collectAsState()
   val swarmGroups by viewModel.chatSwarmGroups.collectAsState()
@@ -535,6 +539,12 @@ internal fun ChatScreen(
       providerSignIn = null
     }
   }
+  val waitingForApproval =
+    approvalInbox.approvals.any { approval ->
+      val key = approval.sessionKey?.takeIf { it.isNotBlank() } ?: return@any false
+      approval.kind == GatewayApprovalKind.Exec &&
+        sidebarAttentionSessionKey(key, approval.agentId ?: effectiveGatewayDefaultAgentId) == sidebarAttentionSessionKey(sessionKey, sessionAgentId)
+    }
   val activeAgentId = sessionAgentId
   val activeAgent = gatewayAgents.firstOrNull { it.id == activeAgentId }
   val headerCatalogState by viewModel.sessionCatalogState.collectAsState()
@@ -923,6 +933,7 @@ internal fun ChatScreen(
         },
       healthOk = healthOk,
       pendingRunCount = pendingRunCount,
+      waitingForApproval = waitingForApproval,
       sessionCreating = sessionCreating,
       newChatEnabled = newChatEnabled,
       workspaceGit = workspaceGit,
@@ -968,6 +979,11 @@ internal fun ChatScreen(
     )
   }
   val conversationStatus: @Composable () -> Unit = {
+    if (waitingForApproval) {
+      ChatNotice(title = nativeString("Waiting for approval")) {
+        ClawSecondaryButton(text = nativeString("Review"), onClick = { viewModel.openSettingsRoute(SettingsRoute.Approvals) })
+      }
+    }
     errorText?.takeIf { it.isNotBlank() }?.let { error ->
       ChatNotice(
         title = nativeString("Chat needs attention"),
@@ -1041,6 +1057,7 @@ internal fun ChatScreen(
     },
     localSendAdmission = pendingSendAdmissionIds.lastOrNull(),
     activeRunCount = selectedActiveRun.count,
+    waitingForApproval = waitingForApproval,
     activeRunId = selectedActiveRun.runId,
     activeRunClockKey = selectedActiveRun.clockKey,
     activeRunOutputTokens = selectedActiveRun.outputTokens,
@@ -1553,6 +1570,7 @@ private fun ChatHeader(
   onJumpToLatest: (() -> Unit)?,
   healthOk: Boolean,
   pendingRunCount: Int,
+  waitingForApproval: Boolean,
   sessionCreating: Boolean,
   newChatEnabled: Boolean,
   workspaceGit: Boolean,
@@ -1572,13 +1590,14 @@ private fun ChatHeader(
   val statusLabel =
     when {
       sessionCreating -> nativeString("Loading")
+      waitingForApproval -> nativeString("Waiting for approval")
       pendingRunCount > 0 -> nativeString("Working")
       healthOk -> nativeString("Ready")
       else -> nativeString("Not ready")
     }
   val statusColor =
     when {
-      pendingRunCount > 0 -> ClawTheme.colors.warning
+      waitingForApproval || pendingRunCount > 0 -> ClawTheme.colors.warning
       healthOk -> ClawTheme.colors.success
       else -> ClawTheme.colors.danger
     }
@@ -1786,6 +1805,7 @@ private fun ChatMessageList(
   onLoadHistoryPage: (Boolean) -> Unit,
   localSendAdmission: String?,
   activeRunCount: Int,
+  waitingForApproval: Boolean,
   activeRunId: String?,
   activeRunClockKey: String?,
   activeRunOutputTokens: Long?,
@@ -2024,7 +2044,7 @@ private fun ChatMessageList(
                     }
 
                     is ChatTimelineItem.ToolActivity -> {
-                      key(toolBridge) { ToolActivityDisclosure(item, sessionKey) }
+                      key(toolBridge) { ToolActivityDisclosure(item, sessionKey, waitingForApproval) }
                     }
 
                     is ChatTimelineItem.QuestionPrompt -> {
@@ -2074,7 +2094,7 @@ private fun ChatMessageList(
 
                     ChatTimelineItem.Thinking -> {
                       val run = workingRun
-                      if (run != null) {
+                      if (run != null && !waitingForApproval) {
                         ChatTypingIndicatorBubble(
                           runKey = run.clockKey,
                           observedAtElapsedMs = run.observedAtElapsedMs,
@@ -2693,6 +2713,7 @@ private fun ChatUserMessageText(
 private fun ToolActivityDisclosure(
   item: ChatTimelineItem.ToolActivity,
   sessionKey: String,
+  waitingForApproval: Boolean,
 ) {
   val tools = item.tools.map { it.activity }
   val stableKey = "$sessionKey:${item.disclosureKey}"
@@ -2702,7 +2723,9 @@ private fun ToolActivityDisclosure(
   val summary = completedToolGroupSummary(tools)
   val hasError = tools.any { it.hasFailedOutcome }
   val hasBlocked = tools.any { it.activity?.status == "blocked" }
-  val running = item.liveTools.values.any { !it.isComplete }
+
+  fun ChatPendingToolCall.isRunning() = !isComplete && !(waitingForApproval && completedToolKind(name) == CompletedToolKind.Command)
+  val running = item.liveTools.values.any { it.isRunning() }
   val state = if (expanded) nativeString("Expanded") else nativeString("Collapsed")
   // Remeasure disclosures immediately: nested size springs leave blank space
   // while the reverse-layout transcript readjusts its bottom anchor.
@@ -2788,9 +2811,11 @@ private fun ToolActivityDisclosure(
           val toolKey = entry.identity
           val rowKey = tool.toolCallId?.takeIf { id -> tools.count { it.toolCallId == id } == 1 }?.let { it to it } ?: item.liveTools[toolKey]?.presentationId?.let { it to tool.toolCallId } ?: toolKey
           key(rowKey) {
+            val live = item.liveTools[toolKey]
             ToolActivityItem(
               tool = tool,
-              live = item.liveTools[toolKey],
+              running = live?.isRunning() == true,
+              liveDiff = live?.liveDiff,
               saveableKey = rowKey,
               parentStableKey = stableKey,
             )
@@ -2830,7 +2855,8 @@ private fun ToolActivityDisclosure(
 @Composable
 private fun ToolActivityItem(
   tool: ChatToolActivity,
-  live: ChatPendingToolCall?,
+  running: Boolean,
+  liveDiff: ChatDiffStat?,
   saveableKey: Pair<String, String?>,
   parentStableKey: String,
 ) {
@@ -2844,7 +2870,7 @@ private fun ToolActivityItem(
   var expanded by rememberSaveable(parentStableKey, saveableKey) { mutableStateOf(false) }
   val resultPresentation = completedToolResultPresentation(tool)
   val isError = tool.hasFailedOutcome
-  val outcome = resultPresentation.outcome ?: if (live?.isComplete == false) nativeString("OpenClaw is working") else null
+  val outcome = resultPresentation.outcome ?: if (running) nativeString("OpenClaw is working") else null
   val preview =
     tool.detail
       ?.lineSequence()
@@ -2916,7 +2942,7 @@ private fun ToolActivityItem(
             overflow = TextOverflow.Ellipsis,
           )
         }
-        live?.liveDiff?.let { DiffStatChips(it) }
+        liveDiff?.let { DiffStatChips(it) }
         if (expandable) {
           Icon(
             imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -3087,7 +3113,7 @@ private fun DiffStatChip(
 @Composable
 private fun ChatNotice(
   title: String,
-  body: String,
+  body: String? = null,
   trailingContent: (@Composable () -> Unit)? = null,
 ) {
   Surface(
@@ -3105,7 +3131,7 @@ private fun ChatNotice(
       Box(modifier = Modifier.size(6.dp).background(ClawTheme.colors.warning, CircleShape))
       Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(text = title, style = ClawTheme.type.section, color = ClawTheme.colors.text)
-        Text(text = body, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+        if (body != null) Text(text = body, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
       }
       trailingContent?.invoke()
     }
