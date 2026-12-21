@@ -521,10 +521,29 @@ final class ChatTypingFocusTests: XCTestCase {
             guard let desktop = Self.desktopWebView(in: controller.view) else { return false }
             return desktop !== originalDesktop
         }
+        func confirmAfterReconnect() {
+            app.apply(.dropped, to: .operator, route: nil)
+            ChatTypingMainRunLoop.settle { Self.desktopWebView(in: controller.view) == nil }
+            app.apply(.connected(GatewaySessionInfo(hasAdminScope: true)), to: .operator, route: nil)
+            XCTAssertTrue(model.pendingDesktopHandoffs.isEmpty)
+            model.upsertQuestion(record)
+        }
+        if reconnect {
+            confirmAfterReconnect()
+            ChatTypingMainRunLoop.settle { Self.desktopWebView(in: controller.view)?.isHidden == false }
+        }
         let questionDesktop = try XCTUnwrap(Self.desktopWebView(in: controller.view))
         try embeddedBack(questionDesktop)
         ChatTypingMainRunLoop.settle { questionDesktop.isHidden }
         XCTAssertTrue(Self.desktopWebView(in: controller.view) === questionDesktop)
+        if reconnect {
+            confirmAfterReconnect()
+            rootCover.isPresented = true
+            ChatTypingMainRunLoop.settle { renderedOwner.coverProbe.renderedPhase == 1 }
+            rootCover.isPresented = false
+            ChatTypingMainRunLoop.settle { renderedOwner.coverProbe.renderedPhase == 0 }
+            XCTAssertNil(Self.desktopWebView(in: controller.view))
+        }
         XCTAssertEqual(model.pendingDesktopHandoffs.first?.sourceID, "desktop-b")
         XCTAssertEqual(model.visibleQuestionCards.first?.status(), .pending)
     }
