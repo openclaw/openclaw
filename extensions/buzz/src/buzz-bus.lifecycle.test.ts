@@ -195,6 +195,40 @@ describe("Buzz bus lifecycle", () => {
     expect(relayMocks.close).toHaveBeenCalledOnce();
   });
 
+  it("rejects an invalid Buzz parent before connecting", async () => {
+    await expect(sendTestTextOneShot({ ...THREAD, replyToId: "bad" })).rejects.toThrow(
+      /Buzz event ID/,
+    );
+    expect(relayMocks.connect).not.toHaveBeenCalled();
+    expect(relayMocks.publish).not.toHaveBeenCalled();
+  });
+
+  it.each(["active", "one-shot"])("propagates a rejected %s thread publication", async (mode) => {
+    const bus = mode === "active" ? await startTestBus() : undefined;
+    const sent = createDeferred<Event>();
+    const ack = createDeferred<string>();
+    relayMocks.publish.mockImplementation((event) => {
+      if (event.kind !== 9) {
+        return Promise.resolve("");
+      }
+      sent.resolve(event);
+      return ack.promise;
+    });
+    const sending = bus
+      ? bus.sendText({ ...THREAD, text: "reply" })
+      : sendTestTextOneShot({ ...THREAD, text: "reply" });
+    const failed = expect(sending).rejects.toThrow("parent unavailable");
+    try {
+      const event = await sent.promise;
+      expect(event.tags).toEqual(THREAD_TAGS);
+      expect(verifyEvent(event)).toBe(true);
+    } finally {
+      ack.reject(new Error("parent unavailable"));
+      await failed;
+      await bus?.close();
+    }
+  });
+
   it("publishes and closes a standalone authenticated send", async () => {
     const messageId = await sendTestTextOneShot(THREAD);
 

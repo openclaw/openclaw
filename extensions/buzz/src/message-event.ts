@@ -68,13 +68,18 @@ function markerTagValue(event: Event, marker: string): string | undefined | null
   return id;
 }
 
-export function assertBuzzEventIds(threadId?: string, replyToId?: string) {
-  if (
-    (threadId !== undefined && !isHex32(threadId)) ||
-    (replyToId !== undefined && !isHex32(replyToId))
-  ) {
+export function requireBuzzEventId(value: unknown): string {
+  if (typeof value !== "string" || !isHex32(value)) {
     throw new Error("Use 64 lowercase hex characters for each Buzz event ID.");
   }
+  return value;
+}
+
+export function resolveBuzzEventIds(threadId?: unknown, replyToId?: unknown) {
+  return {
+    threadId: threadId == null ? undefined : requireBuzzEventId(threadId),
+    replyToId: replyToId == null ? undefined : requireBuzzEventId(replyToId),
+  };
 }
 
 function isCommitSha(value: string): boolean {
@@ -277,11 +282,11 @@ export function buildBuzzMessageTags(params: {
   replyToId?: string;
   mentionedPubkeys?: readonly string[];
 }): string[][] {
-  assertBuzzEventIds(params.threadId, params.replyToId);
+  const { threadId, replyToId } = resolveBuzzEventIds(params.threadId, params.replyToId);
   const tags: string[][] = [["h", params.channelId]];
-  const parentId = params.replyToId ?? params.threadId;
-  if (params.threadId && parentId !== params.threadId) {
-    tags.push(["e", params.threadId, "", "root"]);
+  const parentId = replyToId ?? threadId;
+  if (threadId && parentId !== threadId) {
+    tags.push(["e", threadId, "", "root"]);
   }
   if (parentId) {
     tags.push(["e", parentId, "", "reply"]);

@@ -28,7 +28,7 @@ import {
   sendBuzzTyping,
   startBuzzGatewayAccount,
 } from "./gateway.js";
-import { assertBuzzEventIds } from "./message-event.js";
+import { requireBuzzEventId, resolveBuzzEventIds } from "./message-event.js";
 import { connectAuthenticatedBuzzRelaySession, parseBuzzAuthTag } from "./relay-auth.js";
 import { discoverBuzzRooms } from "./room-discovery.js";
 import { queryBuzzRoomMemberships } from "./room-membership-query.js";
@@ -136,6 +136,9 @@ export const buzzPlugin = createChatChannelPlugin<ResolvedBuzzAccount, BuzzProbe
       ...buzzSetupPlugin,
       threading: {
         threadAddressing: "message",
+        deliveryThreadIds: {
+          send: ({ threadId, replyTo }) => resolveBuzzEventIds(threadId, replyTo).threadId,
+        },
         operations: {
           reply: {
             action: "send",
@@ -143,7 +146,7 @@ export const buzzPlugin = createChatChannelPlugin<ResolvedBuzzAccount, BuzzProbe
               if (!threadId) {
                 throw new Error("Use --thread-id with the root Buzz event ID in this room.");
               }
-              assertBuzzEventIds(threadId, replyTo);
+              resolveBuzzEventIds(threadId, replyTo);
               return { target, threadId };
             },
           },
@@ -217,9 +220,9 @@ export const buzzPlugin = createChatChannelPlugin<ResolvedBuzzAccount, BuzzProbe
           return buildThreadAwareOutboundSessionRoute({
             route: baseRoute,
             precedence: ["threadId", "replyToId", "currentSession"],
-            replyToId,
-            threadId,
+            ...resolveBuzzEventIds(threadId, replyToId),
             currentSessionKey,
+            normalizeThreadId: requireBuzzEventId,
           });
         },
         resolveSessionConversation: ({ rawId }) => {
