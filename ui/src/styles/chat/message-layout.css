@@ -491,23 +491,35 @@
 
 .chat-video-preview__filename {
   position: absolute;
-  inset-inline: 8px;
-  inset-block-end: min(8px, 6%);
+  inset: auto 0 0;
+  padding: 12px 8px min(8px, 6%);
   overflow: hidden;
-  color: var(--text);
+  background: linear-gradient(transparent, color-mix(in srgb, var(--media-bg) 85%, transparent));
+  color: var(--media-foreground);
+  direction: rtl;
   font-size: 12px;
   line-height: 16px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.chat-video-preview__download.chat-assistant-attachment-card__action {
+.chat-video-preview__download.chat-image-action {
   position: absolute;
   inset-block-start: 0;
   inset-inline-end: 0;
   width: clamp(28px, 38%, 44px);
   height: clamp(28px, 38%, 44px);
+  color: var(--media-foreground);
+  background: radial-gradient(
+    closest-side,
+    color-mix(in srgb, var(--media-bg) 65%, transparent) 60%,
+    transparent 65%
+  );
   border-radius: 50%;
+
+  &:hover {
+    background-color: color-mix(in srgb, var(--media-bg) 20%, transparent);
+  }
 
   &:focus-visible {
     outline-offset: -4px;
@@ -548,6 +560,11 @@
 }
 
 .chat-message-images--gallery .chat-video-preview:not(.chat-video-preview--active) {
+  .chat-assistant-attachment-card__title {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
   .chat-assistant-attachment-card {
     height: 100%;
     overflow: auto;
