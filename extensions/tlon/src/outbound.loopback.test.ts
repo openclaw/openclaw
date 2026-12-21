@@ -1,5 +1,6 @@
 import { once } from "node:events";
 import * as http from "node:http";
+import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { tlonPlugin } from "./channel.js";
@@ -320,6 +321,46 @@ describe("tlon outbound loopback", () => {
       expect(sent.receipt.platformMessageIds).toEqual([sent.messageId]);
       expect(sent.receipt.threadId).toBe(threadId);
       expect(sent.receipt.replyToId).toBe(threadId);
+    },
+  );
+
+  it.each(chats)(
+    "rejects a conflicting explicit $chat quote permanently before login or upload",
+    async ({ to, root }) => {
+      const requests = vi.fn();
+      const port = await listenLoopback((req, res) => {
+        requests(req.url);
+        res.writeHead(400);
+        res.end();
+      });
+      const onPlatformSendDispatch = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+      const params = {
+        cfg: loopbackConfig(port),
+        to,
+        threadId: root,
+        replyToId: "~nec/5.678",
+        replyToIdSource: "explicit" as const,
+        text: "Conflict",
+        onPlatformSendDispatch,
+      };
+      const mediaSender = tlonPlugin.message?.send?.media;
+      if (!mediaSender) {
+        throw new Error("expected preferred Tlon media sender");
+      }
+      for (const send of [
+        () => textSender!(params),
+        () => mediaSender({ ...params, mediaUrl: `http://127.0.0.1:${port}/attachment.png` }),
+      ]) {
+        const result = send();
+        await expect(result).rejects.toBeInstanceOf(PlatformMessageNotDispatchedError);
+        await expect(result).rejects.toMatchObject({
+          retryable: false,
+          message: expect.stringContaining("one Tlon root post ID"),
+          cause: expect.any(Error),
+        });
+      }
+      expect(onPlatformSendDispatch).not.toHaveBeenCalled();
+      expect(requests).not.toHaveBeenCalled();
     },
   );
 

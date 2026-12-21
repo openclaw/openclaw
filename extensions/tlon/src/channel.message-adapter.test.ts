@@ -106,9 +106,9 @@ it.each(["live", "recovery"] as const)("checks Tlon roots before %s delivery", (
     tlonPlugin.message?.durableFinal?.admitDeferredDelivery,
     "Tlon delivery admission",
   );
-  const cfg = { channels: { tlon: { ship: "~zod" } } };
+  const accountConfig = { channels: { tlon: { ship: "~zod" } } };
   const check = (to: string, threadId?: string) =>
-    admit({ cfg, phase, channel: "tlon", to, threadId });
+    admit({ cfg: accountConfig, phase, channel: "tlon", to, threadId });
   for (const [to, valid, malformed] of [
     ["~bus", "~zod/1.234", "~bus/1.23"],
     ["club:0v1.abcde", "~nec/1.234", "~bus/1.23"],
@@ -183,7 +183,9 @@ it.each([
   expect(quoted?.sessionKey).toBe(route?.sessionKey);
   const select = expectDefined(tlonPlugin.threading?.deliveryThreadIds?.send, "Tlon send root");
   expect(select({ to: target, replyTo: "~nec/1234" })).toBe("~nec/1.234");
-  expect(() => select({ to: target, replyTo: "1.23" })).toThrow(/author/);
+  for (const replyTo of ["1.23", "~nec/1.23"]) {
+    expect(() => select({ to: target, replyTo })).toThrow(/author/);
+  }
   expect(operation.resolveTarget({ target: input, replyTo: "~nec/1234" })).toEqual(root);
   expect(() => select({ to: target, threadId: root.threadId, replyTo: "~zod/5.678" })).toThrow(
     /author/,

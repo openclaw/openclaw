@@ -4,6 +4,10 @@ import type {
   ChannelOutboundContext,
 } from "openclaw/plugin-sdk/channel-contract";
 import type { ChannelOutboundAdapter } from "openclaw/plugin-sdk/channel-send-result";
+import {
+  formatErrorMessage,
+  PlatformMessageNotDispatchedError,
+} from "openclaw/plugin-sdk/error-runtime";
 import { runChannelProbe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { monitorTlonProvider } from "./monitor/index.js";
 import {
@@ -59,7 +63,17 @@ async function sendTlonOutbound(params: ChannelOutboundContext, kind: "text" | "
   }
   const account = resolvedAccount as ConfiguredTlonAccount;
   const fromShip = normalizeShip(account.ship);
-  const root = resolveTlonThreadRoot(parsed, threadId, replyToId, fromShip, params.replyToIdSource);
+  let root: string | undefined;
+  try {
+    root = resolveTlonThreadRoot(parsed, threadId, replyToId, fromShip, params.replyToIdSource);
+  } catch (cause) {
+    // A prepared payload can override the queued quote. Once both IDs are
+    // known, a conflict is terminal and must not spend another send attempt.
+    throw new PlatformMessageNotDispatchedError(formatErrorMessage(cause), {
+      cause,
+      retryable: false,
+    });
+  }
 
   let uploadedUrl: string | undefined;
   if (kind === "media") {
