@@ -203,7 +203,6 @@ export function createPostgresPoolUnavailableError(nextStep?: string): Error {
 export function selectPostgresPoolService(): PostgresPoolEndpoint & { nextStep?: string } {
   const { allocation, services, nextStep } = getPostgresPool();
   const start = Atomics.add(new Uint32Array(allocation), 0, 1) >>> 0;
-  // Use one cursor advance so concurrent callers cannot skip entries in this scan.
   for (let offset = 0; offset < services.length; offset++) {
     const endpoint = services[(start + offset) % services.length]!;
     if (!Atomics.load(new Int32Array(endpoint.signal), 1)) {
