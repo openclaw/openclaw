@@ -354,12 +354,13 @@ async function executeJobCoreWithTimeoutUnfinalized(
     onCancel: () => operatorCancellation.resolve(operatorCancellationMarker),
   });
   const jobTimeoutMs = resolveCronJobTimeoutMs(job);
-  const onIdleSourceAbort = () => {
+  const cancelRun = (reason: unknown) => {
     if (!runAbortController.signal.aborted) {
-      runAbortController.abort(opts?.idleAdmission?.signal.reason);
+      runAbortController.abort(reason);
       operatorCancellation.resolve(operatorCancellationMarker);
     }
   };
+  const onIdleSourceAbort = () => cancelRun(opts?.idleAdmission?.signal.reason);
   try {
     opts?.idleAdmission?.signal.addEventListener("abort", onIdleSourceAbort, { once: true });
     if (opts?.idleAdmission?.signal.aborted) {
@@ -426,6 +427,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
       streamScheduleKey: opts?.streamScheduleKey,
       streamSourceIdentity: opts?.streamSourceIdentity,
       onExecutionStarted: trackExecution ? noteRunnerStarted : undefined,
+      onSessionAbort: cancelRun,
       onPotentialSideEffects: () => {
         hadPotentialSideEffects = true;
         reportEffect?.();
@@ -496,6 +498,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
         hadPotentialSideEffects ||= result.hadPotentialSideEffects === true;
         return {
           hadPotentialSideEffects,
+          usage: result.usage,
           sessionId: result.sessionId,
           sessionKey: result.sessionKey,
         };
@@ -530,6 +533,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
         ...(cancelled && {
           sessionId: settledRestartSessionId(result, progress.completedCoreResult),
         }),
+        usage: result.usage ?? progress.completedCoreResult?.usage,
         remainingTimeoutMs: watchdog?.remainingTimeoutMs(),
         ...(pending && { executionSettlement }),
         ...(effectReported && { effectReported: effectReported.promise }),
