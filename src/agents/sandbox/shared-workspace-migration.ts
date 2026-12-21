@@ -615,6 +615,17 @@ export async function assertLegacySharedWorkspaceRetired(
       }
     }
     params.assertCurrent();
+    for (const { id, name, cutover } of listed) {
+      if (
+        !cutover &&
+        !inventory.isRetired(engine, id) &&
+        !reconciledOwners.has(id) &&
+        !(name && owners.has(name))
+      ) {
+        await reconcileRetirement({ id });
+      }
+    }
+    params.assertCurrent();
     const legacyIds = listed
       .filter(({ id, cutover }) => !cutover && !inventory.isRetired(engine, id))
       .map(({ id }) => id);
@@ -625,9 +636,6 @@ export async function assertLegacySharedWorkspaceRetired(
         continue;
       }
       let runtime = reconciledOwners.get(id)?.runtime ?? (name ? owners.get(name) : undefined);
-      if (!runtime && (await reconcileRetirement({ id })) && inventory.isRetired(engine, id)) {
-        continue;
-      }
       const reconciled = reconciledOwners.get(id);
       runtime ??= reconciled?.runtime;
       const recorded =
