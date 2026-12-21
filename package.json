@@ -2546,7 +2546,7 @@
     "openai": "7.68.0",
     "p-limit": "7.3.3",
     "p-map": "7.1.1",
-    "parse5": "8.0.1",
+    "parse5": "8.1.1",
     "partial-json": "0.1.7",
     "pg": "8.23.1",
     "playwright-core": "1.66.0",
