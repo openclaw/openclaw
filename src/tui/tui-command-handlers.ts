@@ -94,6 +94,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     refreshAgents,
     abortActive,
     setActivityStatus,
+    onEmojiShortcodesChanged,
     applySessionInfoFromPatch,
     applySessionMutationResult,
     noteLocalRunId,
@@ -419,6 +420,10 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         if (id === "thinking") {
           state.showThinking = value === "on";
           void loadHistory("toggle-thinking");
+        }
+        if (id === "emoji") {
+          state.emojiShortcodesEnabled = value === "on";
+          onEmojiShortcodesChanged?.();
         }
         tui.requestRender();
       },
