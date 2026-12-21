@@ -2,12 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  nextEventLoopTurn,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, nextEventLoopTurn, withinTest } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { repairToolUseResultPairing } from "../../agents/session-transcript-repair.js";
 import { normalizeLegacySessionEntryDelivery } from "../../infra/state-migrations.legacy-session-store.js";
 import { recordDeliveredCommandExchange } from "../../plugin-sdk/session-transcript-runtime.js";
@@ -154,16 +150,14 @@ describe("appendAssistantMessageToSessionTranscript", () => {
   }
   function startEntryChange(patch: Partial<InternalSessionEntry>) {
     const gate = createDeferred();
-    const started = createDeferred();
+    const started = createTestCheckpoint();
     const change = updateSessionEntry(transcriptScope(), async () => {
       started.resolve();
       await gate.promise;
       return patch;
     });
-    // Return retirement ownership before waiting: a missing entry never calls the updater.
     return {
-      started: awaitGateBeforeSettlement(
-        started.promise,
+      started: started.waitBefore(
         change,
         "session entry change settled before its updater started",
       ),
@@ -850,7 +844,6 @@ describe("appendAssistantMessageToSessionTranscript", () => {
 
   describe("entry-change lifecycle", () => {
     let retire: (() => Promise<void>) | undefined;
-    // Vitest may start teardown before a cancelled body unwinds; join it before fixture drain.
     afterEach(async () => {
       const finish = retire;
       retire = undefined;
@@ -866,7 +859,6 @@ describe("appendAssistantMessageToSessionTranscript", () => {
           retirement ??= (async () => {
             void change?.finish();
             const [primary] = await Promise.allSettled([scenario]);
-            // Setup can finish after cancellation; retire any change it acquired before joining.
             const outcomes = [
               ...(await Promise.allSettled([change?.finish()])),
               ...(await Promise.all(appends)).flat(),

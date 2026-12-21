@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createEnteredGate } from "../../../agents/entered-gate.test-support.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import type { RealtimeVoiceBridgeCreateRequest } from "../../../talk/provider-contexts.js";
 import type { RealtimeVoiceAgentConsultRunner } from "../../../talk/provider-types.js";
@@ -56,16 +57,14 @@ describe("native relay transcript readiness", () => {
   });
 
   it("drains already admitted transcript work before delegating", async () => {
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const gate = createEnteredGate();
     queue.enqueue(() => {
-      entered.resolve();
-      return release.promise;
+      return gate.hold();
     });
-    await entered.promise;
+    await gate.entered;
     const run = runConsult({ prompt: "Continue the request" });
     expect(mocks.run).not.toHaveBeenCalled();
-    release.resolve();
+    gate.release();
     expect(await run).toEqual({ text: "Read result." });
     expect(mocks.run).toHaveBeenCalledOnce();
   });

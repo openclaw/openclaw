@@ -140,11 +140,13 @@ struct QuickChatCatalogPublicationTests {
         }
     }
 
-    @Test func `a model change after reconnect uses the open draft's conversation`() async throws {
+    @Test(arguments: [false, true])
+    func `a model change after reconnect uses the open draft's conversation`(_ olderLookupSucceeds: Bool) async throws {
         let directory = try makeTempDirForTests()
         defer { try? FileManager.default.removeItem(at: directory) }
         let databases = try OpenClawClientDatabases(directoryURL: directory)
         defer { try? databases.close() }
+        let store = databases.store(gatewayID: "test")
         let (gateway, session) = self.makeGateway()
         let reconnected = AsyncTestGate()
         let lookupStarted = AsyncTestGate()
@@ -155,13 +157,20 @@ struct QuickChatCatalogPublicationTests {
         var writes: [String] = []
         let model = QuickChatModel(
             gatewayID: { "test" },
-            draftStore: { databases.store(gatewayID: $0) },
+            draftStore: { _ in store },
             sessionKeyProvider: { "main" },
             agentsProvider: {
                 if holdNextLookup {
                     holdNextLookup = false
                     lookupStarted.open()
                     await finishLookup.wait()
+                    if olderLookupSucceeds {
+                        return AgentsListResult(
+                            defaultid: "retired",
+                            mainkey: "main",
+                            scope: AnyCodable("per-agent"),
+                            agents: [AgentSummary(id: "retired", name: "Retired")])
+                    }
                     throw URLError(.networkConnectionLost)
                 }
                 guard let defaultID else { throw URLError(.notConnectedToInternet) }
@@ -217,12 +226,16 @@ struct QuickChatCatalogPublicationTests {
         try await TestWait.observed("reconnected catalog") {
             model.currentSessionModelSelectionID == "fixture/beta" && !model.isLoadingModelControls
         }
+        try await TestWait.state("recovered routing identity saved") {
+            await store.loadSessionRoutingIdentity()?.defaultAgentID == "beta"
+        }
         finishLookup.open()
         await overlappingRefresh.value
         model.selectModel(OpenClawChatViewModel.defaultModelSelectionID)
         try await TestWait.observed("model choice settled") { !model.isUpdatingModel }
         #expect(writes == ["agent:alpha:main"])
         #expect(model.text == "Draft for Alpha")
+        #expect(await store.loadSessionRoutingIdentity()?.defaultAgentID == "beta")
         await gateway.shutdown()
     }
 

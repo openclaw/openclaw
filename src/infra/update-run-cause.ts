@@ -8,14 +8,16 @@ type CauseInput = {
   facts: readonly { code: string; npmErrorCode?: string }[];
 };
 
-// Exact codes first; the prefix rules below cover each code family.
 const CODE_CAUSES: Readonly<Record<string, UpdateRunCause>> = {
+  "node-engine-mismatch": "node-unsupported",
   "node-runtime-preflight": "node-unsupported",
   "preflight-node-runtime-incompatible": "node-unsupported",
   "git-version-unsupported": "git-unsupported",
+  "insufficient-install-space": "disk-full",
   "preflight-insufficient-space": "disk-full",
   "snapshot-capacity-insufficient": "disk-full",
   ENOSPC: "disk-full",
+  "prefix-not-writable": "permission-denied",
   "global-install-permission-denied": "permission-denied",
   EACCES: "permission-denied",
   EPERM: "permission-denied",
@@ -57,6 +59,7 @@ const CODE_CAUSES: Readonly<Record<string, UpdateRunCause>> = {
   unsupported_git_channel: "refused",
   "unsupported-package-target": "refused",
   "invalid-dev-target": "refused",
+  "database-migration-owner-live": "refused",
   "global-install-foreign-destination": "refused",
   "global-install-failed": "install-failed",
   "swap-failed": "install-failed",
@@ -88,11 +91,6 @@ function causeOf(code: string | null | undefined): UpdateRunCause | undefined {
 
 const MACHINE_CAUSES = new Set<UpdateRunCause>(["disk-full", "permission-denied", "network"]);
 
-/**
- * Maps a finished attempt to one cause. Machine facts (disk, permissions, network) win;
- * then the most specific of the reason and its facts, since site codes such as
- * global-install-failed name where an update failed, not why.
- */
 export function classifyUpdateRunCause(input: CauseInput): UpdateRunCause {
   if (input.status === "succeeded" || input.status === "skipped") {
     return "none";

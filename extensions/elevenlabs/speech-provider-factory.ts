@@ -22,20 +22,23 @@ import {
   asFiniteNumberInRange,
   asOptionalRecord,
   asSafeIntegerInRange,
+  filterStringRecord,
   normalizeOptionalString as trimToUndefined,
   normalizeLowercaseStringOrEmpty,
   parseBooleanValue,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveElevenLabsApiKeyWithProfileFallback } from "./config-api.js";
+import { ELEVENLABS_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 import { isValidElevenLabsVoiceId, normalizeElevenLabsBaseUrl } from "./shared.js";
-const DEFAULT_ELEVENLABS_VOICE_ID = "pMsXgVXv3BLzUgSXRplE";
+
 const DEFAULT_ELEVENLABS_MODEL_ID = "eleven_multilingual_v2";
+const DEFAULT_ELEVENLABS_SPEED: number = ELEVENLABS_SPEECH_DEFAULTS.speed;
 const DEFAULT_ELEVENLABS_VOICE_SETTINGS = {
   stability: 0.5,
   similarityBoost: 0.75,
   style: 0,
   useSpeakerBoost: true,
-  speed: 1,
+  speed: DEFAULT_ELEVENLABS_SPEED,
 };
 
 const ELEVENLABS_TTS_MODELS = [
@@ -44,7 +47,6 @@ const ELEVENLABS_TTS_MODELS = [
   "eleven_flash_v2_5",
   "eleven_flash_v2",
   "eleven_turbo_v2_5",
-  "eleven_monolingual_v1",
 ] as const;
 
 type ElevenLabsTtsRequestParams = {
@@ -60,6 +62,7 @@ type ElevenLabsTtsRequestParams = {
   latencyTier?: number;
   voiceSettings: typeof DEFAULT_ELEVENLABS_VOICE_SETTINGS;
   timeoutMs: number;
+  signal?: AbortSignal;
 };
 
 async function requestElevenLabsTts(params: ElevenLabsTtsRequestParams, stream: boolean) {
@@ -118,6 +121,7 @@ async function requestElevenLabsTts(params: ElevenLabsTtsRequestParams, stream: 
       body,
     },
     timeoutMs: params.timeoutMs,
+    signal: params.signal,
     policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(baseUrl),
     auditContext: stream ? "elevenlabs.tts.stream" : "elevenlabs.tts",
   });
@@ -142,6 +146,8 @@ async function elevenLabsTTS(params: ElevenLabsTtsRequestParams): Promise<Buffer
 
 function normalizeElevenLabsTtsModelId(value: string | undefined): string | undefined {
   switch (value) {
+    case "eleven_monolingual_v1":
+      return DEFAULT_ELEVENLABS_MODEL_ID;
     case "eleven_turbo_v2_5":
       return "eleven_flash_v2_5";
     case "eleven_turbo_v2":
@@ -159,12 +165,15 @@ function normalizeElevenLabsLatencyTier(value: unknown): number | undefined {
   return asSafeIntegerInRange(value, { min: 0, max: 4 });
 }
 
+const ELEVENLABS_OUTPUT_FORMATS = { mp3: "mp3_44100_128", opus: "opus_48000_64" } as const;
 const ELEVENLABS_OUTPUT_FAMILIES = new Set(["opus", "mp3", "pcm", "ulaw", "alaw", "wav"]);
 
 function resolveElevenLabsOutputPlan(req: SpeechSynthesisRequest) {
   const outputFormat =
     trimToUndefined(req.providerOverrides?.outputFormat) ??
-    (req.target === "voice-note" ? "opus_48000_64" : "mp3_44100_128");
+    ELEVENLABS_OUTPUT_FORMATS[
+      req.target === "voice-note" ? "opus" : ELEVENLABS_SPEECH_DEFAULTS.outputFormat
+    ];
   const family = outputFormat.trim().toLowerCase().split("_", 1)[0];
   return {
     outputFormat,
@@ -209,7 +218,7 @@ function normalizeElevenLabsProviderConfig(rawConfig: Record<string, unknown>) {
       path: "tts.providers.elevenlabs.apiKey",
     }),
     baseUrl: normalizeElevenLabsBaseUrl(trimToUndefined(raw?.baseUrl)),
-    voiceId: trimToUndefined(raw?.voiceId) ?? DEFAULT_ELEVENLABS_VOICE_ID,
+    voiceId: trimToUndefined(raw?.voiceId),
     modelId:
       normalizeElevenLabsTtsModelId(trimToUndefined(raw?.modelId)) ?? DEFAULT_ELEVENLABS_MODEL_ID,
     seed: normalizeElevenLabsSeed(raw?.seed),
@@ -240,7 +249,7 @@ function resolveElevenLabsApiKey(...candidates: Array<string | undefined>): stri
 
 type ElevenLabsSynthesisRequest = Pick<
   SpeechSynthesisRequest,
-  "providerConfig" | "providerOverrides" | "text" | "timeoutMs"
+  "providerConfig" | "providerOverrides" | "text" | "timeoutMs" | "signal"
 >;
 
 function resolveElevenLabsTtsRequest(
@@ -257,7 +266,8 @@ function resolveElevenLabsTtsRequest(
     text: req.text,
     apiKey,
     baseUrl: config.baseUrl,
-    voiceId: trimToUndefined(overrides.voiceId) ?? config.voiceId,
+    voiceId:
+      trimToUndefined(overrides.voiceId) ?? config.voiceId ?? ELEVENLABS_SPEECH_DEFAULTS.voice,
     modelId: normalizeElevenLabsTtsModelId(trimToUndefined(overrides.modelId)) ?? config.modelId,
     outputFormat: options.outputFormat,
     seed: normalizeElevenLabsSeed(overrides.seed) ?? config.seed,
@@ -270,6 +280,7 @@ function resolveElevenLabsTtsRequest(
       ...normalizeVoiceSettings(asOptionalRecord(overrides.voiceSettings)),
     },
     timeoutMs: req.timeoutMs,
+    signal: req.signal,
   };
 }
 
@@ -370,7 +381,7 @@ export function buildElevenLabsSpeechProvider({
       const talkVoiceSettings = asOptionalRecord(talkProviderConfig.voiceSettings);
       const resolvedTalkApiKey =
         talkProviderConfig.apiKey === undefined
-          ? resolveElevenLabsApiKey()
+          ? resolveElevenLabsApiKey(base.apiKey)
           : normalizeResolvedSecretInputString({
               value: talkProviderConfig.apiKey,
               path: "talk.providers.elevenlabs.apiKey",
@@ -383,6 +394,7 @@ export function buildElevenLabsSpeechProvider({
           : { baseUrl: normalizeElevenLabsBaseUrl(trimToUndefined(talkProviderConfig.baseUrl)) }),
         ...definedSettings({
           voiceId: trimToUndefined(talkProviderConfig.voiceId),
+          voiceAliases: filterStringRecord(talkProviderConfig.voiceAliases),
           modelId: normalizeElevenLabsTtsModelId(trimToUndefined(talkProviderConfig.modelId)),
           outputFormat: trimToUndefined(talkProviderConfig.outputFormat),
           seed: normalizeElevenLabsSeed(talkProviderConfig.seed),
@@ -490,7 +502,6 @@ export function buildElevenLabsSpeechProvider({
         }
       }
     },
-    // Retained for synchronous SDK consumers through 2026-12-31.
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),
     synthesize: async (req) => {

@@ -123,6 +123,14 @@
       "memory": { "scope": "worker-heap", "expectedMiB": 96 }
     }
   },
+  "mcpLoopbackStdioBridge": {
+    "acpTurnTools": {
+      "owner": "src/mcp/loopback-stdio-bridge-config.ts",
+      "start": "lazy",
+      "retire": "The ACP agent starts the bridge for one turn's tool servers and stops it with that session; the bridge also exits when either transport closes. Revoking the turn grant at attempt end makes any leftover bridge inert.",
+      "memory": { "scope": "process-rss", "expectedMiB": 128 }
+    }
+  },
   "nodeWorkspaceGitHistory": {
     "resultUpload": {
       "owner": "src/node-host/node-worker-workspace-git.ts",
@@ -153,6 +161,14 @@
       "start": "lazy",
       "retire": "Close the pool when the last capture client releases its artifacts and roots. Runtime shutdown drains the remaining clients.",
       "memory": { "scope": "worker-heap", "expectedMiB": null }
+    }
+  },
+  "pluginMetadataReaders": {
+    "nativeMetadata": {
+      "owner": "src/plugins/plugin-metadata-snapshot-required.ts",
+      "start": "lazy",
+      "retire": "Load the canonical metadata module on the first required read. Retain its native module graph for the host isolate lifetime; no child process is started.",
+      "memory": { "scope": "process-rss", "expectedMiB": 576 }
     }
   },
   "pluginModelCatalogRead": {
@@ -407,6 +423,14 @@
       "start": "lazy",
       "retire": "Unreference the idle supervisor. Generation cleanup joins its execution owners and supervisor before releasing the captured runtime.",
       "memory": { "scope": "worker-heap", "expectedMiB": null }
+    }
+  },
+  "workspaceFileHash": {
+    "parallelManifestScan": {
+      "owner": "src/gateway/worker-environments/workspace-actual-manifest.ts",
+      "start": "lazy",
+      "retire": "Admit shards through the shared compute budget for large POSIX manifest scans. Each worker exits after posting its shard, and error or abort paths terminate and join all started workers before releasing compute permits.",
+      "memory": { "scope": "worker-heap", "expectedMiB": 128 }
     }
   },
   "workspaceMemory": {

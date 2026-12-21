@@ -111,7 +111,6 @@ describe("runDoctorSessionSqlite", () => {
     "all-agent import defers schema 25 but refuses newer schema (version %s)",
     async (version) => {
       const store = createLegacyStore();
-      // Existing installations have authoritative deletion history before store inspection.
       runOpenClawStateWriteTransaction(() => undefined, { env: store.env });
       const deferredPath = resolveOpenClawAgentSqlitePath({
         agentId: "deferred",

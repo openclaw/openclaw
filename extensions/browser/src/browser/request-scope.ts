@@ -1,24 +1,20 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { createBrowserTabObservation } from "../browser-runtime-state.js";
 import type { BrowserRequest } from "./routes/types.js";
 
-/** Result identity stays inside the browser runtime; serialized results cannot attest a read. */
 export const completedPageReads = new WeakSet<object>();
 
 type BrowserRequestScope = {
   managedOnly?: true;
-  /** Host-prepared local execution parity, never read from tool arguments. */
+  toolTab?: ReturnType<typeof createBrowserTabObservation>;
   allowLocalLoopback?: boolean;
   assertLocalLoopbackCurrent?: () => void;
   assertInvocationCurrent?: () => void;
   assertCurrent?: NonNullable<BrowserRequest["assertCurrent"]>;
-  /** What local routes observed for one tool call; only those routes record into it. */
   observed?: { read: boolean; startedOrOpened: boolean };
 };
-// Read at request admission and in route handlers. Callbacks that outlive that point or run
-// from shared event listeners must bind to the owning request (`AsyncLocalStorage.snapshot()`).
 const requestScope = new AsyncLocalStorage<{ scope: BrowserRequestScope; active: boolean }>();
 
-/** Carry host-prepared policy through the in-process Browser transport. */
 export async function withBrowserRequestScope<T>(
   scope: BrowserRequestScope,
   run: () => Promise<T>,
@@ -39,7 +35,6 @@ export async function withBrowserRequestScope<T>(
   try {
     return await requestScope.run(entry, run);
   } finally {
-    // Detached callbacks can inherit ALS but cannot retain a completed request's grant.
     entry.active = false;
   }
 }

@@ -41,15 +41,12 @@ or a named shared store assigned in configuration.
 - Removing a named entry does not delete its storage. The store stays listed as
   unassigned and can be joined again.
 - Agents removed from the host lose access; their stores are not deleted.
-- Membership edits under `plugins.entries.knowledge.config.stores` do not reload
-  the plugin. Knowledge applies them in place.
+- Membership edits under `plugins.entries.knowledge.config.stores` apply
+  without a plugin reload.
 - Stores are created on an agent's first authorized use. Settings discovery,
   operator inspection, and status polling never create one.
 - A store that existed and then lost its directory, manifest, or database is
   reported unavailable. It is never re-created empty.
-
-Tools have no store, agent, path, or scope selector. Each call resolves the
-store from the caller's host-minted memory audience.
 
 ### Manage stores from the Control UI
 
@@ -68,11 +65,7 @@ configuration:
   or removed.
 
 When an agent shares its isolated store, that store becomes the named store. If
-that agent later chooses its own store, it gets a new empty store. There is no
-hidden private copy.
-
-The same page also lists **Conversation access** for the viewed agent; see
-[Conversation access](#conversation-access).
+that agent later chooses its own store, it gets a new empty store.
 
 ## Conversation access
 
@@ -96,22 +89,15 @@ Grants are keyed by conversation session key:
   automatic recall candidates.
 - Read-and-save grants also allow approving automatic recall with
   `knowledge_recall`.
-- There is no save-only grant. Saves run against the private partition, and
-  their results would reveal existing private records to a conversation that
-  cannot read them.
-- Saves from a granted conversation are recorded in history with the writing
-  agent, like any other save.
-- Grants are Knowledge state kept in `registry.sqlite`, not configuration.
-  A change applies immediately without a reload. A revoked or narrowed grant
-  fails in-flight work at its next authority check and returns the
+- There is no save-only grant, because save results would reveal existing
+  private records.
+- Grants are kept in `registry.sqlite`, not configuration, and apply
+  immediately. A revoked or narrowed grant fails in-flight work and returns the
   conversation to its own partition.
-- The page lists the viewed agent's group and channel conversations to choose
-  from. An existing grant shows the conversation name when available and always
-  includes its session key. If the session list is incomplete or unavailable,
-  a grant may show only its key. This does not mean the conversation is gone.
-  When the complete list has no match, the grant is marked **No known
-  conversation**. Knowledge decides access from the host-minted audience's
-  session key, never from session rows.
+- An existing grant shows the conversation name when available and always its
+  session key. If the session list is incomplete, a grant may show only its
+  key. When the complete list has no match, the grant is marked **No known
+  conversation**.
 
 Removing access stops future reads and saves. It cannot remove what the
 conversation already retrieved.
@@ -126,7 +112,7 @@ default, or `$OPENCLAW_STATE_DIR`):
   registry.sqlite             # store identities, bindings, assignment journal, conversation grants, maintenance schedule
   registry.id                 # sentinel: a missing or emptied registry needs recovery
   stores/<vaultId>/
-    state.sqlite              # journal, history, search index, Git queue, Recent projection
+    state.sqlite              # journal, history, search index, Git queue, Recent projection, scribe progress
     vault/
       vault.json              # store manifest
       .git/                   # local history, created automatically in writable mode
@@ -139,10 +125,8 @@ default, or `$OPENCLAW_STATE_DIR`):
         …                     # same layout, scoped to one conversation
 ```
 
-Configuration is the authority for membership. The registry is the authority
-for store identities, bindings, and recovery state. Store paths are registry
-facts, never configuration. A store that a previous Knowledge release created
-outside `stores/` keeps its original location, recorded in the registry.
+Configuration sets membership; the registry holds store identities and paths.
+A store created outside `stores/` by an earlier release keeps its location.
 
 `vault.json` is a strict JSON object owned by the store:
 
@@ -155,11 +139,8 @@ outside `stores/` keeps its original location, recorded in the registry.
 }
 ```
 
-The manifest is bound to the store's `state.sqlite`, outside the editable vault.
-Manifest identity, publication checkpoint, partition directory identity, and
-authority are checked before and after each query. Identity mismatches and an
-older vault paired with a newer database fail closed. A conflicting checkpoint is
-never replaced automatically.
+The manifest is bound to the store's `state.sqlite`. Identity mismatches and an
+older vault paired with a newer database fail closed.
 
 <Warning>
 There is no complete backup/restore procedure. Back up `registry.sqlite`, each
@@ -170,10 +151,7 @@ rebuilt from Markdown or Git.
 
 ## Partitions
 
-Each store has a private partition and one partition per conversation.
-Partitions are selected before traversal, ontology resolution, validation,
-counts, references, evidence reads, or diagnostics. There are no
-cross-partition links or artifact reads. The shipped ontology applies in every
+Each store has a private partition and one partition per conversation. There are no cross-partition links or artifact reads. The shipped ontology applies in every
 partition; private ontology extensions do not apply to conversations.
 
 Records carry a store-owned scope that must match their partition:
@@ -210,12 +188,6 @@ limits it to the role's agents. When several people share the Gateway, it also
 requires `operator.admin`, the same owner status that gives session turns the
 owner-private audience.
 
-OpenClaw resolves direct-owner, conversation, and spawn inheritance and supplies
-the resulting audience. Knowledge does not read session entries, inspect chat
-metadata, or reconstruct spawn lineage. It matches owner grants against the
-audience's session key and re-checks the audience and grants before and after
-asynchronous work.
-
 Agent writes use the same scope mapping as reads, except that a read-only grant
 refuses them. Operator
 read access cannot save. Cross-conversation recall, background host access, and operator browsing
@@ -223,20 +195,48 @@ of conversation partitions are not exposed.
 
 ## Runtime
 
-Each physical store has one runtime: a storage worker thread, one serialized
-operation lane, a filesystem watcher, and a Git queue. Every agent using the
-store shares it. Watcher setup and recovery, vault scans, evidence checks,
-SQLite, and Git run in the worker, off the Gateway main thread. The watcher
-observes `vault.json` and the private partition recursively; conversation
-partitions are not watched. Authorization stays on the main thread.
-Evidence verification caches retain verdicts while file stamps remain unchanged;
-artifact buffers and decoded text are released after the operation, including
-when a citation fails validation.
+Each physical store has one runtime, shared by every agent using it. Vault
+scans, evidence checks, SQLite, and Git run off the Gateway main thread. The
+private partition is watched for external edits; conversation partitions are
+not. Pending or conflicted publications block ordinary reads rather than
+serving a partial catalog.
 
-Exact reads re-read files and record external edits, renames, and deletions on
-the next query. Pending or conflicted accepted publications block ordinary reads
-rather than serving a partial catalog. A stop, reload, or caller revocation
-fences in-flight work.
+If Knowledge reports that the vault root identity changed, pause retries and
+ask the store owner to review recovery. An accepted write belongs to the
+original vault directory; repeating the request cannot move it to another one.
+
+### Recover an interrupted edit after a device number change
+
+If a remount changed the device number, the store owner can review **one accepted
+edit** that has not started installing files. First stop all writers, including
+the Gateway, and verify a backup of the store and its registry. Independently
+confirm the original filesystem, subvolume and directory. Matching inode numbers
+alone cannot establish continuity. Never use this procedure to move a write to a
+copy or restore.
+
+This command supports a registered store at `knowledge/stores/<vaultId>` and an
+edit that changes only one existing record and `vault.json`. All cited files
+must still match. For inline sources that add files, batches, stores in other
+locations or partially installed edits, preserve the write for separate review.
+
+From a matching source checkout, select the Gateway's state directory and run
+the command as the store owner. It takes the Gateway's offline lock and opens
+only the named vault under that state directory. Use the original request,
+scope and saved and current `device:inode` pairs. The first run only checks
+the journal, checkpoint and files and prints the plan's SHA-256 digest.
+
+```sh
+OPENCLAW_STATE_DIR="$state_dir" node --import tsx scripts/knowledge-recover-device.ts \
+  --vault "$vault_id" --scope "$scope" --request "$request_id" \
+  --from "$saved_identity" --to "$current_identity"
+```
+
+Compare the digest with the accepted plan in the backup. Repeat with
+`--apply "$verified_sha256"` only after they match. This updates the pending
+plan's root identity and leaves the edit unpublished. Restart the Gateway,
+resume the **same request** in the original scope with `knowledge_resume`,
+then verify its receipt and look up the record. If a check fails, preserve the
+store and investigate before proceeding.
 
 ## Limits
 

@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { restoreMocksAndTimers } from "../test-utils/mock-cleanup.js";
 import { createStdin, type TestStdin } from "./audio-backend.test-support.js";
 import { createLocalMeetingRealtimeAudioTransport } from "./realtime-local-audio-transport.js";
 
@@ -56,10 +57,7 @@ function createTransport(
 }
 
 describe("local meeting realtime audio transport", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-  });
+  afterEach(restoreMocksAndTimers);
 
   it("stops output after input spawn throws even when output spawn failed", () => {
     const output = createProcess({ stdin: createStdin(true, true) });

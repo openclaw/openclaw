@@ -31,7 +31,6 @@ type DiagnosticsTimelineEventType =
 
 type DiagnosticsTimelineAttributes = Record<string, string | number | boolean | null>;
 
-/** Usage is a terminal observation, not proof of all requests hidden inside a logical call. */
 export function modelUsageTimelineAttributes(
   usage: DiagnosticModelCallUsage | undefined,
 ): DiagnosticsTimelineAttributes {
@@ -66,8 +65,6 @@ export function recordDiagnosticModelUsageTimeline(
   if (!isDiagnosticsTimelineEnabled()) {
     return;
   }
-  // The process-lifetime sink survives plugin disposal and async diagnostic queue loss.
-  // These aggregate observations reconcile logical calls; they are never additive to them.
   const trace = event.trace ?? getActiveDiagnosticTraceContext();
   emitDiagnosticsTimelineEvent({
     type: "mark",
@@ -125,7 +122,6 @@ export type DiagnosticsTimelineOptions = {
   env?: NodeJS.ProcessEnv;
 };
 
-/** Active timeline span carried through async-local scope for nested diagnostics. */
 type ActiveDiagnosticsTimelineSpan = Pick<
   DiagnosticsTimelineEvent,
   "name" | "phase" | "parentSpanId" | "attributes"
@@ -139,7 +135,6 @@ type StartedDiagnosticsTimelineSpan = ActiveDiagnosticsTimelineSpan & {
 };
 
 const activeDiagnosticsTimelineSpan = new AsyncLocalStorage<ActiveDiagnosticsTimelineSpan>();
-/** Scalar phase facts live on the existing controller admission record. */
 export type AdmissionDiagnostics = {
   phase?: "laneMs" | "writerMs" | "placementMs";
   phaseStartedAt?: number;
@@ -163,9 +158,7 @@ export function transitionAdmissionPhase(
   state.phaseStartedAt = now;
   try {
     spanObserver.getStore()?.(previous ?? "agent.admission", undefined, elapsed, state);
-  } catch {
-    // Diagnostics cannot change admission.
-  }
+  } catch {}
 }
 
 type SpanObserver = (
@@ -176,27 +169,21 @@ type SpanObserver = (
 ) => (() => void) | undefined;
 const spanObserver = new AsyncLocalStorage<SpanObserver>();
 
-/** Observe existing spans within one request, independently of timeline file logging. */
 export function withDiagnosticsTimelineObserver<T>(observer: SpanObserver, run: () => T): T {
   return spanObserver.run(observer, run);
 }
 
-/** Forward an owner's measured duration without timing the same operation again. */
 export function recordDiagnosticsTimelineDuration(name: string, durationMs: number) {
   try {
     spanObserver.getStore()?.(name, undefined, durationMs)?.();
-  } catch {
-    // Diagnostic observers cannot change the measured operation.
-  }
+  } catch {}
 }
 
 function observeSpan(name: string, options: DiagnosticsTimelineSpanOptions) {
   let finish: (() => void) | undefined;
   try {
     finish = spanObserver.getStore()?.(name, options.attributes);
-  } catch {
-    // Best-effort observers cannot change the operation they measure.
-  }
+  } catch {}
   if (!finish) {
     return undefined;
   }
@@ -204,14 +191,11 @@ function observeSpan(name: string, options: DiagnosticsTimelineSpanOptions) {
     [Symbol.dispose]() {
       try {
         finish?.();
-      } catch {
-        // Preserve the original result or failure.
-      }
+      } catch {}
     },
   };
 }
 
-/** Consecutive owner phases cover waits and synchronous work without gaps or extra async hops. */
 export function observeDiagnosticsTimelinePhases(initialPhase: string) {
   let current = observeSpan(initialPhase, {});
   return {
@@ -248,7 +232,6 @@ const timelineWriter = resolveGlobalSingleton(
         owner.failedWrites++;
         if (!warnedAboutWrite) {
           warnedAboutWrite = true;
-          // Diagnostics stay best-effort; do not replay a possibly partially written batch.
           console.warn(`[diagnostics] failed to write timeline event: ${String(error)}`);
         }
       }
@@ -266,7 +249,6 @@ const timelineWriter = resolveGlobalSingleton(
       }
     }
 
-    // Install before the first event, including events first emitted by later exit listeners.
     process.once("exit", () => {
       exiting = true;
       flush();
@@ -295,7 +277,6 @@ const timelineWriter = resolveGlobalSingleton(
         if (pending && pending.bytes + bytes > MAX_PENDING_TIMELINE_BYTES) {
           flush();
         }
-        // Capacity applies to retained work; preserve an oversized event without queuing or dropping it.
         if (exiting || bytes > MAX_PENDING_TIMELINE_BYTES) {
           append(capture, content);
           return;
@@ -312,12 +293,10 @@ const timelineWriter = resolveGlobalSingleton(
   },
 );
 
-/** Makes all previously emitted timeline events visible before reading or closing their files. */
 export function flushDiagnosticsTimeline(): void {
   timelineWriter.flush();
 }
 
-/** Returns true when diagnostics flags and a JSONL output path both allow timeline writes. */
 export function isDiagnosticsTimelineEnabled(options: DiagnosticsTimelineOptions = {}): boolean {
   const { config, env = process.env } = options;
   const path = env.OPENCLAW_DIAGNOSTICS_TIMELINE_PATH;
@@ -348,7 +327,6 @@ function normalizeAttributes(
   for (const [key, value] of Object.entries(attributes)) {
     if (typeof value === "number") {
       if (Number.isFinite(value)) {
-        // Scalar metadata includes monetary observations, not only millisecond timings.
         normalized[key] = value;
       }
       continue;
@@ -396,7 +374,6 @@ function serializeTimelineEvent(event: DiagnosticsTimelineEvent, env: NodeJS.Pro
   return `${JSON.stringify(normalized)}\n`;
 }
 
-/** Queues one normalized event; bounded batches append on the next event-loop turn. */
 export function emitDiagnosticsTimelineEvent(
   event: DiagnosticsTimelineEvent,
   options: DiagnosticsTimelineOptions = {},
@@ -412,7 +389,6 @@ export function emitDiagnosticsTimelineEvent(
   timelineWriter.write(path, event, env);
 }
 
-/** Starts the accounting window before the caller admits any model producers. */
 export function startDiagnosticsTimeline(exclusiveProcess: boolean): void {
   emitDiagnosticsTimelineEvent({
     type: "mark",
@@ -421,12 +397,10 @@ export function startDiagnosticsTimeline(exclusiveProcess: boolean): void {
   });
 }
 
-/** The caller owns producer settlement; flushing alone cannot certify a complete capture. */
 export function finishDiagnosticsTimeline(
   complete: boolean,
   options: DiagnosticsTimelineOptions = {},
 ): void {
-  // Flush first so a failed earlier batch remains visible in the terminal receipt.
   flushDiagnosticsTimeline();
   emitDiagnosticsTimelineEvent(
     { type: "mark", name: "timeline.capture.completed", attributes: { complete } },
@@ -435,7 +409,6 @@ export function finishDiagnosticsTimeline(
   flushDiagnosticsTimeline();
 }
 
-/** Replays a completed span after its activation config becomes available. */
 export function emitCompletedDiagnosticsTimelineSpan(
   name: string,
   timing: { startedAt: number; completedAt: number },
@@ -451,7 +424,6 @@ export function emitCompletedDiagnosticsTimelineSpan(
     parentSpanId: options.parentSpanId,
     attributes: options.attributes,
   };
-  // Replay observed monotonic edges, anchored to the process clock rather than flush time.
   emitDiagnosticsTimelineEvent(
     {
       type: "span.start",
@@ -471,7 +443,6 @@ export function emitCompletedDiagnosticsTimelineSpan(
   );
 }
 
-/** Returns the currently active span so callers can preserve parentage across memoized work. */
 export function getActiveDiagnosticsTimelineSpan(): ActiveDiagnosticsTimelineSpan | undefined {
   return activeDiagnosticsTimelineSpan.getStore();
 }
@@ -540,7 +511,6 @@ function emitFinishedDiagnosticsTimelineSpan(
   );
 }
 
-/** Measures async work as a start/end timeline span, emitting an error span before rethrowing. */
 export async function measureDiagnosticsTimelineSpan<T>(
   name: string,
   run: () => Promise<T> | T,
@@ -561,7 +531,6 @@ export async function measureDiagnosticsTimelineSpan<T>(
   }
 }
 
-/** Measures sync work as a start/end timeline span, emitting an error span before rethrowing. */
 export function measureDiagnosticsTimelineSpanSync<T>(
   name: string,
   run: () => T,

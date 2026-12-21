@@ -19,7 +19,6 @@ function isRedactedIdentifier(value: unknown): value is string {
   return typeof value === "string" && /^(?:-|sha256:[0-9a-f]{12})$/.test(value);
 }
 
-/** Transport only the refusal owner's redacted identifiers, never incidental cause fields. */
 export function parseTranscriptAppendRefusal(value: unknown): TranscriptAppendRefusal | undefined {
   if (
     !isRecord(value) ||

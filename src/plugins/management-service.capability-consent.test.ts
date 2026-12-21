@@ -125,6 +125,7 @@ function discoverMetadata(
     byPluginId,
     plugins: manifestRegistry.plugins,
     diagnostics: manifestRegistry.diagnostics,
+    manifestRegistry,
     normalizePluginId: (pluginId: string) => pluginId,
   };
   mocks.metadata.mockImplementation(() =>

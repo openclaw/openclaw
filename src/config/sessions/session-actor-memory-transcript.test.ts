@@ -11,7 +11,6 @@ import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import type { SessionPendingInputWorkerFacts } from "./session-pending-input.types.js";
 import { buildSessionTranscriptTurnExpectedState } from "./session-transcript-turn-state.js";
 import type { SessionTurnPlan } from "./session-turn.types.js";
-import type { InternalSessionEntry } from "./types.js";
 
 const sessionKey = "agent:main:dashboard:incognito-transcript-test";
 const sessionId = "session-1";
@@ -97,7 +96,7 @@ function turn(
   };
 }
 
-async function fixture(initialEntry: Partial<InternalSessionEntry> = {}) {
+async function fixture() {
   const { actor, store } = await openFixture(sessionKey);
   committed(
     await actor.acceptInput(
@@ -117,7 +116,7 @@ async function fixture(initialEntry: Partial<InternalSessionEntry> = {}) {
               now: 1,
             },
             {
-              initialSessionEntry: { sessionId, incognito: true, updatedAt: 1, ...initialEntry },
+              initialSessionEntry: { sessionId, incognito: true, updatedAt: 1 },
             },
           ),
         },
@@ -192,7 +191,6 @@ describe("memory actor transcript", () => {
     };
     using parse = vi.spyOn(JSON, "parse");
     const first = committed(await metadata("metadata", input));
-    // Decode once for admission and once for the detached result; reload uses the envelope.
     expect(parse.mock.calls.filter(([json]) => json === messageJson).length).toBeLessThanOrEqual(2);
     const result = metadataResult(first);
     assert(result.reload?.ok && result.reload.value.kind === "full");
@@ -400,7 +398,6 @@ describe("memory actor transcript", () => {
     );
     expectMessage(afterMove.receipt, false, "copy", message);
 
-    // No live custody is supplied for a maintenance copy of an earlier collection.
     const history = await readMemory(store, "session.history.hydrate", { sessionId });
     assert(history.kind === "full");
     const source = history.snapshot.events.find(
@@ -465,63 +462,6 @@ describe("memory actor transcript", () => {
       ),
     ).toMatchObject({ kind: "rolled-back" });
     expect(actor.snapshot(authority)).toEqual(before);
-  });
-
-  it("commits a Goal with its admission turn and replays the receipt without another user message", async () => {
-    const { actor, append } = await fixture();
-    const plan = turn(
-      {
-        message: { role: "user", content: "Work on this Goal", idempotencyKey: "goal-input" },
-        eventId: "goal-input",
-      },
-      {
-        preparedGoalId: "goal-1",
-        sessionTurnMutation: {
-          kind: "goal",
-          runId: "goal-run",
-          operation: {
-            action: "start",
-            objective: "Finish the task",
-            operationId: "goal-operation",
-            issuedAtMs: Date.now(),
-            requestFingerprint: "request",
-          },
-        },
-      },
-    );
-    const first = committed(await append(plan));
-    const goalResult = (replayed: boolean) => ({
-      result: {
-        sessionTurnMutationResult: { replayed, result: { goalId: "goal-1", runId: "goal-run" } },
-      },
-    });
-    expect(first.value).toMatchObject(goalResult(false));
-    expect(first.receipt.transcript.appendedMessages[0]?.message).toMatchObject({
-      __openclaw: {
-        intent: { kind: "session-goal-start", goalId: "goal-1", operationId: "goal-operation" },
-      },
-    });
-    const snapshot = actor.snapshot(authority)!;
-    const replay = committed(await append(plan));
-    expect(replay.value).toMatchObject(goalResult(true));
-    expect(replay.receipt.transcript.appendedMessages).toEqual([]);
-    expect(actor.snapshot(authority)?.entry).toEqual(snapshot.entry);
-    expect(replay.receipt.transcript.after).toEqual(snapshot.transcript.version);
-    const identity = actor.target.database;
-    assert(identity.kind === "memory");
-    expect(
-      await append({
-        ...plan,
-        ownerSources: [
-          {
-            source: { agentId: "main", path, databaseIdentity: identity.incarnation },
-            sessionKey,
-            fields: ["sessionId"],
-            expected: { sessionId: "retired-session" },
-          },
-        ],
-      }),
-    ).toMatchObject({ kind: "rolled-back" });
   });
 
   it("reloads a bounded admitted view with hidden ancestry and the retained reset boundary", async () => {

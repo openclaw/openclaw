@@ -64,7 +64,6 @@ suite.define(() => {
               sessionKey,
               sidebarPrefs: {
                 ...fixture.paneChromeSettings,
-                // Details facts use a system-created parent; opt in to inspecting its children.
                 "openclaw:sidebar:sessions:show-system": "true",
               },
               sidebarSessionLayouts: {

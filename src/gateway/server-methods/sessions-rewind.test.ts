@@ -1,6 +1,8 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
+import type { SessionsForkResult } from "../../../packages/gateway-protocol/src/schema/sessions.js";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
   enqueueFollowupRun,
@@ -102,16 +104,19 @@ import {
 } from "../../sessions/session-controller.stop.js";
 import { listSessionStateEventsSince } from "../../sessions/session-state-events.js";
 import { upsertSessionUpstreamLink } from "../../sessions/session-upstream-links.js";
+import { buildPersistedUserTurnMessage } from "../../sessions/user-turn-transcript.message.js";
 import { registerChatAbortController } from "../chat-abort.js";
+import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { claimRpcSourceForTest, createRpcSourceForTest } from "../test-helpers.rpc-source.js";
 
-// One teardown owns drainage and deletion so a failed drain retains the fixture root.
 const tempDirs = createTempDirTracker();
 const storedImageId = "stored-image.png";
 const canonicalImageId = "canonical-image.png";
 const storedImagePath = `/state/media/inbound/${storedImageId}`;
 const storedImageData = Buffer.from("stored-image");
 const canonicalImageData = Buffer.from("canonical-image");
+const documentId = "report.pdf";
+const documentData = Buffer.from("%PDF-1.4\nproof");
 const sourceScope = { agentId: "main", sessionKey };
 const transcriptScope = { ...sourceScope, sessionId: sourceSessionId };
 const imageAttachment = {
@@ -124,8 +129,56 @@ const editorReply = {
     { mimeType: "image/png", data: "aW1hZ2U=" },
     imageAttachment,
     { mimeType: "image/png", data: canonicalImageData.toString("base64") },
+    { mimeType: "application/pdf", data: documentData.toString("base64"), fileName: "report.pdf" },
   ],
 };
+
+function editorWarningClient(client?: Parameters<typeof gatewayConnect>[1]): GatewayClient {
+  return {
+    connect: {
+      ...gatewayConnect(["operator.admin"], client),
+      caps: [GATEWAY_CLIENT_CAPS.SESSION_EDITOR_ATTACHMENT_WARNINGS],
+    },
+  };
+}
+
+async function appendEditorMessage(
+  files: Array<{ name: string; bytes: Buffer }>,
+  images = 0,
+  text = "Keep my notes",
+) {
+  const { readMediaBuffer, saveMediaBuffer } =
+    await vi.importActual<typeof import("../../media/store.js")>("../../media/store.js");
+  mocks.readMediaBuffer.mockImplementation(readMediaBuffer);
+  const media = await Promise.all(
+    files.map(async ({ name, bytes }) => {
+      const contentType = name.endsWith(".png")
+        ? "image/png"
+        : name.endsWith(".mp4")
+          ? "video/mp4"
+          : "application/pdf";
+      const saved = await saveMediaBuffer(bytes, contentType, "inbound", bytes.length, name);
+      return { url: `media://inbound/${saved.id}`, contentType, fileName: name };
+    }),
+  );
+  await appendTranscriptMessage(transcriptScope, {
+    eventId: "editor-entry",
+    parentId: "assistant-entry",
+    message: {
+      role: "user",
+      content: [
+        { type: "text", text },
+        ...Array.from({ length: images }, (_, index) => ({
+          type: "image",
+          mimeType: "image/png",
+          data: Buffer.from([index]).toString("base64"),
+        })),
+      ],
+      __openclaw: { media },
+    },
+  });
+  await waitForSessionTranscriptIndexReconcile({ agentId: "main" });
+}
 
 function sourceStore() {
   return resolveSessionStorePathCore(undefined, { agentId: "main" });
@@ -160,10 +213,15 @@ function sourceTarget() {
 
 beforeEach(async () => {
   mocks.readMediaBuffer.mockReset().mockImplementation(async (id: string) => {
-    if (id !== storedImageId && id !== canonicalImageId) {
+    if (id !== storedImageId && id !== canonicalImageId && id !== documentId) {
       throw new Error(`missing media: ${id}`);
     }
-    const buffer = id === canonicalImageId ? canonicalImageData : storedImageData;
+    const buffer =
+      id === documentId
+        ? documentData
+        : id === canonicalImageId
+          ? canonicalImageData
+          : storedImageData;
     return {
       id,
       path: `/state/media/inbound/${id}`,
@@ -193,7 +251,6 @@ beforeEach(async () => {
         __openclaw: {
           media: [
             { path: storedImagePath, contentType: "image/png" },
-            // Duplicate ref proves dedupe: the response must carry this image once.
             { path: storedImagePath, contentType: "image/png" },
             { path: `${storedImagePath}.missing`, contentType: "image/png" },
             ...[
@@ -205,6 +262,11 @@ beforeEach(async () => {
               "https://example.test/stored-image.png",
               "file:///tmp/stored-image.png",
             ].map((url) => ({ url, contentType: "image/png" })),
+            {
+              url: `media://inbound/${documentId}`,
+              contentType: "application/pdf",
+              fileName: "report.pdf",
+            },
           ],
         },
       },
@@ -310,6 +372,22 @@ async function archiveSourceSession(storePath?: string): Promise<void> {
 }
 
 describe("session message-cut methods", () => {
+  it.each([
+    ["sessions.rewind", "user-entry", "unavailable"],
+    ["sessions.branches.switch", "off-path-entry", "available"],
+  ] as const)("clears displaced run usage on %s", async (method, id, state) => {
+    await patchSessionEntryCore(sourceScope, () => ({
+      usageReport: { state },
+      ...(state === "available" ? { inputTokens: 120, cacheRead: 50 } : {}),
+    }));
+    expect((await readEntry())?.usageReport).toEqual({ state });
+    expectCutReply(await invoke(method, id), expect.any(Object));
+    const entry = expectDefined(await readEntry(), "selected session");
+    expect(entry.usageReport).toBeUndefined();
+    expect(entry.inputTokens).toBeUndefined();
+    expect(entry.cacheRead).toBeUndefined();
+  });
+
   it("rejects a disallowed agent fork without restricting existing-session rewind", async () => {
     const { options } = await restrictedOperator(
       "restricted-fork-creator@example.com",
@@ -472,9 +550,152 @@ describe("session message-cut methods", () => {
     }
   });
 
+  it("restores a 6 MiB recording in browser editors without widening ordinary audio or native app limits", async () => {
+    const { readMediaBuffer, saveMediaBuffer } =
+      await vi.importActual<typeof import("../../media/store.js")>("../../media/store.js");
+    mocks.readMediaBuffer.mockImplementation(readMediaBuffer);
+    const bytes = Buffer.alloc(6 * 1024 * 1024);
+    bytes.write("RIFF");
+    bytes.writeUInt32LE(bytes.length - 8, 4);
+    bytes.write("WAVEfmt ", 8);
+    const store = async (name: string) => {
+      const saved = await saveMediaBuffer(bytes, "audio/wav", "inbound", bytes.length, name);
+      return { url: `media://inbound/${saved.id}`, contentType: "audio/wav", fileName: name };
+    };
+    await appendTranscriptMessage(transcriptScope, {
+      eventId: "long-recording",
+      parentId: "assistant-entry",
+      message: buildPersistedUserTurnMessage({
+        text: "",
+        media: [{ ...(await store("long.wav")), nativeAudio: true }, await store("ordinary.wav")],
+      }),
+    });
+    await waitForSessionTranscriptIndexReconcile({ agentId: "main" });
+    const native = await invoke("sessions.fork", "long-recording", {
+      client: editorWarningClient({ id: "openclaw-ios", mode: "ui", platform: "iOS" }),
+    });
+    expectReplyFields(native, { editorAttachmentsIncomplete: true });
+    expect(native.mock.calls[0]?.[1]).not.toHaveProperty("editorAttachments");
+    for (const method of ["sessions.fork", "sessions.rewind"] as const) {
+      const reply = await invoke(method, "long-recording", {
+        client: { ...editorWarningClient(), browserOrigin: { origin: "http://localhost" } },
+      });
+      const payload = reply.mock.calls[0]?.[1] as SessionsForkResult;
+      expect(payload.editorAttachmentsIncomplete).toBe(true);
+      expect(payload.editorAttachments?.map((file) => [file.type, file.fileName])).toEqual([
+        ["native-audio", "long.wav"],
+      ]);
+      expect(Buffer.from(payload.editorAttachments?.[0]?.data ?? "", "base64").equals(bytes)).toBe(
+        true,
+      );
+    }
+  });
+
+  it("restores both WAV uploads when their total exceeds the native audio limit", async () => {
+    const { readMediaBuffer, saveMediaBuffer } =
+      await vi.importActual<typeof import("../../media/store.js")>("../../media/store.js");
+    mocks.readMediaBuffer.mockImplementation(readMediaBuffer);
+    const files = [9, 8].map((size) => Buffer.alloc(size * 1024 * 1024, size));
+    const media = await Promise.all(
+      files.map(async (bytes, index) => {
+        const fileName = `part-${index}.wav`;
+        const saved = await saveMediaBuffer(bytes, "audio/wav", "inbound", bytes.length, fileName);
+        return {
+          url: `media://inbound/${saved.id}`,
+          contentType: "audio/wav",
+          fileName,
+          origin: "file" as const,
+        };
+      }),
+    );
+    await appendTranscriptMessage(transcriptScope, {
+      eventId: "uploaded-audio",
+      parentId: "assistant-entry",
+      message: buildPersistedUserTurnMessage({ text: "Listen", media }),
+    });
+    await waitForSessionTranscriptIndexReconcile({ agentId: "main" });
+    const reply = await invoke("sessions.rewind", "uploaded-audio", {
+      client: { ...editorWarningClient(), browserOrigin: { origin: "http://localhost" } },
+    });
+    const payload = reply.mock.calls[0]?.[1] as SessionsForkResult;
+    expect(payload.editorAttachmentsIncomplete).not.toBe(true);
+    expect(payload.editorAttachments?.map((file) => file.fileName)).toEqual([
+      "part-0.wav",
+      "part-1.wav",
+    ]);
+    for (const [index, bytes] of files.entries()) {
+      expect(
+        Buffer.from(payload.editorAttachments?.[index]?.data ?? "", "base64").equals(bytes),
+      ).toBe(true);
+    }
+  });
+
+  it("preserves recording intent but not display captions through fork and rewind", async () => {
+    const { readMediaBuffer, saveMediaBuffer } =
+      await vi.importActual<typeof import("../../media/store.js")>("../../media/store.js");
+    mocks.readMediaBuffer.mockImplementation(readMediaBuffer);
+    const data = "UklGRigAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQQAAAABAAIA";
+    const bytes = Buffer.from(data, "base64");
+    const mimeType = "audio/wav";
+    const fileName = "recording.wav";
+    const storeWav = async () => {
+      const saved = await saveMediaBuffer(bytes, mimeType, "inbound", bytes.length, fileName);
+      return { url: `media://inbound/${saved.id}`, contentType: mimeType, fileName };
+    };
+    const recordingRevision = "at-capture";
+    const message = buildPersistedUserTurnMessage({
+      text: "",
+      media: [
+        { ...(await storeWav()), nativeAudio: true, audioCaption: "Display only" },
+        await storeWav(),
+        { ...(await storeWav()), nativeAudio: true, audioUpload: true, origin: "file" },
+      ],
+    });
+    message["__openclaw"] = { ...message["__openclaw"], chatSendRuntime: { recordingRevision } };
+    await appendTranscriptMessage(transcriptScope, {
+      eventId: "recording-entry",
+      parentId: "assistant-entry",
+      message,
+    });
+    await waitForSessionTranscriptIndexReconcile({ agentId: "main" });
+    const wav = { mimeType, fileName, data };
+    for (const method of ["sessions.fork", "sessions.rewind"] as const) {
+      const reply = await invoke(method, "recording-entry", { client: editorWarningClient() });
+      expectCutReply(reply, {
+        ...(method === "sessions.fork" ? { sessionKey: expect.any(String) } : {}),
+        editorAttachments: [
+          { ...wav, type: "native-audio", recordingRevision },
+          wav,
+          { ...wav, origin: "file" },
+        ],
+      });
+    }
+  });
+
+  it.each([{ send: "never", receive: "ask" }, undefined] as const)(
+    "forks with an independent copy of communication preferences %j",
+    async (communication) => {
+      if (communication) {
+        await patchSessionEntryCore(sourceScope, () => ({ communication }));
+      }
+      const fork = await invoke("sessions.fork", "user-entry");
+      expectReplyFields(fork, { sessionKey: expect.any(String) });
+      const forkKey = (fork.mock.calls[0]?.[1] as { sessionKey?: string } | undefined)?.sessionKey;
+      const source = await readEntry();
+      const forkEntry = await readEntry(forkKey ?? "");
+      expect(forkEntry).toBeDefined();
+      expect(source?.communication).toEqual(communication);
+      expect(forkEntry?.communication).toEqual(communication);
+      if (communication) {
+        expect(forkEntry?.communication).not.toBe(source?.communication);
+      }
+    },
+  );
+
   it("restores editor text and deduplicated inbound media for rewind and fork", async () => {
     await patchSessionEntryCore(sourceScope, () => ({
       sandboxMode: "off",
+      usageReport: { state: "unavailable" },
       nativeRuntimeConsent: "native-fixture",
     }));
     const profileId = "profile-fork-creator";
@@ -490,7 +711,8 @@ describe("session message-cut methods", () => {
       } as GatewayClient,
     });
     expectReplyFields(fork, { ...editorReply, sessionKey: expect.any(String) });
-    expect(mocks.readMediaBuffer).toHaveBeenCalledTimes(3);
+    expect(fork.mock.calls[0]?.[1]).not.toHaveProperty("editorAttachmentsIncomplete");
+    expect(mocks.readMediaBuffer).toHaveBeenCalledTimes(4);
     expect(mocks.readMediaBuffer).toHaveBeenCalledWith(
       storedImageId,
       "inbound",
@@ -504,6 +726,8 @@ describe("session message-cut methods", () => {
     const forkKey = (fork.mock.calls[0]?.[1] as { sessionKey?: string } | undefined)?.sessionKey;
     expect(forkKey).toBeTruthy();
     const forkEntry = await readEntry(forkKey ?? "");
+    expect(forkEntry).not.toHaveProperty("usageReport");
+    expect((await readEntry())?.usageReport).toEqual({ state: "unavailable" });
     expect(forkEntry).not.toHaveProperty("sandboxMode");
     expect(forkEntry).not.toHaveProperty("nativeRuntimeConsent");
     expect(forkEntry).toMatchObject({
@@ -517,12 +741,185 @@ describe("session message-cut methods", () => {
 
     const rewind = await invoke("sessions.rewind", "user-entry");
     expectCutReply(rewind, editorReply);
-    expect(mocks.readMediaBuffer).toHaveBeenCalledTimes(6);
+    expect(rewind.mock.calls[0]?.[1]).not.toHaveProperty("editorAttachmentsIncomplete");
+    expect(mocks.readMediaBuffer).toHaveBeenCalledTimes(8);
     expect((await readEntry())?.sandboxMode).toBe("off");
     expect((await entries()).map((row) => row.sessionKey).toSorted()).toEqual(
       [sessionKey, forkKey ?? ""].toSorted(),
     );
   });
+
+  it.each(["sessions.fork", "sessions.rewind"] as const)(
+    "%s reports skipped media only to a client that accepts editor warnings",
+    async (method) => {
+      const respond = await invoke(method, "user-entry", { client: editorWarningClient() });
+      expectReplyFields(respond, { ...editorReply, editorAttachmentsIncomplete: true });
+    },
+  );
+
+  it.each([
+    { mediaMaxMb: 8, videoMiB: 6, videoFirst: true, fits: true },
+    { mediaMaxMb: 3, videoMiB: 4, videoFirst: true, fits: true },
+    { mediaMaxMb: 20, videoMiB: 16, videoFirst: true, fits: false },
+    { mediaMaxMb: 20, videoMiB: 16, videoFirst: false, fits: false },
+  ])(
+    "restores stored video and PDF within the frame budget ($mediaMaxMb MiB upload limit, video first: $videoFirst)",
+    async ({ mediaMaxMb, videoMiB, videoFirst, fits }) => {
+      const video = { name: "clip.mp4", bytes: Buffer.alloc(videoMiB * 1024 * 1024) };
+      video.bytes.write("ftypisom", 4);
+      const pdf = { name: "brief.pdf", bytes: Buffer.alloc(2688 * 1024, 65) };
+      await appendEditorMessage(videoFirst ? [video, pdf] : [pdf, video]);
+      const client = editorWarningClient();
+      client.connect.caps?.push(GATEWAY_CLIENT_CAPS.SESSION_EDITOR_INLINE_VIDEO);
+      const reply = await invoke("sessions.rewind", "editor-entry", {
+        client,
+        context: context({ agents: { ...cfg.agents, defaults: { mediaMaxMb } } }),
+      });
+      const payload = reply.mock.calls[0]?.[1] as SessionsForkResult;
+      const expected = fits ? [video, pdf] : [pdf];
+      expect(Boolean(payload.editorAttachmentsIncomplete)).toBe(!fits);
+      expect(payload.editorAttachments?.map((file) => file.fileName)).toEqual(
+        expected.map((file) => file.name),
+      );
+      for (const [index, file] of expected.entries()) {
+        const restored = payload.editorAttachments?.[index];
+        expect(
+          restored && "data" in restored && Buffer.from(restored.data, "base64").equals(file.bytes),
+        ).toBe(true);
+      }
+    },
+  );
+
+  it.each([
+    ["sessions.fork", editorWarningClient()],
+    ["sessions.rewind", editorWarningClient({ id: "openclaw-ios", mode: "ui", platform: "iOS" })],
+    ["sessions.fork", editorWarningClient({ id: "openclaw-android", mode: "ui" })],
+  ] as const)(
+    "%s restores a historical PDF and ten inline images after upload limits change",
+    async (method, client) => {
+      const bytes = Buffer.alloc(9 * 1024 * 1024, 65);
+      await appendEditorMessage([{ name: "notes.pdf", bytes }], 10);
+      const respond = await invoke(method, "editor-entry", {
+        client,
+        context: context({ agents: { ...cfg.agents, defaults: { mediaMaxMb: 3 } } }),
+      });
+      expectReplyFields(respond, { editorText: "Keep my notes" });
+      const payload = respond.mock.calls[0]![1] as SessionsForkResult;
+      expect(payload).not.toHaveProperty("editorAttachmentsIncomplete");
+      expect(payload.editorAttachments).toHaveLength(11);
+      const pdf = expectDefined(payload.editorAttachments?.at(-1), "restored PDF");
+      expect(pdf.fileName).toBe("notes.pdf");
+      expect(Buffer.from(pdf.data, "base64").equals(bytes)).toBe(true);
+    },
+  );
+
+  it("reports images truncated during transcript projection", async () => {
+    await appendEditorMessage([], 11);
+    const respond = await invoke("sessions.rewind", "editor-entry", {
+      client: editorWarningClient(),
+    });
+    expectReplyFields(respond, { editorAttachmentsIncomplete: true });
+    expect((respond.mock.calls[0]![1] as SessionsForkResult).editorAttachments).toHaveLength(10);
+  });
+
+  it.each([
+    ["openclaw-ios", 4],
+    ["openclaw-android", 8],
+  ] as const)("returns the PDF the %s composer can restore", async (id, survivorMiB) => {
+    await appendEditorMessage([
+      { name: "archive.pdf", bytes: Buffer.alloc(9 * 1024 * 1024) },
+      { name: "notes.pdf", bytes: Buffer.alloc(survivorMiB * 1024 * 1024) },
+    ]);
+    const respond = await invoke("sessions.fork", "editor-entry", {
+      client: { connect: gatewayConnect(["operator.admin"], { id, mode: "ui" }) },
+    });
+    const payload = respond.mock.calls[0]![1] as SessionsForkResult;
+    expect(payload.editorAttachments?.map((a) => a.fileName)).toEqual(["notes.pdf"]);
+  });
+
+  it("uses browser limits for a 5 MiB image and 12 MiB PDF in the Mac dashboard", async () => {
+    const bytes = Buffer.alloc(5 * 1024 * 1024);
+    const document = Buffer.alloc(12 * 1024 * 1024, 65);
+    await appendEditorMessage([
+      { name: "lake.png", bytes },
+      { name: "notes.pdf", bytes: document },
+    ]);
+    const client = editorWarningClient({ id: "openclaw-macos", mode: "ui", platform: "darwin" });
+    const native = await invoke("sessions.fork", "editor-entry", { client });
+    expectReplyFields(native, { editorAttachmentsIncomplete: true });
+    expect(native.mock.calls[0]![1]).not.toHaveProperty("editorAttachments");
+
+    const dashboard = await invoke("sessions.fork", "editor-entry", {
+      client: { ...client, browserOrigin: { origin: "http://localhost" } },
+    });
+    const payload = dashboard.mock.calls[0]![1] as SessionsForkResult;
+    expect(payload).not.toHaveProperty("editorAttachmentsIncomplete");
+    const image = expectDefined(payload.editorAttachments?.[0], "restored image");
+    expect(Buffer.from(image.data, "base64").equals(bytes)).toBe(true);
+    const pdf = expectDefined(payload.editorAttachments?.[1], "restored PDF");
+    expect(Buffer.from(pdf.data, "base64").equals(document)).toBe(true);
+  });
+
+  it("keeps the stored image bound when restoring a document of the same size", async () => {
+    const bytes = Buffer.alloc(5 * 1024 * 1024 + 1);
+    await appendEditorMessage([
+      { name: "notes.pdf", bytes },
+      { name: "large.png", bytes },
+    ]);
+    const normal = await invoke("sessions.rewind", "editor-entry", {
+      client: editorWarningClient(),
+    });
+    expectReplyFields(normal, { editorAttachmentsIncomplete: true });
+    expect(
+      (normal.mock.calls[0]![1] as SessionsForkResult).editorAttachments?.map((a) => a.fileName),
+    ).toEqual(["notes.pdf"]);
+  });
+
+  it.each([
+    { recipient: "web", documentMiB: [18], retained: [], frameMiB: 25 },
+    {
+      recipient: "legacy Apple",
+      documentMiB: [4, 4, 3],
+      retained: ['part "1".pdf', 'part "2".pdf'],
+      frameMiB: 16,
+    },
+  ])(
+    "charges the escaped prompt and metadata to the $recipient reply",
+    async ({ recipient, documentMiB, retained, frameMiB }) => {
+      const text = "\u0000".repeat(512 * 1024);
+      await appendEditorMessage(
+        [
+          ...documentMiB.map((size, i) => ({
+            name: `part "${i + 1}".pdf`,
+            bytes: Buffer.alloc(size * 1024 * 1024),
+          })),
+          { name: "small.pdf", bytes: Buffer.from("ok") },
+        ],
+        0,
+        text,
+      );
+      const client =
+        recipient === "web"
+          ? editorWarningClient()
+          : {
+              connect: gatewayConnect(["operator.admin"], {
+                id: "openclaw-ios",
+                mode: "ui",
+                platform: "iPadOS 26.6",
+              }),
+            };
+      const respond = await invoke("sessions.fork", "editor-entry", { client });
+      const payload = respond.mock.calls[0]![1] as SessionsForkResult;
+      expect(payload.editorText === text).toBe(true);
+      expect(payload.editorAttachments?.map((a) => a.fileName)).toEqual([...retained, "small.pdf"]);
+      expect(payload.editorAttachmentsIncomplete).toBe(recipient === "web" ? true : undefined);
+      expect(
+        Buffer.byteLength(
+          JSON.stringify({ type: "res", id: "sessions.fork-request", ok: true, payload }),
+        ),
+      ).toBeLessThanOrEqual(frameMiB * 1024 * 1024);
+    },
+  );
 
   it("rechecks archived state after waiting for the session lifecycle lock", async () => {
     const storePath = sourceStore();
@@ -613,8 +1010,6 @@ describe("upstream session message-cut methods", () => {
     ).toBe(true);
   });
   it("lists empty branches for externally owned conversations", async () => {
-    // Listing is read-only: "no local branches" is the truthful steady state,
-    // not an error to latch into the UI.
     const listed = await invoke("sessions.branches.list");
     expectCutReply(listed, { branches: [] });
   });

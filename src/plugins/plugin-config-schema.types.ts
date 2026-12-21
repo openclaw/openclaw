@@ -3,12 +3,6 @@ import type { PluginConfigUiHint } from "./manifest-types.js";
 
 type PluginConfigValidation = { ok: true; value?: unknown } | { ok: false; errors: string[] };
 
-/**
- * Config schema contract accepted by plugin manifests and runtime registration.
- *
- * Plugins can provide a Zod-like parser, a lightweight `validate(...)`
- * function, or both. `jsonSchema` is optional runtime schema metadata.
- */
 export type OpenClawPluginConfigSchema = {
   safeParse?: (value: unknown) => {
     success: boolean;

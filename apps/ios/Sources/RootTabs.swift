@@ -57,6 +57,7 @@ struct RootTabs: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.openClawHasVerticalToolbar) private var hasVerticalToolbar
     @AppStorage("screen.preventSleep") private var preventSleep: Bool = true
     @AppStorage("onboarding.requestID") private var onboardingRequestID: Int = 0
     @AppStorage("gateway.onboardingComplete") private var onboardingComplete: Bool = false
@@ -154,7 +155,6 @@ struct RootTabs: View {
         case quickSetup
         case settings
         case sidebarPages
-        case notificationSettings(path: String)
         case sessionDashboard(sessionKey: String, agentId: String?)
 
         var id: String {
@@ -162,7 +162,6 @@ struct RootTabs: View {
             case .quickSetup: "quick-setup"
             case .settings: "settings"
             case .sidebarPages: "sidebar-pages"
-            case .notificationSettings: "notification-settings"
             case let .sessionDashboard(sessionKey, agentId):
                 "session-dashboard:\(agentId ?? ""):\(sessionKey)"
             }
@@ -231,7 +230,10 @@ struct RootTabs: View {
 
     private var sidebarOpeningRegion: SidebarDrawerGesturePolicy.OpeningRegion {
         guard self.isSidebarDetailRootVisible, self.sidebarNavigationPath.isEmpty else { return .disabled }
-        return self.selectedSidebarDestination == .chat ? .content : .edge
+        return switch self.selectedSidebarDestination {
+        case .chat, .usage: .content
+        default: .edge
+        }
     }
 
     private var sidebarSplitContent: some View {
@@ -252,6 +254,10 @@ struct RootTabs: View {
                 onHide: self.hideSidebar,
                 sidebar: self.sidebarColumn(drawerSafeAreaInsets: isDrawerLayout ? proxy.safeAreaInsets : nil),
                 detail: self.sidebarDetailNavigationShell
+                    .padding(
+                        .trailing,
+                        isDrawerLayout && self.selectedSidebarDestination == .chat
+                            ? -proxy.safeAreaInsets.trailing : 0)
                     .environment(\.openClawChatStatusBarInset, isDrawerLayout ? proxy.safeAreaInsets.top : 0)
                     .modifier(RootSidebarObscuredEnvironment(
                         presentation: self.sidebarPresentation,
@@ -363,6 +369,8 @@ struct RootTabs: View {
             // Agent identity pill owns the chat header (prototype parity).
             ChatProTab(
                 selectLinkedSession: self.selectSidebarSession,
+                openSessionDashboard: self.openSessionDashboard,
+                hasVerticalToolbar: self.hasVerticalToolbar,
                 headerSidebarAction: self.sidebarHeaderAction,
                 startFirstGatewaySetup: self.hasNeverHadGateway
                     ? { self.evaluateOnboardingPresentation(force: true) }
@@ -388,6 +396,7 @@ struct RootTabs: View {
                     .navigationDestination(item: self.$subagentChat) { child in
                         ChatProTab(
                             selectLinkedSession: self.selectSidebarSession,
+                            openSessionDashboard: self.openSessionDashboard,
                             childKey: child.key,
                             childName: child.name,
                             headerSidebarAction: nil,
@@ -406,7 +415,8 @@ struct RootTabs: View {
                     }
                     // The strip above the composer offers the same recovery as the top banner.
                     .environment(\.gatewayProblemRecovery, GatewayProblemRecovery(
-                        perform: { self.handleGatewayProblemPrimaryAction($0, reportsRetryFailure: false) }))
+                        perform: { self.handleGatewayProblemPrimaryAction($0, reportsRetryFailure: false) },
+                        showDetails: { self.showGatewayProblemDetails = true }))
         case .automations:
             AutomationsScreen(header: self.sidebarHeaderAction, gatewayID: self.appModel.chatTranscriptCacheGatewayID)
                 .id("automations:\(self.appModel.operatorAuthorityGeneration):\(self.appModel.chatViewModelIdentityID)")
@@ -770,12 +780,6 @@ struct RootTabs: View {
                         self.presentedSheet = nil
                         self.selectSidebarDestination(destination)
                     })
-                case let .notificationSettings(path):
-                    DashboardPageScreen(
-                        path: path,
-                        title: String(localized: "Notifications"),
-                        onClose: { self.presentedSheet = nil })
-                        .openClawSheetHeaderEdge()
                 case let .sessionDashboard(sessionKey, agentId):
                     NavigationStack {
                         SessionDashboardScreen(sessionKey: sessionKey, agentId: agentId)
@@ -836,18 +840,13 @@ extension RootTabs {
     }
     #endif
 
+    private func openSessionDashboard(_ target: OpenClawChatSessionTarget) {
+        self.presentedSheet = .sessionDashboard(sessionKey: target.sessionKey, agentId: target.agentID)
+    }
+
     private func selectSidebarSession(_ session: OpenClawChatSessionEntry) {
-        switch Self.sidebarPresentation(for: session) {
-        case .chat:
-            self.appModel.openChat(sessionKey: session.key, preview: session)
-            self.selectSidebarDestination(.chat)
-        case .dashboard:
-            self.presentedSheet = .sessionDashboard(
-                sessionKey: session.key,
-                agentId: session.agentId)
-            guard self.isSidebarDrawerLayout else { return }
-            self.hideSidebar()
-        }
+        self.appModel.openChat(sessionKey: session.key, preview: session)
+        self.selectSidebarDestination(.chat)
     }
 
     /// The cover appears in place, without the sheet slide: search takes the sidebar's spot, it is not a new layer.
@@ -944,11 +943,7 @@ extension RootTabs {
     }
 
     private func openNotificationSettings(_: String?) {
-        let path = Self.notificationSettingsPath(
-            servingEnabled: NotificationServingPreference.isEnabled(),
-            disclosureAccepted: !PushBuildConfig.current.usesOpenClawHostedRelay
-                || PushEnrollmentConsent.disclosureAccepted)
-        self.presentedSheet = .notificationSettings(path: path)
+        self.selectSettingsRoute(.notifications)
     }
 
     private func showSidebar() {

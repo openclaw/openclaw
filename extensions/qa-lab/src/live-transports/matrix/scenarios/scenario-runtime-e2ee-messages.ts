@@ -1,4 +1,3 @@
-// Qa Matrix plugin module implements message scenario runtime E2EE behavior.
 import { randomUUID } from "node:crypto";
 import {
   buildMatrixQaImageUnderstandingPrompt,
@@ -55,8 +54,6 @@ export async function runMatrixQaE2eeStateAfterMissingEncryptionScenario(
     buildSyncStateAfterMissingEncryptionFaultRule(context.sutAccessToken),
   );
   try {
-    // Keep the configured homeserver URL stable so the Matrix client reuses
-    // its existing crypto identity while every post-restart /sync crosses the fault rule.
     await context.restartGatewayAfterStateMutation(async () => undefined, {
       timeoutMs: context.timeoutMs,
       waitAccountId: accountId,

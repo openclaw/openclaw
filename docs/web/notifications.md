@@ -24,6 +24,8 @@ What the Notifications page controls depends on where you opened it:
 
 The macOS app deliberately uses the native permission flow instead of browser push. That is the notification system your Mac already respects.
 
+If a notification action fails, a brief notice appears in the Control UI with a next step when the cause is known. If OpenClaw can’t confirm a change that already started, check the last confirmed settings before trying again.
+
 ## Enable browser notifications
 
 The Control UI asks for notification permission automatically the first time you send a chat message when your current Gateway access permits browser notification setup. That includes sends from **New Session** or **Start in background**. The prompt appears once per browser and origin. **Settings → Notifications** remains the manual path for enabling or repairing notifications, including after you deny the automatic prompt.
@@ -36,7 +38,7 @@ The Control UI asks for notification permission automatically the first time you
 
 Behind the scenes, enabling creates a push subscription in this browser and registers its endpoint and keys with the Gateway. The Gateway binds the subscription to the browser's paired device and, when operator roles are enabled, its authenticated user profile. The Gateway keeps browser subscriptions and its VAPID signing key in `state/openclaw.sqlite` — there is no `openclaw.json` key to edit. When the Control UI reconnects, existing subscriptions are reconciled with the Gateway automatically.
 
-Browser registration and notification settings reads do not wait for background notifications to load conversation access data. The Gateway still rechecks current access before sending each notification.
+You can register a browser or change its notification settings while the Gateway prepares alerts. The Gateway checks each recipient's current access before sending, even when an alert waits for a detailed summary.
 
 Approval notifications use generic lock-screen text. Command, working-directory, prompt, and plugin details stay out of the push payload. Selecting the notification opens the authenticated `/approve/<approvalId>` page. Before each send, the Gateway rechecks the paired device's current approval scopes, operator role, user profile, and approval visibility. A revoked or downgraded browser stops receiving approval pushes without needing to unsubscribe first.
 
@@ -51,13 +53,15 @@ Use **Agents** to choose from the Gateway’s available agents by name. Search t
 
 Single-user Gateways use their durable owner profile for account defaults, so those preferences follow the owner across devices. Connections without a profile keep the controls but store preferences only with the current browser subscription. Preferences never grant access: every delivery still rechecks the paired device, current role and scopes, authenticated profile, and session visibility. Multi-user events without an authoritative session owner are suppressed instead of being broadcast to every operator.
 
-Browsers managed through OpenClaw ID use their current membership role for notifications, even when their linked local profile has a different role. Removing the device or turning off OpenClaw ID stops its notifications. Signing in locally again in that same browser does not remove its ID device binding; a separate locally paired browser keeps its local role. If the Gateway cannot establish the ID binding during registration, reconnect before enabling notifications again.
+Browsers managed through OpenClaw ID use their current membership role for notifications, even when their linked local profile has a different role. A browser that connects through an OpenClaw ID v2 channel has no locally paired device, so its subscription is bound to its OpenClaw ID device and current access grant instead. Removing the device, revoking or replacing its grant, or turning off OpenClaw ID stops its notifications. Signing in locally again in that same browser does not remove its ID device binding; a separate locally paired browser keeps its local role. If the Gateway cannot establish the ID binding during registration, reconnect before enabling notifications again.
 
 By default, approval request and resolution notifications and [OpenClaw ID account security](#openclaw-id-owner-alerts) alerts are enabled, and every other attention category is opt-in. Quiet hours suppress matching sends rather than queueing stale alerts for later delivery.
 
 Selecting an attention notification opens its question, conversation, or automation run on the Gateway that produced it. **Agent finished** waits for completion. A parent waiting for child agents does not count as finished. The device currently showing that conversation does not receive its **Agent finished** push; other subscribed devices still do. Hiding the conversation or opening another one restores normal notification delivery for that device. Automation failures use **Scheduled task failures**, without also generating a **Background task failures** alert for the same run.
 
 **Agent finished** is sent only when an agent actually replied. A message addressed only to people doesn't start the agent, so it sends a mention but no **Agent finished**. An injected message doesn't send it either.
+
+If a question is answered, cancelled, or expires before the Gateway hands off its notification, the Gateway skips the browser push or linked chat message. A notification that was already sent still opens the question's current state.
 
 **Sessions** chooses which sessions' **Agent finished** and agent question notifications reach you:
 
@@ -169,7 +173,7 @@ Fixed the redirect loop and pushed the branch. Nothing is needed from you.
 https://claw.example/chat/research/login-fix
 ```
 
-Messages go only to direct messages with you. OpenClaw never posts a notification to a group, channel, or shared thread, and never falls back to one. A channel that cannot address you directly is skipped. Some channels can only message people who already have a conversation with the bot: a Telegram user must have started the bot, and Matrix or Google Chat need an existing direct message. Those sends fail once per notification; OpenClaw does not retry them.
+Messages go only to direct messages with you. OpenClaw never posts a notification to a group, channel, or shared thread, and never falls back to one. A channel that cannot address you directly is skipped. Some channels can only message people who already have a conversation with the bot: a Telegram user must have started the bot, a Discord user must share a server with the bot, and Matrix or Google Chat need an existing direct message. Those sends fail once per notification; OpenClaw does not retry them.
 
 When a linked account can't be reached, its row under **Chat apps** says why, for example **Not delivered: Telegram won't let this bot message you until you open it in Telegram and press Start.** The Gateway logs the reason once, when it first appears, and clears it when a later message to that account succeeds. A reason that comes from a refused send is kept in Gateway memory, so after a restart it shows again only once the next send is refused. A link the channel can never reach, such as a Telegram username instead of the numeric user ID, shows its reason right away.
 
@@ -180,7 +184,7 @@ Some notifications are skipped because you already see them:
 - The chat account the conversation is happening in. A mention inside a Slack thread does not also arrive as a Slack DM on that workspace account.
 - For **Agent finished**, the chat conversation the run's reply went to. A turn you start from a Slack DM already answers you there, so it sends no extra Slack DM; a turn you start from the Control UI in the same session still does, and so does a turn answered in a Slack channel. Browser notifications are unaffected.
 - Any session you are currently viewing in the Control UI.
-- Approvals that [approval forwarding](/tools/exec-approvals-advanced) already sends to that direct message, or that a channel account's native approval handler delivers.
+- Approvals that [approval forwarding](/tools/exec-approvals) already sends to that direct message, or that a channel account's native approval handler delivers.
 
 An approval alert reaches the person who requested it, or anyone whose role includes `operator.admin`. A request restricted to specific reviewer devices reaches administrators only. An account whose native approval handler is running is skipped for every approval, even ones that handler filters out.
 
@@ -282,6 +286,14 @@ The reason comes from the chat app. For Telegram:
 - **Use the numeric user ID**: the account was linked by username. Telegram bots can't open a DM by username; link the numeric user ID instead.
 
 In a [multi-account Telegram setup](/channels/telegram#multi-agent-account-ownership), each bot is a separate account: starting one bot does not let another message you.
+
+For Discord:
+
+- **Allow direct messages from members of a server you share with the bot, or unblock it**: your Discord privacy settings or a block stop the bot. In the server you share with the bot, open **Privacy settings** and turn on **Direct Messages**, or unblock the bot.
+- **You don't share a server with it**: Discord bots can only message people in a server with them. Join a server the bot is in.
+- **Discord has no user with this ID** or **link the numeric Discord user ID**: the link is wrong or uses a username. Link your numeric Discord user ID instead.
+
+[Set up Discord notifications](/channels/discord/sessions-and-events#receive-openclaw-notifications) covers linking.
 
 ### Tests arrive but approval requests do not
 

@@ -3,6 +3,7 @@ import {
   type CodexScheduledToolProjectionFactory,
 } from "openclaw/plugin-sdk/codex-mcp-projection";
 import { loadNodeExecAvailability } from "openclaw/plugin-sdk/node-selection-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import type { CodexPluginConfig } from "./config.js";
 import { normalizeCodexDynamicToolName } from "./dynamic-tool-profile.js";
 
@@ -36,7 +37,6 @@ export function isCodexDynamicToolExcluded(
   );
 }
 
-/** Shared only by the runtime and registered catalogs of one attempt. */
 export type NodeExecAvailabilityRef = { current?: ReturnType<typeof loadNodeExecAvailability> };
 
 export async function createNodeExecAliasDynamicTool(
@@ -44,13 +44,14 @@ export async function createNodeExecAliasDynamicTool(
   node?: string,
   discoverySignal?: AbortSignal,
   availabilityRef?: NodeExecAvailabilityRef,
+  scope?: { config?: CodexRunAttemptParams["config"]; agentId: string },
 ): Promise<OpenClawDynamicTool | undefined> {
   const pinnedNode = node?.trim();
   const availability = await (availabilityRef
     ? (availabilityRef.current ??= loadNodeExecAvailability(discoverySignal))
     : loadNodeExecAvailability(discoverySignal));
   discoverySignal?.throwIfAborted();
-  if (!availability.isAvailable(pinnedNode)) {
+  if (!availability.isAvailable(pinnedNode, scope)) {
     return undefined;
   }
   const pinnedTool = pinExecToolTarget(execTool, {
@@ -139,7 +140,6 @@ function withProcessFollowupText(
   };
 }
 
-/** Keeps replacement shell tools direct even when model metadata mandates Codex Code Mode. */
 export function placeDisabledNativeShellToolsInDirectNamespace<
   T extends { name: string; catalogMode?: string },
 >(tools: T[], nativeToolSurfaceEnabled: boolean | undefined): T[] {
@@ -148,8 +148,6 @@ export function placeDisabledNativeShellToolsInDirectNamespace<
   }
   for (const tool of tools) {
     if (CODEX_DISABLED_NATIVE_SHELL_DYNAMIC_TOOLS.has(normalizeCodexDynamicToolName(tool.name))) {
-      // Runtime tools can carry non-enumerable policy metadata and prototype behavior.
-      // Preserve the prepared object identity while changing only its Codex catalog placement.
       tool.catalogMode = "direct-only";
     }
   }

@@ -1,12 +1,9 @@
-// Snapshots every SQLite database owned by the frozen backup resource inventory.
 import type { BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { isMainThread } from "node:worker_threads";
 import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
-import { isPathInside } from "@openclaw/fs-safe/path";
-import { walkDirectory } from "@openclaw/fs-safe/walk";
 import {
   sealBackupResourceInventory,
   createBackupResourcePlan,
@@ -15,13 +12,11 @@ import {
   type BackupResourcePlan,
 } from "../commands/backup-resource-inventory.js";
 import type { BackupManifestPostgresAnchor } from "../commands/backup-verify-manifest.js";
-import { resolveGatewayLockDir } from "../config/paths.js";
-import { embedSessionColdArchivesInSnapshot } from "../config/sessions/session-cold-storage-backup.js";
+import { prepareSessionArchiveSnapshot } from "../config/sessions/session-cold-storage-backup.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-store.js";
+import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-paths.js";
 import { resolvePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { normalizeAgentId } from "../routing/session-key.js";
-import { getOrCreateWeakOwnerMap } from "../shared/weak-owner-map.js";
 import { capturePostgresBackup, readBackupEngineImage } from "../snapshot/database-backup.js";
 import { listDefaultAgentDatabasePaths } from "../state/agent-database-path-discovery.js";
 import type { OpenClawRegisteredAgentDatabase } from "../state/openclaw-agent-db-contract.js";
@@ -40,6 +35,7 @@ import {
   sanitizeOpenClawStateLeaseRows,
 } from "../state/openclaw-state-snapshot-sanitizer.js";
 import type { ReportBackupProgress, BackupProgressStage } from "./backup-progress.js";
+import { createBackupSqliteDiscovery } from "./backup-sqlite-discovery.js";
 import {
   assertBackupSqliteSourceGroup,
   captureBackupSqliteSourceGroup,
@@ -47,23 +43,17 @@ import {
   type BackupSqliteSourceGroup,
   type CanonicalSqliteSource,
 } from "./backup-sqlite-source-groups.js";
-import { isTransientSqliteBackupPath } from "./backup-volatile-filter.js";
 import { resolveClientCredentialStorePath } from "./client-credential-paths.js";
 import type { ClientCredentialDatabase } from "./client-credential-schema.js";
 import { resolveAgentPortRoots } from "./database-engine/agent-port.js";
 import { readEngineAnchor } from "./database-engine/open.js";
 import { listDatabaseEngineStores, selectDatabaseEngine } from "./database-engine/registry.js";
 import { sha256File } from "./directory-durability.js";
-import { hasErrnoCode, ignoreMissingPath as ignoreMissingSource } from "./errno.js";
+import { ignoreMissingPath as ignoreMissingSource } from "./errno.js";
 import { collectErrorGraphCandidates, formatErrorMessage } from "./errors.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
-import {
-  isAppleDoubleMetadataFile,
-  resolveSqliteDatabaseFilePaths,
-  SQLITE_SIDECAR_SUFFIXES,
-} from "./sqlite-files.js";
-import { probeSqliteDatabaseHeaders } from "./sqlite-header-probe.js";
+import { resolveSqliteDatabaseFilePaths } from "./sqlite-files.js";
 import {
   assertDeferredSqliteContent,
   type DeferredSqliteContentCheck,
@@ -95,149 +85,6 @@ function findLegacyAuditBackupStateChange(
   );
 }
 
-// The sealed inventory also bounds header answers to one backup capture.
-const sqliteHeaderAnswers = new WeakMap<BackupResourceInventory, Map<string, boolean>>();
-
-export function stripSqliteSidecarSuffix(sourcePath: string): string {
-  const sidecarSuffix = SQLITE_SIDECAR_SUFFIXES.find((suffix) => sourcePath.endsWith(suffix));
-  return sidecarSuffix ? sourcePath.slice(0, -sidecarSuffix.length) : sourcePath;
-}
-
-export function classifyBackupSqliteSource(
-  sourcePath: string,
-  inventory: BackupResourceInventory,
-): "excluded" | "sqlite" | "opaque" | "opaque-skip" | undefined {
-  const resolvedSourcePath = path.resolve(sourcePath);
-  const withinOwnedRoot =
-    isPathInside(inventory.stateDir, resolvedSourcePath) ||
-    inventory.agentRoots.some(({ sourcePath: agentRoot }) =>
-      isPathInside(agentRoot, resolvedSourcePath),
-    );
-  if (!withinOwnedRoot || inventory.isPackageContent(resolvedSourcePath)) {
-    return undefined;
-  }
-  const transient = isTransientSqliteBackupPath(resolvedSourcePath);
-  const databasePath = stripSqliteSidecarSuffix(resolvedSourcePath);
-  const nameTrusted = databasePath.endsWith(".sqlite");
-  if (!inventory.isIncludedByOwner(resolvedSourcePath)) {
-    return nameTrusted ? "excluded" : undefined;
-  }
-  if (!transient && !nameTrusted) {
-    const answers = getOrCreateWeakOwnerMap(sqliteHeaderAnswers, inventory);
-    if (!answers.has(databasePath)) {
-      for (const [pathname, sqlite] of probeSqliteDatabaseHeaders([databasePath])) {
-        answers.set(pathname, sqlite);
-      }
-    }
-    // Ordinary files must leave before the per-path privacy admission probes.
-    if (!answers.get(databasePath)) {
-      return undefined;
-    }
-  }
-  if (transient) {
-    return "excluded";
-  }
-  if (!inventory.isIncluded(resolvedSourcePath)) {
-    return nameTrusted ? "excluded" : undefined;
-  }
-  if (isAppleDoubleMetadataFile(resolvedSourcePath)) {
-    return "excluded";
-  }
-  const source = inventory.resolveSqliteSource(databasePath);
-  if (source && source.role === "unresolvable-link") {
-    return resolvedSourcePath === databasePath ? "opaque-skip" : "opaque";
-  }
-  return source ? "sqlite" : "opaque";
-}
-
-async function discoverBackupSqliteSources(params: {
-  inventory: BackupResourceInventory;
-  resourceRoots?: readonly string[];
-}): Promise<{ snapshotPaths: string[]; discoveredSourcePaths: Set<string> }> {
-  const snapshotPaths = new Set<string>();
-  const discoveredSourcePaths = new Set<string>();
-  const visitedDirectories = new Set<string>();
-  const candidates: Array<{ path: string; name: string }> = [];
-  const gatewayLockDir = resolveGatewayLockDir(params.inventory.stateDir);
-
-  const isRetainedPath = (pathname: string) =>
-    !isPathInside(gatewayLockDir, pathname) && !params.inventory.isVolatile(pathname);
-  const isSelectedPath = (pathname: string) =>
-    !params.resourceRoots ||
-    params.resourceRoots.some(
-      (root) => isPathInside(root, pathname) || isPathInside(pathname, root),
-    );
-  for (const directory of [
-    params.inventory.stateDir,
-    ...params.inventory.agentRoots.map(({ sourcePath }) => sourcePath),
-  ]) {
-    const root = path.resolve(directory);
-    if (visitedDirectories.has(root)) {
-      continue;
-    }
-    visitedDirectories.add(root);
-    const { entries, failedDirs } = await walkDirectory(root, {
-      symlinks: "include",
-      include: (entry) =>
-        (entry.kind === "file" || entry.kind === "symlink") &&
-        isSelectedPath(entry.path) &&
-        isRetainedPath(entry.path) &&
-        params.inventory.isIncludedByOwner(entry.path),
-      descend: (entry) => {
-        if (
-          visitedDirectories.has(entry.path) ||
-          !isSelectedPath(entry.path) ||
-          !isRetainedPath(entry.path) ||
-          !params.inventory.isTraversable(entry.path) ||
-          params.inventory.isPackageContent(entry.path)
-        ) {
-          return false;
-        }
-        visitedDirectories.add(entry.path);
-        return true;
-      },
-    });
-    const failure = failedDirs.find(({ error }) => !hasErrnoCode(error, "ENOENT"));
-    if (failure) {
-      throw failure.error;
-    }
-    for (const entry of entries) {
-      candidates.push(entry);
-    }
-  }
-
-  // One isolated read batch serves discovery and archive traversal. Include
-  // visited directories so traversal never launches a probe for each directory.
-  const answers = getOrCreateWeakOwnerMap(sqliteHeaderAnswers, params.inventory);
-  const probePaths = [...candidates.map((entry) => entry.path), ...visitedDirectories]
-    .map(stripSqliteSidecarSuffix)
-    .filter((pathname) => !pathname.endsWith(".sqlite"));
-  for (const [pathname, sqlite] of probeSqliteDatabaseHeaders(probePaths)) {
-    answers.set(pathname, sqlite);
-  }
-  for (const entry of candidates) {
-    if (classifyBackupSqliteSource(entry.path, params.inventory) !== "sqlite") {
-      continue;
-    }
-    discoveredSourcePaths.add(entry.path);
-    if (!SQLITE_SIDECAR_SUFFIXES.some((suffix) => entry.name.endsWith(suffix))) {
-      snapshotPaths.add(entry.path);
-    }
-  }
-
-  for (const sourcePath of params.inventory.coreDatabaseSourcePaths) {
-    if (params.inventory.isIncluded(sourcePath)) {
-      snapshotPaths.add(sourcePath);
-      discoveredSourcePaths.add(sourcePath);
-    }
-  }
-
-  return {
-    snapshotPaths: [...snapshotPaths].toSorted((left, right) => left.localeCompare(right)),
-    discoveredSourcePaths,
-  };
-}
-
 export async function discoverBackupDatabasePaths(params: {
   stateDir: string;
   config: OpenClawConfig;
@@ -265,7 +112,6 @@ export async function discoverBackupDatabasePaths(params: {
       .filter((store) => store.postgres)
       .map((store) => store.id),
   );
-  // Retained engine stores remain downgrade-sensitive when their plugin is disabled.
   const retained = plugins.plugins.flatMap((plugin) =>
     (plugin.backupResources ?? [])
       .filter((resource) => capable.has(resource.databaseFamily ?? plugin.id))
@@ -282,13 +128,11 @@ export async function discoverBackupDatabasePaths(params: {
     pluginRoots: plugins.plugins.map((plugin) => plugin.rootDir),
   });
   const inventory = sealBackupResourceInventory(resources, []);
-  // Core paths are already known; unrelated state cannot contribute plugin stores.
   paths.push(
     ...(
-      await discoverBackupSqliteSources({
-        inventory,
+      await createBackupSqliteDiscovery({
         resourceRoots: resources.pluginResourceRoots,
-      })
+      }).scan(inventory)
     ).snapshotPaths,
   );
   const existing: string[] = [];
@@ -306,7 +150,6 @@ export async function createBackupSqliteSnapshotPlan(params: {
   tempDir: string;
   legacyAuditSnapshots: readonly LegacyAuditBackupSnapshot[];
   legacyAuditDatabaseWitness?: string;
-  /** Only in an isolated backup process; preserves source artifacts and snapshot row IDs. */
   preserveSourceArtifacts?: boolean;
   localCompanion?: boolean;
   onProgress?: ReportBackupProgress;
@@ -316,6 +159,7 @@ export async function createBackupSqliteSnapshotPlan(params: {
   postgresSnapshots: Array<{ sourcePath: string; manifestSha256: string }>;
   postgresAnchors: BackupManifestPostgresAnchor[];
   discoveredSourcePaths: Set<string>;
+  headerIndexPath?: string;
   sharedDatabaseSourcePath?: string;
   deferredContentChecks: Map<string, DeferredSqliteContentCheck>;
 }> {
@@ -368,6 +212,10 @@ export async function createBackupSqliteSnapshotPlan(params: {
     let hasPostgresAnchor: boolean | undefined;
     try {
       const capture = async () => {
+        await using embed = await prepareSessionArchiveSnapshot(
+          canonicalSource?.archiveSourcePath ?? sourceDatabasePath,
+          params.tempDir,
+        );
         const snapshot = await createVerifiedSqliteSnapshot({
           sourcePath: sourceDatabasePath,
           targetPath: sourcePath,
@@ -410,6 +258,7 @@ export async function createBackupSqliteSnapshotPlan(params: {
               }
             : {}),
           requireNonEmptySource: Boolean(canonicalSource),
+          captureSource: embed,
           validate: canonicalSource
             ? (database, pathname) => {
                 hasPostgresAnchor ??= readEngineAnchor(database) !== undefined;
@@ -428,7 +277,6 @@ export async function createBackupSqliteSnapshotPlan(params: {
             : undefined,
           transform: async (database) => {
             hasPostgresAnchor ??= readEngineAnchor(database) !== undefined;
-            // Anchors are verified and captured with their PostgreSQL data below.
             if (hasPostgresAnchor) {
               return;
             }
@@ -453,7 +301,6 @@ export async function createBackupSqliteSnapshotPlan(params: {
               canonicalSource?.role === "client" &&
               tableExists(database, "native_exec_socket_credentials")
             ) {
-              // Socket authentication is installation-local and must regenerate on restore.
               executeSqliteQuerySync(
                 database,
                 getNodeSqliteKysely<ClientCredentialDatabase>(database)
@@ -461,10 +308,7 @@ export async function createBackupSqliteSnapshotPlan(params: {
                   .set({ socket_token: null }),
               );
             }
-            await embedSessionColdArchivesInSnapshot({
-              database,
-              sourceStorePath: canonicalSource?.archiveSourcePath ?? sourceDatabasePath,
-            });
+            await embed.embed(database);
           },
         });
         if (snapshot.deferredContentCheck) {
@@ -475,7 +319,6 @@ export async function createBackupSqliteSnapshotPlan(params: {
         }
       };
       const capturedPath = capturedSnapshots.get(sourceGroup);
-      // Alias staging reuses the private image but still validates its journal binding.
       await captureBackupSqliteSourceGroup(sourceGroup, async () => {
         if (capturedPath) {
           const check = deferredContentChecks.get(path.resolve(capturedPath));
@@ -483,7 +326,6 @@ export async function createBackupSqliteSnapshotPlan(params: {
             await assertDeferredSqliteContent(capturedPath, check);
           }
           await fs.copyFile(capturedPath, sourcePath, fs.constants.COPYFILE_EXCL);
-          // Keep both comparisons: a pre-copy check does not cover a mutation during copying.
           if (check) {
             deferredContentChecks.set(path.resolve(sourcePath), {
               identity: await fs.lstat(sourcePath, { bigint: true }),
@@ -565,13 +407,22 @@ export async function createBackupSqliteSnapshotPlan(params: {
       sourcePath,
       archiveSourcePath,
       skippedSourcePaths: new Set(
-        [archiveSourcePath, sourceDatabasePath].flatMap((databasePath) =>
-          resolveSqliteDatabaseFilePaths(databasePath).map((pathname) => path.resolve(pathname)),
-        ),
+        [archiveSourcePath, sourceDatabasePath].flatMap((databasePath) => {
+          const paths = resolveSqliteDatabaseFilePaths(databasePath).map((pathname) =>
+            path.resolve(pathname),
+          );
+          if (canonicalSource?.role === "agent" && engine.engine === "sqlite") {
+            paths.push(path.resolve(databasePath + ".trajectories"));
+          }
+          return paths;
+        }),
       ),
     });
   }
 
+  const headerIndexPath = path.join(params.tempDir, "sqlite-header-index");
+  using headerIndex = openNodeSqliteDatabase(headerIndexPath);
+  const discovery = createBackupSqliteDiscovery({ headerIndex, onProgress: params.onProgress });
   const globalPath = resolveOpenClawStateSqlitePath({
     ...process.env,
     OPENCLAW_STATE_DIR: params.resources.stateDir,
@@ -597,13 +448,13 @@ export async function createBackupSqliteSnapshotPlan(params: {
     const globalInventory = sealBackupResourceInventory(params.resources, [
       { role: "global", sourcePath: globalPath, identity: globalIdentity },
     ]);
-    const { snapshotPaths } = await discoverBackupSqliteSources({ inventory: globalInventory });
-    const { groups } = await planBackupSqliteSources(
-      globalInventory,
-      snapshotPaths.filter(
-        (sourcePath) => globalInventory.resolveSqliteSource(sourcePath)?.role === "global",
-      ),
-    );
+    const globalPaths =
+      globalIdentity.nlink === 1n
+        ? globalInventory.coreDatabaseSourcePaths.filter(globalInventory.isIncluded)
+        : (await discovery.scan(globalInventory)).snapshotPaths.filter(
+            (sourcePath) => globalInventory.resolveSqliteSource(sourcePath)?.role === "global",
+          );
+    const { groups } = await planBackupSqliteSources(globalInventory, globalPaths);
     globalGroup = groups.get(globalSource.sourcePath);
     await captureSource(globalPath, globalGroup, globalSource);
     sharedDatabaseSourcePath = globalSource.sourcePath;
@@ -669,7 +520,6 @@ export async function createBackupSqliteSnapshotPlan(params: {
     }
     if (discoveredPath) {
       discoveredDatabasePaths.push(discoveredPath);
-      // Keep directory links as links; publish the database at its real archive path.
       database.sourcePath = await fs.realpath(database.sourcePath);
     }
     coreDatabases.push(Object.freeze({ ...database, identity }));
@@ -681,17 +531,17 @@ export async function createBackupSqliteSnapshotPlan(params: {
     },
     coreDatabases,
   );
-  const discovery = await discoverBackupSqliteSources({ inventory });
-  const { sources, groups } = await planBackupSqliteSources(inventory, discovery.snapshotPaths);
-  for (const source of sources) {
-    if (source.archiveSourcePath !== globalPath) {
-      // The archived registry must remain the image that supplied capturedAgents.
-      await captureSource(
-        source.archiveSourcePath,
-        source.canonicalSource?.role === "global" ? globalGroup : groups.get(source.path),
-        source.canonicalSource,
-      );
-    }
+  const { snapshotPaths, discoveredSourcePaths } = await discovery.scan(inventory);
+  const { sources, groups } = await planBackupSqliteSources(inventory, snapshotPaths);
+  const remainingSources = sources.filter(
+    ({ archiveSourcePath }) => archiveSourcePath !== globalPath,
+  );
+  for (const source of remainingSources) {
+    await captureSource(
+      source.archiveSourcePath,
+      source.canonicalSource?.role === "global" ? globalGroup : groups.get(source.path),
+      source.canonicalSource,
+    );
   }
   if (globalGroup) {
     await assertBackupSqliteSourceGroup(globalGroup);
@@ -704,12 +554,16 @@ export async function createBackupSqliteSnapshotPlan(params: {
       throw new Error(`Canonical SQLite path changed after discovery: ${source.sourcePath}`);
     }
   }
+  if (remainingSources.length) {
+    await discovery.refreshHeaders(inventory);
+  }
   return {
     inventory,
     snapshots,
     postgresSnapshots,
     postgresAnchors,
-    discoveredSourcePaths: discovery.discoveredSourcePaths,
+    discoveredSourcePaths,
+    headerIndexPath,
     sharedDatabaseSourcePath,
     deferredContentChecks,
   };

@@ -205,8 +205,7 @@ it.each(["dispose", "selection", "capability", "deadline"] as const)(
       expect(subscribeMessages.mock.calls.length).toBeLessThan(20);
       expect(historyLoad(state)).toMatchObject({
         phase: "failed",
-        message:
-          "This session changed before OpenClaw could finish checking for updates. Try again.",
+        message: "The session changed while OpenClaw was connecting to live updates. Try again.",
         retryable: true,
       });
       expect(state.sessionsError).toBeNull();

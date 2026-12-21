@@ -558,7 +558,7 @@ struct ChatSessionSidebarCatalogsTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         let model = OpenClawChatViewModel(
             sessionKey: key,
-            transport: CatalogSelectionTransport(),
+            transport: ContextUsageTestTransport(),
             activeAgentId: "main",
             modelPickerStore: ChatModelPickerStore(defaults: defaults))
         defer {
@@ -634,30 +634,6 @@ struct ChatSessionSidebarCatalogsTests {
         call.reply.resume(returning: Data(#"{"ok":true}"#.utf8))
         #expect(await archive.value == !reconnect)
         #expect(self.rows(fixture, "Source:A", "Host/B") == (reconnect ? ["Thread:A/B"] : []))
-    }
-}
-
-private struct CatalogSelectionTransport: OpenClawChatTransport {
-    func requestHistory(sessionKey _: String) async throws -> OpenClawChatHistoryPayload {
-        throw CancellationError()
-    }
-
-    func requestHealth(timeoutMs _: Int) async throws -> Bool {
-        false
-    }
-
-    func events() -> AsyncStream<OpenClawChatTransportEvent> {
-        AsyncStream { $0.finish() }
-    }
-
-    func sendMessage(
-        sessionKey _: String,
-        message _: String,
-        thinking _: String,
-        idempotencyKey _: String,
-        attachments _: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
-    {
-        throw CancellationError()
     }
 }
 

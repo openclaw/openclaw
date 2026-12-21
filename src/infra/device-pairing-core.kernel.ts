@@ -38,9 +38,6 @@ import type {
   PairedDevice,
 } from "./device-pairing.types.js";
 
-// True when the incoming request only asks for roles/scopes a single existing pending
-// request (same key + role) already covers. Such subset re-requests refresh in place so
-// the owner's listed requestId stays valid; escalations still supersede with a fresh id.
 function canRefreshPendingDevicePairingRequest(
   existing: DevicePairingPendingRequest,
   incoming: Omit<DevicePairingPendingRequest, "requestId" | "ts" | "isRepair">,
@@ -95,14 +92,9 @@ function refreshPendingDevicePairingRequest(
     clientMode: incoming.clientMode ?? existing.clientMode,
     browserOrigin: existing.browserOrigin,
     remoteIp: incoming.remoteIp ?? existing.remoteIp,
-    // If either request is interactive, keep the pending request visible for approval.
     silent: Boolean(existing.silent && incoming.silent),
     isRepair: existing.isRepair || isRepair,
-    // Preserve the original creation timestamp so that reconnects cannot bump this
-    // request's queue position. Using Date.now() here would let an attacker silently
-    // refresh recency and win the implicit --latest approval race.
     ts: existing.ts,
-    // Keepalive for the pending TTL only (see pruneExpiredPending); never affects ordering.
     refreshedAtMs: nowMs,
   };
 }
@@ -114,7 +106,6 @@ function toPublicPendingDevicePairingRequest(
   return request;
 }
 
-/** Create or refresh a pending device pairing request for owner approval. */
 export function requestDevicePairingInWorker(
   req: Omit<DevicePairingPendingRequest, "requestId" | "ts" | "isRepair">,
   nowMs: number,
@@ -167,7 +158,6 @@ export function requestDevicePairingInWorker(
         req.scopes,
       ),
       remoteIp: req.remoteIp,
-      // Preserve interactive visibility when any superseded request needed attention.
       silent: Boolean(req.silent && pendingForDevice.every((pending) => pending.silent === true)),
       isRepair,
       ts: nowMs,
@@ -176,8 +166,6 @@ export function requestDevicePairingInWorker(
   }
   state.pendingById[request.requestId] = request;
   persistState(state, undefined, "pending");
-  // Surface superseded requestIds so callers can broadcast their resolution;
-  // clients otherwise keep prompting for requests that can no longer be approved.
   const superseded = created
     ? pendingForDevice
         .filter((pending) => pending.requestId !== request.requestId)
@@ -192,7 +180,6 @@ export function requestDevicePairingInWorker(
   };
 }
 
-/** Reject a pending request and revoke matching bootstrap tokens for that device. */
 export function rejectDevicePairingInWorker(
   database: OpenClawStateDatabase,
   requestId: string,
@@ -213,7 +200,6 @@ export function rejectDevicePairingInWorker(
   return { requestId, deviceId: pending.deviceId };
 }
 
-/** Remove a paired device and any pending repair requests for the same device id. */
 function removePairedDeviceRecord(state: DevicePairingStoreState, deviceId: string): void {
   delete state.pairedByDeviceId[deviceId];
   for (const [requestId, pending] of Object.entries(state.pendingById)) {
@@ -224,39 +210,50 @@ function removePairedDeviceRecord(state: DevicePairingStoreState, deviceId: stri
 }
 
 export function removePairedDeviceInWorker(
+  database: OpenClawStateDatabase,
   deviceId: string,
   nowMs: number,
 ): { deviceId: string } | null {
   const state = loadDevicePairingStateForMutation(nowMs);
   const normalized = deviceId.trim();
-  if (!normalized || !state.pairedByDeviceId[normalized]) {
+  const paired = state.pairedByDeviceId[normalized];
+  if (!normalized || !paired) {
     return null;
   }
-  removePairedDeviceRecord(state, normalized);
-  persistState(state, undefined, "both", { clearApnsNodeIds: [normalized] });
+  removeDeviceAndRevokeBootstrap(database, state, normalized, paired.publicKey, nowMs);
   return { deviceId: normalized };
 }
 
-// Browser UI clients persist their device keypair per browser profile
-// (localStorage), so each profile keeps a stable deviceId across reconnects.
-// Distinct profiles are distinct devices per the pairing docs: remembered
-// until revoked or explicitly removed. Exclude them from cluster dedup as
-// both anchor and victim so pairing one profile never prunes another.
-const PERSISTENT_BROWSER_IDENTITY_CLIENT_IDS = new Set<string>([
+function removeDeviceAndRevokeBootstrap(
+  database: OpenClawStateDatabase,
+  state: DevicePairingStoreState,
+  deviceId: string,
+  publicKey: string,
+  nowMs: number,
+): void {
+  removePairedDeviceRecord(state, deviceId);
+  persistState(state, undefined, "both", { clearApnsNodeIds: [deviceId] });
+  if (publicKey) {
+    revokeDeviceBootstrapTokensForDeviceInDatabase(database, {
+      deviceId,
+      publicKey,
+      nowMs,
+    });
+  }
+}
+
+const PERSISTENT_IDENTITY_CLIENT_IDS = new Set<string>([
   GATEWAY_CLIENT_IDS.CONTROL_UI,
   GATEWAY_CLIENT_IDS.WEBCHAT_UI,
   GATEWAY_CLIENT_IDS.BROWSER_COPILOT,
+  GATEWAY_CLIENT_IDS.MACOS_APP,
+  GATEWAY_CLIENT_IDS.LINUX_APP,
 ]);
 
-// Silent pairings from the same client software on the same host mint a fresh
-// deviceId whenever their state dir (and thus keypair) is ephemeral. The cluster
-// key groups those records so a replacement pairing can retire its predecessors.
 function silentPairingClusterKey(
   device: Pick<PairedDevice, "clientId" | "clientMode" | "displayName">,
 ): string | null {
-  if (
-    PERSISTENT_BROWSER_IDENTITY_CLIENT_IDS.has(normalizeGatewayClientName(device.clientId) ?? "")
-  ) {
+  if (PERSISTENT_IDENTITY_CLIENT_IDS.has(normalizeGatewayClientName(device.clientId) ?? "")) {
     return null;
   }
   const clientId = device.clientId?.trim().toLowerCase() ?? "";
@@ -268,21 +265,8 @@ function silentPairingClusterKey(
   return `${clientId}\0${clientMode}\0${displayName}`;
 }
 
-// A concurrently approved sibling may still be mid-handshake and not yet visible
-// to the connected-clients check; freshly approved records are never prune
-// candidates so parallel silent pairings cannot delete each other's rows.
 const PRUNE_RECENT_APPROVAL_GRACE_MS = 60_000;
 
-/**
- * Remove silent-approved sibling records superseded by a newly approved silent
- * pairing of the same client cluster. Only records whose latest approval was
- * same-host local ("silent") are eligible, as anchor and as victim: local
- * clients re-pair silently by construction and share the gateway host, so the
- * metadata cluster key cannot match a different machine. Browser UI clients
- * with durable per-profile identities are excluded from clustering entirely.
- * Currently connected devices are skipped so concurrent sessions with distinct
- * state dirs keep their tokens while live.
- */
 export function pruneSupersededSilentPairedDevicesInWorker(params: {
   deviceId: string;
   protectedDeviceIds: readonly string[];
@@ -304,7 +288,6 @@ export function pruneSupersededSilentPairedDevicesInWorker(params: {
     if (device.deviceId === anchor.deviceId) {
       continue;
     }
-    // Legacy records without approvedVia stay untouched (fail-safe).
     if (device.approvedVia !== "silent") {
       continue;
     }
@@ -336,12 +319,14 @@ export function pruneSupersededSilentPairedDevicesInWorker(params: {
   return removed;
 }
 
-/** Remove one approved paired-device role while preserving unrelated role tokens. */
-export function removePairedDeviceRoleInWorker(params: {
-  deviceId: string;
-  role: string;
-  nowMs: number;
-}): { deviceId: string; role: string; removedDevice: boolean } | null {
+export function removePairedDeviceRoleInWorker(
+  params: {
+    deviceId: string;
+    role: string;
+    nowMs: number;
+  },
+  { database }: { database: OpenClawStateDatabase },
+): { deviceId: string; role: string; removedDevice: boolean } | null {
   const state = loadDevicePairingStateForMutation(params.nowMs);
   const normalizedDeviceId = params.deviceId.trim();
   const role = normalizeDevicePairingRole(params.role);
@@ -354,10 +339,13 @@ export function removePairedDeviceRoleInWorker(params: {
   delete tokens[role];
   const remainingRoles = listApprovedPairedDeviceRoles(device).filter((entry) => entry !== role);
   if (remainingRoles.length === 0) {
-    removePairedDeviceRecord(state, normalizedDeviceId);
-    persistState(state, undefined, "both", {
-      clearApnsNodeIds: [normalizedDeviceId],
-    });
+    removeDeviceAndRevokeBootstrap(
+      database,
+      state,
+      normalizedDeviceId,
+      device.publicKey,
+      params.nowMs,
+    );
     return { deviceId: normalizedDeviceId, role, removedDevice: true };
   }
 
@@ -403,8 +391,6 @@ export function removePairedDeviceRoleInWorker(params: {
     tokens: Object.keys(tokens).length > 0 ? tokens : undefined,
   };
   if (role === "node") {
-    // The node capability surface is bound to the node role; revoking the
-    // role must revoke approved command exposure with it.
     delete next.nodeSurface;
     delete next.pendingNodeSurface;
   }
@@ -413,7 +399,6 @@ export function removePairedDeviceRoleInWorker(params: {
   return { deviceId: normalizedDeviceId, role, removedDevice: false };
 }
 
-/** Update non-auth metadata for a paired device presence/status refresh. */
 export function updatePairedDeviceMetadataInWorker(
   deviceId: string,
   patch: Partial<PairedDeviceMetadataPatch>,
@@ -447,7 +432,6 @@ export function updatePairedDeviceMetadataInWorker(
   });
 }
 
-/** Update paired-device presence only while the authenticated node generation still owns it. */
 export function updatePairedDevicePresenceInWorker(
   deviceId: string,
   patch: { lastSeenAtMs: number; lastSeenReason: string },

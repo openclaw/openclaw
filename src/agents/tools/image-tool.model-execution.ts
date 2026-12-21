@@ -1,7 +1,9 @@
 import { findCapabilityProviderById } from "../../../packages/media-generation-core/src/capability-model-ref.js";
-import { normalizeMediaProviderId } from "../../../packages/media-understanding-common/src/provider-id.js";
+import {
+  normalizeMediaExecutionProviderId,
+  normalizeMediaProviderId,
+} from "../../../packages/media-understanding-common/src/provider-id.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import type { MediaUnderstandingModelConfig } from "../../config/types.tools.js";
 import { MEDIA_CAPABILITY_DEFAULTS } from "../../media-understanding/defaults.constants.js";
 import { matchesImageEntryCapability } from "../../media-understanding/entry-capabilities.js";
 import {
@@ -12,7 +14,6 @@ import {
   buildMediaUnderstandingRegistry,
   getMediaUnderstandingProvider,
 } from "../../media-understanding/provider-registry.js";
-import type { MediaUnderstandingProvider } from "../../media-understanding/provider-types.js";
 import {
   resolveImageRequestEndpoint,
   resolveModelEntries,
@@ -52,7 +53,6 @@ export function resolveImageModelConfigForOverride(params: {
 export async function prepareImageCompressionPolicy(params: {
   abortSignal?: AbortSignal;
   cfg?: OpenClawConfig;
-  /** Model references already resolved by the image tool. */
   imageModelConfig?: ImageModelConfig | null;
   modelOverride?: string;
   imageCount: number;
@@ -61,8 +61,8 @@ export async function prepareImageCompressionPolicy(params: {
   preparedModelRuntime?: PreparedModelRuntimeSnapshot;
   operatorAuthority?: AdmittedRunOperatorAuthority;
 }): Promise<ImageCompressionPolicy> {
-  const overrideConfig = resolveImageModelConfigForOverride(params);
-  const effectiveImageModelConfig = overrideConfig ?? params.imageModelConfig;
+  const effectiveImageModelConfig =
+    params.imageModelConfig ?? resolveImageModelConfigForOverride(params);
   const effectiveCfg = effectiveImageModelConfig
     ? applyAgentDefaultModelConfig(params.cfg, "imageModel", effectiveImageModelConfig)
     : params.cfg;
@@ -91,32 +91,6 @@ export async function prepareImageCompressionPolicy(params: {
     ...(models.length > 0 ? { models } : {}),
     ...(quality ? { quality } : {}),
   };
-}
-
-function matchesImageModelEntry(params: {
-  entry: MediaUnderstandingModelConfig;
-  provider: string;
-  model: string;
-  providerRegistry: Map<string, MediaUnderstandingProvider>;
-}): boolean {
-  const configuredProvider = normalizeMediaProviderId(params.entry.provider ?? "");
-  const selectedProvider = normalizeMediaProviderId(params.provider);
-  if (
-    !configuredProvider ||
-    configuredProvider !== selectedProvider ||
-    !matchesImageEntryCapability(params)
-  ) {
-    return false;
-  }
-  const configuredModel = params.entry.model?.trim();
-  if (!configuredModel) {
-    return true;
-  }
-  const providerPrefix = `${selectedProvider}/`;
-  const normalizedConfiguredModel = configuredModel.startsWith(providerPrefix)
-    ? configuredModel.slice(providerPrefix.length)
-    : configuredModel;
-  return normalizedConfiguredModel === params.model;
 }
 
 export async function runImagePrompt(params: {
@@ -170,8 +144,6 @@ export async function runImagePrompt(params: {
           execution?.assertCurrent();
         };
         assertCurrent();
-        // The fallback candidate owns runtime loading; an unrelated media plugin must not
-        // block a selected image provider before its request timeout can start.
         const selectedProvider = preparedProviders
           ? findCapabilityProviderById({
               providers: preparedProviders,
@@ -189,26 +161,30 @@ export async function runImagePrompt(params: {
           preparedProviders ?? [],
         );
         const media = providerCfg.tools?.media;
-        const matches = media?.models?.filter((entry) =>
-          matchesImageModelEntry({ entry, provider, model: modelId, providerRegistry }),
-        );
-        const exact = matches?.find((entry) => entry.model?.trim());
-        const firstMatch = matches?.[0];
-        // Keep a URL and its headers together. A profile-only match does not redirect the image.
-        const endpointEntry =
-          exact?.baseUrl?.trim() ||
-          (media?.image?.baseUrl?.trim() && (exact?.headers || exact?.request?.headers))
-            ? exact
-            : matches?.find((entry) => !entry.model?.trim());
-        // Endpoint and timeout defaults may match a whole provider; credentials belong to an exact model entry.
         const [selected] = resolveModelEntries({
           cfg: providerCfg,
           capability: "image",
           providerRegistry,
           modelOverride: { provider, model: modelId },
         });
+        const exact = selected?.configuredModelIndex !== undefined ? selected.entry : undefined;
+        const providerId = normalizeMediaExecutionProviderId(provider);
+        const providerEntry = media?.models?.find(
+          (entry) =>
+            !entry.model?.trim() &&
+            normalizeMediaExecutionProviderId(entry.provider ?? "") === providerId &&
+            matchesImageEntryCapability({ entry, providerRegistry }),
+        );
+        const endpointEntry =
+          exact?.baseUrl?.trim() ||
+          (media?.image?.baseUrl?.trim() &&
+            (exact?.headers ||
+              exact?.request?.headers ||
+              exact?.request?.auth?.mode === "authorization-bearer"))
+            ? exact
+            : providerEntry;
         const timeoutMs = resolveTimeoutMs(
-          exact?.timeoutSeconds ?? firstMatch?.timeoutSeconds ?? media?.image?.timeoutSeconds,
+          exact?.timeoutSeconds ?? providerEntry?.timeoutSeconds ?? media?.image?.timeoutSeconds,
           MEDIA_CAPABILITY_DEFAULTS.image.timeoutSeconds,
         );
         const imageProvider = getMediaUnderstandingProvider(provider, providerRegistry);
@@ -236,7 +212,6 @@ export async function runImagePrompt(params: {
           (imageProvider?.describeImages || !imageProvider?.describeImage)
         ) {
           const describeImages = imageProvider?.describeImages ?? describeImagesWithModel;
-          // A run cancelled mid-dispatch must not buy another provider call.
           assertCurrent();
           const described = await describeImages({
             images: params.images.map((image, index) => ({
@@ -252,7 +227,6 @@ export async function runImagePrompt(params: {
         const describeImage = imageProvider?.describeImage ?? describeImageWithModel;
         const parts: string[] = [];
         for (const [index, image] of params.images.entries()) {
-          // A run cancelled mid-dispatch must not buy another provider call.
           assertCurrent();
           const described = await describeImage({
             buffer: image.buffer,

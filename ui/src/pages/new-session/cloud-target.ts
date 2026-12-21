@@ -18,7 +18,7 @@ registerSessionPlacementEnglish();
 export async function requestPlaceCatalog(
   client: Pick<GatewayBrowserClient, "request">,
   runtimeId?: string,
-  projection: Pick<EnvironmentsListParams, "includeProfiles" | "projection"> = {},
+  projection: Pick<EnvironmentsListParams, "includeProfiles" | "projection" | "agentId"> = {},
 ): Promise<{
   profiles: DraftCloudProfile[];
   environments: DraftEnvironment[];
@@ -48,7 +48,6 @@ export type CloudChoiceMenuItemsOptions = {
   onSelect: (id: string) => void;
 };
 
-/** Machine shape as a picker sub-line; providers may report neither, one, or both numbers. */
 export function machineShapeText(machine: WorkerMachineOption): string | undefined {
   const cpu = machine.cpu === undefined ? undefined : String(machine.cpu);
   const memory = machine.memoryGb === undefined ? undefined : String(machine.memoryGb);

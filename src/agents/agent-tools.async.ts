@@ -16,7 +16,6 @@ import {
 } from "./tool-construction-preparation.js";
 import type { ToolPolicyFilterEvent } from "./tool-policy-pipeline.js";
 
-/** Internal preparation data stays outside the public harness factory options. */
 export async function createOpenClawCodingToolsInternalAsync(
   options?: InternalCodingToolsOptions,
   skillReadResources?: SkillReadResources,
@@ -60,7 +59,6 @@ export async function createOpenClawCodingToolsInternalAsync(
   );
 }
 
-/** Build the SDK tool list with a fresh, source-bound exec policy. */
 export function createOpenClawCodingToolsAsync(
   options?: PluginCodingToolsOptions,
 ): Promise<AnyAgentTool[]> {
@@ -68,5 +66,7 @@ export function createOpenClawCodingToolsAsync(
     ...options,
     unverifiedExecutionPolicy: true,
     readDelegationConfig: undefined,
+    sessionEventSteerEligible: undefined,
+    sessionEventSteerNarrowed: undefined,
   });
 }

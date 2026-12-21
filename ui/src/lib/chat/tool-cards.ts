@@ -26,20 +26,18 @@ import { readBrowserTabTarget } from "../../components/browser/browser-target.ts
 import type { ToolCard, ToolCardOutcome, ToolOutputMetadata } from "./chat-types.ts";
 import { getMessageDerivations } from "./message-derivations.ts";
 import { isToolResultMessage } from "./message-normalizer.ts";
-import { readLiveDiffStat } from "./tool-call-diff.ts";
 import { readPreparedActivity } from "./tool-call-grouping.ts";
-import { readLiveToolOutput } from "./tool-live-output.ts";
+import { readLiveDiffStat, readLiveToolOutput } from "./tool-live-output.ts";
 
 export type ToolPreview = NonNullable<ToolCard["preview"]>;
 export type CanvasToolPreview = Extract<ToolPreview, { kind: "canvas" }>;
-export type ToolCardOutput = Pick<ToolCard, "outputText" | "liveOutput">;
+export type { ToolCardOutput } from "./tool-live-output.ts";
 
 const projectedStopNames = Symbol("projectedStopNames");
 type ProjectedToolMessage = Record<string, unknown> & {
   [projectedStopNames]?: ReadonlyMap<string, string>;
 };
 
-/** Attach presentation only; a folded notice does not change the raw tool receipt. */
 export function withProjectedStopName(
   message: ProjectedToolMessage,
   callId: string,
@@ -58,25 +56,6 @@ function readToolStreamResult(message: Record<string, unknown>) {
   );
 }
 
-/** Only running invocations replace output; reconciliation owns terminal results. */
-export function readLiveToolStreamOutput(
-  message: Record<string, unknown>,
-): ToolCardOutput | undefined {
-  if (
-    message["__openclawToolStreamLive"] !== true ||
-    message["__openclawToolStreamResultReceived"] === true ||
-    message["__openclawToolStreamItemEnded"] === true
-  ) {
-    return undefined;
-  }
-  const result = readToolStreamResult(message);
-  return {
-    outputText: result ? extractToolText(result) : undefined,
-    liveOutput: readLiveToolOutput(message["__openclawToolStreamLiveOutput"]),
-  };
-}
-
-/** Canonical stream messages have one invocation and at most one captured result. */
 export function readToolStreamCanvasPreview(
   message: Record<string, unknown> | undefined,
 ): CanvasToolPreview | undefined {
@@ -176,7 +155,6 @@ export function isToolCardError(card: ToolCard): boolean {
   if (card.activity) {
     return card.activity.status === "failed";
   }
-  // Progress can contain error-shaped text; only a result may imply failure.
   const canInferFailure = card.live !== true || card.completed === true;
   return card.isError ?? (canInferFailure && isToolErrorOutput(card.outputText));
 }
@@ -188,8 +166,6 @@ export function resolveToolCardOutcome(
   if (isToolCardSkipped(card)) {
     return "skipped";
   }
-  // A response receipt without a native outcome must not become a success
-  // merely because history grouped it into a completed tool row.
   if (card.toolOutput?.outcome === "unknown") {
     return isToolCardError(card) ? "failed" : "unknown";
   }
@@ -226,11 +202,14 @@ export function resolveToolCardOutcome(
 
 export function isRoutineWidgetReceipt(card: ToolCard): boolean {
   const call = unwrapToolCallForDisplay(card);
+  const name = call.name.trim().toLowerCase();
+  const args = asNullableRecord(call.args);
   return (
-    call.name.trim().toLowerCase() === "show_widget" &&
-    (card.preview?.surface === "assistant_message" ||
-      (card.outputText === undefined &&
-        asNullableRecord(asNullableRecord(call.args)?.presentation)?.target !== "node_panel")) &&
+    ((name === "browser" && args?.action === "requestLogin") ||
+      (name === "show_widget" &&
+        (card.preview?.surface === "assistant_message" ||
+          (card.outputText === undefined &&
+            asNullableRecord(args?.presentation)?.target !== "node_panel")))) &&
     !readNodePermissionRequest(asNullableRecord(card.details)?.permissionMissing) &&
     !isToolCardError(card) &&
     card.activity?.status !== "failed" &&
@@ -238,7 +217,6 @@ export function isRoutineWidgetReceipt(card: ToolCard): boolean {
   );
 }
 
-/** Preserve view incompleteness when adapting card outcomes to shared activity. */
 export function projectToolCardActivityOutcome(
   outcome: ToolCardOutcome,
 ): Pick<NonNullable<ToolCard["activity"]>, "status" | "unpairedCall"> {
@@ -316,7 +294,6 @@ function serializeToolInput(args: unknown): string | undefined {
   return JSON.stringify(args, null, 2);
 }
 
-/** Rendering only: extraction and result retrieval retain the original card. */
 export function resolveToolCardDisplay(card: ToolCard): ToolCard {
   const call = unwrapToolCallForDisplay(card);
   return call === card ? card : { ...card, ...call, inputText: serializeToolInput(call.args) };
@@ -390,7 +367,6 @@ function extractToolCards(message: unknown): ToolCard[] {
     const text = extractToolText(item);
     const details = item.details ?? m.details;
     const metadata = asNullableRecord(item["__openclaw"]);
-    // Recorded catalog prose cannot establish an execution outcome.
     const isError =
       readToolErrorFlag(item) ?? messageIsError ?? (catalogSource ? false : undefined);
     const recordedResult = !catalogSource && text ? safeParseJsonRecord(text.trim()) : undefined;
@@ -471,14 +447,11 @@ function extractToolCards(message: unknown): ToolCard[] {
       cards.find((card) => card.id === identity.id) ??
       cards.find(
         (card) =>
-          // Same-name fallback belongs to legacy blocks missing an explicit identity.
           (!callId || !card.callId) &&
           card.name === name &&
           card.outputText === undefined &&
           !fallbackMatchedCards.has(card),
       );
-    // Browser routes select the panel target. Nested content cannot override its tool
-    // envelope, and a paired result cannot override the authoritative call.
     const envelopeName = isStandaloneToolMessage ? resolveToolName({}, m) : undefined;
     const browserToolName =
       envelopeName && envelopeName !== "browser"
@@ -490,10 +463,6 @@ function extractToolCards(message: unknown): ToolCard[] {
       existing.callId ??= callId;
       existing.runId ??= runId;
       existing.parentToolCallId ??= parentToolCallId;
-      // Live tool-stream messages emit a toolresult block for partial
-      // `update` output too; completion there is owned by the stream's
-      // terminal markers (set at card creation), not block presence —
-      // otherwise a running tool flips to "succeeded" mid-execution.
       if (!isLiveToolStream) {
         existing.completed = true;
       }
@@ -570,8 +539,6 @@ export function extractToolCardsCached(message: unknown): ToolCard[] {
 
 const toolCardsByBlock = new WeakMap<object, WeakMap<object, ToolCard[]>>();
 
-// Messages and blocks are immutable snapshots, including live stream updates.
-// Key block projections by their source identities, never a temporary envelope.
 export function extractToolBlockCardsCached(
   message: Record<string, unknown>,
   block: Record<string, unknown>,
@@ -581,7 +548,7 @@ export function extractToolBlockCardsCached(
   if (cached) {
     return cached;
   }
-  const cards = extractToolCards({ ...message, content: [block] });
+  const cards = extractToolCards({ ...message, activity: undefined, content: [block] });
   if (!byBlock) {
     byBlock = new WeakMap();
     toolCardsByBlock.set(message, byBlock);

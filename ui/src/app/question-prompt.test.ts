@@ -1,5 +1,4 @@
 // @vitest-environment node
-// Control UI tests cover operator question parsing and lifecycle state.
 import {
   DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
   type GatewayProtocolRequestOptions,
@@ -411,7 +410,6 @@ describe("question resolution connection ownership", () => {
 
     const staleResolution = answerQuestion(state);
     await stale.started;
-    // Socket closure rejects its pending requests before reconnect callbacks.
     stale.reject();
     setQuestionPromptClient(state, null);
     expect(state.prompts.get("question-1")?.submitting).toBe(false);

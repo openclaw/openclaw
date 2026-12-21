@@ -17,7 +17,7 @@ export function runWithMetadataMessageAdmission<T>(
     admit: MetadataWorkerAdmission;
     database: EngineConnection;
     databasePath: string;
-    checkMessage: (facts: unknown) => void;
+    checkMessage?: (facts: unknown) => void;
   },
   controls: SessionMetadataMessageControl | undefined,
   run: (admit: MetadataWorkerAdmission, beforeFreshMessageCommit: () => void) => T,
@@ -27,7 +27,6 @@ export function runWithMetadataMessageAdmission<T>(
   let freshInvitationChecked = false;
   const readAuthority = () => {
     const source = controls?.pendingInput?.facts;
-    // Foreign custody keeps its original host owner's live assertion.
     if (source?.preparedAuthority && source.databasePath !== context.databasePath) {
       return null;
     }
@@ -39,13 +38,24 @@ export function runWithMetadataMessageAdmission<T>(
         )
       : undefined;
   };
+  let commitAdmitted = false;
+  const deferredChecks: Array<
+    { check: "pending"; authority: ReturnType<typeof readAuthority> } | { check: "fresh" }
+  > = [];
   const requestMessageCheck = (check: "pending" | "fresh") => {
-    context.checkMessage({
-      kind: "session-message",
-      domainFacts: transactionFacts,
-      check,
-      authority: check === "pending" ? readAuthority() : undefined,
-    });
+    const authority = check === "pending" ? readAuthority() : undefined;
+    if (context.checkMessage) {
+      context.checkMessage({
+        kind: "session-message",
+        domainFacts: transactionFacts,
+        check,
+        authority,
+      });
+    } else if (commitAdmitted) {
+      throw new Error("Session message check was requested after its commit admission");
+    } else {
+      deferredChecks.push(check === "pending" ? { check, authority } : { check });
+    }
     if (check === "pending") {
       pendingAuthorityChecked = true;
     } else if (controls?.mentionInvitation) {
@@ -65,8 +75,14 @@ export function runWithMetadataMessageAdmission<T>(
             ? { check: "fresh" }
             : {}),
           ...(stage === "commit" && pendingAuthorityChecked ? { authority: readAuthority() } : {}),
+          ...(stage === "commit" && deferredChecks.length > 0
+            ? { deferredChecks: [...deferredChecks] }
+            : {}),
         },
       });
+      if (stage === "commit") {
+        commitAdmitted = true;
+      }
     });
   const write = () => run(admit, () => requestMessageCheck("fresh"));
   const pending = controls?.pendingInput;

@@ -101,7 +101,6 @@ it.each([false, true])("bounds full config copies across publications (aliased: 
     return clone.mock.calls.filter(([value]) => value === config || value === source).length;
   };
   try {
-    // Changed publications own detached value facts and captures, not a cache per workspace.
     const changedCopies = aliased ? 2 : 4;
     expect(publish(a, aSource)).toBe(changedCopies);
     const pinned = capture(a);
@@ -282,13 +281,11 @@ const pluginSource = (config: OpenClawConfig) =>
 it("keeps an older runtime generation on its own published source", () => {
   const held = pluginConfig("resolved-key");
   setSnapshot(held, pluginConfig(pluginRef("PLUGIN_KEY")));
-  // A later config write adds top-level metadata the held generation never had.
   setSnapshot(
     pluginConfig("resolved-key", { lastTouchedVersion: "x" }),
     pluginConfig(pluginRef("PLUGIN_KEY"), { lastTouchedVersion: "x" }),
   );
   expect(pluginSource(held)).toEqual({ apiKey: pluginRef("PLUGIN_KEY") });
-  // A rebuild still captures an isolated, frozen pair from the held generation.
   const captured = capture(held);
   expect(captured).not.toBe(held);
   expect(Object.isFrozen(captured)).toBe(true);
@@ -302,7 +299,6 @@ it("follows a newer source republished for the same runtime object", () => {
   expect(pluginSource(runtime)).toEqual({ apiKey: pluginRef("PLUGIN_KEY_B") });
   setSnapshot(pluginConfig("resolved-key", { lastTouchedVersion: "x" }));
   expect(pluginSource(runtime)).toEqual({ apiKey: pluginRef("PLUGIN_KEY_B") });
-  // Republishing without a source makes the runtime object its own source again.
   setSnapshot(runtime);
   expect(pluginSource(runtime)).toEqual({ apiKey: "resolved-key" });
   expect(pluginSource(capture(runtime))).toEqual({ apiKey: "resolved-key" });

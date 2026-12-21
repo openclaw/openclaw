@@ -1,4 +1,3 @@
-// Provider OAuth runtime tests cover PKCE redirects, callback parsing, and token exchange helpers.
 import { describe, expect, it } from "vitest";
 import {
   generateOAuthState,
@@ -37,7 +36,6 @@ describe("provider OAuth runtime", () => {
         state: "oauth-state",
       });
     }
-    // A bare code or a state-less address carries no state; PKCE binds it to the attempt.
     expect(parseOAuthAuthorizationInput(" oauth-code ", expected)).toEqual({ code: "oauth-code" });
     expect(parseOAuthAuthorizationInput("http://localhost/cb?code=c", expected)).toEqual({
       code: "c",

@@ -11,36 +11,13 @@ How to pick the narrowest documented subpath, and the per-export mappings for th
 
 ## Import path reference
 
-Use the topical SDK guides linked from [SDK overview](/plugins/sdk-overview)
-and prefer the narrowest documented typed-public subpath. In `package.json`,
-these subpaths have both `types` and `default` export targets.
+Use the narrowest documented typed-public subpath from the [SDK overview](/plugins/sdk-overview). Typed-public subpaths have both `types` and `default` export targets in `package.json`. JavaScript-only private exports and source files are not typed third-party SDK contracts.
 
-The compiler inventory in `scripts/lib/plugin-sdk-entrypoints.json` also contains
-private-local entries. Their classification is maintained in
-`scripts/lib/plugin-sdk-private-local-only-subpaths.json`. Production-private
-entries may have JavaScript-only `default` exports for bundled or separately
-published official plugins, but their declarations are excluded from the package.
-A runtime export or a source file is not a typed third-party SDK contract.
-
-The mappings on this page are a migration subset, not the full SDK surface.
-Check both the public subpath and its actual named exports before replacing an
-import.
-
-Reserved bundled-plugin helper interfaces, including the `plugin-sdk/discord` and
-`plugin-sdk/telegram-account` compatibility facades, have been retired from the
-public SDK export map. Owner-specific
-helpers live inside the owning plugin package; shared host behavior moves
-through generic SDK contracts such as `plugin-sdk/gateway-runtime`,
-`plugin-sdk/security-runtime`, and the injected plugin API.
-
-Use the narrowest import that matches the job. If you cannot find an export,
-check the source at `src/plugin-sdk/` or ask maintainers which generic
-contract should own it.
+This page is a migration subset, not the full SDK surface. Check both the subpath and its named exports before you replace an import. Owner-specific helpers live in the owning plugin package; shared host behavior uses generic contracts such as `plugin-sdk/gateway-runtime`, `plugin-sdk/security-runtime`, and the injected plugin API. If you cannot find an export, ask maintainers which generic contract should own it.
 
 ### Removed command and channel facades
 
-The `command-auth`, `discord`, and `telegram-account` subpaths were retired on
-October 2, 2026 with explicit SDK-owner approval. Use these replacements:
+The `command-auth`, `discord`, and `telegram-account` subpaths were removed on October 2, 2026:
 
 | Removed surface                                                                         | Replacement                                                                                                                                             |
 | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -54,13 +31,7 @@ October 2, 2026 with explicit SDK-owner approval. Use these replacements:
 | `discord` channel-owned helpers and types                                               | Repository consumers use the Discord plugin's `api.ts` / `runtime-api.ts`; external plugins use generic channel contracts and the injected runtime.     |
 | `telegram-account` account resolution and types                                         | Repository consumers use the Telegram plugin's `api.ts`; external plugins use generic channel contracts and injected runtime helpers.                   |
 
-Check each named export before changing an import. The legacy sender-authorization
-types and Discord facade's permissive component/thread-binding types are removed;
-the owning APIs have their own contracts. Some legacy exports have no typed-public
-replacement and require caller changes. Do not replace them with private-local
-host exports or another plugin's private `src/*` files. Older published packages
-that import these facades must be upgraded before loading them on a host containing
-this removal; SDK-owner approval is not evidence of external migration.
+The legacy sender-authorization types and the Discord facade's component/thread-binding types are removed. Some exports have no typed-public replacement and need caller changes; do not substitute private host exports or another plugin's `src/*` files. Upgrade published packages that import these facades before upgrading the host.
 
 <a id="retained-channel-facade-mappings" />
 
@@ -78,8 +49,7 @@ For `openclaw/plugin-sdk/channel-reply-pipeline`, use these exports from
 | `resolveChannelSourceReplyDeliveryMode`                                         | `resolveChannelMessageSourceReplyDeliveryMode` |
 | `createReplyPrefixContext`, `createReplyPrefixOptions`, `createTypingCallbacks` | Same names                                     |
 
-These functions preserve the former facade's implementations. Their named
-types are also available unchanged from `channel-outbound`:
+Named types also move unchanged to `channel-outbound`:
 `ChannelReplyPipeline`, `CreateTypingCallbacksParams`, `ReplyPrefixContext`,
 `ReplyPrefixContextBundle`, `ReplyPrefixOptions`, `SourceReplyDeliveryMode`,
 and `TypingCallbacks`.
@@ -97,15 +67,7 @@ The named types `ChannelRunQueue`, `ChannelRunQueueParams`,
 `ArmableStallWatchdog`, and `StallWatchdogTimeoutMeta` also move unchanged to
 `channel-outbound`.
 
-Replace `deliverFinalizableDraftPreview` with
-`defineFinalizableLivePreviewAdapter` and `deliverWithFinalizableLivePreviewAdapter`.
-Move preview callbacks into `adapter` and handle an object result with `kind`
-and optional `liveState`, not the legacy string result. The adapter can return
-`preview-retained`; the removed wrapper mapped that kind to `normal-skipped`.
-
-The legacy `DraftPreviewFinalizerDraft` and `DraftPreviewFinalizerResult` names
-are removed. Adapt type usage to the focused live-preview contracts and account
-for the result-shape change.
+Replace `deliverFinalizableDraftPreview` with `defineFinalizableLivePreviewAdapter` and `deliverWithFinalizableLivePreviewAdapter`. Move preview callbacks into `adapter` and handle an object result with `kind` and optional `liveState` instead of a string. The adapter can return `preview-retained` (the removed wrapper mapped it to `normal-skipped`). `DraftPreviewFinalizerDraft` and `DraftPreviewFinalizerResult` are removed; use the live-preview contract types.
 
 For `openclaw/plugin-sdk/channel-message`, move outbound exports unchanged to
 `channel-outbound`, but migrate its three dispatch aliases to
@@ -117,5 +79,5 @@ For `openclaw/plugin-sdk/channel-message`, move outbound exports unchanged to
 | `hasVisibleChannelTurnDispatch`    | `hasVisibleInboundReplyDispatch`    |
 | `resolveChannelTurnDispatchCounts` | `resolveInboundReplyDispatchCounts` |
 
-These aliases share their implementations and signatures. See
+Signatures are unchanged. See
 [Channel outbound API](/plugins/sdk-channel-outbound) for the outbound contract.

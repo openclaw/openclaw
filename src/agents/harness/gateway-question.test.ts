@@ -517,7 +517,6 @@ describe("gateway harness questions", () => {
           expect.soft(resolutions()).toEqual([]);
           expect.soft(fixture.manager.get(questionId)?.status).toBe("pending");
           expect.soft(result).toHaveProperty("error");
-          // Rejection must release the reservation without replacing the question or run.
           const later = await claimPendingAgentQuestionAnswer({
             sessionKey,
             text: "Current source answer",

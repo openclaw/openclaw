@@ -3,7 +3,7 @@ import { buildAgentSystemPrompt } from "./system-prompt.js";
 
 type PromptParams = Parameters<typeof buildAgentSystemPrompt>[0];
 
-function renderPrompt(params: Partial<PromptParams> = {}) {
+function renderPrompt(params: Partial<PromptParams>) {
   return buildAgentSystemPrompt({ workspaceDir: "/tmp/openclaw", ...params });
 }
 

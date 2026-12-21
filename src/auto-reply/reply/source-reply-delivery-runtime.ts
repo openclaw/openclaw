@@ -16,7 +16,14 @@ type SourceReplyDeliveryProjection = {
 type SourceReplyDeliveryRuntime = {
   readonly origin: SourceReplyDeliveryModeOrigin;
   readonly currentMode: SourceReplyDeliveryMode;
-  track: (owner: SourceReplyDeliveryProjection) => void;
+  withFixedMode: (
+    owner: SourceReplyDeliveryProjection,
+    mode: SourceReplyDeliveryMode,
+  ) => SourceReplyDeliveryRuntime;
+  trackTurn: (
+    run: SourceReplyDeliveryProjection,
+    options?: SourceReplyDeliveryProjection,
+  ) => Disposable;
   applyMode: (owner: SourceReplyDeliveryProjection, mode: SourceReplyDeliveryMode) => void;
   applyPreparedMode: (owner: SourceReplyDeliveryProjection, mode: SourceReplyDeliveryMode) => void;
   projectSessionPrompt: (
@@ -55,7 +62,17 @@ export function createSourceReplyDeliveryRuntime(params: {
   promptComponentOffset: number | undefined;
   onModeResolved?: (mode: SourceReplyDeliveryMode) => void;
 }): SourceReplyDeliveryRuntime {
-  const projections = new Set(params.projections);
+  const turns = new Set([params.projections.slice()]);
+  const projectionsFor = (owner: SourceReplyDeliveryProjection) => {
+    const projections = new Set<SourceReplyDeliveryProjection>();
+    for (const turn of turns) {
+      for (const projection of turn) {
+        projections.add(projection);
+      }
+    }
+    projections.add(owner);
+    return projections;
+  };
   let currentMode = params.initialMode;
   let promptComponentByMode = params.promptComponentByMode;
   const projectPrompt = (projection: SourceReplyDeliveryProjection, nextComponent: string) => {
@@ -67,8 +84,6 @@ export function createSourceReplyDeliveryRuntime(params: {
     const currentComponent = Object.values(promptComponentByMode).find(
       (component) => component && prompt.slice(offset, offset + component.length) === component,
     );
-    // Replace only the delivery-owned prompt component. Later context additions
-    // must survive prepared harness selection instead of restoring a stale prompt.
     if (currentComponent && currentComponent !== nextComponent && offset >= 0) {
       const context = projection.extraSystemPromptTurnContext;
       const end = context ? context.start + context.text.length : -1;
@@ -95,7 +110,6 @@ export function createSourceReplyDeliveryRuntime(params: {
           start: context.start + nextComponent.length - currentComponent.length,
         };
       } else if (!valid || end > offset) {
-        // Never turn a stale annotation into a valid one by replacing its expected bytes.
         projection.extraSystemPromptTurnContext = undefined;
       }
       projection.extraSystemPrompt =
@@ -106,7 +120,7 @@ export function createSourceReplyDeliveryRuntime(params: {
     owner: SourceReplyDeliveryProjection,
     components: Record<SourceReplyDeliveryMode, string>,
   ) => {
-    for (const projection of new Set([...projections, owner])) {
+    for (const projection of projectionsFor(owner)) {
       projectPrompt(projection, components[currentMode]);
     }
     promptComponentByMode = components;
@@ -117,7 +131,7 @@ export function createSourceReplyDeliveryRuntime(params: {
     updatePrompt: boolean,
   ) => {
     currentMode = mode;
-    for (const projection of new Set([...projections, owner])) {
+    for (const projection of projectionsFor(owner)) {
       projection.sourceReplyDeliveryMode = mode;
     }
     if (updatePrompt) {
@@ -130,7 +144,26 @@ export function createSourceReplyDeliveryRuntime(params: {
     get currentMode() {
       return currentMode;
     },
-    track: (owner) => projections.add(owner),
+    withFixedMode: (owner, mode) => {
+      const fixed = createSourceReplyDeliveryRuntime({
+        ...params,
+        origin: "stable_policy",
+        initialMode: mode,
+        projections: [owner],
+        onModeResolved: undefined,
+      });
+      fixed.selectPromptComponents(owner, promptComponentByMode);
+      return fixed;
+    },
+    trackTurn(run, options) {
+      const turn = options ? [run, options] : [run];
+      turns.add(turn);
+      return {
+        [Symbol.dispose]() {
+          turns.delete(turn);
+        },
+      };
+    },
     applyMode: (owner, mode) => applyMode(owner, mode, false),
     applyPreparedMode: (owner, mode) => applyMode(owner, mode, true),
     selectPromptComponents,

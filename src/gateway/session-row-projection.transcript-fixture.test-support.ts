@@ -2,7 +2,6 @@ import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-en
 import { appendTranscriptEventsInTransaction } from "../config/sessions/session-accessor.sqlite-transcript-store.js";
 import { runOpenClawAgentWriteTransaction } from "../state/openclaw-agent-db.js";
 
-/** The legacy roster and transcript payload used by resident-drain regressions. */
 export function seedSessionRowProjectionTranscriptFixture() {
   const count = 2_048;
   const content = "Synthetic transcript payload. ".repeat(512);

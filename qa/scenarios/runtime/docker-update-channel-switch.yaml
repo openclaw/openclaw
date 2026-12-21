@@ -19,7 +19,7 @@ scenario:
   docsRefs:
     - docs/cli/update.md
     - docs/install/updating.md
-    - docs/help/testing-updates-plugins.md
+    - contributing/help/testing-updates-plugins.md
   codeRefs:
     - scripts/e2e/update-channel-switch-docker.sh
     - scripts/e2e/lib/update-channel-switch/assertions.mjs

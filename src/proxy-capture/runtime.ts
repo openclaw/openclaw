@@ -1,4 +1,3 @@
-// Proxy capture runtime coordinates capture sessions, proxy startup, and storage.
 import { isUtf8 } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import { URL } from "node:url";
@@ -148,7 +147,6 @@ function redactCapturePayload(
     return null;
   }
   if (Buffer.isBuffer(value) && !isUtf8(value)) {
-    // Binary frames can mix arbitrary bytes with credential text.
     return redactHeaderValues || hasRegisteredSecretValuesForRedaction()
       ? REDACTED_CAPTURE_BINARY_PAYLOAD
       : value;
@@ -170,7 +168,6 @@ function redactedCaptureJson(
   if (!serialized || (!redactHeaderValues && !hasRegisteredSecretValuesForRedaction())) {
     return serialized;
   }
-  // Redact keys and string values without treating JSON syntax or numbers as credentials.
   return serialized.replace(/"(?:\\.|[^"\\])*"/gu, (token) => {
     const content: string = JSON.parse(token);
     const redacted = redactCaptureText(content, redactHeaderValues);
@@ -368,7 +365,6 @@ function captureOwnedHttpError(
     if (asynchronous) {
       throw error;
     }
-    // Diagnostic persistence cannot replace the caller's transport rejection.
     reportCapturePersistenceFailure(owner, error);
   }
 }
@@ -399,7 +395,6 @@ function captureOwnedHttpExchange(
         : body instanceof Uint8Array
           ? Buffer.from(body.buffer, body.byteOffset, body.byteLength)
           : null;
-    // Metadata must not change while response reading or cold worker admission awaits.
     const request = prepareHttpCaptureHeaders(params);
     redactHeaderValues = request.redactHeaderValues;
     url = captureUrlFields(params.url, redactHeaderValues);
@@ -481,7 +476,6 @@ function captureOwnedHttpExchange(
                 runtime.safeJsonString,
               ),
       };
-      // Join first, then redact: secrets and UTF-8 code points can cross chunks.
       const payload =
         "buffer" in result
           ? {
@@ -494,8 +488,6 @@ function captureOwnedHttpExchange(
             }
           : undefined;
       if (completion && requestSettled) {
-        // The reader starts promptly; only terminal persistence waits for the request.
-        // A failed request suppresses its terminal event as in the synchronous path.
         void requestSettled
           .then(() => writeCaptureEvent(owner, event, payload, execution))
           .then(completion.resolve, completion.reject);
@@ -510,7 +502,6 @@ function captureOwnedHttpExchange(
       }
     }
   };
-  // This starts and clones synchronously, before the caller can consume the response.
   readCapturedResponseBodyBounded(
     params.response,
     owner,
@@ -559,7 +550,6 @@ function captureOwnedWsEvent(
   );
 }
 
-// Websocket seams call this directly because Node fetch patching cannot observe frame traffic.
 /** @deprecated Use captureWsEventAsync and await capture finalization at shutdown. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
 export function captureWsEvent(
   params: WsCaptureParams,
@@ -602,8 +592,6 @@ function runAsyncCapture(
       ? Promise.resolve(runOwnedCapture(owner, true, (execution) => capture(owner, execution)))
       : Promise.resolve();
   } catch (error) {
-    // Refusal precedes claim registration; preserve the rejection without an
-    // unhandled EventEmitter return or attaching work to a different claim.
     const failure = createDeferredCore();
     failure.reject(error);
     void failure.promise.catch(() => undefined);
@@ -678,8 +666,6 @@ export function prepareHttpCaptureForTransport() {
     owner,
     getAsyncCaptureStore(owner).then(() => undefined),
   );
-  // Reservation happens synchronously; a failed reservation must not be retried
-  // by a later transport callback. Commands on an admitted lease await readiness.
   const reserved = owner.asyncLease !== undefined;
   return (params: HttpCaptureParams | HttpCaptureErrorParams): Promise<void> => {
     const current = admission.current;

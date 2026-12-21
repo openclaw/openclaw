@@ -1,0 +1,20 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: clawrouter-openai-speech
+  sources:
+    - uri: https://github.com/openclaw/openclaw/blob/c28e44da70e580c7c8087f0dea13dff119cb21c3/extensions/clawrouter/speech-provider.ts
+      revision: c28e44da70e580c7c8087f0dea13dff119cb21c3
+extends: openclaw/base
+appliesTo:
+  providers: [clawrouter]
+  runtimes: [embedded]
+  tasks: [speech-synthesis]
+  classes: ["openclaw:clawrouter-openai-speech"]
+spec:
+  common:
+    behavior:
+      synthesis:
+        voice: alloy
+        outputFormat: mp3

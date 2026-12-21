@@ -75,7 +75,8 @@ the reader, downloads, and newly generated notes. New captures skip these rows;
 existing raw archive rows remain unchanged.
 The URL preserves the selected meeting and tab. Opening a meeting with saved
 speech automatically generates missing notes when you have write access. The
-reader shows generation progress and offers a retry if generation fails.
+reader shows generation progress. If generation fails, select **Retry** in
+the notification. After it closes, reopen the meeting to try again.
 
 **Download Markdown** includes the transcript and any stored summary.
 **Download JSONL** exports the reader's public utterance projection, excluding
@@ -150,6 +151,18 @@ summary path.
 ```
 
 The selector is the safest value to pass back to `show` or `path`.
+
+## Tool parameters
+
+The `transcripts` tool rejects unknown parameters. Only `action` is required.
+
+| Parameter                                                                | Used by                     | Notes                                        |
+| ------------------------------------------------------------------------ | --------------------------- | -------------------------------------------- |
+| `title`, `providerId`, `accountId`, `guildId`, `channelId`, `meetingUrl` | `start`, `import`           | `providerId` defaults to `manual-transcript` |
+| `sessionId`                                                              | `start`, `import`           | Optional fixed ID                            |
+| `transcript`, `speakerLabel`                                             | `import`                    | `transcript` is required                     |
+| `selector` or `sessionId`                                                | `stop`, `summarize`, `show` | Never both; prefer `selector`                |
+| `limit`, `offset`                                                        | `list`                      | `limit` 1-50, default 20                     |
 
 ## Tool selectors
 

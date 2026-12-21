@@ -8,7 +8,6 @@ import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { hasSessionPendingInputsSchema } from "../../state/openclaw-agent-pending-inputs-schema.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 
-/** Representation-only upgrade within the owning entry's fenced replacement transaction. */
 export function importPendingInputMemberRoleSources(
   database: OpenClawAgentDatabase,
   target: { sessionKey: string; sessionId: string },
@@ -34,7 +33,6 @@ export function importPendingInputMemberRoleSources(
     try {
       source = decodeQueuedOperatorRecoverySource(JSON.parse(row.origin_source_json!));
     } catch {
-      // Invalid stored sources stay invalid; migration does not manufacture authority.
       continue;
     }
     const next = importLegacyMemberQueuedSource(source, input);

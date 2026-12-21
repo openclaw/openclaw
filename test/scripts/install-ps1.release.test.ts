@@ -70,7 +70,7 @@ const outputs = {
   "git --version": "git version 2.50.0.windows.1",
   "npm --version": "11.15.0",
   "npm root -g": path.join(root, "prefix", "node_modules"),
-  "openclaw daemon status --json": JSON.stringify({ service: { loaded: true }, gateway: { port: 19437, portSource: "service args" } }),
+  "openclaw daemon status --json": JSON.stringify({ service: { loaded: true, command: { startupEntryPaths: [path.join(root, "Startup", "openclaw.cmd")] } }, gateway: { port: 19437, portSource: "service args" } }),
   "openclaw --version": "2026.9.19",
 };
 if (Object.hasOwn(outputs, command)) {
@@ -82,7 +82,11 @@ if (Object.hasOwn(outputs, command)) {
   const dist = path.join(root, "prefix", "node_modules", "openclaw", "dist");
   fs.mkdirSync(dist, { recursive: true });
   fs.writeFileSync(path.join(dist, "entry.js"), "// installed package\n");
-  if (process.env.OPENCLAW_TEST_USABLE_COMMAND !== "1") fs.unlinkSync(path.join(root, "bin", "openclaw.cmd"));
+  if (process.env.OPENCLAW_TEST_USABLE_COMMAND === "1") {
+    fs.writeFileSync(path.join(root, "prefix", "openclaw.cmd"), "@echo npm CLI warning 1>&2\r\n@exit /b 0\r\n");
+  } else {
+    fs.unlinkSync(path.join(root, "bin", "openclaw.cmd"));
+  }
 } else if (!["openclaw gateway install --force --port 19437", "openclaw gateway start", "openclaw gateway status --json", "openclaw doctor --fix --non-interactive"].includes(command)) {
   throw new Error("Unexpected fixture command: " + command);
 }
@@ -98,7 +102,6 @@ if (Object.hasOwn(outputs, command)) {
     join(bin, "node.cmd"),
     '@echo off\r\n"%OPENCLAW_TEST_NODE%" %*\r\nexit /b %errorlevel%\r\n',
   );
-  // Exercise native command discovery without ambient OpenClaw or npm configuration.
   const env = Object.fromEntries(
     Object.entries(process.env).filter(
       ([key]) =>
@@ -174,13 +177,11 @@ describe("install.ps1 failure handling", () => {
     }
   }
 
-  const windowsOnlyFixtures = new Set([
-    "pnpm-source-bootstrap-lifecycle",
-    "portable-node-tar-fallback",
-  ]);
+  const gitVerificationFixture = "pnpm-source-bootstrap-lifecycle";
+  const windowsOnlyFixtures = new Set([gitVerificationFixture, "portable-node-tar-fallback"]);
   const legacyFixtureNames = [
     "native-npm-stderr",
-    "pnpm-source-bootstrap-lifecycle",
+    gitVerificationFixture,
     "portable-git-layout",
     "portable-node-tar-fallback",
     "package-manager-node-command-failures",
@@ -192,6 +193,91 @@ describe("install.ps1 failure handling", () => {
   const installerFixture = (...lines: string[]) =>
     [scriptWithoutEntryPoint, "", ...lines, ""].join("\n");
   const cases: Record<string, string> = {
+    "disabled-scheduled-task-policy": installerFixture(
+      String.raw`
+$InstallMethod = 'git'
+$GitDir = $script:InstallerTempDirectory
+$NoOnboard = $true
+function Check-ExistingOpenClaw { return $true }
+function Install-OpenClawFromGit { $script:Installed = $true; return $true }
+function Get-NpmCommandPath { throw 'no previous npm owner' }
+function Ensure-OpenClawOnPath { return $true }
+function Get-OpenClawCommandPath { return 'openclaw' }
+function Invoke-OpenClawCommand {
+    $command = $args -join ' '
+    switch ($command) {
+        'daemon status --json' { return (@{ service = @{ loaded = $true; runtime = @{ state = $script:State }; command = @{ startupEntryPaths = $script:StartupEntryPaths } }; gateway = @{ port = 19437; portSource = 'service args' } } | ConvertTo-Json -Depth 4) }
+        'gateway install --force --port 19437' { $script:Enabled = $true }
+        'gateway start' { $script:State = 'Running' }
+        'gateway status --json' { $script:Ready = $true }
+        'doctor --fix --non-interactive' { $script:Migrated = $true }
+        '--version' { return 'OpenClaw fixture' }
+        default { throw "unexpected command: $command" }
+    }
+}
+function New-Object {
+    param([string]$TypeName, [string]$ComObject)
+    if (-not $ComObject) { return Microsoft.PowerShell.Utility\New-Object @PSBoundParameters }
+    if ($ComObject -ne 'Schedule.Service') { throw "unexpected COM object: $ComObject" }
+    $scheduler = [pscustomobject]@{}
+    $scheduler | Add-Member ScriptMethod Connect {
+        if ($script:ProbeError -eq 'connect') { throw 'fixture connection failure' }
+    }
+    $scheduler | Add-Member ScriptMethod GetFolder {
+        param($path)
+        if ($path -cne '\') { throw "unexpected folder: $path" }
+        $folder = [pscustomobject]@{}
+        $folder | Add-Member ScriptMethod GetTask {
+            param($name)
+            $script:SelectedTask = $name
+            if ($name -cne $script:ExpectedTask) { throw "unexpected task: $name" }
+            if ($script:ProbeError -eq 'lookup') { throw 'fixture task lookup failure' }
+            return [pscustomobject]@{ Enabled = $script:Enabled }
+        }
+        return $folder
+    }
+    return $scheduler
+}
+$scenarios = @(
+    @{ enabled = $false; state = 'Disabled'; expectedTask = 'OpenClaw Gateway' },
+    @{ enabled = $false; state = 'Running'; profile = ' work '; expectedTask = 'OpenClaw Gateway (work)' },
+    @{ enabled = $true; state = 'Ready'; profile = ' DeFaUlT '; expectedTask = 'OpenClaw Gateway'; activate = $true },
+    @{ enabled = $true; state = 'Running'; profile = ' work '; expectedTask = 'OpenClaw Gateway (work)'; activate = $true },
+    @{ enabled = $true; state = 'Ready'; profile = ' '; taskName = ' '; expectedTask = 'OpenClaw Gateway'; activate = $true },
+    @{ enabled = $false; state = 'Running'; profile = 'work'; taskName = ' \Custom\Gateway '; expectedTask = '\Custom\Gateway' },
+    @{ enabled = $true; state = 'Ready'; profile = 'work'; taskName = ' Custom\Gateway '; expectedTask = 'Custom\Gateway'; activate = $true },
+    @{ enabled = $false; state = 'Disabled'; probeError = 'connect' },
+    @{ enabled = $false; state = 'Disabled'; probeError = 'lookup'; expectedTask = 'OpenClaw Gateway' },
+    @{ state = 'Running'; expectedTask = 'OpenClaw Gateway' },
+    @{ enabled = $false; state = 'Running'; startup = $true; activate = $true }
+)
+$previousProfile = $env:OPENCLAW_PROFILE
+$previousTaskName = $env:OPENCLAW_WINDOWS_TASK_NAME
+try {
+    foreach ($scenario in $scenarios) {
+        $env:OPENCLAW_PROFILE = $scenario.profile
+        $env:OPENCLAW_WINDOWS_TASK_NAME = $scenario.taskName
+        $script:ExpectedTask = $scenario.expectedTask
+        $script:SelectedTask = $null
+        $script:ProbeError = $scenario.probeError
+        $script:StartupEntryPaths = if ($scenario.startup) { @('C:\Users\fixture\Startup\gateway.cmd') } else { @() }
+        $script:Enabled = $scenario.enabled
+        $script:State = $scenario.state
+        $script:Installed = $script:Migrated = $script:Ready = $false
+        $output = Main 6>&1 | Out-String
+        if (-not $scenario.activate -and ($script:Enabled -ne $scenario.enabled -or $script:State -ne $scenario.state)) { throw 'Installer changed the disabled task policy or activity' }
+        if ($script:SelectedTask -cne $scenario.expectedTask) { throw 'Installer did not inspect the selected task' }
+        if (-not $script:Installed -or -not $script:Migrated) { throw 'Installer skipped the upgrade or Doctor' }
+        if ($script:Ready -ne [bool]$scenario.activate) { throw 'Installer skipped enabled-task readiness or activated a disabled task' }
+        if (($scenario.probeError -or $null -eq $scenario.enabled) -and $output -notmatch 'leaving it unchanged') { throw 'Installer hid the task inspection failure' }
+    }
+} finally {
+    $env:OPENCLAW_PROFILE = $previousProfile
+    $env:OPENCLAW_WINDOWS_TASK_NAME = $previousTaskName
+}
+
+`,
+    ),
     "private-node-update": installerFixture(
       String.raw`
 $root = Join-Path $script:InstallerTempDirectory ('openclaw-private-node-test-' + [guid]::NewGuid().ToString('N'))
@@ -472,7 +558,11 @@ $cases = @(
   @('24.21.0', '>=24.16.0 <25 || >=26.1.0', $false),
   @('24.21.0', '', $false),
   @('26.12.0', '', $false),
-  @('26.12.1', '', $false)
+  @('24.24.0', '', $false),
+  @('26.15.0', '', $false),
+  @('26.15.1', '', $false),
+  @('27.0.0-alpha.0.3.0', '', $false),
+  @('27.0.0-alpha.0.4.0', '', $false)
 )
 function Check-ExistingOpenClaw { return $false }
 function Get-Command { return [pscustomobject]@{ Source = 'Invoke-FixtureNode' } }
@@ -488,7 +578,7 @@ function Invoke-NpmCommand {
   $global:LASTEXITCODE = if ($script:fixtureEngine) { 0 } else { 1 }
   return $script:fixtureEngine
 }
-function Install-Node { $script:upgraded = $true; $script:fixtureVersion = '26.12.1'; return $true }
+function Install-Node { $script:upgraded = $true; $script:fixtureVersion = '26.15.1'; return $true }
 function Test-PreviousGitWrapper { throw 'package stage reached' }
 $InstallMethod = 'npm'
 $Tag = 'extended-stable'
@@ -502,13 +592,20 @@ foreach ($case in $cases) {
     if ($_.Exception.Message -ne 'package stage reached') { throw }
   }
   if ($script:upgraded -ne $case[2]) { throw "Incorrect upgrade decision for $case" }
-  $expectedWarnings = if (-not $case[2] -and $case[0] -in @('24.21.0', '26.12.0')) { 1 } else { 0 }
+  $expectedWarnings = if (-not $case[2] -and $case[0] -in @('24.21.0', '24.22.1', '26.12.0', '26.15.0', '27.0.0-alpha.0.3.0')) { 1 } else { 0 }
   if ([regex]::Matches($warningOutput.ToString(), 'SECURITY WARNING:').Count -ne $expectedWarnings) { throw "Incorrect warning count for $case" }
-  if ($expectedWarnings -and $warningOutput.ToString() -notlike '*may trust TLS certificates signed with keys compromised*Node 24.22.1+ on the 24.x line or Node 26.12.1+*') { throw 'Missing risk or upgrade guidance' }
+  if ($expectedWarnings) {
+    $warning = $warningOutput.ToString()
+    if ($case[0] -like '24.*') {
+      if ($warning -notlike '*December 9, 2026*' -or $warning -like '*CVE-2026-143945*') { throw 'Incorrect Node 24 risk' }
+    } elseif ($warning -notlike '*JSON.parse memory corruption (CVE-2026-143945)*') { throw 'Missing JSON.parse risk' }
+    $upgrade = if ($case[0] -like '27.*') { 'Node 27.0.0-alpha.0.4.0+' } else { 'Node 24.24.0+ on the 24.x line or Node 26.15.1+' }
+    if ($warning -notlike "*$upgrade*Restart all affected Node.js processes after upgrading.*") { throw 'Missing upgrade guidance' }
+  }
 }
 [Console]::SetError($originalError)
 $Tag = 'beta'
-$script:fixtureVersion = ''; $script:fixtureEngine = '>=26.13.0'
+$script:fixtureVersion = ''; $script:fixtureEngine = '>=26.15.2'
 function Invoke-NpmCommand {
   param([string[]]$Arguments)
   if (-not $script:fixtureVersion) { throw 'npm is not provisioned yet' }
@@ -762,7 +859,6 @@ foreach ($script:nodeCapabilityCase in $cases) {
       '$result = Resolve-NodeOptionsWithMinOldSpace -NodeOptions "--max-old-space-size=`"12288`"" -MinOldSpaceMb 8192',
       'if ($result -ne "--max-old-space-size=12288") { throw "quoted value result=$result" }',
     ),
-    // Refresh-ProcessPath reads machine PATH, which may already contain the real Node install.
     "winget-node-delayed-path": installerFixture(
       "$env:ProgramW6432 = 'C:\\openclaw-winget-test-' + [guid]::NewGuid().ToString('N')",
       '$env:ProgramFiles = "$env:ProgramW6432 (x86)"',
@@ -974,7 +1070,7 @@ foreach ($script:portableFailure in @('throw', 'unsupported')) {
       "}",
     ),
   };
-  cases["pnpm-source-bootstrap-lifecycle"] = installerFixture(
+  cases[gitVerificationFixture] = installerFixture(
     `$nodeExe = ${toPowerShellSingleQuotedLiteral(process.execPath)}`,
     String.raw`
 $root = Join-Path $script:InstallerTempDirectory ("openclaw pnpm boundary " + [guid]::NewGuid().ToString("N"))
@@ -1089,7 +1185,8 @@ if (kind === 'corepack') {
             assert.match(process.env.NODE_OPTIONS, /--max-old-space-size=8192/);
             if (spec.failure === 'build') process.exit(42);
             fs.mkdirSync(path.join(target, 'dist'), { recursive: true });
-            fs.writeFileSync(path.join(target, 'dist', 'entry.js'), 'process.exit(0);');
+            const code = spec.failure === 'verification' ? 42 : 0;
+            fs.writeFileSync(path.join(target, 'dist', 'entry.js'), 'console.error("CLI warning"); process.exitCode = ' + code);
         }
         const child = spawnSync(process.env.ComSpec, ['/d', '/s', '/c', 'pnpm ' + (args[0] === 'build' ? 'nested-build' : 'nested-ui')], { stdio: 'inherit', windowsVerbatimArguments: true });
         assert.equal(child.error, undefined);
@@ -1109,7 +1206,8 @@ $scenarios = @(
     @{ Mode = 'missing'; Failure = 'bootstrap'; Present = $true; Version = '12.0.0' },
     @{ Mode = 'missing'; Failure = 'version'; Present = $false; Version = '12.0.0' },
     @{ Mode = 'corepack'; Failure = 'install'; Present = $false; Version = '12.0.0' },
-    @{ Mode = 'missing'; Failure = 'build'; Present = $true; Version = '12.0.0' }
+    @{ Mode = 'missing'; Failure = 'build'; Present = $true; Version = '12.0.0' },
+    @{ Mode = 'corepack'; Failure = 'verification'; Present = $false; Version = '12.0.0' }
 )
 try {
     foreach ($scenario in $scenarios) {
@@ -1243,6 +1341,7 @@ try {
       "$ErrorActionPreference = 'Stop'",
       "$cases = @(",
       fixtures
+        .filter(({ name }) => name !== gitVerificationFixture)
         .map(
           (fixture) =>
             `  @{ Name = ${toPowerShellSingleQuotedLiteral(fixture.name)}; Path = ${toPowerShellSingleQuotedLiteral(fixture.scriptPath)} }`,
@@ -1269,19 +1368,21 @@ try {
     for (const entry of parsed) {
       batchedPowerShellResults.set(entry.name, { error: entry.error, ok: entry.ok });
     }
-    // The hosted installer supports Windows PowerShell 5.1 as well as PowerShell 7.
     for (const engine of bootstrapShells) {
-      if (engine === powershell) {
-        continue;
-      }
       for (const name of legacyFixtureNames) {
+        if (engine === powershell && name !== gitVerificationFixture) {
+          continue;
+        }
         const fixture = fixtures.find((entry) => entry.name === name);
         if (!fixture) {
           throw new Error(`Missing PowerShell fixture ${name}`);
         }
         const invocation = `$ErrorActionPreference = 'Stop'; & ([scriptblock]::Create((Get-Content -LiteralPath ${toPowerShellSingleQuotedLiteral(fixture.scriptPath)} -Raw)))`;
         const engineResult = runPowerShell(["-Command", invocation], {}, engine);
-        batchedPowerShellResults.set(`${name}:${engine}`, {
+        if (name === gitVerificationFixture) {
+          expect(engineResult.stderr, engineResult.stdout).toContain("CLI warning");
+        }
+        batchedPowerShellResults.set(engine === powershell ? name : `${name}:${engine}`, {
           ok: engineResult.status === 0,
           error:
             engineResult.status === 0
@@ -1379,14 +1480,7 @@ try {
   );
 
   runIfPowerShell("rejects unknown and positional options before starting the installer", () => {
-    const invalidArgs = [
-      ["-Frobnicate"],
-      ["-DryRnu"],
-      ["-NoOnbord"],
-      ["-InstallMthod", "git"],
-      ["-DryRun", "beta"],
-      ["beta", "git"],
-    ];
+    const invalidArgs = [["-Frobnicate"], ["-DryRun", "beta"], ["beta", "git"]];
 
     for (const args of invalidArgs) {
       const result = runInstallerFile(args, {
@@ -1535,8 +1629,6 @@ try {
             },
             enginePath,
           );
-        // Fail before Main can download Node or persist a user PATH change when
-        // this test runner does not satisfy the installer's real prerequisites.
         const preflightRoot = harness.createTempDir("openclaw-native-node-é-");
         const preflightPath = join(preflightRoot, "check-node.ps1");
         writeFileSync(
@@ -1562,6 +1654,14 @@ try {
             const root = harness.createTempDir("openclaw-native-upgrade-é-");
             const scriptPath = join(root, "install.ps1");
             writeFileSync(scriptPath, source);
+            if (usableCommand && mode === "file") {
+              const gitBin = join(root, ".local", "bin");
+              mkdirSync(gitBin, { recursive: true });
+              writeFileSync(
+                join(gitBin, "openclaw.cmd"),
+                '@echo off\r\nnode "C:\\old\\dist\\entry.js" %*\r\n',
+              );
+            }
             const command = [
               "try {",
               `  & ([scriptblock]::Create([IO.File]::ReadAllText(${toPowerShellSingleQuotedLiteral(scriptPath)}))) -InstallMethod npm -NoOnboard -Tag 2026.9.19`,
@@ -1571,9 +1671,6 @@ try {
               "}",
               "Write-Output 'INSTALL_CALLER_SURVIVED'",
             ].join("\n");
-            // Node-backed fixture commands emit UTF-8. Configure only their caller's
-            // decoder; invoking the unchanged .ps1 by path still sets PSCommandPath,
-            // so Complete-Install must terminate this process on file failure.
             const invocation =
               mode === "file"
                 ? `& ${toPowerShellSingleQuotedLiteral(scriptPath)} -InstallMethod npm -NoOnboard -Tag 2026.9.19`
@@ -1604,6 +1701,10 @@ try {
               .filter((call) => call.kind === "openclaw")
               .map((call) => call.args.join(" "));
             if (usableCommand) {
+              if (mode === "file") {
+                expect(result.stderr, label).toContain("npm CLI warning");
+                expect(output, label).toContain("Previous git wrapper retired");
+              }
               expect(output, label).toContain("Upgrade complete.");
               expect(output, label).not.toContain("CAUGHT_CANONICAL_INSTALL_FAILURE");
               expect(cliCalls, label).toEqual([

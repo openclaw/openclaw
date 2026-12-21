@@ -35,7 +35,6 @@ function requireObject(value: unknown, label: string): Record<string, unknown> {
   return record;
 }
 
-// Body whitespace carries Markdown; control labels still use trimmed values.
 function readRequiredString(value: unknown, label: string, trim = true): string {
   if (typeof value !== "string") {
     throw new Error(`${label} must be a string`);
@@ -176,8 +175,6 @@ function parseSelectOptions(
   });
 }
 
-// Presentation sends reach this parser too, so it keeps their stateless agent-control ids.
-// Other internal ids (approvals, questions) stay builder-only.
 function readAgentControlCustomId(raw: unknown): string | undefined {
   const customId = normalizeOptionalString(raw);
   return isDiscordAgentControlCustomId(customId) ? customId : undefined;

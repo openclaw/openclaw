@@ -1,4 +1,3 @@
-// Owns persistent replay key codecs and per-operation database admission capture.
 import { sha256HexPrefixCore } from "@openclaw/normalization-core/node-crypto";
 import { resolveNonNegativeIntegerOption } from "../../packages/normalization-core/src/number-coercion.js";
 import { wrapPluginStateError } from "../plugin-state/plugin-state-store.database.js";
@@ -111,7 +110,6 @@ export function createPersistentStoreResolver(options: PersistentDedupeOptions) 
       return {
         namespace: storeOptions.namespace,
         get: () => {
-          // Each worker call captures matching admission synchronously after this check.
           context.admission.assertCurrent();
           return (store ??=
             pluginId !== undefined
@@ -125,7 +123,6 @@ export function createPersistentStoreResolver(options: PersistentDedupeOptions) 
         },
       };
     } catch (error) {
-      // Memory-only hits do not require a usable database, as before the worker cutover.
       const failure = wrapPluginStateError(
         error,
         "lookup",

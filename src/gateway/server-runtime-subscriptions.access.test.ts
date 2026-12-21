@@ -300,7 +300,6 @@ it.each(["agent", "chat"] as const)(
         sessionId: entry.sessionId,
         ...(kind === "agent" ? { kind: "agent" as const } : {}),
       });
-      // An earlier identity observer can retire the live caller after COMMIT.
       const abort = onSessionIdentityMutation((mutation) => {
         if (mutation.kind === "replace" && mutation.previous.sessionId === entry.sessionId) {
           requestRpcSourceCancellation(run.entry, undefined);
@@ -359,7 +358,6 @@ it("retires the identity listener with the Gateway lifecycle and installs one on
     start();
     first.lifecycleUnsub();
     replaceSessionEntrySync(scope, { sessionId: "restarted", updatedAt: 4 });
-    // This primitive write has one identity publication, with no RPC notice.
     expect(readGatewayAccessRevision()).toBe(stopped + 1);
   });
 });

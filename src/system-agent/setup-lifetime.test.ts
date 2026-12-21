@@ -1,15 +1,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withTestTimeout,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withTestTimeout } from "../../test/helpers/promise.js";
 import {
   prepareSystemAgentRunAdmission,
   resolveAdmittedRunActiveAssertion,
 } from "../agents/admitted-run-context.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { readConfigFileSnapshot } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { rotateAgentEventLifecycleGeneration } from "../infra/agent-events.js";
@@ -63,7 +60,6 @@ afterEach(() => {
   resetAgentRunRegistryForTest();
 });
 
-// Keep the dispatcher and disk owners real; only inference and preparation reads are substituted.
 it.each([
   { phase: "config", loss: "close" },
   { phase: "config", loss: "replace" },
@@ -83,7 +79,7 @@ it.each([
   const admitted = await admission.admit("embedded");
   const abort = new AbortController();
   const beforePersistentApply = resolveAdmittedRunActiveAssertion(admitted, abort.signal)!;
-  const entered = createDeferred();
+  const entered = createTestCheckpoint();
   const resume = createDeferred();
   let paused = false;
   let completion: Promise<unknown> | undefined;
@@ -140,7 +136,6 @@ it.each([
       });
     }
     if (phase === "exec-approval") {
-      // Revoke after import but before invoking the real synchronous SQLite updater.
       preparation.execImport = () => {
         beforePersistentApply();
         admission.close();
@@ -169,7 +164,7 @@ it.each([
         (error: unknown) => ({ error }),
       );
     await withTestTimeout(
-      awaitGateBeforeSettlement(entered.promise, completion, "setup ended before pause"),
+      entered.waitBefore(completion, "setup ended before pause"),
       10_000,
       "setup did not reach preparation pause",
     );

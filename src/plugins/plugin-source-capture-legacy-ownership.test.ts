@@ -40,7 +40,6 @@ afterEach(() => {
 });
 
 it.each([
-  // name, current uid, peer uid, capture uid, owner changes, removed
   ["foreign capture under root", 0, 501, 501, false, false],
   ["owner changes before removal", 0, 501, 0, true, false],
   ["current user scratch", 501, 0, 501, false, true],

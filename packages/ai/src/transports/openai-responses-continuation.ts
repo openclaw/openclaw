@@ -1,5 +1,11 @@
 import { createHash, type Hash } from "node:crypto";
-import type { ModelRequestHeaders } from "@openclaw/llm-core";
+import {
+  DEGENERATE_OUTPUT_ERROR_CODE,
+  type Context,
+  type Message,
+  type Model,
+  type ModelRequestHeaders,
+} from "@openclaw/llm-core";
 import { writeStableStringify } from "@openclaw/normalization-core";
 import { sha256StableValue } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -11,14 +17,31 @@ import {
   type ProviderStateScope,
   type SessionResourceOwner,
 } from "../session-resources.js";
-import type { OpenAIResponsesRequestParams } from "./openai-responses-contracts.js";
+import type {
+  OpenAIResponsesRequestParams,
+  OpenAIResponsesOptions,
+} from "./openai-responses-contracts.js";
 import {
+  type CompactedDeadlineEvidence,
+  isTimingItem,
+  matchCompletedReplies,
+  persistentChainLostError,
+  restoreCompactedResponsesDeadline,
+} from "./openai-responses-input-replay.js";
+import {
+  getResponsesInputOrigin,
   hasSameResponsesInputPrefix,
   jsonValuesEqual,
+  matchesResponsesInputOrigin,
   projectedJsonEqual,
   projectJsonObject,
+  projectJsonPair,
   projectJsonValue,
 } from "./openai-responses-json-projection.js";
+import {
+  prepareCompactedInput,
+  type TakeCompactedInput,
+} from "./openai-responses-params-internal.js";
 import {
   canReferenceResponsesReasoningHistory,
   replayResponsesReasoningUpdates,
@@ -34,20 +57,16 @@ import {
 import { isSanitizedFrozenResponsesInput } from "./responses-image-payload-sanitizer.js";
 import { sha256Hex } from "./transport-utils.js";
 
-// Keep completed baselines across ordinary conversation gaps; ready entries are
-// bounded by count and serialized content size so the longer idle window cannot
-// retain an unbounded backlog. Session cleanup discards them earlier.
 const HTTP_CONTINUATION_IDLE_TTL_MS = 90 * 60 * 1000;
 const MAX_HTTP_CONTINUATION_READY_ENTRIES = 1000;
 const MAX_HTTP_CONTINUATION_RETAINED_BYTES = 64 * 1024 * 1024;
-// Per-turn and per-run identity headers stay out of the connection identity; the slot key
-// carries the conversation's session, and a fork sends its own run's session headers.
 const RUN_HEADERS = new Set([
   "traceparent",
   "x-openclaw-turn-id",
   "x-openclaw-turn-attempt",
   "x-openclaw-session-id",
   "x-client-request-id",
+  "x-request-id",
 ]);
 
 export type ResponsesContinuationRequest = Record<string, unknown> &
@@ -62,7 +81,7 @@ export type ResponsesContinuationState = {
   lastResponseItems: ResponseOutputItem[];
   pendingToolCalls?: Array<{ callId: string; itemId?: string }>;
 };
-type ContinuationResponse = { id: string; output: ResponseOutputItem[] };
+type ContinuationResponse = { id: string; output: ResponseOutputItem[]; store?: boolean | null };
 export type ResponsesContinuationStatus =
   | "continued"
   | "explicit_previous_response_id"
@@ -72,7 +91,6 @@ export type ResponsesContinuationStatus =
   | "request_changed";
 
 function requestWithoutInput(request: ResponsesContinuationRequest): ResponsesContinuationRequest {
-  // Instructions and tools apply to the current response and remain on every wire request.
   const {
     input: _input,
     previous_response_id: _previousResponseId,
@@ -91,13 +109,11 @@ function requestWithoutInput(request: ResponsesContinuationRequest): ResponsesCo
   return { ...rest, metadata };
 }
 
-// Match replay's ID shaping while keeping unrelated ID edits visible to history checks.
 function canonicalizeToolCallId(callId: unknown, itemId: unknown): unknown {
   if (typeof callId !== "string") {
     return callId;
   }
   const paired = typeof itemId === "string" && itemId ? `${callId}|${itemId}` : callId;
-  // Replay leaves provider-shaped IDs untouched; match that short-circuit.
   if (!shouldNormalizeOpenAIResponsesToolCallId(paired)) {
     return callId;
   }
@@ -116,7 +132,6 @@ function responseToolCalls(items: readonly unknown[]): ResponsesContinuationTool
 }
 
 function toolCallReplayShapes(call: ResponsesContinuationToolCall): string[] {
-  // Membership checks and same-owner map writes already tolerate duplicate spellings.
   return [
     call.callId,
     canonicalizeToolCallId(call.callId, call.itemId),
@@ -156,8 +171,6 @@ export function recordResponsesContinuationState(
     seenCalls.add(key);
     return true;
   });
-  // A later response can supersede the one that introduced an unresolved async call.
-  // Keep its raw ID while the full transcript still has the call but no output.
   const input: readonly unknown[] = lastRequest.input ?? [];
   const ownerByReplayShape = toolCallOwnerByReplayShape(uniqueCalls);
   const replayedCallIds = new Set<string>();
@@ -191,15 +204,11 @@ export function recordResponsesContinuationState(
   return {
     lastRequest,
     lastResponseId: response.id,
-    // Hosted search runs on the server and has no transcript block, so replay never
-    // sends it back. The server keeps it under previous_response_id.
     lastResponseItems: response.output.filter((item) => item.type !== "web_search_call"),
     pendingToolCalls,
   };
 }
 
-// Cached output keeps raw IDs; compare with and without the item ID because replay may omit it.
-// `fromResponse` also gates provider-output argument normalization below.
 function normalizeAssistantReplayInput(
   input: readonly unknown[],
   fromResponse = false,
@@ -220,8 +229,6 @@ function normalizeAssistantReplayInput(
     ) {
       return item;
     }
-    // Unchanged frozen wire items can reuse their JSON projection. Mutable/opaque
-    // inputs still need rest-copy semantics (getters, prototypes and omitted fields).
     if (
       !fromResponse &&
       getAiTransportHost().immutableData?.isDeeplyFrozenPlainData(item) &&
@@ -245,7 +252,6 @@ function normalizeAssistantReplayInput(
     }
     const { id: rawId, status: _status, ...stableItem } = item;
     if (item.type === "function_call_output") {
-      // Output ID and status affect replayed input; keep them in the prefix comparison.
       if ("id" in item) {
         stableItem.id = item.id;
       }
@@ -254,13 +260,11 @@ function normalizeAssistantReplayInput(
       }
     }
     if ("call_id" in stableItem) {
-      // Only function_call pairs IDs; function_call_output references the bare call ID.
       const itemId =
         item.type === "function_call" && !(fromResponse && ignoreCachedItemIds) ? rawId : undefined;
       stableItem.call_id = canonicalizeToolCallId(stableItem.call_id, itemId);
     }
     if (fromResponse && item.type === "function_call") {
-      // Already-sent input stays strict so a real edit cannot reuse an old response.
       stableItem.arguments = normalizeOpenAIResponsesToolArguments(
         stableItem.arguments,
         replayedInput?.[index],
@@ -279,17 +283,20 @@ function normalizeAssistantReplayInput(
   });
 }
 
-// Compare tool results by their uniquely identified call occurrence, not a lossy ID alias.
 type NormalizedContinuationHistory = {
   items: unknown[];
-  callOwners: Map<number, object>;
+  callOwners: (number | string | undefined)[];
 };
+
+function callOwnerJson(owner: number | string) {
+  return typeof owner === "number" ? { callOwner: owner } : { unknownCallId: owner };
+}
 
 function normalizeContinuationHistory(
   input: readonly unknown[],
 ): NormalizedContinuationHistory | undefined {
   const normalized = normalizeAssistantReplayInput(input);
-  const callOwners = new Map<number, object>();
+  const callOwners: NormalizedContinuationHistory["callOwners"] = [];
   const calls = responseToolCalls(input);
   const ownerByReplayShape = toolCallOwnerByReplayShape(calls);
   let callIndex = 0;
@@ -298,7 +305,7 @@ function normalizeContinuationHistory(
     if (!isRecord(item) || !isRecord(normalizedItem)) {
       continue;
     }
-    let callId: object;
+    let callId: number | string;
     if (item.type === "function_call") {
       if (typeof normalizedItem.call_id !== "string") {
         return undefined;
@@ -307,44 +314,54 @@ function normalizeContinuationHistory(
       if (callOwner !== callIndex) {
         return undefined;
       }
-      callId = { callOwner };
+      callId = callOwner;
       callIndex += 1;
     } else if (item.type === "function_call_output" && typeof item.call_id === "string") {
       const owner = ownerByReplayShape.get(item.call_id);
       if (owner === null) {
         return undefined;
       }
-      callId =
-        owner === undefined
-          ? { unknownCallId: canonicalizeToolCallId(item.call_id, undefined) }
-          : { callOwner: owner };
+      callId = owner ?? String(canonicalizeToolCallId(item.call_id, undefined));
     } else {
       continue;
     }
     if (normalizedItem === item && !("toJSON" in normalized)) {
-      callOwners.set(index, callId);
+      callOwners[index] = callId;
     } else {
       const ownedItem = normalizedItem === item ? { ...normalizedItem } : normalizedItem;
-      ownedItem.call_id = callId;
+      ownedItem.call_id = callOwnerJson(callId);
       normalized[index] = ownedItem;
     }
   }
   return { items: normalized, callOwners };
 }
 
-function projectContinuationHistory(history: NormalizedContinuationHistory): unknown {
-  const projected = projectJsonObject(history.items);
-  // Immutable tool sources project before replacing their call IDs. Copy the cached
-  // projection so call ownership remains request-local and cannot poison later comparisons.
-  if (Array.isArray(projected)) {
-    for (const [index, callId] of history.callOwners) {
-      const item: unknown = projected[index];
-      if (isRecord(item)) {
-        projected[index] = { ...item, call_id: callId };
-      }
-    }
+function equalContinuationHistory(
+  current: NormalizedContinuationHistory,
+  previous: NormalizedContinuationHistory,
+): boolean {
+  const [left, right] = projectJsonPair(current.items, previous.items);
+  if (!Array.isArray(left) || !Array.isArray(right)) {
+    return projectedJsonEqual(left, right);
   }
-  return projected;
+  return (
+    left.length === right.length &&
+    left.every((item: unknown, index) => {
+      const other: unknown = right[index];
+      const owner = current.callOwners[index];
+      const otherOwner = previous.callOwners[index];
+      return item === other && isRecord(item)
+        ? owner === otherOwner
+        : projectedJsonEqual(
+            owner !== undefined && isRecord(item)
+              ? { ...item, call_id: callOwnerJson(owner) }
+              : item,
+            otherOwner !== undefined && isRecord(other)
+              ? { ...other, call_id: callOwnerJson(otherOwner) }
+              : other,
+          );
+    })
+  );
 }
 
 export function responsesContinuationRequestFingerprint(
@@ -354,12 +371,14 @@ export function responsesContinuationRequestFingerprint(
 }
 
 type ResponsesPrefixCheckpoint = { previous?: ResponsesPrefixCheckpoint; digest?: Hash };
+type ResponsesReasoningPrefix = { digest: Hash; length: number };
 const emptyPrefix = { digest: createHash("sha256").update("[") };
 const prefixCheckpoints = new WeakMap<object, ResponsesPrefixCheckpoint>();
 
 function appendPrefixValues(digest: Hash, values: readonly unknown[], offset: number): void {
   let text = "";
   let index = offset;
+  const ancestors = new Map<object, boolean>();
   const write = (chunk: string) => {
     text += chunk;
     if (text.length >= 16_384) {
@@ -371,17 +390,73 @@ function appendPrefixValues(digest: Hash, values: readonly unknown[], offset: nu
     if (index > 0) {
       write(",");
     }
-    writeStableStringify(projectJsonValue(value, String(index++), new Map()) ?? null, write);
+    writeStableStringify(projectJsonValue(value, String(index++), ancestors) ?? null, write);
   }
   digest.update(text);
+}
+
+function checkpointResponsesReasoningPrefix(
+  input: readonly unknown[],
+  output: readonly unknown[],
+  previousState: ResponsesContinuationState | undefined,
+  previous: ResponsesReasoningPrefix | undefined,
+): { prefix: ResponsesReasoningPrefix; hash: string } {
+  const previousInput = previousState?.lastRequest.input ?? [];
+  const previousOutput = previousState?.lastResponseItems ?? [];
+  let offset = previous?.length ?? 0;
+  const sharedInputLength = Math.min(offset, previousInput.length);
+  let length = 0;
+  for (const item of input) {
+    const origin = getResponsesInputOrigin(item);
+    if (!origin || !matchesResponsesInputOrigin(item, origin)) {
+      break;
+    }
+    if (
+      offset &&
+      length < sharedInputLength &&
+      origin !== getResponsesInputOrigin(previousInput[length])
+    ) {
+      offset = 0;
+    }
+    length++;
+  }
+  if (
+    offset > length ||
+    (offset > previousInput.length &&
+      (offset !== previousInput.length + previousOutput.length ||
+        !jsonValuesEqual(
+          normalizeAssistantReplayInput(input.slice(previousInput.length, offset)),
+          normalizeAssistantReplayInput(previousOutput, true, false, previousOutput),
+        )))
+  ) {
+    offset = 0;
+  }
+  const digest = ((offset && previous?.digest) || emptyPrefix.digest).copy();
+  appendPrefixValues(digest, normalizeAssistantReplayInput(input.slice(offset, length)), offset);
+  const checkpointInput =
+    length < input.length ||
+    output.some(
+      (item) => !isRecord(item) || (item.type !== "message" && item.type !== "reasoning"),
+    );
+  const prefix = checkpointInput ? { digest: digest.copy(), length } : undefined;
+  appendPrefixValues(
+    digest,
+    [
+      ...normalizeAssistantReplayInput(input.slice(length)),
+      ...normalizeAssistantReplayInput(output, true, false, output),
+    ],
+    length,
+  );
+  return {
+    prefix: prefix ?? { digest: digest.copy(), length: length + output.length },
+    hash: digest.update("]").digest("hex"),
+  };
 }
 
 export function responsesContinuationPrefixFingerprint(
   input: readonly unknown[],
   output: readonly unknown[] = [],
 ): string {
-  // These hashes are persisted. Copy the SHA state, never substitute a hash of entry hashes.
-  // The complete immutable identity chain fences rewrites, branches and replay reordering.
   const immutable = getAiTransportHost().immutableData;
   let prefix: ResponsesPrefixCheckpoint = emptyPrefix;
   let retainedDigest = emptyPrefix.digest;
@@ -418,7 +493,6 @@ export function responsesContinuationPrefixFingerprint(
         normalizeAssistantReplayInput(input.slice(retainedLength, length)),
         retainedLength,
       );
-      // One SHA checkpoint per requested boundary, not per historical entry.
       prefix.digest = digest.copy();
     }
     if (length < input.length || output.length > 0) {
@@ -456,8 +530,6 @@ export function resolveResponsesContinuationRequest(
   if (request.previous_response_id) {
     return { request, continuationStatus: "explicit_previous_response_id" };
   }
-  // Referenced controls remain active even when omitted from the wire delta.
-  // Check compatibility whether the caller supplied them or needs rehydration.
   if (!canReferenceResponsesReasoningHistory(continuation.lastRequest, request)) {
     return { request, continuationStatus: "request_changed" };
   }
@@ -467,8 +539,6 @@ export function resolveResponsesContinuationRequest(
     continuation.lastResponseItems.length,
     steering,
   );
-  // Required input creates a new response with current settings. The same
-  // history validation below still binds it to the accepted steering's parent.
   if (
     steering !== "required-input" &&
     !jsonValuesEqual(requestWithoutInput(prepared), requestWithoutInput(continuation.lastRequest))
@@ -483,7 +553,6 @@ export function resolveResponsesContinuationRequest(
   }
   const replayedToolRoundInput = currentInput.slice(previousInput.length, baselineLength);
   const replayedToolRound = normalizeAssistantReplayInput(replayedToolRoundInput);
-  // Replay may keep or omit function_call.id, so compare both cached forms.
   const historyToolRoundUnchanged = [false, true].some((ignoreCachedItemIds) =>
     jsonValuesEqual(
       replayedToolRound,
@@ -533,15 +602,11 @@ export function resolveResponsesContinuationRequest(
     if (
       normalizedPrevious === undefined ||
       normalizedCurrent === undefined ||
-      !projectedJsonEqual(
-        projectContinuationHistory(normalizedCurrent),
-        projectContinuationHistory(normalizedPrevious),
-      )
+      !equalContinuationHistory(normalizedCurrent, normalizedPrevious)
     ) {
       return { request, continuationStatus: "history_changed" };
     }
   }
-  // Restore accepted replay IDs in the delta to match the provider's cached call.
   const delta = currentInput.slice(baselineLength);
   const cachedResponseItems = continuation.lastResponseItems;
   const pendingToolCalls = continuation.pendingToolCalls ?? [];
@@ -557,7 +622,6 @@ export function resolveResponsesContinuationRequest(
   const currentCallOffset = pendingToolCalls.length;
   const ownerByReplayShape = toolCallOwnerByReplayShape(cachedCalls);
 
-  // Lossy shaping is safe only when a replayed call or output has one cached owner.
   for (const index of currentResponseCalls.keys()) {
     const replayedCallId = replayedCalls[index]?.call_id;
     if (
@@ -579,7 +643,6 @@ export function resolveResponsesContinuationRequest(
       continue;
     }
     const owner = ownerByReplayShape.get(item.call_id);
-    // Unknown or shared shapes cannot identify a cached call; resend full history to preserve pairing.
     if (owner === undefined || owner === null) {
       return { request, continuationStatus: "history_changed" };
     }
@@ -589,8 +652,6 @@ export function resolveResponsesContinuationRequest(
     }
     restoredInput.push(rawCallId === item.call_id ? item : { ...item, call_id: rawCallId });
   }
-  // Restoration only changes output call IDs on items sliced from current input;
-  // unknown or ambiguous IDs reject continuation before this cast.
   // SAFETY: restoration above preserves item shape as documented above.
   const restoredResponseInput = restoredInput as ResponseInput;
   return {
@@ -610,6 +671,7 @@ type HttpContinuationEntry =
       sessionId: string;
       owner: SessionResourceOwner;
       state: ResponsesContinuationState;
+      reasoningPrefix?: ResponsesReasoningPrefix;
       idleTimer: ReturnType<typeof setTimeout>;
       retainedBytes: number;
       jsonBytes: ReadonlyMap<string | object, number>;
@@ -617,16 +679,12 @@ type HttpContinuationEntry =
   | { kind: "claimed"; sessionId: string; owner: SessionResourceOwner };
 
 const httpContinuationEntries = new Map<string, HttpContinuationEntry>();
-// Commit order owns eviction order. Index only ready entries so eviction work
-// stays bounded even when many requests are still in flight.
 const readyHttpContinuationEntries = new Map<
   string,
   Extract<HttpContinuationEntry, { kind: "ready" }>
 >();
-// Updated with ready-entry insertion/removal; no full-cache scan on commit.
 let httpContinuationRetainedBytes = 0;
 
-// Keep timer closures outside the attempt scope, which retains prior baselines and callers.
 function createHttpContinuationTimer(key: string): ReturnType<typeof setTimeout> {
   const timer = setTimeout(() => {
     const entry = httpContinuationEntries.get(key);
@@ -638,7 +696,6 @@ function createHttpContinuationTimer(key: string): ReturnType<typeof setTimeout>
   return timer;
 }
 
-// Timers and released handles must not remove a replacement claim.
 function deleteHttpContinuationIfOwned(key: string, entry: HttpContinuationEntry): void {
   if (httpContinuationEntries.get(key) !== entry) {
     return;
@@ -651,7 +708,6 @@ function deleteHttpContinuationIfOwned(key: string, entry: HttpContinuationEntry
   httpContinuationEntries.delete(key);
 }
 
-// Evict oldest committed baselines until the incoming entry fits both bounds.
 function evictReadyEntriesForCapacity(pendingBytes: number): void {
   for (;;) {
     const overCapacity = readyHttpContinuationEntries.size >= MAX_HTTP_CONTINUATION_READY_ENTRIES;
@@ -689,18 +745,264 @@ function connectionIdentity(params: HttpContinuationIdentity): string {
   );
 }
 
+function compactedToolBaseline(
+  state: ResponsesContinuationState,
+  request: ResponsesContinuationRequest,
+  messages: readonly Message[],
+): ResponsesContinuationState | undefined {
+  const index = messages.findLastIndex((message) => message.role === "assistant");
+  const response = messages[index];
+  if (
+    response?.role !== "assistant" ||
+    response.stopReason !== "toolUse" ||
+    response.responseId !== state.lastResponseId ||
+    response.model !== request.model
+  ) {
+    return undefined;
+  }
+  const rawCalls = response.content.filter((item) => item.type === "toolCall");
+  const rawResults = messages.slice(index + 1).filter((message) => message.role === "toolResult");
+  if (
+    !rawCalls.length ||
+    rawCalls.length !== rawResults.length ||
+    rawCalls.some(
+      (call, i) => call.id !== rawResults[i]?.toolCallId || call.name !== rawResults[i]?.toolName,
+    )
+  ) {
+    return undefined;
+  }
+  const input = request.input;
+  if (!input || state.pendingToolCalls?.length) {
+    return undefined;
+  }
+  const lastResponseItems = state.lastResponseItems.filter((item) => item.type !== "reasoning");
+  const calls = responseToolCalls(lastResponseItems);
+  const lastCall = input.findLastIndex((item) => item.type === "function_call");
+  const start = lastCall + 1 - lastResponseItems.length;
+  if (!calls.length || start < 0) {
+    return undefined;
+  }
+  const results = input.slice(lastCall + 1).filter((item) => item.type === "function_call_output");
+  if (
+    results.length !== calls.length ||
+    calls.some((call, i) => !toolCallReplayShapes(call).includes(results[i]?.call_id ?? ""))
+  ) {
+    return undefined;
+  }
+  return {
+    ...state,
+    lastRequest: { ...state.lastRequest, input: input.slice(0, start) },
+    lastResponseItems,
+  };
+}
+
+function lastUnanchoredTiming(
+  input: NonNullable<ResponsesContinuationRequest["input"]>,
+  ids: ReadonlySet<string>,
+) {
+  return input.findLastIndex((item: unknown) => isTimingItem(item) && ids.has(item.id));
+}
+
+function persistentTransitionIndex(
+  input: NonNullable<ResponsesContinuationRequest["input"]>,
+  completedReplies?: ReadonlySet<number>,
+): number | undefined {
+  let start: number | undefined;
+  let timed = false;
+  let replied = false;
+  for (const [index, item] of input.entries()) {
+    if ("role" in item && item.role === "user") {
+      if (replied && !timed) {
+        start = index;
+      }
+      timed = false;
+      replied = false;
+    } else if (isTimingItem(item)) {
+      timed = true;
+    } else if (("role" in item && item.role === "assistant") || item.type === "function_call") {
+      replied = !completedReplies || completedReplies.has(index);
+    }
+  }
+  return start;
+}
+
+export class PersistentResponsesTurn {
+  #compacted = false;
+  #transitionIndex?: number;
+  readonly reasoning: { effort?: never; experimental: { persistent: { deadline: "24h" } } } = {
+    experimental: { persistent: { deadline: "24h" } },
+  };
+
+  restoreCompactedContext(
+    model: Model,
+    context: Context,
+    sessionId: string,
+    readHistory: Parameters<typeof restoreCompactedResponsesDeadline>[3],
+    options: OpenAIResponsesOptions,
+  ) {
+    let takeCompactedInput: TakeCompactedInput | undefined;
+    let missingDeadline: CompactedDeadlineEvidence | undefined;
+    const restored = restoreCompactedResponsesDeadline(
+      context,
+      model,
+      sessionId,
+      readHistory,
+      (timingIds) => {
+        const prepared = prepareCompactedInput(
+          model,
+          context,
+          { ...options, sessionId },
+          timingIds,
+        );
+        if (!this.#discardsTiming(prepared.input, prepared.evidence)) {
+          return false;
+        }
+        takeCompactedInput = prepared.take;
+        missingDeadline = prepared.evidence;
+        return true;
+      },
+    );
+    return { context: restored, missingDeadline, takeCompactedInput };
+  }
+
+  #discardsTiming(
+    input: NonNullable<ResponsesContinuationRequest["input"]>,
+    evidence: CompactedDeadlineEvidence,
+    source: "request" | "provider-replay" = "request",
+  ) {
+    const start = persistentTransitionIndex(
+      input,
+      matchCompletedReplies(input, evidence.dialogue, source),
+    );
+    const last = lastUnanchoredTiming(input, evidence.timingIds);
+    return (
+      start !== undefined && last >= 0 && last < Math.min(this.#transitionIndex ?? start, start)
+    );
+  }
+
+  wireRequest(
+    request: OpenAIResponsesRequestParams,
+    missingDeadline?: CompactedDeadlineEvidence,
+  ): OpenAIResponsesRequestParams {
+    const { input, reasoning: _reasoning, tools, ...rest } = request;
+    if (missingDeadline) {
+      const last = lastUnanchoredTiming(input, missingDeadline.timingIds);
+      if (
+        last >= 0 &&
+        (request.previous_response_id ||
+          !this.#discardsTiming(
+            input,
+            missingDeadline,
+            this.#replay ? "provider-replay" : "request",
+          ))
+      ) {
+        throw persistentChainLostError();
+      }
+    }
+    if (this.#transitionIndex === undefined) {
+      return request;
+    }
+    const base = {
+      ...rest,
+      tools: tools?.filter((tool: unknown) => !isRecord(tool) || tool.type !== "clock"),
+    };
+    if (request.previous_response_id) {
+      return { ...base, input };
+    }
+    const update = {
+      type: "configuration_update" as const,
+      reasoning: this.reasoning,
+      tools: { add: [{ definition: { type: "clock" } }] },
+    };
+    const start = this.#transitionIndex;
+    const history = input.slice(0, start).filter((item) => !isTimingItem(item));
+    return { ...base, input: [...history, update, ...input.slice(start)] };
+  }
+
+  recordCompaction(messages: readonly Message[]) {
+    const response = messages.findLast((message) => message.role === "assistant");
+    this.#compacted = Boolean(
+      this.#previous &&
+      response?.stopReason === "toolUse" &&
+      response.responseId === this.#previous.lastResponseId,
+    );
+  }
+
+  #identity?: string;
+  #previous?: ResponsesContinuationState;
+  #pending?: { signal: AbortSignal; previous: ResponsesContinuationState };
+  #replay?: readonly unknown[];
+
+  prepare(
+    params: HttpContinuationIdentity & {
+      request: ResponsesContinuationRequest;
+      resumingTool: boolean;
+      signal?: AbortSignal;
+      messages: readonly Message[];
+      missingDeadline?: CompactedDeadlineEvidence;
+    },
+  ) {
+    if (
+      params.missingDeadline &&
+      !this.#discardsTiming(params.request.input ?? [], params.missingDeadline)
+    ) {
+      throw persistentChainLostError();
+    }
+    const identity = connectionIdentity(params);
+    const reason: unknown = this.#pending?.signal.reason;
+    const retry =
+      isRecord(reason) && reason.code === DEGENERATE_OUTPUT_ERROR_CODE
+        ? this.#pending?.previous
+        : undefined;
+    const compacted = this.#compacted;
+    this.#compacted = false;
+    const previous =
+      compacted && this.#previous
+        ? compactedToolBaseline(this.#previous, params.request, params.messages)
+        : (this.#previous ?? retry);
+    const { request, continuationStatus } = resolveResponsesContinuationRequest(
+      previous && (params.resumingTool || compacted || retry)
+        ? {
+            ...previous,
+            lastRequest: { ...previous.lastRequest, service_tier: params.request.service_tier },
+          }
+        : previous,
+      params.request,
+    );
+    if (
+      (this.#identity !== undefined && this.#identity !== identity) ||
+      ((this.#identity !== undefined || params.resumingTool) && continuationStatus !== "continued")
+    ) {
+      throw persistentChainLostError();
+    }
+    if (!previous) {
+      this.#transitionIndex = persistentTransitionIndex(params.request.input ?? []);
+    }
+    this.#identity = identity;
+    this.#pending = previous && params.signal ? { signal: params.signal, previous } : undefined;
+    this.#previous = undefined;
+    const replay = this.#replay ? [...this.#replay, ...(request.input ?? [])] : undefined;
+    const wire = replay ? { ...params.request, input: replay } : request;
+    return {
+      request: previous ? wire : undefined,
+      commit: (response: ContinuationResponse) => {
+        this.#pending = undefined;
+        this.#previous = recordResponsesContinuationState(previous, params.request, response, true);
+        const stored = params.request.store === true && response.store === true;
+        this.#replay = stored
+          ? undefined
+          : [...(replay ?? params.request.input ?? []), ...response.output];
+        return stored;
+      },
+    };
+  }
+}
+
 function continuationKey(sessionId: string, identity: HttpContinuationIdentity): string {
   const owner = getSessionResourceOwnerId(getAiTransportHost());
   return `${owner}\0${sessionId}\0${connectionIdentity(identity)}`;
 }
 
-/**
- * A run that reads a conversation without writing it (a session fork) continues from the
- * writer's last stored response, so it reads the writer's server-side prefix, which can hold
- * more than a full replay of the same history. Like a steering create it keeps its own settings;
- * the history check still binds its input to that response. It claims and records nothing, so
- * the writer's next turn continues its own chain. Without a ready baseline it sends full input.
- */
 export function readOpenAIResponsesHttpContinuation(
   params: HttpContinuationIdentity & { sessionId: string; request: ResponsesContinuationRequest },
 ): ResponsesContinuationRequest | undefined {
@@ -720,7 +1022,6 @@ export function readOpenAIResponsesHttpContinuation(
   return resolved.continuationStatus === "continued" ? resolved.request : undefined;
 }
 
-/** Only the conversation writer's scope reaches the slot; every other run sends full input. */
 export function claimOpenAIResponsesHttpContinuation(
   params: HttpContinuationIdentity & {
     scope: ProviderStateScope;
@@ -739,15 +1040,49 @@ export function claimOpenAIResponsesHttpContinuation(
     deleteHttpContinuationIfOwned(key, previous);
   }
   const request = previous ? params.request : (params.restoreRequest?.() ?? params.request);
-  const resolved = resolveResponsesContinuationRequest(previous?.state, request);
-  const fullRequest = resolved.fullRequest ?? request;
-  const continuationRequest = params.request.store === false ? fullRequest : resolved.request;
+  const previousState = previous?.state;
+  const stateless = params.request.store === false;
+  const resolved =
+    previousState &&
+    (!stateless ||
+      replayResponsesReasoningUpdates(
+        previousState.lastRequest,
+        request,
+        previousState.lastResponseItems.length,
+      ) !== request)
+      ? resolveResponsesContinuationRequest(previousState, request)
+      : undefined;
+  const fullRequest = resolved?.fullRequest ?? request;
+  const continuationRequest = stateless ? fullRequest : (resolved?.request ?? request);
   const claimed = { kind: "claimed", sessionId, owner } as const;
   httpContinuationEntries.set(key, claimed);
+  let reasoningPrefix: ResponsesReasoningPrefix | undefined;
+  let reasoningInput: ResponsesContinuationRequest["input"];
   return {
-    // Unstored HTTP responses cannot be referenced, but their prompt prefix can still be cached.
     request: continuationRequest,
     fullRequest,
+    prefixFingerprint: (
+      effectiveRequest: ResponsesContinuationRequest,
+      input: readonly unknown[],
+      output: readonly unknown[],
+    ) => {
+      const first = input[0];
+      const origin = getResponsesInputOrigin(first);
+      if (!origin || origin === first || Object.getPrototypeOf(input) !== Array.prototype) {
+        return responsesContinuationPrefixFingerprint(input, output);
+      }
+      reasoningInput = effectiveRequest.input?.slice();
+      const result = checkpointResponsesReasoningPrefix(
+        reasoningInput ?? input,
+        output,
+        previousState,
+        effectiveRequest.model === previousState?.lastRequest.model
+          ? previous?.reasoningPrefix
+          : undefined,
+      );
+      reasoningPrefix = result.prefix;
+      return result.hash;
+    },
     commit: (
       effectiveRequest: ResponsesContinuationRequest,
       response: ContinuationResponse,
@@ -758,15 +1093,12 @@ export function claimOpenAIResponsesHttpContinuation(
       }
       const state = recordResponsesContinuationState(
         previous?.state,
-        effectiveRequest,
+        reasoningInput ? { ...effectiveRequest, input: reasoningInput } : effectiveRequest,
         response,
         previous !== undefined && dispatchedPreviousResponseId === previous.state.lastResponseId,
       );
-      // Serialized-content budget, not JavaScript heap overhead.
       const { retainedBytes, jsonBytes } = retainedJsonBytes(state, previous?.jsonBytes);
       if (retainedBytes > MAX_HTTP_CONTINUATION_RETAINED_BYTES) {
-        // Keep other sessions when this baseline cannot fit alone. Its next
-        // request sends full history; the completed response remains valid.
         deleteHttpContinuationIfOwned(key, claimed);
         return;
       }
@@ -775,6 +1107,7 @@ export function claimOpenAIResponsesHttpContinuation(
         ...claimed,
         kind: "ready",
         state,
+        reasoningPrefix,
         idleTimer: owner.runInDetachedAsyncContext(() => createHttpContinuationTimer(key)),
         retainedBytes,
         jsonBytes,

@@ -56,11 +56,10 @@ suite.define(() => {
         );
         const row =
           surface === "list"
-            ? page.locator(".session-data-row").filter({ hasText: target.label })
+            ? page.locator(".session-row").filter({ hasText: target.label })
             : page.locator('.sidebar-recent-session[data-session-key="' + target.key + '"]');
         const openDelete = async () => {
           await ui.visible(row);
-          // Click Advanced on the first frame, before its parent menu finishes opening.
           const openingFrame =
             surface === "sidebar"
               ? await page.addStyleTag({
@@ -82,7 +81,6 @@ suite.define(() => {
             ui.menuItem(page.locator("openclaw-session-menu"), "Delete…"),
           );
           const dialog = await support.waitForConfirmModal(page);
-          // Bound automations render as cards that name the job without its ID.
           await dialog
             .getByRole("listitem")
             .filter({ hasText: "Nightly backup" })
@@ -103,7 +101,7 @@ suite.define(() => {
         expect
           .soft(await dialog.textContent())
           .toContain(
-            'Automations linked to "Backup maintenance" may keep running after deletion. Disable or remove them separately.',
+            'Automations linked to "Backup maintenance" may keep running after deletion. In Automations, disable jobs to stop future runs. To remove copied chat text, edit or delete the reminder.',
           );
         await ui.button(dialog, "Cancel").click();
         await dialog.waitFor({ state: "detached" });

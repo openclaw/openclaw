@@ -26,7 +26,6 @@ type WorkboardStore = {
 };
 type ProofMode = "sqlite" | "state-postgres" | "workboard-postgres";
 
-// Exercise the public plugin API without importing its implementation into core type graphs.
 const { WorkboardStore } = await vi.importActual<{
   WorkboardStore: { openSqlite(workerModuleUrl: URL): WorkboardStore };
 }>("../../../extensions/workboard/runtime-api.js");
@@ -89,7 +88,6 @@ async function runProof(stateDir: string, mode: ProofMode) {
   fs.writeFileSync(process.env.OPENCLAW_CONFIG_PATH!, JSON.stringify(config));
   await installGatewayDatabaseEngine();
   if (mode === "workboard-postgres") {
-    // Later plugin opens must use the boot fact after the SecretRef is unavailable.
     fs.unlinkSync(secretFile);
   }
   const selection = getDatabaseEngineSelection();

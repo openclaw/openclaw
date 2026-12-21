@@ -65,6 +65,7 @@ const publicationWorkspaceActions = [
   "edit",
   "ready",
   "request_review",
+  "rebase",
   "upload_evidence",
 ];
 
@@ -73,6 +74,7 @@ const commentIssueNumber = Type.Optional(
 );
 const assignee = Type.Optional(GitHubPublicationAddAssigneeSchema.properties.assignee);
 const GITHUB_PUBLISH_TOOL_TIMEOUT_MS = 600_000;
+const GITHUB_UPLOAD_EVIDENCE_TIMEOUT_MS = 180_000;
 
 export const githubPublishToolDefinition = {
   name: "github_publish",
@@ -93,7 +95,6 @@ export const githubPublishToolDefinition = {
   ),
 };
 
-/** Describe the schema after policy filtering, without claiming prepared runtime capabilities. */
 export function describeGitHubPublishToolPreview(parameters: unknown): string {
   const properties = isRecord(parameters) ? parameters.properties : undefined;
   const action = isRecord(properties) ? properties.action : undefined;
@@ -104,8 +105,6 @@ export function describeGitHubPublishToolPreview(parameters: unknown): string {
   return `GitHub actions in this preview: ${actions.join(", ")}. Some actions depend on the prepared runtime; previewing them grants no execution authority.`;
 }
 
-// Tool construction runs every turn; one schema object per availability combination keeps
-// identity-keyed schema normalization and prepared-descriptor caches warm.
 const githubPublishParameterSchemas = new Map<string, AnyAgentTool["parameters"]>();
 const githubPublicationObservationParameters = Type.Object(
   {
@@ -126,7 +125,6 @@ function resolveGitHubPublishParameters(params: {
 }): AnyAgentTool["parameters"] {
   const { publicationAvailable, refreshBaseAvailable, evidenceAvailable, workspaceActions } =
     params;
-  // workspaceActions derives from the availability flags, so they fully key the schema.
   const key = [
     publicationAvailable,
     params.prepareAvailable,
@@ -185,9 +183,7 @@ function resolveGitHubPublishParameters(params: {
 export function createGitHubPublishTool(
   options: {
     publicationAvailable?: boolean;
-    /** Known absent writer configuration: retain credential-free receipt observation only. */
     observationOnly?: boolean;
-    /** Inventory only: expose conditional action declarations without an execution path. */
     preview?: true;
     sandbox?: SandboxContext | null;
     sessionId?: string;
@@ -203,7 +199,6 @@ export function createGitHubPublishTool(
   const workspacePreparationAvailable = !options.sandbox;
   const prepareSupported = options.preview || canPrepareGitHubPullRequest(options.sandbox);
   const prepareAvailable = !options.observationOnly && prepareSupported;
-  // An unbound sandboxed conversation prepares by yielding and adopting a managed workspace.
   const adopting = prepareAvailable && options.sandbox?.workspaceSource !== "managed-worktree";
   const refreshBaseAvailable = options.preview || canRefreshGitHubPublicationBase(options.sandbox);
   const evidenceAvailable = options.preview || canUploadGitHubPublicationEvidence(options.sandbox);
@@ -222,7 +217,10 @@ export function createGitHubPublishTool(
   const tool: AnyAgentTool = {
     label: options.observationOnly ? "GitHub Publication Readiness" : "GitHub Publish",
     name: githubPublishToolDefinition.name,
-    // Keep handoff actions ordered, whether called directly or through a catalog bridge.
+    getExecutionTimeoutMs: (args) =>
+      isRecord(args) && args.action === "upload_evidence"
+        ? GITHUB_UPLOAD_EVIDENCE_TIMEOUT_MS
+        : GITHUB_PUBLISH_TOOL_TIMEOUT_MS,
     ...((prepareSupported && options.sandbox?.workspaceSource !== "managed-worktree") ||
     (publicationSupported && workspacePreparationAvailable)
       ? { async: false as const }
@@ -265,6 +263,7 @@ export function createGitHubPublishTool(
             | "publish"
             | "refresh_base"
             | "edit"
+            | "rebase"
             | "request_review"
             | "add_assignee"
             | "upload_evidence"
@@ -295,13 +294,10 @@ export function createGitHubPublishTool(
             : `workspacePath is accepted only with action publish. Send only the fields ${action} needs; omit optional fields instead of filling them with placeholders.`,
         );
       }
-      // The Gateway authorizes each action against the current caller; listing never grants it.
       const caller = getGatewayToolCallerIdentity();
       if (!caller?.sessionKey) {
         throw new Error("GitHub publication requires the current Gateway session.");
       }
-      // Bound the response wait, including Code Mode callers. A timeout does not undo
-      // accepted Gateway work; inspect its existing receipt before retrying.
       const callGateway: typeof callInProcessGatewayTool = (...args) =>
         waitForGatewayDispatch(
           args[0],
@@ -326,7 +322,6 @@ export function createGitHubPublishTool(
             ...(input.requestId ? { requestId: input.requestId } : {}),
           },
         );
-        // An unbound workspace is the normal starting state, not a failure; say how to proceed.
         return guidedResult(
           githubActionGuidance.readiness,
           readiness.custody.kind === "unbound_workspace" &&
@@ -348,6 +343,8 @@ export function createGitHubPublishTool(
         const { handoffSessionTool } = await import("./session-tool-handoff.js");
         return handoffSessionTool({
           name,
+          cronInlineTimeoutMs:
+            method === "sessions.github.publish" ? GITHUB_PUBLISH_TOOL_TIMEOUT_MS : undefined,
           sessionId: options.sessionId,
           runId: options.runId,
           operation,
@@ -388,7 +385,6 @@ export function createGitHubPublishTool(
                   timeoutMs: null,
                 }),
             ),
-          // Only PR import can return repository-sized path lists.
           formatResult: (result) =>
             method === "sessions.github.publish"
               ? JSON.stringify(
@@ -451,7 +447,7 @@ export function createGitHubPublishTool(
             { ...caller, workspaceBaseRefreshSandbox: options.sandbox ?? undefined },
             () =>
               callGateway<SessionGitHubPullRequestPrepareResult>("sessions.github.action", params, {
-                timeoutMs: 600_000,
+                timeoutMs: GITHUB_PUBLISH_TOOL_TIMEOUT_MS,
               }),
           ),
         );
@@ -501,6 +497,32 @@ export function createGitHubPublishTool(
           ),
         );
       }
+      if (input.action === "rebase") {
+        if (
+          !publicationAvailable ||
+          !input.pullRequestUrl ||
+          Object.keys(input).some(
+            (key) => !["action", "pullRequestUrl", "expectedHeadCommit"].includes(key),
+          )
+        ) {
+          throw new Error("rebase takes the PR URL and an optional observed expectedHeadCommit.");
+        }
+        return guidedResult(
+          input.expectedHeadCommit === undefined
+            ? "To rebase, repeat with this headCommit as expectedHeadCommit."
+            : "GitHub accepted the rebase request. Check the PR head before reporting completion. No local changes were uploaded.",
+          await callGateway(
+            "sessions.github.action",
+            {
+              sessionKey: caller.sessionKey,
+              action: "rebase",
+              pullRequestUrl: input.pullRequestUrl,
+              ...(input.expectedHeadCommit ? { expectedHeadCommit: input.expectedHeadCommit } : {}),
+            },
+            { signal },
+          ),
+        );
+      }
       if (input.action === "inspect_pr") {
         const extra = Object.keys(input).filter(
           (key) => !["action", "pullRequestUrl"].includes(key),
@@ -523,10 +545,10 @@ export function createGitHubPublishTool(
       }
       if (
         input.pullRequestUrl !== undefined &&
-        !["edit", "request_review", ...publicationOperatorActions].includes(action)
+        !["publish", "edit", "request_review", ...publicationOperatorActions].includes(action)
       ) {
         throw new Error(
-          `Use inspect_pr${prepareAvailable ? " or prepare_pr" : ""}, edit, request_review, inspect, ready, merge, close or add_assignee for a pullRequestUrl.`,
+          `Use inspect_pr${prepareAvailable ? " or prepare_pr" : ""}, publish, edit, request_review, inspect, ready, merge, close or add_assignee for a pullRequestUrl.`,
         );
       }
       if (input.action === "request_review") {
@@ -581,7 +603,7 @@ export function createGitHubPublishTool(
                   expectedHeadCommit: input.expectedHeadCommit,
                   evidence: input.evidence,
                 },
-                { timeoutMs: 180_000 },
+                { timeoutMs: GITHUB_UPLOAD_EVIDENCE_TIMEOUT_MS },
               ),
           ),
         );
@@ -680,7 +702,6 @@ export function createGitHubPublishTool(
           "This session cannot publish its workspace; select a publishing child and an explicit PR action.",
         );
       }
-      // The persisted assistant turn keeps replays stable, even when recovery runs them again.
       const assistantTurnId = getAgentToolAssistantTurnId();
       const publishParams: SessionGitHubPublishParams = {
         sessionKey: caller.sessionKey,
@@ -688,6 +709,7 @@ export function createGitHubPublishTool(
         ...(input.title ? { title: input.title } : {}),
         ...(input.body !== undefined ? { body: input.body } : {}),
         ...(input.draft !== undefined ? { draft: input.draft } : {}),
+        ...(input.pullRequestUrl !== undefined ? { pullRequestUrl: input.pullRequestUrl } : {}),
         ...(input.workspacePath !== undefined ? { workspacePath: input.workspacePath } : {}),
       };
       if (input.workspacePath !== undefined || caller.operatorAuthority?.participationCeiling) {

@@ -53,7 +53,6 @@ export function createSourceObserver(paths: string[], options: WatchOptions) {
       return closing;
     }
     closing = Promise.resolve().then(async () => {
-      // fs-safe joins observation; discovery is our own asynchronous work.
       await active;
       const results = await Promise.allSettled(
         [...observations.values()].map(({ subscription }) => subscription.close()),
@@ -120,7 +119,6 @@ export function createSourceObserver(paths: string[], options: WatchOptions) {
           signal: lifetime.signal,
           exclude: (candidate) => excludeSourceTarget(entry.group, candidate, options.ignored),
           onInvalidate(hint) {
-            // Overflow and admission baselines request a read, never a restart.
             if (!hint.changes) {
               request();
               return;
@@ -207,7 +205,6 @@ export function createSourceObserver(paths: string[], options: WatchOptions) {
                   break;
                 }
               }
-              // A structural hint can retire a selected alias while its old file is being read.
               if (rediscover) {
                 continue;
               }
@@ -234,7 +231,6 @@ export function createSourceObserver(paths: string[], options: WatchOptions) {
             options.onChange(changed);
           }
           if (!announced) {
-            // Admission does not wait for later invalidations to stop arriving.
             announced = true;
             const modes = new Set(
               [...observations.values()].map(({ subscription }) => subscription.health().mode),

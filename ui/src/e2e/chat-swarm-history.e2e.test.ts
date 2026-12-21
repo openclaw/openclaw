@@ -87,7 +87,6 @@ suite.define(() => {
       const outcome = childRow.locator(".chat-details-subagents__status");
       await childRow.getByText("Research worker", { exact: true }).waitFor();
       await expect.poll(() => outcome.textContent()).toBe("Done");
-      // Finish compaction after the other pane replaces the primary session page.
       await gateway.deferNext("sessions.compact");
       const composer = research.locator(".agent-chat__composer-combobox textarea");
       await composer.fill("/compact ");

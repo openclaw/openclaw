@@ -3,7 +3,10 @@ import type { UserModelAccount } from "../../../../packages/gateway-protocol/src
 import { createDeferred } from "../../../../test/helpers/promise.ts";
 import type { ModelCatalogResult } from "../../api/types.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
-import { backgroundCreateOptions } from "./draft-submission-flow.test-support.ts";
+import {
+  backgroundCreateOptions,
+  resetSubmissionMocks,
+} from "./draft-submission-flow.test-support.ts";
 import { createDraftTitleFixture } from "./draft-title.test-support.ts";
 import { controlQueries } from "./model-control-view-queries.test-support.ts";
 import { waitForModelControl } from "./model-control.test-support.ts";
@@ -17,9 +20,7 @@ beforeEach(() => {
 afterEach(() => {
   releaseAccount?.();
   releaseAccount = undefined;
-  vi.useRealTimers();
-  sessionStorage.clear();
-  localStorage.clear();
+  resetSubmissionMocks();
 });
 
 async function prepareTitle(fixture: ReturnType<typeof createDraftTitleFixture>, message?: string) {
@@ -113,7 +114,6 @@ function accountTitleFixture(preview?: ReturnType<typeof createDeferred<ModelCat
     confirmed,
     titleRequest,
     useAutomatic: async () => {
-      // A pending account catalog has no provider rows; exercise the live account action.
       const section = place.modelControl
         .renderProps({ context, agentId: "main", agent: place.selectedAgent(), sending: false })
         .renderAccountSection?.("test/primary");

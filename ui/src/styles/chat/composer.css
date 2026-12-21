@@ -11,7 +11,6 @@
   corner-shape: superellipse(1.5);
 }
 
-/* Retire entry animation before the overlay waits for closing presentation. */
 .chat-controls__inline-select[open] > .chat-picker-overlay:where(:not([data-phase="closing"])) {
   animation: chat-composer-picker-in var(--control-ui-transition-fast) ease;
 }
@@ -21,10 +20,8 @@
 }
 
 .oc-overlay.chat-picker-overlay {
-  /* The shared closed-popover rule still hides this; only the menu's own list scrolls. */
   display: flex;
   flex-direction: column;
-  /* Fit above the composer before flipping into the space below its controls. */
   max-height: min(var(--oc-overlay-max-height, 420px), calc(100dvh - 16px));
   position-try-fallbacks:
     --chat-picker-fit,
@@ -39,19 +36,16 @@
   border: 0;
   background: transparent;
   color: var(--text);
-}
 
-/* Reserve the viewport gutter even when a compact menu fits above its trigger. */
-.oc-overlay.chat-picker-overlay[data-placement^="top"] {
-  margin-block-start: 8px;
+  &[data-placement^="top"] {
+    margin-block-start: 8px;
+  }
 }
 
 @position-try --chat-picker-fit {
-  /* A long catalog must leave room for search and choices before this side wins. */
   max-height: min(var(--oc-overlay-max-height, 420px), max(200px, calc(100% - 16px)));
 }
 
-/* Only accept a smaller panel when neither side can provide a usable catalog. */
 @position-try --chat-picker-fill {
   max-height: min(var(--oc-overlay-max-height, 420px), calc(100% - 16px));
 }
@@ -84,21 +78,18 @@
   overflow: hidden;
   background: var(--composer-attached-surface, var(--chat-composer-surface));
   color: var(--text);
-}
 
-/* This is one status lane; event details remain with their transcript, queue,
-   or toast owner instead of growing extra composer rows. Like every composer
-   neighbor, the surface stays neutral and only the icon carries the tone. */
-.agent-chat__composer-status[data-tone="info"] .agent-chat__composer-status-icon {
-  color: var(--info);
-}
+  &[data-tone="info"] .agent-chat__composer-status-icon {
+    color: var(--info);
+  }
 
-.agent-chat__composer-status[data-tone="warn"] .agent-chat__composer-status-icon {
-  color: var(--warn);
-}
+  &[data-tone="warn"] .agent-chat__composer-status-icon {
+    color: var(--warn);
+  }
 
-.agent-chat__composer-status[data-tone="danger"] .agent-chat__composer-status-icon {
-  color: var(--danger);
+  &[data-tone="danger"] .agent-chat__composer-status-icon {
+    color: var(--danger);
+  }
 }
 
 .agent-chat__composer-status-band {
@@ -113,20 +104,23 @@
   white-space: nowrap;
 }
 
-/* Bands carrying a sentence, a reason and an action wrap on narrow panes. */
 .agent-chat__composer-status-band--wrap {
   white-space: normal;
+}
+
+.agent-chat__composer-status-dismiss {
+  margin-inline-start: auto;
 }
 
 .agent-chat__composer-status-icon {
   display: grid;
   flex: 0 0 var(--chat-composer-footer-icon-size, 16px);
   place-items: center;
-}
 
-.agent-chat__composer-status-icon svg {
-  width: var(--chat-composer-footer-icon-size, 16px);
-  height: var(--chat-composer-footer-icon-size, 16px);
+  & svg {
+    width: var(--chat-composer-footer-icon-size, 16px);
+    height: var(--chat-composer-footer-icon-size, 16px);
+  }
 }
 
 .agent-chat__composer-status-text,
@@ -139,27 +133,24 @@
   text-overflow: ellipsis;
 }
 
-/* Capture mode pares the footer back to the two decisions that matter: stop
-   recording or accept the transcript. Draft content and attachments remain in
-   place so entering the mode never discards operator context. */
-.agent-chat__input--dictating .agent-chat__composer-lead,
-.agent-chat__input--dictating .agent-chat__composer-meta,
-.agent-chat__input--dictating .agent-chat__composer-controls,
-.agent-chat__input--dictating .chat-talk-input-picker {
-  display: none;
-}
+.agent-chat__input--dictating {
+  .agent-chat__composer-lead,
+  .agent-chat__composer-meta,
+  .agent-chat__composer-controls,
+  .chat-talk-input-picker {
+    display: none;
+  }
 
-.agent-chat__input--dictating .agent-chat__composer-footer {
-  grid-template-columns: minmax(0, 1fr);
-}
+  .agent-chat__composer-footer {
+    grid-template-columns: minmax(0, 1fr);
+  }
 
-.agent-chat__input--dictating .agent-chat__composer-trail {
-  grid-column: 1;
+  .agent-chat__composer-trail {
+    grid-column: 1;
+  }
 }
 
 .agent-chat__composer-controls .chat-controls__model-settings {
-  /* Keep the desktop seam, but honor the compact row's 2px chip rhythm so
-     independent 44px model/effort targets still fit the narrowest composer. */
   gap: min(4px, var(--chat-composer-chip-gap));
 }
 
@@ -174,10 +165,10 @@
   max-width: 100%;
   margin-left: auto;
   order: 3;
-}
 
-.chat-composer-model-control .chat-controls__model {
-  width: 100%;
+  & .chat-controls__model {
+    width: 100%;
+  }
 }
 
 .agent-chat__attach-menu-option,
@@ -229,12 +220,10 @@
   overflow: hidden;
   overscroll-behavior: contain;
   scrollbar-gutter: auto;
-}
 
-/* Height eases only between views of a settled menu. Entry and exit keep the
-   shared menu presentation instead of growing from the last measured height. */
-.agent-chat__capability-menu-panel:where([data-phase="open"]) {
-  transition: height 220ms cubic-bezier(0.2, 1, 0.22, 1);
+  &:where([data-phase="open"]) {
+    transition: height 220ms cubic-bezier(0.2, 1, 0.22, 1);
+  }
 }
 
 .agent-chat__capability-menu-body {
@@ -246,7 +235,6 @@
   max-height: 100%;
 }
 
-/* Full-width rows need their keyboard outline inside the scrollport's clip. */
 .agent-chat__capability-menu-scroll,
 .chat-plugin-menu-scroll {
   --control-ui-focus-ring-offset: -0.1875rem;
@@ -257,7 +245,6 @@
   overflow-y: auto;
 }
 
-/* Plugin lists shrink to their rows when drilling in, but still scroll at the panel limit. */
 .chat-plugin-menu-scroll {
   flex-grow: 0;
   overflow: auto;
@@ -268,58 +255,56 @@
   grid-auto-flow: column;
   grid-auto-columns: minmax(0, 1fr);
   gap: 6px;
-}
 
-/* The tiles already read as their own group; keep the separator's space, not its line. */
-.agent-chat__attachment-sources + .agent-chat__capability-menu-divider {
-  background: transparent;
-}
+  + .agent-chat__capability-menu-divider {
+    background: transparent;
+  }
 
-.agent-chat__attachment-sources .agent-chat__attach-menu-option {
-  margin-block-start: 0;
-  flex-direction: column;
-  justify-content: center;
-  gap: 4px;
-  min-width: 0;
-  min-height: 64px;
-  padding: 10px 6px;
-  background: color-mix(in srgb, var(--text) 3%, transparent);
-  text-align: center;
-}
+  .agent-chat__attach-menu-option {
+    margin-block-start: 0;
+    flex-direction: column;
+    justify-content: center;
+    gap: 4px;
+    min-width: 0;
+    min-height: 64px;
+    padding: 10px 6px;
+    background: color-mix(in srgb, var(--text) 3%, transparent);
+    text-align: center;
+  }
 
-.agent-chat__attachment-sources
   .agent-chat__attach-menu-option:is(:hover, :focus-visible):not(:disabled):not(
-    [aria-disabled="true"]
-  ) {
-  background:
-    linear-gradient(var(--surface-hover), var(--surface-hover)),
-    color-mix(in srgb, var(--text) 3%, transparent);
-}
+      [aria-disabled="true"]
+    ) {
+    background:
+      linear-gradient(var(--surface-hover), var(--surface-hover)),
+      color-mix(in srgb, var(--text) 3%, transparent);
+  }
 
-.agent-chat__attachment-sources .agent-chat__attach-menu-option > .oc-menu-item__icon {
-  margin: 0;
-  width: 18px;
-  height: 18px;
-  flex: 0 0 18px;
-}
+  .agent-chat__attach-menu-option > .oc-menu-item__icon {
+    margin: 0;
+    width: 18px;
+    height: 18px;
+    flex: 0 0 18px;
+  }
 
-.agent-chat__attachment-sources .agent-chat__attach-menu-option svg {
-  width: 18px;
-  height: 18px;
-  flex-basis: 18px;
-  stroke-width: 1.75px;
-}
+  .agent-chat__attach-menu-option svg {
+    width: 18px;
+    height: 18px;
+    flex-basis: 18px;
+    stroke-width: 1.75px;
+  }
 
-.agent-chat__attachment-sources .agent-chat__attach-menu-option > .oc-menu-item__label {
-  display: flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  color: var(--text);
-  font-size: 12px;
-  font-weight: 400;
-  line-height: 1.3;
-  white-space: normal;
+  .agent-chat__attach-menu-option > .oc-menu-item__label {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 400;
+    line-height: 1.3;
+    white-space: normal;
+  }
 }
 
 .agent-chat__capability-menu-panel .agent-chat__capability-menu-item {
@@ -361,11 +346,11 @@
 .agent-chat__capability-menu-chevron {
   display: inline-flex;
   color: var(--muted);
-}
 
-.agent-chat__capability-menu-chevron svg {
-  width: 14px;
-  height: 14px;
+  & svg {
+    width: 14px;
+    height: 14px;
+  }
 }
 
 .agent-chat__capability-menu-label {
@@ -430,11 +415,13 @@
   display: inline-flex;
   pointer-events: none;
 }
-.agent-chat__capability-menu-toggle--switch > .oc-menu-item__check {
-  display: none;
-}
-.agent-chat__capability-menu-toggle--switch[aria-checked="false"] > .oc-menu-item__label {
-  color: var(--muted);
+.agent-chat__capability-menu-toggle--switch {
+  > .oc-menu-item__check {
+    display: none;
+  }
+  &[aria-checked="false"] > .oc-menu-item__label {
+    color: var(--muted);
+  }
 }
 
 .agent-chat__capability-menu-switch-button,
@@ -472,18 +459,18 @@
   display: grid;
   gap: 12px;
   padding: 10px 40px 14px;
-}
-.agent-chat__capability-menu-skeleton span {
-  height: 7px;
-  width: 75%;
-  border-radius: var(--radius-full);
-  background: color-mix(in srgb, var(--muted) 16%, transparent);
-}
-.agent-chat__capability-menu-skeleton span:nth-child(2) {
-  width: 40%;
-}
-.agent-chat__capability-menu-skeleton span:nth-child(3) {
-  width: 85%;
+  & span {
+    height: 7px;
+    width: 75%;
+    border-radius: var(--radius-full);
+    background: color-mix(in srgb, var(--muted) 16%, transparent);
+  }
+  & span:nth-child(2) {
+    width: 40%;
+  }
+  & span:nth-child(3) {
+    width: 85%;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -511,8 +498,6 @@
   white-space: nowrap;
 }
 
-/* Selected/open states stay a quiet neutral wash; only live recording gets a
-   (soft) danger tint so "active" chrome never competes with the send button. */
 .agent-chat__talk-status {
   display: flex;
   align-items: center;
@@ -538,9 +523,6 @@
   height: 100%;
 }
 
-/* Timeline meter: 2px dots on a 4px pitch (BAR_WIDTH/BAR_PITCH in microphone-meter.ts)
-   across whatever width the surrounding row gives it. The canvas draws the moving
-   bars over the resting dots; the mask softens both ends so bars drift in and out. */
 .agent-chat__voice-activity {
   position: relative;
   display: block;
@@ -554,19 +536,19 @@
     black calc(100% - var(--voice-meter-fade, 40px)),
     rgb(0 0 0 / 0.15)
   );
-}
 
-.agent-chat__voice-activity::before,
-.agent-chat__voice-activity[data-status="connecting"]::after {
-  position: absolute;
-  inset: 0;
-  background: radial-gradient(circle, currentColor 0.9px, transparent 1.2px) center / 4px 4px
-    repeat-x;
-  content: "";
-}
+  &::before,
+  &[data-status="connecting"]::after {
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(circle, currentColor 0.9px, transparent 1.2px) center / 4px 4px
+      repeat-x;
+    content: "";
+  }
 
-.agent-chat__voice-activity::before {
-  opacity: 0.6;
+  &::before {
+    opacity: 0.6;
+  }
 }
 
 .agent-chat__voice-activity-canvas {
@@ -576,7 +558,6 @@
   pointer-events: none;
 }
 
-/* Connecting: dim dots with a brighter band sweeping left to right. */
 .agent-chat__voice-activity[data-status="connecting"]::before {
   opacity: 0.35;
 }
@@ -605,8 +586,6 @@
   }
 }
 
-/* Dictation status takes the footer space the hidden pickers leave beside Stop
-   and Send, so starting dictation adds no row above the draft. */
 .agent-chat__dictation-status {
   display: flex;
   flex: 1 1 auto;
@@ -617,7 +596,6 @@
   font-size: 12px;
 }
 
-/* Once the pickers return, a narrow toolbar needs a full line for the status. */
 @container chat-composer (max-width: 480px) {
   .agent-chat__composer-footer:has([data-transcribing]) {
     flex-wrap: wrap;
@@ -628,7 +606,6 @@
   }
 }
 
-/* The dictation timeline takes the rest of the row, so it grows with the composer. */
 .agent-chat__dictation-status .agent-chat__voice-activity {
   flex: 1;
 }
@@ -641,15 +618,11 @@
   white-space: nowrap;
 }
 
-/* Phase labels wrap: the startup label can become the microphone permission hint. */
 .agent-chat__dictation-phase {
   color: var(--muted);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  /* Still states that stay distinct without motion: an even row of short bars
-     while listening, taller bars in the middle while thinking, dim dots while
-     connecting. Talk's text status is screen-reader-only, so the shape carries it. */
   .agent-chat__voice-activity[data-status="listening"]::before {
     background: linear-gradient(90deg, currentColor 2px, transparent 2px) center / 4px 6px repeat-x;
   }
@@ -678,8 +651,6 @@
   height: 16px;
 }
 
-/* The microphone and its device picker are related but distinct actions. Keep
-   separate hit areas so hover and focus always identify which action will fire. */
 .chat-talk-control {
   --chat-voice-background: transparent;
   --chat-voice-color: var(--muted);
@@ -687,8 +658,6 @@
   --chat-voice-hover-color: var(--text);
   --chat-microphone-picker-width: 28px;
   display: inline-flex;
-  /* The action row is right-anchored. Keeping the mic on this trailing edge lets
-     the picker grow toward the transcript without replacing the hovered target. */
   flex-direction: row-reverse;
   align-items: center;
   gap: 0;
@@ -702,9 +671,6 @@
   background: var(--chat-composer-group-hover);
 }
 
-/* The resting microphone is the narrowest glyph in the row, so its box tucks
-   into the gap on each side to hold the row's ink rhythm. The group wash
-   paints on the actions' 30px tier, level with the send disc beside it. */
 .agent-chat__input .agent-chat__composer-actions > .chat-talk-control {
   box-sizing: border-box;
   height: var(--chat-composer-send-size);
@@ -720,23 +686,18 @@
   display: inline-flex;
 }
 
-/* One owner opens the leading slot. The trigger follows that width instead of
-   running a second layout animation; its single fade starts with the opening. */
 .chat-talk-input-picker {
   display: inline-flex;
   align-self: center;
   width: 0;
-  /* A brief exit grace keeps a small pointer correction from collapsing it. */
   transition: width var(--duration-normal) var(--ease-out) var(--duration-fast);
+
+  & > div {
+    width: 100%;
+    min-width: 0;
+  }
 }
 
-.chat-talk-input-picker > div {
-  width: 100%;
-  min-width: 0;
-}
-
-/* Focus, open, and captured-hold states reveal immediately so hover dwell never
-   delays keyboard access or lets the mic and chevron reflow mid-gesture. */
 .chat-talk-control--holding .chat-talk-input-picker,
 .chat-talk-control:has(:focus-visible) .chat-talk-input-picker,
 .chat-talk-input-picker[open] {
@@ -754,12 +715,6 @@
   }
 }
 
-/* Quiet chrome, deliberately not a second filled half. The chevron carries no
-   ground and no divider of its own — a tinted segment beside the microphone
-   reads as a separate button with its own meaning, which this is not: it only
-   opens the input-device list. Foreground follows the composer's own secondary
-   step, with a plain muted fallback for the composer-replacement banner, which
-   renders these controls outside the composer surface. */
 .chat-talk-input-picker__trigger,
 .chat-controls__provider-settings {
   display: inline-flex;
@@ -788,16 +743,6 @@
     color var(--duration-fast) ease;
 }
 
-/* Hover reveals it for pointers, keyboard focus for everyone else, and [open]
-   holds it while its own menu is up — losing the trigger mid-interaction would
-   leave the menu anchored to nothing. Collapsed it keeps zero width instead of
-   `display: none`, so it stays in the tab order's natural place; `pointer-events`
-   is what stops the zero-width strip from swallowing clicks meant for the mic.
-   Keyed to :focus-visible rather than :focus-within on purpose. Closing the menu
-   returns focus to this trigger, so a plain :focus-within reveal outlived the
-   interaction that opened it: after picking a device with the mouse the control
-   stayed expanded with the pointer nowhere near it. :focus-visible ignores that
-   restored pointer focus while still holding the reveal for a keyboard user. */
 .chat-talk-control--holding .chat-talk-input-picker__trigger,
 .chat-talk-control:has(:focus-visible) .chat-talk-input-picker__trigger,
 .chat-talk-input-picker[open] .chat-talk-input-picker__trigger {
@@ -853,9 +798,6 @@
   }
 }
 
-/* The chevron follows the microphone into the disabled state; without this it
-   stays legible beside a greyed-out button and invites a click that the popover
-   cannot usefully answer. */
 .chat-talk-control:has(.chat-send-btn:disabled) .chat-talk-input-picker__trigger {
   color: var(--chat-composer-tertiary, var(--muted));
 }
@@ -931,8 +873,6 @@
   width: 100%;
 }
 
-/* Sole content of the popover when no input can be selected, so it carries the
-   row's own weight instead of reading as a footnote under the heading. */
 .chat-talk-input-picker__notice:disabled {
   padding: 0;
   opacity: 1;
@@ -955,8 +895,6 @@
   padding-top: 8px;
 }
 
-/* Capability entries are ordinary rows: the shared row inset,
-   no frame of their own; dividers between sections come from the menu. */
 .chat-talk-input-picker__capability {
   display: flex;
   align-items: center;
@@ -965,25 +903,25 @@
   gap: var(--space-3);
   color: var(--muted);
   font-size: var(--control-ui-text-sm);
-}
 
-.chat-talk-input-picker__capability[disabled] {
-  opacity: 1;
-  cursor: default;
+  &[disabled] {
+    opacity: 1;
+    cursor: default;
+  }
 }
 
 .chat-talk-input-picker__capability-copy {
   display: grid;
   min-width: 0;
-}
 
-.chat-talk-input-picker__capability-copy strong {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--text);
-  font-size: calc(13px * var(--control-ui-text-scale));
-  font-weight: 500;
+  & strong {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--text);
+    font-size: calc(13px * var(--control-ui-text-scale));
+    font-weight: 500;
+  }
 }
 
 .chat-talk-input-picker__capability-alert {
@@ -1030,17 +968,17 @@
   background: var(--media-bg);
   box-shadow: var(--overlay-shadow);
   transform: translateX(-50%);
-}
 
-.agent-chat__video-preview video {
-  display: block;
-  width: 100%;
-  aspect-ratio: 16 / 9;
-  object-fit: cover;
-}
+  & video {
+    display: block;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    object-fit: cover;
+  }
 
-.agent-chat__video-preview video.agent-chat__video-preview-mirrored {
-  transform: scaleX(-1);
+  & video.agent-chat__video-preview-mirrored {
+    transform: scaleX(-1);
+  }
 }
 
 .agent-chat__video-preview-switch-tooltip {
@@ -1061,19 +999,18 @@
   cursor: var(--cursor-action);
   place-items: center;
   backdrop-filter: blur(8px);
-}
 
-.agent-chat__video-preview-switch:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--media-bg) 82%, transparent);
-}
+  &:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--media-bg) 82%, transparent);
+  }
 
-.agent-chat__video-preview-switch:disabled {
-  cursor: wait;
-  opacity: 0.6;
+  &:disabled {
+    cursor: wait;
+    opacity: 0.6;
+  }
 }
 
 @media (max-width: 768px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
-  /* Phones: the timeline alone shows listening. */
   .agent-chat__dictation-phase--listening {
     display: none;
   }
@@ -1096,28 +1033,27 @@
     gap: 0;
   }
 
-  /* The borderless trigger is 30px on desktop; keep a >=44px touch target
-     inside the mobile composer row. */
-  /* Box, gap and inset now come from the family tokens above; this keeps only
-     what is specific to a trigger on a narrow row. */
-  .agent-chat__input .agent-chat__composer-controls .chat-controls__inline-select-trigger {
-    width: fit-content;
-    max-width: 100%;
-    min-width: 44px;
-  }
+  .agent-chat__input {
+    .agent-chat__composer-controls .chat-controls__inline-select-trigger {
+      width: fit-content;
+      max-width: 100%;
+      min-width: 44px;
+    }
 
-  .agent-chat__input .chat-controls__model-menu,
-  .agent-chat__input .chat-controls__effort-menu {
-    width: calc(
-      100vw - var(--safe-area-left) - var(--safe-area-right) - 2 * var(--shell-popup-inline-gutter)
-    );
-    max-height: min(440px, var(--auto-size-available-height, calc(100dvh - 116px)));
-  }
+    .chat-controls__model-menu,
+    .chat-controls__effort-menu {
+      width: calc(
+        100vw - var(--safe-area-left) - var(--safe-area-right) - 2 *
+          var(--shell-popup-inline-gutter)
+      );
+      max-height: min(440px, var(--auto-size-available-height, calc(100dvh - 116px)));
+    }
 
-  .agent-chat__input .chat-controls__permission-menu,
-  .agent-chat__input .chat-controls__inline-select > .chat-picker-overlay {
-    position-area: top span-all;
-    justify-self: center;
+    .chat-controls__permission-menu,
+    .chat-controls__inline-select > .chat-picker-overlay {
+      position-area: top span-all;
+      justify-self: center;
+    }
   }
 }
 
@@ -1137,8 +1073,6 @@
 }
 
 @media (max-width: 640px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
-  /* Backdrop filtering contains fixed descendants, so lift it while the
-     viewport-anchored panels are open. */
   .agent-chat__input:has(.chat-controls__inline-select[open]),
   .agent-chat__input:has(.context-usage details[open]) {
     backdrop-filter: none;
@@ -1161,12 +1095,9 @@
 }
 
 .agent-chat__input:has(> .slash-menu) {
-  /* Lift the menu's stacking context above floating notices so options remain clickable. */
   z-index: 25;
 }
 
-/* Standalone command menus stay compact in base.css. Inside the composer the
-   command and skill sheets use the writing surface's exact outer geometry. */
 .agent-chat__input .slash-menu.slash-menu {
   border-radius: 20px;
 }
@@ -1183,10 +1114,10 @@
   margin: 6px;
   overflow-y: auto;
   padding-right: 2px;
-}
 
-.slash-menu__scroll[data-scrollable="true"] {
-  padding-right: 6px;
+  &[data-scrollable="true"] {
+    padding-right: 6px;
+  }
 }
 
 .slash-menu__scroll[data-scrollable="true"][data-at-start="true"][data-at-end="false"],
@@ -1242,16 +1173,16 @@
   width: 15px;
   height: 15px;
   color: var(--chat-composer-secondary);
-}
 
-.slash-menu-icon svg {
-  width: 15px;
-  height: 15px;
-  stroke: currentColor;
-  fill: none;
-  stroke-width: 1.5px;
-  stroke-linecap: round;
-  stroke-linejoin: round;
+  & svg {
+    width: 15px;
+    height: 15px;
+    stroke: currentColor;
+    fill: none;
+    stroke-width: 1.5px;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
 }
 
 .slash-menu-name {
@@ -1262,11 +1193,11 @@
   font-weight: var(--control-ui-font-weight-semibold);
   color: var(--text-strong);
   white-space: nowrap;
-}
 
-.slash-menu-name mark {
-  color: inherit;
-  background: transparent;
+  & mark {
+    color: inherit;
+    background: transparent;
+  }
 }
 
 .slash-menu-args,
@@ -1313,7 +1244,6 @@
   }
 }
 
-/* Command rows keep their own layout without changing the other completion menus. */
 .slash-menu--commands {
   --slash-menu-row-gap: 10px;
   --skeleton-animation: none;
@@ -1420,8 +1350,6 @@
 }
 
 .chat-attachments-preview {
-  /* Ease across most of a thumbnail and clear the frame before clipping, so a
-     partially visible image does not read as a hard vertical border. */
   --chat-attachment-fade-in:
     transparent 4px, rgb(0 0 0 / 12%) 12px, rgb(0 0 0 / 50%) 24px, rgb(0 0 0 / 88%) 36px, black 48px;
   --chat-attachment-fade-out:
@@ -1429,12 +1357,9 @@
     rgb(0 0 0 / 12%) calc(100% - 12px), transparent calc(100% - 4px);
 
   display: flex;
-  /* As wide as the remove target's overhang, so neighbors never share a hit area. */
   gap: var(--chat-attachment-hit-slop);
   flex-wrap: nowrap;
   flex-shrink: 0;
-  /* Keep horizontal clipping inside the composer. Reserve remove-target and
-     focus-ring clearance in padding, not in a wider scrollport. */
   width: 100%;
   max-width: 100%;
   margin-block-start: calc(-1 * var(--chat-attachment-hit-slop));
@@ -1442,8 +1367,7 @@
     var(--chat-attachment-inset-block);
   padding-inline: var(--chat-composer-editor-inset-inline)
     calc(var(--chat-composer-editor-inset-inline) + var(--chat-attachment-hit-slop));
-  overflow-x: auto;
-  overflow-y: hidden;
+  overflow: auto hidden;
   overscroll-behavior-inline: contain;
   scrollbar-width: none;
 
@@ -1533,8 +1457,6 @@
   }
 }
 
-/* The attachment rail supplies the same gap before the editor as the footer
-   supplies after it; the editor keeps its own symmetric block padding. */
 .agent-chat__input:has(.chat-attachments-preview) .agent-chat__composer-input-row {
   padding-block-start: 0;
 }
@@ -1576,6 +1498,20 @@
   border-radius: var(--chat-attachment-radius);
   corner-shape: superellipse(1.5);
   background: var(--card-highlight);
+}
+
+.chat-attachment-thumb--preparation.chat-attachment-thumb--error {
+  align-self: flex-start;
+  min-height: 56px;
+  height: auto;
+}
+
+.chat-attachment-error {
+  padding: 0 13px 7px 7px;
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
 }
 
 .chat-attachment-file {
@@ -1661,14 +1597,14 @@
   border-radius: var(--radius-full);
   background: color-mix(in srgb, var(--media-bg) 60%, transparent);
   color: var(--media-foreground);
-}
 
-.chat-attachment-video__play svg {
-  fill: currentColor;
-  stroke: none;
+  & svg {
+    fill: currentColor;
+    stroke: none;
 
-  width: 8px;
-  height: 8px;
+    width: 8px;
+    height: 8px;
+  }
 }
 
 .chat-attachment-text-action {
@@ -1681,8 +1617,6 @@
   white-space: nowrap;
 }
 
-/* A corner badge over the thumbnail: the 32px hit area holds a 20px disc
-   and a 12px glyph so the X remains legible over an image. */
 .chat-attachment-remove {
   --oc-icon-button-glyph: 12px;
   position: absolute;
@@ -1692,10 +1626,10 @@
   top: -13px;
   right: -13px;
   isolation: isolate;
-}
 
-.chat-attachment-remove.oc-icon-button:hover:where(:not(:disabled)) {
-  background: transparent;
+  &.oc-icon-button:hover:where(:not(:disabled)) {
+    background: transparent;
+  }
 }
 
 .chat-attachment-thumb:is(:hover, :focus-within) .chat-attachment-remove {
@@ -1727,6 +1661,22 @@
   width: max-content;
   min-width: 168px;
   max-width: min(216px, calc(100vw - 64px));
+}
+
+.chat-attachment-thumb--audio {
+  display: grid;
+  align-items: center;
+  width: 300px;
+  max-width: calc(100vw - 80px);
+
+  .chat-attachment-file__name {
+    padding-inline: 12px;
+  }
+
+  audio {
+    width: 100%;
+    height: 32px;
+  }
 }
 
 .chat-attachment-file__icon,
@@ -1808,14 +1758,14 @@
 .chat-attachment-video__placeholder--error {
   background: color-mix(in srgb, var(--danger) 8%, transparent);
   color: var(--danger);
-}
 
-.chat-attachment-video__placeholder--error > svg {
-  width: 16px;
-  height: 16px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.75px;
+  & > svg {
+    width: 16px;
+    height: 16px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.75px;
+  }
 }
 
 .chat-attachment-video__placeholder > .chat-attachment-compression-progress {
@@ -1844,11 +1794,11 @@
   border: none;
   outline: 1px solid var(--border);
   outline-offset: -1px;
-}
 
-.chat-browser-annotation-card__preview img,
-.chat-browser-annotation-card__preview .chat-attachment-image-button {
-  border-radius: inherit;
+  & img,
+  & .chat-attachment-image-button {
+    border-radius: inherit;
+  }
 }
 
 .chat-browser-annotation-card__body {
@@ -1912,26 +1862,26 @@
   height: 3px;
   overflow: hidden;
   border-radius: var(--radius-full);
-}
 
-.chat-attachment-loading__line > span {
-  display: block;
-  width: 100%;
-  height: 100%;
-  background: var(--muted);
-  transform-origin: left;
+  & > span {
+    display: block;
+    width: 100%;
+    height: 100%;
+    background: var(--muted);
+    transform-origin: left;
+  }
 }
 
 .chat-attachment-loading[data-indeterminate="true"] {
   animation: chat-attachment-pulse 1.5s ease-in-out infinite;
-}
 
-.chat-attachment-loading[data-indeterminate="true"] .chat-attachment-loading__line {
-  height: 6px;
-}
+  & .chat-attachment-loading__line {
+    height: 6px;
+  }
 
-.chat-attachment-loading[data-indeterminate="true"] .chat-attachment-loading__line > span {
-  display: none;
+  & .chat-attachment-loading__line > span {
+    display: none;
+  }
 }
 
 .chat-attachment-thumb:not(.chat-attachment-thumb--file) .chat-attachment-loading {
@@ -2005,7 +1955,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   min-width: 0;
 }
 
-/* Model text can shrink, but its flex item must still reserve the hit target. */
 .chat-controls__model-picker {
   flex: 0 1 auto;
   min-width: 44px;
@@ -2021,20 +1970,17 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 }
 
 .chat-controls__effort-picker--reserved {
-  /* The model menu follows its CSS anchor without an empty effort slot. */
   display: none;
 }
 
 .chat-controls__inline-select summary {
   list-style: none;
+
+  &::-webkit-details-marker {
+    display: none;
+  }
 }
 
-.chat-controls__inline-select summary::-webkit-details-marker {
-  display: none;
-}
-
-/* Composer controls are quiet text controls: no borders/fills at rest so the
-   composer frame stays the only chrome; hover/open get a soft wash. */
 .chat-controls__inline-select-trigger {
   display: flex;
   align-items: center;
@@ -2042,17 +1988,12 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   gap: var(--chat-composer-chip-gap, 6px);
   width: 100%;
   height: var(--chat-composer-chip-height, 30px);
-  /* Symmetric on purpose: this trigger carries a label and an optional leading
-     icon, never a trailing one, so the old 6px trailing inset was unmatched
-     asymmetry that made the chip look narrower on its right than its siblings. */
   padding: 0 var(--chat-composer-chip-padding-inline, 8px);
   border: none;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text);
   font-size: var(--chat-composer-chip-text, 13px);
-  /* Button triggers otherwise take the UA's normal tracking; summary triggers
-     already inherit the app's, so every chip label sets the same way. */
   letter-spacing: inherit;
   line-height: 1.35;
   overflow: hidden;
@@ -2060,29 +2001,24 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 }
 
 .chat-controls__model-picker > summary {
-  /* The summary fills its details block without a percentage width. WebKit can
-     retain a stale intrinsic size when that percentage depends on the picker
-     flex item whose width is itself derived from the changing model label. */
   width: auto;
   max-width: 100%;
 }
 
 .agent-chat__input .chat-controls__inline-select-trigger {
-  /* The chip fills the action row's box (see --chat-composer-chip-height) and
-     paints its pill inside it, one tier below the primary action's disc. */
   border-block: var(--chat-composer-chip-surface-inset, 1px) solid transparent;
   border-radius: var(--radius-full);
   background-clip: padding-box;
-}
 
-.agent-chat__input .chat-controls__inline-select-trigger .chat-controls__permission-icon,
-.agent-chat__input .chat-controls__inline-select-trigger .chat-controls__trigger-provider-icon,
-.agent-chat__input .chat-controls__inline-select-trigger .chat-controls__effort-zap {
-  margin-inline-start: var(--chat-composer-chip-glyph-pull, 0px);
-}
+  .chat-controls__permission-icon,
+  .chat-controls__trigger-provider-icon,
+  .chat-controls__effort-zap {
+    margin-inline-start: var(--chat-composer-chip-glyph-pull, 0px);
+  }
 
-.agent-chat__input .chat-controls__inline-select-trigger > .chat-controls__inline-select-chevron {
-  margin-inline-end: var(--chat-composer-chip-glyph-pull, 0px);
+  > .chat-controls__inline-select-chevron {
+    margin-inline-end: var(--chat-composer-chip-glyph-pull, 0px);
+  }
 }
 
 .agent-chat__composer-lead .chat-controls__permission-trigger {
@@ -2121,7 +2057,8 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 
 .chat-controls__inline-select[open]
   > .chat-controls__inline-select-trigger
-  .chat-controls__inline-select-chevron {
+  .chat-controls__inline-select-chevron,
+.chat-controls__model-more-toggle .chat-controls__inline-select-chevron {
   transform: rotate(0deg);
 }
 
@@ -2133,29 +2070,27 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   font: inherit;
   font-size: 13px;
   text-align: left;
-}
 
-.chat-controls__inline-select-option:not(.chat-controls__model-option):not(
-    .chat-controls__model-more-toggle
-  ):is(:hover, :focus-visible):not(:disabled):not([aria-disabled="true"]) {
-  background: var(--menu-hover);
-  outline: none;
+  &:not(.chat-controls__model-option):not(.chat-controls__model-more-toggle):is(
+      :hover,
+      :focus-visible
+    ):not(:disabled):not([aria-disabled="true"]) {
+    background: var(--menu-hover);
+    outline: none;
+  }
 }
 
 .chat-controls__inline-select-option--selected {
   color: var(--text-strong);
   background: var(--chat-composer-menu-selected);
+
+  &:not(.chat-controls__model-option):is(:hover, :focus-visible):not(:disabled):not(
+      [aria-disabled="true"]
+    ) {
+    background: var(--surface-selected-hover);
+  }
 }
 
-.chat-controls__inline-select-option--selected:not(.chat-controls__model-option):is(
-    :hover,
-    :focus-visible
-  ):not(:disabled):not([aria-disabled="true"]) {
-  background: var(--surface-selected-hover);
-}
-
-/* Model and effort are independent surfaces so either choice stays one focused
-   interaction without hiding the other pill's effective state. */
 .chat-controls__model-menu,
 .chat-controls__effort-menu {
   display: flex;
@@ -2183,7 +2118,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   background: var(--card);
 }
 
-/* The outer surface owns elevation so scrolling never clips the shadow to a square. */
 .chat-controls__model-picker > .chat-picker-overlay,
 .chat-controls__effort-picker > .chat-picker-overlay {
   border-radius: var(--menu-radius);
@@ -2196,34 +2130,29 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   padding: var(--menu-padding);
   width: min(var(--chat-effort-menu-width, 280px), calc(100vw - 24px));
   max-height: min(280px, var(--auto-size-available-height, calc(100vh - 120px)));
-}
 
-.chat-controls__effort-menu:has(> .chat-controls__speed-panel) {
-  --chat-effort-menu-width: 330px;
+  &:has(> .chat-controls__speed-panel) {
+    --chat-effort-menu-width: 330px;
+  }
 }
 
 .chat-controls__permission-menu {
   --chat-permission-panel-padding: var(--menu-padding);
 
-  /* Safari stretches auto grid rows inside position-area (WebKit bug 328749).
-     Keep the shared menu flex layout, wrapping the full-width options below the heading. */
   flex-flow: row wrap;
   column-gap: 8px;
   align-items: start;
-  /* Keep the content-sized menu against its trigger above the composer. */
   align-self: end;
   width: min(440px, calc(100vw - 24px));
   padding: var(--chat-permission-panel-padding);
   overflow: hidden;
+
+  & > .oc-menu-heading {
+    flex: 1;
+    min-width: 0;
+  }
 }
 
-.chat-controls__permission-menu > .oc-menu-heading {
-  flex: 1;
-  min-width: 0;
-}
-
-/* The heading and its Learn more link share the first flex line; the link is a
-   menu row for keyboard order, drawn as the heading's trailing action. */
 .chat-controls__permission-learn-more {
   align-self: center;
   width: auto;
@@ -2233,10 +2162,10 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 .chat-controls__permission-option {
   gap: 8px;
   padding: 8px;
-}
 
-.chat-controls__permission-option > .oc-menu-item__check {
-  display: none;
+  > .oc-menu-item__check {
+    display: none;
+  }
 }
 
 .chat-controls__permission-option > :is(.oc-menu-item__icon, .oc-menu-item__details) {
@@ -2317,12 +2246,12 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   align-items: center;
   justify-content: center;
   color: var(--icon-decorative);
-}
 
-.chat-controls__permission-option-icon svg {
-  width: 16px;
-  height: 16px;
-  stroke-width: 1.6;
+  & svg {
+    width: 16px;
+    height: 16px;
+    stroke-width: 1.6;
+  }
 }
 
 .chat-controls__permission-option--selected .chat-controls__permission-option-icon {
@@ -2333,8 +2262,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   opacity: 1;
 }
 
-/* Selected-state check shares the mic picker's box: a 16px slot centering a
-   14px accent glyph, so checks land on the same rail as 16px row icons. */
 .chat-talk-input-picker__check,
 .chat-controls__inline-select-check,
 .agent-chat__input .chat-controls__permission-trigger--full,
@@ -2393,11 +2320,11 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   border: 0;
   border-radius: calc(var(--chat-composer-radius, 25px) - 8px);
   background: color-mix(in srgb, var(--text) 3%, transparent);
-}
 
-.chat-controls__model-search-wrap svg {
-  color: var(--muted);
-  flex: 0 0 auto;
+  & svg {
+    color: var(--muted);
+    flex: 0 0 auto;
+  }
 }
 
 .chat-controls__model-search {
@@ -2449,9 +2376,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   background: color-mix(in srgb, var(--text-strong) 13%, transparent);
 }
 
-/* Left padding is 10px, not the rows' 9px: option buttons add a 1px transparent
-   border, so 10 + 16 + row gap puts this label on the same stem as the model
-   names (9 + 1 + 16 + gap). */
 .chat-controls__provider-heading {
   display: flex;
   align-items: center;
@@ -2460,14 +2384,10 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   color: var(--muted);
   font-size: 11px;
   font-weight: 700;
-}
 
-.chat-controls__provider-heading[data-chat-model-provider] {
-  padding-block: 0;
-}
-
-.chat-controls__model-more-toggle .chat-controls__inline-select-chevron {
-  transform: rotate(0deg);
+  &[data-chat-model-provider] {
+    padding-block: 0;
+  }
 }
 
 .chat-controls__auth-meta {
@@ -2514,34 +2434,29 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   border-radius: 5px;
   color: var(--muted);
   cursor: var(--cursor-action);
+
+  &:hover,
+  &:focus-visible {
+    background: var(--bg-hover);
+    color: var(--text);
+    outline: none;
+  }
+
+  &:focus-visible {
+    box-shadow: var(--focus-ring);
+  }
 }
 
-.chat-controls__provider-settings:hover,
-.chat-controls__provider-settings:focus-visible {
-  background: var(--bg-hover);
-  color: var(--text);
-  outline: none;
-}
-
-.chat-controls__provider-settings:focus-visible {
-  box-shadow: var(--focus-ring);
-}
-
-/* Mask/brand-color rules live on .provider-brand-icon (components.css). */
 .chat-controls__provider-icon {
   width: 16px;
   height: 16px;
   flex: 0 0 16px;
+
+  &.provider-brand-icon--fallback {
+    font-size: 9px;
+  }
 }
 
-.chat-controls__provider-icon.provider-brand-icon--fallback {
-  font-size: 9px;
-}
-
-/* The trigger's own brand mark and the context ring's stroked circle beside it
-   are sized as a pair so the filled glyph and the ring read one optical size.
-   The composer owns both sizes; the fallback hangs the mark 1px below the chip
-   icon box and keeps the mobile touch-size raise proportional. */
 .chat-controls__trigger-provider-icon {
   --chat-brand-icon-size: var(
     --chat-composer-brand-icon-size,
@@ -2553,8 +2468,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   flex: 0 0 var(--chat-brand-icon-size);
 }
 
-/* Chat uses a neutral OpenAI mark in persistent chrome. New-session deliberately
-   has no --chat surface marker, so its provider trigger retains brand color. */
 .agent-chat__input .chat-controls__trigger-provider-icon {
   color: var(--icon-interactive, var(--chat-composer-secondary));
 }
@@ -2565,19 +2478,18 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   padding: 0 7px 7px;
   overflow: hidden auto;
   overscroll-behavior: none;
-}
 
-/* Fade clipped content, not the scrollbar or sticky provider heading. */
-.chat-controls__model-options[data-scrollable="true"] {
-  --chat-model-fade-in: black;
-  --chat-model-fade-out: black;
-  mask:
-    linear-gradient(to bottom, var(--chat-model-fade-in), var(--chat-model-fade-out)),
-    linear-gradient(black, black) right / var(--scrollbar-size) 100% no-repeat;
-}
+  &[data-scrollable="true"] {
+    --chat-model-fade-in: black;
+    --chat-model-fade-out: black;
+    mask:
+      linear-gradient(to bottom, var(--chat-model-fade-in), var(--chat-model-fade-out)),
+      linear-gradient(black, black) right / var(--scrollbar-size) 100% no-repeat;
+  }
 
-.chat-controls__model-options[data-at-end="false"] {
-  --chat-model-fade-out: black calc(100% - 12px), transparent;
+  &[data-at-end="false"] {
+    --chat-model-fade-out: black calc(100% - 12px), transparent;
+  }
 }
 
 .chat-controls__model-menu[data-chat-model-filtering]
@@ -2595,7 +2507,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   pointer-events: none;
 }
 
-/* Group/list hosts keep their accessible structure; one window owns row geometry. */
 .chat-controls__model-options[data-chat-model-window] {
   display: block;
 }
@@ -2604,25 +2515,25 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   flex: none;
   position: relative;
   width: 100%;
-}
 
-.chat-controls__model-virtual-content .chat-controls__provider-model-group,
-.chat-controls__model-virtual-content .chat-controls__provider-model-list {
-  display: contents;
+  & .chat-controls__provider-model-group,
+  & .chat-controls__provider-model-list {
+    display: contents;
+  }
 }
 
 .chat-controls__model-virtual-row {
   position: absolute;
   inset: 0 0 auto;
   padding-bottom: 0;
-}
 
-.chat-controls__model-virtual-row:has(.chat-controls__model-option) {
-  padding-bottom: 1px;
-}
+  &:has(.chat-controls__model-option) {
+    padding-bottom: 1px;
+  }
 
-.chat-controls__model-virtual-row .chat-controls__model-option {
-  content-visibility: visible;
+  & .chat-controls__model-option {
+    content-visibility: visible;
+  }
 }
 
 .chat-controls__provider-model-group,
@@ -2642,7 +2553,9 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   display: contents;
 }
 
-.chat-controls__model-menu[data-chat-model-filtering] .chat-controls__provider-heading {
+.chat-controls__model-menu[data-chat-model-filtering] .chat-controls__provider-heading,
+.chat-controls__model-option[hidden],
+.chat-controls__model-more-toggle[hidden] {
   display: none;
 }
 
@@ -2653,19 +2566,9 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   content-visibility: auto;
   contain-intrinsic-block-size: auto 0px;
   justify-content: flex-start;
-  /* Grid-item min-width:auto would size the provider group's track to the
-     row's full content width (long name + meta), overflowing the menu. */
   min-width: 0;
 }
 
-/* display: flex above beats the UA [hidden] style; without this, filtered-out
-   rows keep rendering even though search marked them hidden. */
-.chat-controls__model-option[hidden],
-.chat-controls__model-more-toggle[hidden] {
-  display: none;
-}
-
-/* "All models (N)" sits on the model-name stem, quieter than the rows it reveals. */
 .chat-controls__model-more-toggle {
   justify-content: flex-start;
   min-width: 0;
@@ -2680,7 +2583,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   background: var(--menu-hover);
 }
 
-/* Keyboard navigation onto the selected model keeps its selected fill. */
 .chat-controls__inline-select-option--selected[data-chat-model-highlighted] {
   background: var(--chat-composer-menu-selected);
 }
@@ -2695,14 +2597,10 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   visibility: hidden;
 }
 
-.chat-controls__model-menu[data-chat-model-filtering] .chat-controls__model-option-provider {
-  visibility: visible;
-  display: inline-flex;
-}
-
+.chat-controls__model-menu[data-chat-model-filtering] .chat-controls__model-option-provider,
 .chat-controls__model-option-provider.chat-controls__target-icon {
-  display: inline-flex;
   visibility: visible;
+  display: inline-flex;
 }
 
 .chat-controls__model-option-action {
@@ -2720,13 +2618,14 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   color: var(--muted);
   font-size: 12px;
   text-align: center;
+
+  &[hidden] {
+    display: none;
+  }
 }
 
-.chat-controls__model-search-empty[hidden] {
-  display: none;
-}
-
-.chat-controls__model-option-copy {
+.chat-controls__model-option-copy,
+.chat-controls__model-option-title {
   display: flex;
   align-items: center;
   min-width: 0;
@@ -2734,16 +2633,10 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 }
 
 .chat-controls__model-option-title {
-  display: flex;
-  align-items: center;
   gap: 0;
-  /* Flex min-width:auto would let a long model name + badges push the row
-     wider than the menu and hand the popover a horizontal scrollbar. */
-  min-width: 0;
   color: var(--text);
   font-size: 13px;
   font-weight: 500;
-  flex: 1 1 auto;
   width: 100%;
 }
 
@@ -2759,7 +2652,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 
 .chat-controls__model-state-label--default {
   margin-inline-start: 6px;
-  color: var(--muted);
 }
 
 .chat-controls__model-option-meta {
@@ -2782,10 +2674,10 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   height: 16px;
   margin-inline-start: 6px;
   color: color-mix(in srgb, var(--muted) 70%, transparent);
-}
 
-.chat-controls__model-chat-only-info:hover {
-  color: var(--muted);
+  &:hover {
+    color: var(--muted);
+  }
 }
 
 .chat-controls__model-menu .chat-controls__model-chat-only-info svg {
@@ -2806,11 +2698,10 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   border: 0;
   background: transparent;
   overflow: visible;
-}
 
-/* Below the shared heading, the slider shares the rows' text inset. */
-.chat-controls__reasoning-panel > :not(.oc-menu-heading) {
-  margin-inline: var(--oc-menu-item-padding-inline, 8px);
+  & > :not(.oc-menu-heading) {
+    margin-inline: var(--oc-menu-item-padding-inline, 8px);
+  }
 }
 
 .chat-controls__account-error {
@@ -2867,11 +2758,11 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   font: inherit;
   font-size: 12px;
   font-weight: 600;
-}
 
-.chat-controls__model-catalog-action:hover,
-.chat-controls__model-catalog-action:focus-visible {
-  background: var(--accent);
+  &:hover,
+  &:focus-visible {
+    background: var(--accent);
+  }
 }
 
 .chat-controls__effort-value {
@@ -2879,175 +2770,9 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   text-align: end;
 }
 
-/* An inherited level is not a choice yet, so it stays muted until overridden. */
 .oc-menu-heading__value.chat-controls__effort-value[data-inherited="true"] {
   color: var(--muted);
   font-weight: var(--control-ui-font-weight-normal);
-}
-
-/* The native range owns input and keyboard behavior; its track only paints
-   a fixed accent ramp, revealed through the current stop. */
-.chat-controls__reasoning-slider {
-  --reasoning-ramp-start: color-mix(in oklab, var(--accent) 72%, white);
-  --reasoning-ramp-end: oklch(from var(--accent) calc(l * 0.88) calc(c * 1.2) h);
-  --reasoning-glow-color: color-mix(in srgb, var(--reasoning-ramp-end) 28%, transparent);
-  position: relative;
-  display: flex;
-  align-items: center;
-  height: 28px;
-}
-
-.chat-controls__reasoning-track,
-.chat-controls__reasoning-glow {
-  position: absolute;
-  inset: 4px 0;
-  border-radius: var(--radius-full);
-  pointer-events: none;
-}
-
-.chat-controls__reasoning-track {
-  background: color-mix(in srgb, var(--text) 8%, var(--card));
-  overflow: hidden;
-}
-
-.chat-controls__reasoning-track:dir(rtl) {
-  transform: scaleX(-1);
-}
-
-.chat-controls__reasoning-fill {
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(90deg, var(--reasoning-ramp-start), var(--reasoning-ramp-end));
-  clip-path: inset(0 calc(12px + (100% - 24px) * (1 - var(--reasoning-fill, 0))) 0 0);
-}
-
-.chat-controls__reasoning-sweep {
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: 50%;
-  transform: translateX(-100%);
-  background: linear-gradient(
-    90deg,
-    transparent,
-    color-mix(in srgb, color-mix(in srgb, var(--accent) 8%, white) 45%, transparent),
-    transparent
-  );
-}
-
-:root[data-theme-mode="light"] .chat-controls__reasoning-sweep {
-  background: linear-gradient(
-    90deg,
-    transparent,
-    color-mix(in srgb, white 60%, transparent),
-    transparent
-  );
-}
-
-.chat-controls__reasoning-glow {
-  opacity: 0;
-  box-shadow: 0 0 0 var(--reasoning-glow-color);
-}
-
-.chat-controls__reasoning-dots {
-  position: absolute;
-  inset: 0 12px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  pointer-events: none;
-}
-
-.chat-controls__reasoning-dot {
-  width: 3px;
-  height: 3px;
-  border-radius: var(--radius-full);
-  background: color-mix(in srgb, var(--text) 24%, var(--card));
-}
-
-.chat-controls__reasoning-dot[data-filled] {
-  background: rgb(255 255 255 / 60%);
-}
-
-.chat-controls__reasoning-range {
-  appearance: none;
-  position: relative;
-  width: 100%;
-  height: 28px;
-  margin: 0;
-  padding: 0;
-  border-radius: var(--radius-full);
-  background: transparent;
-}
-
-.chat-controls__reasoning-range:disabled {
-  cursor: not-allowed;
-}
-
-.chat-controls__reasoning-slider:has(.chat-controls__reasoning-range:disabled) {
-  opacity: 0.5;
-}
-
-.chat-controls__reasoning-range:focus-visible {
-  outline: none;
-}
-
-.chat-controls__reasoning-range::-webkit-slider-runnable-track {
-  height: 20px;
-  border: 0;
-  background: transparent;
-}
-
-.chat-controls__reasoning-range::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  width: 24px;
-  height: 24px;
-  margin-top: -2px;
-  border: 1px solid color-mix(in srgb, var(--text) 7%, white);
-  border-radius: var(--radius-full);
-  background: white;
-  box-shadow: var(--shadow-sm);
-}
-
-.chat-controls__reasoning-range:focus-visible::-webkit-slider-thumb {
-  box-shadow: var(--focus-ring);
-}
-
-.chat-controls__reasoning-range--unanchored::-webkit-slider-thumb {
-  opacity: 0.5;
-}
-
-.chat-controls__reasoning-range::-moz-range-track {
-  height: 20px;
-  border: 0;
-  background: transparent;
-}
-
-.chat-controls__reasoning-range::-moz-range-progress {
-  background: transparent;
-}
-
-.chat-controls__reasoning-range::-moz-range-thumb {
-  width: 24px;
-  height: 24px;
-  border: 1px solid color-mix(in srgb, var(--text) 7%, white);
-  border-radius: var(--radius-full);
-  background: white;
-  box-shadow: var(--shadow-sm);
-}
-
-.chat-controls__reasoning-range:focus-visible::-moz-range-thumb {
-  box-shadow: var(--focus-ring);
-}
-
-.chat-controls__reasoning-range--unanchored::-moz-range-thumb {
-  opacity: 0.5;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .chat-controls__reasoning-sweep,
-  .chat-controls__reasoning-glow {
-    display: none;
-  }
 }
 
 .chat-controls__speed-panel {
@@ -3056,7 +2781,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   padding: 11px 12px;
 }
 
-/* Access keeps its existing section boundary; Effort and Speed form one group. */
 .chat-controls__effort-menu > .chat-controls__reasoning-panel:not(:first-child) {
   border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
 }
@@ -3082,12 +2806,12 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   font: inherit;
   font-size: 11px;
   font-weight: 600;
-}
 
-.chat-controls__speed-option[aria-checked="true"] {
-  border-color: var(--border);
-  background: var(--card);
-  color: var(--text-strong);
+  &[aria-checked="true"] {
+    border-color: var(--border);
+    background: var(--card);
+    color: var(--text-strong);
+  }
 }
 
 .chat-controls__speed-options
@@ -3101,10 +2825,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   opacity: 0.55;
 }
 
-/* The filled lightning carries more visual mass than the provider mark, so a
-   14px box keeps it one step above that mark without outweighing the chip.
-   The footer svg rule below makes the glyph follow this box rather than the
-   footer icon token. */
 .chat-controls__effort-zap {
   display: inline-flex;
   width: 14px;
@@ -3119,7 +2839,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   flex-basis: 14px;
 }
 
-/* Phone glyphs replace the text; desktop keeps its label and active-speed indicator. */
 .chat-controls__effort-gauge,
 .chat-controls__effort-speed {
   display: none;
@@ -3180,14 +2899,14 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   font: inherit;
   font-size: 12px;
   line-height: 1;
-}
 
-.chat-controls__reasoning-option:hover:not(:disabled),
-.chat-controls__reasoning-option:focus-visible {
-  border-color: color-mix(in srgb, var(--text) 20%, var(--border));
-  background: color-mix(in srgb, var(--text) 6%, var(--card));
-  color: var(--text);
-  outline: none;
+  &:hover:not(:disabled),
+  &:focus-visible {
+    border-color: color-mix(in srgb, var(--text) 20%, var(--border));
+    background: color-mix(in srgb, var(--text) 6%, var(--card));
+    color: var(--text);
+    outline: none;
+  }
 }
 
 .chat-controls__reasoning-option--selected {
@@ -3222,7 +2941,7 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   }
 
   .agent-chat__input--mobile-toolbar {
-    & .chat-controls__permission-trigger .chat-controls__permission-icon {
+    .chat-controls__permission-trigger .chat-controls__permission-icon {
       margin-inline-start: 0;
     }
 
@@ -3245,19 +2964,16 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
       stroke-width: var(--chat-composer-glyph-stroke, var(--chat-composer-icon-stroke));
     }
 
-    & .chat-controls__effort-gauge-dial {
+    .chat-controls__effort-gauge-dial,
+    .chat-controls__effort-gauge--off {
       opacity: var(--chat-mobile-row-muted-opacity, 1);
     }
 
-    & .chat-controls__effort-gauge-needle {
+    .chat-controls__effort-gauge-needle {
       stroke: var(--text-strong);
     }
 
-    & .chat-controls__effort-gauge--off {
-      opacity: var(--chat-mobile-row-muted-opacity, 1);
-    }
-
-    & .chat-controls__effort-fast-badge {
+    .chat-controls__effort-fast-badge {
       position: absolute;
       top: 50%;
       left: 50%;
@@ -3269,16 +2985,13 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
       transform: translate(-50%, -50%);
     }
 
-    /* The double bolt is centered geometrically, but its bright front bolt sits
-       low-right and its tip hangs below the open dial. Nudge it up-left so its
-       visual weight lands on the dial center and its tip meets the arc ends. */
-    & .chat-controls__effort-fast-badge.chat-controls__effort-zap--ultrafast {
+    .chat-controls__effort-fast-badge.chat-controls__effort-zap--ultrafast {
       width: 60%;
       height: 70%;
       margin: -0.75px 0 0 -0.25px;
     }
 
-    & .agent-chat__composer-footer .chat-controls__effort-fast-badge svg {
+    .agent-chat__composer-footer .chat-controls__effort-fast-badge svg {
       width: 95%;
       height: 95%;
       color: var(--accent);
@@ -3287,7 +3000,7 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
       stroke-width: var(--chat-composer-icon-stroke);
     }
 
-    & .agent-chat__composer-footer .chat-controls__provider-settings svg {
+    .agent-chat__composer-footer .chat-controls__provider-settings svg {
       width: 12px;
       height: 12px;
     }
@@ -3295,8 +3008,8 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
     @media (max-width: 768px),
       (max-width: 932px) and (max-height: 500px) and (orientation: landscape),
       (pointer: coarse) {
-      & .chat-controls__inline-select-chevron,
-      & .chat-controls__inline-select-chevron svg {
+      .chat-controls__inline-select-chevron,
+      .chat-controls__inline-select-chevron svg {
         width: var(--chat-mobile-row-chevron-size);
         height: var(--chat-mobile-row-chevron-size);
         opacity: var(--chat-mobile-row-muted-opacity);
@@ -3310,8 +3023,8 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
         background: transparent;
       }
 
-      & .chat-controls__model-trigger::before,
-      & .chat-controls__effort-trigger::before {
+      .chat-controls__model-trigger::before,
+      .chat-controls__effort-trigger::before {
         position: absolute;
         z-index: -1;
         inset: 6px 0;
@@ -3320,7 +3033,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
         content: "";
       }
 
-      /* Both selectors keep a 44px target around the same 32px visual capsule. */
       &.agent-chat__input
         :is(.chat-controls__model-picker, .chat-controls__effort-picker)[open]
         > :is(.chat-controls__model-trigger, .chat-controls__effort-trigger),
@@ -3335,21 +3047,21 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
         background: color-mix(in srgb, var(--text) 7%, var(--chat-effort-tint, transparent));
       }
 
-      & .chat-controls__permission-trigger {
+      .chat-controls__permission-trigger {
         color: var(--muted);
         padding-inline: var(--chat-mobile-row-icon-padding);
       }
 
-      & .chat-controls__permission-trigger--full {
+      .chat-controls__permission-trigger--full {
         color: var(--accent);
       }
 
-      & .context-ring {
+      .context-ring {
         color: inherit;
       }
 
-      & .chat-controls__permission-icon,
-      & .chat-controls__permission-lock {
+      .chat-controls__permission-icon,
+      .chat-controls__permission-lock {
         --chat-composer-icon-size: var(--chat-composer-context-icon-size);
         width: var(--chat-composer-icon-size);
         height: var(--chat-composer-icon-size);
@@ -3357,7 +3069,7 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
         color: inherit;
       }
 
-      & .context-ring__dial {
+      .context-ring__dial {
         width: var(--chat-composer-context-icon-size);
         height: var(--chat-composer-context-icon-size);
         flex-basis: var(--chat-composer-context-icon-size);
@@ -3368,10 +3080,7 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
         stroke-width: var(--chat-composer-context-stroke);
       }
 
-      /* Input selection remains a desktop affordance. Mobile gives the two voice
-         jobs explicit controls instead: Mic dictates and the trailing action starts
-         Talk, so a third disclosure target would only spend scarce row width. */
-      & .chat-talk-input-picker {
+      .chat-talk-input-picker {
         display: none;
       }
 
@@ -3387,7 +3096,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 }
 
 @media (max-width: 640px) {
-  /* A floor, not a fixed width: a composer wider than 560px still shows the label. */
   .agent-chat__composer-meta .chat-controls__permission-trigger {
     min-width: 44px;
     justify-content: center;
@@ -3405,7 +3113,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   }
 }
 
-/* Speed is a text row. Only the selected option paints its background. */
 .chat-controls__speed-panel--inline {
   display: flex;
   align-items: center;
@@ -3424,26 +3131,26 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   border: 0;
   border-radius: 0;
   background: transparent;
-}
 
-.chat-controls__speed-options--plain .chat-controls__speed-option {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  min-height: 28px;
-  padding: 4px 10px;
-  border: 0;
-  color: var(--text);
-  font-weight: 450;
-  white-space: nowrap;
-}
+  & .chat-controls__speed-option {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    min-height: 28px;
+    padding: 4px 10px;
+    border: 0;
+    color: var(--text);
+    font-weight: 450;
+    white-space: nowrap;
+  }
 
-.chat-controls__speed-options--plain .chat-controls__speed-option[aria-checked="true"] {
-  corner-shape: superellipse(1.5);
-  background: color-mix(in srgb, var(--text) 6%, var(--card));
-  color: var(--text-strong);
+  & .chat-controls__speed-option[aria-checked="true"] {
+    corner-shape: superellipse(1.5);
+    background: color-mix(in srgb, var(--text) 6%, var(--card));
+    color: var(--text-strong);
+  }
 }
 
 .chat-controls__speed-option-icon {
@@ -3463,7 +3170,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   stroke: currentColor;
 }
 
-/* Reset the muted overrides so zapDouble uses its own accent colors. */
 .chat-controls__speed-option[aria-checked="true"] .chat-controls__speed-option-icon {
   --icon-primary: initial;
   --icon-secondary: initial;
@@ -3541,29 +3247,28 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   font: inherit;
   touch-action: pan-y;
   transform: translateY(var(--rail-shift, 0px));
-}
 
-.chat-controls__provider-tab[aria-selected="true"] {
-  background: var(--menu-selected);
-}
+  &[aria-selected="true"] {
+    background: var(--menu-selected);
+  }
 
-.chat-controls__provider-tab[data-chat-model-provider-toggle="$favorites"]
-  .chat-controls__provider-icon {
-  fill: currentColor;
-}
+  &[data-chat-model-provider-toggle="$favorites"] .chat-controls__provider-icon {
+    fill: currentColor;
+  }
 
-.chat-controls__provider-tab:not([aria-selected="true"]) .provider-brand-icon {
-  color: var(--muted);
-}
+  &:not([aria-selected="true"]) .provider-brand-icon {
+    color: var(--muted);
+  }
 
-.chat-controls__provider-tab[data-dragging] {
-  position: relative;
-  z-index: 2;
-  opacity: 1;
-  background: var(--popover);
-  box-shadow: var(--menu-shadow);
-  transform: translate(var(--rail-drag-x, 0px), var(--rail-drag-y, 0px)) scale(1.08);
-  transition: none;
+  &[data-dragging] {
+    position: relative;
+    z-index: 2;
+    opacity: 1;
+    background: var(--popover);
+    box-shadow: var(--menu-shadow);
+    transform: translate(var(--rail-drag-x, 0px), var(--rail-drag-y, 0px)) scale(1.08);
+    transition: none;
+  }
 }
 
 .chat-controls__model-pane {
@@ -3573,20 +3278,20 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-}
 
-.chat-controls__model-pane .chat-controls__model-options {
-  min-height: 0;
-  max-height: 340px;
-  padding: 0;
-}
+  & .chat-controls__model-options {
+    min-height: 0;
+    max-height: 340px;
+    padding: 0;
+  }
 
-.chat-controls__model-pane .chat-controls__provider-heading {
-  height: 42px;
-  padding: 0 10px 6px;
-  color: var(--text-strong);
-  font-size: 13px;
-  font-weight: 600;
+  & .chat-controls__provider-heading {
+    height: 42px;
+    padding: 0 10px 6px;
+    color: var(--text-strong);
+    font-size: 13px;
+    font-weight: 600;
+  }
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -3595,7 +3300,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   }
 }
 
-/* The trigger supplies horizontal alignment; the composer supplies the lower edge. */
 .agent-chat__input {
   anchor-name: --chat-model-composer;
   anchor-scope: --chat-model-composer;
@@ -3651,27 +3355,27 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   font-size: 12px;
   font-weight: 600;
   color: var(--text-strong);
-}
 
-.chat-controls__model-auth-state > span {
-  max-width: 280px;
-  line-height: 1.5;
-}
+  > span {
+    max-width: 280px;
+    line-height: 1.5;
+  }
 
-.chat-controls__model-auth-state .chat-controls__model-catalog-action {
-  pointer-events: auto;
-  color: var(--accent-foreground);
-  border-radius: min(11px, var(--radius-menu-item));
-}
+  .chat-controls__model-catalog-action {
+    pointer-events: auto;
+    color: var(--accent-foreground);
+    border-radius: min(11px, var(--radius-menu-item));
+  }
 
-.chat-controls__model-auth-state code {
-  padding: 2px 6px;
-  border-radius: 6px;
-  background: var(--bg-hover);
-  font-size: 11px;
-  white-space: nowrap;
-  pointer-events: auto;
-  user-select: text;
+  & code {
+    padding: 2px 6px;
+    border-radius: 6px;
+    background: var(--bg-hover);
+    font-size: 11px;
+    white-space: nowrap;
+    pointer-events: auto;
+    user-select: text;
+  }
 }
 
 .chat-controls__model-policy-note {
@@ -3682,14 +3386,14 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 
 .chat-controls__model-option[data-chat-model-cooldown] {
   opacity: 1;
-}
 
-.chat-controls__model-option[data-chat-model-cooldown] .chat-controls__model-option-title,
-.chat-controls__model-option[data-chat-model-cooldown] .chat-controls__model-option-name,
-.chat-controls__model-option[data-chat-model-cooldown] .chat-controls__model-state-label,
-.chat-controls__model-option[data-chat-model-cooldown] .chat-controls__model-chat-only-info,
-.chat-controls__model-option[data-chat-model-cooldown] .provider-brand-icon {
-  color: color-mix(in srgb, var(--muted) 50%, transparent);
+  & .chat-controls__model-option-title,
+  & .chat-controls__model-option-name,
+  & .chat-controls__model-state-label,
+  & .chat-controls__model-chat-only-info,
+  & .provider-brand-icon {
+    color: color-mix(in srgb, var(--muted) 50%, transparent);
+  }
 }
 
 .chat-controls__model-auth-state[data-auth-failed] > span {
@@ -3728,7 +3432,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   opacity: 0.6;
 }
 
-/* Search and a single-provider catalog use the entire list column. */
 .chat-controls__model-browser[data-single-provider],
 .chat-controls__model-menu[data-chat-model-filtering] .chat-controls__model-browser {
   grid-template-columns: minmax(0, 1fr);
@@ -3739,11 +3442,9 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 }
 
 .chat-controls__provider-rail[data-dragging] .chat-controls__provider-tab {
-  /* Moving tabs must not displace their stationary drop targets. */
   pointer-events: none;
 }
 
-/* Percent heights use the viewport; stretch fits the actual anchor side instead. */
 @position-try --chat-model-fit {
   position-area: top span-all;
   justify-self: anchor-center;
@@ -3790,10 +3491,10 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 
   .chat-controls__provider-tab {
     border-radius: min(12px, var(--radius-menu-item));
-  }
 
-  .chat-controls__provider-tab:not([aria-selected="true"]):not([data-dragging]):hover {
-    background: var(--menu-hover);
+    &:not([aria-selected="true"]):not([data-dragging]):hover {
+      background: var(--menu-hover);
+    }
   }
 
   .chat-controls__provider-rail[data-dragging] .chat-controls__provider-tab:not([data-dragging]) {
@@ -3802,17 +3503,17 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 
   .chat-controls__model-pane {
     position: relative;
-  }
 
-  .chat-controls__model-pane .chat-controls__model-options {
-    flex: 1 1 auto;
-    max-height: none;
-  }
+    & .chat-controls__model-options {
+      flex: 1 1 auto;
+      max-height: none;
+    }
 
-  .chat-controls__model-pane .chat-controls__provider-heading {
-    padding: 0 6px 6px 10px;
-    gap: 8px;
-    line-height: 20px;
+    & .chat-controls__provider-heading {
+      padding: 0 6px 6px 10px;
+      gap: 8px;
+      line-height: 20px;
+    }
   }
 
   .chat-controls__provider-label {
@@ -3822,11 +3523,11 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   .chat-controls__model-menu .chat-controls__provider-settings {
     flex: 0 0 28px;
     border-radius: min(9px, var(--radius-menu-item));
-  }
 
-  .chat-controls__model-menu .chat-controls__provider-settings:hover {
-    background: var(--menu-hover);
-    color: var(--text-strong);
+    &:hover {
+      background: var(--menu-hover);
+      color: var(--text-strong);
+    }
   }
 
   .chat-controls__model-option {
@@ -3871,11 +3572,11 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   .chat-controls__model-option-action {
     order: 3;
     margin-inline-start: 4px;
-  }
 
-  .chat-controls__model-option-action .chat-controls__inline-select-check {
-    width: 16px;
-    color: var(--accent);
+    & .chat-controls__inline-select-check {
+      width: 16px;
+      color: var(--accent);
+    }
   }
 
   .chat-controls__model-search-empty {
@@ -3883,10 +3584,10 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
     inset: 0;
     display: grid;
     place-content: center;
-  }
 
-  .chat-controls__model-search-empty[hidden] {
-    display: none;
+    &[hidden] {
+      display: none;
+    }
   }
 
   @supports (animation-timeline: scroll()) {
@@ -3913,10 +3614,10 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 
     .chat-controls__model-pane {
       animation: chat-provider-pane-in 160ms ease-out;
-    }
 
-    .chat-controls__model-pane[data-provider-transition="a"] {
-      animation-name: chat-provider-pane-in-alternate;
+      &[data-provider-transition="a"] {
+        animation-name: chat-provider-pane-in-alternate;
+      }
     }
 
     .chat-controls__model-picker[open] > .chat-picker-overlay:not([data-phase="closing"]) {
@@ -3935,7 +3636,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 
 @keyframes chat-model-picker-in {
   from {
-    opacity: 0;
     transform: translateY(8px) scale(0.97);
   }
 }
@@ -3995,10 +3695,10 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   height: 24px;
   padding: 0;
   background: none;
-}
 
-.chat-controls__runtime-segments openclaw-tooltip {
-  display: contents;
+  & openclaw-tooltip {
+    display: contents;
+  }
 }
 
 .chat-controls__runtime-option {
@@ -4027,7 +3727,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
     0 0 0 0.5px var(--border);
 }
 
-/* The segmented surface matches the dark menu, below the bar's tinted surface. */
 :root[data-theme-mode="dark"] .chat-controls__runtime-option--active {
   background: var(--menu-selected);
   box-shadow: none;
@@ -4083,19 +3782,19 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   background: var(--popover);
   box-shadow: var(--menu-shadow);
   transform-origin: top left;
-}
 
-.chat-controls__settings-popover.chat-controls__runtime-details {
-  --oc-overlay-enter-translate: 0 4px;
+  &.chat-controls__runtime-details {
+    --oc-overlay-enter-translate: 0 4px;
 
-  position-area: none;
-  position-try-fallbacks: none;
-  inset: auto;
-  left: anchor(--chat-runtime-bar left);
-  bottom: calc(anchor(--chat-runtime-bar top) + 6px);
-  width: anchor-size(--chat-runtime-bar width);
-  margin: 0;
-  transform-origin: bottom left;
+    position-area: none;
+    position-try-fallbacks: none;
+    inset: auto;
+    left: anchor(--chat-runtime-bar left);
+    bottom: calc(anchor(--chat-runtime-bar top) + 6px);
+    width: anchor-size(--chat-runtime-bar width);
+    margin: 0;
+    transform-origin: bottom left;
+  }
 }
 
 .chat-controls__runtime-details-content {
@@ -4132,7 +3831,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 .chat-controls__context-menu {
   position: absolute;
   top: 4px;
-  /* Leave the shared trailing star/check column and its gap unobstructed. */
   right: 42px;
 }
 
@@ -4181,37 +3879,37 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   width: 150px;
   min-width: 150px;
   --menu-item-gap: 0;
-}
 
-.chat-controls__context-options .oc-menu-item {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 24px;
-  gap: 0;
-  min-height: 34px;
-  padding: 4px 2px 4px 8px;
-  border-radius: min(12px, var(--radius-menu-item));
-  color: var(--text-strong);
-  font-size: 11px;
-  font-weight: 500;
-  white-space: nowrap;
-}
+  .oc-menu-item {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 24px;
+    gap: 0;
+    min-height: 34px;
+    padding: 4px 2px 4px 8px;
+    border-radius: min(12px, var(--radius-menu-item));
+    color: var(--text-strong);
+    font-size: 11px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
 
-.chat-controls__context-options .oc-menu-item__check {
-  width: 24px;
-  color: var(--accent);
-}
+  .oc-menu-item__check {
+    width: 24px;
+    color: var(--accent);
+  }
 
-.chat-controls__context-options .oc-menu-item__check svg {
-  width: 14px;
-  height: 14px;
-}
+  .oc-menu-item__check svg {
+    width: 14px;
+    height: 14px;
+  }
 
-.chat-controls__context-options .oc-menu-item[aria-checked="true"] {
-  background: var(--menu-selected);
-}
+  .oc-menu-item[aria-checked="true"] {
+    background: var(--menu-selected);
+  }
 
-.chat-controls__context-options .oc-menu-item:hover {
-  background: var(--menu-hover);
+  .oc-menu-item:hover {
+    background: var(--menu-hover);
+  }
 }
 
 .chat-controls__account-section {
@@ -4234,17 +3932,16 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   font: inherit;
   font-size: 12px;
   font-weight: 400;
-}
 
-.chat-controls__account-trigger:is(:hover, [aria-expanded="true"]) {
-  background: var(--menu-selected);
-}
+  &:is(:hover, [aria-expanded="true"]) {
+    background: var(--menu-selected);
+  }
 
-/* A locked account is a label, not a control; this follows the hover rule to win. */
-.chat-controls__account-trigger.chat-controls__account-trigger--locked {
-  min-width: 0;
-  padding: 0;
-  background: none;
+  &.chat-controls__account-trigger--locked {
+    min-width: 0;
+    padding: 0;
+    background: none;
+  }
 }
 
 .chat-controls__account-popover {
@@ -4260,84 +3957,84 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   margin: 0;
   overflow-y: auto;
   gap: 6px;
-}
 
-.chat-controls__account-popover .chat-controls__provider-model-list {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-}
+  .chat-controls__provider-model-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+  }
 
-.chat-controls__account-popover .chat-controls__account-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 24px;
-  column-gap: 12px;
-  min-height: 34px;
-  padding: 4px 2px 4px 8px;
-  border-radius: min(12px, var(--radius-menu-item));
-}
+  .chat-controls__account-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 24px;
+    column-gap: 12px;
+    min-height: 34px;
+    padding: 4px 2px 4px 8px;
+    border-radius: min(12px, var(--radius-menu-item));
+  }
 
-.chat-controls__account-popover .chat-controls__account-row[data-has-description] {
-  min-height: 44px;
-}
+  .chat-controls__account-row[data-has-description] {
+    min-height: 44px;
+  }
 
-.chat-controls__account-popover .chat-controls__account-row[hidden] {
-  display: none;
-}
+  .chat-controls__account-row[hidden] {
+    display: none;
+  }
 
-.chat-controls__account-popover .chat-controls__model-option-copy {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 0;
-  min-width: 0;
-}
+  .chat-controls__model-option-copy {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+    min-width: 0;
+  }
 
-.chat-controls__account-popover .chat-controls__model-option-name {
-  color: var(--text-strong);
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 18px;
-  white-space: nowrap;
-}
+  .chat-controls__model-option-name {
+    color: var(--text-strong);
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 18px;
+    white-space: nowrap;
+  }
 
-.chat-controls__account-popover .chat-controls__auth-meta {
-  min-width: 0;
-  margin: 0;
-  height: auto;
-  padding: 0;
-  border-radius: 0;
-  background: none;
-}
+  .chat-controls__auth-meta {
+    min-width: 0;
+    margin: 0;
+    height: auto;
+    padding: 0;
+    border-radius: 0;
+    background: none;
+  }
 
-.chat-controls__account-popover .chat-controls__auth-meta .chat-controls__model-option-name {
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 400;
-  line-height: 16px;
-}
+  .chat-controls__auth-meta .chat-controls__model-option-name {
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 400;
+    line-height: 16px;
+  }
 
-.chat-controls__account-popover .chat-controls__model-option-action {
-  width: 24px;
-  margin: 0;
-}
+  .chat-controls__model-option-action {
+    width: 24px;
+    margin: 0;
+  }
 
-.chat-controls__account-popover .chat-controls__inline-select-check svg {
-  color: var(--accent);
-}
+  .chat-controls__inline-select-check svg {
+    color: var(--accent);
+  }
 
-.chat-controls__account-popover .chat-controls__account-row[aria-selected="true"] {
-  background: var(--menu-selected);
-}
+  .chat-controls__account-row[aria-selected="true"] {
+    background: var(--menu-selected);
+  }
 
-.chat-controls__account-popover .chat-controls__account-row:hover {
-  background: var(--menu-hover);
-}
+  .chat-controls__account-row:hover {
+    background: var(--menu-hover);
+  }
 
-.chat-controls__account-popover .chat-controls__account-manage {
-  min-height: 36px;
-  padding: 0 12px 0 8px;
-  gap: 8px;
+  .chat-controls__account-manage {
+    min-height: 36px;
+    padding: 0 12px 0 8px;
+    gap: 8px;
+  }
 }
 
 .chat-controls__account-manage .chat-controls__model-option-name {
@@ -4405,7 +4102,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
     position-anchor: auto;
     position-area: none;
     position-try-fallbacks: none;
-    /* The viewport owner includes keyboard panning in the visible bottom. */
     inset: auto 0 max(0px, calc(100dvh - var(--shell-viewport-height, 100dvh)));
     justify-self: stretch;
     margin: 0;
@@ -4418,7 +4114,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
     animation: none;
   }
 
-  /* The popover owns visibility while the details trigger closes synchronously. */
   .chat-controls__model-picker::details-content {
     content-visibility: visible;
   }
@@ -4465,10 +4160,10 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
     overflow: auto hidden;
     scrollbar-width: none;
     gap: 4px;
-  }
 
-  .chat-controls__provider-rail::-webkit-scrollbar {
-    display: none;
+    &::-webkit-scrollbar {
+      display: none;
+    }
   }
 
   .chat-controls__provider-tab:not([data-dragging]) {
@@ -4478,16 +4173,16 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 
   .chat-controls__model-pane {
     flex: 1;
-  }
 
-  .chat-controls__model-pane .chat-controls__model-options {
-    flex: 1 1 auto;
-    max-height: none;
-  }
+    & .chat-controls__model-options {
+      flex: 1 1 auto;
+      max-height: none;
+    }
 
-  .chat-controls__model-pane .chat-controls__model-option {
-    min-height: 44px;
-    padding: 0 12px 0 10px;
+    & .chat-controls__model-option {
+      min-height: 44px;
+      padding: 0 12px 0 10px;
+    }
   }
 
   .chat-controls__model-option-title {
@@ -4557,10 +4252,10 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
     border-radius: var(--radius-sm);
     background: none;
     color: var(--muted);
-  }
 
-  .chat-controls__runtime-details-close:hover {
-    background: var(--menu-hover);
+    &:hover {
+      background: var(--menu-hover);
+    }
   }
 
   .chat-controls__context-menu {
@@ -4573,43 +4268,42 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   }
 
   @media (prefers-reduced-motion: no-preference) {
-    .agent-chat__input .chat-controls__model-picker > .chat-picker-overlay {
-      --oc-overlay-show-duration: 441ms;
-      --oc-overlay-hide-duration: 240ms;
-      transition: transform 441ms cubic-bezier(0.32, 0.72, 0, 1);
-      transform: translateY(0);
-    }
+    .agent-chat__input .chat-controls__model-picker {
+      > .chat-picker-overlay {
+        --oc-overlay-show-duration: 441ms;
+        --oc-overlay-hide-duration: 240ms;
+        transition: transform 441ms cubic-bezier(0.32, 0.72, 0, 1);
+        transform: translateY(0);
+      }
 
-    .agent-chat__input .chat-controls__model-picker > .chat-picker-overlay[data-phase="closing"] {
-      transform: translateY(100%);
-      transition: transform 240ms ease-in;
-    }
+      > .chat-picker-overlay[data-phase="closing"] {
+        transform: translateY(100%);
+        transition: transform 240ms ease-in;
+      }
 
-    .agent-chat__input .chat-controls__model-picker > .chat-picker-overlay::backdrop {
-      transition: opacity 300ms ease-out;
-      opacity: 1;
-    }
+      > .chat-picker-overlay::backdrop {
+        transition: opacity 300ms ease-out;
+        opacity: 1;
+      }
 
-    .agent-chat__input
-      .chat-controls__model-picker
       > .chat-picker-overlay[data-phase="closing"]::backdrop {
-      transition: opacity 240ms ease-in;
-      opacity: 0;
+        transition: opacity 240ms ease-in;
+        opacity: 0;
+      }
     }
 
     @starting-style {
       .agent-chat__input .chat-controls__model-picker > .chat-picker-overlay {
         transform: translateY(100%);
-      }
 
-      .agent-chat__input .chat-controls__model-picker > .chat-picker-overlay::backdrop {
-        opacity: 0;
+        &::backdrop {
+          opacity: 0;
+        }
       }
     }
   }
 }
 
-/* One fixed column aligns checks and favorites with the provider settings control. */
 .chat-controls__model-option:has(> .chat-controls__model-favorite-slot) {
   padding-inline-end: 6px;
 }
@@ -4653,7 +4347,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   }
 }
 
-/* Favorites share the selection slot without stealing the row's selection action. */
 .chat-controls__model-favorite {
   display: inline-flex;
   align-items: center;
@@ -4675,7 +4368,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
     fill: none;
   }
 
-  /* At rest, the selected model keeps its check instead of stacking two icons. */
   .chat-controls__model-option:not(.chat-controls__inline-select-option--selected)
     &[aria-pressed="true"],
   .chat-controls__model-option:hover &,

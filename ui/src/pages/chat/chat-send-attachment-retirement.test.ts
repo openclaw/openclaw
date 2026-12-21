@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { createRequireRecord } from "../../../../test/helpers/record.js";
 import { extractText } from "../../lib/chat/message-extract.ts";
+import * as payloadRead from "../../lib/chat/outbox-payload-read.runtime.ts";
 import * as outboxPayloadStore from "../../lib/chat/outbox-payload-store.runtime.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
@@ -17,7 +18,7 @@ import {
 import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost, makeRequestMock } from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
-import { admitHostQueueItems } from "./chat-outbox-recovery.test-support.ts";
+import { admitHostQueueItems, idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { applyChatPendingInputs } from "./chat-pending-inputs.ts";
 import { keepVolatileQueuedMessage } from "./chat-queue.ts";
 import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
@@ -35,19 +36,6 @@ type DeliveredTurnRetirement = Awaited<
   ReturnType<typeof chatSendSupport.retireDeliveredQueuedUserTurn>
 >;
 const requireRecord = createRequireRecord("object", "expected-label");
-
-function idleChatHistory(sessionKey: string) {
-  return {
-    messages: [],
-    sessionInfo: {
-      key: sessionKey,
-      kind: "direct",
-      updatedAt: null,
-      hasActiveRun: false,
-      status: "done",
-    },
-  };
-}
 
 beforeEach(() => {
   installOutboxBrowserStorage();
@@ -244,8 +232,8 @@ describe("chat attachment terminal retirement", () => {
     let stopVisible = () => {};
     let stopInactive = () => {};
     const hydration = createDeferred();
-    const pendingReads: Array<ReturnType<typeof outboxPayloadStore.readOutboxPayload>> = [];
-    const completedReads: Array<ReturnType<typeof outboxPayloadStore.readOutboxPayload>> = [];
+    const pendingReads: Array<ReturnType<typeof payloadRead.readOutboxPayload>> = [];
+    const completedReads: Array<ReturnType<typeof payloadRead.readOutboxPayload>> = [];
     const pendingRetirements: Promise<DeliveredTurnRetirement>[] = [];
     try {
       await handleSendChat(source);
@@ -297,18 +285,16 @@ describe("chat attachment terminal retirement", () => {
           sessionId: "cached-session",
         },
       );
-      const readPayload = outboxPayloadStore.readOutboxPayload;
-      const read = vi
-        .spyOn(outboxPayloadStore, "readOutboxPayload")
-        .mockImplementation((...args) => {
-          const completed = handoff === "consumed-after-read" ? readPayload(...args) : null;
-          if (completed) {
-            completedReads.push(completed);
-          }
-          const pending = hydration.promise.then(() => completed ?? readPayload(...args));
-          pendingReads.push(pending);
-          return pending;
-        });
+      const readPayload = payloadRead.readOutboxPayload;
+      const read = vi.spyOn(payloadRead, "readOutboxPayload").mockImplementation((...args) => {
+        const completed = handoff === "consumed-after-read" ? readPayload(...args) : null;
+        if (completed) {
+          completedReads.push(completed);
+        }
+        const pending = hydration.promise.then(() => completed ?? readPayload(...args));
+        pendingReads.push(pending);
+        return pending;
+      });
       if (handoff !== "live") {
         stopVisible = chatOutboxOwner(visible).subscribe(visible);
         expect(visible.chatQueue[0]?.attachments?.map(getChatAttachmentDataUrl)).toEqual([
@@ -348,7 +334,6 @@ describe("chat attachment terminal retirement", () => {
       expect(handlePageGatewayEvent(inactive as ChatPageHost, event)).toBeUndefined();
       expect(handlePageGatewayEvent(visible as ChatPageHost, event)).toBeUndefined();
       expect(retirementOwner).toHaveBeenCalledTimes(2);
-      // Dispatch registers its finish callback before this test observes owner completion.
       for (const result of retirementOwner.mock.results) {
         if (result.type !== "return") {
           throw new Error("Expected the real retirement owner to return normally");
@@ -356,13 +341,13 @@ describe("chat attachment terminal retirement", () => {
         pendingRetirements.push(Promise.resolve(result.value));
       }
       if (handoff === "live") {
-        // Both panes pin display bytes; the durable payload still awaits consumption.
         expect(retirementOwner).toHaveNthReturnedWith(1, "retained");
         expect(retirementOwner).toHaveNthReturnedWith(2, "retained");
         expect(read).not.toHaveBeenCalled();
       } else {
         await waitForFast(() => expect(read).toHaveBeenCalled());
         expect(listStoredChatOutboxes(visible)[0]?.queue[0]?.id).toBe(item.id);
+        await vi.dynamicImportSettled();
         expect(cleanup).not.toHaveBeenCalled();
       }
       const credential =
@@ -386,15 +371,13 @@ describe("chat attachment terminal retirement", () => {
             ],
             item.agentId,
           ),
-        ).toBe(true);
+        ).toBe("committed");
       }
       if (handoff === "new-run") {
         adoptStartedChatRun(visible, "newer-run", Date.now());
         visible.chatStream = "newer run is still streaming";
       }
       if (consumesDuringHydration) {
-        // The canonical input receipt can retire local retry bytes while
-        // the earlier terminal is still waiting for its Blob handoff.
         for (const result of await Promise.all(completedReads)) {
           expect(result.status).toBe("ready");
         }
@@ -412,6 +395,7 @@ describe("chat attachment terminal retirement", () => {
       }
       hydration.resolve();
       await Promise.all(pendingRetirements);
+      await vi.dynamicImportSettled();
       credential?.mockRestore();
       if (consumesDuringHydration) {
         expect(visible.chatRunId).toBeNull();
@@ -457,6 +441,7 @@ describe("chat attachment terminal retirement", () => {
       await loadChatHistory(visible);
 
       expect(listStoredChatOutboxes(visible)).toStrictEqual([]);
+      await vi.dynamicImportSettled();
       expect(cleanup).toHaveBeenCalledWith([item.attachmentPayload]);
       expect(request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(1);
     } finally {

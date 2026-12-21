@@ -62,6 +62,8 @@ openclaw nodes rename --node <id|name|ip> --name <displayName>
 
 `pending` and `list` show **Approval scopes**: the operator permissions required to approve each request, separate from the commands and capabilities granted to the node.
 
+Below the pending table, `pending` and `list` show all requested commands and only newly requested capabilities. They mark additions with `(new)` when the node's approved list is available. `--json` is unchanged.
+
 These commands manage the node's approved command/capability surface on its paired-device record. Device pairing (`openclaw devices approve`) gates the node's WebSocket `connect` handshake.
 
 Rename/remove confirmations and command errors escape terminal control characters.

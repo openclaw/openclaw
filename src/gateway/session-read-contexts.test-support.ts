@@ -12,7 +12,6 @@ async function disposeProjections(owned: Iterable<SessionRowProjection>) {
       let pending = closing.get(projection);
       if (!pending) {
         projection.dispose();
-        // Disposal stops publications; accepted reads still own native database custody.
         pending = projection.ensureMaterialized();
         closing.set(projection, pending);
       }
@@ -38,8 +37,6 @@ export function trackSessionReadProjection(projection: SessionRowProjection): vo
     const track = captureAsyncWorkTracker();
     const scope = owned;
     const dispose = () => {
-      // State fixtures drain this scope before revoking their database readers.
-      // Keep failures in `closing` so afterEach reports them after joining all reads.
       void track(() => disposeProjections(scope)).catch(() => {});
     };
     signal.addEventListener("abort", dispose, { once: true });

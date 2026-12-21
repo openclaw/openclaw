@@ -296,6 +296,7 @@ describe("dashboard action ownership", () => {
         closeListeners.delete(listener);
       },
       context: () => ({
+        browser: () => null,
         newCDPSession: async () => {
           const session = Object.assign(new EventEmitter(), {
             send: vi.fn(async (method: string) => {
@@ -305,8 +306,6 @@ describe("dashboard action ownership", () => {
               if (method === "Target.getTargetInfo") {
                 return { targetInfo: { targetId, title: tab.title } };
               }
-              // Hold the actual document-fence preparation, including on a retried navigation.
-              // Interception stays on for the tab, so each attempt's claim starts tracking.
               if (method === "Network.enable") {
                 preparations += 1;
                 if (preparations === (retry ? 2 : 1)) {
@@ -345,8 +344,6 @@ describe("dashboard action ownership", () => {
         expect(page.url()).toBe(dashboard.url);
       }
       expect(preparations).toBe(retry ? 2 : 1);
-      // The tab's document fence keeps one session for every attempt until the tab closes.
-      // Successful navigation also reads the selected target through a temporary CDP session.
       const [fenceSession, ...temporary] = sessions;
       expect(temporary).toHaveLength(revoke === "none" ? 1 : 0);
       for (const session of temporary) {

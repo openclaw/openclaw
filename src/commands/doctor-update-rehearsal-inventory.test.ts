@@ -94,7 +94,6 @@ function prepareFixture(source: OpenClawTestState) {
   vi.spyOn(entrypoint, "resolveGatewayInstallEntrypoint").mockResolvedValue(
     path.join(source.root, "not-executed.js"),
   );
-  // Inventory, filesystem guards, native state reads and the collector run normally.
   vi.spyOn(snapshots, "prepareUpdateCandidateRehearsal").mockResolvedValue({
     stateDir: root,
     configPath,

@@ -123,7 +123,6 @@ async function runAgentSpawnBridge(params: {
     outputSchema: schema,
   });
   const requestFingerprint = `sha256:${sha256Hex(stableStringify(spawnInput))}`;
-  // The registry persists this exact tuple and payload hash before launch.
   const idempotencyKey = `${params.codeModeRunId}:${params.request.id}`;
   const requesterSessionKey = resolveCodeModeRequesterSessionKey(params.ctx);
   const replay = await resolveSwarmLaunchReplay(
@@ -138,6 +137,7 @@ async function runAgentSpawnBridge(params: {
   if (replay.status === "inactive") {
     throw new ToolInputError("agents.run launch is no longer active; start a new request.");
   }
+  params.runtime.codeModeToolCallStarted = true;
   if (replay.status === "accepted") {
     params.signal?.throwIfAborted();
     params.ctx.abortSignal?.throwIfAborted();

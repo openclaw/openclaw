@@ -43,7 +43,6 @@ import { createPluginRuntime } from "./index.js";
 import type { PluginRuntime } from "./types.js";
 
 const PLUGIN_ID = "notice-proof";
-// A real on-disk plugin: it registers its own channel and keeps the runtime its register(api) got.
 const PLUGIN_SOURCE = `const sent = [];
 const channel = {
   id: "${PLUGIN_ID}",
@@ -97,11 +96,7 @@ beforeAll(async () => {
   storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
 });
 
-// The shared test setup reinstalls the default registry after each test.
 beforeEach(() => {
-  // Production loads the host runtime natively into the same module graph as the Gateway.
-  // Under Vitest a native require would load a second copy with its own config snapshot,
-  // so hand the loader this graph's real runtime factory instead.
   const resolveRuntime = vi.spyOn(sdkAlias, "resolvePluginRuntimeModulePathWithDiagnostics");
   const nativeLoad = nativeModule.tryNativeRequireModule;
   vi.spyOn(nativeModule, "tryNativeRequireModule").mockImplementation((modulePath, options) =>
@@ -119,7 +114,6 @@ beforeEach(() => {
   ]);
   setRuntimeConfigSnapshot(config);
   const record = registry.plugins.find(({ id }) => id === PLUGIN_ID)!;
-  // The registry's own revocation path, as used when a plugin instance is unloaded.
   revoke = () => revokePluginRecord(registry, record);
   proof = (globalThis as { noticeProofFixture?: Proof }).noticeProofFixture!;
   delete proof.afterSend;
@@ -239,7 +233,6 @@ it("finishes the transcript on retry without sending the channel message again",
   expect(await notices(sessionKey)).toEqual([{ id: "f" }]);
 });
 
-// Delivery recovery, as the Gateway runs it a few seconds after a refused send.
 async function drainDeliveryRecovery(sessionKey: string) {
   await drainPendingDeliveriesCore(
     {
@@ -266,7 +259,6 @@ it.each([
     const sessionKey = `agent:main:${PLUGIN_ID}:direct:user-10-${release}`;
     await seedSession(sessionKey, PLUGIN_ID);
     const generation = await capture(sessionKey);
-    // Cron writes its run-outcome row to the owner conversation while it posts the notice.
     const held = Promise.withResolvers<void>();
     const holding = Promise.withResolvers<void>();
     const appended = commitBackgroundResultToSession({
@@ -282,7 +274,6 @@ it.each([
       },
     });
     await holding.promise;
-    // Which of the two writes reached its effect first: the row commit or the channel send.
     const order: string[] = [];
     void appended.then(() => order.push("append"));
     proof.afterSend = () => {
@@ -301,14 +292,12 @@ it.each([
       );
     }
 
-    // Each case posts its own notice; a reused key would replay the first case's retained receipt.
     const id = `k-${release}`;
     const result = await post(generation!, id).finally(held.resolve);
     const sentWhenPosted = proof.sent.length;
     await expect(appended).resolves.toEqual({ ok: true });
     await drainDeliveryRecovery(sessionKey);
 
-    // Sent before the post resolves, so the caller's next reply follows it; recovery sends nothing.
     expect({ result, sentWhenPosted, sent: proof.sent.length, order }).toEqual({
       result: { status: "posted", delivered: true },
       sentWhenPosted: 1,
@@ -340,7 +329,6 @@ it("still refuses a notice while a reset owns the conversation and names the res
   const result = await post(generation!, "l").finally(held.resolve);
   await reset;
 
-  // A reset can change the generation, so nothing is sent or recorded while it runs.
   expect(result).toMatchObject({ status: "failed", stage: "delivery" });
   expect(proof.sent).toEqual([]);
   expect(await notices(sessionKey)).toEqual([]);
@@ -373,7 +361,6 @@ it("records no row when the plugin is revoked after its channel send", async () 
   proof.afterSend = revoke;
 
   await expect(post(generation!, "e")).rejects.toThrow("system owner is no longer active");
-  // The provider already accepted the message; it cannot be recalled.
   expect(proof.sent).toMatchObject([{ to: "user-1", payload: { text: "Job e finished." } }]);
   expect(await notices(sessionKey)).toEqual([]);
 });
@@ -463,8 +450,6 @@ it("skips a session reset during the delivery route lookup", async () => {
 it("reads the session generation off the main thread and observes a committed reset", async () => {
   const sessionKey = `agent:main:${PLUGIN_ID}:direct:user-9`;
   await seedSession(sessionKey, undefined);
-  // The transcript writer is not under test; only the generation reads are pinned. Statement-level
-  // observation also sees reads through statements cached before the observer attached.
   const append = vi
     .spyOn(transcriptRuntime, "appendAssistantMessageToSessionTranscript")
     .mockResolvedValue({ ok: false, reason: "not under test" });

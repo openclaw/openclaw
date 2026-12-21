@@ -2,7 +2,6 @@ openclaw-modal-dialog.openclaw-id-setup-dialog {
   --openclaw-modal-height-limit: calc(100dvh - min(128px, 16dvh) - 24px);
 }
 
-/* Keep the title in place as the name, kit, and progress bodies change height. */
 .openclaw-id-setup-dialog > .oc-modal-dialog {
   margin-block: min(128px, 16dvh) auto;
 }
@@ -103,87 +102,6 @@ openclaw-modal-dialog.openclaw-id-setup-dialog {
   gap: 12px;
 }
 
-.openclaw-id-kit {
-  display: grid;
-  gap: 12px;
-  padding: 14px;
-  box-shadow: inset 0 0 0 1px var(--border);
-  border-radius: var(--radius-md);
-  background: var(--secondary);
-}
-
-.openclaw-id-kit .field {
-  gap: 6px;
-}
-
-.openclaw-id-kit .field > label {
-  color: var(--text-strong);
-  font-size: var(--control-ui-text-sm);
-  font-weight: 500;
-}
-
-.openclaw-id-kit__secret {
-  letter-spacing: 0.04em;
-}
-
-.openclaw-id-kit .row {
-  gap: 8px;
-  align-items: stretch;
-}
-
-.openclaw-id-kit .row > .btn {
-  padding-block: 0;
-}
-
-.openclaw-id-kit .muted {
-  font-size: var(--control-ui-text-xs);
-  line-height: 16px;
-}
-
-.openclaw-id-kit .oc-dialog__row {
-  min-height: 26px;
-}
-
-.openclaw-id-kit .oc-dialog__row > :last-child {
-  font-variant-numeric: tabular-nums;
-}
-
-.openclaw-id-kit .oc-dialog__rows {
-  gap: 0;
-}
-
-.openclaw-id-kit__account {
-  flex: 1;
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-overflow: ellipsis;
-}
-
-.openclaw-id-kit__warning {
-  font-size: var(--control-ui-text-sm);
-  line-height: 1.5;
-  text-wrap: pretty;
-}
-
-.openclaw-id-kit__actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.openclaw-id-kit__saved.field.checkbox {
-  display: grid;
-  grid-template-columns: 18px minmax(0, 1fr);
-  align-items: center;
-  gap: 10px;
-  font-size: var(--control-ui-text-sm);
-  cursor: var(--cursor-action);
-}
-
 #openclaw-recovery-kit > .openclaw-id-setup__status {
   margin-top: -4px;
 }
@@ -192,28 +110,10 @@ openclaw-modal-dialog.openclaw-id-setup-dialog {
   display: none;
 }
 
-.openclaw-id-kit__exported {
-  color: var(--ok);
-}
-
-.openclaw-id-kit__exported svg {
-  width: 14px;
-  height: 14px;
-}
-
-.openclaw-id-kit__saved input.oc-checkbox {
-  margin: 0;
-  border-radius: var(--radius-sm);
-}
-
 .openclaw-id-linking__title {
   font-size: var(--control-ui-text-sm);
   line-height: 1.5;
   overflow-wrap: anywhere;
-}
-
-.openclaw-id-linking__title.is-error {
-  color: var(--danger);
 }
 
 .openclaw-id-steps {

@@ -1,5 +1,3 @@
-// systemd 239's format_cmdline counts arrays and flattens structs. This adapter
-// only accepts the effective-command reader's signatures, not arbitrary D-Bus.
 const MAX_BYTES = 1024 * 1024;
 const MAX_VALUES = 16_384;
 const SIGNATURES = new Set(["s", "o", "u", "b", "as", "a(sb)", "a(sasbttttuii)"]);
@@ -69,8 +67,6 @@ export function decodeLegacyBusctlOutput(
           if (bytes.includes(0)) {
             return invalid();
           }
-          // Octal escapes encode UTF-8 bytes, not individual Unicode characters.
-          // Preserve a leading BOM just as the native reader/JSON do.
           return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
             Uint8Array.from(bytes),
           );
@@ -93,7 +89,6 @@ export function decodeLegacyBusctlOutput(
           }
         } else {
           const byte = char.charCodeAt(0);
-          // cescape emits every non-ASCII/control byte as an escape.
           if (byte < 32 || byte >= 127) {
             return invalid();
           }
@@ -113,7 +108,6 @@ export function decodeLegacyBusctlOutput(
       if (value < min || value > max) {
         return invalid();
       }
-      // Match the numeric representation of the JSON and native readers.
       return Number(value);
     };
     const read = (type: string): unknown => {

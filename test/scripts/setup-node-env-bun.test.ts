@@ -74,7 +74,6 @@ fi`,
   shell(join(root, "fallback-bun"), "echo npm-fallback-bun");
   const hashes = new Map<Variant, string>();
   function archive(variant: Variant, version = "1.4.4", member = `bun-${variant}/bun`) {
-    // The consumer extracts authenticated bytes and assigns executable permissions.
     const bytes = makeStoredZip({
       [member]: `#!/bin/bash
 set -euo pipefail
@@ -99,7 +98,6 @@ fi
     if (!existsSync(helperPath)) {
       return;
     }
-    // Only the trusted fixture substitutes host facts and source-owned digest anchors.
     let source = readFileSync(helperPath, "utf8")
       .replaceAll("/opt/crabbox/toolchain-archives", image)
       .replaceAll("/proc/cpuinfo", cpu)

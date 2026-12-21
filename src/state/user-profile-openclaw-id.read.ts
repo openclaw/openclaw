@@ -13,7 +13,6 @@ import {
 import { userProfilesDb } from "./user-profiles-internal.js";
 import type { WorkerOperationHandlers } from "./worker-operation-registry.js";
 
-// The provider-specific discriminator excludes every GitHub verified-email proof format.
 export function readOpenClawIdDisplayEmail(value: string | null): string | null {
   if (value === null) {
     return null;
@@ -30,7 +29,6 @@ export function readOpenClawIdDisplayEmail(value: string | null): string | null 
   }
 }
 
-/** Reads a batched OCID display cohort in one worker snapshot, following explicit merges. */
 export function readOpenClawIdUserProfilesInDatabase(
   db: EngineConnection,
   accountIds: readonly string[],
@@ -55,7 +53,6 @@ export function readOpenClawIdUserProfilesInDatabase(
     if (!identities.length) {
       return {};
     }
-    // Select only the requested profile rows and their canonical merge heads, never the roster.
     const ids = [...new Set(identities.map((identity) => identity.profile_id))];
     const profiles = kysely.selectFrom("user_profiles");
     const rows = executeSqliteQuerySync(
@@ -91,10 +88,6 @@ export function readOpenClawIdUserProfilesInDatabase(
   });
 }
 
-/**
- * The canonical profile an OCID account is linked to (following merges), with its update
- * time for connection admission, or null when the account has no profile.
- */
 export function readOpenClawIdLinkedProfileInDatabase(
   db: EngineConnection,
   accountId: string,
@@ -129,7 +122,6 @@ export function readOpenClawIdLinkedProfileInDatabase(
   });
 }
 
-/** Canonical account links travel with the worker-prepared profile catalog. */
 export function readOpenClawIdProfileLinksInDatabase(
   db: EngineConnection,
   profileIds: readonly string[],
@@ -152,7 +144,6 @@ export function readOpenClawIdProfileLinksInDatabase(
   }));
 }
 
-/** The OCID accounts linked to a profile (several after a merge), oldest first. */
 export function readOpenClawIdLinksOfProfileInDatabase(
   db: EngineConnection,
   profileId: string,

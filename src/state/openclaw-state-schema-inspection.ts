@@ -33,7 +33,6 @@ export function inspectCurrentStateStartupSchema(
       `OpenClaw state database ${databasePath} metadata schema version ${typeof metadata?.schema_version === "number" ? metadata.schema_version : "invalid"} does not match ${foundVersion}.`,
     );
   }
-  // Both policies inspect the same private or immutable snapshot; later opens read fresh facts.
   const readTable = createSqliteTableContractReader(database);
   const issues = deduplicateSchemaIssues([
     ...collectSqliteSchemaIssues(

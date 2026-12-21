@@ -8,7 +8,8 @@ import {
   isPluginControlUiPath,
   isUiBrowserTestFile,
   isUiTestTarget,
-  uiE2eRealGatewayTestFiles,
+  getUiE2eRealGatewayTestFiles,
+  isUiE2eRealGatewayTestFile,
 } from "../../test/vitest/vitest.ui-paths.mjs";
 import { isBoundaryTestFile } from "../../test/vitest/vitest.unit-paths.mjs";
 import {
@@ -54,6 +55,7 @@ import {
   nodeTestConfigRequiresCanonicalMetadata,
   resolveCanonicalNodeTestConfig,
   resolveCompleteCanonicalNodeTestConfig,
+  storageModuleWorkFloor,
   isCanonicalNodeTestConfig,
   SOURCE_CHANNEL_TEST_POLICY,
   type NodeTestShard,
@@ -61,7 +63,7 @@ import {
 } from "./ci-node-test-plan.mts";
 import { NODE_WORKER_E2E_TEST_FILES } from "./ci-node-worker-e2e-inventory.mts";
 import { resolvePolicyTestTargets } from "./ci-policy-test-watch.mts";
-import { PR_PROTECTED_RUNTIME_TEST_FILES } from "./ci-proof-test-inventory.mts";
+import { getPrProtectedRuntimeTestFiles } from "./ci-proof-test-inventory.mts";
 import {
   isRuntimeTestFileIncluded,
   type RuntimeTestSelection,
@@ -94,7 +96,6 @@ import {
   VITEST_PRETEST_BUILD_SECONDS,
 } from "./vitest-shard-metadata.mts";
 
-// The manifest protocol also reads this policy from historical target planners.
 export { hasQaSmokeAffectingChange } from "./ci-qa-smoke-scope.mts";
 export { isCiDocumentationPath, resolveReleaseFastLaneScope } from "../ci-changed-scope.mjs";
 
@@ -113,8 +114,6 @@ type ChangedTargetValidation = {
   onSelection?: (selection: { rule: string; input: string; targets: string[] }) => void;
 };
 const CHANGED_FILE_SECONDS_HINTS = new Map<string, number>([
-  // Broad PR runs 39544275996 and 39545658103: cold direct-target wrapper
-  // spans, rounded up. Missing/older native timings underpriced these processes.
   ["test/e2e/qa-lab/runtime/channel-progress-presentation.e2e.test.ts", 266],
   ["test/e2e/qa-lab/runtime/paired-node-worker-lifecycle-wire.e2e.test.ts", 263],
   ["test/e2e/qa-lab/runtime/codex-node-exec-server.e2e.test.ts", 194],
@@ -127,7 +126,6 @@ const CHANGED_FILE_SECONDS_HINTS = new Map<string, number>([
   ["test/e2e/qa-lab/runtime/node-worker-launch-wire.e2e.test.ts", 104],
   ["test/e2e/qa-lab/plugins/workspace-node-files.e2e.test.ts", 91],
   ["test/e2e/gateway-transcripts-discord-capture.e2e.test.ts", 61],
-  // Same runs: serial case sums are relative file costs, not wrapper walls.
   ["src/infra/update-managed-service-handoff-lifecycle.test.ts", 92],
   ["src/cli/update-cli/update-command-migrated.test.ts", 67],
   ["src/flows/doctor-health.managed-settlement.test.ts", 296],
@@ -165,7 +163,6 @@ function hasOnlyUnsharedUiTestChanges(
   return !hasImportGraphConsumers(changedPaths, cwd, { tooling: true, resolveAliases: true });
 }
 
-/** Only unshared E2E entries can omit the unrelated whole-UI unit owner. */
 export function hasOnlyUnsharedUiE2eTestChanges(changedPaths: string[], options: CwdOptions = {}) {
   return hasOnlyUnsharedUiTestChanges(
     changedPaths,
@@ -174,7 +171,6 @@ export function hasOnlyUnsharedUiE2eTestChanges(changedPaths: string[], options:
   );
 }
 
-/** Exact unit edits need their tests, not the whole UI inventory. */
 export function hasOnlyUnsharedUiUnitTestChanges(changedPaths: string[], options: CwdOptions = {}) {
   return hasOnlyUnsharedUiTestChanges(
     changedPaths,
@@ -187,7 +183,6 @@ export function hasOnlyUnsharedUiUnitTestChanges(changedPaths: string[], options
   );
 }
 
-/** Ordinary UI unit entries retain their unit owner; fixtures and their consumers retain E2E. */
 export function hasUiE2eAffectingChange(
   changedPaths: string[],
   options: CwdOptions & { family?: "control-ui" | "browser-extension" | "real-gateway" } = {},
@@ -203,7 +198,6 @@ export function hasUiE2eAffectingChange(
   ) {
     return true;
   }
-  // Native Swift sources do not enter the browser graph; shared data and mixed changes still do.
   if (
     changedPaths.every((file) => getChangedPathFacts(file).isNativeOnly && file.endsWith(".swift"))
   ) {
@@ -245,14 +239,12 @@ export function hasUiE2eAffectingChange(
       ) ||
       hasImportGraphImpactOnTargets(
         relevantPaths,
-        [...uiE2eRealGatewayTestFiles, UI_REAL_GATEWAY_TEST_CONFIG],
+        [...getUiE2eRealGatewayTestFiles(cwd), UI_REAL_GATEWAY_TEST_CONFIG],
         cwd,
         { tooling: true, resolveAliases: true },
       )
     );
   }
-  // The extension bootstrap has a separate Chromium job; its source tree is
-  // not a Control UI owner. Shared imports can still select either family.
   const controlUiPaths = relevantPaths.filter(
     (file) => !file.startsWith("extensions/browser/chrome-extension/"),
   );
@@ -282,18 +274,14 @@ export function hasUiE2eAffectingChange(
   ) {
     return true;
   }
-  // A complete reverse scan can prove an ordinary unit entry is unshared without
-  // loading every UI consumer. Unknown inventories retain the forward traversal.
   if (!hasImportGraphConsumers(relevantPaths, cwd, { tooling: true, resolveAliases: true })) {
     return false;
   }
-  // Test entry names are not enough: a fixture or application may import one.
-  // Reuse the canonical import graph rather than orphaning that consumer's proof.
   return hasImportGraphImpactOnTargets(
     relevantPaths,
     (file) =>
       isUiBrowserTestFile(file) ||
-      uiE2eRealGatewayTestFiles.includes(file) ||
+      isUiE2eRealGatewayTestFile(file, cwd) ||
       controlUiE2eTestGlobs.some((pattern) => path.matchesGlob(file, pattern)),
     cwd,
     { tooling: true, resolveAliases: true },
@@ -301,21 +289,12 @@ export function hasUiE2eAffectingChange(
 }
 
 const DEFAULT_NODE_TEST_RUNNER = "blacksmith-8vcpu-ubuntu-2404";
-// Each target runs in its own child process (isolation contract), so bound the
-// serial tail per job; the shard runner overlaps two children at a time.
 const CHANGED_NODE_TEST_TARGETS_PER_JOB = 12;
 const PR_NODE_TEST_SECONDS = 150;
 const CHANGED_PRIVATE_QA_JOB_SECONDS = 300;
-// Memory Core targets perform real SQLite/indexing work. Two concurrent Vitest
-// processes starve each other on 4-vCPU runners and push otherwise healthy
-// integration tests past the global timeout.
 const SERIAL_CHANGED_TARGET_RE = /^extensions\/memory-core\//u;
 const BOUNDARY_NODE_TEST_CONFIG = "test/vitest/vitest.boundary.config.ts";
 
-// Inputs `build:ci-artifacts` consumes: runtime/plugin/package sources plus
-// the build pipeline itself, including shared declaration publication and cache owners.
-// Built-artifact test inputs below also require this lane even though they do
-// not change the bytes under test.
 const BUILD_INPUT_RE =
   /^(?:src|extensions|packages)\/|^(?:openclaw\.mjs|cli-invocation\.mjs|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml)$|^tsconfig[^/]*\.json$|^tsdown(?:\.[^/]+)?\.config\.ts$|^scripts\/(?:build-[^/]+|runtime-postbuild\.mts|tsdown-build\.mts|write-(?:plugin-sdk|unified)-entry-dts\.ts)$|^scripts\/lib\/(?:copy-assets\.ts|plugin-sdk-entries\.mts|(?:build-artifact-cache|compiler-input-snapshot|declaration-stage|tsdown-[^/]+)\.mts)$/u;
 const BUILT_ARTIFACT_TEST_INPUTS = new Set([
@@ -325,12 +304,6 @@ const BUILT_ARTIFACT_TEST_INPUTS = new Set([
   "scripts/test-built-source-verifiers.mts",
 ]);
 
-/**
- * True when a changed path can influence built dist/packaging bytes: a
- * non-test build-input source, build pipeline, or built-artifact test input.
- * Diffs entirely outside that set (ordinary tests, repo scripts, workflows) let the
- * manifest skip the build-artifacts lane.
- */
 export function hasBuildArtifactAffectingChange(changedPaths: string[]) {
   return changedPaths.some(
     (changedPath) =>
@@ -341,50 +314,46 @@ export function hasBuildArtifactAffectingChange(changedPaths: string[]) {
   );
 }
 
-// UI artifacts and their own build/performance policy retain explicit ownership;
-// workspace packages use their direct UI import edges instead of a global fallback.
 const CONTROL_UI_PERFORMANCE_SURFACE_RE =
-  /^ui\/|^extensions\/[^/]+\/browser(?:\/|$)|^tsconfig\.ui\.json$|^scripts\/(?:check-control-ui-(?:performance(?:-base)?|precompressed-assets)\.mts|ui\.(?:mts|js)|lib\/ci-changed-node-test-plan\.mts)$|^config\/control-ui-startup-budget-baseline\.json$|^\.github\/workflows\/ci\.yml$/u;
+  /^ui\/|^extensions\/[^/]+\/browser(?:\/|$)|^tsconfig\.ui\.json$|^scripts\/(?:check-control-ui-(?:interaction-budgets|performance(?:-base)?|precompressed-assets)\.mts|ui\.(?:mts|js)|lib\/ci-changed-node-test-plan\.mts)$|^config\/control-ui-(?:interaction-budgets|startup-budget-baseline)\.json$|^\.github\/workflows\/ci\.yml$/u;
 
 export function hasControlUiPerformanceAffectingChange(
   changedPaths: string[],
   options: CwdOptions = {},
 ) {
-  const sources = changedPaths.filter(
-    (file) => !isTestOnlyPath(file) && !isDocumentationPath(file),
-  );
+  const nonDocPaths = changedPaths.filter((file) => !isDocumentationPath(file));
+  const sources = nonDocPaths.filter((file) => !isTestOnlyPath(file));
   if (sources.some((file) => CONTROL_UI_PERFORMANCE_SURFACE_RE.test(file))) {
     return true;
   }
+  const cwd = options.cwd ?? process.cwd();
+  if (
+    hasImportGraphImpactOnTargets(
+      sources,
+      (file) =>
+        (!isTestOnlyPath(file) &&
+          (getChangedPathFacts(file).surface === "ui" || isPluginControlUiPath(file))) ||
+        /^scripts\/check-control-ui-(?:performance(?:-base)?|precompressed-assets)\.mts$/u.test(
+          file,
+        ),
+      cwd,
+      { tooling: true, resolveAliases: true, runtimeOnly: true },
+    )
+  ) {
+    return true;
+  }
   return hasImportGraphImpactOnTargets(
-    sources,
-    (file) =>
-      (!isTestOnlyPath(file) &&
-        (getChangedPathFacts(file).surface === "ui" || isPluginControlUiPath(file))) ||
-      /^scripts\/check-control-ui-(?:performance(?:-base)?|precompressed-assets)\.mts$/u.test(file),
-    options.cwd ?? process.cwd(),
+    nonDocPaths,
+    (file) => file === "scripts/check-control-ui-interaction-budgets.mts",
+    cwd,
     { tooling: true, resolveAliases: true, runtimeOnly: true },
   );
 }
 
-// Surfaces the prompt-snapshot check exercises outside its generator's
-// relative import graph: the snapshot fixtures and generator scripts, the
-// codex extension (its test API loads through a dynamic bundled-plugin module
-// id the graph walk cannot see), and the gate's own orchestration — changes
-// to the gate must not be able to skip the gated lane.
 const PROMPT_SNAPSHOT_SURFACE_RE =
   /^(?:test\/(?:helpers\/agents|fixtures\/agents\/prompt-snapshots)|extensions\/codex|packages)\/|^scripts\/(?:generate-prompt-snapshots\.ts|prompt-snapshot-files\.[cm]?[jt]s)$|^scripts\/lib\/ci-changed-node-test-plan\.mts$|^\.github\/(?:workflows\/ci\.yml$|actions\/)|^(?:package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml)$/u;
-// The generator renders real prompt-layer stacks, so its runtime blast radius
-// is the snapshot helper's import graph (auto-reply prompts, channel typing,
-// plugin-sdk agent harness, codex catalog fixtures).
 const PROMPT_SNAPSHOT_ENTRY = "test/helpers/agents/happy-path-prompt-snapshots.ts";
 
-/**
- * True when a changed path can influence generated prompt snapshots: it
- * touches the snapshot surface directly, or the generator's import graph
- * reaches it. Diffs outside both cannot change generator output, so the
- * manifest may skip the check lane.
- */
 export function hasPromptSnapshotAffectingChange(changedPaths: string[], options: CwdOptions = {}) {
   const cwd = options.cwd ?? process.cwd();
   const relevantPaths = changedPaths.filter((changedPath) => !isDocumentationPath(changedPath));
@@ -397,18 +366,12 @@ export function hasPromptSnapshotAffectingChange(changedPaths: string[], options
   if (sourcePaths.length === 0) {
     return false;
   }
-  // Deleted sources cannot be graphed; fail safe to running the check.
   if (sourcePaths.some((changedPath) => !existsSync(path.join(cwd, changedPath)))) {
     return true;
   }
   return hasImportGraphImpactOnTargets(sourcePaths, [PROMPT_SNAPSHOT_ENTRY], cwd);
 }
 
-// The lifecycle proof crosses dynamic Gateway method registration, doctor
-// migrations, shared session coordination, the public session SDK, and the
-// built CLI. Keep those owners on the direct surface; use the import graph only
-// inside the embedded-runner neighborhood, whose session reachability is not
-// apparent from filenames.
 const SQLITE_SESSION_LIFECYCLE_PREFIX_RE =
   /^(?:src\/(?:agents\/(?:sessions\/|[^/]*(?:session|transcript|compaction)[^/]*)|commands\/doctor-session-|config\/sessions\/|gateway\/(?:agent-turn\/agent-session-persist|server-chat\.(?:load-gateway-session-row|persist-session-lifecycle)|server-methods\/sessions|server\.sessions|session-|sessions-)|plugin-sdk\/session-|sessions\/|state\/openclaw-agent-(?:db|schema))|\.github\/actions\/setup-node-env\/)/u;
 const SQLITE_SESSION_LIFECYCLE_EXACT_RE =
@@ -417,10 +380,6 @@ const SQLITE_SESSION_LIFECYCLE_ENTRY =
   "test/scripts/sqlite-sessions-transcripts-flip-proof.e2e.test.ts";
 const SQLITE_SESSION_LIFECYCLE_IMPORT_CANDIDATE_RE = /^src\/agents\/embedded-agent-runner\/run\//u;
 
-/**
- * True when a changed path touches a SQLite session lifecycle owner or reaches
- * the proof from the embedded-runner neighborhood.
- */
 export function hasSqliteSessionLifecycleAffectingChange(
   changedPaths: string[],
   options: CwdOptions = {},
@@ -440,7 +399,6 @@ export function hasSqliteSessionLifecycleAffectingChange(
       SQLITE_SESSION_LIFECYCLE_IMPORT_CANDIDATE_RE.test(changedPath) &&
       !isTestFileTarget(changedPath),
   );
-  // Deleted sources cannot be graphed; fail safe to running the lifecycle proof.
   if (sourcePaths.some((changedPath) => !existsSync(path.join(cwd, changedPath)))) {
     return true;
   }
@@ -451,9 +409,6 @@ export function hasSqliteSessionLifecycleAffectingChange(
 }
 
 function createBoundaryShard() {
-  // Boundary tests scan the source tree (including test files) and build
-  // their own fixtures; they do not consume the built dist artifact. When the
-  // build-artifacts lane is skipped, this shard keeps that coverage.
   return {
     checkName: "checks-node-changed-boundary",
     configs: [BOUNDARY_NODE_TEST_CONFIG],
@@ -463,7 +418,6 @@ function createBoundaryShard() {
   };
 }
 
-/** The fixed cross-area smoke travels through the same exact-file owners as changed tests. */
 const PR_SMOKE_TEST_FILES = [
   "test/gateway-rpc-exporters.test.ts",
   "src/config/io.load-async.test.ts",
@@ -476,13 +430,9 @@ const AGGRESSIVE_PR_SMOKE_TEST_FILES = [
   "src/config/io.load-async.test.ts",
   "src/plugins/loader.runtime-registry.test.ts",
 ];
-const protectedRuntimeTestFiles = new Set(PR_PROTECTED_RUNTIME_TEST_FILES);
-// Roots whose tests have ordinary PR Vitest owners. Tests elsewhere, such as the
-// opt-in scripts/control-ui-retention census, keep their own config and command.
 const CHANGED_TEST_ROOTS = ["src", "test", "extensions", "packages", "ui"];
 
 function isIndependentMarkdownCompanion(file: string, cwd: string): boolean {
-  // Canonical inventories resolve against the process root, even for explicit targets.
   if (
     path.resolve(cwd) !== process.cwd() ||
     !isTestFileTarget(file) ||
@@ -491,21 +441,20 @@ function isIndependentMarkdownCompanion(file: string, cwd: string): boolean {
     return false;
   }
   const config = resolveCompleteCanonicalNodeTestConfig(file, buildVitestRunPlans([file], cwd));
-  // Companions must execute outside the Markdown worker.
   return config !== undefined && config !== "test/vitest/vitest.markdown.config.ts";
 }
 
-// Keep the deeper same-directory import walk without pulling in the whole package.
 const TRANSITIVE_IMPORTER_OWNERS =
   /^(?:src\/agents\/|src\/auto-reply\/reply\/agent-runner|packages\/agent-core\/src\/harness\/compaction\/|packages\/ai\/src\/transports\/)/u;
 
 const REPLY_COMPACTION_PROOF = "src/auto-reply/reply/agent-runner-compaction-fallback.test.ts";
 
-// Cross-boundary proofs the bounded import walk can miss. Exact test paths opt
-// in even when a proof is normally PR-exempt.
 const BEHAVIOR_DEPENDENCIES = [
   {
-    // The embedded proof observes the rendered Anthropic and Completions requests.
+    owners: [/^src\/cron\/store\/scheduler-actor\.worker\.ts$/u],
+    tests: ["src/cron/service/ops.test.ts", "src/cron/service.one-shot-schedule-ownership.test.ts"],
+  },
+  {
     owners: [
       /^src\/agents\/embedded-agent-runner\/(?:run\/(?:attempt-prompt-(?:phase|preflight|submit)|request-boundary-compaction)|prompt-cache[^/.]*|session-prompt-state)\.ts$/u,
       /^packages\/ai\/src\/(?:openai-completions-messages|transports\/(?:anthropic|openai-completions)-[^/.]+)\.ts$/u,
@@ -513,7 +462,6 @@ const BEHAVIOR_DEPENDENCIES = [
     tests: ["src/agents/embedded-agent-runner.prompt-cache.test.ts"],
   },
   {
-    // Request-time compaction affects both reply fallback and persisted usage.
     owners: [
       /^src\/agents\/(?:embedded-agent-runner\/run\/request-boundary-compaction|sessions\/agent-session-compaction)\.ts$/u,
       /^packages\/agent-core\/src\/harness\/compaction\/[^/.]+\.ts$/u,
@@ -524,12 +472,10 @@ const BEHAVIOR_DEPENDENCIES = [
     ],
   },
   {
-    // Reply maintenance orchestration can change without changing context accounting.
     owners: [/^src\/auto-reply\/reply\/agent-runner-(?:memory(?:-runtime)?|run)\.ts$/u],
     tests: [REPLY_COMPACTION_PROOF],
   },
   {
-    // Registration and control determine which descendant a native Stop can reach.
     owners: [
       /^src\/gateway\/(?:agent-turn\/agent-run-subagent|server-methods\/agent-subagent-registration|server-plugin-subagent-runtime)\.ts$/u,
       /^src\/agents\/subagents\/registry\/(?:subagent-control(?:-[^/.]+)?|subagent-registry(?:-state|-memory)?)\.ts$/u,
@@ -537,7 +483,6 @@ const BEHAVIOR_DEPENDENCIES = [
     tests: ["src/agents/subagents/registry/subagent-control.native-cancellation.test.ts"],
   },
   {
-    // Background exec delivers owed results across the sessions/agents boundary.
     owners: [/^src\/sessions\/owed\.ts$/u],
     tests: [
       "src/agents/bash-process-durable.test.ts",
@@ -550,7 +495,6 @@ const BEHAVIOR_DEPENDENCIES = [
   },
 ];
 
-/** Resolve owner areas and transitive consumers once, before projecting platform jobs. */
 export function resolveChangedNodeTestTargets(
   changedPaths: string[],
   options: CwdOptions & ChangedTargetValidation & RuntimeTestSelection = {},
@@ -559,6 +503,8 @@ export function resolveChangedNodeTestTargets(
   const paths = changedPaths.filter((file) => !isIndependentlyCheckedDocumentation(file, cwd));
   const policyTargets = resolvePolicyTestTargets(changedPaths, { cwd, baseRef: options.baseRef });
   const aggressive = options.selectionMode === "aggressive";
+  const protectedFiles = aggressive ? [] : getPrProtectedRuntimeTestFiles(cwd);
+  const protectedRuntimeTestFiles = new Set(protectedFiles);
   const smoke = aggressive ? AGGRESSIVE_PR_SMOKE_TEST_FILES : PR_SMOKE_TEST_FILES;
   const selections: { rule: string; input: string; targets: string[] }[] = [];
   const recordSelection = (selection: (typeof selections)[number]) => selections.push(selection);
@@ -589,8 +535,6 @@ export function resolveChangedNodeTestTargets(
   }
   const ownsFile = (file: string) =>
     targetPlan.ownerAreas?.some((area) => file.startsWith(`${area}/`)) === true;
-  // Dependency and global build inputs reach every runtime area. Keep the
-  // observed regression inventory without restoring the whole runtime suite.
   const globalProtection = paths.some((file) => getChangedPathFacts(file).surface === "rootGlobal");
   const affectedProtectedTests =
     globalProtection || aggressive
@@ -604,7 +548,7 @@ export function resolveChangedNodeTestTargets(
   const ownerOptIns = aggressive
     ? []
     : [
-        ...PR_PROTECTED_RUNTIME_TEST_FILES.filter((file) => globalProtection || ownsFile(file)),
+        ...protectedFiles.filter((file) => globalProtection || ownsFile(file)),
         ...affectedProtectedTests,
         ...listPrExemptRuntimeTestFiles(cwd).filter(ownsFile),
       ];
@@ -654,8 +598,6 @@ export function resolveChangedNodeTestTargets(
       return [target];
     }
     if (listRunnableVitestConfigTargets().includes(target)) {
-      // Explicit config owners retain their inventory, while shared config hubs
-      // resolve to the selector/guard owners above rather than all config users.
       const ownedFiles =
         path.resolve(cwd) === process.cwd()
           ? (listNodeTestConfigFiles(target) ??
@@ -678,7 +620,6 @@ export function resolveChangedNodeTestTargets(
     if (entry?.isDirectory()) {
       return listExtensionTestFilesForRoots([target], cwd);
     }
-    // Mapped globs are owner contracts; ordinary source names are not test globs.
     return target.includes("*") ? allFiles().filter((file) => path.matchesGlob(file, target)) : [];
   };
   const expanded = new Map(owners.map((target) => [target, expandTarget(target)]));
@@ -724,7 +665,6 @@ export function resolveChangedNodeTestTargets(
 
 function resolvePreciseChangedTargets(targets: readonly string[], cwd: string) {
   return targets.map((target) => {
-    // Plugin opt-ins reuse source routing before canonical config remapping.
     const sourcePlans = buildVitestRunPlans([target], cwd);
     return {
       target,
@@ -752,7 +692,6 @@ function createChangedTargetShards(
   const toolingTimings =
     runnerBackend === "github" ? readToolingFileTimings("github") : fallbackTimings;
   const timings = { ...readRepoE2eFileTimings(), ...fallbackTimings };
-  // Fixed hourly reservations retain their existing weights; these hints own PR packing.
   const costOf = (target: string) =>
     Math.max(
       toolingTimings[target] !== undefined || fallbackTimings[target] !== undefined
@@ -760,7 +699,6 @@ function createChangedTargetShards(
         : (timings[target] ?? 20),
       rowBudget === undefined ? (CHANGED_FILE_SECONDS_HINTS.get(target) ?? 0) : 0,
     );
-  // Target children use source routing, even when selection remaps their canonical owner.
   const buildModeOf = (chunk: typeof targets) =>
     chunk.some(({ sourcePlans }) => sourcePlans.some((plan) => plan.config === E2E_VITEST_CONFIG))
       ? "private-qa"
@@ -788,8 +726,6 @@ function createChangedTargetShards(
         `${partitions.length} execution policies exceed the changed-target row budget of ${rowBudget}`,
       );
     }
-    // Highest-averages apportionment preserves at least one row per policy
-    // without spreading build preparation or serial admission across other work.
     for (let remaining = rowBudget - partitions.length; remaining > 0; remaining -= 1) {
       const eligible = partitions.filter((partition) => partition.rows < partition.targets.length);
       if (eligible.length === 0) {
@@ -819,8 +755,6 @@ function createChangedTargetShards(
       targetChunks.push(...bins.map((bin) => bin.targets));
     }
   } else {
-    // Retain each target's prior preparation and concurrency envelope before
-    // redistributing work; a shared serial row must not become parallel.
     const originalChunks: (typeof targets)[] = [];
     for (const entry of targets) {
       let chunk = originalChunks.at(-1);
@@ -845,8 +779,6 @@ function createChangedTargetShards(
         inheritedPolicies.set(target, policy);
       }
     }
-    // Amortize private QA preparation only within an already selected slow
-    // policy's envelope, and reserve the build inside the 300-second job budget.
     const policySeconds = new Map<string, number>();
     for (const { target } of targets) {
       const policy = inheritedPolicies.get(target)!;
@@ -864,7 +796,6 @@ function createChangedTargetShards(
         );
       }
     }
-    // Longest-first placement avoids stranding a slow target with cheap neighbors.
     const sortedTargets = targets.toSorted((a, b) => costOf(b.target) - costOf(a.target));
     const pack = (limits?: ReadonlyMap<string, number>) => {
       const bins: { targets: typeof targets; seconds: number; policy: string }[] = [];
@@ -889,8 +820,6 @@ function createChangedTargetShards(
     let bins = pack();
     if (policySeconds.size > 0) {
       const packed = pack(policySeconds);
-      // First-fit placement can need more bins at a larger capacity. Retain the
-      // original plan unless fewer jobs are needed and neither QA policy grows.
       if (
         packed.length < bins.length &&
         [...policySeconds.keys()].every(
@@ -916,8 +845,6 @@ function createChangedTargetShards(
       predictedSeconds: Math.ceil(chunk.reduce((sum, { target }) => sum + costOf(target), 0)),
     };
     const inheritedPolicy = inheritedPolicies.get(chunk[0]!.target);
-    // Packing can move every runtime consumer out of an originally prepared
-    // row. Charge the build only to its final readers; retain serial admission.
     const pretestBuildMode = buildModeOf(chunk);
     if (pretestBuildMode) {
       shard.pretestBuildMode = pretestBuildMode;
@@ -932,7 +859,6 @@ function createChangedTargetShards(
   });
 }
 
-/** Balance slow process proofs while reserving both rows inside the existing matrix cap. */
 export function createNodeWorkerE2eTestShards() {
   return createChangedTargetShards(
     resolvePreciseChangedTargets(NODE_WORKER_E2E_TEST_FILES, process.cwd()),
@@ -944,7 +870,6 @@ export function createNodeWorkerE2eTestShards() {
   ).map((shard) => Object.assign(shard, { planConcurrency: 1 }));
 }
 
-/** Narrow canonical envelopes without changing their workers, routing, or isolation. */
 function boundChangedNodeRows(
   shards: ChangedNodeTestShard[],
   selectedTargets: readonly string[],
@@ -1025,7 +950,6 @@ function boundChangedNodeRows(
         : [shard];
     }
     const pieces = shard.groups.flatMap((group) => {
-      // Static boundary guards are fixed correctness gates, outside runtime selection.
       if (group.configs.includes(BOUNDARY_NODE_TEST_CONFIG)) {
         return [{ group, seconds: 0 }];
       }
@@ -1052,8 +976,6 @@ function boundChangedNodeRows(
       if (files.length === 0) {
         return atomic ? [{ group, seconds: estimatedGroup ?? canonicalTestSeconds }] : [];
       }
-      // Retain a conservative share of the original envelope when file timings
-      // are absent. These are admission estimates; the replay reports cold wall separately.
       const originalCount =
         listWholeConfigFiles(group.shard_name)?.length ??
         group.configs.reduce(
@@ -1069,17 +991,23 @@ function boundChangedNodeRows(
             ? estimateParallelToolingSeconds(group, [file], runnerBackend)
             : (fileTimings[file] ?? estimateVitestTestFileSeconds(file)),
         );
-      // An atomic group keeps its complete process owner, but does not make
-      // unrelated groups in the same canonical row indivisible.
+      const priceFiles = (
+        includePatterns: string[],
+        fileSeconds = includePatterns.reduce((sum, file) => sum + costOf(file), 0),
+      ) =>
+        Math.max(
+          fileSeconds,
+          storageModuleWorkFloor({ configs: group.configs, includePatterns }, runnerBackend),
+        );
       if (atomic) {
-        return [{ group, seconds: Math.ceil(files.reduce((sum, file) => sum + costOf(file), 0)) }];
+        return [{ group, seconds: Math.ceil(priceFiles(files)) }];
       }
       const chunks: string[][] = [];
       let chunk: string[] = [];
       let seconds = 0;
       for (const file of files) {
         const cost = costOf(file);
-        if (chunk.length && seconds + cost > PR_NODE_TEST_SECONDS) {
+        if (chunk.length && priceFiles([...chunk, file], seconds + cost) > PR_NODE_TEST_SECONDS) {
           chunks.push(chunk);
           chunk = [];
           seconds = 0;
@@ -1098,7 +1026,7 @@ function boundChangedNodeRows(
       });
       return chunks.map((includePatterns, index) => ({
         group: { ...group, includePatterns, timing_key: timingKeys[index] },
-        seconds: Math.ceil(includePatterns.reduce((sum, file) => sum + costOf(file), 0)),
+        seconds: Math.ceil(priceFiles(includePatterns)),
       }));
     });
     const testSeconds = (entries: readonly (typeof pieces)[number][]) => {
@@ -1144,8 +1072,6 @@ function boundChangedNodeRows(
       row.timeoutMinutes,
       Object.entries(row.env ?? {}).toSorted(([a], [b]) => a.localeCompare(b)),
     ]);
-  // Merge only settled serial envelopes. Keeping each child intact preserves its
-  // worker/memory limits; parallel rows retain their canonical sibling isolation.
   return packNodeTestGroups(
     bounded.toSorted((a, b) => secondsOf(b) - secondsOf(a)),
     (bin, row) => {
@@ -1191,7 +1117,6 @@ function boundChangedNodeRows(
     });
 }
 
-/** Share setup without changing the mandatory boundary suite or any child process. */
 export function packChangedNodeBoundary(shards: ChangedNodeTestShard[]): ChangedNodeTestShard[] {
   const boundary = shards.find(
     (shard) =>
@@ -1207,8 +1132,6 @@ export function packChangedNodeBoundary(shards: ChangedNodeTestShard[]): Changed
   if (!boundary) {
     return shards;
   }
-  // Seven post-fix Bun boundary runs on two CPUs stayed below 34s.
-  // Keep the 90s Node/dual reserve and the ordinary 150s selected-row budget.
   const boundarySeconds = process.env.OPENCLAW_CI_TEST_RUNTIME_POLICY === "bun-all" ? 60 : 90;
   const recipient = shards
     .filter(
@@ -1252,7 +1175,6 @@ export function packChangedNodeBoundary(shards: ChangedNodeTestShard[]): Changed
         ? [
             {
               ...recipient,
-              // Run the fixed gate first; each config still gets its own process.
               groups: [
                 {
                   configs: boundary.configs,
@@ -1270,10 +1192,6 @@ export function packChangedNodeBoundary(shards: ChangedNodeTestShard[]): Changed
   );
 }
 
-/**
- * Builds bounded PR jobs from precise changed-test targets.
- * Missing input is an error for the caller; changed inputs never widen to a full suite.
- */
 export function createChangedNodeTestShards(
   changedPaths: string[],
   options: CwdOptions &
@@ -1333,8 +1251,6 @@ export function createChangedNodeTestShards(
     return fallback("selected test lacks an executable owner");
   }
   const targetPlans = resolvedTargetPlans;
-  // Resolve every changed source first, then defer only named complete proofs.
-  // Filtering inputs earlier would hide an unresolved companion or helper.
   const runtimeSelection = {
     changedPaths: [...livePaths, ...selectedTargets],
     includeReleaseOnlyRuntimeTests: options.includeReleaseOnlyRuntimeTests,
@@ -1390,8 +1306,6 @@ export function createChangedNodeTestShards(
       prTargetPlans.push(entry);
       continue;
     }
-    // Fully enumerated automatic suites exclude files outside their inventory.
-    // General E2E and browser projects retain their separate execution owners.
     if (plans.every((plan) => resolveCanonicalNodeTestConfig(target, plan.config) === null)) {
       continue;
     }
@@ -1414,8 +1328,6 @@ export function createChangedNodeTestShards(
         plans.every((plan) => isCanonicalNodeTestConfig(plan.config)),
     )
     .map(({ target }) => target);
-  // Canonical shard inventories describe this checkout, never a caller's
-  // synthetic or alternate source root with coincidentally matching paths.
   let describeVolume: ReturnType<typeof prepareNodeTestVolumes> | undefined;
   const canonicalShards = canonicalTargets.length
     ? path.resolve(cwd) === process.cwd()
@@ -1425,7 +1337,6 @@ export function createChangedNodeTestShards(
           preparedTestPlans: new Map(
             prTargetPlans.map(({ target, sourcePlans }) => [target, sourcePlans]),
           ),
-          // These exact targets already passed deferral above, including explicit policy watches.
           includeReleaseOnlyRuntimeTests: true,
           includePrExemptRuntimeTests: true,
           volumeContext: options.volumeContext,
@@ -1467,8 +1378,6 @@ export function createChangedNodeTestShards(
           },
         ]
       : [];
-  // CI supplies the suite owners it emits. Validate every changed path first,
-  // then subtract covered plans; local runs and unselected owners keep their targets.
   const targets = prTargetPlans
     .filter(({ target }) => !canonicalTargets.includes(target))
     .filter(({ target }) => !channelTargets.has(target))
@@ -1493,7 +1402,6 @@ export function createChangedNodeTestShards(
             !plan.watchMode &&
             plan.forwardedArgs.length === 0 &&
             plan.includePatterns?.every((pattern) => pattern === target) &&
-            // Artifact plans and local boundary rows both execute the complete suite.
             (((artifactBoundaryOwned || boundaryShards.length > 0) &&
               plan.config === BOUNDARY_NODE_TEST_CONFIG &&
               plan.includePatterns.length > 0 &&
@@ -1530,7 +1438,6 @@ export function createChangedNodeTestShards(
       ),
     ),
   ];
-  // Native browser files run in checks-ui, including precise changed-file plans.
   const changedTargets = targets.filter(({ target }) => !isUiBrowserTestFile(target));
   const names = { checkName: "checks-node-changed", shardName: "changed" };
   const shards = [
@@ -1538,20 +1445,27 @@ export function createChangedNodeTestShards(
     ...createChangedTargetShards(changedTargets, names, undefined, options.runnerBackend),
     ...boundaryShards,
   ];
-  // Covered source targets keep build-artifacts ownership even with no Node rows.
   const bounded = packChangedNodeBoundary(
     boundChangedNodeRows(shards, selectedTargets, options.runnerBackend, cwd),
   );
-  // Time-based splitting must not make an admitted owner plan exceed the matrix
-  // budget. Retain its compact rows, including plugin work, without widening scope.
   const cap = options.compactNodeJobCap;
   const withVolumes = (result: ChangedNodeTestShard[]) => {
     if (describeVolume) {
-      const describe = describeVolume;
+      let privateQaVolume: ReturnType<typeof prepareNodeTestVolumes> | undefined;
       for (const job of result) {
+        const describe =
+          job.pretestBuildMode === "private-qa" && options.volumeContext
+            ? (privateQaVolume ??= prepareNodeTestVolumes({
+                ...options.volumeContext,
+                environment: {
+                  ...options.volumeContext.environment,
+                  OPENCLAW_E2E_USE_PREBUILT_DIST: "1",
+                },
+              }))
+            : describeVolume;
         for (const group of job.groups ?? []) {
           try {
-            group.volume = describeVolume({ ...group, env: { ...job.env, ...group.env } });
+            group.volume = describe({ ...group, env: { ...job.env, ...group.env } });
           } catch {
             delete group.volume;
           }
@@ -1563,8 +1477,6 @@ export function createChangedNodeTestShards(
               return [];
             }
             try {
-              // Direct children use source routing, not the canonical config remap.
-              // The target runtime projection also preserves native-Bun and Node exceptions.
               const volume: NodeTestVolume = {
                 ...describe({ ...job, configs: [], shard_name: job.shardName }),
                 entries: sourcePlans.flatMap((plan) =>
@@ -1606,8 +1518,6 @@ export function createChangedNodeTestShards(
   if (shards.filter((shard) => !shard.requiresDist).length <= cap || otherNonDistRows >= cap) {
     return withVolumes(shards);
   }
-  // Only target chunks may grow to fit the remaining rows; all other owners
-  // keep their compact execution envelopes and the workflow owns final admission.
   return withVolumes([
     ...otherShards,
     ...createChangedTargetShards(

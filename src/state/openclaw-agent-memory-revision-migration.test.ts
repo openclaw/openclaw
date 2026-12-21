@@ -23,6 +23,8 @@ const scope = [
   "session_pending_inputs",
   "session_transcript_active_event_facts",
   "session_transcript_cold_archive_chunks",
+  "trajectory_archive_runs",
+  "trajectory_archive_state",
   "transcript_events",
 ];
 
@@ -99,8 +101,6 @@ it("restores historical triggers while retaining later unrelated writes and stat
   await withFixture(
     "memory-revision-restore.sqlite",
     async ({ database, restore }) => {
-      // Scoped restoration covers a store before optional pending-input first use.
-      // A present AUTOINCREMENT table correctly requires a full database backup.
       expect(rows(database, "SELECT * FROM session_pending_inputs")).toEqual([]);
       database.exec("DROP TABLE session_pending_inputs");
       await restore(() => retained(database));

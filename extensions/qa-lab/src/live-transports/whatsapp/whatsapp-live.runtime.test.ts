@@ -601,7 +601,6 @@ it.each([
     await vi.advanceTimersByTimeAsync(quietMs - 1);
     expect(settled, "must observe the complete quiet window").toBe(false);
     if (fault !== "none") {
-      // WA4 rejects even unrelated replies; mention gating retains its marker filter.
       messages.push({
         kind: "text",
         fromJid: targetJid,
