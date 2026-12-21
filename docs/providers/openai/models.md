@@ -23,9 +23,10 @@ described in [setup](/providers/openai/setup#context-window-defaults-and-long-co
 Account-reported subscription budgets remain authoritative.
 
 Reasoning cannot be disabled. Use `low`, `medium` (the starting default),
-`high`, `xhigh`, or `max`; `minimal` maps to `low`. Tool-bearing turns require
-the Responses API, including when an official Chat Completions adapter was
-configured. Do not send temperature, top-p, or log-probability controls.
+`high`, `xhigh`, or `max`; `minimal` maps to `low`. Official Chat Completions
+rejects `max`, so OpenClaw sends `xhigh` instead. Tool-bearing turns require
+the Responses API, which keeps `max` even when an official Chat Completions
+adapter was configured. Do not send temperature, top-p, or log-probability controls.
 Standard, Fast, and Ultrafast use the existing speed controls; account and
 workspace policy can restrict a tier. Ultrafast requires Pro 200 for Sol,
 Pro 500 for both models, or eligible workspace access.
