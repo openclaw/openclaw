@@ -25,7 +25,6 @@ import {
 import { resolveOperatorModelDefault } from "../../agents/operator-model-policy.js";
 import type { PreparedOperatorModelPolicy } from "../../agents/operator-model-policy.types.js";
 import { ToolAuthorizationError } from "../../agents/tool-input-error.js";
-import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import {
   resolveSessionModelOverrideSource,
   hasLegacyAutoFallbackWithoutOrigin,
@@ -116,10 +115,7 @@ export function recordingDecision(input: {
     }
     requested = permitted;
   }
-  const pin =
-    resolveCollapsedSessionAuthPinSource(session) === "user"
-      ? session?.authProfileOverride
-      : undefined;
+  const pin = facts?.projector.userPinForProvider(requested.provider);
   const configured = scope?.turnModel;
   const runtimeFor = (provider: string, model: string) =>
     draft?.agentRuntime ??

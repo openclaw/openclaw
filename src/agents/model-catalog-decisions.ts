@@ -354,10 +354,11 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
     resolveProviderIdForAuth(provider, { config: params.cfg, metadataSnapshot });
   const isSelectedProvider = (provider: string) =>
     !profileProvider || normalizeAuthProvider(profileProvider) === normalizeAuthProvider(provider);
+  const userPinForProvider = (provider: string) =>
+    (isSelectedProvider(provider) ? pinnedProfileIdForCatalog : undefined) ??
+    preferredProfilesByProvider.get(normalizeProviderId(provider));
   const pinnedProfileForEntry = (entry: Pick<ModelCatalogEntry, "provider" | "id">) =>
-    (isSelectedProvider(entry.provider) ? pinnedProfileIdForCatalog : undefined) ??
-    preferredProfilesByProvider.get(normalizeProviderId(entry.provider)) ??
-    configuredPinForEntry(entry);
+    userPinForProvider(entry.provider) ?? configuredPinForEntry(entry);
   const isUnlistedWildcardCliModel = createUnlistedClaudeCliWildcardCheck({
     cfg: params.cfg,
     agentId: params.agentId,
@@ -589,6 +590,7 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
       }),
     accountCatalog: params.accountCatalog,
     prepareSelectedAccountCatalog,
+    userPinForProvider,
     pinnedProfileForEntry,
     evaluateEntry,
     evaluateNative,

@@ -686,14 +686,39 @@ describe("attachment validation", () => {
   );
 });
 
-it("checks large recording bytes off-thread and rejects oversize before scanning", async () => {
-  const clip = Buffer.alloc(MAX_AUDIO_BYTES);
+function wavOfSize(size: number) {
+  const clip = Buffer.alloc(size);
   Buffer.from(
     "524946462800000057415645666d74201000000001000100803e0000007d000002001000646174610400000001000200",
     "hex",
   ).copy(clip);
   clip.writeUInt32LE(clip.length - 8, 4);
   clip.writeUInt32LE(clip.length - 44, 40);
+  return clip;
+}
+
+it("counts dropped and pasted WAVs together even on text-only routes", async () => {
+  const file = {
+    mimeType: "audio/wav",
+    content: wavOfSize(MAX_AUDIO_BYTES / 2 + 2).toString("base64"),
+  };
+  await expect(
+    parseMessageWithAttachments(
+      "",
+      [
+        { ...file, origin: "file" },
+        { ...file, origin: "paste" },
+      ],
+      {
+        supportsAudio: async () => false,
+      },
+    ),
+  ).rejects.toThrow(/audio exceeds the size limit/i);
+  expect(saveMediaBufferMock).not.toHaveBeenCalled();
+});
+
+it("checks large recording bytes off-thread and rejects oversize before scanning", async () => {
+  const clip = wavOfSize(MAX_AUDIO_BYTES);
   const check = (bytes: Buffer) =>
     initialRecordingError(
       [{ type: "native-audio", mimeType: "audio/wav", content: bytes.toString("base64") }],

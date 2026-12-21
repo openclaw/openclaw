@@ -1,4 +1,3 @@
-import { buildInboundMediaNoteProjection } from "../auto-reply/media-note.js";
 import type { RuntimeMsgContext } from "../auto-reply/templating.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -8,8 +7,7 @@ import {
   readRuntimePromptMediaFacts,
   type MediaFact,
 } from "../media/media-facts.js";
-import { formatAudioTranscriptForAgent } from "../shared/audio-transcript.js";
-import { resolveMediaFactLocalRef } from "./embedded-agent-runner/run/images.media-refs.js";
+import { audioUploadText } from "./embedded-agent-runner/run/images.media-refs.js";
 import type { AgentMessage } from "./runtime/index.js";
 
 type UploadContext = {
@@ -68,22 +66,6 @@ export async function transcribeAudioUploads(uploads: readonly MediaFact[], scop
     }
   }
   return transcripts;
-}
-
-function audioUploadText(
-  fact: MediaFact,
-  transcripts?: ReadonlyMap<string, string>,
-): string | undefined {
-  const ref = fact.nativeAudio && fact.audioUpload && resolveMediaFactLocalRef(fact);
-  if (!ref || ref.type !== "media-uri") {
-    return undefined;
-  }
-  const transcript = transcripts?.get(ref.raw);
-  return transcript
-    ? formatAudioTranscriptForAgent(transcript)
-    : buildInboundMediaNoteProjection({
-        media: [{ ...asOrdinaryAudioUpload(fact), path: ref.raw, url: ref.raw }],
-      }).text;
 }
 
 export function projectAudioUploads(

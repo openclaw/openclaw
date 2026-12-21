@@ -472,11 +472,10 @@ export async function parseMessageWithAttachments(
         throw new Error(opts.imagesForModelOnly.refusal);
       }
       const recording = att.type === "native-audio";
-      const nativeAudio =
+      const audioInput =
         isNativeAudioMime(prepared.byteMime) &&
-        (recording || att.origin === "file" || att.origin === "paste") &&
-        (await opts?.supportsAudio?.());
-      if (nativeAudio) {
+        (recording || att.origin === "file" || att.origin === "paste");
+      if (audioInput) {
         audioBytes += sizeBytes;
         if (audioBytes > MAX_AUDIO_BYTES) {
           throw new RecordingInputError(
@@ -484,6 +483,7 @@ export async function parseMessageWithAttachments(
           );
         }
       }
+      const nativeAudio = audioInput && (await opts?.supportsAudio?.());
       const providedMime = normalizeMimeType(mime);
 
       if (providedMime && !isGenericContainerMime(providedMime) && finalMime !== providedMime) {

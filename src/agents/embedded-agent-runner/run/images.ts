@@ -54,6 +54,7 @@ import {
 import { getAgentWorkspaceAccess } from "../../workspace-access.js";
 import { log } from "../logger.js";
 import {
+  audioUploadText,
   mediaFactToImageRef,
   isOpenClawCliImageCachePath,
   resolveMediaFactLocalRef,
@@ -600,6 +601,10 @@ async function materializeAudioFact(
   current: boolean,
 ): Promise<ModelInputContent> {
   if (!options.supportsNativeAudio) {
+    const upload = audioUploadText(fact);
+    if (upload) {
+      return { type: "text", text: upload };
+    }
     if (current) {
       throw new Error("Choose a model that accepts audio input to send this recording.");
     }

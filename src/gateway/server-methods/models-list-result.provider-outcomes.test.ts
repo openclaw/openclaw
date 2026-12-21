@@ -2,21 +2,34 @@ import path from "node:path";
 import { assert, expect, it, vi } from "vitest";
 import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
 import { createModelCatalogDecisions } from "../../agents/model-catalog-decisions.js";
+import {
+  apiKey,
+  model as configuredModel,
+} from "../../agents/model-catalog-fixtures.test-support.js";
 import { buildPreparedModelCatalogSnapshot } from "../../agents/model-catalog.js";
 import { PLUGIN_MODEL_CATALOG_GENERATED_BY } from "../../agents/plugin-model-catalog.js";
 import { markPreparedModelCatalogFull } from "../../agents/prepared-model-runtime.full-catalog.js";
 import { createCatalogAttemptReporter } from "../../agents/prepared-model-runtime.publication-events.js";
 import { AuthStorage } from "../../agents/sessions/auth-storage.js";
 import { ModelRegistry } from "../../agents/sessions/model-registry.js";
+import { buildEmbeddedRunnerAssistant } from "../../agents/test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { createProviderRateLimitRequest } from "../../llm/provider-rate-limit.js";
 import { withPluginMetadataSnapshotScope } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { loadPluginManifest } from "../../plugins/manifest.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
+import {
+  clearUserProfileAuthLink,
+  connectUserModelAccount,
+} from "../../state/user-model-accounts.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import { gatewayConnect, gatewayProfile } from "../server/client-fixtures.test-support.js";
 import { buildModelsListResult, prepareModelsListResult } from "./models-list-result.js";
 import {
   createModelsListTestContext,
   modelAuthStore,
   requestModelsList,
+  withModelsListState,
 } from "./models-list-result.openai-routes.test-support.js";
 
 const metadataSnapshot = createPluginMetadataSnapshotFixture();
@@ -381,6 +394,73 @@ it("does not turn descriptive audio metadata into recording support on an incomp
     models: [{ available: true, input: ["text", "audio"] }],
     recording: { supported: false },
   });
+});
+
+it("previews the selected draft account rather than the default under a shared limit", async () => {
+  await withModelsListState(
+    async () => {
+      const provider = "draft-audio";
+      const api = "openai-responses" as const;
+      const baseUrl = "https://draft-audio.invalid/v1";
+      const models = [
+        configuredModel("voice", "Voice", { input: ["text", "audio"] }),
+        configuredModel("plain"),
+      ];
+      const owner = ensureProfileForEmail("draft-audio@example.test");
+      const credential = apiKey(provider, "limited-draft-key");
+      const { authProfileId } = connectUserModelAccount({
+        ownerProfileId: owner.id,
+        credential,
+        assertCurrent() {},
+      });
+      const context = createModelsListTestContext({
+        cfg: {
+          gateway: { controlUi: { experimental: { audioRecordings: true } } },
+          agents: {
+            defaults: { model: { primary: "draft-audio/voice", fallbacks: ["draft-audio/plain"] } },
+          },
+          auth: { order: { [provider]: ["draft-audio:default"] } },
+          models: { providers: { [provider]: { api, baseUrl, models } } },
+        },
+        catalog: models.map(({ id, name, input }) => ({ provider, id, name, input, api, baseUrl })),
+        catalogComplete: true,
+        preparedAuthStore: modelAuthStore({ "draft-audio:default": apiKey(provider) }),
+      });
+      const client = {
+        connect: gatewayConnect(["operator.admin"]),
+        connId: "draft-audio",
+        authenticatedUserProfile: gatewayProfile(owner.id),
+      };
+      context.getClientConnIds = () => new Set([client.connId]);
+      const query = {
+        agentId: "main",
+        view: "configured",
+        recordingTarget: { provider, model: "voice" },
+      };
+      const read = async (params: typeof query & { authProfileId?: string }) =>
+        (await requestModelsList(context, params, client)).mock.calls[0]?.[1];
+      await expect(read({ ...query, authProfileId })).resolves.toMatchObject({
+        recording: { supported: true },
+      });
+      createProviderRateLimitRequest(
+        { provider, id: "voice", baseUrl },
+        { apiKey: credential.key },
+      ).observe?.(
+        buildEmbeddedRunnerAssistant({
+          stopReason: "error",
+          errorMessage: "429 Too Many Requests; Retry-After: 120 seconds",
+        }),
+      );
+      await expect(read(query)).resolves.toMatchObject({ recording: { supported: false } });
+      clearUserProfileAuthLink({ profileId: owner.id, provider });
+      await expect(read(query)).resolves.toMatchObject({ recording: { supported: true } });
+      await expect(read({ ...query, authProfileId })).resolves.toMatchObject({
+        accountSelection: { kind: "personal", authProfileId },
+        recording: { supported: false },
+      });
+    },
+    { prepareProfileCatalog: true },
+  );
 });
 
 it("allows recording on a due audio probe without marking the cooling account available", async () => {
