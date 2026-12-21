@@ -190,6 +190,9 @@ another reply. Explicit reply directives and direct messages keep their own targ
 To reply to a group post, address its channel and pass the numeric root post ID.
 Tlon accepts plain digits or the dotted Urbit `@ud` form. A channel name,
 child reply ID or local send timestamp cannot stand in for the root post.
+If you pass both `--thread-id` and `--reply-to` to `message thread reply`, they
+must identify the same post. For an ordinary `message send`, an explicit
+`--reply-to` selects the post even when the send carries a different thread.
 
 ```bash
 openclaw message thread reply --channel tlon --target chat/~nec/general \

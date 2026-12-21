@@ -148,12 +148,14 @@ export function resolveTlonThreadRoot(target: TlonTarget, threadId?: unknown, re
     }
     return undefined;
   }
-  const input = threadId ?? replyTo;
+  // Ordinary sends and saved deliveries can carry an inherited thread
+  // alongside an explicit quote. The quote selects the actual group post.
+  const input = replyTo ?? threadId;
   if (input == null) {
     return undefined;
   }
   const root = normalizeTlonPostId(input);
-  if (!root || (replyTo != null && root !== normalizeTlonPostId(replyTo))) {
+  if (!root) {
     throw new Error(
       "Use one numeric Tlon root post ID. A channel reply cannot target a nested reply.",
     );

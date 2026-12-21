@@ -14,6 +14,7 @@ const targets = [
   { name: "group", to: "chat/~nec/general", threadId: undefined },
   { name: "thread", to: "chat/~nec/general", threadId: "1700000000000" },
   { name: "routed thread", to: "chat/~nec/general", threadId: "1700000000000" },
+  { name: "queued reply", to: "chat/~nec/general", threadId: "1700000000000" },
 ];
 
 function loopbackConfig(port: number) {
@@ -196,12 +197,17 @@ describe("tlon outbound loopback", () => {
       const result = textSender({
         cfg,
         to,
-        ...address,
+        ...(name === "queued reply" ? { threadId: "1234", replyToId: threadId } : address),
         text: "accepted message",
         assertDirectAdapterHandoff: () => controller.signal.throwIfAborted(),
         onPlatformSendDispatch,
       });
-      const { response, payload } = await accepted.promise;
+      const { response, payload } = await Promise.race([
+        accepted.promise,
+        result.then(() => {
+          throw new Error("Delivery completed before a poke was accepted");
+        }),
+      ]);
       expect(onPlatformSendDispatch).toHaveBeenCalledTimes(1);
       const memo = { content: [{ inline: ["accepted message"] }], author: "~zod" };
       expect(payload).toMatchObject([
@@ -240,7 +246,7 @@ describe("tlon outbound loopback", () => {
   );
 
   it.each([
-    { to: "chat/~nec/general", threadId: "1.700.000", replyToId: "1700001" },
+    { to: "chat/~nec/general", threadId: "1.700.000", replyToId: "1.23" },
     { to: "chat/~nec/general", threadId: "bad" },
     { to: "~nec", threadId: "1700000" },
     { to: "club:0v1.abcde", threadId: "1700000" },

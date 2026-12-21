@@ -36,7 +36,7 @@ it("preserves decimal Tlon reply IDs with leading zeros", () => {
   for (const replyTo of ["000", "01.234", "001.23", "0".repeat(3) + "1".repeat(40)]) {
     expect(() => select({ to, replyTo })).toThrow(/numeric/);
   }
-  expect(() => select({ to, threadId: "1.234", replyTo: "001235" })).toThrow(/one numeric/);
+  expect(select({ to, threadId: "1.234", replyTo: "001235" })).toBe("1235");
 });
 
 it("selects a canonical Tlon parent before binding ordinary sends", () => {
@@ -47,7 +47,8 @@ it("selects a canonical Tlon parent before binding ordinary sends", () => {
   expect(select({ to, threadId: 1234 })).toBe("1234");
   expect(select({ to, threadId: null })).toBeUndefined();
   expect(select({ to: "~nec" })).toBeUndefined();
-  expect(() => select({ to, threadId: "1234", replyTo: "2.345" })).toThrow(/one numeric/);
+  expect(select({ to, threadId: "1234", replyTo: "2.345" })).toBe("2345");
+  expect(() => select({ to, threadId: "1234", replyTo: "1.23" })).toThrow(/numeric/);
   for (const threadId of [
     "",
     " ",
@@ -81,6 +82,14 @@ it("uses the same numeric group post in the command and session route", async ()
   expect(route?.threadId).toBe("1700000000000");
   expect(route?.sessionKey).toBe(route?.baseSessionKey);
   expect(() => operation.resolveTarget({ target })).toThrow(/--thread-id/);
+  const quoted = await tlonPlugin.messaging?.resolveOutboundSessionRoute?.({
+    cfg,
+    agentId: "main",
+    target,
+    threadId: "1234",
+    replyToId: "2.345",
+  });
+  expect(quoted?.threadId).toBe("2345");
   expect(() => operation.resolveTarget({ target, threadId: "12", replyTo: "13" })).toThrow(
     /one numeric/,
   );
