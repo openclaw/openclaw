@@ -101,9 +101,9 @@ import {
 } from "./subagent-registry-lifecycle-delivery-mirror.test-support.js";
 import { registerLifecycleDeliveryReceiptCases } from "./subagent-registry-lifecycle-delivery.test-support.js";
 import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
-import type {
+import {
   SubagentLifecycleController,
-  SubagentLifecycleOptions,
+  type SubagentLifecycleOptions,
 } from "./subagent-registry-lifecycle.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { getLatestLiveSubagentRunByChildSessionKey } from "./subagent-registry-read.js";
@@ -4739,6 +4739,62 @@ describe("requester settle wake trigger", () => {
     expect(settleWake).toHaveBeenCalledTimes(2);
     expect(readLifecycleRun(first).requesterSettleWake).toMatchObject(state);
     expect(readLifecycleRun(second).requesterSettleWake).toMatchObject(state);
+  });
+
+  it("wakes a requester cohort without scanning other requesters or sorting each sibling's batch", async () => {
+    const settled = createRunEntry({ runId: "settled-child", endedAt: 4_000 });
+    const batchRunIds = Array.from({ length: 12 }, (_, index) => `sibling-${index}`);
+    const batches = new Set<unknown>();
+    for (const runId of batchRunIds) {
+      const batch = [...batchRunIds];
+      batches.add(batch);
+      onTestFinished(
+        seedResidentLifecycleRun(
+          createRunEntry({
+            runId,
+            childSessionKey: `agent:main:subagent:${runId}`,
+            requesterSessionKey: settled.requesterSessionKey,
+            endedAt: 4_000,
+            requesterSettleWake: { status: "pending", attemptCount: 0, batchRunIds: batch },
+          }),
+        ),
+      );
+    }
+    const unrelated = createRunEntry({
+      runId: "other-child",
+      requesterSessionKey: "agent:other:main",
+    });
+    onTestFinished(seedResidentLifecycleRun(settled));
+    onTestFinished(seedResidentLifecycleRun(unrelated));
+    const first = subagentRuns.get(batchRunIds[0]!)!;
+    subagentRuns.set(first.runId, { ...first, label: "published after the other siblings" });
+    const settleWake = vi.fn(async (_params: RequesterSettleWakeParams) => false);
+    const fixture = createLifecycleController({
+      entry: settled,
+      runs: subagentRuns,
+      getLatestRunForChildSession: () => null,
+    });
+    const controller = new SubagentLifecycleController({
+      ...fixture.options,
+      maybeWakeRequesterAfterAllChildrenSettled: settleWake,
+    });
+    onTestFinished(() => controller.clearRuntimeState());
+    const joined = observeRootWork();
+    const allRuns = vi.spyOn(subagentRuns, "values");
+    const sort = vi.spyOn(Array.prototype, "toSorted");
+    try {
+      controller.resumeAncestorCleanup(settled);
+      expect(allRuns).not.toHaveBeenCalled();
+      expect(sort.mock.contexts.filter((array) => batches.has(array))).toHaveLength(1);
+    } finally {
+      sort.mockRestore();
+      allRuns.mockRestore();
+      await joined();
+    }
+    expect(settleWake.mock.calls.map(([params]) => params.settledEntry.runId)).toEqual([
+      batchRunIds[0],
+      batchRunIds.at(-1),
+    ]);
   });
 
   registerRequesterDatabaseAdmissionTests({ createLifecycleController, waitForLifecycleState });

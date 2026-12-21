@@ -787,6 +787,24 @@ export function getSubagentRunsForRequesterSession(
   return runsByRequesterSessionKey.get(requesterSessionKey) ?? emptyRunBucket;
 }
 
+export function* getSubagentRequesterRunCandidates(
+  runs: ReadonlyMap<string, SubagentRunRecord>,
+  requesterSessionKey: string,
+): Iterable<SubagentRunRecord> {
+  if (runs === subagentRuns) {
+    const bucket = runsByRequesterSessionKey.get(requesterSessionKey) ?? emptyRunBucket;
+    yield* bucket.toSorted((left, right) =>
+      subagentRuns.readLookup.compareRunOrder(left.runId, right.runId),
+    );
+    return;
+  }
+  for (const entry of runs.values()) {
+    if (entry.requesterSessionKey === requesterSessionKey) {
+      yield entry;
+    }
+  }
+}
+
 export function getSubagentRunsForCollectorGroup(
   requesterSessionKey: string,
   groupId: string,
