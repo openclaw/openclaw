@@ -59,8 +59,9 @@ const proof = path.join(root, "proof");
 const snapshot = path.join(root, "snapshot");
 const runtime = path.join(root, "runtime");
 const engineHome = path.join(root, "engine-home");
-for (const dir of [data, proof, runtime, engineHome, path.join(proof, "bin")])
+for (const dir of [data, proof, runtime, engineHome, path.join(proof, "bin")]) {
   await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+}
 const prefix = `ocna-${randomUUID().slice(0, 8)}-`;
 const token = randomUUID();
 const realPodman = execFileSync("which", ["podman"], { encoding: "utf8" }).trim();
@@ -97,8 +98,9 @@ for (const key of [
   "CONTAINERS_REGISTRIES_CONF",
   "STORAGE_DRIVER",
   "STORAGE_OPTS",
-])
+]) {
   delete env[key];
+}
 const storageRoot = path.join(engineHome, "storage");
 const storageRunRoot = path.join(runtime, "storage");
 env.CONTAINERS_CONF = path.join(engineHome, "containers.conf");
@@ -137,7 +139,9 @@ const record = async (value) => {
 };
 const digest = async (file) => {
   const hash = createHash("sha256");
-  for await (const bytes of createReadStream(file)) hash.update(bytes);
+  for await (const bytes of createReadStream(file)) {
+    hash.update(bytes);
+  }
   return hash.digest("hex");
 };
 const freePort = async () => {
@@ -147,7 +151,9 @@ const freePort = async () => {
     s.listen(0, "127.0.0.1", resolve);
   });
   const port = s.address().port;
-  await new Promise((resolve) => s.close(resolve));
+  await new Promise((resolve) => {
+    s.close(resolve);
+  });
   return port;
 };
 const port = await freePort();
@@ -186,11 +192,12 @@ for (const arm of ["stable", "before", "after"]) {
     { stdio: "inherit", cwd: root },
   );
   roots[arm] = path.join(install, "lib/node_modules/openclaw");
-  if (arm !== "stable")
+  if (arm !== "stable") {
     assert.deepEqual(
       JSON.parse(readFileSync(path.join(roots[arm], "dist/build-info.json"))),
       packages[arm].identity,
     );
+  }
 }
 let gateway;
 let mock;
@@ -231,7 +238,9 @@ const until = async (fn, label, timeout = 180_000) => {
   const end = Date.now() + timeout;
   while (Date.now() < end) {
     try {
-      if (await fn()) return;
+      if (await fn()) {
+        return;
+      }
     } catch {}
     await delay(100);
   }
@@ -268,8 +277,12 @@ async function start(arm, label) {
   return performance.now() - began;
 }
 async function stop(child = gateway) {
-  if (!child || child.exitCode !== null) return;
-  if (child === gateway) gateway = undefined;
+  if (!child || child.exitCode !== null) {
+    return;
+  }
+  if (child === gateway) {
+    gateway = undefined;
+  }
   const closed = once(child, "exit");
   process.kill(-child.pid, "SIGTERM");
   await Promise.race([
@@ -313,13 +326,16 @@ const commands = () =>
         .map((x) => JSON.parse(x))
     : [];
 const counts = (rows) =>
-  rows.reduce((r, x) => ((r[x.operation] = (r[x.operation] ?? 0) + 1), r), {});
+  rows.reduce((result, row) => {
+    result[row.operation] = (result[row.operation] ?? 0) + 1;
+    return result;
+  }, {});
 async function measured(name, sessionKey, expected) {
   const offset = commands().length;
   const health = [];
-  let sampling = true;
+  const sampling = { active: true };
   const sampler = (async () => {
-    while (sampling) {
+    while (sampling.active) {
       const t = performance.now();
       try {
         const r = await fetch(`http://127.0.0.1:${port}/healthz`, {
@@ -343,7 +359,7 @@ async function measured(name, sessionKey, expected) {
       .slice(offset)
       .filter((row) => row.trace === gatewayTrace);
   } finally {
-    sampling = false;
+    sampling.active = false;
     await sampler;
   }
   assert(
@@ -375,24 +391,30 @@ async function measured(name, sessionKey, expected) {
   };
 }
 const runtimeIds = () =>
-  podman(["ps", "-aq", "--no-trunc"]).trim().split("\n").filter(Boolean).sort();
+  podman(["ps", "-aq", "--no-trunc"]).trim().split("\n").filter(Boolean).toSorted();
 const assertInventory = (saved) =>
   assert.deepEqual(
     runtimeIds(),
-    saved.map((row) => row.id).sort(),
+    saved.map((row) => row.id).toSorted(),
     "Run-owned Podman inventory changed",
   );
 async function reset(saved) {
   assertInventory(saved);
   for (const x of saved) {
-    if (inspect(x.id).State.Running) podman(["stop", "--time", "2", x.id]);
+    if (inspect(x.id).State.Running) {
+      podman(["stop", "--time", "2", x.id]);
+    }
   }
   await fs.rm(data, { recursive: true, force: true });
   run("cp", ["-a", "--reflink=auto", snapshot, data]);
-  for (const x of saved.filter((x) => x.running)) podman(["start", x.id]);
+  for (const row of saved.filter((entry) => entry.running)) {
+    podman(["start", row.id]);
+  }
   try {
     await start("stable", `refresh-${randomUUID()}`);
-    for (const sessionKey of measuredKeys) await turn(sessionKey);
+    for (const sessionKey of measuredKeys) {
+      await turn(sessionKey);
+    }
   } finally {
     await stop();
   }
@@ -485,7 +507,7 @@ try {
       return false;
     }
   };
-  if (!imageExists())
+  if (!imageExists()) {
     podman([
       "build",
       "-t",
@@ -494,6 +516,7 @@ try {
       path.resolve("scripts/docker/sandbox/Dockerfile"),
       process.cwd(),
     ]);
+  }
   await record({
     type: "manifest",
     workloadSha256: await digest(fileURLToPath(import.meta.url)),
@@ -520,13 +543,17 @@ try {
         ? { message: "", worktree: true, worktreeSource: "empty" }
         : { worktree: false }),
     });
-    if (i < managed) await turn(key(i));
-    else
+    if (i < managed) {
+      await turn(key(i));
+    } else {
       assert.equal(
         (await rpc("projects.moveSessionOptions", { sessionKey: key(i) })).available,
         true,
       );
-    if (i % 10 === 0) console.log(JSON.stringify({ fixture: i + 1, count }));
+    }
+    if (i % 10 === 0) {
+      console.log(JSON.stringify({ fixture: i + 1, count }));
+    }
   }
   const rows = await list();
   assert.equal(rows.length, count);
@@ -555,16 +582,25 @@ try {
     assert.equal(matches.length, 1, "Expected one runtime for the measured session");
     return matches[0];
   };
-  for (let i = 0; i < entries; i++)
+  for (let i = 0; i < entries; i++) {
     await fs.mkdir(path.join(data, "sandboxes", `agent-fixture-${String(i).padStart(8, "0")}`), {
       recursive: true,
     });
+  }
   await stop();
-  for (const x of saved) if (inspect(x.id).State.Running) podman(["stop", "--time", "2", x.id]);
+  for (const x of saved) {
+    if (inspect(x.id).State.Running) {
+      podman(["stop", "--time", "2", x.id]);
+    }
+  }
   const active = measuredKeys.map(runtimeFor);
   for (const x of saved) {
-    if (active.length >= Math.min(4, count)) break;
-    if (!active.includes(x)) active.push(x);
+    if (active.length >= Math.min(4, count)) {
+      break;
+    }
+    if (!active.includes(x)) {
+      active.push(x);
+    }
   }
   for (const x of active) {
     podman(["start", x.id]);
@@ -578,7 +614,7 @@ try {
     managedEntries: (await fs.readdir(path.join(data, "sandboxes"))).length,
     running: saved.filter((x) => x.running).length,
   });
-  for (let sample = 0; sample < (values["overlap-only"] ? 0 : pairs); sample++)
+  for (let sample = 0; sample < (values["overlap-only"] ? 0 : pairs); sample++) {
     for (const arm of ["before", "after"]) {
       await reset(saved);
       await fs.writeFile(path.join(proof, "commands.jsonl"), "");
@@ -586,8 +622,9 @@ try {
       const readyMs = await start(arm, `${arm}-${sample}`);
       const first = await measured("first", key(0), runtimeFor(key(0)));
       const warm = [];
-      for (let n = 0; n < repetitions; n++)
+      for (let n = 0; n < repetitions; n++) {
         warm.push(await measured("warm", key(n % managed), runtimeFor(key(n % managed))));
+      }
       await assertPreserved(saved);
       const row = {
         type: "sample",
@@ -604,6 +641,7 @@ try {
       await stop();
       await fs.rm(path.join(proof, "measure"));
     }
+  }
   if (values["legacy-source"]) {
     await reset(saved);
     const legacySource = path.resolve(values["legacy-source"]);
@@ -730,29 +768,40 @@ try {
     };
   }
   const regressions = [];
-  for (const metric of Object.keys(summary.before ?? {}))
-    for (const quantile of ["median", "p95"])
-      if (summary.after[metric][quantile] > summary.before[metric][quantile] * 1.2)
+  for (const metric of Object.keys(summary.before ?? {})) {
+    for (const quantile of ["median", "p95"]) {
+      if (summary.after[metric][quantile] > summary.before[metric][quantile] * 1.2) {
         regressions.push({
           metric,
           quantile,
           before: summary.before[metric][quantile],
           after: summary.after[metric][quantile],
         });
+      }
+    }
+  }
   await record({ type: "summary", summary, regressions });
-  if (regressions.length) process.exitCode = 1;
+  if (regressions.length) {
+    process.exitCode = 1;
+  }
 } finally {
   await stop();
   await stop(mock);
   try {
-    if (storeVerified) for (const id of runtimeIds()) owned.add(id);
+    if (storeVerified) {
+      for (const id of runtimeIds()) {
+        owned.add(id);
+      }
+    }
   } catch {}
   for (const id of owned) {
     try {
       podman(["rm", "--force", id]);
     } catch {}
   }
-  if (!values.retain)
-    for (const dir of [data, snapshot, proof, ...Object.values(roots)])
+  if (!values.retain) {
+    for (const dir of [data, snapshot, proof, ...Object.values(roots)]) {
       await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
 }
