@@ -132,9 +132,7 @@ describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () =>
         command: [cli, "acp"],
       }),
     ).rejects.toMatchObject({
-      message: expect.stringContaining(
-        `inside the git repository at ${path.join(root, "repo")}`,
-      ),
+      message: expect.stringContaining(`inside the git repository at ${path.join(root, "repo")}`),
       desktopMessage: expect.stringContaining("Move the OpenClaw state directory"),
       userMessage: CONTAINMENT_USER_MESSAGE,
     });
