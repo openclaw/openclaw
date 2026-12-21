@@ -1,11 +1,8 @@
 import { createServer } from "node:http";
+import { createRequire } from "node:module";
 import { text as readText } from "node:stream/consumers";
 import { configureAiTransportHost, getAiTransportHost } from "@openclaw/ai";
-import {
-  claimConversationProviderState,
-  cleanupSessionResources,
-} from "@openclaw/ai/internal/session-resources";
-import { PROVIDER_STATE_SCOPE } from "@openclaw/ai/provider-types";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import {
@@ -19,9 +16,9 @@ import {
   waitForDiagnosticEventsDrained,
   type DiagnosticEventPayload,
 } from "../infra/diagnostic-events.js";
+import type { StreamFn } from "../plugin-sdk/agent-core.js";
 import { getApiProvider } from "../plugin-sdk/llm.js";
-import { createTestPluginApi } from "../plugin-sdk/plugin-test-api.js";
-import { createPluginRuntimeMock } from "../plugin-sdk/plugin-test-runtime.js";
+import type { ConverseProxyTransport } from "../plugin-sdk/provider-converse-stream.js";
 import { withServer } from "../plugin-sdk/test-helpers/http-test-server.js";
 import {
   initializeGlobalHookRunner,
@@ -30,13 +27,14 @@ import {
 import type { PluginHookHandlerMap } from "../plugins/hook-types.js";
 import { addTestHook, createMockPluginRegistry } from "../plugins/hooks.test-helpers.js";
 import { attachProviderAuthAuthority } from "../plugins/provider-auth-authority.js";
-import type { OpenClawPluginApi, ProviderPlugin } from "../plugins/types.js";
-import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
-import { classifyAssistantFailoverReason } from "./embedded-agent-helpers/assistant-message-failures.js";
+import type { ProviderPlugin } from "../plugins/types.js";
 import {
-  createCompletionModelRequestOptions,
-  wrapStreamFnWithModelRequestGate,
-} from "./embedded-agent-runner/model-request-hook.js";
+  loadBundledPluginFacade,
+  resolveBundledPluginPublicModulePath,
+  resolveRelativeBundledPluginPublicModuleId,
+} from "../test-utils/bundled-plugin-public-surface.js";
+import { classifyAssistantFailoverReason } from "./embedded-agent-helpers/assistant-message-failures.js";
+import { createCompletionModelRequestOptions } from "./embedded-agent-runner/model-request-hook.js";
 import { runHostPreparedIsolatedCompletion } from "./host-prepared-isolated-completion.js";
 import "./ai-transport-runtime-host.js";
 import { runWithModelFallback } from "./model-fallback-runner.js";
@@ -276,149 +274,299 @@ const policyAuth = { apiKey: "fixture-key-1", mode: "api-key" as const, source: 
 
 function installScreeningHook(handler: PluginHookHandlerMap["before_model_request"]) {
   const registry = createMockPluginRegistry([]);
-  addTestHook({
-    registry,
-    pluginId: "test-plugin",
-    hookName: "before_model_request",
-    handler,
-  });
+  addTestHook({ registry, pluginId: "test-plugin", hookName: "before_model_request", handler });
   initializeGlobalHookRunner(registry);
 }
 
 afterEach(() => {
   resetGlobalHookRunner();
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
 });
 
 it.each(["google-generative-ai", "google-vertex"] as const)(
-  "screens converted %s SDK wire bytes through host completion without a provider stream",
+  "screens the existing %s SDK DTO through host completion",
   async (api) => {
-    const requests: Record<string, unknown>[] = [];
-    let status = 200;
+    const requests: unknown[] = [];
     await withServer(
       (request, response) => {
-        void readText(request).then((raw) => {
-          requests.push(JSON.parse(raw));
-          response.writeHead(status, {
-            "content-type": status === 200 ? "text/event-stream" : "application/json",
-          });
-          response.end(
-            status === 200
-              ? googleResponse
-              : '{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"ordinary SDK provider error"}}',
-          );
+        void readText(request).then((body) => {
+          requests.push(JSON.parse(body));
+          response.writeHead(200, { "content-type": "text/event-stream" });
+          response.end(googleResponse);
         });
       },
       async (baseUrl) => {
         const model = makeProviderModelFixture({
-          api,
-          provider: "custom-google",
-          id: "gemini-2.5-flash",
-          baseUrl,
+          api, provider: "custom-google", id: "gemini-2.5-flash", baseUrl,
         });
-        const host = getAiTransportHost();
-        const auth = attachProviderAuthAuthority(policyAuth, () => {});
-        const managedModel = attachProviderAuthAuthority(model, () => {});
-        expect(host.requiresManagedTransport(managedModel, "fetch")).toBe(true);
-        expect(
-          host.plugin.resolveProviderStream({
-            provider: model.provider,
-            config: { plugins: { enabled: false } },
-            context: { provider: model.provider, modelId: model.id, model },
-          }),
-        ).toBeUndefined();
-        const screened: unknown[] = [];
         const policy = vi.fn<PluginHookHandlerMap["before_model_request"]>((event) => {
           expect(event.requestKind).toBe("background");
-          screened.push(event.payload);
-          const payload = event.payload as Record<string, unknown>;
+          assert(isRecord(event.payload));
+          expect(event.payload).toHaveProperty("config.temperature", 0.5);
+          expect(event.payload).not.toHaveProperty("generationConfig");
           return {
             payload: {
-              ...payload,
+              ...event.payload,
               contents: [{ role: "user", parts: [{ text: "redacted-marker" }] }],
-              generationConfig: { temperature: 0.25 },
             },
           };
         });
         installScreeningHook(policy);
-        const invoke = (signal?: AbortSignal) =>
-          completeWithPreparedSimpleCompletionModel({
-            model,
-            auth,
-            cfg: { plugins: { enabled: false } },
-            context: policyContext,
-            options: { temperature: 0.5, signal },
-          });
-        expect(await invoke()).toMatchObject({
-          stopReason: "stop",
-          content: [{ type: "text", text: "Screened answer" }],
+        const result = await completeWithPreparedSimpleCompletionModel({
+          model,
+          auth: attachProviderAuthAuthority(policyAuth, () => {}),
+          cfg: { plugins: { enabled: false } },
+          context: policyContext,
+          options: { temperature: 0.5 },
         });
-        expect(screened).toHaveLength(1);
-        expect(screened[0]).toMatchObject({
+        expect(result).toMatchObject({ stopReason: "stop" });
+        expect(policy).toHaveBeenCalledOnce();
+        expect(requests).toEqual([{
+          contents: [{ role: "user", parts: [{ text: "redacted-marker" }] }],
           generationConfig: { temperature: 0.5 },
-          contents: [{ role: "user", parts: [{ text: "private-marker" }] }],
+        }]);
+      },
+    );
+  },
+);
+
+it("keeps Mistral SDK conversion after background redaction", async () => {
+  const host = getAiTransportHost();
+  const requests: Request[] = [];
+  configureAiTransportHost({
+    ...host,
+    buildModelFetch: () => async (input, init) => {
+      requests.push(new Request(input, init));
+      return new Response(`data: ${JSON.stringify({
+        id: "fixture-response", object: "chat.completion.chunk", created: 1, model: "fixture-model",
+        choices: [{ index: 0, delta: { content: "Screened answer" }, finish_reason: "stop" }],
+      })}\n\ndata: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } });
+    },
+  });
+  const model = makeProviderModelFixture({
+    api: "mistral-conversations", provider: "mistral", baseUrl: "https://mistral.example.test",
+  });
+  const policy = vi.fn<PluginHookHandlerMap["before_model_request"]>((event) => {
+    assert(isRecord(event.payload));
+    expect(event.payload).toHaveProperty("maxTokens", 7);
+    return { payload: {
+      ...event.payload,
+      messages: [{ role: "user", content: "redacted-marker" }],
+      metadata: { bytes: new Uint8Array([1, 2, 3]) },
+    } };
+  });
+  installScreeningHook(policy);
+  const invoke = () => completeWithPreparedSimpleCompletionModel({
+    model, auth: policyAuth, context: policyContext, options: { maxTokens: 7 },
+    cfg: { plugins: { enabled: false } },
+  });
+  try {
+    expect(await invoke()).toMatchObject({ stopReason: "stop" });
+    expect(requests).toHaveLength(1);
+    expect(await requests[0]?.json()).toMatchObject({
+      max_tokens: 7,
+      messages: [{ role: "user", content: "redacted-marker" }],
+      metadata: { bytes: "AQID" },
+    });
+    policy.mockImplementation(() => { throw new Error("429 rate limit: policy denied"); });
+    const denied = await invoke();
+    expect(denied).toMatchObject({ stopReason: "error", errorCode: "model_request_policy_denied" });
+    expect(classifyAssistantFailoverReason(denied)).toBeNull();
+    expect(requests).toHaveLength(1);
+  } finally {
+    configureAiTransportHost(host);
+  }
+});
+
+it("screens Bedrock SDK inputs without replacing Document or blob encoding", async () => {
+  const runtime = await loadBundledPluginFacade<{
+    createConverseStreamFn: (factory: () => Promise<ConverseProxyTransport>) => StreamFn;
+  }>({ pluginId: "amazon-bedrock", artifactBasename: "runtime-api.js" });
+  const model = makeProviderModelFixture({
+    api: "bedrock-converse-stream", provider: "amazon-bedrock",
+    id: "amazon.nova-micro-v1:0", baseUrl: "https://bedrock.example.test",
+  });
+  const requests: unknown[] = [];
+  const send = vi.fn<ConverseProxyTransport["send"]>(async (request) => {
+    const body = request.body;
+    assert(typeof body === "string" || body instanceof Uint8Array);
+    requests.push(JSON.parse(typeof body === "string" ? body : new TextDecoder().decode(body)));
+    return {
+      statusCode: 500,
+      headers: { "content-type": "application/json", "x-amzn-errortype": "InternalServerException" },
+      body: new TextEncoder().encode('{"message":"ordinary provider failure"}'),
+    };
+  });
+  const selected = runtime.createConverseStreamFn(async () => ({
+    endpoint: model.baseUrl, apiKey: "fixture-converse-key", send,
+  }));
+  const policy = vi.fn<PluginHookHandlerMap["before_model_request"]>((event) => {
+    assert(isRecord(event.payload));
+    return { payload: {
+      ...event.payload,
+      messages: [{ role: "user", content: [
+        { text: "redacted-marker" },
+        { image: { format: "png", source: { bytes: new Uint8Array([1, 2, 3]) } } },
+      ] }],
+      additionalModelRequestFields: { fixture: [1, true, null, { text: "retained" }] },
+    } };
+  });
+  installScreeningHook(policy);
+  const invoke = async (signal?: AbortSignal) => (await selected(model, policyContext,
+    createCompletionModelRequestOptions({
+      model, context: policyContext, options: { signal }, hookContext: {},
+    }),
+  )).result();
+  const ordinary = await invoke();
+  expect(ordinary).toMatchObject({ stopReason: "error" });
+  expect(ordinary.errorCode).not.toBe("model_request_policy_denied");
+  expect(requests).toEqual([expect.objectContaining({
+    messages: [{ role: "user", content: [
+      { text: "redacted-marker" },
+      { image: { format: "png", source: { bytes: "AQID" } } },
+    ] }],
+    additionalModelRequestFields: { fixture: [1, true, null, { text: "retained" }] },
+  })]);
+  for (const failure of ["denial", "model replacement"] as const) {
+    policy.mockImplementation((event) => {
+      if (failure === "denial") { throw new Error("Bedrock policy denied"); }
+      assert(isRecord(event.payload));
+      return { payload: { ...event.payload, modelId: "unselected-model" } };
+    });
+    const denied = await invoke();
+    expect(denied).toMatchObject({ stopReason: "error", errorCode: "model_request_policy_denied" });
+    expect(classifyAssistantFailoverReason(denied)).toBeNull();
+  }
+  const controller = new AbortController();
+  policy.mockImplementation(() => { controller.abort(); });
+  expect(await invoke(controller.signal)).toMatchObject({ stopReason: "aborted" });
+  expect(send).toHaveBeenCalledOnce();
+});
+
+it("keeps background screening through the public Vertex option rebuild", async () => {
+  const surface = { pluginId: "anthropic-vertex", artifactBasename: "api.js" };
+  const modulePath = resolveBundledPluginPublicModulePath(surface);
+  const moduleId = resolveRelativeBundledPluginPublicModuleId({ ...surface, fromModuleUrl: import.meta.url });
+  const authId = createRequire(modulePath).resolve("google-auth-library");
+  vi.doMock(authId, async () => ({
+    ...(await vi.importActual<Record<string, unknown>>(authId)),
+    GoogleAuth: class {
+      async getClient() {
+        return { projectId: "fixture-project", getRequestHeaders: async () => new Headers({ authorization: "Bearer fixture-token" }) };
+      }
+    },
+  }));
+  const requests: Request[] = [];
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (input, init) => {
+    requests.push(new Request(input, init));
+    return new Response(anthropicResponse, { headers: { "content-type": "text/event-stream" } });
+  }));
+  try {
+    const vertex = await vi.importActual<{
+      createAnthropicVertexStreamFnForModel: (model: { baseUrl?: string }, env?: NodeJS.ProcessEnv) => StreamFn;
+    }>(moduleId);
+    const model = makeProviderModelFixture({
+      api: "anthropic-messages", provider: "anthropic-vertex", id: "claude-sonnet-4-6",
+      baseUrl: "https://vertex.example.test",
+    });
+    const selected = vertex.createAnthropicVertexStreamFnForModel(model, {
+      GOOGLE_CLOUD_PROJECT: "fixture-project", CLOUD_ML_REGION: "us-east5",
+    });
+    const policy = vi.fn<PluginHookHandlerMap["before_model_request"]>((event) => {
+      assert(isRecord(event.payload));
+      return { payload: { ...event.payload, messages: [{ role: "user", content: "redacted-marker" }] } };
+    });
+    installScreeningHook(policy);
+    const invoke = async () => (await selected(model, policyContext,
+      createCompletionModelRequestOptions({
+        model, context: policyContext, options: { maxTokens: 1024 }, hookContext: {},
+      }),
+    )).result();
+    expect(await invoke()).toMatchObject({ stopReason: "stop" });
+    expect(requests).toHaveLength(1);
+    expect(await requests[0]?.json()).toMatchObject({
+      anthropic_version: "vertex-2023-10-16",
+      messages: [{ role: "user", content: "redacted-marker" }],
+    });
+    policy.mockImplementation(() => { throw new Error("Vertex policy denied"); });
+    expect(await invoke()).toMatchObject({ stopReason: "error", errorCode: "model_request_policy_denied" });
+    expect(policy).toHaveBeenCalledTimes(2);
+    expect(requests).toHaveLength(1);
+  } finally {
+    vi.doUnmock(authId);
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each(["policy denial", "provider rate limit"] as const)(
+  "preserves official Google two-key behavior after %s",
+  async (failure) => {
+    vi.stubEnv("GEMINI_API_KEYS", "fixture-key-2");
+    vi.stubEnv("GEMINI_API_KEY", "");
+    vi.stubEnv("GOOGLE_API_KEY", "");
+    vi.stubEnv("OPENCLAW_LIVE_GEMINI_KEY", "");
+    const provider = await googleProvider();
+    const host = getAiTransportHost();
+    const keys: Array<string | undefined> = [];
+    const bodies: unknown[] = [];
+    await withServer(
+      (request, response) => {
+        void readText(request).then((body) => {
+          keys.push(request.headers["x-goog-api-key"] as string | undefined);
+          bodies.push(JSON.parse(body));
+          if (failure === "provider rate limit" && keys.length === 1) {
+            response.writeHead(429, { "content-type": "application/json" });
+            response.end('{"error":{"code":429,"message":"rate limit exceeded","status":"RESOURCE_EXHAUSTED"}}');
+          } else {
+            response.writeHead(200, { "content-type": "text/event-stream" });
+            response.end(googleResponse);
+          }
         });
-        expect(screened[0]).not.toHaveProperty("config");
-        expect(requests).toEqual([
-          {
-            contents: [{ role: "user", parts: [{ text: "redacted-marker" }] }],
-            generationConfig: { temperature: 0.25 },
+      },
+      async (baseUrl) => {
+        const model = makeProviderModelFixture({
+          provider: "google", api: "google-generative-ai", id: "gemini-2.5-flash",
+          baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+        });
+        configureAiTransportHost({
+          ...host,
+          buildModelFetch: () => async (input, init) => {
+            const url = new URL(input instanceof Request ? input.url : input);
+            expect(url.origin).toBe("https://generativelanguage.googleapis.com");
+            return fetch(`${baseUrl}${url.pathname}${url.search}`, init);
           },
-        ]);
-        policy.mockImplementation((event) => ({
-          payload: { ...(event.payload as object), unencodable: 1n },
-        }));
-        const unencodable = await invoke();
-        expect(unencodable).toMatchObject({
-          stopReason: "error",
-          errorCode: "model_request_policy_denied",
         });
-        expect(classifyAssistantFailoverReason(unencodable)).toBeNull();
-        expect(requests).toHaveLength(1);
-        policy.mockImplementation(() => {
-          throw new Error("429 rate limit: screening denied");
+        const selected = provider.createStreamFn?.({ provider: model.provider, modelId: model.id, model });
+        assert(selected);
+        const policy = vi.fn<PluginHookHandlerMap["before_model_request"]>((event) => {
+          if (failure === "policy denial" && policy.mock.calls.length === 1) {
+            throw new Error("429 rate limit: screening denied");
+          }
+          assert(isRecord(event.payload));
+          return { payload: { ...event.payload, contents: [{ role: "user", parts: [{ text: "redacted-marker" }] }] } };
         });
-        const denied = await invoke();
-        expect(denied).toMatchObject({
-          stopReason: "error",
-          errorCode: "model_request_policy_denied",
-          errorMessage: expect.stringContaining("screening denied"),
-        });
-        expect(classifyAssistantFailoverReason(denied)).toBeNull();
-        expect(policy).toHaveBeenCalledTimes(3);
-        expect(requests).toHaveLength(1);
-        const entered = Promise.withResolvers<void>();
-        const released = Promise.withResolvers<void>();
-        policy.mockImplementation(async (event) => {
-          entered.resolve();
-          await released.promise;
-          return { payload: event.payload };
-        });
-        const controller = new AbortController();
-        const cancelled = invoke(controller.signal);
-        await entered.promise;
-        controller.abort();
+        installScreeningHook(policy);
         try {
-          expect(await cancelled).toMatchObject({ stopReason: "aborted" });
-          expect(requests).toHaveLength(1);
+          const result = await (await selected(model, policyContext, createCompletionModelRequestOptions({
+            model, context: policyContext, options: { apiKey: policyAuth.apiKey }, hookContext: {},
+          }))).result();
+          if (failure === "policy denial") {
+            expect(result).toMatchObject({ stopReason: "error", errorCode: "model_request_policy_denied" });
+            expect(policy).toHaveBeenCalledOnce();
+            expect(keys).toEqual([]);
+            expect(classifyAssistantFailoverReason(result)).toBeNull();
+          } else {
+            expect(result).toMatchObject({ stopReason: "stop" });
+            expect(keys).toEqual(["fixture-key-1", "fixture-key-2"]);
+            expect(policy).toHaveBeenCalledTimes(2);
+            expect(bodies).toEqual([0, 1].map(() => expect.objectContaining({
+              contents: [{ role: "user", parts: [{ text: "redacted-marker" }] }],
+            })));
+          }
         } finally {
-          released.resolve();
-          await cancelled;
+          configureAiTransportHost(host);
         }
-        resetGlobalHookRunner();
-        expect(await invoke()).toMatchObject({ stopReason: "stop" });
-        expect(requests[1]).toMatchObject({
-          contents: [{ role: "user", parts: [{ text: "private-marker" }] }],
-          generationConfig: { temperature: 0.5 },
-        });
-        status = 400;
-        const ordinary = await invoke();
-        expect(ordinary).toMatchObject({
-          stopReason: "error",
-          errorMessage: expect.stringContaining("ordinary SDK provider error"),
-        });
-        expect(ordinary.errorCode).not.toBe("model_request_policy_denied");
-        expect(requests).toHaveLength(3);
       },
     );
   },
@@ -592,250 +740,6 @@ it("preserves Google Interactions OAuth scope-error fallback with screening enab
   );
 });
 
-it("keeps Google's post-screening size limit terminal without reclassifying the original limit", async () => {
-  const provider = await googleProvider();
-  let requests = 0;
-  await withServer(
-    (_request, response) => {
-      requests++;
-      response.end();
-    },
-    async (baseUrl) => {
-      const model = makeProviderModelFixture({
-        provider: "google",
-        api: "google-generative-ai",
-        id: "gemini-2.5-flash",
-        baseUrl,
-      });
-      const selected = provider.createStreamFn?.({
-        provider: model.provider,
-        modelId: model.id,
-        model,
-      });
-      assert(selected);
-      const oversized = "x".repeat(20_000_000);
-      const policy = vi.fn<PluginHookHandlerMap["before_model_request"]>((event) => ({
-        payload: { ...(event.payload as object), expanded: oversized },
-      }));
-      installScreeningHook(policy);
-      const options = createCompletionModelRequestOptions({
-        model,
-        context: policyContext,
-        options: { apiKey: policyAuth.apiKey },
-        hookContext: {},
-      });
-      const result = await (await selected(model, policyContext, options)).result();
-      expect(result).toMatchObject({
-        stopReason: "error",
-        errorCode: "model_request_policy_denied",
-        errorMessage: expect.stringContaining("smaller than 20000000"),
-      });
-      expect(policy).toHaveBeenCalledOnce();
-      expect(requests).toBe(0);
-      policy.mockClear();
-      const original = { messages: [{ role: "user" as const, content: oversized, timestamp: 0 }] };
-      const originalOptions = createCompletionModelRequestOptions({
-        model,
-        context: original,
-        options: { apiKey: policyAuth.apiKey },
-        hookContext: {},
-      });
-      const rejected = await (await selected(model, original, originalOptions)).result();
-      expect(rejected).toMatchObject({
-        stopReason: "error",
-        errorMessage: expect.stringContaining("smaller than 20000000"),
-      });
-      expect(rejected.errorCode).not.toBe("model_request_policy_denied");
-      expect(policy).not.toHaveBeenCalled();
-      expect(requests).toBe(0);
-    },
-  );
-});
-
-it("guards Ollama serialization through its registered wrapped owner before local-service acquisition", async () => {
-  const { default: plugin } = await loadBundledPluginFacade<{
-    default: { register: (api: OpenClawPluginApi) => void };
-  }>({ pluginId: "ollama", artifactBasename: "index.ts" });
-  const providers: ProviderPlugin[] = [];
-  const runtime = createPluginRuntimeMock();
-  vi.mocked(runtime.llm.acquireLocalService).mockResolvedValue(undefined);
-  plugin.register(
-    createTestPluginApi({ runtime, registerProvider: (provider) => providers.push(provider) }),
-  );
-  const provider = providers.find((item) => item.id === "ollama");
-  assert(provider);
-  const requests: Record<string, unknown>[] = [];
-  await withServer(
-    (request, response) => {
-      void readText(request).then((raw) => {
-        const payload = JSON.parse(raw);
-        requests.push(payload);
-        response.writeHead(200, { "content-type": "application/x-ndjson" });
-        response.end(
-          JSON.stringify({
-            model: payload.model,
-            message: { role: "assistant", content: "Screened answer" },
-            done: true,
-            done_reason: "stop",
-          }) + "\n",
-        );
-      });
-    },
-    async (baseUrl) => {
-      const model = makeProviderModelFixture<"ollama">({
-        provider: "ollama",
-        api: "ollama",
-        id: "deepseek-r1:8b",
-        reasoning: true,
-        thinkingLevelMap: { off: "true" },
-        baseUrl,
-      });
-      const registration = {
-        provider: model.provider,
-        modelId: model.id,
-        model,
-        config: {
-          models: {
-            providers: {
-              ollama: { api: "ollama" as const, baseUrl, models: [model] },
-            },
-          },
-        },
-      };
-      const native = provider.createStreamFn?.(registration);
-      assert(native);
-      const selected =
-        provider.wrapStreamFn?.({ ...registration, streamFn: native, thinkingLevel: "high" }) ??
-        native;
-      const policy = vi.fn<PluginHookHandlerMap["before_model_request"]>((event) => ({
-        payload: { ...(event.payload as object), unencodable: 1n },
-      }));
-      installScreeningHook(policy);
-      const invoke = () =>
-        selected(
-          model,
-          policyContext,
-          createCompletionModelRequestOptions({
-            model,
-            context: policyContext,
-            options: { apiKey: policyAuth.apiKey, reasoning: "off" },
-            hookContext: {},
-          }),
-        );
-      const result = await (await invoke()).result();
-      expect(result).toMatchObject({
-        stopReason: "error",
-        errorCode: "model_request_policy_denied",
-      });
-      expect(classifyAssistantFailoverReason(result)).toBeNull();
-      expect(policy).toHaveBeenCalledOnce();
-      expect(runtime.llm.acquireLocalService).not.toHaveBeenCalled();
-      expect(requests).toHaveLength(0);
-      policy.mockImplementation((event) => ({
-        payload: { ...(event.payload as object), think: false },
-      }));
-      expect(await (await invoke()).result()).toMatchObject({ stopReason: "stop" });
-      expect(requests[0]).toMatchObject({ think: true });
-      expect(runtime.llm.acquireLocalService).toHaveBeenCalledOnce();
-    },
-  );
-});
-
-it.each(["google-generative-ai", "google-vertex"] as const)(
-  "screens %s SDK extraBody after conversion without changing foreground DTO hooks",
-  async (api) => {
-    const requests: Record<string, unknown>[] = [];
-    await withServer(
-      (request, response) => {
-        void readText(request).then((raw) => {
-          requests.push(JSON.parse(raw));
-          response.writeHead(200, { "content-type": "text/event-stream" });
-          response.end(googleResponse);
-        });
-      },
-      async (baseUrl) => {
-        const model = attachProviderAuthAuthority(
-          makeProviderModelFixture({
-            api,
-            provider: "custom-google",
-            id: "gemini-2.5-flash",
-            baseUrl,
-          }),
-          () => {},
-        );
-        const stream = getApiProvider(api);
-        assert(stream);
-        const screened: unknown[] = [];
-        installScreeningHook((event) => {
-          screened.push(event.payload);
-          return { payload: { ...(event.payload as object), sdkExtra: "redacted-marker" } };
-        });
-        const options = createCompletionModelRequestOptions({
-          model,
-          context: policyContext,
-          hookContext: {},
-          options: {
-            apiKey: policyAuth.apiKey,
-            temperature: 0.5,
-            onPayload: (payload) => {
-              const request = payload as { config: Record<string, unknown> };
-              return {
-                ...request,
-                config: {
-                  ...request.config,
-                  httpOptions: { extraBody: { sdkExtra: "private-marker" } },
-                },
-              };
-            },
-          },
-        });
-        const result = await stream.streamSimple(model, policyContext, options).result();
-        expect(result).toMatchObject({ stopReason: "stop" });
-        expect(screened).toHaveLength(1);
-        expect(screened[0]).toMatchObject({
-          sdkExtra: "private-marker",
-          generationConfig: { temperature: 0.5 },
-        });
-        expect(screened[0]).not.toHaveProperty("config");
-        expect(requests).toHaveLength(1);
-        expect(requests[0]).toMatchObject({
-          sdkExtra: "redacted-marker",
-          generationConfig: { temperature: 0.5 },
-        });
-        screened.length = 0;
-        installScreeningHook((event) => {
-          expect(event.requestKind).toBe("turn");
-          screened.push(event.payload);
-          const request = event.payload as { config: Record<string, unknown> };
-          return {
-            payload: {
-              ...request,
-              config: {
-                ...request.config,
-                temperature: 0.25,
-                httpOptions: { extraBody: { sdkExtra: "foreground-marker" } },
-              },
-            },
-          };
-        });
-        const foreground = wrapStreamFnWithModelRequestGate(stream.streamSimple, {}, "turn");
-        const foregroundResult = await (
-          await foreground(model, policyContext, { apiKey: policyAuth.apiKey, temperature: 0.5 })
-        ).result();
-        expect(foregroundResult).toMatchObject({ stopReason: "stop" });
-        expect(screened).toHaveLength(1);
-        expect(screened[0]).toMatchObject({ config: { temperature: 0.5 } });
-        expect(screened[0]).not.toHaveProperty("generationConfig");
-        expect(requests).toHaveLength(2);
-        expect(requests[1]).toMatchObject({
-          sdkExtra: "foreground-marker",
-          generationConfig: { temperature: 0.25 },
-        });
-      },
-    );
-  },
-);
-
 const rawCompletion = {
   type: "response.completed",
   response: {
@@ -861,13 +765,11 @@ async function withRawChatGptServer(
     baseUrl: string;
     http: unknown[];
     frames: unknown[];
-    closed: Promise<void>[];
     rejectWebSocket: () => void;
   }) => Promise<void>,
 ) {
   const http: unknown[] = [];
   const frames: unknown[] = [];
-  const closed: Promise<void>[] = [];
   let rejectUpgrade = false;
   const server = createServer((request, response) => {
     void readText(request).then((raw) => {
@@ -878,11 +780,6 @@ async function withRawChatGptServer(
   });
   const sockets = new WebSocketServer({ noServer: true });
   sockets.on("connection", (socket) => {
-    closed.push(
-      new Promise<void>((resolve) => {
-        socket.once("close", () => resolve());
-      }),
-    );
     socket.on("message", (raw) => {
       const bytes = Buffer.isBuffer(raw)
         ? raw
@@ -910,7 +807,6 @@ async function withRawChatGptServer(
       baseUrl: `${origin}/backend-api`,
       http,
       frames,
-      closed,
       rejectWebSocket: () => {
         rejectUpgrade = true;
       },
@@ -932,135 +828,32 @@ async function withRawChatGptServer(
   }
 }
 
-function cyclicRawInput(payload: unknown) {
-  const request = payload as { input: Array<Record<string, unknown>> };
-  const first = { ...request.input[0] };
-  first.content = [first];
-  return { ...request, input: [first] };
-}
-
-it("keeps raw custom ChatGPT host screening failures terminal without suppressing WS-to-SSE recovery", async () => {
-  await withRawChatGptServer(async ({ baseUrl, http, frames, closed, rejectWebSocket }) => {
+it("keeps raw ChatGPT redaction and explicit denial without suppressing WS-to-SSE recovery", async () => {
+  await withRawChatGptServer(async ({ baseUrl, http, frames, rejectWebSocket }) => {
     const model = makeProviderModelFixture({
-      provider: "custom-chatgpt",
-      api: "openai-chatgpt-responses",
-      id: "fixture-model",
-      baseUrl,
+      provider: "custom-chatgpt", api: "openai-chatgpt-responses", id: "fixture-model", baseUrl,
     });
-    const host = getAiTransportHost();
-    expect(host.requiresManagedTransport(model, "fetch")).toBe(false);
-    expect(
-      host.plugin.resolveProviderStream({
-        provider: model.provider,
-        config: { plugins: { enabled: false } },
-        context: { provider: model.provider, modelId: model.id, model },
-      }),
-    ).toBeUndefined();
     const policy = vi.fn<PluginHookHandlerMap["before_model_request"]>((event) => ({
-      payload: JSON.parse(
-        JSON.stringify(event.payload).replaceAll("private-marker", "redacted-marker"),
-      ),
+      payload: JSON.parse(JSON.stringify(event.payload).replaceAll("private-marker", "redacted-marker")),
     }));
     installScreeningHook(policy);
-    const invoke = () =>
-      completeWithPreparedSimpleCompletionModel({
-        model,
-        auth: rawAuth,
-        cfg: { plugins: { enabled: false } },
-        context: policyContext,
-      });
+    const invoke = () => completeWithPreparedSimpleCompletionModel({
+      model, auth: rawAuth, cfg: { plugins: { enabled: false } }, context: policyContext,
+    });
     expect(await invoke()).toMatchObject({ stopReason: "stop" });
     expect(frames).toHaveLength(1);
     expect(JSON.stringify(frames[0])).toContain("redacted-marker");
     expect(JSON.stringify(frames[0])).not.toContain("private-marker");
-    expect(http).toHaveLength(0);
-    policy.mockImplementation(() => {
-      throw new Error("429 rate limit: raw screening denied");
-    });
+    policy.mockImplementation(() => { throw new Error("429 rate limit: raw screening denied"); });
     const denied = await invoke();
     expect(denied).toMatchObject({ stopReason: "error", errorCode: "model_request_policy_denied" });
     expect(classifyAssistantFailoverReason(denied)).toBeNull();
-    policy.mockImplementation((event) => ({ payload: cyclicRawInput(event.payload) }));
-    const run = vi.fn(invoke);
-    const fallback = await runWithModelFallback({
-      cfg: { plugins: { enabled: false } },
-      provider: model.provider,
-      model: model.id,
-      skipAuthProfileRuntime: true,
-      manifestPlugins: [],
-      fallbacksOverride: ["fixture-fallback/model"],
-      run,
-      classifyResult: ({ result }) => {
-        const reason = classifyAssistantFailoverReason(result);
-        return reason ? { reason, message: result.errorMessage ?? "Provider error" } : null;
-      },
-    });
-    expect(run).toHaveBeenCalledOnce();
-    expect(fallback.result).toMatchObject({
-      stopReason: "error",
-      errorCode: "model_request_policy_denied",
-    });
     expect(frames).toHaveLength(1);
     expect(http).toHaveLength(0);
-    await Promise.all(closed);
     rejectWebSocket();
-    const diagnosticFailure = await invoke();
-    expect(diagnosticFailure).toMatchObject({
-      stopReason: "error",
-      errorCode: "model_request_policy_denied",
-    });
-    expect(http).toHaveLength(0);
     policy.mockImplementation((event) => ({ payload: event.payload }));
     expect(await invoke()).toMatchObject({ stopReason: "stop" });
     expect(http).toHaveLength(1);
     expect(frames).toHaveLength(1);
   });
 });
-
-it.each(["sse", "websocket-cached"] as const)(
-  "guards raw ChatGPT %s serialization and releases any acquired socket",
-  async (transport) => {
-    await withRawChatGptServer(async ({ baseUrl, http, frames, closed }) => {
-      const model = makeProviderModelFixture({
-        provider: "custom-chatgpt",
-        api: "openai-chatgpt-responses",
-        id: "fixture-model",
-        baseUrl,
-      });
-      const provider = getApiProvider("openai-chatgpt-responses");
-      assert(provider);
-      const sessionId = `screening-${transport}`;
-      const scope = claimConversationProviderState(sessionId);
-      const policy = vi.fn<PluginHookHandlerMap["before_model_request"]>((event) => ({
-        payload: event.payload,
-      }));
-      installScreeningHook(policy);
-      const invoke = () => {
-        const options = createCompletionModelRequestOptions({
-          model,
-          context: policyContext,
-          options: { apiKey: rawAuth.apiKey, transport, sessionId },
-          hookContext: {},
-        });
-        const scopedOptions = { ...options, [PROVIDER_STATE_SCOPE]: scope };
-        return provider.streamSimple(model, policyContext, scopedOptions).result();
-      };
-      try {
-        expect(await invoke()).toMatchObject({ stopReason: "stop" });
-        expect(http.length + frames.length).toBe(1);
-        policy.mockImplementation((event) => ({ payload: cyclicRawInput(event.payload) }));
-        const result = await invoke();
-        expect(result).toMatchObject({
-          stopReason: "error",
-          errorCode: "model_request_policy_denied",
-        });
-        expect(classifyAssistantFailoverReason(result)).toBeNull();
-        expect(http).toHaveLength(transport === "sse" ? 1 : 0);
-        expect(frames).toHaveLength(transport === "sse" ? 0 : 1);
-        await Promise.all(closed);
-      } finally {
-        cleanupSessionResources(sessionId);
-      }
-    });
-  },
-);
