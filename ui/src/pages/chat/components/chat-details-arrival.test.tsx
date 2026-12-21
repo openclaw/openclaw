@@ -463,7 +463,7 @@ it("pauses enabled session automations beyond the preview without opening them o
       configRevision: `revision-${index}`,
     }),
   );
-  const pending = createDeferred<void>();
+  const pending = createDeferred();
   const request = createGatewayRequestMock(async (method, params) => {
     if (!isRecord(params)) {
       throw new Error("Missing automation parameters");
@@ -537,14 +537,15 @@ it.each(["inventory refresh", "access loss", "reconnect", "sharing", "denial"])(
   "pauses only manageable jobs and reports interrupted writes on %s",
   async (change) => {
     const schedule = { kind: "every", everyMs: 600_000 } as const;
+    const mine = createCronJob("mine", "My watch", { schedule, canManage: true });
     const jobs = [
-      createCronJob("mine", "My watch", { schedule, canManage: true }),
+      mine,
       createCronJob("other", "Other watch", {
         schedule,
         canManage: change !== "inventory refresh",
       }),
     ];
-    const pending = createDeferred<void>();
+    const pending = createDeferred();
     const request = createGatewayRequestMock(async (method, params) => {
       if (method === "cron.list") {
         const page = cronJobsListResponse(jobs);
@@ -556,8 +557,8 @@ it.each(["inventory refresh", "access loss", "reconnect", "sharing", "denial"])(
       if (change === "denial") {
         throw new GatewayProtocolRequestError({ code: "FORBIDDEN" });
       }
-      jobs[0].enabled = false;
-      return jobs[0];
+      mine.enabled = false;
+      return mine;
     });
     const { gateway, publish, publishEvent } = automationGateway(request, [
       "operator.read",
