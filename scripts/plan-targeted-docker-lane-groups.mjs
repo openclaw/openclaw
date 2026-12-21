@@ -181,6 +181,28 @@ export function planTargetedDockerLaneGroups({
   };
 
   for (const lane of selectedLanes) {
+    const family = [...BASELINE_SHARDED_LANES].find((name) => lane.startsWith(`${name}-`));
+    if (family && baselineSpecs.length > 0) {
+      const scenarios = parseUpgradeSurvivorScenarios(upgradeSurvivorScenarios || "base");
+      const cell = baselineSpecs
+        .flatMap((baseline) => scenarios.map((scenario) => ({ baseline, scenario })))
+        .find(
+          ({ baseline, scenario }) =>
+            lane ===
+            `${family}-${sanitizeLabel(baseline)}${scenario === "base" ? "" : `-${scenario}`}`,
+        );
+      if (cell) {
+        flushPending();
+        addGroup({
+          docker_lanes: lane,
+          label: lane,
+          published_upgrade_survivor_baselines: cell.baseline,
+          published_upgrade_survivor_scenarios: cell.scenario,
+          ...(hasExpandedSurvivorScenarios ? { timeout_minutes: 90 } : {}),
+        });
+        continue;
+      }
+    }
     if (
       BASELINE_SHARDED_LANES.has(lane) &&
       recoveryScenarios.length > 0 &&
