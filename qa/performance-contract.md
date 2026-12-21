@@ -10,7 +10,7 @@ Run the co-versioned trusted harness against a separate built source target:
 
 ```sh
 node --import <trusted>/scripts/tsx.mjs \
-  <trusted>/extensions/qa-lab/src/performance-cli.mts \
+  <trusted>/scripts/qa-performance.mts \
   --target-root <built-source> --output-dir <empty-directory> \
   --profile smoke --repeat 3 --lane mock-provider
 ```
@@ -24,9 +24,13 @@ pnpm perf:qa --lane node-cache-diagnostics -- --output .artifacts/cache-diagnost
 
 The workflow uses `lane=runtime` for the default product pack, or an explicit QA lane for a subset. There is no backend selector. Profiles and `--gate` apply only to runtime lanes. Source probes remain advisory and default to three repeats; they reject `--profile` and `--gate`. Use `--gate` on runtime lanes to make measured threshold regressions blocking. Correctness, missing selected measurements, failed setup, and unconfirmed cleanup always fail.
 
-Gateway workloads use QA Lab's existing owned foreground lifecycle with isolated config, state, ports, process-tree cleanup, and real HTTP/WebSocket readiness. GitHub and Crabbox mock/source runs share the existing separate-user build and execution owner; only workflow-owned controller code runs with GitHub runner privileges. Cold startup measures Gateway launch-to-ready after fixture preparation; warm startup measures stop/relaunch-to-ready. These are not native service-manager timings. No OCM service is installed or changed.
+Product-pack Gateway workloads use QA Lab's existing owned foreground lifecycle with isolated config, state, ports, process-tree cleanup, and real HTTP/WebSocket readiness. GitHub and Crabbox mock/source runs share the existing separate-user build and execution owner; only workflow-owned controller code runs with GitHub runner privileges. Cold startup measures Gateway launch-to-ready after fixture preparation; warm startup measures stop/relaunch-to-ready. These are not native service-manager timings. No OCM service is installed or changed.
 
 An explicit `--model` is required for the live lane. Bare model IDs are normalized to `openai/<id>` for live and `mock-openai/<id>` for mock. Mock selection never switches to live credentials. Each local-turn sample executes real public-launcher `agent --local` processes, with a same-session second turn. Provider timing comes from actual client request/body completion observations, without request content. Harness/provider work is not added to product process-tree RSS.
+
+Runtime and source packs execute as QA script scenarios. The existing QA command lifecycle owns process settlement, and the existing script runner records invocation/occurrence evidence, producer receipts, logs, and the final result under `qa-run/qa-evidence.json`. The producer links the unchanged native report with its SHA-256 and candidate identity. Missing or invalid producer evidence cannot turn an exit-zero process into a passing QA result. The outer script deadline is six hours, with two minutes for cancellation cleanup; the workload measurement limits and acceptance policy are unchanged.
+
+The repository-side bootstrap calls native benchmark primitives directly; it does not add a subprocess or its own signal-forwarding lifecycle. Native cache diagnostics remain loader-free, and their synthetic diagnostic results are not relabeled as release E2E coverage. Native benchmark arguments and raw measurement formats remain workload-specific.
 
 ## Selected coverage
 

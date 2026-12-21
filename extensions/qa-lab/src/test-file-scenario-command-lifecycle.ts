@@ -20,6 +20,7 @@ export type QaScenarioCommandExecution = {
   env: NodeJS.ProcessEnv;
   onOutput?: (stream: "stderr" | "stdout", chunk: Buffer) => void;
   timeoutMs?: number;
+  shutdownGraceMs?: number;
 };
 
 export type QaScenarioCommandResult = {
@@ -57,7 +58,7 @@ export function runQaScenarioCommandLifecycle(
     createQaPosixCommandSettlement({
       child,
       settlementFailureMessage: `${commandLabel} settlement failed`,
-      forceKillAfterMs: QA_SCENARIO_COMMAND_TIMEOUT_KILL_GRACE_MS,
+      forceKillAfterMs: execution.shutdownGraceMs ?? QA_SCENARIO_COMMAND_TIMEOUT_KILL_GRACE_MS,
       ...(isWindows
         ? {
             windowsCleanup: {

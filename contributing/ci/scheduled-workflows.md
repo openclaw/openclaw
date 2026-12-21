@@ -449,7 +449,7 @@ Before using native cache diagnostics to admit a benchmark, qualify their meanin
 on Linux with Node **24.22.1**:
 
 ```bash
-node extensions/qa-lab/src/performance-cli.mts --lane node-cache-diagnostics -- \
+node scripts/qa-performance.mts --lane node-cache-diagnostics -- \
   --output /tmp/node-cache-diagnostics \
   --run-attempt 1
 ```
@@ -490,7 +490,7 @@ workload commit/tree, five source identities, twenty distinct expected cases,
 and the pinned Linux x64 Node runtime. The harness must be clean and committed.
 
 ```bash
-node extensions/qa-lab/src/performance-cli.mts --lane node-cache-disabled-control -- \
+node scripts/qa-performance.mts --lane node-cache-disabled-control -- \
   --definition /work/definition.json --workload /work/prepared \
   --harness-sha <exact-harness-commit> --pnpm-bin /tools/pnpm-native \
   --output /work/disabled-proof --scratch /work/control-scratch \
@@ -564,7 +564,7 @@ runtime and sealed seed. It writes a v2 `manifest.json`, bound provenance in
 outside both checkouts and the qualification directory.
 
 ```bash
-node extensions/qa-lab/src/performance-cli.mts --lane node-cache-qualification-admission -- \
+node scripts/qa-performance.mts --lane node-cache-qualification-admission -- \
   --definition /work/definition.json --workload /work/prepared \
   --qualification /work/control-proof --output /work/admission \
   --harness-sha <exact-harness-commit> --pnpm-bin /tools/pnpm-native \
@@ -588,7 +588,7 @@ commit, runtime, native pnpm and sealed seed unchanged after qualification.
 Receipts from a different harness commit or workload path do not qualify.
 
 ```bash
-node extensions/qa-lab/src/performance-cli.mts --lane node-cache-qualified-measurement -- \
+node scripts/qa-performance.mts --lane node-cache-qualified-measurement -- \
   --definition /work/definition.json --workload /work/prepared \
   --qualification /work/controls --harness-sha <exact-harness-commit> \
   --pnpm-bin /tools/pnpm-native --output /work/measurements \

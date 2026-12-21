@@ -45,6 +45,6 @@ docker_e2e_run_with_harness \
   -v "$ROOT_DIR/extensions/qa-lab/src:/app/extensions/qa-lab/src:ro" \
   -v "$ARTIFACT_DIR:/artifacts" \
   "$IMAGE_NAME" \
-  node extensions/qa-lab/src/performance-cli.mts --lane gateway-concurrency -- "${BENCH_ARGS[@]}"
+  node scripts/qa-performance.mts --lane gateway-concurrency -- "${BENCH_ARGS[@]}"
 
 echo "Gateway concurrency artifact: $ARTIFACT_DIR/gateway-concurrency.json"

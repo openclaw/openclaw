@@ -263,14 +263,7 @@ function runBenchmarkCli(extraArgs: string[], includeManifest = true) {
   );
   const result = spawnSync(
     process.execPath,
-    [
-      path.resolve("extensions/qa-lab/src/performance-cli.mts"),
-      "--lane",
-      lane,
-      "--",
-      ...args,
-      ...nativeArgs,
-    ],
+    [path.resolve("scripts/qa-performance.mts"), "--lane", lane, "--", ...args, ...nativeArgs],
     {
       cwd: root,
       env: {
@@ -730,7 +723,7 @@ it.runIf(process.platform === "linux" && process.version === "v24.22.1" && !proc
     const result = await runOwnedCommand({
       bin: process.execPath,
       args: [
-        path.resolve("extensions/qa-lab/src/performance-cli.mts"),
+        path.resolve("scripts/qa-performance.mts"),
         "--lane",
         "node-cache-diagnostics",
         "--",
@@ -1313,7 +1306,7 @@ it("selects tooling through the QA Lab performance CLI before measuring", () => 
   const result = spawnSync(
     process.execPath,
     [
-      path.resolve("extensions/qa-lab/src/performance-cli.mts"),
+      path.resolve("scripts/qa-performance.mts"),
       "--lane",
       "node-cache-diagnostics",
       "--",

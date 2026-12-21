@@ -1,7 +1,10 @@
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { runQaPerformanceBenchmark } from "./performance-benchmark.mts";
-import { QA_PERFORMANCE_LANES, QA_PERFORMANCE_BENCHMARK_LANES } from "./performance-lanes.mts";
+import {
+  QA_PERFORMANCE_LANES,
+  QA_PERFORMANCE_BENCHMARK_LANES,
+} from "../extensions/qa-lab/src/performance-lanes.mts";
 
 const argv = process.argv.slice(2);
 const separator = argv.indexOf("--");
@@ -37,7 +40,13 @@ if (values.help) {
       `--${runtimeOption.name} applies only to runtime/source lanes; pass native workload arguments after --`,
     );
   }
-  await runQaPerformanceBenchmark(benchmarkLane, nativeArgs);
+  if (benchmarkLane === "gateway-concurrency" || benchmarkLane === "gateway-memory-caps") {
+    const { runQaGatewayBenchmark } = await import("./lib/qa-performance-gateway.ts");
+    await runQaGatewayBenchmark(nativeArgs, benchmarkLane === "gateway-memory-caps");
+  } else {
+    const { runQaToolingBenchmark } = await import("./lib/qa-performance-tooling.mts");
+    await runQaToolingBenchmark(["--lane", benchmarkLane, ...nativeArgs]);
+  }
 } else {
   if (values.lane === "source") {
     const unsupported = tokens.find(
@@ -62,37 +71,57 @@ if (values.help) {
   if (runtimeLane === "live-openai-candidate" && !values.model) {
     throw new Error("live lane requires an explicit --model");
   }
-  if (values.lane === "source") {
-    if (!values.model) {
-      throw new Error("source lane requires an explicit --model");
-    }
-    const { runQaSourcePerformance } = await import("./performance-source.js");
-    const report = await runQaSourcePerformance({
-      targetRoot: path.resolve(values["target-root"]),
-      outputDir: path.resolve(values["output-dir"]),
-      repeat,
-      model: values.model,
-    });
-    process.exitCode = report.status === "pass" ? 0 : 1;
-  } else if (runtimeLane) {
-    const { QA_PERFORMANCE_PROFILES } = await import("./performance-contract.js");
-    const profile = QA_PERFORMANCE_PROFILES.find((candidate) => candidate === values.profile);
-    if (!profile) {
-      throw new Error("unknown performance profile");
-    }
-    const { runQaPerformance } = await import("./performance-runner.js");
-    const report = await runQaPerformance({
-      targetRoot: path.resolve(values["target-root"]),
-      outputDir: path.resolve(values["output-dir"]),
-      profile,
-      lane: runtimeLane,
-      repeat,
-      gate: values.gate,
-      model: values.model,
-    });
-    process.stdout.write(
-      `QA performance ${report.status}: ${path.join(values["output-dir"], "qa-performance.json")}\n`,
-    );
-    process.exitCode = report.status === "pass" ? 0 : 1;
+  if (values.lane === "source" && !values.model) {
+    throw new Error("source lane requires an explicit --model");
   }
+  const { runQaTestFileScenarios } =
+    await import("../extensions/qa-lab/src/test-file-scenario-runner.js");
+  const { QA_PERFORMANCE_PROFILES } =
+    await import("../extensions/qa-lab/src/performance-contract.js");
+  const profile = QA_PERFORMANCE_PROFILES.find((candidate) => candidate === values.profile);
+  if (!profile) {
+    throw new Error("unknown performance profile");
+  }
+  const harnessRoot = fileURLToPath(new URL("../", import.meta.url));
+  const outputDir = path.resolve(values["output-dir"]);
+  const targetRoot = path.resolve(values["target-root"]);
+  const lane = values.lane;
+  const { results } = await runQaTestFileScenarios({
+    repoRoot: harnessRoot,
+    outputDir: path.join(outputDir, "qa-run"),
+    providerMode: lane === "live-openai-candidate" ? "live-frontier" : "mock-openai",
+    primaryModel: values.model ?? "",
+    commandTimeoutMs: 6 * 60 * 60_000,
+    shutdownGraceMs: 120_000,
+    onCommandOutput: (stream, chunk) => process[stream].write(chunk),
+    scenarios: [
+      {
+        id: `performance-${lane}`,
+        title: `QA performance ${lane}`,
+        surface: "performance",
+        objective: "Run the selected performance workload against the requested candidate",
+        successCriteria: ["Selected measurements and cleanup satisfy their existing policy"],
+        sourcePath: path.join(harnessRoot, "qa/performance-contract.md"),
+        execution: {
+          kind: "script",
+          path: path.join(harnessRoot, "scripts/qa-performance-producer.mts"),
+          args: [
+            lane,
+            targetRoot,
+            outputDir,
+            String(repeat),
+            profile,
+            String(values.gate),
+            values.model ?? "",
+            "${outputDir}",
+          ],
+        },
+      },
+    ],
+  });
+  const passed = results.every((result) => result.status === "pass");
+  process.stdout.write(
+    `QA performance ${passed ? "pass" : "fail"}: ${path.join(outputDir, "qa-run/qa-evidence.json")}\n`,
+  );
+  process.exitCode = passed ? 0 : 1;
 }

@@ -559,7 +559,7 @@ run_qa "$LANE" "$ROOT/target" "$ROOT/harness" "$ROOT/output" release 3 "$GATE" f
         args: [
           "--import",
           join(root, "harness/scripts/tsx.mjs"),
-          join(root, "harness/extensions/qa-lab/src/performance-cli.mts"),
+          join(root, "harness/scripts/qa-performance.mts"),
           "--target-root",
           join(root, "target"),
           "--output-dir",

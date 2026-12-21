@@ -53,6 +53,7 @@ import { readNativeVitestExecutionFailure } from "./test-file-scenario-vitest-re
 
 type QaTestFileScenarioRunParams = {
   commandTimeoutMs?: number;
+  shutdownGraceMs?: number;
   evidenceMode?: QaScorecardEvidenceMode;
   evidenceAnchors?: readonly QaEvidenceOccurrence[];
   evidenceContinuation?: QaEvidenceSummaryV3Json;
@@ -74,7 +75,7 @@ type QaTestFileScenarioRunParams = {
 
 type QaScenarioCommandRunParams = Pick<
   QaTestFileScenarioRunParams,
-  "onCommandOutput" | "outputDir" | "primaryModel" | "providerMode" | "repoRoot"
+  "onCommandOutput" | "outputDir" | "primaryModel" | "providerMode" | "repoRoot" | "shutdownGraceMs"
 > & {
   env: NodeJS.ProcessEnv;
   commandTimeoutMs: number;
@@ -168,6 +169,7 @@ async function runQaTestFileScenario(params: QaScenarioCommandRunParams) {
           ? { onOutput: params.onCommandOutput }
           : {}),
         timeoutMs,
+        shutdownGraceMs: params.shutdownGraceMs,
       });
       logChunks.push(formatQaScenarioCommandOutput(result));
       if (result.failureMessage || result.exitCode !== 0 || result.signal) {
@@ -552,6 +554,7 @@ export async function runQaTestFileScenarios(params: QaTestFileScenarioRunParams
           ? { ...env, [QA_GOOGLE_ULTRA_ADMITTED_STATE_DIR]: params.googleUltraStateDir }
           : env,
       commandTimeoutMs,
+      shutdownGraceMs: params.shutdownGraceMs,
       onCommandOutput: params.onCommandOutput,
       outputDir: attemptDir,
       primaryModel: params.primaryModel,

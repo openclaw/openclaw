@@ -245,7 +245,7 @@ describe("OpenClaw performance workflow", () => {
     expect(helper.with?.ref).toBe("${{ github.workflow_sha }}");
     expect(candidate.with?.ref).toBe("${{ github.workflow_sha }}");
     expect(baseline.with?.ref).toBe("${{ inputs.baseline_ref }}");
-    expect(run.run).toContain("extensions/qa-lab/src/performance-cli.mts");
+    expect(run.run).toContain("scripts/qa-performance.mts");
     expect(run.run).toContain("--baseline-sha");
     expect(run.run).toContain("--candidate-sha");
     expect(run.run).toContain('--scratch "$VITEST_PAIR_ROOT/scratch"');
@@ -521,7 +521,7 @@ describe("OpenClaw performance workflow", () => {
       );
       expect(result.status, result.stderr).toBe(0);
       const argv = readFileSync(capture, "utf8").trim().split("\n");
-      expect(argv[0]).toBe(join(root, "harness/extensions/qa-lab/src/performance-cli.mts"));
+      expect(argv[0]).toBe(join(root, "harness/scripts/qa-performance.mts"));
       expect(argv[1]).toBe("--lane");
       expect(argv[3]).toBe("--");
       const nativeArgs = argv.slice(4);
@@ -1414,7 +1414,7 @@ require("node:fs").writeFileSync(process.env.CAPTURE,JSON.stringify(process.argv
     expect(JSON.parse(readFileSync(capture, "utf8"))).toEqual([
       "--import",
       join(root, "harness/scripts/tsx.mjs"),
-      join(root, "harness/extensions/qa-lab/src/performance-cli.mts"),
+      join(root, "harness/scripts/qa-performance.mts"),
       "--target-root",
       join(root, "target"),
       "--output-dir",

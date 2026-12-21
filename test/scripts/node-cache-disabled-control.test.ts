@@ -256,7 +256,7 @@ async function runFixture(mode: FixtureMode, full = false, timeoutMs = 30_000) {
   const result = await runOwnedCommand({
     bin: process.execPath,
     args: [
-      path.join(f.harness, "extensions/qa-lab/src/performance-cli.mts"),
+      path.join(f.harness, "scripts/qa-performance.mts"),
       "--lane",
       full ? "node-cache-workload-qualification" : "node-cache-disabled-control",
       "--",

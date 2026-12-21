@@ -1745,7 +1745,6 @@ const config = {
     [`${BUNDLED_PLUGIN_ROOT_DIR}/qianfan`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/qwen`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/qa-lab`]: bundledPluginWorkspace([
-      "src/performance-cli.mts!",
       "src/performance-observer.mjs!",
       "src/performance-profiler.mjs!",
       // The private QA Gateway package profile builds this entry by path.

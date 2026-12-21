@@ -407,7 +407,7 @@ describe("gateway concurrency benchmark script", () => {
         const result = spawnSync(
           testNodeExecPath,
           [
-            "extensions/qa-lab/src/performance-cli.mts",
+            "scripts/qa-performance.mts",
             "--lane",
             "gateway-concurrency",
             "--",
@@ -1993,7 +1993,7 @@ syncBuiltinESMExports();\n`,
           [
             "--import",
             preload,
-            "extensions/qa-lab/src/performance-cli.mts",
+            "scripts/qa-performance.mts",
             "--lane",
             "gateway-concurrency",
             "--",
@@ -2150,13 +2150,7 @@ syncBuiltinESMExports();\n`,
   it("loads the native TypeScript CLI for --help", () => {
     const result = spawnSync(
       testNodeExecPath,
-      [
-        "extensions/qa-lab/src/performance-cli.mts",
-        "--lane",
-        "gateway-concurrency",
-        "--",
-        "--help",
-      ],
+      ["scripts/qa-performance.mts", "--lane", "gateway-concurrency", "--", "--help"],
       {
         cwd: process.cwd(),
         encoding: "utf8",

@@ -379,7 +379,7 @@ async function runGatewayCpuScenarios(
       },
       {
         name: "concurrency bench",
-        script: "extensions/qa-lab/src/performance-cli.mts",
+        script: "scripts/qa-performance.mts",
         args: [
           "--lane",
           "gateway-concurrency",

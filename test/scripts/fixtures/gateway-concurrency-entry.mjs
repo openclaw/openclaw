@@ -72,8 +72,8 @@ sockets.on("connection", (socket) => {
         reply({ status: "accepted", runId: frame.params.idempotencyKey });
         break;
       case "agent.wait":
-        if (failure === "cancellation") {
-          process.kill(process.ppid, "SIGTERM");
+        if (failure === "cancellation" || failure === "hangup") {
+          process.kill(process.ppid, failure === "hangup" ? "SIGHUP" : "SIGTERM");
         }
         finishTurn = () => {
           if (failure === "history") {

@@ -351,7 +351,7 @@ it
     mode === "revalidate"
       ? ["--input-type=module", "-e", source]
       : [
-          path.join(f.harness, "extensions/qa-lab/src/performance-cli.mts"),
+          path.join(f.harness, "scripts/qa-performance.mts"),
           "--lane",
           "node-cache-qualification-admission",
           "--",

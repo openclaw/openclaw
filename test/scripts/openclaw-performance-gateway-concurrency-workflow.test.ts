@@ -98,7 +98,7 @@ posixIt.each([
     return;
   }
   const args = readFileSync(argsPath, "utf8").trim().split("\n");
-  expect(args[2]).toBe(join(root, "trusted helpers", "extensions/qa-lab/src/performance-cli.mts"));
+  expect(args[2]).toBe(join(root, "trusted helpers", "scripts/qa-performance.mts"));
   expect(args[args.indexOf("--provider") + 1]).toBe(fixture.provider);
   expect(args[args.indexOf("--output") + 1]).toBe(join(output, `${fixture.provider}.json`));
   expect(result.stdout).not.toContain("fixture-key");

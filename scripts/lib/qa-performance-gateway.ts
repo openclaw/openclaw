@@ -3718,6 +3718,7 @@ async function runGatewayBenchmark(argv: string[], memoryCaps: boolean): Promise
     );
   process.on("SIGINT", cancel);
   process.on("SIGTERM", cancel);
+  process.on("SIGHUP", cancel);
   try {
     if (options.controlUiLoad) {
       if (process.versions.bun) {
@@ -3846,6 +3847,7 @@ async function runGatewayBenchmark(argv: string[], memoryCaps: boolean): Promise
   } finally {
     process.off("SIGINT", cancel);
     process.off("SIGTERM", cancel);
+    process.off("SIGHUP", cancel);
   }
 }
 

@@ -16,4 +16,3 @@ export const QA_PERFORMANCE_BENCHMARK_LANES = [
   "node-cache-qualification-admission",
   "node-compile-cache",
 ] as const;
-export type QaPerformanceBenchmarkLane = (typeof QA_PERFORMANCE_BENCHMARK_LANES)[number];

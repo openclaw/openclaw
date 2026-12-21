@@ -395,7 +395,7 @@ jobs:
         run: |
           set -euo pipefail
           pnpm --dir "$PERFORMANCE_HELPER_DIR" install --frozen-lockfile
-          test -f "$PERFORMANCE_HELPER_DIR/extensions/qa-lab/src/performance-cli.mts"
+          test -f "$PERFORMANCE_HELPER_DIR/scripts/qa-performance.mts"
           test -f "$PERFORMANCE_HELPER_DIR/scripts/tsx.mjs"
 
       - name: Build performance target
@@ -440,7 +440,7 @@ jobs:
           cd "$PERFORMANCE_HELPER_DIR"
           export TSX_TSCONFIG_PATH="$PERFORMANCE_HELPER_DIR/tsconfig.json"
           node --import "$PERFORMANCE_HELPER_DIR/scripts/tsx.mjs" \
-            "$PERFORMANCE_HELPER_DIR/extensions/qa-lab/src/performance-cli.mts" "${args[@]}"
+            "$PERFORMANCE_HELPER_DIR/scripts/qa-performance.mts" "${args[@]}"
 
       - name: Set up isolated result runtime
         if: steps.lane.outputs.run == 'true' && matrix.live != 'true'
@@ -1133,7 +1133,7 @@ jobs:
             echo "::error::OPENAI_API_KEY is missing; requested live Gateway evidence cannot run."
             exit 1
           fi
-          node --import tsx "$PERFORMANCE_HELPER_DIR/extensions/qa-lab/src/performance-cli.mts" --lane gateway-concurrency -- \
+          node --import tsx "$PERFORMANCE_HELPER_DIR/scripts/qa-performance.mts" --lane gateway-concurrency -- \
             --provider "$BENCH_PROVIDER" --entry dist/entry.js \
             --runs 1 --warmup 0 --agent-warmup-turns 0 \
             --session-count 1000 --agent-count 32 --concurrency 32 --turns-per-session 3 \
@@ -1174,7 +1174,7 @@ jobs:
               umask 077
               status=0
               for cap in 2 4; do
-                node --import ./scripts/tsx.mjs "$1/extensions/qa-lab/src/performance-cli.mts" --lane gateway-memory-caps -- \
+                node --import ./scripts/tsx.mjs "$1/scripts/qa-performance.mts" --lane gateway-memory-caps -- \
                   --entry dist/entry.js --runs 1 --warmup 0 \
                   --control-ui-clients 4 --active-clients 2 --drivers 1 \
                   --duration-ms 15000 --timeout-ms 120000 --resource-cgroup "$parent" \
@@ -1401,7 +1401,7 @@ jobs:
             echo "::error::Node cache control budget exhausted."
             exit 1
           fi
-          node "$NODE_CACHE_HARNESS/extensions/qa-lab/src/performance-cli.mts" \
+          node "$NODE_CACHE_HARNESS/scripts/qa-performance.mts" \
             --lane node-cache-workload-qualification -- \
             --definition "$NODE_CACHE_HARNESS/scripts/node-cache-workload-definition.json" \
             --workload "$NODE_CACHE_WORKLOAD" \
@@ -1422,7 +1422,7 @@ jobs:
             echo "::error::Node cache measurement budget exhausted."
             exit 1
           fi
-          node "$NODE_CACHE_HARNESS/extensions/qa-lab/src/performance-cli.mts" \
+          node "$NODE_CACHE_HARNESS/scripts/qa-performance.mts" \
             --lane node-cache-qualified-measurement -- \
             --definition "$NODE_CACHE_HARNESS/scripts/node-cache-workload-definition.json" \
             --workload "$NODE_CACHE_WORKLOAD" --qualification "$NODE_CACHE_OUTPUT" \
@@ -1521,7 +1521,7 @@ jobs:
             echo "::error::Node cache diagnostics requires the exact workflow checkout and target_ref."
             exit 1
           fi
-          node extensions/qa-lab/src/performance-cli.mts \
+          node scripts/qa-performance.mts \
             --lane node-cache-diagnostics -- \
             --output "$NODE_CACHE_DIAGNOSTIC_OUTPUT" \
             --run-attempt "$GITHUB_RUN_ATTEMPT"
@@ -1636,7 +1636,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          node "$VITEST_PAIR_ROOT/helper/extensions/qa-lab/src/performance-cli.mts" --lane vitest-pair -- \
+          node "$VITEST_PAIR_ROOT/helper/scripts/qa-performance.mts" --lane vitest-pair -- \
             --baseline "$VITEST_PAIR_ROOT/baseline" \
             --baseline-sha "$BASELINE_REF" \
             --candidate "$VITEST_PAIR_ROOT/candidate" \
