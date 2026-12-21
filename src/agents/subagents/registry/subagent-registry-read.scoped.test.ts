@@ -121,6 +121,31 @@ it("keeps physical IDs, aliases, and requester/controller closures distinct thro
   expect(lookup.selectRunIds(new Set(["slot"]))).toEqual(["second-cache-key"]);
 });
 
+it("merges raw and canonical child matches once in each lookup's insertion order", () => {
+  const root = "agent:main:root";
+  const parent = createRun("parent", {
+    childSessionKey: "subagent:parent",
+    requesterSessionKey: root,
+  });
+  const retained = createRun("retained", {
+    childSessionKey: parent.childSessionKey,
+    childAgentId: "main",
+  });
+  const child = createRun("child", { requesterSessionKey: parent.childSessionKey });
+  const leaf = createRun("leaf", { requesterSessionKey: child.childSessionKey });
+  const unrelated = createRun("unrelated");
+  const persisted = new SubagentSessionReadLookup(runMap(child, unrelated, parent, retained));
+  const live = new SubagentSessionReadLookup(runMap(leaf, retained, parent, unrelated, child));
+
+  using copies = vi.spyOn(Array.prototype, "toSorted");
+  using sorts = vi.spyOn(Array.prototype, "sort");
+  const selected = persisted.selectSessions([root], live);
+  const orderingPasses = copies.mock.calls.length + sorts.mock.calls.length;
+  expect(orderingPasses).toBeLessThanOrEqual(2);
+  expect(selected.cacheKeys).toEqual(["child", "parent", "retained"]);
+  expect(selected.liveCacheKeys).toEqual(["leaf", "retained", "parent", "child"]);
+});
+
 it.each(["canonical", "retained", "bare"] as const)(
   "selects casing variants through descendant reads (%s)",
   (spelling) => {

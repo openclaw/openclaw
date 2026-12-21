@@ -324,14 +324,11 @@ export class SubagentSessionReadLookup {
       (requester) => raw.children.get(requester)?.keys() ?? [],
       (requester) => liveRaw.children.get(requester)?.keys() ?? [],
     );
+    // Raw and canonical buckets share memberships. Merge them before restoring insertion order.
     return {
       sessionKeys: selected,
-      cacheKeys: this.#select(buckets.byChild, selected, this.#select(raw.byChild, selected)),
-      liveCacheKeys: live.#select(
-        liveBuckets.byChild,
-        selected,
-        live.#select(liveRaw.byChild, selected),
-      ),
+      cacheKeys: this.#select(buckets.byChild, selected, undefined, raw.byChild),
+      liveCacheKeys: live.#select(liveBuckets.byChild, selected, undefined, liveRaw.byChild),
     };
   }
 
@@ -393,11 +390,18 @@ export class SubagentSessionReadLookup {
     buckets: Map<K, Set<LookupMembership>>,
     keys: Iterable<K>,
     additionalCacheKeys: readonly string[] = [],
+    rawBuckets?: Map<K, Set<LookupMembership>>,
   ): string[] {
     const selected = new Set<LookupMembership>();
     for (const key of keys) {
       for (const membership of buckets.get(key) ?? []) {
         selected.add(membership);
+      }
+      const raw = rawBuckets?.get(key);
+      if (raw) {
+        for (const membership of raw) {
+          selected.add(membership);
+        }
       }
     }
     for (const key of additionalCacheKeys) {
