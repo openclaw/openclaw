@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import {
   hasAgentRosterProperty,
@@ -30,17 +29,13 @@ import {
 } from "../config/env-substitution.js";
 import { applyImplicitAgentRosterDefaults } from "../config/implicit-agent-roster.js";
 import type { OpenClawConfigWithLegacyRoster } from "../config/legacy.roster.js";
-import {
-  getRuntimeConfigSnapshot,
-  getRuntimeConfigSourceSnapshot,
-  loadPinnedRuntimeConfigAsync,
-} from "../config/runtime-snapshot.js";
+import { loadPinnedRuntimeConfigAsync } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { isSecretRef } from "../config/types.secrets.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
 import { formatConcreteConfigPath } from "../shared/dot-path.js";
 import { formatCliCommand } from "./command-format.js";
+import { createModelValidationScope } from "./config-model-validation-scope.js";
 
 type TouchedModelRef = {
   path: string;
@@ -452,43 +447,6 @@ function materializeValidationRoster(config: OpenClawConfig): OpenClawConfig {
     : (applyImplicitAgentRosterDefaults(config) as OpenClawConfig);
 }
 
-// A model edit no longer matches the active source snapshot. Only lend the selected
-// provider's managed key to the resolver, never to the write or the pinned config.
-async function configForModelValidation(config: OpenClawConfig, provider: string) {
-  const entry = config.models?.providers?.[provider];
-  if (!entry || !isSecretRef(entry.apiKey)) {
-    return config;
-  }
-  const { assertRuntimeProviderSecretOwnerAvailable, resolveManagedSecretRefRuntimeProviderAuth } =
-    await import("../agents/model-auth-runtime-config.js");
-  const source = getRuntimeConfigSourceSnapshot();
-  const active = getRuntimeConfigSnapshot()?.models?.providers?.[provider];
-  if (!source || !active || !isDeepStrictEqual({ ...active, apiKey: entry.apiKey }, entry)) {
-    return config;
-  }
-  const expected = materializeValidationRoster(source);
-  if (
-    !isDeepStrictEqual(materializeValidationRoster(config), {
-      ...expected,
-      agents: {
-        ...expected.agents,
-        defaults: { ...expected.agents?.defaults, model: config.agents?.defaults?.model },
-      },
-    })
-  ) {
-    return config;
-  }
-  assertRuntimeProviderSecretOwnerAvailable({ cfg: source, provider });
-  const auth = resolveManagedSecretRefRuntimeProviderAuth({ cfg: source, provider });
-  if (!auth?.apiKey || auth.apiKey !== active.apiKey) {
-    return config;
-  }
-  return {
-    ...config,
-    models: { ...config.models, providers: { ...config.models?.providers, [provider]: active } },
-  };
-}
-
 export async function checkTouchedTextModelRefs(params: {
   config: OpenClawConfigWithLegacyRoster;
   previousConfig?: OpenClawConfigWithLegacyRoster;
@@ -702,27 +660,25 @@ export async function checkTouchedTextModelRefs(params: {
     }
   }
   let refsChecked = syntaxFailures.length;
+  const validate = createModelValidationScope(
+    validationConfig,
+    validationRosterConfig,
+    materializeValidationRoster,
+  );
   for (const { ref, provider } of refsToResolve) {
-    let resolverConfig = validationConfig;
     let error: string | undefined;
     try {
-      resolverConfig = provider
-        ? await configForModelValidation(validationConfig, provider)
-        : validationConfig;
-      error = await resolveModelRef({ config: resolverConfig, ref });
+      error = await validate(provider, (candidate) => resolveModelRef({ config: candidate, ref }));
       refsChecked += 1;
     } catch (cause) {
-      error = `Unable to validate model reference: ${coerceErrorMessage(cause)}`;
+      const detail = coerceErrorMessage(cause);
+      errors.push(formatError(ref, `Unable to validate model reference: ${detail}`));
+      continue;
     }
     if (!error) {
       continue;
     }
-    errors.push(
-      formatError(
-        ref,
-        resolverConfig === validationConfig ? error : "Unable to resolve authored model reference",
-      ),
-    );
+    errors.push(formatError(ref, error));
   }
   return { refsChecked, refsTotal: refs.length, errors };
 }
