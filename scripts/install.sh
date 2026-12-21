@@ -1387,6 +1387,7 @@ DRY_RUN=${OPENCLAW_DRY_RUN:-0}
 INSTALL_METHOD=${OPENCLAW_INSTALL_METHOD:-}
 INSTALL_RUNTIME=${OPENCLAW_RUNTIME:-node}
 BUN_PATH=${OPENCLAW_BUN_PATH:-}
+VERSION_EXPLICIT=${OPENCLAW_VERSION:+1}
 OPENCLAW_VERSION=${OPENCLAW_VERSION:-latest}
 USE_BETA=${OPENCLAW_BETA:-0}
 GIT_DIR=${OPENCLAW_GIT_DIR:-"$(resolve_openclaw_effective_home)/openclaw"}
@@ -1488,7 +1489,10 @@ parse_args() {
                 fi
                 case "$1" in
                     --install-method|--method) INSTALL_METHOD="$2" ;;
-                    --version) OPENCLAW_VERSION="$2" ;;
+                    --version)
+                        OPENCLAW_VERSION="$2"
+                        VERSION_EXPLICIT=${2:+1}
+                        ;;
                     --runtime) INSTALL_RUNTIME="$2" ;;
                     --bun-path) BUN_PATH="$2" ;;
                     --git-dir|--dir)
@@ -1520,6 +1524,11 @@ parse_args() {
                 ;;
         esac
     done
+    if [[ "$USE_BETA" == 1 && -n "$VERSION_EXPLICIT" ]] &&
+        { [[ "$OPENCLAW_VERSION" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+ ]] || is_explicit_package_install_spec "$OPENCLAW_VERSION"; }; then
+        ui_info "Explicit version ${OPENCLAW_VERSION} takes precedence over --beta"
+        USE_BETA=0
+    fi
 }
 
 configure_verbose() {
