@@ -425,6 +425,9 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     if (!this.usesMobileHost) {
       return;
     }
+    if (destination.area === "details") {
+      this.requestSessionDetails();
+    }
     this.syncMobilePresentationSession();
     if (destination.page?.key !== this.mobilePresentation.destination.page?.key) {
       this.mobilePresentation.sheetHeight = undefined;

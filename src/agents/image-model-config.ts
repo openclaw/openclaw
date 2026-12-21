@@ -5,13 +5,13 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 
 type ImageModelConfig = Exclude<AgentToolModelConfig, string>;
 
-function resolveProviderlessConfiguredImageModelRef(params: {
+export function findConfiguredImageModelRefs(params: {
   cfg?: OpenClawConfig;
   ref: string;
-}): string {
+}): string[] {
   const ref = params.ref.trim();
   if (!ref || ref.includes("/")) {
-    return ref;
+    return [];
   }
 
   const providers = params.cfg?.models?.providers;
@@ -46,7 +46,15 @@ function resolveProviderlessConfiguredImageModelRef(params: {
       );
     }
   }
-  const matches = [...matchedRefs];
+  return [...matchedRefs];
+}
+
+function resolveProviderlessConfiguredImageModelRef(params: {
+  cfg?: OpenClawConfig;
+  ref: string;
+}): string {
+  const ref = params.ref.trim();
+  const matches = findConfiguredImageModelRefs(params);
   if (matches.length <= 1) {
     return matches.at(0) ?? ref;
   }

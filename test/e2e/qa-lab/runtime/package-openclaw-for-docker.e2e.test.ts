@@ -363,6 +363,7 @@ describe("package-openclaw-for-docker", () => {
         path.join(supportRoot, "index.cjs"),
         'exports.value = require.resolve("fixture-codec").endsWith(require("node:path").join("src", "index.cjs")) ? "ready" : "wrong";',
       );
+      fs.writeFileSync(path.join(codecRoot, "src/index.cjs.map"), "{}");
       const codecLink = path.join(pluginRoot, "node_modules/fixture-codec");
       fs.symlinkSync(codecRoot, codecLink, "junction");
       fs.symlinkSync(supportRoot, path.join(pluginRoot, "node_modules/codec-support"), "junction");
@@ -388,6 +389,10 @@ describe("package-openclaw-for-docker", () => {
       const { createRequire } = await import("node:module");
       const requirePacked = createRequire(path.join(packedRoot, "package.json"));
       expect(requirePacked("fixture-codec")).toBe("patched:ready");
+      expect(
+        fs.existsSync(path.join(packedRoot, "node_modules/fixture-codec/src/index.cjs.map")),
+      ).toBe(false);
+      expect(fs.readFileSync(path.join(codecRoot, "src/index.cjs.map"), "utf8")).toBe("{}");
       expect(requirePacked("codec-support").value).toBe("ready");
       expect(fs.readlinkSync(codecLink)).toBe(originalLink);
       expect(fs.readFileSync(path.join(codecRoot, "package.json"), "utf8")).toBe(codecManifest);
@@ -2052,7 +2057,7 @@ describe("package-openclaw-for-docker", () => {
         version: "1.0.0",
         type: "module",
         exports: "./index.js",
-        files: ["index.js"],
+        files: ["index.js", "index.js.map"],
         bin: { "fixture-bundle": "cli.js" },
         scripts: { prepack: 'node -e "process.exit(93)"' },
       });
@@ -2065,6 +2070,7 @@ describe("package-openclaw-for-docker", () => {
       };
       fs.writeFileSync(path.join(storeDir, "package.json"), bundleManifest);
       fs.writeFileSync(path.join(storeDir, "index.js"), bundleRuntime);
+      fs.writeFileSync(path.join(storeDir, "index.js.map"), "{}");
       fs.writeFileSync(path.join(storeDir, "LICENSE"), "Synthetic test license\n");
       for (const [name, content] of Object.entries(excludedBundleFiles)) {
         fs.writeFileSync(path.join(storeDir, name), content);
@@ -2135,6 +2141,7 @@ describe("package-openclaw-for-docker", () => {
       });
       const packedBundle = path.join(packedRoot, "node_modules/fixture-bundle");
       expect(fs.lstatSync(packedBundle).isDirectory()).toBe(true);
+      expect(fs.existsSync(path.join(storeDir, "index.js.map"))).toBe(true);
       expect(fs.readFileSync(path.join(packedBundle, "package.json"), "utf8")).toBe(bundleManifest);
       expect(fs.readFileSync(path.join(packedBundle, "index.js"), "utf8")).toBe(bundleRuntime);
       expect(fs.readFileSync(path.join(packedBundle, "cli.js"), "utf8")).toBe(bundleCli);

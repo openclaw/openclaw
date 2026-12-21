@@ -128,7 +128,7 @@ type ServiceOverrides = Omit<
 function serviceArgs(
   env: ServiceArgs["env"],
   kind: "gateway" | "node",
-  overrides: ServiceOverrides = {},
+  overrides: ServiceOverrides,
 ): ServiceArgs {
   return {
     env,

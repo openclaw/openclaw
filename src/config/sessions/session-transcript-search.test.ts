@@ -39,6 +39,7 @@ import {
   reconcileSessionTranscriptIndexes,
   waitForSessionTranscriptIndexReconcile,
 } from "./session-transcript-reconcile.js";
+import { SESSION_SEARCH_SCAN_WINDOW } from "./session-transcript-search-policy.js";
 import { searchSessionTranscripts as searchSessionTranscriptsAsync } from "./session-transcript-search.js";
 import type { SessionTranscriptSearchParams } from "./session-transcript-search.types.js";
 import {
@@ -96,7 +97,12 @@ function searchSessionTranscripts(params: SessionTranscriptSearchParams) {
 
 function search(
   query: string,
-  options: { limit?: number; sessionKeys?: string[]; match?: "prefix" } = {},
+  options: {
+    limit?: number;
+    sessionKeys?: string[];
+    match?: "prefix";
+    recentWindow?: boolean;
+  } = {},
 ) {
   return searchSessionTranscripts({
     agentId: "main",
@@ -105,6 +111,7 @@ function search(
     ...(options.limit !== undefined ? { limit: options.limit } : {}),
     ...(options.sessionKeys ? { sessionKeys: options.sessionKeys } : {}),
     ...(options.match ? { match: options.match } : {}),
+    ...(options.recentWindow ? { recentWindow: true } : {}),
   });
 }
 
@@ -142,6 +149,7 @@ describe("searchSessionTranscripts", () => {
           { type: "text", text: "🚉 TOML parser accepted the beta settings." },
           { type: "text", text: "Found the marker beside beta.toml in 西東京市." },
           { type: "text", text: "An unrelated visit to 大阪府庁." },
+          { type: "text", text: "明日はＪＲ東日本の運行を確認します" },
         ],
       },
     });
@@ -151,6 +159,7 @@ describe("searchSessionTranscripts", () => {
       ["parser 東京", [0, 1]],
       ["東京 阪府", [1, 2]],
       ["parser 東京 阪府", [0, 1, 2]],
+      ["ＪＲ東日本", [3]],
     ] as const) {
       const { hits } = searchSessionTranscripts({
         ...scope,
@@ -563,9 +572,11 @@ describe("searchSessionTranscripts", () => {
             expect.stringContaining("MATERIALIZE hits"),
             expect.stringMatching(/SEARCH mapped USING INTEGER PRIMARY KEY/),
             expect.stringMatching(/session_windows.*\(session_id=\?\)/),
-            expect.stringMatching(/VIRTUAL TABLE INDEX .*:=M5/),
+            expect.stringMatching(/VIRTUAL TABLE INDEX .*:M5></),
+            expect.stringMatching(/SEARCH hits USING AUTOMATIC COVERING INDEX \(fts_rowid=\?\)/),
           ]),
         );
+        expect(plan.filter((line) => /VIRTUAL TABLE INDEX .*:=M5/.test(line))).toEqual([]);
         expect(plan.filter((line) => /VIRTUAL TABLE INDEX .*:M5$/.test(line))).toHaveLength(1);
         const bytecode = prepare.call(db, `EXPLAIN ${query}`).all(...bindings);
         const matchScan = bytecode.find((row) => row.opcode === "VFilter" && row.p4 === "M5")!;
@@ -752,6 +763,81 @@ describe("searchSessionTranscripts", () => {
       hits: [{ sessionId: "current", snippet: expect.stringContaining("visible needle") }],
       indexing: false,
     });
+  });
+
+  it("ranks and scans only the newest window of visible transcript rows", async () => {
+    const filler = "routine status update ".repeat(40);
+    await replaceTranscriptEvents(transcriptScope("archive", "agent:main:archive"), [
+      messageEvent("best", null, {
+        role: "user",
+        content: [{ type: "text", text: "needle needle 明天开会" }],
+      }),
+    ] as unknown as TranscriptEvent[]);
+    await replaceTranscriptEvents(
+      transcriptScope("recent", "agent:main:recent"),
+      Array.from({ length: SESSION_SEARCH_SCAN_WINDOW }, (_, index) =>
+        messageEvent(`m${index}`, index === 0 ? null : `m${index - 1}`, {
+          role: "user",
+          content: [{ type: "text", text: `${filler} needle ${index}` }],
+        }),
+      ) as unknown as TranscriptEvent[],
+    );
+    await waitForSearchReconcile("needle");
+    const sessionKeys = ["agent:main:archive", "agent:main:recent"];
+    const recentWindow = true;
+
+    const ranked = search("needl", { match: "prefix", limit: 25, sessionKeys, recentWindow });
+    expect(ranked.hits).toHaveLength(25);
+    expect(ranked.hits.every((hit) => hit.sessionKey === "agent:main:recent")).toBe(true);
+    expect(ranked.truncated).toBe(true);
+    expect(
+      search("needl", { match: "prefix", sessionKeys: ["agent:main:archive"], recentWindow }).hits,
+    ).toEqual([expect.objectContaining({ messageId: "best" })]);
+
+    const substring = search("开会", { sessionKeys, recentWindow });
+    expect(substring.hits).toEqual([]);
+    expect(substring.truncated).toBe(true);
+    expect(search("开会", { sessionKeys: ["agent:main:archive"], recentWindow }).hits).toEqual([
+      expect.objectContaining({ messageId: "best" }),
+    ]);
+
+    expect(search("needl", { match: "prefix", limit: 25, sessionKeys }).hits[0]).toEqual(
+      expect.objectContaining({ messageId: "best" }),
+    );
+    expect(search("开会", { sessionKeys }).hits).toEqual([
+      expect.objectContaining({ messageId: "best" }),
+    ]);
+    expect(search("needle 开会", { sessionKeys, recentWindow })).toEqual(
+      expect.objectContaining({ hits: [], truncated: true }),
+    );
+  });
+
+  it("reaches an older substring match through an indexed word in the same conversation", async () => {
+    await replaceTranscriptEvents(transcriptScope("chat", "agent:main:chat"), [
+      messageEvent("best", null, {
+        role: "user",
+        content: [{ type: "text", text: "projectalpha 明天开会" }],
+      }),
+      ...Array.from({ length: SESSION_SEARCH_SCAN_WINDOW }, (_, index) =>
+        messageEvent(`m${index}`, index === 0 ? "best" : `m${index - 1}`, {
+          role: "user",
+          content: [{ type: "text", text: `routine status update ${index}` }],
+        }),
+      ),
+    ] as unknown as TranscriptEvent[]);
+    await waitForSearchReconcile("projectalpha");
+    const sessionKeys = ["agent:main:chat"];
+    const recentWindow = true;
+
+    expect(search("开会", { sessionKeys, recentWindow })).toEqual(
+      expect.objectContaining({ hits: [], truncated: true }),
+    );
+    expect(search("projectalpha 开会", { sessionKeys, recentWindow }).hits).toEqual([
+      expect.objectContaining({ messageId: "best" }),
+    ]);
+    expect(search("projectalpha 开会", { recentWindow }).hits).toEqual([
+      expect.objectContaining({ messageId: "best" }),
+    ]);
   });
 
   it("rejects empty and oversized queries", () => {

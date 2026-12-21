@@ -9,6 +9,11 @@ import { captureBootRoster } from "../lib/sessions/session-boot-roster.ts";
 import * as sessionKeys from "../lib/sessions/session-key.ts";
 import { admitSidebarBootScope } from "../pages/chat/session-snapshot-prewarm.ts";
 import { SessionSnapshotStore } from "../pages/chat/session-snapshot-store.ts";
+import {
+  mountRoster,
+  session as rosterHome,
+  settleRoster,
+} from "../test-helpers/app-sidebar-cases/roster.test-support.ts";
 import "../test-helpers/app-sidebar-suite.ts";
 import {
   catalogPage,
@@ -25,6 +30,7 @@ import { settleLitElement } from "../test-helpers/lit-settle.ts";
 import { sidebarBootSnapshot } from "../test-helpers/sidebar-boot-snapshot.test-support.ts";
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
 import * as sidebarAgentSessionRows from "./app-sidebar-agent-session-rows.ts";
+import { readSidebarBrandPresentation } from "./app-sidebar-render.tsx";
 import { memoizedSidebarCatalogRows } from "./app-sidebar-session-catalog-row.ts";
 import { projectSidebarSessionCatalogs } from "./app-sidebar-session-catalogs.ts";
 import type { AppSidebarSessionNavigationElement } from "./app-sidebar-session-navigation.ts";
@@ -196,6 +202,225 @@ it("shares visibility for consecutive linked threads within one catalog projecti
   expect(agents()).toEqual(["main", "work", "main"]);
 });
 
+it("reuses live roster IDs while admitting restored cards separately", async () => {
+  const { sidebar } = await mountRoster();
+  sidebar.sidebarAgentsMode = "roster";
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  await vi.waitFor(() => expect(owner.sessionData.rosterSnapshot?.membershipReady).toBe(true));
+  await settleRoster(sidebar);
+  const roster = owner.sessionData.rosterSnapshot!;
+  const readId = vi.fn((id: string) => id);
+  const cards = roster.cards.map((card) => ({
+    ...card,
+    get id() {
+      return readId(card.id);
+    },
+  }));
+  vi.spyOn(owner.sessionData, "rosterSnapshot", "get").mockReturnValue({ ...roster, cards });
+  const live = owner.rosterSessionSource!;
+  expect(live.agentIds).toEqual(["main", "recent", "working"]);
+  const membership = vi.spyOn(live.collapsedAgentIds, "has");
+  expect(owner.rosterSessionSource).toBe(live);
+  expect(readId).not.toHaveBeenCalled();
+  expect(membership).not.toHaveBeenCalled();
+
+  owner.sidebarSnapshot = sidebarBootSnapshot(null);
+  expect(owner.rosterSessionSource?.collapsedAgentIds.size).toBe(0);
+  expect(owner.rosterSessionSource?.agentIds).toBe(live.agentIds);
+  sidebar.navigationVisible = false;
+  owner.sidebarSnapshot = null;
+  expect(owner.rosterSessionSource?.collapsedAgentIds.size).toBe(0);
+  sidebar.navigationVisible = true;
+  expect(owner.rosterSessionSource?.collapsedAgentIds).toEqual(new Set(live.agentIds));
+});
+
+it("retains membership across reorders and drops agents replaced by duplicate cards", async () => {
+  const { sidebar } = await mountRoster();
+  sidebar.sidebarAgentsMode = "roster";
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  await vi.waitFor(() => expect(owner.sessionData.rosterSnapshot?.membershipReady).toBe(true));
+  await settleRoster(sidebar);
+  const live = owner.rosterSessionSource!;
+  const reversed = live.agentIds.toReversed();
+  const cards = reversed.map((id) => ({ id, name: id, mainKey: `agent:${id}:main` }));
+  owner.sidebarSnapshot = { ...sidebarBootSnapshot(null), cards };
+  expect(owner.rosterSessionSource).toBe(live);
+
+  cards[0] = cards[1]!;
+  expect(owner.rosterSessionSource?.collapsedAgentIds).toEqual(new Set(["main", "recent"]));
+  owner.sidebarSnapshot = null;
+  expect(owner.rosterSessionSource?.collapsedAgentIds).toEqual(new Set(live.agentIds));
+});
+
+it("reads one unread snapshot per chip scan and falls back only when missing", async () => {
+  const { sidebar } = await mount([
+    session("reply", { key: "agent:work:reply", agentId: "work", unread: true }),
+  ]);
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  owner.sessionData.sessionsAgentId = null;
+  const agents = [{ id: "MAIN" }, { id: "other" }, { id: "WORK" }];
+  const snapshot = vi.spyOn(owner.sessionData, "chipUnreadAgentIds", "get");
+  expect(owner.otherAgentsHaveUnread([{ id: "MAIN" }])).toBe(false);
+  expect(snapshot).not.toHaveBeenCalled();
+
+  const check = (ids: string[] | undefined, expected: boolean) => {
+    snapshot.mockClear().mockReturnValue(ids);
+    expect(owner.otherAgentsHaveUnread(agents)).toBe(expected);
+    expect(snapshot).toHaveBeenCalledTimes(1);
+  };
+  check(undefined, true);
+  check([], false);
+  check(["main", "unlisted"], false);
+  check(["work"], true);
+  check(undefined, true);
+});
+
+it("reveals the live roster scope without resolving chip identities", async () => {
+  const { sidebar } = await mountRoster();
+  sidebar.sidebarAgentsMode = "roster";
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  owner.sidebarMenus.toggleAgentMenu(sidebar.hostElement);
+  await settleRoster(sidebar);
+  const menu = sidebar.querySelector<HTMLElement>(".sidebar-agent-menu")!;
+  const all = vi.fn();
+  const working = vi.fn();
+  menu.querySelector<HTMLElement>('[data-value="scope:all"]')!.scrollIntoView = all;
+  menu.querySelector<HTMLElement>('[data-value="agent:working"]')!.scrollIntoView = working;
+  const { agentIdentity, agents, agentSelection } = owner.sessionDataContext;
+  const entries = vi.spyOn(agentIdentity, "entries");
+
+  menu.dispatchEvent(new Event("overlay-after-show"));
+  expect(all).toHaveBeenCalledExactlyOnceWith({ block: "nearest" });
+  expect(entries).not.toHaveBeenCalled();
+
+  agents.state.agentsList = makeBootRoster({
+    agents: [{ id: "working" }, { id: "system", kind: "system" }],
+  });
+  agentSelection.set("working");
+  menu.dispatchEvent(new Event("overlay-after-show"));
+  expect(working).toHaveBeenCalledExactlyOnceWith({ block: "nearest" });
+  owner.sidebarMenus.closeAgentMenu();
+  await settleRoster(sidebar);
+});
+
+it("prefetches menu identities without reading the loaded identities", async () => {
+  const { sidebar } = await mountRoster();
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  const { agentIdentity, agents } = owner.sessionDataContext;
+  const entries = vi.spyOn(agentIdentity, "entries");
+  const ensure = vi.spyOn(agentIdentity, "ensure");
+
+  owner.sidebarMenus.toggleAgentMenu(sidebar.hostElement);
+  expect(ensure).toHaveBeenCalledExactlyOnceWith(["main", "recent", "working"]);
+  expect(entries).not.toHaveBeenCalled();
+
+  agents.state.agentsList = makeBootRoster({ agents: [{ id: "work" }, { id: "main" }] });
+  ensure.mockClear();
+  owner.prepareRender();
+  expect(ensure).toHaveBeenCalledExactlyOnceWith(["work", "main"]);
+  expect(entries).not.toHaveBeenCalled();
+  owner.sidebarMenus.closeAgentMenu();
+  await settleRoster(sidebar);
+});
+
+it("shares one unread snapshot across the open agent menu and chip", async () => {
+  const { sidebar, sessions } = await mount([session("ordinary")]);
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  owner.sessionData.sessionsAgentId = "main";
+  const display = owner.activeChipAgent();
+  const agents = [{ id: "MAIN" }, { id: "work" }, { id: "other" }];
+  const chip = vi.spyOn(owner, "activeChipAgent").mockReturnValue({ ...display, agents });
+  const snapshot = vi.spyOn(owner.sessionData, "chipUnreadAgentIds", "get");
+  owner.sidebarMenus.toggleAgentMenu(sidebar.hostElement);
+  const check = (ids: string[] | undefined, changed: boolean, reads = 1) => {
+    snapshot.mockClear().mockReturnValue(ids);
+    expect(owner.shouldPublishSessionData()).toBe(changed);
+    expect(snapshot).toHaveBeenCalledTimes(reads);
+  };
+  check(["work"], true);
+  check(["work"], false);
+  check(["other"], true);
+  check([], true);
+  const rows = ["one", "two"].map((name) =>
+    session(name, { key: `agent:work:${name}`, agentId: "work", unread: true }),
+  );
+  const work = { ...sessions.sessions.state.result!, sessions: rows, count: 2 };
+  owner.sessionData.sessionResultsByAgent = { work };
+  check(undefined, true);
+  owner.sessionData.sessionResultsByAgent = {
+    work: { ...work, sessions: rows.slice(1), count: 1 },
+  };
+  check(undefined, true);
+  check(["work"], false);
+  check([], true);
+  chip.mockReturnValue({ ...display, agents: [] });
+  check([], true, 0);
+  check([], false, 0);
+  owner.sidebarMenus.closeAgentMenu();
+  await settleLitElement(sidebar);
+});
+
+it("skips chip resolution for the workspace brand and resumes it in chip mode", async () => {
+  const { sidebar } = await mount([session("ordinary")]);
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  await update(sidebar, { sidebarAgentsMode: "roster" });
+  const display = vi.spyOn(owner, "activeChipAgent");
+  const workspace = readSidebarBrandPresentation(owner);
+  expect(workspace.agentId).toBeUndefined();
+  expect(workspace.name).toBe("OpenClaw");
+  expect(display).not.toHaveBeenCalled();
+
+  await update(sidebar, { sidebarAgentsMode: "chip" });
+  display.mockClear();
+  expect(readSidebarBrandPresentation(owner).agentId).toBe("main");
+  expect(display).toHaveBeenCalledTimes(1);
+});
+
+it("reads display agents once for a chip or open menu and otherwise skips the lookup", async () => {
+  const { sidebar } = await mount([session("ordinary")]);
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  const display = vi.spyOn(owner, "activeChipAgent");
+  const identities = vi.spyOn(owner.sessionDataContext.agentIdentity, "entries");
+  const replay = (reads: number) => {
+    owner.shouldPublishSessionData();
+    display.mockClear();
+    expect(owner.shouldPublishSessionData()).toBe(false);
+    expect(display).toHaveBeenCalledTimes(reads);
+  };
+
+  replay(1);
+  await update(sidebar, { sidebarAgentsMode: "roster" });
+  replay(0);
+  owner.sidebarMenus.toggleAgentMenu(sidebar.hostElement);
+  replay(1);
+  identities.mockReturnValue([{ agentId: "work", name: "Work" }]);
+  expect(owner.shouldPublishSessionData()).toBe(true);
+  expect(owner.shouldPublishSessionData()).toBe(false);
+  sidebar.sidebarAgentsMode = "chip";
+  replay(1);
+  owner.sidebarMenus.closeAgentMenu();
+  await settleLitElement(sidebar);
+});
+
+it("shares one navigation read across roster Homes per publication", async () => {
+  const { sidebar } = await mountRoster(undefined, [
+    rosterHome("main", 1),
+    rosterHome("working", 2),
+  ]);
+  sidebar.sidebarAgentsMode = "roster";
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  await vi.waitFor(() => expect(owner.mainSessionRow("working")?.agentId).toBe("working"));
+  await settleRoster(sidebar);
+  owner.shouldPublishSessionData();
+  const homes = vi.spyOn(owner, "projectHomeSession");
+  const navigation = vi.spyOn(owner, "getSessionNavigationState");
+
+  expect(owner.shouldPublishSessionData()).toBe(false);
+  expect(homes.mock.calls.map(([, id]) => id)).toEqual(["main", "working"]);
+  const [first, last] = homes.mock.invocationCallOrder;
+  expect(navigation.mock.invocationCallOrder.filter((n) => n > first! && n < last!)).toEqual([]);
+});
+
 it("filters main aliases without comparing each chat to every agent", async () => {
   const chat = session("visible");
   const work = session("other", { key: "agent:work:other" });
@@ -323,6 +548,81 @@ describe("sidebar projection memo", () => {
     } finally {
       classify.mockRestore();
     }
+  });
+
+  it("skips unpinned publication indexes while keeping hidden owner changes live", async () => {
+    const target = session("ordinary");
+    const { sidebar } = await mount([target]);
+    const owner = getAppSidebarOwner(sidebar.hostElement)!;
+    const reconcile = vi.spyOn(owner, "reconciledSidebarZone");
+    owner.shouldPublishSessionData();
+    expect(owner.shouldPublishSessionData()).toBe(false);
+    expect(reconcile).not.toHaveBeenCalled();
+
+    await update(sidebar, { navigationView: "online" });
+    owner.shouldPublishSessionData();
+    sidebar.sidebarEntries = [`session-rail:${target.key}`];
+    expect(owner.shouldPublishSessionData()).toBe(true);
+    expect(owner.shouldPublishSessionData()).toBe(false);
+    sidebar.sidebarEntries = [];
+    reconcile.mockClear();
+    expect(owner.shouldPublishSessionData()).toBe(true);
+    expect(owner.shouldPublishSessionData()).toBe(false);
+    owner.sessionData.sessionsResult = { ...owner.sessionData.sessionsResult!, owners: [ada] };
+    expect(owner.shouldPublishSessionData()).toBe(true);
+    expect(owner.shouldPublishSessionData()).toBe(false);
+    expect(reconcile).not.toHaveBeenCalled();
+  });
+
+  it("skips pin reconciliation for live rows without session shortcuts", async () => {
+    const target = session("ordinary");
+    const { sidebar } = await mount([target]);
+    const owner = getAppSidebarOwner(sidebar.hostElement)!;
+    const reconcile = vi.spyOn(owner, "reconciledSidebarZone");
+    const rows = owner.visibleSessionRowsInOrder();
+    expect(rows.map((row) => row.key)).toEqual([target.key]);
+    rows.pop();
+    expect(owner.visibleSessionRowsInOrder()).toHaveLength(1);
+    expect(reconcile).not.toHaveBeenCalled();
+
+    const pin = owner.getSessionNavigationState().toSidebarSession(target);
+    owner.sidebarSnapshot = {
+      ...sidebarBootSnapshot(null),
+      entries: [`session:${target.key}`],
+      pinnedSessions: snapshotSessions([pin]),
+    };
+    expect(owner.visibleSessionRowsInOrder().map((row) => row.key)).toEqual([target.key]);
+    owner.sidebarSnapshot = null;
+  });
+
+  it("indexes each visible row once before merging saved pins", async () => {
+    const pin = session("visible");
+    const other = session("ordinary");
+    const offPage = session("off-page");
+    const { sidebar } = await mount([pin, other, offPage]);
+    await update(sidebar, {
+      sidebarEntries: [`session:${pin.key}`, `session-rail:${pin.key}`, `session:${offPage.key}`],
+    });
+    const navigation = sidebar.getSessionNavigationState();
+    const first = navigation.toSidebarSession(pin);
+    const last = { ...first, label: "latest" };
+    const read = vi.fn(() => other.key);
+    const ordinary = {
+      ...navigation.toSidebarSession(other),
+      get key() {
+        return read();
+      },
+    };
+    const zone = sidebar.reconciledSidebarZone([first, ordinary, last]);
+
+    expect(read).toHaveBeenCalledTimes(1);
+    expect([...zone.sessionRows.keys()]).toEqual([pin.key, other.key, offPage.key]);
+    expect(zone.sessionRows.get(pin.key)).toBe(last);
+    expect(zone.entries).toEqual([
+      { type: "session", key: pin.key },
+      { type: "session", key: pin.key, rail: true },
+      { type: "session", key: offPage.key },
+    ]);
   });
 
   it("shares roster visibility across repeated saved-pin consumers", async () => {
@@ -923,9 +1223,11 @@ describe("sidebar projection memo", () => {
     await settleLitElement(sidebar);
     expect(row(target.key)?.textContent).toContain("First activity");
     await vi.advanceTimersByTimeAsync(500);
+    const resolveAttention = vi.spyOn(sidebar.attention, "resolve");
     narrate("Second activity");
     await settleLitElement(sidebar);
     expect(row(target.key)?.textContent).toContain("First activity");
+    expect(resolveAttention).not.toHaveBeenCalled();
     const parent = sidebar.hostElement.parentElement!;
     sidebar.hostElement.remove();
     parent.append(sidebar.hostElement);
