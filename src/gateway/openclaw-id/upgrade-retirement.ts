@@ -2,6 +2,7 @@ import type {
   AuthorityState,
   MemberRole,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import { isMemberRole } from "../../../packages/openclaw-id-protocol/src/index.js";
 import type { StoredClaw } from "./claw-store.js";
 import type { ClientTrust, ResetScheduler } from "./client-trust.js";
 import { isPendingExpired } from "./invite-expiry.js";
@@ -39,6 +40,10 @@ function remoteOwners(state: AuthorityState) {
   return Object.values(state.owner_devices).filter(({ cert }) => cert.body.peer_keys.length > 0);
 }
 
+function memberRole(role: string | null | undefined): MemberRole | null {
+  return isMemberRole(role) ? role : null;
+}
+
 export async function formerPeople(
   record: StoredClaw,
   readProfiles: OpenClawIdMemberProfiles["read"],
@@ -63,7 +68,7 @@ export async function formerPeople(
     members: accountIds.map((accountId) => ({
       accountId,
       label: profiles?.[accountId]?.displayName || labels.get(accountId) || accountId,
-      role: profiles?.[accountId]?.effectiveRole ?? null,
+      role: memberRole(profiles?.[accountId]?.effectiveRole),
     })),
     nodes: Object.values(state.nodes).map(({ description, label }) => ({
       name: description.display_name || label,

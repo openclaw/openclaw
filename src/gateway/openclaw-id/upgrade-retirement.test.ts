@@ -112,6 +112,16 @@ it("retains only reconnect labels, member IDs and roles, and outstanding invite 
   });
 });
 
+it("leaves Gateway roles the ID protocol cannot carry unassigned", async () => {
+  const { record } = await fixture();
+  const custom = async () => ({
+    alex: { id: "alex", displayName: null, email: null, effectiveRole: "TeamLead" },
+  });
+  expect((await formerPeople(record, custom)).members).toEqual([
+    { accountId: "alex", label: "Alex", role: null },
+  ]);
+});
+
 it("omits the peerless local Control UI certificate even with a remote device's label", async () => {
   const { record } = await fixture();
   const [local] = Object.values(record.authority!.owner_devices);
