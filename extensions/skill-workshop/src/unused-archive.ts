@@ -10,6 +10,7 @@ import {
   resolveEffectiveAgentRuntime,
   type WorkshopChange,
 } from "openclaw/plugin-sdk/skill-workshop-host-runtime";
+import { readCleanupBaselineMs } from "./cleanup-baseline.js";
 import { resolveSkillWorkshopConfig } from "./config.js";
 import { archiveUnusedWorkshopSkill, listWorkshopSkills, WorkshopWriteError } from "./library.js";
 import { getWorkshopRuntime, readWorkshopRuntimeConfig, workshopLog } from "./runtime.js";
@@ -62,13 +63,17 @@ export async function archiveUnusedWorkshopSkills(
   if (!tracked) {
     return [];
   }
+  const cutoffMs = nowMs - UNUSED_ARCHIVE_MS;
+  const baselineMs = await readCleanupBaselineMs(agentId, nowMs);
+  if (baselineMs === undefined || baselineMs > cutoffMs) {
+    return [];
+  }
   const lastChangeMs = new Map<string, number>();
   for (const change of changes) {
     if (!lastChangeMs.has(change.skillName)) {
       lastChangeMs.set(change.skillName, change.createdAtMs);
     }
   }
-  const cutoffMs = nowMs - UNUSED_ARCHIVE_MS;
   const archived: WorkshopChange[] = [];
   const learningOn = () =>
     resolveSkillWorkshopConfig(readWorkshopRuntimeConfig()).autonomous.mode === "auto";
