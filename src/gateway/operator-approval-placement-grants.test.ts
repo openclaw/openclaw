@@ -2,6 +2,7 @@ import path from "node:path";
 import { Worker } from "node:worker_threads";
 import type { Compilable, Updateable } from "kysely";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
@@ -22,6 +23,7 @@ import {
   type OpenClawStateDatabaseOptions,
 } from "../state/openclaw-state-db.js";
 import {
+  consumeNodeInvokePlacementGrant,
   resolveNodeInvokePlacementGrant,
   retainResolvedNodeInvokePlacementGrant,
   type NodeInvokePlacementGrantAuthorization,
@@ -36,6 +38,8 @@ import {
   invokeDemoPolicy,
   setDangerousDemoCommandRegistry,
 } from "./node-invoke-plugin-policy.test-helpers.js";
+import { NodeRegistry } from "./node-registry.js";
+import { makeClient, registerNodeSession } from "./node-registry.test-helpers.js";
 import {
   createPlacementStandingGrantRuntime,
   type PlacementStandingGrantMintSpec,
@@ -338,6 +342,87 @@ describe("placement standing grants", () => {
     revokeApproval();
     expect(runtime.consume(binding).outcome).toBe("no-grant");
   });
+
+  it("waits for an unrelated write before preparing a dispatch receipt", async () => {
+    const { binding, runtime, database } = await createPlacementFixture();
+    database.db.exec(
+      "CREATE TABLE feature_state (id TEXT PRIMARY KEY); BEGIN; INSERT INTO feature_state VALUES ('unrelated')",
+    );
+    const validation = runtime.consumeAsync(binding);
+    database.db.exec("COMMIT");
+    expect((await validation).outcome).toBe("consumed");
+    expect(runtime.consume(binding).outcome).toBe("consumed");
+  });
+
+  it.each(["commit", "revoke", "deadline", "node failure"] as const)(
+    "rechecks a contended placement grant only before dispatch (%s)",
+    async (scenario) => {
+      const { binding, runtime, database, revokeApproval } = await createPlacementFixture();
+      database.db.exec("CREATE TABLE feature_state (id TEXT PRIMARY KEY)");
+      expect((await runtime.consumeAsync(binding)).outcome).toBe("consumed");
+      const registry = new NodeRegistry();
+      const frames: string[] = [];
+      registerNodeSession(registry, makeClient("conn-1", NODE_ID, frames), {});
+      const waiting = createDeferred();
+      const sent = createDeferred<string>();
+      const expired = scenario === "deadline";
+      if (expired) {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      }
+      try {
+        database.db.exec("BEGIN; INSERT INTO feature_state VALUES ('unrelated')");
+        const invoke = registry.invoke({
+          nodeId: NODE_ID,
+          command: "system.run",
+          timeoutMs: expired ? 100 : 10_000,
+          isDispatchAuthorized: (onContention) =>
+            consumeNodeInvokePlacementGrant({
+              runtime,
+              authorization: { binding },
+              onContention: (retry) =>
+                onContention?.(() => {
+                  waiting.resolve();
+                  return retry();
+                }),
+            }) === "consumed",
+          onDispatchReady: (id) => sent.resolve(id),
+        });
+        expect(await Promise.race([waiting.promise, invoke])).toBeUndefined();
+        expect(frames).toHaveLength(0);
+        if (expired) {
+          await vi.advanceTimersByTimeAsync(101);
+          await expect(invoke).resolves.toMatchObject({ ok: false, error: { code: "TIMEOUT" } });
+          return;
+        }
+        if (scenario === "revoke") {
+          revokeApproval();
+        }
+        database.db.exec("COMMIT");
+        if (scenario === "revoke") {
+          await expect(invoke).resolves.toMatchObject({
+            ok: false,
+            error: { code: "APPROVAL_AUTHORITY_CLOSED" },
+          });
+          expect(frames).toHaveLength(0);
+          return;
+        }
+        const id = await Promise.race([sent.promise, invoke]);
+        if (typeof id !== "string") {
+          throw new Error(`Expected node dispatch, got ${id.error?.code}`);
+        }
+        const ok = scenario === "commit";
+        registry.handleInvokeResult({ id, nodeId: NODE_ID, connId: "conn-1", ok });
+        await expect(invoke).resolves.toMatchObject({ ok });
+        expect(frames).toHaveLength(1);
+      } finally {
+        if (database.db.isTransaction) {
+          database.db.exec("ROLLBACK");
+        }
+        registry.unregister("conn-1");
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("keeps a rolled-back approval change separate from an earlier commit", async () => {
     const { binding, runtime, database, revokeApproval } = await createPlacementFixture();
