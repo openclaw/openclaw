@@ -139,6 +139,7 @@ export function createCliRuntimeModelAuthEvaluator(
         authProfileProvider: provider,
         config: params.cfg,
         store: params.authStore,
+        forModel: ref.modelId,
         readinessMode: "read-only",
         metadataSnapshot: params.metadataSnapshot,
       });
