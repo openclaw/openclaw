@@ -66,11 +66,11 @@ import type {
 } from "./session-entry-read.types.js";
 import {
   attachSessionEntrySnapshots,
+  projectSessionRowEntry,
   sessionEntrySnapshotColumnsDefinition,
 } from "./session-entry-snapshot-values.js";
 import { LEGACY_SESSION_ENTRY_STATE_FIELDS } from "./session-entry-state-format.js";
 import type { SessionEntrySnapshotRow } from "./session-entry-storage.types.js";
-import { projectSessionRowEntry } from "./session-row-entry-projection.js";
 import type {
   SessionStoreProjectionWorkerInput,
   SessionStoreProjectionWorkerResult,

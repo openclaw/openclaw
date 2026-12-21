@@ -42,8 +42,10 @@ import {
   type SessionActorTranscriptReplica,
 } from "./session-actor-transcript-replica.js";
 import { isSessionEntryPublicationSourceCurrent } from "./session-entry-publication-source.js";
-import { attachSessionEntrySnapshots } from "./session-entry-snapshot-values.js";
-import { projectSessionRowEntry } from "./session-row-entry-projection.js";
+import {
+  attachSessionEntrySnapshots,
+  projectSessionRowEntry,
+} from "./session-entry-snapshot-values.js";
 import type { SessionRowDatabaseFacts } from "./session-row-facts.types.js";
 import type { SessionTranscriptAnchorSelection } from "./session-transcript-anchor-read.kernel.js";
 import { readPreparedSessionTranscriptChange } from "./session-transcript-authority.js";

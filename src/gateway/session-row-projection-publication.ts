@@ -3,7 +3,7 @@ import { rowToRecord } from "../agents/worktrees/registry-read.kernel.js";
 import { readSessionActivitySummary } from "../config/sessions/activity-summary.js";
 import { readPreparedSessionEntryChange } from "../config/sessions/session-accessor.sqlite-entry-cache-publication.js";
 import { projectSessionEntryPredicateChange } from "../config/sessions/session-accessor.sqlite-sharing-acquisition.js";
-import { projectSessionRowEntry } from "../config/sessions/session-row-entry-projection.js";
+import { projectSessionRowEntry } from "../config/sessions/session-entry-snapshot-values.js";
 import {
   pluginStatePublication,
   pluginStateReadDependenciesAffected,
