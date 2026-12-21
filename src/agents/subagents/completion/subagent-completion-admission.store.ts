@@ -658,6 +658,17 @@ export async function settleSubagentCompletionDelivery(
   );
 }
 
+function assertHistoryDeliveryGeneration(
+  current: SubagentRunRecord,
+  expected: SubagentRunRecord,
+): void {
+  if ((current.delivery?.generation ?? 1) !== (expected.delivery?.generation ?? 1)) {
+    throw new SubagentCompletionSourceChangedError(
+      "Subagent completion delivery generation changed",
+    );
+  }
+}
+
 /** Returns "requesterBusy" while the requester runs; the child stays owed for a later retry. */
 export async function settleSubagentCompletionInHistory(
   params: { subagent: SubagentRunRecord } & CompletionMutationOptions,
@@ -673,11 +684,7 @@ export async function settleSubagentCompletionInHistory(
     if (resolveGateway && !resolveGateway()) {
       throw new SubagentCompletionSourceChangedError("Subagent completion Gateway owner is closed");
     }
-    if ((current.delivery?.generation ?? 1) !== (params.subagent.delivery?.generation ?? 1)) {
-      throw new SubagentCompletionSourceChangedError(
-        "Subagent completion delivery generation changed",
-      );
-    }
+    assertHistoryDeliveryGeneration(current, params.subagent);
     if (!canSettleChildStatus(params.subagent)) {
       throw retired;
     }
@@ -795,11 +802,7 @@ async function settleSavedChildStatus(
     [params.subagent],
     (rows) => {
       const current = currentCompletionOwner(rows, params.subagent);
-      if ((current.delivery?.generation ?? 1) !== (params.subagent.delivery?.generation ?? 1)) {
-        throw new SubagentCompletionSourceChangedError(
-          "Subagent completion delivery generation changed",
-        );
-      }
+      assertHistoryDeliveryGeneration(current, params.subagent);
       return { kind: "settleInHistory", subagent: current, now: Date.now() };
     },
     {
