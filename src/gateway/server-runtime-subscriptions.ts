@@ -230,6 +230,7 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
             sessionEventSubscribers: params.sessionEventSubscribers,
             sessionMessageSubscribers: params.sessionMessageSubscribers,
             getSessionRowProjection: params.getSessionRowProjection,
+            resolveChatRunSource: getScopedRpcSource,
             loadGatewaySessionLifecycleSnapshotForEvent: (key, options) => {
               const event = options?.ownerEvent;
               const owner = event ? eventRowOwners.get(event) : undefined;

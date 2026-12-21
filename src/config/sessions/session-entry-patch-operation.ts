@@ -322,6 +322,9 @@ export function reduceSessionEntryPatch(
       if (!call) {
         return pending?.runId === runId ? { pendingShellCalls: pending } : null;
       }
+      if (pending && !previous && entry.activeWriterRunId !== runId) {
+        return null;
+      }
       if (!call.callId) {
         throw new Error("The shell invocation ID cannot be saved; the command was not started.");
       }

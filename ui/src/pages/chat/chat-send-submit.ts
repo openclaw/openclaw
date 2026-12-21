@@ -96,6 +96,7 @@ import { foldPastedTextAttachments } from "./pasted-text-card.ts";
 import { activeQueuedMessageEdit, retireEditedQueuedMessageSource } from "./queued-message-edit.ts";
 import {
   chatFailureRunId,
+  chatStopScope,
   handleAbortChat,
   hasDirectSessionRun,
   isChatBusy,
@@ -297,7 +298,7 @@ export async function handleSendChat(
       }
       host.chatRunError = null;
       recordHistory();
-      await handleAbortChat(host, { scope: "session", preserveDraft: !fromComposer });
+      await handleAbortChat(host, { scope: chatStopScope(host), preserveDraft: !fromComposer });
       return undefined;
     }
 

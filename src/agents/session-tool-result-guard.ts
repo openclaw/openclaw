@@ -353,7 +353,7 @@ export function installSessionToolResultGuard(
       transcriptSeqByEntryId.set(entryId, committedMessageSeq);
     }
     acknowledgeInternalToolResult(acknowledgementSource);
-    if (assistantSource && appended) {
+    if (assistantSource && appended && sessionTarget) {
       assistantSource.committedMessageId = entryId;
       assistantSource.committedMessageSeq =
         messageSeq ?? (anchor ? anchor.activeMessagePosition + 1 : null);

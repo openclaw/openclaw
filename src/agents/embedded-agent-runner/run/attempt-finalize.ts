@@ -3,6 +3,7 @@ import { createAbortError } from "../../../infra/abort-signal.js";
 import { freezeDiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { projectNestedToolActivityForHooks } from "../../../sessions/nested-tool-activity.js";
+import { getBackgroundSessionOperation } from "../../../sessions/session-controller.background.js";
 import { buildTrajectoryArtifacts } from "../../../trajectory/metadata.js";
 import { hasAcceptedSessionSpawn } from "../../accepted-session-spawn.js";
 import {
@@ -199,7 +200,7 @@ export async function completeEmbeddedAttemptAfterTurn(
   const { effectiveWorkspace, sessionAgentId } = input.setup;
   const { sessionRuntime, bootstrap, toolBase, promptToolPolicy } = input.prepared;
   const { sessionManager, cacheTrace, anthropicPayloadLogger } = sessionRuntime;
-  if (attempt.inputAlreadyDelivered) {
+  if (attempt.inputAlreadyDelivered || getBackgroundSessionOperation(attempt.replyOperation)) {
     await prompt.settleExecution?.();
     return;
   }

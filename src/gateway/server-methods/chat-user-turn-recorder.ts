@@ -7,6 +7,7 @@ import { captureRequesterOrigin } from "../../agents/requester-origin.js";
 import { resolveSessionSubmittedModelRef } from "../../agents/session-model-ref.js";
 import type { InternalGetReplyOptions } from "../../auto-reply/reply/get-reply.types.js";
 import { normalizeMessageClientSources } from "../../chat/message-client-source.js";
+import { projectChatWorkContextForDisplay } from "../../chat/work-context.js";
 import { hasSessionActiveAutoModelFallback } from "../../config/sessions/model-override-provenance.js";
 import { bindUserTurnInputActor } from "../../config/sessions/session-input-actor.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
@@ -33,9 +34,11 @@ import type { UserTurnOriginalInputCommit } from "../../sessions/user-turn-trans
 import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
+import { deriveTaskSessionTitle } from "../derive-goal-session-title.js";
 import type { MentionInbox } from "../mention-inbox.types.js";
 import { hasGatewayAdminScope } from "../operator-scopes.js";
 import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
+import { projectSessionDisplayMessage } from "../session-display-projection.js";
 import { formatForLog } from "../ws-log.js";
 import type { AdmittedChatSend } from "./chat-send-admission.js";
 import { requiresRuntimeApprovedChatInput } from "./chat-send-local-input.js";
@@ -231,10 +234,23 @@ export function createGatewayChatUserTurnController(params: {
       : undefined;
   const submittedInput =
     requiresRuntimeApproval && !deferTranscript ? createDeferredCore() : undefined;
+  const onOriginalInputCommitted = (commit: UserTurnOriginalInputCommit) => {
+    committedInput?.resolve(commit);
+    if (humanInput && request.turnKind === "main") {
+      admission.sourceRef.adapter.backgroundInput = {
+        messageId: commit.anchor.entryId,
+        label: () => {
+          const message = projectChatWorkContextForDisplay(commit.message);
+          const visible = projectSessionDisplayMessage(message, { flattenMarkdown: true });
+          return deriveTaskSessionTitle(visible?.text ?? "") ?? "";
+        },
+      };
+    }
+  };
   const recorder: UserTurnTranscriptRecorder = createUserTurnTranscriptRecorder({
     onMessagePersisted: params.onMessagePersisted,
     onInputSubmitted: submittedInput?.resolve,
-    onOriginalInputCommitted: committedInput?.resolve,
+    onOriginalInputCommitted,
     ...(request.activeSteer ? { trackInputCompletion: true } : {}),
     ...(recoveredInput ? { message: recoveredInput.target.message } : {}),
     pendingInputRequestFingerprint:
@@ -401,7 +417,7 @@ export function createGatewayChatUserTurnController(params: {
               }
             : {}),
           onOriginalInputCommitted: (commit: UserTurnOriginalInputCommit) => {
-            committedInput?.resolve(commit);
+            onOriginalInputCommitted(commit);
             const { message, anchor } = commit;
             const { retained, text } = selectedCommittedMentions(message);
             if (!retained.length) {

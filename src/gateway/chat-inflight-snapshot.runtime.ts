@@ -1,4 +1,6 @@
+import { getBackgroundSessionOperation } from "../sessions/session-controller.background.js";
 import {
+  canMoveChatRunToBackground,
   getRpcSourceStartedAt,
   resolveRpcSourceSessionProgressState,
   listRpcSourceEntriesForTarget,
@@ -23,10 +25,13 @@ export function selectInFlightRun(
     aliases: [params.requestedSessionKey],
     agentId: params.agentId ?? params.defaultAgentId,
   });
-  let best: { runId: string; startedAtMs: number | undefined } | undefined;
+  let best:
+    | { runId: string; startedAtMs: number | undefined; canMoveToBackground?: true }
+    | undefined;
   for (const [runId, entry] of listRpcSourceEntriesForTarget(chat)) {
     if (
       !matchesGateway(entry.input) ||
+      getBackgroundSessionOperation(entry.input.claim?.operation) ||
       !resolveRpcSourceSessionProgressState(entry) ||
       entry.input.phase === "waiting" ||
       entry.adapter.controlUiVisible === false ||
@@ -41,7 +46,11 @@ export function selectInFlightRun(
       (startedAtMs ?? 0) > (best.startedAtMs ?? 0) ||
       ((startedAtMs ?? 0) === (best.startedAtMs ?? 0) && runId > best.runId)
     ) {
-      best = { runId, startedAtMs };
+      best = {
+        runId,
+        startedAtMs,
+        ...(canMoveChatRunToBackground(entry) ? { canMoveToBackground: true } : {}),
+      };
     }
   }
   return best;

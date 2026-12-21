@@ -15,6 +15,10 @@ import { SessionControllerAdmissionRequiredError } from "../agents/harness/error
 import type { AgentHarnessAttemptParams } from "../plugin-sdk/agent-harness-runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withSessionTurn } from "./session-controller.admission.js";
+import {
+  canMoveSessionOperationToBackground,
+  moveSessionOperationToBackground,
+} from "./session-controller.background.js";
 import type { ReplyBackendHandle, ReplyOperation } from "./session-controller.contracts.js";
 import { abortActiveReplyRuns } from "./session-controller.js";
 import { captureSessionTarget } from "./session-controller.lifecycle.js";
@@ -36,6 +40,10 @@ import {
   getSessionControllerOperation,
   waitForReplyOperationBackend,
 } from "./session-controller.state.js";
+import {
+  captureSessionControllerInterruptBefore,
+  supersedeReplyRunByRunId,
+} from "./session-controller.stop-runtime.js";
 import { testing as controllerTesting } from "./session-controller.test-support.js";
 
 function handle(runId: string): EmbeddedAgentQueueHandle & ReplyBackendHandle {
@@ -199,6 +207,45 @@ describe("controller/native admission boundary", () => {
     await Promise.all([first, second]);
     expect(secondStarted).toHaveBeenCalledOnce();
     expect(isSessionRunActive(sessionId)).toBe(false);
+  });
+
+  it("admits a second chat turn while the original runs in the background", async () => {
+    const source = () =>
+      reserveSessionControllerSource(sessionKey, { policy: { mode: "followup" } });
+    const input = source();
+    const started = createDeferredCore<ReplyOperation>();
+    const finish = createDeferredCore();
+    const native = {
+      ...handle("original"),
+      canMoveToBackground: () => true,
+      moveToBackground: () => true,
+    };
+    const admission = { sessionKey, sessionId, controllerInput: input };
+    const first = withSessionTurn(admission, async (operation) => {
+      attachActiveEmbeddedRun(sessionId, native, sessionKey, undefined, "main", operation);
+      started.resolve(operation!);
+      await finish.promise;
+      detachActiveEmbeddedRun(sessionId, native);
+    });
+    try {
+      const operation = await started.promise;
+      expect(canMoveSessionOperationToBackground(operation)).toBe(true);
+      expect(moveSessionOperationToBackground(operation, "original", "Count boxes")).toBe(true);
+      const next = source();
+      expect(captureSessionControllerInterruptBefore(next)).toBeUndefined();
+      expect(supersedeReplyRunByRunId("original", vi.fn())).toBe(false);
+      await withSessionTurn({ sessionKey, sessionId, controllerInput: next }, async (current) => {
+        expect(input.claim?.operation).toBe(operation);
+        expect(getActiveSessionRunCount()).toBe(2);
+        finish.resolve();
+        await first;
+        expect(getSessionControllerOperation(sessionKey)).toBe(current);
+        expect(operation.result?.kind).toBe("completed");
+      });
+    } finally {
+      finish.resolve();
+      await first;
+    }
   });
 
   it("refuses unadmitted or stale registration even when native run IDs match", () => {

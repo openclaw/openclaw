@@ -20,6 +20,7 @@ import { isSessionRunVisuallyActive } from "../../lib/session-run-state.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
 import { projectChatFailureRetirements } from "./chat-failure-retirement.ts";
+import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import {
   buildPendingInputQueueItems,
@@ -114,6 +115,9 @@ export type ChatProps = Omit<
       notice: import("../../../../src/shared/run-failure-notice.js").RunFailureNotice,
     ) => boolean;
     historyState?: ChatState;
+    backgroundRuns?: ChatHistoryResult["backgroundRuns"];
+    onRunInBackground?: () => Promise<void>;
+    onStopBackground?: (runId: string) => Promise<void>;
     canDismissPendingInputs?: boolean;
     environmentStartStatus?: import("../../../../packages/gateway-protocol/src/schema/environments.js").WorkerEnvironmentStartStatus;
     providerPolicyNotice?: ProviderPolicyNotice | null;

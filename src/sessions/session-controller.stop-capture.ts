@@ -11,7 +11,11 @@ import {
   captureSessionControllerSourceSettlement,
   type SessionControllerInput,
 } from "./session-controller.mailbox.js";
-import { findSessionControllerEntries, sessionControllers } from "./session-controller.state.js";
+import {
+  activeOperationsForEntry,
+  findSessionControllerEntries,
+  sessionControllers,
+} from "./session-controller.state.js";
 import { rpcSourcesByRunId } from "./session-controller.storage.js";
 import { captureSessionTarget, type SessionTarget } from "./session-controller.target.js";
 
@@ -112,13 +116,15 @@ export function captureSessionControllerStop(params: {
       }
     }
     for (const owner of findSessionControllerEntries(target.sessionKey, target)) {
-      if (
-        params.includeActive !== false &&
-        owner.active &&
-        matchesGateway(owner.active) &&
-        (target.incarnation === undefined || owner.active.hasOwnedSessionId(target.incarnation))
-      ) {
-        operations.add(owner.active);
+      if (params.includeActive !== false) {
+        for (const operation of activeOperationsForEntry(owner)) {
+          if (
+            matchesGateway(operation) &&
+            (target.incarnation === undefined || operation.hasOwnedSessionId(target.incarnation))
+          ) {
+            operations.add(operation);
+          }
+        }
       }
       for (const input of owner.mailbox?.entries ?? []) {
         if (
@@ -263,8 +269,10 @@ export function captureSessionControllerStopCandidates(
         ).inputs.push(input);
       }
     }
-    if (entry.active && matchesGateway(entry.active)) {
-      group(entry.active.agentId ?? entry.target?.agentId).operations.push(entry.active);
+    for (const operation of activeOperationsForEntry(entry)) {
+      if (matchesGateway(operation)) {
+        group(operation.agentId ?? entry.target?.agentId).operations.push(operation);
+      }
     }
     if (entry.target) {
       for (const captured of captureSessionControllerEffects({ target: entry.target, ...params })) {

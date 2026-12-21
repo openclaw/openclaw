@@ -3,7 +3,10 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { applySessionEntryOperation } from "./session-accessor.sqlite-entry.js";
 import { readSessionEntryReadOnlyInWorker } from "./session-entry-read-runtime.js";
 import type { PendingSessionShellCalls } from "./session-restart-resume-scope.js";
-import { sessionEntryCommitGuardOptions } from "./session-source-authority.js";
+import {
+  composeSessionSourceAssertion,
+  sessionEntryCommitGuardOptions,
+} from "./session-source-authority.js";
 import { buildSessionTranscriptTurnExpectedState } from "./session-transcript-turn-state.js";
 import type { DeferredShellOutcome } from "./transcript-shell-receipt.js";
 import { shellCallReceipt } from "./transcript-shell-receipt.js";
@@ -22,6 +25,7 @@ export async function admitSessionShellCall(params: {
     storePath: string;
   };
   fallbackFence?: SessionTranscriptWriteTarget;
+  assertBackgroundOwner?: () => void;
   runId: string;
   callId: string;
   captureNotice: () => Promise<PendingSessionShellCalls["notice"]>;
@@ -39,11 +43,21 @@ export async function admitSessionShellCall(params: {
     );
   }
   const receipt = shellCallReceipt(runId, callId);
-  const assertCurrent = captureOwnedTranscriptWriteAssertion(target);
+  const transcript = captureOwnedTranscriptWriteAssertion(target);
+  const assertCurrent = params.assertBackgroundOwner
+    ? composeSessionSourceAssertion([transcript, params.assertBackgroundOwner])
+    : transcript;
+  const liveEntry = params.assertBackgroundOwner
+    ? await readSessionEntryReadOnlyInWorker(target)
+    : undefined;
+  assertCurrent();
+  if (params.assertBackgroundOwner && (!liveEntry || writer !== runId)) {
+    throw new Error("The background request no longer owns this shell command.");
+  }
   const expected = {
     sessionId: target.sessionId,
     lifecycleRevision: fence.expectedLifecycleRevision,
-    activeWriterRunId: writer,
+    activeWriterRunId: liveEntry ? liveEntry.activeWriterRunId : writer,
   };
   const row = await applySessionEntryOperation(
     target,
@@ -65,7 +79,7 @@ export async function admitSessionShellCall(params: {
   if (
     row?.sessionId !== expected.sessionId ||
     row.lifecycleRevision !== expected.lifecycleRevision ||
-    row.activeWriterRunId !== writer ||
+    row.activeWriterRunId !== expected.activeWriterRunId ||
     row.pendingShellCalls?.runId !== runId ||
     !row.pendingShellCalls.calls.some((call) => call.key === receipt.key)
   ) {

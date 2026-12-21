@@ -22,6 +22,7 @@ import {
   readInjectedChatMessageId,
   type ChatEventPayload,
 } from "./chat-gateway.ts";
+import { chatBackgroundRuns } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { chatOutboxPaneBinding } from "./chat-outbox-owner.ts";
 import {
@@ -180,6 +181,14 @@ function applyPageGatewayEvent(
             payload &&
             uiConversationMatches(state, state.sessionKey, payload.sessionKey, payload.agentId),
           );
+          if (
+            terminalPayload &&
+            sessionMatches &&
+            chatBackgroundRuns(state)?.some((run) => run.runId === terminalPayload.runId)
+          ) {
+            refreshChatEventHistory(state, isPresented(), true);
+            return;
+          }
           const recoveryRunId =
             (payload?.state === "error" || payload?.state === "final") &&
             sessionMatches &&

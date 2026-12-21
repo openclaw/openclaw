@@ -1,4 +1,9 @@
 import { expect, it, vi } from "vitest";
+import {
+  attachActiveEmbeddedRun,
+  detachActiveEmbeddedRun,
+} from "../agents/embedded-agent-runner/runs.js";
+import { createEmbeddedRunHandle } from "../agents/embedded-agent-runner/runs.test-support.js";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
@@ -15,6 +20,7 @@ import {
   resetGatewayWorkAdmission,
 } from "../process/gateway-work-admission.js";
 import { markReplyOperationUserReplyAccepted } from "../sessions/reply-operation-accepted-reply.js";
+import { moveSessionOperationToBackground } from "../sessions/session-controller.background.js";
 import { attachSessionControllerInputOperation } from "../sessions/session-controller.mailbox-claim.js";
 import {
   bindSessionControllerSource,
@@ -26,7 +32,10 @@ import { captureSessionTarget } from "../sessions/session-controller.target.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { pairedOperator, recoveryFixture } from "./operator-run-recovery.test-support.js";
-import { registerRpcSourceForTest } from "./server-methods/rpc-source-fixtures.test-support.js";
+import {
+  registerActiveRpcSourceForTest,
+  registerRpcSourceForTest,
+} from "./server-methods/rpc-source-fixtures.test-support.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
 import * as restartSelection from "./session-restart-resume-selection.js";
 import { persistRunningSessionsForRestart } from "./session-restart-resume.js";
@@ -157,9 +166,14 @@ it("preserves accepted user work while an automation backend is detached between
     }
   }));
 
-it("retains the exact chat requester after a late restart terminal arrives", () =>
+it("retains the foreground requester across a background run and a late restart terminal", () =>
   withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
     setRuntimeConfigSnapshot({});
+    const original = await recoveryFixture(
+      stateDir,
+      ensureProfileForEmail("original@example.test").id,
+      { device: pairedOperator() },
+    );
     const requester = await recoveryFixture(
       stateDir,
       ensureProfileForEmail("restart@example.test").id,
@@ -183,6 +197,27 @@ it("retains the exact chat requester after a late restart terminal arrives", () 
       incarnation: scope.sessionId,
       storeScope: scope.storePath,
     });
+    const prior = await registerActiveRpcSourceForTest(
+      "original-chat",
+      { kind: "chat-send", admittedOperatorAuthority: original.sourceAuthority },
+      { ...scope, storeScope: scope.storePath },
+    );
+    const backendId = "original-backend";
+    const handle = {
+      ...createEmbeddedRunHandle({ runId: backendId }),
+      moveToBackground: () => true,
+    };
+    const moved = prior.input.claim!.operation!;
+    attachActiveEmbeddedRun(
+      scope.sessionId,
+      handle,
+      scope.sessionKey,
+      undefined,
+      scope.agentId,
+      moved,
+    );
+    expect(moveSessionOperationToBackground(moved, "original-chat", "Inventory")).toBe(true);
+    const owner = claimAgentRunContext(backendId, scope, { trackOwner: true, ownsContext: true });
     const operation = createReplyOperation({ ...scope, target, resetTriggered: false });
     const registration = registerRpcSourceForTest({ ...scope, runId, storeScope: scope.storePath });
     const { input, adapter } = registration.entry;
@@ -199,9 +234,9 @@ it("retains the exact chat requester after a late restart terminal arrives", () 
     try {
       markGatewayRestartDraining();
       await persistRunningSessionsForRestart({ cfg: {} });
-      expect(loadExactSessionEntry(scope)?.entry.resumeAfterRestart?.operatorSource).toEqual({
-        kind: "gateway",
-        snapshot: requester.snapshot,
+      expect(loadExactSessionEntry(scope)?.entry.resumeAfterRestart).toMatchObject({
+        sourceRunId: runId,
+        operatorSource: { kind: "gateway", snapshot: requester.snapshot },
       });
       operation.complete();
       releaseSessionControllerClaim(claim);
@@ -234,6 +269,9 @@ it("retains the exact chat requester after a late restart terminal arrives", () 
       releaseSessionControllerClaim(claim);
       await claim.settlement.promise;
       registration.cleanup();
+      detachActiveEmbeddedRun(scope.sessionId, handle);
+      prior.release();
+      releaseAgentRunContext(backendId, owner);
       resetGatewayWorkAdmission();
     }
   }));

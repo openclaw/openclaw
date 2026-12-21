@@ -22,6 +22,7 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { markReplyOperationUserReplyAccepted } from "./reply-operation-accepted-reply.js";
 import { noteReplyOperationSteeredUserInput } from "./reply-operation-steered-input.js";
 import type { ReplyToolAuthorityRoute } from "./session-controller.backend-contracts.js";
+import { getSessionOperationClaim } from "./session-controller.background.js";
 import {
   replyMessageInjectionTargetOwner,
   type ReplyBackendQueueMessageOptions,
@@ -195,11 +196,9 @@ export function captureReplyMessageInjectionTarget(
 
 /** Sender ceiling of the agent run this operation serves, recorded on its source adapter. */
 export function readReplyOperationPermissionCeiling(operation: ReplyOperation) {
-  const claim = getSessionControllerEntryForOperation(operation).mailbox?.claim;
-  return claim?.operation === operation
-    ? claim.inputs.find((input) => input.sourceAdapter?.permissionCeiling)?.sourceAdapter
-        ?.permissionCeiling
-    : undefined;
+  return getSessionOperationClaim(operation)?.inputs.find(
+    (input) => input.sourceAdapter?.permissionCeiling,
+  )?.sourceAdapter?.permissionCeiling;
 }
 
 function resolveReplyMessageInjectionRejection(params: {
@@ -214,7 +213,7 @@ function resolveReplyMessageInjectionRejection(params: {
   childReport?: true;
 }): ReplyMessageInjectionResolution {
   const { operation } = params;
-  if (!operation || !isCurrentSessionControllerOperation(operation)) {
+  if (!operation || operation.admissionRetired || !isCurrentSessionControllerOperation(operation)) {
     return { reason: "no_active_run" };
   }
   const operationState = readSessionControllerOperationState(operation);
@@ -271,6 +270,7 @@ function resolveReplyMessageInjectionRejection(params: {
   }
   const canInject = () => {
     if (
+      operation.admissionRetired ||
       !isCurrentSessionControllerOperation(operation) ||
       operation.result ||
       operation.abortSignal.aborted ||

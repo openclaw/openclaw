@@ -8,6 +8,7 @@ import type { Static } from "typebox";
 import { Type } from "typebox";
 import { CHAT_APP_CONTEXT_LIMITS } from "../chat-app-context.js";
 import { CHAT_WORK_CONTEXT_DETAIL_LIMITS, CHAT_WORK_CONTEXT_LIMITS } from "../chat-work-context.js";
+import { ChatBackgroundListResultSchema } from "./chat-background.js";
 import {
   CHAT_HISTORY_MAX_ENTRIES,
   CHAT_INPUT_RECEIPT_MAX_RUN_IDS,
@@ -211,6 +212,7 @@ export const ChatHistoryDeltaResultSchema = closedObject({
   stateRevision: Type.Optional(ChatHistoryParamsSchema.properties.knownState),
   agentsList: Type.Optional(Type.Unknown()),
   inFlightRun: Type.Optional(Type.Unknown()),
+  backgroundRuns: Type.Optional(ChatBackgroundListResultSchema.properties.runs),
   metadata: Type.Optional(Type.Unknown()),
   pendingInputs: Type.Optional(ChatPendingInputsPageSchema),
   inputReceipts: Type.Optional(ChatInputReceiptsSchema),
@@ -517,6 +519,7 @@ export const ChatStatusEventSchema = closedObject({
   ...ChatEventBaseSchema,
   state: Type.Literal("status"),
   phase: ChatRunStartupPhaseSchema,
+  canMoveToBackground: Type.Optional(Type.Boolean()),
   waitReason: Type.Optional(stringLiteralUnion(["response", "slot"])),
   retry: Type.Optional(
     closedObject({

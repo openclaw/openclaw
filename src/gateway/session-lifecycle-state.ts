@@ -25,6 +25,7 @@ import {
   retainAgentDeletionTerminalWrite,
 } from "../sessions/session-agent-work-admission.js";
 import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
+import { getRpcSource } from "../sessions/session-controller.rpc-sources.js";
 import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { recordGatewaySessionRunFailure } from "../sessions/session-run-error.js";
@@ -67,8 +68,16 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
     return async () => {};
   }
   const runId = params.event.runId;
+  const clientRunId = params.clientRunId ?? params.event.clientRunId;
+  const sourceId = clientRunId ?? runId;
+  const background = sourceId ? getRpcSource(sourceId)?.adapter.background : undefined;
+  const guarded =
+    background && runId && !params.expectedWriter
+      ? { ...params, expectedWriter: { ...background, runId } }
+      : params;
   const resumeOnShutdown =
     getGatewayRestartDrainSignal().aborted &&
+    !background &&
     !(
       runId &&
       isCronOwnedRestartRun(getAgentRunContext(runId)) &&
@@ -76,7 +85,6 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
     )
       ? true
       : undefined;
-  const clientRunId = params.clientRunId ?? params.event.clientRunId;
   const operation = resumeOnShutdown
     ? ((runId ? findSessionControllerOperationByRunId(runId) : undefined) ??
       (clientRunId ? findSessionControllerOperationByRunId(clientRunId) : undefined))
@@ -103,7 +111,7 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
     const sessionEntry = await prepared;
     try {
       await persistPreparedGatewaySessionLifecycleEvent(
-        params,
+        guarded,
         phase,
         sessionEntry,
         config,
@@ -123,7 +131,7 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
             },
             persist: (assertCommitAllowed) =>
               persistPreparedGatewaySessionLifecycleEvent(
-                { ...params, assertCommitAllowed },
+                { ...guarded, assertCommitAllowed },
                 phase,
                 sessionEntry,
                 config,

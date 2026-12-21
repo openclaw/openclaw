@@ -5,6 +5,7 @@ import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-en
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../../agents/session-runtime-compat.js";
+import { SessionTranscriptWriterClaimReboundError } from "../../config/sessions/session-transcript-writer-claim-error.js";
 import {
   assertCronCandidateSandboxPlacement,
   assertCronRuntimeAuthorityCandidate,
@@ -18,6 +19,7 @@ import { RUN_STALE_TAKEOVER_MS } from "../../logging/diagnostic-run-activity.js"
 import { CommandLane } from "../../process/lanes.js";
 import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
 import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../sessions/input-provenance.js";
+import { getBackgroundSessionOperation } from "../../sessions/session-controller.background.js";
 import { markReplyRunStep } from "../../sessions/session-controller.watchdog-step.js";
 import { readUserTurnPromptReactionSource } from "../../sessions/user-turn-transcript-admission.js";
 import { sameModelRoute } from "../../shared/model-key.js";
@@ -244,6 +246,9 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         });
       },
       runCandidate: async (provider, model, runOptions) => {
+        if (getBackgroundSessionOperation(turn.replyOperation)) {
+          throw new SessionTranscriptWriterClaimReboundError();
+        }
         bindReplyFallbackSteeringRoute({
           operation: turn.replyOperation,
           provenance: runOptions.modelRoutingProvenance,

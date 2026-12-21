@@ -714,6 +714,8 @@ export const embeddedRunCleanupAttachment = Symbol("openclaw.embeddedRunCleanupA
 
 export type EmbeddedAgentQueueHandle = {
   kind?: "embedded";
+  canMoveToBackground?: () => boolean;
+  moveToBackground?: () => boolean;
   [embeddedRunCleanupAttachment]?: ActiveEmbeddedRunAttachment;
   runId?: string;
   readonly diagnosticOwner?: DiagnosticEmbeddedRunOwner;

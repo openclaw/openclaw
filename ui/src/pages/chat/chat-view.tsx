@@ -64,6 +64,7 @@ registerEnglishCatalog(registerChatSessionEnglish);
 export type { ChatProps } from "./chat-view-frame.ts";
 
 const BrowserSignIn = lazy(() => import("./components/chat-browser-sign-in.tsx"));
+const BackgroundRequests = lazy(() => import("./components/chat-background-requests.tsx"));
 const ExecApprovalCard = lazy(() => import("../../components/exec-approval-card-solid.tsx"), {
   export: "ExecApprovalCard",
 });
@@ -106,6 +107,11 @@ function ChatFooterContent(
   });
   return (
     <>
+      <Show when={input.props.onRunInBackground || input.props.backgroundRuns?.length}>
+        <ChatLazyBoundary>
+          <BackgroundRequests chat={input.props} />
+        </ChatLazyBoundary>
+      </Show>
       <Show
         when={
           input.presented &&

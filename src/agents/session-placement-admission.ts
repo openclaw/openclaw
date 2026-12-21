@@ -303,6 +303,7 @@ async function executeAdmittedSessionPlacementTurn(
         sessionId: claim.sessionId,
         sessionKeys: [params.replyOperation.key],
         start: settle,
+        deferUntilClear: true,
       });
     }
     assertPlacementCurrent?.();

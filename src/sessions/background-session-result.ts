@@ -10,6 +10,7 @@ import {
   readTranscriptEventId,
   readTranscriptEventMessage,
 } from "../config/sessions/session-accessor.sqlite-read.js";
+import { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
 import { withSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { findTranscriptEvent } from "../config/sessions/session-transcript-match.js";
 import type { SessionTranscriptAssistantMessage } from "../config/sessions/transcript.js";
@@ -36,6 +37,7 @@ export type BackgroundSessionResultProvenance =
 export async function commitBackgroundResultToSession(params: {
   agentId: string;
   sessionKey: string;
+  expectedSession?: Parameters<typeof isSameSessionOccurrence>[0] & { replyToId?: string };
   text: string;
   prepareDisplayContent?: () => Promise<readonly Record<string, unknown>[] | undefined>;
   onMessageCommitted?: SessionTranscriptTurnPersistOptions["onMessageCommitted"];
@@ -89,6 +91,9 @@ export async function commitBackgroundResultToSession(params: {
           if (!current?.sessionId) {
             return { ok: false, reason: `session deleted for sessionKey: ${sessionKey}` };
           }
+          if (params.expectedSession && !isSameSessionOccurrence(params.expectedSession, current)) {
+            return { ok: false, reason: "The chat changed while the request was running." };
+          }
           const sessionId = current.sessionId;
           const unavailable = resolveSessionWorkStartError(sessionKey, current, {
             expectedSessionId: sessionId,
@@ -128,6 +133,9 @@ export async function commitBackgroundResultToSession(params: {
             stopReason: "stop",
             timestamp: Date.now(),
             idempotencyKey,
+            ...(params.expectedSession?.replyToId
+              ? { openclawDelivery: { replyToId: params.expectedSession.replyToId } }
+              : {}),
             ...(params.displayOnly
               ? { excludeFromContext: true }
               : isSessionControllerWorkActive(storePath, [sessionKey, sessionId], params.agentId)

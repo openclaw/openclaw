@@ -1,5 +1,5 @@
+import { getSessionOperationClaim } from "../sessions/session-controller.background.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
-import { getSessionControllerEntryForOperation } from "../sessions/session-controller.identity.js";
 import { readReplyOperationPermissionCeiling } from "../sessions/session-controller.message-injection.js";
 import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
@@ -25,8 +25,8 @@ export function captureSessionRestartOperatorSource(
     if (requester) {
       return capture(requester.operatorAuthority);
     }
-    const claim = getSessionControllerEntryForOperation(operation).mailbox?.claim;
-    if (claim?.operation !== operation || claim.released || claim.releaseRequested) {
+    const claim = getSessionOperationClaim(operation);
+    if (!claim || claim.released || claim.releaseRequested) {
       return { kind: "unavailable", reason: "no-source" };
     }
     const sources = claim.sources;

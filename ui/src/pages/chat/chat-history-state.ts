@@ -75,6 +75,7 @@ type ChatHistoryLoadState =
       sessionKey: string;
       requestAgentId: string | undefined;
       sessionInfo: ChatHistoryResult["sessionInfo"];
+      backgroundRuns?: ChatHistoryResult["backgroundRuns"];
       deltaCursor?: string;
       sessionId?: string | null;
     }
@@ -409,6 +410,13 @@ export function resolveChatRefreshSendLeaf(state: ChatState, target?: ChatRefres
 export function getAcceptedChatHistorySession(state: ChatState) {
   const session = state.connected ? getAcceptedPaneHistory(state)?.sessionInfo : undefined;
   return session?.sessionId && state.currentSessionId === session.sessionId ? session : undefined;
+}
+
+export function chatBackgroundRuns(state: ChatState) {
+  const accepted = getAcceptedPaneHistory(state);
+  return state.currentSessionId && state.currentSessionId === accepted?.sessionId
+    ? accepted.backgroundRuns
+    : undefined;
 }
 
 export function getAcceptedChatRetryTarget(host: ChatState) {

@@ -60,6 +60,10 @@ const managerWriterQueues = resolveGlobalSingleton(
   () => new WeakMap<object, Map<string, StoreWriterQueue>>(),
 );
 
+export function hasPendingSessionManagerWrite(manager: SessionManagerCore): boolean {
+  return managerWriterQueues.get(manager)?.has("session") === true;
+}
+
 const managerWriteAssertions = resolveGlobalSingleton(
   Symbol.for("openclaw.sessionManagerWriteAssertions"),
   () => new AsyncLocalStorage<ReadonlyMap<object, () => void>>(),

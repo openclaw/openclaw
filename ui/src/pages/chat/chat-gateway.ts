@@ -556,6 +556,9 @@ export function handleChatGatewayEvent(
     if (!payload.runId || payload.runId !== state.chatRunId) {
       return null;
     }
+    if (payload.canMoveToBackground !== undefined) {
+      state.chatBackgroundReadyRunId = payload.canMoveToBackground ? payload.runId : undefined;
+    }
     const status = payload.retry
       ? typeof payload.seq === "number" && {
           phase: "retrying" as const,

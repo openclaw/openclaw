@@ -370,6 +370,10 @@ function handleSessionsChangedEvent(
   if (event && matchesChat && event.archived !== null) {
     setSelectedChatSessionArchived(state, event.archived);
   }
+  if (matchesChat && source?.reason === "chat.background") {
+    refreshChatEventHistory(state, presented, true);
+    return true;
+  }
   if (result.applied) {
     if (
       matchesChat &&

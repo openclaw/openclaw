@@ -123,6 +123,7 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
               placements: options.placements,
               runLocal,
               preparedPlacement,
+              operation: inputTurn.replyOperation,
               sessionReader: getReplyOperationSessionReader(inputTurn.replyOperation),
               assertCurrent,
             });

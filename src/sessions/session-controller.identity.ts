@@ -3,6 +3,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { LruCache } from "../infra/lru-cache.js";
 import { diagnosticLogger as diag } from "../logging/diagnostic-runtime.js";
 import { normalizeAgentId } from "../routing/session-key.js";
+import { currentSessionOperation } from "./session-controller.background.js";
 import type {
   ReplyOperation,
   SessionControllerInput,
@@ -93,12 +94,7 @@ export function getSessionControllerEntryForOperation(
   return entry;
 }
 export function isCurrentSessionControllerOperation(operation: ReplyOperation): boolean {
-  const entry = controllerStorage.controllerEntryByOperation.get(operation);
-  return (
-    entry !== undefined &&
-    controllerStorage.sessionControllers.get(entry.id) === entry &&
-    entry.active === operation
-  );
+  return currentSessionOperation(operation) !== undefined;
 }
 
 export function assertSessionControllerOperation(operation: ReplyOperation): void {

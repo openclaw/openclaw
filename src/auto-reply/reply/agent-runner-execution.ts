@@ -41,6 +41,7 @@ import {
   isCronExecutionInputProvenance,
   internalTurnRunProjection,
 } from "../../sessions/input-provenance.js";
+import { canMoveSessionOperationToBackground } from "../../sessions/session-controller.background.js";
 import { markReplyOperationExecutionStarted } from "../../sessions/session-controller.js";
 import {
   ERROR_DETAILS_SEPARATOR,
@@ -334,7 +335,12 @@ async function executeAgentTurnInternalLoop(
         phase: info.phase,
       });
       const startupPhase = resolveRunStartupPhase(info.phase);
-      if (startupPhase && startupPhase !== lastRunStartupPhase) {
+      if (
+        startupPhase &&
+        (startupPhase !== lastRunStartupPhase ||
+          (info.phase === "model_call_started" &&
+            canMoveSessionOperationToBackground(params.replyOperation)))
+      ) {
         lastRunStartupPhase = startupPhase;
         emitAgentRunStatusEvent({ runId, phase: startupPhase });
       }

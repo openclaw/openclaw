@@ -15,6 +15,7 @@ import { registerAgentRunDeadlineRenewer } from "../infra/agent-run-deadline.js"
 import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import { getGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { monotonicNow, remainingMonotonicMs } from "../shared/monotonic-time.js";
+import { canMoveSessionOperationToBackground } from "./session-controller.background.js";
 import { getSessionControllerSourceIdentity } from "./session-controller.identity.js";
 import { markSessionControllerInputRetiring } from "./session-controller.mailbox-source.js";
 import {
@@ -314,6 +315,16 @@ export function isRpcSourceExecuting(ref: RpcSourceRef | undefined): boolean {
 
 export function isRpcSourceActive(ref: RpcSourceRef | undefined): boolean {
   return isRpcSourceExecuting(ref) && getRpcSourceProjectSessionActive(ref) !== false;
+}
+
+export function canMoveChatRunToBackground(source?: RpcSourceRef): boolean {
+  return (
+    source?.adapter.kind === "chat-send" &&
+    source.adapter.backgroundInput !== undefined &&
+    !source.adapter.terminalOutcomeObserved &&
+    isRpcSourceActive(source) &&
+    canMoveSessionOperationToBackground(source.input.claim?.operation)
+  );
 }
 
 export function resolveRpcSourceSessionProgressState(

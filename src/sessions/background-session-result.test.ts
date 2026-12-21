@@ -708,6 +708,13 @@ it("follows the conversation key through a reset", async () => {
 
   await expect(
     target.commit({
+      expectedSession: { sessionId: target.sessionId, lifecycleRevision: "source-revision" },
+    }),
+  ).resolves.toMatchObject({ ok: false });
+  expect(await loadTranscriptEvents(target.scope)).toEqual([]);
+
+  await expect(
+    target.commit({
       idempotencyKey: "cron-current-completion:cron:job-key:5000",
       provenance: { kind: "cron", jobId: "job-key", runId: "cron:job-key:5000" },
     }),

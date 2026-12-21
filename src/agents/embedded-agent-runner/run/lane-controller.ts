@@ -30,6 +30,7 @@ import type {
   CommandQueueTaskDeadline,
 } from "../../../process/command-queue.types.js";
 import { withSessionTurn } from "../../../sessions/session-controller.admission.js";
+import { getBackgroundSessionOperation } from "../../../sessions/session-controller.background.js";
 import {
   assertSessionControllerOperation,
   markReplyOperationExecutionStarted,
@@ -51,7 +52,7 @@ import {
   resolveSessionPlacementTurnSettlementAssertion,
 } from "../../session-placement-forced-terminal-settlement.js";
 import type { EmbeddedAgentRunResult } from "../types.js";
-import { withReleasableExecutionCapacity } from "./execution-capacity.js";
+import { backgroundChatLane, withReleasableExecutionCapacity } from "./execution-capacity.js";
 import type { RunEmbeddedAgentParamsWithSessionFile } from "./internal-params.js";
 import {
   EMBEDDED_RUN_LANE_TIMEOUT_GRACE_MS,
@@ -505,9 +506,15 @@ export function createEmbeddedRunLaneController<
               activeGlobalCapacityTickets -= 1;
             }
           };
-          const queued = enqueue
-            ? enqueue(runTicket, queueOptions)
-            : enqueueCommandInLane(options.globalLane, runTicket, queueOptions);
+          const queued =
+            started && getBackgroundSessionOperation(options.getParams().replyOperation)
+              ? enqueueCommandInLane(backgroundChatLane(), runTicket, {
+                  ...queueOptions,
+                  priority: "background",
+                })
+              : enqueue
+                ? enqueue(runTicket, queueOptions)
+                : enqueueCommandInLane(options.globalLane, runTicket, queueOptions);
           return queued.catch((error: unknown) => {
             if (isCommandLaneTaskTimeoutError(error)) {
               laneTaskAbortController.abort(error);

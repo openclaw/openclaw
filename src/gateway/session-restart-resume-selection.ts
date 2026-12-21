@@ -21,12 +21,14 @@ import {
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { isCompletionReportInputProvenance } from "../sessions/input-provenance.js";
 import { readReplyOperationAcceptedUserReply } from "../sessions/reply-operation-accepted-reply.js";
+import { getBackgroundSessionOperation } from "../sessions/session-controller.background.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import { getSessionControllerEntryForOperation } from "../sessions/session-controller.identity.js";
 import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
 import { getRpcSourceForSignal } from "../sessions/session-controller.rpc-sources.js";
 import {
   activeSessionOperations,
+  getOperationBackendRunIds,
   hasCommittedReplyOperationOutcome,
 } from "../sessions/session-controller.state.js";
 import { resolveExplicitIncognitoAgentSqliteTarget } from "../state/openclaw-agent-db.paths.js";
@@ -144,7 +146,16 @@ export async function selectLiveRestartResumeSessions(
         children.size === 1 ? operatorSource : { kind: "unavailable", reason: "no-source" };
     }
   };
+  const backgroundRuns = new Set<string>();
   for (const operation of activeSessionOperations()) {
+    const background = getBackgroundSessionOperation(operation);
+    if (background) {
+      backgroundRuns.add(background.runId);
+      for (const id of getOperationBackendRunIds(operation) ?? []) {
+        backgroundRuns.add(id);
+      }
+      continue;
+    }
     const restartAborted = isAgentRunRestartAbortReason(operation.abortSignal.reason);
     if (operation.abortSignal.aborted && !restartAborted) {
       summary.record(
@@ -204,7 +215,7 @@ export async function selectLiveRestartResumeSessions(
   const sourceKey = (agentId: string, sessionKey: string, sessionId: string) =>
     JSON.stringify([agentId, sessionKey, sessionId]);
   for (const runId of listLiveAgentRunIds()) {
-    if (!hasAgentRunContextExecutionOwner(runId)) {
+    if (backgroundRuns.has(runId) || !hasAgentRunContextExecutionOwner(runId)) {
       continue;
     }
     const run = getAgentRunContext(runId);

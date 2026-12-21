@@ -14,7 +14,10 @@ import type {
   SessionControllerMailboxClaim,
   SessionMutationKind,
 } from "./session-controller.contracts.js";
-import { getSessionControllerSourceIdentity } from "./session-controller.identity.js";
+import {
+  getSessionControllerSourceIdentity,
+  isCurrentSessionControllerOperation,
+} from "./session-controller.identity.js";
 import {
   findSessionControllerEntries,
   sessionControllers,
@@ -47,7 +50,8 @@ export function resolveSessionEffectAdmission(
   const operation = effect.ref.operation;
   const finishingCapturedTurn = Boolean(
     operation &&
-    entry.active === operation &&
+    state.operations.has(operation) &&
+    isCurrentSessionControllerOperation(operation) &&
     state.mutations.some((mutation) => mutation.operations.has(operation)),
   );
   const borrowsMutation = state.mutations.some((mutation) => current?.mutations.has(mutation));

@@ -80,6 +80,7 @@ import type {
 import { sessionManagerReadTranscriptBranch } from "./session-manager-view-types.js";
 import {
   appendSessionTranscriptNote,
+  hasPendingSessionManagerWrite,
   withSessionManagerWrite,
 } from "./session-manager-write-admission.js";
 import {
@@ -127,6 +128,10 @@ export function findInheritedBranchEnd(
     : end;
 }
 
+export const sessionManagerDetachPersistence = Symbol.for(
+  "openclaw.session-manager.detach-persistence",
+);
+
 export class SessionManager extends SessionManagerBranching {
   private preparedInitialContext?: { branch: SessionEntry[]; writeToken: string; view: object };
   [sessionManagerInheritedMessages]?: () => WeakSet<AgentMessage> | undefined;
@@ -146,6 +151,17 @@ export class SessionManager extends SessionManagerBranching {
     this.preparedInitialContext = undefined;
     this[sessionManagerInheritedMessages] = undefined;
     super[sessionManagerReleaseTranscript]();
+  }
+
+  [sessionManagerDetachPersistence](): boolean {
+    if (!this.persistenceTarget || hasPendingSessionManagerWrite(this)) {
+      return false;
+    }
+    this.persistenceTarget = undefined;
+    this.transcriptVersion = undefined;
+    this.transcriptMutationAt = undefined;
+    this.hydrationRevision++;
+    return true;
   }
 
   [sessionManagerReadTranscriptStart]() {

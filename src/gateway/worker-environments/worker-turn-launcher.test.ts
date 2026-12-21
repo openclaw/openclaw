@@ -25,6 +25,7 @@ import {
 import { loadSessionEntryForAdmission } from "../../config/sessions/session-accessor.sqlite-entry-admission.js";
 import * as sessionEntryReader from "../../config/sessions/session-entry-read-runtime.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
+import { moveSessionOperationToBackground } from "../../sessions/session-controller.background.js";
 import { isCompetingSessionControllerWorkActive } from "../../sessions/session-controller.lifecycle.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.session-reader.js";
@@ -481,6 +482,50 @@ describe("worker turn launcher local placement", () => {
       expect(runLocal).not.toHaveBeenCalled();
     },
   );
+
+  it("keeps local placement claimed when the background run finishes first", async () => {
+    const original = createReplyOperation({ ...fx.sessionTarget, resetTriggered: false });
+    const handle = { ...createEmbeddedRunHandle({ runId: "first" }), moveToBackground: () => true };
+    try {
+      await localProvider.executeTurn(
+        runIdentity("first"),
+        { ...fx.turn("first"), replyOperation: original },
+        async () => {
+          attachActiveEmbeddedRun(
+            fx.SESSION_ID,
+            handle,
+            fx.SESSION_KEY,
+            undefined,
+            "main",
+            original,
+          );
+          const settle = resolveSessionPlacementForcedTerminalSettlement();
+          assert(settle);
+          expect(moveSessionOperationToBackground(original, "first", "First")).toBe(true);
+          const next = createReplyOperation({ ...fx.sessionTarget, resetTriggered: false });
+          try {
+            return await localProvider.executeTurn(
+              runIdentity("next"),
+              { ...fx.turn("next"), replyOperation: next },
+              async () => {
+                await settle();
+                await expect(
+                  localProvider.executeLocalTurn(runIdentity("other"), localResult),
+                ).rejects.toThrow(/active turn claim/i);
+                return localResult();
+              },
+            );
+          } finally {
+            next.complete();
+          }
+        },
+      );
+      expect(fx.placements.get(fx.SESSION_ID)?.turnClaim).toBeNull();
+    } finally {
+      detachActiveEmbeddedRun(fx.SESSION_ID, handle, fx.SESSION_KEY);
+      original.complete();
+    }
+  });
 
   it("does not let a stale local finally release a reclaimed run id", async () => {
     const firstStarted = createDeferred();

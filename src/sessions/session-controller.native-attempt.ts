@@ -20,10 +20,11 @@ export function attachControllerNativeAttempt(
   attachment: EmbeddedRunAttachment,
 ): void {
   assertSessionControllerOperation(operation);
-  if (attachment.operation !== operation) {
+  const entry = getSessionControllerEntryForOperation(operation);
+  if (attachment.operation !== operation || entry.active !== operation) {
     throw new Error("Native attachment does not match its controller operation");
   }
-  getSessionControllerEntryForOperation(operation).attachment = attachment;
+  entry.attachment = attachment;
 }
 
 export function detachControllerNativeAttempt(

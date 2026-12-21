@@ -1,3 +1,4 @@
+import { SessionTranscriptWriterClaimReboundError } from "../../config/sessions/session-transcript-writer-claim-error.js";
 import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../context-engine/host-compat.js";
 import { resolveContextEngineOwnerPluginId } from "../../context-engine/registry.js";
 import { buildContextEngineRuntimeSettings } from "../../context-engine/runtime-settings.js";
@@ -5,6 +6,7 @@ import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { withProviderRateLimitRetryDeadline } from "../../llm/provider-rate-limit.js";
 import { withClaimingHookAdmission } from "../../plugins/hook-claim-admission.js";
 import { projectMemoryBudgetForRun } from "../../plugins/project-memory-budget.js";
+import { getBackgroundSessionOperation } from "../../sessions/session-controller.background.js";
 import {
   getAdmittedRunDelegatedAuthority,
   resolveAdmittedRunActiveAssertion,
@@ -245,6 +247,9 @@ export async function runPreparedEmbeddedLoop(
         throw new Error("embedded run requires an active admitted run");
       }
       assertAdmittedActive();
+      if (getBackgroundSessionOperation(params.replyOperation)) {
+        throw new SessionTranscriptWriterClaimReboundError();
+      }
       providerReview.beginAttempt();
       const attemptRuntimeSnapshot = preparedRuntime.snapshot();
       const {

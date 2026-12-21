@@ -12,6 +12,8 @@ import {
 } from "../../agent-run-terminal-outcome.js";
 import { isToolBatchBoundarySafe } from "../../context-pressure.js";
 import { agentSessionSetContextReplacementHook } from "../../sessions/agent-session-compaction.js";
+import { hasPendingSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
+import { sessionManagerDetachPersistence } from "../../sessions/session-manager.js";
 import { getGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
 import { log } from "../logger.js";
 import { declarePromptHistoryRewrite } from "../prompt-cache-observability.js";
@@ -164,6 +166,23 @@ export async function runEmbeddedAttemptExecutionPhase(
     getUserTranscriptContexts: sessionRuntime.boundary.getUserTranscriptContexts,
     onModelUsage,
     applyPermissionMode: input.lifecycle.applyPermissionMode,
+    background: {
+      available: () =>
+        !attempt.sessionManager &&
+        !attempt.nativePlacementSandbox &&
+        isModelCallActive() &&
+        sessionRuntime.sessionManager.isPersisted() &&
+        !sessionRuntime.sessionManager.hasPendingToolResults?.() &&
+        !hasPendingSessionManagerWrite(sessionRuntime.sessionManager),
+      detach: () => {
+        if (!sessionRuntime.sessionManager[sessionManagerDetachPersistence]()) {
+          return false;
+        }
+        delete toolBase.nestedToolActivityState.accepted?.target;
+        attempt.sessionPersistence = "detached";
+        return true;
+      },
+    },
     runAbortController: input.runAbortController,
     abortRun,
     markExternalAbort: () => mergeTerminal({ kind: "aborted", source: "external" }),

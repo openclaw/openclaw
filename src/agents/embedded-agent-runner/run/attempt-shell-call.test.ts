@@ -13,9 +13,10 @@ const mailbox = vi.hoisted(() => ({ sources: [] as unknown[] }));
 vi.mock("../../../sessions/session-controller.identity.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../sessions/session-controller.identity.js")>()),
   isCurrentSessionControllerOperation: () => true,
-  getSessionControllerEntryForOperation: (operation: unknown) => ({
-    mailbox: { claim: { operation, sources: mailbox.sources } },
-  }),
+}));
+vi.mock("../../../sessions/session-controller.background.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../sessions/session-controller.background.js")>()),
+  getSessionOperationClaim: (operation: unknown) => ({ operation, sources: mailbox.sources }),
 }));
 
 afterEach(() => controllerTesting.resetSessionControllerForTest());

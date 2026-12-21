@@ -41,6 +41,7 @@ import {
 import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { parseAgentSessionKey } from "../../../routing/session-key.js";
+import { getBackgroundSessionOperation } from "../../../sessions/session-controller.background.js";
 import { isCurrentSessionControllerOperation } from "../../../sessions/session-controller.identity.js";
 import { beginSessionEffect } from "../../../sessions/session-controller.lifecycle.js";
 import { getReplyOperationSessionReader } from "../../../sessions/session-controller.session-reader.js";
@@ -611,6 +612,9 @@ async function claimPersistedAgentSessionWriter(
 export async function claimAgentSessionWriter(
   params: RunEmbeddedAgentParams,
 ): Promise<AgentSessionWriterFence | undefined> {
+  if (getBackgroundSessionOperation(params.replyOperation)) {
+    throw new SessionTranscriptWriterClaimReboundError();
+  }
   const snapshot = await assertAgentHarnessRunAdmission(params);
   return snapshot ? claimPersistedAgentSessionWriter(params, snapshot) : undefined;
 }

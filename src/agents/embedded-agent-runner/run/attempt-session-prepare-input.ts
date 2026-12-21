@@ -34,6 +34,7 @@ type SessionBoundaryAttempt = Pick<
   | "prompt"
   | "promptCacheKey"
   | "replayCurrentTranscript"
+  | "replyOperation"
   | "sessionId"
   | "sessionKey"
   | "skipPreparedUserTurnMessage"

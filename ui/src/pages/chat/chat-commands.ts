@@ -18,7 +18,7 @@ import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { readChatSessionActionAccess } from "./chat-session-action-access.ts";
 import { transcriptMessageSourceKey } from "./chat-thread-item-identity.ts";
 import type { ChatExportResult } from "./export.ts";
-import { handleAbortChat } from "./run-lifecycle.ts";
+import { chatStopScope, handleAbortChat } from "./run-lifecycle.ts";
 import type { ChatScrollHost } from "./scroll.ts";
 import { lastUserMessageIndex } from "./stream-causal-boundary.ts";
 
@@ -61,7 +61,9 @@ export function requireChatSessionAction(
   host: ChatCommandHost,
   action: "abort" | "compact" | "reset",
 ): boolean {
-  const access = readChatSessionActionAccess(currentSessionAccessSnapshot(host), false, {
+  const exact = action === "abort" && !chatStopScope(host);
+  const access = readChatSessionActionAccess(currentSessionAccessSnapshot(host), exact, {
+    runId: exact ? host.chatRunId : undefined,
     session: host.sessionsResult?.sessions.find((row) =>
       visibleSessionMatches(host, row.key, row.agentId ?? host.sessionsResultAgentId ?? undefined),
     ),
@@ -171,7 +173,7 @@ export async function dispatchChatSlashCommand(
     if (!requireChatSessionAction(host, "abort")) {
       return "failed";
     }
-    await handleAbortChat(host, { scope: "session" });
+    await handleAbortChat(host, { scope: chatStopScope(host) });
     return "completed";
   }
   if (

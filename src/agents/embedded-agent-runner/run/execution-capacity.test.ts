@@ -5,6 +5,10 @@ import {
   withModelTransportContext,
 } from "../../../llm/model-transport-context.js";
 import {
+  getBackgroundOwnerLane,
+  getBackgroundWorkSnapshot,
+} from "../../../process/background-work.js";
+import {
   enqueueCommandInLane,
   getCommandLaneSnapshot,
   setCommandLaneConcurrency,
@@ -16,11 +20,59 @@ import { createDeferredCore } from "../../../shared/deferred.js";
 import { createTestGatewayScheduler } from "../../../test-utils/gateway-scheduler-clock.js";
 import { expectCollected } from "../../../test-utils/retention.js";
 import { SessionManager } from "../../sessions/session-manager.js";
-import { outsideExecutionCapacity, withReleasableExecutionCapacity } from "./execution-capacity.js";
+import {
+  outsideExecutionCapacity,
+  prepareBackgroundCapacityMove,
+  withReleasableExecutionCapacity,
+} from "./execution-capacity.js";
 
 const lane = "projection-recovery-capacity";
 
 afterEach(resetCommandQueueStateForTest);
+
+it("moves a running ticket into free background capacity until Stop", async () => {
+  setCommandLaneConcurrency("main", 1);
+  const otherLane = getBackgroundOwnerLane("other", { concurrent: true });
+  const free = createDeferredCore();
+  const holders = Array.from({ length: getBackgroundWorkSnapshot().maxConcurrent }, () =>
+    enqueueCommandInLane(otherLane, () => free.promise),
+  );
+  const ready = createDeferredCore<ReturnType<typeof prepareBackgroundCapacityMove>>();
+  const stop = new AbortController();
+  const run = vi.fn(async () => {
+    ready.resolve(prepareBackgroundCapacityMove());
+    await new Promise<void>((resolve) => {
+      stop.signal.addEventListener("abort", () => resolve());
+    });
+    stop.signal.throwIfAborted();
+  });
+  const work = withReleasableExecutionCapacity(
+    (task) => enqueueCommandInLane("main", task, { abortSignal: stop.signal }),
+    run,
+  );
+  const next = enqueueCommandInLane("main", async () => "next");
+  try {
+    const move = await ready.promise;
+    const detach = vi.fn(() => true);
+    expect(move.available()).toBe(false);
+    expect(move.move(detach)).toBe(false);
+    expect(detach).not.toHaveBeenCalled();
+    free.resolve();
+    await Promise.all(holders);
+    expect(move.available()).toBe(true);
+    expect(move.move(detach)).toBe(true);
+    await expect(next).resolves.toBe("next");
+    expect(getBackgroundWorkSnapshot().activeCount).toBe(1);
+    stop.abort();
+    await expect(work).rejects.toBe(stop.signal.reason);
+    expect(run).toHaveBeenCalledOnce();
+    expect(getBackgroundWorkSnapshot().activeCount).toBe(0);
+  } finally {
+    free.resolve();
+    stop.abort();
+    await Promise.allSettled([...holders, work, next]);
+  }
+});
 
 it("releases completed tasks while their scheduled request contexts remain live", async () => {
   const scheduler = createTestGatewayScheduler();
