@@ -224,6 +224,9 @@ const rpc = async (method, params = {}, admin = false) =>
 const list = async () => json(await cli(["sandbox", "list", "--json"])).containers;
 const inspect = (id) => JSON.parse(podman(["inspect", id]))[0];
 const key = (i) => `agent:${i < managed ? "main" : "other"}:dashboard:native-admission-${i}`;
+const measuredKeys = [
+  ...new Set([key(0), ...Array.from({ length: repetitions }, (_, i) => key(i % managed))]),
+];
 const until = async (fn, label, timeout = 180_000) => {
   const end = Date.now() + timeout;
   while (Date.now() < end) {
@@ -387,6 +390,13 @@ async function reset(saved) {
   await fs.rm(data, { recursive: true, force: true });
   run("cp", ["-a", "--reflink=auto", snapshot, data]);
   for (const x of saved.filter((x) => x.running)) podman(["start", x.id]);
+  try {
+    await start("stable", `refresh-${randomUUID()}`);
+    for (const sessionKey of measuredKeys) await turn(sessionKey);
+  } finally {
+    await stop();
+  }
+  assertInventory(saved);
 }
 async function assertPreserved(saved) {
   assertInventory(saved);
@@ -551,7 +561,12 @@ try {
     });
   await stop();
   for (const x of saved) if (inspect(x.id).State.Running) podman(["stop", "--time", "2", x.id]);
-  for (const x of saved.slice(0, Math.min(4, count))) {
+  const active = measuredKeys.map(runtimeFor);
+  for (const x of saved) {
+    if (active.length >= Math.min(4, count)) break;
+    if (!active.includes(x)) active.push(x);
+  }
+  for (const x of active) {
     podman(["start", x.id]);
     x.running = true;
   }
