@@ -11,6 +11,7 @@ import {
 import { createSqliteDatabaseAdmissionRelay } from "../../infra/sqlite-worker-operation-admission.js";
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { appendTranscriptMessage, upsertSessionEntryCore } from "./session-accessor.js";
 import { importSqliteSessionRowsBatch } from "./session-accessor.sqlite-import.js";
 import { readSessionTranscriptModelContext } from "./session-accessor.sqlite-model-context.js";
 import {
@@ -352,4 +353,38 @@ it("keeps discarded-prefix projected costs when there is no semantic boundary", 
       outputs.push(events.map((event) => event.id).join(","));
     }
     expect(outputs).toEqual(["same-header,e58,e59,e60", "same-header,e55,e56,e57,e58,e59,e60"]);
+  }));
+
+it("keeps the inference source when a delivery mirror displaces the reply from the page", () =>
+  withOpenClawTestState({ label: "mirror-model-source" }, async (state) => {
+    const scope = {
+      agentId: "main",
+      sessionId: "page-model",
+      sessionKey: "agent:main:page-model",
+      storePath: state.statePath("transcript.sqlite"),
+    };
+    await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    const appendReply = (provider: string, model: string, time: number) =>
+      appendTranscriptMessage(scope, {
+        message: { role: "assistant", provider, model, timestamp: time, content: "Reply" },
+      });
+    await appendReply("openai", "model-a", 1);
+    const request = { limits: { maxEvents: 2, maxBytes: 4096 } };
+    const [, appended] = await readWorker(
+      { scope, requests: [request, request] },
+      async (index) => {
+        if (index === 0) {
+          await appendReply("openclaw", "delivery-mirror", 2);
+          await appendTranscriptMessage(scope, {
+            message: { role: "user", content: "Next", timestamp: 3 },
+          });
+        }
+      },
+    );
+    const [cold, repeated] = await readWorker({ scope, requests: [request, request] });
+    expect(cold!.json).toContain('"modelId":"model-a"');
+    expect(repeated!.navigationRows).toBe(0);
+    expect(appended!.navigationRows).toBeLessThanOrEqual(2);
+    expect.soft(appended!.json).toBe(cold!.json);
+    expect(repeated!.json).toBe(cold!.json);
   }));
