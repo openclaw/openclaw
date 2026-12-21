@@ -16,6 +16,7 @@ import { danger } from "openclaw/plugin-sdk/runtime-env";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import type { Client } from "../internal/discord.js";
 import { withDiscordRequestAuthority } from "../internal/request-authority.js";
+import { createDiscordHistoryEditWindow, type DiscordHistoryEditWindow } from "./history-edits.js";
 import type { DiscordIngressDispatchResult, DiscordIngressLifecycle } from "./ingress.js";
 import type { DiscordMessageEvent } from "./listeners.js";
 import { createDiscordLivePolicyReader, type DiscordLivePolicyReader } from "./live-policy.js";
@@ -23,6 +24,7 @@ import { createDiscordAvatarResolver } from "./message-avatar.js";
 import { resolveDiscordMessageChannelId } from "./message-channel-info.js";
 import {
   hasDiscordMessageStickers,
+  resolveDiscordReferencedReplyMessage,
   resolveDiscordReferencedReplyMessageId,
 } from "./message-forwarded.js";
 import type { DiscordMessagePreflightParams } from "./message-handler.preflight.types.js";
@@ -144,6 +146,7 @@ export function createDiscordMessageDispatcher(
     abortSignal?: AbortSignal;
     turnAdoptionLifecycle?: DiscordIngressLifecycle;
     debounceKey?: string;
+    replyEdits?: { window: DiscordHistoryEditWindow; stop: () => void };
     prepared?: Awaited<
       ReturnType<typeof import("./message-debounce.js").prepareDiscordDebounceSource>
     >;
@@ -177,19 +180,22 @@ export function createDiscordMessageDispatcher(
       return createFlush({
         lifecycle: ingress.lifecycle,
         dispatch: async (admissionLifecycle) => {
+          const last = entries.at(-1);
           for (const entry of entries) {
             pendingDebounceEntries.delete(entry);
+            if (entry !== last) {
+              entry.replyEdits?.stop();
+            }
           }
-          const last = entries.at(-1);
           if (!last) {
             return;
           }
           const abortSignal = last.abortSignal;
-          if (abortSignal?.aborted) {
-            await ingress.cancel();
-            return;
-          }
           try {
+            if (abortSignal?.aborted) {
+              await ingress.cancel();
+              return;
+            }
             const ctx = await racePromiseWithAbortSignal(
               () =>
                 preflightMessage(last.data, last.client, {
@@ -243,7 +249,10 @@ export function createDiscordMessageDispatcher(
                 try {
                   await racePromiseWithAbortSignal(async () => {
                     const { processDiscordMessage } = await loadMessageProcessRuntime();
-                    await processDiscordMessage({ ...ctx, abortSignal: processAbortSignal });
+                    await processDiscordMessage(
+                      { ...ctx, abortSignal: processAbortSignal },
+                      last.replyEdits?.window,
+                    );
                   }, processAbortSignal);
                   if (processAbortSignal?.aborted) {
                     await ingress.cancel();
@@ -269,6 +278,8 @@ export function createDiscordMessageDispatcher(
               return;
             }
             throw error;
+          } finally {
+            last.replyEdits?.stop();
           }
         },
       });
@@ -279,6 +290,7 @@ export function createDiscordMessageDispatcher(
     onCancel: (entries) => {
       for (const entry of entries) {
         pendingDebounceEntries.delete(entry);
+        entry.replyEdits?.stop();
         const settlement = fanInChannelIngressLifecycles([entry.turnAdoptionLifecycle])
           .cancel()
           .catch((error: unknown) => {
@@ -321,6 +333,13 @@ export function createDiscordMessageDispatcher(
       if (channelId && author?.id) {
         const replyTargetId = resolveDiscordReferencedReplyMessageId(data.message);
         entry.debounceKey = `discord:${params.accountId}:${channelId}:${author.id}:reply:${replyTargetId ?? "none"}`;
+        if (!data.guild_id && replyTargetId && debouncer.shouldBuffer(entry)) {
+          const target = resolveDiscordReferencedReplyMessage(data.message);
+          if (target?.channelId === channelId && target.id === replyTargetId && target.author) {
+            const window = createDiscordHistoryEditWindow(client, channelId);
+            entry.replyEdits = { window, stop: window.subscribe(target) };
+          }
+        }
         if (data.guild_id && debouncer.shouldBuffer(entry)) {
           entry.prepared = await racePromiseWithAbortSignal(async () => {
             const { prepareDiscordDebounceSource } = await import("./message-debounce.js");

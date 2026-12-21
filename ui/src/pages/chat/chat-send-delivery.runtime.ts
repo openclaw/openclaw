@@ -1,4 +1,9 @@
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import {
+  classifyControlUiErrorOutcome,
+  getControlUiSendTiming,
+  rekeyControlUiSendTiming,
+} from "../../app/interaction-timing.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { trimHumanMentions } from "../../lib/chat/human-mentions.ts";
 import {
@@ -307,12 +312,19 @@ export async function sendPreparedChatQueueItem(
         });
       }
 
+      const sendTiming = getControlUiSendTiming(runId);
       try {
         if (options?.canDispatch && !options.canDispatch()) {
           if (!setState("failed", INTERRUPTED_SETTINGS_WAIT_ERROR)) {
+            sendTiming?.cancel();
             return storageFailed();
           }
           reportFailure(INTERRUPTED_SETTINGS_WAIT_ERROR);
+          if (isVisible()) {
+            sendTiming?.finish("error");
+          } else {
+            sendTiming?.cancel();
+          }
           return "failed";
         }
         const deliveryLeafEntryId =
@@ -445,6 +457,11 @@ export async function sendPreparedChatQueueItem(
           reportFailure(error, {
             inline: storageMode === "durable" && !restoreCommand,
           });
+          if (isVisible()) {
+            sendTiming?.finish(ack.status === "timeout" ? "timeout" : "error");
+          } else {
+            sendTiming?.cancel();
+          }
           return "failed";
         }
         const completed = ack.status === "ok";
@@ -555,7 +572,19 @@ export async function sendPreparedChatQueueItem(
         }
         discardChatAttachmentDataUrls(excludeComposerAttachments(host, attachments));
         if (retirementFailed) {
+          if (isVisible()) {
+            sendTiming?.finish("error");
+          } else {
+            sendTiming?.cancel();
+          }
           return storageFailed(chatQueueCleanupError());
+        }
+        if (retirement !== "retained") {
+          if (isVisible()) {
+            sendTiming?.finish("ok");
+          } else {
+            sendTiming?.cancel();
+          }
         }
         return retirement === "retained" ? "pending" : "sent";
       } catch (err) {
@@ -613,16 +642,19 @@ export async function sendPreparedChatQueueItem(
             if (!current || !sameQueuedDeliveryVersion(failed, current)) {
               return "failed";
             }
+            const retryRunId = generateUUID();
             const retry = updateQueuedSendItem(host, storageMode, id, (item) => ({
               ...item,
-              sendRunId: generateUUID(),
+              sendRunId: retryRunId,
               sendError: undefined,
               sessionId: restriction.recovery?.sessionId,
               sendState: "sending",
             }));
             if (!retry) {
+              sendTiming?.cancel();
               return storageFailed();
             }
+            rekeyControlUiSendTiming(runId, retryRunId);
             return await sendQueuedChatMessage(
               host,
               id,
@@ -635,9 +667,19 @@ export async function sendPreparedChatQueueItem(
           reportFailure((isVisible() && host.chatError) || error, {
             inline: storageMode === "durable" && !restored,
           });
+          if (isVisible()) {
+            const outcome = classifyControlUiErrorOutcome(err);
+            if (outcome) {
+              sendTiming?.finish(outcome);
+            } else {
+              sendTiming?.cancel();
+            }
+          } else {
+            sendTiming?.cancel();
+          }
           return "failed";
         }
-        return settleQueuedChatSendFailure(
+        const failureResult = settleQueuedChatSendFailure(
           host,
           queued,
           prepared,
@@ -654,6 +696,19 @@ export async function sendPreparedChatQueueItem(
             ),
           { finishSending, isVisible, presentationSessionKey },
         );
+        if (failureResult === "failed") {
+          if (isVisible()) {
+            const outcome = classifyControlUiErrorOutcome(err);
+            if (outcome) {
+              sendTiming?.finish(outcome);
+            } else {
+              sendTiming?.cancel();
+            }
+          } else {
+            sendTiming?.cancel();
+          }
+        }
+        return failureResult;
       } finally {
         finishSending();
       }
