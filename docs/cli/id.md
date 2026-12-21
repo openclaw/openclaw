@@ -63,8 +63,10 @@ selected by default. For unassigned members, choose a role in **Reconnect people
 after the switch. If a selected role changes, review the list again before proceeding.
 Sign in with the owner account and save the new recovery kit. Compare
 the address and kit ID with the downloaded file name. If either differs, cancel.
-Until you switch, v1 keeps working. Cancelling or restarting the Gateway before
-then discards the attempt and the new kit never becomes active.
+Until you switch, v1 keeps working. If you reopen an interrupted upgrade and see
+**Sign in to cancel**, sign in with the owner account to discard the attempt.
+If another tab is still running setup, cancel there first. Canceling or restarting
+the Gateway before the switch discards the attempt and the new kit never becomes active.
 
 Local access still works during the switch. If the local Control UI reports
 unconfirmed background work, the switch hasn't started. Reconnect the listed

@@ -164,6 +164,7 @@ function open(
   });
   const client = createTestGatewayClient(request);
   const h = createGatewayHarness(client);
+  const attempt = vi.fn();
   const reopen = () =>
     showRemoteSetupDialog({
       client,
@@ -172,10 +173,11 @@ function open(
       status,
       basePath: "",
       interrupted: false,
-      attempt: vi.fn(),
+      attempt,
     });
   return {
     request,
+    attempt,
     invites,
     result: reopen(),
     reopen,
@@ -198,9 +200,73 @@ it.each([
 ] as const)("reads progress from %s without repeating confirmation", async (state, text) => {
   const { request } = open(upgrade(state));
   await shows(text);
+  if (state === "switching" || state === "retiring") {
+    expect(document.body.textContent).not.toContain("Sign in to cancel");
+  }
   await click("Refresh");
   await shows("Remote access is ready");
   expect(request).not.toHaveBeenCalledWith("openclawId.authority", expect.anything());
+});
+it.each(["preparing", "confirmed"] as const)(
+  "signs in to cancel a reopened %s upgrade and refreshes the review",
+  async (state) => {
+    const { request, result, reopen } = open(upgrade(state), upgrade("available"));
+    await click("Close");
+    expect(await result).toBe(false);
+    expect(request).not.toHaveBeenCalled();
+    const reopened = reopen();
+    await click("Sign in to cancel");
+    await shows("Morgan · operator");
+    expect(account.signInWithOpenClawId).toHaveBeenCalledTimes(1);
+    expect(account.signInWithOpenClawId).toHaveBeenCalledBefore(request);
+    expect(account.requestOpenClawIdLinkCode).not.toHaveBeenCalled();
+    expect(request.mock.calls).toEqual([
+      ["openclawId.authority", { action: "setup_cancel" }],
+      ["openclawId.status", {}],
+    ]);
+    await click("Cancel");
+    expect(await reopened).toBe(false);
+    expect(request).toHaveBeenCalledTimes(2);
+  },
+);
+it("does not cancel if the dialog closes during sign-in", async () => {
+  const signIn = Promise.withResolvers<Awaited<ReturnType<typeof account.signInWithOpenClawId>>>();
+  vi.mocked(account.signInWithOpenClawId).mockReturnValueOnce(signIn.promise);
+  const { request, result } = open(upgrade("confirmed"));
+  await click("Sign in to cancel");
+  await click("Close");
+  expect(await result).toBe(false);
+  signIn.resolve({
+    sub: "owner",
+    idToken: "fresh",
+    email: null,
+    name: null,
+    exp: Date.now() / 1000 + 360,
+  });
+  await signIn.promise;
+  expect(request).not.toHaveBeenCalled();
+});
+it("clears the interruption when the preparation is already gone", async () => {
+  const { request, attempt } = open(upgrade("preparing"), upgrade("available"));
+  request.mockRejectedValueOnce(refusal("setup_refused"));
+  await click("Sign in to cancel");
+  await shows("Sign in to continue");
+  expect(attempt).toHaveBeenLastCalledWith(false);
+  expect(document.body.textContent).not.toContain("Cancel setup in the original tab");
+});
+it("explains a refused cancellation and follows the Gateway into switching", async () => {
+  const { request } = open(upgrade("preparing"), upgrade("switching"));
+  request
+    .mockRejectedValueOnce(refusal("setup_refused"))
+    .mockResolvedValueOnce(upgrade("confirmed"));
+  await click("Sign in to cancel");
+  await shows("Cancel setup in the original tab");
+  expect(document.body.textContent).not.toContain("Private server diagnostic");
+  request.mockRejectedValueOnce(refusal("setup_refused"));
+  await click("Sign in to cancel");
+  await shows("Switching remote access");
+  expect(document.body.textContent).not.toContain("Sign in to cancel");
+  expect(document.body.textContent).not.toContain("Cancel setup in the original tab");
 });
 it.each(["available", "switching", "retiring"] as const)(
   "shows Gateway instructions while the upgrade is %s",
@@ -711,13 +777,7 @@ it("returns to the first step when setup_key reports an insecure address", async
   expect(request.mock.calls).toEqual([["openclawId.authority", { action: "setup_key", hostname }]]);
 });
 
-it.each([
-  ["upgrade_work_unconfirmed", "Reconnect the affected workers", undefined],
-  ["upgrade_work_unconfirmed", "Stop build-1 on worker-17.", "Stop build-1 on worker-17."],
-  ["upgrade_binding_changed", "Check the address and start again.", undefined],
-  ["upgrade_inventory_unavailable", "Check Automations and try again.", undefined],
-  ["upgrade_gateway_key_unavailable", "Restore the original Gateway key", undefined],
-] as const)("explains %s after a discarded attempt: %s", async (code, reason, projected) => {
+async function readyToSwitch(latest: OpenClawIdStatusResult) {
   vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
   vi.spyOn(setup, "prepareRemoteSetup").mockResolvedValue({
     kit: "private",
@@ -726,8 +786,6 @@ it.each([
     expiresAtMs: Date.now() + 60000,
     prove: async () => "proof",
   });
-  const latest = upgrade("available");
-  latest.upgrade!.reason = projected;
   const { request } = open(upgrade("available"), latest);
   await click("Sign in to continue");
   await click("Download recovery kit");
@@ -737,6 +795,35 @@ it.each([
   await shows("Confirm and switch");
   document.querySelector<HTMLInputElement>("input[type=checkbox]")?.click();
   flush();
+  return request;
+}
+
+it("starts with an unchecked new kit after canceling a rejected confirmation", async () => {
+  const request = await readyToSwitch(upgrade("available"));
+  request
+    .mockRejectedValueOnce(refusal("setup_refused"))
+    .mockResolvedValueOnce(upgrade("confirmed"));
+  await click("Switch remote access");
+  await click("Sign in to cancel");
+  await click("Sign in to continue");
+  await shows("Save your new recovery kit");
+  expect(document.querySelector<HTMLInputElement>("input[type=checkbox]")?.disabled).toBe(true);
+  await click("Cancel");
+  expect(request.mock.calls.filter(([, params]) => params.action === "setup_cancel")).toHaveLength(
+    2,
+  );
+});
+
+it.each([
+  ["upgrade_work_unconfirmed", "Reconnect the affected workers", undefined],
+  ["upgrade_work_unconfirmed", "Stop build-1 on worker-17.", "Stop build-1 on worker-17."],
+  ["upgrade_binding_changed", "Check the address and start again.", undefined],
+  ["upgrade_inventory_unavailable", "Check Automations and try again.", undefined],
+  ["upgrade_gateway_key_unavailable", "Restore the original Gateway key", undefined],
+] as const)("explains %s after a discarded attempt: %s", async (code, reason, projected) => {
+  const latest = upgrade("available");
+  latest.upgrade!.reason = projected;
+  const request = await readyToSwitch(latest);
   request.mockRejectedValueOnce(refusal(code));
   await click("Switch remote access");
   await shows("Start again");

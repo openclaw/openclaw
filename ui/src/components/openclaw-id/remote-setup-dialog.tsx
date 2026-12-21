@@ -50,6 +50,10 @@ function upgradeFailure(error: unknown) {
   }
 }
 
+function isPreparation(status: OpenClawIdStatusResult) {
+  return status.upgrade?.state === "preparing" || status.upgrade?.state === "confirmed";
+}
+
 function Impact(props: { impact: NonNullable<OpenClawIdStatusResult["upgrade"]>["impact"] }) {
   const categories = ["ownerDevices", "members", "nodes", "pendingInvites", "automations"] as const;
   const visible = () => categories.filter((key) => props.impact[key] !== 0);
@@ -196,8 +200,11 @@ export function showRemoteSetupDialog(options: Options) {
         }
         checkAccount();
       };
+      const canRecover = () => step() === "progress" && isPreparation(status()) && !attempt;
+      const readStatus = () => client.request<OpenClawIdStatusResult>("openclawId.status", {});
       const cancel = async () => {
-        if (!attempt || switching || !current()) {
+        const recovering = canRecover();
+        if (!current() || switching || (!attempt && !recovering)) {
           return;
         }
         try {
@@ -206,7 +213,23 @@ export function showRemoteSetupDialog(options: Options) {
           if (!current() || !upgrade()) {
             throw error;
           }
-          const latest = await client.request<OpenClawIdStatusResult>("openclawId.status", {});
+          const latest = await readStatus();
+          if (recovering) {
+            if (current() && latest.upgrade?.state === "available") {
+              options.attempt(false);
+            }
+            await reconcile(latest, false);
+            if (current() && isPreparation(latest)) {
+              setMessage(
+                t(
+                  openClawIdErrorCode(error) === "setup_refused"
+                    ? "openclawId.remoteCancelRefused"
+                    : "openclawId.remoteError",
+                ),
+              );
+            }
+            return;
+          }
           if (
             latest.upgrade?.state !== "available" ||
             latest.upgrade.hostname !== upgrade()?.hostname
@@ -214,8 +237,14 @@ export function showRemoteSetupDialog(options: Options) {
             throw error;
           }
         }
+        if (!current()) {
+          return;
+        }
         attempt = false;
         options.attempt(false);
+        if (recovering) {
+          await refresh(false);
+        }
       };
       const changes = async (next: OpenClawIdStatusResult) => {
         if (next.upgrade && !insecureDiscovery(next) && !(await supportsOwnerKit())) {
@@ -224,10 +253,10 @@ export function showRemoteSetupDialog(options: Options) {
         }
         setStep("changes");
       };
-      const resetAttempt = () => {
+      const resetAttempt = (inProgress = false) => {
         attempt = false;
         switching = false;
-        options.attempt(false);
+        options.attempt(inProgress);
         setPrepared(undefined);
         setDownloaded(false);
         setSaved(false);
@@ -283,8 +312,8 @@ export function showRemoteSetupDialog(options: Options) {
           return;
         }
         if (state && state !== "available") {
+          resetAttempt(true);
           setStep("progress");
-          options.attempt(true);
           return;
         }
         if (next.protocol?.active === "v2" && next.link.linked) {
@@ -332,11 +361,7 @@ export function showRemoteSetupDialog(options: Options) {
         }
         await changes(next);
       };
-      const refresh = async (interrupted = true) =>
-        reconcile(
-          await client.request<OpenClawIdStatusResult>("openclawId.status", {}),
-          interrupted,
-        );
+      const refresh = async (interrupted = true) => reconcile(await readStatus(), interrupted);
       const run = async (work: () => Promise<void>) => {
         if (running || !current()) {
           return;
@@ -435,7 +460,7 @@ export function showRemoteSetupDialog(options: Options) {
           if (!current()) {
             return;
           }
-          let next = await client.request<OpenClawIdStatusResult>("openclawId.status", {});
+          let next = await readStatus();
           if (
             attempt &&
             (next.upgrade?.state === "preparing" ||
@@ -446,7 +471,7 @@ export function showRemoteSetupDialog(options: Options) {
             if (!current()) {
               return;
             }
-            next = await client.request<OpenClawIdStatusResult>("openclawId.status", {});
+            next = await readStatus();
           }
           await reconcile(next, true, upgradeFailure(error));
           return;
@@ -494,12 +519,22 @@ export function showRemoteSetupDialog(options: Options) {
         let signedIn: OpenClawIdSignedIn;
         try {
           signedIn = await signInWithOpenClawId({ client, basePath });
+        } catch (error) {
+          if (current() && canRecover()) {
+            setMessage(t("openclawId.error_signIn"));
+            return;
+          }
+          throw error;
         } finally {
           if (current()) {
             setAwaitingPopup(false);
           }
         }
         if (!current()) {
+          return;
+        }
+        if (canRecover()) {
+          await cancel();
           return;
         }
         if (step() === "cancel") {
@@ -928,6 +963,16 @@ export function showRemoteSetupDialog(options: Options) {
                         ? "common.close"
                         : "common.cancel",
                   )}
+                </button>
+              </Show>
+              <Show when={canRecover()}>
+                <button
+                  class="btn"
+                  type="button"
+                  disabled={busy()}
+                  onClick={() => void run(signIn)}
+                >
+                  {t("openclawId.remoteCancelSignIn")}
                 </button>
               </Show>
               <button

@@ -52,6 +52,8 @@ const enOpenClawIdDialogs = {
     remoteCopy: "Copy address",
     remoteCancelPending:
       "Closing this dialog won’t cancel setup. Sign in again with the same account to cancel, or reload the page to disconnect.",
+    remoteCancelRefused:
+      "Setup couldn’t be canceled. Cancel setup in the original tab, or close that tab and sign in here with the owner account.",
     remoteCancelSignIn: "Sign in to cancel",
     remoteCancelled: "Setup canceled. The kit you downloaded never became active.",
     remoteClearTitle: "Dismiss the reconnect list?",
