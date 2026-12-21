@@ -53,6 +53,7 @@ function outboxes(sessionKey: string, total: number, draft: boolean) {
       : [],
     attentionCountForSession: () => total,
     hasSessionDraft: () => draft,
+    retainSessions: () => undefined,
   };
 }
 
