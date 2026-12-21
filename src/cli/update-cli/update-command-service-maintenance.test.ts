@@ -18,7 +18,10 @@ import * as serviceLock from "../../daemon/service-operation-lock.js";
 import { readGatewayServiceState, type GatewayService } from "../../daemon/service.js";
 import { collectNestedErrorCandidates } from "../../infra/error-graph-internal.js";
 import { readGatewayOwnerLease } from "../../infra/gateway-owner-lease.js";
-import { StateDatabaseAdmissionPendingError } from "../../infra/gateway-state-owner-errors.js";
+import {
+  StateDatabaseAdmissionPendingError,
+  StateDatabaseOfflineMaintenanceError,
+} from "../../infra/gateway-state-owner-errors.js";
 import * as openClawTmp from "../../infra/tmp-openclaw-dir.js";
 import { stopSupervisedPredecessorGateway } from "../../infra/update-candidate-predecessor-stop.js";
 import { createDoctorServiceInspectionBudget } from "../../infra/update-doctor-deadline.js";
@@ -702,6 +705,48 @@ it.each(["before stop", "after stop"] as const)(
       }
     }),
 );
+
+it("preserves the two drain refusals and never treats absent holder evidence as authority", () =>
+  withServiceHome(async (home) => {
+    mockProcessPlatform("linux");
+    vi.spyOn(doctorServicePolicy, "shouldManageGatewayService").mockResolvedValue(true);
+    const service = mockMaintenanceService(home, { stop: vi.fn() });
+    const failures: Error[] = [];
+    let draining = false;
+    const check = () => {
+      if (draining) {
+        const error = new StateDatabaseOfflineMaintenanceError(home, "private holder details");
+        failures.push(error);
+        throw error;
+      }
+    };
+    vi.spyOn(doctorAdmission, "resolveDoctorUpdateAdmission").mockReturnValue({
+      assertCurrent: () => {},
+      readContinuation: () => undefined,
+      recordContinuation: check,
+    });
+    mocks.drain.mockImplementationOnce(async ({ assertCurrent }) => {
+      draining = true;
+      assertCurrent();
+    });
+    const result = await beginDoctorMaintenance({
+      root: process.cwd(),
+      options: { repair: true },
+      runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
+    }).catch((error: unknown) => error);
+    const aggregate = collectNestedErrorCandidates(result).find(
+      (cause) => cause instanceof AggregateError,
+    );
+    assert(aggregate instanceof AggregateError);
+    expect(failures).toHaveLength(2);
+    expect(aggregate.errors[0]).toBe(failures[0]);
+    expect(aggregate.errors[1]).toBe(failures[1]);
+    expect(aggregate.cause).toBe(failures[1]);
+    expectNoServiceCalls(service.stop, service.start, service.restart);
+    expect(aggregate.message).toBe(
+      "Native preparation lost custody (stage=drain, original=caller:offline-maintenance, recheck=caller:offline-maintenance, stopMutation=false, holder=unknown/unknown, service=unknown/unknown, lease=unknown, resources=present/present)",
+    );
+  }));
 
 it.each(["driver-conflict", "source-version"] as const)(
   "identifies the refusing Doctor admission producer during native stop: %s",

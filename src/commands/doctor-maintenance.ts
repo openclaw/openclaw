@@ -8,6 +8,7 @@ import { acquireWithWait } from "../infra/acquire-with-wait.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { assertLegacyGatewayStoppedForMaintenance } from "../infra/gateway-lock-legacy.js";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
+import { noteDoctorResources } from "../infra/gateway-state-maintenance-holder.js";
 import { GatewayStateOwnerContentionError } from "../infra/gateway-state-owner.js";
 import { findStartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
 import type { AgentDatabaseMigrationTarget } from "../infra/state-migrations.media-persistence-targets.js";
@@ -484,8 +485,15 @@ export async function beginDoctorMaintenance(params: DoctorMaintenanceParams) {
           // Storage guards can run inside a transaction; receipts belong to service admission.
           assertUpdateAdmissionReadCurrent = () => assertAuthority(admitted.assertCurrent);
           const checkAndRecord = () => assertAuthority(admitted.recordContinuation);
-          assertUpdateAdmissionCurrent = () =>
-            state.resources ? state.run(checkAndRecord) : checkAndRecord();
+          assertUpdateAdmissionCurrent = () => {
+            const resources = state.resources;
+            try {
+              return resources ? state.run(checkAndRecord) : checkAndRecord();
+            } catch (error) {
+              noteDoctorResources(error, Boolean(resources));
+              throw error;
+            }
+          };
         }
         if (inspection.serviceUpdateVerdict?.kind === "owned" && inspection.serviceEnv) {
           assertDoctorServiceSelection(env, inspection.serviceEnv);

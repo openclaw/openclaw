@@ -151,6 +151,7 @@ export function assertPersistedStateDatabaseAccessAllowed(params: {
     maintenancePending,
     owner.pid,
     namespace === "same",
+    owner,
   );
 }
 

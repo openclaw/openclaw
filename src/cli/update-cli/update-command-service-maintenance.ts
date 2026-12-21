@@ -675,7 +675,7 @@ async function stopManagedServiceBeforeMutableUpdate(
         failures.push(settlementError);
       }
       const message = diagnose
-        ? `Native preparation lost custody (stage=${stage}, original=${stopError.nativeFailure(err, originalGuard)}, recheck=${stopError.nativeFailure(cause, guardFailure)}, stopMutation=${stopMutation})`
+        ? `Native preparation lost custody (stage=${stage}, original=${stopError.nativeFailure(err, originalGuard)}, recheck=${stopError.nativeFailure(cause, guardFailure)}, stopMutation=${stopMutation}${stopError.describeMaintenancePair(err, cause, inspected.servicePid)})`
         : "Update executor was lost during native preparation";
       throw new AggregateError(failures, message, { cause });
     }

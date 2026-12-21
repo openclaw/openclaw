@@ -14,7 +14,12 @@ import type { maybeStopManagedServiceBeforeMutableUpdate } from "../cli/update-c
 import * as gatewayService from "../daemon/service.js";
 import { createMockGatewayService, mockSystemAccountHome } from "../daemon/service.test-helpers.js";
 import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.js";
-import { createOfflineMaintenanceError } from "../infra/gateway-state-maintenance-holder.js";
+import {
+  createOfflineMaintenanceError,
+  describeMaintenancePair,
+  noteDoctorResources,
+} from "../infra/gateway-state-maintenance-holder.js";
+import { StateDatabaseOfflineMaintenanceError } from "../infra/gateway-state-owner-errors.js";
 import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
@@ -288,6 +293,23 @@ it.each([
   }
 });
 
+it("leaves contradictory lease evidence unknown without exposing or changing either error", () => {
+  const fact = {
+    ownerId: "private-lease",
+    createdAt: "private-time",
+    role: "sqlite-maintenance",
+  } as const;
+  const first = createOfflineMaintenanceError("private-db", "private-original", 41, true, fact);
+  const second = createOfflineMaintenanceError("private-db", "private-recheck", 42, true, fact);
+  const before = JSON.stringify([first, second]);
+  noteDoctorResources(first, false);
+  noteDoctorResources(second, true);
+  expect(describeMaintenancePair(first, second, 41)).toBe(
+    ", holder=sqlite/sqlite, service=same-pid/different-pid, lease=unknown, resources=absent/present",
+  );
+  expect(JSON.stringify([first, second])).toBe(before);
+});
+
 it.for([
   { update: true, managed: true, interactive: false },
   { update: true, managed: true, interactive: true },
@@ -309,6 +331,9 @@ it.for([
         openOpenClawStateDatabase({ env: state.env, path: databasePath });
         await closeOpenClawStateDatabaseAsync();
         const before = fs.readFileSync(databasePath);
+        const admission = mode.interactive
+          ? updateAdmission.resolveDoctorUpdateAdmission(state.env)
+          : undefined;
         const executable = resolveTestNodeExecPath();
         const ownerUrl = resolveRuntimeWorkerUrl(stateNativeProcessEntrypoints.gatewayStateOwner);
         const holder = spawn(
@@ -408,6 +433,32 @@ it.for([
             awaitGateBeforeSettlement(ready, closed, "Maintenance owner exited before readiness"),
             signal,
           );
+          if (admission) {
+            const refusal = () => {
+              try {
+                admission.recordContinuation();
+              } catch (error) {
+                expect(error).toBeInstanceOf(StateDatabaseOfflineMaintenanceError);
+                return error;
+              }
+              throw new Error("Expected admission to refuse the existing offline lease");
+            };
+            const first = refusal();
+            const next = refusal();
+            expect(describeMaintenancePair(first, next, holder.pid)).toBe(
+              ", holder=sqlite/sqlite, service=same-pid/same-pid, lease=same, resources=unknown/unknown",
+            );
+            expect(describeMaintenancePair(first, next, undefined)).toContain(
+              "service=unknown/unknown",
+            );
+            expect(describeMaintenancePair(first, first, holder.pid)).toContain("lease=unknown");
+            await changeLease("release");
+            admission.recordContinuation();
+            await changeLease("acquire");
+            expect(describeMaintenancePair(first, refusal(), holder.pid)).toBe(
+              ", holder=sqlite/sqlite, service=same-pid/same-pid, lease=changed, resources=unknown/unknown",
+            );
+          }
           await expect(
             beginDoctorRepair({
               root: state.root,

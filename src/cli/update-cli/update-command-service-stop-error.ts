@@ -25,6 +25,8 @@ import { createUpdateFailureFact } from "../../infra/update-failure-facts.js";
 import { UpdatePreMutationError } from "../../infra/update-pre-mutation-error.js";
 import { isStateDatabaseReadAdmissionInvalidatedError } from "../../state/openclaw-state-db-async-lifecycle.js";
 
+export { describeMaintenancePair } from "../../infra/gateway-state-maintenance-holder.js";
+
 /** Preserve the rejecting owner before aggregation and public diagnostic projection. */
 export function createManagedServiceStopError(error: unknown, env?: NodeJS.ProcessEnv) {
   const cause =
