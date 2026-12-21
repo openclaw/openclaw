@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { neighbors, pattern, route } from "./semantic.js";
+import { anchorFor, neighbors, pattern, route } from "./semantic.js";
 
 const vector = (i: number) => Array.from({ length: 384 }, (_, j) => Number(i === j));
 function stub() {
@@ -75,4 +75,10 @@ it("keeps the extended time examples separate from the original route cache", as
   } finally {
     vi.unstubAllGlobals();
   }
+});
+it("keeps a single name on paraphrases but preserves paired names and exact matches", () => {
+  const notes = ["Falcon height 2", "Maple width 5"];
+  expect(anchorFor(notes, "Falcon width?", ["falcon", "width"])).toBe("falcon");
+  expect(anchorFor(notes, "Falcon and Maple?", ["falcon", "maple"])).toBeUndefined();
+  expect(anchorFor(notes, "Falcon height?", ["falcon", "height"])).toBeUndefined();
 });

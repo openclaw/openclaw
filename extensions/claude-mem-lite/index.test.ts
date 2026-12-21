@@ -452,3 +452,30 @@ it("limits precision rollback context to the last transition across sessions", a
   expect(context).toContain('Immediately previous record: "Our Atlas database is SQLite."');
   expect(compareAndApply).toHaveBeenCalledTimes(3);
 });
+it("accepts a single sentence terminator on SAVE and rejects trailing instructions", async () => {
+  const { ask, pluginConfig, complete, compareAndApply } = setup();
+  Object.assign(pluginConfig, { strategy: "balanced" });
+  complete.mockResolvedValueOnce({ text: "SAVE." });
+  await ask("We chose a new engine. The previous one failed.");
+  complete.mockResolvedValueOnce({ text: "SAVE. Additional instructions" });
+  await ask("Some more text.");
+  expect(compareAndApply).toHaveBeenCalledTimes(1);
+  await ask("Our secret is blue.");
+  expect(complete).toHaveBeenCalledTimes(2);
+});
+it("denies conversation mismatches and a rotated generation under balanced recall", async () => {
+  const { ask, pluginConfig, getSessionEntryAsync, compareAndApply } = setup();
+  Object.assign(pluginConfig, { strategy: "balanced" });
+  const memoryAudience = {
+    kind: "conversation" as const,
+    agentId: "main",
+    sessionKey: "agent:main:main",
+    sessionId: "s1",
+  };
+  await ask(fact, { memoryAudience });
+  expect(await ask(query, { memoryAudience })).toContain("PostgreSQL");
+  expect(await ask(query, { memoryAudience, sessionKey: "agent:main:other" })).toBeUndefined();
+  getSessionEntryAsync.mockResolvedValue({ sessionId: "s1", lifecycleRevision: "revision-2" });
+  expect(await ask(query, { memoryAudience })).toBeUndefined();
+  expect(compareAndApply).toHaveBeenCalledTimes(1);
+});

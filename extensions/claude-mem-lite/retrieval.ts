@@ -126,7 +126,13 @@ export function rank(notes: string[], query: string, vectors: Vector[], strategy
 // Give distinct query terms a chance to retrieve independent attributes.
 // Contextual mode also uses order-independent term co-occurrence. The host model decides which
 // temporal operation (if any) to apply, never the lexical index.
-export function coverage(notes: string[], query: string, vectors: Vector[], contextual = false) {
+export function coverage(
+  notes: string[],
+  query: string,
+  vectors: Vector[],
+  contextual = false,
+  balanced = false,
+) {
   const words = notes.map(tokens),
     queryTerms = [...new Set(tokens(query))];
   const freq = new Map<string, number>();
@@ -141,6 +147,14 @@ export function coverage(notes: string[], query: string, vectors: Vector[], cont
   const eligible = queryTerms.filter((w) => freq.has(w) && idf(w) > 0.55);
   const specific = eligible.filter((w) => freq.get(w)! <= notes.length / 10);
   const terms = contextual && notes.length >= 40 && specific.length >= 2 ? specific : eligible;
+  // Independent rare terms can pin a single record even when incidental
+  // overlap in other records has a high semantic score.
+  if (balanced && specific.length >= 2) {
+    const exact = words.flatMap((row, i) => (specific.every((w) => row.includes(w)) ? [i] : []));
+    if (exact.length === 1) {
+      return { ids: exact, temporal: false };
+    }
+  }
   const mass = terms.reduce((n, w) => n + idf(w), 0) || 1;
   const q = vectors[notes.length];
   const rows = words

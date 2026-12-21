@@ -3,7 +3,7 @@ import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 import { embeddingPool, coverage, versionWindow, embed, rank, type Vector } from "./retrieval.js";
-import { neighbors, pattern, route } from "./semantic.js";
+import { anchorFor, neighbors, pattern, route } from "./semantic.js";
 
 const maxDecisions = 512;
 type Ledger = { notes: string[]; receipts: string[] };
@@ -221,7 +221,8 @@ export default definePluginEntry({
             return;
           }
           const strategy = api.pluginConfig?.strategy;
-          const precision = strategy === "precision";
+          const balanced = strategy === "balanced";
+          const precision = balanced || strategy === "precision";
           const efficient = precision || strategy === "efficient";
           const contextual = efficient || strategy === "contextual";
           const experimental =
@@ -277,7 +278,7 @@ export default definePluginEntry({
           if (shape) {
             assertCurrent();
             try {
-              routing = await route(shape.query, signal, precision);
+              routing = await route(shape.query, signal, precision, balanced);
             } catch {
               signal.throwIfAborted();
               api.logger.warn("Claude-Mem Lite routing unavailable. Using normal classification.");
@@ -285,9 +286,12 @@ export default definePluginEntry({
             assertCurrent();
           }
           const direct =
-            routing?.read || ((contextual || strategy === "coverage") && /[?？]$/u.test(text));
-          const intent =
+            (routing?.read && (!balanced || !/[.!。！]/u.test(text.slice(0, -1)))) ||
+            ((contextual || strategy === "coverage") && /[?？]$/u.test(text));
+          const decision =
             capture && !direct ? await decide(contextual ? label : classify, []) : "LOOKUP";
+          // Accept a single terminal period, never a prefix followed by extra text.
+          const intent = balanced && decision === "SAVE." ? "SAVE" : decision;
           if (intent !== "SAVE") {
             if (intent !== "LOOKUP" && !(contextual && intent === "READ")) {
               return;
@@ -304,13 +308,20 @@ export default definePluginEntry({
                 assertCurrent();
                 try {
                   if (contextual) {
-                    if (shape?.matched.length === 1 && routing) {
+                    const anchor =
+                      shape &&
+                      (balanced
+                        ? anchorFor(evidence, text, shape.matched)
+                        : shape.matched.length === 1
+                          ? shape.matched[0]
+                          : undefined);
+                    if (anchor && routing) {
                       semanticIds = await neighbors(
                         evidence,
                         text,
-                        shape.matched[0]!,
+                        anchor,
                         signal,
-                        precision,
+                        precision && !balanced,
                       );
                     }
                     const pool = semanticIds ? [] : embeddingPool(evidence, text);
@@ -335,7 +346,7 @@ export default definePluginEntry({
               if (strategy === "coverage" || contextual) {
                 const group = semanticIds
                   ? { ids: semanticIds, temporal: false }
-                  : coverage(evidence, text, vectors, contextual);
+                  : coverage(evidence, text, vectors, contextual, balanced);
                 const mode = group.temporal
                   ? (routing?.mode ?? (await decide(contextual ? windowRequest : timeRequest, [])))
                   : "ALL";
@@ -344,7 +355,7 @@ export default definePluginEntry({
                   ? group.ids.slice(-24)
                   : versionWindow(
                       group.ids,
-                      contextual && !precision && mode === "PRIOR" ? "ALL" : mode,
+                      contextual && (!precision || balanced) && mode === "PRIOR" ? "ALL" : mode,
                     );
                 evidence = wanted.map((i) => evidence[i]!);
                 if (contextual && mode === "PRIOR" && group.temporal && wanted.length >= 2) {

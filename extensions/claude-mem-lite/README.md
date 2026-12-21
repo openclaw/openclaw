@@ -80,3 +80,9 @@ The local embedding work is separate from generated-model token usage. Lower tok
 ## 0.13 precision experiment
 
 Select `strategy: "precision"` to test a shorter previous-value window. The previous record stays next to the current one so a rollback can be distinguished from a single fact. The timeline reflects insertion order and may be incomplete if a turn was missed. With `localBge: true`, this strategy uses a separate bank of example requests and retains a second candidate when a paraphrase leaves two plausible matches. It uses the same loopback endpoint and trust assumptions as efficient. Capture still requires a SAVE decision. A read misclassification can skip a write. The default strategy remains classic.
+
+## 0.14 balanced experiment
+
+Select `strategy: "balanced"` and `localBge: true` to use local routing with additional predecessor examples. Multi-sentence statements get a separate write decision even if the embedding router suggests a lookup. An isolated SAVE with a final period is accepted. Direct questions remain read-only. Rare term intersections can identify a unique record. A lone capitalized subject without a joint match can restrict paraphrase ranking. Ambiguous names, short histories and missed writes can yield incomplete context. The default remains classic.
+
+Non-owner conversation records are bound to a current session lifecycle revision. Old scopes are not migrated. A reset rotates access and does not delete the previous stored records. Owner-private records persist across sessions within the same agent and project scope. Host support for trusted user turns is required with an explicit audience.

@@ -129,7 +129,48 @@ const references = Object.entries(examples).flatMap(([mode, texts]) =>
 const expanded = references.concat(
   Object.entries(variants).flatMap(([mode, texts]) => texts.map((text) => ({ mode, text }))),
 );
-const cache = new Map<boolean, Vector[]>();
+const contrast = [
+  ...expanded,
+  ...[
+    "What was the predecessor to the present item?",
+    "From the newest item, go back one position.",
+    "Skip the latest item and give its immediate predecessor.",
+    "Tell me which item came directly before today's version.",
+    "What was in place one update earlier?",
+    "Which item is second to last?",
+  ].map((text) => ({ text, mode: "PRIOR" })),
+  ...[
+    "The team decided on blue. The earlier plan was rejected.",
+    "Our choice is final. The alternative did not work.",
+    "We settled on an item after the earlier one failed.",
+  ].map((text) => ({ text, mode: "CHECK" })),
+];
+const cache = new Map<typeof references, Vector[]>();
+
+// A capitalized subject can be a stronger constraint than an isolated
+// attribute word. Never discard a second named subject or an exact pair.
+export function anchorFor(notes: string[], text: string, matched: string[]) {
+  if (matched.length <= 1) {
+    return matched[0];
+  }
+  const names = new Set(
+    (text.match(/[\p{L}\p{N}]+/gu) ?? [])
+      .filter((w) => /^\p{Lu}/u.test(w))
+      .map((w) => w.toLowerCase()),
+  );
+  const named = matched.filter((w) => names.has(w));
+  if (named.length !== 1) {
+    return undefined;
+  }
+  const anchor = named[0]!;
+  for (const note of notes) {
+    const terms = new Set(note.toLowerCase().match(/[\p{L}\p{N}]+/gu));
+    if (terms.has(anchor) && matched.some((w) => w !== anchor && terms.has(w))) {
+      return undefined;
+    }
+  }
+  return anchor;
+}
 export function pattern(notes: string[], text: string) {
   const freq = new Map<string, number>();
   const words = (s: string) => s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
@@ -149,15 +190,20 @@ export function pattern(notes: string[], text: string) {
   return { matched, query: mask(text) };
 }
 
-export async function route(text: string, signal: AbortSignal, precision = false) {
-  const bank = precision ? expanded : references;
+export async function route(
+  text: string,
+  signal: AbortSignal,
+  precision = false,
+  balanced = false,
+) {
+  const bank = balanced ? contrast : precision ? expanded : references;
   const refs =
-    cache.get(precision) ??
+    cache.get(bank) ??
     (await embed(
       bank.map((x) => x.text),
       signal,
     ));
-  cache.set(precision, refs);
+  cache.set(bank, refs);
   const [query] = await embed([text], signal);
   const scored = bank
     .map(({ mode }, i) => ({ mode, score: cosine(refs[i]!, query!) }))
