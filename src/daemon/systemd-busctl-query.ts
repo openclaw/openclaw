@@ -1,14 +1,11 @@
+import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import {
   getServiceInspectionClock,
   runServiceInspectionGuard,
 } from "./service-inspection-budget.js";
 import { ServiceInspectionError, SystemdInspectionTimeout } from "./service-inspection-error.js";
 import type { GatewayServiceEnv } from "./service-types.js";
-import {
-  decodeSystemdBusProperties,
-  readBusctlFailureDetail,
-  type SystemdBusQuery,
-} from "./systemd-bus-query.js";
+import { decodeSystemdBusProperties, type SystemdBusQuery } from "./systemd-bus-query.js";
 import { decodeLegacyBusctlOutput } from "./systemd-busctl-legacy.js";
 import { execBusctlSystem, execBusctlUser, systemdInspectionError } from "./systemd-exec.js";
 import { resolveUnavailableSystemdInspectionReason } from "./systemd-unavailable.js";
@@ -95,7 +92,9 @@ export function createSystemdBusctlQuery(options: {
     }
     if (result.code !== 0) {
       const unitName = options.unitName ?? args[6];
-      const detail = readBusctlFailureDetail(result.stderr);
+      const detail = stripAnsi(result.stderr)
+        .trim()
+        .replace(/^Call failed: /, "");
       if (
         result.termination === "exit" &&
         ((args.includes("LoadUnit") && detail === `Unit ${unitName} not found.`) ||

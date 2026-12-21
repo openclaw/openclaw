@@ -101,12 +101,21 @@ it("proves absence when systemd 245 busctl colors the missing-unit line", async 
   await expect(absent()).resolves.toBeUndefined();
 });
 it.each(["not loaded", "not found"])(
-  "proves absence when systemd 239 reports the unit %s without a prefix",
+  "proves absence from systemd 239 text replies when the unit is %s",
   async (state) => {
-    exec.mockImplementation(async (_command, args) =>
-      args.includes("GetUnit") ? commandResult("", `Unit ${unit} ${state}.\n`, 1) : reply(args),
-    );
+    exec.mockImplementation(async (_command, args) => {
+      if (args.includes("--json=short")) {
+        return commandResult("", "busctl: unrecognized option '--json=short'\n", 1);
+      }
+      if (args.includes("GetNameOwner")) {
+        return commandResult(`s "${owner}"\n`);
+      }
+      return args.includes("GetUnit")
+        ? commandResult("", `Unit ${unit} ${state}.\n`, 1)
+        : commandResult('as 2 "/etc/systemd/system" "/run/systemd/system"\n');
+    });
     await expect(absent()).resolves.toBeUndefined();
+    expect(fs.lstat).toHaveBeenCalledWith(`/run/systemd/system/${unit}`);
   },
 );
 it("refuses filesystem uncertainty", async () => {
