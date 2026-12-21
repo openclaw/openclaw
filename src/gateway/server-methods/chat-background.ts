@@ -25,9 +25,14 @@ import { withReadySessionRows } from "../session-row-prepared-read.js";
 import { prepareProjectedSessionPresentation } from "../session-row-presentation.js";
 import { requireSessionRowProjection } from "../session-row-projection-access.js";
 import { captureGatewayScopeMatcher } from "../session-runtime-scope.js";
+import {
+  bindChatAbortManagedSession,
+  canRequesterAbortChatRun,
+  captureChatAbortAuthority,
+  getChatRunAbortAuthority,
+} from "./chat-abort-authorization.js";
 import { respondError } from "./response.js";
 import { emitSessionsChanged } from "./session-change-event.js";
-import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestContext, GatewayRequestHandler } from "./types.js";
 
 export function listBackgroundChatRuns(
@@ -52,7 +57,7 @@ export const handleChatBackground: GatewayRequestHandler = async (options) => {
     respondError(respond, ErrorCodes.INVALID_REQUEST, "Invalid background request.");
     return;
   }
-  const authority = readGatewayRequestMutationAuthority(options);
+  const { requester, assertRequesterCurrent } = captureChatAbortAuthority(options);
   const query = (cfg: ReturnType<typeof context.getRuntimeConfig>) => {
     const agent = resolveRequestedSessionAgentId(cfg, params.sessionKey, params.agentId);
     if (!agent.ok) {
@@ -92,8 +97,16 @@ export const handleChatBackground: GatewayRequestHandler = async (options) => {
         incarnation: row.entry.sessionId,
       });
       options.sessionMutationAuthorization?.assertCurrent();
-      authority.assertCurrent();
+      assertRequesterCurrent();
       const source = getRpcSourceForGateway(params.runId, context.resolveGatewayContext, target);
+      const runRequester = bindChatAbortManagedSession(requester, {
+        ok: true,
+        value: { ...row, cfg: read.state.cfg },
+      });
+      if (source && !canRequesterAbortChatRun(getChatRunAbortAuthority(source), runRequester)) {
+        respondError(respond, ErrorCodes.INVALID_REQUEST, "unauthorized");
+        return;
+      }
       const operation = source?.input.claim?.operation;
       if (
         operation &&
@@ -115,7 +128,12 @@ export const handleChatBackground: GatewayRequestHandler = async (options) => {
         emitSessionsChanged(
           context,
           { sessionKey: target.sessionKey, agentId: target.agentId, reason: "chat.background" },
-          { accessChanged: false, rowScope: "runtime" },
+          {
+            accessChanged: false,
+            rowScope: "runtime",
+            preparedPublication: true,
+            sessionRows: read,
+          },
         );
       }
       const runs = listBackgroundChatRuns(context, target);

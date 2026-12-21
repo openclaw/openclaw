@@ -35,6 +35,10 @@ export function backgroundSessionRunIds(operation?: ReplyOperation): string[] {
     const moved = background.get(candidate);
     if (moved?.live && candidate.sessionId === operation?.sessionId) {
       ids.push(moved.run.runId);
+      const backend = moved.live.attachment.handle.runId;
+      if (backend && backend !== moved.run.runId) {
+        ids.push(backend);
+      }
     }
   }
   return ids;

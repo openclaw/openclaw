@@ -1,5 +1,4 @@
 import { expect, it, vi } from "vitest";
-import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/users.js";
 import {
   attachActiveEmbeddedRun,
   detachActiveEmbeddedRun,
@@ -16,15 +15,21 @@ import { seedHistorySession } from "./chat-history-fixtures.test-support.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import { chatRpc } from "./chat-rpc-fixture.test-support.js";
 import { registerActiveRpcSourceForTest } from "./rpc-source-fixtures.test-support.js";
+import { emitSessionsChanged } from "./session-change-event.js";
 import { identifiedClient } from "./sessions-read-cache.test-support.js";
 
 it("moves only the requested live turn and stops it without stopping the next turn", () =>
   withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
     await captureRuntimeConfigAsyncReader()();
-    const scope = await seedHistorySession("background");
-    const context = await createHistoryReadContext();
-    const owner = identifiedClient(GATEWAY_OWNER_PROFILE_ID);
-    owner.connect.scopes = ["operator.admin"];
+    const scope = await seedHistorySession("background", {
+      visibility: "shared",
+      createdActor: { type: "human", source: "profile", id: "other" },
+    });
+    const context = await createHistoryReadContext({
+      getSessionEventSubscriberConnIds: () => new Set(["starter"]),
+    });
+    const owner = { ...identifiedClient("starter"), connId: "starter" };
+    const other = { ...identifiedClient("other"), connId: "other" };
     const runId = "inventory";
     const params = { ...scope, runId };
     const label = "Count the boxes.";
@@ -35,14 +40,21 @@ it("moves only the requested live turn and stops it without stopping the next tu
     );
     const first = await registerActiveRpcSourceForTest(
       runId,
-      { kind: "chat-send", backgroundInput: { messageId: "first-input", label: () => label } },
+      {
+        kind: "chat-send",
+        requester: { connectionId: owner.connId },
+        backgroundInput: { messageId: "first-input", label: () => label },
+      },
       target,
     );
     const abort = vi.fn();
     const handle = {
       ...createEmbeddedRunHandle({ runId, abort }),
       canMoveToBackground: () => true,
-      moveToBackground: vi.fn(() => true),
+      moveToBackground: vi.fn(() => {
+        emitSessionsChanged(context, { ...scope, reason: "update" }, { accessChanged: false });
+        return true;
+      }),
     };
     attachActiveEmbeddedRun(
       scope.sessionId,
@@ -60,6 +72,13 @@ it("moves only the requested live turn and stops it without stopping the next tu
       expect(
         (await chatRpc(context, owner, "chat.background", { ...params, sessionId: "old" }))[0],
       ).toBe(false);
+      for (const method of ["chat.abort", "chat.background"]) {
+        expect(await chatRpc(context, other, method, params)).toMatchObject([
+          false,
+          undefined,
+          { code: "INVALID_REQUEST", message: "unauthorized" },
+        ]);
+      }
       expect(handle.moveToBackground).not.toHaveBeenCalled();
       await emitAgentEvent(events, runId, "run_status", {
         phase: "waiting_for_model",
@@ -77,6 +96,12 @@ it("moves only the requested live turn and stops it without stopping the next tu
       });
       const moved = [true, { moved: true, runs: [{ runId, label }] }];
       expect(await chatRpc(context, owner, "chat.background", params)).toEqual(moved);
+      expect(context.broadcastToConnIds).toHaveBeenCalledWith(
+        "sessions.changed",
+        expect.objectContaining({ sessionKey: scope.sessionKey, reason: "chat.background" }),
+        new Set(["starter"]),
+        expect.anything(),
+      );
       vi.mocked(context.broadcast).mockClear();
       await emitAgentEvent(events, runId, "assistant", { text: "Working" }, { seq: 2 });
       expect(context.broadcast).not.toHaveBeenCalled();

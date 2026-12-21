@@ -3,6 +3,7 @@ import { admitSessionShellCall } from "../../../config/sessions/session-shell-ca
 import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { resolveAgentIdFromSessionKey } from "../../../routing/session-key.js";
 import {
+  backgroundSessionRunIds,
   getBackgroundSessionOperation,
   getSessionOperationClaim,
 } from "../../../sessions/session-controller.background.js";
@@ -154,6 +155,7 @@ export function createShellCallAdmission(
       runId,
       callId,
       captureNotice,
+      backgroundRunIds: backgroundSessionRunIds(replyOperation),
       assertBackgroundOwner:
         moved && replyOperation
           ? () => assertSessionControllerOperation(replyOperation)

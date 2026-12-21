@@ -3,12 +3,15 @@ import type { InternalSessionEntry as SessionEntry, PersistedSessionRunStatus } 
 export type SessionLifecycleRevisionExpectation = string | null;
 
 export type SessionTranscriptTurnExpectedState = {
-  pendingShellCall?: { runId: string; key: string };
-  pendingFinalDelivery?: SessionEntry["pendingFinalDelivery"] | null;
   expectedWriterRunId?: string;
-  abortedLastRun: boolean | undefined;
-  status: PersistedSessionRunStatus | undefined;
-};
+} & (
+  | { pendingShellCall: { runId: string; key: string } }
+  | {
+      pendingFinalDelivery?: SessionEntry["pendingFinalDelivery"] | null;
+      abortedLastRun: boolean | undefined;
+      status: PersistedSessionRunStatus | undefined;
+    }
+);
 
 export type SessionTranscriptTurnLifecyclePatch = {
   activeWriterRunId?: SessionEntry["activeWriterRunId"];

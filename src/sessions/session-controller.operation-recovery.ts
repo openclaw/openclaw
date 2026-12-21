@@ -53,7 +53,7 @@ export function createReplyOperationRecovery(context: ReplyOperationRecoveryCont
       params.canFence() &&
       !context.isOwnerSettled() &&
       context.hasEnded() &&
-      context.readOwner().active === operation;
+      isCurrentSessionControllerOperation(operation);
     let retired = false;
     if (canFence()) {
       const { failures, fenced } = await context.revokeTerminalProducerFences(canFence, {

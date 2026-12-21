@@ -34,6 +34,7 @@ import * as historyReaders from "../../config/sessions/session-transcript-worker
 import { withOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context.js";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { commitBackgroundPayloadsToSession } from "../../sessions/background-result-payloads.js";
 import {
   attachSessionTranscriptRunId,
   emitSessionTranscriptUpdate,
@@ -41,6 +42,7 @@ import {
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { projectChatDisplayMessage } from "../chat-display-projection.js";
 import { buildAssistantReplyContentFromInputs } from "./chat-assistant-content.js";
+import { writeMedia } from "./chat-media-fixture.test-support.js";
 import {
   buildTranscriptReplyTextFromInputs,
   readChatSendReplyPayload,
@@ -515,6 +517,44 @@ describe("createChatSendReplyDispatch", () => {
 
     expect(dispatch.deliveredReplies).toEqual([]);
     expect(markBlocked).not.toHaveBeenCalled();
+  });
+
+  it("keeps one image reply when a background turn commits before dispatch", async () => {
+    await withReplyTranscript(async ({ dispatch, scope, runId, inputId }, state) => {
+      const mediaUrl = await writeMedia(state.statePath("media", "chart.png"));
+      const payload = setReplyPayloadMetadata(
+        { text: "Sales chart", mediaUrl },
+        { assistantMessageIndex: 1 },
+      );
+      await dispatch.runAgentMediaTranscript({ ...admission, background: true }, async () => {
+        dispatch.captureAgentTranscriptStart();
+        const committed = await commitBackgroundPayloadsToSession({
+          ...scope,
+          config: {},
+          expectedSession: {
+            sessionId: scope.sessionId,
+            lifecycleRevision: "initial",
+            replyToId: inputId,
+          },
+          payloads: [payload],
+          idempotencyKey: `chat:background:${runId}`,
+        });
+        expect(committed).toMatchObject({ ok: true });
+        const dispatcher = createReplyDispatcher(dispatch.dispatcherOptions);
+        dispatcher.sendFinalReply(payload);
+        dispatcher.markComplete();
+        await dispatcher.waitForIdle();
+      });
+      const replies = loadTranscriptEventsSync(scope)
+        .map((event) => asOptionalRecord(asOptionalRecord(event)?.message))
+        .filter((message) => message?.role === "assistant");
+      expect(replies).toMatchObject([
+        {
+          openclawDelivery: { replyToId: inputId },
+          openclawDisplayContent: [textBlock("Sales chart"), { type: "image" }],
+        },
+      ]);
+    });
   });
 
   it("finalizes media inside the admission without masking dispatch errors", async () => {

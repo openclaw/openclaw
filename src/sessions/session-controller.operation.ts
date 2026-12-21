@@ -61,6 +61,7 @@ import {
   getAttachedBackend,
   getOperationBackendRunIds,
   hasReplyOperationExecutionStarted,
+  isCurrentSessionControllerOperation,
   isReplyOperationAbortable,
   addSessionControllerEntryAlias,
   operationsByUpstreamAbortSignal,
@@ -230,7 +231,10 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
           const phase = state.phase;
           phaseWait = watchdog.beginWait({
             kind: effect === "maintenance-wait" ? "deferred_maintenance" : "global_capacity",
-            isCurrent: () => owner.active === operation && !state.result && state.phase === phase,
+            isCurrent: () =>
+              isCurrentSessionControllerOperation(operation) &&
+              !state.result &&
+              state.phase === phase,
           });
         } else {
           watchdog.progress("semantic", replyOperationWaitReasons[effect]);

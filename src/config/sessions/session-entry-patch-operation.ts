@@ -88,6 +88,7 @@ type SessionEntryPatchStep = (
   | {
       kind: "shell-call";
       runId: string;
+      backgroundRunIds?: readonly string[];
       call?: { callId: string; key: string };
       notice?: NonNullable<SessionEntry["pendingShellCalls"]>["notice"];
       acknowledged?: {
@@ -164,6 +165,7 @@ export type SessionEntryPatchOperation =
 export type SessionEntryPatchWriteIntent = {
   invalidateArchiveUndo?: true;
   shellCallMutation?: true;
+  requiredShellReceipts?: string[];
   authoringPresentationMutation?: true;
 };
 
@@ -214,6 +216,15 @@ export function projectSessionEntryPatch(
     }
     if (params.writeIntent && operation.kind === "shell-call") {
       params.writeIntent.shellCallMutation = true;
+      const pending = writeBase.pendingShellCalls;
+      if (
+        pending &&
+        pending.runId !== operation.runId &&
+        (writeBase.activeWriterRunId !== operation.runId ||
+          operation.backgroundRunIds?.includes(pending.runId))
+      ) {
+        params.writeIntent.requiredShellReceipts = pending.calls.map((call) => call.key);
+      }
     }
     if (params.writeIntent && operation.kind === "writer-claim" && operation.presentation) {
       params.writeIntent.authoringPresentationMutation = true;
@@ -321,9 +332,6 @@ export function reduceSessionEntryPatch(
       }
       if (!call) {
         return pending?.runId === runId ? { pendingShellCalls: pending } : null;
-      }
-      if (pending && !previous && entry.activeWriterRunId !== runId) {
-        return null;
       }
       if (!call.callId) {
         throw new Error("The shell invocation ID cannot be saved; the command was not started.");

@@ -39,18 +39,18 @@ export function sessionMatchesExpectedTranscriptTurn<T extends { entry: SessionE
       (selected.entry.lifecycleRevision === expected.expectedOwner.lifecycleRevision &&
         selected.entry.activeWriterRunId === expected.expectedOwner.activeWriterRunId)) &&
     (expectedState === undefined ||
-      ((expectedState.pendingShellCall === undefined ||
-        (selected.entry.pendingShellCalls?.runId === expectedState.pendingShellCall.runId &&
+      ("pendingShellCall" in expectedState
+        ? selected.entry.pendingShellCalls?.runId === expectedState.pendingShellCall.runId &&
           selected.entry.pendingShellCalls.calls.some(
-            (call) => call.key === expectedState.pendingShellCall?.key,
-          ))) &&
-        selected.entry.abortedLastRun === expectedState.abortedLastRun &&
-        (expectedState.pendingFinalDelivery === undefined ||
-          isDeepStrictEqual(
-            selected.entry.pendingFinalDelivery,
-            expectedState.pendingFinalDelivery ?? undefined,
-          )) &&
-        selected.entry.status === expectedState.status)),
+            (call) => call.key === expectedState.pendingShellCall.key,
+          )
+        : selected.entry.abortedLastRun === expectedState.abortedLastRun &&
+          (expectedState.pendingFinalDelivery === undefined ||
+            isDeepStrictEqual(
+              selected.entry.pendingFinalDelivery,
+              expectedState.pendingFinalDelivery ?? undefined,
+            )) &&
+          selected.entry.status === expectedState.status)),
   );
 }
 

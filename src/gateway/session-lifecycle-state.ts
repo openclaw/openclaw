@@ -2,9 +2,11 @@ import { normalizeOptionalString as normalizeLifecycleRunId } from "@openclaw/no
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { applySessionEntryTargetOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
+import { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
 import {
   matchesProviderReviewWriter,
   resolveLifecyclePhase,
+  resolveSessionLifecycleTerminal,
   type LifecycleEventLike,
   type LifecyclePhase,
   type SessionLifecyclePatchEffects,
@@ -72,9 +74,7 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
   const sourceId = clientRunId ?? runId;
   const background = sourceId ? getRpcSource(sourceId)?.adapter.background : undefined;
   const guarded =
-    background && runId && !params.expectedWriter
-      ? { ...params, expectedWriter: { ...background, runId } }
-      : params;
+    background && runId ? { ...params, background: { ...background, runId } } : params;
   const resumeOnShutdown =
     getGatewayRestartDrainSignal().aborted &&
     !background &&
@@ -148,7 +148,9 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
 }
 
 async function persistPreparedGatewaySessionLifecycleEvent(
-  params: GatewaySessionLifecycleEventParams,
+  params: GatewaySessionLifecycleEventParams & {
+    background?: GatewaySessionLifecycleEventParams["expectedWriter"];
+  },
   phase: LifecyclePhase,
   sessionEntry: Awaited<ReturnType<typeof loadGatewaySessionEntryReadOnlyInWorker>>,
   config: OpenClawConfig,
@@ -247,7 +249,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
           gatewayShutdown: resumeOnShutdown,
           restartOperatorSource,
           visibleActivityAt,
-          expectedWriter: params.expectedWriter,
+          expectedWriter: params.expectedWriter ?? params.background,
           providerReview: providerReview
             ? {
                 target: providerReview.target,
@@ -293,37 +295,34 @@ async function persistPreparedGatewaySessionLifecycleEvent(
     write,
     trace,
   );
-  const { failedRun } = effects ?? {};
-  if (persisted && failedRun && params.recordFailureNotice !== false) {
-    const {
-      runId,
-      error,
-      errorKind,
-      sessionRefreshRequired,
-      suppressErrorNotice,
-      notice,
-      desktopNotice,
-      summaryAsTitle,
-      errorObservation,
-    } = failedRun;
+  const { background } = params;
+  const entry = background ?? persisted;
+  let failedRun = effects?.failedRun;
+  if (!failedRun && background && isSameSessionOccurrence(background, previousEntry)) {
+    const { terminal, status } = resolveSessionLifecycleTerminal(params.event);
+    if (status === "failed" || status === "timeout") {
+      failedRun = {
+        runId: background.runId,
+        error: terminal?.error,
+        notice:
+          status === "timeout"
+            ? "The background request timed out."
+            : "The background request couldn't finish. Check for changes before trying again.",
+        summaryAsTitle: true,
+      };
+    }
+  }
+  if (entry && failedRun && params.recordFailureNotice !== false) {
     const receipt = {
       target: {
         agentId: sessionEntry.agentId,
         storePath: sessionEntry.storePath,
         sessionKey: sessionEntry.canonicalKey,
-        sessionId: persisted.sessionId,
-        expectedLifecycleRevision: persisted.lifecycleRevision,
-        expectedWriterRunId: persisted.activeWriterRunId,
+        sessionId: entry.sessionId,
+        expectedLifecycleRevision: entry.lifecycleRevision,
+        expectedWriterRunId: background ? undefined : persisted?.activeWriterRunId,
       },
-      runId,
-      error,
-      errorKind,
-      sessionRefreshRequired,
-      suppressErrorNotice,
-      notice,
-      desktopNotice,
-      summaryAsTitle,
-      errorObservation,
+      ...failedRun,
       assertCommitAllowed: params.assertCommitAllowed,
     };
     await measureDiagnosticsTimelineSpan(

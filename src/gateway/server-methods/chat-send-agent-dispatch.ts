@@ -290,6 +290,9 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     }
   }
   const dispatchAdmission = {
+    get background() {
+      return Boolean(admission.sourceRef.adapter.background);
+    },
     run: async <T>(operation: () => Promise<T>) => {
       using admissionWait = diagnostics.scope("detail.dispatch.admission_wait");
       return await gatewayWorkAdmission.run(async () => {
