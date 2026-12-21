@@ -631,6 +631,7 @@ export class PluginInstance {
       this.quiesce();
       const terminalFailures = (this.disposalFailures = new Set<unknown>());
       const work = new AsyncWorkScope(terminalFailures);
+      let phase = "call drain";
       const physical = pluginInvocationContext.exit(
         async (): Promise<PluginInstanceDisposalResult> => {
           const cleanupCompletion = trackAsyncWork(async (): Promise<DisposalCleanup> => {
@@ -654,6 +655,7 @@ export class PluginInstance {
                 ),
               );
             }
+            phase = "consumer drain";
             this.callsExpired = true;
             await waitForPluginInstanceSettlement(
               this.pluginId,
@@ -662,12 +664,14 @@ export class PluginInstance {
               new AbortController().signal,
             );
             if (beforeCleanup) {
+              phase = "host cleanup";
               try {
                 await runCleanup(beforeCleanup);
               } catch (error) {
                 hostFailure = { error };
               }
             }
+            phase = "plugin cleanup";
             const deadline = performance.now() + SHUTDOWN_TIMEOUT_MS;
             this.abortDisposal(work);
             const moduleCleanups: Array<() => void | Promise<void>> = [];
@@ -688,11 +692,14 @@ export class PluginInstance {
                 failures.push(error);
               }
             }
+            phase = "cleanup settlement";
             await work.drain();
             return { failures, hostFailure, moduleCleanups };
           });
           const { failures, hostFailure, moduleCleanups } = await cleanupCompletion;
+          phase = "final call settlement";
           await this.waitForCalls(() => false, new AbortController().signal);
+          phase = "module cleanup";
           this.moduleSourceExists &&= false;
           this.resolveModuleSource = undefined;
           for (const cleanup of moduleCleanups) {
@@ -741,20 +748,29 @@ export class PluginInstance {
       const observeForcedRetirement = capturePluginForcedRetirementObserver();
       const observed = new Promise<PluginInstanceDisposalResult>((resolve, reject) => {
         const timer = setTimeout(() => {
+          let admissionCount = 0;
+          let cleanupCount = 0;
+          for (const call of this.calls.values()) {
+            if (call.ownerLifetime) {
+              admissionCount++;
+            } else if (call.cleanup) {
+              cleanupCount++;
+            }
+          }
           const fact = {
-            activeCallCount: this.calls.size,
+            activeCallCount: this.calls.size - admissionCount,
             retainedConsumerCount: this.consumers.size,
           };
           this.forcedRetirement = true;
           for (const [token, call] of this.calls) {
             const trace = callTraces.get(token);
-            if (trace && !call.cleanup) {
+            if (trace && !call.cleanup && !call.ownerLifetime) {
               observeForcedRetirement?.(this.pluginId, trace);
             }
           }
           this.abortDisposal(work);
           const error = new PluginInstanceDrainTimeoutError(
-            `Plugin ${this.pluginId} forced retirement after ${SHUTDOWN_TIMEOUT_MS}ms: ${fact.activeCallCount} still-running call(s), ${fact.retainedConsumerCount} retained consumer(s); resource cleanup remains pending.`,
+            `Plugin ${this.pluginId} forced retirement after ${SHUTDOWN_TIMEOUT_MS}ms during ${phase}: ${fact.activeCallCount - cleanupCount} still-running call(s), ${admissionCount} owner admission lease(s), ${cleanupCount} cleanup call(s), ${fact.retainedConsumerCount} retained consumer(s); resource cleanup remains pending.`,
             settled,
             {},
             fact,
