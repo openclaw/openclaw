@@ -35,6 +35,7 @@ const { values } = parseArgs({
     "fragmented-histories": { type: "boolean", default: false },
     "mixed-events": { type: "boolean", default: false },
     "roster-overflow": { type: "boolean", default: false },
+    "roster-layout": { type: "string", default: "standard" },
     port: { type: "string", default: "41872" },
     "cpu-profile": { type: "string" },
     "start-at": { type: "string" },
@@ -70,6 +71,12 @@ assert(Number.isSafeInteger(clients) && clients > 0);
 assert(Number.isSafeInteger(sessions) && sessions > 0);
 assert(Number.isSafeInteger(audiences) && audiences > 0 && audiences <= clients);
 const overflow = values["roster-overflow"];
+const rosterLayout = values["roster-layout"];
+assert(
+  rosterLayout === "standard" ||
+    (overflow && rosterLayout === "cold-siblings" && sessions === 2) ||
+    (overflow && rosterLayout === "oldest-reference" && sessions === 1),
+);
 const coldEvents = 8;
 if (overflow) {
   assert(values["mixed-events"] && values["reuse-envelope"] && values.compression);
@@ -101,7 +108,7 @@ const ancestors = ["root", "parent"].map((name) => {
     row: freezeTrustedJsonSnapshot({
       key: ancestorKey,
       agentId: "main",
-      kind: "direct",
+      kind: "direct" as const,
       label: `Synthetic ${name}`,
       ...(overflow && name === "root"
         ? {
@@ -198,8 +205,10 @@ const { createGatewayBroadcaster }: typeof import("../../src/gateway/server-broa
   await import(loadedBroadcastUrl);
 const { GatewayClientRegistry } = await import("../../src/gateway/server/client-registry.js");
 ownerHook.deregister();
-const { ConnectionSessionRows }: typeof import("../../src/gateway/session-ancestor-references.js") =
-  await import(deliveryUrl);
+const {
+  ConnectionSessionRows,
+  prepareSessionAncestor,
+}: typeof import("../../src/gateway/session-ancestor-references.js") = await import(deliveryUrl);
 fieldsHook.deregister();
 const fields = Object.fromEntries(
   `createdActor owner participants participantCount visibility channel subject groupChannel space
@@ -641,9 +650,18 @@ try {
       await import("../../src/gateway/session-row-delta-fields.ts");
     const diff = createSessionRowDeltaDiffer();
     const roster = peers[1]!.rows;
-    for (let index = 0; index < SESSION_ROW_DELTA_MAX_ENTRIES; index++) {
+    let occupied = 0;
+    if (rosterLayout === "oldest-reference") {
+      const child = materializedRows[0]!;
+      const reference = prepareSessionAncestor(ancestors[1]!.row);
+      const revision = "00000000-0000-4000-8000-000000000001";
+      roster.deliver(roster.prepareDelivery(child, [reference], revision, diff));
+      roster.deliver(roster.prepareDelivery(child, undefined, undefined, diff));
+      occupied = 2;
+    }
+    for (let index = occupied; index < SESSION_ROW_DELTA_MAX_ENTRIES; index++) {
       const slot =
-        index === 0 && sessions === 2
+        index === 0 && sessions === 2 && rosterLayout === "standard"
           ? materializedRows[1]!
           : {
               key: "agent:main:slot-" + index,
@@ -843,7 +861,7 @@ try {
       skipViewers,
       received,
       broadcastCpuMs,
-      ...(overflow ? { coldEvents, overflowSamples } : {}),
+      ...(overflow ? { rosterLayout, coldEvents, overflowSamples } : {}),
       utf8,
       ownedCopies,
       patchEncoding,

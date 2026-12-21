@@ -191,9 +191,9 @@ it("releases a newer row without overwriting a slot still occupied on the client
   }
 });
 
-it.each([false, true])(
-  "recovers a repeated roster parent at capacity (alternating siblings: %s)",
-  async (alternating) => {
+it.each(["single", "held sibling", "cold siblings", "oldest reference"])(
+  "recovers a repeated roster parent at capacity: %s",
+  async (scenario) => {
     const { owner, resets, read, before, close } = await fixture();
     const decoder = new GatewaySessionRowEvents();
     const diff = createSessionRowDeltaDiffer();
@@ -203,54 +203,87 @@ it.each([false, true])(
       snapshotAt: 1,
       childSessions: Array.from({ length: 5000 }, (_, i) => `agent:main:subagent:synthetic-${i}`),
     });
-    const send = (value: GatewaySessionRow, ancestor?: GatewaySessionRow) => {
-      const plan = owner.prepareDelivery(
+    const grandparent = row("agent:main:grandparent", { snapshotAt: 1 });
+    const prepare = (value: GatewaySessionRow, ancestors: GatewaySessionRow[]) =>
+      owner.prepareDelivery(
         value,
-        ancestor && [prepareSessionAncestor(ancestor)],
+        ancestors.map(prepareSessionAncestor),
         undefined,
         diff,
         true,
         undefined,
         "roster",
       );
+    const send = (value: GatewaySessionRow, ...ancestors: GatewaySessionRow[]) => {
+      const plan = prepare(value, ancestors);
       const wire = plan.rows!.wire;
       owner.deliver(plan);
       const decoded = decoder.project({
         event: "session.message",
-        payload: { session: wire[0], ancestorSessions: wire.slice(1) },
+        payload: {
+          session: wire[0],
+          ancestorSessions: wire.slice(1),
+          ancestorSessionRefs: plan.ancestor?.ancestorSessionRefs,
+        },
       });
       expect(decoded.missingBaseline).toBe(false);
       expect(decoded.event.payload.session).toEqual(value);
-      if (ancestor) {
-        expect(decoded.event.payload.ancestorSessions[0]).toMatchObject(ancestor);
+      if (ancestors.length) {
+        expect(decoded.event.payload.ancestorSessions).toMatchObject(ancestors);
+        expect(decoded.event.payload.ancestorSessionRefs).toBeUndefined();
       }
       return wire;
     };
     try {
-      send(child);
-      for (let i = 1; i < SESSION_ROW_DELTA_MAX_ENTRIES; i++) {
+      const cold = scenario === "cold siblings";
+      const alternating = cold || scenario === "held sibling";
+      const refs = scenario === "oldest reference" ? [grandparent] : [];
+      if (!cold) {
+        send(child, ...refs);
+        if (refs.length) {
+          send(child);
+        }
+      }
+      for (let i = cold ? 0 : 1 + refs.length; i < SESSION_ROW_DELTA_MAX_ENTRIES; i++) {
         send(row(`agent:main:slot-${i}`));
       }
+      const first = alternating ? sibling : child;
+      prepare(first, [parent, ...refs]);
+      const initial = send(first, parent, ...refs);
+      expect(initial[1]).toHaveProperty("retain", false);
+      expect(initial).toHaveLength(2);
       if (alternating) {
-        expect(send(sibling, parent)[0]).toHaveProperty("retain", false);
+        expect(initial[0]).toHaveProperty("retain", false);
       }
-      expect(send(child, parent)[1]).toHaveProperty("retain", false);
+      if (refs.length) {
+        const pending = prepare(child, [parent, ...refs]);
+        expect(pending.rows!.wire[2]).toHaveProperty("base");
+      }
+      const retry = send(child, parent, ...refs);
+      if (refs.length) {
+        expect(retry[2]).toHaveProperty("base");
+        expect(retry[1]).toHaveProperty("retain", false);
+      }
       if (alternating) {
-        expect(send(sibling, parent)[0]).not.toHaveProperty("retain");
+        const next = send(first, parent);
+        if (!cold) {
+          expect(next[0]).not.toHaveProperty("retain");
+        }
       }
-      expect(send(child, parent)[1]).toHaveProperty("full");
-      const changed = send(alternating ? sibling : child, {
-        ...parent,
-        snapshotAt: 2,
-        unread: true,
-      });
-      expect(changed[0]).toHaveProperty("base");
+      if (alternating || refs.length) {
+        send(child, parent, ...refs);
+      }
+      const changed = send(first, { ...parent, snapshotAt: 2, unread: true }, ...refs);
+      if (!cold) {
+        expect(changed[0]).toHaveProperty("base");
+        expect(send(child)[0]).toHaveProperty("base");
+      }
       expect(changed[1]).toHaveProperty("base");
       expect(changed[1]).not.toHaveProperty("set.childSessions");
-      expect(send(child)[0]).toHaveProperty("base");
+      expect(changed).toHaveLength(2);
       expect(send(row("agent:main:slot-3"))[0]).toHaveProperty("base");
       expect((await read()).entries - before.entries).toBe(SESSION_ROW_DELTA_MAX_ENTRIES);
-      expect(resets).toEqual([{ cause: "evicted", count: alternating ? 2 : 1 }]);
+      expect(resets).toEqual([{ cause: "evicted", count: scenario === "held sibling" ? 2 : 1 }]);
     } finally {
       await close();
     }

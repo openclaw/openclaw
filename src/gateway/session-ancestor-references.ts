@@ -26,6 +26,7 @@ const MAX_ROWS = 128;
 const MAX_CONTENT_CHARS = 128 * 1024;
 const EMPTY_HISTORY = {};
 
+type RowAdmission = "primary" | "roster";
 type PublicationRows = {
   fields: (row: SessionRow, primary: boolean) => SessionRowDeltaFields;
   serialize: (row: SessionRow) => string;
@@ -182,7 +183,7 @@ export class ConnectionSessionRows {
     diff: ReturnType<typeof createSessionRowDeltaDiffer>,
     ancestors: ReturnType<typeof prepareSessionAncestor>[] | undefined,
     publication: PublicationRows | undefined,
-    admission: "primary" | "roster",
+    admission: RowAdmission,
   ) {
     const updates = new Map<string, SessionEventRowBaseline | undefined>();
     let count = this.#wireRows.size;
@@ -216,7 +217,7 @@ export class ConnectionSessionRows {
       const previousFields = previous?.fields;
       const primary = index === 0;
       const candidate = primary || allowAncestorMiss;
-      if (!previous) {
+      if (!primary && !previous) {
         allowAncestorMiss = false;
       }
       const header = { key: row.key, agentId: row.agentId, version: ++version };
@@ -322,10 +323,15 @@ export class ConnectionSessionRows {
   #prepareAncestors(
     rows: ReturnType<typeof prepareSessionAncestor>[],
     revision = randomUUID(),
-    requireWireBaseline = false,
+    admission?: RowAdmission,
   ) {
     const ancestorSessions: SessionRow[] = [];
     const ancestorSessionRefs: SessionAncestorRef[] = [];
+    const retry = admission === "roster" && this.#ancestorMiss;
+    const refresh =
+      retry && rows.some(({ identity }) => identity === retry.identity)
+        ? leastRecentlyUsedForAdmission(this.#wireRows, retry.version)?.[0]
+        : undefined;
     let oversizedIndex: number | undefined;
     let updates: Map<string, DeliveredAncestor | undefined> | undefined;
     for (const prepared of rows) {
@@ -335,7 +341,8 @@ export class ConnectionSessionRows {
       if (
         previous?.content === content &&
         snapshotAt !== undefined &&
-        (!requireWireBaseline || this.#wireRows.get(identity)?.fields)
+        identity !== refresh &&
+        (!admission || this.#wireRows.get(identity)?.fields)
       ) {
         ancestorSessionRefs.push({
           key: row.key,
@@ -351,7 +358,7 @@ export class ConnectionSessionRows {
         certified = { ...row, ancestorRevision: revision };
         prepared.certified = new WeakRef(certified);
       }
-      if (requireWireBaseline) {
+      if (admission) {
         prepareSessionRowDeltaFields(certified, undefined, row);
       }
       if (chars > MAX_CONTENT_CHARS) {
@@ -380,9 +387,10 @@ export class ConnectionSessionRows {
     diff?: ReturnType<typeof createSessionRowDeltaDiffer>,
     certifyAncestors = true,
     publication?: PublicationRows,
-    admission: "primary" | "roster" = "primary",
+    admission: RowAdmission = "primary",
   ) {
-    const ancestor = ancestors && this.#prepareAncestors(ancestors, revision, Boolean(diff));
+    const ancestor =
+      ancestors && this.#prepareAncestors(ancestors, revision, diff ? admission : undefined);
     const rows =
       diff &&
       this.#prepareRows(
