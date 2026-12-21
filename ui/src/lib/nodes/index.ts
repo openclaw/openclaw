@@ -267,7 +267,7 @@ export async function loadOrCreateDeviceIdentity(signal?: AbortSignal): Promise<
       });
     }
   } catch (error) {
-    if (started || signal?.aborted) {
+    if (started) {
       throw error;
     }
   }

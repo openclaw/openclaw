@@ -3,10 +3,11 @@ import {
   DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
   PROTOCOL_VERSION,
 } from "@openclaw/gateway-client/browser";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as remoteIngress from "../app/remote-ingress.ts";
 import * as nodes from "../lib/nodes/index.ts";
 import { gatewaySuccessFrame } from "../test-helpers/gateway-frames.test-support.ts";
+import { buildBrowserGatewayConnectPlan } from "./gateway-connect-plan.ts";
 import { useHandshakeHarness } from "./gateway-handshake.test-support.ts";
 import { getLatestWebSocket, MockWebSocket, wsInstances } from "./gateway-socket.test-support.ts";
 import { GatewayBrowserClient } from "./gateway.ts";
@@ -147,4 +148,64 @@ it("leaves remote ingress with its ordinary admission owner", () => {
   expect(GatewayBrowserClient.preconnect(url)).toBeUndefined();
   expect(wsInstances).toHaveLength(1);
   expect(nodes.loadOrCreateDeviceIdentity).not.toHaveBeenCalled();
+});
+
+it("passes the connection signal to identity loading and abandons it when the connection stops", async () => {
+  vi.mocked(nodes.loadOrCreateDeviceIdentity).mockImplementation(
+    (signal) =>
+      new Promise((_resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(signal?.reason), { once: true });
+      }),
+  );
+  const socket = challenge();
+  expect(preconnect.adopt({ url, token: "canonical-token" })).toBe(preconnect.client);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(nodes.loadOrCreateDeviceIdentity).toHaveBeenCalledOnce();
+  const signal = vi.mocked(nodes.loadOrCreateDeviceIdentity).mock.calls[0]?.[0];
+  expect(signal).toBeInstanceOf(AbortSignal);
+  expect(signal?.aborted).toBe(false);
+
+  preconnect.client.stop();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(signal?.aborted).toBe(true);
+  expect(socket.sent).toEqual([]);
+  expect(nodes.signDevicePayload).not.toHaveBeenCalled();
+});
+
+describe("buildBrowserGatewayConnectPlan identity loading", () => {
+  const plan = (signal: AbortSignal) =>
+    buildBrowserGatewayConnectPlan({
+      opts: { url, token: "canonical-token" },
+      nonce: "plan-challenge",
+      challengeTs: 1_800_000_000_000,
+      generation: 1,
+      serverCapabilities: [],
+      signal,
+      remoteIngress: false,
+      pendingDeviceTokenRetry: false,
+    });
+
+  it("forwards its signal and rejects when identity loading fails after abort", async () => {
+    const controller = new AbortController();
+    const abortError = new DOMException("connection closed", "AbortError");
+    vi.mocked(nodes.loadOrCreateDeviceIdentity).mockImplementation(async (signal) => {
+      controller.abort(abortError);
+      throw signal?.reason;
+    });
+    await expect(plan(controller.signal)).rejects.toBe(abortError);
+    expect(nodes.loadOrCreateDeviceIdentity).toHaveBeenCalledWith(controller.signal);
+    expect(nodes.signDevicePayload).not.toHaveBeenCalled();
+  });
+
+  it("continues without a device identity when loading fails without abort", async () => {
+    const controller = new AbortController();
+    vi.mocked(nodes.loadOrCreateDeviceIdentity).mockRejectedValue(
+      new Error("synthetic identity failure"),
+    );
+    const result = await plan(controller.signal);
+    expect(nodes.loadOrCreateDeviceIdentity).toHaveBeenCalledWith(controller.signal);
+    expect(result.deviceIdentity).toBeNull();
+    expect(result.params.device).toBeUndefined();
+    expect(nodes.signDevicePayload).not.toHaveBeenCalled();
+  });
 });

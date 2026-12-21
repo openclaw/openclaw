@@ -82,7 +82,7 @@ it("does not retry identity generation after the lock was acquired", async () =>
   expect(getRandomValues).toHaveBeenCalledOnce();
 });
 
-it("drops a queued identity lock request when its connection closes", async () => {
+it("forwards the connection signal to the queued lock request", async () => {
   let releaseHolder!: () => void;
   const holder = new Promise<void>((resolve) => {
     releaseHolder = resolve;
