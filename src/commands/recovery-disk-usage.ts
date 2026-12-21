@@ -36,7 +36,7 @@ export async function collectRecoveryDiskUsage(params: {
     const readHistory =
       !isStatePostgres() &&
       !hasSymbolicLinkInDirectoryPath(database) &&
-      [database, `${database}-wal`, `${database}-shm`].every((file) => scan.metadata(file));
+      [database, `${database}-wal`, `${database}-shm`].every((file) => scan.metadata(file, false));
     if (!readHistory) {
       scan.reasons.add("eligibility-not-verified");
     }

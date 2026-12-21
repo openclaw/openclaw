@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
+import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target-paths.js";
 import { readMigrationArtifactIdentity } from "../infra/session-sqlite-migration-artifact.js";
@@ -20,6 +21,7 @@ import {
   finishUpdateRun,
   recordUpdateRunVerification,
 } from "../infra/update-run-ledger.js";
+import { resolveDatabasePath } from "../state/openclaw-state-db.paths.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { runDoctorLintCli } from "./doctor-lint.js";
 import { collectRecoveryDiskUsage, formatRecoveryDiskUsage } from "./recovery-disk-usage.js";
@@ -97,8 +99,9 @@ it.each(["entry-limit", "metadata-byte-limit", "time-limit"] as const)(
     await withOpenClawTestState({ label: "recovery-usage-bounded" }, async (state) => {
       fs.mkdirSync(state.statePath("state"), { recursive: true });
       if (reason === "metadata-byte-limit") {
+        fs.mkdirSync(state.statePath("git-install", "releases"), { recursive: true });
         fs.writeFileSync(
-          state.statePath("state", "openclaw.sqlite"),
+          state.statePath("git-install", "releases", ".trial"),
           Buffer.alloc(3 * 1024 * 1024),
         );
       }
@@ -129,6 +132,51 @@ it.each(["entry-limit", "metadata-byte-limit", "time-limit"] as const)(
     });
   },
 );
+
+it("reads update history when the state database exceeds the metadata budget", async () => {
+  await withOpenClawTestState(
+    { label: "recovery-usage-large-db", applyEnv: true },
+    async (state) => {
+      const root = resolveUpdateCaptureRoot(state.stateDir);
+      fs.mkdirSync(root, { recursive: true });
+      const runIds: string[] = [];
+      {
+        using clock = vi.spyOn(Date, "now");
+        for (const now of [1_000, 3_000]) {
+          clock.mockReturnValue(now);
+          const { runId } = createUpdateRun({ trigger: "cli" }, { env: state.env });
+          clock.mockReturnValue(now + 1_000);
+          recordUpdateRunVerification(
+            runId,
+            {
+              serviceRunning: true,
+              versionMatch: true,
+              settled: true,
+              coreReady: true,
+              pluginErrors: [],
+            },
+            { env: state.env },
+          );
+          finishUpdateRun(runId, { status: "succeeded" }, { env: state.env });
+          runIds.push(runId);
+        }
+      }
+      fs.mkdirSync(path.join(root, runIds[0]!));
+      fs.writeFileSync(path.join(root, runIds[0]!, UPDATE_CAPTURE_PRIVACY_MARKER), "");
+      fs.writeFileSync(path.join(root, runIds[0]!, "original"), Buffer.alloc(11));
+      const database = resolveDatabasePath({ env: state.env });
+      const db = new DatabaseSync(database);
+      db.exec("CREATE TABLE padding (data BLOB); INSERT INTO padding VALUES (zeroblob(3145728));");
+      db.close();
+      expect(fs.statSync(database).size).toBeGreaterThan(2 * 1024 * 1024);
+      using scanClock = vi.spyOn(performance, "now");
+      scanClock.mockReturnValue(0);
+      const usage = await collectRecoveryDiskUsage({ cfg: {}, env: state.env });
+      expect(usage.incomplete, usage.incompleteReasons.join(", ")).toBe(false);
+      expect(usage.total.retirable).toEqual({ count: 1, logicalBytes: 11 });
+    },
+  );
+});
 
 it("charges rollback receipts to the status metadata budget", async () => {
   await withOpenClawTestState({ label: "recovery-usage-receipts" }, async (state) => {
