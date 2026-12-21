@@ -163,12 +163,37 @@ function softPruneCacheTtlToolResult(
   if (!hasImage && text.length <= 4_000) {
     return message;
   }
+  const headAndTail =
+    text.length <= 4_000
+      ? text
+      : `${sliceUtf16Safe(text, 0, 1_500)}\n...\n${sliceUtf16Safe(text, -1_500)}`;
+  const spill = text.length > 4_000 ? resolveVisibleToolResultSpill(message) : undefined;
+  const spillFooter = spill ? formatFullOutputFooter(spill.path) : undefined;
+  const spillNote = spillFooter && !headAndTail.includes(spillFooter) ? ` ${spillFooter}.` : "";
   const projected =
     text.length <= 4_000
       ? text
-      : `${sliceUtf16Safe(text, 0, 1_500)}\n...\n${sliceUtf16Safe(text, -1_500)}\n\n` +
-        `[Tool result trimmed: kept first 1500 chars and last 1500 chars of ${text.length} chars.]`;
+      : `${headAndTail}\n\n` +
+        `[Tool result trimmed: kept first 1500 chars and last 1500 chars of ${text.length} chars.${spillNote}]`;
   return { ...message, content: freezeTrustedJsonSnapshot([{ type: "text", text: projected }]) };
+}
+
+function formatHardClearCacheTtlText(
+  placeholder: string,
+  source: AgentMessage | undefined,
+): string {
+  if (source?.role !== "toolResult") {
+    return placeholder;
+  }
+  const spill = resolveVisibleToolResultSpill(source);
+  if (!spill) {
+    return placeholder;
+  }
+  const kind = spill.truncated ? "partial" : "full";
+  const count = spill.truncated
+    ? ` (${spill.chars === undefined ? "capped content" : `first ${spill.chars} chars`})`
+    : "";
+  return `${placeholder}\n[${kind} output preserved — ${formatFullOutputFooter(spill.path)}${count}; read it if the output is needed]`;
 }
 
 export function pruneExpiredCacheTtlToolResults(params: {
@@ -272,7 +297,12 @@ export function pruneExpiredCacheTtlToolResults(params: {
       }
       const cleared = {
         ...message,
-        content: freezeTrustedJsonSnapshot([{ type: "text" as const, text: settings.placeholder }]),
+        content: freezeTrustedJsonSnapshot([
+          {
+            type: "text" as const,
+            text: formatHardClearCacheTtlText(settings.placeholder, params.messages[index]),
+          },
+        ]),
       };
       totalChars += cacheTtlMessageChars(cleared) - chars;
       recordProjection(index, cleared, "hard");
@@ -527,9 +557,7 @@ type AggregateElisionMarkers = {
   truncationSuffix: (truncatedChars: number) => string;
 };
 
-function resolveAggregateElisionMarkers(
-  message: AgentMessage,
-): AggregateElisionMarkers | undefined {
+function resolveVisibleToolResultSpill(message: AgentMessage) {
   const spill = getToolResultSpillDetails(message);
   if (!spill) {
     return undefined;
@@ -545,6 +573,16 @@ function resolveAggregateElisionMarkers(
         (block.text.includes(footer) || block.text.includes(escapedFooter)),
     )
   ) {
+    return undefined;
+  }
+  return spill;
+}
+
+function resolveAggregateElisionMarkers(
+  message: AgentMessage,
+): AggregateElisionMarkers | undefined {
+  const spill = resolveVisibleToolResultSpill(message);
+  if (!spill) {
     return undefined;
   }
   const kind = spill.truncated ? "partial" : "full";
