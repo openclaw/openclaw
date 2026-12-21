@@ -177,7 +177,11 @@ async function appendAndCheck(
   message: Record<string, unknown>,
 ) {
   const appended = await appendTranscriptMessage(target, { eventId: id, parentId, message });
-  const anchor = appended.anchor!;
+  const anchor = appended.anchor;
+  if (!anchor) {
+    expect({ ...label, anchored: false }).toEqual({ ...label, anchored: "fork" in label });
+    return;
+  }
   await waitForSessionTranscriptProjection(target);
   const expected = readProjection(target, (projection) =>
     projectedSequence(projection, anchor.activeMessagePosition),
