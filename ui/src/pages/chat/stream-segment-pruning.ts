@@ -39,19 +39,32 @@ function pruneAccumulatedStreamSegments(
   });
 }
 
-function matchesNativePreamble(saved: string[], text: string, keyed: boolean) {
-  if (keyed) {
-    return saved.at(-1) === text;
-  }
+function consumeNativeNote(rows: string[], text: string) {
   let remaining = text;
-  for (const note of saved.toReversed()) {
-    if (remaining === note) {
+  for (const [index, row] of rows.entries()) {
+    if (remaining === row) {
+      rows.splice(0, index + 1);
       return true;
     }
-    if (!remaining.endsWith("\n\n" + note)) {
+    if (remaining.startsWith(row + "\n\n")) {
+      remaining = remaining.slice(row.length + 2);
+    } else if (remaining !== text) {
       return false;
     }
-    remaining = remaining.slice(0, -note.length - 2);
+  }
+  return false;
+}
+
+function matchesAccumulatedNotes(rows: string[], text: string) {
+  let remaining = text;
+  for (const row of rows.toReversed()) {
+    if (remaining === row) {
+      return true;
+    }
+    if (!remaining.endsWith("\n\n" + row)) {
+      return false;
+    }
+    remaining = remaining.slice(0, -row.length - 2);
   }
   return false;
 }
@@ -77,7 +90,7 @@ export function reconcileNativeToolPreambles(
         part.runId === runId && part.toolCallId ? [part.toolCallId] : [],
       ),
     );
-  const imported = new Map<string, string[]>();
+  const imported = new Map<string, { notes: string[]; cumulative: string[] }>();
   const preceding: string[] = [];
   const current: string[] = [];
   for (const [index, message] of messages.entries()) {
@@ -108,7 +121,7 @@ export function reconcileNativeToolPreambles(
     }
     if (boundaries.has(call.id)) {
       if (current.length) {
-        imported.set(call.id, preceding.splice(0));
+        imported.set(call.id, { notes: current.splice(0), cumulative: preceding.splice(0) });
       } else {
         preceding.length = 0;
       }
@@ -133,10 +146,16 @@ export function reconcileNativeToolPreambles(
     if (!toolCallId || !saved) {
       continue;
     }
-    if (!matchesNativePreamble(saved, note.trim(), Boolean(itemId))) {
-      continue;
+    if (itemId) {
+      if (!consumeNativeNote(saved.notes, note.trim())) {
+        continue;
+      }
+    } else {
+      if (!matchesAccumulatedNotes(saved.cumulative, note.trim())) {
+        continue;
+      }
+      imported.delete(toolCallId);
     }
-    imported.delete(toolCallId);
     if (part.persisted) {
       continue;
     }

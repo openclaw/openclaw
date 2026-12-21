@@ -477,6 +477,68 @@ it("does not consume a second identical keyed note when prepending older history
   expect(visible()).toHaveLength(2);
 });
 
+it.each(["two notes", "no further note"])(
+  "keeps recorded tool boundaries across a queued prompt with %s",
+  async (mode) => {
+    const request = vi.fn();
+    const { pane, state } = createNativeShowEarlierPane(request);
+    state.chatMessages = [];
+    const runId = "review";
+    const notes = mode === "two notes" ? ["Checking.", "Reading."] : ["Checking."];
+    const imported = (id: string, content: unknown[]) => ({
+      role: "assistant",
+      provider: "claude-cli",
+      content,
+      __openclaw: { id, importedFrom: "claude-cli", externalId: id },
+    });
+    const call = (id: string) => imported(id, [{ type: "toolcall", id, name: "read" }]);
+    const start = (toolCallId: string, seq: number) =>
+      agentEvent(
+        runId,
+        seq,
+        "tool",
+        { phase: "start", toolCallId, name: "read" },
+        state.sessionKey,
+      );
+    const messages = [
+      message("user", "Start.", { id: "request", runId }),
+      ...notes.map((text, i) => imported(`note-${i}`, [{ type: "text", text }])),
+      call("first"),
+      message("user", "Next.", { id: "queued", runId: "next" }),
+      call("last"),
+    ];
+    const events = [
+      ...notes.map((progressText, i) =>
+        agentEvent(
+          runId,
+          i + 1,
+          "item",
+          { kind: "preamble", itemId: `item-${i}`, phase: "end", progressText },
+          state.sessionKey,
+        ),
+      ),
+      start("first", 3),
+      start("last", 4),
+    ];
+    request
+      .mockResolvedValueOnce({
+        messages: messages.slice(-1),
+        ...pagination(messages.length, 1),
+        sessionInfo: {
+          key: state.sessionKey,
+          status: "running",
+          hasActiveRun: true,
+          activeRunIds: [runId],
+        },
+        inFlightRun: { runId, text: "Done.", events },
+      })
+      .mockResolvedValueOnce({ messages: messages.slice(0, -1), ...pagination(messages.length) });
+    await loadChatHistory(state);
+    await pane.loadOlderMessages(false);
+    expect(renderedText(state).filter(Boolean)).toEqual(["Start.", ...notes, "Next.", "Done."]);
+  },
+);
+
 it("publishes older history with its own cursor after a sibling advances", async () => {
   const { pane, state } = historyPane(historyPage([1, 2], { sessionId: "session-id" }));
   state.chatMessagesBySession = new Map();

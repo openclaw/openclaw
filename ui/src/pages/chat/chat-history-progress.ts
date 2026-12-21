@@ -66,6 +66,9 @@ export async function prepareHistoryStream(
           }
         }
       }
+      if (starts && state.toolStreamSyncTimer != null) {
+        tools?.flushToolStreamSync(state);
+      }
       if (starts || !events) {
         reconcileNativeToolPreambles(state, run.runId, starts);
       }

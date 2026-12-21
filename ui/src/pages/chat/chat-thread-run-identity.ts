@@ -205,40 +205,44 @@ export function activeReplyBounds(
   bounds: TurnInsertionBounds | undefined,
   runId: string | null | undefined,
   segments: readonly ChatStreamSegment[],
+  tools: readonly { runId?: string; callId?: string }[],
 ) {
   if (!runId || !bounds?.beforeKey) {
     return bounds;
   }
-  const call = segments.findLast(
-    (part) => part.persisted && part.runId === runId && part.toolCallId,
-  )?.toolCallId;
-  if (!call) {
+  const calls = new Set<string>();
+  for (const tool of tools) {
+    if (tool.runId === runId && tool.callId) {
+      calls.add(tool.callId);
+    }
+  }
+  for (const part of segments) {
+    if (part.persisted && part.runId === runId && part.toolCallId) {
+      calls.add(part.toolCallId);
+    }
+  }
+  if (!calls.size) {
     return bounds;
   }
-  let afterKey: string | undefined;
-  for (
-    let i = items.findIndex((item) => item.key === bounds.beforeKey) + 1;
-    i < items.length;
-    i++
-  ) {
+  let beforeKey: string | undefined;
+  for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i];
-    if (!item) {
-      continue;
+    if (!item || item.key === bounds.beforeKey) {
+      break;
     }
-    if (afterKey && chatItemStartsUserTurn(item)) {
-      return { afterKey, beforeKey: item.key };
-    }
-    if (
+    if (chatItemStartsUserTurn(item)) {
+      beforeKey = item.key;
+    } else if (
       item.kind === "message" &&
       readSessionMessageIdentity(item.message)?.isImported &&
       extractToolMessageRefs(item.message).some(
-        (ref) => ref.id === call && (!ref.runId || ref.runId === runId),
+        (ref) => calls.has(ref.id) && (!ref.runId || ref.runId === runId),
       )
     ) {
-      afterKey = item.key;
+      return { afterKey: item.key, beforeKey };
     }
   }
-  return afterKey ? { afterKey } : bounds;
+  return bounds;
 }
 
 export function applyPersistedToolInvocationBounds(

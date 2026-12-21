@@ -860,6 +860,7 @@ export function buildChatItems(
             (currentRunId ? createExecutionLookup()(currentRunId) : null) ?? activeInputBounds,
             currentRunId,
             segments,
+            toolItems,
           ),
         )
       : undefined;
