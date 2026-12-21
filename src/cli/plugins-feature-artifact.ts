@@ -180,6 +180,7 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
         path.relative(rootDir, path.resolve(rootDir, directory)),
       ),
     );
+    const stagingRelativePath = path.relative(rootDir, path.dirname(destination.rootReal));
     const skillDirectories = new Set(skillRoots);
     for (const directory of skillDirectories) {
       if (!directory) {
@@ -205,7 +206,7 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
       }
       for await (const skillEntry of source.entries(directory)) {
         const relativePath = path.join(directory, skillEntry.name);
-        if (!shouldSyncSkillPath(relativePath)) {
+        if (relativePath === stagingRelativePath || !shouldSyncSkillPath(relativePath)) {
           continue;
         }
         if (skillEntry.isDirectory) {
