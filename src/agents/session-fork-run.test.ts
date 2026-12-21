@@ -11,7 +11,7 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
-import { readRunExecutionGrant } from "./admitted-run-context.js";
+import * as admission from "./admitted-run-context.js";
 import { modelConfig } from "./context-config.test-support.js";
 import { listSessionForkTools } from "./embedded-agent-runner/session-fork-request.js";
 import * as embeddedAgent from "./embedded-agent.js";
@@ -413,6 +413,46 @@ describe("settled fork cache identity and fastMode propagation", () => {
     vi.restoreAllMocks();
   });
 
+  it("closes admission when a cache read has no pinned prompt", async () => {
+    const prepare = vi.spyOn(admission, "prepareAgentRunAdmission");
+    await withSessionState("missing-fork-pin", async ({ scope, state: fixture }) => {
+      const manager = SessionManager.open(scope);
+      const { anchor } = await manager.appendMessageWithTranscriptAnchorAsync({
+        role: "user",
+        content: "Can you review this?",
+        timestamp: 1,
+      });
+      expect(anchor).toBeDefined();
+      const outcome = await runSessionFork(
+        {
+          config: {},
+          source: anchor!,
+          prompt: " ",
+          tools: [],
+          runId: "missing-fork-pin",
+          owner: "core:prompt-cache-keep-warm",
+          model,
+          workspaceDir: fixture.workspaceDir,
+          cachePrewarm: true,
+          timeoutMs: 30_000,
+        },
+        async (result) => result,
+      );
+      expect(outcome).toMatchObject({
+        ok: false,
+        error: expect.objectContaining({
+          message: "A cache read needs a settled session with its pinned prompt and no tools.",
+        }),
+      });
+      expect(prepare).toHaveBeenCalledOnce();
+      const prepared = prepare.mock.results[0];
+      expect(prepared.type).toBe("return");
+      if (prepared.type === "return") {
+        expect(() => prepared.value.assertCurrent()).toThrow("already closed");
+      }
+    });
+  });
+
   async function runSettledPrewarmFixture(params: {
     label: string;
     fastMode?: boolean;
@@ -523,7 +563,7 @@ describe("settled fork cache identity and fastMode propagation", () => {
       readOnly: false,
       permissionMode: "read-only",
     });
-    expect(readRunExecutionGrant(capturedCall ?? {})?.permissionMode).toBe("read-only");
+    expect(admission.readRunExecutionGrant(capturedCall ?? {})?.permissionMode).toBe("read-only");
     expect(admittedReadOnly).toBe(true);
   });
 
@@ -534,7 +574,7 @@ describe("settled fork cache identity and fastMode propagation", () => {
       readOnly: true,
       permissionMode: "full",
     });
-    expect(readRunExecutionGrant(capturedCall ?? {})?.permissionMode).toBe("read-only");
+    expect(admission.readRunExecutionGrant(capturedCall ?? {})?.permissionMode).toBe("read-only");
   });
 
   it("keeps unresolved MCP names out of an executing fork without blocking ordinary tools", async () => {
