@@ -109,3 +109,22 @@ it("skips vector work for unique intersections and limits semantic search to mat
   expect(embeddingPool(mixed, "Mica colour?")).toEqual([0, 2, 3, 4]);
   expect(embeddingPool(mixed, "unknown?")).toHaveLength(mixed.length);
 });
+
+it("does not let common connective terms select a neighboring subject instead of earlier records", () => {
+  const events = [
+    "The finish of North is red.",
+    "North set its finish to green.",
+    "Blue is the finish at North.",
+    "The finish for East is white.",
+    "The finish at West is black.",
+    "North approved an invoice.",
+    "East reviewed stock.",
+    ...Array.from({ length: 73 }, (_, i) =>
+      i % 3 === 0 ? "The file for unit " + i : "Inventory record " + i,
+    ),
+  ];
+  expect(coverage(events, "What is the history of the finish for North?", [], true)).toEqual({
+    ids: [0, 1, 2],
+    temporal: true,
+  });
+});
