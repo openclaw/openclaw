@@ -58,6 +58,10 @@ export function splitShellArgs(raw: string, options?: ShellSyntaxOptions): strin
   return splitQuotedArgs(raw, "shell", false, options);
 }
 
+export function splitPromptArgs(raw: string): string[] {
+  return splitQuotedArgs(raw, "prompt") ?? raw.split(/\s+/u);
+}
+
 export function splitCommandArgs(raw: string, options: { allowUnclosedQuotes: true }): string[];
 export function splitCommandArgs(
   raw: string,
@@ -72,12 +76,12 @@ export function splitCommandArgs(
 
 function splitQuotedArgs(
   raw: string,
-  syntax: "shell" | "command",
+  syntax: "shell" | "command" | "prompt",
   allowUnclosedQuotes = false,
   options?: ShellSyntaxOptions,
 ): string[] | null {
   const rejectShellSyntax = options?.rejectShellSyntax;
-  const backslashEscapes = syntax === "shell";
+  const backslashEscapes = syntax !== "command";
   const tokens: string[] = [];
   let buf = "";
   let quote: "'" | '"' | undefined;
@@ -85,7 +89,7 @@ function splitQuotedArgs(
   let wordStarted = false;
 
   const pushToken = () => {
-    if (buf.length > 0 || (rejectShellSyntax && wordStarted)) {
+    if (buf.length > 0 || ((rejectShellSyntax || syntax === "prompt") && wordStarted)) {
       tokens.push(buf);
       buf = "";
     }
