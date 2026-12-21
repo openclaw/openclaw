@@ -1676,8 +1676,8 @@ final class NodeAppModel {
         self.talkMode.attachGateway(self.operatorGateway)
         // Talk is a state of this run, never restored: a fresh launch starts with it off and does
         // not ask for the microphone. Explicit requests still start it (Start Live Voice, the
-        // Watch, the Gateway's talk.mode). Earlier builds kept the last state under this key;
-        // drop it so nothing reads a stale value.
+        // Watch). Earlier builds kept the last state under this key; drop it so nothing reads
+        // a stale value.
         UserDefaults.standard.removeObject(forKey: "talk.enabled")
         self.locationService.setAuthorizationChangeHandler { [weak self] snapshot in
             guard let self else { return }
@@ -2353,7 +2353,7 @@ final class NodeAppModel {
         // Keep chat/agent bursts off its MainActor loop and out of its buffer.
         await gateway.makeServerEventSubscription(bufferingNewest: 200, matching: { frame in
             switch frame.event {
-            case "config.changed", "users.prefs.changed", "voicewake.changed", "talk.mode",
+            case "config.changed", "users.prefs.changed", "voicewake.changed",
                  "exec.approval.requested", "plugin.approval.requested", "openclaw.approval.requested",
                  "exec.approval.resolved", "plugin.approval.resolved", "openclaw.approval.resolved": true
             default: false
@@ -2393,11 +2393,6 @@ final class NodeAppModel {
             guard let decoded = try? GatewayPayloadDecoding.decode(payload, as: Payload.self) else { return }
             let triggers = VoiceWakePreferences.sanitizeTriggerWords(decoded.triggers)
             VoiceWakePreferences.saveTriggerWords(triggers)
-        case "talk.mode":
-            guard let decoded = try? GatewayPayloadDecoding.decode(payload, as: TalkModeParams.self) else { return }
-            if self.talkMode.isEnabled != decoded.enabled {
-                self.setTalkEnabled(decoded.enabled)
-            }
         case "exec.approval.requested", "plugin.approval.requested", "openclaw.approval.requested":
             await self.handleRequestedApprovalGatewayEvent(
                 payload,
