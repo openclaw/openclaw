@@ -108,13 +108,14 @@ export async function resolveContainerHostServiceBlock(params: {
   service: "gateway" | "node";
   wrapperPath?: string;
   env?: NodeJS.ProcessEnv;
+  isInstalled?: () => Promise<boolean>;
 }): Promise<{ message: string; hints: string[] } | undefined> {
   if (params.wrapperPath?.trim()) {
     return undefined;
   }
   const env = params.env ?? process.env;
   const host = detectServiceContainer(env);
-  if (!host || !(await reachesHostUserManager(env))) {
+  if (!host || (await params.isInstalled?.()) || !(await reachesHostUserManager(env))) {
     return undefined;
   }
   const noun = params.service === "gateway" ? "Gateway" : "Node";

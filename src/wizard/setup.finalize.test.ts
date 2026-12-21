@@ -1001,13 +1001,19 @@ describe("finalizeSetupWizard", () => {
       setHostUserRuntime("absent");
     });
 
-    it.each([undefined, true, false])(
-      "points recovery at the foreground gateway when installDaemon is %s",
-      async (installDaemon) => {
+    it.each([
+      [undefined, true],
+      [true, true],
+      [false, true],
+      [false, false],
+    ] as const)(
+      "points recovery at the foreground gateway (installDaemon=%s, systemd=%s)",
+      async (installDaemon, systemd) => {
         await withMockedPlatform("linux", async () => {
+          isSystemdUserServiceAvailable.mockResolvedValueOnce(systemd);
           const prompter = createLaterPrompter();
           await finalize("quickstart", {
-            opts: { installDaemon, skipHealth: false },
+            opts: { installDaemon, skipHealth: false, skipUi: !systemd },
             prompter,
           });
 

@@ -184,7 +184,7 @@ function buildGatewayRecoveryProjection(params: {
       notDetected,
       t("wizard.finalize.noBackgroundGatewayExpected"),
       startGuidance,
-      ...(gateway.reason === "explicit" && detectServiceContainer(process.env)
+      ...(detectServiceContainer(process.env)
         ? []
         : [
             t("wizard.finalize.rerunInstallDaemon", {

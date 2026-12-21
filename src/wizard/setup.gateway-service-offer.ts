@@ -11,14 +11,10 @@ export async function resolveOnboardingContainerBlock() {
   const block = await resolveContainerHostServiceBlock({
     service: "gateway",
     wrapperPath: process.env[OPENCLAW_WRAPPER_ENV_KEY],
+    isInstalled: () => isGatewayServiceInstalled(resolveGatewayService(), { env: process.env }),
   });
   signal?.throwIfAborted();
-  if (!block) {
-    return undefined;
-  }
-  const installed = await isGatewayServiceInstalled(resolveGatewayService(), { env: process.env });
-  signal?.throwIfAborted();
-  return installed ? undefined : block;
+  return block;
 }
 
 export async function canOfferGatewayServiceForOnboarding(): Promise<boolean> {

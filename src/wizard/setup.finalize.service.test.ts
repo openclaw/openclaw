@@ -106,6 +106,7 @@ describe("ensureGatewayServiceForOnboarding", () => {
     );
 
     it("stops before enabling linger or installing if the manager probe is cancelled", async () => {
+      service.hasInstalledDefinition.mockResolvedValue(false);
       const scope = new AsyncWorkScope();
       const cancelled = new Error("setup cancelled");
       vi.mocked(resolveSystemdUserTransport).mockImplementationOnce(async () => {
@@ -127,6 +128,7 @@ describe("ensureGatewayServiceForOnboarding", () => {
       );
 
       expect(result.gateway).toEqual({ status: "ready", action: "reused" });
+      expect(resolveSystemdUserTransport).not.toHaveBeenCalled();
       expect(prompter.select).toHaveBeenCalledOnce();
       expect(ensureSystemdUserLingerInteractive).toHaveBeenCalledOnce();
     });
