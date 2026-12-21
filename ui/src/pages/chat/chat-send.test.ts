@@ -3915,9 +3915,10 @@ describe("handleSendChat", () => {
     expect(sends[1]).toMatchObject({ expectedLeafEntryId: "leaf-before-queue" });
   });
 
-  it.each([false, true])(
+  it.each([false, true, "active", "active summary"] as const)(
     "checks ordinary sends after a model settings repair (reconcile: %s)",
     async (reconcile) => {
+      const active = reconcile === "active" || reconcile === "active summary";
       const opened = retryHistory("original", "Previous turn");
       const session = {
         ...opened.sessionInfo,
@@ -3968,9 +3969,36 @@ describe("handleSendChat", () => {
         expect(requestCalls(host.request, "chat.send")).toHaveLength(reconcile ? 0 : 1);
       } finally {
         repair.resolve(null);
-        history.resolve(reconcile ? retryHistory("original", "Next turn") : opened);
+        const next = reconcile ? retryHistory("original", "Next turn") : opened;
+        if (active) {
+          next.sessionInfo.hasActiveRun = true;
+          next.sessionInfo.activeRunIds = ["other-tab"];
+          next.sessionInfo.status = "running";
+        }
+        history.resolve(
+          reconcile === "active"
+            ? { ...next, inFlightRun: activeHistory("other-tab").inFlightRun }
+            : next,
+        );
         await Promise.all([initial, replacement, sending]);
         host.sessions.dispose();
+      }
+      expect(patch).toHaveBeenCalledOnce();
+      if (reconcile === "active") {
+        expect(host.chatRunId).toBe("other-tab");
+      }
+      if (active) {
+        expect(getChatHistoryLoadState(host)).toMatchObject({
+          phase: "committed",
+          sessionInfo: { hasActiveRun: true },
+        });
+        expectNoRpc(host.request, "chat.send");
+        expectItems(host.chatQueue, {
+          sendState: "waiting-idle",
+          sendAttempts: 0,
+          text: "Continue on this branch",
+        });
+        return;
       }
       expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
       expect(findRequestPayload(host.request, "chat.send", "ordinary submit")).toMatchObject({

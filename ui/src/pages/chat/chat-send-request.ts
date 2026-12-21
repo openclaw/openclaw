@@ -19,10 +19,8 @@ import {
 import { assertUploadsEnabled } from "../../lib/uploads.ts";
 import { buildChatApiAttachments } from "./attachment-api.ts";
 import {
-  type ChatRefreshSendTarget,
   getChatHistoryLoadState,
   isInitialChatHistoryUnavailable,
-  resolveChatRefreshSendLeaf,
   reviewedChatRetryMatches,
 } from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
@@ -32,6 +30,21 @@ import type { ChatHost } from "./chat-send-contract.ts";
 import { reconcileChatAccessProgram } from "./chat-session.ts";
 import { observeChatPickerPatches } from "./chat-settings-patches.ts";
 import type { ChatState } from "./chat-state-contract.ts";
+
+export function prepareChatSendSettings(
+  state: ChatHost,
+  sessionKey: string,
+  agentId: string | undefined,
+  sessionId: string | undefined,
+  row = chatProviderReviewRow(state, sessionKey, agentId),
+) {
+  return row &&
+    !row.providerReview &&
+    (!sessionId || row.sessionId === sessionId) &&
+    visibleSessionMatches(state, sessionKey, agentId)
+    ? reconcileChatAccessProgram(state, row, sessionKey)
+    : undefined;
+}
 
 export async function requestChatSend(
   state: ChatHost,
@@ -55,7 +68,7 @@ export async function requestChatSend(
     retryLifecycleRevision?: string | null;
     replyToId?: string;
     expectedLeafEntryId?: string | null;
-    refreshTarget?: ChatRefreshSendTarget;
+    settingsPrepared?: boolean;
     widgetPrompt?: true;
   },
   pickerScope: "live" | "stored" = "live",
@@ -101,19 +114,14 @@ export async function requestChatSend(
   let payload: unknown;
   const client = state.client!;
   try {
-    if (
-      row &&
-      (!sessionId || row.sessionId === sessionId) &&
-      visibleSessionMatches(state, sessionKey, selectedAgentId)
-    ) {
-      const repair = reconcileChatAccessProgram(state, row, sessionKey);
+    if (!params.settingsPrepared && row) {
+      const repair = prepareChatSendSettings(state, sessionKey, selectedAgentId, sessionId, row);
       if (repair) {
         if (!(await repair)) {
           throw new Error(state.chatError ?? t("chat.modelControls.modelsUnavailable"));
         }
         request.signal.throwIfAborted();
-        const retry = params.retryLifecycleRevision !== undefined;
-        if (retry || params.refreshTarget) {
+        if (params.retryLifecycleRevision !== undefined) {
           let history = getChatHistoryLoadState(state);
           const picker = observeChatPickerPatches(state, sessionKey, selectedAgentId, pickerScope);
           try {
@@ -122,10 +130,7 @@ export async function requestChatSend(
               let ready = true;
               if (pending) {
                 ready = await pending;
-              } else if (
-                history.phase === "in-flight" &&
-                (retry || resolveChatRefreshSendLeaf(state, params.refreshTarget) === undefined)
-              ) {
+              } else if (history.phase === "in-flight") {
                 await history.promise;
               } else {
                 break;
@@ -139,8 +144,7 @@ export async function requestChatSend(
           } finally {
             picker.dispose();
           }
-          const leaf = resolveChatRefreshSendLeaf(state, params.refreshTarget);
-          if (history.phase === "failed" && history.retryable && (retry || leaf === undefined)) {
+          if (history.phase === "failed" && history.retryable) {
             throw new GatewayRequestError({
               code: "UNAVAILABLE",
               message: history.message,
@@ -148,16 +152,13 @@ export async function requestChatSend(
             });
           }
           if (
+            state.chatLoading ||
             !visibleSessionMatches(state, sessionKey, selectedAgentId) ||
-            (retry
-              ? state.chatLoading || !reviewedChatRetryMatches(state, params)
-              : leaf === undefined)
+            !reviewedChatRetryMatches(state, params)
           ) {
             throw new Error(t("chat.sendErrors.activeLeafChanged"));
           }
-          if (!retry) {
-            expectedLeafEntryId = leaf;
-          } else if (expectedLeafEntryId !== undefined && !params.expectedSessionId) {
+          if (expectedLeafEntryId !== undefined && !params.expectedSessionId) {
             expectedLeafEntryId = resolveDisplayedLeafEntryId(state) ?? null;
           }
         }

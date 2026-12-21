@@ -52,7 +52,11 @@ import {
   updateQueuedSendItem,
   waitForQueuedChatHistory,
 } from "./chat-send-queue-state.ts";
-import { requestChatSend, requestStoredChatSend } from "./chat-send-request.ts";
+import {
+  prepareChatSendSettings,
+  requestChatSend,
+  requestStoredChatSend,
+} from "./chat-send-request.ts";
 import { beginChatSending } from "./chat-send-state.ts";
 import {
   chatOfflineQueueStorageError,
@@ -120,6 +124,7 @@ export async function sendPreparedChatQueueItem(
     queued.retryLifecycleRevision !== undefined && !options?.verifyBackgroundRetry
       ? retryOwnerIsCurrent
       : undefined;
+  let settingsPrepared = false;
   return settleDeliverySettings(
     host,
     queued,
@@ -171,6 +176,21 @@ export async function sendPreparedChatQueueItem(
       }
       if (typeof prepared === "string") {
         return prepared;
+      }
+      if (refreshTarget && !settingsPrepared) {
+        const repair = prepareChatSendSettings(host, route, prepared.agentId, prepared.sessionId);
+        settingsPrepared = true;
+        if (repair) {
+          return settleDeliverySettings(
+            host,
+            settledItem,
+            storageMode,
+            queueSessionKey,
+            { ...options, pendingSettings: repair },
+            deliver,
+            checkRetry,
+          );
+        }
       }
       if (!prepared.sendRunId || !prepared.sendState) {
         const sessionKey = prepared.sessionKey ?? queuedSessionKey;
@@ -385,7 +405,7 @@ export async function sendPreparedChatQueueItem(
             ? { requireIdle: true, retryAbortedAttempt: options?.retryAbortedAttempt }
             : {}),
           retryLifecycleRevision: sendingItem.retryLifecycleRevision,
-          refreshTarget,
+          settingsPrepared,
           ...(sendingItem.offlineTarget ? { expectedSessionId: sendingItem.sessionId } : {}),
           ...(sendingItem.sessionId ? { sessionId: sendingItem.sessionId } : {}),
           ...(prepared.intent ? { intent: prepared.intent, sessionId: prepared.sessionId } : {}),
