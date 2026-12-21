@@ -589,6 +589,25 @@ async function expectPolicyAccepted(
   expect(scheduleGatewayRestart).not.toHaveBeenCalled();
 }
 
+it.each([false, true])(
+  "promises completion only when the acknowledgement is owned (queued %s)",
+  async (owned) => {
+    const notifier = await preparePolicyCase({});
+    notifier.mockResolvedValue(async () => ({ delivered: false, owned }));
+    const { payload } = await invoke({}, null, expectDefined(policyHost.context, "policy context"));
+    expect(payload).toMatchObject({ ok: true, ackDelivered: false, ackQueued: owned });
+    if (owned) {
+      expect(payload.acknowledgement).toContain("You'll get a message here");
+      expect(payload.message).toBeUndefined();
+    } else {
+      expect(payload.acknowledgement).toMatch(/couldn’t confirm.+openclaw update status/u);
+      expect(payload.acknowledgement).not.toContain("You'll get a message here");
+      expect(payload.message).toContain("Do not wait for a completion notice");
+    }
+    await vi.waitFor(() => expect(prepareUpdate).toHaveBeenCalledOnce());
+  },
+);
+
 it("binds the scheduled update without a return address when the notice lookup fails", async () => {
   const notifier = await preparePolicyCase({ commands: { ownerAllowFrom: ["slack:owner"] } });
   notifier.mockRestore();

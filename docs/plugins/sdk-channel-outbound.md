@@ -590,14 +590,12 @@ Core calls `message.durableFinal.admitDeferredDelivery` before live sends
 Return `{ status: "permanent_rejection", reason }` to stop before hooks,
 enqueue or dispatch. Recovery fails the row before reconciliation or replay.
 
-Allowed results can provide `prepareDeliveryThreadOwner`. Return a non-secret
-ID or `null` for a verified default endpoint. For movable addresses, also
-provide `resolveNoticeRecipient(phase)`. During `capture`, resolve the address
-while the original account and destination are still available. Keep retries
-inside that request. During `verify`, core compares the result with the saved
-recipient before enqueueing. Return the stable destination or `null` if the
-recipient changed or disappeared. Throw on temporary errors. Startup can
-retry verification, but it cannot bind an address that capture never confirmed.
+For bound routes, have `prepareDeliveryThreadOwner` return a non-secret
+endpoint ID or `null` for the verified default. For movable addresses, implement
+`resolveNoticeRecipient(phase)`. During `capture`, resolve and retry
+within that request. During `verify`, core compares the stable destination before
+enqueueing. Return `null` for changed or missing recipients. Throw on temporary
+errors. Startup can retry verification only for confirmed recipients.
 
 Reject `queued.unownedLifecycleNotice` on owner-bound routes. Check skipped
 notices with `openclaw update status`. Test `live` and `recovery` with

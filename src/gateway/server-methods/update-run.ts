@@ -176,6 +176,11 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
     target,
   );
   const ack = await notify(run, "ack");
+  // The watcher only promises a terminal notification after a delivered or
+  // queued acknowledgement. A timeout can still settle later in the queue.
+  const unavailable = ack.skipped
+    ? "Automatic completion notices aren’t available for this conversation."
+    : "I couldn’t confirm automatic completion notices.";
   respond(true, {
     runId: run.runId,
     ok: true,
@@ -183,10 +188,9 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
     ackQueued: ack.owned,
     ...(noticeInApp
       ? { noticeInApp: true }
-      : ack.skipped
+      : !ack.owned
         ? {
-            acknowledgement:
-              "⬆️ Updating OpenClaw… Automatic completion notices aren’t available for this conversation. Open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal.",
+            acknowledgement: `⬆️ Updating OpenClaw… ${unavailable} Open Settings → Updates in the OpenClaw app or run \`openclaw update status\` in your terminal.`,
             message:
               "Reply with the update acknowledgement. Do not wait for a completion notice, run shell commands, or restart anything.",
           }

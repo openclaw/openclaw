@@ -20,6 +20,7 @@ import { createContext } from "../src/gateway/server-plugin-in-process-dispatch.
 import {
   deliverRestartSentinelNotice,
   enqueueRestartSentinelNotice,
+  sendGatewayLifecycleNotice,
 } from "../src/gateway/server-restart-sentinel-notice.js";
 import { deliverOutboundPayloads } from "../src/infra/outbound/deliver.js";
 import { drainPendingDeliveriesCore } from "../src/infra/outbound/delivery-queue-recovery.js";
@@ -154,6 +155,7 @@ it.each([
   ["inbox", "capture timeout"],
   ["forum", "capture exhausted"],
   ["inbox", "capture missing"],
+  ["forum", "verify unavailable"],
 ] as const)("binds a named Telegram notice to its numeric %s (%s)", async (scope, mode) => {
   await withOpenClawTestState({ prefix: "notice-topic-" }, async ({ stateDir, sessionsDir }) => {
     const inbox = scope === "inbox";
@@ -175,7 +177,7 @@ it.each([
       const { method, url } = response.req;
       calls.push(method + " " + url);
       if (method === "GET") {
-        if (mode === "capture exhausted") {
+        if (mode === "capture exhausted" || (mode === "verify unavailable" && calls.length === 2)) {
           replyJson(response, { ok: false, error_code: 503 }, 503);
           return;
         }
@@ -289,6 +291,24 @@ it.each([
         chatId = -100456;
       } else if (mode === "changed namespace") {
         isInbox = !isInbox;
+      }
+      if (mode === "verify unavailable") {
+        let unverifiedOwner = false;
+        const deliveryIntentId = "update-run-ack:unavailable";
+        const result = await sendGatewayLifecycleNotice({
+          ...notice,
+          deps: {},
+          deliveryIntentId,
+          onThreadOwnerUnavailable: () => {
+            unverifiedOwner = true;
+          },
+        });
+        expect(result).toEqual({ delivered: false });
+        expect(unverifiedOwner).toBe(true);
+        expect(calls).toEqual([lookup, lookup]);
+        expect(sends).toEqual([]);
+        expect(await loadUnfinishedDeliveries(stateDir)).toEqual([]);
+        return;
       }
       if (mode === "rate limited") {
         await expect(enqueueRestartSentinelNotice(notice)).rejects.toThrow(
