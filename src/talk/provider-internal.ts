@@ -11,6 +11,7 @@ import type {
   RealtimeVoiceProviderConfiguredContext,
 } from "./provider-contexts.js";
 import type {
+  RealtimeVoiceBridge,
   RealtimeVoiceBrowserSession,
   RealtimeVoiceProviderCapabilities,
   RealtimeVoiceProviderConfig,
@@ -83,6 +84,7 @@ export type InternalRealtimeVoiceProviderApi = {
   isGatewayRelayConfiguredAsync?: (
     ctx: RealtimeVoiceProviderConfiguredContext,
   ) => Promise<boolean | undefined>;
+  isBridgeExpired?: (bridge: RealtimeVoiceBridge) => boolean;
   resolveGatewayRelayCapabilities?: (ctx: {
     cfg?: OpenClawConfig;
     providerConfig: RealtimeVoiceProviderConfig;
