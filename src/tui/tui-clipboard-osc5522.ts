@@ -50,11 +50,12 @@ type InternalReadResult =
   | { ok: true; chunksByMime: Map<string, Buffer> }
   | { ok: false; reason: "denied" | "unsupported" | "busy" | "too-large" | "timeout" };
 
-type UnsolicitedPasteState = {
+type UnsolicitedPasteState<TPasteTarget = undefined> = {
   loc?: string;
   pw?: string;
   chunks: Buffer[];
   totalBytes: number;
+  target?: TPasteTarget;
 };
 
 function decodeBase64Utf8(raw: string): string | undefined {
@@ -145,11 +146,16 @@ function mapStatusError(status: string): "denied" | "unsupported" | "busy" | und
   return undefined;
 }
 
-export function createOsc5522ClipboardController(params: {
+export function createOsc5522ClipboardController<TPasteTarget = undefined>(params: {
   write: (data: string) => void;
-  onPasteImage: (payload: { bytes: Buffer; mimeType: SupportedTuiImageMimeType }) => void;
-  onPasteText: (text: string) => void;
-  onPasteError?: (message: string) => void;
+  capturePasteTarget?: () => TPasteTarget;
+  onPasteImage: (payload: {
+    bytes: Buffer;
+    mimeType: SupportedTuiImageMimeType;
+    target?: TPasteTarget;
+  }) => void;
+  onPasteText: (text: string, target?: TPasteTarget) => void;
+  onPasteError?: (message: string, target?: TPasteTarget) => void;
   maxBytes?: number;
 }) {
   const maxBytes = params.maxBytes ?? TUI_IMAGE_ATTACH_MAX_BYTES;
@@ -159,7 +165,7 @@ export function createOsc5522ClipboardController(params: {
   let mode5522Enabled = false;
   let disposed = false;
   let activeRead: ActiveReadState | null = null;
-  let unsolicitedPaste: UnsolicitedPasteState | null = null;
+  let unsolicitedPaste: UnsolicitedPasteState<TPasteTarget> | null = null;
 
   const safeWrite = (data: string) => {
     if (disposed) {
@@ -228,6 +234,7 @@ export function createOsc5522ClipboardController(params: {
     mimeListText: string,
     loc: string | undefined,
     pwB64: string | undefined,
+    target: TPasteTarget | undefined,
   ) => {
     const mimeList = mimeListText
       .split(/\s+/u)
@@ -252,9 +259,17 @@ export function createOsc5522ClipboardController(params: {
       }
       if (!result.ok) {
         if (result.reason === "too-large") {
-          params.onPasteError?.("pasted image exceeds size limit");
+          if (target !== undefined) {
+            params.onPasteError?.("pasted image exceeds size limit", target);
+          } else {
+            params.onPasteError?.("pasted image exceeds size limit");
+          }
         } else if (result.reason === "denied") {
-          params.onPasteError?.("clipboard paste permission denied by terminal");
+          if (target !== undefined) {
+            params.onPasteError?.("clipboard paste permission denied by terminal", target);
+          } else {
+            params.onPasteError?.("clipboard paste permission denied by terminal");
+          }
         }
         return;
       }
@@ -264,7 +279,11 @@ export function createOsc5522ClipboardController(params: {
         Buffer.alloc(0);
       const normalizedMime = normalizeTuiImageMimeType(chosenImageMime);
       if (bytes.byteLength > 0 && normalizedMime) {
-        params.onPasteImage({ bytes, mimeType: normalizedMime });
+        params.onPasteImage({
+          bytes,
+          mimeType: normalizedMime,
+          ...(target !== undefined ? { target } : {}),
+        });
       }
       return;
     }
@@ -290,7 +309,11 @@ export function createOsc5522ClipboardController(params: {
       [...result.chunksByMime.values()][0] ??
       Buffer.alloc(0);
     if (bytes.byteLength > 0) {
-      params.onPasteText(bytes.toString("utf8"));
+      if (target !== undefined) {
+        params.onPasteText(bytes.toString("utf8"), target);
+      } else {
+        params.onPasteText(bytes.toString("utf8"));
+      }
     }
   };
 
@@ -356,6 +379,7 @@ export function createOsc5522ClipboardController(params: {
         pw: packet.pw,
         chunks: [],
         totalBytes: 0,
+        target: params.capturePasteTarget?.(),
       };
       return;
     }
@@ -366,6 +390,7 @@ export function createOsc5522ClipboardController(params: {
           pw: packet.pw,
           chunks: [],
           totalBytes: 0,
+          target: params.capturePasteTarget?.(),
         };
       }
       if (packet.pw && !unsolicitedPaste.pw) {
@@ -391,7 +416,7 @@ export function createOsc5522ClipboardController(params: {
       }
       const pw = packet.pw ?? completed.pw;
       const mimeListText = Buffer.concat(completed.chunks).toString("utf8");
-      void handleUnsolicitedPasteMimes(mimeListText, completed.loc, pw);
+      void handleUnsolicitedPasteMimes(mimeListText, completed.loc, pw, completed.target);
     }
   };
 

@@ -159,4 +159,58 @@ describe("createOsc5522ClipboardController", () => {
 
     controller.dispose();
   });
+
+  it("captures the originating paste target before awaiting async unsolicited image and text reads", async () => {
+    const writes: string[] = [];
+    let currentTarget = { id: "session-a" };
+    const onPasteImage = vi.fn();
+    const onPasteText = vi.fn();
+    const controller = createOsc5522ClipboardController({
+      write: (data) => writes.push(data),
+      capturePasteTarget: () => currentTarget,
+      onPasteImage,
+      onPasteText,
+    });
+
+    const pwImg = b64("img-secret");
+    controller.handleInput(`\u001b]5522;type=read:status=OK:pw=${pwImg}\u001b\\`);
+    controller.handleInput(
+      `\u001b]5522;type=read:status=DATA:mime=${b64(".")}:pw=${pwImg};${b64("image/png")}\u001b\\`,
+    );
+    controller.handleInput(`\u001b]5522;type=read:status=DONE:pw=${pwImg}\u001b\\`);
+
+    currentTarget = { id: "session-b" };
+    const imgReqId = extractReadRequestId(writes[0] ?? "");
+    controller.handleInput(`\u001b]5522;type=read:status=OK:id=${imgReqId}\u001b\\`);
+    controller.handleInput(
+      `\u001b]5522;type=read:status=DATA:id=${imgReqId}:mime=${b64("image/png")};${b64(TINY_PNG)}\u001b\\`,
+    );
+    controller.handleInput(`\u001b]5522;type=read:status=DONE:id=${imgReqId}\u001b\\`);
+    await Promise.resolve();
+
+    expect(onPasteImage).toHaveBeenCalledWith({
+      bytes: TINY_PNG,
+      mimeType: "image/png",
+      target: { id: "session-a" },
+    });
+
+    const pwText = b64("txt-secret");
+    controller.handleInput(`\u001b]5522;type=read:status=OK:pw=${pwText}\u001b\\`);
+    controller.handleInput(
+      `\u001b]5522;type=read:status=DATA:mime=${b64(".")}:pw=${pwText};${b64("text/plain")}\u001b\\`,
+    );
+    controller.handleInput(`\u001b]5522;type=read:status=DONE:pw=${pwText}\u001b\\`);
+
+    currentTarget = { id: "session-c" };
+    const textReqId = extractReadRequestId(writes[1] ?? "");
+    controller.handleInput(`\u001b]5522;type=read:status=OK:id=${textReqId}\u001b\\`);
+    controller.handleInput(
+      `\u001b]5522;type=read:status=DATA:id=${textReqId}:mime=${b64("text/plain")};${b64("overlay query")}\u001b\\`,
+    );
+    controller.handleInput(`\u001b]5522;type=read:status=DONE:id=${textReqId}\u001b\\`);
+    await Promise.resolve();
+
+    expect(onPasteText).toHaveBeenCalledWith("overlay query", { id: "session-b" });
+    controller.dispose();
+  });
 });

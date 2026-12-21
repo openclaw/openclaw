@@ -1,6 +1,13 @@
 import { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
-import { Container, Loader, matchesKey, Text, TuiMainScreen } from "@earendil-works/pi-tui";
+import {
+  Container,
+  Loader,
+  matchesKey,
+  Text,
+  TuiMainScreen,
+  type Component,
+} from "@earendil-works/pi-tui";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
@@ -92,7 +99,7 @@ import { createTuiRunIdTracker } from "./tui-session-run-coordinator.js";
 import { beginTuiShutdown } from "./tui-shutdown.js";
 import { createDeferredTuiBackend } from "./tui-startup-backend.js";
 import { createTuiStartupSubmitQueue, type QueuedStartupSubmit } from "./tui-startup-queue.js";
-import { clearPendingSubmit } from "./tui-submit-state.js";
+import { clearPendingSubmit, type TuiChatSubmitSnapshot } from "./tui-submit-state.js";
 import {
   createEditorSubmitHandler,
   createSubmitBurstCoalescer,
@@ -716,6 +723,24 @@ async function runTuiUnlocked(
   let editor = new CustomEditor(tui, editorTheme);
   const sessionEditors = new Map<string, CustomEditor>();
   const pendingImagesByEditor = new WeakMap<CustomEditor, TuiPendingImageAttachment[]>();
+  const pendingFileIngestionsByEditor = new WeakMap<CustomEditor, Promise<void>>();
+  const editorClearGeneration = new WeakMap<CustomEditor, number>();
+  const getEditorClearGeneration = (target: CustomEditor): number =>
+    editorClearGeneration.get(target) ?? 0;
+  const bumpEditorClearGeneration = (target: CustomEditor): void => {
+    editorClearGeneration.set(target, getEditorClearGeneration(target) + 1);
+  };
+  const trackPendingFileIngestion = (target: CustomEditor, work: () => Promise<void>) => {
+    const previous = pendingFileIngestionsByEditor.get(target) ?? Promise.resolve();
+    const task = previous.then(work, work);
+    const tracked = task.finally(() => {
+      if (pendingFileIngestionsByEditor.get(target) === tracked) {
+        pendingFileIngestionsByEditor.delete(target);
+      }
+    });
+    pendingFileIngestionsByEditor.set(target, tracked);
+    return tracked;
+  };
   const attachmentsBar = new Container();
   const attachmentsText = new Text("", 1, 0);
   const getPendingImages = (target: CustomEditor): TuiPendingImageAttachment[] =>
@@ -1549,10 +1574,13 @@ async function runTuiUnlocked(
     origin: "paste" | "file",
     fileName?: string,
   ) => {
+    const isVisibleTarget = target === editor;
     const existing = getPendingImages(target);
     if (existing.length >= TUI_MAX_PENDING_IMAGES) {
-      chatLog.addSystem(`image limit reached (${TUI_MAX_PENDING_IMAGES} max per message)`);
-      tui.requestRender();
+      if (isVisibleTarget) {
+        chatLog.addSystem(`image limit reached (${TUI_MAX_PENDING_IMAGES} max per message)`);
+        tui.requestRender();
+      }
       return;
     }
     const created = createPendingImageAttachmentFromBytes({
@@ -1563,18 +1591,23 @@ async function runTuiUnlocked(
       index: existing.length + 1,
     });
     if (!created.ok) {
-      chatLog.addSystem(`image not attached: ${created.error}`);
-      tui.requestRender();
+      if (isVisibleTarget) {
+        chatLog.addSystem(`image not attached: ${created.error}`);
+        tui.requestRender();
+      }
       return;
     }
     appendPendingImages(target, [created.attachment]);
-    chatLog.addSystem(
-      `attached ${created.attachment.fileName} (${created.attachment.width}x${created.attachment.height}, ${formatByteSize(created.attachment.sizeBytes)})`,
-    );
-    tui.requestRender();
+    if (isVisibleTarget) {
+      chatLog.addSystem(
+        `attached ${created.attachment.fileName} (${created.attachment.width}x${created.attachment.height}, ${formatByteSize(created.attachment.sizeBytes)})`,
+      );
+      tui.requestRender();
+    }
   };
 
   const attachImagePaths = async (target: CustomEditor, filePaths: readonly string[]) => {
+    const clearGeneration = getEditorClearGeneration(target);
     const added: TuiPendingImageAttachment[] = [];
     const errors: string[] = [];
     let count = getPendingImages(target).length;
@@ -1584,7 +1617,7 @@ async function runTuiUnlocked(
         break;
       }
       const loaded = await loadPendingImageFromFile(filePath, { index: count + 1 });
-      if (exitRequested) {
+      if (exitRequested || getEditorClearGeneration(target) !== clearGeneration) {
         return;
       }
       if (!loaded.ok) {
@@ -1594,19 +1627,27 @@ async function runTuiUnlocked(
       added.push(loaded.attachment);
       count += 1;
     }
+    if (exitRequested || getEditorClearGeneration(target) !== clearGeneration) {
+      return;
+    }
+    const isVisibleTarget = target === editor;
     if (added.length > 0) {
       appendPendingImages(target, added);
-      const summary =
-        added.length === 1 && added[0]
-          ? `attached ${added[0].fileName} (${added[0].width}x${added[0].height}, ${formatByteSize(added[0].sizeBytes)})`
-          : `attached ${added.length} images`;
-      chatLog.addSystem(summary);
+      if (isVisibleTarget) {
+        const summary =
+          added.length === 1 && added[0]
+            ? `attached ${added[0].fileName} (${added[0].width}x${added[0].height}, ${formatByteSize(added[0].sizeBytes)})`
+            : `attached ${added.length} images`;
+        chatLog.addSystem(summary);
+      }
     }
-    for (const error of errors) {
-      chatLog.addSystem(`image not attached: ${error}`);
-    }
-    if (added.length > 0 || errors.length > 0) {
-      tui.requestRender();
+    if (isVisibleTarget) {
+      for (const error of errors) {
+        chatLog.addSystem(`image not attached: ${error}`);
+      }
+      if (added.length > 0 || errors.length > 0) {
+        tui.requestRender();
+      }
     }
   };
 
@@ -1617,29 +1658,43 @@ async function runTuiUnlocked(
       tui.requestRender();
       return;
     }
-    await attachImagePaths(editor, parsed);
+    const target = editor;
+    await trackPendingFileIngestion(target, () => attachImagePaths(target, parsed));
   };
 
-  const osc5522Clipboard = createOsc5522ClipboardController({
+  type Osc5522PasteTarget = {
+    editor: CustomEditor;
+    focused: Component | null;
+  };
+
+  const osc5522Clipboard = createOsc5522ClipboardController<Osc5522PasteTarget>({
     write: (data) => tui.terminal.write(data),
-    onPasteImage: ({ bytes, mimeType }) => {
+    capturePasteTarget: () => ({
+      editor,
+      focused: tui.getFocusedComponent(),
+    }),
+    onPasteImage: ({ bytes, mimeType, target }) => {
       if (exitRequested) {
         return;
       }
-      attachImageBytes(editor, bytes, mimeType, "paste");
+      attachImageBytes(target?.editor ?? editor, bytes, mimeType, "paste");
     },
-    onPasteText: (text) => {
+    onPasteText: (text, target) => {
       if (exitRequested || !text) {
         return;
       }
-      const wrapped = `\u001b[200~${text}\u001b[201~`;
-      if (!tui.hasOverlay()) {
-        editor.handleInput(wrapped);
+      const focused = tui.getFocusedComponent();
+      if (target?.focused && focused !== target.focused) {
+        return;
+      }
+      const recipient = focused ?? (!tui.hasOverlay() ? editor : null);
+      if (recipient?.handleInput) {
+        recipient.handleInput(`\u001b[200~${text}\u001b[201~`);
         tui.requestRender();
       }
     },
-    onPasteError: (message) => {
-      if (exitRequested) {
+    onPasteError: (message, target) => {
+      if (exitRequested || (target && target.editor !== editor)) {
         return;
       }
       chatLog.addSystem(message);
@@ -1912,7 +1967,7 @@ async function runTuiUnlocked(
         text: value,
         sessionKey: state.currentSessionKey,
         agentId: state.currentAgentId,
-        ...(queuedAttachments.length > 0 ? { attachments: queuedAttachments } : {}),
+        attachments: queuedAttachments,
       });
       if (!queued) {
         chatLog.addSystem("message already queued — wait or press Esc to cancel", {
@@ -1930,8 +1985,30 @@ async function runTuiUnlocked(
       return "queued";
     },
   });
+  const submitAfterPendingIngestions = (value: string, snapshot?: TuiChatSubmitSnapshot) => {
+    const targetEditor = editor;
+    const pendingIngestion = pendingFileIngestionsByEditor.get(targetEditor);
+    if (!pendingIngestion) {
+      submitHandler(value, snapshot);
+      return;
+    }
+    const clearGeneration = getEditorClearGeneration(targetEditor);
+    void pendingIngestion.finally(() => {
+      if (exitRequested || getEditorClearGeneration(targetEditor) !== clearGeneration) {
+        return;
+      }
+      if (editor !== targetEditor) {
+        if (value) {
+          const newerDraft = targetEditor.getExpandedText();
+          targetEditor.setText(newerDraft ? `${value}\n${newerDraft}` : value);
+        }
+        return;
+      }
+      submitHandler(value, snapshot);
+    });
+  };
   const submitBurst = createSubmitBurstCoalescer({
-    submit: submitHandler,
+    submit: submitAfterPendingIngestions,
     captureSnapshot: captureMessageAdmission,
     enabled: opts.submitBurstWindowMs !== undefined || shouldEnableWindowsGitBashPasteFallback(),
     burstWindowMs: opts.submitBurstWindowMs,
@@ -1945,7 +2022,10 @@ async function runTuiUnlocked(
   const handleCtrlC = () => {
     const now = Date.now();
     const decision = resolveTuiCtrlCAction({
-      hasInput: editor.getText().length > 0 || getPendingImages(editor).length > 0,
+      hasInput:
+        editor.getText().length > 0 ||
+        getPendingImages(editor).length > 0 ||
+        pendingFileIngestionsByEditor.has(editor),
       now,
       lastCtrlCAt: state.lastCtrlCAt,
       exitRequested,
@@ -1960,6 +2040,7 @@ async function runTuiUnlocked(
       return;
     }
     if (decision.action === "clear") {
+      bumpEditorClearGeneration(editor);
       editor.setText("");
       if (getPendingImages(editor).length > 0) {
         setPendingImages(editor, []);
@@ -1973,24 +2054,25 @@ async function runTuiUnlocked(
   };
 
   function bindEditor() {
-    editor.onSubmit = submitBurst;
-    editor.onPasteImage = () => {
+    const boundEditor = editor;
+    boundEditor.onSubmit = submitBurst;
+    boundEditor.onPasteImage = () => {
       void pasteClipboardImage();
     };
-    editor.onBracketedPaste = (content) => {
+    boundEditor.onBracketedPaste = (content) => {
       const paths = resolveExistingPastedImagePaths(content);
       if (!paths) {
         return false;
       }
-      void attachImagePaths(editor, paths);
+      void trackPendingFileIngestion(boundEditor, () => attachImagePaths(boundEditor, paths));
       return true;
     };
-    editor.onBackspaceEmpty = () => {
-      const items = getPendingImages(editor);
+    boundEditor.onBackspaceEmpty = () => {
+      const items = getPendingImages(boundEditor);
       if (items.length === 0) {
         return false;
       }
-      setPendingImages(editor, items.slice(0, -1));
+      setPendingImages(boundEditor, items.slice(0, -1));
       renderPendingAttachments();
       tui.requestRender();
       return true;
@@ -2184,7 +2266,7 @@ async function runTuiUnlocked(
               {
                 restoreDraft: () => restoreQueuedEntryToEditor(pending.entry),
               },
-              pending.entry.attachments,
+              pending.entry.attachments ?? [],
             );
             if (!isCurrent()) {
               return;

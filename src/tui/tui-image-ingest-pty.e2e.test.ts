@@ -16,16 +16,27 @@ const TINY_PNG = Buffer.from(
 const b64 = (value: string | Buffer) =>
   (typeof value === "string" ? Buffer.from(value, "utf8") : value).toString("base64");
 
-async function imageFixture(context: TestContext) {
+async function imageFixture(
+  context: TestContext,
+  options: {
+    env?: NodeJS.ProcessEnv;
+    holdStartupHistory?: boolean;
+    waitForReady?: boolean;
+  } = {},
+) {
   const fixture = await startTuiFixture({
+    holdStartupHistory: options.holdStartupHistory,
     env: {
       TERM_PROGRAM: "vscode",
       OPENCLAW_TUI_PTY_COLS: "120",
       OPENCLAW_TUI_PTY_ROWS: "30",
+      ...options.env,
     },
   });
   context.onTestFinished(fixture.cleanup);
-  await fixture.run.waitForOutput("local ready", 20_000);
+  if (options.waitForReady !== false) {
+    await fixture.run.waitForOutput("local ready", 20_000);
+  }
   const frame = (predicate: Parameters<typeof waitForSynchronizedFrameRows>[1]) =>
     waitForSynchronizedFrameRows(fixture.run, predicate, 20_000);
   return {
@@ -90,7 +101,6 @@ it("ingests images from OSC 5522 paste events and sends them with prompt text", 
 
   await waitFor({
     timeoutMs: 10_000,
-    subscribe: fixture.run.onOutput,
     read: () =>
       fixture.run.output().includes(`\u001b]5522;type=read:id=oc-1:pw=${pw}`) ? true : null,
     onTimeout: () => new Error("timed out waiting for OSC 5522 image read request"),
@@ -125,4 +135,169 @@ it("ingests images from OSC 5522 paste events and sends them with prompt text", 
     origin: "paste",
     content: TINY_PNG.toString("base64"),
   });
+}, 30_000);
+
+it("finishes intercepted image-path ingestion before submitting when Enter arrives immediately", async (context) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "openclaw-tui-pty-race-"));
+  context.onTestFinished(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+  const pngPath = path.join(dir, "capture.png");
+  await writeFile(pngPath, TINY_PNG);
+
+  const fixture = await imageFixture(context);
+  await fixture.write(`describe this\u001b[200~${pngPath}\u001b[201~\r`);
+
+  const first = await fixture.waitForLogEntry((item) => item.method === "sendChat", context.signal);
+  const firstPayload = first.payload as {
+    message?: unknown;
+    attachments?: Array<{ fileName?: unknown; content?: unknown }>;
+  };
+  expect(firstPayload.message).toBe("describe this");
+  expect(firstPayload.attachments).toHaveLength(1);
+  expect(firstPayload.attachments?.[0]).toMatchObject({
+    fileName: "capture.png",
+    content: TINY_PNG.toString("base64"),
+  });
+
+  const imageOnlyFixture = await imageFixture(context);
+  await imageOnlyFixture.write(`\u001b[200~${pngPath}\u001b[201~\r`);
+
+  const second = await imageOnlyFixture.waitForLogEntry(
+    (item) => item.method === "sendChat",
+    context.signal,
+  );
+  const secondPayload = second.payload as {
+    message?: unknown;
+    attachments?: Array<{ fileName?: unknown; content?: unknown }>;
+  };
+  expect(secondPayload.message).toBe("");
+  expect(secondPayload.attachments).toHaveLength(1);
+  expect(secondPayload.attachments?.[0]).toMatchObject({
+    fileName: "capture.png",
+    content: TINY_PNG.toString("base64"),
+  });
+}, 30_000);
+
+it("keeps a startup-queued text prompt isolated from images attached to a newer draft", async (context) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "openclaw-tui-pty-startup-"));
+  context.onTestFinished(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+  const pngPath = path.join(dir, "capture.png");
+  await writeFile(pngPath, TINY_PNG);
+
+  const fixture = await imageFixture(context, { holdStartupHistory: true, waitForReady: false });
+  await fixture.waitForLogEntry((item) => item.method === "startupHistoryPending", context.signal);
+  await fixture.row((row) => row.includes("starting up"));
+
+  await fixture.write("queued text only\r");
+  await fixture.row((row) => row.includes("queued — will send once connected"));
+
+  await fixture.write(`\u001b[200~${pngPath}\u001b[201~`);
+  await fixture.row((row) => row.includes("[Image #1: capture.png"));
+
+  await fixture.releaseStartup();
+
+  const entry = await fixture.waitForLogEntry((item) => item.method === "sendChat", context.signal);
+  const payload = entry.payload as {
+    message?: unknown;
+    attachments?: unknown;
+  };
+  expect(payload.message).toBe("queued text only");
+  expect(payload.attachments).toBeUndefined();
+  await fixture.row((row) => row.includes("[Image #1: capture.png"));
+}, 30_000);
+
+it("delivers OSC 5522 text pastes to the focused overlay instead of discarding them", async (context) => {
+  const fixture = await imageFixture(context, {
+    env: {
+      OPENCLAW_TUI_PTY_PICKER_FIXTURE: "1",
+      OPENCLAW_TUI_PTY_PICKER_MODEL_VALUE: "fixture-provider/fixture-model-2",
+      OPENCLAW_TUI_PTY_PICKER_MODEL_NAME: "Fixture Model Two",
+    },
+  });
+
+  await fixture.write("/models\r");
+  await fixture.row((row) => row.includes("fixture-model-2"));
+
+  const pw = b64("overlay-text-pw");
+  await fixture.write(`\u001b]5522;type=read:status=OK:pw=${pw}\u001b\\`);
+  await fixture.write(
+    `\u001b]5522;type=read:status=DATA:mime=${b64(".")}:pw=${pw};${b64("text/plain")}\u001b\\`,
+  );
+  await fixture.write(`\u001b]5522;type=read:status=DONE:pw=${pw}\u001b\\`);
+
+  await waitFor({
+    timeoutMs: 10_000,
+    read: () =>
+      fixture.run.output().includes(`\u001b]5522;type=read:id=oc-1:pw=${pw}`) ? true : null,
+    onTimeout: () => new Error("timed out waiting for OSC 5522 overlay text read request"),
+  });
+
+  await fixture.write(`\u001b]5522;type=read:status=OK:id=oc-1\u001b\\`);
+  await fixture.write(
+    `\u001b]5522;type=read:status=DATA:id=oc-1:mime=${b64("text/plain")};${b64("fixture-model-2")}\u001b\\`,
+  );
+  await fixture.write(`\u001b]5522;type=read:status=DONE:id=oc-1\u001b\\`);
+
+  await fixture.frame(
+    (rows) =>
+      rows.some((row) => row.includes("search:") && row.includes("fixture-model-2")) &&
+      rows.some((row) => row.includes("→ fixture-provider/fixture-model-2")),
+  );
+  await fixture.write("\r");
+
+  const patch = await fixture.waitForLogEntry(
+    (item) => item.method === "patchSession",
+    context.signal,
+  );
+  expect(patch.payload).toMatchObject({
+    model: "fixture-provider/fixture-model-2",
+  });
+}, 30_000);
+
+it("keeps unsolicited OSC 5522 image transfers bound to their originating session editor", async (context) => {
+  const fixture = await imageFixture(context, {
+    env: {
+      OPENCLAW_TUI_PTY_PICKER_FIXTURE: "1",
+    },
+  });
+
+  const pw = b64("session-a-pw");
+  await fixture.write(`\u001b]5522;type=read:status=OK:pw=${pw}\u001b\\`);
+  await fixture.write(
+    `\u001b]5522;type=read:status=DATA:mime=${b64(".")}:pw=${pw};${b64("image/png")}\u001b\\`,
+  );
+  await fixture.write(`\u001b]5522;type=read:status=DONE:pw=${pw}\u001b\\`);
+
+  await waitFor({
+    timeoutMs: 10_000,
+    read: () =>
+      fixture.run.output().includes(`\u001b]5522;type=read:id=oc-1:pw=${pw}`) ? true : null,
+    onTimeout: () => new Error("timed out waiting for OSC 5522 image read request"),
+  });
+
+  await fixture.write("/session picker-target\r");
+  await fixture.row((row) => row.includes("picker-target"));
+
+  await fixture.write(`\u001b]5522;type=read:status=OK:id=oc-1\u001b\\`);
+  await fixture.write(
+    `\u001b]5522;type=read:status=DATA:id=oc-1:mime=${b64("image/png")};${b64(TINY_PNG)}\u001b\\`,
+  );
+  await fixture.write(`\u001b]5522;type=read:status=DONE:id=oc-1\u001b\\`);
+
+  await fixture.write("in session b\r");
+  const entry = await fixture.waitForLogEntry((item) => item.method === "sendChat", context.signal);
+  const payload = entry.payload as {
+    sessionKey?: unknown;
+    message?: unknown;
+    attachments?: unknown;
+  };
+  expect(payload.sessionKey).toContain("picker-target");
+  expect(payload.message).toBe("in session b");
+  expect(payload.attachments).toBeUndefined();
+
+  await fixture.write("/session main\r");
+  await fixture.row((row) => row.includes("[Image #1: pasted-image-1.png"));
 }, 30_000);

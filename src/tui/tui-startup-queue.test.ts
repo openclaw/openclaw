@@ -45,6 +45,27 @@ describe("createTuiStartupSubmitQueue", () => {
     });
     expect(queue.cancel()).toBeNull();
   });
+
+  it("preserves explicit empty attachment snapshots separately from omitted attachments", () => {
+    const queue = createTuiStartupSubmitQueue();
+    expect(
+      queue.enqueue({
+        text: "text only during startup",
+        sessionKey: "agent:main:main",
+        agentId: "main",
+        attachments: [],
+      }),
+    ).toBe(true);
+    expect(queue.takeForDispatch({ sessionKey: "agent:main:main", agentId: "main" })).toEqual({
+      kind: "dispatch",
+      entry: {
+        text: "text only during startup",
+        sessionKey: "agent:main:main",
+        agentId: "main",
+        attachments: [],
+      },
+    });
+  });
 });
 
 describe("createEditorSubmitHandler startup queue integration", () => {

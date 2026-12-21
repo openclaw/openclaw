@@ -194,7 +194,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       ) {
         chatLog.addSystem("initial message not sent — retry it after the session is ready");
       } else {
-        await sendMessage(autoMessage, opts.initialMessageTimeoutMs);
+        await sendMessage(autoMessage, opts.initialMessageTimeoutMs, undefined, []);
       }
       tui.requestRender();
     };
@@ -655,7 +655,11 @@ export function createCommandHandlers(context: CommandHandlerContext) {
           ["json", "Machine-readable context report"] as const,
         ].map(([value, description]) => ({ value, label: value, description }));
         const selector = createSearchableSelectList(items, 9);
-        openSelector(selector, (value) => sendMessage(`/context ${value}`), picker);
+        openSelector(
+          selector,
+          (value) => sendMessage(`/context ${value}`, opts.timeoutMs, undefined, []),
+          picker,
+        );
       } else {
         await sendCommand();
       }
@@ -672,7 +676,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
           chatLog.addSystem(result.text);
           await refreshSessionInfo();
           if (result.continuationPrompt && isCurrent()) {
-            await sendMessage(result.continuationPrompt);
+            await sendMessage(result.continuationPrompt, opts.timeoutMs, undefined, []);
           }
         },
       );
@@ -868,7 +872,13 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       reportBlockedMessageSubmit({ status: "blocked", reason: "session-transition", command });
       return;
     }
-    const sendCommand = () => sendMessage(raw, opts.timeoutMs, input);
+    const sendCommand = () =>
+      sendMessage(
+        raw,
+        opts.timeoutMs,
+        input,
+        descriptor && commandName !== "followup" ? [] : undefined,
+      );
     if (descriptor?.handler) {
       await commandHandlers[descriptor.name as TuiCommandHandlerName](args, sendCommand, raw);
     } else if (
@@ -932,11 +942,11 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         if (opts.local === true && state.activeChatRunId) {
           chatLog.reserveAssistantSlot(state.activeChatRunId);
         }
-        chatLog.addPendingUser(
-          runId,
-          text,
-          pendingImageSources.length > 0 ? { images: pendingImageSources } : undefined,
-        );
+        if (pendingImageSources.length > 0) {
+          chatLog.addPendingUser(runId, text, { images: pendingImageSources });
+        } else {
+          chatLog.addPendingUser(runId, text);
+        }
         const pendingContent: Array<Record<string, unknown>> = [];
         if (text) {
           pendingContent.push({ type: "text", text });

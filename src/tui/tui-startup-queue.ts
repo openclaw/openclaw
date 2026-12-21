@@ -25,7 +25,7 @@ export function createTuiStartupSubmitQueue() {
         text: entry.text,
         sessionKey: entry.sessionKey,
         agentId: normalizeAgentId(entry.agentId),
-        ...(entry.attachments?.length ? { attachments: [...entry.attachments] } : {}),
+        ...(entry.attachments !== undefined ? { attachments: [...entry.attachments] } : {}),
       };
       return true;
     },

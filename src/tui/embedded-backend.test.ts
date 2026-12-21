@@ -2891,4 +2891,215 @@ describe("EmbeddedTuiBackend", () => {
     btwRun.resolve({ text: "still running" });
     await flushMicrotasks();
   });
+
+  it("preserves interrupt queue policy and forwards images for image-bearing prompts", async () => {
+    const first = deferred<EmbeddedAgentResult>();
+    const second = deferred<EmbeddedAgentResult>();
+    const firstAbort = vi.fn(() => first.resolve({ payloads: [], meta: { aborted: true } }));
+    agentCommandFromIngressMock
+      .mockImplementationOnce((opts: { abortSignal?: AbortSignal }) => {
+        opts.abortSignal?.addEventListener("abort", firstAbort, { once: true });
+        return first.promise;
+      })
+      .mockReturnValueOnce(second.promise);
+    loadSessionEntryMock.mockImplementation((sessionKey, opts) =>
+      localSessionEntry(sessionKey, opts, {
+        entry: { queueMode: "interrupt", queueDebounceMs: 0 },
+      }),
+    );
+
+    const backend = startBackend(new EmbeddedTuiBackend());
+    try {
+      await sendMainChat(backend, "first turn", "run-interrupt-first");
+      await vi.waitFor(() => expect(agentCommandFromIngressMock).toHaveBeenCalledTimes(1));
+
+      await backend.sendChat({
+        sessionKey: "agent:main:main",
+        message: "describe this now",
+        attachments: [
+          {
+            type: "image",
+            mimeType: "image/png",
+            content: "aW1hZ2UtMQ==",
+            fileName: "capture.png",
+            origin: "file",
+            sizeBytes: 7,
+          },
+        ],
+        runId: "run-interrupt-image",
+      });
+
+      expect(firstAbort).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => expect(agentCommandFromIngressMock).toHaveBeenCalledTimes(2));
+      expect(agentCommandFromIngressMock.mock.calls[1]?.[0]).toMatchObject({
+        runId: "run-interrupt-image",
+        message: "describe this now",
+        images: [{ type: "image", data: "aW1hZ2UtMQ==", mimeType: "image/png" }],
+      });
+    } finally {
+      first.resolve({ payloads: [], meta: {} });
+      second.resolve({ payloads: [{ text: "done" }], meta: {} });
+      await backend.stop();
+    }
+  });
+
+  it("steers image-bearing prompts with images and falls back to followup with images intact", async () => {
+    const first = deferred<EmbeddedAgentResult>();
+    const second = deferred<EmbeddedAgentResult>();
+    agentCommandFromIngressMock
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    loadSessionEntryMock.mockImplementation((sessionKey, opts) =>
+      localSessionEntry(sessionKey, opts, {
+        entry: { queueMode: "steer", queueDebounceMs: 0 },
+      }),
+    );
+    getSessionControllerOperationMock.mockReturnValue({ sessionId: "active-session" });
+    steerSessionControllerOperationMock
+      .mockResolvedValueOnce({ status: "accepted" })
+      .mockResolvedValueOnce({ status: "rejected", reason: "unavailable" });
+
+    const backend = startBackend(new EmbeddedTuiBackend());
+    try {
+      await sendMainChat(backend, "first turn", "run-steer-first");
+      await vi.waitFor(() => expect(agentCommandFromIngressMock).toHaveBeenCalledTimes(1));
+
+      const steered = await backend.sendChat({
+        sessionKey: "agent:main:main",
+        message: "check screenshot",
+        attachments: [
+          {
+            type: "image",
+            mimeType: "image/png",
+            content: "c3RlZXItMQ==",
+            fileName: "steer-1.png",
+            origin: "paste",
+            sizeBytes: 7,
+          },
+        ],
+        runId: "run-steer-image-accepted",
+      });
+      expect(steered).toEqual({ runId: "run-steer-first" });
+      expect(claimPendingEmbeddedAgentQuestionAnswerMock).not.toHaveBeenCalled();
+      expect(steerSessionControllerOperationMock.mock.calls[0]?.[0]).toMatchObject({
+        text: "check screenshot",
+        options: expect.objectContaining({
+          images: [{ type: "image", data: "c3RlZXItMQ==", mimeType: "image/png" }],
+        }),
+      });
+      expect(agentCommandFromIngressMock).toHaveBeenCalledTimes(1);
+
+      await backend.sendChat({
+        sessionKey: "agent:main:main",
+        message: "",
+        attachments: [
+          {
+            type: "image",
+            mimeType: "image/webp",
+            content: "c3RlZXItMg==",
+            fileName: "steer-2.webp",
+            origin: "paste",
+            sizeBytes: 7,
+          },
+        ],
+        runId: "run-steer-image-fallback",
+      });
+
+      first.resolve({ payloads: [{ text: "first done" }], meta: {} });
+      await vi.waitFor(() => expect(agentCommandFromIngressMock).toHaveBeenCalledTimes(2));
+      expect(agentCommandFromIngressMock.mock.calls[1]?.[0]).toMatchObject({
+        runId: "run-steer-image-fallback",
+        message: "",
+        images: [{ type: "image", data: "c3RlZXItMg==", mimeType: "image/webp" }],
+      });
+    } finally {
+      first.resolve({ payloads: [], meta: {} });
+      second.resolve({ payloads: [{ text: "done" }], meta: {} });
+      await backend.stop();
+    }
+  });
+
+  it("collects queued prompts and enforces cap while preserving attached images in order", async () => {
+    const first = deferred<EmbeddedAgentResult>();
+    const collected = deferred<EmbeddedAgentResult>();
+    agentCommandFromIngressMock
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(collected.promise);
+    loadSessionEntryMock.mockImplementation((sessionKey, opts) =>
+      localSessionEntry(sessionKey, opts, {
+        cfg: {
+          messages: { queue: { mode: "collect", debounceMs: 0, cap: 2, drop: "old" } },
+        },
+      }),
+    );
+
+    const backend = startBackend(new EmbeddedTuiBackend());
+    try {
+      await sendMainChat(backend, "first turn", "run-collect-first");
+      await vi.waitFor(() => expect(agentCommandFromIngressMock).toHaveBeenCalledTimes(1));
+
+      await backend.sendChat({
+        sessionKey: "agent:main:main",
+        message: "dropped with old image",
+        attachments: [
+          {
+            type: "image",
+            mimeType: "image/png",
+            content: "ZHJvcHBlZA==",
+            fileName: "dropped.png",
+            origin: "file",
+            sizeBytes: 7,
+          },
+        ],
+        runId: "run-collect-dropped",
+      });
+      await backend.sendChat({
+        sessionKey: "agent:main:main",
+        message: "keep this text",
+        attachments: [
+          {
+            type: "image",
+            mimeType: "image/png",
+            content: "a2VwdC0x",
+            fileName: "kept-1.png",
+            origin: "file",
+            sizeBytes: 6,
+          },
+        ],
+        runId: "run-collect-kept-1",
+      });
+      const handled = await backend.sendChat({
+        sessionKey: "agent:main:main",
+        message: "",
+        attachments: [
+          {
+            type: "image",
+            mimeType: "image/jpeg",
+            content: "a2VwdC0y",
+            fileName: "kept-2.jpg",
+            origin: "paste",
+            sizeBytes: 6,
+          },
+        ],
+        runId: "run-collect-kept-2",
+      });
+
+      expect(handled).toEqual({ runId: "run-collect-dropped" });
+      first.resolve({ payloads: [{ text: "first done" }], meta: {} });
+      await vi.waitFor(() => expect(agentCommandFromIngressMock).toHaveBeenCalledTimes(2));
+
+      const call = agentCommandFromIngressMock.mock.calls[1]?.[0];
+      expect(call?.message).toContain("keep this text");
+      expect(call?.message).toContain("[1 image attached]");
+      expect(call?.message).not.toContain("dropped with old image");
+      expect(call?.images).toEqual([
+        { type: "image", data: "a2VwdC0x", mimeType: "image/png" },
+        { type: "image", data: "a2VwdC0y", mimeType: "image/jpeg" },
+      ]);
+    } finally {
+      first.resolve({ payloads: [], meta: {} });
+      collected.resolve({ payloads: [{ text: "done" }], meta: {} });
+      await backend.stop();
+    }
+  });
 });
