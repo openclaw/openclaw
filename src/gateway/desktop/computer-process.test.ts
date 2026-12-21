@@ -273,3 +273,26 @@ describe("Gateway computer process", () => {
     expect(f.messages.filter((message) => message.type === "invoke")).toHaveLength(1);
   });
 });
+
+it("cancels a desktop capture without closing the borrowed agent helper", async () => {
+  const f = createChildFixture();
+  await f.child.ready;
+  const controller = new AbortController();
+  const result = f.invoke({
+    command: "desktop.snapshot",
+    params: { desktopId: "123e4567-e89b-42d3-a456-426614174000" },
+    signal: controller.signal,
+  });
+  const rejected = expect(result).rejects.toThrow("viewer closed");
+  const request = await f.invocationReceived.promise;
+  controller.abort(new Error("viewer closed"));
+  await rejected;
+  expect(f.messages).toContainEqual({ type: "cancel", id: request.id });
+  expect(f.messages.some((message) => message.type === "stop")).toBe(false);
+  expect(f.child.isCurrent()).toBe(true);
+  const closing = f.child.close();
+  await f.stopReceived.promise;
+  f.exit();
+  f.extinction.resolve();
+  await closing;
+});

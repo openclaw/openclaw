@@ -238,7 +238,12 @@ a Gateway connection keep TTL-only tokens.
   TigerVNC/XFCE desktop lazily on the first observation or computer discovery.
   Stops it after the desktop session's linger period when no observer or active
   computer execution holds it. Default: `false`.
-- `desktop.host.port`: loopback RFB port on `127.0.0.1` (default: `5900`).
+- `desktop.host.port`: explicitly selects an external loopback RFB server on
+  `127.0.0.1`. Without external-server settings or managed mode, an existing
+  server on the default port `5900` retains external attach mode. If that port
+  refuses the connection, a configured native computer provider can supply the
+  desktop stream without a separate password. Other probe or authentication
+  failures remain visible rather than selecting a different transport.
 - `desktop.host.passwordFile`: optional UTF-8 VNC password file for attach mode.
   Without it, the Control UI prompts for a VNC password and keeps it in browser
   memory for that connection. Managed mode always creates its own ephemeral
@@ -283,12 +288,12 @@ connection files remain until the transport has closed; a late process exit
 triggers another cleanup attempt. Check the reported process or filesystem error
 before retrying cleanup.
 
-Without managed mode, configure third-party servers to listen on loopback when
+For explicit external attach mode, configure third-party servers to listen on loopback when
 they support it. On Linux, use loopback-only TigerVNC or `x11vnc`; GNOME Remote
 Desktop's VeNCrypt mode is not supported. On Windows, enable VNC authentication
 and loopback access in the VNC server.
 
-On macOS, enable **System Settings → General → Sharing → Screen Sharing**.
+For external macOS attach mode, enable **System Settings → General → Sharing → Screen Sharing**.
 Modern Screen Sharing uses ARD account authentication, so the Gateway performs
 that handshake and gives the browser an already-authenticated no-auth RFB
 stream. The macOS account password is not returned in the observe result, URL,
@@ -355,16 +360,19 @@ shared SQLite migration ledger; it does not rewrite your config. Doctor applies
 the same preservation when importing older pairing files.
 
 A paired macOS, Windows, or Linux node can expose its own desktop in the same
-Control UI Desktop panel and **Systems**. Desktop sharing is enabled by default and always
-uses an existing node-local RFB server on `127.0.0.1`; the Gateway never asks a
-node to connect to a caller-selected host or port.
+Control UI Desktop panel and **Systems**. Desktop sharing is enabled by default.
+An existing server on the implicit loopback port `5900` retains its VNC route;
+when that port refuses the connection, the configured native computer provider
+can supply the same capture and input used by the agent. An explicit port or
+password file pins an external node-local RFB server. The Gateway never supplies
+a caller-selected host or port.
 
 In the macOS app, use **Settings → This Mac → Capabilities → Desktop sharing**.
 This controls the Mac running the app, even when its dashboard connects to a
 remote Gateway. Changing it automatically reconnects the node. **Computer
-Control** controls agent screenshots and input separately; **Keep computer
-awake** controls idle sleep. Desktop sharing does not enable macOS Screen
-Sharing: turn that on under **System Settings → General → Sharing** first.
+Control** enables native screenshots and input for agents and viewers; **Keep
+computer awake** controls idle sleep. Native sharing uses the app's existing Screen Recording, Accessibility, and Computer Control permissions.
+It does not require macOS Screen Sharing or a separate account password.
 
 The [Tauri companion](/platforms/linux#desktop-sharing) has the same sharing
 switch under **Settings → This computer → Capabilities** (**This Mac** on macOS).
@@ -391,7 +399,18 @@ To use a nondefault port or password file, configure attach mode on the node:
 
 Restart CLI node hosts after changing their config. `managed: true` is a Gateway
 host feature and does not start a managed desktop inside a node host; paired
-nodes must already have a loopback RFB server.
+nodes preserve an existing loopback VNC server on the implicit port `5900`, even
+with a configured native provider. If that port refuses the connection, a native
+provider can supply the stream. Explicit external attach settings always keep
+VNC. Windows and Linux native streaming require the
+enabled `cua-computer` provider; macOS requires the signed app and its OS
+permissions. Without a native provider, existing nodes retain authenticated
+loopback VNC on port `5900`. Pairing alone does not enable OS permissions. A
+configured native provider's capture failure never falls back to another server.
+
+An offline legacy server is indistinguishable from a new native setup with an
+implicit port. Retry after starting that server to restore its route, or set
+`desktop.host.port` explicitly to require it even while it is unavailable.
 
 The Gateway permits `desktop.stream` for an approved desktop node without an
 extra `gateway.nodes.commands.allow` entry. Explicit
@@ -405,7 +424,7 @@ The visible picker updates as nodes connect or disconnect. A desktop opened
 for a session or a specific source connects when its assigned node becomes
 available; opening the picker yourself keeps source selection manual.
 
-For VncAuth, `desktop.host.passwordFile` stays on the node and is delivered only
+For explicitly configured external VncAuth, `desktop.host.passwordFile` stays on the node and is delivered only
 to the Gateway's authenticated relay. Without a password file, the Control UI
 prompts for the VNC password. macOS ARD asks for account credentials when you
 first connect to a node in the Desktop panel. The panel keeps them in memory
@@ -426,7 +445,8 @@ nodes without a Gateway restart or node reconnect.
 
 If the node is missing from the picker, check that desktop sharing is enabled,
 the pairing update is approved, and Gateway policy does not deny the command.
-If the viewer cannot connect, verify the node's loopback RFB listener.
+If the viewer cannot connect, check the native computer provider and its OS
+permissions. For explicit external attach mode, verify the loopback RFB listener.
 Restart CLI node hosts after changing their desktop
 config, then check `openclaw nodes pending` for a widened declaration. Gateway
 policy changes apply within the existing pairing approval.

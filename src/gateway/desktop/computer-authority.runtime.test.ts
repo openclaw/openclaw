@@ -220,6 +220,9 @@ module.exports = {
       hostDesktopService: {
         assertAvailable: () => {},
         assertComputerInputAllowed: () => {},
+        inspectSetup: async () => {
+          throw new Error("Unexpected desktop setup inspection");
+        },
         takeControl: () => {},
         reconcileRuntimePolicy: async () => {},
         observe: async () => {

@@ -29,6 +29,7 @@ import { NODE_WORKER_SANDBOX_EXEC_MESSAGE_BYTES } from "../worker/node-sandbox-e
 import type { NodeWorkerProcessesChanged } from "../worker/worker-process-observation.js";
 import { createNodeInvokeResponder, type NodeHostClient } from "./client.js";
 import { resolveNodeDesktopHostConfig } from "./desktop-stream-command.js";
+import type { NodeHostInvokeRuntime } from "./invoke-agent-cli-claude-handler.js";
 import { requestsClaudeNodeSkillRuntime } from "./invoke-agent-cli-claude-params.js";
 import { handleInvoke, type NodeInvokeRequestPayload } from "./invoke.js";
 import { listEnabledNodeHostMcpServers } from "./mcp-server-config.js";
@@ -143,6 +144,7 @@ export async function prepareNodeHostRuntime(params?: {
   ephemeral?: boolean;
   installedAppsSharingEnabled?: boolean;
   desktopSharingEnabled?: boolean;
+  nativeDesktopComputer?: NodeHostInvokeRuntime["nativeDesktopComputer"];
   commands?: readonly string[];
 }) {
   const commandAllowlist = params?.commands === undefined ? undefined : new Set(params.commands);
@@ -646,6 +648,7 @@ export async function prepareNodeHostRuntime(params?: {
                   ? { gatewayCloudflareAccess: gatewayConnection.cloudflareAccess }
                   : {}),
                 desktopHostConfig,
+                nativeDesktopComputer: params?.nativeDesktopComputer,
                 ...(progress ? { emitProgress: (text) => progress.write(text) } : {}),
                 installedAppsSharingEnabled,
                 pluginCommandContext,

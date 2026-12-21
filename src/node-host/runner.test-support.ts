@@ -153,6 +153,10 @@ vi.mock("./config.js", () => ({
 
 // mock-isolation: Synthetic node-host capabilities avoid real plugin discovery and lifecycle effects.
 vi.mock("./plugin-node-host.js", () => ({
+  hasRegisteredNodeHostComputerDesktop: vi.fn(() => false),
+  openRegisteredNodeHostComputerDesktop: vi.fn(async () => {
+    throw new Error("native desktop provider is absent from this fixture");
+  }),
   ensureNodeHostPluginRegistry: vi.fn(async () => undefined),
   notifyRegisteredNodeHostCommandDisconnect: vi.fn(async () => {}),
   listRegisteredNodeHostCapsAndCommands: vi.fn(() => ({

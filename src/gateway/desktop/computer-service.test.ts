@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { createComputerHostDesktopSessions } from "./computer-desktop-worker.js";
 import { startComputerHostProcess, type ComputerHostProcess } from "./computer-process.js";
 import { ComputerHostFinalizationError } from "./computer-protocol.js";
 import { createComputerRegistry } from "./computer-registry.test-support.js";
@@ -79,6 +80,7 @@ function createFixture() {
     assertAvailable: vi.fn(),
     assertComputerInputAllowed: vi.fn(),
     takeControl: vi.fn(),
+    inspectSetup: async () => ({ state: "ready" }),
     reconcileRuntimePolicy: async () => {},
     observe: async () => {
       throw new Error("Computer control must not acquire an observer token");
@@ -111,15 +113,32 @@ function createFixture() {
     options.assertCurrent();
     generation += 1;
     let active = true;
+    const desktops = createComputerHostDesktopSessions(async (signal) => {
+      const open = command("computer.act").openDesktop;
+      if (!open) {
+        throw new Error("Fixture has no desktop owner");
+      }
+      return await open({ signal, assertCurrent: () => options.assertCurrent() });
+    });
     const child: ComputerHostProcess = {
       ready: Promise.resolve(capabilities()),
       isCurrent: () => active,
       invoke: async (request) => {
         request.assertCurrent();
+        if (request.command.startsWith("desktop.")) {
+          return JSON.parse(
+            await desktops.invoke(
+              request.command,
+              JSON.stringify(request.params),
+              request.signal ?? new AbortController().signal,
+            ),
+          );
+        }
         return JSON.parse(await command(request.command).handle(JSON.stringify(request.params)));
       },
       close: vi.fn(async (execution?: { executionId: string; reason: string }) => {
         active = false;
+        await desktops.close();
         if (execution) {
           await command("computer.act").handle(
             JSON.stringify({ ...execution, action: "__close_execution" }),
@@ -659,4 +678,44 @@ it("pauses provider input during human control but permits observation and sourc
     JSON.stringify(["session-a", logicalId, "takeover"]),
   );
   expect(f.act).not.toHaveBeenCalled();
+});
+
+describe("Gateway provider desktop consumers", () => {
+  it("reuses the prepared helper and active agent execution, without acquiring a VNC desktop", async () => {
+    f.config.desktop = { host: { enabled: true } };
+    await f.service.status();
+    await f.invoke();
+    const desktop = await f.service.openDesktop({
+      signal: new AbortController().signal,
+      assertCurrent() {},
+    });
+    expect(await desktop.snapshot(new AbortController().signal)).toEqual({
+      ...screenshot,
+      referenceWidth: 1600,
+    });
+    expect(
+      await desktop.act({ action: "key", keys: "Return" }, new AbortController().signal),
+    ).toEqual({ ok: true });
+    await desktop.close("viewer-hidden");
+    f.calls({ start: 1, open: 1, close: 0, leases: 0 });
+    await f.invoke({ idempotencyKey: "fresh-observation" });
+    f.calls({ start: 1, open: 1 });
+  });
+
+  it("revokes retained desktop capture and input when the configured provider is disabled", async () => {
+    f.config.desktop = { host: { enabled: true } };
+    const desktop = await f.service.openDesktop({
+      signal: new AbortController().signal,
+      assertCurrent() {},
+    });
+    f.config.plugins!.entries!.fixture!.enabled = false;
+    await expect(desktop.snapshot(new AbortController().signal)).rejects.toThrow(
+      "generation is closed",
+    );
+    await expect(
+      desktop.act({ action: "key", keys: "Return" }, new AbortController().signal),
+    ).rejects.toThrow("generation is closed");
+    expect(f.snapshot).not.toHaveBeenCalled();
+    expect(f.act).not.toHaveBeenCalled();
+  });
 });

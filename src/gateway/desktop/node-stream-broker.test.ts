@@ -1,7 +1,7 @@
 import { once } from "node:events";
 import http from "node:http";
 import net from "node:net";
-import { describe, expect, it, vi } from "vitest";
+import { assert, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import {
@@ -69,6 +69,31 @@ async function pendingPairingHandoff() {
 }
 
 describe("node desktop stream tickets", () => {
+  it("attaches native capture through the paired ticket without credential metadata", async () => {
+    const { broker, session, baseUrl } = await createBrokerFixture();
+    const minted = broker.mint({ nodeId: "node-1", ...session });
+    const ws = await connectAndSend(`${baseUrl}${minted.attachPath}`, { auth: "paired-native" });
+    const attached = await minted.attached;
+    expect(attached.auth).toBe("paired-native");
+    expect(attached).not.toHaveProperty("vncPassword");
+    const received = once(attached.stream, "data");
+    ws.send(Buffer.from("native frame"), { binary: true });
+    expect((await received)[0]).toEqual(Buffer.from("native frame"));
+    attached.stream.destroy();
+  });
+
+  it("rejects an external password disguised as native capture", async () => {
+    const { broker, session, baseUrl } = await createBrokerFixture();
+    const minted = broker.mint({ nodeId: "node-1", ...session });
+    const refused = expect(minted.attached).rejects.toThrow("invalid node desktop attach metadata");
+    const ws = await connectAndSend(`${baseUrl}${minted.attachPath}`, {
+      auth: "paired-native",
+      vncPassword: "not-native",
+    });
+    await refused;
+    await waitForClose(ws);
+  });
+
   it.each([
     { kind: "desktop", closeMode: "peer-close" },
     { kind: "portal", closeMode: "consumer-destroy" },
@@ -149,6 +174,7 @@ describe("node desktop stream tickets", () => {
       await connectAndSend(`${baseUrl}${minted.attachPath}`, metadata);
       const attached = await minted.attached;
       expect(attached).toMatchObject(metadata);
+      assert(attached.auth !== "paired-native");
       expect(attached.vncPassword).toBe(vncPassword);
       attached.stream.destroy();
 

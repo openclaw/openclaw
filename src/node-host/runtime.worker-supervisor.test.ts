@@ -33,6 +33,10 @@ vi.mock("./mcp.js", () => ({
 
 // mock-isolation: the supervisor owns real workers here, but no plugin-host services are enabled.
 vi.mock("./plugin-node-host.js", () => ({
+  hasRegisteredNodeHostComputerDesktop: vi.fn(() => false),
+  openRegisteredNodeHostComputerDesktop: vi.fn(async () => {
+    throw new Error("native desktop provider is absent from this fixture");
+  }),
   ensureNodeHostPluginRegistry: vi.fn(async () => undefined),
   hasRegisteredNodeHostCommandActiveWork: vi.fn(() => false),
   isRegisteredNodeHostCommandDuplex: vi.fn(() => false),

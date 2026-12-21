@@ -22,8 +22,10 @@ import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plug
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import * as desktopStreamCommand from "./desktop-stream-command.js";
 import * as nodeRunCommand from "./invoke-run-command.js";
 import { handleInvoke, type NodeInvokeRequestPayload } from "./invoke.js";
+import { registerCommands } from "./node-host-command.fixture.test-support.js";
 import type { SkillBinsProvider } from "./runtime-skill-bins.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -170,6 +172,58 @@ async function invokeExecApprovals(command: string, params?: unknown): Promise<I
 }
 
 describe("node host invoke", () => {
+  it.each(["no provider", "configured provider", "signed app"] as const)(
+    "selects the desktop transport with %s",
+    async (source) => {
+      registerCommands(
+        ...(source === "configured provider"
+          ? [
+              {
+                command: "computer.act",
+                isAvailable: () => false,
+                openDesktop: async () => {
+                  throw new Error("permission missing");
+                },
+              },
+            ]
+          : []),
+      );
+      const nativeDesktopComputer =
+        source === "signed app"
+          ? vi.fn(async () => {
+              throw new Error("signed app capture unavailable");
+            })
+          : undefined;
+      const stream = vi.spyOn(desktopStreamCommand, "invokeNodeDesktopStream").mockResolvedValue();
+      const client = new TestGatewayClient({ deviceIdentity: null });
+      const request = vi.spyOn(client, "request").mockResolvedValue(null);
+      try {
+        await handleInvoke(
+          { id: "desktop", nodeId: "node-1", command: "desktop.stream" },
+          client,
+          { current: async () => [] },
+          undefined,
+          { signal: new AbortController().signal, nativeDesktopComputer },
+        );
+        expect(stream).toHaveBeenCalledOnce();
+        const options = stream.mock.calls[0]![0];
+        expect(options.openComputer).toEqual(
+          source === "no provider" ? undefined : expect.any(Function),
+        );
+        if (source === "signed app") {
+          await expect(options.openComputer?.()).rejects.toThrow("signed app capture unavailable");
+          expect(nativeDesktopComputer).toHaveBeenCalledOnce();
+        }
+        expect(request).toHaveBeenCalledWith(
+          "node.invoke.result",
+          expect.objectContaining({ ok: true }),
+        );
+      } finally {
+        stream.mockRestore();
+      }
+    },
+  );
+
   it.each(["system.run.prepare", "system.run"])(
     "rejects invalid routing context at %s",
     async (command) => {

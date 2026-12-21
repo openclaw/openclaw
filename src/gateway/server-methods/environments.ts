@@ -378,7 +378,9 @@ export async function listGatewayEnvironments(
     const { inspectHostDesktopSetup } = await import("../desktop/host-source.js");
     gateway = {
       ...gateway,
-      desktopSetup: await inspectHostDesktopSetup({ config: config.desktop?.host }),
+      desktopSetup: context.hostDesktopService
+        ? await context.hostDesktopService.inspectSetup()
+        : await inspectHostDesktopSetup({ config: config.desktop?.host }),
     };
   }
   return [

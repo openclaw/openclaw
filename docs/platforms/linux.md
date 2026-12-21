@@ -146,13 +146,31 @@ this installer. See [Chrome extension](/tools/chrome-extension).
 
 ### Desktop sharing
 
-Toggle **Settings → This computer → Capabilities → Desktop sharing** (**This
-Mac** on macOS). It is on by default unless you set `desktop.host.enabled: false`.
-It requires a local OpenClaw CLI, even with a remote Gateway, and an
-authenticated local VNC server (on macOS, enable **Screen Sharing**). Approve the
-desktop capability on the Primary Gateway, then open it from **Systems**. Closing
-the window to the tray does not stop sharing; quitting does. See
-[paired node desktops](/gateway/config-browser-ui-desktop#paired-node-desktops).
+Open **Settings → This computer → Capabilities → Desktop sharing** to change the
+setting. The macOS Tauri build labels this section **This Mac**. Sharing starts
+enabled; an existing `desktop.host.enabled: false` stays off until you explicitly
+enable it in the app. Your choice persists across app restarts and is independent
+of **Keep computer awake**.
+
+Sharing requires a local OpenClaw CLI, including when your Gateway is remote.
+On Linux and Windows, enable the `cua-computer` provider in the interactive
+session to use native streaming without a separate VNC password. Native macOS
+streaming requires the signed OpenClaw macOS app and its OS permissions.
+An existing loopback VNC server on the implicit port `5900` retains its route and
+authentication, including when a native provider is configured. Native streaming
+is selected only when that port refuses the connection. Explicit external attach settings retain local VNC
+authentication; on macOS,
+that external route requires **Screen Sharing** in System Settings. Approve the
+computer's desktop capability on the Primary Gateway when requested, then open
+its desktop from **Systems**. See
+[paired node desktops](/gateway/config-browser-ui-desktop#paired-node-desktops)
+for authentication, pairing, and upgrade behavior.
+
+The status row shows whether the app's desktop process is running or needs
+attention. Pairing approval and the native provider (or explicitly configured
+VNC server) must also be ready before the desktop can open. Missing CLI or invalid configuration errors appear here.
+Turning sharing off, changing Primary Gateway, or quitting the app stops the old
+desktop connection. Closing the window to the tray keeps sharing active.
 
 ### Host sleep
 

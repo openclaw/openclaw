@@ -101,6 +101,17 @@ function createFixture(boundary: "activation" | "pairing" | "attachment") {
   };
 }
 
+it("opens a paired native stream without asking for external desktop credentials", async () => {
+  const fixture = createFixture("attachment");
+  const stream = new PassThrough();
+  const pending = fixture.service.observe({ nodeId: "node-1", control: false });
+  await fixture.gate.reached.promise;
+  fixture.attached.resolve({ stream, auth: "paired-native" });
+  const result = await pending;
+  expect(result).toMatchObject({ auth: "none", preauthenticated: true, control: false });
+  expect(result.wsPath).toMatch(/^\/desktop\/observe\?token=/u);
+});
+
 it("refuses an advertised desktop without pairing approval", async () => {
   const fixture = createFixture("attachment");
   fixture.nodeRegistry.get("node-1")!.pairingGeneration = undefined;

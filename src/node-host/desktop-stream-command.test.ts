@@ -2,9 +2,11 @@ import fs from "node:fs/promises";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import * as rfbProbe from "../gateway/desktop/rfb-probe.js";
 import { rawDataToString } from "../infra/ws.js";
 import {
   invokeNodeDesktopStream,
@@ -14,6 +16,7 @@ import { portOf, streamParams, TICKET, useStreamFixture } from "./stream-command
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const { cleanups, closeServer } = useStreamFixture();
+afterEach(() => vi.restoreAllMocks());
 
 async function listenRfbSecurity(securityTypes: number[]) {
   const peers = new Set<net.Socket>();
@@ -39,6 +42,26 @@ function handleExpectedPeerTeardownError(error: NodeJS.ErrnoException): void {
 }
 
 describe("node desktop stream command", () => {
+  it("retains the default loopback VNC route without a native provider", async () => {
+    const probe = vi.spyOn(rfbProbe, "connectRfbServer").mockResolvedValue({ kind: "unreachable" });
+    try {
+      await expect(
+        invokeNodeDesktopStream({
+          paramsJSON: streamParams("desktop"),
+          gatewayUrl: "ws://127.0.0.1:1",
+          config: { enabled: true },
+          signal: new AbortController().signal,
+        }),
+      ).rejects.toThrow("loopback RFB server is unavailable on port 5900");
+      expect(probe).toHaveBeenCalledOnce();
+      expect(probe).toHaveBeenCalledWith(
+        expect.objectContaining({ host: "127.0.0.1", port: 5900 }),
+      );
+    } finally {
+      probe.mockRestore();
+    }
+  });
+
   it("refuses streaming when the node-local setting is disabled", async () => {
     await expect(
       invokeNodeDesktopStream({
@@ -50,7 +73,119 @@ describe("node desktop stream command", () => {
     ).rejects.toThrow("desktop host streaming is disabled on this node");
   });
 
+  it.each(["native", "vnc"] as const)(
+    "preserves the implicit %s route with a native provider",
+    async (route) => {
+      const connect = rfbProbe.connectRfbServer;
+      const rfb = route === "vnc" ? await listenRfbSecurity([2]) : undefined;
+      const probe = vi.spyOn(rfbProbe, "connectRfbServer");
+      if (rfb) {
+        probe.mockImplementation((request) => connect({ ...request, port: rfb.port }));
+      } else {
+        probe.mockResolvedValue({ kind: "unreachable", connectionRefused: true });
+      }
+      const server = http.createServer();
+      const wss = new WebSocketServer({ server, path: "/node-desktop/attach" });
+      cleanups.push(async () => {
+        for (const client of wss.clients) {
+          client.terminate();
+        }
+        await new Promise<void>((resolve) => {
+          wss.close(() => server.close(() => resolve()));
+        });
+      });
+      await new Promise<void>((resolve) => {
+        server.listen(0, "127.0.0.1", resolve);
+      });
+      const received = new Promise<{ metadata: unknown; banner: string }>((resolve) => {
+        wss.once("connection", (ws) => {
+          ws.once("message", (data) => {
+            const metadata: unknown = JSON.parse(rawDataToString(data));
+            ws.once("message", (frame) => resolve({ metadata, banner: rawDataToString(frame) }));
+          });
+        });
+      });
+      const controller = new AbortController();
+      const close = vi.fn(async () => undefined);
+      const snapshot = vi.fn();
+      const openComputer = vi.fn(async () => ({ snapshot, act: vi.fn(), close }));
+      const running = invokeNodeDesktopStream({
+        paramsJSON: streamParams("desktop"),
+        gatewayUrl: `ws://127.0.0.1:${portOf(server)}`,
+        config: { enabled: true },
+        signal: controller.signal,
+        openComputer,
+      });
+      void running.catch(() => undefined);
+      cleanups.push(async () => {
+        controller.abort();
+        await running.catch(() => undefined);
+      });
+      expect(await received).toEqual({
+        metadata: { auth: route === "native" ? "paired-native" : "vnc-password" },
+        banner: route === "vnc" ? "RFB 003.008\n\x01\x02" : "RFB 003.008\n",
+      });
+      expect(snapshot).not.toHaveBeenCalled();
+      controller.abort();
+      await running;
+      expect(close).toHaveBeenCalledTimes(route === "native" ? 1 : 0);
+      expect(openComputer).toHaveBeenCalledTimes(route === "native" ? 1 : 0);
+      expect(probe).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ host: "127.0.0.1", port: 5900 }),
+      );
+    },
+  );
+
+  it("does not fall back to an external desktop when the native provider refuses", async () => {
+    const probe = vi
+      .spyOn(rfbProbe, "connectRfbServer")
+      .mockResolvedValue({ kind: "unreachable", connectionRefused: true });
+    await expect(
+      invokeNodeDesktopStream({
+        paramsJSON: streamParams("desktop"),
+        gatewayUrl: "ws://127.0.0.1:1",
+        config: { enabled: true },
+        signal: new AbortController().signal,
+        openComputer: async () => {
+          throw new Error("Computer Use permission denied");
+        },
+      }),
+    ).rejects.toThrow("Computer Use permission denied");
+    expect(probe).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { kind: "unreachable" as const },
+    { kind: "timeout" as const },
+    { kind: "not-rfb" as const, banner: "HTTP/1.1 200" },
+    { kind: "rfb" as const, securityTypes: [1] },
+    { kind: "rfb" as const, securityTypes: [19] },
+  ])("never bypasses an ambiguous or refused implicit VNC server ($kind)", async (result) => {
+    const stream = new PassThrough();
+    const probe = vi
+      .spyOn(rfbProbe, "connectRfbServer")
+      .mockResolvedValue(result.kind === "rfb" ? { ...result, stream } : result);
+    const openComputer = vi.fn(async () => {
+      throw new Error("native must not bypass VNC refusal");
+    });
+    await expect(
+      invokeNodeDesktopStream({
+        paramsJSON: streamParams("desktop"),
+        gatewayUrl: "ws://127.0.0.1:1",
+        config: { enabled: true },
+        signal: new AbortController().signal,
+        openComputer,
+      }),
+    ).rejects.toThrow(/RFB server|security is unsupported/);
+    expect(openComputer).not.toHaveBeenCalled();
+    expect(probe).toHaveBeenCalledOnce();
+    stream.destroy();
+  });
+
   it("explains how to enable the local desktop server when no RFB listener exists", async () => {
+    const openComputer = vi.fn(async () => {
+      throw new Error("native provider must not handle an explicit VNC route");
+    });
     const server = net.createServer();
     await new Promise<void>((resolve) => {
       server.listen(0, "127.0.0.1", resolve);
@@ -66,8 +201,10 @@ describe("node desktop stream command", () => {
         gatewayUrl: "ws://127.0.0.1:1",
         config: { enabled: true, port },
         signal: new AbortController().signal,
+        openComputer,
       }),
     ).rejects.toThrow(/Screen Sharing.*authenticated loopback VNC server/);
+    expect(openComputer).not.toHaveBeenCalled();
   });
 
   it.each([

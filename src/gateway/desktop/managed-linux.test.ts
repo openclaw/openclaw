@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import * as retry from "../../../packages/retry/src/index.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
@@ -417,6 +417,7 @@ describe("managed Linux desktop", () => {
     admission.resolve();
     await fake.afterSpawn(8);
     const fresh = await service.observe({ control: true, requester });
+    assert(fresh.auth === "vnc-password");
     expect(fresh.audio).toBeDefined();
     expect(fresh.audioUnavailableReason).toBeUndefined();
     expect(minted).toHaveBeenCalledTimes(2);
@@ -436,6 +437,7 @@ describe("managed Linux desktop", () => {
       );
       const { probe, service, requester } = hostService(desktop, "setup-viewer");
       const first = await service.observe({ control: false, requester });
+      assert(first.auth === "vnc-password");
       expect(first.audio).toBeUndefined();
       expect(first.audioUnavailableReason).toBe("setup-unavailable");
       expect(JSON.stringify(first)).not.toContain(missing);
@@ -443,12 +445,14 @@ describe("managed Linux desktop", () => {
       unavailable = false;
       await fake.restart(0, 7);
       const second = await service.observe({ control: false, requester });
+      assert(second.auth === "vnc-password");
       expect(second.audio).toBeDefined();
       expect(second.audioUnavailableReason).toBeUndefined();
       await releaseDesktopObserverToken(second.wsPath, requester);
       unavailable = true;
       await fake.restart(3, 10);
       const third = await service.observe({ control: false, requester });
+      assert(third.auth === "vnc-password");
       expect(third.audio).toBeUndefined();
       expect(third.audioUnavailableReason).toBe("setup-unavailable");
       expect(probe).toHaveBeenCalledTimes(1);
