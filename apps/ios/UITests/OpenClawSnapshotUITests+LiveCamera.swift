@@ -29,7 +29,9 @@ extension OpenClawSnapshotUITests {
         start.tap()
         self.acceptLiveCameraPermissionIfPresented()
 
-        let voiceEnd = app.buttons["chat-end-talk"].firstMatch
+        let call = app.otherElements["talk-video-call"].firstMatch
+        XCTAssertTrue(call.waitForExistence(timeout: 45))
+        let voiceEnd = call.buttons["chat-end-talk"].firstMatch
         XCTAssertTrue(voiceEnd.wait(for: \.isHittable, toEqual: true, timeout: 15))
         let camera = app.buttons["talk-camera-toggle"].firstMatch
         XCTAssertTrue(
@@ -43,7 +45,6 @@ extension OpenClawSnapshotUITests {
 
         camera.tap()
         self.acceptLiveCameraPermissionIfPresented()
-        let call = app.otherElements["talk-video-call"].firstMatch
         XCTAssertTrue(call.waitForExistence(timeout: 15))
         let end = call.buttons["chat-end-talk"].firstMatch
         XCTAssertTrue(
@@ -91,9 +92,10 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(speaker.wait(for: \.label, toEqual: speakerLabel, timeout: 5))
         call.buttons["talk-video-show-chat"].tap()
         XCTAssertTrue(call.waitForNonExistence(timeout: 10))
-        XCTAssertTrue(camera.wait(for: \.isHittable, toEqual: true, timeout: 10))
-        XCTAssertEqual(camera.label, "Show video conversation")
-        camera.tap()
+        XCTAssertFalse(camera.exists, "Chat must not offer camera controls")
+        let returnToCall = app.buttons["chat-show-talk"].firstMatch
+        XCTAssertTrue(returnToCall.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        returnToCall.tap()
         XCTAssertTrue(call.waitForExistence(timeout: 10))
         XCTAssertTrue(call.staticTexts["Camera off"].exists, "Returning to the call must preserve camera off")
         end.tap()
@@ -128,16 +130,32 @@ extension OpenClawSnapshotUITests {
         }
         let start = app.buttons["chat-realtime-control"].firstMatch
         XCTAssertTrue(start.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        let identity = app.buttons["chat-agent-identity"].firstMatch
+        let identityCenter = identity.frame.midX
+        XCTAssertFalse(app.buttons["talk-camera-toggle"].exists)
         self.attachLiveCameraScreen(app, named: "live-call-layout-before")
         start.tap()
         self.acceptLiveCameraPermissionIfPresented()
-        let entry = app.buttons["talk-camera-toggle"].firstMatch
-        XCTAssertTrue(entry.wait(for: \.isEnabled, toEqual: true, timeout: 45))
-        self.attachLiveCameraScreen(app, named: "live-call-layout-connected-chat")
-        entry.tap()
-        self.acceptLiveCameraPermissionIfPresented()
         let call = app.otherElements["talk-video-call"].firstMatch
-        XCTAssertTrue(call.waitForExistence(timeout: 15))
+        XCTAssertTrue(call.waitForExistence(timeout: 45))
+        let camera = call.buttons["talk-camera-toggle"].firstMatch
+        XCTAssertTrue(camera.wait(for: \.isEnabled, toEqual: true, timeout: 15))
+        XCTAssertEqual(camera.label, "Share camera")
+        XCTAssertTrue(call.staticTexts["Camera off"].exists)
+        XCTAssertFalse(call.staticTexts["talk-camera-error"].exists)
+        self.attachLiveCameraScreen(app, named: "live-call-layout-connected-camera-off")
+        call.buttons["talk-video-show-chat"].tap()
+        XCTAssertTrue(call.waitForNonExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["talk-camera-toggle"].exists)
+        let returnToCall = app.buttons["chat-show-talk"].firstMatch
+        XCTAssertTrue(returnToCall.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        XCTAssertEqual(identity.frame.midX, identityCenter, accuracy: 1, "The live call must not shift the Chat header")
+        self.attachLiveCameraScreen(app, named: "live-call-layout-connected-chat")
+        returnToCall.tap()
+        XCTAssertTrue(call.waitForExistence(timeout: 10))
+        XCTAssertTrue(call.staticTexts["Camera off"].exists)
+        camera.tap()
+        self.acceptLiveCameraPermissionIfPresented()
         let tile = call.descendants(matching: .any).matching(identifier: "talk-camera-tile").firstMatch
         XCTAssertTrue(tile.waitForExistence(timeout: 10))
         XCTAssertGreaterThan(tile.frame.midX, app.frame.midX)

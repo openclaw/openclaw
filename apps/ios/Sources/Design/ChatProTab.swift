@@ -140,6 +140,12 @@ struct ChatProTab: View {
                     setSpeakerphone: self.appModel.setTalkSpeakerphoneEnabled,
                     avatar: { self.headerIdentityBadge(size: 112) })
             }
+            .onChange(of: self.appModel.talkMode.canShareCamera) { _, ready in
+                if ready, !self.hasOpenedVideoCall {
+                    self.hasOpenedVideoCall = true
+                    self.showsVideoCall = true
+                }
+            }
             .onChange(of: self.appModel.talkMode.isEnabled) { _, enabled in
                 if !enabled {
                     self.showsVideoCall = false
@@ -502,7 +508,6 @@ struct ChatProTab: View {
                     // Over the identity's frame, so the main chat's agent stays centered.
                     .overlay(alignment: .topTrailing) { if self.isMainChat { self.peoplePill } }
                 if !self.isMainChat { self.peoplePill }
-                if self.showsVideoCallEntry { self.videoCallEntry }
                 if self.offersChatActions { self.chatActionsMenu }
             }
             .padding(.horizontal, OpenClawProMetric.pagePadding)
@@ -536,12 +541,6 @@ struct ChatProTab: View {
             }
             .sharedBackgroundVisibility(.hidden)
         }
-        if self.showsVideoCallEntry {
-            ToolbarItem(placement: .topBarTrailing) {
-                self.videoCallEntry
-            }
-            .sharedBackgroundVisibility(.hidden)
-        }
         if self.offersChatActions {
             ToolbarItem(placement: .topBarTrailing) {
                 self.chatActionsMenu
@@ -551,29 +550,14 @@ struct ChatProTab: View {
         }
     }
 
-    private var showsVideoCallEntry: Bool {
-        !self.showsVideoCall && (self.appModel.talkMode.canShareCamera || self.appModel.talkMode.isCameraSharing ||
-            (self.hasOpenedVideoCall && self.appModel.talkMode.isEnabled))
-    }
-
-    private var videoCallEntry: some View {
-        Button {
-            let startsSharing = !self.hasOpenedVideoCall && !self.appModel.talkMode.isCameraSharing &&
-                !self.appModel.talkMode.isCameraChanging
-            self.hasOpenedVideoCall = true
-            self.showsVideoCall = true
-            if startsSharing { Task { await self.appModel.talkMode.toggleCameraSharing() } }
-        } label: {
-            Image(systemName: self.appModel.talkMode.isCameraSharing ? "video.fill" : "video")
-                .font(.system(size: 18, weight: .medium))
-                .foregroundStyle(OpenClawBrand.textStrong)
-                .frame(width: 44, height: 44)
-                .background(.regularMaterial, in: Circle())
+    private var chatTalkControl: OpenClawChatTalkControl {
+        var control = Self.talkControl(appModel: self.appModel)
+        if self.appModel.talkMode.isEnabled,
+           self.hasOpenedVideoCall || self.appModel.talkMode.canShareCamera || self.appModel.talkMode.isCameraSharing
+        {
+            control.showCall = { self.showsVideoCall = true }
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(self.hasOpenedVideoCall || self.appModel.talkMode.isCameraSharing
-            ? String(localized: "Show video conversation") : String(localized: "Share camera"))
-        .accessibilityIdentifier("talk-camera-toggle")
+        return control
     }
 
     @ViewBuilder
@@ -606,7 +590,7 @@ struct ChatProTab: View {
                 talkControl: Self.shouldExposeCaptureControl(
                     isAttachmentOwnerPinned: viewModel.isAttachmentOwnerPinned,
                     isCaptureInFlight: self.appModel.talkMode.isEnabled)
-                    ? Self.talkControl(appModel: self.appModel)
+                    ? self.chatTalkControl
                     : nil,
                 dictationControl: Self.shouldExposeCaptureControl(
                     isAttachmentOwnerPinned: viewModel.isAttachmentOwnerPinned,
