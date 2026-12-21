@@ -1,4 +1,4 @@
-import type { Context } from "@openclaw/llm-core";
+import type { AssistantMessage, Context } from "@openclaw/llm-core";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { EasyInputMessage } from "openai/resources/responses/responses.js";
@@ -12,6 +12,7 @@ type ResponsesPromptRequest = {
   instructions?: unknown;
   input?: unknown;
   previous_response_id?: unknown;
+  store?: unknown;
 };
 type ResponsesPromptMetadata = Pick<ResponsesPromptObservation, "egress" | "payloadVariant">;
 
@@ -42,15 +43,51 @@ function readFinalResponsesPrompt(
   ] as const;
 }
 
-// Diagnostic only: never add a marker to a request or publish its fingerprint.
-function historyProbe(request: ResponsesPromptRequest): ResponsesPromptObservation["historyProof"] {
+// One isolated live Gateway per proof. Never persist the binding or emit either digest.
+let seedBinding: { owner: string; terminal: string } | undefined;
+function liveFingerprints() {
   if (process.env.VITEST !== "1" || process.env.OPENCLAW_LIVE_OPENAI_LONG_CONTEXT !== "1") {
     return undefined;
   }
   const expected = process.env.OPENCLAW_TEST_HISTORY_FINGERPRINTS;
-  if (!expected || !/^[a-f0-9]{64}:[a-f0-9]{64}:[a-f0-9]{64}$/u.test(expected)) {
+  return expected && /^[a-f0-9]{64}:[a-f0-9]{64}:[a-f0-9]{64}$/u.test(expected)
+    ? expected
+    : undefined;
+}
+export function bindSeed(sessionId: string | undefined, id: string, output: AssistantMessage) {
+  const expected = liveFingerprints();
+  if (!expected || !sessionId || !id || output.responseId !== id) {
+    return;
+  }
+  const owner = sha256Hex(`${sessionId}:${expected}`);
+  if (seedBinding?.owner === owner) {
+    return;
+  }
+  const seen = new Set<string>();
+  for (const part of output.content) {
+    if (part.type === "text") {
+      for (const [marker] of part.text.matchAll(/DURABLE-(?:BEGIN|MIDDLE|END)-[A-F0-9-]{36}/gu)) {
+        seen.add(sha256Hex(marker));
+      }
+    }
+  }
+  if (expected.split(":").every((value) => seen.has(value))) {
+    seedBinding = { owner, terminal: sha256Hex(id) };
+  }
+}
+
+function historyProbe(
+  request: ResponsesPromptRequest,
+  sessionId: unknown,
+): ResponsesPromptObservation["historyProof"] {
+  const expected = liveFingerprints();
+  if (!expected) {
     return undefined;
   }
+  const binding =
+    typeof sessionId === "string" && seedBinding?.owner === sha256Hex(`${sessionId}:${expected}`)
+      ? seedBinding
+      : undefined;
   const [begin, middle, end] = expected.split(":");
   if (!begin || !middle || !end) {
     return undefined;
@@ -105,6 +142,12 @@ function historyProbe(request: ResponsesPromptRequest): ResponsesPromptObservati
     echoEnd: echo.has(end),
     dense,
     recall,
+    seedBound: binding !== undefined,
+    parentMatchesSeed:
+      binding !== undefined &&
+      typeof request.previous_response_id === "string" &&
+      sha256Hex(request.previous_response_id) === binding.terminal,
+    stateless: request.store === false && !Object.hasOwn(request, "previous_response_id"),
     continued:
       typeof request.previous_response_id === "string" && request.previous_response_id.length > 0,
   };
@@ -159,7 +202,7 @@ export function createResponsesPromptEgressObserver(
   ).instructions;
   return (request: ResponsesPromptRequest, metadata: ResponsesPromptMetadata) => {
     const [promptSource, observedPrompt] = readFinalResponsesPrompt(request);
-    const historyProof = historyProbe(request);
+    const historyProof = historyProbe(request, isRecord(options) ? options.sessionId : undefined);
     observer({
       ...(historyProof ? { historyProof } : {}),
       ...metadata,
@@ -171,3 +214,5 @@ export function createResponsesPromptEgressObserver(
     });
   };
 }
+
+export { createResponsesPromptEgressObserver as observe };

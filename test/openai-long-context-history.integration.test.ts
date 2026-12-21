@@ -229,6 +229,9 @@ it.each([true, false])(
       dense: true,
       recall: false,
       continued: false,
+      seedBound: true,
+      parentMatchesSeed: false,
+      stateless: false,
     });
     expect(observations[2]?.historyProof).toMatchObject({
       dense: false,
@@ -247,12 +250,12 @@ it.each([true, false])(
       { role: "user", content: "different instruction" },
       { role: "developer", content: seed + "\n" + recall },
     ];
-    const options = {};
+    const options = { sessionId: "unrelated-session" };
     const samples: ResponsesPromptObservation[] = [];
     responsesPromptObserver.set(options, (observation) => samples.push(observation));
     const observe = createResponsesPromptEgressObserver(options, { messages: [] });
     observe?.(
-      { input: messages, previous_response_id: "synthetic-prior" },
+      { input: messages, previous_response_id: "resp_1" },
       { egress: "responses-sdk", payloadVariant: "initial" },
     );
     expect(samples[0]?.historyProof).toEqual({
@@ -265,6 +268,25 @@ it.each([true, false])(
       dense: false,
       recall: false,
       continued: true,
+      seedBound: false,
+      parentMatchesSeed: false,
+      stateless: false,
     });
+    const owner = { sessionId: manager.getSessionId() };
+    responsesPromptObserver.set(owner, (observation) => samples.push(observation));
+    const routed = createResponsesPromptEgressObserver(owner, { messages: [] });
+    for (const parent of ["resp_1", "resp_2", "resp_3", undefined]) {
+      routed?.(
+        { input: messages, previous_response_id: parent },
+        { egress: "responses-sdk", payloadVariant: "initial" },
+      );
+    }
+    expect(samples.slice(1).map((v) => v.historyProof?.parentMatchesSeed)).toEqual([
+      true,
+      false,
+      false,
+      false,
+    ]);
+    expect(JSON.stringify(samples).includes("resp_")).toBe(false);
   },
 );

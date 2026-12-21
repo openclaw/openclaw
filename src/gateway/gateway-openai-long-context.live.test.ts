@@ -308,6 +308,9 @@ async function requestTurn(params: {
         "dense",
         "recall",
         "continued",
+        "seedBound",
+        "parentMatchesSeed",
+        "stateless",
       ] as const;
       if (!isRecord(proof) || !keys.every((key) => typeof proof[key] === "boolean")) {
         throw new Error("Missing routed history observation");

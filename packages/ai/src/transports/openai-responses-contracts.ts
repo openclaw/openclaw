@@ -212,6 +212,9 @@ export type ResponsesPromptObservation = {
     dense: boolean;
     recall: boolean;
     continued: boolean;
+    seedBound: boolean;
+    parentMatchesSeed: boolean;
+    stateless: boolean;
   };
   checkpoint?: {
     matches: boolean;
