@@ -682,7 +682,7 @@ export class SessionManager extends SessionManagerBranching {
       signal?: AbortSignal;
       through?: TranscriptEntryAnchor;
       limits?: SessionModelContextLimits;
-      forkRead?: "token-pressure" | SessionForkHistoryBudget;
+      forkRead?: "token-pressure" | "retained" | SessionForkHistoryBudget;
       [sessionManagerSealModelContext]?: true;
     } = {},
   ): Promise<SessionManager> {
@@ -702,6 +702,7 @@ export class SessionManager extends SessionManagerBranching {
         context.version,
       );
       registerTurnObject("session_manager", manager);
+      manager.persistedBoundaryCount = context.boundaryCount;
       manager.modelContextTokenPressure = context.forkFacts?.tokenPressure;
       return manager;
     });

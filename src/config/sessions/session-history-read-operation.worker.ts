@@ -369,12 +369,25 @@ async function prepareHistoryRead(
       const { readSessionTranscriptModelContext } =
         await import("./session-accessor.sqlite-model-context.js");
       const forkRead = request.forkRead;
-      const prepare = forkRead
-        ? (await import("../../agents/sessions/session-fork-context.js")).prepareSessionForkContext
-        : undefined;
+      const prepare =
+        forkRead && forkRead !== "retained"
+          ? (await import("../../agents/sessions/session-fork-context.js"))
+              .prepareSessionForkContext
+          : undefined;
+      const forkWindow =
+        !request.limits && forkRead && forkRead !== "turn"
+          ? (
+              await import("../../agents/embedded-agent-runner/run/session-context-limits.js")
+            ).resolveEmbeddedSessionContextLimits({})
+          : undefined;
       return () => {
         const context = runWithSessionTranscriptReadFence(request.admission, () =>
-          readSessionTranscriptModelContext(request.target, request.through, request.limits),
+          readSessionTranscriptModelContext(
+            request.target,
+            request.through,
+            request.limits,
+            forkWindow,
+          ),
         );
         if (prepare && forkRead) {
           context.forkFacts = prepare(context.events, forkRead);
