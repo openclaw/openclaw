@@ -208,7 +208,8 @@ export default definePluginEntry({
             return;
           }
           const strategy = api.pluginConfig?.strategy;
-          const efficient = strategy === "efficient";
+          const precision = strategy === "precision";
+          const efficient = precision || strategy === "efficient";
           const contextual = efficient || strategy === "contextual";
           const experimental =
             contextual ||
@@ -263,7 +264,7 @@ export default definePluginEntry({
           if (shape) {
             assertCurrent();
             try {
-              routing = await route(shape.query, signal);
+              routing = await route(shape.query, signal, precision);
             } catch {
               signal.throwIfAborted();
               api.logger.warn("Claude-Mem Lite routing unavailable. Using normal classification.");
@@ -291,7 +292,13 @@ export default definePluginEntry({
                 try {
                   if (contextual) {
                     if (shape?.matched.length === 1 && routing) {
-                      semanticIds = await neighbors(evidence, text, shape.matched[0]!, signal);
+                      semanticIds = await neighbors(
+                        evidence,
+                        text,
+                        shape.matched[0]!,
+                        signal,
+                        precision,
+                      );
                     }
                     const pool = semanticIds ? [] : embeddingPool(evidence, text);
                     if (pool.length) {
@@ -322,7 +329,10 @@ export default definePluginEntry({
                 resolve = mode === "ANCHOR";
                 const wanted = resolve
                   ? group.ids.slice(-24)
-                  : versionWindow(group.ids, contextual && mode === "PRIOR" ? "ALL" : mode);
+                  : versionWindow(
+                      group.ids,
+                      contextual && !precision && mode === "PRIOR" ? "ALL" : mode,
+                    );
                 evidence = wanted.map((i) => evidence[i]!);
                 if (contextual && mode === "PRIOR" && group.temporal && wanted.length >= 2) {
                   timeline =

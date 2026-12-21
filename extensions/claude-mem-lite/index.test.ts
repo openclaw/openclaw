@@ -390,3 +390,15 @@ it("prevents efficient routing before permission or in incognito and falls back 
     vi.unstubAllGlobals();
   }
 });
+it("limits precision rollback context to the last transition across sessions", async () => {
+  const { ask, pluginConfig, complete, compareAndApply } = setup();
+  await ask(fact);
+  await ask("Our Atlas database is SQLite.");
+  await ask(fact);
+  Object.assign(pluginConfig, { strategy: "precision" });
+  complete.mockResolvedValueOnce({ text: "PRIOR" });
+  const context = await ask("What was the previous Atlas database?", { sessionId: "s2" });
+  expect(JSON.parse(context!.split("\n")[1]!)).toEqual(["Our Atlas database is SQLite.", fact]);
+  expect(context).toContain('Immediately previous record: "Our Atlas database is SQLite."');
+  expect(compareAndApply).toHaveBeenCalledTimes(3);
+});

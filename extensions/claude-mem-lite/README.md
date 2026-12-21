@@ -76,3 +76,7 @@ Choose `strategy: "efficient"` with `localBge: true` to use a local embedding mo
 Likely reads skip generative classification. Only a model decision of SAVE can write a statement. A mistaken read decision can therefore lose a fact. Explicit question marks still make a turn read-only. Without local embeddings, the plugin uses contextual classification. With one uncommon term, the ranker compares attributes after removing that term from both query and notes. Very strong matches can return one record. Uncertain matches keep up to three.
 
 The local embedding work is separate from generated-model token usage. Lower token counts do not establish total cost savings. This option does not change the default or require a new store.
+
+## 0.13 precision experiment
+
+Select `strategy: "precision"` to test a shorter previous-value window. The previous record stays next to the current one so a rollback can be distinguished from a single fact. The timeline reflects insertion order and may be incomplete if a turn was missed. With `localBge: true`, this strategy uses a separate bank of example requests and retains a second candidate when a paraphrase leaves two plausible matches. It uses the same loopback endpoint and trust assumptions as efficient. Capture still requires a SAVE decision. A read misclassification can skip a write. The default strategy remains classic.

@@ -72,10 +72,64 @@ const examples = {
   ],
   ANCHOR: ["What came before the specific value blue?", "Which item preceded the named choice?"],
 };
+// Expanded time descriptions use different grammatical forms, including
+// requests without a question mark. Keep the efficient reference bank isolated.
+const variants = {
+  READ: [
+    "Consult my notes for the item.",
+    "Give me the item followed by the other item.",
+    "Report the item and then the next one.",
+    "Look up my item in the file.",
+    "Tell me about the item from memory.",
+    "Please retrieve the item for me.",
+    "Check the record and tell me about the item.",
+    "From our records, return the item.",
+    "Compare these items for me.",
+  ],
+  FIRST: [
+    "How was the item set at creation?",
+    "What did the item say at the outset?",
+    "Find the oldest record for this item.",
+    "What was the item at the start of the project?",
+    "Before we made changes what was the item?",
+  ],
+  PRIOR: [
+    "Go back one step and give me the item.",
+    "Which item did we just supersede?",
+    "Return only the item displaced by our latest edit.",
+    "What item was in effect just before this one?",
+    "What item did the current one replace?",
+    "I want the item from one revision ago.",
+    "Which item was retired last?",
+  ],
+  LATEST: [
+    "What item did we end up settling on?",
+    "After editing, what is the item today?",
+    "Give me the most up to date item.",
+    "Which item still applies?",
+  ],
+  ALL: [
+    "Trace every change in the item from beginning to end.",
+    "Give the successive items in sequence.",
+    "How has the item evolved over time?",
+    "Read out every item from first to last.",
+    "Show the item at each stage in order.",
+    "Walk the whole progression of the item.",
+  ],
+  PAIR: [
+    "Return the two most recent items in sequence.",
+    "Give me two items, older then newer.",
+    "What were the last two items, earlier first?",
+    "Name both items in the most recent transition.",
+  ],
+};
 const references = Object.entries(examples).flatMap(([mode, texts]) =>
   texts.map((text) => ({ mode, text })),
 );
-let referenceVectors: Vector[] | undefined;
+const expanded = references.concat(
+  Object.entries(variants).flatMap(([mode, texts]) => texts.map((text) => ({ mode, text }))),
+);
+const cache = new Map<boolean, Vector[]>();
 export function pattern(notes: string[], text: string) {
   const freq = new Map<string, number>();
   const words = (s: string) => s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
@@ -95,16 +149,17 @@ export function pattern(notes: string[], text: string) {
   return { matched, query: mask(text) };
 }
 
-export async function route(text: string, signal: AbortSignal) {
+export async function route(text: string, signal: AbortSignal, precision = false) {
+  const bank = precision ? expanded : references;
   const refs =
-    referenceVectors ??
+    cache.get(precision) ??
     (await embed(
-      references.map((x) => x.text),
+      bank.map((x) => x.text),
       signal,
     ));
-  referenceVectors = refs;
+  cache.set(precision, refs);
   const [query] = await embed([text], signal);
-  const scored = references
+  const scored = bank
     .map(({ mode }, i) => ({ mode, score: cosine(refs[i]!, query!) }))
     .toSorted((a, b) => b.score - a.score);
   const check = scored.find((r) => r.mode === "CHECK")!;
@@ -120,6 +175,7 @@ export async function neighbors(
   text: string,
   anchor: string,
   signal: AbortSignal,
+  precision = false,
 ) {
   const strip = (s: string) =>
     s
@@ -143,7 +199,12 @@ export async function neighbors(
   const ranked = ids
     .map((id, i) => ({ id, score: cosine(vectors[i]!, q) }))
     .toSorted((a, b) => b.score - a.score || b.id - a.id);
-  const keep = ranked[0]!.score - ranked[1]!.score > 0.065 ? 1 : 3;
+  const keep =
+    ranked[0]!.score - ranked[1]!.score > (precision ? 0.11 : 0.065)
+      ? 1
+      : precision && ranked.length > 2 && ranked[0]!.score - ranked[2]!.score > 0.08
+        ? 2
+        : 3;
   return ranked
     .slice(0, keep)
     .map((x) => x.id)

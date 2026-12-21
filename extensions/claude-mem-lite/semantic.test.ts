@@ -61,3 +61,18 @@ it("uses semantic examples to route previous-value queries without caching user 
     vi.unstubAllGlobals();
   }
 });
+it("keeps the extended time examples separate from the original route cache", async () => {
+  const mock = stub();
+  try {
+    const signal = AbortSignal.timeout(2000);
+    await route("previous item", signal);
+    mock.mockClear();
+    expect(await route("previous item", signal, true)).toEqual({ read: true, mode: "PRIOR" });
+    expect(mock.mock.calls.length).toBeGreaterThan(1);
+    mock.mockClear();
+    await route("previous item", signal);
+    expect(mock).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
