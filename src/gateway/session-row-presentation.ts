@@ -163,6 +163,16 @@ export function shareSidebarSessionRows(
   return shared;
 }
 
+const executionAncestorsByProjection = new WeakMap<
+  SessionRowProjection,
+  {
+    revision: object;
+    subagentRevision: object;
+    candidateKey: string;
+    ancestors: ReadonlySet<string>;
+  }
+>();
+
 export function prepareSessionRowPublication(
   projection: SessionRowProjection,
   now: number,
@@ -177,19 +187,35 @@ export function prepareSessionRowPublication(
     | undefined;
   const executionAncestors = (candidates: ReadonlySet<string>) => {
     const revision = projection.state.revision;
-    if (execution?.revision !== revision || execution.candidates !== candidates) {
-      execution = {
-        revision,
-        candidates,
-        ancestors: records.readLinkedAncestorIds(
-          projection.readLinkedWorkParents,
-          projection
-            .selectEntries({ candidateSessionIdsOrKeys: candidates, sortBy: null }, true)
-            .filter((row) => isSubagentSessionKey(row.key)),
-        ),
-      };
+    if (execution?.revision === revision && execution.candidates === candidates) {
+      return execution.ancestors;
     }
-    return execution.ancestors;
+    const subagentRevision = projection.state.rowContext.subagentRuns.revision;
+    const candidateKey = [...candidates].toSorted().join("\0");
+    const retained = executionAncestorsByProjection.get(projection);
+    if (
+      retained &&
+      retained.revision === revision &&
+      retained.subagentRevision === subagentRevision &&
+      retained.candidateKey === candidateKey
+    ) {
+      execution = { revision, candidates, ancestors: retained.ancestors };
+      return retained.ancestors;
+    }
+    const ancestors = records.readLinkedAncestorIds(
+      projection.readLinkedWorkParents,
+      projection
+        .selectEntries({ candidateSessionIdsOrKeys: candidates, sortBy: null }, true)
+        .filter((row) => isSubagentSessionKey(row.key)),
+    );
+    execution = { revision, candidates, ancestors };
+    executionAncestorsByProjection.set(projection, {
+      revision,
+      subagentRevision,
+      candidateKey,
+      ancestors,
+    });
+    return ancestors;
   };
   return (client?: GatewayClient | null, projectRun?: VisibleActiveSessionRunProjector) => {
     const recipient = prepareSessionRowRecipient(
