@@ -156,6 +156,7 @@ GPT-Live must be selected explicitly. For the Codex GPT-Live route, sign in with
 | `gpt-live-1-codex`   | ChatGPT OAuth first, then Platform API key | Codex GPT-Live voices such as `cove`                        |
 | `gpt-live-1.1-codex` | ChatGPT sign-in only                       | Codex GPT-Live voices                                       |
 | `gpt-live-1`         | Platform API key                           | Public voices such as `marin`; `cove` falls back to `marin` |
+| `gpt-live-1.1`       | Platform API key                           | Public voices such as `marin`; `cove` falls back to `marin` |
 
 See [OpenAI voice and speech](/providers/openai/voice-and-speech).
 

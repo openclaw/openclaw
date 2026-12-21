@@ -12,9 +12,10 @@ const LIVE_TIMEOUT_MS = 60_000;
 const MAX_PENDING_AUDIO_BYTES = 240_000;
 
 describeLive("OpenAI public Live gateway speech", () => {
-  it(
-    "continues speaking after finite microphone input ends",
-    async ({ skip }) => {
+  it.for(["gpt-live-1", "gpt-live-1.1"])(
+    "continues speaking on %s after finite microphone input ends",
+    { timeout: LIVE_TIMEOUT_MS },
+    async (model, { skip }) => {
       const apiKey = process.env.OPENAI_API_KEY?.trim();
       if (!apiKey) {
         skip("No OpenAI Platform API key is available");
@@ -44,7 +45,7 @@ describeLive("OpenAI public Live gateway speech", () => {
       const bridge = new OpenAIQuicksilverGatewayBridge(
         {
           providerConfig: {},
-          model: "gpt-live-1",
+          model,
           voice: "marin",
           instructions:
             "Follow the user's counting request directly. Speak each number slowly and clearly.",
@@ -76,6 +77,7 @@ describeLive("OpenAI public Live gateway speech", () => {
         console.log(
           JSON.stringify({
             proof: "public-live-continuous-input",
+            model,
             replyBytesAfterMicrophone,
             result: "pass",
           }),
@@ -84,7 +86,6 @@ describeLive("OpenAI public Live gateway speech", () => {
         await bridge.close();
       }
     },
-    LIVE_TIMEOUT_MS,
   );
 });
 
