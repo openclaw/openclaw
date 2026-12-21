@@ -327,8 +327,12 @@ it.each(["writes disabled", "invalid ontology"])(
   },
 );
 
-it("retains paid history lessons through an excerpt write failure and replays normal receipts unchanged (fake model control flow)", async () => {
-  const f = await historyFixture(["User: The harbor is blue."]);
+it("retains paid history lessons for their shared-store owner and preserves normal receipts (fake model control flow)", async () => {
+  const f = await historyFixture(["User: The harbor is blue."], undefined, {
+    agents: ["main", "research"],
+    stores: { team: { agents: ["main", "research"] } },
+    binding: "named:team",
+  });
   const normal = { sessionKey: "agent:main:normal", through: 1_800_000_000_000, lessons: [] };
   const storage = f.stopAt("after-accept");
   await expect(storage.finishConversation(normal, f.access)).rejects.toThrow("interrupted");
@@ -363,6 +367,17 @@ it("retains paid history lessons through an excerpt write failure and replays no
   const copied = await f.reopen();
   const copiedReader = new KnowledgeStorage(copied);
   const accepted = pending && copiedReader.mutation(f.access, pending).receipt;
+  const other = toolContext(f.api, "research");
+  other.tool.sessionKey = "agent:research:history-import";
+  await expect(
+    importMemoryHistorySource({
+      api: f.api,
+      tool: other.tool,
+      runtime: f.runtime,
+      access: accessFor(other, true),
+    }),
+  ).rejects.toThrow("publication pending or conflicted");
+  expect(copiedReader.mutation(f.access, pending).receipt).toEqual(accepted);
   {
     using _ = vi.spyOn(f.sourceReader, "listSources").mockResolvedValue([]);
     using open = vi
