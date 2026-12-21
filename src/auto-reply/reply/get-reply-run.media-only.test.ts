@@ -2155,6 +2155,34 @@ describe("runPreparedReply media-only handling", () => {
     );
   });
 
+  it.each([
+    ["report", "result-required"],
+    ["unrelated", "optional"],
+  ] as const)(
+    "restores the reply expectation for recovered command %s",
+    async (execSourceRunId, expected) => {
+      await runPrepared({
+        isNewSession: false,
+        sessionEntry: {
+          sessionId: "report-session",
+          updatedAt: 1,
+          lastRunId: "report",
+          status: "failed",
+          suppressErrorNotice: true,
+        },
+        opts: {
+          internalEventExecution: { execSourceRunId, onStarted: vi.fn(), onTerminal: vi.fn() },
+        },
+        ...turn("The report was interrupted.", {
+          ...createProviderSurface("webchat"),
+          InternalTurnSource: "event",
+          InputProvenance: { kind: "internal_system", sourceTool: "exec", runId: execSourceRunId },
+        }),
+      });
+      expect(requireRunReplyAgentCall(-1).followupRun.run.terminalReplyExpectation).toBe(expected);
+    },
+  );
+
   it.each(["background-task", "exec-event"])(
     "keeps event metadata private and preserves %s provenance",
     async (sourceTool) => {

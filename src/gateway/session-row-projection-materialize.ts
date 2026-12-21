@@ -41,17 +41,17 @@ import {
 import { resolveStoredSessionKeyForAgentStore } from "./session-store-key.js";
 import { prepareSessionUtilityRoute } from "./session-utility-route.js";
 import type { SessionListRowContext } from "./session-utils-contracts.js";
-import { deriveSessionTitle, type SessionChildLink } from "./session-utils-core.js";
+import { deriveSessionTitle } from "./session-utils-core.js";
 import {
   resolveGatewaySessionDisplayName,
   resolveGatewaySessionKind,
 } from "./session-utils-display.js";
+import type { ProjectedSessionRowChildLinks } from "./session-utils-projection.js";
 import { readSessionRowInputs } from "./session-utils-row.js";
 import { parseGroupKey } from "./session-utils-store.js";
 
 export function createSessionRowModelFactsReader(params: {
-  rows: () => Iterable<records.Row>;
-  lookup: (query: records.Lookup) => records.Row | undefined;
+  rows: ReadonlyMap<string, records.Row>;
   dirty: ReadonlySet<string>;
   rowsForKey: (key: string) => readonly records.Row[];
   onFactsChange: (listener: (change: records.FactsChange) => void) => void;
@@ -84,15 +84,16 @@ export function createSessionRowModelFactsReader(params: {
   };
   const searchBatches = new WeakMap<SessionRuntimeResolution, SearchModelFactsBatchCache>();
   const read = (
-    query: records.Lookup,
+    target: records.SelectionRow,
     metadataPrepared = false,
     runtimeResolution?: SessionRuntimeResolution,
   ) => {
-    const row = params.lookup(query);
-    if (!row?.entry) {
+    const id = records.identity(target);
+    const row = params.rows.get(id);
+    if (!row?.entry || row.generation !== target.generation) {
       throw new Error("Session changed while preparing search facts; retry the request");
     }
-    if (records.ready(row) && !params.dirty.has(records.identity(row))) {
+    if (records.ready(row) && !params.dirty.has(id)) {
       return row.materialized.source;
     }
     const { entry, key, agentId, preparedRuntimeOwnership, preparedAcpMeta } = row;
@@ -179,7 +180,7 @@ export function createSessionRowModelFactsReader(params: {
   };
   return {
     modelFacts: read,
-    modelSearchMayMatch(search: string) {
+    modelSearchMayMatch(search: string, mode?: "prepared-only") {
       const state = params.state();
       const scope = getPluginRuntimeGatewayRequestScope();
       const registry = getPluginRuntimeGenerationRegistry() ?? getPluginRegistryForContext();
@@ -197,9 +198,12 @@ export function createSessionRowModelFactsReader(params: {
         !searchVocabulary ||
         dependencies.some((value, index) => value !== searchVocabulary!.dependencies[index])
       ) {
+        if (mode === "prepared-only") {
+          return true;
+        }
         searchVocabulary = {
           dependencies,
-          matches: prepareSessionRowModelSearch({ ...state, rows: params.rows() }),
+          matches: prepareSessionRowModelSearch({ ...state, rows: params.rows.values() }),
         };
       }
       return searchVocabulary.matches(search);
@@ -397,7 +401,7 @@ export function readResidentSessionRow(
     gatewayContext: Parameters<typeof readSessionRowFacts>[0]["context"];
     physicalPaths: Parameters<typeof readSessionRowFacts>[0]["physicalPaths"];
     placementFactsReader?: Parameters<typeof readSessionRowFacts>[0]["placementFactsReader"];
-    links: readonly SessionChildLink[];
+    links: ProjectedSessionRowChildLinks;
     readSourceEntry: (key: string) => records.Row["storedEntry"];
     databaseFacts?: records.PreparedSessionRowDatabaseFacts;
     repositoryWorkspace?: Readonly<SessionRepositoryWorkspaceRecord> | null;

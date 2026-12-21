@@ -242,12 +242,18 @@ export function applyTranscriptSenderIdentityToWrite(
   return Object.assign({ ...next }, { __openclaw: redacted });
 }
 
+function holdRecordingForReplay(message: PersistedUserTurnMessage): PersistedUserTurnMessage {
+  return message["__openclaw"]?.chatSendRuntime?.recordingRevision
+    ? { ...message, excludeFromContext: true }
+    : message;
+}
+
 export function preparePersistedUserTurnMessageForTranscriptWrite(
   message: PersistedUserTurnMessage,
   params: Pick<UserTurnMessagePersistenceParams, "agentId" | "sessionKey" | "beforeMessageWrite">,
 ): PersistedUserTurnMessage | undefined {
   if (!params.beforeMessageWrite) {
-    return message;
+    return holdRecordingForReplay(message);
   }
   const originalIdempotencyKey = Reflect.get(message, "idempotencyKey");
   const idempotencyKey =
@@ -352,5 +358,5 @@ export function preparePersistedUserTurnMessageForTranscriptWrite(
   if (Object.keys(protectedMeta).length > 0) {
     protectedMessage["__openclaw"] = protectedMeta;
   }
-  return protectedMessage;
+  return holdRecordingForReplay(protectedMessage);
 }

@@ -213,9 +213,14 @@ function DraftBlock(props: {
   const dictationStatus = (
     <ComposerDictationStatus readDictation={() => props.page().dictation.dictation} />
   );
+  const recording = () =>
+    !place().remotePlacement && !place().deviceFolder
+      ? place().modelControl.recording()
+      : undefined;
   const voiceControl: NonNullable<NewSessionComposerOptions["voiceControl"]> = (voice) => (
     <DirectDictationView
       recordingControls={voice.recordingControls}
+      recording={recording()}
       control={props.page().dictation}
       ownerKey={props.page().routeOwnerKey()}
       inputDeviceId={props.page().context?.theme.settings.realtimeTalkInputDeviceId}

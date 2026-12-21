@@ -405,6 +405,7 @@ export class NewSessionPageOwner {
       this.place.agentsHydrated = false;
     }
     this.draft.synchronizeSelections();
+    this.place.modelControl.loadRecordingTarget();
     activateDraft(this.submission, openKey);
     this.submission.synchronizeSubmission();
   }

@@ -362,6 +362,7 @@ if (fs.existsSync(${JSON.stringify(path.join(root, "reject-verification"))})) pr
     ["native-linux-arm64", "linux", "arm64", binaries.elf, []],
     ["@fixture/native-darwin-arm64", "darwin", "arm64", binaries.arm64, ["arm64"]],
     ["@fixture/native-linux-arm64", "linux", "arm64", binaries.elf, []],
+    ["@trycua/cua-driver-darwin-arm64", "darwin", "arm64", binaries.arm64, []],
   ] as const;
   for (const [name, os, cpu, bytes] of nativePackages) {
     const nativeRoot = path.join(packageRoot, "node_modules", name);

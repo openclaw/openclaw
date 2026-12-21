@@ -72,31 +72,34 @@ openclaw message send --channel slack --target user:U012ABCDEF --message "hello"
 openclaw directory self --channel zalouser
 ```
 
-A channel may legitimately return no self identity. This is a successful empty result (exit code
-`0`), not a failed lookup. Channels without a self resolver report that the channel does not expose
-a self identity, without suggesting account troubleshooting:
+If a channel doesn't support `directory self`, the command exits with code `1`.
+For example, `openclaw directory self --channel signal --json` returns a `cli_error`.
+
+```json
+{
+  "ok": false,
+  "error": {
+    "type": "cli_error",
+    "message": "Channel signal does not support directory self"
+  }
+}
+```
+
+If the lookup completes but returns no identity, the command exits with code `0`.
+With `--json`, the result has `status` set to `unavailable`.
 
 ```json
 {
   "status": "unavailable",
   "channel": "telegram",
   "accountId": "default",
-  "reason": "self-identity-unsupported"
-}
-```
-
-When a channel implements self lookup but returns no identity, the text output names the channel and
-account and suggests checking its configuration and authentication. JSON callers can distinguish
-that case by its reason:
-
-```json
-{
-  "status": "unavailable",
-  "channel": "msteams",
-  "accountId": "default",
   "reason": "plugin-returned-no-self-identity"
 }
 ```
+
+For `plugin-returned-no-self-identity`, the text output suggests checking the account's
+configuration and authentication. For `self-identity-unsupported`, it explains that the
+channel doesn't expose a self identity.
 
 ## Peers (contacts/users)
 

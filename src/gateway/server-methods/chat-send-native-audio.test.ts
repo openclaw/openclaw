@@ -101,13 +101,29 @@ it("rejects a new recording before offload when Labs is off", async () => {
   });
 });
 
+function recordingCatalog(audio = true) {
+  return {
+    models: [
+      {
+        id: "fixture",
+        provider: "fixture",
+        name: "fixture",
+        input: audio ? ["text" as const, "audio" as const] : ["text" as const],
+      },
+    ],
+  };
+}
+
 it.each([
   { enabled: false, recorded: true },
   { enabled: true, recorded: true },
+  { enabled: true, recorded: true, revision: "previous-destination" },
   { enabled: false, recorded: false },
+  { enabled: false, recorded: false, uploaded: true },
+  { enabled: false, recorded: false, uploaded: true, agentSession: true },
 ])(
-  "checks restored input before dispatch (enabled: $enabled, recorded: $recorded)",
-  async ({ enabled, recorded }) => {
+  "checks restored input before dispatch (enabled: $enabled, recorded: $recorded, uploaded: $uploaded, agent session: $agentSession, revision: $revision)",
+  async ({ enabled, recorded, uploaded, agentSession, revision }) => {
     await withOpenClawTestState({ label: "restore-recording" }, async (state) => {
       const params = { ...attachmentParams("recovered-audio", "clip.wav", wav), attachments: [] };
       const message = buildPersistedUserTurnMessage({
@@ -116,10 +132,17 @@ it.each([
           {
             url: "media://inbound/clip.wav",
             contentType: "audio/wav",
-            ...(recorded ? { nativeAudio: true as const } : {}),
+            ...(recorded || uploaded ? { nativeAudio: true as const } : {}),
+            ...(uploaded ? { audioUpload: true as const } : {}),
           },
         ],
       });
+      if (revision) {
+        message["__openclaw"] = {
+          ...message["__openclaw"],
+          chatSendRuntime: { recordingRevision: revision },
+        };
+      }
       const { result, respond } = await queuedChatInputAdmission.run(
         {
           requestFingerprint: "restore",
@@ -137,10 +160,27 @@ it.each([
         () =>
           prepareAttachmentFixture({
             params,
-            session: { cfg: enabled ? enabledConfig(state) : attachmentConfig(state) },
+            session: {
+              cfg: enabled ? enabledConfig(state) : attachmentConfig(state),
+              entry: agentSession ? { sessionId: "restored" } : undefined,
+            },
+            context: {
+              logGateway: createSubsystemLogger("test/native-audio"),
+              getRuntimeConfig: () => enabledConfig(state),
+              readPreparedModelsList: async () => recordingCatalog(!uploaded),
+            },
             abortCleanup: () => {},
           }),
       );
+      if (revision) {
+        expect(result.ok).toBe(false);
+        expect(respond).toHaveBeenCalledWith(
+          false,
+          undefined,
+          expect.objectContaining({ message: expect.stringContaining("destination changed") }),
+        );
+        return;
+      }
       if (recorded && !enabled) {
         expect(result.ok).toBe(false);
         expect(respond).toHaveBeenCalledWith(
@@ -152,6 +192,16 @@ it.each([
       }
       assert(result.ok);
       expect(result.value.mediaPathOffloads).toMatchObject([{ url: "media://inbound/clip.wav" }]);
+      if (agentSession) {
+        const media = result.value.mediaPathOffloads;
+        expect(normalizeAttachments(media)).toHaveLength(0);
+        expect(buildInboundMediaNoteProjection({ media })).toMatchObject({
+          text: undefined,
+          media: [{ nativeAudio: true, audioUpload: true }],
+        });
+      } else if (uploaded) {
+        expect(normalizeAttachments(result.value.mediaPathOffloads)).toHaveLength(1);
+      }
     });
   },
 );
@@ -184,7 +234,14 @@ it.each([
       const { result } = await prepareAttachmentFixture({
         params,
         session: { cfg: enabledConfig(state, { mode: "off" }) },
-        context: { logGateway, loadGatewayModelCatalog },
+        context: {
+          logGateway,
+          loadGatewayModelCatalog,
+          getRuntimeConfig: () => enabledConfig(state),
+          readPreparedModelsList: async () => ({
+            models: await loadGatewayModelCatalog(),
+          }),
+        },
       });
       if (!result.ok) {
         throw new Error("Expected audio admission");
@@ -264,15 +321,8 @@ it.each([
         abortCleanup: () => {},
         context: {
           logGateway: createSubsystemLogger("test/native-audio"),
-          loadGatewayModelCatalog: async () => [
-            {
-              id: "fixture",
-              provider: "fixture",
-              name: "fixture",
-              api: "openai-responses",
-              input: message ? ["text", "audio"] : ["text"],
-            },
-          ],
+          getRuntimeConfig: () => enabledConfig(state),
+          readPreparedModelsList: async () => recordingCatalog(Boolean(message)),
         },
       });
       expect(result.ok).toBe(false);
@@ -284,6 +334,89 @@ it.each([
     });
   },
 );
+
+it.each([true, false])(
+  "routes a deliberate WAV upload by capability even with the mic off (audio: %s)",
+  async (supported) => {
+    await withOpenClawTestState({ label: "uploaded-wav" }, async (state) => {
+      const params = attachmentParams("file-audio", "clip.wav", wav, { message: "" });
+      assert(params.attachments[0]);
+      Object.assign(params.attachments[0], { mimeType: "audio/wav", type: "file", origin: "file" });
+      const cfg = attachmentConfig(state, { mode: "off" });
+      const { result } = await prepareAttachmentFixture({
+        params,
+        session: { cfg },
+        context: {
+          logGateway: createSubsystemLogger("test/upload"),
+          getRuntimeConfig: () => cfg,
+          readPreparedModelsList: async () => recordingCatalog(supported),
+        },
+      });
+      assert(result.ok);
+      const { mediaPathOffloads } = result.value;
+      expect(mediaPathOffloads[0]?.nativeAudio === true).toBe(supported);
+      expect(
+        selectAttachments({
+          capability: "audio",
+          attachments: normalizeAttachments(mediaPathOffloads),
+        }).selected,
+      ).toHaveLength(supported ? 0 : 1);
+      if (supported) {
+        const [upload] = mediaPathOffloads;
+        assert(upload?.audioUpload && upload.url);
+        const message = buildPersistedUserTurnMessage({
+          text: "",
+          media: [{ ...upload, audioCaption: "DISPLAY ONLY" }],
+        });
+        const input = { workspaceDir: state.workspaceDir, context: { messages: [message] } };
+        const request = await materializeProviderContext({ ...input, supportsNativeAudio: true });
+        expect(request.messages[0]?.content).toEqual([
+          { type: "audio", data: wav.toString("base64"), mimeType: "audio/wav" },
+        ]);
+        const downgraded = await materializeProviderContext({
+          ...input,
+          supportsNativeAudio: false,
+        });
+        expect(downgraded.messages[0]?.content).toEqual([
+          { type: "text", text: expect.stringContaining(upload.url) },
+        ]);
+        expect(JSON.stringify(downgraded)).not.toContain("DISPLAY ONLY");
+        expect(JSON.stringify(downgraded)).not.toContain(state.stateDir);
+      }
+    });
+  },
+);
+
+it("rejects a retained recording after the chosen route changes without offloading it", async () => {
+  await withOpenClawTestState({ label: "changed-route" }, async (state) => {
+    const cfg = enabledConfig(state, { mode: "off" });
+    const params = attachmentParams("stale-audio", "clip.wav", wav, { message: "" });
+    assert(params.attachments[0]);
+    Object.assign(params.attachments[0], {
+      type: "native-audio",
+      recordingRevision: "earlier",
+      mimeType: "audio/wav",
+    });
+    const abortCleanup = vi.fn();
+    const { result, respond } = await prepareAttachmentFixture({
+      params,
+      abortCleanup,
+      session: { cfg },
+      context: {
+        logGateway: createSubsystemLogger("test/changed"),
+        getRuntimeConfig: () => cfg,
+        readPreparedModelsList: async () => recordingCatalog(),
+      },
+    });
+    expect(result.ok).toBe(false);
+    expect(abortCleanup).toHaveBeenCalledOnce();
+    expect(respond).toHaveBeenCalledWith(
+      false,
+      undefined,
+      expect.objectContaining({ message: expect.stringContaining("destination changed") }),
+    );
+  });
+});
 
 it.each([true, false])(
   "uses the discovered Responses endpoint when refreshed audio support is %s",
@@ -307,7 +440,8 @@ it.each([true, false])(
         abortCleanup: () => {},
         context: {
           logGateway: createSubsystemLogger("test/native-audio"),
-          loadGatewayModelCatalog: async () => [row],
+          getRuntimeConfig: () => enabledConfig(state),
+          readPreparedModelsList: async () => ({ models: [row] }),
           loadGatewayModelCatalogSnapshot: async () => ({
             agentId: "main",
             agentDir: state.agentDir(),
@@ -367,6 +501,8 @@ it("rejects a recording identified only by its filename and MIME hint", async ()
       abortCleanup: () => {},
       context: {
         logGateway: createSubsystemLogger("test/native-audio"),
+        getRuntimeConfig: () => enabledConfig(state),
+        readPreparedModelsList: async () => recordingCatalog(),
         loadGatewayModelCatalog: async () => [
           {
             id: "fixture",
@@ -414,6 +550,8 @@ it.each([[17], [9, 8]])(
         abortCleanup: () => {},
         context: {
           logGateway: createSubsystemLogger("test/native-audio"),
+          getRuntimeConfig: () => enabledConfig(state),
+          readPreparedModelsList: async () => recordingCatalog(),
           loadGatewayModelCatalog: async () => [
             {
               id: "fixture",
