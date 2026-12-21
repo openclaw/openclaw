@@ -104,6 +104,24 @@ it("never displays request errors or reuses consent after a failed approval", as
   expect(button("Approve device")?.disabled).toBe(true);
 });
 
+it("waits for the new device when the owner approves first, then finishes on its own", async () => {
+  const pending = device();
+  const { request } = open(pending);
+  await shows(pending.code);
+  checkbox()?.click();
+  flush();
+  const approval = Promise.withResolvers<{ ok: boolean }>();
+  request.mockReturnValueOnce(approval.promise);
+  click("Approve device");
+  await shows("Waiting for the new device to confirm the same code");
+  expect(document.body.textContent).not.toContain("Couldn’t confirm approval");
+  expect(button("Refresh")?.disabled).toBe(true);
+  expect(button("Approve device")).toBeUndefined();
+  approval.resolve({ ok: true });
+  await shows("Device approved");
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
 it("does not offer approval for an expired request", async () => {
   const pending = { ...device(), expiresAtMs: Date.now() - 1 };
   const { request } = open(pending);

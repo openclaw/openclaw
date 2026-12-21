@@ -107,6 +107,7 @@ export type SessionListFilterParams = {
   getTarget: SessionListTargetLookup;
   agentReplyFor?: (key: string) => SessionAgentActivity["reply"];
   getModelFacts?: SessionListModelFactsLookup;
+  agentKeyRuntimeMayMatch?: () => boolean;
   modelSearchMayMatch?: (search: string) => boolean;
   modelCatalog?: SessionListModelCatalog | ModelCatalogEntry[];
   opts: SessionsListParams;
@@ -369,6 +370,7 @@ export function filterSessionEntries(
   let identityMatches: Map<string, boolean> | undefined;
   let modelMatches: Map<string, boolean> | undefined;
   let runtimeMatches: Map<string, boolean> | undefined;
+  let sourceMatches: Map<object, boolean> | undefined;
   let searchModels: boolean | undefined;
   const matchesModelRefs = (
     key: string,
@@ -490,9 +492,9 @@ export function filterSessionEntries(
         if (identityMatch) {
           return true;
         }
-        searchModels ??=
-          searchAgentKey ||
-          expectDefined(params.modelSearchMayMatch, "prepared search model vocabulary")(search);
+        searchModels ??= searchAgentKey
+          ? (params.agentKeyRuntimeMayMatch?.() ?? true)
+          : expectDefined(params.modelSearchMayMatch, "prepared search model vocabulary")(search);
         if (!searchModels) {
           return false;
         }
@@ -525,6 +527,11 @@ export function filterSessionEntries(
           }
         }
         const source = expectDefined(params.getModelFacts, "prepared search row model facts")(key);
+        const cachedSourceMatch = sourceMatches?.get(source);
+        if (cachedSourceMatch !== undefined) {
+          return cachedSourceMatch;
+        }
+        let matched = false;
         if (!searchAgentKey) {
           const modelKey = JSON.stringify([
             "prepared",
@@ -537,16 +544,20 @@ export function filterSessionEntries(
           if (
             matchesModelRefs(modelKey, () => [source.selectedModel ?? {}, source.rowModelIdentity])
           ) {
-            return true;
+            matched = true;
           }
         }
-        const runtimeLabel = formatAgentRuntimeLabel(source.thinkingProjection.agentRuntime);
-        let runtimeMatch = runtimeMatches?.get(runtimeLabel);
-        if (runtimeMatch === undefined) {
-          runtimeMatch = matchesSessionListSearch([runtimeLabel], search);
-          (runtimeMatches ??= new Map()).set(runtimeLabel, runtimeMatch);
+        if (!matched) {
+          const runtimeLabel = formatAgentRuntimeLabel(source.thinkingProjection.agentRuntime);
+          let runtimeMatch = runtimeMatches?.get(runtimeLabel);
+          if (runtimeMatch === undefined) {
+            runtimeMatch = matchesSessionListSearch([runtimeLabel], search);
+            (runtimeMatches ??= new Map()).set(runtimeLabel, runtimeMatch);
+          }
+          matched = runtimeMatch;
         }
-        return runtimeMatch;
+        (sourceMatches ??= new Map()).set(source, matched);
+        return matched;
       }
     : undefined;
   const personalKeys = involvingActorId && params.involvementKeys(involvingActorId, true);

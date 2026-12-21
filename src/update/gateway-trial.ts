@@ -236,10 +236,10 @@ export async function observeLegacyTrialReadiness(
   const { captureLegacyTrial, disarmLegacyTrial, recoverLegacyTrialRun } =
     await import("./legacy-trial.js");
   const trial = captured ?? (await captureLegacyTrial(runningRoot, buildId));
-  if (!trial) {
+  if (!trial || !runningRoot) {
     return undefined;
   }
-  const receipt = await disarmLegacyTrial(runningRoot, buildId, trial);
+  const receipt = await disarmLegacyTrial(runningRoot, trial);
   if (receipt) {
     const prefix = resolvePrefix();
     await attachInstallerGitWrapper(

@@ -616,6 +616,7 @@ export async function monitorSlackProvider(opts: MonitorSlackOpts) {
     installationIdentity.kind,
     installationIdentity.kind === "workspace" ? installationIdentity.teamId : undefined,
   );
+  ctx.isInstallationCurrent = installationState.isCurrent;
 
   try {
     await installSlackRuntimeForIdentity(installationIdentity);

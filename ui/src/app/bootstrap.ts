@@ -56,7 +56,10 @@ import { startBrowserTelemetryWhenEnabled } from "./browser-telemetry.ts";
 import { createChatAttachmentHandoff } from "./chat-attachment-handoff.ts";
 import { createChatSubmissions } from "./chat-submissions.ts";
 import { createApplicationConfigCapability } from "./config.ts";
-import { createConnectionBootstrapCoordinator } from "./connection-bootstrap.ts";
+import {
+  createConnectionBootstrapCoordinator,
+  pendingReconnectReply,
+} from "./connection-bootstrap.ts";
 import type { MountedApplicationShell } from "./context-types.ts";
 import type { ApplicationNavigationOptions, ApplicationContext } from "./context.ts";
 import { createScopeUpgradeCapability } from "./device-scope-upgrade.ts";
@@ -65,6 +68,7 @@ import { startGatewayPageActivation } from "./gateway-page-activation.ts";
 import { startGatewayPresenceActivity } from "./gateway-presence-activity.ts";
 import { createApplicationGateway } from "./gateway-store.ts";
 import { createGuestWelcome } from "./guest-welcome-handle.ts";
+import { startControlUiInteractionTiming } from "./interaction-timing.ts";
 import { startLinkReaderRouting } from "./link-reader-routing.ts";
 import { startMcpAppRouting } from "./mcp-app-link-routing.ts";
 import { isMobileNavLayout, usesBrowserDrawer } from "./mobile-nav-layout.ts";
@@ -303,6 +307,12 @@ export function bootstrapApplication(
         : null;
     },
     subscribe: config.subscribe,
+    scheduleBackground: (task) => {
+      const client = gateway.snapshot.client;
+      return client && pendingReconnectReply(client)
+        ? connectionBootstrap.run(task, task, { background: true })
+        : task();
+    },
   });
   const overlays = createApplicationOverlays(gateway, {
     connectionBootstrap,
@@ -413,8 +423,10 @@ export function bootstrapApplication(
       const ifNeeded = firstConfigConnection;
       firstConfigConnection = false;
       void config.refresh({ ifNeeded, signal: startupLifecycle.signal });
-      void connectionBootstrap.run("session-observer", () =>
-        sendSessionObserverVisibility(gateway.snapshot),
+      void connectionBootstrap.run(
+        "session-observer",
+        () => sendSessionObserverVisibility(gateway.snapshot),
+        { background: Boolean(pendingReconnectReply(client)) },
       );
     }
     if (!client.recoveryScopeReady || lastRecoveryClient === client) {
@@ -589,6 +601,7 @@ export function bootstrapApplication(
         () => startGatewayPageActivation(gateway, document, window),
         () => startGatewayPresenceActivity(gateway, document),
         () => startBrowserTelemetryWhenEnabled(gateway, config, basePath, isDocumentGateway),
+        () => startControlUiInteractionTiming(gateway, router, basePath, isDocumentGateway),
         () => guestWelcome?.start(),
         () => {
           let stopLanding: (() => void) | undefined;

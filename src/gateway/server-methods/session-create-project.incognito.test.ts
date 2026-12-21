@@ -172,7 +172,7 @@ it("retries only the same pending preparation under the original operator", asyn
   await attempt(setup, false);
 });
 
-it.each(["lifecycle", "intent"] as const)(
+it.each(["session", "lifecycle", "intent"] as const)(
   "refuses a changed %s after resolving the repository and before workspace allocation",
   async (change) => {
     const session = await createPendingSession(`changed-${change}`);
@@ -191,17 +191,22 @@ it.each(["lifecycle", "intent"] as const)(
     const settled = pending.catch((error: unknown) => error);
     try {
       await awaitGateBeforeSettlement(entered.promise, pending, "repository was not resolved");
-      await patchSessionEntryCore(session.target, () =>
-        change === "lifecycle"
-          ? { lifecycleRevision: "replacement" }
-          : { pendingWorktree: { ...pendingWorktree, name: "replacement" } },
-      );
+      if (change === "session") {
+        await replaceSessionEntry(session.target, { ...session.entry, sessionId: "replacement" });
+      } else {
+        await patchSessionEntryCore(session.target, () =>
+          change === "lifecycle"
+            ? { lifecycleRevision: "replacement" }
+            : { pendingWorktree: { ...pendingWorktree, name: "replacement" } },
+        );
+      }
     } finally {
       resume.resolve();
       await settled;
     }
     expect(await settled).toMatchObject({ message: expect.stringMatching(/changed|current/i) });
     const saved = session.read();
+    expect(saved?.sessionId).toBe(change === "session" ? "replacement" : session.entry.sessionId);
     expect(saved?.worktree).toBeUndefined();
     expect(saved?.pendingWorktree?.name).toBe(
       change === "intent" ? "replacement" : `changed-${change}`,

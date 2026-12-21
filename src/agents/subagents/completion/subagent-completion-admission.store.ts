@@ -47,6 +47,7 @@ import {
 } from "../registry/subagent-registry-memory.js";
 import {
   assertSubagentRegistryWriteSourceCurrent,
+  assertSubagentRegistryWriteOutcomeKnown,
   mutateSubagentRuns,
   runSubagentRegistryWorkerWrite,
   SubagentRegistryMutationRejectedError,
@@ -657,6 +658,17 @@ export async function settleSubagentCompletionDelivery(
   );
 }
 
+function assertHistoryDeliveryGeneration(
+  current: SubagentRunRecord,
+  expected: SubagentRunRecord,
+): void {
+  if ((current.delivery?.generation ?? 1) !== (expected.delivery?.generation ?? 1)) {
+    throw new SubagentCompletionSourceChangedError(
+      "Subagent completion delivery generation changed",
+    );
+  }
+}
+
 /** Returns "requesterBusy" while the requester runs; the child stays owed for a later retry. */
 export async function settleSubagentCompletionInHistory(
   params: { subagent: SubagentRunRecord } & CompletionMutationOptions,
@@ -665,17 +677,14 @@ export async function settleSubagentCompletionInHistory(
   const retired = new SubagentCompletionSourceChangedError("Subagent history reply was retired");
   const assertCurrent = () => {
     assertSubagentRegistryWriteSourceCurrent(context);
+    assertSubagentRegistryWriteOutcomeKnown([params.subagent.runId], context.admission);
     params.assertCurrent?.();
     const current = currentCompletionOwner(subagentRuns, params.subagent);
     const resolveGateway = getGatewayContextResolver(params.subagent);
     if (resolveGateway && !resolveGateway()) {
       throw new SubagentCompletionSourceChangedError("Subagent completion Gateway owner is closed");
     }
-    if ((current.delivery?.generation ?? 1) !== (params.subagent.delivery?.generation ?? 1)) {
-      throw new SubagentCompletionSourceChangedError(
-        "Subagent completion delivery generation changed",
-      );
-    }
+    assertHistoryDeliveryGeneration(current, params.subagent);
     if (!canSettleChildStatus(params.subagent)) {
       throw retired;
     }
@@ -793,11 +802,7 @@ async function settleSavedChildStatus(
     [params.subagent],
     (rows) => {
       const current = currentCompletionOwner(rows, params.subagent);
-      if ((current.delivery?.generation ?? 1) !== (params.subagent.delivery?.generation ?? 1)) {
-        throw new SubagentCompletionSourceChangedError(
-          "Subagent completion delivery generation changed",
-        );
-      }
+      assertHistoryDeliveryGeneration(current, params.subagent);
       return { kind: "settleInHistory", subagent: current, now: Date.now() };
     },
     {

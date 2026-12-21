@@ -1,4 +1,5 @@
 import type { AiTransportHost } from "./host.js";
+import { acceptsAudioBlocks } from "./provider-types.js";
 import type {
   Api,
   AssistantHistoryMessage,
@@ -56,7 +57,8 @@ export function projectProviderMessages(
   messages: ProviderMessage[],
   model: ProviderModel,
 ): Message[] {
-  const supportsAudio = supportsResponsesAudioInput(model.api, model.input);
+  const supportsGoogleAudio = model.api === "google-interactions" && model.input.includes("audio");
+  const supportsAudio = acceptsAudioBlocks(model.api) && model.input.includes("audio");
   const supportsImages = model.input.includes("image");
   const supportsVideo =
     (model.api === "openai-completions" || model.api === "google-interactions") &&
@@ -68,6 +70,17 @@ export function projectProviderMessages(
     const content = message.content;
     const result: ModelInputContent[] = [];
     for (const block of content) {
+      if (
+        supportsGoogleAudio &&
+        block.type === "audio" &&
+        (!block.data.trim() ||
+          (block.mimeType !== "audio/wav" &&
+            block.mimeType !== "audio/mpeg" &&
+            block.mimeType !== "audio/mp3"))
+      ) {
+        result.push({ type: "text", text: "(audio omitted: expected WAV or MP3 audio)" });
+        continue;
+      }
       const supported =
         block.type === "text" ||
         (block.type === "image" && supportsImages) ||

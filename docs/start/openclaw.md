@@ -225,10 +225,9 @@ Outbound attachments from the agent use structured media fields on the message t
 
 OpenClaw sends structured media alongside the text. Legacy final assistant replies may still be normalized for compatibility, but tool output, browser output, streaming blocks, and message actions do not parse text as attachment commands.
 
-If you must use a legacy final-reply `MEDIA:` line, keep it as standalone plain
-text. Markdown wrappers, code fences, and inline prose such as
-`**MEDIA:/path.png**`, `` `MEDIA:/path.png` ``, or
-`Here is the image: MEDIA:/path.png` stay text and do not attach media. See
+Keep a legacy final-reply `MEDIA:` directive on its own line. Bold, italic, and
+backticks around the whole line still attach the file. To show an example without
+attaching it, put it in a code block or a sentence. See
 [Rich output protocol](/reference/rich-output-protocol#legacy-media-lines).
 
 Local-path behavior follows the same file-read trust model as the agent:

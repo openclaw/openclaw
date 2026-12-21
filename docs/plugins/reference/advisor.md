@@ -40,9 +40,9 @@ Each review is an extra model call on the session's model. With the default
 `everyToolCalls: 0`, that is about one per `everyMinutes` of a task. A review
 cancelled because its run ended is retried when work resumes, so a task whose
 runs are all very short can start several reviews in a row. Turning on `everyToolCalls` adds a second trigger, so reviews can run sooner
-and more often. A review that misses the provider cache
-processes the whole conversation again, which on a long session can be hundreds
-of thousands of tokens.
+and more often. When the embedded model cannot fit the chat, Advisor reviews
+recent work. If even the recent context is too large, Advisor waits for the
+source chat to compact, reset, or move to a different point in its history before trying again.
 
 Turn Advisor on or off with the **Enable** or **Disable** button in
 **Settings → Plugins → Advisor**, and set the options below on its **Settings**

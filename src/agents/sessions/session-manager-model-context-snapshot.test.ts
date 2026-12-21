@@ -74,7 +74,10 @@ import {
 } from "./session-manager-fixtures.test-support.js";
 import { withSelectedTranscriptReader } from "./session-manager-reader.test-support.js";
 import { readCommittedSessionManagerReload } from "./session-manager-reload.js";
-import { sessionManagerReadTranscriptBranch } from "./session-manager-view-types.js";
+import {
+  sessionManagerReadTranscriptBranch,
+  sessionManagerSealModelContext,
+} from "./session-manager-view-types.js";
 import { SessionManager } from "./session-manager.js";
 import { toolResult } from "./session-message-fixtures.test-support.js";
 
@@ -130,6 +133,63 @@ function toolCall(message: ReturnType<typeof assistantMessage>) {
   assert(call?.type === "toolCall");
   return call;
 }
+
+it.each(["model context", "detached bounded history"] as const)(
+  "shares worker-read %s until the SDK requests a writable entry",
+  (kind) =>
+    withSessionState("owned-model-context", async ({ scope }) => {
+      const { source } = await seedUser(scope);
+      const answerId = await source.appendMessageAsync(assistantText("before SDK edit"));
+      assert(answerId);
+      const manager =
+        kind === "model context"
+          ? await SessionManager.openModelContextAsync(scope, {
+              [sessionManagerSealModelContext]: true,
+            })
+          : await SessionManager.openDetachedBoundedAsync(scope, { compaction: true });
+      const received = manager[sessionManagerReadTranscriptBranch]().find(
+        (entry) => entry.id === answerId,
+      );
+      assert(received?.type === "message");
+      const initial = await manager[sessionManagerReadInitialContext]();
+      const answer = assistantMessage(initial.messages.at(-1));
+      expect(answer).toBe(received.message);
+
+      const writable = manager.getEntry(answerId);
+      assert(writable?.type === "message" && writable.message.role === "assistant");
+      writable.message.content.push({ type: "text", text: "SDK edit" });
+      expect(answer.content).toEqual([{ type: "text", text: "before SDK edit" }]);
+      const after = await manager[sessionManagerReadInitialContext]();
+      expect(assistantMessage(after.messages.at(-1)).content).toEqual(writable.message.content);
+      expect((await readMessages(scope)).at(-1)).toEqual(answer);
+    }),
+);
+
+it.each([false, true])("fences detached rewrites when the SDK edits history: %s", (edit) =>
+  withSessionState("detached-rewrite-sdk-read", async ({ scope }) => {
+    const { source } = await seedUser(scope);
+    const answerId = await source.appendMessageAsync(assistantText("original answer"));
+    assert(answerId);
+    const manager = await SessionManager.openDetachedBoundedAsync(scope, { compaction: true });
+    const rewrite = await manager.prepareTranscriptRewriteAsync();
+    const replacement = await rewrite.sessionManager.appendMessageAsync(
+      userMessage("next turn", 2),
+    );
+    assert(replacement);
+    const answer = manager.getEntry(answerId);
+    assert(answer?.type === "message" && answer.message.role === "assistant");
+    if (edit) {
+      answer.message.content.push({ type: "text", text: "SDK edit" });
+      await expect(rewrite.commit(new Map())).rejects.toThrow(
+        "Session transcript changed before rewrite publication",
+      );
+      expect(manager.getEntry(replacement)).toBeUndefined();
+    } else {
+      await rewrite.commit(new Map());
+      expect(manager.getEntry(replacement)).toMatchObject({ type: "message" });
+    }
+  }),
+);
 
 it("retains the indexed prefix across a foreign append and cohort publication", () =>
   withTranscriptState("append-prefix-reload", async ({ scope: target }) => {
@@ -672,6 +732,7 @@ it.each(["durable", "admitted", "incognito"] as const)(
 it.each([
   ["unchanged", 0],
   ["default-selector", 0],
+  ["history-guard", 0],
   ["mutable-message", 0],
   ["native-append", 1],
   ["worker-append", 1],
@@ -769,7 +830,10 @@ it.each([
         }
         const readModel = vi.spyOn(contextWorker, "readSessionTranscriptModelContextInWorker");
         await withRestoredMocks([readModel], async () => {
-          const consume = () => manager[sessionManagerReadInitialContext]();
+          const consume = () =>
+            manager[sessionManagerReadInitialContext](
+              change === "history-guard" ? { historyGuard: true } : undefined,
+            );
           const context =
             change === "retarget" || change === "fork"
               ? await withSelectedTranscriptReader(readTarget, consume)

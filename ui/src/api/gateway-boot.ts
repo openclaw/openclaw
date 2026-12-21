@@ -44,6 +44,9 @@ export class EarlyGateway {
       get knownModelCatalogRevision() {
         return currentOptions().knownModelCatalogRevision;
       },
+      get foregroundReconnect() {
+        return currentOptions().foregroundReconnect;
+      },
       get modelCatalog() {
         return readCatalog();
       },

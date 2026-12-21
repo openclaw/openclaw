@@ -82,6 +82,7 @@ function searchFixture(
         source: { entry: targets.get(key)!.entry, readSourceEntry: () => undefined },
         ...extraFacts?.(key),
       }),
+    agentKeyRuntimeMayMatch: () => params.modelSearchMayMatch!("agent:"),
     modelSearchMayMatch: (search) =>
       modelFacts.prepareSessionRowModelSearch({
         cfg: params.cfg,
@@ -208,6 +209,9 @@ test("non-status vocabulary misses skip per-row run state and model facts", () =
     expect(getModelFacts).not.toHaveBeenCalled();
     expect(normalizeModelId).toHaveBeenCalledOnce();
     expect(display.mock.calls.length).toBeLessThanOrEqual(rows.length);
+    params.opts.search = rows.at(-1)![0];
+    expect(searchKeys(params)).toEqual([rows.at(-1)![0]]);
+    expect(getModelFacts).not.toHaveBeenCalled();
     normalizeModelId.mockClear();
     params.opts.search = "hidden-canonical";
     expect(searchKeys(params)).toEqual(rows.map(([key]) => key));
@@ -267,7 +271,10 @@ test("keeps model search vocabulary across display-only row updates", () => {
   const { params } = searchFixture([[key, entry]], { cfg });
   onTestFinished(() => reader.dispose());
   using preparations = vi.spyOn(modelFacts, "prepareSessionRowModelSearch");
+  expect(reader.modelSearchMayMatch("agent:", "prepared-only")).toBe(true);
+  expect(preparations).not.toHaveBeenCalled();
   expect(reader.modelSearchMayMatch("first-model")).toBe(true);
+  expect(reader.modelSearchMayMatch("agent:", "prepared-only")).toBe(false);
   expect(reader.modelSearchMayMatch("unmatched")).toBe(false);
   expect(preparations).toHaveBeenCalledOnce();
   reader.setEntry(key, { ...entry, label: "new title", updatedAt: 2 });
@@ -275,6 +282,8 @@ test("keeps model search vocabulary across display-only row updates", () => {
   expect(reader.modelSearchMayMatch("unmatched")).toBe(false);
   expect(preparations).toHaveBeenCalledOnce();
   reader.setEntry(key, { ...entry, model: "next-model" });
+  expect(reader.modelSearchMayMatch("agent:", "prepared-only")).toBe(true);
+  expect(preparations).toHaveBeenCalledOnce();
   expect(reader.modelSearchMayMatch("next-model")).toBe(true);
   expect(reader.modelSearchMayMatch("first-model")).toBe(false);
   expect(preparations).toHaveBeenCalledTimes(2);
