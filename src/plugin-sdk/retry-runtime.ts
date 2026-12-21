@@ -45,5 +45,11 @@ export {
 } from "../infra/retry-policy.js";
 /** @deprecated Retained for plugins built against OpenClaw 2026.10.4 and earlier; tracked by `plugin-sdk-private-runtime-shipped-exports`. */
 export { createRateLimitRetryRunner } from "../infra/retry-policy.js";
-export { parseRetryAfterHeaderSeconds } from "../infra/retry-after.js";
+export {
+  parseGoogleRetryDelaySeconds,
+  parseRetryAfterHeaderSeconds,
+  parseRetryAfterHeadersTiming,
+  parseRetryAfterTextSeconds,
+  RETRY_AFTER_TEXT_RE,
+} from "../infra/retry-after.js";
 export { isStateDatabaseAdmissionClosedError } from "../infra/sqlite-error-diagnostics.js";

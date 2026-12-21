@@ -42,7 +42,13 @@ import {
   prepareSystemPrompt,
   transformTransportMessages,
 } from "openclaw/plugin-sdk/provider-transport-runtime";
-import { parseRetryAfterHeaderSeconds, sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
+import {
+  parseGoogleRetryDelaySeconds,
+  parseRetryAfterHeadersTiming,
+  parseRetryAfterTextSeconds,
+  RETRY_AFTER_TEXT_RE,
+  sleepWithAbort,
+} from "openclaw/plugin-sdk/retry-runtime";
 import {
   isRecord,
   normalizeLowercaseStringOrEmpty,
@@ -372,39 +378,7 @@ function resolveGoogleVertexStreamMaxRetryDelayMs(maxRetryDelayMs: number | unde
   return GOOGLE_VERTEX_STREAM_RETRY_MAX_DELAY_MS;
 }
 
-const GOOGLE_RETRY_INFO_TYPE = "type.googleapis.com/google.rpc.RetryInfo";
-const GOOGLE_RETRY_DELAY_VALUE_RE = /^(\d+(?:\.\d{1,9})?)s$/;
-const GOOGLE_RETRY_DELAY_TEXT_RE = /"retryDelay"\s*:\s*"(\d+(?:\.\d{1,9})?)s"/g;
-const GOOGLE_RETRY_AFTER_PROSE_RE =
-  /\b(?:retry[- ]after\b\s*:?\s*(?:in\b\s*)?|(?:please\s+)?(?:try again|retry) in\s+)([^\r\n;]+)/gi;
-const GOOGLE_RETRY_PROSE_NUMBER_RE = /^(\d+(?:\.\d+)?)\s*([a-z]+)?\b/i;
-const GOOGLE_RETRY_PROSE_UNIT_MS = new Map<string, number>([
-  ["ms", 1],
-  ["msec", 1],
-  ["msecs", 1],
-  ["millisecond", 1],
-  ["milliseconds", 1],
-  ["s", 1_000],
-  ["sec", 1_000],
-  ["secs", 1_000],
-  ["second", 1_000],
-  ["seconds", 1_000],
-  ["m", 60_000],
-  ["min", 60_000],
-  ["mins", 60_000],
-  ["minute", 60_000],
-  ["minutes", 60_000],
-  ["h", 3_600_000],
-  ["hr", 3_600_000],
-  ["hrs", 3_600_000],
-  ["hour", 3_600_000],
-  ["hours", 3_600_000],
-  ["d", 86_400_000],
-  ["day", 86_400_000],
-  ["days", 86_400_000],
-]);
-
-function maxDefinedMs(...values: Array<number | undefined>): number | undefined {
+function maxDefinedNumber(...values: Array<number | undefined>): number | undefined {
   let floor: number | undefined;
   for (const value of values) {
     if (value !== undefined && Number.isFinite(value) && value >= 0) {
@@ -414,73 +388,18 @@ function maxDefinedMs(...values: Array<number | undefined>): number | undefined 
   return floor;
 }
 
-function parseGoogleRetryAfterMsHeader(value: string | null): number | undefined {
-  if (!value) {
+function parseProseRetrySeconds(text: string | undefined, nowMs: number): number | undefined {
+  if (!text) {
     return undefined;
   }
-  const trimmed = value.trim();
-  if (!/^\d+(?:\.\d+)?$/.test(trimmed)) {
-    return undefined;
-  }
-  const ms = Number(trimmed);
-  return Number.isFinite(ms) && ms >= 0 ? Math.ceil(ms) : undefined;
-}
-
-function parseGoogleBodyRetryInfoMs(bodyText: string): number | undefined {
-  let floorMs: number | undefined;
-  try {
-    const parsed = JSON.parse(bodyText) as unknown;
-    const candidates = [
-      parsed,
-      isRecord(parsed) ? parsed.error : undefined,
-      isRecord(parsed) && isRecord(parsed.error) ? parsed.error.error : undefined,
-    ];
-    for (const candidate of candidates) {
-      if (!isRecord(candidate) || !Array.isArray(candidate.details)) {
-        continue;
-      }
-      for (const detail of candidate.details.slice(0, 16)) {
-        if (!isRecord(detail) || detail["@type"] !== GOOGLE_RETRY_INFO_TYPE) {
-          continue;
-        }
-        const rawDelay = typeof detail.retryDelay === "string" ? detail.retryDelay.trim() : "";
-        const match = GOOGLE_RETRY_DELAY_VALUE_RE.exec(rawDelay);
-        if (match?.[1]) {
-          floorMs = maxDefinedMs(floorMs, Math.ceil(Number(match[1]) * 1_000));
-        }
-      }
-    }
-  } catch {
-    for (const match of bodyText.matchAll(GOOGLE_RETRY_DELAY_TEXT_RE)) {
-      if (match[1]) {
-        floorMs = maxDefinedMs(floorMs, Math.ceil(Number(match[1]) * 1_000));
-      }
+  let floor: number | undefined;
+  for (const match of text.matchAll(new RegExp(RETRY_AFTER_TEXT_RE, "gi"))) {
+    const seconds = parseRetryAfterTextSeconds(match[1]?.trim() ?? "", nowMs);
+    if (seconds !== undefined) {
+      floor = maxDefinedNumber(floor, seconds);
     }
   }
-  return floorMs;
-}
-
-function parseGoogleProseRetryFloorMs(text: string): number | undefined {
-  let floorMs: number | undefined;
-  for (const match of text.matchAll(GOOGLE_RETRY_AFTER_PROSE_RE)) {
-    const candidate = match[1]?.trim() ?? "";
-    if (!candidate) {
-      continue;
-    }
-    const numMatch = GOOGLE_RETRY_PROSE_NUMBER_RE.exec(candidate);
-    if (numMatch?.[1]) {
-      const unitMs = GOOGLE_RETRY_PROSE_UNIT_MS.get(numMatch[2]?.toLowerCase() ?? "s");
-      if (unitMs !== undefined) {
-        floorMs = maxDefinedMs(floorMs, Math.ceil(Number(numMatch[1]) * unitMs));
-      }
-      continue;
-    }
-    const dateSeconds = parseRetryAfterHeaderSeconds(candidate);
-    if (dateSeconds !== undefined) {
-      floorMs = maxDefinedMs(floorMs, Math.ceil(dateSeconds * 1_000));
-    }
-  }
-  return floorMs;
+  return floor;
 }
 
 async function resolveGoogleVertexStreamRetryDelayMs(params: {
@@ -490,14 +409,17 @@ async function resolveGoogleVertexStreamRetryDelayMs(params: {
   maxDelayMs: number;
   signal?: AbortSignal;
 }): Promise<number | undefined> {
-  const retryAfterSeconds = parseRetryAfterHeaderSeconds(
-    params.response.headers.get("retry-after"),
+  const nowMs = Date.now();
+  const headerTiming = parseRetryAfterHeadersTiming(
+    params.response.headers,
+    nowMs,
+    params.response.status,
   );
-  const headerFloorMs = maxDefinedMs(
-    retryAfterSeconds === undefined ? undefined : Math.ceil(retryAfterSeconds * 1_000),
-    parseGoogleRetryAfterMsHeader(params.response.headers.get("retry-after-ms")),
-  );
-  if (headerFloorMs !== undefined && headerFloorMs > params.maxDelayMs) {
+  const headerFloorSeconds = headerTiming?.explicitSeconds ?? headerTiming?.resetSeconds;
+  if (
+    headerFloorSeconds !== undefined &&
+    Math.ceil(headerFloorSeconds * 1_000) > params.maxDelayMs
+  ) {
     return undefined;
   }
 
@@ -513,28 +435,29 @@ async function resolveGoogleVertexStreamRetryDelayMs(params: {
     return undefined;
   }
 
-  let messageText = bodyText;
+  let parsedBody: unknown;
+  let errorMessage: string | undefined;
   try {
-    const parsed = JSON.parse(bodyText) as unknown;
-    const message =
-      isRecord(parsed) && isRecord(parsed.error) && typeof parsed.error.message === "string"
-        ? parsed.error.message
-        : isRecord(parsed) && typeof parsed.message === "string"
-          ? parsed.message
+    parsedBody = JSON.parse(bodyText) as unknown;
+    errorMessage =
+      isRecord(parsedBody) &&
+      isRecord(parsedBody.error) &&
+      typeof parsedBody.error.message === "string"
+        ? parsedBody.error.message
+        : isRecord(parsedBody) && typeof parsedBody.message === "string"
+          ? parsedBody.message
           : undefined;
-    if (message) {
-      messageText = `${message}\n${bodyText}`;
-    }
   } catch {
-    // Raw text fallback handled below.
+    parsedBody = undefined;
   }
 
-  const providerFloorMs = maxDefinedMs(
-    headerFloorMs,
-    parseGoogleBodyRetryInfoMs(bodyText),
-    parseGoogleProseRetryFloorMs(messageText),
+  const providerFloorSeconds = maxDefinedNumber(
+    headerFloorSeconds,
+    parseGoogleRetryDelaySeconds(parsedBody ?? bodyText),
+    parseProseRetrySeconds(errorMessage ?? bodyText, nowMs),
   );
-  if (providerFloorMs !== undefined) {
+  if (providerFloorSeconds !== undefined) {
+    const providerFloorMs = Math.ceil(providerFloorSeconds * 1_000);
     if (providerFloorMs > params.maxDelayMs) {
       return undefined;
     }
