@@ -42,7 +42,10 @@ let status: {
   clawId: string;
   upgrade?: { state: string };
 };
-const fakeClient = (gatewayUrl = "ws://127.0.0.1:18789") =>
+const fakeClient = (
+  gatewayUrl = "ws://127.0.0.1:18789",
+  people = async () => ({ link: { linked: true, clawId: status.clawId } }),
+) =>
   ({
     gatewayUrl,
     request: async (method: string) =>
@@ -58,7 +61,7 @@ const fakeClient = (gatewayUrl = "ws://127.0.0.1:18789") =>
             },
             upgrade: status.upgrade,
           }
-        : { link: { linked: true, clawId: status.clawId } },
+        : people(),
   }) as unknown as GatewayBrowserClient;
 function fakeGateway(client: GatewayBrowserClient) {
   const listeners = new Set<() => void>();
@@ -98,7 +101,7 @@ async function bound(client = fakeClient()) {
   const g = fakeGateway(client);
   dispose = bindOwnerApproval(g.gateway, vi.fn(), vi.fn(), vi.fn());
   await vi.waitFor(() => expect(held.owners).toHaveLength(1));
-  return { set: g.set, client, first: held.owners[0]! };
+  return { set: g.set, changed: g.changed, client, first: held.owners[0]! };
 }
 
 describe("owner approval reader lifetime", () => {
@@ -125,6 +128,37 @@ describe("owner approval reader lifetime", () => {
       g.changed();
       await vi.waitFor(() => expect(reader.stop).toHaveBeenCalledOnce());
       expect(suppression).toHaveBeenLastCalledWith(true);
+    },
+  );
+  it.each(["upgrade cancellation", "transport reconnect"])(
+    "resumes after a people event overlaps the %s ownership read",
+    async (cause) => {
+      const snapshot = { link: { linked: true, clawId: status.clawId } };
+      const people = vi.fn(async () => snapshot);
+      const { set, changed, first, client } = await bound(fakeClient(undefined, people));
+      const started = Promise.withResolvers<void>();
+      const blocked = Promise.withResolvers<typeof snapshot>();
+      people.mockImplementationOnce(() => {
+        started.resolve();
+        return blocked.promise;
+      });
+      if (cause === "upgrade cancellation") {
+        status.upgrade = { state: "preparing" };
+        changed();
+        await vi.waitFor(() => expect(first.suspend).toHaveBeenCalledOnce());
+        status.upgrade = { state: "available" };
+        changed();
+      } else {
+        set({ phase: "reconnecting" });
+        expect(first.suspend).toHaveBeenCalledOnce();
+        set({ phase: "connected" });
+      }
+      await started.promise;
+      changed();
+      blocked.resolve(snapshot);
+      await vi.waitFor(() => expect(first.resume).toHaveBeenCalledWith(client));
+      expect(first.resume).toHaveBeenCalledOnce();
+      expect(first.stop).not.toHaveBeenCalled();
     },
   );
   it.each([

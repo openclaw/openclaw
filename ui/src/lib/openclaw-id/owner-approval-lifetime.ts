@@ -36,7 +36,12 @@ export function bindOwnerApproval(
   onSuppressed?: (paused: boolean) => void,
 ) {
   let client: GatewayBrowserClient | null = null;
-  let reader: { owner: OwnerApproval; client: GatewayBrowserClient; clawId: string } | null = null;
+  let reader: {
+    owner: OwnerApproval;
+    client: GatewayBrowserClient;
+    clawId: string;
+    paused: boolean;
+  } | null = null;
   let account = openClawIdAccount();
   let generation = 0;
   let disposed = false;
@@ -52,7 +57,12 @@ export function bindOwnerApproval(
     retire();
     client = null;
   };
-  let paused = false;
+  const suspend = () => {
+    if (reader && !reader.paused) {
+      reader.owner.suspend();
+      reader.paused = true;
+    }
+  };
   const admit = (next: GatewayBrowserClient, changed = false) => {
     const epoch = ++generation;
     void (async () => {
@@ -70,21 +80,19 @@ export function bindOwnerApproval(
         return;
       }
       if (upgrading) {
-        reader?.owner.suspend();
-        paused = true;
+        suspend();
         return;
       }
       if (
         changed &&
-        !paused &&
         reader?.client === next &&
+        !reader.paused &&
         reader.clawId === status.link.clawId &&
         status.owner &&
         status.channel === "local_operator"
       ) {
         return;
       }
-      paused = false;
       const link =
         status.channel === "local_operator" &&
         status.owner &&
@@ -105,6 +113,7 @@ export function bindOwnerApproval(
         reader.client = next;
         owners.set(next, reader.owner);
         reader.owner.resume(next);
+        reader.paused = false;
         return;
       }
       if (!owned || !link?.clawId) {
@@ -116,7 +125,7 @@ export function bindOwnerApproval(
         (device) => onKitUsed(reader?.client ?? next, device),
         onMemberDeviceAdded,
       );
-      reader = { owner, client: next, clawId: link.clawId };
+      reader = { owner, client: next, clawId: link.clawId, paused: false };
       owners.set(next, owner);
       owner.start();
     })().catch(() => {});
@@ -138,7 +147,7 @@ export function bindOwnerApproval(
     if (next === client) {
       return;
     }
-    reader?.owner.suspend();
+    suspend();
     client = next;
     if (next) {
       admit(next);
