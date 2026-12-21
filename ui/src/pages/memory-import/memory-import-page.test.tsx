@@ -371,6 +371,44 @@ describe("MemoryImportPage", () => {
     expect(request.mock.calls.map(([method]) => method)).toEqual(["migrations.memory.plan"]);
   });
 
+  it("shows a partial collection when Refresh discovers another file", async () => {
+    const updated = createPlan();
+    const provider = updated.providers[0]!;
+    provider.planFingerprint = "b".repeat(64);
+    provider.summary = { ...emptySummary, total: 2, planned: 2 };
+    provider.items.push({
+      id: "memory:codex:memory_summary.md",
+      status: "planned",
+      source: "/tmp/codex/memory_summary.md",
+      target: `${updated.workspace}/memory/imports/codex/memory_summary.md`,
+      details: {
+        collectionId: "codex",
+        collectionLabel: "Codex",
+        relativePath: "memory_summary.md",
+      },
+    });
+    const request = vi.fn(async () => updated).mockResolvedValueOnce(createPlan());
+    const page = await mountPage(createContext(request));
+    await waitForButton(page, "import-provider-button", false);
+    const collection = () =>
+      page.querySelector<HTMLInputElement>('.memory-import__collection input[type="checkbox"]')!;
+    expect(collection().checked).toBe(true);
+
+    page.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')!.click();
+    await waitForMemoryImport(() => expect(page.textContent).toContain("memory_summary.md"));
+    expect(page.textContent).toContain("1 selected");
+    expect(collection()).toMatchObject({ checked: false, indeterminate: true });
+
+    collection().click();
+    flush();
+    expect(collection()).toMatchObject({ checked: true, indeterminate: false });
+    expect(page.textContent).toContain("2 selected");
+    collection().click();
+    flush();
+    expect(collection()).toMatchObject({ checked: false, indeterminate: false });
+    expect(findButton(page, "import-provider-button")?.disabled).toBe(true);
+  });
+
   it("keeps a failed plan stable until the operator explicitly refreshes", async () => {
     const request = vi.fn(async () => {
       throw new Error("planning unavailable: OPENAI_API_KEY=sk-1234567890abcdef");

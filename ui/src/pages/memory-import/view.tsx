@@ -112,8 +112,9 @@ function Collection(props: {
   const selectableIds = createMemo(() =>
     props.collection.items.filter((item) => item.status === "planned").map((item) => item.id),
   );
-  const checked = () =>
-    selectableIds().length > 0 && selectableIds().every((id) => props.selectedIds.has(id));
+  const checked = createMemo(
+    () => selectableIds().length > 0 && selectableIds().every((id) => props.selectedIds.has(id)),
+  );
   const conflicts = () =>
     props.collection.items.filter((item) => item.status === "conflict").length;
   const initiallyOpen = () => props.collection.items.length <= 4;
@@ -139,6 +140,7 @@ function Collection(props: {
         <label class="memory-import__collection-choice">
           <Checkbox
             checked={checked()}
+            indeterminate={!checked() && selectableIds().some((id) => props.selectedIds.has(id))}
             disabled={selectableIds().length === 0 || props.disabled}
             onChange={(event) =>
               props.onToggle(
