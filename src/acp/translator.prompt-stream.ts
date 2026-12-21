@@ -38,6 +38,27 @@ import type { AcpTranslatorSessionUpdates } from "./translator.session-updates.j
 
 const ACP_SHUTDOWN_ABORT_TIMEOUT_MS = 1_000;
 
+function matchSeparatorOffset(fullText: string, offset: number, turn: string): number | undefined {
+  const rest = fullText.slice(offset);
+  const newlineSeparator = rest.match(/^[ \t]*(?:\r?\n[ \t]*)*\r?\n/u);
+  if (newlineSeparator) {
+    const sep = newlineSeparator[0];
+    for (let end = sep.length; end > 0; end -= 1) {
+      if (sep[end - 1] === "\n" && fullText.startsWith(turn, offset + end)) {
+        return offset + end;
+      }
+    }
+  }
+  if (fullText.startsWith(turn, offset)) {
+    return offset;
+  }
+  const inlineWhitespace = rest.match(/^[ \t]+/u);
+  if (inlineWhitespace && fullText.startsWith(turn, offset + inlineWhitespace[0].length)) {
+    return offset + inlineWhitespace[0].length;
+  }
+  return undefined;
+}
+
 function matchRetiredPrefix(fullText: string, turns: string[]): string | undefined {
   let offset = 0;
   for (let i = 0; i < turns.length; i++) {
@@ -46,20 +67,12 @@ function matchRetiredPrefix(fullText: string, turns: string[]): string | undefin
       continue;
     }
     if (i > 0) {
-      const rest = fullText.slice(offset);
-      const newlineSeparator = rest.match(/^[ \t]*(?:\r?\n[ \t]*)*\r?\n/u);
-      if (newlineSeparator && fullText.startsWith(turn, offset + newlineSeparator[0].length)) {
-        offset += newlineSeparator[0].length;
-      } else if (!fullText.startsWith(turn, offset)) {
-        const inlineWhitespace = rest.match(/^[ \t]+/u);
-        if (inlineWhitespace && fullText.startsWith(turn, offset + inlineWhitespace[0].length)) {
-          offset += inlineWhitespace[0].length;
-        } else {
-          return undefined;
-        }
+      const nextOffset = matchSeparatorOffset(fullText, offset, turn);
+      if (nextOffset === undefined) {
+        return undefined;
       }
-    }
-    if (!fullText.startsWith(turn, offset)) {
+      offset = nextOffset;
+    } else if (!fullText.startsWith(turn, offset)) {
       return undefined;
     }
     offset += turn.length;
@@ -76,7 +89,7 @@ function findPartialRetiredSplit(
   sent: string,
   fullText: string,
   isReplace: boolean,
-): { retired: string; surviving: string } | undefined {
+): { retired: string; surviving: string; survivingOffset: number } | undefined {
   let pos = sent.indexOf("\n");
   while (pos !== -1) {
     let nextStart = pos + 1;
@@ -86,7 +99,7 @@ function findPartialRetiredSplit(
     const retired = sent.slice(0, pos).trimEnd();
     const surviving = sent.slice(nextStart);
     if (retired && surviving && fullText.startsWith(surviving)) {
-      return { retired, surviving };
+      return { retired, surviving, survivingOffset: nextStart };
     }
     pos = sent.indexOf("\n", nextStart);
   }
@@ -94,10 +107,63 @@ function findPartialRetiredSplit(
     const splitIdx = sent.length - fullText.length;
     const retired = sent.slice(0, splitIdx).trimEnd();
     if (retired && !/[\p{L}\p{N}_]/u.test(sent[splitIdx - 1] ?? "")) {
-      return { retired, surviving: fullText };
+      return { retired, surviving: fullText, survivingOffset: splitIdx };
     }
   }
   return undefined;
+}
+
+function findRetiredSubsequencePrefixLength(sent: string, fullText: string): number | undefined {
+  if (sent.startsWith(fullText) && sent[fullText.length] === "\n") {
+    return fullText.length;
+  }
+  const blocks = sent.split(/\n{2,}/u).filter(Boolean);
+  const first = blocks[0];
+  if (blocks.length < 3 || !first || !fullText.startsWith(first)) {
+    return undefined;
+  }
+  let offset = first.length;
+  let skipped = 0;
+  let lastMatched = 0;
+  for (let i = 1; i < blocks.length; i += 1) {
+    const block = blocks[i];
+    if (!block) {
+      continue;
+    }
+    const nextOffset = matchSeparatorOffset(fullText, offset, block);
+    if (nextOffset !== undefined) {
+      offset = nextOffset + block.length;
+      lastMatched = i;
+    } else {
+      skipped += 1;
+    }
+  }
+  if (skipped === 0 || lastMatched === 0) {
+    return undefined;
+  }
+  if (offset === fullText.length) {
+    return offset;
+  }
+  return lastMatched === blocks.length - 1 ? offset : undefined;
+}
+
+function rebaseToolBoundary(
+  boundary: AcpPendingPrompt["textLengthBeforeTool"],
+  offset: number,
+): AcpPendingPrompt["textLengthBeforeTool"] {
+  if (typeof boundary === "number") {
+    return Math.max(0, boundary - offset);
+  }
+  if (boundary instanceof Promise) {
+    return boundary.then((value) =>
+      typeof value === "number"
+        ? Math.max(0, value - offset)
+        : typeof value === "string"
+          ? value.slice(offset)
+          : value,
+    );
+  }
+  return boundary;
 }
 
 type ChatSendAck = {
@@ -392,6 +458,23 @@ export class AcpTranslatorPromptStream {
                 sent = matched;
               }
             }
+            if (sent && !pending.bufferCleared && !fullText.startsWith(sent)) {
+              const subseqLen = findRetiredSubsequencePrefixLength(sent, fullText);
+              if (subseqLen !== undefined) {
+                const remainder = fullText.slice(subseqLen);
+                if (!remainder) {
+                  continue;
+                }
+                pending.sentText = `${sent}${remainder}`;
+                pending.toolSinceText = false;
+                pending.bufferCleared = false;
+                await this.emitPromptChunk(pending, kind, remainder);
+                if (this.getPendingPrompt(sessionId, pending.idempotencyKey) !== pending) {
+                  return;
+                }
+                continue;
+              }
+            }
             if (
               pending.toolSinceText &&
               sent &&
@@ -403,7 +486,10 @@ export class AcpTranslatorPromptStream {
               if (partial) {
                 (pending.retiredSentTexts ??= []).push(partial.retired);
                 pending.sentText = partial.surviving;
-                pending.textLengthBeforeTool = undefined;
+                pending.textLengthBeforeTool = rebaseToolBoundary(
+                  pending.textLengthBeforeTool,
+                  partial.survivingOffset,
+                );
                 sent = partial.surviving;
               } else {
                 this.retireSentText(pending);
