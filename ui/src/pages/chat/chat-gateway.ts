@@ -106,8 +106,23 @@ function provisionalReply(message: unknown, runId: string) {
   return fallback?.runId === runId && !fallback.itemId ? fallback : null;
 }
 
-function replaceProvisionalReply(messages: unknown[], runId: string, replacement: unknown | null) {
-  const first = messages.findIndex((message) => provisionalReply(message, runId));
+function replaceProvisionalReply(
+  messages: unknown[],
+  runId: string,
+  replacement: unknown | null,
+  final = false,
+) {
+  const finalText = final ? extractText(replacement)?.trim() : null;
+  const replaces = (message: unknown) => {
+    const part = provisionalReply(message, runId);
+    if (!part || !final || part.source === "current") {
+      return Boolean(part);
+    }
+    const prefix =
+      typeof part.replacementText === "string" ? part.replacementText : extractText(message);
+    return Boolean(prefix && finalText?.startsWith(prefix.trim()));
+  };
+  const first = messages.findIndex(replaces);
   if (first < 0) {
     if (!replacement) {
       return messages;
@@ -115,7 +130,7 @@ function replaceProvisionalReply(messages: unknown[], runId: string, replacement
     const interval = knownStreamCausalInterval(messages, runId);
     return messages.toSpliced(interval?.end ?? messages.length, 0, replacement);
   }
-  const retained = messages.filter((message) => !provisionalReply(message, runId));
+  const retained = messages.filter((message) => !replaces(message));
   if (replacement) {
     retained.splice(first, 0, replacement);
   }
@@ -490,6 +505,7 @@ export function handleChatGatewayEvent(
                 state.chatMessages,
                 runId,
                 rememberLiveTerminalRun(finalMessage, runId),
+                true,
               )
             : [...state.chatMessages, finalMessage],
           runId,
@@ -600,7 +616,7 @@ export function handleChatGatewayEvent(
           const live = rememberLiveTerminalRun(finalMessage, payload.runId);
           publishVisibleTerminal(
             finalMessage,
-            replaceProvisionalReply(state.chatMessages, payload.runId, live),
+            replaceProvisionalReply(state.chatMessages, payload.runId, live, true),
             payload.runId,
           );
         } else {

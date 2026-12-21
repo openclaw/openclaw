@@ -353,7 +353,7 @@ it("keeps an answer during an inactive placement update until history confirms t
   expect(request.mock.calls.some(([method]) => method === "chat.history")).toBe(true);
 });
 
-it.each(["current", "withdrawn reply", "changed final", "rewrite"])(
+it.each(["current", "withdrawn reply", "changed final", "rewrite", "tail only"])(
   "replaces a provisional reply during the next run: %s",
   async (part) => {
     const { state, row, runId, prompt, chat } = await sendAndObserve();
@@ -392,9 +392,13 @@ it.each(["current", "withdrawn reply", "changed final", "rewrite"])(
       chat("delta", "Hello world!");
       expect(visible()).toEqual(["Say hello", "Hello", "world!", "Next"]);
     }
-    chat("final", "Hello there!");
+    chat("final", part === "tail only" ? "world!" : "Hello there!");
     expect(state.chatRunId).toBe("next");
-    expect(visible()).toEqual(["Say hello", "Hello there!", "Next"]);
+    expect(visible()).toEqual(
+      part === "tail only"
+        ? ["Say hello", "Hello", "world!", "Next"]
+        : ["Say hello", "Hello there!", "Next"],
+    );
   },
 );
 
@@ -407,6 +411,7 @@ it.each([
   "segmented withdrawal",
   "segmented saved",
   "segmented saved only",
+  "segmented pause",
   "commentary",
 ] as const)("recovers the saved first reply after a terminal row %s", async (delivery) => {
   const runId = "run-missed-terminal";
@@ -445,6 +450,7 @@ it.each([
     ? [untimedMessage("assistant", "Hello", { id: "first", seq: 2, runId })]
     : [];
   const initial = [prompt, ...commentary, ...firstPart];
+  const pause = delivery === "segmented pause";
   const partial = segmented ? "Hello world" : "Hello";
   const complete = `${partial}!`;
   const reply = untimedMessage("assistant", saved ? "world!" : complete, {
@@ -456,15 +462,18 @@ it.each([
     sessionKey: active.key,
     currentSessionId: active.sessionId,
     chatRunId: runId,
-    chatStream:
-      delivery === "event"
+    chatStream: pause
+      ? ""
+      : delivery === "event"
         ? null
         : delivery === "publication"
           ? complete
           : prefixOnly
             ? "Hello"
             : partial,
-    chatStreamSegments: segmented ? [{ text: "Hello", ts: 1, runId, persisted: saved }] : [],
+    chatStreamSegments: segmented
+      ? [{ text: "Hello", ts: 1, runId, ...(saved ? { persisted: true as const } : {}) }]
+      : [],
     chatMessages: initial,
     sessionsResult: sessionsResult(active),
     requestHandlers: {
@@ -510,7 +519,9 @@ it.each([
       message: { role: "assistant", content },
     });
   if (delivery !== "event" && delivery !== "publication") {
-    expect(visible()).toEqual(prefixOnly ? prior : [...prior, segmented ? "world" : "Hello"]);
+    expect(visible()).toEqual(
+      prefixOnly || pause ? prior : [...prior, segmented ? "world" : "Hello"],
+    );
     if (withdraw) {
       update("", true);
       expect(visible()).toEqual(segmented ? ["Say hello"] : prior);

@@ -690,7 +690,7 @@ function hasStreamingReply(
   Parameters<typeof publishChatSessionProjectionMessages>[0] {
   return (
     host.chatMessages !== undefined &&
-    Boolean(host.chatStream?.trim()) &&
+    Boolean(host.chatStream?.trim() || accumulatedStreamText(host.chatStreamSegments)) &&
     host.chatStreamStartedAt !== undefined
   );
 }
