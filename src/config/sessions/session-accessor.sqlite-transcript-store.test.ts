@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import {
   type OpenClawAgentDatabase,
@@ -53,6 +53,55 @@ const mediaMessage = (id: string, content: string) =>
     MediaPaths: ["/media/a.png"],
     MediaTypes: ["image/png"],
   });
+
+it("classifies only unresolved events when counting transcript bytes", async () => {
+  await withOpenClawTestState({ label: "transcript-stats-facts" }, async (state) => {
+    const { scope, db, replace } = createTranscriptFixture(state, "stats-facts");
+    const first = messageEvent("first", null, { role: "user", content: "é" });
+    const checkpoint = {
+      type: "custom",
+      id: "checkpoint",
+      parentId: "first",
+      customType: "openclaw.system-prompt",
+      data: { prefix: "x".repeat(150_000) },
+    };
+    const last = messageEvent("last", "checkpoint", { role: "assistant", content: "answer" });
+    const malformed = { ...checkpoint, id: "malformed", parentId: "last" };
+    const legacy = messageEvent("legacy", "malformed", { role: "user", content: "next" });
+    replace([first, checkpoint, last, malformed, legacy]);
+    db.prepare(
+      "UPDATE session_transcript_active_event_facts SET dependency_navigation_json = '{' WHERE session_id = ? AND seq = 3",
+    ).run(scope.sessionId);
+    db.prepare(
+      "DELETE FROM session_transcript_active_event_facts WHERE session_id = ? AND seq = 4",
+    ).run(scope.sessionId);
+    const probes = new Set<number>();
+    db.function("observe_event_type", (seq, type) => {
+      probes.add(Number(seq));
+      return type;
+    });
+    const prepare = db.prepare.bind(db);
+    using spy = vi.spyOn(db, "prepare");
+    spy.mockImplementation((query) =>
+      prepare(
+        query.includes('as "size_bytes"')
+          ? query.replaceAll(
+              '"event"."navigation_type"',
+              'observe_event_type("event"."seq", "event"."navigation_type")',
+            )
+          : query,
+      ),
+    );
+    expect(readActiveTranscriptStats(scope)).toEqual({
+      eventCount: 3,
+      sizeBytes: [first, last, legacy].reduce(
+        (sum, event) => sum + Buffer.byteLength(JSON.stringify(event)) + 1,
+        0,
+      ),
+    });
+    expect(probes).toEqual(new Set([1, 3, 4]));
+  });
+});
 
 it("returns parsed transcript events with a digest instead of retaining raw rows", async () => {
   await withOpenClawTestState({ label: "transcript-snapshot-digest" }, async (state) => {
