@@ -287,53 +287,23 @@ describe("createAnthropicVertexStreamFn", () => {
     expect(Object.getOwnPropertyDescriptor(globalThis, "window")).toEqual(windowDescriptor);
   });
 
-  it("sends Vertex requests through the core guarded model fetch", async () => {
-    const { AnthropicVertex } = await import("@anthropic-ai/vertex-sdk");
-    const { configureAiTransportHost, getAiTransportHost } = await import("@openclaw/ai");
-    const host = getAiTransportHost();
-    const unguardedFetch = vi.fn(async () => {
-      throw new Error("unguarded fetch");
+  it("builds the Vertex SDK client on the fetch core passes to createClient", () => {
+    const { deps, anthropicVertexCtorMock, googleAuthClient, buildLastClient } = createStreamDeps();
+    const modelFetch = vi.fn<typeof fetch>();
+    void createAnthropicVertexStreamFn(
+      "vertex-project",
+      "us-east5",
+      undefined,
+      deps,
+    )(makeModel({ id: "claude-sonnet-4-6" }), { messages: [] }, {});
+    buildLastClient({ baseURL: "https://ignored.invalid", fetch: modelFetch, maxRetries: 0 });
+    expect(anthropicVertexCtorMock).toHaveBeenCalledWith({
+      googleAuth: googleAuthClient,
+      fetch: modelFetch,
+      maxRetries: 0,
+      projectId: "vertex-project",
+      region: "us-east5",
     });
-    vi.stubGlobal("fetch", unguardedFetch);
-    const requestUrls: string[] = [];
-    const guardedFetch = vi.fn(async (input: RequestInfo | URL) => {
-      requestUrls.push(input instanceof Request ? input.url : String(input));
-      return new Response(
-        JSON.stringify({
-          type: "error",
-          error: { type: "invalid_request_error", message: "stop" },
-        }),
-        { status: 400, headers: { "content-type": "application/json" } },
-      );
-    });
-    configureAiTransportHost({ ...host, buildModelFetch: () => guardedFetch as typeof fetch });
-    try {
-      const googleAuth = {
-        getClient: async () => ({
-          getRequestHeaders: async () => new Headers({ authorization: "Bearer vertex-test" }),
-        }),
-      };
-      const streamFn = createAnthropicVertexStreamFn("vertex-project", "us-east5", undefined, {
-        AnthropicVertex: AnthropicVertex as unknown as AnthropicVertexStreamDeps["AnthropicVertex"],
-        GoogleAuth: function () {
-          return googleAuth;
-        } as unknown as AnthropicVertexStreamDeps["GoogleAuth"],
-        streamAnthropic: streamModel,
-      });
-      const stream = await streamFn(
-        makeModel({ id: "claude-sonnet-4-6" }),
-        { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
-        {},
-      );
-      await stream.result();
-      expect(unguardedFetch).not.toHaveBeenCalled();
-      expect(requestUrls).toEqual([
-        "https://us-east5-aiplatform.googleapis.com/v1/projects/vertex-project/locations/us-east5/publishers/anthropic/models/claude-sonnet-4-6:streamRawPredict",
-      ]);
-    } finally {
-      configureAiTransportHost(host);
-      vi.unstubAllGlobals();
-    }
   });
 
   it("restores the canonical API before calling the shared Anthropic transport", () => {

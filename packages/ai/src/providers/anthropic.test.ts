@@ -1,4 +1,4 @@
-import type { ClientOptions } from "@anthropic-ai/sdk";
+import Anthropic, { type ClientOptions } from "@anthropic-ai/sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { configureAiTransportHost } from "../host.js";
 import type { AssistantMessage, Context, Model, Tool } from "../types.js";
@@ -266,6 +266,25 @@ describe("Anthropic provider", () => {
       expect(hostFetch).toHaveBeenCalledWith(input, init);
     }
   });
+  it("builds createClient clients on the host model fetch", async () => {
+    const hostFetch = vi.fn<typeof fetch>(async () => new Response(null, { status: 500 }));
+    configureAiTransportHost({ buildModelFetch: () => hostFetch });
+    const model = makeAnthropicModel({ provider: "anthropic-vertex" });
+    const createClient = vi.fn(
+      (options: { baseURL: string; fetch: typeof fetch | undefined; maxRetries: 0 }) =>
+        new Anthropic({ apiKey: "vertex", ...options }),
+    );
+    await streamAnthropic(model, conversation(user("hello", 1)), { createClient }).result();
+    expect(createClient).toHaveBeenCalledWith({
+      baseURL: model.baseUrl,
+      fetch: expect.any(Function),
+      maxRetries: 0,
+    });
+    const input = "https://vertex.invalid";
+    await anthropicMockState.configs[0]?.fetch?.(input, { method: "POST" });
+    expect(hostFetch).toHaveBeenCalledWith(input, expect.objectContaining({ method: "POST" }));
+  });
+
   it("keeps sentinel-backed Foundry headers on bearer routing", async () => {
     const sentinel = "oc-sent-v2.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.end";
     configureAiTransportHost({

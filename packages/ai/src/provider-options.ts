@@ -174,12 +174,13 @@ export interface AnthropicOptions extends StreamOptions, AnthropicContextManagem
   /**
    * @deprecated Use `createClient`. A prebuilt client bypasses the guarded model fetch
    * (proxy, SSRF and redirect policy). Kept only so already-published provider plugins
-   * keep working; removed once those packages ship with `createClient`.
+   * keep working; removed once @openclaw/anthropic-vertex-provider and
+   * @openclaw/amazon-bedrock-mantle-provider ship with `createClient`.
    */
   client?: Anthropic;
 }
 
-export type AnthropicClientFactoryOptions = {
+type AnthropicClientFactoryOptions = {
   baseURL: string;
   fetch: typeof globalThis.fetch | undefined;
   maxRetries: 0;
