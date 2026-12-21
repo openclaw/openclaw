@@ -8,7 +8,10 @@ import {
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import { requestActiveCronJobCancellation } from "../active-jobs.js";
-import { readCronRunRecordsForTests } from "../run-history.test-support.js";
+import {
+  readCronRunHistoryPageForTests,
+  readCronRunRecordsForTests,
+} from "../run-history.test-support.js";
 import { loadCronStore, saveCronStore } from "../store.js";
 import { inspectActiveCronRunReceipt } from "../store/run-receipt-store.test-support.js";
 import type { CronJob, CronJobExecutionResult } from "../types.js";
@@ -330,6 +333,43 @@ it("records an effectful result while its webhook is still pending", async () =>
     release.resolve();
     await f.cleanup();
     await timer;
+  }
+});
+
+it("saves a stopped Run now before shutdown without consuming its scheduled occurrence", async () => {
+  const f = await fixture(false);
+  vi.setSystemTime(SCHEDULED_AT - 300_000);
+  try {
+    const result = await enqueueRun(f.state, f.job.id, "force");
+    if (!("runId" in result)) {
+      throw new Error("manual run was not enqueued");
+    }
+    const completion = waitForManualRun(f.state, result.runId, 30_000);
+    await f.started.promise;
+    f.runner.mock.calls[0]![0].onSessionAbort?.(createAgentRunDirectAbortError("user-stop"));
+    await vi.advanceTimersByTimeAsync(0);
+    f.state.deps.scheduler.beginClose();
+    await vi.waitFor(() =>
+      expect(
+        readCronRunHistoryPageForTests({ storeKey: f.state.deps.storeKey, jobId: f.job.id })
+          .entries,
+      ).toMatchObject([
+        { runId: result.runId, error: expect.stringContaining("OPENCLAW_DIRECT_ABORT") },
+      ]),
+    );
+    const stored = await loadCronStore(f.state.deps.storePath);
+    expect(stored.jobs[0]).toMatchObject({ enabled: true, state: { nextRunAtMs: SCHEDULED_AT } });
+    expect(stored.jobs[0]?.state.consecutiveErrors ?? 0).toBe(0);
+    expect(f.receipt()).toBeDefined();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await completion).toBe(true);
+    f.execution.resolve(done);
+    await waitForCronJobRun(f.state, f.job.id);
+    expect(f.receipt()).toBeUndefined();
+    expect(f.finished()).toHaveLength(1);
+    expect(readCronRunRecordsForTests(f.job.id)).toHaveLength(1);
+  } finally {
+    await f.cleanup();
   }
 });
 

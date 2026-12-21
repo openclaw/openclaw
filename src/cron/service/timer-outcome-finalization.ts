@@ -102,7 +102,6 @@ export async function finalizeCompletedCronRunOutcomes(
   const outcomes: TimedCronRunOutcome[] = [];
   for (const outcome of results) {
     const shutdown =
-      !outcome.request &&
       outcome.job.payload.kind === "agentTurn" &&
       outcome.errorClassification?.kind === "aborted" &&
       !outcome.interruptedByRestart
