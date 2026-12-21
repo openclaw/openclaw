@@ -648,6 +648,23 @@ export function assignTransportErrorDetails(
     }
   } catch {}
   const projection = projectProviderError(error, signal);
+  if (projection.stopReason === "error") {
+    let cause = error;
+    for (let depth = 0; cause instanceof Error && depth < 8; depth++) {
+      if (
+        Object.getOwnPropertyDescriptor(cause, Symbol.for("model_request_policy_denied"))?.value ===
+        true
+      ) {
+        projection.errorCode = "model_request_policy_denied";
+        appendAssistantMessageDiagnostic(
+          output,
+          createAssistantMessageDiagnostic(projection.errorCode, projection.errorMessage),
+        );
+        break;
+      }
+      cause = Object.getOwnPropertyDescriptor(cause, "cause")?.value;
+    }
+  }
   Object.assign(output, projection);
   if (projection.stopReason === "error" && projection.errorCode === LOCAL_SERVICE_ERROR_CODE) {
     appendAssistantMessageDiagnostic(

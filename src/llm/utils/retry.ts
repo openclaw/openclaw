@@ -25,7 +25,6 @@ import {
 } from "../types.js";
 
 const TERMINAL_ASSISTANT_ERROR_CODES = new Set([
-  "model_request_policy_denied",
   REASONING_DISABLED_ERROR_CODE,
   TOOL_REPEAT_LIMIT_CODE,
   REPETITIVE_OUTPUT_ERROR_CODE,
@@ -50,6 +49,7 @@ export function isTerminalAssistantError(
 ): boolean {
   return (
     isLocalStorageOutcomeError(message) ||
+    message?.diagnostics?.some((diagnostic) => diagnostic.type === "model_request_policy_denied") ||
     Boolean(message?.errorCode && TERMINAL_ASSISTANT_ERROR_CODES.has(message.errorCode)) ||
     (message?.stopReason === "error" &&
       isSessionTranscriptTurnMismatchErrorMessage(message.errorMessage)) ||

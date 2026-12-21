@@ -691,7 +691,9 @@ export function createGoogleInteractionsTransportStreamFn(): StreamFn {
           if (
             !first.done &&
             first.value.type === "error" &&
-            first.value.error.errorCode !== "model_request_policy_denied"
+            !first.value.error.diagnostics?.some(
+              (diagnostic) => diagnostic.type === "model_request_policy_denied",
+            )
           ) {
             if (perUserQuota) {
               const planAuthError = readGooglePlanAuthError(first.value.error.errorMessage ?? "");

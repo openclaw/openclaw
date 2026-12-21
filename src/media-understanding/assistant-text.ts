@@ -18,7 +18,11 @@ export function createMediaAssistantTextCoercer(kind: "Image" | "PDF") {
           ? `${kind} model failed (${label}): ${errorMessage}`
           : `${kind} model failed (${label})`,
       );
-      if (params.message.errorCode === "model_request_policy_denied") {
+      if (
+        params.message.diagnostics?.some(
+          (diagnostic) => diagnostic.type === "model_request_policy_denied",
+        )
+      ) {
         recordModelFallbackStop(error);
       }
       throw error;

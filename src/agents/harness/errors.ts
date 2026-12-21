@@ -11,6 +11,7 @@ export class AgentHarnessModelRequestPolicyError extends Error {
   constructor(message = MODEL_REQUEST_POLICY_DENIED_TEXT, options?: ErrorOptions) {
     super(message, options);
     this.name = "AgentHarnessModelRequestPolicyError";
+    Object.defineProperty(this, Symbol.for(this.code), { value: true });
     recordModelFallbackStop(this);
   }
 }

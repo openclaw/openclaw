@@ -398,7 +398,12 @@ it("keeps SDK metadata conversion and ordinary PDF fallback after screening", as
       requests.push(JSON.parse(body));
       if (requests.length === 1) {
         response.writeHead(503, { "content-type": "application/json" });
-        response.end(JSON.stringify({ message: "temporary provider failure" }));
+        response.end(
+          JSON.stringify({
+            message: "temporary provider failure",
+            code: "model_request_policy_denied",
+          }),
+        );
         return;
       }
       response.writeHead(200, { "content-type": "text/event-stream" });

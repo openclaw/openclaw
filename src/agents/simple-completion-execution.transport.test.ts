@@ -5,6 +5,7 @@ import { configureAiTransportHost, getAiTransportHost } from "@openclaw/ai";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
+import { assignTransportErrorDetails } from "../../packages/ai/src/transports/transport-stream-shared.js";
 import {
   listenLoopback,
   closeHttpServer,
@@ -34,11 +35,13 @@ import {
 } from "../test-utils/bundled-plugin-public-surface.js";
 import { classifyAssistantFailoverReason } from "./embedded-agent-helpers/assistant-message-failures.js";
 import { createCompletionModelRequestOptions } from "./embedded-agent-runner/model-request-hook.js";
+import { AgentHarnessModelRequestPolicyError } from "./harness/errors.js";
 import { runHostPreparedIsolatedCompletion } from "./host-prepared-isolated-completion.js";
 import "./ai-transport-runtime-host.js";
 import { runWithModelFallback } from "./model-fallback-runner.js";
 import * as providerFetch from "./provider-transport-fetch.js";
 import { completeWithPreparedSimpleCompletionModel } from "./simple-completion-execution.js";
+import { makeAssistantMessageFixture } from "./test-helpers/assistant-message-fixtures.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
 const successResponse =
@@ -282,6 +285,26 @@ afterEach(() => {
   resetGlobalHookRunner();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
+});
+
+it("keeps wrapped local policy denials distinct from upstream code collisions", () => {
+  const denial = new AgentHarnessModelRequestPolicyError("429 policy denied");
+  for (const [error, expected] of [
+    [new Error("Connection error.", { cause: denial }), null],
+    [
+      Object.assign(new Error("invalid API key"), {
+        status: 401,
+        code: denial.code,
+        name: denial.name,
+      }),
+      "auth",
+    ],
+  ] as const) {
+    const message = makeAssistantMessageFixture({ content: [] });
+    assignTransportErrorDetails(message, error);
+    expect(message.errorCode).toBe(denial.code);
+    expect(classifyAssistantFailoverReason(message)).toBe(expected);
+  }
 });
 
 it.each(["google-generative-ai", "google-vertex"] as const)(
