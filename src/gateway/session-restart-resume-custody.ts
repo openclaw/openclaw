@@ -502,6 +502,8 @@ async function settleRefusedRestartCompletions(params: {
         postimages.set(current.runId, {
           ...current,
           suppressCompletionDelivery: true,
+          pauseReason: undefined,
+          waitForMessage: undefined,
           requesterSettleWake: undefined,
           delivery: {
             ...current.delivery,

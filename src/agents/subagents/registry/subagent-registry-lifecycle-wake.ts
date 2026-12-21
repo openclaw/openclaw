@@ -398,7 +398,8 @@ export function scheduleRequesterSettleWake(
   }
   let entry = published ?? observedEntry;
   const pendingSettlement = pendingRequesterSettlements.get(getSubagentRunRuntimeKey(entry));
-  const admittedWake = entry.requesterSettleWake;
+  const admittedWake =
+    entry.delivery?.status === "discarded" ? undefined : entry.requesterSettleWake;
   const scope = admittedWake ? requesterSettleWakeScope(entry) : pendingSettlement?.scope;
   if (scope === undefined) {
     return;

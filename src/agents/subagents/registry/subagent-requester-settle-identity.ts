@@ -102,7 +102,11 @@ export function isSubagentObligationRetired(entry: SubagentRunRecord): boolean {
 }
 
 export function owesRequesterCompletion(entry: SubagentRunRecord): boolean {
-  return entry.expectsCompletionMessage === true && !isSubagentObligationRetired(entry);
+  return (
+    entry.expectsCompletionMessage === true &&
+    entry.delivery?.status !== "discarded" &&
+    !isSubagentObligationRetired(entry)
+  );
 }
 
 export function captureRequesterSettleRunIdentity(entry: SubagentRunRecord) {

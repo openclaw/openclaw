@@ -201,6 +201,7 @@ export function markSubagentRunPausedAfterYield(params: {
     (shouldSuppressSubagentSessionEffects(entry) &&
       (resolveSubagentChildAuthority(entry).status !== "legacy-unverified" ||
         (entry.execution.status === "terminal" && !isSubagentPausedByYield(entry)))) ||
+    entry.delivery?.status === "discarded" ||
     entry.endedReason === SUBAGENT_ENDED_REASON_KILLED ||
     entry.suppressAnnounceReason === "killed" ||
     (entry.cleanup === "delete" && Number.isFinite(entry.deleteCleanupDispatchedAt))

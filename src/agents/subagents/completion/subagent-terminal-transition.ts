@@ -15,7 +15,7 @@ import type { SubagentKillSession } from "../registry/subagent-control-session.j
 import {
   clearDeliveryState,
   ensureCompletionState,
-  markRequesterSettleWakePending,
+  disarmDiscardedRun,
   recordRequesterHandoff,
 } from "../registry/subagent-delivery-state.js";
 import {
@@ -587,50 +587,47 @@ function planCleanupBookkeeping(
   params: CleanupBookkeepingParams,
   suppressSessionEffects: boolean,
 ) {
+  const discarded = entry.delivery?.status === "discarded";
+  const skipWake = params.skipRequesterSettleWake || discarded;
   const isDeleteCleanup = !params.provisionalKill && params.cleanup === "delete";
+  const completed = !params.provisionalKill && !entry.collect;
   const retireAfterSettle =
-    !params.provisionalKill &&
-    !entry.collect &&
+    completed &&
     ((isDeleteCleanup &&
       (!isCronRunSessionKey(entry.requesterSessionKey) ||
-        (entry.delivery?.status === "discarded" && entry.delivery.discardReason === "expired"))) ||
+        (discarded && entry.delivery?.discardReason === "expired"))) ||
       (entry.endedReason === SUBAGENT_ENDED_REASON_KILLED &&
         entry.suppressAnnounceReason !== "killed"));
-  const retireImmediately =
-    retireAfterSettle &&
-    params.skipRequesterSettleWake === true &&
-    params.retainForCleanup !== true;
-  const wakeRequester =
-    !params.provisionalKill && !entry.collect && !params.skipRequesterSettleWake;
+  const retireImmediately = retireAfterSettle && skipWake && !params.retainForCleanup;
+  const wakeRequester = completed && !skipWake;
   if (!params.provisionalKill && !retireImmediately) {
     entry.cleanupCompletedAt = params.completedAt;
     if (suppressSessionEffects) {
       entry.execution.suppressSessionEffects = true;
     }
-    if (entry.collect) {
+    if (discarded) {
+      disarmDiscardedRun(entry);
+    } else if (entry.collect) {
       entry.requesterSettleWake = undefined;
     } else if (wakeRequester) {
       if (retireAfterSettle) {
         entry.retireAfterSettle = true;
       }
-      markRequesterSettleWakePending(entry);
+      entry.requesterSettleWake ??= { status: "pending", attemptCount: 0 };
     }
   }
   return {
     retireImmediately,
     retireAfterSettle,
     wakeRequester,
-    retireBinding:
-      !params.provisionalKill &&
-      (retireImmediately || Boolean(entry.collect) || Boolean(params.skipRequesterSettleWake)),
+    retireBinding: !params.provisionalKill && !wakeRequester,
     clearPendingError: isDeleteCleanup || retireAfterSettle,
     removeTranscript: !params.preserveTranscript && !entry.completion?.preserveTranscript,
     retireMcp: entry.spawnMode !== "session",
-    contextEndedReason:
-      !params.provisionalKill && (isDeleteCleanup || !entry.collect)
-        ? isDeleteCleanup
-          ? ("deleted" as const)
-          : ("completed" as const)
+    contextEndedReason: isDeleteCleanup
+      ? ("deleted" as const)
+      : completed
+        ? ("completed" as const)
         : undefined,
   };
 }

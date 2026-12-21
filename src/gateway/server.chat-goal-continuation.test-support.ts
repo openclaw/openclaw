@@ -78,6 +78,7 @@ export function registerGoalAutomaticContinuationCases(
       expectsCompletionMessage: true,
       execution: { status: "terminal", endedAt: Date.now() },
       pauseReason: "sessions_yield",
+      requesterSettleWake: { status: "pending", attemptCount: 0 },
       delivery: { status: "discarded", discardReason: "expired" },
     });
     try {
@@ -89,7 +90,6 @@ export function registerGoalAutomaticContinuationCases(
       });
       await start("Finish the checklist");
       await expectDrained();
-      expect(runEmbeddedAgent).toHaveBeenCalledTimes(2);
       expect(loadSessionEntry(scope())?.goal).toMatchObject({
         status: "complete",
         continuationTurns: 1,

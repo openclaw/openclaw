@@ -25,6 +25,21 @@ function baseRun(overrides: Partial<SubagentRunRecord>): SubagentRunRecord {
 }
 
 describe("normalizeSubagentRunState", () => {
+  it("retires a stale message wait and wake when restoring a discarded result", () => {
+    const entry = normalizeSubagentRunState(
+      baseRun({
+        execution: { status: "terminal", endedAt: 200 },
+        delivery: { status: "discarded", discardReason: "task-missing" },
+        pauseReason: "sessions_yield",
+        waitForMessage: true,
+        requesterSettleWake: { status: "pending", attemptCount: 0 },
+      }),
+    );
+    expect(entry.pauseReason).toBeUndefined();
+    expect(entry.waitForMessage).toBeUndefined();
+    expect(entry.requesterSettleWake).toBeUndefined();
+  });
+
   it("normalizes the durable delete-dispatch boundary", () => {
     const valid = normalizeSubagentRunState(baseRun({ deleteCleanupDispatchedAt: 200 }));
     const malformed = normalizeSubagentRunState(baseRun({ deleteCleanupDispatchedAt: Number.NaN }));

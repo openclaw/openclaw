@@ -229,23 +229,18 @@ export function listUnsettledRequesterChildrenInRuns(params: {
     ) {
       continue;
     }
-    const wake = entry.requesterSettleWake;
-    const wakeArmed = wake !== undefined;
+    const delivery = entry.delivery?.status;
+    const discarded = entry.execution.status === "terminal" && delivery === "discarded";
+    const wakeArmed = !discarded && entry.requesterSettleWake !== undefined;
     let state: UnsettledRequesterChild["state"];
-    if (!hasSubagentRunEnded(entry)) {
+    if (!discarded && !hasSubagentRunEnded(entry)) {
       if (!isRetainedUnendedSubagentRun(entry, now)) {
         continue;
       }
       state = "running";
-    } else if (!wakeArmed && entry.delivery?.status === "discarded") {
-      continue;
-    } else if (isSubagentPausedByYield(entry)) {
+    } else if (!discarded && isSubagentPausedByYield(entry)) {
       state = entry.waitForMessage ? "paused" : "running";
-    } else if (
-      wakeArmed ||
-      entry.delivery?.status === "pending" ||
-      entry.delivery?.status === "in_progress"
-    ) {
+    } else if (wakeArmed || delivery === "pending" || delivery === "in_progress") {
       state = "completing";
     } else {
       continue;
@@ -445,7 +440,8 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
     return false;
   }
   const isCohortMember = (entry: SubagentRunRecord) =>
-    owesRequesterCompletion(entry) || (params.requesterYielded && hasRequesterTurnYielded(entry));
+    entry.delivery?.status !== "discarded" &&
+    (owesRequesterCompletion(entry) || (params.requesterYielded && hasRequesterTurnYielded(entry)));
   const selectedEntries = boundEntries.filter(isCohortMember);
   if (selectedEntries.length === 0) {
     return true;
@@ -479,7 +475,7 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
     mutate: (members) => {
       const entries = children(members);
       for (const entry of entries) {
-        if (!ownsSpawnReceipt(entry)) {
+        if (!ownsSpawnReceipt(entry) || entry.delivery?.status === "discarded") {
           throw new SubagentRegistryMutationRejectedError(
             "Requester spawn receipt lost its child owner",
           );
