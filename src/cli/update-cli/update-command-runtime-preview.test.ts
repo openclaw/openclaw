@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
-import { emitNodeSecurityWarning } from "../../../node-version.mjs";
+import { emitNodeSecurityWarning, formatNodeSecurityWarning } from "../../../node-version.mjs";
 import * as runtimePaths from "../../daemon/runtime-paths.js";
 import * as daemonService from "../../daemon/service.js";
 import { createMockGatewayService } from "../../daemon/service.test-helpers.js";
@@ -64,12 +64,20 @@ it("does not repeat the startup certificate warning during update preparation", 
 });
 
 it.each([
+  ["26.13.1", true],
   ["24.16.0", true],
   ["26.1.0", false],
 ] as const)(
   "warns without refusing an update preview under compatible service Node %s",
   async (version, json) => {
     stubNodeRuntime();
+    const cliVersion = "26.13.1";
+    const prepare = vi.mocked(commandRun.prepareUpdateCommand).getMockImplementation()!;
+    vi.mocked(commandRun.prepareUpdateCommand).mockImplementation(async (opts) => ({
+      ...(await prepare(opts)),
+      nodeSecurityWarning: formatNodeSecurityWarning(cliVersion)!,
+      packageActivationNotes: ["Package settlement"],
+    }));
     fixture.managedServiceNodeRunner = process.execPath;
     vi.spyOn(runtimePaths, "resolveNodeRuntimeInfo").mockResolvedValue(
       runtimeFixture(version, "3.53.0"),
@@ -83,8 +91,19 @@ it.each([
     await updateCommand({ tag: targetMetadata.version, yes: true, dryRun: true, json });
 
     const output = json ? JSON.stringify(lastJson()) : log.mock.calls.flat().join("\n");
-    expect(output).toContain("SECURITY WARNING");
-    expect(output).toContain(`Node.js ${version}`);
+    const warning = (node: string) => `SECURITY WARNING: ${formatNodeSecurityWarning(node)}`;
+    if (json) {
+      expect(lastJson()).toMatchObject({
+        notes: [
+          warning(version),
+          "Package settlement",
+          ...(version === cliVersion ? [] : [warning(cliVersion)]),
+        ],
+      });
+    } else {
+      expect(output).toContain(warning(version));
+      expect(output).toContain(warning(cliVersion));
+    }
     expect(output).not.toContain("Would refuse update");
     expectUnstaged();
   },
