@@ -469,7 +469,16 @@ export function createComputerTool(options?: {
           observationAction = action,
           precedingAction?: { action: ComputerToolAction; result: ComputerActResult },
         ) => {
-          session.setTarget(resolved.target);
+          if (
+            !result.ok ||
+            result.observation?.base64 ||
+            precedingAction ||
+            !isComputerObservationAction(action, params.dialogAction)
+          ) {
+            session.setTarget(resolved.target);
+          } else {
+            session.retainFrame(resolved.target);
+          }
           const target = resolved.target;
           const observation = result.observation;
           const { content, image, dimensions } = await projectComputerImage({

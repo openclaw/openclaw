@@ -161,6 +161,80 @@ describe("computer targeted action observations", () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { observation: "list_windows", tracked: true, response: "text", keeps: true },
+    { observation: "list_windows", tracked: false, response: "text", keeps: true },
+    { observation: "list_windows", tracked: true, response: "failure", keeps: false },
+    { observation: "get_cursor_position", tracked: false, response: "text", keeps: true },
+    { observation: "get_window_state", tracked: true, response: "text", keeps: true },
+    { observation: "get_window_state", tracked: true, response: "image", keeps: false },
+  ] as const)(
+    "binds desktop coordinates after $observation (tracked $tracked, response $response)",
+    async ({ observation, tracked, response, keeps }) => {
+      const image = response === "image";
+      const computerUse = v2Descriptor([
+        "screenshot",
+        "list_windows",
+        "get_cursor_position",
+        "get_window_state",
+        "left_click",
+      ]);
+      const invoke = vi.fn<ComputerToolTransport["invoke"]>(async (request) => {
+        if (request.command === "screen.snapshot") {
+          return {
+            format: "png",
+            width: 1,
+            height: 1,
+            base64: TINY_PNG_BASE64,
+            displayFrameId: "frame",
+          };
+        }
+        if (request.commandParams.action !== "get_window_state") {
+          return { ok: response !== "failure" };
+        }
+        const result = observationResult(1);
+        if (!image) {
+          delete result.observation!.base64;
+        }
+        return result;
+      });
+      const tool = createVisionComputerTool({
+        ...(tracked ? { contextEpoch: { value: 0 } } : {}),
+        transport: {
+          computerUse,
+          resolveNode: async () => ({ nodeId: "desktop-1", computerUse }),
+          invoke,
+        },
+      });
+      const shot = await tool.execute("shot", { action: "screenshot" });
+      if (!isRecord(shot.details)) {
+        throw new Error("Expected screenshot details");
+      }
+      await tool.execute("read", {
+        action: observation,
+        ...(observation === "get_window_state"
+          ? { windowRef: "window-1", includeScreenshot: image }
+          : {}),
+      });
+      invoke.mockClear();
+      const click = tool.execute("click", {
+        action: "left_click",
+        frameId: shot.details.frameId,
+        coordinate: [0, 0],
+      });
+      if (!keeps) {
+        await expect(click).rejects.toThrow("no screenshot of this computer");
+        expect(invoke).not.toHaveBeenCalled();
+        return;
+      }
+      await click;
+      expect(invoke.mock.calls[0]?.[0]).toMatchObject({
+        command: "computer.act",
+        commandParams: { action: "left_click", displayFrameId: "frame" },
+      });
+    },
+  );
+
   it("returns fresh refs and preserves input evidence without an extra model observation turn", async () => {
     const fixture = createObservedTool();
     await fixture.observe();
