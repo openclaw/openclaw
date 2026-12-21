@@ -16,11 +16,13 @@ import {
   withinTest,
 } from "../../../test/helpers/promise.js";
 import { requireAcpRuntimeBackend } from "../../acp/runtime/registry.js";
+import { projectSessionBillingSnapshot } from "../../config/sessions/session-entry-usage.js";
 import type { ModelCompatConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { projectInFlightRunSnapshot } from "../../gateway/chat-inflight-snapshot.js";
 import { createAgentEventTestHarness } from "../../gateway/server-chat.agent-events.test-harness.js";
 import { subscribeAgentEvents } from "../../gateway/server-chat.agent-events.test-helpers.js";
+import { aggregateSessionTranscriptUsage } from "../../gateway/session-transcript-derived-readers.js";
 import type { AgentEventPayload } from "../../infra/agent-events.js";
 import { discoverAllSessions, loadSessionCostSummary } from "../../infra/session-cost-usage.js";
 import { upsertSessionEntry } from "../../plugin-sdk/session-store-runtime.js";
@@ -37,14 +39,21 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { estimateAggregateUsageCost } from "../../utils/usage-format.js";
 import { projectAgentRunAttemptTerminal } from "../agent-run-terminal-outcome.js";
 import {
   abortEmbeddedAgentRun,
   isEmbeddedAgentRunHandleActive,
 } from "../embedded-agent-runner/runs.js";
+import {
+  createUsageAccumulator,
+  mergeUsageIntoAccumulator,
+  toNormalizedUsage,
+} from "../embedded-agent-runner/usage-accumulator.js";
 import { runWithModelFallback } from "../model-fallback-runner.js";
 import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import { buildAgentRuntimePlan } from "../runtime-plan/build.js";
+import { normalizeUsage } from "../usage.js";
 import {
   attemptFor,
   nativeFixtureAgents,
@@ -263,6 +272,74 @@ it.each([
   },
   60000,
 );
+
+it("retains measured ACP tokens without pricing an unmetered retry", async () => {
+  await withNativeAttempt(
+    async ({ attempt }) => {
+      const result = await runAgentHarnessAttempt(attempt.input);
+      expect(result.terminal).toEqual({ kind: "ok" });
+      const run = createUsageAccumulator();
+      mergeUsageIntoAccumulator(run, result.attemptUsage);
+      const usage = toNormalizedUsage(run);
+      expect(usage).toMatchObject({ input: 20, output: 4, total: 39, costStatus: "unavailable" });
+      const cost = { input: 2, output: 6, cacheRead: 1, cacheWrite: 3 };
+      expect(estimateAggregateUsageCost({ usage, cost })).toBeUndefined();
+      const saved = normalizeUsage(result.currentAttemptAssistant?.usage);
+      expect(projectSessionBillingSnapshot(saved, undefined)).toMatchObject({
+        inputTokens: 20,
+        outputTokens: 4,
+        costStatus: "unavailable",
+      });
+      expect(estimateAggregateUsageCost({ usage: saved, cost })).toBeUndefined();
+      expect(
+        estimateAggregateUsageCost({ usage: { ...usage, costStatus: undefined }, cost }),
+      ).toBeGreaterThan(0);
+    },
+    { tools: { profile: "full" } },
+    {
+      agentArgs: {
+        antigravity: ["--antigravity", "--offer-compact", "--backend-error=1:NOT_FOUND:404"],
+      },
+    },
+    "antigravity",
+  );
+}, 60000);
+
+it("projects measured zero over prior ACP billing and ignores synthetic tool usage in status", () => {
+  const run = createUsageAccumulator();
+  const counters = { input: 0, output: 0, total: 0, usageReport: { state: "available" as const } };
+  mergeUsageIntoAccumulator(run, counters);
+  const prior = { inputTokens: 19, outputTokens: 3, estimatedCostUsd: 1 };
+  expect({ ...prior, ...projectSessionBillingSnapshot(toNormalizedUsage(run), 0) }).toMatchObject({
+    inputTokens: 0,
+    outputTokens: 0,
+    estimatedCostUsd: 0,
+  });
+  const tool = {
+    role: "assistant",
+    provider: "openclaw",
+    model: "synthetic",
+    stopReason: "toolUse",
+    usage: { usageReport: { state: "unavailable" } },
+  };
+  const answer = {
+    role: "assistant",
+    provider: "acp-fixture",
+    model: "synthetic",
+    usage: { input: 19, output: 3, totalTokens: 22 },
+  };
+  for (const source of ["sqlite", "artifact"] as const) {
+    expect(aggregateSessionTranscriptUsage([tool, { role: "toolResult" }, answer], source)).toEqual(
+      aggregateSessionTranscriptUsage([answer], source),
+    );
+    expect(
+      aggregateSessionTranscriptUsage(
+        [{ ...tool, provider: "acp-fixture", stopReason: "aborted" }, answer],
+        source,
+      )?.usageReport,
+    ).toEqual({ state: "unavailable" });
+  }
+});
 
 it("counts a native turn without request counters once as unpriced, including after replay", async () => {
   await withNativeAttempt(

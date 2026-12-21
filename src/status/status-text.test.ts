@@ -5,6 +5,7 @@ import {
   completePromptCacheObservation,
 } from "../agents/embedded-agent-runner/prompt-cache-observability.js";
 import { prepareProviderPrompt } from "../agents/embedded-agent-runner/provider-prompt-serialization.js";
+import { model as pricedModel } from "../agents/model-catalog-fixtures.test-support.js";
 import * as profileSelection from "../agents/model-profile-selection.js";
 import {
   prepareProfileOwnedThinkingRow,
@@ -450,6 +451,53 @@ describe("prepared status", () => {
       fixture.explicit || fixture.configured || fixture.session ? 0 : 1,
     );
   });
+
+  it.each(["complete", "partial", "transcript", "stale estimate"] as const)(
+    "keeps measured tokens without repricing incomplete requests (%s)",
+    async (source) => {
+      const provider = "acp-antigravity";
+      const model = "priced";
+      const counters = { inputTokens: 20, outputTokens: 4, cacheRead: 12, cacheWrite: 3 };
+      const partial = { ...counters, costStatus: "unavailable" as const };
+      if (source === "transcript") {
+        vi.spyOn(transcriptUsage, "readRecentSessionUsageFromTranscriptAsync").mockResolvedValue(
+          partial,
+        );
+      }
+      const text = await render({
+        provider,
+        model,
+        thinkingCatalog: [modelLimits(provider, model, 100_000)],
+        cfg: {
+          models: {
+            providers: {
+              [provider]: {
+                baseUrl: "https://fixture.example.test",
+                models: [
+                  pricedModel(model, "Priced", {
+                    cost: { input: 2, output: 6, cacheRead: 1, cacheWrite: 3 },
+                  }),
+                ],
+              },
+            },
+          },
+        },
+        includeTranscriptUsage: source === "transcript",
+        sessionEntry: entry({
+          modelProvider: provider,
+          model,
+          ...(source === "transcript" ? {} : source === "complete" ? counters : partial),
+          ...(source === "stale estimate" ? { estimatedCostUsd: 0.25 } : {}),
+        }),
+      });
+      expect(text).toContain("20 in / 4 out");
+      if (source === "complete") {
+        expect(text).toContain("Cost: $0.0001");
+      } else {
+        expect(text).not.toContain("Cost:");
+      }
+    },
+  );
 
   it.each([
     {

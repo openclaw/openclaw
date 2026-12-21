@@ -2102,6 +2102,11 @@ export async function runAcpHarnessAttempt(params: {
     }
     if (unpriced) {
       reply.usage.cost.status = "unavailable";
+      if (attemptUsage?.total !== undefined) {
+        attemptUsage.costStatus = "unavailable";
+      }
+    } else if (attemptUsage?.total === 0) {
+      attemptUsage.usageReport = reply.usage.usageReport = { state: "available" };
     }
     assistant = reply;
     const preparation = {
@@ -2128,6 +2133,7 @@ export async function runAcpHarnessAttempt(params: {
     };
     for (const { message, idempotencyKey } of toolCalls.transcript(attribution, requestId)) {
       if (message.role === "assistant") {
+        message.provider = "openclaw";
         message.usage.usageReport = { state: "unavailable" };
       }
       await append(message, idempotencyKey, "tool");

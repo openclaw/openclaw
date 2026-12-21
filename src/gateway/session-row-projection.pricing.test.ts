@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { expect, it, vi } from "vitest";
 import { model } from "../agents/model-catalog-fixtures.test-support.js";
+import { projectSessionBillingSnapshot } from "../config/sessions/session-entry-usage.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import {
@@ -8,6 +9,53 @@ import {
   withSessionRowProjectionState,
 } from "./session-row-projection.test-support.js";
 import { listProjectedSessions } from "./session-utils-list.js";
+
+it("does not reprice a partial native retry from retained session counters", () =>
+  withSessionRowProjectionState(async (create) => {
+    const provider = "acp-antigravity";
+    const cost = { input: 2, output: 6, cacheRead: 1, cacheWrite: 3 };
+    const cfg: OpenClawConfig = {
+      agents: { entries: { main: {} }, defaults: { model: "acp-antigravity/priced" } },
+      models: {
+        providers: {
+          [provider]: {
+            baseUrl: "https://fixture.example.test",
+            models: [model("priced", "Priced", { cost })],
+          },
+        },
+      },
+    };
+    const counts = { input: 20, output: 4, cacheRead: 12, cacheWrite: 3, total: 39 };
+    const partial = projectSessionBillingSnapshot(
+      { ...counts, costStatus: "unavailable" },
+      undefined,
+    );
+    expect(partial).toMatchObject({
+      inputTokens: 20,
+      outputTokens: 4,
+      cacheRead: 12,
+      cacheWrite: 3,
+    });
+    const identity = { modelProvider: provider, model: "priced" };
+    const complete = projectSessionBillingSnapshot(counts, undefined);
+    seedProjectionRow("partial", { ...identity, ...partial });
+    seedProjectionRow("recovered", { ...identity, ...partial, ...complete });
+    seedProjectionRow("legacy", {
+      ...identity,
+      inputTokens: 20,
+      outputTokens: 4,
+      cacheRead: 12,
+      cacheWrite: 3,
+    });
+    const projection = await create({ cfg, modelCatalog: [] });
+    await projection.ensureMaterialized();
+    const { sessions } = await listProjectedSessions({ projection, opts: { limit: 10 } });
+    const prices = new Map(sessions.map((row) => [row.key, row.estimatedCostUsd]));
+    expect(prices.get("agent:main:legacy")).toBeCloseTo(0.000085, 9);
+    expect(prices.get("agent:main:recovered")).toBeCloseTo(0.000085, 9);
+    expect(prices.has("agent:main:partial")).toBe(true);
+    expect(prices.get("agent:main:partial")).toBeUndefined();
+  }));
 
 it("prepares prices before row projection and refreshes them at config publication", () =>
   withSessionRowProjectionState(async (create) => {

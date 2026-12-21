@@ -145,6 +145,7 @@ export const SESSION_RUN_USAGE_CLEAR_PATCH = {
   cacheWrite: undefined,
   cacheUnmeasuredInput: undefined,
   estimatedCostUsd: undefined,
+  costStatus: undefined,
   promptCacheExpiresAt: undefined,
 } satisfies Partial<InternalSessionEntry>;
 

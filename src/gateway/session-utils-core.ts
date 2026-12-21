@@ -129,30 +129,32 @@ export function resolveEstimatedSessionCostUsd(params: {
   model?: string;
   entry?: Pick<
     SessionEntry,
-    "estimatedCostUsd" | "inputTokens" | "outputTokens" | "cacheRead" | "cacheWrite" | "usageReport"
+    | "estimatedCostUsd"
+    | "inputTokens"
+    | "outputTokens"
+    | "cacheRead"
+    | "cacheWrite"
+    | "usageReport"
+    | "costStatus"
   >;
   explicitCostUsd?: number;
   rowContext?: SessionListRowContext;
 }): number | undefined {
-  if (params.entry?.usageReport?.state === "unavailable") {
+  const { entry } = params;
+  if (entry?.usageReport?.state === "unavailable" || entry?.costStatus === "unavailable") {
     return undefined;
   }
   const explicitCostUsd = asNonNegativeFiniteNumber(
-    params.explicitCostUsd ?? params.entry?.estimatedCostUsd,
+    params.explicitCostUsd ?? entry?.estimatedCostUsd,
   );
   if (explicitCostUsd !== undefined) {
     return explicitCostUsd;
   }
-  const input = asPositiveFiniteNumber(params.entry?.inputTokens);
-  const output = asPositiveFiniteNumber(params.entry?.outputTokens);
-  const cacheRead = asPositiveFiniteNumber(params.entry?.cacheRead);
-  const cacheWrite = asPositiveFiniteNumber(params.entry?.cacheWrite);
-  if (
-    input === undefined &&
-    output === undefined &&
-    cacheRead === undefined &&
-    cacheWrite === undefined
-  ) {
+  const input = asPositiveFiniteNumber(entry?.inputTokens);
+  const output = asPositiveFiniteNumber(entry?.outputTokens);
+  const cacheRead = asPositiveFiniteNumber(entry?.cacheRead);
+  const cacheWrite = asPositiveFiniteNumber(entry?.cacheWrite);
+  if (!input && !output && !cacheRead && !cacheWrite) {
     return undefined;
   }
   const cost = params.rowContext?.modelCostPricing?.resolve(params.provider, params.model);
@@ -160,12 +162,7 @@ export function resolveEstimatedSessionCostUsd(params: {
     return undefined;
   }
   const estimated = estimateAggregateUsageCost({
-    usage: {
-      ...(input !== undefined ? { input } : {}),
-      ...(output !== undefined ? { output } : {}),
-      ...(cacheRead !== undefined ? { cacheRead } : {}),
-      ...(cacheWrite !== undefined ? { cacheWrite } : {}),
-    },
+    usage: { input, output, cacheRead, cacheWrite },
     cost,
   });
   return asNonNegativeFiniteNumber(estimated);

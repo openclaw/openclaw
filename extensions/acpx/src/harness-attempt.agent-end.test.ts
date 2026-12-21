@@ -1273,9 +1273,14 @@ describe("runAcpHarnessAttempt agent_end dispatch", () => {
       expect(result.currentAttemptAssistant?.usage.cost?.status).toBe(
         usage === "zero" ? undefined : "unavailable",
       );
+      if (usage === "zero") {
+        expect(result.attemptUsage?.usageReport).toEqual({ state: "available" });
+        expect(result.currentAttemptAssistant?.usage.usageReport).toEqual({ state: "available" });
+      }
       expect(transcriptMock.appendStrict.mock.calls.map(([call]) => call.message)).toEqual([
         expect.objectContaining({
           role: "assistant",
+          provider: "openclaw",
           usage: expect.objectContaining({ usageReport: { state: "unavailable" } }),
           content: [expect.objectContaining({ type: "toolCall", id: "completed-tool" })],
         }),
@@ -3709,6 +3714,7 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
       expect(result.assistantTexts).toEqual([reply]);
       const counters = original ? { input: 11, output: 2 } : { input: 6, output: 1 };
       expect(result.attemptUsage).toMatchObject({ ...counters, total, ...coverage });
+      expect(result.attemptUsage?.costStatus).toBe(original ? undefined : "unavailable");
       expect(result.currentAttemptAssistant).toMatchObject({
         idempotencyKey: `${requestIds[0]}:acp:assistant`,
         usage: { ...counters, totalTokens: total, ...coverage },

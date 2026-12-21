@@ -42,6 +42,7 @@ export function projectSessionBillingSnapshot(
       cacheWrite: undefined,
       cacheUnmeasuredInput: undefined,
       estimatedCostUsd: undefined,
+      costStatus: undefined,
     };
   }
   if (!hasBillableUsage(usage)) {
@@ -59,7 +60,8 @@ export function projectSessionBillingSnapshot(
           cacheUnmeasuredInput: unmeasuredCacheInput(usage) || undefined,
         }
       : {}),
-    estimatedCostUsd,
+    estimatedCostUsd: usage.costStatus === "unavailable" ? undefined : estimatedCostUsd,
+    costStatus: usage.costStatus === "unavailable" ? usage.costStatus : undefined,
   };
 }
 
