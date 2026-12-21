@@ -240,16 +240,16 @@ it("releases cached childLinks when archived parents are demoted", async () => {
       projection,
       opts: { archived: true, limit: 1, offset: 104 },
     });
-    let firstArchivedLinks: WeakRef<object> | undefined;
-    {
+    function captureFirstArchivedLinks() {
       const firstRow = projection.describe({ agentId: "main", key: archivedParents[0]! });
       expect(firstRow?.materialized.source.childLinks?.length).toBe(1);
-      firstArchivedLinks = new WeakRef(firstRow!.materialized.source.childLinks!);
+      return weak(firstRow!.materialized.source.childLinks!);
     }
+    const firstArchivedLinks = captureFirstArchivedLinks();
     await listProjectedSessions({
       projection,
       opts: { archived: true, limit: 104, offset: 0 },
     });
-    await expectCollected(firstArchivedLinks);
+    await expectCollected(weakControl(), firstArchivedLinks);
   });
 });
