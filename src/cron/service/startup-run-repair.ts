@@ -213,7 +213,7 @@ export function restoreFinalizedStartupRun(params: {
     ) {
       job.state.lastFailureAlertAtMs = endedAt;
       if (entry.status === "skipped") {
-        job.state.failureAlertIncident = { ...job.state.failureAlertIncident, scope: "run" };
+        job.state.failureAlertIncident = { scope: "run" };
       }
     }
   }

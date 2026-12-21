@@ -210,6 +210,13 @@ it("keeps a recovered skip alert in cooldown after a healthy trigger check", asy
   now += 1_000;
   await outcome({ status: "skipped" });
   expect(send).toHaveBeenCalledOnce();
+  now += 60_000;
+  await outcome({
+    status: "error",
+    error: "check failed",
+    ...cronScriptFailureMetadata("trigger", "internal_error"),
+  });
+  expect(send).toHaveBeenCalledTimes(2);
 });
 
 it("resumes skipped alerts after a clock rollback only after durable persistence", async () => {
