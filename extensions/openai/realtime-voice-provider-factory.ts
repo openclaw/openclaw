@@ -234,7 +234,7 @@ export function buildOpenAIRealtimeVoiceProvider(
         }
         if (requiresOpenAIGptLiveSubscriptionAuth(model)) {
           throw new Error(
-            "gpt-live-1.1-codex requires the ChatGPT voice route in Talk or a Gateway relay",
+            `${model.toLowerCase()} requires the ChatGPT voice route in Talk or a Gateway relay`,
           );
         }
         return new OpenAIQuicksilverVoiceBridge(

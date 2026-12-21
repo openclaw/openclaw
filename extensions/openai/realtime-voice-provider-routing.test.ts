@@ -48,6 +48,7 @@ import { createOpenAIRealtimeTestSupport } from "./realtime-voice-test-support.j
 const OPAQUE_REALTIME_MODEL = "gpt-live-test-canary";
 const GA_MODEL = "gpt-realtime-2.1";
 const SUBSCRIPTION_MODEL = "gpt-live-1-codex";
+const CHATGPT_ONLY_MODELS = ["gpt-live-1.1-codex", "gpt-live-1.2-codex"] as const;
 const PLATFORM_KEY = "test-api-key-platform";
 const customEndpoint = {
   baseUrl: "wss://voice.example.test/realtime",
@@ -156,6 +157,11 @@ describe("OpenAI realtime voice provider routing", () => {
     [SUBSCRIPTION_MODEL, true, "token", undefined],
     [SUBSCRIPTION_MODEL, true, undefined, "api-key"],
     ["gpt-live-1.1-codex", true, undefined, undefined],
+    ["gpt-live-1.2-codex", true, undefined, undefined],
+    ["  GPT-LIVE-1.2-CODEX  ", true, undefined, undefined],
+    ["gpt-live-1.2-codex", true, "oauth", "chatgpt-sign-in"],
+    ["gpt-live-1.2-codex", false, "oauth", "chatgpt-sign-in"],
+    ["gpt-live-1.2-codex-preview", true, "oauth", "api-key"],
     [GA_MODEL, true, "oauth", "api-key"],
     [GA_MODEL, false, "oauth", "chatgpt-sign-in"],
   ] as const)(
@@ -472,26 +478,27 @@ describe("OpenAI realtime voice provider routing", () => {
     );
   });
 
-  it("lists Live 1.1 Codex and uses ChatGPT for Talk even with a Platform key", async () => {
-    const model = "gpt-live-1.1-codex";
-    const oauthToken = accountToken("account-123");
-    mockOAuth(oauthToken);
-    mockAuthTypes("oauth");
-    const { provider, internalApi, ready, session, createBrowserSession } = browserFixture();
-    const request = { ...browserRequest, providerConfig: { model, apiKey: PLATFORM_KEY }, model };
+  it.each(CHATGPT_ONLY_MODELS)(
+    "lists %s and uses ChatGPT even with a Platform key",
+    async (model) => {
+      const oauthToken = accountToken("account-123");
+      mockOAuth(oauthToken);
+      mockAuthTypes("oauth");
+      const { provider, internalApi, ready, session, createBrowserSession } = browserFixture();
+      const request = { ...browserRequest, providerConfig: { model, apiKey: PLATFORM_KEY }, model };
 
-    expect(provider.models).toContain(model);
-    expect(await ready(request)).toBe(true);
-    expect(await internalApi.isGatewayRelayConfiguredAsync?.(request)).toBe(true);
-    await session(request);
-    expect(createBrowserSession).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ model }),
-      oauth(oauthToken, "account-123"),
-    );
-  });
+      expect(provider.models).toContain(model);
+      expect(await ready(request)).toBe(true);
+      expect(await internalApi.isGatewayRelayConfiguredAsync?.(request)).toBe(true);
+      await session(request);
+      expect(createBrowserSession).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ model }),
+        oauth(oauthToken, "account-123"),
+      );
+    },
+  );
 
-  it("does not start Talk or gateway relay Live 1.1 Codex with only a Platform key", async () => {
-    const model = "gpt-live-1.1-codex";
+  it.each(CHATGPT_ONLY_MODELS)("rejects key-only Talk and relay for %s", async (model) => {
     const providerConfig = { model, apiKey: PLATFORM_KEY };
     const request = { ...browserRequest, providerConfig, model };
     const { provider, internalApi, ready, session, createBrowserSession } = browserFixture();
@@ -506,8 +513,9 @@ describe("OpenAI realtime voice provider routing", () => {
     try {
       expect(await ready(request)).toBe(false);
       expect(await internalApi.isGatewayRelayConfiguredAsync(request)).toBe(false);
-      await expect(session(request)).rejects.toThrow("requires ChatGPT sign-in");
-      await expect(bridge.connect()).rejects.toThrow("requires ChatGPT sign-in");
+      const message = `${model} requires ChatGPT sign-in`;
+      await expect(session(request)).rejects.toThrow(message);
+      await expect(bridge.connect()).rejects.toThrow(message);
       expect(createBrowserSession).not.toHaveBeenCalled();
       expect(fetchOffer).not.toHaveBeenCalled();
       expect(FakeWebSocket.instances).toHaveLength(0);
@@ -515,6 +523,16 @@ describe("OpenAI realtime voice provider routing", () => {
       await bridge.close();
       vi.unstubAllGlobals();
     }
+  });
+
+  it.each(CHATGPT_ONLY_MODELS)("blocks direct Platform connections for %s", async (model) => {
+    const { provider } = browserFixture();
+    const providerConfig = { model, apiKey: PLATFORM_KEY };
+    expect(provider.isConfigured({ providerConfig })).toBe(false);
+    expect(await provider.isConfiguredAsync?.({ providerConfig })).toBe(false);
+    expect(() =>
+      provider.createBridge({ providerConfig, onAudio: vi.fn(), onClearAudio: vi.fn() }),
+    ).toThrow(`${model} requires the ChatGPT voice route`);
   });
 
   it("rejects OAuth-only gpt-live-1 before broker session creation", async () => {

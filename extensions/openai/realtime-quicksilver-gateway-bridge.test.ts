@@ -1,4 +1,4 @@
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { assert, describe, expect, it, onTestFinished, vi } from "vitest";
 import { openAIRealtimeHost } from "./realtime-host.js";
 import { OpenAIQuicksilverPendingAudio } from "./realtime-quicksilver-audio-buffer.js";
 import { createBridgeCallbacks } from "./realtime-quicksilver-bridge.test-support.js";
@@ -86,23 +86,30 @@ function connectSideband(
 }
 
 describe("GPT-Live gateway relay bridge", () => {
-  it("sends the explicit Live 1.1 selector in the Discord relay's ChatGPT WebRTC offer", async () => {
-    const { bridge, fetchImpl } = createBridge({ model: "gpt-live-1.1-codex" });
-    onTestFinished(() => bridge.close());
+  it.each(["gpt-live-1.1-codex", "gpt-live-1.2-codex"])(
+    "sends %s and Cove in the Discord relay's ChatGPT WebRTC offer",
+    async (model) => {
+      const { bridge, fetchImpl } = createBridge({ model, voice: undefined });
+      onTestFinished(() => bridge.close());
 
-    await bridge.connect();
+      await bridge.connect();
 
-    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
-      "https://chatgpt.com/backend-api/codex/realtime/calls?intent=quicksilver&architecture=avas",
-      expect.objectContaining({
-        headers: expect.objectContaining({
-          Authorization: "Bearer oauth-token",
-          "Content-Type": "application/json",
+      expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
+        "https://chatgpt.com/backend-api/codex/realtime/calls?intent=quicksilver&architecture=avas",
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            Authorization: "Bearer oauth-token",
+            "Content-Type": "application/json",
+          }),
         }),
-        body: expect.stringContaining('"model":"gpt-live-1.1-codex"'),
-      }),
-    );
-  });
+      );
+      const body = fetchImpl.mock.calls[0]?.[1]?.body;
+      assert(typeof body === "string");
+      expect(JSON.parse(body)).toMatchObject({
+        session: { model, audio: { output: { voice: "cove" } } },
+      });
+    },
+  );
 
   it.each(["accepted", "rejected"])(
     "retains early readiness until the WebRTC answer is %s",

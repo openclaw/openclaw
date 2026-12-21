@@ -122,16 +122,16 @@ When configuring multiple providers, select one explicitly.
 
 OpenAI browser WebRTC and Gateway-relay Talk support native GPT-Live. Select
 `gpt-live-1` for the public API or `gpt-live-1-codex` for the Codex route in
-**Settings → Talk**. The public API requires a Platform key; the Codex route
-prefers an OpenClaw ChatGPT OAuth profile and falls back to Platform API-key
-authentication. Browser Talk uses client WebRTC with Gateway-owned control.
-Gateway relay uses direct Platform-key WebSockets for `gpt-live-1` and
-Gateway-owned WebRTC for `gpt-live-1-codex`. Discord uses these same Gateway
-bridges when configured with the corresponding Live model.
+**Settings → Talk**. The public API requires a Platform key. `gpt-live-1-codex`
+prefers ChatGPT sign-in and falls back to a Platform API key.
 
-To request GPT-Live-1.1 on the Codex route, select `gpt-live-1.1-codex` in
-**Settings → Talk** or set `talk.realtime.model` to that value. This selector
-requires ChatGPT sign-in and does not fall back to a Platform API key.
+For GPT-Live 1.2 or 1.1, select `gpt-live-1.2-codex` or `gpt-live-1.1-codex`
+in **Settings → Talk** or set `talk.realtime.model` to the matching ID.
+Both require ChatGPT sign-in and never fall back to a Platform API key.
+
+Browser Talk uses client WebRTC with Gateway-owned control. Gateway relay and
+Discord use direct Platform-key WebSockets for `gpt-live-1` and Gateway-owned
+WebRTC for all three Codex models.
 
 Account-issued, unlisted routes can be set in `talk.realtime.model`; they
 require a Platform key. GPT-Live browser Talk also requires the bundled `openai` plugin
@@ -154,9 +154,9 @@ for configuration and the limits on host-enforced meeting participation.
 
 | Consumer                    | GPT-Live status                                                                                |
 | --------------------------- | ---------------------------------------------------------------------------------------------- |
-| Browser Talk                | Codex route: OAuth-first; public API and unlisted routes: Platform-key client WebRTC           |
-| Gateway-relay Talk          | Codex route: OAuth-first WebRTC; public API and unlisted routes: direct Platform-key transport |
-| Discord realtime voice      | Same Gateway bridges as Talk: Codex OAuth-first WebRTC or public Platform-key WebSocket        |
+| Browser Talk                | Client WebRTC; public API and unlisted routes require a Platform key                           |
+| Gateway-relay Talk          | Codex route: server-side WebRTC; public API and unlisted routes: direct Platform-key transport |
+| Discord realtime voice      | Same bridges as Gateway-relay Talk                                                             |
 | Voice Call and telephony    | Platform-key backend WebSocket                                                                 |
 | iOS client-owned Talk       | Implemented; GPT-Live device live verification pending                                         |
 | Apple Watch standalone Talk | Gateway-controlled WebRTC implemented; physical Watch verification pending                     |

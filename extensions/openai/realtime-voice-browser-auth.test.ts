@@ -526,11 +526,11 @@ describe("OpenAI realtime public projection", () => {
           " ",
         ),
     },
-    {
-      model: "gpt-live-1-codex",
+    ...["gpt-live-1-codex", "gpt-live-1.1-codex", "gpt-live-1.2-codex"].map((model) => ({
+      model,
       selectedVoice: "spruce",
       voices: ["arbor", "breeze", "cove", "ember", "juniper", "maple", "sol", "spruce", "vale"],
-    },
+    })),
   ])("publishes $model with its own catalog voice profile", ({ model, selectedVoice, voices }) => {
     const { provider, api, project } = projectionFixture(true);
 
@@ -542,6 +542,7 @@ describe("OpenAI realtime public projection", () => {
       supportsBargeIn: false,
       handlesInputAudioBargeIn: true,
       supportsActivationNameGating: false,
+      supportsVideoFrames: false,
       voices,
       voiceSelectionPolicy: "allowlist-default",
     });

@@ -5,10 +5,13 @@ import { OPENAI_GPT_LIVE_SUBSCRIPTION_DEFAULTS } from "./model-profiles/gpt-live
 
 export const OPENAI_GPT_LIVE_MODEL_PREFIX = "gpt-live";
 
-const OPENAI_GPT_LIVE_OAUTH_ONLY_MODEL = "gpt-live-1.1-codex";
+export const OPENAI_GPT_LIVE_OAUTH_ONLY_MODELS = [
+  "gpt-live-1.1-codex",
+  "gpt-live-1.2-codex",
+] as const;
 const OPENAI_GPT_LIVE_CODEX_MODELS = [
   "gpt-live-1-codex",
-  OPENAI_GPT_LIVE_OAUTH_ONLY_MODEL,
+  ...OPENAI_GPT_LIVE_OAUTH_ONLY_MODELS,
 ] as const;
 export const OPENAI_GPT_LIVE_MODELS = ["gpt-live-1", ...OPENAI_GPT_LIVE_CODEX_MODELS] as const;
 const OPENAI_GPT_LIVE_API_VOICES = [
@@ -62,7 +65,8 @@ export function isOpenAIGptLiveSubscriptionModel(model: string | undefined): boo
 }
 
 export function requiresOpenAIGptLiveSubscriptionAuth(model: string | undefined): boolean {
-  return model?.trim().toLowerCase() === OPENAI_GPT_LIVE_OAUTH_ONLY_MODEL;
+  const normalized = model?.trim().toLowerCase();
+  return OPENAI_GPT_LIVE_OAUTH_ONLY_MODELS.some((candidate) => candidate === normalized);
 }
 
 export function isSupportedOpenAIGptLiveModel(model: string | undefined): boolean {

@@ -1,3 +1,5 @@
+import { OPENAI_GPT_LIVE_OAUTH_ONLY_MODELS } from "./realtime-quicksilver.js";
+
 export const OPENAI_GPT_LIVE_AUTH_REQUIRED = "GPT-Live Talk requires an OpenAI Platform API key";
 export const OPENAI_GPT_LIVE_AUTHORED_PLATFORM_AUTH_UNAVAILABLE =
   "GPT-Live Talk requires a working OpenAI Platform API key. The selected Platform API-key source could not be resolved; fix or remove it.";
@@ -5,8 +7,10 @@ export const OPENAI_GPT_LIVE_PUBLIC_AUTH_REQUIRED =
   "GPT-Live Talk requires either an OpenAI Platform API key or a ChatGPT OAuth subscription profile";
 export const OPENAI_GPT_LIVE_PUBLIC_AUTHORED_PLATFORM_AUTH_UNAVAILABLE =
   "GPT-Live Talk requires a working OpenAI Platform API key or ChatGPT OAuth subscription profile. No OAuth profile was available and the selected Platform API-key source could not be resolved; fix or remove it.";
-export const OPENAI_GPT_LIVE_CHATGPT_AUTH_REQUIRED =
-  "gpt-live-1.1-codex requires ChatGPT sign-in. Connect a ChatGPT account in OpenClaw or select a different voice model. A Platform API key cannot be used for this model.";
+
+export function buildOpenAIGptLiveChatGptAuthRequiredMessage(model: string): string {
+  return `${model.trim().toLowerCase()} requires ChatGPT sign-in. Connect a ChatGPT account in OpenClaw or select a different voice model. A Platform API key cannot be used for this model.`;
+}
 
 export function projectOpenAIQuicksilverAuthErrorMessage(error: unknown): string {
   const message = error instanceof Error ? error.message : "";
@@ -15,7 +19,9 @@ export function projectOpenAIQuicksilverAuthErrorMessage(error: unknown): string
     message === OPENAI_GPT_LIVE_AUTHORED_PLATFORM_AUTH_UNAVAILABLE ||
     message === OPENAI_GPT_LIVE_PUBLIC_AUTH_REQUIRED ||
     message === OPENAI_GPT_LIVE_PUBLIC_AUTHORED_PLATFORM_AUTH_UNAVAILABLE ||
-    message === OPENAI_GPT_LIVE_CHATGPT_AUTH_REQUIRED
+    OPENAI_GPT_LIVE_OAUTH_ONLY_MODELS.some(
+      (model) => message === buildOpenAIGptLiveChatGptAuthRequiredMessage(model),
+    )
   ) {
     return message;
   }
