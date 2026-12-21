@@ -190,6 +190,10 @@ it("binds a switched queued recording to the selected account and endpoint", asy
       "main",
     ),
   ).toBe(false);
+
+  refresh(queue, { explicitModelSelection: true, nextModel: "Voice" });
+  const missing = expectDefined(readUnsentRecording(recorder), "missing exact model");
+  await expect(missing.queuedRevision).resolves.toBeUndefined();
 });
 
 it.each(["store", "agent"] as const)(

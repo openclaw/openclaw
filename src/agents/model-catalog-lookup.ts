@@ -179,11 +179,9 @@ export function createCapturedModelLookup(
   return (provider: string, id: string) => byIdentity.get(keyOf({ provider, id }));
 }
 
-export function findSelectedCatalogEntry(params: {
-  catalog?: readonly ModelCatalogEntry[];
-  provider: string;
-  model: string;
-}): ModelCatalogEntry | undefined {
+export function findSelectedCatalogEntry<
+  T extends Pick<ModelCatalogEntry, "provider" | "id">,
+>(params: { catalog?: readonly T[]; provider: string; model: string }): T | undefined {
   const normalizedProvider = normalizeProviderId(params.provider);
   // Selection already resolved the provider. A repeated prefix can be
   // literal, so a partial refresh must not substitute a different model.

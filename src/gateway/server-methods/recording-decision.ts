@@ -6,7 +6,7 @@ import type {
 import { isDefaultAgentRuntimeId } from "../../agents/agent-runtime-id.js";
 import { resolveEffectiveAgentDir } from "../../agents/agent-scope-config.js";
 import { createModelCatalogDecisions } from "../../agents/model-catalog-decisions.js";
-import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
+import { findSelectedCatalogEntry } from "../../agents/model-catalog-lookup.js";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import { previewModelFallbackAttempt } from "../../agents/model-fallback-plan.js";
 import { resolveFallbackAuthProfileId } from "../../agents/model-fallback-rate-limit.js";
@@ -156,7 +156,7 @@ export function recordingDecision(input: {
     return unavailable;
   }
   const { provider, model } = attempt;
-  const row = findModelInCatalog(catalog.models, provider, model);
+  const row = findSelectedCatalogEntry({ catalog: catalog.models, provider, model });
   const runtime = runtimeFor(provider, model);
   const choice =
     isDefaultAgentRuntimeId(runtime) || row?.agentRuntime?.id === runtime
@@ -181,7 +181,7 @@ export function recordingDecision(input: {
           pinnedProfileId: profile,
         })
       : facts?.projector;
-  const logical = chosen && findModelInCatalog(chosen.snapshot.entries, provider, model);
+  const logical = findSelectedCatalogEntry({ catalog: chosen?.snapshot.entries, provider, model });
   const { entry, evaluation } =
     (logical && chosen?.prepareRuntimeVariant(logical, "openclaw")()) ?? {};
   const requiredProfile = named ? profile : entry && chosen?.pinnedProfileForEntry(entry);
@@ -204,7 +204,7 @@ export function recordingDecision(input: {
     : choice.input?.includes("audio") === true;
   if (!supported) {
     const discovered = input.discovered;
-    const refreshed = discovered && findModelInCatalog(discovered.entries, provider, model);
+    const refreshed = findSelectedCatalogEntry({ catalog: discovered?.entries, provider, model });
     if (
       !refreshed ||
       !acceptsAudioBlocks(refreshed.api) ||

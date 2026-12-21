@@ -11,7 +11,7 @@ import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.typ
 import type { readUnsentRecording } from "../sessions/user-turn-transcript-admission.js";
 import { isDefaultAgentRuntimeId, OPENCLAW_AGENT_RUNTIME_ID } from "./agent-runtime-id.js";
 import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
-import { findModelInCatalog } from "./model-catalog-lookup.js";
+import { findSelectedCatalogEntry } from "./model-catalog-lookup.js";
 import { modelTransportRoutesPhysicallyMatch } from "./model-compat-catalog.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 
@@ -108,7 +108,7 @@ export async function captureQueuedRecordingRevision(target: {
     preferredProfileId: profileId,
     pinnedProfileId: profileId,
   });
-  const row = findModelInCatalog(decisions.snapshot.entries, provider, model);
+  const row = findSelectedCatalogEntry({ catalog: decisions.snapshot.entries, provider, model });
   if (!row || !decisions.isCurrent()) {
     return undefined;
   }
