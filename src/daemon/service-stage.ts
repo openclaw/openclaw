@@ -161,7 +161,8 @@ export async function removeReconcileBackups(primary: string): Promise<void> {
 }
 
 export async function readServiceInputState(file: string): Promise<GatewayServiceFileState | null> {
-  return await readServiceFileState(await fs.realpath(file).catch(() => file));
+  const dropIn = file.endsWith(".conf") && path.basename(path.dirname(file)).endsWith("service.d");
+  return await readServiceFileState(dropIn ? await fs.realpath(file).catch(() => file) : file);
 }
 
 export async function readServiceFileState(file: string): Promise<GatewayServiceFileState | null> {
