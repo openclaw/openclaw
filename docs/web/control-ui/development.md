@@ -38,13 +38,13 @@ checker's growth and build-variance allowances; the baseline itself may not exce
 325,000 B. Startup CSS is limited to one request. Each complete chat and New Session
 boot is limited to three CSS requests: the initial sheet, shared route styles,
 and the route's own sheet. Optional component styles stay with their lazy modules.
-CSS consolidation is bounded by the largest-sheet cap and fixed total CSS ceilings
-of 303,372 B gzip and 1,595,521 B raw. If the merge base already exceeds a ceiling,
+The performance report checks the largest sheet and total CSS, both raw and
+compressed. If the merge base already exceeds a ceiling,
 only 64 B of build variance is allowed. Startup CSS growth must stay below 1.5 KiB
 against the merge base; splitting files is not a byte reduction.
 The boot manifest retains reachable CSS imports even when extraction removes their
 JavaScript source-map entries. Complete boot JavaScript is capped
-at 1,500,000 B gzip for chat and 1,035,000 B gzip for New Session, including the
+at 1,357,824 B gzip for chat and 831,030 B gzip for New Session, including the
 initial-entry assets. Chat content modulepreload hints use low fetch priority while
 the composer and shared prerequisites retain normal priority, so signing and input
 readiness can pass larger route downloads. Requested assets and lazy evaluation
@@ -60,8 +60,8 @@ both builds contain route preload templates. Older builds report that comparison
 as unavailable, so use a cold-load network capture to compare their complete boot
 cost.
 
-JavaScript is limited to 9 initial-entry requests, 27 complete chat boot requests,
-and 22 complete New Session boot requests. These caps catch facade regressions
+JavaScript is limited to 7 initial-entry requests, 20 complete chat boot requests,
+and 17 complete New Session boot requests. These caps catch facade regressions
 caused by top-level await disabling chunk optimization. `pnpm ui:check-performance` enforces the route byte and request
 limits locally and in CI; `pnpm ui:build` does not check them.
 Worker scripts and other URL assets remain available in the offline cache without
@@ -90,11 +90,10 @@ After a Gateway update, already-open tabs reload the current build when they enc
 
 Bundled public assets (themes, fonts, icons, and artwork) use `?v=<build-id>` URLs with a one-year immutable HTTP cache. The ID includes a digest of the public files, so rebuilding changed files at the same commit also changes their URLs. The Gateway snapshots this identity at startup; restart it after rebuilding an in-place installation. Unversioned requests, stale IDs, documents, `sw.js`, and custom `gateway.controlUi.root` installs keep `Cache-Control: no-cache`. The service worker caches matching current-build public URLs for offline reuse.
 
-The build precompresses bundled assets of at least 16 KiB into Brotli and gzip
-sidecars, keeping each sidecar only when it is smaller than the original. CSS
-and the startup assets measured by the performance gate are compressed at any
-size. This limits file counts in installed packages while preserving startup
-transfer costs. Missing sidecars fall back to the
+The build tries Brotli and gzip compression for CSS, `sw.js`, and measured
+startup assets at any size. Other bundled assets have size thresholds to limit
+file counts in installed packages. The build keeps each compressed sidecar only
+when it is smaller than the original. Missing sidecars fall back to the
 original asset without on-the-fly compression; performance budgets count those
 identity bytes. Gzip uses
 the pinned, build-only libdeflate WebAssembly encoder at level 12 rather than a
@@ -182,7 +181,7 @@ without blocking the frame; the application waits for that sheet before mounting
 and replaces the static children in the same task as its first render.
 
 This frame contains no saved conversation or interactive controls. Earlier display
-of a retained transcript is a separate [design proposal](/reference/control-ui-warm-transcript-design).
+of a retained transcript is a separate [design proposal](https://github.com/openclaw/openclaw/blob/main/contributing/reference/control-ui-warm-transcript-design.md).
 
 ### Measure cold HTTP delivery
 

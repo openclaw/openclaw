@@ -150,7 +150,6 @@ function createZaloWebhookIngress(options: {
       );
     },
     pollIntervalMs: ZALO_WEBHOOK_DRAIN_INTERVAL_MS,
-    // Standard 30-day tombstones dominate the retired 5-minute / 5,000-key replay cache.
     retention: {
       failedMaxEntries: 5_000,
     },

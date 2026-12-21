@@ -1,17 +1,18 @@
-import { isSubagentEnvelopeSession } from "../../agents/subagents/spawn/subagent-capabilities.js";
-import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { readExecRequestOwners } from "../../infra/exec-request-context.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import { consumeSelectedSystemEventEntries } from "../../infra/system-events.js";
-import { logWarn } from "../../logger.js";
 import { channelRouteDedupeKey } from "../../plugin-sdk/channel-route.js";
+import {
+  bindGatewayContextResolver,
+  getSharedGatewayContextResolver,
+  withPluginRuntimeGatewayContextResolver,
+} from "../../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { fold, type Owed } from "../../sessions/owed.js";
 import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
-import { postSessionNotice } from "../../sessions/session-notice.js";
 import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
-import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
+import { withExecResultHandoff } from "../../state/agent-database-preparation-context.js";
 import {
   claimSessionEventOccurrenceInput,
   prepareSessionEventInput,
@@ -20,12 +21,21 @@ import type {
   SessionEventOptions,
   SessionEventOutcome,
   SessionEventReceipt,
+  SessionEventTarget,
 } from "./session-event-contract.js";
 import {
   combineSessionEventTargetsForHost,
   enqueueSessionEventForHost,
 } from "./session-event-handoff.js";
-import { getSessionEventRuntimeConfig } from "./session-event-target.js";
+
+function dispatchBatch(text: string, options: SessionEventOptions) {
+  const dispatch = () => enqueueSessionEventForHost(text, options);
+  return options.source === "exec" && options.expectedTarget
+    ? withExecResultHandoff(options.expectedTarget.sessionKey ?? options.sessionKey, dispatch)
+    : dispatch();
+}
+
+type BatchMode = "shared" | "individual" | "retry";
 
 type HeldOccurrence = ReturnType<typeof claimSessionEventOccurrenceInput> & {
   options: SessionEventOptions & {
@@ -33,10 +43,27 @@ type HeldOccurrence = ReturnType<typeof claimSessionEventOccurrenceInput> & {
   };
   queueKey: string;
   retired: boolean;
+  mode: BatchMode;
   releaseAuthority?: () => void;
   settled: Deferred<SessionEventOutcome>;
   accepted: Deferred<Awaited<SessionEventReceipt["accepted"]>>;
-  batch?: { receipt: SessionEventReceipt; size: number; cancelled: Set<HeldOccurrence> };
+  batch?: SharedBatch;
+};
+
+type SharedBatch = {
+  size: number;
+  cancelled: Set<HeldOccurrence>;
+  cancel?: () => boolean;
+  folded?: { head: HeldOccurrence; target: SessionEventTarget; settled: Deferred<boolean> };
+};
+
+type StoredRetry = (
+  target: SessionEventTarget,
+  bind: (cancel: () => boolean) => void,
+) => Promise<boolean>;
+
+type BatchReceipt = SessionEventReceipt & {
+  retryFolded?: (retry: StoredRetry) => Promise<boolean> | undefined;
 };
 
 const lanes = new Map<string, HeldOccurrence[]>();
@@ -45,28 +72,20 @@ const BATCH_SETTLE_MS = 1_000;
 
 const BATCH_MAX_CHARS = 8_000;
 
-const MAX_TURNS_PER_MESSAGE = 20;
-
-const budgets = new Map<string, { since?: number; turns: number; noticed?: true }>();
-const PAUSED = `Paused automatic follow-ups: ${MAX_TURNS_PER_MESSAGE} turns started from background command results since your last message. Send a message to continue; process log keeps each command's output.`;
+function laneKey(agentId: string, sessionKey: string) {
+  return JSON.stringify([agentId, sessionKey]);
+}
 
 export function enqueueBatchedSessionEventForHost(
   text: string,
   options: SessionEventOptions,
-): SessionEventReceipt {
+  mode: BatchMode = "shared",
+): BatchReceipt {
   const target = options.expectedTarget;
   if (!target || options.occurrences || isCronRunSessionKey(options.sessionKey)) {
-    return enqueueSessionEventForHost(text, options);
+    return dispatchBatch(text, options);
   }
-  const key = JSON.stringify([options.agentId, options.sessionKey]);
-  const held = lanes.get(key) ?? [];
-  if (!lanes.has(key)) {
-    lanes.set(key, held);
-    const flushed = new Promise<void>((resolve) => {
-      setTimeout(resolve, BATCH_SETTLE_MS);
-    }).then(() => flush(key, held));
-    void runWithGatewayDetachedWorkContinuation(() => flushed, "session:event").catch(() => {});
-  }
+  const key = laneKey(options.agentId, options.sessionKey);
   options.assertCurrent?.();
   target.assertCurrent?.();
   const { agentId, sessionKey, operatorAuthority } = prepareSessionEventInput(text, options);
@@ -78,13 +97,21 @@ export function enqueueBatchedSessionEventForHost(
     agentId,
     route: structuredClone(options.deliveryContext ?? target.deliveryContext),
     execRequestOwners: readExecRequestOwners(options),
-    cancel: () => ref.member && retire(key, ref.member),
+    cancel: () => {
+      const held = ref.member;
+      if (held?.batch) {
+        cancelBatchMember(key, held, held.batch);
+      } else if (held) {
+        retire(key, held);
+      }
+    },
   });
   const member: HeldOccurrence = {
     ...claim,
     options: { ...options, expectedTarget: target },
     queueKey: resolveSystemEventQueueKey(sessionKey, agentId),
     retired: false,
+    mode,
     settled: createDeferredCore(),
     accepted: createDeferredCore(),
   };
@@ -95,24 +122,68 @@ export function enqueueBatchedSessionEventForHost(
     throw error;
   }
   ref.member = member;
+  const held = lanes.get(key) ?? [];
   held.push(member);
+  if (!lanes.has(key)) {
+    lanes.set(key, held);
+    const flushed = new Promise<void>((resolve) => {
+      setTimeout(resolve, BATCH_SETTLE_MS);
+    }).then(() => startGroup(key, held));
+    void runWithGatewayDetachedWorkContinuation(() => flushed, "session:event").catch(() => {});
+  }
   return {
     id: claim.occurrenceId,
-    cancel: () => {
+    cancel: () =>
+      member.batch
+        ? cancelBatchMember(key, member, member.batch)
+        : !member.retired && claim.ownership.cancel(),
+    retryFolded: (retry) => {
       const batch = member.batch;
-      if (!batch) {
-        return !member.retired && claim.ownership.cancel();
+      const folded = batch?.folded;
+      if (!batch || !folded) {
+        return undefined;
       }
-      batch.cancelled.add(member);
-      return batch.cancelled.size === batch.size && batch.receipt.cancel();
+      // Only the first row survives. Keep every removal callback alive through its retry.
+      if (folded.head === member) {
+        folded.settled.resolve(retry(folded.target, (cancel) => bindCancellation(batch, cancel)));
+      }
+      return folded.settled.promise;
     },
     settled: member.settled.promise,
     accepted: member.accepted.promise,
   };
 }
 
+function cancelBatchMember(key: string, member: HeldOccurrence, batch: SharedBatch) {
+  if ((member.retired && !batch.folded) || batch.cancelled.has(member)) {
+    return false;
+  }
+  batch.cancelled.add(member);
+  if (batch.cancelled.size < batch.size) {
+    return false;
+  }
+  if (batch.cancel) {
+    return batch.cancel();
+  }
+  if (batch.folded) {
+    return false;
+  }
+  for (const pending of batch.cancelled) {
+    pending.ownership.cancel();
+    retire(key, pending);
+  }
+  return true;
+}
+
+function bindCancellation(batch: SharedBatch, cancel: () => boolean) {
+  batch.cancel = cancel;
+  if (batch.cancelled.size === batch.size) {
+    cancel();
+  }
+}
+
 function retire(key: string, member: HeldOccurrence) {
-  if (member.retired || member.batch) {
+  if (member.retired || member.batch?.cancel) {
     return;
   }
   member.retired = true;
@@ -132,12 +203,16 @@ function track(key: string, held: HeldOccurrence[], receipt: SessionEventReceipt
       lanes.delete(key);
       return;
     }
-    setTimeout(() => void flush(key, held), BATCH_SETTLE_MS).unref?.();
+    setTimeout(() => startGroup(key, held), BATCH_SETTLE_MS).unref?.();
   };
   void receipt.settled.then(next, next);
 }
 
 function sameBatch(first: HeldOccurrence, member: HeldOccurrence): boolean {
+  // Only the first stored row can retry after a fold.
+  if (first.mode === "individual" || first.mode !== member.mode) {
+    return false;
+  }
   const owners = new Set(readExecRequestOwners(first.options));
   const memberOwners = readExecRequestOwners(member.options) ?? [];
   return (
@@ -148,75 +223,6 @@ function sameBatch(first: HeldOccurrence, member: HeldOccurrence): boolean {
     channelRouteDedupeKey(first.options.deliveryContext) ===
       channelRouteDedupeKey(member.options.deliveryContext)
   );
-}
-
-async function flush(key: string, held: HeldOccurrence[]): Promise<void> {
-  const first = held[0];
-  if (!first) {
-    lanes.delete(key);
-    return;
-  }
-  const { agentId, sessionKey, expectedTarget } = first.options;
-  await readSessionEntryReadOnlyInWorker({
-    agentId,
-    sessionKey,
-    storePath: expectedTarget.storePath,
-  })
-    .then((entry) => {
-      const since = entry?.lastInteractionAt;
-      let budget = budgets.get(key);
-      if (!budget || budget.since !== since) {
-        budget = { since, turns: 0 };
-        budgets.set(key, budget);
-      }
-      if (
-        budget.turns < MAX_TURNS_PER_MESSAGE ||
-        isSubagentEnvelopeSession(sessionKey, { entry })
-      ) {
-        return startGroup(key, held);
-      }
-      const group = held.splice(0);
-      for (const member of group) {
-        member.ownership.release();
-      }
-      refuseSharedTurn(
-        key,
-        held,
-        group,
-        group.map((member) => member.occurrence),
-        PAUSED,
-      );
-      const { storePath } = expectedTarget;
-      if (!budget.noticed && entry?.sessionId && storePath) {
-        budget.noticed = true;
-        void runInDetachedAsyncContext(() =>
-          postSessionNotice({
-            config: getSessionEventRuntimeConfig(),
-            pluginId: "exec",
-            generation: {
-              agentId,
-              sessionKey,
-              storePath,
-              sessionId: entry.sessionId,
-              lifecycleRevision: entry.lifecycleRevision ?? null,
-            },
-            notice: {
-              type: "system-notice",
-              text: PAUSED,
-              data: {},
-            },
-            idempotencyKey: `exec-wake-budget:${entry.sessionId}:${since ?? 0}`,
-            deliver: {},
-          }),
-        ).then(
-          (result) =>
-            result.status === "posted" ||
-            logWarn(`exec: wake pause notice ${JSON.stringify(result)}`),
-          (error: unknown) => logWarn(`exec: wake pause notice failed: ${String(error)}`),
-        );
-      }
-    })
-    .catch(() => startGroup(key, held));
 }
 
 function startGroup(key: string, held: HeldOccurrence[]) {
@@ -259,11 +265,21 @@ function startGroup(key: string, held: HeldOccurrence[]) {
   );
   const [head, ...others] = storedResults;
   if (head && others.length > 0) {
+    // The write can absorb every sibling into the first row before its promise settles.
+    const batch = { size: group.length, cancelled: new Set<HeldOccurrence>() };
+    for (const member of group) {
+      member.batch = batch;
+    }
     void fold(head, others).then(
       () => startSharedTurn(key, held, group, target, occurrences, text),
       (error: unknown) => {
         for (const member of group) {
-          member.ownership.release();
+          if (batch.cancelled.has(member)) {
+            member.ownership.cancel();
+            retire(key, member);
+          } else {
+            member.ownership.release();
+          }
         }
         refuseSharedTurn(key, held, group, occurrences, error);
       },
@@ -282,6 +298,9 @@ function refuseSharedTurn(
 ) {
   consumeSelectedSystemEventEntries(group[0]!.queueKey, occurrences);
   for (const member of group) {
+    if (member.retired) {
+      continue;
+    }
     member.retired = true;
     member.releaseAuthority?.();
     member.accepted.resolve({ ok: false, error: String(error) });
@@ -300,36 +319,56 @@ function startSharedTurn(
   held: HeldOccurrence[],
   group: HeldOccurrence[],
   target: HeldOccurrence["options"]["expectedTarget"],
-  occurrences: HeldOccurrence["occurrence"][],
+  queued: HeldOccurrence["occurrence"][],
   text: string,
 ) {
   const first = group[0]!;
+  let combined: HeldOccurrence["occurrence"] | undefined;
   for (const member of group) {
+    if (first.batch) {
+      combined ??= member.ownership.rekeyForBatch(text);
+    }
     member.ownership.release();
   }
+  if (group.every((member) => member.retired)) {
+    startGroup(key, held);
+    return;
+  }
+  if (first.batch) {
+    first.batch.folded = { head: first, target, settled: createDeferredCore() };
+    if (combined) {
+      // A stale removal for one command must not abort the combined turn.
+      consumeSelectedSystemEventEntries(first.queueKey, queued);
+    }
+  }
+  const occurrences = combined ? [combined] : queued;
   let receipt: SessionEventReceipt;
   try {
-    receipt = enqueueSessionEventForHost(text, {
-      ...first.options,
-      expectedTarget: target,
-      occurrences,
-    });
+    const resolveGatewayContext = getSharedGatewayContextResolver(
+      group.map((member) => member.options.expectedTarget),
+    );
+    if (first.batch) {
+      bindGatewayContextResolver(target, resolveGatewayContext);
+    }
+    receipt = withPluginRuntimeGatewayContextResolver(
+      resolveGatewayContext,
+      () => dispatchBatch(text, { ...first.options, expectedTarget: target, occurrences }),
+      { inheritRequestScope: false },
+    );
   } catch (error) {
     refuseSharedTurn(key, held, group, occurrences, error);
     return;
   }
-  const batch = { receipt, size: group.length, cancelled: new Set<HeldOccurrence>() };
+  const batch: SharedBatch = first.batch ?? {
+    size: group.length,
+    cancelled: new Set<HeldOccurrence>(),
+  };
+  bindCancellation(batch, receipt.cancel);
   for (const member of group) {
     member.batch = batch;
     member.releaseAuthority?.();
     member.accepted.resolve(receipt.accepted);
     member.settled.resolve(receipt.settled);
   }
-  void receipt.settled.then((outcome) => {
-    const budget = budgets.get(key);
-    if (outcome.executionStarted && budget) {
-      budget.turns += 1;
-    }
-  });
   track(key, held, receipt);
 }

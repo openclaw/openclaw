@@ -25,12 +25,28 @@ const restore = (
   target = targetPath,
 ) => restoreGitBackupDirectory({ sourcePath: outputPath, targetPath: target, expectedIdentity });
 
+it("restores only the generic store schema even when table names overlap the agent schema", async () => {
+  withDatabase(sourcePath, (source) => {
+    source.exec(`
+      PRAGMA user_version = 1;
+      CREATE TABLE conversations(id INTEGER PRIMARY KEY, subject TEXT NOT NULL);
+      INSERT INTO conversations VALUES (7, 'Renewal');
+    `);
+  });
+  const identity = { role: "generic", id: "crm" } as const;
+  await dump(identity);
+  await restore(identity);
+  expectDatabaseRows(targetPath, {
+    "SELECT type, name FROM sqlite_master": [{ type: "table", name: "conversations" }],
+    "SELECT * FROM conversations": [{ id: 7, subject: "Renewal" }],
+    "PRAGMA user_version": [{ user_version: 1 }],
+  });
+});
+
 it("restores historical agent data without migration and rejects incompatible version manifests", async () => {
-  // Latest stable 2026.10.2 persisted schema 24; pin the shipped data contract.
   const version = 24;
   withDatabase(sourcePath, (source) => {
     ensureOpenClawAgentSchema(source, "main", sourcePath, version);
-    // Deployed schema-24 backups used this older index order (2026.10.2).
     source.exec(`
         DROP INDEX idx_agent_trajectory_runtime_run;
         CREATE INDEX idx_agent_trajectory_runtime_run
@@ -134,7 +150,6 @@ it("refuses schema entries that carry statements past the first", async () => {
   createGlobalDatabase(sourcePath);
   await dump({ role: "global" });
   const schemaPath = path.join(outputPath, "schema.sql");
-  // SQLite reads the quote inside $probe(") as part of one parameter token.
   const smuggled = [
     'CREATE TABLE probe AS SELECT $probe(") AS c;',
     `ATTACH DATABASE '${bystanderPath.replaceAll("'", "''")}' AS bystander;`,

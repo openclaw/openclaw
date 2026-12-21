@@ -61,7 +61,7 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
     policy: {
       configGuard: ({ argv }) => (hasFlag(argv, "--local") ? "run" : "skip"),
       loadPlugins: ({ argv }) => hasFlag(argv, "--local"),
-      pluginRegistry: { scope: "all" },
+      pluginRegistry: { scope: "local-agent" },
       networkProxy: ({ argv }) => (hasFlag(argv, "--local") ? "default" : "bypass"),
     },
   },
@@ -254,7 +254,6 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
     policy: {
       configGuard: "skip",
       ensureCliPath: false,
-      ownsProtocolStdout: true,
       networkProxy: "bypass",
     },
     route: { id: "sessions" },
@@ -423,8 +422,12 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
   ),
   { commandPath: ["node", "identity"], exact: true, policy: PASSIVE_STARTUP_POLICY },
   { commandPath: ["node", "status"], exact: true, policy: PASSIVE_STARTUP_POLICY },
-  {
-    commandPath: ["node", "worker"],
+  ...[
+    ["node", "worker"],
+    ["approvals", "native"],
+    ["exec-approvals", "native"],
+  ].map((commandPath): CliCommandCatalogEntry => ({
+    commandPath,
     exact: true,
     policy: {
       configGuard: "validate",
@@ -433,7 +436,7 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
       ownsProtocolStdout: true,
       networkProxy: "bypass",
     },
-  },
+  })),
   {
     commandPath: ["node", "run"],
     exact: true,
@@ -530,11 +533,15 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
     exact: true,
     policy: { configGuard: "skip", ownsProtocolStdout: true, networkProxy: "bypass" },
   },
-  {
-    commandPath: ["plugins", "update"],
+  ...["plugins", "hooks"].map((command): CliCommandCatalogEntry => ({
+    commandPath: [command, "update"],
     exact: true,
-    policy: { hideBanner: true },
-  },
+    policy: {
+      hideBanner: command === "plugins",
+      configGuard: ({ argv, options }) =>
+        options?.dryRun === true || hasFlag(argv, "--dry-run") ? "defer" : "run",
+    },
+  })),
   {
     commandPath: ["plugins", "list"],
     exact: true,

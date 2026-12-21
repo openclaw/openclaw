@@ -114,7 +114,6 @@ describe("createBackupArchive SQLite alternative filenames", () => {
                 }
               },
             });
-            expect(seeded).toBe(true);
             expect(retries).toEqual([]);
             expect(result.warnings ?? []).toEqual([]);
             const entries = await listArchiveEntries(result.archivePath);

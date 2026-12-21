@@ -8,6 +8,8 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { filterSessionEntries } from "./session-list-filters.js";
+import * as sessionRowModelFacts from "./session-row-model-facts.js";
+import * as rowReads from "./session-row-projection-materialize.js";
 import { listRows, writeRow } from "./session-row-projection-read-fixtures.test-support.js";
 import { withSessionRowProjectionState } from "./session-row-projection.test-support.js";
 import { prepareSessionRowSelection } from "./session-utils-list.js";
@@ -207,6 +209,66 @@ it("resolves cold search runtimes per agent and selection, observing later runti
       const changed = await read();
       expect(changed).toHaveLength(12);
       expect(changed.every((key) => key.startsWith("agent:beta:model-"))).toBe(true);
+    }, true),
+  );
+});
+
+it("deduplicates cold search model facts per distinct signature while preserving parent inheritance", async () => {
+  await withPluginRuntimeRegistryScope(createEmptyPluginRegistry(), () =>
+    withSessionRowProjectionState(async (create) => {
+      const cfg: OpenClawConfig = { agents: { defaults: { model: "fixture/first" } } };
+      setRuntimeConfigSnapshot(cfg);
+      for (let index = 0; index < 20; index++) {
+        writeRow(`agent:main:default-${index}`, { archivedAt: 1 });
+      }
+      for (let index = 0; index < 5; index++) {
+        writeRow(`agent:main:override-${index}`, {
+          archivedAt: 1,
+          providerOverride: "fixture",
+          modelOverride: "second",
+        });
+      }
+      for (let index = 0; index < 5; index++) {
+        writeRow(`agent:main:third-${index}`, {
+          archivedAt: 1,
+          providerOverride: "fixture",
+          modelOverride: "third",
+        });
+      }
+      writeRow("agent:main:parent", {
+        archivedAt: 1,
+        providerOverride: "fixture",
+        modelOverride: "second",
+      });
+      writeRow("agent:main:child", {
+        archivedAt: 1,
+        parentSessionKey: "agent:main:parent",
+      });
+
+      const projection = await create({ cfg, modelCatalog: [] });
+      await projection.prepareSelection();
+      using readModelFacts = vi.spyOn(sessionRowModelFacts, "readSessionRowModelFacts");
+      using resolveRow = vi.spyOn(rowReads, "lookupSessionRow");
+
+      const matched = filterSessionEntries(
+        prepareSessionRowSelection(
+          projection,
+          { search: "second", archived: true },
+          { metadataPrepared: true },
+        ),
+      ).entries.map(([key]) => key);
+
+      expect(matched.toSorted()).toEqual([
+        "agent:main:child",
+        "agent:main:override-0",
+        "agent:main:override-1",
+        "agent:main:override-2",
+        "agent:main:override-3",
+        "agent:main:override-4",
+        "agent:main:parent",
+      ]);
+      expect(readModelFacts).toHaveBeenCalledTimes(3);
+      expect(resolveRow).not.toHaveBeenCalled();
     }, true),
   );
 });

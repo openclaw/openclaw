@@ -33,9 +33,6 @@ registerProfileEnglish();
 const STATIC_SETTINGS_BLOCKS: readonly SettingsSearchTarget[] =
   Object.values(SETTINGS_SEARCH_TARGETS);
 
-// Curated pages render only a subset of their section's schema; search must
-// promise exactly what the destination page can edit, or the result is a
-// dead-end.
 const CURATED_ROUTE_VISIBLE_KEYS: Partial<Record<string, readonly string[]>> = {
   memory: MEMORY_SETTINGS_KEYS,
   "plugin-settings": PLUGIN_SETTINGS_VISIBLE_KEYS,
@@ -134,8 +131,6 @@ export function findSettingsSearchBlocks(params: {
     return matches;
   }
   let prepared = preparedSectionsBySchema.get(schema);
-  // Schema responses replace both objects. Keep only the current hint revision;
-  // draft values, query text, locale, and route visibility are evaluated below.
   const openclawIdEnabled = params.openclawIdEnabled === true;
   if (
     !prepared ||

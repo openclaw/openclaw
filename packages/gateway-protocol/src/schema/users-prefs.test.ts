@@ -111,5 +111,8 @@ describe("user preference protocol schemas", () => {
 
     accepts(S.UserProfileSchema, profile, { ...profile, role: "guest" });
     rejects(S.UserProfileSchema, { ...profile, role: null });
+    const self = { ...profile, ssoEmail: "person@example.test" };
+    accepts(S.UsersSelfResultSchema, { profile }, { profile: self });
+    rejects(S.UsersListResultSchema, { profiles: [self] });
   });
 });

@@ -27,7 +27,6 @@ import { ensureWritableSkillDirectories } from "./skill-directory-modes.js";
 import { buildSkillSnapshot } from "./workspace-skill-prompt.js";
 import { syncWorkspaceSkills } from "./workspace-skill-sync.runtime.js";
 
-// These tests publish resource revisions explicitly; passive scans would race reuse assertions.
 const isolatedConfig = {
   plugins: { allow: ["skill-workshop"] },
   skills: { load: { watch: false } },
@@ -257,7 +256,6 @@ describe("syncWorkspaceSkills", () => {
     try {
       await sync(source, target, { skillsSnapshot, assertCurrent });
       expect(fsync).not.toHaveBeenCalled();
-      // Includes setup and publication; read-only traversal must not double the mutation budget.
       if (process.platform !== "win32") {
         expect(assertCurrent.mock.calls.length).toBeLessThan(120);
       }
@@ -600,7 +598,6 @@ describe("syncWorkspaceSkills", () => {
     const skillsSnapshot = await buildSnapshot(source);
     await sync(source, initialTarget, { skillsSnapshot });
     if (cold) {
-      // Retain the on-disk result without a process-local entry for this destination.
       await fs.rename(skillPath(initialTarget), skillPath(target));
     }
     const unchanged = path.join(targetSkill, "scripts/unchanged.txt");
@@ -741,7 +738,6 @@ describe("syncWorkspaceSkills", () => {
       const outsideFile = path.join(outsideDir, "SKILL.md");
       await writeFiles(staleDir, { "SKILL.md": "# Stale\n", "references/old.txt": "old" }, 0o444);
       await fs.writeFile(outsideFile, "outside", { mode: 0o444 });
-      // Pin the linked target mode independently of the caller's umask.
       await fs.chmod(outsideFile, 0o444);
       for (const dir of [staleDir, targetSkills]) {
         await fs.symlink(outsideDir, path.join(dir, "linked-directory"));
@@ -881,6 +877,133 @@ describe("syncWorkspaceSkills", () => {
     expect((await fs.lstat(syncedSkillDir)).isSymbolicLink()).toBe(false);
     expect(await exists(path.join(target, "skills", ".hidden-target"))).toBe(false);
     expect(await readText(syncedSkillDir, "SKILL.md")).toContain("Managed symlink target");
+  });
+
+  it("batches multi-skill copies into bounded waves and isolates per-skill failures", async () => {
+    const names = Array.from(
+      { length: 10 },
+      (_, index) => `skill-${String(index + 1).padStart(2, "0")}`,
+    );
+    const { source, target } = await setupSkills(names);
+    const filesystem = skillsRefresh.syncSkillsFilesystem;
+    const copyBatchSizes: number[] = [];
+    const singleCopies: number[] = [];
+    const spy = vi
+      .spyOn(skillsRefresh, "syncSkillsFilesystem")
+      .mockImplementation(async (...args) => {
+        if (args[0].operation === "copy-batch") {
+          copyBatchSizes.push(args[0].entries.length);
+        } else if (args[0].operation === "copy") {
+          singleCopies.push(1);
+        }
+        return filesystem(...args);
+      });
+    try {
+      const synced = await sync(source, target);
+      expect(synced.map((entry) => entry.skillName)).toEqual(names);
+      expect(copyBatchSizes).toEqual([8, 2]);
+      expect(singleCopies).toHaveLength(0);
+      for (const name of names) {
+        expect(await exists(skillPath(target, name, "SKILL.md"))).toBe(true);
+      }
+      expect(await exists(skillPath(target, ".openclaw-sync.json"))).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+
+    const partialTarget = await newDir("target-partial");
+    let removed = false;
+    const partialSpy = vi
+      .spyOn(skillsRefresh, "syncSkillsFilesystem")
+      .mockImplementation(async (...args) => {
+        if (!removed && args[0].operation === "copy-batch") {
+          removed = true;
+          await fs.rm(skillPath(source, "skill-03"), { recursive: true, force: true });
+        }
+        return filesystem(...args);
+      });
+    try {
+      const synced = await sync(source, partialTarget);
+      expect(synced.map((entry) => entry.skillName)).toEqual(
+        names.filter((name) => name !== "skill-03"),
+      );
+      expect(await exists(skillPath(partialTarget, "skill-03"))).toBe(false);
+      expect(await exists(skillPath(partialTarget, "skill-10", "SKILL.md"))).toBe(true);
+      expect(await exists(skillPath(partialTarget, ".openclaw-sync.json"))).toBe(false);
+    } finally {
+      partialSpy.mockRestore();
+    }
+  });
+
+  it("falls back to per-skill copies and cleans partial writes when a copy-batch request fails", async () => {
+    const { source, target } = await setupSkills(["alpha", "beta"]);
+    const filesystem = skillsRefresh.syncSkillsFilesystem;
+    const spy = vi
+      .spyOn(skillsRefresh, "syncSkillsFilesystem")
+      .mockImplementation(async (...args) => {
+        if (args[0].operation === "copy-batch") {
+          await fs.mkdir(skillPath(target, "beta"), { recursive: true });
+          await fs.writeFile(skillPath(target, "beta", "partial.txt"), "partial");
+          throw new Error("worker request timed out");
+        }
+        if (args[0].operation === "copy" && path.basename(args[0].destination) === "beta") {
+          throw new Error("beta copy failed");
+        }
+        return filesystem(...args);
+      });
+    try {
+      const synced = await sync(source, target);
+      expect(synced.map((entry) => entry.skillName)).toEqual(["alpha"]);
+      expect(await exists(skillPath(target, "alpha", "SKILL.md"))).toBe(true);
+      expect(await exists(skillPath(target, "beta"))).toBe(false);
+      expect(await exists(skillPath(target, ".openclaw-sync.json"))).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("keeps case- and Unicode-aliasing destinations on the ordered copy path across skill roots", async () => {
+    const { source, target } = await setupSkills();
+    const managedSkillsDir = await newDir("managed-case-alias");
+    await writeSkill(skillPath(source, "Tools"), "alpha", "Workspace uppercase Tools");
+    await writeSkill(path.join(managedSkillsDir, "tools"), "beta", "Managed lowercase tools");
+    await writeSkill(skillPath(source, "caf\u00e9"), "gamma", "Workspace NFC cafe");
+    await writeSkill(path.join(managedSkillsDir, "cafe\u0301"), "delta", "Managed NFD cafe");
+    await writeSkill(skillPath(source, "longs"), "epsilon", "Workspace ASCII longs");
+    await writeSkill(path.join(managedSkillsDir, "long\u017f"), "zeta", "Managed long-s longs");
+    const filesystem = skillsRefresh.syncSkillsFilesystem;
+    const copyOperations: string[] = [];
+    const spy = vi
+      .spyOn(skillsRefresh, "syncSkillsFilesystem")
+      .mockImplementation(async (...args) => {
+        if (args[0].operation === "copy" || args[0].operation === "copy-batch") {
+          copyOperations.push(args[0].operation);
+        }
+        return filesystem(...args);
+      });
+    try {
+      const synced = await sync(source, target, { managedSkillsDir });
+      expect(copyOperations).toEqual(["copy", "copy", "copy", "copy", "copy", "copy"]);
+      expect(synced.length).toBeGreaterThanOrEqual(3);
+      const byName = new Map(synced.map((entry) => [entry.skillName, entry]));
+      const toolsEntry = byName.get("alpha") ?? byName.get("beta");
+      expect(toolsEntry).toBeDefined();
+      expect(await readText(toolsEntry!.readPath)).toContain(
+        toolsEntry!.skillName === "alpha" ? "Workspace uppercase Tools" : "Managed lowercase tools",
+      );
+      const longsEntry = byName.get("epsilon") ?? byName.get("zeta");
+      expect(longsEntry).toBeDefined();
+      expect(await readText(longsEntry!.readPath)).toContain(
+        longsEntry!.skillName === "epsilon" ? "Workspace ASCII longs" : "Managed long-s longs",
+      );
+      const cafeEntry = byName.get("gamma") ?? byName.get("delta");
+      expect(cafeEntry).toBeDefined();
+      expect(await readText(cafeEntry!.readPath)).toContain(
+        cafeEntry!.skillName === "gamma" ? "Workspace NFC cafe" : "Managed NFD cafe",
+      );
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 

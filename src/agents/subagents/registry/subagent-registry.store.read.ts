@@ -3,13 +3,17 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { getAsyncWorkSignal } from "../../../shared/async-work-scope.js";
 import { executeExistingOpenClawStateRead } from "../../../state/openclaw-state-db-readonly.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
-import { immutableSubagentRun } from "./subagent-registry-memory.js";
+import { compactSubagentRunForMemory, immutableSubagentRun } from "./subagent-registry-memory.js";
 import { isCanonicalSubagentRunRecord } from "./subagent-registry.store.codec.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
+export type SubagentRegistryPayloadMode = "full" | "resident";
+
 export async function readAllSubagentRunsInWorker(
   context: OpenClawStateWorkerContext,
+  mode: SubagentRegistryPayloadMode = "full",
 ): Promise<Map<string, SubagentRunRecord>> {
+  const retain = mode === "resident" ? compactSubagentRunForMemory : immutableSubagentRun;
   const runs = new Map<string, SubagentRunRecord>();
   const order: Array<readonly [string, number]> = [];
   const reply = await executeExistingOpenClawStateRead(
@@ -32,7 +36,7 @@ export async function readAllSubagentRunsInWorker(
             throw new Error("Subagent restore returned an invalid registry row");
           }
           const entry = item.entry;
-          runs.set(entry.runId, immutableSubagentRun(entry));
+          runs.set(entry.runId, retain(entry));
           order.push([entry.runId, item.createdAt]);
         }
       },

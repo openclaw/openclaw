@@ -9,7 +9,10 @@ export const EXPECTED_DEMO_IDENTITY = {
 };
 
 export function thinkingLevels(levels: string) {
-  return levels.split(" ").map((id) => ({ id, label: id }));
+  return levels.split(" ").map((level) => {
+    const id = level.replace(/\?$/, "");
+    return id === level ? { id, label: id } : { id, label: id, fallback: true };
+  });
 }
 
 export function claudeOptOutConfig(modelId: string): OpenClawConfig {
@@ -25,7 +28,7 @@ export function claudeOptOutConfig(modelId: string): OpenClawConfig {
 
 const OPENCLAW_DEVICE_PLACEMENT: NonNullable<GatewayAgentRuntime["devicePlacement"]> = {
   requiredNodeCommands: [],
-  consumesWorkerSlot: true,
+  consumesWorkerSlot: false,
 };
 
 export const EXPECTED_IMPLICIT_CODEX_RUNTIME: GatewayAgentRuntime = {
@@ -38,7 +41,7 @@ export const EXPECTED_IMPLICIT_CODEX_RUNTIME: GatewayAgentRuntime = {
 export const EXPECTED_IMPLICIT_OPENCLAW_RUNTIME: GatewayAgentRuntime = {
   id: "openclaw",
   cloudPlacementSupported: true,
-  cloudPlacementExecutionMode: "worker-turn",
+  cloudPlacementExecutionMode: "remote-exec",
   devicePlacement: OPENCLAW_DEVICE_PLACEMENT,
   devicePlacementSupported: true,
   source: "implicit",

@@ -10,6 +10,7 @@ import {
   prepareModelRunCapabilities,
   type PreparedModelThinkingCapability,
 } from "../../agents/model-catalog-lookup.js";
+import type { ModelFallbackProbeOptions } from "../../agents/model-fallback-attempt.js";
 import { normalizeThinkingCatalogProviders } from "../../agents/thinking-runtime.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
@@ -28,7 +29,6 @@ import type { SessionEntry } from "../../config/sessions.js";
 import {
   isTrustedMessageActionTurnIngress,
   mintMessageActionTurnCapability,
-  resolveMessageActionTurnCapabilityLifetime,
 } from "../../gateway/message-action-turn-capability.js";
 import {
   buildAgentHookContextChannelFields,
@@ -190,13 +190,15 @@ export function buildRunEntryThinking(
       run.thinkLevelOverride === "default"
         ? undefined
         : (override ?? normalizeThinkLevel(sessionThinkLevel)),
+    // A live switch or queued probe can replace the model after admission. Only an
+    // explicit choice should outrank the candidate planner's current profile.
     selected:
-      run.thinkLevel !== undefined
+      run.thinkLevel !== undefined && run.thinkingExplicit !== false
         ? {
             provider: run.provider,
             model: run.model,
             level: override ?? run.thinkLevel,
-            explicit: run.thinkingExplicit !== false,
+            explicit: true,
           }
         : undefined,
     catalog: run.thinkingCatalog,
@@ -383,7 +385,6 @@ export function mintReplyMessageActionTurnCapability(
       assertDashboardReadCurrent: dashboard?.assertCurrent,
       promptReactionSource:
         promptSource && recorder ? { source: promptSource, recorder } : undefined,
-      expiresWithRun: true,
     });
   }
   if (!context.messageProvider || !context.currentChannelId) {
@@ -414,7 +415,6 @@ export function mintReplyMessageActionTurnCapability(
       hasRepliedRef: context.hasRepliedRef,
       sameChannelThreadRequired: context.sameChannelThreadRequired,
     },
-    ...resolveMessageActionTurnCapabilityLifetime(turn.followupRun.run.timeoutMs),
   });
 }
 
@@ -428,7 +428,7 @@ export async function buildEmbeddedRunExecutionParams(params: {
   agentRuntime?: string;
   runId: string;
   promptCacheKey?: string;
-  allowTransientCooldownProbe?: boolean;
+  cooldownProbe?: ModelFallbackProbeOptions;
 }) {
   const authProfile = resolveRunAuthProfile(params.run, params.provider);
   const embeddedContext = buildEmbeddedRunContext(params);
@@ -475,8 +475,6 @@ export async function buildEmbeddedRunExecutionParams(params: {
   return {
     ...embeddedContext,
     providerReviewAcknowledgment: params.run.providerReviewAcknowledgment,
-    permissionMode: params.run.permissionMode,
-    sessionRoot: params.run.sessionRoot,
     blindPrompt: params.run.blindPrompt,
     agentDir: params.run.agentDir,
     config,
@@ -521,6 +519,7 @@ export async function buildEmbeddedRunExecutionParams(params: {
     runTimeoutOverrideMs: params.run.runTimeoutOverrideMs,
     runId: params.runId,
     promptCacheKey: params.promptCacheKey,
-    allowTransientCooldownProbe: params.allowTransientCooldownProbe,
+    allowTransientCooldownProbe: params.cooldownProbe?.allowTransientCooldownProbe,
+    releaseUnstartedProbe: params.cooldownProbe?.releaseUnstartedProbe,
   };
 }

@@ -41,7 +41,6 @@ describe("tsgo core test shards", () => {
     const roots = (config: string) => {
       const parsed = readNativeTypeScriptConfig({ cwd: process.cwd(), configFileName: config });
       const contents = JSON5.parse(fs.readFileSync(config, "utf8")) as { references?: unknown };
-      // Project references are not inherited and the native config response omits them.
       expect(contents.references ?? [], config).toEqual([]);
       return parsed.fileNames
         .filter((file) => /\.test\.tsx?$/u.test(file))
@@ -54,7 +53,6 @@ describe("tsgo core test shards", () => {
     }));
     const canonicalRoots = roots("test/tsconfig/tsconfig.core.test.json");
     expect(findTsgoCoreTestShardViolations({ canonicalRoots, shards })).toEqual([]);
-    // Shard size is advisory: warn so a rebalance gets scheduled, never block a PR on it.
     for (const warning of findOversizedTsgoCoreTestShards({ shards })) {
       console.warn(`[tsgo-core-test-shards] warning: ${warning}`);
     }
@@ -74,7 +72,6 @@ describe("tsgo core test shards", () => {
         (_, index) => selectTsgoCoreTestStripe(`${index + 1}/${stripeCount}`) ?? [],
       );
       expect(names(striped.flat())).toEqual(names(TSGO_CORE_TEST_SHARDS));
-      // Round-robin keeps stripe sizes within one shard of each other.
       const sizes = striped.map((shards) => shards.length);
       expect(Math.max(...sizes) - Math.min(...sizes)).toBeLessThanOrEqual(1);
     }
@@ -127,7 +124,6 @@ describe("changed core test graph selection", () => {
   });
 });
 
-// The compiler owns dependency reachability; test root partitions alone cannot prove it.
 const lifetime = createFixtureLifetime();
 function compilerFixture(prefix: string, scripts: string[]) {
   const root = fs.realpathSync(lifetime.createTempDir(prefix));
@@ -136,6 +132,12 @@ function compilerFixture(prefix: string, scripts: string[]) {
   f.write("pnpm-workspace.yaml", "packages: []\n");
   for (const name of scripts) {
     f.write(`scripts/${name}`, fs.readFileSync(`scripts/${name}`, "utf8"));
+  }
+  if (scripts.includes("check-tsgo-core-boundary.mts")) {
+    const source = "src/utils/run-with-concurrency.ts";
+    f.write(source, fs.readFileSync(source, "utf8"));
+    fs.mkdirSync(f.file("node_modules"), { recursive: true });
+    fs.symlinkSync(path.resolve("node_modules/p-map"), f.file("node_modules/p-map"), "dir");
   }
   fs.symlinkSync(path.resolve("scripts/lib"), f.file("scripts/lib"), "dir");
   return {
@@ -176,8 +178,6 @@ it.runIf(process.platform !== "win32").each([
         "run-tsgo-core-test-shards.mts",
       ]);
       const driver = file("scripts/run-tsgo-core-test-shards.mts");
-      // Exercise the CLI and evidence owner with a compiler stub that rejects
-      // overlap. Native cold graph checks separately prove the actual partitions.
       write(
         "scripts/run-tsgo.mts",
         `import fs from "node:fs";
@@ -277,8 +277,6 @@ it.runIf(process.platform !== "win32")(
         });
       }
       fs.unlinkSync(file("node_modules/.bin/tsgo"));
-      // Every boundary pass queries each graph config serially. Record and exec so
-      // each query stays one native process, as the production resolver launches it.
       const compiler = write(
         "node_modules/.bin/tsgo",
         `#!/bin/sh
@@ -338,7 +336,6 @@ exec ${JSON.stringify(native)} "$@"
         expect(calls.filter((args) => args.includes("--listFilesOnly"))).toHaveLength(
           expectedGraphListings,
         );
-        // Discovery and diagnostic checks both use project mode.
         const builds = calls
           .filter((args) => !args.includes("--listFilesOnly") && !args.includes("--showConfig"))
           .map((args) => args[args.indexOf("-p") + 1]);
@@ -348,6 +345,7 @@ exec ${JSON.stringify(native)} "$@"
       expect(initial.result.status, initial.result.stderr).toBe(0);
       expect(initial.builds).toEqual([]);
       const extension = "extensions/example/value.ts";
+      const qualification = "scripts/lib/ci-test-native-bun-qualification.json";
       write(extension, "export type ExtensionValue = number;\n");
       const noncoreConsumer = "test/noncore-consumer.ts";
       write(
@@ -375,7 +373,8 @@ if (process.argv[2] === "boundary") {
   const graphs = await checkCoreTsgoGraphBoundary();
   console.log(JSON.stringify(Object.fromEntries(graphs.map(({ name, files }) => [name, files]))));
 } else {
-  const plan = await createChangedCiTypeCheckPlan([process.argv[2] === "core-plan" ? ${JSON.stringify(helper)} : ${JSON.stringify(extension)}, ...JSON.parse(process.argv[3])], {
+  const input = process.argv[2] === "json-plan" ? ${JSON.stringify(qualification)} : process.argv[2] === "core-plan" ? ${JSON.stringify(helper)} : ${JSON.stringify(extension)};
+  const plan = await createChangedCiTypeCheckPlan([input, ...JSON.parse(process.argv[3])], {
     cwd: process.cwd(), coreBoundaryOwner: "additional-checks",
   });
   console.log(JSON.stringify({ mode: plan.mode, names: plan.graphs.map(({ name }) => name) }));
@@ -383,7 +382,7 @@ if (process.argv[2] === "boundary") {
 `,
       );
       const inspectExtension = async (
-        mode: "plan" | "core-plan" | "boundary",
+        mode: "plan" | "core-plan" | "json-plan" | "boundary",
         extraPaths: string[] = [],
       ) => {
         write("compiler-events.tsv", "");
@@ -472,11 +471,57 @@ if (process.argv[2] === "boundary") {
         mode: "changed",
         names: ["core-test-agents-other"],
       });
+      const jsonGraphNames = ["scripts", "test-root-tooling"];
+      const jsonGraphs = expandTsgoExecutionGraphs(TSGO_CI_ADDITIONAL_GRAPHS).filter((graph) =>
+        jsonGraphNames.includes(graph.name),
+      );
+      const originalJsonConfigs = new Map(
+        jsonGraphs.map((graph) => [graph.config, read(graph.config)]),
+      );
+      // The fixture changes JSON bytes; only its helper source may remain linked.
+      fs.unlinkSync(file("scripts/lib"));
+      fs.mkdirSync(file("scripts/lib"));
+      for (const entry of fs.readdirSync("scripts/lib")) {
+        if (entry !== "ci-test-native-bun-qualification.json") {
+          fs.symlinkSync(path.resolve("scripts/lib", entry), file(`scripts/lib/${entry}`));
+        }
+      }
+      expect(fs.realpathSync(file("scripts/lib"))).toBe(file("scripts/lib"));
+      json(qualification, { version: 1 });
+      for (const graph of jsonGraphs) {
+        const source =
+          graph.name === "scripts" ? "scripts/json-consumer.ts" : "test/json-consumer.ts";
+        const importPath = path.relative(path.dirname(source), qualification).replaceAll("\\", "/");
+        write(
+          source,
+          `import data from '${importPath.startsWith(".") ? importPath : `./${importPath}`}' with { type: 'json' };\nexport const version: number = data.version;\n`,
+        );
+        const config = JSON.parse(originalJsonConfigs.get(graph.config)!);
+        config.compilerOptions.resolveJsonModule = true;
+        config.compilerOptions.target = "es2022";
+        config.files.push(file(source));
+        json(graph.config, config);
+      }
+      const jsonPlan = await inspectExtension("json-plan");
+      expect(jsonPlan.status, jsonPlan.stderr).toBe(0);
+      expect(JSON.parse(jsonPlan.stdout.trim())).toEqual({
+        mode: "changed",
+        names: jsonGraphNames,
+      });
+      const jsonArgs = ["--ci-graphs-json", JSON.stringify(jsonGraphNames)];
+      const validJson = await run(driver, jsonArgs);
+      expect(validJson.status, validJson.stderr).toBe(0);
+      json(qualification, { version: "invalid" });
+      const invalidJson = await run(driver, jsonArgs);
+      expect(invalidJson.status).not.toBe(0);
+      expect((invalidJson.stdout + invalidJson.stderr).match(/error TS2322/gu)).toHaveLength(2);
+      for (const [config, original] of originalJsonConfigs) {
+        write(config, original);
+      }
       const deletedCompilerPlan = await inspectExtension("plan", ["extensions/example/removed.ts"]);
       expect(deletedCompilerPlan.status, deletedCompilerPlan.stderr).toBe(0);
       expect(JSON.parse(deletedCompilerPlan.stdout.trim()).mode).toBe("full");
       expect(compilerEvents()).toEqual([]);
-      // Its parallel owner must still reject a type-only edge into an extension.
       write(
         consumer,
         "export type { ExtensionValue } from '../../../extensions/example/value.js';\n",
@@ -501,7 +546,6 @@ if (process.argv[2] === "boundary") {
       const invalidStripe = await check([helper], "0/5", 0);
       expectFailure(invalidStripe.result, "Invalid core test stripe");
       expect(invalidStripe.calls).toEqual([]);
-      // A removed rename source keeps every canonical graph assigned to this stripe.
       const missingRoot = await check([leaf, "src/agents/old.test.ts"], "2/5");
       expect(missingRoot.result.status, missingRoot.result.stderr).toBe(0);
       expect(missingRoot.builds).toEqual(
@@ -538,8 +582,6 @@ if (process.argv[2] === "boundary") {
       git(["mv", helper, "test/helpers/renamed-value.ts"]);
       write(leaf, "export type { Value } from '../../../test/helpers/renamed-value.js';\n");
       git(["add", "--", leaf]);
-      // The unchanged consumer still imports the removed helper. Destination-only
-      // selection would check just the repaired leaf and miss its TS2307 diagnostic.
       const renamed = await check(listStagedChangedPaths(root));
       expect(renamed.result.status).not.toBe(0);
       expect(renamed.builds).toContain("test/tsconfig/tsconfig.core.test.agents-tools.json");
@@ -595,7 +637,6 @@ if (process.argv[2] === "boundary") {
         });
         expect(fs.readdirSync(file(".artifacts/dist-artifacts.lock"))).toEqual([]);
       }
-      // Target only the boundary owner PID; its managed compiler must forward and join its group.
       const receiptClient = write(
         "compiler-receipts.mjs",
         `${fixtureReceiptClientSource(fixtureReceipts.endpoint)}
@@ -605,13 +646,18 @@ export { sendReceipt };
       write(
         "node_modules/.bin/tsgo",
         `#!/usr/bin/env node
-const fs=require('node:fs'),{spawn}=require('node:child_process');
+const fs=require('node:fs'),{spawn,spawnSync}=require('node:child_process');
+if(process.argv.includes('--showConfig')) {
+  const result=spawnSync(${JSON.stringify(native)},process.argv.slice(2),{stdio:'inherit'});
+  process.exit(result.status ?? 1);
+}
+const index=${JSON.stringify(TSGO_CORE_GRAPHS.map(({ config }) => config))}.indexOf(process.argv[process.argv.indexOf('-p')+1]);
 const child=spawn(process.execPath,['-e',"process.on('SIGTERM',()=>process.exit(0)); process.send('ready'); setInterval(()=>{},1000);"],{stdio:['ignore','ignore','ignore','ipc']});
 let terminating=false;
-const finish=()=>{if(terminating && (child.exitCode!==null || child.signalCode!==null)){fs.writeFileSync('compiler.joined','joined');process.exit(0);}};
+const finish=()=>{if(terminating && (child.exitCode!==null || child.signalCode!==null)){fs.writeFileSync('compiler-'+index+'.joined','joined');process.exit(0);}};
 child.once('exit',finish);
-process.on('SIGTERM',()=>{terminating=true;fs.writeFileSync('compiler.signal','SIGTERM');finish();});
-child.once('message',async()=>{child.disconnect();const {sendReceipt}=await import(${JSON.stringify(pathToFileURL(receiptClient).href)});fs.writeFileSync('compiler.pid',String(process.pid));fs.writeFileSync('descendant.pid',String(child.pid));sendReceipt(${JSON.stringify(root)},'ready');});
+process.on('SIGTERM',()=>{terminating=true;fs.writeFileSync('compiler-'+index+'.signal','SIGTERM');finish();});
+child.once('message',async()=>{child.disconnect();const {sendReceipt}=await import(${JSON.stringify(pathToFileURL(receiptClient).href)});fs.writeFileSync('compiler-'+index+'.pid',String(process.pid));fs.writeFileSync('descendant-'+index+'.pid',String(child.pid));sendReceipt(${JSON.stringify(root)},'ready-'+index);});
 setInterval(()=>{},1000);
 `,
       );
@@ -629,7 +675,7 @@ setInterval(()=>{},1000);
         },
       );
       try {
-        const readPids = () => {
+        const readPids = (index: number) => {
           const readPid = (name: string) => {
             const target = file(name);
             const pid = fs.existsSync(target) ? Number(read(name)) : Number.NaN;
@@ -638,14 +684,23 @@ setInterval(()=>{},1000);
             }
             return pid;
           };
-          return { compilerPid: readPid("compiler.pid"), descendantPid: readPid("descendant.pid") };
+          return {
+            index,
+            compilerPid: readPid(`compiler-${index}.pid`),
+            descendantPid: readPid(`descendant-${index}.pid`),
+          };
         };
-        // The query captures compiler stdout. Its durable PID records precede the
-        // separate receipt, so an early driver exit checks those same records.
-        const { compilerPid, descendantPid } = await withinTest(
+        const compilers = await withinTest(
           Promise.race([
-            fixtureReceipts.waitFor(root, "ready").then(readPids),
-            running.then(readPids),
+            Promise.all(
+              [0, 1].map(async (index) => {
+                await fixtureReceipts.waitFor(root, `ready-${index}`);
+                return readPids(index);
+              }),
+            ),
+            running.then(() => {
+              throw new Error("Boundary exited before both membership queries started");
+            }),
           ]),
           signal,
         );
@@ -657,9 +712,14 @@ setInterval(()=>{},1000);
           status: 143,
           stderr: expect.stringContaining("interrupted by SIGTERM"),
         });
-        expect([read("compiler.signal"), read("compiler.joined")]).toEqual(["SIGTERM", "joined"]);
-        expect([compilerPid, descendantPid].map(isProcessAlive)).toEqual([false, false]);
-        expect(() => process.kill(-compilerPid, 0)).toThrow();
+        for (const { index, compilerPid, descendantPid } of compilers) {
+          expect([read(`compiler-${index}.signal`), read(`compiler-${index}.joined`)]).toEqual([
+            "SIGTERM",
+            "joined",
+          ]);
+          expect([compilerPid, descendantPid].map(isProcessAlive)).toEqual([false, false]);
+          expect(() => process.kill(-compilerPid, 0)).toThrow();
+        }
       } finally {
         cancel.abort();
         await running;

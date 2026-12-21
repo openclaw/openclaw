@@ -346,6 +346,98 @@ it("rechecks total capacity in commit order when cells buffered against the same
   expect(manager.getEntries()).toHaveLength(2);
 });
 
+it("names the largest stored keys when the store is full so a later cell can free space", async () => {
+  const { manager, ...owner } = run();
+  const turns = [
+    ["quote-sheet", 240 * 1024],
+    ["supplier-prices", 230 * 1024],
+    ["order-draft", 200 * 1024],
+    ["route-plan", 180 * 1024],
+    ["notes", 150 * 1024],
+    ["tiny", 10],
+  ] as const;
+  for (const [key, size] of turns) {
+    await saveCell(owner, key, "x".repeat(size));
+  }
+
+  const blocked = owner.cell();
+  const error = await blocked
+    .save("latest", "y".repeat(64 * 1024), false)
+    .catch((rejection: unknown) => rejection);
+  expect(error).toBeInstanceOf(RangeError);
+  const message = (error as RangeError).message;
+  expect(message).toContain(
+    'Stored keys, largest first: "quote-sheet" (241 KiB), "supplier-prices"',
+  );
+  expect(message).toContain('"tiny" (1 KiB)');
+  expect(message).toContain("store(key, undefined)");
+
+  const recovery = owner.cell();
+  const [, largest] = /Stored keys, largest first: "([^"]+)"/.exec(message) ?? [];
+  await recovery.delete(largest);
+  await recovery.save("latest", "y".repeat(64 * 1024), false);
+  await recovery.commit();
+  owner.close();
+  const reloaded = run(manager).cell();
+  await expect(reloaded.load("latest")).resolves.toMatchObject({ value: "y".repeat(64 * 1024) });
+  await expect(reloaded.load("quote-sheet")).resolves.toEqual({ networkContent: false });
+});
+
+it.each(["empty", "previously saved"])(
+  "shows the keys still available to delete in a cell (initial store %s)",
+  async (initial) => {
+    const owner = run();
+    const value = "x".repeat(256 * 1024 - 2);
+    if (initial === "previously saved") {
+      await saveCell(owner, "removed", value);
+    }
+    const cell = owner.cell();
+    if (initial === "previously saved") {
+      await cell.delete("removed");
+    }
+    for (const key of ["a", "b", "c", "d"]) {
+      await cell.save(key, value, false);
+    }
+
+    const error = await cell.save("extra", true, false).catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(RangeError);
+    const message = (error as RangeError).message;
+    expect(message).toContain('"d" (256 KiB)');
+    expect(message).not.toContain('"removed"');
+    expect(message).not.toContain('"extra"');
+    await cell.delete("d");
+    await cell.save("extra", true, false);
+    await cell.commit();
+    await expect(owner.cell().load("extra")).resolves.toMatchObject({ value: true });
+  },
+);
+
+it.each([
+  { networkIndex: 39, listed: true },
+  { networkIndex: 0, listed: false },
+])(
+  "preserves network provenance for listed keys only (listed=$listed)",
+  async ({ networkIndex, listed }) => {
+    const owner = run();
+    const seed = owner.cell();
+    for (let index = 0; index < 40; index += 1) {
+      await seed.save(`key-${index}`, "x".repeat(25 * 1024 + index), index === networkIndex);
+    }
+    await seed.commit();
+    const error = await owner
+      .cell()
+      .save("more", "y".repeat(64 * 1024), false)
+      .catch((rejection: unknown) => rejection);
+    expect(error).toBeInstanceOf(RangeError);
+    const message = (error as RangeError).message;
+    expect(error).toMatchObject({ networkContent: listed });
+    expect(message.match(/"key-\d+"/g)).toHaveLength(10);
+    expect(message).toContain('"key-39"');
+    expect(message).toMatch(/, and 30 more\.$/);
+    owner.close();
+  },
+);
+
 it("discards a completed cell's buffer when ownership closes before queued write admission", async () => {
   const { manager, ...owner } = run();
   const entered = createDeferred();

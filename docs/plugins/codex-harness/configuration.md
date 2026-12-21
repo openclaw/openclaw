@@ -8,7 +8,7 @@ title: "Codex harness configuration"
 sidebarTitle: "Configuration"
 ---
 
-The Codex harness configuration map and the turn-level behavior each setting controls. Part of the [Codex harness](/plugins/codex-harness) guide; [Where each section moved](/plugins/codex-harness#where-each-section-moved) lists every section.
+The Codex harness configuration map and the turn-level behavior each setting controls. Part of the [Codex harness](/plugins/codex-harness) guide.
 
 ## Configuration
 
@@ -85,7 +85,7 @@ Default tool-profile narrowing alone does not trigger this mode. A deny list
 containing only audited OpenClaw-owned tools can also stay on the normal native
 surface; the harness enforces those denies without disabling unrelated Codex
 capabilities. See [Native tool-policy enforcement](/plugins/sdk-agent-harness#native-tool-policy-enforcement)
-for the generic harness contract and [Codex harness reference](/plugins/codex-harness-reference#restricted-turns)
+for the generic harness contract and [Codex restricted turns](/plugins/codex-harness/restricted-turns#restricted-turns)
 for the current Codex rules.
 
 For an ordinary policy-restricted turn, OpenClaw disables Codex native Code
@@ -134,9 +134,10 @@ This byte budget is separate from the character-based workspace bootstrap
 limits configured through `agents.defaults.bootstrapMaxChars` and
 `agents.defaults.bootstrapTotalMaxChars`.
 
-`/context` reports native project documents as unverified because app-server
-exposes their source paths but not the retained byte counts needed to tell
-whether any individual file was fully loaded or truncated.
+When OpenClaw can confirm that Codex used `AGENTS.override.md` instead of
+`AGENTS.md` in the same directory, `/context list` and `/context detail` say so.
+If OpenClaw can't identify the source file, the count stays unverified even
+when the recorded text matches the file exactly.
 
 ### Compaction
 
@@ -404,4 +405,4 @@ The rest of this guide covers
 [native Codex plugins and Computer Use](/plugins/codex-harness/native-features).
 For full option lists, defaults, enums, discovery, environment isolation,
 timeouts, and app-server transport fields, see
-[Codex harness reference](/plugins/codex-harness-reference).
+[Codex plugin config fields](/plugins/codex-harness/config-fields).

@@ -85,7 +85,6 @@ export function WhatsAppCard(props: {
       }
     })();
     void setCompletion(pending);
-    // The current receipt renders failures; superseded or disposed work still needs a consumer.
     void pending.catch(() => undefined);
   }
   async function logout() {
@@ -178,7 +177,7 @@ export function WhatsAppCard(props: {
               <div class="qr-wrap">
                 <img src={qr()} alt={t("channels.setup.whatsappQrAlt")} />
               </div>
-              {/* The application keeps waiting while the code shows; a scan links on its own. */}
+              {}
               <span class="settings-row__desc" role="status">
                 {t("channels.whatsapp.waitingForScan")}
               </span>

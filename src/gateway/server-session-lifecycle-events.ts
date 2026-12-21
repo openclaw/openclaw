@@ -8,7 +8,7 @@ import { resolveVisibleActiveSessionRunState } from "./server-methods/session-ac
 import type { GatewayContextResolver } from "./server-methods/types.js";
 import { hasSessionChangeReceivers } from "./session-change-receivers.js";
 import { buildGatewaySessionSnapshot } from "./session-event-payload.js";
-import { sessionEventPublicationRows, withPreparedEventRow } from "./session-event-prepared-row.js";
+import { withPreparedEventRow } from "./session-event-prepared-row.js";
 import { prepareSessionEventProjection } from "./session-event-projection.js";
 import {
   resolvePrivateSessionEventBroadcastScope,
@@ -118,66 +118,78 @@ export function createLifecycleEventBroadcastHandler(params: {
               projection.state.scope({ agentId: routingAgentId }).path,
           )
         : undefined;
+    const coalesceKey =
+      !event.swarmGroupId && !event.catalogChanged && event.reason !== "run-capacity"
+        ? `lifecycle:${event.reason}:${eventAgentId ?? ""}\0${routingAgentId}\0${event.sessionKey}`
+        : undefined;
+    const onPreparationError = runStatusChange ? () => broadcastInvalidation(true) : undefined;
     const publish = () =>
-      withPreparedEventRow(projection, query, (read, ancestors, record) => {
-        const current = captured ?? projection?.capture(query);
-        if (
-          params.getSessionRowProjection?.() !== projection ||
-          (projection && (!current || !projection.isCurrent(current)))
-        ) {
-          return;
-        }
-        const sessionRow = record && read?.present(record);
-        const activeRunState =
-          capacityState ??
-          (sessionRow && record ? readActiveState(sessionRow, record.storeTarget.storePath) : null);
-        params.broadcastToConnIds(
-          "sessions.changed",
-          {
-            sessionKey: event.sessionKey,
-            ...(eventAgentId ? { agentId: eventAgentId } : {}),
-            reason: event.reason,
-            ...(event.catalogChanged ? { catalogChanged: true } : {}),
-            parentSessionKey: event.parentSessionKey,
-            label: event.label,
-            displayName: event.displayName,
-            ts: Date.now(),
-            ...buildGatewaySessionSnapshot({
-              sessionRow,
-              agentId: eventAgentId,
+      withPreparedEventRow(
+        projection,
+        query,
+        (read, ancestors, record) => {
+          const current = captured ?? projection?.capture(query);
+          if (
+            params.getSessionRowProjection?.() !== projection ||
+            (projection && (!current || !projection.isCurrent(current)))
+          ) {
+            return;
+          }
+          const sessionRow = record && read?.present(record);
+          const activeRunState =
+            capacityState ??
+            (sessionRow && record
+              ? readActiveState(sessionRow, record.storeTarget.storePath)
+              : null);
+          params.broadcastToConnIds(
+            "sessions.changed",
+            {
+              sessionKey: event.sessionKey,
+              ...(eventAgentId ? { agentId: eventAgentId } : {}),
+              reason: event.reason,
+              ...(event.catalogChanged ? { catalogChanged: true } : {}),
+              parentSessionKey: event.parentSessionKey,
               label: event.label,
               displayName: event.displayName,
-              parentSessionKey: event.parentSessionKey,
-              activeRunState,
-            }),
-            ...(event.swarmGroupId
-              ? {
-                  swarmGroupId: event.swarmGroupId,
-                  kind: event.kind,
-                  text: event.text,
-                }
-              : {}),
-          },
-          connIds,
-          {
-            ...broadcastOptions,
-            ...(read && projection
-              ? {
-                  prepareSessionProjection: prepareSessionEventProjection(projection, read, {
-                    ancestors,
-                    reuseEnvelope: true,
-                  }),
-                }
-              : {}),
-          },
-        );
-      });
-    try {
-      await runOutsideAsyncWorkScope(() =>
-        projection ? sessionEventPublicationRows(projection).prepareLifecycle(publish) : publish(),
+              ts: Date.now(),
+              ...buildGatewaySessionSnapshot({
+                sessionRow,
+                agentId: eventAgentId,
+                label: event.label,
+                displayName: event.displayName,
+                parentSessionKey: event.parentSessionKey,
+                activeRunState,
+              }),
+              ...(event.swarmGroupId
+                ? {
+                    swarmGroupId: event.swarmGroupId,
+                    kind: event.kind,
+                    text: event.text,
+                  }
+                : {}),
+            },
+            connIds,
+            {
+              ...broadcastOptions,
+              ...(read && projection
+                ? {
+                    prepareSessionProjection: prepareSessionEventProjection(projection, read, {
+                      ancestors,
+                      reuseEnvelope: true,
+                    }),
+                  }
+                : {}),
+            },
+          );
+        },
+        coalesceKey,
+        onPreparationError,
+        true,
       );
+    try {
+      await runOutsideAsyncWorkScope(publish);
     } catch (error) {
-      if (runStatusChange) {
+      if (runStatusChange && !projection) {
         broadcastInvalidation(true);
       }
       throw error;

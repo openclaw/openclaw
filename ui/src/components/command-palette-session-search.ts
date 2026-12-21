@@ -13,7 +13,6 @@ import type { CommandPaletteItem } from "./command-palette-catalog-search.ts";
 
 export const SESSION_ACTION_PREFIX = "session:";
 const SESSION_SEARCH_LIMIT = 10;
-/** Archived sessions match by title only and stay few, so they never crowd out live results. */
 const ARCHIVED_SESSION_RESULT_LIMIT = 3;
 export { SESSION_SEARCH_SCOPE };
 const SESSION_SEARCH_SNIPPET_MAX_CHARS = 160;
@@ -21,7 +20,6 @@ const SESSION_SEARCH_SNIPPET_MAX_CHARS = 160;
 export type PaletteSessionListSource = "live" | "archived";
 type SessionList = ApplicationContext["sessions"]["list"];
 
-/** Start both reads; the optional archive lookup must not delay live results. */
 export function listCommandPaletteSessions(
   list: (
     source: PaletteSessionListSource,
@@ -37,7 +35,6 @@ export function listCommandPaletteSessions(
   } as const;
   return {
     live: list("live", options),
-    // Best effort: a failed lookup only omits archived rows until the next search.
     archived: list("archived", {
       ...options,
       archivedFilter: "archived",
@@ -46,18 +43,19 @@ export function listCommandPaletteSessions(
   };
 }
 
+type SessionItem = CommandPaletteItem & { titleMatch?: boolean };
+
 export function buildCommandPaletteSessionItems(params: {
   visibleRows: readonly GatewaySessionRow[];
   visibleKeys: ReadonlySet<string>;
   transcriptResult: (SessionsSearchResult & { sessions: readonly GatewaySessionRow[] }) | null;
+  activeId?: string | null;
   archivedRows?: readonly GatewaySessionRow[];
   search: string;
-}): CommandPaletteItem[] {
+}): SessionItem[] {
   const { visibleRows, visibleKeys, transcriptResult } = params;
   const normalizedSearch = normalizeSessionSearchLiteral(params.search);
   const titleSearch = normalizeSessionSearchText(params.search);
-  // Session titles are sentences, so where the words fall says little about intent:
-  // only an exact match outranks recency.
   const match = (values: readonly unknown[], titles: readonly unknown[]) => {
     const fields = values.map(normalizeSessionSearchLiteral).filter(Boolean);
     const titleFields = titleSearch ? titles.map(normalizeSessionSearchText) : [];
@@ -94,13 +92,14 @@ export function buildCommandPaletteSessionItems(params: {
       transcriptTitles.set(row.key, derivedTitle);
     }
   }
-  const live = [...rowsByKey.values()]
+  const ranked = [...rowsByKey.values()]
     .map((row) => {
       const label = resolveSessionDisplayName(row.key, row);
-      const titles = [label, row.label, row.subject, row.category];
-      const { exact, found } = match(
+      const titles = [label, row.label, row.subject];
+      const title = match(titles, titles);
+      const details = match(
         [
-          ...titles,
+          row.category,
           row.key,
           row.kind,
           row.model,
@@ -110,19 +109,20 @@ export function buildCommandPaletteSessionItems(params: {
           row.createdActor?.label,
           row.createdActor?.id,
         ],
-        titles,
+        [row.category],
       );
+      const found = title.found || details.found;
       const transcriptHit = transcriptHitByKey.get(row.key);
       return {
         row,
         label,
-        exact,
+        exact: title.exact || details.exact,
+        titleMatch: title.found,
         found,
         inMessages: Boolean(transcriptHit) && !found,
         transcriptHit,
       };
     })
-    // The server's own match keeps a row a session result even without a local match.
     .filter(({ row, found, transcriptHit }) => visibleKeys.has(row.key) || found || transcriptHit)
     .toSorted(
       (left, right) =>
@@ -131,11 +131,19 @@ export function buildCommandPaletteSessionItems(params: {
           ? (right.transcriptHit?.score ?? 0) - (left.transcriptHit?.score ?? 0)
           : 0) ||
         exactThenRecent(left, right),
-    )
+    );
+  if (params.activeId && ranked.length > SESSION_SEARCH_LIMIT) {
+    const selected = ranked.findIndex(
+      ({ row, titleMatch }) =>
+        titleMatch && visibleKeys.has(row.key) && `session-${row.key}` === params.activeId,
+    );
+    if (selected >= SESSION_SEARCH_LIMIT) {
+      ranked[SESSION_SEARCH_LIMIT - 1] = ranked[selected]!;
+    }
+  }
+  const live = ranked
     .slice(0, SESSION_SEARCH_LIMIT)
-    .map<CommandPaletteItem>(({ row, label, inMessages, transcriptHit }) => {
-      // A name learned from message search must not reclassify a message hit
-      // as a metadata match or make its snippet disappear.
+    .map<SessionItem>(({ row, label, titleMatch, inMessages, transcriptHit }) => {
       const derivedTitle = transcriptTitles.get(row.key);
       const session = derivedTitle ? { ...row, derivedTitle } : row;
       return {
@@ -143,6 +151,7 @@ export function buildCommandPaletteSessionItems(params: {
         label: derivedTitle ? resolveSessionDisplayName(row.key, session) : label,
         icon: "messageSquare",
         category: inMessages ? "messages" : "chats",
+        titleMatch,
         messageHit: inMessages ? transcriptHit : undefined,
         action: `${SESSION_ACTION_PREFIX}${row.key}`,
         session,

@@ -35,6 +35,27 @@ export function sessionEntryViewPrecondition(
   };
 }
 
+function sessionEntryMatchesSelectedTranscript(
+  entry: Pick<SessionEntry, "sessionId"> & { archived?: boolean },
+  selected: { sessionId?: string },
+): boolean {
+  return (
+    Boolean(selected.sessionId) &&
+    entry.sessionId === selected.sessionId &&
+    entry.archived === false
+  );
+}
+
+export function sessionEntryMatchesScopedAccess(
+  entry: Pick<SessionEntry, "sessionId"> & { archived?: boolean },
+  access: { expectedSessionId?: string },
+): boolean {
+  return (
+    access.expectedSessionId === undefined ||
+    sessionEntryMatchesSelectedTranscript(entry, { sessionId: access.expectedSessionId })
+  );
+}
+
 export function validateSessionPurgePrecondition(request: {
   expectedSessionId?: string | null;
   deleteTranscript?: boolean;
@@ -45,11 +66,11 @@ export function validateSessionPurgePrecondition(request: {
   return undefined;
 }
 
-export function pendingSessionFailure<T extends { runId: string; sessionId?: string }>(
-  event: T | undefined,
+export function selectBySessionId<T extends { sessionId?: string }>(
+  candidate: T | undefined,
   sessionId: string | undefined,
 ) {
-  return event && sessionId && event.sessionId === sessionId ? event : undefined;
+  return sessionId && candidate?.sessionId === sessionId ? candidate : undefined;
 }
 
 export function omitPendingSessionFailure(messages: unknown[], pending: { runId: string }) {

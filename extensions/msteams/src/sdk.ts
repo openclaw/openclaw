@@ -3,6 +3,7 @@ import { readSecretFile } from "openclaw/plugin-sdk/secret-file";
 import type { MSTeamsCloudName } from "../runtime-api.js";
 import type { MSTeamsAccessTokenProvider } from "./attachments/types.js";
 import { normalizeBotFrameworkServiceUrl } from "./bot-framework-service-url.js";
+import { resolveMSTeamsMediaAuthHosts } from "./microsoft-hosts.js";
 import { resolveMSTeamsPrivateQaRuntime } from "./qa/private-runtime.js";
 import { MSTEAMS_REQUEST_TIMEOUT_MS } from "./request-timeout.js";
 import {
@@ -198,27 +199,29 @@ export async function loadMSTeamsSdkWithAuth(
 export function createMSTeamsTokenProvider(
   app: Pick<MSTeamsApp, "tokenProvider" | "credentials" | "cloud">,
 ): MSTeamsAccessTokenProvider {
+  const graphScope = app.cloud?.graphScope ?? "https://graph.microsoft.com/.default";
+  const botScope = app.cloud?.botScope ?? "https://api.botframework.com/.default";
   return {
+    graphOrigin: new URL(graphScope).origin,
+    mediaAuthHosts: resolveMSTeamsMediaAuthHosts({ botScope, graphScope }),
     async getAccessToken(scope: string): Promise<string> {
       if (
         scope.includes("graph.microsoft.com") ||
         scope.includes("graph.microsoft.us") ||
         scope.includes("microsoftgraph.chinacloudapi.cn")
       ) {
-        if (app.cloud?.graphScope?.includes("microsoftgraph.chinacloudapi.cn")) {
+        if (graphScope.includes("microsoftgraph.chinacloudapi.cn")) {
           throw new Error(
             "Microsoft Teams Graph operations are not supported for channels.msteams.cloud=China until Graph requests are routed through the Azure China Graph endpoint.",
           );
         }
         const token = await app.tokenProvider.getAppToken(
-          app.cloud?.graphScope ?? "https://graph.microsoft.com/.default",
+          graphScope,
           app.credentials?.tenantId || "common",
         );
         return token?.toString() ?? "";
       }
-      const token = await app.tokenProvider.getAppToken(
-        app.cloud?.botScope ?? "https://api.botframework.com/.default",
-      );
+      const token = await app.tokenProvider.getAppToken(botScope);
       return token?.toString() ?? "";
     },
   };

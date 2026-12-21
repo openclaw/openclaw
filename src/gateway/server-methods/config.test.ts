@@ -17,6 +17,7 @@ import {
 import { replyWithBillingRouteWarnings } from "./config-write-reply.js";
 import { configHandlers } from "./config.js";
 import { createConfigHandlerHarness, createConfigWriteSnapshot } from "./config.test-helpers.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import type { RespondFn } from "./types.js";
 
 const configWriteMocks = vi.hoisted(() => ({
@@ -285,11 +286,7 @@ it.each([
     const expectedMessage =
       outcome === "restart-pending" ? "accepted for restart" : "updated the active Gateway";
     const message = expect.stringContaining(expectedMessage);
-    expect(harness.respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({ code: "UNAVAILABLE", message }),
-    );
+    expectRpcError(harness.respond, { code: "UNAVAILABLE", message });
     const excludedMessages =
       outcome === "restart-pending"
         ? ["updated the active Gateway", "recovery restart", "reapply"]

@@ -239,7 +239,6 @@ describe("probeMediaFile", () => {
       "fd option unrecognized",
       "Unrecognized option 'fd'.\nError splitting the argument list: Option not found",
     ],
-    // ffprobe 4.4 (Ubuntu 22.04) and 5.x report the `-fd` option this way.
     ["fd option value rejected", "Failed to set value '0' for option 'fd': Option not found"],
   ])(
     "falls back to pipe input when older ffprobe lacks fd support (%s)",
@@ -298,6 +297,8 @@ describe("probeMediaFile", () => {
 
 describe("probeMediaFilesWithinBudget", () => {
   it("caps concurrent probes and leaves excess results empty", async () => {
+    const stdinFiles = await import("../process/command-stdin-file.js");
+    using opens = vi.spyOn(stdinFiles, "openCommandStdinFile");
     const inputs = Array.from({ length: 10 }, () => ({
       filePath: songPath,
       kind: "audio" as const,
@@ -324,7 +325,7 @@ describe("probeMediaFilesWithinBudget", () => {
     });
     try {
       await awaitGateBeforeSettlement(entered.promise, probing, "Two probes must run concurrently");
-      expect(runFfprobe).toHaveBeenCalledTimes(2);
+      expect(opens).toHaveBeenCalledTimes(2);
       release.resolve();
       const results = await probing;
 

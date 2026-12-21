@@ -158,7 +158,6 @@ for (const engine of ["sqlite", "postgres"] as const) {
             await answer(setup, "No thanks");
             if (entry === "crestodian") {
               await answer(setup, "What would you like to create?");
-              await answer(setup, "What should we call your first agent?");
             } else {
               await answer(setup, "How should I set things up?", "\x1b[B\r");
               await answer(setup, "May I look around to find your AI access?", "\x1b[B\r");

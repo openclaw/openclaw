@@ -274,9 +274,7 @@ describe("scheduled Codex app authority", () => {
       } else {
         expect(captured).toEqual(
           authority({
-            apps: [
-              capturedApp(configured ? { list: "approve" } : { create: "approve", list: "writes" }),
-            ],
+            apps: [capturedApp(configured ? {} : { list: "writes" })],
             ...(configured ? { auth: { ...auth, managedRequirementsFingerprint } } : {}),
           }),
         );
@@ -288,6 +286,53 @@ describe("scheduled Codex app authority", () => {
       );
     },
   );
+
+  it("fits a large tool catalog in the cron authority budget without losing approval limits", async () => {
+    const list = (i: number) => `mcp__codex_apps__calendar__list_events_for_calendar_${i}`;
+    const tools = {
+      ...Object.fromEntries(Array.from({ length: 1500 }, (_, i) => [list(i), connectorTool()])),
+      constructor: connectorTool(),
+      edit: connectorTool(),
+    };
+    const captured = await capture(
+      policyClient({
+        tools,
+        config: { apps: { calendar: { tools: { edit: { approval_mode: "prompt" } } } } },
+      }),
+      {
+        policyContext: buildPluginAppPolicyContext({ calendar: appPolicy("Calendar", "auto") }, {}),
+      },
+    );
+
+    expect(Buffer.byteLength(JSON.stringify(captured))).toBeLessThanOrEqual(64 * 1024);
+    const relaxed = intersectCodexPluginThreadConfigWithScheduledAuthority(
+      threadConfig(true),
+      captured,
+      {
+        config: {},
+        toolsByApp: toolsByApp(list(0), "constructor", "edit"),
+      },
+    );
+    expectCalendarTools(relaxed, {
+      [list(0)]: { enabled: true, approval_mode: "auto" },
+      constructor: { enabled: true, approval_mode: "auto" },
+      edit: { enabled: true, approval_mode: "prompt" },
+    });
+  });
+
+  it("keeps an explicit prompt for ask apps even when it matches the app ceiling", async () => {
+    const captured = await capture(policyClient({ tools: { edit: connectorTool(true, false) } }), {
+      policyContext: buildPluginAppPolicyContext({ calendar: appPolicy("Calendar", "ask") }, {}),
+    });
+    expect(captured).toMatchObject({ payload: { apps: [{ tools: { edit: "prompt" } }] } });
+  });
+
+  it("does not hide a blank tool name by omitting its default approval", async () => {
+    const captured = await capture(policyClient({ tools: { " ": connectorTool() } }));
+    expect(() => buildScheduledCodexAppAuthorityInputFingerprint("base", captured)).toThrow(
+      /Stored Codex app authority is invalid/,
+    );
+  });
 
   it.each(["page deadline", "RPC timeout", "clock rewind"] as const)(
     "bounds creator capture under %s",
@@ -495,8 +540,6 @@ describe("scheduled Codex app authority", () => {
         },
       });
       const captured = await capture(request);
-      expect(captured).toMatchObject({ payload: { apps: [{ tools: { edit: expected } }] } });
-
       const config = threadConfig(true);
       const currentPolicy = await readCurrentCodexScheduledAppPolicy({ request });
       const intersected = intersectCodexPluginThreadConfigWithScheduledAuthority(

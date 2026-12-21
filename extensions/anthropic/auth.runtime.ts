@@ -1,4 +1,3 @@
-/** Auth execution stays deferred until a setup or doctor hook is invoked. */
 import { formatCliCommand, parseDurationMs } from "openclaw/plugin-sdk/cli-runtime";
 import { resolveExpiresAtMsFromDurationMs } from "openclaw/plugin-sdk/number-runtime";
 import type {
@@ -24,7 +23,6 @@ import { buildAnthropicCliMigrationResult } from "./cli-migration.js";
 
 const PROVIDER_ID = "anthropic";
 
-/** Collect provider account scope separately from the agent's filesystem workspace. */
 export async function runAnthropicApiKeyAuth(
   ctx: ProviderAuthContext,
   runApiKeyAuth: ProviderAuthMethod["run"],
@@ -101,7 +99,6 @@ function resolveAnthropicSetupTokenProfileId(
     ) {
       return profileId;
     }
-    // Profile declarations are global; preserve other agents' API-key profiles.
     profileId = buildTokenProfileId({
       provider: PROVIDER_ID,
       name: suffix === 1 ? "setup-token" : `setup-token-${suffix}`,

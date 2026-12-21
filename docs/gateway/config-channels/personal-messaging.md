@@ -199,6 +199,8 @@ Before relying on an SSH wrapper for production sends, verify an outbound `imsg 
 - SCP uses strict host-key checking, so check that the Messages Mac host key already exists in `~/.ssh/known_hosts`.
 - `channels.imessage.configWrites`: allow or deny iMessage-initiated config writes.
 - `channels.imessage.sendTransport`: preferred `imsg` RPC send transport for normal outbound replies. `auto` (default) uses the IMCore bridge for existing chats when it is running, then falls back to AppleScript; `bridge` requires private-API delivery; `applescript` forces the public Messages automation path.
+- `channels.imessage.service`: delivery service for direct-handle sends — `imessage`, `sms`, or `auto` (default). An explicit `imessage:` / `sms:` target prefix wins over this setting. An explicit `imessage` or `sms` also takes precedence over the service observed from an existing chat; `auto` follows the observed service and is passed through to `imsg` when it is unknown.
+- `channels.imessage.region`: ISO 3166-1 alpha-2 region code forwarded to the `imsg` bridge, used to normalize locally-formatted phone numbers on outbound sends (default `US` when unset).
 - `channels.imessage.actions.*`: enable private API actions that are also gated by `imsg status` / `openclaw channels status --probe`.
 - `channels.imessage.includeAttachments` is off by default; set it to `true` before expecting inbound media in agent turns.
 - Inbound recovery after a bridge/gateway restart is automatic (GUID dedupe plus a stale-backlog age fence). Existing `channels.imessage.catchup.enabled: true` configs are still honored as a deprecated compatibility profile; `catchup` is disabled by default.

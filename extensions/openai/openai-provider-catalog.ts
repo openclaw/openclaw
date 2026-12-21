@@ -1,5 +1,6 @@
 import { isNonSecretApiKeyMarker } from "openclaw/plugin-sdk/provider-auth-markers";
 import type { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
+import type { ProviderCatalogContext } from "openclaw/plugin-sdk/provider-catalog-shared";
 import {
   DEFAULT_CONTEXT_TOKENS,
   findCatalogTemplate,
@@ -17,6 +18,7 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { OPENAI_UNKNOWN_MODEL_COST } from "./account-models.js";
 import {
+  isOpenAIApiBaseUrl,
   OPENAI_CODEX_RESPONSES_BASE_URL,
   resolveOpenAICodexModelsEndpoint,
   resolveOpenAIDefaultBaseUrl,
@@ -68,8 +70,6 @@ export const OPENAI_CATALOG_AUGMENTATIONS = [
     contextWindow: 1_050_000,
     contextTokens: OPENAI_DEFAULT_RUNTIME_CONTEXT_TOKENS,
   },
-  // Repair an already-authorized model before borrowing an older family template;
-  // remote discovery must not be needed to restore its native image capability.
   {
     id: OPENAI_GPT_54_MODEL_ID,
     templateIds: [OPENAI_GPT_54_MODEL_ID, OPENAI_GPT_55_MODEL_ID],
@@ -195,7 +195,6 @@ function buildOpenAICodexStaticProviderConfig(): ModelProviderConfig {
       if (isOpenAIPlatformOnlyRouteModelId(modelId)) {
         return [];
       }
-      // New model availability comes from successful account discovery.
       if (
         OPENAI_GPT_6_MODEL_IDS.some((id) => id === modelId) ||
         OPENAI_DAYBREAK_MODEL_IDS.some((id) => id === modelId) ||
@@ -240,11 +239,9 @@ async function buildOpenAICodexLiveProviderConfig(params: {
             ...(params.accountId ? { "ChatGPT-Account-ID": params.accountId } : {}),
           }),
         });
-        // A ChatGPT account always has models; an empty list is a backend fault, so keep the last rows.
         if (rows.length === 0) {
           throw new Error("OpenAI Codex model discovery returned no models");
         }
-        // The backend also sends prompt templates; retain only account catalog facts.
         return {
           provider: {
             baseUrl: OPENAI_CODEX_RESPONSES_BASE_URL,
@@ -268,8 +265,6 @@ async function buildOpenAICodexLiveProviderConfig(params: {
         outcome: { provider: PROVIDER_ID, status: "auth-rejected" },
       };
     }
-    // Codex/ChatGPT discovery is advisory. Static OpenAI rows stay available
-    // when OAuth refresh or the remote model list is unavailable.
   }
   return {
     provider: buildOpenAICodexStaticProviderConfig(),
@@ -292,6 +287,27 @@ function resolveOpenAICatalogBaseUrl(ctx: {
     normalizeOptionalString(configuredProvider?.baseUrl) ??
     resolveOpenAIDefaultBaseUrl(ctx.env ?? process.env)
   );
+}
+
+async function applyPlatformModelDefaults(
+  provider: ModelProviderConfig,
+  ctx: ProviderCatalogContext,
+) {
+  const models = ctx.manifestModelDefaults?.models.filter(({ id }) => {
+    const row = provider.models.find((model) => model.id === id);
+    return (
+      row &&
+      row.inference?.chat !== false &&
+      (row.api ?? provider.api) === "openai-responses" &&
+      isOpenAIApiBaseUrl(row.baseUrl ?? provider.baseUrl)
+    );
+  });
+  if (!models?.length) {
+    return provider;
+  }
+  const { applyProviderManifestModelDefaults } =
+    await import("openclaw/plugin-sdk/provider-catalog-shared");
+  return applyProviderManifestModelDefaults(provider, { models });
 }
 
 export function buildOpenAIProviderCatalog(): Pick<
@@ -388,12 +404,13 @@ export function buildOpenAIProviderCatalog(): Pick<
           const discoveryApiKey =
             auth.discoveryApiKey ??
             (runtimeAuth?.mode === "api-key" ? runtimeAuth.apiKey : undefined);
+          const baseUrl = resolveOpenAICatalogBaseUrl(ctx);
           if (!discoveryApiKey && isNonSecretApiKeyMarker(auth.apiKey)) {
             return {
               providers: {
-                [PROVIDER_ID]: buildOpenAIStaticPlatformProviderConfig(
-                  auth.apiKey,
-                  resolveOpenAICatalogBaseUrl(ctx),
+                [PROVIDER_ID]: await applyPlatformModelDefaults(
+                  buildOpenAIStaticPlatformProviderConfig(auth.apiKey, baseUrl),
+                  ctx,
                 ),
               },
               outcomes: [
@@ -406,21 +423,23 @@ export function buildOpenAIProviderCatalog(): Pick<
               ],
             };
           }
-          return projectOpenAICatalog(
-            await buildOpenAILiveProviderConfig({
-              apiKey: auth.apiKey,
-              baseUrl: resolveOpenAICatalogBaseUrl(ctx),
-              discoveryApiKey,
-            }),
-            auth.profileId,
-          );
+          const catalog = await buildOpenAILiveProviderConfig({
+            apiKey: auth.apiKey,
+            baseUrl,
+            discoveryApiKey,
+          });
+          const provider = await applyPlatformModelDefaults(catalog.provider, ctx);
+          return projectOpenAICatalog({ ...catalog, provider }, auth.profileId);
         }
         return null;
       },
     },
     staticCatalog: {
       order: "simple",
-      run: async () => ({ providers: { [PROVIDER_ID]: OPENAI_MANIFEST_PROVIDER } }),
+      run: async (ctx) =>
+        projectOpenAICatalog({
+          provider: await applyPlatformModelDefaults(OPENAI_MANIFEST_PROVIDER, ctx),
+        }),
     },
     augmentModelCatalog: (ctx) => {
       return OPENAI_CATALOG_AUGMENTATIONS.flatMap(({ templateIds, ...model }) => {

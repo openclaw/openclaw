@@ -12,10 +12,8 @@ import {
 } from "../../test/helpers/promise.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { resolveStateDir } from "../config/paths.js";
-import {
-  resolveDaemonRuntimePinStorePath,
-  withDaemonRuntimePinStore,
-} from "../daemon/runtime-pin-store.js";
+import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-paths.js";
+import { withDaemonRuntimePinStore } from "../daemon/runtime-pin-store.js";
 import { runWithProcessCleanupBudget } from "../process/supervisor/cleanup-budget.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
@@ -675,6 +673,28 @@ it("bounds a live owner's wait at five minutes and names state ownership", async
   expect(elapsedMs).toBe(300_000);
   expect(sleep).toHaveBeenCalled();
 });
+
+it.each(["agent-embedded", "sqlite-maintenance"] as const)(
+  "tells restart health that the state owner is %s",
+  async (role) => {
+    const env = await makeEnv();
+    mockProcessIdentity(["openclaw", "gateway"]);
+    await withLock(env, { platform: "darwin", role, timeoutMs: 30 }, async () => {
+      const options = {
+        ...observation(env),
+        includeEmbedded: true,
+        requireInspection: true,
+      } as const;
+      await expect(readActiveGatewayLockIdentity(options)).resolves.toMatchObject({
+        pid: process.pid,
+        role: "agent-embedded",
+      });
+      await expect(
+        readActiveGatewayLockIdentity({ ...options, includeMaintenance: true }),
+      ).resolves.toMatchObject({ pid: process.pid, role });
+    });
+  },
+);
 
 it("observes embedded custody only when requested", async () => {
   const env = await makeEnv();

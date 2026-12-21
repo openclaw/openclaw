@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-// Checks pairing config logic for account-scoped allowlist handling.
+import { readFileSync } from "node:fs";
 import * as ts from "typescript/ast";
 import { createPairingGuardContext } from "./lib/pairing-guard-context.mts";
 import {
@@ -11,6 +11,11 @@ import {
 } from "./lib/ts-guard-utils.mts";
 
 const { repoRoot, sourceRoots } = createPairingGuardContext(import.meta.url);
+
+const pairingCalls = {
+  read: "readChannelAllowFromStore",
+  upsert: "upsertChannelPairingRequest",
+} as const;
 
 function isUndefinedLikeExpression(node: ts.Node) {
   if (ts.isIdentifier(node) && node.text === "undefined") {
@@ -51,7 +56,7 @@ function findViolations(_content: string, _filePath: string, sourceFile: ts.Sour
   const visit = (node: ts.Node): void => {
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
       const callName = node.expression.text;
-      if (callName === "readChannelAllowFromStore") {
+      if (callName === pairingCalls.read) {
         const accountIdArgument = node.arguments[2];
         if (!accountIdArgument || isUndefinedLikeExpression(accountIdArgument)) {
           violations.push({
@@ -59,7 +64,7 @@ function findViolations(_content: string, _filePath: string, sourceFile: ts.Sour
             reason: "readChannelAllowFromStore call must pass explicit accountId as 3rd arg",
           });
         }
-      } else if (callName === "upsertChannelPairingRequest") {
+      } else if (callName === pairingCalls.upsert) {
         const firstArg = node.arguments[0];
         if (!firstArg || !hasRequiredAccountIdProperty(firstArg)) {
           violations.push({
@@ -80,6 +85,14 @@ async function main() {
   const violations = await collectFileViolations({
     sourceRoots,
     repoRoot,
+    skipFile: (filePath) => {
+      const content = readFileSync(filePath, "utf8");
+      return (
+        !content.includes(pairingCalls.read) &&
+        !content.includes(pairingCalls.upsert) &&
+        !content.includes("\\u")
+      );
+    },
     findViolations,
   });
 

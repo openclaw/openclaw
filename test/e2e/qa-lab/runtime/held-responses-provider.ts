@@ -28,7 +28,6 @@ function writeAssistantResponse(response: ServerResponse, terminalText: string):
   ]);
 }
 
-/** Hold a real provider response until the caller has observed committed user custody. */
 export async function startHeldResponsesProvider(options: {
   modelRef: string;
   terminalText: string;

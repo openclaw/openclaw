@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as backoff from "../../infra/backoff.js";
@@ -138,15 +139,32 @@ it("closes install stdin without approval and retains failed command diagnostics
 it.runIf(process.platform !== "win32")(
   "resolves update ownership from the lexical invocation path",
   async () => {
-    const storeRoot = path.join(base, "store", "openclaw");
+    const storeRoot = await fs.realpath(fileURLToPath(new URL("../../../", import.meta.url)));
     const packageRoot = path.join(base, "global", "v11", "install", "node_modules", "openclaw");
     await fs.mkdir(path.dirname(packageRoot), { recursive: true });
-    await fs.mkdir(storeRoot, { recursive: true });
-    await writeFixtureJson(path.join(storeRoot, "package.json"), { name: "openclaw" });
     await fs.symlink(storeRoot, packageRoot, "dir");
 
     const previousArgv = [...process.argv];
     process.argv[1] = path.join(packageRoot, "openclaw.mjs");
+    try {
+      await expect(resolveUpdateRoot()).resolves.toBe(packageRoot);
+    } finally {
+      process.argv.splice(0, process.argv.length, ...previousArgv);
+    }
+  },
+);
+
+it.runIf(process.platform !== "win32")(
+  "updates the loaded package instead of the checkout enclosing its bin link",
+  async () => {
+    const packageRoot = await fs.realpath(fileURLToPath(new URL("../../../", import.meta.url)));
+    const launcher = path.join(checkoutDir, "prefix", "bin", "openclaw");
+    await fs.mkdir(path.dirname(launcher), { recursive: true });
+    await writeFixtureJson(path.join(checkoutDir, "package.json"), { name: "openclaw" });
+    await fs.symlink(path.join(packageRoot, "openclaw.mjs"), launcher);
+
+    const previousArgv = [...process.argv];
+    process.argv[1] = launcher;
     try {
       await expect(resolveUpdateRoot()).resolves.toBe(packageRoot);
     } finally {

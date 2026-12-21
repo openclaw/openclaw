@@ -164,4 +164,25 @@ describe("amazon-bedrock-mantle provider plugin", () => {
       }
     },
   );
+
+  it.each([
+    {
+      id: "claude-opus-5-5",
+      configuredCost: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
+    },
+    {
+      id: "claude-sonnet-5-5",
+      configuredCost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+    },
+  ])(
+    "keeps the configured price of $id instead of forcing its 5.0 sibling's",
+    ({ id, configuredCost }) => {
+      const normalized = provider.normalizeResolvedModel?.({
+        provider: "amazon-bedrock-mantle",
+        modelId: `anthropic.${id}`,
+        model: { params: { canonicalModelId: id }, cost: configuredCost },
+      } as never);
+      expect(normalized?.cost ?? configuredCost).toEqual(configuredCost);
+    },
+  );
 });

@@ -1,9 +1,9 @@
+import { beginTranscriptWait } from "../../../infra/agent-cleanup-metrics.js";
 import { formatErrorMessage, toErrorObject } from "../../../infra/errors.js";
 import { markReplyRunStep } from "../../../sessions/session-controller.watchdog-step.js";
 import { createPendingPromiseTracker } from "../../../shared/pending-promises.js";
 import type { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
-import { buildExecAutoReviewTranscript } from "../../exec-auto-review-transcript.js";
 import { recordAgentCleanupFailure } from "../../run-cleanup-timeout.js";
 import { isAgentRunRestartAbortReason } from "../../run-termination.js";
 import type { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
@@ -13,7 +13,7 @@ import { clearToolSearchCatalog, type ToolSearchCatalogRef } from "../../tool-se
 import { log } from "../logger.js";
 import type { retainEmbeddedSessionPromptState } from "../session-prompt-state.js";
 import { flushPendingToolResultsAfterIdle } from "../wait-for-idle-before-flush.js";
-import { findActiveUserMessageIndex, resolveUserTranscriptMessages } from "./attempt-history.js";
+import { findActiveUserMessageIndex, resolveUserTranscriptContexts } from "./attempt-history.js";
 import type { UserTranscriptContext } from "./attempt-llm-boundary.types.js";
 import type { EmitDiagnosticRunCompleted } from "./attempt-setup.js";
 import {
@@ -97,21 +97,10 @@ export function createEmbeddedAttemptSessionResources(signal: AbortSignal) {
         .getUserTranscriptContexts?.()
         ?.filter(({ recorder }) => recorder?.getPersistedMessage?.());
       return Array.from(
-        resolveUserTranscriptMessages(inputs, committed, undefined)?.values() ?? [],
+        resolveUserTranscriptContexts(inputs, committed, undefined)?.values() ?? [],
+        ({ transcriptMessage, timestampedExcerpt }) =>
+          timestampedExcerpt ? { transcriptMessage, timestampedExcerpt } : transcriptMessage,
       );
-    },
-    reviewTranscript: () => {
-      if (!resources.session || signal.aborted) {
-        return undefined;
-      }
-      return buildExecAutoReviewTranscript({
-        messages: resources.session.messages,
-        userTurnOrigins: new Map(
-          resources
-            .getUserTranscriptContexts?.()
-            ?.map(({ runtimeMessage, transcriptMessage }) => [runtimeMessage, transcriptMessage]),
-        ),
-      });
     },
     takeForCleanup: () => {
       const released = resources;
@@ -145,13 +134,16 @@ export async function cleanupEmbeddedAttemptSessionPhase(
   const initialState = projectAgentRunAttemptTerminal(input.state.terminal);
   const restartAbort = isAgentRunRestartAbortReason(attempt.abortSignal?.reason);
   let cleanupError: unknown;
+  let finishDrainWait: (() => void) | undefined;
   let transcriptDrained = false;
   let resourcesDisposed = false;
   const releaseSettledTranscript = () => {
     if (!transcriptDrained || !resourcesDisposed) {
       return;
     }
+    let finishIdleWait: (() => void) | undefined;
     const release = () => {
+      finishIdleWait?.();
       if (input.session) {
         input.session.agent.state.messages = [];
       }
@@ -160,7 +152,9 @@ export async function cleanupEmbeddedAttemptSessionPhase(
       }
     };
     if (input.session?.isStreaming) {
-      void input.session.agent.waitForIdle().then(release, release);
+      const idle = input.session.agent.waitForIdle();
+      finishIdleWait = beginTranscriptWait("streaming_idle", input.session.messages.length);
+      void idle.then(release, release);
     } else {
       release();
     }
@@ -218,6 +212,7 @@ export async function cleanupEmbeddedAttemptSessionPhase(
       clearToolSearchCatalog({ catalogRef: input.toolSearchCatalogRef });
       markReplyRunStep(attempt.replyOperation, "transcript-drain");
       await input.transcriptLifecycle.beginCleanup(() => {
+        finishDrainWait?.();
         transcriptDrained = true;
         try {
           clearTranscriptRunCallbacks?.();
@@ -225,6 +220,9 @@ export async function cleanupEmbeddedAttemptSessionPhase(
           releaseSettledTranscript();
         }
       });
+      if (!transcriptDrained && input.session) {
+        finishDrainWait = beginTranscriptWait("transcript_drain", input.session.messages.length);
+      }
     }
   } catch (err) {
     recordAgentCleanupFailure();

@@ -25,7 +25,6 @@ export function resolveAcpDispatchPolicyError(cfg: OpenClawConfig): AcpRuntimeEr
   return new AcpRuntimeError("ACP_DISPATCH_DISABLED", message);
 }
 
-/** Returns the runtime error for explicit ACP turns when ACP itself is disabled. */
 export function resolveAcpExplicitTurnPolicyError(cfg: OpenClawConfig): AcpRuntimeError | null {
   if (isAcpEnabledByPolicy(cfg)) {
     return null;
@@ -37,7 +36,6 @@ function listAcpAllowedAgentIds(cfg: OpenClawConfig): string[] {
   return (cfg.acp?.allowedAgents ?? []).map(normalizeAgentId).filter(Boolean);
 }
 
-/** Returns whether `acp.allowedAgents` restricts ACP target ids. */
 export function hasAcpAgentAllowlist(cfg: OpenClawConfig): boolean {
   return listAcpAllowedAgentIds(cfg).length > 0;
 }

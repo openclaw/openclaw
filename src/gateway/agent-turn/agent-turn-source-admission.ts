@@ -13,7 +13,7 @@ import {
   type SessionControllerInput,
 } from "../../sessions/session-controller.mailbox.js";
 import { recordGatewaySessionRunFailure } from "../../sessions/session-run-error.js";
-import { AGENT_SESSION_RESET_COMMAND_RE } from "../agent-command-policy.js";
+import { matchAgentSessionResetCommand } from "../agent-command-policy.js";
 import { registerChatAbortController } from "../chat-abort.js";
 import { authorizeGatewaySessionCreation } from "../operator-role-policy.js";
 import { retainGatewayOperatorRun } from "../operator-run-cancellation.js";
@@ -263,7 +263,10 @@ export async function registerAgentTurnSourceAdmission({
   assertRequestCurrent: () => void;
   onRegistered: (registration: ReturnType<typeof registerChatAbortController>) => void;
 }) {
-  if (!sessionKey || AGENT_SESSION_RESET_COMMAND_RE.test(source.preflight.request.message ?? "")) {
+  if (
+    !sessionKey ||
+    matchAgentSessionResetCommand(source.preflight.request.message ?? "", principal)
+  ) {
     return undefined;
   }
   const loaded = await loadGatewaySessionEntryReadOnlyInWorker({

@@ -40,6 +40,7 @@ const pinFields = new Set([
   ...SESSION_PATCH_ADDRESS_KEYS,
   "pinned",
   "expectedSidebarRoot",
+  "expectedSidebarParentKey",
   "expectedCategory",
   "expectedArchived",
 ]);

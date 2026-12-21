@@ -21,5 +21,5 @@ it.each([
   ["claude-opus-5-5", 128_000],
   ["claude-sonnet-4-6", 32_000],
 ])("uses the catalog output cap for %s", (id, expected) => {
-  expect(resolveAnthropicTransportOptions(model(id), {}, "sk-test").maxTokens).toBe(expected);
+  expect(resolveAnthropicTransportOptions(model(id), {}).maxTokens).toBe(expected);
 });

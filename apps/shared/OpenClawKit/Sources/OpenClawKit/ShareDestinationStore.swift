@@ -5,14 +5,10 @@ import SQLite3
 private let shareDestinationLogger = Logger(subsystem: "ai.openclaw", category: "ShareDestinationStore")
 private let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
-/// The app's last view of the selected agent and its conversations, kept in a small SQLite cache
-/// in the App Group so the share extension can read it. The app owns writes and clears it with
-/// its chat cache; the extension only reads.
 public final class ShareDestinationStore: @unchecked Sendable {
     public static let filename = "share-destinations.sqlite"
     static let schemaVersion: Int32 = 1
 
-    /// The App Group copy; nil when the App Group container is unavailable.
     public static let shared: ShareDestinationStore? = FileManager.default
         .containerURL(forSecurityApplicationGroupIdentifier: OpenClawAppGroup.identifier)
         .map { ShareDestinationStore(directoryURL: $0.appendingPathComponent("Library/Caches", isDirectory: true)) }
@@ -39,7 +35,6 @@ public final class ShareDestinationStore: @unchecked Sendable {
         }
     }
 
-    /// Only a list saved for the same Gateway is returned; another Gateway's sessions are not reachable.
     public func load(gatewayStableID: String?) async -> ShareRecentDestinations? {
         await withCheckedContinuation { continuation in
             self.queue.async {
@@ -86,7 +81,6 @@ public final class ShareDestinationStore: @unchecked Sendable {
             sqlite3_close(db)
             throw StoreError(description: message)
         }
-        // The app writes while the extension may be reading: wait briefly instead of failing.
         sqlite3_busy_timeout(db, 500)
         return db
     }

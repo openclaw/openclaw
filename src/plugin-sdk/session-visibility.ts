@@ -338,3 +338,18 @@ export async function createSessionVisibilityGuard(
       : null;
   return createSessionVisibilityCheckerWithResult({ ...params, spawnedKeys });
 }
+
+export async function createSessionHistoryVisibilityGuard(params: {
+  config: OpenClawConfig;
+  requesterAgentId: string;
+  requesterSessionKey: string;
+  sandboxed?: boolean;
+}): Promise<{
+  checkRow: (
+    row: SessionVisibilityRow & { sessionId: string; archived?: boolean },
+  ) => Promise<SessionAccessResult>;
+}> {
+  const { createSessionHistoryVisibilityGuardRuntime } =
+    await import("./session-visibility.runtime.js");
+  return createSessionHistoryVisibilityGuardRuntime(params);
+}

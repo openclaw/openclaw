@@ -19,6 +19,11 @@ import type { TranscriptTurnAdmission } from "../../config/sessions/transcript-e
 import { withSessionTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
 import type { ContextEngine, ContextEngineSessionTarget } from "../../context-engine/types.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
+import {
+  readSqliteDatabaseScopedWriteToken,
+  readSqliteDatabaseWriteRevision,
+  sqliteSessionIdWriteScope,
+} from "../../infra/sqlite-database-admission.js";
 import { admitSqliteSchema } from "../../infra/sqlite-schema-facts.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
@@ -671,7 +676,16 @@ describe("context-engine turn outbox", () => {
       type: "prepareRun" as const,
       input: { engineId: "test", sessionId: "snapshot-session" },
     };
+    const transcriptToken = () =>
+      readSqliteDatabaseScopedWriteToken(database.db, [
+        sqliteSessionIdWriteScope(command.input.sessionId),
+      ]);
+    const before = transcriptToken();
+    expect(before).toBeDefined();
+    const revision = readSqliteDatabaseWriteRevision(database.db);
     enqueueContextEngineTurnCommit({ database, engineId: "test", payload });
+    expect(readSqliteDatabaseWriteRevision(database.db)).not.toBe(revision);
+    expect(transcriptToken()).toBe(before);
     const statements = trackSqliteStatementExecutions(
       requireNativeSqliteDatabase(database.db),
       ["outbox"],
@@ -685,7 +699,10 @@ describe("context-engine turn outbox", () => {
     try {
       expect(backend.execute(command)).toEqual({ warnings: [], pending: true, admitted: false });
       expect(statements.counts.outbox).toBe(1);
+      const enqueued = readSqliteDatabaseWriteRevision(database.db);
       backend.execute({ type: "complete", input: { advancementKey: "snapshot-turn" } });
+      expect(readSqliteDatabaseWriteRevision(database.db)).not.toBe(enqueued);
+      expect(transcriptToken()).toBe(before);
       expect(backend.execute(command)).toEqual({ warnings: [], pending: false, admitted: false });
       expect(statements.counts.outbox).toBe(2);
       expect(backend.execute({ type: "hasPending", input: command.input })).toBe(false);

@@ -45,6 +45,7 @@ import {
   type PluginVersionDriftReport,
   type PluginVersionRestartReadiness,
 } from "../../plugins/plugin-version-drift.js";
+import { withLiveStateReads } from "../../state/artifact-preserving-state-reads.js";
 import { VERSION } from "../../version.js";
 import { resolveGatewayLocalPortOverride } from "../gateway-port-option.js";
 import { parseTimeoutMsWithFallback } from "../parse-timeout.js";
@@ -140,6 +141,38 @@ function hasActiveGatewayExecProbeCredential(params: {
   });
 }
 
+async function checkStatusStateSchema(
+  stateEnv: NodeJS.ProcessEnv,
+  inPlace: boolean,
+  signal?: AbortSignal,
+): Promise<void> {
+  const {
+    preflightOpenClawDatabaseSchemas,
+    OpenClawDatabaseSchemaPreflightError,
+    getOpenClawDatabaseReadinessFailure,
+  } = await import("../../state/openclaw-database-preflight.js");
+  const schemas = await preflightOpenClawDatabaseSchemas({
+    env: stateEnv,
+    scope: "state",
+    ...(inPlace ? { inspectStateInPlace: true } : { preferStateWalRead: true }),
+    signal,
+  });
+  if (schemas.incompatible.length > 0) {
+    throw new OpenClawDatabaseSchemaPreflightError(schemas.incompatible);
+  }
+  const unreadableStateDatabase = schemas.indeterminate.find(
+    (database) => database.kind === "state",
+  );
+  if (unreadableStateDatabase) {
+    const { problem, recovery } = describeUnreadableStateDatabase(
+      unreadableStateDatabase.path,
+      unreadableStateDatabase.reason,
+      { cause: getOpenClawDatabaseReadinessFailure(unreadableStateDatabase) },
+    );
+    throw new Error(`${problem}. ${recovery}`);
+  }
+}
+
 async function gatherDaemonStatusImpl(
   opts: {
     rpc: GatewayRpcOpts;
@@ -185,38 +218,21 @@ async function gatherDaemonStatusImpl(
         () => undefined,
       )
     : undefined;
-  let refusedRestartRecovery: string | undefined;
-  if (opts.deep && !trimToUndefined(opts.rpc.url)) {
-    const {
-      preflightOpenClawDatabaseSchemas,
-      OpenClawDatabaseSchemaPreflightError,
-      getOpenClawDatabaseReadinessFailure,
-    } = await import("../../state/openclaw-database-preflight.js");
-    const stateEnv = mergeGatewayServiceEnv(process.env, targetServiceCommand);
-    const schemas = await preflightOpenClawDatabaseSchemas({ env: stateEnv, scope: "state" });
-    if (schemas.incompatible.length > 0) {
-      throw new OpenClawDatabaseSchemaPreflightError(schemas.incompatible);
-    }
-    const unreadableStateDatabase = schemas.indeterminate.find(
-      (database) => database.kind === "state",
-    );
-    if (unreadableStateDatabase) {
-      const { problem, recovery } = describeUnreadableStateDatabase(
-        unreadableStateDatabase.path,
-        unreadableStateDatabase.reason,
-        { cause: getOpenClawDatabaseReadinessFailure(unreadableStateDatabase) },
-      );
-      throw new Error(`${problem}. ${recovery}`);
-    }
-    refusedRestartRecovery =
-      installationDrift && runtime?.status === "stopped"
-        ? await import("../update-cli/update-refused-restart-recovery.js")
-            .then(({ readRefusedRestartRecovery }) =>
-              readRefusedRestartRecovery({ activeRoot: activePackageRoot, stateEnv }),
-            )
-            .catch(() => undefined)
-        : undefined;
+  const inspectStatusSchema = opts.deep && !trimToUndefined(opts.rpc.url);
+  const doctorRead = opts.pluginVersionTarget === "restart";
+  const stateEnv = mergeGatewayServiceEnv(process.env, targetServiceCommand);
+  const checkSchemaBeforeProbe = inspectStatusSchema && (doctorRead || !opts.probe);
+  if (checkSchemaBeforeProbe) {
+    await checkStatusStateSchema(stateEnv, !doctorRead, opts.signal);
   }
+  const refusedRestartRecovery =
+    inspectStatusSchema && installationDrift && runtime?.status === "stopped"
+      ? await import("../update-cli/update-refused-restart-recovery.js")
+          .then(({ readRefusedRestartRecovery }) =>
+            readRefusedRestartRecovery({ activeRoot: activePackageRoot, stateEnv }),
+          )
+          .catch(() => undefined)
+      : undefined;
   const restartHandoff = opts.deep ? readGatewayRestartHandoffSync(serviceEnv) : null;
   const configAudit: ServiceConfigAudit = await import("../../daemon/service-audit.js").then(
     async ({ auditGatewayServiceConfig, reportableDefinitionError }) => {
@@ -275,16 +291,6 @@ async function gatherDaemonStatusImpl(
     useNativeServiceTargetContext &&
     (dashboardTarget ? dashboardMatchesNative && !summary.probeUrlOverride : !hasUrlOverride);
   const shouldInspectLocalGateway = !hasUrlOverride;
-  const lastShutdown =
-    opts.deep && shouldInspectLocalGateway
-      ? await readGatewayLastShutdownAsync(mergedDaemonEnv).catch(() => undefined)
-      : undefined;
-  const crashHistory: GatewayCrashHistory | undefined = shouldInspectLocalGateway
-    ? await readGatewayRecentCrashesAsync(mergedDaemonEnv).then(
-        (recentCrashes) => ({ recentCrashes }),
-        (error: unknown) => ({ crashHistoryError: String(error) }),
-      )
-    : undefined;
   let duelingScopesWarning: string | null = null;
   if (opts.deep && serviceTargetsProbe && process.platform === "linux") {
     const { findSystemdGatewayInstallation, formatDuelingScopesWarning } =
@@ -397,6 +403,7 @@ async function gatherDaemonStatusImpl(
     }
   }
 
+  let publishedCrashes: GatewayCrashHistory["recentCrashes"];
   const rpc = opts.probe
     ? await import("./probe.js").then(({ probeGatewayStatus }) =>
         probeGatewayStatus({
@@ -431,6 +438,9 @@ async function gatherDaemonStatusImpl(
           ...(opts.signal ? { signal: opts.signal } : {}),
           json: opts.rpc.json,
           requireRpc: opts.requireRpc,
+          ...(opts.deep && shouldInspectLocalGateway && !doctorRead
+            ? { onRecentCrashes: (crashes) => (publishedCrashes = crashes) }
+            : {}),
           allowRpcConfigCredentials,
           configPath: daemonConfigSummary.path,
         }),
@@ -452,6 +462,26 @@ async function gatherDaemonStatusImpl(
           )
           .catch(() => undefined)
       : undefined;
+  if (
+    inspectStatusSchema &&
+    shouldInspectLocalGateway &&
+    !checkSchemaBeforeProbe &&
+    publishedCrashes === undefined
+  ) {
+    await checkStatusStateSchema(stateEnv, true, opts.signal);
+  }
+  const lastShutdown =
+    opts.deep && shouldInspectLocalGateway
+      ? await readGatewayLastShutdownAsync(mergedDaemonEnv).catch(() => undefined)
+      : undefined;
+  const crashHistory: GatewayCrashHistory | undefined = !shouldInspectLocalGateway
+    ? undefined
+    : publishedCrashes
+      ? { recentCrashes: publishedCrashes }
+      : await readGatewayRecentCrashesAsync(mergedDaemonEnv).then(
+          (recentCrashes) => ({ recentCrashes }),
+          (error: unknown) => ({ crashHistoryError: String(error) }),
+        );
   const gatewayVersion = opts.probe
     ? ((rpc && "server" in rpc ? rpc.server?.version : undefined) ??
       (rpc && "version" in rpc ? rpc.version : undefined) ??
@@ -478,8 +508,7 @@ async function gatherDaemonStatusImpl(
     try {
       if (opts.pluginVersionTarget === "restart") {
         const runningGatewayVersion = gatewayVersion ?? undefined;
-        if (!useNativeServiceTargetContext || (!targetServiceCommand && !loaded)) {
-        } else {
+        if (useNativeServiceTargetContext && (targetServiceCommand || loaded)) {
           const installRecords = await loadInstallRecords();
           if (hasOfficialPluginVersionCandidates({ installRecords, config: daemonCfg })) {
             if (!targetServiceCommand) {
@@ -670,5 +699,7 @@ export type DaemonStatus = Partial<
 export async function gatherDaemonStatus(
   opts: Parameters<typeof gatherDaemonStatusImpl>[0],
 ): Promise<DaemonStatus> {
-  return gatherDaemonStatusImpl(opts);
+  return opts.pluginVersionTarget === "restart"
+    ? gatherDaemonStatusImpl(opts)
+    : withLiveStateReads(() => gatherDaemonStatusImpl(opts));
 }

@@ -1,4 +1,3 @@
-// Retained artifact and extracted-source provenance for public ClawHub Templates.
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import fs from "node:fs/promises";
@@ -13,11 +12,11 @@ import type {
   ClawHubPackageArtifactSummary,
   ClawHubResolvedArtifact,
 } from "../infra/clawhub-packages.js";
+import { TEMPLATE_SOURCE_CACHE_DIR, templateSourceDirectory } from "./manifest-contract.js";
 import { readTemplateManifestFile } from "./reader.js";
 import { isCanonicalClawHubPackageName, isExactSemVer } from "./schema-portability.js";
 import type { TemplateDiagnostic, TemplateReadResult } from "./types.js";
 
-const TEMPLATE_SOURCE_CACHE_DIR = "templates/sources";
 export const CLAWHUB_TIMEOUT_MS = 30_000;
 
 export type ResolvedClawHubSource = Extract<TemplateReadResult, { ok: true }>;
@@ -191,13 +190,17 @@ async function archiveMatches(
 
 export async function persistExtractedSource(params: {
   rootDir: string;
+  hasScripts?: boolean;
   archivePath: string;
   artifactSha256: string;
   artifactByteLength: number;
   stateDir?: string;
 }): Promise<string> {
   const cacheRoot = path.join(params.stateDir ?? resolveStateDir(), TEMPLATE_SOURCE_CACHE_DIR);
-  const destination = path.join(cacheRoot, params.artifactSha256);
+  const destination = path.join(
+    params.stateDir ?? resolveStateDir(),
+    templateSourceDirectory(params.artifactSha256, params.hasScripts),
+  );
   const retainedArchive = path.join(cacheRoot, `${params.artifactSha256}.tgz`);
   await fs.mkdir(cacheRoot, { recursive: true, mode: 0o700 });
   const staging = await fs.mkdtemp(path.join(cacheRoot, ".staging-"));
@@ -256,21 +259,17 @@ export async function persistExtractedSource(params: {
 
 const MAX_REPORTED_MANIFEST_DIAGNOSTICS = 3;
 
-// Without the reason, a publisher or user cannot tell a retired format from a broken release.
-// Reader messages name files by their Gateway cache path; clients only need the package path.
 async function describeManifestDiagnostics(
   sourceRoot: string,
   diagnostics: readonly TemplateDiagnostic[],
 ): Promise<string> {
   const canonicalRoot = await fs.realpath(sourceRoot).catch(() => sourceRoot);
-  // Longest first: a realpath such as /private/tmp/x contains its link path /tmp/x.
   const roots = [...new Set([canonicalRoot, sourceRoot])].toSorted((a, b) => b.length - a.length);
   const reported = diagnostics.slice(0, MAX_REPORTED_MANIFEST_DIAGNOSTICS).map((diagnostic) => {
     let message = diagnostic.message;
     for (const root of roots) {
       message = message.replaceAll(`${root}${path.sep}`, "").replaceAll(root, ".");
     }
-    // Diagnostics quote publisher text; Gateway RPC clients print this message verbatim.
     return sanitizeTerminalText(`${diagnostic.code} at ${diagnostic.path}: ${message}`);
   });
   const remaining = diagnostics.length - reported.length;
@@ -279,12 +278,19 @@ async function describeManifestDiagnostics(
 
 export async function readVerifiedArtifactSource(params: {
   sourceRoot: string;
+  withheldWorkspacePaths?: string[];
+  withheldSkillSources?: string[];
+  scripts?: ResolvedClawHubSource["source"]["scripts"];
   packageName: string;
   version: string;
   artifactSha256: string;
   artifactByteLength: number;
 }): Promise<ResolvedClawHubSource> {
-  const loaded = await readTemplateManifestFile(params.sourceRoot);
+  const loaded = await readTemplateManifestFile(
+    params.sourceRoot,
+    params.withheldWorkspacePaths,
+    params.withheldSkillSources,
+  );
   if (!loaded.ok) {
     throw new ClawHubSourceError(
       "clawhub_manifest_invalid",
@@ -305,6 +311,13 @@ export async function readVerifiedArtifactSource(params: {
     ...loaded,
     source: {
       ...loaded.source,
+      ...(params.withheldWorkspacePaths?.length
+        ? { withheldWorkspacePaths: params.withheldWorkspacePaths }
+        : {}),
+      ...(params.withheldSkillSources?.length
+        ? { withheldSkillSources: params.withheldSkillSources }
+        : {}),
+      ...(params.scripts ? { scripts: params.scripts } : {}),
       integrityKind: "artifact",
       integrity: `sha256:${params.artifactSha256}`,
       byteLength: params.artifactByteLength,

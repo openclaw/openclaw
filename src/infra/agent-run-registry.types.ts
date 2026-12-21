@@ -1,6 +1,8 @@
 import type { AutomationResult } from "../../packages/gateway-protocol/src/schema/cron-automation-result.js";
 import type { VerboseLevel } from "../auto-reply/thinking.shared.js";
+import type { AutomationChecks } from "../cron/automation-checks-schema.js";
 import type { ProjectMemoryBudget } from "../plugins/project-memory-budget.js";
+import type { ReplyRunLane } from "../process/lanes.js";
 import type {
   AgentRunApprovalLeases,
   AgentRunApprovalClosureReason,
@@ -16,12 +18,23 @@ export type AgentRunEventState = { seq: number; terminalPublication?: symbol };
 export type { AutomationResult } from "../../packages/gateway-protocol/src/schema/cron-automation-result.js";
 
 export type AgentRunContext = {
+  iosCompletion?: Readonly<{
+    deviceId: string;
+    profileId?: string;
+    peerKey?: string;
+    currentVersion: () => number | undefined;
+    claim: () => boolean;
+  }>;
   execSourceRunId?: string;
+  replyLane?: ReplyRunLane;
+  watchdogStopped?: true;
   onRestartResumeSaved?: RestartResumeNotice;
   providerReviewTerminal?: import("../sessions/provider-review-terminal.js").ProviderReviewTerminalFact;
   completionSource?: "reply-dispatch";
   sessionEventDelivery?: false;
   sessionEventScheduledOrigin?: true;
+  sessionEventRequesterOrigin?: import("../agents/requester-origin.js").RequesterOrigin;
+  sessionEventRequesterSteerEligible?: true;
   sessionKey?: string;
   agentId?: string;
   replyOrigin?: Readonly<{ channel: string; accountId?: string; to?: string }>;
@@ -40,6 +53,8 @@ export type AgentRunContext = {
   projectSessionActive?: boolean;
   capacityWaits?: Set<symbol>;
   projectSessionMessages?: boolean;
+  projectNodePermissionNotices?: boolean;
+  replyOwnedByPeerSession?: boolean;
   projectSessionLifecycle?: boolean;
   preserveSessionActivity?: true;
   mainSessionRestartRecovery?: true;
@@ -51,6 +66,7 @@ export type AgentRunContext = {
       assertCurrent?: () => void;
       closed?: boolean;
       result?: AutomationResult;
+      checks?: AutomationChecks;
     }
   >;
   registeredAt?: number;
@@ -77,12 +93,21 @@ export type AgentRunContextOwnership = {
   sweepProtectedClaimIds: Set<string>;
   preserveAfterRelease: boolean;
   clearRequested: boolean;
+  clearRequestedAt?: number;
   exclusiveClaimId?: string;
   clearListeners?: Map<string, (claimId: string) => void>;
 };
 
 export type AgentRunRegistryState = {
   contexts: Map<string, AgentRunContext>;
+  metrics?: {
+    subscribers: number;
+    startedAt: number;
+    installs: number;
+    replacements: number;
+    clears: number;
+    sweeps: number;
+  };
   owners: Map<string, AgentRunContextOwnership>;
   queuedRunContextLeases?: WeakMap<AgentRunContext, number>;
   lifecycleGeneration: string;

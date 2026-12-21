@@ -1,4 +1,3 @@
-// Telegram tests cover the isolated ingress request deadline boundary.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as telegramTransport from "./fetch-transport.js";
 import type {

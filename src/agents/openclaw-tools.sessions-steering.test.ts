@@ -7,6 +7,10 @@ import {
   listSessionParticipantsReadOnly,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
+import {
+  assertOwnedTranscriptWriteCommit,
+  withOwnedSessionTranscriptWrites,
+} from "../config/sessions/transcript-write-context.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 
@@ -103,6 +107,76 @@ afterEach(() => {
   resetGatewayWorkAdmission();
   embeddedRunsTesting.resetActiveEmbeddedRuns();
 });
+
+it.each(["current", "revoked"] as const)(
+  "checks a %s parent writer independently of active child steering",
+  async (writer) => {
+    const childKey = "agent:leasing-ops:subagent:steering-child";
+    const { dir, scope, testConfig } = await steeringFixture(childKey);
+    const parent = {
+      agentId: scope.agentId,
+      sessionKey: "agent:leasing-ops:main",
+      sessionId: "parent-session",
+      storePath: scope.storePath,
+    };
+    await upsertSessionEntryCore(parent, { sessionId: parent.sessionId, updatedAt: 1 });
+    await upsertSessionEntryCore(scope, {
+      sessionId: scope.sessionId,
+      updatedAt: Date.now(),
+      spawnedBy: parent.sessionKey,
+    });
+    const queued = await activeRun(childKey, {
+      config: testConfig,
+      requesterSessionKey: parent.sessionKey,
+    });
+    const tool = sendTool(testConfig, parent.sessionKey);
+    const assertParent = vi.fn(() => {
+      if (writer === "revoked") {
+        throw new Error("parent writer revoked");
+      }
+    });
+    await withOwnedSessionTranscriptWrites(
+      {
+        sessionTarget: parent,
+        assertCommitAllowed: assertParent,
+        withTranscriptWrite: async (write) => await write(),
+      },
+      async () => {
+        const result = await withGatewayToolCallerIdentity(
+          createSessionsSendTestCaller(parent.sessionKey),
+          () =>
+            tool.execute("steer-child", {
+              mode: "steer",
+              sessionKey: childKey,
+              message: "check the latest revision",
+              timeoutSeconds: 0,
+            }),
+        );
+        expect(assertParent).toHaveBeenCalled();
+        if (writer === "revoked") {
+          expect(result.details).toMatchObject({ status: "error", error: "parent writer revoked" });
+          return;
+        }
+        expect(result.details).toMatchObject({ status: "accepted", targetDisposition: "steered" });
+        assertOwnedTranscriptWriteCommit(parent);
+        expect(() => assertOwnedTranscriptWriteCommit(scope)).toThrow(
+          "session writer claim changed",
+        );
+      },
+    );
+    if (writer === "revoked") {
+      expect(queued).not.toHaveBeenCalled();
+      expect(userEntries(scope, dir)).toHaveLength(0);
+    } else {
+      expect(queued).toHaveBeenCalledOnce();
+      expect(userEntries(scope, dir)).toMatchObject([
+        { content: expect.stringContaining("check the latest revision") },
+      ]);
+    }
+    expect(userEntries(parent, dir)).toHaveLength(0);
+    expect(callGatewayMock.mock.calls.some(([req]) => req.method === "agent")).toBe(false);
+  },
+);
 
 it.each(["idle target", "missing", "different", "different account", "attach session"] as const)(
   "explicit sessions_send steering never refuses %s requester identity",
@@ -337,5 +411,66 @@ it.each([
       await Promise.allSettled(pending);
       clearAgentRunContext(runId);
     }
+  },
+);
+
+it.each(["read-only", "full"] as const)(
+  "a %s sender's steer into a full-access target keeps its mode",
+  async (senderMode) => {
+    const targetKey = "agent:leasing-ops:dashboard:active-target";
+    const {
+      scope: { storePath },
+      testConfig,
+    } = await steeringFixture(targetKey, false, 1);
+    await upsertSessionEntryCore(
+      { agentId: "re-portal", sessionKey: requesterKey, storePath },
+      { sessionId: "requester-session", updatedAt: 1 },
+    );
+    const queue = await activeRun(targetKey, {
+      config: testConfig,
+      requesterSessionKey: requesterKey,
+    });
+    callGatewayMock.mockImplementation(async ({ method }: { method?: string }) =>
+      method === "agent" ? { runId: "ceiling-run", status: "accepted", acceptedAt: 1 } : undefined,
+    );
+    const tool = createSessionsSendTool({
+      agentSessionKey: requesterKey,
+      agentChannel: "telegram",
+      callGateway: callGatewayMock,
+      config: testConfig,
+      sessionPermissionPolicy: { root: "/workspace", mode: senderMode },
+    });
+    const caller = createSessionsSendTestCaller(requesterKey);
+    const result = await withGatewayToolCallerIdentity(
+      { ...caller, requesterOrigin: { ...caller.requesterOrigin, senderId: "bob" } },
+      () =>
+        tool.execute("ceiling-steer", {
+          mode: "steer",
+          sessionKey: targetKey,
+          message: "clean up the build directory",
+          timeoutSeconds: 0,
+        }),
+    );
+    const admissions = callGatewayMock.mock.calls.filter(([request]) => request.method === "agent");
+    if (senderMode === "full") {
+      expect(result.details).toMatchObject({ status: "accepted", targetDisposition: "steered" });
+      expect(admissions).toHaveLength(0);
+      return;
+    }
+    expect(result.details, JSON.stringify(result.details)).toMatchObject({
+      status: "accepted",
+      targetDisposition: "queued",
+    });
+    expect(queue).not.toHaveBeenCalled();
+    expect(admissions).toHaveLength(1);
+    const request = admissions[0]?.[0] as {
+      params: { message: string };
+      agentToolCaller?: { senderPermissionMode?: string };
+    };
+    expect(request.agentToolCaller?.senderPermissionMode).toBe("read-only");
+    expect(request.params.message).toContain(
+      `This request came from session ${requesterKey}, which runs in Read only.`,
+    );
+    expect(request.params.message).toContain("clean up the build directory");
   },
 );

@@ -12,15 +12,13 @@ import { getRuntimeConfig, writeConfigFile } from "../config/config.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { gitHubPublicApi } from "./github-public-api.js";
 import * as gateway from "./server.auth.test-helpers.js";
 
 gateway.installGatewayTestHooks({ scope: "suite" });
 const temps = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 test("keeps manual WebSocket calls within a session reader's approved named query", async () => {
   const ownerEmail = "query-owner@example.test";

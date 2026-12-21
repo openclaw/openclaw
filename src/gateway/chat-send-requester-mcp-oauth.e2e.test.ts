@@ -13,7 +13,7 @@ import * as promptState from "../agents/embedded-agent-runner/session-prompt-sta
 import { requesterMcpOAuthIdentity } from "../agents/mcp-oauth-identity.js";
 import { readMcpOAuthCredentialsStatus } from "../agents/mcp-oauth.js";
 import { seedMcpOAuthStoreForTest } from "../agents/mcp-oauth.test-support.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../config/config.js";
+import { clearRuntimeConfigSnapshot } from "../config/config.js";
 import { resetConfigOverrides } from "../config/runtime-overrides.js";
 import { clearSessionStoreCacheForTest } from "../config/sessions/store-writer-state.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -40,6 +40,7 @@ import {
   disconnectGatewayClient,
   startGatewayWithClient,
 } from "./test-helpers.e2e.js";
+import { buildOpenAiResponsesTestModel } from "./test-openai-responses-model.js";
 
 const MODEL = "requester-proof/model";
 const SERVER = "accounts";
@@ -56,7 +57,6 @@ afterEach(async () => {
   }
   resetConfigOverrides();
   clearRuntimeConfigSnapshot();
-  clearConfigCache();
   clearSessionStoreCacheForTest();
   resetAgentEventsForTest({ preserveListeners: true });
 });
@@ -395,18 +395,7 @@ function proofConfig(params: {
           apiKey: "test-token-placeholder",
           api: "openai-responses",
           request: { allowPrivateNetwork: true },
-          models: [
-            {
-              id: "model",
-              name: "model",
-              api: "openai-responses",
-              reasoning: false,
-              input: ["text"],
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-              contextWindow: 128_000,
-              maxTokens: 4_096,
-            },
-          ],
+          models: [buildOpenAiResponsesTestModel("model", 128_000, 4096)],
         },
       },
     },
@@ -432,7 +421,11 @@ async function startProof(execution?: AccountExecution) {
     messageChannel: "webchat",
   });
   seedMcpOAuthStoreForTest(shared.storeKey, {
-    tokens: { access_token: "token-shared-account", token_type: "Bearer" },
+    tokens: {
+      access_token: "token-shared-account",
+      token_type: "Bearer",
+      issuer: new URL(accounts.url).origin,
+    },
   });
   return { accounts, model, tempHome, workspaceDir, shared };
 }
@@ -731,7 +724,13 @@ it.each(["direct", "dispatch_action", "code-mode", "direct-no-search"] as const)
           requesterSenderId: profile.id,
           messageChannel: "webchat",
         }).storeKey,
-        { tokens: { access_token: `token-${person}-account`, token_type: "Bearer" } },
+        {
+          tokens: {
+            access_token: `token-${person}-account`,
+            token_type: "Bearer",
+            issuer: new URL(accounts.url).origin,
+          },
+        },
       );
     }
     const clientOptions = {

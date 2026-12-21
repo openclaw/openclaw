@@ -255,6 +255,11 @@ describe("channel ingress drain lanes", () => {
                 ? ["pending", "dispatching", "foreign"]
                 : ["dispatching", "foreign", "pending"];
             expect((await readBacklog()).map((row) => row.id)).toEqual(expectedIds);
+            expect((await readBacklog({ includeRetryBackoff: true })).map((row) => row.id)).toEqual(
+              orderBy === "received"
+                ? ["retry-delayed", ...expectedIds]
+                : [...expectedIds, "retry-delayed"],
+            );
             if (unsettledReads) {
               expect(unsettledReads).toHaveBeenCalledWith({
                 orderBy,

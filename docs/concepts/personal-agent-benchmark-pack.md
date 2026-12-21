@@ -10,7 +10,7 @@ title: "Personal agent benchmark pack"
 The Personal Agent Benchmark Pack is a small repo-backed QA scenario pack for
 local personal assistant workflows. It is not a generic model benchmark and
 needs no new runner: it reuses the private QA stack ([QA overview](/concepts/qa-e2e-automation)),
-the synthetic [QA channel](/channels/qa-channel), and the existing
+the synthetic [QA channel](https://github.com/openclaw/openclaw/blob/main/contributing/channels/qa-channel.md), and the existing
 `qa/scenarios` YAML catalog.
 
 ## Scenarios
@@ -78,5 +78,5 @@ until the scenario catalog has enough stable cases to justify that surface.
 
 ## Related
 
-- [QA channel](/channels/qa-channel) — the synthetic channel these scenarios run on
+- [QA channel](https://github.com/openclaw/openclaw/blob/main/contributing/channels/qa-channel.md) — the synthetic channel these scenarios run on
 - [QA overview](/concepts/qa-e2e-automation) — the wider QA stack and scenario authoring

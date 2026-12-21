@@ -1,3 +1,4 @@
+import { gatewaySubsystems } from "../infra/gateway-subsystems.js";
 import type { createGatewayHttpTransport } from "./server-runtime-state.js";
 
 export type GatewayHttpTransport = Awaited<ReturnType<typeof createGatewayHttpTransport>>;
@@ -10,7 +11,7 @@ export function createGatewayTransportBridge() {
       current = transport;
     },
     current: () => current,
-    getPortalService: () => current?.portalService,
+    getPortalService: () => (gatewaySubsystems.portals ? current?.portalService : undefined),
     getTailscaleIngressEndpoint: () => current?.getTailscaleIngressEndpoint(),
     getMcpAppSandboxPort: () => current?.getMcpAppSandboxPort(),
     ensureSandboxHostPort: async () => {

@@ -7,3 +7,17 @@ export class SessionTranscriptColdError extends Error {
     this.name = "SessionTranscriptColdError";
   }
 }
+
+export function describeTranscriptCorrectionFailure(
+  action: string,
+  error: unknown,
+  format: (error: unknown) => string,
+): string {
+  return error instanceof SessionTranscriptColdError ||
+    (error instanceof Error &&
+      error.name === "SessionTranscriptColdError" &&
+      "code" in error &&
+      error.code === "TRANSCRIPT_COLD")
+    ? `${action} skipped: transcript archived before the rewrite committed`
+    : `${action} failed: ${format(error)}`;
+}

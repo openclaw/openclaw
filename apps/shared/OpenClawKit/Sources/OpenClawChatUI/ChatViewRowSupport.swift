@@ -45,7 +45,20 @@ extension OpenClawChatView {
         inputs: ChatRowPassInputs) -> some View
     {
         if let part = cell.part {
-            self.runPart(part, metadata: transcript.metadata, inputs: inputs)
+            if case let .row(.message(message)) = part, message.isInterruptedReply, message.presentationOwnsFooter {
+                VStack(alignment: .leading, spacing: 6) {
+                    if !message.content.isEmpty {
+                        self.runPart(part, metadata: transcript.metadata, inputs: inputs)
+                    }
+                    Label(String(localized: "Interrupted"), systemImage: "stop.circle")
+                        .font(OpenClawChatTypography.transcriptBody)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("chat-interrupted")
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                self.runPart(part, metadata: transcript.metadata, inputs: inputs)
+            }
         } else {
             self.liveAssistantContent(transcript).chatBehaviorProbe(.runTail)
         }
