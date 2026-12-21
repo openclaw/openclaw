@@ -1,9 +1,10 @@
 import { consoleTools, record } from "../console-shared.js";
+import { compareGeneration, type Generation } from "./session-generation.js";
 
 const trackingLimit = 64;
 const names = new Set(["crabbox", ...consoleTools.map((t) => t.name)]);
 type Target = { agentId: string; sessionKey: string };
-type Conversation = Target & { sessionId?: string; lifecycleRevision?: string };
+type Conversation = Target & Generation;
 type View = Conversation & {
   presented: boolean;
   visible: boolean;
@@ -14,32 +15,20 @@ export type ToolActivity = Conversation & {
   state: "running" | "finished" | "failed";
 };
 type Activity = ToolActivity & { call: string; run: string };
-type Generation = Pick<Conversation, "sessionId" | "lifecycleRevision">;
-function sameGeneration(a: Generation, b: Generation) {
-  return (
-    (!a.sessionId || !b.sessionId || a.sessionId === b.sessionId) &&
-    (!a.lifecycleRevision || !b.lifecycleRevision || a.lifecycleRevision === b.lifecycleRevision)
-  );
+
+function compatibleGeneration(a: Generation, b: Generation) {
+  return compareGeneration(a, b) !== "conflict";
 }
-function matchesKnown(
-  scope: Generation,
-  known: { sessionId?: unknown; lifecycleRevision?: unknown },
-) {
-  return (
-    (!scope.sessionId || scope.sessionId === known.sessionId) &&
-    (!scope.lifecycleRevision || scope.lifecycleRevision === known.lifecycleRevision)
-  );
-}
+
 export function activityForSession(
   value: ToolActivity | undefined,
-  current: { sessionKey: string; agentId?: string; sessionId?: string; lifecycleRevision?: string },
+  current: Generation & { sessionKey: string; agentId?: string },
 ) {
   return value?.sessionId &&
     value.lifecycleRevision &&
     value.sessionKey === current.sessionKey &&
     value.agentId === current.agentId &&
-    value.sessionId === current.sessionId &&
-    value.lifecycleRevision === current.lifecycleRevision
+    compareGeneration(value, current) === "match"
     ? value
     : undefined;
 }
@@ -60,7 +49,7 @@ export function watchCrabboxCalls(
   let inactive: { run: string; generation: Generation } | undefined;
   function wasHandled(run: string, generation: Generation) {
     const previous = handled.get(run);
-    return previous !== undefined && sameGeneration(previous, generation);
+    return previous !== undefined && compatibleGeneration(previous, generation);
   }
   function remember(run: string, { sessionId, lifecycleRevision }: Generation) {
     handled.set(run, { sessionId, lifecycleRevision });
@@ -94,10 +83,11 @@ export function watchCrabboxCalls(
       return "clear";
     }
     for (const claim of claims) {
-      if (matchesKnown(claim, known)) {
+      const match = compareGeneration(claim, known);
+      if (match === "match") {
         return "preserve";
       }
-      if (!sameGeneration(claim, known)) {
+      if (match === "conflict") {
         claims.delete(claim);
       }
     }
@@ -110,7 +100,7 @@ export function watchCrabboxCalls(
   function preserveFocus(run: string, generation: Generation) {
     remember(run, generation);
     for (const candidate of candidates.keys()) {
-      if (candidate.run === run && sameGeneration(candidate, generation)) {
+      if (candidate.run === run && compatibleGeneration(candidate, generation)) {
         candidates.delete(candidate);
       }
     }
@@ -167,7 +157,8 @@ export function watchCrabboxCalls(
     }
     const supplied = { sessionId: event.sessionId, lifecycleRevision: event.lifecycleRevision };
     const roster = { sessionId, lifecycleRevision };
-    if (!sameGeneration(roster, supplied)) {
+    const match = compareGeneration(supplied, roster);
+    if (match === "conflict") {
       return;
     }
     const run = JSON.stringify([agentId, sessionKey, runId]);
@@ -178,7 +169,7 @@ export function watchCrabboxCalls(
     if (data.phase !== "start") {
       const state = data.isError === true ? "failed" : "finished";
       const matches = (item: Activity) =>
-        item.run === run && item.call === call && sameGeneration(item, generation);
+        item.run === run && item.call === call && compatibleGeneration(item, generation);
       if (accepted && matches(accepted)) {
         report({ ...accepted, state });
         accepted = undefined;
@@ -194,8 +185,7 @@ export function watchCrabboxCalls(
     if (!presented || !visible || typeof name !== "string" || !name) {
       return;
     }
-    const verifyIdentity =
-      (!sessionId && supplied.sessionId) || (!lifecycleRevision && supplied.lifecycleRevision);
+    const verifyIdentity = match === "incomplete";
     const args = record(data.args) ? data.args : {};
     if (
       name === "screen" ||
@@ -209,7 +199,7 @@ export function watchCrabboxCalls(
         if (
           candidate.sessionKey === sessionKey &&
           candidate.agentId === agentId &&
-          sameGeneration(candidate, generation)
+          compatibleGeneration(candidate, generation)
         ) {
           affected.add(candidate.run);
         }
@@ -249,7 +239,7 @@ export function watchCrabboxCalls(
         (placement ||
           wasHandled(run, generation) ||
           (inactive?.run === run &&
-            sameGeneration(inactive.generation, generation) &&
+            compatibleGeneration(inactive.generation, generation) &&
             focus === "clear" &&
             !verifyIdentity)))
     ) {
@@ -257,7 +247,7 @@ export function watchCrabboxCalls(
     }
     const response =
       [...candidates].find(
-        ([other]) => other.run === run && sameGeneration(other, generation),
+        ([other]) => other.run === run && compatibleGeneration(other, generation),
       )?.[1] ?? lookup(sessionKey);
     candidates.set(item, response);
     if (candidates.size > trackingLimit) {
@@ -281,8 +271,8 @@ export function watchCrabboxCalls(
           !view.visible ||
           (resolved.key !== undefined && resolved.key !== sessionKey) ||
           (resolved.agentId !== undefined && resolved.agentId !== agentId) ||
-          !matchesKnown(view, resolved) ||
-          !matchesKnown(item, resolved)
+          compareGeneration(view, resolved) !== "match" ||
+          compareGeneration(item, resolved) !== "match"
         ) {
           return;
         }

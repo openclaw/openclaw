@@ -618,13 +618,15 @@ async function createSessionStoreBackup(params: {
     }
     const physicalPath = await fs.realpath(sourcePath);
     const groups = await planBackupSqliteSourceGroups([{ path: physicalPath, identity }]);
+    await using embed = await prepareSessionArchiveSnapshot(sqlitePath, params.backupDir);
     await captureBackupSqliteSourceGroup(groups.get(physicalPath)!, () =>
       withSessionColdBackupCustody(async () =>
         createVerifiedSqliteSnapshot({
           sourcePath: physicalPath,
           targetPath,
           preserveRowIds: true,
-          transform: await prepareSessionArchiveSnapshot(sqlitePath),
+          captureSource: embed,
+          transform: embed.embed,
         }),
       ),
     );

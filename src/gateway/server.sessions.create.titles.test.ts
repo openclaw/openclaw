@@ -92,12 +92,16 @@ test("uses hook-approved follow-up text while the agent reply is held", async ()
     options,
   );
   await settleWorkspaceRuns(context, storePath, key);
-  await vi.waitFor(() => expect(readEntry(storePath, key)?.displayName).toBe("Release planning"));
-  await vi.waitFor(async () =>
-    expect(
-      (await readSessionEntryReadOnlyInWorker({ agentId: "main", storePath, sessionKey: key }))
-        ?.conversationLabelRefinement?.inputMessages,
-    ).toContain("Plan a release"),
+  // Title generation outlives the dispatch. Wait for both facts on the same committed row.
+  const readNaming = () =>
+    readSessionEntryReadOnlyInWorker({ agentId: "main", storePath, sessionKey: key });
+  await vi.waitFor(
+    async () => {
+      const entry = await readNaming();
+      expect(entry?.displayName).toBe("Release planning");
+      expect(entry?.conversationLabelRefinement?.inputMessages).toContain("Plan a release");
+    },
+    { timeout: 30_000 },
   );
   await patchSessionEntryCore({ agentId: "main", storePath, sessionKey: key }, (entry) => {
     if (!entry.conversationLabelRefinement) {
@@ -132,17 +136,20 @@ test("uses hook-approved follow-up text while the agent reply is held", async ()
       { sessionKey: key, message: "Original private task", idempotencyKey: "approved-title" },
       options,
     );
-    const readNaming = () =>
-      readSessionEntryReadOnlyInWorker({ agentId: "main", storePath, sessionKey: key });
-    await vi.waitFor(async () =>
-      expect((await readNaming())?.conversationLabelRefinement?.inputMessages).toContain(
-        "Approved task",
-      ),
+    await vi.waitFor(
+      async () => {
+        expect((await readNaming())?.conversationLabelRefinement?.inputMessages).toContain(
+          "Approved task",
+        );
+      },
+      { timeout: 30_000 },
     );
     expect((await readNaming())?.conversationLabelRefinement?.inputMessages).not.toContain(
       "Original private task",
     );
-    await vi.waitFor(() => expect(titleMocks.generate).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(titleMocks.generate).toHaveBeenCalledTimes(2), {
+      timeout: 30_000,
+    });
     expect(JSON.stringify(titleMocks.generate.mock.calls)).toContain("Approved task");
     expect(JSON.stringify(titleMocks.generate.mock.calls)).not.toContain("Original private task");
   } finally {

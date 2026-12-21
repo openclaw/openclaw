@@ -22,7 +22,10 @@ import {
   projectPreparedSessionChild,
   projectSessionChildContribution,
 } from "./session-utils-display.js";
-import { projectSessionRowChildLinks } from "./session-utils-projection.js";
+import {
+  projectSessionRowChildLinks,
+  type ProjectedSessionRowChildLinks,
+} from "./session-utils-projection.js";
 
 type Link = NonNullable<MaterializedRow["materialized"]["source"]["childLinks"]>[number];
 type ChildIdentity = Pick<Link, "key" | "agentId" | "storePath">;
@@ -490,12 +493,12 @@ export function createSessionRowChildProjection(params: {
   context(): SessionListRowContext;
   matching(query: Query, kind?: string): Row[];
   referenced(reference: string): Row | undefined;
-  readChildLinks(row: Row): readonly SessionChildLink[];
+  readChildLinks(row: Row): ProjectedSessionRowChildLinks;
 }) {
   const readChildren = (link: ChildIdentity) =>
     params
       .matching({ key: link.key, agentId: link.agentId, storePath: link.storePath })
-      .flatMap((row) => projectSessionRowChildLinks(params.readChildLinks(row)) ?? []);
+      .flatMap((row) => params.readChildLinks(row));
   const activity = createSessionRowChildActivity(readChildren);
   const visibility = createSessionRowChildVisibility();
   function clear() {

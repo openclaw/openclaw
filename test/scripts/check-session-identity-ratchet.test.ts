@@ -79,6 +79,19 @@ it.each([
   expect(errors).toHaveBeenCalledWith(expect.stringContaining(`${adjacentFile}: 2 > 0`));
 });
 
+it("distinguishes the file log revision error from session identity refusals", () => {
+  const path = "src/logging/logger-file-transport.ts";
+  const failure = 'throw new Error("File log changed before its replacement");';
+  expect(countSessionIdentityPins(failure, path)).toBe(0);
+  expect(countSessionIdentityPins(failure, "src/logging/other.ts")).toBe(1);
+  expect(
+    countSessionIdentityPins('throw new Error("Session changed before replacement");', path),
+  ).toBe(1);
+  expect(
+    countSessionIdentityPins(`if (entry.sessionId === target.sessionId) ${failure}`, path),
+  ).toBe(3);
+});
+
 it("distinguishes the updater rollback trial from chat session identity", () => {
   const path = "src/update/cli.ts";
   const rollback = 'if (!rollback && trial?.runId === runId && trial.phase === "rolled-back") {';
@@ -241,7 +254,7 @@ it("funds transfers only from pins removed at verified rename destinations", () 
   write(caller, comparison.repeat(5));
   write(unchanged, comparison.repeat(3));
   write(owner, "export {};\n");
-  write(baseline, `${caller}\t10\n${unchanged}\t6\n`);
+  write(baseline, `${caller}\t10\n${unchanged}\t6\nsrc/feature/deleted.ts\t4\n`);
   git("init");
   git("add", ".");
   git("commit", "-m", "fixture");

@@ -59,6 +59,7 @@ type AdmissionOwner = {
   invalidateSubmittedText: () => void;
   blocked: () => boolean;
   sentToProvider: () => boolean;
+  queuedRecordingRevision?: Promise<string | undefined>;
   promptProjection?: "captures" | "external";
   declarePromptProjection: (kind: "captures" | "external" | undefined) => void;
   refresh: (
@@ -135,6 +136,22 @@ export function getUserTurnTranscriptAdmissionOwner(
   recorder: UserTurnTranscriptRecorder,
 ): AdmissionOwner | undefined {
   return admissionOwners.get(recorder);
+}
+
+export function readUnsentRecording(recorder: UserTurnTranscriptRecorder | undefined) {
+  if (!recorder) {
+    return undefined;
+  }
+  const message =
+    recorder.getPersistedMessage?.() ?? recorder.getPendingInputMessage?.() ?? recorder.message;
+  const revision = message?.["__openclaw"]?.chatSendRuntime?.recordingRevision;
+  if (!revision || recorder.isBlocked()) {
+    return undefined;
+  }
+  const owner = admissionOwners.get(recorder);
+  return owner?.sentToProvider()
+    ? undefined
+    : { recorder, revision, queuedRevision: owner?.queuedRecordingRevision };
 }
 
 export function isDispatchedUserTurnFallback(attempt: {

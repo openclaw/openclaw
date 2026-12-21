@@ -32,6 +32,7 @@ function readTranscriptMessageSenderIsOwner(message: unknown): boolean | undefin
 export function projectSessionMessagePayload(params: {
   agentId?: string;
   historyDelta?: boolean;
+  omitSessionSnapshot?: boolean;
   includePluginSteering?: boolean;
   maxChars?: number;
   toolResultMaxChars?: number;
@@ -149,7 +150,7 @@ export function projectSessionMessagePayload(params: {
       message: projectedMessage,
       ...(params.messageId ? { messageId: params.messageId } : {}),
       ...(params.messageSeq !== undefined ? { messageSeq: params.messageSeq } : {}),
-      ...params.sessionSnapshot,
+      ...(params.omitSessionSnapshot ? {} : params.sessionSnapshot),
       ...(params.runId ? { runId: params.runId } : {}),
     },
     projectionState,

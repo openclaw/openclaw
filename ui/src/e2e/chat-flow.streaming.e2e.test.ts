@@ -106,7 +106,10 @@ suite.define(() => {
         Date.now(),
       ),
     );
-    await page.locator('[data-message-id^="tool:assistant:footer-read"]').waitFor();
+    const toolSummary = group.locator(".chat-tool-msg-summary");
+    await browserExpect(toolSummary).toHaveCount(1);
+    await browserExpect(toolSummary.getByText("Reading", { exact: true })).toBeVisible();
+    await browserExpect(toolSummary.getByText("README.md", { exact: true })).toBeVisible();
     await page.locator(".chat-working-indicator").waitFor({ state: "visible" });
     const touch = mobile ? await context.newCDPSession(page) : null;
     if (touch) {
@@ -484,8 +487,14 @@ suite.define(() => {
         Date.now() - 10_000,
       ),
     );
-    const toolBubble = page.locator('[data-message-id^="tool:assistant:call-read"]');
-    await toolBubble.waitFor({ timeout: 10_000 });
+    const turn = transcript.locator(".chat-group.assistant").filter({
+      has: page.locator(".chat-bubble.streaming"),
+    });
+    const toolBubble = turn.locator(".chat-bubble").filter({
+      has: page.locator(".chat-tool-msg-summary"),
+    });
+    const toolSummary = toolBubble.locator(".chat-tool-msg-summary");
+    await toolSummary.getByText("Read", { exact: true }).waitFor({ timeout: 10_000 });
 
     const nextStream = "\n\n```ts\nconst answer = 42;";
     await gateway.emitGatewayEvent(
@@ -505,6 +514,10 @@ suite.define(() => {
     );
     expect(await toolBubble.count()).toBe(1);
     expect(await transcript.getByText("I will inspect the file.").count()).toBe(1);
+    await toolSummary.click();
+    const result = toolBubble.getByText("file contents", { exact: true });
+    await browserExpect(result).toBeVisible();
+    await browserExpect(result).toHaveCount(1);
 
     await gateway.emitChatFinal({ runId, text: `${initialStream}${nextStream}\n\`\`\`\n\nDone.` });
     const finalReply = transcript.locator(".chat-bubble", {

@@ -78,11 +78,7 @@ import {
 import { withEnv } from "../../src/test-utils/env.js";
 import { resolveTestNodeExecPath, spawnNodeEvalSync } from "../../src/test-utils/node-process.js";
 import { acquireTestPortBlock } from "../../src/test-utils/port-claims.js";
-import {
-  fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
-} from "../helpers/fixture-receipts.js";
+import { fixtureReceiptClientSource, useFixtureReceipts } from "../helpers/fixture-receipts.js";
 import { withinTest } from "../helpers/promise.js";
 import { cleanupTempDirs, makeTempDir } from "../helpers/temp-dir.js";
 import { isProcessPresent } from "./run-process.test-support.js";
@@ -112,13 +108,7 @@ const tempDirs: string[] = [];
 const pendingChildCompletions = new Set<Promise<unknown>>();
 const testNodeExecPath = resolveTestNodeExecPath();
 
-let receipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  receipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await receipts.close();
-});
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "required");
 
 afterEach(async () => {
   vi.useRealTimers();
@@ -529,7 +519,7 @@ function createSignaledHostCommandFixture() {
   const parentPidPath = join(tempDir, "parent.pid");
   const grandchildPidPath = join(tempDir, "grandchild.pid");
   const hostCommandUrl = resolveRuntimeWorkerUrl(scriptProcessEntrypoints.parallelsHostCommand);
-  const parentScript = `${fixtureReceiptClientSource(receipts.endpoint)}
+  const parentScript = `${fixtureReceiptClientSource(getReceipts().endpoint)}
 import { spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
 process.on("SIGTERM", () => process.exit(0));
@@ -559,7 +549,7 @@ run(process.execPath, ['--input-type=module', '-e', ${JSON.stringify(parentScrip
   );
   const closed = waitForProcessClose(runner);
   const ready = Promise.race([
-    receipts.waitFor(readyPath, "ready"),
+    getReceipts().waitFor(readyPath, "ready"),
     closed.then(() => {
       if (!existsSync(readyPath) || !existsSync(grandchildPidPath)) {
         throw new Error("condition was not met before timeout");

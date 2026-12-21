@@ -1,4 +1,7 @@
-import { isGatewayRestartDraining } from "../../../process/gateway-work-admission.js";
+import {
+  GatewayDrainingError,
+  isGatewayRestartDraining,
+} from "../../../process/gateway-work-admission.js";
 import { isCronRunSessionKey } from "../../../sessions/session-key-utils.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
@@ -12,6 +15,7 @@ import {
   ensureCompletionState,
   ensureDeliveryState,
   clearSubagentPendingDelivery,
+  isSubagentDeliveryClosed,
   recordRequesterHandoff,
 } from "./subagent-delivery-state.js";
 import {
@@ -34,10 +38,12 @@ import {
 } from "./subagent-registry-lifecycle-cleanup.js";
 import type { SubagentLifecycleAnnounceCleanupContext } from "./subagent-registry-lifecycle-context.js";
 import { commitSubagentLifecycleMutation } from "./subagent-registry-lifecycle-persistence.js";
+import { createSubagentChildSessionCleanup } from "./subagent-registry-lifecycle-session-cleanup.js";
 import { getCurrentSubagentRunOwner } from "./subagent-registry-memory.js";
 import {
   assertSubagentRegistryWriteSourceCurrent,
   assertSubagentRegistryWriteOutcomeKnown,
+  isSubagentRegistryReadbackPending,
 } from "./subagent-registry-persistence.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { getSubagentRunRuntimeKey, isSameSubagentRunOwner } from "./subagent-run-generation.js";
@@ -71,6 +77,22 @@ export function resumeSubagentAfterDrain(
     );
     context.options.resumedRuns.add(getSubagentRunRuntimeKey(entry));
   }
+}
+
+function finalizeSkippedRequesterDelivery(
+  draft: SubagentRunRecord,
+  skipRequesterDelivery: boolean,
+) {
+  clearSubagentPendingDelivery(draft);
+  if (skipRequesterDelivery) {
+    const delivery = ensureDeliveryState(draft);
+    if (delivery.status !== "delivered") {
+      delivery.status = "not_required";
+      delivery.disposition = undefined;
+    }
+    draft.suppressCompletionDelivery = undefined;
+  }
+  draft.wakeOnDescendantSettle = undefined;
 }
 
 export const finalizeSubagentCleanup = async (
@@ -152,19 +174,9 @@ export const finalizeSubagentCleanup = async (
     delivered: entry.delivery?.status === "delivered",
   });
   if (action === "not_required") {
-    const finalizeDelivery = (draft: SubagentRunRecord) => {
-      clearSubagentPendingDelivery(draft);
-      if (skipRequesterDelivery) {
-        const delivery = ensureDeliveryState(draft);
-        if (delivery.status !== "delivered") {
-          delivery.status = "not_required";
-          delivery.disposition = undefined;
-        }
-        draft.suppressCompletionDelivery = undefined;
-      }
-      draft.wakeOnDescendantSettle = undefined;
-    };
-    await finishCleanup(skipRequesterDelivery, undefined, finalizeDelivery);
+    await finishCleanup(skipRequesterDelivery, undefined, (draft) =>
+      finalizeSkippedRequesterDelivery(draft, skipRequesterDelivery),
+    );
     return;
   }
   if (action === "delivered" || action === "requester_waiting") {
@@ -306,31 +318,49 @@ export const finalizeResumedAnnounceGiveUp = async (
   if (!isCurrent()) {
     return;
   }
-  const settled = await settleSubagentCompletionInHistory({ subagent: entry });
-  entry = getCurrentSubagentRunOwner(params.runs, entry) ?? entry;
-  if (settled === "requesterBusy") {
-    // Retry only the history write: the announcement already ended and must not run again.
-    // A restart resumes the run through normal cleanup.
-    const runtimeKey = getSubagentRunRuntimeKey(entry);
-    const retry = (delayMs: number) => {
-      clearTimeout(context.scheduledResumeTimers.get(runtimeKey));
-      const timer = setTimeout(() => {
-        if (context.scheduledResumeTimers.get(runtimeKey) === timer) {
-          context.scheduledResumeTimers.delete(runtimeKey);
-        }
-        void runWithSubagentCleanupWorkAdmission(() =>
-          finalizeResumedAnnounceGiveUp(context, {
+  const finishClosedDelivery = () =>
+    finishSubagentCleanup(context, {
+      entry,
+      cleanup: cleanup ?? entry.cleanup,
+      cleanupGeneration,
+      completedAt,
+      stateContext,
+      isCurrent,
+      skipRequesterSettleWake: true,
+      finalizeDelivery: (draft) => finalizeSkippedRequesterDelivery(draft, true),
+    });
+  if (isSubagentDeliveryClosed(entry)) {
+    await finishClosedDelivery();
+    return;
+  }
+  // Once history settlement starts, registry recovery must not reopen announcement.
+  const runtimeKey = getSubagentRunRuntimeKey(entry);
+  const retryHistory = (delayMs: number, drainDeferrals = 0) => {
+    clearTimeout(context.scheduledResumeTimers.get(runtimeKey)?.timer);
+    const timer = setTimeout(() => {
+      let admitted = false;
+      void runWithSubagentCleanupWorkAdmission(() => {
+        admitted = true;
+        return context.runBackgroundWork(entry, async () => {
+          if (context.scheduledResumeTimers.get(runtimeKey) !== scheduled) {
+            return;
+          }
+          await finalizeResumedAnnounceGiveUp(context, {
             ...giveUpParams,
             entry,
             stateContext,
             historyRetry: true,
-          }),
-        ).catch((error: unknown) => {
-          params.warn("subagent history settlement retry failed", { runId: entry.runId, error });
-          // Same policy as detached cleanup: stop for a retired source or a replaced attempt,
-          // back off, and bound retries once the history write has committed.
+          });
+        });
+      })
+        .catch((error: unknown) => {
+          const deferred = !admitted && error instanceof GatewayDrainingError;
+          if (!deferred) {
+            params.warn("subagent history settlement retry failed", { runId: entry.runId, error });
+          }
+          // Stop for a retired source or replaced attempt, and bound retries once committed.
           try {
-            if (!isCurrent()) {
+            if (context.scheduledResumeTimers.get(runtimeKey) !== scheduled || !isCurrent()) {
               return;
             }
           } catch {
@@ -339,17 +369,50 @@ export const finalizeResumedAnnounceGiveUp = async (
           if (entry.cleanupCompletedAt) {
             return;
           }
+          if (deferred) {
+            // A refused admission never ran cleanup. Back off without spending a cleanup retry.
+            const count = drainDeferrals + 1;
+            retryHistory(resolveAnnounceRetryDelayMs(count), count);
+            return;
+          }
+          if (isSubagentRegistryReadbackPending(error)) {
+            retryHistory(MIN_ANNOUNCE_RETRY_DELAY_MS);
+            return;
+          }
           const failureCount = context.incrementCleanupFailureCount(entry);
           if (entry.delivery?.status !== "pending" && failureCount > MAX_DETACHED_CLEANUP_RETRIES) {
             return;
           }
-          retry(resolveAnnounceRetryDelayMs(failureCount));
+          retryHistory(resolveAnnounceRetryDelayMs(failureCount));
+        })
+        .finally(() => {
+          if (context.scheduledResumeTimers.get(runtimeKey) === scheduled) {
+            context.scheduledResumeTimers.delete(runtimeKey);
+          }
         });
-      }, delayMs);
-      timer.unref();
-      context.scheduledResumeTimers.set(runtimeKey, timer);
-    };
-    retry(MIN_ANNOUNCE_RETRY_DELAY_MS);
+    }, delayMs);
+    timer.unref();
+    const scheduled = { timer, historyGeneration: cleanupGeneration };
+    context.scheduledResumeTimers.set(runtimeKey, scheduled);
+  };
+  let settled: Awaited<ReturnType<typeof settleSubagentCompletionInHistory>>;
+  try {
+    assertSubagentRegistryWriteOutcomeKnown([entry.runId], stateContext.admission);
+    settled = await settleSubagentCompletionInHistory({ subagent: entry });
+  } catch (error) {
+    if (!isSubagentRegistryReadbackPending(error)) {
+      throw error;
+    }
+    retryHistory(MIN_ANNOUNCE_RETRY_DELAY_MS);
+    return;
+  }
+  entry = getCurrentSubagentRunOwner(params.runs, entry) ?? entry;
+  if (isSubagentDeliveryClosed(entry)) {
+    await finishClosedDelivery();
+    return;
+  }
+  if (settled === "requesterBusy") {
+    retryHistory(MIN_ANNOUNCE_RETRY_DELAY_MS);
     return;
   }
   if (!settled) {
@@ -362,6 +425,8 @@ export const finalizeResumedAnnounceGiveUp = async (
       return;
     }
   }
+  const retainCompletedResult =
+    (cleanup ?? entry.cleanup) === "keep" && entry.execution.outcome !== undefined;
   await finishSubagentCleanup(context, {
     entry,
     cleanup: cleanup ?? entry.cleanup,
@@ -370,6 +435,13 @@ export const finalizeResumedAnnounceGiveUp = async (
     stateContext,
     isCurrent,
     completionReason: entry.endedReason ?? SUBAGENT_ENDED_REASON_COMPLETE,
+    skipRequesterSettleWake: true,
+    retainForCleanup: retainCompletedResult,
+    finalizeDelivery: retainCompletedResult
+      ? (draft) => {
+          draft.retireAfterSettle = undefined;
+        }
+      : undefined,
   });
 };
 
@@ -383,12 +455,25 @@ async function finishSubagentCleanup(
     stateContext: OpenClawStateWorkerContext;
     isCurrent: () => boolean;
     skipRequesterSettleWake?: boolean;
+    retainForCleanup?: boolean;
     completionReason?: SubagentLifecycleEndedReason;
     finalizeDelivery?: (draft: SubagentRunRecord) => void;
   },
 ): Promise<void> {
   const { cleanup, cleanupGeneration, stateContext, isCurrent } = args;
   let entry = args.entry;
+  if (cleanup === "delete" && isSubagentDeliveryClosed(entry)) {
+    const childSessionCleanup = createSubagentChildSessionCleanup(
+      context,
+      entry,
+      cleanupGeneration,
+      stateContext,
+    );
+    if (!(await childSessionCleanup.cleanupChildSession())) {
+      return;
+    }
+    entry = getCurrentSubagentRunOwner(context.options.runs, entry) ?? entry;
+  }
   const sessionEffectsCurrent = () => isCurrent() && context.sessionEffectsHostCurrent(entry);
   if (shouldRemoveSubagentAttachments(entry, cleanup) && sessionEffectsCurrent()) {
     await safeRemoveAttachmentsDir(entry, sessionEffectsCurrent);
@@ -410,6 +495,7 @@ async function finishSubagentCleanup(
     cleanup,
     completedAt: args.completedAt ?? Date.now(),
     skipRequesterSettleWake: args.skipRequesterSettleWake,
+    retainForCleanup: args.retainForCleanup,
     stateContext,
     isCurrent: cleanupOwnerCurrent,
     finalizeDelivery: args.finalizeDelivery,

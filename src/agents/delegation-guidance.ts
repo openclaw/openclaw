@@ -65,7 +65,12 @@ export function buildSubagentPromptGuidance(params: {
     inTurnCollectionGuidance,
     hasSubagentsList: availableTools.has("subagents"),
     hasSessionsSend: availableTools.has("sessions_send"),
-    suggestTaskToolName: "suggest_task",
+    suggestTaskToolName:
+      availableTools.has("suggest_task") ||
+      hasSessionsSpawn ||
+      availableTools.has("sessions_create")
+        ? params.resolveToolName("suggest_task")
+        : undefined,
     sessionsCreateToolName: availableTools.has("sessions_create")
       ? params.resolveToolName("sessions_create")
       : undefined,
