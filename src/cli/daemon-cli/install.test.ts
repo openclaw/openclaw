@@ -1,19 +1,31 @@
 import "./install.test-support.js";
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { ServiceStartRefusalError } from "../../daemon/service-inspection-error.js";
 import { withGatewayServiceUpdateAuthority } from "../../daemon/service-update-authority.js";
 import type { GatewayServiceCommandConfig } from "../../daemon/service.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../../infra/update-npm-prefix.js";
+import { distroboxTestEnv, setHostUserRuntime } from "../../test-utils/container-host-fs.js";
 import { resolveTestNodeExecPath } from "../../test-utils/node-process.js";
+import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { nodeProbeOutput } from "./install.test-helpers.js";
 import { expectNoCalls, expectPartialCall } from "./lifecycle-assertions.test-support.js";
 import type { DaemonInstallOptions } from "./types.js";
 
 const { runGlobalPackageUpdateSteps } = vi.hoisted(() => ({
   runGlobalPackageUpdateSteps: vi.fn(),
+}));
+vi.mock("node:fs", async (importOriginal) =>
+  (await import("../../test-utils/container-host-fs.js")).withHostUserRuntime(
+    await importOriginal<typeof import("node:fs")>(),
+  ),
+);
+vi.mock("../../daemon/systemd-user-transport.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../daemon/systemd-user-transport.js")>()),
+  resolveSystemdUserTransport: (await import("../../test-utils/container-host-fs.js"))
+    .selectTestTransport,
 }));
 // mock-isolation: records any durable-copy replacement instead of running npm on the test host.
 vi.mock("../../infra/package-update-steps.js", () => ({ runGlobalPackageUpdateSteps }));
@@ -689,5 +701,65 @@ describe("runDaemonInstall", () => {
       expect(env[key]).toBeUndefined();
     }
     expect(env.PATH).not.toContain("/tmp/doctor-bin");
+  });
+});
+
+describe("runDaemonInstall inside a distrobox container", () => {
+  setupInstallTests();
+
+  beforeEach(() => {
+    mockProcessPlatform("linux");
+    setHostUserRuntime("shared");
+    for (const [key, value] of Object.entries(distroboxTestEnv)) {
+      vi.stubEnv(key, value);
+    }
+  });
+
+  afterEach(() => {
+    setHostUserRuntime("absent");
+  });
+
+  it("refuses a new service before writing it and offers the foreground route", async () => {
+    await runDaemonInstall({ json: true });
+
+    expectFailure('OpenClaw is running inside the distrobox container "dev-box"');
+    expect(actionState.failed[0]?.hints?.[0]).toContain("openclaw gateway run");
+    expect(actionState.failed[0]?.result).toBe("container-shares-host-manager");
+    expectNoCalls(
+      pinMigrationMock,
+      readConfigFileSnapshotMock,
+      buildGatewayInstallPlanMock,
+      installDaemonServiceAndEmitMock,
+    );
+  });
+
+  it("installs a service that a wrapper starts", async () => {
+    await runDaemonInstall({ json: true, wrapper: "/home/test/.local/bin/openclaw-dev-box" });
+
+    expect(actionState.failed).toEqual([]);
+    expect(installDaemonServiceAndEmitMock).toHaveBeenCalledOnce();
+  });
+
+  it("keeps reinstalling a service that already exists", async () => {
+    loadedService();
+
+    await expectReinstall({ force: true });
+
+    expect(actionState.failed).toEqual([]);
+  });
+
+  it("keeps the installed wrapper when a forced reinstall names none", async () => {
+    const wrapper = "/home/test/.local/bin/openclaw-dev-box";
+    loadedService({
+      programArguments: [wrapper, "gateway", "run"],
+      environment: { OPENCLAW_WRAPPER: wrapper },
+    });
+
+    await expectReinstall({ force: true });
+
+    expect(actionState.failed).toEqual([]);
+    expect(buildGatewayInstallPlanMock).toHaveBeenCalledWith(
+      expect.objectContaining({ wrapperPath: wrapper }),
+    );
   });
 });

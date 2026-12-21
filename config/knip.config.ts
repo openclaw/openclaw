@@ -869,6 +869,7 @@ const rootEntries = [
   // Native applications load these JavaScript assets directly rather than through Node imports.
   "apps/android/app/src/main/assets/katex/katex.min.js!",
   "apps/android/app/src/main/assets/katex/renderer.js!",
+  "apps/android/app/src/main/assets/live-camera/session.js!",
   // The vendored updater registers this asset through Rust global_api_script_path.
   "apps/linux/src-tauri/updater-plugin/api-iife.js!",
   "apps/linux/ui/main.js!",

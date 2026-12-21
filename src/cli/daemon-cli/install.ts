@@ -16,6 +16,7 @@ import { replaceConfigFile } from "../../config/mutate.js";
 import { resolveGatewayPort } from "../../config/paths.js";
 import type { ConfigFileSnapshot } from "../../config/types.js";
 import { stripTrailingCmdRedirections } from "../../daemon/cmd-argv.js";
+import { resolveContainerHostServiceBlock } from "../../daemon/container-host.js";
 import {
   installDurableServiceCli,
   isDisposableEntrypoint,
@@ -336,6 +337,16 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     env: process.env,
     existingServiceEnv,
   });
+  const containerBlock = existingManagedCommand
+    ? undefined
+    : await resolveContainerHostServiceBlock({
+        service: "gateway",
+        wrapperPath: opts.wrapper ?? installEnv[OPENCLAW_WRAPPER_ENV_KEY],
+      });
+  if (containerBlock) {
+    fail(containerBlock.message, containerBlock.hints, "container-shares-host-manager");
+    return;
+  }
   const readForInstall = async <T extends object>(
     read: () => Promise<T>,
     snapshotOf?: (value: T) => ConfigFileSnapshot,

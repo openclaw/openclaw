@@ -31,6 +31,7 @@ import {
 import type { OnboardOptions } from "../commands/onboard-types.js";
 import type { requestOnboardingWelcome } from "../commands/onboard-welcome.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { detectServiceContainer } from "../daemon/container-host.js";
 import { isGatewayServiceInstalled } from "../daemon/service-load-state.js";
 import {
   describeGatewayServiceRestart,
@@ -59,6 +60,7 @@ import {
   resolveGatewayLocalPassword,
 } from "./setup.finalize-gateway-auth.js";
 import { resolveWebSearchCredentialSummary } from "./setup.finalize-search.js";
+import { resolveOnboardingContainerBlock } from "./setup.gateway-service-offer.js";
 import { getLocalizedGatewayDaemonRuntimeOptions } from "./setup.service-runtime.js";
 import type { GatewayWizardSettings, WizardFlow } from "./setup.types.js";
 
@@ -117,8 +119,11 @@ export type GatewayServiceSetupOutcome =
       status: "ready";
       action: "installed" | "started" | "reused" | "restarted" | "restart-scheduled";
     }
-  | { status: "skipped"; reason: "explicit" | "systemd-unavailable" | "external" }
-  | { status: "failed"; error: string };
+  | {
+      status: "skipped";
+      reason: "explicit" | "systemd-unavailable" | "external" | "container-host";
+    }
+  | { status: "failed"; error: string; reason?: "container-host" };
 
 function buildGatewayRecoveryProjection(params: {
   gateway: GatewayServiceSetupOutcome;
@@ -132,6 +137,14 @@ function buildGatewayRecoveryProjection(params: {
   const notDetected = t("wizard.finalize.gatewayNotDetected");
   if (params.reachable && gateway.status !== "failed") {
     return { detail: t("wizard.finalize.gatewayReachable"), summary: t("wizard.guided.complete") };
+  }
+  if (gateway.status !== "ready" && gateway.reason === "container-host") {
+    const lines = [
+      ...(params.reachable ? [] : [notDetected]),
+      ...(gateway.status === "failed" ? [gateway.error] : []),
+      t("wizard.finalize.startGatewayNow", { command: formatCliCommand("openclaw gateway run") }),
+    ];
+    return { detail: lines.join("\n"), summary: lines.join(" ") };
   }
   if (gateway.status === "ready") {
     const service = params.serviceLabel ?? t("wizard.finalize.gatewayService");
@@ -171,9 +184,13 @@ function buildGatewayRecoveryProjection(params: {
       notDetected,
       t("wizard.finalize.noBackgroundGatewayExpected"),
       startGuidance,
-      t("wizard.finalize.rerunInstallDaemon", {
-        command: formatCliCommand("openclaw onboard --install-daemon"),
-      }),
+      ...(detectServiceContainer(process.env)
+        ? []
+        : [
+            t("wizard.finalize.rerunInstallDaemon", {
+              command: formatCliCommand("openclaw onboard --install-daemon"),
+            }),
+          ]),
       t("wizard.finalize.skipHealthNextTime", {
         command: formatCliCommand("openclaw onboard --skip-health"),
       }),
@@ -217,6 +234,24 @@ export async function ensureGatewayServiceForOnboarding(params: {
       ),
       containerWithoutUserSystemd ? t("wizard.finalize.containerRuntimeTitle") : "Systemd",
     );
+  }
+
+  const containerBlock =
+    linuxWithoutUserSystemd || opts.installDaemon === false
+      ? undefined
+      : await resolveOnboardingContainerBlock();
+  if (containerBlock) {
+    await prompter.note(
+      [containerBlock.message, ...containerBlock.hints].join("\n"),
+      t("wizard.finalize.gatewayService"),
+    );
+    return {
+      gateway:
+        opts.installDaemon === true
+          ? { status: "failed", error: containerBlock.message, reason: "container-host" }
+          : { status: "skipped", reason: "container-host" },
+      containerWithoutUserSystemd,
+    };
   }
 
   if (process.platform === "linux" && systemdAvailable && opts.installDaemon !== false) {
