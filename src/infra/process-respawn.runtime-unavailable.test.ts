@@ -252,6 +252,7 @@ it.each(["systemd", "launchd"] as const)(
       env: supervisor === "systemd" ? serviceEnv : expect.objectContaining(serviceEnv),
       timeout: 1_000,
       maxBuffer: 8_192,
+      windowsHide: true,
     });
     expect(io.restart).toHaveBeenCalledExactlyOnceWith("gateway.runtime-unavailable");
     expectUnavailable();
