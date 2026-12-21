@@ -25,6 +25,7 @@ import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 import { sessionDeliveryChannel, type DeliveryContext } from "../utils/delivery-context.read.js";
 import {
   executionIdentity,
+  narrowToolsAllowToSenderCeiling,
   prepareAgentCommandExecutionIdentity,
   sanitizePublicAgentCommandIngressOpts,
   type AgentCommandAdmissionIngress,
@@ -34,7 +35,6 @@ import {
   repairAgentCommandSessionTranscript,
 } from "./agent-command-session-effect.js";
 import { resolveAgentConfig } from "./agent-scope-config.js";
-import { runAcpAgentCommand } from "./command/acp-execution.js";
 import { persistAgentSession } from "./command/attempt-execution.shared.js";
 import { finishAgentCommandCleanup } from "./command/cleanup.js";
 import { createCompactionSessionIdReporter } from "./command/compaction-accounting.js";
@@ -377,12 +377,16 @@ async function agentCommandInternalOwned(
           });
         }
         if (operatorSession && (!persisted || persisted.sessionId !== sessionId)) {
-          throw createSessionWorkStartChangedError(sessionKey);
+          throw createSessionWorkStartChangedError(
+            sessionKey,
+            persisted ? "session replaced" : "session removed",
+          );
         }
         operatorSession?.assertAuthorized(persisted);
       }
       if (sessionEntry && sessionKey && !suppressVisibleSessionEffects) {
         sessionEntry = await prepareCommandSessionDiffBaseline({
+          cfg,
           agentId: sessionAgentId,
           cwd: cwd ?? workspaceDir,
           entry: sessionEntry,
@@ -395,6 +399,7 @@ async function agentCommandInternalOwned(
       await prepareDeliveryForRun(sessionEntry);
 
       if (!isRawModelRun && acpResolution?.kind === "ready" && sessionKey) {
+        const { runAcpAgentCommand } = await import("./command/acp-execution.js");
         assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
         preparedRunAdmission = prepareAgentCommandExecutionIdentity({
           opts,
@@ -402,6 +407,10 @@ async function agentCommandInternalOwned(
           ingress: admissionIngress,
           lifecycleGeneration,
         });
+        if (preparedRunAdmission.executionGrant?.permissionCeiling) {
+          // ACP agents run their own tools, so every ceiling holds to the read-only allowlist.
+          opts = { ...opts, toolsAllow: narrowToolsAllowToSenderCeiling(opts.toolsAllow) };
+        }
         return await runAcpAgentCommand({
           ...preparedContext,
           deps: resolvedDeps,
@@ -418,12 +427,7 @@ async function agentCommandInternalOwned(
         });
       }
 
-      if (
-        !isRawModelRun &&
-        sessionKey &&
-        opts.inputProvenance?.kind === "inter_session" &&
-        opts.inputProvenance.sourceTool === "sessions_send"
-      ) {
+      if (!isRawModelRun && sessionKey && opts.inputProvenance?.sourceTool === "sessions_send") {
         assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
         const { drainFormattedSystemEvents } =
           await import("../auto-reply/reply/session-system-events.js");

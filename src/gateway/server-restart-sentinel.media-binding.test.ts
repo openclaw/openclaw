@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { setImmediate as nextMacrotask } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import * as activity from "../agents/media-generation-activity.js";
 import { resetGeneratedMediaTaskActivityForTests } from "../agents/media-generation-activity.test-support.js";
 import * as background from "../agents/tools/media-generate-background-shared.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
@@ -98,13 +97,6 @@ async function createMediaFixture(
     });
   const drain = drainOnce;
   const attachments = [{ type: "image" as const, path: mediaPath, mimeType: "image/png" }];
-  const generate = () => ({
-    provider: "synthetic",
-    model: "fixture",
-    count: 1,
-    wakeResult: "generated lighthouse",
-    attachments,
-  });
   const wake = () =>
     lifecycle.wakeTaskCompletion({
       handle,
@@ -113,19 +105,6 @@ async function createMediaFixture(
       result: "generated lighthouse",
       attachments,
     });
-  const schedule = (run = async () => generate(), onWakeFailure = vi.fn()) => {
-    const scheduled: Array<() => Promise<void>> = [];
-    background.scheduleMediaGenerationTaskCompletion({
-      lifecycle,
-      handle,
-      scheduleBackgroundWork: (work) => scheduled.push(work),
-      progressSummary: "Generating image",
-      toolName: "image_generate",
-      onWakeFailure,
-      run,
-    });
-    return scheduled[0]!;
-  };
   return {
     state,
     dispose: () => {
@@ -136,19 +115,14 @@ async function createMediaFixture(
     binding,
     original,
     config,
-    mediaPath,
     queueContext,
     send,
     systemWake,
     drain,
-    generate,
     wake,
-    schedule,
     acquire,
     originatingTurn,
-    events: () => loadTranscriptEvents({ ...scope, sessionId: "original-requester" }),
     pending: () => queue.loadPendingSessionDeliveries(queueContext),
-    operation: () => activity.findMediaGenerationOperation(handle.runId),
   };
 }
 

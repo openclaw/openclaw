@@ -6,6 +6,7 @@ import { rewindChatHistory } from "./chat-history-actions.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import type { ChatState } from "./chat-state-contract.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { ChatAttachmentReadLifecycle } from "./components/chat-attachment-reads.ts";
 import {
   loadChatComposerState,
@@ -64,26 +65,14 @@ function rewind(state: ReturnType<typeof createRewindHost>, entryId: string) {
 describe("rewind composer ownership", () => {
   it("keeps the committed prefix visible while rewind history reloads, without retaining its removed tail", async () => {
     const { state, history, started } = createHeldHistory();
-    const prefix = {
-      role: "assistant",
-      content: "Earlier reply",
-      __openclaw: { id: "before", seq: 1 },
-    };
+    const prefix = untimedMessage("assistant", "Earlier reply", { id: "before", seq: 1 });
     const selected = { role: "user", content: "edit me", __openclaw: { id: "selected", seq: 2 } };
-    const removed = {
-      role: "assistant",
-      content: "Old answer",
-      __openclaw: { id: "removed", seq: 3 },
-    };
+    const removed = untimedMessage("assistant", "Old answer", { id: "removed", seq: 3 });
     state.chatMessages = [prefix, selected, removed];
     reduceChatSessionProjection(state, {
       type: "sendPending",
       runId: "pending-send",
-      message: {
-        role: "user",
-        content: "Pending old send",
-        __openclaw: { idempotencyKey: "pending-send" },
-      },
+      message: untimedMessage("user", "Pending old send", { idempotencyKey: "pending-send" }),
     });
     const pending = rewind(state, "selected");
     await started.promise;

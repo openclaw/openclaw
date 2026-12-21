@@ -119,27 +119,163 @@ it.each([
   );
 });
 
+it("generates config-only cache policy without adding a selectable model profile", async () => {
+  put(cacheSource, leaf("synthetic-cache", cacheClass, { cache: { retention: "none" } }));
+  const outputs = await generateModelProfileModules([
+    [cache[0], cacheSource, { ...cache[2], pluginOnly: true }],
+  ]);
+  expect(outputs.get("extensions/synthetic/model-profiles/cache.generated.ts")).toContain(
+    'export const FAST_CACHE_RETENTION = "none" as const;',
+  );
+  expect(outputs.has("src/agents/model-profiles/synthetic-cache.generated.ts")).toBe(false);
+  expect(outputs.get("src/plugins/provider-manifest-defaults.generated.ts")).toContain(
+    "export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [] as const;",
+  );
+});
+
+it("checks transport-only effort without installing a host binding", async () => {
+  const source = [
+    thinking[0],
+    thinkingSource,
+    {
+      provider,
+      classId: thinkingClass,
+      defaultThinkingLevels: ["low", "medium", "high"],
+      pluginOnly: true,
+    },
+  ] as const satisfies ProfileSource;
+  put(
+    thinkingSource,
+    leaf("synthetic-thinking", thinkingClass, { reasoning: { level: "medium" } }),
+  );
+  const outputs = await generateModelProfileModules([source]);
+  expect(outputs.get("extensions/synthetic/model-profiles/thinking.generated.ts")).toContain(
+    'export const DEEP_DEFAULT_THINKING_LEVEL = "medium" as const;',
+  );
+  expect(outputs.has("src/agents/model-profiles/synthetic-thinking.generated.ts")).toBe(false);
+  expect(outputs.get("src/plugins/provider-manifest-defaults.generated.ts")).toContain(
+    "export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [] as const;",
+  );
+  put(thinkingSource, leaf("synthetic-thinking", thinkingClass, { reasoning: { level: "max" } }));
+  await expect(generateModelProfileModules([source])).rejects.toThrow(
+    "Unsupported default thinking level",
+  );
+});
+
 it("keeps an unassociated chat profile host-only", async () => {
   const outputs = await generateModelProfileModules([["FAST", cacheSource]]);
   expect(outputs.has("src/agents/model-profiles/synthetic-cache.generated.ts")).toBe(true);
   expect(outputs.has("extensions/synthetic/model-profiles/cache.generated.ts")).toBe(false);
 });
 
+it.each([
+  [baseSource, { defaults: { context: { budgetTokens: 1000 } } }],
+  ["src/agents/model-profiles/gpt-5.yml", { defaults: { tools: { parallelCalls: false } } }],
+  ["extensions/openai/model-profiles/gpt-5.yml", { compaction: { mode: "off" } }],
+  [
+    "extensions/openai/model-profiles/openai.yml",
+    {
+      defaults: {
+        generation: { verbosity: "low", temperature: 0 },
+        tools: { parallelCalls: true },
+      },
+    },
+  ],
+  [
+    "extensions/deepseek/model-profiles/v4-pro.yml",
+    { defaults: { reasoning: { level: "high", budgetTokens: 64 } } },
+  ],
+  [
+    "extensions/qwen/model-profiles/qwen-4-max.yml",
+    { defaults: { reasoning: { level: "high" }, tools: { choice: "auto" } } },
+    "Unsupported profile fallback or non-leaf origin",
+  ],
+] as const)(
+  "rejects unconsumed built-in chat behavior in %s",
+  async (source, fields, error?: string) => {
+    files.clear();
+    const profile = parseAgentProfileV2Yaml(readFileSync(new URL(source, root), "utf8"));
+    const chat = { ...profile.spec.common?.behavior?.chat, ...fields };
+    put(source, { ...profile, spec: { ...profile.spec, common: { behavior: { chat } } } });
+    await expect(generateModelProfileModules()).rejects.toThrow(
+      `${error ?? "Unsupported built-in chat behavior or ancestry"}: openclaw/${profile.metadata.name}`,
+    );
+  },
+);
+
+it("requires compact Tool Search defaults on the built-in base", async () => {
+  files.clear();
+  const base = parseAgentProfileV2Yaml(readFileSync(new URL(baseSource, root), "utf8"));
+  put(baseSource, { ...base, spec: baseSpec });
+  await expect(generateModelProfileModules()).rejects.toThrow(
+    "Missing compact Tool Search defaults",
+  );
+});
+
+it("rejects compact presets that would be ignored on a built-in leaf", async () => {
+  files.clear();
+  const source = "extensions/openai/model-profiles/gpt-5.yml";
+  const profile = parseAgentProfileV2Yaml(readFileSync(new URL(source, root), "utf8"));
+  const base = parseAgentProfileV2Yaml(readFileSync(new URL(baseSource, root), "utf8"));
+  put(source, { ...profile, spec: { ...profile.spec, "openclaw.ai": base.spec["openclaw.ai"] } });
+  await expect(generateModelProfileModules()).rejects.toThrow(
+    "Only openclaw/base can declare compact Tool Search defaults",
+  );
+});
+
+it("requires the OpenAI GPT child to inherit the shared prompt", async () => {
+  files.clear();
+  const source = "extensions/openai/model-profiles/gpt-5.yml";
+  const profile = parseAgentProfileV2Yaml(readFileSync(new URL(source, root), "utf8"));
+  put(source, { ...profile, extends: "openclaw/base" });
+  await expect(generateModelProfileModules()).rejects.toThrow(
+    "Unsupported built-in chat behavior or ancestry: openclaw/openai-gpt-5",
+  );
+});
+
+it("preserves authored false and an alternate verbosity on the OpenAI child", async () => {
+  files.clear();
+  const source = "extensions/openai/model-profiles/gpt-5.yml";
+  const profile = parseAgentProfileV2Yaml(readFileSync(new URL(source, root), "utf8"));
+  const defaults = { tools: { parallelCalls: false }, generation: { verbosity: "high" } };
+  const updated = { ...profile, spec: { common: common(defaults) } };
+  put(source, updated);
+  const outputs = await generateModelProfileModules();
+  expect(outputs.get("src/agents/model-profiles/plugin-bindings.generated.ts")).toContain(
+    JSON.stringify(updated),
+  );
+});
+
 function setBuiltinLevel(plugin: string, leafName: string, level: string) {
   const source = `extensions/${plugin}/model-profiles/${leafName}.yml`;
   const profile = parseAgentProfileV2Yaml(readFileSync(new URL(source, root), "utf8"));
-  put(source, { ...profile, spec: { ...profile.spec, common: common({ reasoning: { level } }) } });
-  return `src/agents/model-profiles/${profile.metadata.name}.generated.ts`;
+  const updated = {
+    ...profile,
+    spec: { ...profile.spec, common: common({ reasoning: { level } }) },
+  };
+  put(source, updated);
+  return updated;
 }
 
 it.each([
   ["google", "gemini-4-argon", "high"],
   ["google", "gemini-3-5-flash", "off"],
+  ["google", "gemini-3-6-flash", "high"],
   ["minimax", "m3", "max"],
+  ["mistral", "api-reasoning", "medium"],
+  ["ollama", "cloud-thinking", "minimal"],
+  ["qwen", "qwen-4-max", "adaptive"],
+  ["qwen", "token-plan-qwen-4-max", "adaptive"],
   ["qwen", "token-plan-thinking-only", "medium"],
   ["vllm", "nemotron-3-super", "high"],
+  ["zai", "glm-binary", "high"],
+  ["zai", "glm-5-2", "medium"],
+  ["zai", "glm-5-3", "medium"],
   ["meta", "muse-wonder-1.0", "adaptive"],
   ["meta", "muse-spark-1.3", "off"],
+  ["meta", "muse-spark-standard", "max"],
+  ["meta", "embedded-spark-standard", "max"],
+  ["meta", "embedded-max-capable", "adaptive"],
 ])("rejects %s/%s when the provider would discard %s", async (plugin, name, level) => {
   files.clear();
   setBuiltinLevel(plugin, name, level);
@@ -154,10 +290,78 @@ it("keeps alternate supported levels and defaults normalized by the provider", a
   const muse = setBuiltinLevel("meta", "muse-spark-1.3", "minimal");
   const flash = setBuiltinLevel("qwen", "qwen-3-8-flash", "high");
   const outputs = await generateModelProfileModules();
-  expect(outputs.get(binary)).toContain('"level":"low"');
-  expect(outputs.get(muse)).toContain('"level":"minimal"');
-  expect(outputs.get(flash)).toContain('"level":"high"');
+  const hostProfiles = outputs.get("src/agents/model-profiles/plugin-bindings.generated.ts");
+  expect(hostProfiles).toContain(JSON.stringify(binary));
+  expect(hostProfiles).toContain(JSON.stringify(muse));
+  expect(hostProfiles).toContain(JSON.stringify(flash));
 });
+
+it.each([
+  { providerId: "meta", slug: "embedded-max-capable", ids: ["muse-spark-1.3", "muse-wonder-1.0"] },
+  {
+    providerId: "meta",
+    slug: "embedded-spark-standard",
+    ids: [
+      "muse-spark-1.3-contributor",
+      "muse-spark-1.2",
+      "muse-spark-1.2-contributor",
+      "muse-spark-1.1",
+    ],
+  },
+  {
+    providerId: "mistral",
+    slug: "api-reasoning",
+    ids: ["zai-glm-5-4", "deepseek-v4-1-flash-1017"],
+  },
+  {
+    providerId: "ollama",
+    slug: "cloud-thinking",
+    ids: [
+      "kimi-k2.6",
+      "kimi-k2.7-code",
+      "kimi-k3",
+      "deepseek-v4-pro",
+      "deepseek-v4-pro:0813",
+      "gemma4",
+      "gemma4:31b",
+      "glm-5.2",
+      "gpt-oss:120b",
+      "gpt-oss:20b",
+      "minimax-m2.7",
+      "minimax-m3",
+      "nemotron-3-nano:30b",
+      "nemotron-3-super",
+      "nemotron-3-ultra",
+    ],
+  },
+  { providerId: "qwen", slug: "qwen-4-max", ids: ["qwen4-max"] },
+  { providerId: "qwen", slug: "token-plan-qwen-4-max", ids: ["qwen4-max"] },
+  { providerId: "zai", slug: "glm-binary", ids: ["glm-5-turbo", "glm-5v-turbo", "glm-5.1"] },
+  { providerId: "zai", slug: "glm-5-2", ids: ["glm-5.2"] },
+  {
+    providerId: "zai",
+    slug: "glm-5-3",
+    ids: ["glm-5.3", "glm-5.3-flash", "glm-5.3-flashx", "glm-5.3-flashx-legal"],
+  },
+])(
+  "projects the same changed level to the $slug host and exact fallback models",
+  async ({ providerId, slug, ids }) => {
+    files.clear();
+    const original = await generateModelProfileModules();
+    const updated = setBuiltinLevel(providerId, slug, "low");
+    const host = "src/agents/model-profiles/plugin-bindings.generated.ts";
+    const plugin = `extensions/${providerId}/model-profiles/${slug}.generated.ts`;
+    const outputs = await generateModelProfileModules();
+    expect(
+      [...outputs.keys()].filter((path) => outputs.get(path) !== original.get(path)).toSorted(),
+    ).toEqual([plugin, host]);
+    expect(outputs.get(host)).toContain(JSON.stringify(updated));
+    const fallback = expectDefined(outputs.get(plugin), "plugin fallback");
+    for (const model of ids) {
+      expect(fallback).toContain(`["${model}", "low"]`);
+    }
+  },
+);
 
 it("requires a scoped leaf from the owning plugin", async () => {
   put(cacheSource, { ...cacheLeaf, appliesTo: undefined });
@@ -262,6 +466,7 @@ it("rejects a fallback that would overwrite another host profile", async () => {
 it("publishes a defaults-named fallback beside a manifest binding", async () => {
   const scalar = "extensions/synthetic/model-profiles/defaults.yml";
   put(scalar, cacheLeaf);
+  put("extensions/synthetic/package.json", { openclaw: { extensions: ["./index.ts"] } });
   const plugin = { ...manifest, providerCatalogEntry: "./catalog.ts" };
   put(manifestSource, {
     ...plugin,
@@ -303,6 +508,7 @@ export const PROVIDER_MANIFEST_MODEL_DEFAULTS = [
     profileId: "openclaw/synthetic-thinking",
     pluginId: "synthetic",
     providerCatalogEntry: "./catalog.ts",
+    packagedProviderCatalogEntry: "./dist/catalog.js",
     provider: "synthetic-chat",
     model: "example",
     defaultThinkingLevel: "high",

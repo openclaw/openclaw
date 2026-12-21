@@ -50,6 +50,34 @@ function pluginReleaseKey(ref: string, version: string) {
   return `${ref}@${version}`;
 }
 
+async function readCatalogPlugin(
+  scope: GatewayConnectionScope,
+  ref: string,
+  version: string,
+): Promise<TemplatePluginPresentation | undefined> {
+  const id = "ch_" + btoa(ref).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+  const remote = await loadPluginDiscoveryDetail(scope.client, id, undefined, version).catch(
+    () => null,
+  );
+  const catalog = remote?.plugin?.catalog;
+  if (
+    !catalog?.name ||
+    remote?.detail?.origin !== "clawhub" ||
+    remote.detail.packageName !== ref ||
+    remote.detail.remoteError ||
+    remote.detail.selectedRelease?.version !== version
+  ) {
+    return undefined;
+  }
+  return {
+    name: catalog.name,
+    imageUrl: catalog.imageUrl,
+    summary: catalog.summary,
+    publisher: remote.detail.author?.handle,
+    publisherOfficial: remote.detail.author?.official,
+  };
+}
+
 class TemplatesCatalogModel {
   selected: TemplateCatalogEntry | null = null;
   detail: TemplateCatalogDetail | null = null;
@@ -179,30 +207,12 @@ class TemplatesCatalogModel {
         if (local) {
           presentation = {
             name: local.name,
+            summary: local.description,
             installed: true,
             pluginId: local.hasIcon ? local.id : undefined,
           };
         } else {
-          const id =
-            "ch_" + btoa(item.ref).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
-          const remote = await loadPluginDiscoveryDetail(
-            scope.client,
-            id,
-            undefined,
-            item.version,
-          ).catch(() => null);
-          const catalog = remote?.plugin?.catalog;
-          if (
-            remote?.detail?.packageName === item.ref &&
-            !remote.detail.remoteError &&
-            remote.detail.selectedRelease?.version === item.version &&
-            catalog?.name
-          ) {
-            presentation = {
-              name: catalog.name,
-              imageUrl: catalog.imageUrl,
-            };
-          }
+          presentation = await readCatalogPlugin(scope, item.ref, item.version);
         }
         if (isCurrent()) {
           const next = new Map(this.pluginPresentations);
@@ -392,6 +402,17 @@ class TemplatesCatalogModel {
       detail: this.detail,
       preview: this.preview,
       onClosePreview: () => this.closePreview(),
+      readInstalledPluginPreview: async (ref, version) => {
+        const scope = this.gateway.capture();
+        if (!scope) {
+          return undefined;
+        }
+        const revision = this.detailRevision;
+        const preview = await readCatalogPlugin(scope, ref, version);
+        return !this.disposed && this.gateway.isCurrent(scope) && revision === this.detailRevision
+          ? preview
+          : undefined;
+      },
       readPluginPresentation: (item) =>
         item.kind === "plugin" && item.source === "clawhub"
           ? presentations.get(pluginReleaseKey(item.ref, item.version))

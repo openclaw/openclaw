@@ -9,7 +9,7 @@ import { copyAgentToolMetadata } from "../agents/agent-tool-metadata.js";
 import { resolveTurnToolSurface } from "../agents/agent-tools.turn-authority.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
-import { callGatewayTool } from "../agents/tools/gateway.js";
+import { callGatewayTool, readGatewayToolOperatorScopes } from "../agents/tools/gateway.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
@@ -26,6 +26,7 @@ import {
   setOpenClawIdMemberAccountLookup,
   setOpenClawIdTunnelPrincipalLookup,
 } from "./openclaw-id/tunnel-principal.js";
+import { expectRpcFailure, expectRpcSuccess } from "./rpc-frame.test-support.js";
 import {
   createDispatchTestHarness,
   createOperatorWsClient,
@@ -124,6 +125,42 @@ it.each([false, true])(
   },
 );
 
+it.each(["HTTP", "WebSocket"])(
+  "binds admitted scopes during direct %s tool preparation and execution",
+  async (transport) => {
+    await withToolsInvokeTestState({ label: "direct-tool-authority" }, async () => {
+      const scopes = ["operator.write"];
+      const observed: Array<readonly string[] | undefined> = [];
+      runtime.beforeHook.mockImplementationOnce(async ({ params }) => {
+        observed.push(readGatewayToolOperatorScopes());
+        return { blocked: false as const, params };
+      });
+      runtime.execute.mockImplementationOnce(async () => {
+        observed.push(readGatewayToolOperatorScopes());
+        return { ok: true };
+      });
+      const input = { name: "session_status" };
+      if (transport === "HTTP") {
+        runtime.authorize.mockResolvedValueOnce({ ok: true, method: "none" });
+        const response = await postToolsInvoke(input, scopes.join(","));
+        expect(response.status).toBe(200);
+        expect(await response.json()).toMatchObject({ ok: true });
+      } else {
+        const { dispatcher, awaitResponseFrame } = createDispatchTestHarness({
+          buildRequestContext: () => ({ getRuntimeConfig: () => runtime.cfg }),
+        });
+        await dispatcher.dispatch(
+          { type: "req", id: "direct-tool-authority", method: "tools.invoke", params: input },
+          createOperatorWsClient({ scopes }),
+        );
+        expectRpcSuccess(await awaitResponseFrame("direct-tool-authority"), { ok: true });
+      }
+      expect(observed).toEqual([scopes, scopes]);
+      expect(readGatewayToolOperatorScopes()).toBeUndefined();
+    });
+  },
+);
+
 it.each(["list", "get", "runs"])(
   "keeps the host-system %s read lifecycle through tools.invoke and blocks management",
   async (action) => {
@@ -193,10 +230,7 @@ it.each(["HTTP", "WebSocket"] as const)(
       if (transport === "HTTP") {
         const response = await postToolsInvoke(input);
         expect(response.status).toBe(403);
-        expect(await response.json()).toMatchObject({
-          ok: false,
-          error: { type: "tool_call_blocked", message: refusal },
-        });
+        expectRpcFailure(await response.json(), { type: "tool_call_blocked", message: refusal });
       } else {
         const { dispatcher, awaitResponseFrame } = createDispatchTestHarness({
           buildRequestContext: () => ({ getRuntimeConfig: () => runtime.cfg }),
@@ -206,10 +240,7 @@ it.each(["HTTP", "WebSocket"] as const)(
           createOperatorWsClient({ scopes: ["operator.write"] }),
         );
         const response = await awaitResponseFrame("turn-refused-tool");
-        expect(response).toMatchObject({
-          ok: true,
-          payload: { ok: false, error: { code: "forbidden", message: refusal } },
-        });
+        expectRpcSuccess(response, { ok: false, error: { code: "forbidden", message: refusal } });
         expect(response).not.toHaveProperty("payload.requiresApproval");
       }
       expect(runtime.beforeHook).not.toHaveBeenCalled();
@@ -231,10 +262,7 @@ it("refuses tool execution when its memory session closes during the before-tool
     });
     const response = await postToolsInvoke({ name: "session_status", sessionKey });
     expect(response.status).toBe(500);
-    expect(await response.json()).toMatchObject({
-      ok: false,
-      error: { message: "tool execution failed" },
-    });
+    expectRpcFailure(await response.json(), { message: "tool execution failed" });
     expect(runtime.beforeHook).toHaveBeenCalledOnce();
     expect(runtime.execute).not.toHaveBeenCalled();
   });
@@ -277,13 +305,10 @@ describe("WebSocket tools.invoke waits for Gateway startup", () => {
         expect(response).toMatchObject({ ok: true, payload: { ok: true } });
         expect(runtime.execute).toHaveBeenCalledOnce();
       } else {
-        expect(response).toMatchObject({
-          ok: false,
-          error: {
-            code: "UNAVAILABLE",
-            message: "tools.invoke unavailable during gateway startup",
-            retryable: true,
-          },
+        expectRpcFailure(response, {
+          code: "UNAVAILABLE",
+          message: "tools.invoke unavailable during gateway startup",
+          retryable: true,
         });
         expect(runtime.beforeHook).not.toHaveBeenCalled();
         expect(runtime.execute).not.toHaveBeenCalled();

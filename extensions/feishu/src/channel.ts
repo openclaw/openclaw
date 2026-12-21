@@ -880,12 +880,17 @@ export const feishuPlugin: ChannelPlugin<ResolvedFeishuAccount, FeishuProbeResul
             if (ctx.action === "thread-reply" && !replyToMessageId) {
               throw new Error("Feishu thread-reply requires messageId.");
             }
-            const text = readFirstString(ctx.params, ["text", "message"]);
+            const mediaUrl = resolveFeishuSendAttachmentMedia(ctx.params);
+            const text = readFirstString(
+              ctx.params,
+              ctx.action === "thread-reply" && mediaUrl
+                ? ["text", "message", "caption"]
+                : ["text", "message"],
+            );
             const textCard = readNativeFeishuCardJson(text, {
               responsePrefix: resolveFeishuMessageActionResponsePrefix(ctx),
             });
             const { interactive, presentation } = resolveFeishuRichReply(ctx.params);
-            const mediaUrl = resolveFeishuSendAttachmentMedia(ctx.params);
             const audioAsVoice = readBooleanParam(ctx.params, ["asVoice", "audioAsVoice"]);
             if (textCard && !presentation) {
               assertFeishuCardWithinEnvelope(textCard);

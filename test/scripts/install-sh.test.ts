@@ -4,7 +4,6 @@ import {
   chownSync,
   existsSync,
   lstatSync,
-  mkdtempSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -35,6 +34,8 @@ import {
 import { writeNpmInstallRetryFixture, writeNpmLifecycleFixture } from "./install-npm-fixtures.js";
 import { findDarwinReexecBash, runStreamedInstallerHelp } from "./install-reexec-fixtures.js";
 import {
+  runInstallerFixtureShell as runInstallShell,
+  defineInstallerShellIsolationContract,
   defineInstallerNpmConfigContract,
   defineInstallerNpmArchiveIdentityContract,
   defineInstallerNpmDirectoryIdentityContract,
@@ -47,24 +48,14 @@ const SCRIPT_PATH = "scripts/install.sh";
 const nodeExecutable = requireNodeTool("node");
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-function runInstallShell(script: string, env: NodeJS.ProcessEnv = {}) {
-  const home = mkdtempSync(join(tmpdir(), "openclaw-install-home-"));
-  try {
-    return spawnSync("/bin/bash", ["--noprofile", "--norc", "-c", script], {
-      encoding: "utf8",
-      env: {
-        ...process.env,
-        ZDOTDIR: undefined,
-        HOME: home,
-        ...env,
-        BASH_ENV: "",
-        ENV: "",
-        OPENCLAW_INSTALL_SH_NO_RUN: "1",
-      },
-    });
-  } finally {
-    rmSync(home, { force: true, recursive: true });
-  }
+const strictInstaller = `
+      set -euo pipefail
+      source "${SCRIPT_PATH}"`;
+
+function runSuccessfulInstall(script: string, env?: NodeJS.ProcessEnv) {
+  const result = runInstallShell(script, env);
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  return result;
 }
 
 function linkNodeExecutable(bin: string) {
@@ -81,6 +72,8 @@ describe("install.sh", () => {
     createTempDir: (prefix: string) => tempDirs.make(prefix),
   };
 
+  defineInstallerShellIsolationContract(installerContract);
+
   it.each([false, true])("offers support in human footer and errors with gum=%s", (withGum) => {
     const result = runInstallShell(
       `source "${SCRIPT_PATH}"
@@ -91,7 +84,7 @@ describe("install.sh", () => {
     expect(result.status).toBe(2);
     expect(result.stderr).toBe("");
     const output = stripVTControlCharacters(result.stdout);
-    expect(output).toContain("FAQ: https://docs.openclaw.ai/start/faq");
+    expect(output).toContain("FAQ: https://docs.openclaw.ai/help/faq");
     expect(output).toContain("Missing value for --install-method");
     expect(output.match(/Support: https:\/\/community\.openclaw\.ai\//g)).toHaveLength(2);
   });
@@ -137,7 +130,7 @@ describe("install.sh", () => {
     writeFileSync(join(tmp, "nul-prefix.sh"), Buffer.from("\0#!/bin/bash\necho unexpected\n"));
     writeFileSync(join(tmp, "valid.sh"), "#!/bin/bash\necho valid\n");
 
-    const result = runInstallShell(
+    const result = runSuccessfulInstall(
       [
         "set -euo pipefail",
         `source ${JSON.stringify(SCRIPT_PATH)}`,
@@ -151,8 +144,6 @@ describe("install.sh", () => {
       ].join("\n"),
       { FIXTURE_DIR: tmp },
     );
-
-    expect(result.status).toBe(0);
     expect(result.stdout + result.stderr).not.toContain("unexpected response");
     expect(result.stdout + result.stderr).not.toContain("echo unexpected");
   });
@@ -161,7 +152,7 @@ describe("install.sh", () => {
     const tmp = tempDirs.make("openclaw-install-partial-download-");
     const marker = join(tmp, "executed");
 
-    const result = runInstallShell(
+    const result = runSuccessfulInstall(
       [
         "set -euo pipefail",
         `source ${JSON.stringify(SCRIPT_PATH)}`,
@@ -175,8 +166,6 @@ describe("install.sh", () => {
       ].join("\n"),
       { EXECUTION_MARKER: marker },
     );
-
-    expect(result.status).toBe(0);
     expect(result.stdout).toContain("status=1");
     expect(existsSync(marker)).toBe(false);
   });
@@ -184,7 +173,7 @@ describe("install.sh", () => {
   it("denies redirects for managed script downloads", () => {
     const tmp = tempDirs.make("openclaw-install-managed-download-");
 
-    const result = runInstallShell(
+    const result = runSuccessfulInstall(
       `
         set -euo pipefail
         source "${SCRIPT_PATH}"
@@ -202,8 +191,6 @@ describe("install.sh", () => {
       `,
       { DOWNLOAD_DIR: tmp },
     );
-
-    expect(result.status).toBe(0);
     expect(result.stdout).toContain("curl=-fsSL --max-redirs 0");
     expect(result.stdout).toContain("--connect-timeout 300");
     expect(result.stdout).toContain("wget=-q --max-redirect=0");
@@ -217,9 +204,7 @@ describe("install.sh", () => {
   ])(
     "bounds curl stalls with budget $budget and redirect mode $redirect",
     ({ budget, redirect }) => {
-      const result = runInstallShell(`
-      set -euo pipefail
-      source "${SCRIPT_PATH}"
+      const result = runSuccessfulInstall(`${strictInstaller}
       ${budget === 17 ? "UPDATE_NETWORK_TIMEOUT_SECONDS=17" : ""}
       DOWNLOADER=curl
       curl() { printf '%s\\n' "$*"; return 28; }
@@ -227,7 +212,6 @@ describe("install.sh", () => {
       download_file "https://example.invalid/archive.tgz" "/tmp/archive.tgz" ${redirect}
       printf 'status=%s\\n' "$?"
     `);
-      expect(result.status).toBe(0);
       expect(result.stdout).toContain(`--connect-timeout ${budget}`);
       expect(result.stdout).toContain(`--speed-limit 1 --speed-time ${budget}`);
       expect(result.stdout).toContain("--retry 3 --retry-delay 1 --retry-connrefused");
@@ -363,9 +347,7 @@ describe("install.sh", () => {
     ["--bogus", "Unknown option: --bogus"],
     ["--version --no-onboard", "Missing value for --version"],
   ])("rejects invalid installer arguments: %s", (args, message) => {
-    const result = runInstallShell(`
-      set -euo pipefail
-      source "${SCRIPT_PATH}"
+    const result = runInstallShell(`${strictInstaller}
       parse_args ${args}
     `);
     expect(result.status).toBe(2);
@@ -392,9 +374,7 @@ describe("install.sh", () => {
   });
 
   it("writes git install wrappers with the resolved Node runtime", () => {
-    const result = runInstallShell(`
-      set -euo pipefail
-      source "${SCRIPT_PATH}"
+    const result = runInstallShell(`${strictInstaller}
       tmp="$(mktemp -d)"
       repo="$tmp/repo"
       node_dir="node-bin"
@@ -454,16 +434,13 @@ NODE
     "latest",
     "named-branch",
   ])("preserves linked checkout boundaries: %s", (scenario) => {
-    const result = runInstallShell(createInstallGitWorktreeFixtureScript(SCRIPT_PATH, scenario), {
+    runSuccessfulInstall(createInstallGitWorktreeFixtureScript(SCRIPT_PATH, scenario), {
       FIXTURE_NODE: nodeExecutable,
     });
-    expect(result.status, result.stdout + result.stderr).toBe(0);
   });
 
   it("rejects a git checkout without a commit without modifying it", () => {
-    const result = runInstallShell(`
-      set -euo pipefail
-      source "${SCRIPT_PATH}"
+    runSuccessfulInstall(`${strictInstaller}
       tmp="$(mktemp -d)"
       parent="$tmp/parent"
       repo="$parent/repo"
@@ -490,12 +467,10 @@ NODE
       [[ -f "$repo/local.txt" ]]
       [[ -d "$repo/.git" ]]
     `);
-
-    expect(result.status).toBe(0);
   });
 
   it("publishes fresh Git clones only after success and cleans failed staging directories", () => {
-    const result = runInstallShell(
+    runSuccessfulInstall(
       createInstallGitCloneFixtureScript(
         SCRIPT_PATH,
         `
@@ -523,14 +498,10 @@ NODE
       [[ -z "$(find "$root" -maxdepth 1 -name '.openclaw-clone.*' -print -quit)" ]]
     `,
     );
-
-    expect(result.status, result.stderr || result.stdout).toBe(0);
   });
 
   it("publishes Git clones before Node is provisioned (#195366)", () => {
-    const result = runInstallShell(`
-      set -euo pipefail
-      source "${SCRIPT_PATH}"
+    runSuccessfulInstall(`${strictInstaller}
       run_quiet_step() { shift; "$@"; }
       ui_error() { :; }
       ui_info() { :; }
@@ -549,14 +520,10 @@ NODE
       [[ -f "$empty/checkout.marker" && -d "$empty/.git" && -d "$empty/src" ]]
       [[ -z "$(find "$HOME/no-node" "$empty" -maxdepth 1 -name '.openclaw-clone.*' -print -quit)" ]]
     `);
-
-    expect(result.status, result.stderr || result.stdout).toBe(0);
   });
 
   it("keeps the full Git install on the canonical checkout after an alias is retargeted", () => {
-    const result = runInstallShell(`
-      set -euo pipefail
-      source "${SCRIPT_PATH}"
+    runSuccessfulInstall(`${strictInstaller}
       root="$HOME/retargeted-alias"
       target="$root/target"
       replacement="$root/replacement"
@@ -608,8 +575,6 @@ NODE
       [[ -z "$(ls -A "$replacement")" ]]
       [[ -z "$(find "$target" -maxdepth 1 -name '.openclaw-clone.*' -print -quit)" ]]
     `);
-
-    expect(result.status, result.stderr || result.stdout).toBe(0);
   });
 
   it("accepts GNU and musl Linux shells in OS detection", () => {
@@ -643,9 +608,7 @@ NODE
   });
 
   it.each([true, false])("uses the apk Node.js installer path on Alpine (root=%s)", (root) => {
-    const result = runInstallShell(`
-      set -euo pipefail
-      source "${SCRIPT_PATH}"
+    const result = runSuccessfulInstall(`${strictInstaller}
       OS=linux
       require_sudo() { :; }
       install_build_tools_linux() { return 0; }
@@ -659,8 +622,6 @@ NODE
       finish_linux_node_install() { printf 'finish-linux-node\\n'; }
       install_node
     `);
-
-    expect(result.status).toBe(0);
     expect(result.stdout).toContain("info:Installing Node.js via apk (Alpine Linux detected)");
     expect(result.stdout).toContain(
       `step:Installing Node.js|${root ? "" : "sudo "}apk add --no-cache nodejs npm`,
@@ -670,9 +631,7 @@ NODE
   });
 
   it("ignores an unrelated pacman command on Debian", () => {
-    const result = runInstallShell(`
-      set -euo pipefail
-      source "${SCRIPT_PATH}"
+    const result = runSuccessfulInstall(`${strictInstaller}
       OS=linux
       require_sudo() { :; }
       install_build_tools_linux() { return 0; }
@@ -688,8 +647,6 @@ NODE
       finish_linux_node_install() { printf 'finish-linux-node\\n'; }
       install_node
     `);
-
-    expect(result.status).toBe(0);
     expect(result.stdout).toContain("info:Installing Node.js via NodeSource");
     expect(result.stdout).toContain("step:Installing Node.js|apt_get_install nodejs");
     expect(result.stdout).toContain("finish-linux-node");
@@ -697,9 +654,7 @@ NODE
   });
 
   it("uses pacman for Node.js on Arch Linux", () => {
-    const result = runInstallShell(`
-      set -euo pipefail
-      source "${SCRIPT_PATH}"
+    const result = runSuccessfulInstall(`${strictInstaller}
       OS=linux
       require_sudo() { :; }
       install_build_tools_linux() { return 0; }
@@ -712,8 +667,6 @@ NODE
       finish_linux_node_install() { printf 'finish-linux-node\\n'; }
       install_node
     `);
-
-    expect(result.status).toBe(0);
     expect(result.stdout).toContain(
       "info:Installing Node.js via pacman (Arch-based distribution detected)",
     );
@@ -723,9 +676,7 @@ NODE
   });
 
   it.each(["v24.22.1", "v21.7.3"])("handles Alpine nodejs-current %s", (version) => {
-    const result = runInstallShell(`
-      set -euo pipefail
-      source "${SCRIPT_PATH}"
+    const result = runInstallShell(`${strictInstaller}
       OS=linux
       NODE_FAKE_VERSION=v20.15.1
       require_sudo() { :; }
@@ -772,15 +723,13 @@ NODE
         "error:Alpine apk repositories did not provide Node.js with WAL-reset-safe SQLite",
       );
       expect(result.stdout).toContain(
-        "Use an official node:26.12.1-alpine container or a glibc-based host",
+        "Use an official node:26.15.1-alpine container or a glibc-based host",
       );
     }
   });
 
   it("preserves RPM-owned Node packages when their linked SQLite is unsafe", () => {
-    const result = runInstallShell(`
-      set -euo pipefail
-      source "${SCRIPT_PATH}"
+    const result = runSuccessfulInstall(`${strictInstaller}
       OS=linux
       require_sudo() { :; }
       install_build_tools_linux() { return 0; }
@@ -795,8 +744,6 @@ NODE
       install_node_with_user_prefix() { printf 'prefix-runtime\n'; }
       install_node
     `);
-
-    expect(result.status, result.stderr || result.stdout).toBe(0);
     expect(result.stdout).toContain("prefix-runtime");
     expect(result.stdout).not.toContain("unexpected-dnf:");
     expect(result.stdout).not.toContain("Installing Node.js via NodeSource");
@@ -832,7 +779,7 @@ NODE
       ].join("\n"),
     );
 
-    const result = runInstallShell(
+    const result = runSuccessfulInstall(
       `
         set -euo pipefail
         source "${SCRIPT_PATH}"
@@ -854,8 +801,6 @@ NODE
       `,
       { TERM: "dumb" },
     );
-
-    expect(result.status, result.stderr || result.stdout).toBe(0);
     expect(result.stdout).toContain(`node=${home}/.openclaw/tools/node/bin/node`);
     expect(result.stdout).toContain('profile=export PATH="$HOME/.openclaw/tools/node/bin:$PATH"');
     expect(result.stdout).toContain("PATH missing npm global bin dir");
@@ -867,9 +812,7 @@ NODE
     { stage: "Configuring NodeSource repository", code: 64 },
     { stage: "Installing Node.js", code: 65 },
   ])("stops when $stage fails", ({ stage, code }) => {
-    const result = runInstallShell(`
-      set -euo pipefail
-      source "${SCRIPT_PATH}"
+    const result = runInstallShell(`${strictInstaller}
       OS=linux
       require_sudo() { :; }
       install_build_tools_linux() { return 0; }
@@ -932,9 +875,7 @@ NODE
       chmodSync(fakeApt, 0o755);
     }
 
-    const result = runInstallShell(`
-      set -euo pipefail
-      source "${SCRIPT_PATH}"
+    const result = runSuccessfulInstall(`${strictInstaller}
       PATH=${JSON.stringify(`${bin}:/bin`)}
       OS=linux
       require_sudo() { :; }
@@ -952,8 +893,6 @@ NODE
       }
       install_git
     `);
-
-    expect(result.status).toBe(0);
     if (alpine) {
       expect(result.stdout).toContain("step:Installing Git|apk add --no-cache git");
       expect(result.stdout).toContain("success:Git installed");
@@ -977,7 +916,7 @@ NODE
     const npmRoot = join(tmp, "lib", "node_modules");
     const packageDir = join(npmRoot, "openclaw");
     writeNpmLifecycleFixture(npm);
-    const result = runInstallShell(
+    runSuccessfulInstall(
       [
         "set -euo pipefail",
         `source ${JSON.stringify(SCRIPT_PATH)}`,
@@ -991,7 +930,6 @@ NODE
         NPM_FAKE_VERSION: version,
       },
     );
-    expect(result.status).toBe(0);
     expect(readFileSync(args, "utf8").includes("--allow-scripts=openclaw")).toBe(expected);
     const tool = runInstallShell(
       [
@@ -1138,7 +1076,7 @@ CLI
   it.runIf(process.platform === "darwin")(
     "publishes a complete directory without swap support and restores it on a failed rename",
     () => {
-      const result = runInstallShell(`
+      runSuccessfulInstall(`
       source "${SCRIPT_PATH}"
       function /usr/bin/osascript {
         if [[ "$4" == *NSURLVolumeSupportsSwapRenamingKey* ]]; then echo unsupported
@@ -1150,7 +1088,6 @@ CLI
       if publish_macos_npm_package "$HOME/missing" "$HOME/live"; then exit 1; fi
       [[ -f "$HOME/live/new-release" ]]
     `);
-      expect(result.status, result.stderr).toBe(0);
     },
   );
 
@@ -1227,7 +1164,7 @@ CLI
   it.each(["success", "guard-failure"])(
     "keeps same-bin git-to-npm switching rollback-safe on $mode",
     (mode) => {
-      const result = runInstallShell(`
+      const result = runSuccessfulInstall(`
         set -euo pipefail
         source "${SCRIPT_PATH}"
         env() { /usr/bin/env "$@"; }
@@ -1280,8 +1217,6 @@ EOF
         cleanup_tmpfiles
         printf 'status=%s version=%s link=%s\n' "$status" "$("$bin/openclaw" --version)" "$([[ -L "$bin/openclaw" ]] && echo yes || echo no)"
       `);
-
-      expect(result.status).toBe(0);
       if (mode === "success") {
         expect(result.stdout, result.stderr).toContain("status=0 version=npm-version link=yes");
       } else {
@@ -1291,9 +1226,7 @@ EOF
   );
 
   it("restores the same-bin git wrapper when final npm verification fails", () => {
-    const result = runInstallShell(`
-      set -euo pipefail
-      source "${SCRIPT_PATH}"
+    const result = runSuccessfulInstall(`${strictInstaller}
       root="$HOME/fixture"
       repo="$root/repo"
       npm_root="$root/lib/node_modules"
@@ -1365,8 +1298,6 @@ EOF
       printf 'status=%s version=%s link=%s calls=%s\n' \
         "$status" "$version" "$([[ -L "$bin/openclaw" ]] && echo yes || echo no)" "$(cat "$calls")"
     `);
-
-    expect(result.status).toBe(0);
     expect(result.stdout, result.stderr).toContain("status=1 version=git-version link=no calls=3");
   });
 
@@ -1408,7 +1339,7 @@ EOF
       code === "EEXIST"
         ? `npm error File exists: ${conflict}\nnpm error code EEXIST`
         : `npm error ENOTEMPTY: directory not empty, rename ${packageDir} -> ${conflict}`;
-    const result = runInstallShell(
+    runSuccessfulInstall(
       [
         `source ${JSON.stringify(SCRIPT_PATH)}`,
         `PATH=${JSON.stringify(`${bin}:/usr/bin:/bin`)}`,
@@ -1425,7 +1356,6 @@ EOF
         NPM_FAKE_ERROR: error,
       },
     );
-    expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(readFileSync(calls, "utf8").trim().split("\n")).toEqual([
       "openclaw@latest",
       "openclaw@latest",
@@ -1443,7 +1373,7 @@ EOF
   });
 
   it("does not report npm owner retirement when uninstall fails", () => {
-    const result = runInstallShell(`
+    const result = runSuccessfulInstall(`
       source "${SCRIPT_PATH}"
       root="$(mktemp -d)/node_modules"
       mkdir -p "$root/openclaw"
@@ -1460,7 +1390,6 @@ EOF
       set -e
       printf 'status=%s\n' "$status"
     `);
-    expect(result.status).toBe(0);
     expect(result.stdout).toContain("status=1");
     expect(result.stdout).not.toContain("Previous npm install retired");
   });
@@ -1474,7 +1403,7 @@ EOF
     mkdirSync(osHome, { recursive: true });
     mkdirSync(openclawHome, { recursive: true });
 
-    const result = runInstallShell(
+    const result = runSuccessfulInstall(
       [
         `cd ${JSON.stringify(process.cwd())}`,
         `source ${JSON.stringify(SCRIPT_PATH)}`,
@@ -1487,8 +1416,6 @@ EOF
         TERM: "dumb",
       },
     );
-
-    expect(result.status).toBe(0);
     const output = result.stdout;
     expect(output).toContain(`git=${join(openclawHome, "openclaw")}`);
   });
@@ -1569,7 +1496,7 @@ EOF
     mkdirSync(configDir, { recursive: true });
     mkdirSync(overrideDir, { recursive: true });
     writeFileSync(join(configDir, configName), "{}\n");
-    const result = runInstallShell(
+    const result = runSuccessfulInstall(
       [
         `cd ${JSON.stringify(process.cwd())}`,
         `source ${JSON.stringify(SCRIPT_PATH)}`,
@@ -1589,7 +1516,6 @@ EOF
         TERM: "dumb",
       },
     );
-    expect(result.status).toBe(0);
     expect(result.stdout).toContain(`configured=${configured ? 1 : 0}`);
     expect(result.stderr).toBe("");
   });
@@ -1614,9 +1540,7 @@ EOF
   ])(
     "$name for an unconfigured git install replacing an existing binary",
     ({ expected, noOnboard, verifyExit = 0 }) => {
-      const result = runInstallShell(`
-      set -euo pipefail
-      source "${SCRIPT_PATH}"
+      const result = runInstallShell(`${strictInstaller}
       INSTALL_METHOD=git
       GIT_DIR="$HOME/openclaw"
       NO_ONBOARD=${noOnboard}
@@ -1953,9 +1877,7 @@ EOF
   });
 
   it("rejects OpenClaw GitHub source targets for npm installs", () => {
-    const result = runInstallShell(`
-      set -euo pipefail
-      source "${SCRIPT_PATH}"
+    const result = runSuccessfulInstall(`${strictInstaller}
       set +e
       OPENCLAW_VERSION=main
       USE_BETA=0
@@ -1963,8 +1885,6 @@ EOF
       status=$?
       printf 'status=%s\\n' "$status"
     `);
-
-    expect(result.status).toBe(0);
     expect(result.stdout).toContain("status=1");
     expect(result.stdout).toContain("npm installs do not support OpenClaw GitHub source targets");
     expect(result.stdout).toContain("--install-method git --version main");
@@ -2031,7 +1951,7 @@ EOF
 
   it("only cleans up installer files when the owning shell exits", () => {
     const root = tempDirs.make("openclaw-install-cleanup-owner-");
-    const result = runInstallShell(
+    const result = runSuccessfulInstall(
       `set -e
       source "${SCRIPT_PATH}"
       mktempfile installer_log
@@ -2042,7 +1962,6 @@ EOF
     `,
       { TMPDIR: root },
     );
-    expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toBe("installer log");
     expect(readdirSync(root)).toEqual([]);
   });
@@ -2056,7 +1975,7 @@ EOF
       { mode: 0o755 },
     );
 
-    const result = runInstallShell(
+    const result = runSuccessfulInstall(
       `
         source "${SCRIPT_PATH}"
         mkfifo "$WATCHDOG_READY"
@@ -2085,14 +2004,12 @@ EOF
         OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS: undefined,
       },
     );
-
-    expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toBe(`probe-output:status=${probeExit}\n`);
     expect(result.stderr).toBe("");
   });
 
   it("terminates the direct probe when its deadline expires", () => {
-    const result = runInstallShell(
+    runSuccessfulInstall(
       `
       source "${SCRIPT_PATH}"
       cd "$HOME"
@@ -2112,7 +2029,6 @@ EOF
     `,
       { OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS: "9" },
     );
-    expect(result.status, result.stdout + result.stderr).toBe(0);
   });
 
   it.each([
@@ -2149,73 +2065,38 @@ EOF
       const tmp = tempDirs.make("openclaw-install-probe-");
       const command = join(tmp, executable);
       writeFileSync(command, `#!/usr/bin/env bash\n${fixture}\n`, { mode: 0o755 });
-      const result = runInstallShell(`source "${SCRIPT_PATH}"\n${invoke}`, {
+      const result = runSuccessfulInstall(`source "${SCRIPT_PATH}"\n${invoke}`, {
         FIXTURE_COMMAND: command,
         OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS: timeout,
         PATH: `${tmp}:${process.env.PATH ?? ""}`,
       });
-      expect(result.status).toBe(0);
       expect(result.stdout.trim()).toBe(expected);
       expect(result.stderr).toContain(`timed out during installer finalization check: ${name}`);
     },
   );
 
-  it.each([
-    { os: "linux", active: "v26.12.1", managed: "v24.14.1", location: "env", expected: "system" },
-    { os: "macos", active: "v20.20.0", managed: "v24.22.1", location: "home", expected: "managed" },
-    { os: "linux", active: "v20.20.0", managed: "v24.14.1", location: "env", expected: "refuse" },
-    { os: "linux", active: "v20.20.0", managed: "v24.22.1", location: "hook", expected: "refuse" },
-    {
-      os: "linux",
-      active: "v20.20.0",
-      managed: "v24.14.1",
-      location: "env",
-      expected: "installed",
-      answer: "y",
-    },
-    {
-      os: "linux",
-      active: "v20.20.0",
-      managed: "v24.14.1",
-      location: "env",
-      expected: "refuse",
-      answer: "n",
-    },
-    {
-      os: "linux",
-      active: "v20.20.0",
-      managed: "v24.14.1",
-      location: "env",
-      expected: "installed",
-      answer: "y",
-      missingDefault: true,
-    },
-    {
-      os: "linux",
-      active: "v20.20.0",
-      managed: "v24.14.1",
-      location: "env",
-      expected: "refuse",
-      answer: "n",
-      missingDefault: true,
-    },
-    {
-      os: "linux",
-      active: "v20.20.0",
-      managed: "v24.14.1",
-      location: "env",
-      expected: "refuse",
-      answer: "y",
-      installFails: true,
-    },
-    {
-      os: "linux",
-      active: "v20.20.0",
-      managed: "v24.22.1",
-      location: "env",
-      expected: "refuse",
-      unsafeSqlite: true,
-    },
+  const legacyNode = { os: "linux", active: "v20.20.0", managed: "v24.14.1", location: "env" };
+  const currentManaged = { ...legacyNode, managed: "v24.22.1" };
+
+  it.each<
+    typeof legacyNode & {
+      expected: "system" | "managed" | "installed" | "refuse";
+      answer?: "y" | "n";
+      unsafeSqlite?: boolean;
+      missingDefault?: boolean;
+      installFails?: boolean;
+    }
+  >([
+    { ...legacyNode, active: "v26.12.1", expected: "system" },
+    { ...currentManaged, os: "macos", location: "home", expected: "managed" },
+    { ...legacyNode, expected: "refuse" },
+    { ...currentManaged, location: "hook", expected: "refuse" },
+    { ...legacyNode, expected: "installed", answer: "y" },
+    { ...legacyNode, expected: "refuse", answer: "n" },
+    { ...legacyNode, expected: "installed", answer: "y", missingDefault: true },
+    { ...legacyNode, expected: "refuse", answer: "n", missingDefault: true },
+    { ...legacyNode, expected: "refuse", answer: "y", installFails: true },
+    { ...currentManaged, expected: "refuse", unsafeSqlite: true },
   ])(
     "preserves existing nvm: $os, $active, $managed, $location, consent=$answer, unsafe=$unsafeSqlite, missing-default=$missingDefault, install-fails=$installFails",
     ({
@@ -2374,19 +2255,25 @@ EOF
   );
 
   it("installs Homebrew lazily before macOS Git installs", () => {
-    const result = runInstallShell(`
-      set -euo pipefail
-      source "${SCRIPT_PATH}"
+    const result = runSuccessfulInstall(`${strictInstaller}
       OS=macos
       install_homebrew() { echo "install_homebrew"; }
       run_quiet_step() { echo "run_quiet_step:$*"; return 0; }
       install_git
     `);
-
-    expect(result.status).toBe(0);
     expect(result.stdout).toMatch(
       /install_homebrew\s+run_quiet_step:Installing Git brew install git/,
     );
+  });
+
+  it("stops when npm is missing even if Node.js is compatible", () => {
+    const result = runInstallShell(`${strictInstaller}
+      ln -s "${nodeExecutable}" "$HOME/node"
+      ln -s "$(command -v cut)" "$HOME/cut"
+      PATH="$HOME" NVM_DIR="" OS=linux INSTALL_METHOD=npm ensure_node
+    `);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain("Install npm");
   });
 
   it.each([
@@ -2395,11 +2282,15 @@ EOF
     ["24.21.0", ">=24.16.0 <25 || >=26.1.0", false],
     ["24.21.0", "", false],
     ["26.12.0", "", false],
-    ["26.12.1", "", false],
+    ["24.24.0", "", false],
+    ["26.15.0", "", false],
+    ["26.15.1", "", false],
+    ["27.0.0-alpha.0.3.0", "", false],
+    ["27.0.0-alpha.0.4.0", "", false],
   ])(
     "selects a package-compatible runtime for Node %s and engines %s",
     (version, engine, upgrade) => {
-      const result = runInstallShell(`
+      const result = runSuccessfulInstall(`
       source "${SCRIPT_PATH}"
       bootstrap_gum_temp() { :; }; print_installer_banner() { :; }; print_gum_status() { :; }
       detect_os_or_die() { OS=linux; }; detect_openclaw_checkout() { return 1; }
@@ -2413,7 +2304,7 @@ EOF
         [[ -n "$fixture_engine" ]] || return 1
         printf '%s\\n' "$fixture_engine"
       }
-      install_node() { echo 'runtime upgraded'; fixture_version=26.12.1; }
+      install_node() { echo 'runtime upgraded'; fixture_version=26.15.1; }
       check_git() { return 0; }; fix_npm_permissions() { :; }
       prepare_git_wrapper_backup_for_npm() { :; }
       install_openclaw() { check_node; echo 'package install reached'; exit 0; }
@@ -2421,15 +2312,29 @@ EOF
       INSTALL_METHOD=npm OPENCLAW_VERSION=extended-stable
       main
     `);
-      expect(result.status, result.stdout + result.stderr).toBe(0);
       expect(result.stdout).toContain("package install reached");
       expect(result.stdout.includes("runtime upgraded")).toBe(upgrade);
       const warnings = result.stderr.match(/SECURITY WARNING:/g) ?? [];
-      expect(warnings).toHaveLength(!upgrade && ["24.21.0", "26.12.0"].includes(version) ? 1 : 0);
+      expect(warnings).toHaveLength(
+        !upgrade &&
+          ["24.21.0", "24.22.1", "26.12.0", "26.15.0", "27.0.0-alpha.0.3.0"].includes(version)
+          ? 1
+          : 0,
+      );
       expect(result.stdout).not.toContain("SECURITY WARNING:");
       if (warnings.length) {
-        expect(result.stderr).toContain("may trust TLS certificates signed with keys compromised");
-        expect(result.stderr).toContain("Node 24.22.1+ on the 24.x line or Node 26.12.1+");
+        if (version.startsWith("24.")) {
+          expect(result.stderr).toContain("December 9, 2026");
+          expect(result.stderr).not.toContain("CVE-2026-143945");
+        } else {
+          expect(result.stderr).toContain("JSON.parse memory corruption (CVE-2026-143945)");
+        }
+        expect(result.stderr).toContain(
+          version.startsWith("27.")
+            ? "Node 27.0.0-alpha.0.4.0+"
+            : "Node 24.24.0+ on the 24.x line or Node 26.15.1+",
+        );
+        expect(result.stderr).toContain("Restart all affected Node.js processes after upgrading.");
       }
     },
   );
@@ -2438,7 +2343,7 @@ EOF
     ["main", ">=24.16.0 <25 || >=26.1.0", false],
     ["v2026.10.8", ">=24.22.1 <25 || >=26.12.1", true],
   ])("uses git %s engines before provisioning Node", (ref, engine, upgrade) => {
-    const result = runInstallShell(`
+    const result = runSuccessfulInstall(`
       source "${SCRIPT_PATH}"
       bootstrap_gum_temp() { :; }; print_installer_banner() { :; }; print_gum_status() { :; }
       detect_os_or_die() { OS=linux; }; detect_openclaw_checkout() { return 1; }
@@ -2461,7 +2366,6 @@ EOF
       INSTALL_METHOD=git OPENCLAW_VERSION='${ref}' GIT_DIR="$HOME/checkout"
       main
     `);
-    expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(result.stdout).toContain("git build reached");
     expect(result.stdout.includes("runtime upgraded")).toBe(upgrade);
   });
@@ -2473,7 +2377,7 @@ EOF
         engines?: { node?: string };
       };
       expect(pkg.engines?.node).toBe(">=24.16.0 <25 || >=26.1.0");
-      const result = runInstallShell(
+      const result = runSuccessfulInstall(
         [
           `source "scripts/${installer}"`,
           "set +e",
@@ -2489,7 +2393,6 @@ EOF
         ].join("\n"),
         { TERM: "dumb", OPENCLAW_INSTALL_CLI_SH_NO_RUN: "1" },
       );
-      expect(result.status).toBe(0);
       for (const [index, version] of NODE_RELEASE_VERSION_CASES.entries()) {
         expect(result.stdout, version).toContain(
           `${index}=${isSupportedOpenClawNodeVersion(version) ? 0 : 1}`,
@@ -2551,7 +2454,7 @@ EOF
       writeFileSync(npmPath, "#!/bin/sh\nexit 0\n");
       chmodSync(nodePath, 0o755);
       chmodSync(npmPath, 0o755);
-      const result = runInstallShell(
+      const result = runSuccessfulInstall(
         `
         source "scripts/${installer}"
         PATH="$FIXTURE_ROOT:$PATH"
@@ -2571,7 +2474,6 @@ EOF
           OPENCLAW_INSTALL_CLI_SH_NO_RUN: "1",
         },
       );
-      expect(result.status, result.stderr).toBe(0);
       expect(result.stdout, `${installer}: ${result.stderr}`).toContain(`verdict=${expected}`);
       if (defect === "text") {
         expect(result.stderr).toContain("node:sqlite truncates TEXT at embedded NUL");
@@ -2639,9 +2541,7 @@ EOF
     chmodSync(oldNode, 0o755);
     chmodSync(installedNode, 0o755);
 
-    const result = runInstallShell(`
-      set -euo pipefail
-      source "${SCRIPT_PATH}"
+    const result = runSuccessfulInstall(`${strictInstaller}
       SHELL=/bin/bash
       OS=linux
       HOME=${JSON.stringify(home)}
@@ -2651,14 +2551,12 @@ EOF
       printf 'first=%s\\n' "$(sed -n '1p' "$HOME/.bashrc")"
       HOME=${JSON.stringify(home)} PATH=${JSON.stringify(`${oldBin}:${installedBin}:/usr/bin:/bin`)} bash -c 'source_rc() { . "$HOME/.bashrc"; }; source_rc; printf "node=%s\\n" "$(command -v node)"'
     `);
-
-    expect(result.status).toBe(0);
     expect(result.stdout).toContain(`first=export PATH="${installedBin}:$PATH"`);
     expect(result.stdout).toContain(`node=${installedNode}`);
   });
 
   it("preserves nvm when a system npm prefix is not writable", () => {
-    const result = runInstallShell(
+    const result = runSuccessfulInstall(
       `
       source "${SCRIPT_PATH}"
       OS=linux
@@ -2678,7 +2576,6 @@ EOF
     `,
       { NVM_DIR: "" },
     );
-    expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain("result=1");
     expect(result.stdout).toContain("nvm install 26");
     expect(result.stdout).not.toContain("prefix=");
@@ -2700,9 +2597,7 @@ EOF
         'case $- in\n  *i*) ;;\n  *) return ;;\nesac\nexport PATH="$HOME/.npm-global/bin:$PATH"\n',
       );
 
-      const result = runInstallShell(`
-      set -euo pipefail
-      source "${SCRIPT_PATH}"
+      const result = runInstallShell(`${strictInstaller}
       SHELL=/bin/bash
       OS=linux
       HOME=${JSON.stringify(home)}
@@ -2853,7 +2748,7 @@ EOF
     writeFileSync(collisionTarget, "do not replace\n");
     symlinkSync(collisionTarget, join(home, ".bash_profile.openclaw-tmp"));
 
-    const result = runInstallShell(
+    runSuccessfulInstall(
       `source "${SCRIPT_PATH}"; ensure_user_local_bin_on_path; ensure_user_local_bin_on_path`,
       {
         HOME: home,
@@ -2861,8 +2756,6 @@ EOF
         SHELL: "/bin/bash",
       },
     );
-
-    expect(result.status).toBe(0);
     for (const rc of [".bashrc", ".bash_profile", ".zshrc"]) {
       const path = join(home, rc);
       expect(readFileSync(path, "utf8").match(/^export PATH=/gm)).toHaveLength(1);
@@ -2890,12 +2783,11 @@ EOF
           writeFileSync(join(home, rc), `# ${rc}\n`);
         }
       }
-      const result = runInstallShell(`source "${SCRIPT_PATH}"; ensure_user_local_bin_on_path`, {
+      runSuccessfulInstall(`source "${SCRIPT_PATH}"; ensure_user_local_bin_on_path`, {
         HOME: home,
         PATH: "/usr/bin:/bin",
         SHELL: "/bin/bash",
       });
-      expect(result.status).toBe(0);
       if (dangling) {
         expect(lstatSync(join(home, ".bash_profile")).isSymbolicLink()).toBe(true);
         expect(existsSync(join(home, "missing-profile"))).toBe(false);
@@ -3005,12 +2897,10 @@ EOF
     chmodSync(managed, 0o600);
     symlinkSync(contained ? ".config/shell/profile" : managed, join(home, ".profile"));
 
-    const result = runInstallShell(
+    const result = runSuccessfulInstall(
       `set -e; source "${SCRIPT_PATH}"; ensure_user_local_bin_on_path; ${contained ? "ensure_user_local_bin_on_path" : "printf 'installer-continued\\n'"}`,
       { HOME: home, PATH: "/usr/bin:/bin", SHELL: "/bin/bash" },
     );
-
-    expect(result.status).toBe(0);
     expect(lstatSync(join(home, ".profile")).isSymbolicLink()).toBe(true);
     if (contained) {
       expect(readFileSync(managed, "utf8").match(/^export PATH=/gm)).toHaveLength(1);
@@ -3054,7 +2944,7 @@ EOF
     chmodSync(profile, 0o600);
     const originalInode = statSync(profile).ino;
 
-    const result = runInstallShell(
+    const result = runSuccessfulInstall(
       [
         `source "${SCRIPT_PATH}"`,
         "cp() { return 73; }",
@@ -3066,8 +2956,6 @@ EOF
       ].join("\n"),
       { HOME: home, PATH: "/usr/bin:/bin", SHELL: "/bin/bash" },
     );
-
-    expect(result.status).toBe(0);
     expect(result.stdout + result.stderr).toContain("Failed to copy shell profile");
     expect(result.stdout).toContain("installer-reported-failure");
     expect(readFileSync(profile, "utf8")).toBe("# original profile\n");
@@ -3098,13 +2986,11 @@ EOF
     mkdirSync(home, { recursive: true });
     writeFileSync(join(home, ".profile"), "# untouched\n");
 
-    const result = runInstallShell(`source "${SCRIPT_PATH}"; ensure_user_local_bin_on_path`, {
+    const result = runSuccessfulInstall(`source "${SCRIPT_PATH}"; ensure_user_local_bin_on_path`, {
       HOME: home,
       PATH: "/usr/bin:/bin",
       SHELL: shell,
     });
-
-    expect(result.status).toBe(0);
     expect(result.stdout).toContain("PATH was not persisted");
     expect(result.stdout).toContain("Fish: fish_add_path --");
     expect(readFileSync(join(home, ".profile"), "utf8")).toBe("# untouched\n");
@@ -3234,9 +3120,7 @@ EOF
     chmodSync(openclawBin, 0o755);
     chmodSync(staleOpenclawBin, 0o755);
 
-    const result = runInstallShell(`
-      set -euo pipefail
-      source "${SCRIPT_PATH}"
+    const result = runSuccessfulInstall(`${strictInstaller}
       ORIGINAL_PATH=${JSON.stringify(`${visibleBin}:/usr/bin:/bin`)}
       printf 'missing=%s\\n' "$(openclaw_command_for_user "${openclawBin}")"
       ORIGINAL_PATH=${JSON.stringify(`${npmBin}:${visibleBin}:/usr/bin:/bin`)}
@@ -3244,8 +3128,6 @@ EOF
       ORIGINAL_PATH=${JSON.stringify(`${staleBin}:${npmBin}:/usr/bin:/bin`)}
       printf 'shadowed=%s\\n' "$(openclaw_command_for_user "${openclawBin}")"
     `);
-
-    expect(result.status).toBe(0);
     expect(result.stdout).toContain(`missing=${openclawBin.replace(/ /g, "\\ ")}`);
     expect(result.stdout).toContain("present=openclaw");
     expect(result.stdout).toContain(`shadowed=${openclawBin.replace(/ /g, "\\ ")}`);
@@ -3269,7 +3151,7 @@ EOF
       chmodSync(bin, 0o755);
     }
 
-    const result = runInstallShell(
+    const result = runSuccessfulInstall(
       `
         set -euo pipefail
         source "${SCRIPT_PATH}"
@@ -3284,8 +3166,6 @@ EOF
         PATH: `${staleBin}:${process.env.PATH ?? ""}`,
       },
     );
-
-    expect(result.status).toBe(0);
     expect(result.stdout).toContain(`git=${join(gitBin, "openclaw")}`);
     expect(result.stdout).toContain(`npm=${join(npmBin, "openclaw")}`);
   });
@@ -3314,9 +3194,7 @@ esac
 
     const verify = (role: string) =>
       runInstallShell(
-        `
-      set -euo pipefail
-      source "${SCRIPT_PATH}"
+        `${strictInstaller}
       OPENCLAW_BIN=${JSON.stringify(openclawBin)}
       ORIGINAL_PATH=${JSON.stringify(`${staleBin}:${currentBin}:/usr/bin:/bin`)}
       VERIFY_INSTALL=1
@@ -3341,7 +3219,7 @@ esac
   it("updates a running Git release before replacing the CLI and checks the serving build", () => {
     const installer = join(tempDirs.make("standalone-git-"), "install.sh");
     writeFileSync(installer, script);
-    const result = runInstallShell(`
+    const result = runSuccessfulInstall(`
       source "${installer}"
       export OPENCLAW_STATE_DIR="$(cd "$HOME" && pwd -P)/.openclaw"
       prefix="$OPENCLAW_STATE_DIR/git-install"
@@ -3522,7 +3400,6 @@ JS
       trial "$repo"
       plan "$HOME/sibling"
     `);
-    expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(result.stdout).not.toContain("Unexpected checkout");
     expect(result.stdout).toContain("Run openclaw update from the active installation.");
     expect(result.stderr).toContain("Run openclaw update from the active installation.");
@@ -3578,14 +3455,13 @@ PROBE
   });
 
   it("skips a stopped-only probe when the captured Gateway is running", () => {
-    const result = runInstallShell(`
+    runSuccessfulInstall(`
       source "${SCRIPT_PATH}"
       gateway_status_before="$HOME/status.json" git_gateway_release_seen=true
       echo '{"service":{"loaded":true,"runtime":{"status":"running"}}}' > "$gateway_status_before"
       bounded_probe_output() { exit 124; }
       prepare_stopped_git_gateway node "$HOME"
     `);
-    expect(result.status, result.stdout + result.stderr).toBe(0);
   });
 
   const stoppedGitSetup = `
@@ -3722,7 +3598,7 @@ CLI
     `;
 
   it("prepares the requested Git revision with the saved LaunchAgent runtime before publishing the wrapper", () => {
-    const result = runInstallShell(`
+    const result = runSuccessfulInstall(`
       ${stoppedGitSetup}
       cp "$wrapper" original-wrapper
       echo "$prefix/openclaw-launcher.mjs" > source/.git/openclaw-launcher
@@ -3864,7 +3740,6 @@ CLI
       test "$(cat prepared)" = "$(git -C linked rev-parse HEAD)"
       mv matching-profile.json service-env.json
     `);
-    expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(result.stdout).not.toContain("accepted absent launcher");
     expect(result.stdout).not.toMatch(/sibling changed saved selection|ambiguous owner accepted/);
     expect(result.stdout).not.toMatch(/accepted inconclusive rebuilt status|unsafe recovery/);
@@ -3872,7 +3747,7 @@ CLI
   });
 
   it("reinstalls with the saved LaunchAgent runtime when the release lacks the update helper", () => {
-    const result = runInstallShell(`
+    runSuccessfulInstall(`
       ${stoppedGitSetup}
       ${legacyGitCheckout}
       ${savedGitProfile}
@@ -3901,11 +3776,10 @@ CLI
       test "$(cat prepared)" = "$(git -C linked rev-parse HEAD)"
       grep -Fq "Skipping gateway health check" fallback.log
     `);
-    expect(result.status, result.stdout + result.stderr).toBe(0);
   });
 
   it("validates stopped Gateway launchers, pending builds and legacy releases", () => {
-    const result = runInstallShell(`
+    const result = runSuccessfulInstall(`
       ${stoppedGitSetup}
       ${legacyGitCheckout}
       ${savedGitProfile}
@@ -4054,7 +3928,6 @@ WRITER
       cmp before-removal "$prefix/releases/.trial"
       test ! -e prepared
     `);
-    expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(result.stdout).not.toMatch(/refused checkout writer|misread nested target/);
     expect(result.stdout).not.toMatch(/refused nested selected|refused nested pending/);
     expect(result.stdout).not.toMatch(/accepted stale slot|accepted broken selected launcher/);
@@ -4063,7 +3936,7 @@ WRITER
   });
 
   it("prints a runnable status command when the missing wrapper cannot be rebuilt", () => {
-    const result = runInstallShell(`
+    runSuccessfulInstall(`
       source "${SCRIPT_PATH}"
       cd "$HOME"
       git_gateway_release_seen=true
@@ -4075,11 +3948,10 @@ WRITER
       [[ "$command" == OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1* ]] || { cat failure.log; exit 1; }
       bash -c "$command"
     `);
-    expect(result.status, result.stdout + result.stderr).toBe(0);
   });
 
   it("keeps a stopped Gateway idle across Git release and checkout bindings", () => {
-    const result = runInstallShell(`
+    const result = runSuccessfulInstall(`
       source "${SCRIPT_PATH}"
       project="$PWD"
       cd -P "$HOME"
@@ -4111,7 +3983,6 @@ WRITER
       state=running
       status | macos_gateway_runtime_from_status node "$gateway_install_root" git
     `);
-    expect(result.status, result.stderr).toBe(0);
     expect(result.stdout.trim().split("\n")).toEqual([
       "stopped",
       "stopped",
@@ -4137,7 +4008,7 @@ WRITER
         runtime: { status: "stopped", state: "not running" },
         layout: { packageRootReal: root, entrypointReal: join(root, "openclaw.mjs") },
       };
-      const result = runInstallShell(`
+      const result = runSuccessfulInstall(`
       source "${SCRIPT_PATH}"
       gateway_before_install="${before}"; gateway_install_root="$PWD"
       cat > "$HOME/launchctl" <<'SH'
@@ -4152,7 +4023,6 @@ SH
         VERIFY_INSTALL=1 OPENCLAW_BIN=fixture NPM_GATEWAY_RELEASE='{"buildId":"new"}' verify_installation true "$mode" >&2
       fi
     `);
-      expect(result.status, result.stderr).toBe(0);
       expect(result.stdout.trim()).toBe(expected);
     },
   );
@@ -4184,7 +4054,7 @@ SH
   it.runIf(process.platform === "linux").each([true, false])(
     "keeps an inactive service offline (CLI supports offline refresh: %s)",
     (canStage) => {
-      const result = runInstallShell(`
+      const result = runSuccessfulInstall(`
       source "${SCRIPT_PATH}"
       OPENCLAW_BIN=fixture_claw
       fixture_claw() {
@@ -4198,7 +4068,6 @@ SH
       refresh_gateway_service_if_loaded
       [[ ${canStage ? "-e" : "! -e"} "$HOME/refreshed" && ! -e "$HOME/started" ]]
     `);
-      expect(result.status, result.stderr || result.stdout).toBe(0);
       expect(result.stdout + result.stderr).not.toContain("Could not refresh");
     },
   );
@@ -4224,7 +4093,7 @@ SH
       );
       chmodSync(openclawBin, 0o755);
 
-      const result = runInstallShell(
+      const result = runSuccessfulInstall(
         `
         set -euo pipefail
         source "${SCRIPT_PATH}"
@@ -4238,8 +4107,6 @@ SH
       `,
         { COMMAND_LOG: commandLog, REPLACED: replaced },
       );
-
-      expect(result.status, result.stderr || result.stdout).toBe(0);
       expect(result.stdout.includes("Gateway service Node runtime replaced")).toBe(
         replaced !== "none",
       );
@@ -4412,7 +4279,7 @@ SH
       for (const [name, content] of Object.entries(profiles)) {
         writeFileSync(join(home, name), content);
       }
-      const result = runInstallShell(
+      const result = runSuccessfulInstall(
         [
           `source "${SCRIPT_PATH}"`,
           "OS=linux",
@@ -4430,7 +4297,6 @@ SH
           NPM_TEST_PREFIX: npmPrefix,
         },
       );
-      expect(result.status, result.stdout + result.stderr).toBe(0);
       expect(result.stdout).toContain("fixture-openclaw");
       expect(result.stdout).toContain("PATH missing npm global bin dir");
       expect(result.stdout).toContain("not on PATH when the installer started");
@@ -4482,11 +4348,10 @@ SH
     mkdirSync(bin, { recursive: true });
     writeFileSync(join(bin, "openclaw"), "#!/bin/sh\necho fixture-openclaw\n");
     chmodSync(join(bin, "openclaw"), 0o755);
-    const result = runInstallShell(
+    const result = runSuccessfulInstall(
       `source "${SCRIPT_PATH}"; warn_shell_path_missing_dir "$HOME/.local/bin" "user-local bin dir"`,
       { HOME: home, PATH: "/usr/bin:/bin", SHELL: `/bin/${shell}`, NVM_DIR: "" },
     );
-    expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(result.stdout).toContain("PATH missing user-local bin dir");
     expect(result.stdout).not.toContain("source ");
     const command = result.stdout.match(/For this shell, run:\n {4}(.+)/)?.[1];
@@ -4509,7 +4374,7 @@ SH
   });
 
   it("keeps empty and original PATH warnings quiet and preserves nvm guidance", () => {
-    const result = runInstallShell(
+    const result = runSuccessfulInstall(
       [
         `source "${SCRIPT_PATH}"`,
         'ORIGINAL_PATH="$HOME/npm-prefix/bin:/usr/bin:/bin"',
@@ -4519,7 +4384,6 @@ SH
         'warn_shell_path_missing_dir "$NVM_DIR/versions/node/v24.19.0/bin" "npm global bin dir"',
       ].join("\n"),
     );
-    expect(result.status).toBe(0);
     expect(result.stdout).not.toContain("PATH missing");
     expect(result.stdout).not.toContain("export PATH");
     expect(result.stdout).toContain("run: nvm use v24.19.0");
@@ -4527,7 +4391,7 @@ SH
   });
 
   it.each(["/bin/tcsh", ""])("labels manual PATH examples for unknown shell %s", (shell) => {
-    const result = runInstallShell(
+    const result = runSuccessfulInstall(
       [
         `source "${SCRIPT_PATH}"`,
         'printf \'export PATH="$HOME/.local/bin:$PATH"\\n\' > "$HOME/.bashrc"',
@@ -4535,7 +4399,6 @@ SH
       ].join("\n"),
       { PATH: "/usr/bin:/bin", SHELL: shell },
     );
-    expect(result.status).toBe(0);
     expect(result.stdout).toContain("PATH missing user-local bin dir");
     expect(result.stdout).toContain("Bash/zsh: export PATH=");
     expect(result.stdout).toContain("Fish: set -gx PATH ");
@@ -4551,7 +4414,7 @@ SH
     "https://registry.example/payload.tgz",
     "undefined",
   ])("does not promote registry answer %s to a source target", (answer) => {
-    const result = runInstallShell(
+    const result = runSuccessfulInstall(
       `
       source "${SCRIPT_PATH}"
       npm() { [[ "$1" == view ]] || return 1; printf '%s\\n' "$fixture_answer"; }
@@ -4565,7 +4428,6 @@ SH
     `,
       { FIXTURE_ANSWER: answer },
     );
-    expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(result.stdout).toContain("published=2026.5.12-beta.3+build.1\n");
     expect(result.stdout).toContain("ref=beta\n");
     if (answer !== "undefined") {
@@ -4574,9 +4436,7 @@ SH
   });
 
   it("resolves requested git install versions to checkout refs", () => {
-    const result = runInstallShell(`
-      set -euo pipefail
-      source "${SCRIPT_PATH}"
+    const result = runSuccessfulInstall(`${strictInstaller}
       npm() {
         if [[ "$1" == "view" && "$2" == "openclaw" && "$3" == "dist-tags.beta" ]]; then
           printf '2026.5.12-beta.3\\n'
@@ -4593,8 +4453,6 @@ SH
       OPENCLAW_VERSION=main
       printf 'main=%s\\n' "$(resolve_git_openclaw_ref)"
     `);
-
-    expect(result.status).toBe(0);
     expect(result.stdout).toContain("tag=v2026.5.12-beta.3");
     expect(result.stdout).toContain("semver=v2026.5.12-beta.3");
     expect(result.stdout).toContain("beta=v2026.5.12-beta.3");
@@ -4602,11 +4460,9 @@ SH
   });
 
   it.each(["bundle", "remote"] as const)("pins a full commit from a %s", (source) => {
-    const result = runInstallShell(createInstallGitCommitFixtureScript(source), {
+    const result = runSuccessfulInstall(createInstallGitCommitFixtureScript(source), {
       OPENCLAW_INSTALLER_SCRIPT: SCRIPT_PATH,
     });
-
-    expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(result.stdout).toContain("kind=immutable");
     expect(result.stdout).toContain("rejected=HEAD~1");
   });
@@ -4638,8 +4494,9 @@ SH
       output: ["hook-refusal=head-verified status-verified rebase-state-absent"],
     },
   ])("preserves checkout state for $name", ({ fixture, output }) => {
-    const result = runInstallShell(fixture(SCRIPT_PATH, '\nrun_quiet_step() { shift; "$@"; }'));
-    expect(result.status).toBe(0);
+    const result = runSuccessfulInstall(
+      fixture(SCRIPT_PATH, '\nrun_quiet_step() { shift; "$@"; }'),
+    );
     for (const line of output) {
       expect(result.stdout).toContain(line);
     }
@@ -4648,14 +4505,10 @@ SH
   defineInstallerPnpmContract(installerContract);
 
   it("does not treat /dev/tty permissions as a controlling terminal", () => {
-    const result = runInstallShell(`
-      set -euo pipefail
-      source "${SCRIPT_PATH}"
+    const result = runSuccessfulInstall(`${strictInstaller}
       if has_controlling_tty; then echo "has_tty=1"; else echo "has_tty=0"; fi
       if is_promptable; then echo "promptable=1"; else echo "promptable=0"; fi
     `);
-
-    expect(result.status).toBe(0);
     expect(result.stdout).toContain("has_tty=0");
     expect(result.stdout).toContain("promptable=0");
   });
@@ -4663,9 +4516,7 @@ SH
 
 describe("install.sh macOS Homebrew Node behavior", () => {
   it("aborts before brew link when Homebrew node installation fails at runtime", () => {
-    const result = runInstallShell(`
-      set -euo pipefail
-      source "${SCRIPT_PATH}"
+    const result = runInstallShell(`${strictInstaller}
       OS=macos
       run_quiet_step() { echo "run_quiet_step:$*"; return 1; }
       brew() { echo "brew:$*"; return 0; }
@@ -4686,9 +4537,7 @@ describe("install.sh macOS Homebrew Node behavior", () => {
   });
 
   it("reports a stale Homebrew node without PATH advice", () => {
-    const result = runInstallShell(`
-      set -euo pipefail
-      source "${SCRIPT_PATH}"
+    const result = runSuccessfulInstall(`${strictInstaller}
       OS=macos
       stale_prefix="$(mktemp -d "$HOME/stale-node.XXXXXX")/node"
       mkdir -p "$stale_prefix/bin"
@@ -4708,17 +4557,13 @@ describe("install.sh macOS Homebrew Node behavior", () => {
         echo "ensure returned failure"
       fi
     `);
-
-    expect(result.status).toBe(0);
     expect(result.stdout).toContain("ensure returned failure");
     expect(result.stdout).toContain("brew update && brew upgrade node");
     expect(`${result.stdout}${result.stderr}`).toContain("v26.10.0 does not meet");
   });
 
   it("does not print PATH advice when Homebrew node is missing at runtime", () => {
-    const result = runInstallShell(`
-      set -euo pipefail
-      source "${SCRIPT_PATH}"
+    const result = runSuccessfulInstall(`${strictInstaller}
       OS=macos
       missing_prefix="$(mktemp -d)/node"
       brew() {
@@ -4735,8 +4580,6 @@ describe("install.sh macOS Homebrew Node behavior", () => {
         echo "ensure returned failure"
       fi
     `);
-
-    expect(result.status).toBe(0);
     expect(result.stdout).toContain("Homebrew node is not installed on disk");
     expect(result.stdout).toContain("ensure returned failure");
     expect(result.stdout).not.toContain("Node.js v26 was installed");
@@ -4820,7 +4663,7 @@ exit 0
       { mode: 0o755 },
     );
 
-    const result = runInstallShell(
+    runSuccessfulInstall(
       `
       set -euo pipefail
       exec < "$STDIN_FIXTURE_PATH"
@@ -4832,8 +4675,6 @@ exit 0
     `,
       { STDIN_FIXTURE_PATH: stdinPath },
     );
-
-    expect(result.status).toBe(0);
     const observed = readFileSync(stdinLog, "utf8").trim();
     expect(observed).toBe(isolate ? "devnull" : "other");
     expect(readFileSync(inputLog, "utf8")).toBe(isolate ? "" : input);
@@ -4865,7 +4706,7 @@ if [[ /dev/fd/0 -ef /dev/null ]]; then echo "devnull" > "${stdinLog}"; else echo
         { mode: 0o755 },
       );
 
-      const result = runInstallShell(
+      runSuccessfulInstall(
         `
       set -euo pipefail
       exec < "$STDIN_FIXTURE_PATH"
@@ -4878,8 +4719,6 @@ if [[ /dev/fd/0 -ef /dev/null ]]; then echo "devnull" > "${stdinLog}"; else echo
     `,
         { STDIN_FIXTURE_PATH: stdinPath },
       );
-
-      expect(result.status).toBe(0);
       expect(readFileSync(stdinLog, "utf8").trim()).toBe("devnull");
     },
   );
@@ -4890,7 +4729,7 @@ if [[ /dev/fd/0 -ef /dev/null ]]; then echo "devnull" > "${stdinLog}"; else echo
     const stdinPath = join(dir, "stdin");
     writeFileSync(stdinPath, "terminal input\n");
 
-    const result = runInstallShell(
+    runSuccessfulInstall(
       `
       set -euo pipefail
       exec < "$STDIN_FIXTURE_PATH"
@@ -4906,8 +4745,6 @@ if [[ /dev/fd/0 -ef /dev/null ]]; then echo "devnull" > "${stdinLog}"; else echo
     `,
       { STDIN_FIXTURE_PATH: stdinPath },
     );
-
-    expect(result.status).toBe(0);
     expect(readFileSync(stdinLog, "utf8").trim()).toBe("other");
   });
 });
@@ -4920,16 +4757,13 @@ describe("install.sh duplicate OpenClaw install detection", () => {
   ])(
     "routes subprocess stdin with NO_PROMPT=$noPrompt and visible=$visible",
     ({ noPrompt, visible, expected }) => {
-      const result = runInstallShell(`
-      set -euo pipefail
-      source "${SCRIPT_PATH}"
+      const result = runSuccessfulInstall(`${strictInstaller}
       NO_PROMPT=${noPrompt}
       ${noPrompt === 0 ? "needs_stdin_isolation() { return 0; }" : ""}
       has_controlling_tty() { return 0; }
       controlling_tty_path() { echo /dev/ttys003; }
       resolve_subprocess_stdin_path ${visible}
     `);
-      expect(result.status).toBe(0);
       expect(result.stdout.trim()).toBe(expected);
     },
   );
@@ -4939,20 +4773,15 @@ describe("install.sh duplicate OpenClaw install detection", () => {
     { ps: 'echo "??"', expected: "/dev/tty" },
     { ps: "return 1", expected: "/dev/tty" },
   ])("resolves the terminal device when ps reports $ps", ({ ps, expected }) => {
-    const result = runInstallShell(`
-      set -euo pipefail
-      source "${SCRIPT_PATH}"
+    const result = runSuccessfulInstall(`${strictInstaller}
       ps() { ${ps}; }
       controlling_tty_path
     `);
-    expect(result.status).toBe(0);
     expect(result.stdout.trim()).toBe(expected);
   });
 
   it("captures visible prompt output before resolving subprocess stdin", () => {
-    const result = runInstallShell(`
-      set -euo pipefail
-      source "${SCRIPT_PATH}"
+    const result = runSuccessfulInstall(`${strictInstaller}
       marker="$(mktemp)"
       trap 'rm -f "$marker"' EXIT
       has_visible_prompt_output() { return 0; }
@@ -4963,7 +4792,6 @@ describe("install.sh duplicate OpenClaw install detection", () => {
       run_with_safe_stdin true
       cat "$marker"
     `);
-    expect(result.status).toBe(0);
     expect(result.stdout.trim()).toBe("visible=1");
   });
 
@@ -5038,7 +4866,7 @@ describe("install.sh final Gateway readiness", () => {
   );
 
   it.each(["restart", "verify", "stage"])("honors the %s lifecycle mode", (mode) => {
-    const result = runInstallShell(
+    const result = runSuccessfulInstall(
       [
         "source " + JSON.stringify(SCRIPT_PATH),
         'VERIFY_INSTALL=1; OPENCLAW_BIN=openclaw; GUM=""',
@@ -5056,7 +4884,6 @@ describe("install.sh final Gateway readiness", () => {
       ].join("\n"),
       { TEST_MODE: mode },
     );
-    expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(result.stdout).toContain(mode === "restart" ? "readiness-waited" : "not-started");
   });
 });

@@ -6,7 +6,7 @@ import {
   type Model,
 } from "openclaw/plugin-sdk/llm";
 import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import deepinfraPlugin from "./index.js";
 
 const generatedRetention = vi.hoisted(() => vi.fn<() => "none" | undefined>());
@@ -168,6 +168,95 @@ describe("registered DeepInfra request wrapper", () => {
       );
       expect(base).toHaveBeenCalledOnce();
       expect(base.mock.calls[0]?.[2]?.cacheRetention).toBe(expected);
+    },
+  );
+
+  it.each([undefined, "short"] as const)(
+    "keeps DeepInfra cache keys and markers together with profile=none and call=%s",
+    async (cacheRetention) => {
+      const provider = await registerSingleProviderPlugin(deepinfraPlugin);
+      const normalized = provider.normalizeResolvedModel?.({
+        provider: "deepinfra",
+        modelId: ANTHROPIC,
+        model: makeModel(ANTHROPIC),
+      });
+      assert(normalized, "Expected normalized native DeepInfra model");
+      const requests: Request[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>(async (input, init) => {
+          requests.push(new Request(input, init));
+          return new Response(
+            'data: {"id":"capture","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+            { headers: { "content-type": "text/event-stream" } },
+          );
+        }),
+      );
+      for (const base of [createOpenAICompletionsTransportStreamFn(), streamSimple]) {
+        const wrapped =
+          provider.wrapStreamFn?.({ provider: "deepinfra", modelId: ANTHROPIC, streamFn: base }) ??
+          expect.fail("DeepInfra stream wrapper missing");
+        const stream = await wrapped(
+          normalized,
+          {
+            systemPrompt: "system",
+            messages: [{ role: "user", content: "Hi", timestamp: 1 }],
+          },
+          {
+            apiKey: "synthetic-local-only",
+            sessionId: "synthetic-session",
+            cacheRetentionDefault: "none",
+            cacheRetention,
+          },
+        );
+        expect((await stream.result()).stopReason).toBe("stop");
+        expect(requests).toHaveLength(1);
+        const request = requests.pop() ?? expect.fail("Missing Completions request");
+        expect(request.url).toBe("https://api.deepinfra.com/v1/openai/chat/completions");
+        const payload: unknown = await request.json();
+        expect(payload).toHaveProperty(
+          "messages",
+          cacheRetention ? tagged.messages : system.messages,
+        );
+        if (cacheRetention) {
+          expect(payload).toHaveProperty("prompt_cache_key", "synthetic-session");
+        } else {
+          expect(payload).not.toHaveProperty("prompt_cache_key");
+        }
+        expect(payload).not.toHaveProperty("cacheRetentionDefault");
+      }
+    },
+  );
+
+  it.each([
+    [NEMOTRON, undefined, "openai-completions", false],
+    [NEMOTRON, "off", "openai-completions", true],
+    [NEMOTRON.toLowerCase(), "off", "openai-completions", true],
+    [`${NEMOTRON}-preview`, "off", "openai-completions", false],
+    ["nvidia/NVIDIA-Nemotron-3-Super-120B-A12B", "off", "openai-completions", false],
+    [NEMOTRON, "off", "anthropic-messages", false],
+    [NEMOTRON, "off", "openai-responses", false],
+  ] as const)(
+    "scopes Nemotron overrides to the dispatched model %s, level %s and API %s",
+    async (id, level, api, disabled) => {
+      const request = { reasoning: { effort: "low" }, marker: "input" };
+      const replacement = { reasoning: { effort: "low" }, marker: "replacement" };
+      const base = vi.fn<StreamFn>(async (model, _context, options) => {
+        const result = await options?.onPayload?.(request, model);
+        expect(result).toBe(replacement);
+        return createAssistantMessageEventStream();
+      });
+      // Keep the wrapper's initial selection fixed. A dispatched sibling must retain its own policy.
+      const wrapped = await registeredWrapper(base, NEMOTRON, undefined, level);
+      await wrapped(
+        { ...makeModel(id), api },
+        { messages: [] },
+        { onPayload: async () => replacement },
+      );
+      const reasoning = disabled ? { enabled: false } : { effort: "low" };
+      expect(base).toHaveBeenCalledOnce();
+      expect(request).toStrictEqual({ reasoning, marker: "input" });
+      expect(replacement).toStrictEqual({ reasoning, marker: "replacement" });
     },
   );
 

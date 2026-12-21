@@ -396,7 +396,7 @@ async function evaluateSystemRunPolicyPhase(
     analysisOk,
     segmentAllowlistEntries,
     allowlist: approvals.allowlist,
-    commandText: parsed.commandText,
+    commandText: allowlistEvaluation.uncertainCwd ? undefined : parsed.commandText,
   });
   const inlineEvalExecutableTrusted =
     inlineEvalHit !== null &&
@@ -730,7 +730,8 @@ async function executeSystemRunPhase(
     }
     if (!response) {
       await phase.deny(
-        "COMPANION_APP_UNAVAILABLE: macOS app exec host unreachable",
+        "COMPANION_APP_UNAVAILABLE: macOS app exec host unreachable. " +
+          "On the Mac, start OpenClaw with the node's profile using openclaw-mac --profile <name> status --json.",
         "companion-unavailable",
       );
       return;

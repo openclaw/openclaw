@@ -2,13 +2,13 @@
 
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { makeBootRoster } from "../../app/bootstrap.test-support.ts";
 import {
   createGatewayHarness,
   createTestSessionCapability,
 } from "../../lib/sessions/session-capability.test-support.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { chatHistoryRequests, getChatHistoryLoadState } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { requestCalls } from "./chat-host.test-support.ts";
@@ -138,9 +138,7 @@ it("automatically retries a retryable history failure when the Gateway reconnect
     "chat.startup": vi
       .fn()
       .mockRejectedValueOnce(
-        new GatewayRequestError({
-          code: "GATEWAY_UNAVAILABLE",
-          message: "Gateway connection interrupted",
+        gatewayRequestError("GATEWAY_UNAVAILABLE", "Gateway connection interrupted", {
           retryable: true,
         }),
       )

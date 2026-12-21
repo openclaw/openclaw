@@ -162,6 +162,7 @@ export default definePluginEntry({
     api.registerVideoGenerationProvider({
       ...comfyProviderDefaults("video"),
       capabilities: {
+        supportsDuration: false,
         generate: {
           maxVideos: 1,
           supportsSize: false,
@@ -174,6 +175,7 @@ export default definePluginEntry({
           enabled: true,
           maxVideos: 1,
           maxInputImages: 1,
+          supportedImageRoles: ["reference_image"],
           supportsSize: false,
           supportsAspectRatio: false,
           supportsResolution: false,

@@ -1,3 +1,4 @@
+import { withServer } from "openclaw/plugin-sdk/test-env";
 import { assert, beforeAll, expect, it, vi } from "vitest";
 import { resolveProviderModelInput } from "../../src/agents/embedded-agent-runner/model.inline-provider.js";
 import { resolveInitialThinkLevel } from "../../src/agents/embedded-agent-runner/run/runtime-resolution.js";
@@ -13,20 +14,19 @@ import {
 import { loadBundledProviderPlugin } from "../helpers/media-generation/bundled-provider-builders.js";
 
 const profileId = "openclaw/google-gemini-4-argon";
+const argonModelId = "gemini-4-argon";
 const studio = "https://generativelanguage.googleapis.com/v1beta";
 
 async function loadArgon() {
   const providers = await registerProviderPlugins(await loadBundledProviderPlugin("google"));
   const google = requireRegisteredProvider(providers, "google");
-  const modelId = google.normalizeModelId?.({ provider: google.id, modelId: "gemini-4" });
-  assert(modelId === "gemini-4-argon");
   const result = await runProviderStaticCatalog({ provider: google });
   assert(result && "providers" in result);
   const catalog = result.providers.google;
   assert(catalog?.api === "google-generative-ai");
-  const row = catalog.models.find(({ id }) => id === modelId);
+  const row = catalog.models.find(({ id }) => id === argonModelId);
   assert(row);
-  const route = { provider: google.id, modelId };
+  const route = { provider: google.id, modelId: argonModelId };
   const model = {
     ...row,
     provider: google.id,
@@ -41,12 +41,12 @@ async function loadArgon() {
   });
   const query = {
     provider: google.id,
-    model: modelId,
+    model: argonModelId,
     agentRuntime: "openclaw",
     providerPolicySource: { providers: [{ provider: google }] },
     preparedModelProfile,
   };
-  return { google, route, model, query };
+  return { google, route, model, query, vertex: result.providers["google-vertex"] };
 }
 
 let argon: Awaited<ReturnType<typeof loadArgon>>;
@@ -54,7 +54,7 @@ beforeAll(async () => {
   argon = await loadArgon();
 });
 
-it("binds only canonical embedded Google Argon after alias normalization", () => {
+it("binds only canonical embedded Google Argon", () => {
   const { resolved } = argon.query.preparedModelProfile.modelProfile;
   expect(resolved.profileId).toBe(profileId);
   expect(resolved.selection.source).toBe("model");
@@ -77,6 +77,19 @@ it("binds only canonical embedded Google Argon after alias normalization", () =>
   }
 });
 
+it("routes the Google Gemini 4 shorthand to Carbon without the Argon profile", () => {
+  const { google, route } = argon;
+  const modelId = google.normalizeModelId?.({ provider: route.provider, modelId: "gemini-4" });
+  assert(modelId === "gemini-4-carbon");
+  const { resolved } = prepareCandidateModelProfile({
+    provider: route.provider,
+    modelId,
+    wireModelId: modelId,
+    runtime: "openclaw",
+  }).modelProfile;
+  expect(resolved.profileId).toBe("openclaw/base");
+});
+
 it("preserves Google's decline, stale candidate and catalog precedence paths", () => {
   const { query, route, model } = argon;
   const input = { ...query, cfg: {}, catalog: [model] };
@@ -93,7 +106,7 @@ it("preserves Google's decline, stale candidate and catalog precedence paths", (
     [{ params: { canonicalModelId: "other-model" } }, "medium"],
     [{ reasoning: false }, "off"],
     [{ reasoning: undefined }, "off"],
-    [{ thinkingLevelMap: { medium: null } }, "adaptive"],
+    [{ thinkingLevelMap: { medium: null } }, "low"],
     [{ compat: { defaultThinkingLevel: "low", thinkingLevels: ["off", "low"] } }, "low"],
   ] as const) {
     const catalogResolver = () => ({ ...model, ...change });
@@ -198,3 +211,91 @@ it.each(["google-interactions", "google-generative-ai"] as const)(
     }
   },
 );
+
+it.each([
+  ["gemini-4", "gemini-4-carbon"],
+  [argonModelId, argonModelId],
+])("does not reuse the Google Argon profile on Vertex for %s", async (inputId, expectedId) => {
+  const { google, query, vertex } = argon;
+  const provider = "google-vertex";
+  const modelId = google.normalizeModelId?.({ provider, modelId: inputId });
+  assert(modelId === expectedId && vertex?.api === "google-vertex");
+  const row = vertex.models.find(({ id }) => id === modelId);
+  assert(row?.reasoning);
+  const route = { provider, modelId };
+  const current = prepareCandidateModelProfile({
+    ...route,
+    wireModelId: row.id,
+    runtime: "openclaw",
+    previous: query.preparedModelProfile,
+  });
+  expect(current.modelProfile.resolved.profileId).toBe("openclaw/base");
+  const requests: Array<{ path: string | undefined; body: string }> = [];
+  await withServer(
+    (req, res) => {
+      let body = "";
+      req.setEncoding("utf8");
+      req.on("data", (chunk: string) => {
+        body += chunk;
+      });
+      req.on("end", () => {
+        requests.push({ path: req.url, body });
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.end(
+          'data: {"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}\n\ndata: [DONE]\n\n',
+        );
+      });
+    },
+    async (baseUrl) => {
+      const model = {
+        ...row,
+        provider,
+        baseUrl,
+        api: "google-vertex" as const,
+        input: resolveProviderModelInput(row),
+      };
+      // Keep the original Google preparation here to exercise candidate rejection.
+      const input = { ...query, provider, model: modelId, cfg: {} };
+      expect(resolveThinkingSelection({ ...input, catalog: [model] })).toStrictEqual({
+        requestedLevel: "medium",
+        level: "medium",
+        supported: true,
+      });
+      const listed = {
+        ...model,
+        compat: { ...model.compat, defaultThinkingLevel: "low" as const },
+      };
+      const selected = resolveThinkingSelection({ ...input, catalog: [listed] });
+      expect(selected).toStrictEqual({ requestedLevel: "low", level: "low", supported: true });
+      const thinkingLevel = selected.level;
+      assert(thinkingLevel === "low");
+      const streamFn = google.createStreamFn?.({ ...route, model: listed });
+      assert(streamFn);
+      const wrapped = google.wrapStreamFn?.({ ...route, model: listed, streamFn, thinkingLevel });
+      assert(wrapped);
+      const options = {
+        apiKey: "synthetic-key",
+        reasoning: thinkingLevel,
+        project: "fixture",
+        location: "us-central1",
+      } as const;
+      const stream = await wrapped(
+        listed,
+        {
+          messages: [{ role: "user", content: "Reply ok.", timestamp: 1 }],
+        },
+        options,
+      );
+      const result = await stream.result();
+      expect(result.stopReason, result.errorMessage).toBe("stop");
+    },
+  );
+  expect(requests).toHaveLength(1);
+  expect(requests[0]?.path).toBe(
+    `/v1/projects/fixture/locations/us-central1/publishers/google/models/${expectedId}:streamGenerateContent?alt=sse`,
+  );
+  expect(JSON.parse(requests[0]!.body)).toHaveProperty("generationConfig.thinkingConfig", {
+    includeThoughts: true,
+    thinkingLevel: "LOW",
+  });
+});

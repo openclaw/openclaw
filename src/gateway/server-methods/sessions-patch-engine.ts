@@ -263,8 +263,10 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
         loadCatalog: catalogs.load,
       });
       timing?.mark("lifecycleAdmission");
+      const { kind, byPatch } = patchGroups.resolveSessionPatchLifecycleTargets(activePrepared);
       await runSessionMutation({
-        ...patchGroups.resolveSessionPatchLifecycleTargets(activePrepared),
+        kind,
+        targets: [...byPatch.values()],
         prepare: async () => {
           for (const target of activePrepared) {
             target.archivePreparation?.drain.handoffToMutation();
@@ -696,7 +698,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                       cfg,
                       entry: outcome.entry,
                       patch: target.fullPatch,
-                      sessionKey: target.canonicalKey,
+                      target: byPatch.get(target)!,
                       agentId: target.targetAgentId,
                       catalog: (await catalogs.available(target.targetAgentId))?.entries,
                     });

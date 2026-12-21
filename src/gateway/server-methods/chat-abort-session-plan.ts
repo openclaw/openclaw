@@ -1,4 +1,7 @@
-import { captureSessionMcpRuntimeRetirement } from "../../agents/agent-bundle-mcp-manager-cleanup.js";
+import {
+  captureSessionMcpRuntimeRetirement,
+  startSessionMcpRuntimeRetirement,
+} from "../../agents/agent-bundle-mcp-manager-cleanup.js";
 import { captureExecRequestCancellation } from "../../agents/bash-process-control.js";
 import type { SubagentRequestSessionOrigin } from "../../agents/subagents/registry/subagent-exec-request-ownership.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
@@ -322,9 +325,7 @@ export function prepareChatSessionAbort(
     }
     const onCancelled: NonNullable<SessionStopRequest["onCancelled"]> = (target) => {
       for (const retirement of mcpRetirements.get(target) ?? []) {
-        const closing = retirement.retire(() => {});
-        terminalWrites.push(closing);
-        void closing.catch(() => undefined);
+        startSessionMcpRuntimeRetirement(retirement);
       }
       const source = "instance" in target ? targetByInput.get(target) : undefined;
       const controllerRun = controllerRuns.get(target);
@@ -464,11 +465,13 @@ export function prepareChatSessionAbort(
     abort: abortAuthorizedRuns,
     async finish() {
       let stopFailure: unknown;
+      params.markPhase?.("stopSettlement");
       try {
         await stopExecution?.completed;
       } catch (error) {
         stopFailure = error;
       }
+      params.markPhase?.("terminalPersistence");
       const abortedRunIds = new Set(result.runIds);
       const [worker, terminal, exec] = await waitForChatAbortAcknowledgment(
         Promise.allSettled([

@@ -23,6 +23,7 @@ import {
   identity as rowIdentity,
   type SelectionRow as SelectionTarget,
   type SelectionChange,
+  type FactsChange,
 } from "./session-row-projection-record.js";
 import { sameActivityFacetFacts, sameSelectionFacts } from "./session-row-selection-facts.js";
 import type { SessionListRowContext } from "./session-utils-contracts.js";
@@ -38,7 +39,20 @@ type SelectionScope = {
 };
 const EMPTY_KEYS: ReadonlySet<string> = Object.freeze(new Set<string>());
 type IndexedTarget = { row: SelectionTarget; pair: SessionEntryPair };
+type SelectionOrderFilter = {
+  archived: SessionsListParams["archived"];
+  excludeSubagents: boolean;
+};
+
+function matchesSelectionOrder({ row }: IndexedTarget, filter: SelectionOrderFilter) {
+  return (
+    (!filter.excludeSubagents || !row.selection.isSubagent) &&
+    matchesSessionArchiveFilter(row.entry, filter.archived)
+  );
+}
+
 type SessionRowSelectionSource = {
+  onFactsChange(listener: (change: FactsChange) => void): void;
   onSelectionChange(listener: (change: SelectionChange) => void): void;
   onMembershipChange(listener: (sessionKey?: string) => void): void;
 };
@@ -103,9 +117,13 @@ export function selectUniqueSessionRow(
   return winner;
 }
 
+type Selection = ReturnType<typeof createSessionRowSelection>;
 const sessionRowSelections = new WeakMap<
   SessionRowSelectionSource,
-  Map<SelectionScope, Map<boolean, ReturnType<typeof createSessionRowSelection>>>
+  {
+    scopes: Map<SelectionScope, Selection>;
+    roster: Set<Selection>;
+  }
 >();
 
 export function sessionRowSelectionScopes(projection: SessionRowSelectionSource) {
@@ -113,28 +131,31 @@ export function sessionRowSelectionScopes(projection: SessionRowSelectionSource)
   if (previous) {
     return previous;
   }
-  const scopes = new Map<
-    SelectionScope,
-    Map<boolean, ReturnType<typeof createSessionRowSelection>>
-  >();
-  sessionRowSelections.set(projection, scopes);
+  const scopes = new Map<SelectionScope, Selection>();
+  const roster = new Set<Selection>();
+  const retained = { scopes, roster };
+  sessionRowSelections.set(projection, retained);
+  projection.onFactsChange((change) => {
+    for (const selection of roster) {
+      selection.invalidatePartition(change.kind === "row" ? change.key : undefined, "facts");
+    }
+  });
   projection.onMembershipChange((key) => {
-    for (const variants of scopes.values()) {
-      variants.get(false)?.membershipChanged(key);
+    for (const selection of scopes.values()) {
+      selection.invalidatePartition(key, "membership");
     }
   });
   projection.onSelectionChange((change) => {
     if (change.kind === "reset") {
       scopes.clear();
+      roster.clear();
     } else {
-      for (const variants of scopes.values()) {
-        for (const selection of variants.values()) {
-          selection.change(change);
-        }
+      for (const selection of scopes.values()) {
+        selection.change(change);
       }
     }
   });
-  return scopes;
+  return retained;
 }
 
 export function createSessionRowSelection(
@@ -150,9 +171,8 @@ export function createSessionRowSelection(
   const duplicates = new Set<string>();
   const orders = new Map<
     string,
-    {
+    SelectionOrderFilter & {
       sortBy: NonNullable<SessionsListParams["sortBy"]>;
-      archived: SessionsListParams["archived"];
       entries: SessionEntryPair[];
       ignoreSharedPins: boolean;
     }
@@ -162,6 +182,7 @@ export function createSessionRowSelection(
         archived: boolean;
         revision: object;
         invitedRevision?: object;
+        rosterRevision?: object;
         activityFacetRevision: object;
         invitedActivityFacetRevision?: object;
         entries: Map<string, SessionEntryPair>;
@@ -404,6 +425,7 @@ export function createSessionRowSelection(
       previousPartition.entries.delete(key);
       previousPartition.revision = {};
       previousPartition.invitedRevision = undefined;
+      previousPartition.rosterRevision = undefined;
       previousPartition.activityFacetRevision = {};
       previousPartition.invitedActivityFacetRevision = undefined;
       recordSessionRowPartitionRevision(changeScope);
@@ -411,6 +433,7 @@ export function createSessionRowSelection(
     if (partition) {
       partition.revision = {};
       partition.invitedRevision = undefined;
+      partition.rosterRevision = undefined;
       if (activityFacetChanged) {
         partition.activityFacetRevision = {};
         partition.invitedActivityFacetRevision = undefined;
@@ -426,7 +449,8 @@ export function createSessionRowSelection(
         changedInvolvements.delete(key);
       }
     }
-    for (const { sortBy, archived, entries, ignoreSharedPins } of orders.values()) {
+    for (const order of orders.values()) {
+      const { sortBy, entries, ignoreSharedPins } = order;
       const locate = (pair: SessionEntryPair) => {
         let lo = 0,
           hi = entries.length;
@@ -440,10 +464,10 @@ export function createSessionRowSelection(
         }
         return lo;
       };
-      if (oldWinner && matchesSessionArchiveFilter(oldWinner.row.entry, archived)) {
+      if (oldWinner && matchesSelectionOrder(oldWinner, order)) {
         entries.splice(locate(oldWinner.pair), 1);
       }
-      if (winner && matchesSessionArchiveFilter(winner.row.entry, archived)) {
+      if (winner && matchesSelectionOrder(winner, order)) {
         entries.splice(locate(winner.pair), 0, winner.pair);
       }
     }
@@ -455,18 +479,21 @@ export function createSessionRowSelection(
     change(change: Exclude<SelectionChange, { kind: "reset" }>) {
       update(change.id, keyFor(change), change.row, change.scope);
     },
-    membershipChanged(key?: string) {
-      if (key === undefined) {
-        partitions?.forEach((part) => {
+    invalidatePartition(key: string | undefined, change: "membership" | "facts") {
+      const invalidate = (part: NonNullable<typeof partitions>[number]) => {
+        part.rosterRevision = undefined;
+        if (change === "membership") {
           part.invitedRevision = {};
           part.invitedActivityFacetRevision = {};
-        });
+        }
+      };
+      if (key === undefined) {
+        partitions?.forEach(invalidate);
       } else {
         const target = winners.get(key);
         const part = target && partitionFor(key, target);
         if (part) {
-          part.invitedRevision = {};
-          part.invitedActivityFacetRevision = {};
+          invalidate(part);
         }
       }
     },
@@ -503,47 +530,53 @@ export function createSessionRowSelection(
       sortBy?: SessionsListParams["sortBy"],
       candidates?: Iterable<Pick<SelectionTarget, "key" | "agentId">>,
       residentOrder?: Iterable<Pick<SelectionTarget, "key" | "agentId" | "storeTarget">>,
-      ignoreSharedPins = false,
+      { ignoreSharedPins = false, excludeSubagents = false } = {},
     ) {
       assertCanonical();
-      if (!candidates && !partitions) {
-        partitions = Array.from({ length: 128 }, (_, index) => ({
-          archived: index >= 64,
-          revision: {},
-          activityFacetRevision: {},
-          entries: new Map<string, SessionEntryPair>(),
-        }));
-        for (const [key, target] of winners) {
-          partitionFor(key, target)!.entries.set(key, target.pair);
-        }
-      }
       return {
         configuredAgentIds,
         sharedPinRank,
-        partitions: candidates ? undefined : partitions,
+        get partitions() {
+          if (candidates) {
+            return undefined;
+          }
+          if (!partitions) {
+            partitions = Array.from({ length: 128 }, (_, index) => ({
+              archived: index >= 64,
+              revision: {},
+              activityFacetRevision: {},
+              entries: new Map<string, SessionEntryPair>(),
+            }));
+            for (const [key, target] of winners) {
+              partitionFor(key, target)!.entries.set(key, target.pair);
+            }
+          }
+          return partitions;
+        },
         entries(this: void, archived: SessionsListParams["archived"]) {
-          const orderKey = `${sortBy}:${archived ?? false}:${ignoreSharedPins}`;
+          const orderKey = `${sortBy}:${archived ?? false}:${ignoreSharedPins}:${excludeSubagents}`;
           let entries = !candidates && sortBy && orders.get(orderKey)?.entries;
           if (!entries) {
-            const targets = (
-              residentOrder
-                ? Array.from(residentOrder, (row) => {
-                    const target = winners.get(keyFor(row));
-                    return target?.row.agentId === row.agentId &&
-                      target.row.storeTarget.storePath === row.storeTarget.storePath
-                      ? target
-                      : undefined;
-                  })
-                : candidates
-                  ? [...new Set(Array.from(candidates, keyFor))].flatMap(
-                      (key) => winners.get(key) ?? [],
-                    )
-                  : [...winners.values()]
-            ).filter(
-              (target): target is IndexedTarget =>
-                target !== undefined && matchesSessionArchiveFilter(target.row.entry, archived),
-            );
-            entries = targets.map((target) => target.pair);
+            const filter = { archived, excludeSubagents };
+            const targets = residentOrder
+              ? Array.from(residentOrder, (row) => {
+                  const target = winners.get(keyFor(row));
+                  return target?.row.agentId === row.agentId &&
+                    target.row.storeTarget.storePath === row.storeTarget.storePath
+                    ? target
+                    : undefined;
+                })
+              : candidates
+                ? [...new Set(Array.from(candidates, keyFor))].flatMap(
+                    (key) => winners.get(key) ?? [],
+                  )
+                : winners.values();
+            entries = [];
+            for (const target of targets) {
+              if (target && matchesSelectionOrder(target, filter)) {
+                entries.push(target.pair);
+              }
+            }
             if (sortBy) {
               const rank =
                 sortBy === "updatedAt"
@@ -553,7 +586,7 @@ export function createSessionRowSelection(
                   : undefined;
               entries = sortAndLimitSessionEntries(entries, undefined, sortBy, rank);
               if (!candidates) {
-                orders.set(orderKey, { sortBy, archived, entries, ignoreSharedPins });
+                orders.set(orderKey, { ...filter, sortBy, entries, ignoreSharedPins });
               }
             }
           }

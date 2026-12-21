@@ -134,6 +134,10 @@ Normalization dispatch is hook-specific:
   A directly registered provider owns its ID; compatibility aliases match only
   when no literal provider exists, preserving alias-only routes and explicit
   API-owner eligibility.
+- `normalizeResolvedModel` can run during discovery and again after the runner
+  merges the selected model’s overrides. Only the second call receives
+  `phase: "configured"`. Respect explicit limits on that model and return a
+  copy when changing it so other requests can reuse the discovery result.
 - `normalizeTransport` tries the matched provider first. Only if that does not
   change `api` or `baseUrl` and the provider has no `models.providers.<id>` entry
   does it try other transport hooks, stopping at the first change.

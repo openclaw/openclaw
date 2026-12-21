@@ -198,6 +198,25 @@ describe("vLLM Nemotron Super thinking", () => {
     expect(payload(candidate, selected.level)).toStrictEqual(payload(candidate, previous.level));
   });
 
+  it.each(["nemotron-3_super_fp8", "nemotron-3_super-fp8", "nvidia/Nemotron-3_Nano_FP4"])(
+    "keeps binary thinking for the precision suffix in %s",
+    (id) => {
+      const candidate = { ...model, id };
+      const prepared = prepare(candidate);
+      expect(prepared.modelProfile.resolved.profileId).toBe("openclaw/base");
+      expect(select(candidate, prepared)).toStrictEqual(off);
+      expect(payload(candidate, "off")).toStrictEqual({ chat_template_kwargs: disabled });
+      expect(payload(candidate, "low")).toStrictEqual({});
+    },
+  );
+
+  it.each(["nemotron-30_super_fp8", "nemotron-3_superficial_fp4", "nemotron-3_super_fp82"])(
+    "does not treat a partial name as a binary model: %s",
+    (id) => {
+      expect(payload({ ...model, id }, "off")).toStrictEqual({});
+    },
+  );
+
   it("rejects runtime and prepared identity mismatches", () => {
     expect(prepare(model, "native").modelProfile.resolved.profileId).toBe("openclaw/base");
     for (const mismatch of [

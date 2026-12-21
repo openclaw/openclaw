@@ -225,6 +225,46 @@ describe("subagent registry query regressions", () => {
     },
   );
 
+  it("retains an unresolved child by run without scanning siblings after memory patches", () => {
+    const now = Date.UTC(2026, 9, 25);
+    const child = makeRun("child", {
+      childSessionKey: "legacy",
+      createdAt: now - STALE_UNENDED_SUBAGENT_RUN_MS - 1,
+    });
+    const resident = { ...child, sessionStartedAt: now };
+    let siblingReads = 0;
+    const sibling = {
+      ...resident,
+      get runId() {
+        siblingReads++;
+        return "sibling";
+      },
+    };
+    let index = buildSubagentRunReadIndexFromRuns({
+      runs: toRunMap([child]),
+      inMemoryRuns: [sibling, resident],
+      now,
+    });
+    const expectRetention = (expected: boolean) => {
+      siblingReads = 0;
+      expect(index.retainsChildRun(child.requesterSessionKey, child.childSessionKey)).toBe(
+        expected,
+      );
+      expect(siblingReads).toBe(0);
+    };
+    expectRetention(true);
+
+    index = index.patch(new Map(), new Map([[sibling.runId, undefined]]), now);
+    expectRetention(true);
+    const moved = { ...resident, childSessionKey: "moved" };
+    index = index.patch(new Map(), toRunMap([sibling, moved]), now);
+    expectRetention(false);
+    index = index.patch(new Map(), toRunMap([resident]), now);
+    expectRetention(true);
+    index = index.patch(new Map(), new Map([[resident.runId, undefined]]), now);
+    expectRetention(false);
+  });
+
   it("patches one sibling without reading others and preserves group order after removal", () => {
     let unrelatedReads = 0;
     const first = {

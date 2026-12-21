@@ -167,8 +167,7 @@ const enPluginManagement = {
     },
     compatibilityDeprecatedDated:
       "Uses older OpenClaw APIs. Migration date: {date}. Check for a plugin update.",
-    compatibilityDeprecatedUndated:
-      "Uses older OpenClaw APIs. It keeps working for now; check for a plugin update.",
+    compatibilityDeprecatedUndated: "Uses older OpenClaw APIs. Check for a plugin update.",
     compatibilityDetails: "Details",
     compatibilityApis: "APIs to update",
     installProgress: {
@@ -432,7 +431,7 @@ const enPluginManagement = {
     discoveryOffline: "Reconnect to browse plugins from ClawHub.",
     discoveryDisconnectedTitle: "Plugin catalog unavailable",
     discoveryDisconnectedHint: "Results load when the Gateway reconnects.",
-    noDiscoveryResults: "No plugins match your search.",
+    noDiscoveryResults: "No plugins found.",
     noDiscoveryResultsHint: "Try a different search or choose another filter.",
     allDiscoveryInstalled: "Everything here is already installed.",
     allDiscoveryInstalledHint: "Installed plugins are listed under Installed.",

@@ -117,7 +117,7 @@ Related:
 
 - [OpenAI-compatible endpoints](/gateway/config-gateway#openai-compatible-endpoints)
 - [Provider configuration](/providers)
-- [Logs](/logging)
+- [Logs](/gateway/logging)
 
 <a id="local-openai-compatible-backend-passes-direct-probes-but-agent-runs-fail" />
 

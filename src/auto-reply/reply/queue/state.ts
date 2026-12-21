@@ -142,7 +142,7 @@ export function clearRemovedQueuedAuthProfiles(params: {
 }
 
 export function refreshQueuedFollowupSession(params: {
-  key: string;
+  target: SessionTarget;
   previousSessionId?: string;
   nextSessionId?: string;
   nextSessionFile?: string;
@@ -159,7 +159,7 @@ export function refreshQueuedFollowupSession(params: {
     agentRuntime?: string | null;
   };
 }): void {
-  const queue = getExistingFollowupQueue(params.key);
+  const queue = getExistingFollowupQueue(params.target.sessionKey, params.target);
   if (!queue) {
     return;
   }

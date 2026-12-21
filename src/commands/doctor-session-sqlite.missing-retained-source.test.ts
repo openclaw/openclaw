@@ -24,7 +24,13 @@ it.each(["import", "recover"] as const)(
     await withOpenClawTestState({ label: "missing-retained-primary" }, async (state) => {
       const { cfg, scope, storePath } = await seedDeferredPluginSessionSource(state, "default");
       const run = (importMode: "import" | "recover") =>
-        runDoctorSessionSqlite({ cfg, env: state.env, allAgents: true, mode: importMode });
+        runDoctorSessionSqlite({
+          cfg,
+          env: state.env,
+          allAgents: true,
+          mode: importMode,
+          integrityCheck: "quick",
+        });
       const repairCodes = async () =>
         (await run(mode)).targets.flatMap(({ issues }) => issues.map(({ code }) => code));
       const readTranscript = () => loadTranscriptEventsSync({ ...scope, sessionId: "legacy-kept" });

@@ -108,6 +108,7 @@ function parseTuiPluginApproval(payload: unknown): TuiPluginApproval | null {
       description: typeof request.description === "string" ? request.description : null,
       detail: typeof request.detail === "string" ? request.detail : null,
       hasReviewEvidence: request.hasReviewEvidence === true,
+      sessionGrant: asOptionalObjectRecord(request.scope)?.kind === "participant-session-grant",
       pluginId: typeof request.pluginId === "string" ? request.pluginId : null,
       severity: parseSeverity(request.severity),
       toolName: typeof request.toolName === "string" ? request.toolName : null,
@@ -179,7 +180,18 @@ export function createTuiPluginApprovalController(deps: TuiPluginApprovalControl
       approval.request.hasReviewEvidence === true &&
       approval.request.detail?.endsWith(PLUGIN_APPROVAL_DETAIL_TRUNCATION_SUFFIX) === true;
     const decisions = approval.request.allowedDecisions ?? DEFAULT_DECISIONS;
-    const selector = createTuiChoiceSelector(decisions.map((decision) => DECISION_ITEMS[decision]));
+    const sessionGrant = approval.request.sessionGrant === true;
+    const selector = createTuiChoiceSelector(
+      decisions.map((decision) =>
+        sessionGrant && decision === "allow-always"
+          ? {
+              value: "allow-always",
+              label: "Allow for this session",
+              description: "Allow this tool on the participant's later messages in this session",
+            }
+          : DECISION_ITEMS[decision],
+      ),
+    );
     let allowDecisionArmed = false;
     const title = sanitizeApprovalText(approval.request.title);
     const description = sanitizeApprovalText(approval.request.description ?? "");
@@ -244,7 +256,9 @@ export function createTuiPluginApprovalController(deps: TuiPluginApprovalControl
             decision === "allow-once"
               ? "allowed once"
               : decision === "allow-always"
-                ? "always allowed"
+                ? sessionGrant
+                  ? "allowed for this session"
+                  : "always allowed"
                 : "denied";
           deps.chatLog.addSystem(`${surfaceLabel}: ${label}`);
         }

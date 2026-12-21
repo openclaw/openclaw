@@ -28,6 +28,10 @@ export default definePluginEntry({
       ...buildProviderReplayFamilyHooks({ family: "native-anthropic-by-model" }),
       normalizeResolvedModel: ({ modelId, model }) =>
         normalizeAnthropicVertexResolvedModel(modelId, model),
+      async resolveRequestOutputTokens(model, options) {
+        const { resolveAnthropicVertexOptions } = await import("./stream-runtime.js");
+        return resolveAnthropicVertexOptions(model, options).opts.maxTokens;
+      },
       resolveThinkingProfile,
       augmentModelCatalog: ({ config }) =>
         readConfiguredProviderCatalogEntries({

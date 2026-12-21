@@ -29,6 +29,7 @@ const presentationFields = new Set<string>([
   "outputTokens",
   "cacheRead",
   "cacheWrite",
+  "cacheUnmeasuredInput",
   "estimatedCostUsd",
   "contextTokens",
   "contextTokensSource",

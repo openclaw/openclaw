@@ -619,7 +619,7 @@ suite.define(() => {
         .toContain("4k");
       await expect
         .poll(() => context.locator('[data-context-category="messages"]').textContent())
-        .toContain("37k");
+        .toContain("36.8k");
       await context.locator('[title="/workspace/AGENTS.md"]').waitFor();
       expect(
         await context.locator('[data-context-section="files"] .chat-context__entry').count(),
@@ -689,7 +689,7 @@ suite.define(() => {
       await context.locator('[data-context-details="deferred"]').click();
       await context.getByText("search_docs", { exact: true }).waitFor();
       expect(await context.locator('[data-context-category="tools"]').textContent()).toContain(
-        "3k",
+        "3.2k",
       );
       if (width > 900) {
         const draft = page.locator(

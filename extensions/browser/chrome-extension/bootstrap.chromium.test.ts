@@ -13,6 +13,7 @@ import { withEnvAsync } from "openclaw/plugin-sdk/test-env";
 import { awaitGateBeforeSettlement, withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { fetchJson, withCdpSocket } from "../src/browser/cdp.helpers.js";
 import {
   chromeProductRoots,
   installChromeExtensionBootstrap,
@@ -807,7 +808,7 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
   async function withRelayProbe(
     topology: "owned" | "borrowed",
     use: (probe: {
-      page: Page;
+      evaluate: (expression: string) => Promise<unknown>;
       dispatch: (
         route: string,
         body?: BrowserDispatchRequest["body"],
@@ -877,8 +878,9 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
         },
         { timeout: 15_000 },
       );
+      const observer = required(browser, "Chromium browser connection unavailable");
       const context = required(
-        browser?.contexts()[0],
+        observer.contexts()[0],
         "Chromium did not expose its default context",
       );
       const extensionDir = path.dirname(fileURLToPath(import.meta.url));
@@ -899,10 +901,25 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
         `data:text/html,${encodeURIComponent('<title>Relay probe</title><input id="field">')}`,
       );
       await (await context.newPage()).bringToFront();
-      expect(await page.evaluate(() => document.visibilityState)).toBe("hidden");
-      expect(await page.evaluate(() => matchMedia("(prefers-color-scheme: dark)").matches)).toBe(
-        true,
+      const probeUrl = page.url();
+      const targets = await fetchJson<Array<{ url: string; webSocketDebuggerUrl?: string }>>(
+        `http://127.0.0.1:${cdpPort}/json/list`,
       );
+      const probeWsUrl = required(
+        targets.find((target) => target.url === probeUrl)?.webSocketDebuggerUrl,
+        "Chromium did not expose the probe target",
+      );
+      await observer.close();
+      const evaluate = (expression: string) =>
+        withCdpSocket(probeWsUrl, async (send) => {
+          const response = (await send("Runtime.evaluate", {
+            expression,
+            returnByValue: true,
+          })) as { result?: { value?: unknown } };
+          return response.result?.value;
+        });
+      expect(await evaluate("document.visibilityState")).toBe("hidden");
+      expect(await evaluate('matchMedia("(prefers-color-scheme: dark)").matches')).toBe(true);
       const dispatcher = createBrowserRouteDispatcher(
         createBrowserRouteContext({ getState: () => state, refreshConfigFromDisk: false }),
       );
@@ -915,14 +932,14 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
               path: "/tabs",
               query: { profile: "e2e" },
             });
-            targetId = responseTabs(tabs)?.find((tab) => tab.url === page.url())?.targetId;
+            targetId = responseTabs(tabs)?.find((tab) => tab.url === probeUrl)?.targetId;
             return targetId;
           },
           { timeout: 15_000 },
         )
         .toBeTruthy();
       await use({
-        page,
+        evaluate,
         dispatch: (route, body) =>
           dispatcher.dispatch({
             method: body === undefined ? "GET" : "POST",
@@ -937,11 +954,9 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
   it.each(["owned", "borrowed"] as const)(
     "keeps the user's dark color scheme through the %s relay",
     async (topology) => {
-      await withRelayProbe(topology, async ({ page, dispatch }) => {
+      await withRelayProbe(topology, async ({ evaluate, dispatch }) => {
         expectSuccess(await dispatch("/snapshot"));
-        expect(await page.evaluate(() => matchMedia("(prefers-color-scheme: dark)").matches)).toBe(
-          true,
-        );
+        expect(await evaluate('matchMedia("(prefers-color-scheme: dark)").matches')).toBe(true);
       });
     },
     60_000,
@@ -950,9 +965,9 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
   it.each(["owned", "borrowed"] as const)(
     "clicks in a background tab through the %s relay",
     async (topology) => {
-      await withRelayProbe(topology, async ({ page, dispatch }) => {
+      await withRelayProbe(topology, async ({ evaluate, dispatch }) => {
         expectSuccess(await dispatch("/act", { kind: "click", selector: "#field" }));
-        expect(await page.evaluate(() => document.activeElement?.id)).toBe("field");
+        expect(await evaluate("document.activeElement?.id")).toBe("field");
       });
     },
     60_000,

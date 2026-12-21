@@ -23,7 +23,7 @@ import {
   resolveSessionWorkContext,
   shortenOpaqueIdRuns,
 } from "../../lib/session-display.ts";
-import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
+import { isSessionWorking } from "../../lib/session-run-state.ts";
 import { SESSION_DRAG_MIME } from "../../lib/sessions/drag.ts";
 import {
   resolveSessionPreferredFace,
@@ -129,7 +129,7 @@ export function SessionStateSlot(props: {
     if (row.status === "queued" && props.showQueued) {
       return "queued" as const;
     }
-    if (row.status === "queued" || isSessionRunStateActive(row)) {
+    if (row.status === "queued" || isSessionWorking(row)) {
       return "running" as const;
     }
     if (row.status === "failed" || row.status === "timeout") {
@@ -181,7 +181,7 @@ function useSessionLink(props: SessionsProps, row: () => GatewaySessionRow) {
   return { canLink, href };
 }
 
-export type SessionRowProps = SessionsProps & {
+type SessionRowProps = SessionsProps & {
   row: GatewaySessionRow;
   subagents: readonly GatewaySessionRow[];
   selecting: boolean;

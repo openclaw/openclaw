@@ -133,7 +133,6 @@ function mountResources(
     click,
     item,
     edit,
-    toggle,
     discover,
     setSession,
     setCanAttach,

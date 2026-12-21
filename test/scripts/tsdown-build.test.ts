@@ -567,6 +567,166 @@ describe("resolveTsdownBuildInvocation", () => {
     expect(result.options.env.GOGC).toBe("30");
   });
 
+  it.each([
+    { label: "defaults", env: {}, workers: "4", memory: "6GiB", gc: "30" },
+    {
+      label: "minimum qualified memory",
+      env: {},
+      capacity: 15 * GiB,
+      workers: "4",
+      memory: "6GiB",
+      gc: "30",
+    },
+    { label: "explicit workers", env: { GOMAXPROCS: "2" }, workers: "2", memory: "3GiB", gc: "30" },
+    {
+      label: "explicit memory",
+      env: { GOMEMLIMIT: "3GiB" },
+      workers: "2",
+      memory: "3GiB",
+      gc: "30",
+    },
+    { label: "explicit GC", env: { GOGC: "80" }, workers: "4", memory: "6GiB", gc: "80" },
+  ])(
+    "pairs the Linux CI SDK compiler budget with $label",
+    ({ env, capacity, workers, memory, gc }) => {
+      const cpus = vi.spyOn(os, "availableParallelism").mockReturnValue(4);
+      onTestFinished(() => cpus.mockRestore());
+      const groups = vi.spyOn(processMemory, "readProcessCgroupV2Snapshot").mockReturnValue([
+        { directory: "/sys/fs/cgroup/runner", counters: { "cpu.max": "max 100000" } },
+        { directory: "/sys/fs/cgroup", counters: { "cpu.max": null } },
+      ]);
+      onTestFinished(() => groups.mockRestore());
+      const input = { CI: "true", ...env };
+      const result = resolveTsdownBuildInvocation({
+        args: ["--config", "tsdown.config.ts", "--filter", TSDOWN_PLUGIN_SDK_DTS_CONFIG_GROUPS[0]],
+        env: input,
+        platform: "linux",
+        physicalMemoryBytes: capacity ?? 16 * GiB,
+        procMemTotalBytes: capacity ?? 16 * GiB,
+        availableMemoryBytes: capacity ?? 16 * GiB,
+        cgroupMemoryLimitBytes: capacity ?? 16 * GiB,
+      });
+      expect(result.options.env).toMatchObject({
+        GOMAXPROCS: workers,
+        GOMEMLIMIT: memory,
+        GOGC: gc,
+      });
+      expect(input).toEqual({ CI: "true", ...env });
+    },
+  );
+
+  it.each([
+    { label: "three CPUs", cpus: 3 },
+    { label: "less than 15 GiB", memory: 15 * GiB - 1 },
+    { label: "explicit low-memory mode", env: { OPENCLAW_LOCAL_CHECK_MODE: "low-memory" } },
+    { label: "explicit throttled mode", env: { OPENCLAW_LOCAL_CHECK_MODE: "throttled" } },
+    { label: "smaller emission heap", env: { OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB: "8192" } },
+    {
+      label: "large explicit heap with limited headroom",
+      env: { OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB: "12288" },
+      availableMemory: 8 * GiB,
+    },
+    { label: "non-CI", env: { CI: "" } },
+    { label: "macOS", platform: "darwin" },
+    { label: "watch", extra: ["--watch"] },
+    { label: "declarations disabled", extra: ["--no-dts"] },
+    { label: "custom config", config: "custom.config.ts" },
+    { label: "full declarations", filter: TSDOWN_UNIFIED_DTS_CONFIG_GROUPS[0] },
+    { label: "runtime", filter: TSDOWN_UNIFIED_CONFIG_GROUP },
+    { label: "unfiltered build", args: [] },
+    { label: "mixed selection", extra: ["--filter", TSDOWN_UNIFIED_CONFIG_GROUP] },
+  ])("keeps the existing compiler budget for $label", (testCase) => {
+    const cpus = vi.spyOn(os, "availableParallelism").mockReturnValue(testCase.cpus ?? 4);
+    onTestFinished(() => cpus.mockRestore());
+    const groups = vi.spyOn(processMemory, "readProcessCgroupV2Snapshot").mockReturnValue([
+      { directory: "/sys/fs/cgroup/runner", counters: { "cpu.max": "max 100000" } },
+      { directory: "/sys/fs/cgroup", counters: { "cpu.max": null } },
+    ]);
+    onTestFinished(() => groups.mockRestore());
+    const result = resolveTsdownBuildInvocation({
+      args: testCase.args ?? [
+        "--config",
+        testCase.config ?? "tsdown.config.ts",
+        "--filter",
+        testCase.filter ?? TSDOWN_PLUGIN_SDK_DTS_CONFIG_GROUPS[0],
+        ...(testCase.extra ?? []),
+      ],
+      env: { CI: "true", ...testCase.env },
+      platform: testCase.platform ?? "linux",
+      physicalMemoryBytes: testCase.memory ?? 16 * GiB,
+      procMemTotalBytes: testCase.memory ?? 16 * GiB,
+      availableMemoryBytes: testCase.availableMemory ?? testCase.memory ?? 16 * GiB,
+      cgroupMemoryLimitBytes: testCase.memory ?? 16 * GiB,
+    });
+    expect(result.options.env).toMatchObject({ GOMAXPROCS: "2", GOMEMLIMIT: "3GiB", GOGC: "30" });
+  });
+
+  it.each([
+    { quotas: ["200000 100000", null], workers: "2" },
+    { quotas: ["max 100000", "200000 100000", null], workers: "2" },
+    { quotas: ["350000 100000", null], workers: "2" },
+    { quotas: ["400000 100000", null], workers: "4" },
+    { quotas: ["invalid", null], workers: "2" },
+    { quotas: ["400000 0", null], workers: "2" },
+    { quotas: [null, "max 100000", null], workers: "2" },
+    { quotas: ["max 100000", null], workers: "4" },
+    { quotas: ["max 100000"], workers: "2" },
+    { quotas: [null], workers: "2" },
+    { quotas: [], workers: "2" },
+    { quotas: null, workers: "2" },
+  ])("respects SDK CPU quotas with four affinity CPUs: $quotas", ({ quotas, workers }) => {
+    const cpus = vi.spyOn(os, "availableParallelism").mockReturnValue(4);
+    onTestFinished(() => cpus.mockRestore());
+    const groups = vi.spyOn(processMemory, "readProcessCgroupV2Snapshot").mockReturnValue(
+      quotas?.map((quota, index) => ({
+        directory: index === quotas.length - 1 ? "/sys/fs/cgroup" : `/sys/fs/cgroup/${index}`,
+        counters: { "cpu.max": quota },
+      })) ?? null,
+    );
+    onTestFinished(() => groups.mockRestore());
+    const result = resolveTsdownBuildInvocation({
+      args: ["--config", "tsdown.config.ts", "--filter", TSDOWN_PLUGIN_SDK_DTS_CONFIG_GROUPS[0]],
+      env: { CI: "true" },
+      platform: "linux",
+      physicalMemoryBytes: 16 * GiB,
+      procMemTotalBytes: 16 * GiB,
+      availableMemoryBytes: 16 * GiB,
+      cgroupMemoryLimitBytes: 16 * GiB,
+    });
+    expect(result.options.env).toMatchObject({
+      GOMAXPROCS: workers,
+      GOMEMLIMIT: workers === "4" ? "6GiB" : "3GiB",
+    });
+  });
+
+  it("keeps unknown capacity bounded and leaves unrestricted hosts unchanged", () => {
+    const cpus = vi.spyOn(os, "availableParallelism").mockReturnValue(16);
+    onTestFinished(() => cpus.mockRestore());
+    const params = {
+      args: ["--config", "tsdown.config.ts", "--filter", TSDOWN_PLUGIN_SDK_DTS_CONFIG_GROUPS[0]],
+      env: { CI: "true" },
+      platform: "linux",
+    };
+    const unknown = resolveTsdownBuildInvocation({
+      ...params,
+      resolvedMemoryBudget: {
+        maxOldSpaceMb: 12288,
+        unresolvedCgroupMemory: true,
+        capacityBytes: null,
+      },
+    });
+    expect(unknown.options.env).toMatchObject({ GOMAXPROCS: "2", GOMEMLIMIT: "3GiB" });
+    const roomy = resolveTsdownBuildInvocation({
+      ...params,
+      physicalMemoryBytes: 64 * GiB,
+      procMemTotalBytes: 64 * GiB,
+      availableMemoryBytes: 64 * GiB,
+      cgroupMemoryLimitBytes: 64 * GiB,
+    });
+    expect(roomy.options.env.GOMAXPROCS).toBeUndefined();
+    expect(roomy.options.env.GOMEMLIMIT).toBeUndefined();
+  });
+
   it.each([["--concurrency", "2"], ["--concurrency=3"]])(
     "keeps the selected Windows runtime and literal compiler arguments %j",
     (...concurrency) => {
@@ -951,6 +1111,7 @@ describe("resolveTsdownBuildInvocation", () => {
       ],
     );
     const snapshot = readProcessCgroupV2Snapshot(memory);
+    expect(readProcessCgroupV2Snapshot(memory, { requireFullHierarchy: true })).toBeNull();
     expect(
       readProcessCgroupV2Snapshot(memory, { includeMemoryDetails: true })?.[0]?.counters,
     ).toMatchObject({
@@ -984,6 +1145,45 @@ describe("resolveTsdownBuildInvocation", () => {
       ),
     ).toBeNull();
   });
+
+  it.each([
+    { mountRoot: "/limited/runner", ancestorQuota: "400000 100000", workers: "2" },
+    { mountRoot: "/", ancestorQuota: "200000 100000", workers: "2" },
+    { mountRoot: "/", ancestorQuota: "400000 100000", workers: "4" },
+  ])(
+    "admits SDK CPU capacity only from the complete hierarchy: $mountRoot $ancestorQuota",
+    ({ mountRoot, ancestorQuota, workers }) => {
+      const cpus = vi.spyOn(os, "availableParallelism").mockReturnValue(4);
+      onTestFinished(() => cpus.mockRestore());
+      const memory = cgroupMemory(
+        "0::/limited/runner/job\n",
+        `30 25 0:26 ${mountRoot} ${cgroupRoot} rw - cgroup2 cgroup2 rw\n`,
+        [
+          [`${cgroupRoot}/job/cpu.max`, "max 100000"],
+          [`${cgroupRoot}/limited/runner/job/cpu.max`, "max 100000"],
+          [`${cgroupRoot}/limited/runner/cpu.max`, "max 100000"],
+          [`${cgroupRoot}/limited/cpu.max`, ancestorQuota],
+        ],
+        {
+          args: [
+            "--config",
+            "tsdown.config.ts",
+            "--filter",
+            TSDOWN_PLUGIN_SDK_DTS_CONFIG_GROUPS[0],
+          ],
+          env: { CI: "true" },
+          physicalMemoryBytes: 16 * GiB,
+          procMemTotalBytes: 16 * GiB,
+          availableMemoryBytes: 16 * GiB,
+          cgroupMemoryLimitBytes: 16 * GiB,
+        },
+      );
+      expect(resolveTsdownBuildInvocation(memory).options.env).toMatchObject({
+        GOMAXPROCS: workers,
+        GOMEMLIMIT: workers === "4" ? "6GiB" : "3GiB",
+      });
+    },
+  );
 
   const memoryCases: [
     name: string,

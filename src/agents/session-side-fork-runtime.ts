@@ -321,6 +321,14 @@ export type SessionSideForkParams = Omit<
   forkModel?: "latest-turn";
   /** Side questions from independent chats may run concurrently within the background budget. */
   concurrentOwner?: true;
+  /**
+   * Side effects stay off: the embedded fork runs read-only with session reads scoped to this
+   * session, and native harnesses, whose own tools cannot be narrowed to the optional read-only
+   * list, get no tool calls.
+   */
+  readOnly?: true;
+  /** The person picked this model; refuse instead of running a runtime that keeps its own model. */
+  explicitModel?: true;
   requester?: SessionForkRequester;
   assertCurrent?: () => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;

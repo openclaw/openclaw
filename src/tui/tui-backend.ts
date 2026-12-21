@@ -66,6 +66,7 @@ export type TuiPluginApproval = {
     description?: string | null;
     detail?: string | null;
     hasReviewEvidence?: boolean;
+    sessionGrant?: boolean;
     pluginId?: string | null;
     severity?: "info" | "warning" | "critical" | null;
     toolName?: string | null;

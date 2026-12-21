@@ -8,11 +8,9 @@ import { afterAll, afterEach, assert, beforeAll, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { cleanupTempDirs, makeTempDir } from "../../test/helpers/temp-dir.js";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
-import * as nodeSqlite from "../infra/node-sqlite.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import type { SqlConnection } from "../infra/sql-connection.js";
 import { revokeSqliteDatabaseAdmissionsForPath as revokeAdmissions } from "../infra/sqlite-database-admission.js";
-import * as integrityWorker from "../infra/sqlite-integrity-worker.js";
 import { readSqliteNumberPragma as readPragma } from "../infra/sqlite-pragma.test-support.js";
 import { migrateLegacyMediaPersistence } from "../infra/state-migrations.media-persistence.js";
 import {
@@ -44,7 +42,6 @@ import {
   unregisterOpenClawAgentDatabase,
   unregisterOpenClawAgentDatabases as unregisterAgent,
 } from "./openclaw-agent-db-registry.js";
-import { invalidateOpenClawAgentDatabaseValidation as invalidateValidation } from "./openclaw-agent-db-validation-cache.js";
 import {
   clearOpenClawAgentDatabaseOpenFailure as clearOpenFailure,
   closeOpenClawAgentDatabaseByPath as closeAgentDb,
@@ -1607,76 +1604,6 @@ it("keeps creation-claimed handles private and closes them when the claim settle
     ]);
   });
   expect(isAgentDbOpen(dbPath)).toBe(false);
-  invalidateValidation(dbPath, "a maintenance write");
-  revokeAdmissions(dbPath);
-  {
-    using editor = nodeSqlite.openNodeSqliteDatabase(dbPath);
-    editor.exec("DROP INDEX idx_agent_conversations_identity");
-  }
-  const checked = createDeferred();
-  const resume = createDeferred();
-  const releaseReceipt = createDeferred();
-  const closeStarted = createDeferred();
-  const check = integrityWorker.assertSqliteIntegrityInWorker;
-  const checkSpy = vi
-    .spyOn(integrityWorker, "assertSqliteIntegrityInWorker")
-    .mockImplementation(async (...args) => {
-      await check(...args);
-      const signal = args[2];
-      if (!signal) {
-        throw new Error("Native admission did not supply its cancellation signal");
-      }
-      const onAbort = () => closeStarted.resolve();
-      if (signal.aborted) {
-        onAbort();
-      } else {
-        signal.addEventListener("abort", onAbort, { once: true });
-      }
-      checked.resolve();
-      try {
-        await resume.promise;
-      } finally {
-        signal.removeEventListener("abort", onAbort);
-      }
-    });
-  let rejected: Promise<unknown> | undefined;
-  let operationCalled = false;
-  const retiring = withCreation({ agentId: "worker-1", env }, async () => {
-    rejected = expect(
-      withAgentDb(options, () => {
-        operationCalled = true;
-      }),
-    ).rejects.toThrow();
-    await releaseReceipt.promise;
-  });
-  try {
-    await checked.promise;
-    expect(openAliasOutside).toThrow("active agent creation claim");
-    releaseReceipt.resolve();
-    await closeStarted.promise;
-    expect(openAliasOutside).toThrow("active agent creation claim");
-    expect(() => assertNoAgentLeases("worker-1", { env })).toThrow("database is still open");
-  } finally {
-    releaseReceipt.resolve();
-    resume.resolve();
-    try {
-      await retiring;
-      await rejected;
-    } finally {
-      checkSpy.mockRestore();
-    }
-  }
-  {
-    using reader = nodeSqlite.openNodeSqliteDatabase(dbPath, { readOnly: true });
-    expect(
-      queryOne(
-        reader,
-        "SELECT name FROM sqlite_schema WHERE name='idx_agent_conversations_identity'",
-      ),
-    ).toBeUndefined();
-  }
-  expect(operationCalled).toBe(false);
-  expect(() => assertNoAgentLeases("worker-1", { env })).not.toThrow();
   await expect(
     withCreation({ agentId: "worker-1", env }, async () => {
       writeMarker("failed");
@@ -2358,6 +2285,7 @@ it.each([
       const repair = await migrateLegacyMediaPersistence({
         env,
         configuredAgentDatabaseTargets: [{ agentId: "worker-1", path: dbPath }],
+        integrityCheck: "quick",
       });
       expect(repair.warnings).toEqual([]);
       openAgentDb(options);

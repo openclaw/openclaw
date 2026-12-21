@@ -1085,3 +1085,47 @@ it("switches an inherited Default model to an available runtime with one click",
   await userEvent.click(runtime);
   expect(params.onModelSelect).toHaveBeenCalledExactlyOnceWith("openai/sample", "main", "codex");
 });
+
+it.each([
+  ["mistral", "acp-vibe"],
+  ["opencode", "acp-opencode"],
+  ["qwen", "acp-qwen"],
+  ["github-copilot", "acp-copilot"],
+])("opens one %s tab without changing the %s route", async (provider, harness) => {
+  const { params, update, open, picker } = mountPicker();
+  const native = modelOption(harness, "native");
+  const direct = modelOption(provider, "direct");
+  params.modelOptions = [native, direct, modelOption("other", "other")];
+  params.selectedModelValue = native.value;
+  update();
+  await open();
+  expect(picker.querySelector(modelControlSelector("provider-toggle", harness))).toBeNull();
+  expect(
+    picker
+      .querySelector(modelControlSelector("provider-toggle", provider))
+      ?.getAttribute("aria-selected"),
+  ).toBe("true");
+  expect(option(direct.value)).toBeVisible();
+  await userEvent.click(option(native.value));
+  expect(params.onModelSelect).toHaveBeenCalledWith(native.value, "main", undefined);
+});
+
+it("keeps Vibe visible when the API provider is added without credentials", async () => {
+  const { params, update, open, picker } = mountPicker();
+  const vibe = modelOption("acp-vibe", "local");
+  params.modelOptions = [vibe, modelOption("other", "other")];
+  params.selectedModelValue = vibe.value;
+  update();
+  await open();
+  expect(picker.querySelector(modelControlSelector("provider-toggle", "acp-vibe"))).toBeVisible();
+  params.modelOptions = [
+    modelOption("mistral", "direct", { disabled: true, unavailableReason: "missing-auth" }),
+    ...params.modelOptions,
+  ];
+  update();
+  await waitForSolid(() =>
+    expect(picker.querySelector(modelControlSelector("provider-toggle", "mistral"))).toBeVisible(),
+  );
+  expect(picker.querySelector("[data-chat-model-auth-state]")).toBeNull();
+  expect(option(vibe.value)).toBeVisible();
+});

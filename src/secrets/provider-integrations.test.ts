@@ -218,7 +218,6 @@ describe("secret provider integration presets", () => {
       fs.mkdirSync(path.join(rootDir, "bin"));
       writePluginManifest(rootDir, {
         id: `${origin}-secrets`,
-        ...(origin === "bundled" ? { enabledByDefault: true } : {}),
         secretProviderIntegrations: {
           vault: {
             providerAlias: "vault",

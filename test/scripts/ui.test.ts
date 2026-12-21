@@ -718,6 +718,7 @@ require("node:module").syncBuiltinESMExports();
       "index.html": '<script src="./assets/index.js"></script><link href="./assets/index.css">',
       "assets/index.js": "/* synthetic asset */",
       "assets/index.css": "/* synthetic asset */",
+      "assets/gzip.list": "assets/index.css\nassets/index.js",
     });
     for (const name of ["index.js", "index.css"]) {
       const bytes = Buffer.from("/* synthetic asset */");

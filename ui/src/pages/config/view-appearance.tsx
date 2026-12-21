@@ -225,6 +225,7 @@ export function AppearanceSection(props: ConfigProps) {
   const themeUnavailable = () =>
     props.themeCatalog?.unavailableId === props.theme ||
     (props.theme.includes("/") && Boolean(props.themeCatalog?.themes.length) && !selectedTheme());
+  const checkedTheme = () => (themeUnavailable() ? UI_APPEARANCE_DEFAULTS.theme : props.theme);
   const presentedTheme = createMemo(
     () =>
       selectedTheme() ?? {
@@ -357,12 +358,12 @@ export function AppearanceSection(props: ConfigProps) {
                     class={[
                       "settings-theme-card",
                       `settings-theme-card--${opt().id.includes("/") ? "catalog" : opt().id}`,
-                      { "settings-theme-card--active": opt().id === presentedTheme().id },
+                      { "settings-theme-card--active": opt().id === checkedTheme() },
                     ]}
                     aria-pressed={
                       opt().id === "custom" && !props.hasCustomTheme
                         ? undefined
-                        : opt().id === presentedTheme().id
+                        : opt().id === checkedTheme()
                           ? "true"
                           : "false"
                     }
@@ -384,8 +385,8 @@ export function AppearanceSection(props: ConfigProps) {
                   >
                     <ThemeCardVisual
                       id={opt().id}
-                      activeTheme={presentedTheme().id}
-                      selected={opt().id === presentedTheme().id}
+                      activeTheme={checkedTheme()}
+                      selected={opt().id === checkedTheme()}
                       palette={props.themeCatalog?.palettes?.get(opt().id)}
                     />
                     <span class="settings-theme-card__label">{opt().label}</span>

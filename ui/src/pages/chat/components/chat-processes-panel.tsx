@@ -30,7 +30,7 @@ import "../../../styles/session-panel-rail.css";
 import "./chat-session-panels.css";
 import "./chat-processes-panel.css";
 
-export type ChatProcessesPanelProps = SessionPanelProps & {
+type ChatProcessesPanelProps = SessionPanelProps & {
   mobile: boolean;
   showRequest?: () => ChatProcessShowRequest | undefined;
   onBackToDetails?: (instanceId: string, source: HTMLButtonElement) => void;

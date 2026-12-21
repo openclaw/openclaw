@@ -134,26 +134,14 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "agent-tool-usage-import", ...input }),
     (value) => value.scan,
   ),
+  readTrajectoryLogSource: reader(
+    (input) => ({ kind: "trajectory-log-source", ...input }),
+    (value) => value.source,
+  ),
   readTrajectoryEvents: reader(
     (input) => ({ kind: "trajectory-events", ...input }),
     (value) => value.events,
   ),
-  readTrajectoryRetention(input, options) {
-    const captured = {
-      ...input,
-      input: { ...input.input },
-      expectedIdentity: { ...input.expectedIdentity },
-      env: captureSessionTranscriptStorageEnvironment(input.env),
-    };
-    return this.runRequest(
-      () => ({ kind: "trajectory-retention", ...captured }),
-      JSON.stringify(captured).length * 2,
-      (value) => value.plan,
-      options.signal,
-      undefined,
-      { timeoutMs: options.timeoutMs },
-    );
-  },
   readCleanup: reader(
     (input) => ({ kind: "session-cleanup", ...input }),
     (value) => value,
@@ -310,6 +298,10 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "session-maintenance-usage", ...input }),
     (value) => value,
   ),
+  isColdStoreIdle: reader(
+    (input) => ({ kind: "cold-store-idle", ...input }),
+    (value) => value.idle,
+  ),
   readColdStorageInventory: reader(
     (input) => ({ kind: "cold-storage-inventory", ...input }),
     (value) => value,
@@ -370,20 +362,23 @@ const readers: Readers & ThisType<ReaderContext> = {
   async run(prepare, inputBytes) {
     return this.runRequest(prepare, inputBytes, (value) => value);
   },
-  async readTranscript(input, signal) {
+  async readTranscript(input, signal, observeEventJson) {
     const caller = input.caller ?? getSessionTranscriptHydrationCaller();
+    const request =
+      observeEventJson && !input.includeEventJson ? { ...input, includeEventJson: true } : input;
     const streamSelection = input.limits && "compaction" in input.limits && input.limits.compaction;
     const decoder = createSessionTranscriptHydrationDecoder({
       includeEventJson: input.includeEventJson,
       selected: streamSelection,
+      observeEventJson,
     });
     const receiveChunk = (raw: unknown) => {
       // SAFETY: The paired local hydration worker constructs this typed envelope.
       decoder.accept(raw as SessionTranscriptHydrationChunk);
     };
     return await this.runRequest(
-      () => ({ kind: "transcript-hydration", ...input, caller }),
-      JSON.stringify(input).length * 2,
+      () => ({ kind: "transcript-hydration", ...request, caller }),
+      JSON.stringify(request).length * 2,
       (value) => decoder.finish(value),
       signal,
       !input.limits || streamSelection ? receiveChunk : undefined,

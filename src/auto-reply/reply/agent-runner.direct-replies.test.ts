@@ -87,16 +87,27 @@ it.each<ReplyPayload | undefined>([
 it.each([
   { summaryRefused: undefined, text: "/new or a larger model" },
   { summaryRefused: true, text: "Context trimmed because the summarizer refused" },
+  {
+    summaryRefused: undefined,
+    historyDropped: true,
+    text: "Older conversation history was not in view",
+  },
 ])(
   "returns degraded warnings without a dispatcher (refused=$summaryRefused)",
-  async ({ summaryRefused, text }) => {
+  async ({ summaryRefused, historyDropped, text }) => {
     const result = await runEmptyDirectReply({
       payloads: [{ text: "continued answer" }],
       agentEvents: [
         { stream: "compaction", data: { phase: "start" } },
         {
           stream: "compaction",
-          data: { phase: "end", completed: true, qualityDegraded: true, summaryRefused },
+          data: {
+            phase: "end",
+            completed: true,
+            qualityDegraded: true,
+            summaryRefused,
+            historyDropped,
+          },
         },
       ],
     });

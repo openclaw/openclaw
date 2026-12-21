@@ -58,7 +58,7 @@ export type SkillsSourcePlanInput = {
     "pluginMetadataSnapshot" | "pluginSkillRoots" | "agentSkillsDirs"
   >;
   pluginContributions?: PluginSkillContribution[];
-  agentSkillsDirs?: string[];
+  agentSkillsDirs?: WorkspaceSkillSourcePlanOptions["agentSkillsDirs"];
   acpRuntimeAvailable: boolean;
 };
 

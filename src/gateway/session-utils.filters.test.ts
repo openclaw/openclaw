@@ -1,6 +1,14 @@
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { SessionsListParams } from "../../packages/gateway-protocol/src/schema/sessions-list.js";
 import { validateSessionsListParams } from "../../packages/gateway-protocol/src/validators/sessions.js";
+import {
+  addSession,
+  deleteSession,
+  markExited,
+  markProcessAwaitedByYield,
+  retireExecYieldWake,
+} from "../agents/bash-process-registry.js";
+import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
 import type { SessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -13,6 +21,7 @@ import { filterSessionEntries } from "./session-list-filters.js";
 import { listSessionFixture } from "./session-list.test-support.js";
 import { createSessionRowProjectionFixture } from "./session-row-projection.test-support.js";
 import {
+  listProjectedSessions,
   prepareProjectedSessionList,
   prepareSessionRowSelection,
   selectSessionEntries,
@@ -94,6 +103,61 @@ it("skips visibility memo work for unrestricted lists and retains request filter
   expect(selectSessionEntries(restricted.filters).entries.map(([key]) => key)).toEqual([
     sessionKey("own"),
   ]);
+});
+
+it("lists awaited commands without inventing runs or exposing detached and private work", async () => {
+  const projection = projectionFixture({
+    store: rows({
+      awaited: { createdActor: actor(adaId) },
+      detached: { createdActor: actor(adaId) },
+      hidden: { createdActor: actor(bobId), visibility: "draft" },
+      otherAgent: { createdActor: actor(adaId) },
+    }),
+  });
+  const client = createOperatorClient({ profileId: adaId, scopes: ["operator.read"] });
+  client.preparedSessionProfile = { profileId: adaId, aliases: new Set([adaId]), role: null };
+  const names = ["awaited", "detached", "hidden", "otherAgent"];
+  const commands = names.map((name) => {
+    const command = createProcessSessionFixture({ id: name, backgrounded: true });
+    command.scopeKey = name === "awaited" ? name : sessionKey(name);
+    command.sessionKey = sessionKey(name);
+    command.agentId = name === "otherAgent" ? "other" : "main";
+    command.notifySessionTarget = {
+      sessionId: "notification-recipient",
+      sessionKey: sessionKey("recipient"),
+      storePath: `${storePath}/sessions.json`,
+      generation: name,
+    };
+    addSession(command);
+    onTestFinished(() => deleteSession(command.id));
+    return command;
+  });
+  const active = () =>
+    listProjectedSessions({
+      projection,
+      context: requestContext(cfg),
+      client,
+      opts: { activeOnly: true },
+    });
+  expect((await active()).sessions).toEqual([]);
+  for (const command of commands.filter((candidate) => candidate.id !== "detached")) {
+    await markProcessAwaitedByYield(command, command.id);
+  }
+  const waiting = (await active()).sessions;
+  expect(waiting.map((row) => row.key)).toEqual([sessionKey("awaited")]);
+  expect(waiting[0]).toMatchObject({
+    hasActiveRun: false,
+    activeRunIds: [],
+    waitingForBackgroundProcess: true,
+    yieldWaitReasons: ["background-command"],
+  });
+  expect(waiting[0]?.status).toBeUndefined();
+  await Promise.all(retireExecYieldWake("awaited", sessionKey("awaited"), "main"));
+  expect((await active()).sessions).toEqual([]);
+  await markProcessAwaitedByYield(commands[0]!, "awaited");
+  expect((await active()).sessions).toHaveLength(1);
+  markExited(commands[0]!, 0, null, "completed");
+  expect((await active()).sessions).toEqual([]);
 });
 
 it.each([true, false])("pages owner-first rows with full-roster facets (ordered=%s)", (ordered) => {

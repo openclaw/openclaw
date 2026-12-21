@@ -27,6 +27,8 @@ const PROPAGATED_SPAN_CONTEXT = {
   traceFlags: 1,
   isRemote: true,
 } as const;
+const JAEGER_WARNING =
+  "The Jaeger propagator is deprecated. Migrate all peers to tracecontext,baggage before removing jaeger from OTEL_PROPAGATORS.";
 const W3C_CARRIER = { traceparent: `00-${TRACE_ID}-${SPAN_ID}-01` };
 function roundtrip(value: string, incoming: Record<string, string>, outgoing = { ...incoming }) {
   return { value, incoming, outgoing };
@@ -119,8 +121,20 @@ test.each<{
         "uber-trace-id": `${TRACE_ID}:${SPAN_ID}:0:01`,
       },
     ),
-    warning:
-      'The Jaeger propagator is deprecated and will be removed in a future release. Use the W3C TraceContext propagator ("tracecontext") instead.',
+    warning: JAEGER_WARNING,
+  },
+  {
+    ...roundtrip(
+      "jaeger,tracecontext,baggage",
+      { "uber-trace-id": `${TRACE_ID}:${SPAN_ID}:0:1`, "uberctx-tenant": "a%2Fb" },
+      {
+        "uber-trace-id": `${TRACE_ID}:${SPAN_ID}:0:01`,
+        "uberctx-tenant": "a%2Fb",
+        ...W3C_CARRIER,
+        baggage: "tenant=a%2Fb",
+      },
+    ),
+    warning: JAEGER_WARNING,
   },
 ])(
   "configures and roundtrips OTEL_PROPAGATORS=$value",
