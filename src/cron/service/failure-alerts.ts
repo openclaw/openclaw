@@ -423,6 +423,23 @@ export function retargetFailureDelivery(
   if (clearAlert) {
     patch = { ...patch, failureAlert: { ...requested.failureAlert, accountId: null } };
   }
+  const alert = patch.failureAlert;
+  if (
+    alert &&
+    ("mode" in alert || "channel" in alert) &&
+    !("to" in alert) &&
+    previous.failureAlert &&
+    next.failureAlert &&
+    next.failureAlert.to
+  ) {
+    const before = previous.failureAlert.mode ?? resolveFailureAlert(state, previous)?.mode;
+    const after = next.failureAlert.mode ?? resolveFailureAlert(state, next)?.mode;
+    if (before !== after) {
+      const failureAlert = { ...alert, to: null };
+      next.failureAlert = mergeCronFailureAlert(next.failureAlert, failureAlert);
+      patch = { ...patch, failureAlert };
+    }
+  }
   const direct =
     (clearNested || clearAlert) &&
     next.delivery &&
