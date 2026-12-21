@@ -28,12 +28,46 @@ export async function selectTestTransport(env: Record<string, string | undefined
     : { kind: "runtime-bus" as const, address: `unix:path=${runtimeDir}/bus`, runtimeDir };
 }
 
+const containerMarkers = new Map<string, string>();
+const isContainerMarker = (file: unknown): file is string =>
+  typeof file === "string" &&
+  (file.startsWith("/run/.") || file === "/etc/profile.d/distrobox_profile.sh");
+
+export function setContainerMarker(file: string, text = ""): void {
+  containerMarkers.set(file, text);
+}
+
+export function clearContainerMarkers(): void {
+  containerMarkers.clear();
+}
+
 const inodes = new Map<string, number>();
 const within = (file: string, dir: string) => file === dir || file.startsWith(`${dir}/`);
 
 export function withHostUserRuntime(actual: typeof NodeFs): typeof NodeFs {
   return {
     ...actual,
+    existsSync: new Proxy(actual.existsSync, {
+      apply(existsSync, self, args) {
+        const [file] = args;
+        return isContainerMarker(file)
+          ? containerMarkers.has(file)
+          : Reflect.apply(existsSync, self, args);
+      },
+    }),
+    readFileSync: new Proxy(actual.readFileSync, {
+      apply(readFileSync, self, args) {
+        const [file] = args;
+        if (!isContainerMarker(file)) {
+          return Reflect.apply(readFileSync, self, args);
+        }
+        const text = containerMarkers.get(file);
+        if (text === undefined) {
+          throw Object.assign(new Error(`ENOENT: ${file}`), { code: "ENOENT" });
+        }
+        return text;
+      },
+    }),
     statSync: new Proxy(actual.statSync, {
       apply(statSync, self, args) {
         const [file] = args;
