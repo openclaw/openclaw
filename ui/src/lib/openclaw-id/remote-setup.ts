@@ -115,6 +115,7 @@ export async function prepareRemoteSetup(
   return {
     kit,
     hostname,
+    subject: { accountId: context.accountId, clawId: context.clawId },
     kitId: bytesToBase64url(await sha256(utf8(ownerKey))).slice(0, 12),
     async approve(): Promise<RemoteSetupApproval> {
       const approval = await client.request<{
