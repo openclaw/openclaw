@@ -14,7 +14,6 @@ import { requireGit } from "../../agents/worktrees/git.js";
 import { getRegistryWorktree } from "../../agents/worktrees/registry.test-support.js";
 import {
   finishRetiredCheckoutForExpiryFixture,
-  removeForExpiry,
   waitForRetiredCheckoutCleanup,
 } from "../../agents/worktrees/service.test-support.js";
 import { clearRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -927,7 +926,7 @@ it("reports successful native eviction and restores accepted workspace contents"
 it("waits between failed scheduled expiry checks but allows immediate manual recovery", async () => {
   const { service, registry, retentionMs } = await archiveFixture();
   const projection = await prepare();
-  const removed = await removeForExpiry(service, owner.worktree);
+  const removed = await service.remove({ id: owner.worktree.id, reason: "retention" });
   expect(removed.removed).toBe(true);
   await finishRetiredCheckoutForExpiryFixture(owner.worktree);
   expect(await readProjection()).toMatchObject({ pending_ref: null, baseline_json: null });
