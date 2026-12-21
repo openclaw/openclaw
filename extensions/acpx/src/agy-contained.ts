@@ -3,7 +3,9 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { root as openRoot } from "@openclaw/fs-safe/root";
 import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import type { AcpRuntimeHandle, AcpRuntimeStatus } from "../runtime-api.js";
 import { readAcpSelectOption } from "./harness-config-option.js";
@@ -108,19 +110,24 @@ async function linkExact(target: string, linkPath: string): Promise<void> {
   await fs.symlink(target, linkPath);
 }
 
+async function findGitRoot(cwd: string): Promise<string | undefined> {
+  for (let dir = cwd; ; dir = path.dirname(dir)) {
+    if (await exists(path.join(dir, ".git"))) {
+      return dir;
+    }
+    if (path.dirname(dir) === dir) {
+      return undefined;
+    }
+  }
+}
+
 async function assertOutsideWorkspace(cwd: string): Promise<void> {
   if (await exists(path.join(cwd, ".agents"))) {
     throw containmentError(`${path.join(cwd, ".agents")} must not exist.`);
   }
-  for (let dir = cwd; ; dir = path.dirname(dir)) {
-    if (await exists(path.join(dir, ".git"))) {
-      throw containmentError(
-        `${cwd} is inside the git repository at ${dir}. Move the OpenClaw state directory outside any git repository.`,
-      );
-    }
-    if (path.dirname(dir) === dir) {
-      return;
-    }
+  const repo = await findGitRoot(cwd);
+  if (repo) {
+    throw containmentError(`${cwd} is inside the git repository at ${repo}.`);
   }
 }
 
@@ -153,18 +160,33 @@ function isAuditedVersion(version: string): boolean {
   return true;
 }
 
-const rootBuilds = new Map<string, Promise<void>>();
+const rootBuilds = new Map<string, Promise<string>>();
 
-async function buildContainedRoot(root: string): Promise<void> {
+async function buildContainedRoot(root: string, stateDir: string): Promise<string> {
   const geminiDir = path.join(root, "gemini");
   const cliDir = path.join(geminiDir, "antigravity-cli");
-  const cwd = path.join(root, "cwd");
   const token = path.join(os.homedir(), ".gemini", "antigravity-cli", AGY_TOKEN_FILE);
   await Promise.all([
     fs.mkdir(path.join(geminiDir, "config"), { recursive: true }),
     fs.mkdir(cliDir, { recursive: true }),
-    fs.mkdir(cwd, { recursive: true }),
   ]);
+  const temp = (await findGitRoot(await fs.realpath(stateDir)))
+    ? await openRoot(resolvePreferredOpenClawTmpDir())
+    : undefined;
+  const name = temp ? `agy-contained-${sha256Hex(path.resolve(root))}` : "cwd";
+  const cwd = path.join(temp?.rootDir ?? root, name);
+  if (temp) {
+    try {
+      await temp.ensureRoot({ private: true });
+      await temp.mkdir(name, { private: true, mutationSymlinks: "reject" });
+    } catch {
+      throw containmentError(
+        "the working directory must be private and owned by the current user.",
+      );
+    }
+  } else {
+    await fs.mkdir(cwd, { recursive: true });
+  }
   const denyScript = path.join(root, "deny.mjs");
   await Promise.all([
     linkExact(token, path.join(cliDir, AGY_TOKEN_FILE)),
@@ -173,6 +195,14 @@ async function buildContainedRoot(root: string): Promise<void> {
     writeExact(path.join(geminiDir, "config", "hooks.json"), buildAgyContainedHooks(denyScript)),
   ]);
   await assertOutsideWorkspace(cwd);
+  const resolved = await fs.realpath(cwd);
+  if (temp && resolved !== path.join(temp.rootReal, name)) {
+    throw containmentError("the working directory must remain inside the private temp directory.");
+  }
+  if (resolved !== cwd) {
+    await assertOutsideWorkspace(resolved);
+  }
+  return cwd;
 }
 
 export function isNativeAgyLaunch(command: readonly string[]): boolean {
@@ -249,13 +279,12 @@ export async function prepareAgyContainedLaunch(params: {
   }
   const root = path.join(params.stateDir, "acpx", "agy-contained");
   const geminiDir = path.join(root, "gemini");
-  const cwd = path.join(root, "cwd");
   let building = rootBuilds.get(root);
   if (!building) {
-    building = buildContainedRoot(root).finally(() => rootBuilds.delete(root));
+    building = buildContainedRoot(root, params.stateDir).finally(() => rootBuilds.delete(root));
     rootBuilds.set(root, building);
   }
-  await building;
+  const cwd = await building;
   const command = [
     ...params.command,
     "--gemini-dir",

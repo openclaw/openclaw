@@ -903,7 +903,20 @@ export async function runAcpHarnessAttempt(params: {
         sessionOptions: { systemPrompt: { append: systemPromptAppend } },
       }),
     });
-    let handle = await runtime.ensureSession(target());
+    const ensureSession = async (recheck: boolean) => {
+      if (recheck && contained && params.containment) {
+        const launch = await prepareAgyContainedLaunch({
+          ...params.containment,
+          command: params.command,
+        });
+        assertActive();
+        if (launch.cwd !== contained.cwd) {
+          throw sessionChanged();
+        }
+      }
+      return runtime.ensureSession(target());
+    };
+    let handle = await ensureSession(staleRetried || expected !== undefined);
     assertActive();
     const supportsToolAttachment =
       (params.agent === "antigravity" && isNativeAgyLaunch(params.command)) ||
@@ -992,7 +1005,7 @@ export async function runAcpHarnessAttempt(params: {
       });
       await abandonPreflight();
       assertActive();
-      handle = await runtime.ensureSession(target());
+      handle = await ensureSession(true);
       assertActive();
     }
     const advertisesAntigravity = await runtime.advertisesAntigravity({ handle });

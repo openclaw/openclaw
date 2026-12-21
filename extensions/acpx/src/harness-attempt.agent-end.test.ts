@@ -2608,6 +2608,42 @@ describe("runAcpHarnessAttempt contained turns", () => {
     expect(streamMock.consume).not.toHaveBeenCalled();
   });
 
+  it.each(["reattach", "stale", "recreate"])("rechecks the contained cwd on %s", async (stage) => {
+    const runtime = containedRuntime(["default"]);
+    const cwd = path.join(testState.workspaceDir, "private");
+    const refused = new Error("private working directory unavailable");
+    containedMock.prepare.mockImplementation(async () => {
+      await fs.mkdir(cwd, { recursive: true, mode: 0o700 });
+      return { command: ["agy", "acp"], cwd };
+    });
+    if (stage === "reattach") {
+      runtime.close.mockImplementationOnce(async () => {
+        containedMock.prepare.mockRejectedValueOnce(refused);
+      });
+    } else {
+      streamMock.consume.mockImplementationOnce(async () => {
+        await fs.rmdir(cwd);
+        if (stage === "stale") {
+          containedMock.prepare.mockRejectedValueOnce(refused);
+        }
+        throw new AcpRuntimeError("ACP_TURN_FAILED", "stale", { detailCode: ACPX_STALE_HANDLE });
+      });
+    }
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    const result = await runContained(
+      makeInput({ pluginHarnessToolPolicyRestricted: true }),
+      runtime,
+    );
+    if (stage === "recreate") {
+      expect(result.terminal.kind).toBe("ok");
+      expect((await fs.stat(cwd)).isDirectory()).toBe(true);
+      expect(runtime.ensureSession.mock.calls.at(-1)?.[0].cwd).toBe(cwd);
+    } else {
+      expect(result.terminal).toMatchObject({ kind: "failed", error: refused });
+      expect(runtime.ensureSession).toHaveBeenCalledTimes(stage === "reattach" ? 1 : 2);
+    }
+  });
+
   it("keeps an unrestricted turn in its normal session", async () => {
     streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
     const runtime = containedRuntime(["auto"]);

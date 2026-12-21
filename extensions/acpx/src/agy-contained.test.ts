@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { prepareAgyContainedLaunch, withAgyThrowawayGeminiDir } from "./agy-contained.js";
@@ -16,7 +17,11 @@ async function installAgy(version: string) {
 }
 
 beforeEach(async () => {
-  root = await fs.realpath(directories.make("acpx-agy-contained-"));
+  vi.stubEnv("OPENCLAW_INTERNAL_WORKER_TMPDIR", undefined);
+  root = await fs.realpath(
+    directories.make("acpx-agy-contained-", resolvePreferredOpenClawTmpDir()),
+  );
+  vi.stubEnv("OPENCLAW_INTERNAL_WORKER_TMPDIR", path.join(root, "private"));
   const bin = path.join(root, "bin");
   await fs.mkdir(bin);
   const signedIn = path.join(os.homedir(), ".gemini", "antigravity-cli");
@@ -113,36 +118,117 @@ describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () =>
     ).resolves.toMatchObject({ cwd: expect.any(String) });
   });
 
-  it("builds one contained dir for concurrent first turns", async () => {
-    const stateDir = path.join(root, "state");
-    const launches = await Promise.all(
-      [1, 2, 3].map(() => prepareAgyContainedLaunch({ stateDir, command: [cli, "acp"] })),
-    );
-    expect(new Set(launches.map((launch) => JSON.stringify(launch))).size).toBe(1);
+  it("isolates working directories from git-tracked state and from each other", async () => {
+    const repo = path.join(root, "repo");
+    await fs.mkdir(path.join(repo, ".git"), { recursive: true });
+    const launch = (stateDir: string) =>
+      prepareAgyContainedLaunch({ stateDir, command: [cli, "acp"] });
+    const first = await launch(repo);
+    const second = await launch(path.join(repo, "state"));
+    expect(path.dirname(first.cwd)).toBe(resolvePreferredOpenClawTmpDir());
+    expect(path.dirname(second.cwd)).toBe(resolvePreferredOpenClawTmpDir());
+    expect(first.cwd).not.toBe(second.cwd);
+    expect((await fs.stat(first.cwd)).mode & 0o777).toBe(0o700);
+    await fs.rmdir(first.cwd);
+    expect(await launch(repo)).toEqual(first);
   });
 
-  it("refuses a contained cwd inside a git repository", async () => {
-    await fs.mkdir(path.join(root, "repo", ".git"), { recursive: true });
-    await expect(
-      prepareAgyContainedLaunch({
-        stateDir: path.join(root, "repo", "state"),
-        command: [cli, "acp"],
-      }),
-    ).rejects.toMatchObject({
-      userMessage: expect.stringContaining(
-        `inside the git repository at ${path.join(root, "repo")}`,
-      ),
-    });
-  });
-
-  it("refuses a contained cwd that holds workspace customizations", async () => {
+  it("refuses a non-private temp root without changing its permissions", async () => {
     const stateDir = path.join(root, "state");
-    await fs.mkdir(path.join(stateDir, "acpx", "agy-contained", "cwd", ".agents"), {
-      recursive: true,
-    });
+    await fs.mkdir(path.join(stateDir, ".git"), { recursive: true });
+    const temp = path.join(root, "private");
+    await fs.mkdir(temp, { recursive: true });
+    await fs.chmod(temp, 0o750);
     await expect(
       prepareAgyContainedLaunch({ stateDir, command: [cli, "acp"] }),
-    ).rejects.toMatchObject({ userMessage: expect.stringContaining(".agents must not exist") });
+    ).rejects.toMatchObject({
+      name: "AgentHarnessPreflightError",
+    });
+    expect((await fs.stat(temp)).mode & 0o777).toBe(0o750);
+    expect(await fs.readdir(temp)).toEqual([]);
+  });
+
+  it.each(["shared", "redirected", "file"])(
+    "refuses %s storage without repairing it",
+    async (kind) => {
+      const stateDir = path.join(root, "state");
+      await fs.mkdir(path.join(stateDir, ".git"), { recursive: true });
+      const launch = () => prepareAgyContainedLaunch({ stateDir, command: [cli, "acp"] });
+      const first = await launch();
+      const { cwd } = first;
+      const created = await fs.lstat(cwd);
+      expect(created.uid).toBe(process.getuid?.());
+      expect(await launch()).toEqual(first);
+      expect((await fs.lstat(cwd)).ino).toBe(created.ino);
+
+      const other = path.join(root, "other");
+      await fs.mkdir(other, { mode: 0o700 });
+      if (kind === "shared") {
+        await fs.chmod(cwd, 0o750);
+      } else {
+        await fs.rmdir(cwd);
+        if (kind === "redirected") {
+          await fs.symlink(other, cwd, "dir");
+        } else {
+          await fs.writeFile(cwd, "fixture");
+        }
+      }
+      const before = await fs.lstat(cwd);
+      await expect(launch()).rejects.toMatchObject({ name: "AgentHarnessPreflightError" });
+      expect(await fs.lstat(cwd)).toMatchObject({ ino: before.ino, mode: before.mode });
+      expect((await fs.stat(other)).mode & 0o777).toBe(0o700);
+      expect(await fs.readdir(other)).toEqual([]);
+    },
+  );
+
+  describe.each([false, true])("Git-backed state: %s", (tracked) => {
+    const launch = () =>
+      prepareAgyContainedLaunch({ stateDir: path.join(root, "state"), command: [cli, "acp"] });
+    beforeEach(async () => {
+      if (tracked) {
+        await fs.mkdir(path.join(root, "state", ".git"), { recursive: true });
+      }
+    });
+    it("builds one contained dir for concurrent first turns", async () => {
+      const launches = await Promise.all([launch(), launch(), launch()]);
+      expect(new Set(launches.map((entry) => JSON.stringify(entry))).size).toBe(1);
+    });
+    it.each([".git", ".agents"])(
+      "rechecks %s on the admitted working directory",
+      async (marker) => {
+        const first = await launch();
+        const dir = path.dirname(first.cwd);
+        const target = path.join(marker === ".git" ? dir : first.cwd, marker);
+        await fs.mkdir(target);
+        await expect(launch()).rejects.toMatchObject({
+          name: "AgentHarnessPreflightError",
+          userMessage: expect.stringContaining(
+            marker === ".git" ? `inside the git repository at ${dir}` : ".agents must not exist",
+          ),
+        });
+        await fs.rmdir(target);
+        expect(await launch()).toEqual(first);
+      },
+    );
+  });
+
+  it.each([".git", ".agents"])("rechecks %s on a resolved ordinary cwd", async (marker) => {
+    const launch = () =>
+      prepareAgyContainedLaunch({ stateDir: path.join(root, "state"), command: [cli, "acp"] });
+    const first = await launch();
+    const dir = path.join(root, "resolved");
+    await fs.mkdir(path.join(dir, "cwd"), { recursive: true });
+    await fs.rmdir(first.cwd);
+    await fs.symlink(path.join(dir, "cwd"), first.cwd, "dir");
+    await fs.mkdir(path.join(marker === ".git" ? dir : path.join(dir, "cwd"), marker));
+    await expect(launch()).rejects.toMatchObject({
+      name: "AgentHarnessPreflightError",
+      userMessage: expect.stringContaining(
+        marker === ".git" ? `inside the git repository at ${dir}` : ".agents must not exist",
+      ),
+    });
+    await fs.unlink(first.cwd);
+    expect(await launch()).toEqual(first);
   });
 
   it("refuses an Antigravity CLI older than the audited release", async () => {
