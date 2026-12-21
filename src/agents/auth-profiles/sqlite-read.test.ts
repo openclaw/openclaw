@@ -21,6 +21,7 @@ import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db-c
 import { openTrackedStateDatabase } from "../../state/openclaw-state-db-handle.js";
 import * as rootContext from "../../state/openclaw-state-worker-context.js";
 import * as sharedWorker from "../../state/openclaw-state-worker-store.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { authProfileFileChanges } from "./file-state.js";
 import { runtimeAuthProfileRowsCache } from "./runtime-persisted-rows.js";
 import { noteRuntimeAuthProfileStorePersistedMutation } from "./runtime-snapshots.js";
@@ -324,7 +325,7 @@ describe("prepared auth profile row reads", () => {
     let requests = 0;
     child.read.mockImplementation(async () => {
       if (requests++ === 0) {
-        await cleanup.hold();
+        await cleanup.wait();
         throw failure;
       }
       return { ...structuredClone(rows), cacheable: false };

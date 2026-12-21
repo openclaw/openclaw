@@ -322,18 +322,18 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     setReplyPayloadMetadata(reply, { onFinalDeliverySuccess });
     mocks.routeReply.mockResolvedValueOnce({ ok: false, delivered: true, messageId: "first" });
     transcriptMocks.appendAssistantMessageToSessionTranscript.mockClear();
-    const result = await dispatchTestReply(
-      buildTestCtx({
+    const result = await dispatchReplyFromConfig({
+      ctx: buildTestCtx({
         Provider: "exec-event",
         Surface: "exec-event",
         OriginatingChannel: "slack",
         OriginatingTo: "channel:C123",
         SessionKey: "agent:main:main",
       }),
-      emptyConfig,
-      createDispatcher(),
-      async () => reply,
-    );
+      cfg: emptyConfig,
+      dispatcher: createDispatcher(),
+      replyResolver: async () => reply,
+    });
 
     expect(mocks.routeReply).toHaveBeenCalledTimes(1);
     expect(result.counts.final).toBe(0);
