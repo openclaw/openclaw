@@ -474,6 +474,7 @@ describe("installScheduledTask", () => {
           after: null,
         })),
         guards: [],
+        task: { beforeSha256: "0".repeat(64), afterPolicySha256: "0".repeat(64) },
       }),
     );
 
