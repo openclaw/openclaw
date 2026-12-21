@@ -107,7 +107,6 @@ it.each([false, true])(
       policyContext: creator.policyContext,
       auth: { kind: "prepared-profile", profileId: "openai:work", accountId: "acct-1" },
     });
-    // Round-trip the persisted cron envelope; current settings no longer enforce read-only.
     const serializedAuthority = JSON.stringify(captured);
     const stored: Awaited<ReturnType<typeof captureScheduledCodexAppAuthority>> =
       JSON.parse(serializedAuthority);

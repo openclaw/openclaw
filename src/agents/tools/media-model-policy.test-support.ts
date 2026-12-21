@@ -33,7 +33,7 @@ export function createMediaModelPolicyFixture(
     },
     modelPolicy: prepareOperatorModelPolicy({
       cfg,
-      policy: { sourceAgent: "main" },
+      policy: { sourceAgent: "main", deny: ["test-provider/blocked"] },
       manifestPlugins: [],
     }),
   });

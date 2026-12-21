@@ -24,7 +24,12 @@ export function materializeSessionRowIfChanged(
     membership === record.membership &&
     previous.source.entry === input.entry &&
     previous.source.cfg === input.cfg;
-  const materialized = deepCompared && isDeepStrictEqual(previous, next) ? previous : next;
+  const materialized =
+    deepCompared &&
+    isDeepStrictEqual(previous.row, next.row) &&
+    isDeepStrictEqual(previous.source, next.source)
+      ? previous
+      : next;
   if (
     recordSessionRowMaterialization(
       !previous ? "created" : materialized === previous ? "reused" : "rebuilt",
@@ -45,7 +50,6 @@ const equal = (left: unknown, right: unknown) =>
   Object.is(left, right) ||
   (typeof left === "object" && left !== null && isDeepStrictEqual(left, right));
 
-/** Resolved inputs stay live; compare against the existing graph instead of retaining a second one. */
 function sessionRowMaterializationMatches(
   record: Row,
   input: ReturnType<typeof readSessionRowInputs>["inputs"],
@@ -55,7 +59,6 @@ function sessionRowMaterializationMatches(
   if (
     !record.materialized ||
     record.membership !== membership ||
-    // Native auth affects the model revision even when the displayed model is unchanged.
     !record.facts?.matchesRuntimeOwnership(input.preparedRuntimeOwnership) ||
     record.profileRevision !== revisions.profileRevision ||
     record.subagentRevision !== revisions.subagentRevision
@@ -76,6 +79,7 @@ function sessionRowMaterializationMatches(
     equal(source.configuredAgentIds, input.configuredAgentIds) &&
     equal(source.selectedModel, input.selectedModel) &&
     equal(source.rowModelIdentity, input.rowModelIdentity) &&
+    row.modelDisplayName === thinking.catalogEntry?.name &&
     equal(source.thinkingProjection.acpMeta, thinking.acpMeta) &&
     equal(source.thinkingProjection.agentRuntime, thinking.agentRuntime) &&
     row.thinkingLevel === thinking.thinkingLevel &&

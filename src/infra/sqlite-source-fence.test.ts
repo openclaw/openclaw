@@ -6,8 +6,8 @@ import type { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { getEnvironmentData, setEnvironmentData } from "node:worker_threads";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { waitForGate } from "../agents/entered-gate.test-support.js";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
 import {
   createSqliteSourceFenceAdmission,
@@ -143,10 +143,7 @@ async function pausedPersist(
     await operation.result.catch(() => {});
   });
   const stage = { retry: 3, commit: 2, validate: 1 }[phase];
-  await withinTest(
-    awaitGateBeforeSettlement(gate.reached(stage), operation.result, `${phase} gate not reached`),
-    signal,
-  );
+  await waitForGate(gate.reached(stage), operation.result, `${phase} gate not reached`, signal);
   return { ...operation, release: () => gate.release() };
 }
 
@@ -199,7 +196,6 @@ function persist(
       return admission;
     },
   );
-  // Rejections are asserted after the deterministic gate, without an unhandled interval.
   void result.catch(() => {});
   return { result, receipts, settlements, controller, source, destination };
 }
@@ -229,7 +225,6 @@ it("settles accepted commits while MAIN waits on the source lock", async ({ sign
   assertRows(second, "native-waiter");
   first.exec("PRAGMA busy_timeout = 10000");
   operation.release();
-  // This native call cannot service host-message admission.
   first.exec("BEGIN IMMEDIATE; UPDATE authority SET revision = 2 WHERE id = 1; COMMIT");
   expect(await operation.result).toEqual(fact("native-waiter"));
   assertRows(second, "native-waiter", true);
@@ -287,7 +282,6 @@ it("releases earlier empty reservations when a later physical lock is busy", asy
   const [lower, higher] =
     firstIdentity.physical.key < secondIdentity.physical.key ? [first, second] : [second, first];
   higher.exec("BEGIN IMMEDIATE");
-  // Release this lock before draining the paused producer on failure.
   cleanups.push(() => {
     if (higher.isTransaction) {
       higher.exec("ROLLBACK");

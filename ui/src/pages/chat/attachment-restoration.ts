@@ -1,8 +1,18 @@
+import { isNativeAudioMime } from "@openclaw/media-core/constants";
+import { HEADERLESS_CSV_MIME_TYPE } from "@openclaw/media-core/mime";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 
-/** Restores durable first-turn payloads into visible, locked composer chips. */
+const RESTORED_ATTACHMENT_BASE64 = /^[A-Za-z0-9+/]+={0,2}$/u;
+
+export function restoreRecordingIntent(
+  type: unknown,
+  mimeType: string,
+): Pick<ChatAttachment, "recordedAudio"> {
+  return type === "native-audio" && isNativeAudioMime(mimeType) ? { recordedAudio: true } : {};
+}
+
 export function restoreChatApiAttachments(attachments?: readonly unknown[]): ChatAttachment[] {
   return (attachments ?? []).flatMap((value) => {
     const attachment = asOptionalObjectRecord(value);
@@ -12,8 +22,9 @@ export function restoreChatApiAttachments(attachments?: readonly unknown[]): Cha
     const mimeType = typeof attachment.mimeType === "string" ? attachment.mimeType.trim() : "";
     const content = typeof attachment.content === "string" ? attachment.content : "";
     if (
-      !/^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/i.test(mimeType) ||
-      !/^[A-Za-z0-9+/]+={0,2}$/.test(content)
+      (mimeType !== HEADERLESS_CSV_MIME_TYPE &&
+        !/^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/i.test(mimeType)) ||
+      !RESTORED_ATTACHMENT_BASE64.test(content)
     ) {
       return [];
     }
@@ -22,6 +33,7 @@ export function restoreChatApiAttachments(attachments?: readonly unknown[]): Cha
         id: generateUUID(),
         dataUrl: `data:${mimeType};base64,${content}`,
         mimeType,
+        ...restoreRecordingIntent(attachment.type, mimeType),
         ...(attachment.origin === "paste" || attachment.origin === "file"
           ? { origin: attachment.origin }
           : {}),

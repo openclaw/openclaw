@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import { resolveAgentDir } from "../../../agents/agent-scope.js";
 import { upsertAuthProfileAsync } from "../../../agents/auth-profiles/profiles.js";
+import * as authStoreRuntime from "../../../agents/auth-profiles/store-runtime.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { SqliteSnapshotCleanupError } from "../../../infra/sqlite-lifecycle-errors.js";
 import { preserveImplicitOpenAIPrimary } from "./implicit-openai-primary.js";
 
 type ProviderRow = NonNullable<NonNullable<OpenClawConfig["models"]>["providers"]>[string];
@@ -74,6 +76,26 @@ describe("preserveImplicitOpenAIPrimary", () => {
     });
     const result = await preserveImplicitOpenAIPrimary(cfg, { env });
     expect(result.config.agents?.defaults?.model).toMatchObject({ primary: "openai/gpt-6-astra" });
+  });
+
+  it.each([false, true])("keeps cleanup failures visible (cleanup: %s)", async (cleanup) => {
+    const failure = cleanup
+      ? new AggregateError(
+          [new SqliteSnapshotCleanupError("snapshot cleanup refused")],
+          "inspection failed",
+        )
+      : new Error("auth unavailable");
+    using reads = vi
+      .spyOn(authStoreRuntime, "loadAuthProfileStoreForSecretsRuntimeAsync")
+      .mockRejectedValue(failure);
+    const cfg: OpenClawConfig = { meta: LEGACY_META };
+    const result = run(cfg);
+    if (cleanup) {
+      await expect(result).rejects.toBe(failure);
+    } else {
+      expect(await result).toEqual({ config: cfg, changes: [] });
+    }
+    expect(reads).toHaveBeenCalledOnce();
   });
 
   it.each<[string, OpenClawConfig, Record<string, string>]>([

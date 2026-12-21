@@ -16,7 +16,8 @@ when a new version can restart each process. Part of the [Updating](/install/upd
 Long-running packaged headless nodes update automatically by default. This
 includes foreground `openclaw node run` and installed node services. After its
 first authenticated connection, the node checks for a newer release and repeats
-the check hourly. It prepares a separate copy of its program
+the check hourly. Each later reconnect to the Gateway starts the next check
+early, unless a check is already running. It prepares a separate copy of its program
 files and dependencies, and activates it only when the node is idle. The global
 CLI package and any Gateway using that package are not replaced by a node update.
 
@@ -36,6 +37,9 @@ The replacement process reconnects with the same identity, pairing, settings,
 and launch options. The separate runtime changes program files, not the node's
 state directory. Activation requires the candidate to reconnect successfully;
 if startup fails, the launcher falls back to the previous runtime.
+When a node starts, it keeps its own runtime, the selected runtime, one earlier
+version for rollback, and any newer staged runtime under
+`node-runtime/releases`, and removes older runtimes.
 
 With Node.js on macOS and Linux, packages that advertise `byte-pipe-v1` use a private,
 length-prefixed JSON stream between the launcher and node. This channel carries
@@ -137,7 +141,7 @@ turning checks back on resumes discovery and any enabled automatic-update policy
 This does not change your separate feature-statistics preference.
 Recorded failures on that page include typed **Check status** and **Retry
 update** actions when the connected Gateway supports them. See [Update
-troubleshooting](/install/update-troubleshooting) for reason codes, guided
+troubleshooting](/cli/update/repair-and-recovery) for reason codes, guided
 recovery, CLI fallbacks, and diagnostics to collect.
 For a `dev` git install, opening this page refreshes the tracked upstream and
 shows whether the checkout is current, ahead, diverged, unavailable, or a
@@ -205,8 +209,9 @@ are not recovered afterward.
 An admin can use **Hold 1 h** once to postpone the campaign and shift its hard
 deadline, or choose **Update Gateway** from the sidebar update card or
 **Update Gateway…** in **Settings → Updates**. For a `dev` git install, the campaign installs the exact
-commit it announced. The displayed list previews up to five commits from that
-fixed target and does not move if upstream `main` advances during the countdown.
+commit it announced. If upstream `main` advances while the campaign waits, the
+campaign keeps its commit and its hard deadline; newer commits wait for the next
+campaign. The displayed list previews up to five commits from that fixed target.
 
 ### Owed plugin steps
 

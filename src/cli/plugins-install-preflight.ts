@@ -1,4 +1,3 @@
-// Resolve and validate plugin install requests without opening mutable runtime state.
 import fs from "node:fs";
 import { resolveUserFilesystemPath } from "../infra/home-dir.js";
 import { resolvePluginInstallRequestContext } from "../plugins/install-config.js";
@@ -9,12 +8,14 @@ import { tracePluginLifecyclePhaseAsync } from "../plugins/plugin-lifecycle-trac
 import type { RuntimeEnv } from "../runtime.js";
 import { formatCliCommand } from "./command-format.js";
 import { NON_CLAWHUB_INSTALL_FORCE_FLAG } from "./non-clawhub-install-acknowledgement.js";
+import { resolveBundledInstallOption } from "./plugins-install-bundled.js";
 
 export type RunPluginInstallCommandParams = {
   raw: string;
   allowInstallPolicyWarningPrompt: boolean;
   opts: InstallSafetyOverrides & {
     acceptCapabilities?: boolean;
+    bundled?: boolean;
     acknowledgeInstallPolicyWarning?: boolean;
     dangerouslyForceUnsafeInstall?: boolean;
     force?: boolean;
@@ -25,7 +26,6 @@ export type RunPluginInstallCommandParams = {
   };
   invalidateRuntimeCache?: boolean;
   runtime?: RuntimeEnv;
-  /** Synchronous authority guard at the final plugin/config mutation. */
   beforePersistentApply?: () => void;
   applyRuntime?: import("../plugins/lifecycle.js").PluginLifecycleRuntimeApply;
 };
@@ -69,7 +69,6 @@ function resolveSourceOptionError(
   return null;
 }
 
-/** Complete source and option validation before acquiring the persistent lifecycle lease. */
 export async function resolvePluginInstallPreflight(params: RunPluginInstallCommandParams) {
   if (!params.raw.trim()) {
     return { ok: false as const, error: "Plugin install source must not be empty." };
@@ -78,15 +77,17 @@ export async function resolvePluginInstallPreflight(params: RunPluginInstallComm
     return { ok: false as const, error: "--marketplace requires a non-empty source." };
   }
 
-  // Linked paths confirm provenance with --force without changing their copy/update mode.
   const installMode: "install" | "update" =
     params.opts.force && !params.opts.link ? "update" : "install";
   let raw = params.raw;
   let marketplace = params.opts.marketplace;
-  let sourcePlan: ResolvedPluginInstallSourcePlan | null = null;
+  const bundled = resolveBundledInstallOption(raw, params.opts);
+  if (bundled?.ok === false) {
+    return bundled;
+  }
+  let sourcePlan: ResolvedPluginInstallSourcePlan | null = bundled;
 
-  if (marketplace === undefined) {
-    // A registered marketplace owns plugin@marketplace before npm/git source classification.
+  if (!sourcePlan && marketplace === undefined) {
     const shorthand = await tracePluginLifecyclePhaseAsync(
       "marketplace shortcut resolution",
       () => resolveMarketplaceInstallShortcut(raw),
@@ -116,9 +117,7 @@ export async function resolvePluginInstallPreflight(params: RunPluginInstallComm
     let localMarketplace: string | undefined;
     try {
       localMarketplace = resolveUserFilesystemPath(marketplace);
-    } catch {
-      // A source the filesystem cannot traverse is a marketplace name or URL.
-    }
+    } catch {}
     if (localMarketplace && fs.existsSync(localMarketplace)) {
       marketplace = localMarketplace;
     }

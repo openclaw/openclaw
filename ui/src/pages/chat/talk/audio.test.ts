@@ -2,43 +2,53 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bytesToBase64 } from "../../../lib/bytes-base64.ts";
 import { RealtimeTalkMediaStreamMeter, RealtimeTalkPcmOutputQueue } from "./audio.ts";
+import {
+  createPcmAudioContext,
+  mockAudioNode,
+  type MockAudioBufferSource,
+} from "./input.test-support.ts";
 
-class MockAudioBufferSource {
-  buffer: unknown = null;
-  readonly connect = vi.fn();
-  readonly start = vi.fn();
-  readonly stop = vi.fn();
-  private ended: (() => void) | null = null;
-
-  addEventListener(type: string, handler: () => void): void {
-    if (type === "ended") {
-      this.ended = handler;
-    }
-  }
-
-  emitEnded(): void {
-    this.ended?.();
-  }
+function stubAudioContext(context: object) {
+  vi.stubGlobal(
+    "AudioContext",
+    vi.fn(function () {
+      return context;
+    }),
+  );
 }
 
-class MockOutputAudioContext {
-  currentTime = 0;
-  readonly destination = {};
-  readonly sources: MockAudioBufferSource[] = [];
+function outputContext() {
+  const sources: MockAudioBufferSource[] = [];
+  const Context = createPcmAudioContext([], [], sources);
+  return Object.assign(new Context(), { currentTime: 0, sources });
+}
 
-  createBuffer(_channels: number, length: number, sampleRate: number) {
-    const channel = new Float32Array(length);
-    return {
-      duration: length / sampleRate,
-      getChannelData: () => channel,
-    };
+function emitEnded(source: MockAudioBufferSource) {
+  const listener = source.addEventListener.mock.calls.find(([type]) => type === "ended")?.[1];
+  if (typeof listener !== "function") {
+    throw new Error("Missing playback ended listener");
   }
+  listener();
+}
 
-  createBufferSource(): MockAudioBufferSource {
-    const source = new MockAudioBufferSource();
-    this.sources.push(source);
-    return source;
-  }
+function meterContext(level = 0.2) {
+  const source = mockAudioNode();
+  const sample = vi.fn((samples: Float32Array) => samples.fill(level));
+  const analyser = {
+    fftSize: 0,
+    smoothingTimeConstant: 0,
+    disconnect: vi.fn(),
+    getFloatTimeDomainData: sample,
+  };
+  const context = {
+    suspend: vi.fn(async () => {}),
+    resume: vi.fn(async () => {}),
+    close: vi.fn(async () => {}),
+    createMediaStreamSource: vi.fn(() => source),
+    createAnalyser: () => analyser,
+  };
+  stubAudioContext(context);
+  return { source, analyser, sample, context };
 }
 
 function silentPcmBase64(sampleCount: number): string {
@@ -54,28 +64,10 @@ describe("RealtimeTalkMediaStreamMeter", () => {
 
   it("samples a WebRTC input stream and resets its level when stopped", () => {
     vi.useFakeTimers();
-    const close = vi.fn(async () => undefined);
-    const disconnectSource = vi.fn();
-    const disconnectAnalyser = vi.fn();
-    const analyser = {
-      fftSize: 0,
-      smoothingTimeConstant: 0,
-      disconnect: disconnectAnalyser,
-      getFloatTimeDomainData: vi
-        .fn()
-        .mockImplementationOnce((samples: Float32Array) => samples.fill(0.2))
-        .mockImplementation((samples: Float32Array) => samples.fill(0)),
-    };
-    class MockAudioContext {
-      readonly close = close;
-      createMediaStreamSource() {
-        return { connect: vi.fn(), disconnect: disconnectSource };
-      }
-      createAnalyser() {
-        return analyser;
-      }
-    }
-    vi.stubGlobal("AudioContext", MockAudioContext);
+    const { context, source, analyser, sample } = meterContext();
+    sample
+      .mockImplementationOnce((samples) => samples.fill(0.2))
+      .mockImplementation((samples) => samples.fill(0));
     const onLevel = vi.fn();
     const meter = new RealtimeTalkMediaStreamMeter(onLevel);
 
@@ -88,9 +80,9 @@ describe("RealtimeTalkMediaStreamMeter", () => {
 
     expect(analyser.fftSize).toBe(512);
     expect(onLevel).toHaveBeenLastCalledWith(0);
-    expect(disconnectSource).toHaveBeenCalledOnce();
-    expect(disconnectAnalyser).toHaveBeenCalledOnce();
-    expect(close).toHaveBeenCalledOnce();
+    expect(source.disconnect).toHaveBeenCalledOnce();
+    expect(analyser.disconnect).toHaveBeenCalledOnce();
+    expect(context.close).toHaveBeenCalledOnce();
   });
 
   it.each([false, true])(
@@ -98,28 +90,9 @@ describe("RealtimeTalkMediaStreamMeter", () => {
     (shared) => {
       vi.useFakeTimers();
       const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
-      const sample = vi.fn((samples: Float32Array) => samples.fill(0.2));
-      const disconnect = vi.fn();
-      const context = {
-        suspend: vi.fn(async () => {}),
-        resume: vi.fn(async () => {}),
-        close: vi.fn(async () => {}),
-        createMediaStreamSource: () => ({ connect() {}, disconnect }),
-        createAnalyser: () => ({
-          fftSize: 0,
-          smoothingTimeConstant: 0,
-          disconnect,
-          getFloatTimeDomainData: sample,
-        }),
-      };
+      const { context, sample, source, analyser } = meterContext();
       const onLevel = vi.fn();
       const meter = new RealtimeTalkMediaStreamMeter(onLevel);
-      vi.stubGlobal(
-        "AudioContext",
-        vi.fn(function () {
-          return context;
-        }),
-      );
       meter.start({} as MediaStream, shared ? new AudioContext() : undefined);
       expect(sample).toHaveBeenCalledOnce();
 
@@ -128,7 +101,8 @@ describe("RealtimeTalkMediaStreamMeter", () => {
       vi.advanceTimersByTime(3_000);
       expect(sample).toHaveBeenCalledOnce();
       expect(vi.getTimerCount()).toBe(0);
-      expect(disconnect).not.toHaveBeenCalled();
+      expect(source.disconnect).not.toHaveBeenCalled();
+      expect(analyser.disconnect).not.toHaveBeenCalled();
       expect(context.suspend).toHaveBeenCalledTimes(shared ? 0 : 1);
 
       hidden.mockReturnValue(false);
@@ -157,24 +131,7 @@ describe("RealtimeTalkMediaStreamMeter", () => {
 
   it("reclaims its interval when the initial level callback stops it", () => {
     vi.useFakeTimers();
-    const close = vi.fn(async () => undefined);
-    const disconnectSource = vi.fn();
-    const disconnectAnalyser = vi.fn();
-    class MockAudioContext {
-      readonly close = close;
-      createMediaStreamSource() {
-        return { connect: vi.fn(), disconnect: disconnectSource };
-      }
-      createAnalyser() {
-        return {
-          fftSize: 0,
-          smoothingTimeConstant: 0,
-          disconnect: disconnectAnalyser,
-          getFloatTimeDomainData: (samples: Float32Array) => samples.fill(0.25),
-        };
-      }
-    }
-    vi.stubGlobal("AudioContext", MockAudioContext);
+    const { context, source, analyser } = meterContext(0.25);
     const onLevel = vi.fn((level: number) => {
       if (level > 0) {
         meter.stop();
@@ -188,45 +145,36 @@ describe("RealtimeTalkMediaStreamMeter", () => {
     vi.advanceTimersByTime(1_000);
 
     expect(vi.getTimerCount()).toBe(0);
-    expect(disconnectSource).toHaveBeenCalledOnce();
-    expect(disconnectAnalyser).toHaveBeenCalledOnce();
-    expect(close).toHaveBeenCalledOnce();
+    expect(source.disconnect).toHaveBeenCalledOnce();
+    expect(analyser.disconnect).toHaveBeenCalledOnce();
+    expect(context.close).toHaveBeenCalledOnce();
   });
 
   it("closes an owned AudioContext when analyser setup fails", () => {
-    const close = vi.fn(async () => undefined);
-    class MockAudioContext {
-      readonly close = close;
-      createMediaStreamSource() {
-        throw new Error("source unavailable");
-      }
-    }
-    vi.stubGlobal("AudioContext", MockAudioContext);
+    const { context } = meterContext();
+    context.createMediaStreamSource.mockImplementation(() => {
+      throw new Error("source unavailable");
+    });
     const onLevel = vi.fn();
 
     new RealtimeTalkMediaStreamMeter(onLevel).start({} as MediaStream);
 
-    expect(close).toHaveBeenCalledOnce();
+    expect(context.close).toHaveBeenCalledOnce();
     expect(onLevel).toHaveBeenLastCalledWith(0);
   });
 });
 
 describe("RealtimeTalkPcmOutputQueue", () => {
-  let context: MockOutputAudioContext;
+  let context: ReturnType<typeof outputContext>;
   let queue: RealtimeTalkPcmOutputQueue;
   beforeEach(() => {
-    context = new MockOutputAudioContext();
+    context = outputContext();
     queue = openQueue(100);
   });
   afterEach(() => vi.unstubAllGlobals());
 
   function openQueue(sampleRateHz: number) {
-    vi.stubGlobal(
-      "AudioContext",
-      vi.fn(function () {
-        return context;
-      }),
-    );
+    stubAudioContext(context);
     const output = new RealtimeTalkPcmOutputQueue();
     output.open(sampleRateHz);
     return output;
@@ -241,6 +189,37 @@ describe("RealtimeTalkPcmOutputQueue", () => {
 
     expect(context.sources.map((source) => source.start.mock.calls[0]?.[0])).toEqual([1, 2]);
     expect(queue).toMatchObject({ playbackDelayMs: 1000, isPlaying: true });
+  });
+
+  it("compacts excess silence at the actual playhead without cutting quiet words or moving earlier marks", () => {
+    queue = openQueue(1000);
+    const voiced = new Int16Array(200).fill(1);
+    const mixed = new Int16Array(2400);
+    mixed.set(voiced);
+    mixed.set(voiced, 2200);
+    expect(queue.play(bytesToBase64(new Uint8Array(mixed.buffer)), 250)).toBe("queued");
+    const mark = queue.playbackBoundary;
+    expect(mark).toBeCloseTo(0.45);
+    const buffer = context.sources[0]?.buffer as AudioBuffer;
+    const played = buffer.getChannelData(0);
+    expect(played.filter((value) => value !== 0)).toEqual(new Float32Array(400).fill(1 / 32768));
+    expect(queue.play(silentPcmBase64(2400), 250)).toBe("ignored");
+    expect(queue.playbackBoundary).toBe(mark);
+    context.currentTime = 0.35;
+    expect(queue.play(silentPcmBase64(2400), 250)).toBe("queued");
+    expect(queue.playbackDelayMs).toBeLessThanOrEqual(251);
+    expect(queue.remainingDelayMs(mark)).toBeLessThanOrEqual(101);
+  });
+
+  it("retains a contiguous voiced lead and catches up during subsequent silence", () => {
+    queue = openQueue(1000);
+    const voiced = new Int16Array(2400).fill(100);
+    expect(queue.play(bytesToBase64(new Uint8Array(voiced.buffer)), 250)).toBe("queued");
+    expect(queue.playbackBoundary).toBeCloseTo(2.4);
+    expect(queue.play(silentPcmBase64(2400), 250)).toBe("ignored");
+    context.currentTime = 2.3;
+    expect(queue.play(silentPcmBase64(2400), 250)).toBe("queued");
+    expect(queue.playbackDelayMs).toBeLessThanOrEqual(251);
   });
 
   it("queues a thirty-second generated reply without cancelling its tail", () => {
@@ -289,7 +268,7 @@ describe("RealtimeTalkPcmOutputQueue", () => {
     }
     expect(queue.play(chunk)).toBe("overflow");
 
-    context.sources[0]?.emitEnded();
+    emitEnded(context.sources[0]!);
 
     expect(queue.play(chunk)).toBe("queued");
     expect(context.sources).toHaveLength(4_097);
@@ -309,7 +288,7 @@ describe("RealtimeTalkPcmOutputQueue", () => {
 
     expect(queue.play(chunk)).toBe("queued");
     const replacementSource = context.sources[1];
-    oldSource?.emitEnded();
+    emitEnded(oldSource!);
 
     expect(queue).toMatchObject({ isPlaying: true, playbackDelayMs: 1000 });
     expect(replacementSource?.stop).not.toHaveBeenCalled();

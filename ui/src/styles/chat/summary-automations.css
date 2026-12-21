@@ -140,10 +140,10 @@ openclaw-chat-summary-automations {
   line-height: 24px;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
-}
 
-.chat-summary__automation-state.is-attention {
-  color: var(--danger);
+  &.is-attention {
+    color: var(--danger);
+  }
 }
 
 .chat-summary__automation-attention {

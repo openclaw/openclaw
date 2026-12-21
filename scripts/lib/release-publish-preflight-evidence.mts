@@ -9,7 +9,11 @@ import {
   verifyReleasePreflightToolingIdentity,
   verifyNpmPreflightPublicationLineage,
 } from "../npm-preflight-tooling-identity.mjs";
-import { validatePreparedCorePackages } from "../npm-prepared-bundle.mjs";
+import {
+  isBuildOnlyNpmPreflight,
+  SEALED_NPM_PREFLIGHT_SCHEMA,
+  validatePreparedCorePackages,
+} from "../npm-prepared-bundle.mjs";
 import { validateNpmPreflightDistTag } from "../openclaw-npm-extended-stable-release.mjs";
 import { validatePluginSdkApiReleaseEvidence } from "../plugin-sdk-api-release-evidence.mjs";
 import { createReleaseEvidenceClient } from "../release-ci-summary.mjs";
@@ -52,8 +56,6 @@ function verifyPreflightCorePackages(
   files: Map<string, Buffer>,
   sourceSha: string,
 ): CoreTarball[] {
-  // Older frozen candidates legitimately have no core package field. A present
-  // malformed inventory must still fail exactly as the core publisher does.
   const corePackages: CoreTarball[] = validatePreparedCorePackages(
     Object.hasOwn(manifest, "corePackageTarballs") ? manifest.corePackageTarballs : [],
     manifest.packageVersion,
@@ -253,8 +255,6 @@ export function readPublishPreflightRelease(
   try {
     exact = preflightApi(runGh, repo, `releases/tags/${encodeURIComponent(tag)}`);
   } catch (error) {
-    // A missing public tag does not establish draft absence; preserve the
-    // authenticated inventory fallback, but never mask other read failures.
     if (!/\b404\b/u.test(publishPreflightGhError(error))) {
       throw error;
     }
@@ -264,8 +264,6 @@ export function readPublishPreflightRelease(
   }
   for (let page = 1; page <= 20; page++) {
     onProgress(`release lookup page ${page}/20`);
-    // Retain full evidence only for this tag; other bodies/assets can dominate
-    // the response by megabytes while contributing only pagination and tag names.
     const releases: unknown = JSON.parse(
       runGh([
         "api",
@@ -291,7 +289,6 @@ export function readPublishPreflightRelease(
       return found(release);
     }
     if (releases.length < 100) {
-      // GitHub includes drafts only for readers with push access.
       onProgress("release lookup verifying draft visibility");
       const repository = requirePreflightRecord(preflightApi(runGh, repo, ""), "repository");
       if (!isRecord(repository.permissions) || repository.permissions.push !== true) {
@@ -337,8 +334,6 @@ export function inspectPublishPreflightTelegramEvidence(input: {
         );
       }
     }
-    // The postpublish verifier requires a completed, correctly identified run,
-    // but retains an unsuccessful conclusion as advisory evidence.
     const conclusion = trimString(run.conclusion) || "unavailable";
     return {
       id: "npm-telegram.evidence",
@@ -365,8 +360,6 @@ export function createPublishPreflightEvidenceClient(repo: string) {
   const manifests = new Map<string, ReturnType<typeof client.loadManifest>>();
   return {
     ...client,
-    // Authentication and both publication consumers use the same authenticated
-    // artifact bytes. Never download a second current-parent manifest.
     loadManifest(runId: string, runAttempt: number, manifestPath?: string) {
       const key = `${runId}/${runAttempt}`;
       if (!manifests.has(key)) {
@@ -377,20 +370,38 @@ export function createPublishPreflightEvidenceClient(repo: string) {
   };
 }
 
-export function resolvePreflightTag(runGh: PublishPreflightGh, repo: string, tag: string): string {
+export function resolvePreflightTag(
+  runGh: PublishPreflightGh,
+  repo: string,
+  tag: string,
+  release?: { targetSha?: string },
+): string {
   let object = requirePreflightRecord(
     requirePreflightRecord(preflightApi(runGh, repo, `git/ref/tags/${encodeURI(tag)}`), "tag")
       .object,
     "tag object",
   );
+  if (
+    release &&
+    (object.type !== "tag" || typeof object.sha !== "string" || !/^[a-f0-9]{40}$/u.test(object.sha))
+  ) {
+    throw new Error(`Release ${tag} requires a remote annotated, signed tag.`);
+  }
   if (object.type === "tag") {
-    object = requirePreflightRecord(
-      requirePreflightRecord(
-        preflightApi(runGh, repo, `git/tags/${String(object.sha)}`),
-        "annotated tag",
-      ).object,
-      "annotated tag target",
+    const annotated = requirePreflightRecord(
+      preflightApi(runGh, repo, `git/tags/${String(object.sha)}`),
+      "annotated tag",
     );
+    if (
+      release &&
+      (annotated.sha !== object.sha ||
+        annotated.tag !== tag ||
+        !isRecord(annotated.verification) ||
+        annotated.verification.verified !== true)
+    ) {
+      throw new Error(`Release ${tag} requires a matching signed tag verified by GitHub.`);
+    }
+    object = requirePreflightRecord(annotated.object, "annotated tag target");
   }
   if (
     object.type !== "commit" ||
@@ -398,6 +409,11 @@ export function resolvePreflightTag(runGh: PublishPreflightGh, repo: string, tag
     !/^[a-f0-9]{40}$/u.test(object.sha)
   ) {
     throw new Error(`Tag ${tag} does not resolve to one exact commit.`);
+  }
+  if (release?.targetSha && object.sha !== release.targetSha) {
+    throw new Error(
+      `Release tag ${tag} resolves to ${object.sha}, not candidate ${release.targetSha}.`,
+    );
   }
   return object.sha;
 }
@@ -525,7 +541,6 @@ function readPreflightArchive(repo: string, artifact: PublishPreflightRecord) {
     minEntries: 1,
     maxEntries: 1024,
     allowPath: (name: string) =>
-      // SDK evidence producers also upload this exact human-readable summary.
       name === "plugin-sdk-api-release-diff.md" ||
       /^[A-Za-z0-9_.-]+\.(?:tgz|json|txt)$|^core-packages-SHA256SUMS$|^dependency-evidence\/[A-Za-z0-9_.-]+\.(?:json|md)$/u.test(
         name,
@@ -546,7 +561,7 @@ export async function validatePublishPreflightNpm(
     fullReleaseValidationRunId: string;
     fullReleaseValidationRunAttempt: string;
     fullManifest?: PublishPreflightRecord;
-    fastTrackApproval?: string;
+    fastTrackRequest?: string;
     pluginSdkApiAcknowledgement: string;
     currentSelectorRef: string;
     currentSelectorSha: string;
@@ -563,7 +578,7 @@ export async function validatePublishPreflightNpm(
     throw new Error("Npm preflight must use the selected Full Release Validation evidence.");
   }
   const qualified = resolveFullReleaseNpmPreflight({
-    fastTrackApproval: options.fastTrackApproval,
+    fastTrackRequest: options.fastTrackRequest,
     manifest: options.fullManifest,
     repository: repo,
     runId: options.fullReleaseValidationRunId,
@@ -578,7 +593,7 @@ export async function validatePublishPreflightNpm(
   if (
     run.status !== "completed" ||
     (run.conclusion !== "success" &&
-      !(options.fastTrackApproval && producerRunId === options.fullReleaseValidationRunId)) ||
+      !(options.fastTrackRequest && producerRunId === options.fullReleaseValidationRunId)) ||
     run.event !== "workflow_dispatch"
   ) {
     throw new Error("Npm preflight producer must be a successful canonical workflow dispatch.");
@@ -595,9 +610,9 @@ export async function validatePublishPreflightNpm(
       runGh,
     });
   }
-  await verifyNpmPreflightPublicationLineage({
+  const admittedPreflight = await verifyNpmPreflightPublicationLineage({
     manifest: options.fullManifest,
-    fastTrackApproval: options.fastTrackApproval,
+    fastTrackRequest: options.fastTrackRequest,
     repository: repo,
     sourceSha: options.targetSha,
     toolingSha: sha,
@@ -609,6 +624,7 @@ export async function validatePublishPreflightNpm(
       ? "refs/tags/" + options.workflowRef
       : "refs/heads/" + options.workflowRef,
   });
+  const buildOnly = admittedPreflight.schema === SEALED_NPM_PREFLIGHT_SCHEMA;
   let manifest = context.npmManifest;
   let manifestSha256: string | undefined;
   let files: Map<string, Buffer>;
@@ -619,7 +635,7 @@ export async function validatePublishPreflightNpm(
         item.expired === false &&
         item.name === `plugin-sdk-api-release-diff-${producerRunId}-${run.run_attempt}`,
     );
-    if (sdk.length !== 1) {
+    if (!buildOnly && sdk.length !== 1) {
       throw new Error(
         "Expected one npm preflight artifact and one immutable Plugin SDK evidence artifact.",
       );
@@ -634,14 +650,16 @@ export async function validatePublishPreflightNpm(
       JSON.parse(manifestBytes.toString("utf8")),
       "npm preflight manifest",
     );
-    const sdkBytes = readPreflightArchive(repo, sdk[0]!).get(
-      "plugin-sdk-api-release-evidence.json",
-    );
-    if (
-      !sdkBytes ||
-      !isDeepStrictEqual(manifest.pluginSdkApi, JSON.parse(sdkBytes.toString("utf8")))
-    ) {
-      throw new Error("Npm preflight SDK evidence differs from its immutable artifact.");
+    if (!buildOnly) {
+      const sdkBytes = readPreflightArchive(repo, sdk[0]!).get(
+        "plugin-sdk-api-release-evidence.json",
+      );
+      if (
+        !sdkBytes ||
+        !isDeepStrictEqual(manifest.pluginSdkApi, JSON.parse(sdkBytes.toString("utf8")))
+      ) {
+        throw new Error("Npm preflight SDK evidence differs from its immutable artifact.");
+      }
     }
   } else {
     if (!context.npmManifestPath) {
@@ -669,6 +687,13 @@ export async function validatePublishPreflightNpm(
     );
   }
   if (
+    buildOnly !== isBuildOnlyNpmPreflight(manifest) ||
+    (buildOnly &&
+      (manifest.npmDistTag !== options.npmDistTag || options.pluginSdkApiAcknowledgement !== ""))
+  ) {
+    throw new Error("Build-only npm validation mode or exact publication channel mismatch.");
+  }
+  if (
     manifest.releaseTag !== options.tag ||
     manifest.releaseSha !== options.targetSha ||
     manifest.packageVersion !== options.tag.slice(1)
@@ -681,7 +706,7 @@ export async function validatePublishPreflightNpm(
   }
   const corePackages = verifyPreflightCorePackages(manifest, files, options.targetSha);
   verifyNpmPreflightProducer({
-    fastTrackApproval: options.fastTrackApproval,
+    fastTrackRequest: options.fastTrackRequest,
     manifest,
     manifestSha256,
     repository: repo,
@@ -696,17 +721,19 @@ export async function validatePublishPreflightNpm(
     runGh,
   });
   validateNpmPreflightDistTag({ manifest, npmDistTag: options.npmDistTag });
-  validatePluginSdkApiReleaseEvidence({
-    evidence: manifest.pluginSdkApi,
-    acknowledgement: options.pluginSdkApiAcknowledgement,
-    expectedHeadSha: options.targetSha,
-    expectedWorkflowSha: sha,
-    npmDistTag: options.npmDistTag,
-    currentSelectorRef: options.currentSelectorRef,
-    currentSelectorSha: options.currentSelectorSha,
-    targetRef: options.tag,
-  });
-  return { manifest, run, corePackages };
+  if (!buildOnly) {
+    validatePluginSdkApiReleaseEvidence({
+      evidence: manifest.pluginSdkApi,
+      acknowledgement: options.pluginSdkApiAcknowledgement,
+      expectedHeadSha: options.targetSha,
+      expectedWorkflowSha: sha,
+      npmDistTag: options.npmDistTag,
+      currentSelectorRef: options.currentSelectorRef,
+      currentSelectorSha: options.currentSelectorSha,
+      targetRef: options.tag,
+    });
+  }
+  return { manifest, run, corePackages, buildOnly };
 }
 
 export function verifyPublishSourceLineage(input: {

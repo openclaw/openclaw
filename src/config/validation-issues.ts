@@ -1,5 +1,6 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalObjectRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { z } from "zod";
+import type { JsonSchemaValidationError } from "../plugins/schema-validator.js";
 import { unsupportedSecretRefSurfacePolicy } from "../secrets/unsupported-surface-policy.js";
 import { appendAllowedValuesHint, summarizeAllowedValues } from "./allowed-values.js";
 import type { ConfigValidationIssue } from "./types.js";
@@ -15,12 +16,40 @@ function toConfigPathSegments(path: readonly PropertyKey[]): ConfigPathSegment[]
 export function withConfigIssuePath(
   issue: ConfigValidationIssue,
   pathSegments: readonly ConfigPathSegment[],
+  unknownSettings?: ConfigValidationIssue["unknownSettings"],
 ): ConfigValidationIssue {
-  Object.defineProperty(issue, "pathSegments", {
-    value: [...pathSegments],
-    enumerable: false,
-  });
+  Object.defineProperty(issue, "pathSegments", { value: [...pathSegments] });
+  if (unknownSettings) {
+    Object.defineProperty(issue, "unknownSettings", { value: unknownSettings });
+  }
   return issue;
+}
+
+export function mapJsonSchemaIssueToConfigIssue(
+  error: JsonSchemaValidationError,
+  base: readonly ConfigPathSegment[],
+  value: unknown,
+  message: string,
+  pluginId?: string,
+): ConfigValidationIssue {
+  const path = base.join(".");
+  const issue = {
+    path: !error.path || error.path === "<root>" ? path : `${path}.${error.path}`,
+    message,
+    allowedValues: error.allowedValues,
+    allowedValuesHiddenCount: error.allowedValuesHiddenCount,
+  };
+  const keys = error.additionalProperties;
+  if (!error.valuePath) {
+    return issue;
+  }
+  const segments = [...base];
+  let parent = value;
+  for (const key of error.valuePath) {
+    segments.push(Array.isArray(parent) ? Number(key) : key);
+    parent = asOptionalObjectRecord(parent)?.[key];
+  }
+  return withConfigIssuePath(issue, segments, keys ? { keys, pluginId } : undefined);
 }
 
 function appendNumericBoundHint(message: string, record: z.core.$ZodIssue): string {
@@ -40,7 +69,6 @@ function appendNumericBoundHint(message: string, record: z.core.$ZodIssue): stri
   return message;
 }
 
-/** Undefined means an open-ended branch prevents an exhaustive allowed-values hint. */
 function collectAllowedValuesFromIssue(issue: z.core.$ZodIssue): unknown[] | undefined {
   if (issue.code === "invalid_value") {
     return issue.values;
@@ -133,7 +161,7 @@ function extractSpecificUnionIssue(
     ...parentPathSegments,
     ...toConfigPathSegments(matchingBranchIssue.path),
   ];
-  if (!binding) {
+  if (!binding || matchingBranchIssue.code === "unrecognized_keys") {
     return mapZodIssueToConfigIssue({ ...matchingBranchIssue, path: fullPathSegments });
   }
   return withConfigIssuePath(
@@ -145,12 +173,14 @@ function extractSpecificUnionIssue(
 export function mapZodIssueToConfigIssue(issue: z.core.$ZodIssue): ConfigValidationIssue {
   const pathSegments = toConfigPathSegments(issue.path);
   const path = pathSegments.join(".");
+  if (issue.code === "unrecognized_keys") {
+    return withConfigIssuePath({ path, message: issue.message }, pathSegments, {
+      keys: issue.keys,
+    });
+  }
   const enrichedMessage = appendNumericBoundHint(issue.message, issue);
   const allowedValuesSummary = summarizeAllowedValues(collectAllowedValuesFromIssue(issue) ?? []);
 
-  // Bindings use a plain union because legacy route bindings may omit `type`.
-  // When an explicit ACP binding fails strict-object checks, Zod collapses the
-  // useful ACP branch issue behind a generic union-level "Invalid input".
   if (issue.code === "invalid_union" && !allowedValuesSummary) {
     const betterIssue = extractSpecificUnionIssue(issue, pathSegments);
     if (betterIssue) {
@@ -213,19 +243,18 @@ function filterUnsupportedMutableSecretRefSchemaIssue(params: {
     return issue;
   }
   const childKey = policyIssue.path.slice(issue.path.length + 1).split(".")[0];
-  if (!childKey || !/Unrecognized key|must not have additional properties/i.test(issue.message)) {
+  if (!childKey || !issue.unknownSettings?.keys.includes(childKey)) {
     return issue;
   }
-  const unrecognizedKeys = [...issue.message.matchAll(/"([^"]+)"/g)].map((match) => match[1]);
-  if (!unrecognizedKeys.includes(childKey)) {
-    return issue;
+  const remainingKeys = issue.unknownSettings.keys.filter((key) => key !== childKey);
+  if (!remainingKeys.length) {
+    return null;
   }
-  const remainingKeys = unrecognizedKeys.filter(
-    (key): key is string => key !== undefined && key !== childKey,
+  return withConfigIssuePath(
+    { ...issue, message: formatFilteredUnrecognizedKeyMessage(issue.message, remainingKeys) },
+    issue.pathSegments ?? [],
+    { ...issue.unknownSettings, keys: remainingKeys },
   );
-  return remainingKeys.length === 0
-    ? null
-    : { ...issue, message: formatFilteredUnrecognizedKeyMessage(issue.message, remainingKeys) };
 }
 
 export function mergeUnsupportedMutableSecretRefIssues(

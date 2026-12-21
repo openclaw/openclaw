@@ -97,8 +97,6 @@ function hasImageReasoningOnlyResponse(message: AssistantMessage): boolean {
 }
 
 function disableReasoningForImageRetryPayload(payload: unknown, model: Model): unknown {
-  // Empty-text image responses can be caused by reasoning-only payloads; retry
-  // with reasoning stripped while preserving provider-specific Responses shape.
   if (!isRecord(payload)) {
     return undefined;
   }
@@ -134,10 +132,6 @@ function disableReasoningForImageRetryPayload(payload: unknown, model: Model): u
 }
 
 function shouldPlaceImagePromptInUserContent(model: Model): boolean {
-  // GitHub Copilot models (including Gemini 3.1 Pro Preview) require the
-  // prompt text to be in the user message alongside the image. Placing it
-  // in a separate system message produces "Request must contain at least
-  // one non-empty message" (400).
   if (model.provider === "github-copilot") {
     return true;
   }
@@ -170,11 +164,8 @@ async function describeImagesWithMinimax(params: {
   assertResourcesOpen?: () => void;
 }): Promise<ImagesDescriptionResult> {
   const responses: string[] = [];
-  // MiniMax VLM handles its own outbound fetch, so unwrap only at this final handoff.
   const apiKey = unwrapSecretSentinelsForProviderEgress(params.runtimeValue, "MiniMax VLM request");
   for (const [index, image] of params.images.entries()) {
-    // One MiniMax request is issued per image, so cancellation must gate every
-    // iteration or a dead run can continue buying calls after the first image.
     params.signal?.throwIfAborted();
     params.assertResourcesOpen?.();
     const prompt =
@@ -424,8 +415,6 @@ export async function describeImagesWithModelPayloadTransformCore(
         });
       }
 
-      // Prepared auth may carry sentinel-protected request headers. Resolve them only at this
-      // final direct-completion boundary so provider SDKs never receive sentinel placeholders.
       const requestModel = unwrapModelHeaderSentinelsForProviderEgress(
         model,
         "image description provider request",
@@ -461,10 +450,6 @@ export async function describeImagesWithModelPayloadTransformCore(
         params.maxTokens ?? 4096,
         asPositiveFiniteNumber(model.maxTokens) ?? Number.POSITIVE_INFINITY,
       );
-      // One image request carries one routing identity across the reasoning-only retry: re-rolling
-      // it per attempt would split a single image request across two provider conversations. The
-      // identity stays a routing header because a stream sessionId would also give unrelated
-      // providers prompt-cache affinity and retained WebSocket sessions.
       const imageRequestHeaders = prepareHeadersForSimpleCompletion(requestModel, {
         sessionId: randomUUID(),
         ...(requestModel.provider === "github-copilot"
@@ -486,6 +471,8 @@ export async function describeImagesWithModelPayloadTransformCore(
           : onPayload;
         const timeoutMs = configuredTimeoutMs;
         const streamOptions = {
+          ...(model.api === "ollama" &&
+            params.requestEndpoint && { requestEndpoint: params.requestEndpoint }),
           apiKey,
           maxTokens,
           signal: requestSignal,
@@ -498,7 +485,6 @@ export async function describeImagesWithModelPayloadTransformCore(
             return complete(requestModel, context, streamOptions, assertResourcesOpen);
           }
           const stream = providerStreamFn(requestModel, context, streamOptions);
-          // Acquire consumption before yielding so retirement cannot strand the returned stream.
           return runPluginStreamConsumer(stream, async () => await (await stream).result());
         });
         return await withImageDescriptionTimeout({

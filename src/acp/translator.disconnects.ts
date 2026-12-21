@@ -1,13 +1,22 @@
 import type { GatewayClient } from "../gateway/client.js";
-import type {
-  AcpAgentWaitResult,
-  AcpDisconnectContext,
-  AcpPendingPrompt,
+import {
+  activeReplyRunId,
+  isTerminalAgentWaitResult,
+  type AcpAgentWaitResult,
+  type AcpDisconnectContext,
+  type AcpPendingPrompt,
 } from "./translator.prompt-state.js";
 
 const ACP_GATEWAY_DISCONNECT_GRACE_MS = 5_000;
 
+export function isGatewayCloseError(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err);
+  return message.startsWith("gateway closed (");
+}
+
 export class AcpTranslatorDisconnects {
+  private readonly undeliveredAborts = new Map<string, string>();
+  private stopped = false;
   private disconnectTimer: NodeJS.Timeout | null = null;
   private activeDisconnectContext: AcpDisconnectContext | null = null;
   private disconnectGeneration = 0;
@@ -20,15 +29,17 @@ export class AcpTranslatorDisconnects {
       runId: string,
     ) => AcpPendingPrompt | undefined,
     private readonly settleRecoveredPrompt: (
-      sessionId: string,
       pending: AcpPendingPrompt,
       result: AcpAgentWaitResult,
+      disconnectContext: AcpDisconnectContext,
     ) => Promise<void>,
     private readonly rejectPendingPrompt: (
       pending: AcpPendingPrompt,
       error: Error,
       options?: { recordDisconnectNotice?: boolean },
     ) => Promise<void>,
+    private readonly restoreSubscription: (pending: AcpPendingPrompt) => Promise<void> | undefined,
+    private readonly followSteerTarget: (pending: AcpPendingPrompt, runId: string) => void,
     private readonly log: (msg: string) => void,
   ) {}
 
@@ -37,18 +48,42 @@ export class AcpTranslatorDisconnects {
   }
 
   shutdown(): void {
+    this.stopped = true;
+    this.undeliveredAborts.clear();
     this.activeDisconnectContext = null;
     this.clearDisconnectTimer();
   }
 
+  async abortGatewayRun(sessionKey: string, runId: string, abortTimeoutMs?: number) {
+    const abortParams = { sessionKey, runId };
+    try {
+      await (abortTimeoutMs === undefined
+        ? this.gateway.request("chat.abort", abortParams)
+        : this.gateway.request("chat.abort", abortParams, { timeoutMs: abortTimeoutMs }));
+    } catch (err) {
+      if (
+        !this.stopped &&
+        (isGatewayCloseError(err) ||
+          (err instanceof Error && err.message === "gateway not connected"))
+      ) {
+        this.undeliveredAborts.set(runId, sessionKey);
+      }
+      this.log(`cancel error: ${String(err)}`);
+    }
+  }
+
   handleGatewayReconnect(): void {
+    for (const [runId, sessionKey] of this.undeliveredAborts) {
+      this.undeliveredAborts.delete(runId);
+      void this.abortGatewayRun(sessionKey, runId);
+    }
     this.log("gateway reconnected");
     const disconnectContext = this.activeDisconnectContext;
     this.activeDisconnectContext = null;
     if (!disconnectContext) {
       return;
     }
-    void this.reconcilePendingPrompts(disconnectContext.generation, false);
+    void this.reconcilePendingPrompts(disconnectContext, false);
   }
 
   handleGatewayDisconnect(reason: string): void {
@@ -64,6 +99,7 @@ export class AcpTranslatorDisconnects {
     }
     for (const pending of this.pendingPrompts.values()) {
       pending.disconnectContext = disconnectContext;
+      pending.subscriptionError = undefined;
     }
     this.armDisconnectTimer(disconnectContext);
   }
@@ -92,7 +128,7 @@ export class AcpTranslatorDisconnects {
     this.clearDisconnectTimer();
     this.disconnectTimer = setTimeout(() => {
       this.disconnectTimer = null;
-      void this.reconcilePendingPrompts(disconnectContext.generation, true);
+      void this.reconcilePendingPrompts(disconnectContext, true);
     }, ACP_GATEWAY_DISCONNECT_GRACE_MS);
     this.disconnectTimer.unref?.();
   }
@@ -119,57 +155,75 @@ export class AcpTranslatorDisconnects {
   }
 
   private async reconcilePendingPrompts(
-    observedDisconnectGeneration: number,
+    disconnectContext: AcpDisconnectContext,
     deadlineExpired: boolean,
   ): Promise<void> {
-    if (this.pendingPrompts.size === 0) {
-      if (this.disconnectGeneration === observedDisconnectGeneration) {
-        this.clearDisconnectTimer();
-      }
-      return;
-    }
-
-    const pendingEntries = [...this.pendingPrompts.entries()];
+    const observedDisconnectGeneration = disconnectContext.generation;
+    const pendingEntries = [...this.pendingPrompts].filter(
+      ([, pending]) => pending.disconnectContext === disconnectContext,
+    );
     let keepDisconnectTimer = false;
     for (const [sessionId, pending] of pendingEntries) {
-      if (this.pendingPrompts.get(sessionId) !== pending) {
+      if (
+        this.disconnectGeneration !== observedDisconnectGeneration ||
+        this.pendingPrompts.get(sessionId) !== pending
+      ) {
         continue;
       }
-      const disconnectContext = pending.disconnectContext;
-      if (disconnectContext?.generation !== observedDisconnectGeneration) {
-        continue;
+      let subscriptionError: Error | undefined;
+      if (!deadlineExpired) {
+        try {
+          await this.restoreSubscription(pending);
+        } catch (err) {
+          if (this.disconnectGeneration !== observedDisconnectGeneration) {
+            continue;
+          }
+          subscriptionError = err instanceof Error ? err : new Error(String(err));
+        }
       }
       let result: AcpAgentWaitResult | undefined;
+      const waitRunId = activeReplyRunId(pending);
       try {
         result = await this.gateway.request(
           "agent.wait",
           {
-            runId: pending.idempotencyKey,
+            runId: waitRunId,
             timeoutMs: 0,
           },
           { timeoutMs: null },
         );
       } catch (err) {
-        this.log(`agent.wait reconcile failed for ${pending.idempotencyKey}: ${String(err)}`);
-        if (deadlineExpired) {
-          await this.expirePendingPrompt(pending, disconnectContext);
-          continue;
-        }
-        keepDisconnectTimer = true;
-        continue;
+        this.log(`agent.wait reconcile failed for ${waitRunId}: ${String(err)}`);
       }
 
       const currentPending = this.getPendingPrompt(sessionId, pending.idempotencyKey);
       if (!currentPending) {
         continue;
       }
-      const hasVisibleReply = result?.terminalReply?.disposition === "visible";
+      if (result?.status === "pending") {
+        void currentPending.confirmAcceptance?.();
+      }
+      if (isTerminalAgentWaitResult(result, deadlineExpired)) {
+        await this.settleRecoveredPrompt(currentPending, result, disconnectContext);
+        continue;
+      }
+      if (this.disconnectGeneration !== observedDisconnectGeneration) {
+        continue;
+      }
+      if (result && currentPending.replyRunId) {
+        this.followSteerTarget(currentPending, currentPending.replyRunId);
+        continue;
+      }
+      if (subscriptionError) {
+        currentPending.subscriptionError = subscriptionError;
+      }
       if (
-        result?.status === "ok" ||
-        result?.status === "error" ||
-        (result?.status === "timeout" && hasVisibleReply)
+        currentPending.subscriptionError &&
+        (deadlineExpired || !currentPending.disconnectContext)
       ) {
-        await this.settleRecoveredPrompt(sessionId, currentPending, result);
+        await this.rejectPendingPrompt(currentPending, currentPending.subscriptionError, {
+          recordDisconnectNotice: true,
+        });
         continue;
       }
       if (deadlineExpired) {

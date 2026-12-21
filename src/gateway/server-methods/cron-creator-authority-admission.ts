@@ -1,17 +1,24 @@
-import { createCronCreatorAuthorityCapability } from "../../agents/cron-creator-authority-context.js";
+import type {
+  AdmittedRunOperatorAuthority,
+  TurnGrant,
+} from "../../agents/admitted-run-operator-authority.types.js";
+import {
+  createCronCreatorAuthorityCapability,
+  readPersonalCronGrant,
+} from "../../agents/cron-creator-authority-context.js";
 import {
   consumeRequesterCronAuthorityAdmission,
   revokeRequesterCronAuthority,
 } from "../../agents/subagents/requester-cron-authority.js";
+import { resolvePersonalCronProfileId } from "../../cron/personal-management.js";
+import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import type { InputProvenance } from "../../sessions/input-provenance.js";
-import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
-import { revokeCronCreatorAuthorityRunScope } from "../cron-creator-authority-grant.js";
-import type { CronCreatorAuthorityCapability } from "../cron-creator-authority-grant.types.js";
+import { isDashboardSessionKey, isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 import {
-  CRON_SCOPE,
-  hasGatewayAdminScope,
-  resolveGatewayUiAdminSource,
-} from "../operator-scopes.js";
+  recordCronDashboardReadOrigin,
+  revokeCronCreatorAuthorityRunScope,
+} from "../cron-creator-authority-grant.js";
+import type { CronCreatorAuthorityCapability } from "../cron-creator-authority-grant.types.js";
 import type { AgentRunRequest } from "./agent-request-types.js";
 import type { GatewayClient } from "./shared-types.js";
 
@@ -19,27 +26,28 @@ export type GatewayCronCreatorAuthorityAdmission = Readonly<{
   runId: string;
   callerOrigin: { kind: "local" } | { kind: "unknown" };
   managementEntitlement?: CronCreatorAuthorityCapability["managementEntitlement"];
-  requesterOwner?: CronCreatorAuthorityCapability["requesterOwner"];
-  /** Fresh remote user input may create under its existing caller restrictions. */
+  personalProfileId?: string;
+  personalEditsOnly?: true;
   callerScopedCreation?: true;
   isCurrent?: () => boolean;
   bindRunScope?: (scope: CronCreatorAuthorityCapability) => void;
-  /** Exact requester scope already bound before Gateway acceptance. */
   boundRunScope?: CronCreatorAuthorityCapability;
-  /** Retires accepted continuation custody even when dispatch never starts. */
   release?: () => void;
 }>;
 
 type DirectOperatorAuthorityParams = {
+  operatorAuthority?: AdmittedRunOperatorAuthority;
   runId: string;
   resolvedSessionKey?: string;
   spawnedBy?: string;
   client?: GatewayClient | null;
   inputProvenance?: InputProvenance;
+  grant?: TurnGrant;
+  child?: true;
+  personalEditsOnly?: boolean;
   disallowed: boolean;
 };
 
-/** Classifies a direct operator connection without granting any capability. */
 export function isDirectGatewayUserClient(client: GatewayClient | null | undefined): boolean {
   const internal = client?.internal;
   return (
@@ -71,45 +79,57 @@ function resolveDirectOperatorAuthority(
   params: DirectOperatorAuthorityParams,
   callerScopedOnly = false,
 ): GatewayCronCreatorAuthorityAdmission | undefined {
-  const internal = params.client?.internal;
-  const runId = params.runId.trim();
+  const requesterProfileId = resolvePersonalCronProfileId(params.operatorAuthority);
+  const parentRunId = params.client?.internal?.agentRuntimeIdentity?.operationalRunInstance.runId;
+  const parent = params.child && parentRunId ? readPersonalCronGrant(parentRunId) : undefined;
+  const personalProfileId =
+    !params.child || parent?.profileId === requesterProfileId ? requesterProfileId : undefined;
+  const ceiling = params.operatorAuthority?.participationCeiling;
+  const withoutCreation =
+    params.personalEditsOnly ||
+    isIncognitoSessionKey(params.resolvedSessionKey) ||
+    ceiling?.personalAutomationEdits;
+  const personalOnly = withoutCreation || Boolean(ceiling || parent?.editsOnly);
+  if (personalOnly && !personalProfileId) {
+    return undefined;
+  }
   const isDirectTurn = isDirectGatewayUserTurn(params);
-  if (isDirectTurn && params.resolvedSessionKey) {
-    // A new user admission replaces pending task authority, including for a non-admin caller.
+  const personalFollowup =
+    !isDirectTurn &&
+    Boolean(
+      personalProfileId &&
+      params.spawnedBy &&
+      isDirectGatewayUserTurn({ ...params, spawnedBy: undefined }),
+    );
+  if ((isDirectTurn || personalFollowup) && params.resolvedSessionKey) {
     revokeRequesterCronAuthority(params.resolvedSessionKey);
   }
-  const adminSource = resolveGatewayUiAdminSource(params.client);
-  const isDirectOperator =
+  const automations =
+    ((isDirectTurn || personalFollowup || params.child) && params.grant?.automations) || "none";
+  const personalTask = personalProfileId && isSubagentSessionKey(params.resolvedSessionKey);
+  const manage =
+    !personalOnly &&
     !callerScopedOnly &&
-    isDirectTurn &&
-    hasGatewayAdminScope(params.client) &&
-    (internal?.isLocalClient === true || adminSource !== undefined);
-  const isScopedOperator =
-    isDirectTurn && operatorScopeSatisfied(CRON_SCOPE, params.client?.connect.scopes ?? []);
-  return isDirectOperator || isScopedOperator
+    !personalFollowup &&
+    !personalTask &&
+    automations === "manage";
+  const local = manage && !params.child && params.client?.internal?.isLocalClient === true;
+  const create =
+    !withoutCreation && !local && (!params.child || !personalOnly || parent?.callerScopedCreation);
+  return automations !== "none"
     ? Object.freeze({
-        runId,
-        // Remote management admission does not confer the direct-local creator/operator capability.
-        callerOrigin:
-          isDirectOperator && internal?.isLocalClient === true
-            ? { kind: "local" as const }
-            : { kind: "unknown" as const },
-        ...(isDirectOperator && adminSource !== undefined
-          ? {
-              managementEntitlement: {
-                source: adminSource,
-              },
-            }
-          : {}),
-        ...(!isDirectOperator || internal?.isLocalClient !== true
-          ? { callerScopedCreation: true as const }
-          : {}),
+        runId: params.runId.trim(),
+        callerOrigin: local ? { kind: "local" as const } : { kind: "unknown" as const },
+        ...(manage ? { managementEntitlement: { source: "operator" as const } } : {}),
+        ...(personalOnly ? { personalEditsOnly: true as const } : {}),
+        ...(create ? { callerScopedCreation: true as const } : {}),
+        ...(personalProfileId ? { personalProfileId } : {}),
       })
     : undefined;
 }
 
-/** Admits scoped scheduling separately from local-owner and authenticated UI admin management. */
 export function resolveGatewayCronCreatorAuthorityAdmission(params: {
+  operatorAuthority?: AdmittedRunOperatorAuthority;
   runId: string;
   resolvedSessionKey?: string;
   sessionId?: string;
@@ -117,6 +137,7 @@ export function resolveGatewayCronCreatorAuthorityAdmission(params: {
   client?: GatewayClient | null;
   request: AgentRunRequest;
   inputProvenance?: InputProvenance;
+  grant?: TurnGrant;
   isOneShotModelRun: boolean;
 }): GatewayCronCreatorAuthorityAdmission | undefined {
   const request = params.request;
@@ -131,6 +152,9 @@ export function resolveGatewayCronCreatorAuthorityAdmission(params: {
       return continuation;
     }
   }
+  if (request.lane === "subagent" && !params.isOneShotModelRun) {
+    return resolveDirectOperatorAuthority({ ...params, disallowed: true, child: true });
+  }
   return resolveDirectOperatorAuthority({
     ...params,
     disallowed:
@@ -142,19 +166,16 @@ export function resolveGatewayCronCreatorAuthorityAdmission(params: {
       request.internalEvents !== undefined ||
       request.sessionEffects === "internal" ||
       request.suppressPromptPersistence === true ||
-      request.swarmCollector === true ||
-      request.lane === "subagent",
+      request.swarmCollector === true,
   });
 }
 
-/** Owns requester run-scope transfer before acceptance and through undispatched cleanup. */
 export function prepareGatewayCronCreatorAuthorityAdmission(
   params: Parameters<typeof resolveGatewayCronCreatorAuthorityAdmission>[0],
   signal: AbortSignal,
 ): GatewayCronCreatorAuthorityAdmission | undefined {
   const authority = resolveGatewayCronCreatorAuthorityAdmission(params);
   if (!authority?.bindRunScope) {
-    // Direct human/operator admissions retain dispatch-time scope issuance.
     return authority;
   }
   let boundRunScope: CronCreatorAuthorityCapability | undefined;
@@ -183,8 +204,8 @@ export function prepareGatewayCronCreatorAuthorityAdmission(
       authority.managementEntitlement,
       authority.isCurrent,
       undefined,
-      authority.requesterOwner,
       authority.callerScopedCreation,
+      authority,
     );
     if (!boundRunScope) {
       throw new Error("Requester continuation run scope could not be created");
@@ -200,12 +221,14 @@ export function prepareGatewayCronCreatorAuthorityAdmission(
 }
 
 type GatewayChatUserTurn = {
+  operatorAuthority?: AdmittedRunOperatorAuthority;
   isUncontrolledDashboardChild?: boolean;
   runId: string;
   resolvedSessionKey?: string;
   spawnedBy?: string;
   client?: GatewayClient | null;
   inputProvenance?: InputProvenance;
+  grant?: TurnGrant;
   hasExplicitOrigin: boolean;
   hasRestoredCronContinuation: boolean;
   isIncognito: boolean;
@@ -215,7 +238,6 @@ type GatewayChatUserTurn = {
 };
 
 function directChatUserSource(params: GatewayChatUserTurn): DirectOperatorAuthorityParams {
-  // A completed spawn is history, not the sender of fresh Control UI input.
   const freshDashboardFollowup =
     params.isUncontrolledDashboardChild &&
     params.client?.internal?.authenticatedControlUi === true &&
@@ -226,18 +248,17 @@ function directChatUserSource(params: GatewayChatUserTurn): DirectOperatorAuthor
     disallowed:
       !params.isDirectExternalUser ||
       params.hasExplicitOrigin ||
-      params.hasRestoredCronContinuation ||
       params.isSystemGenerated ||
       params.turnKind !== "main",
   };
 }
 
-/** Current external user input, independently of the permission being admitted. */
 export function isDirectGatewayChatUserTurn(params: GatewayChatUserTurn): boolean {
-  return isDirectGatewayUserTurn(directChatUserSource(params));
+  return (
+    !params.hasRestoredCronContinuation && isDirectGatewayUserTurn(directChatUserSource(params))
+  );
 }
 
-/** Mints the same authority for an admitted ordinary operator chat.send turn. */
 export function resolveGatewayChatCronCreatorAuthorityAdmission(
   params: GatewayChatUserTurn,
 ): GatewayCronCreatorAuthorityAdmission | undefined {
@@ -245,14 +266,44 @@ export function resolveGatewayChatCronCreatorAuthorityAdmission(
   return resolveDirectOperatorAuthority(
     {
       ...source,
-      disallowed: params.isIncognito || source.disallowed,
+      personalEditsOnly: params.isIncognito || params.hasRestoredCronContinuation,
     },
-    // Restoring direct input never gives a handed-off chat global cron management.
     params.isUncontrolledDashboardChild === true,
   );
 }
 
-/** Template Add is an administrator action; its hidden continuation is not fresh user ingress. */
+export function createGatewayChatCronCreatorAuthority(params: GatewayChatUserTurn) {
+  const authority = resolveGatewayChatCronCreatorAuthorityAdmission(params);
+  if (!authority) {
+    return undefined;
+  }
+  const scope = createCronCreatorAuthorityCapability(
+    authority.runId,
+    authority.callerOrigin,
+    authority.managementEntitlement,
+    authority.isCurrent,
+    undefined,
+    authority.callerScopedCreation,
+    authority,
+  );
+  const operator = params.operatorAuthority;
+  if (
+    scope &&
+    operator?.clientId === "cli" &&
+    operator.device &&
+    !operator.ingress &&
+    !operator.participationCeiling &&
+    params.client?.internal?.authenticatedOperator &&
+    !params.client.internal.isLocalClient &&
+    !params.isIncognito &&
+    isDashboardSessionKey(params.resolvedSessionKey) &&
+    isDirectGatewayChatUserTurn(params)
+  ) {
+    recordCronDashboardReadOrigin(scope, "cli");
+  }
+  return scope;
+}
+
 export function resolveGatewayTemplateSetupCronAuthorityAdmission(
   params: Omit<GatewayChatUserTurn, "isIncognito" | "isDirectExternalUser"> & {
     isIncognitoEntry: boolean;
@@ -261,14 +312,12 @@ export function resolveGatewayTemplateSetupCronAuthorityAdmission(
   if (
     params.inputProvenance?.kind !== "internal_system" ||
     params.inputProvenance.sourceTool !== "template_add_setup" ||
-    params.client?.internal?.controlUiAdmin !== true ||
-    !hasGatewayAdminScope(params.client)
+    params.grant?.automations !== "manage"
   ) {
     return undefined;
   }
   return resolveDirectOperatorAuthority({
     ...params,
-    // Explicit owner-only internal route above, not authority inferred from provenance.
     inputProvenance: undefined,
     disallowed:
       params.isIncognitoEntry ||

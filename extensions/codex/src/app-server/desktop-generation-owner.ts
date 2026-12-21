@@ -4,7 +4,6 @@ const SETTLE_DELAY_MS = 1_000;
 
 export type CodexDesktopGeneration = Readonly<{ epoch: number; fingerprint: string }>;
 
-/** Coalesces filesystem invalidations into one stable desktop generation. */
 export function createCodexDesktopGenerationOwner(params: {
   signal: AbortSignal;
   readFingerprint: () => Promise<string>;
@@ -23,8 +22,6 @@ export function createCodexDesktopGenerationOwner(params: {
       return refresh;
     }
     refresh = (async () => {
-      // Coalesce update bursts once. An update overlapping the read is picked up
-      // by its next filesystem notification rather than a convergence loop.
       await sleepWithAbort(SETTLE_DELAY_MS, params.signal, { ref: false });
       dirty = false;
       const fingerprint = await params.readFingerprint();

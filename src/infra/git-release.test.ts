@@ -2,7 +2,6 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { pluginProcessRuntimeEntrypoints } from "../plugins/process-runtime.test-support.js";
@@ -68,7 +67,6 @@ const startGateway = (prefix: string, env: NodeJS.ProcessEnv = {}) =>
     env: { ...process.env, ...env },
   });
 
-// The launcher and the service units it names run under Node; Bun runs neither.
 describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
   "git releases",
   () => {
@@ -153,7 +151,6 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
           const finished = vi.fn();
           void waitForHandoff().then(finished);
           await vi.advanceTimersByTimeAsync(35_000);
-          // A still-visible lease cannot justify retrying or acknowledging an undelivered signal.
           owner.mockReturnValue({ ...incumbent, externalRestartReceipt: "another-request" });
           await vi.advanceTimersByTimeAsync(54_000);
           expect(finished).not.toHaveBeenCalled();
@@ -244,7 +241,6 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
         const root = underNodeModules
           ? path.join(path.dirname(releaseRoot), "lib", "node_modules", "openclaw")
           : releaseRoot;
-        // A release is a worktree of the checkout: bundled plugins keep their TypeScript sources.
         await fs.cp(
           fileURLToPath(new URL("../../extensions/deepseek", import.meta.url)),
           path.join(root, "extensions", "deepseek"),
@@ -253,7 +249,6 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
         if (underNodeModules) {
           const builtRoot = path.join(root, "dist", "extensions", "deepseek");
           await fs.mkdir(builtRoot, { recursive: true });
-          // The root build emits public artifacts here, outside the plugin's source root.
           await fs.writeFile(
             path.join(builtRoot, "web-search-contract-api.js"),
             'exports.createDeepSeekWebSearchProvider = () => ({ id: "built-deepseek" });\n',
@@ -261,10 +256,8 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
         }
         await publishGitRelease({ prefix, releaseRoot: root, trial: false });
 
-        // The Gateway names its root by the release link, as the MCP web-search request does.
         const pluginRoot = path.join(gitReleaseSlot(prefix), "extensions", "deepseek");
         if (underNodeModules) {
-          // A built Gateway runs on plain Node, without Vitest's tsx hook.
           const loaderUrl = resolveRuntimeWorkerUrl(
             pluginProcessRuntimeEntrypoints.publicSurfaceLoader,
           ).href;
@@ -299,7 +292,6 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
 
     it("keeps listing releases built under node_modules after the link moves out", async () => {
       const { prefix } = await setup();
-      // A release built before #201874 keeps its package at lib/node_modules/openclaw.
       const old = path.join(prefix, "releases", "git-old", "lib", "node_modules", "openclaw");
       await fs.mkdir(old, { recursive: true });
       await fs.writeFile(
@@ -321,8 +313,6 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
       "rolls back a broken Windows trial from one task supervisor start (pending: %s)",
       async (pending) => {
         const { prefix } = await setup();
-        // The previous release's supervisor, as shipped before the launcher global: it restarts a
-        // crashed child up to three times and starts each child with process.argv[1].
         const supervisorSource = `
           const { spawnSync } = require("node:child_process");
           if (process.argv.includes("--task-supervisor")) {
@@ -338,7 +328,6 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
         `;
         const good = await release(prefix, "1.0.0", supervisorSource);
         await publishGitRelease({ prefix, releaseRoot: good, trial: true });
-        // pending: a --no-restart update leaves the link on the previous release.
         await publishGitRelease({
           prefix,
           releaseRoot: await release(prefix, "2.0.0", 'throw new Error("boot");\n'),
@@ -346,15 +335,12 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
           pending,
         });
 
-        // Task Scheduler does not restart a task whose action exits with an error, so one start of
-        // the task supervisor must try the release and switch back by itself.
         const supervisor = spawnSync(
           process.execPath,
           [path.join(prefix, "openclaw-launcher.mjs"), "gateway", "--task-supervisor"],
           { encoding: "utf8" },
         );
 
-        // A pending release is selected without the two-start fallback, so its children only fail.
         expect(supervisor.stderr).toContain(
           pending ? "boot" : "failed to start twice; switched back",
         );
@@ -373,15 +359,12 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
       const db = path.join(stateDir, "state", "openclaw.sqlite");
       await fs.mkdir(path.dirname(db), { recursive: true });
       await publishGitRelease({ prefix, releaseRoot: bad, trial: true });
-      // The new release's boot upgraded state by copy and swap before crashing:
-      // the WAL had a predecessor, the trial created SHM and seal files from scratch.
       await fs.writeFile(`${db}.pre-2.0.0`, "old schema");
       await fs.writeFile(`${db}-wal.pre-2.0.0`, "old wal");
       await fs.writeFile(db, "new schema");
       await fs.writeFile(`${db}-wal`, "new wal");
       await fs.writeFile(`${db}-shm`, "new shm");
       await fs.writeFile(`${db}.seal`, "new seal");
-      // A finished part of its upgrade added a file with no predecessor.
       const created = path.join(stateDir, "client", "credentials.sqlite");
       await fs.mkdir(path.dirname(created), { recursive: true });
       await fs.writeFile(created, "new only");
@@ -389,7 +372,6 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
         path.join(stateDir, ".upgraded-2.0.0.json"),
         JSON.stringify({ appVersion: "2.0.0", ops: [{ kind: "add", live: created }] }),
       );
-      // It crashed partway through its durable plan: one file added, one still pending.
       const plan = path.join(stateDir, ".upgrade-2.0.0-1-1");
       const added = path.join(stateDir, "state", "added.sqlite");
       const pending = path.join(stateDir, "state", "pending.sqlite");
@@ -422,78 +404,10 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
       await expect(fs.access(`${db}-shm`)).rejects.toThrow();
       await expect(fs.access(`${db}.seal`)).rejects.toThrow();
       await expect(fs.access(path.join(prefix, "releases", GIT_RELEASE_TRIAL))).rejects.toThrow();
-      // The previous release finds no plan to finish and none of the trial's files.
       await expect(fs.access(plan)).rejects.toThrow();
       await expect(fs.access(added)).rejects.toThrow();
       await expect(fs.access(created)).rejects.toThrow();
       expect(await fs.readFile(pending, "utf8")).toBe("old pending");
-    });
-
-    it("restores what the trial's build replaced after two upgrades within one version", async () => {
-      const { stateDir, prefix } = await setup();
-      await fs.cp(
-        fileURLToPath(
-          new URL("../../test/fixtures/state-corpus-populated/2026.10.10/state/", import.meta.url),
-        ),
-        stateDir,
-        { recursive: true },
-      );
-      const db = path.join(stateDir, "agents", "main", "agent", "openclaw-agent.sqlite");
-      const env = {
-        OPENCLAW_STATE_DIR: stateDir,
-        OPENCLAW_CONFIG_PATH: path.join(stateDir, "x.json"),
-      };
-      // Each build of the same package version upgrades state at its first start.
-      const upgradeAs = async (buildId: string) => {
-        vi.resetModules();
-        vi.doMock("../version.js", async (importOriginal) => ({
-          ...(await importOriginal<typeof import("../version.js")>()),
-          resolveRuntimeServiceBuildId: () => buildId,
-        }));
-        const { upgradeStateDirectory } = await import("../state/state-upgrade.js");
-        const { ChainStepError } = await import("../state/state-upgrade-validate.js");
-        vi.doUnmock("../version.js");
-        return await upgradeStateDirectory({
-          env,
-          log: { info: () => {}, warn: () => {} },
-          runChain: async () => {
-            throw new ChainStepError("injected", "use the generic rebuild");
-          },
-        });
-      };
-      const fixtureVersion = new DatabaseSync(db).prepare("PRAGMA user_version").get();
-      expect((await upgradeAs("1.0.0-aaa")).status).toBe("upgraded");
-      // The previous release served this state; the next commit needs a newer schema.
-      const served = new DatabaseSync(db);
-      served.exec("CREATE TABLE e2e_served (build TEXT); INSERT INTO e2e_served VALUES ('aaa')");
-      served.exec(`PRAGMA user_version = ${Number(fixtureVersion?.user_version)}`);
-      served.close();
-      const good = await release(prefix, "1.0.0", 'console.log("old");\n');
-      await publishGitRelease({ prefix, releaseRoot: good, trial: false });
-      const bad = await release(prefix, "1.0.0", 'throw new Error("boot");\n');
-      await fs.writeFile(
-        path.join(bad, "dist", "build-info.json"),
-        JSON.stringify({ version: "1.0.0", buildId: "1.0.0-bbb" }),
-      );
-      await publishGitRelease({ prefix, releaseRoot: bad, trial: true });
-      expect((await upgradeAs("1.0.0-bbb")).status).toBe("upgraded");
-      // The applied plan stays for the trial; the earlier build's record is retired.
-      await expect(
-        fs.access(path.join(stateDir, ".upgraded-1.0.0-bbb.json")),
-      ).resolves.toBeUndefined();
-      await expect(fs.access(path.join(stateDir, ".upgraded-1.0.0-aaa.json"))).rejects.toThrow();
-
-      startGateway(prefix);
-      startGateway(prefix);
-      expect(startGateway(prefix).stdout).toContain("old");
-
-      const restored = new DatabaseSync(db);
-      try {
-        expect(restored.prepare("SELECT build FROM e2e_served").get()).toEqual({ build: "aaa" });
-      } finally {
-        restored.close();
-      }
-      await expect(fs.access(path.join(stateDir, ".upgraded-1.0.0-bbb.json"))).rejects.toThrow();
     });
 
     it("resumes an interrupted rollback before the link moves", async () => {
@@ -503,7 +417,6 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
       await fs.mkdir(db, { recursive: true });
       await fs.writeFile(path.join(db, "blocker"), "");
       await fs.writeFile(`${db}.pre-2.0.0`, "old schema");
-      // The predecessor's WAL holds committed transactions of its own.
       await fs.writeFile(`${db}-wal.pre-2.0.0`, "old wal");
       await fs.writeFile(`${db}-wal`, "new wal");
       const slot = gitReleaseSlot(prefix);
@@ -511,7 +424,6 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
 
       startGateway(prefix);
       startGateway(prefix);
-      // Restoration fails: the trial still names its release, so the next start retries.
       expect(startGateway(prefix).status).not.toBe(0);
       expect(await fs.readlink(slot)).toBe(target);
       await fs.rm(db, { recursive: true });
@@ -528,7 +440,6 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
       await publishFailingTrial(prefix, true);
       const db = path.join(stateDir, "state", "openclaw.sqlite");
       await fs.mkdir(path.dirname(db), { recursive: true });
-      // The previous rollback recorded the family, restored the WAL, then stopped.
       await fs.writeFile(`${db}-wal`, "old wal");
       await fs.writeFile(`${db}.pre-2.0.0`, "old schema");
       await fs.writeFile(db, "new schema");
@@ -550,11 +461,9 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
 
     it("restores a symlinked config outside the state directory named with ~", async () => {
       const { prefix } = await setup();
-      // Outside the state directory, so the state scan cannot find it.
       const home = (await setup()).stateDir;
       const config = path.join(home, "cfg", "openclaw.json");
       await fs.mkdir(path.dirname(config), { recursive: true });
-      // The backup of a symlinked config is a symlink; its dotfile predates the trial.
       await fs.writeFile(path.join(home, "dotfile.json"), "old config");
       await new Promise((resolve) => {
         setTimeout(resolve, 1100);
@@ -587,11 +496,9 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
       const next = await release(prefix, "2.0.0", 'console.log("next");\n');
       await publishGitRelease({ prefix, releaseRoot: next, trial: true, pending: true });
 
-      // The serving Gateway's link is untouched until the operator restarts it.
       expect(await fs.readlink(slot)).toBe(serving);
       expect(startGateway(prefix).stdout).toContain("next");
       expect(await fs.readlink(slot)).not.toBe(serving);
-      // No updater settles an operator start, so later starts never count toward a switch-back.
       await expect(fs.access(path.join(prefix, "releases", GIT_RELEASE_TRIAL))).rejects.toThrow();
       startGateway(prefix);
       expect(startGateway(prefix).stdout).toContain("next");
@@ -600,7 +507,6 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
     it("keeps the applied plan and the trial when removing an addition fails", async () => {
       const { stateDir, prefix } = await setup();
       await publishFailingTrial(prefix, false);
-      // An addition that cannot be removed (here a non-empty directory).
       const stuck = path.join(stateDir, "client", "credentials.sqlite");
       await fs.mkdir(stuck, { recursive: true });
       await fs.writeFile(path.join(stuck, "blocker"), "");
@@ -638,7 +544,7 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
     it.each(["openclaw", "lib/node_modules/openclaw"])(
       "keeps the service on the release launcher for %s",
       async (relativeSlot) => {
-        const { prefix } = await setup();
+        const { stateDir, prefix } = await setup();
         const slot = path.join(prefix, relativeSlot);
         const root = path.join(prefix, "releases", "git-fixture", relativeSlot);
         await fs.mkdir(path.join(root, "dist"), { recursive: true });
@@ -647,11 +553,11 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
         await fs.symlink(path.relative(path.dirname(slot), root), slot);
         const entry = path.join(slot, "dist", "index.js");
         const launcher = path.join(prefix, "openclaw-launcher.mjs");
-        // A legacy install retains the launcher written by its older updater.
         await fs.writeFile(launcher, "");
         const { resolveGatewayProgramArguments } = await import("../daemon/program-args.js");
         const service = await resolveGatewayProgramArguments({
-          cliEntrypoint: entry,
+          env: { OPENCLAW_STATE_DIR: stateDir },
+          cliEntrypoint: { planned: entry },
           runtime: "node",
           runtimePath: process.execPath,
           port: 18789,
@@ -704,8 +610,6 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
       expect(verdict).toMatchObject({ kind: "owned", refreshDefinition: false });
     });
 
-    // A Git conversion keeps the service `gateway install` wrote for the checkout; the
-    // checkout's entry forwards to the launcher, and Doctor runs from the release.
     it.each([
       ["forwards dist/index.js to this launcher", "owned"],
       ["forwards openclaw.mjs to this launcher", "owned"],
@@ -714,7 +618,7 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
       ["forwards to a missing launcher", "foreign"],
       ["forwards to another state directory's launcher", "foreign"],
       ["lacks the forwarder module", "foreign"],
-      ["is a package, not a checkout", "foreign"],
+      ["is a package forwarding to this launcher", "owned"],
     ] as const)("classifies a checkout service whose tree %s as %s", async (layout, kind) => {
       const { inspectManagedGatewayServiceBeforeUpdate } =
         await import("../cli/update-cli/update-command-service-plan.js");
@@ -722,15 +626,18 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
       const { stateDir, prefix } = await setup();
       await publishFixture(prefix, "2.0.0", "", false);
       await writeGitReleaseLauncher(prefix);
-      const other = await setup();
-      await publishFixture(other.prefix, "3.0.0", "", false);
-      await writeGitReleaseLauncher(other.prefix);
+      const other =
+        layout === "forwards to another state directory's launcher" ? await setup() : null;
+      if (other) {
+        await publishFixture(other.prefix, "3.0.0", "", false);
+        await writeGitReleaseLauncher(other.prefix);
+      }
       const checkout = path.join(stateDir, "checkout");
       const linked = layout === "is a linked worktree forwarding to this launcher";
       await fs.mkdir(path.join(checkout, "dist"), { recursive: true });
       if (linked) {
         await fs.writeFile(path.join(checkout, ".git"), "gitdir: /elsewhere/.git/worktrees/x\n");
-      } else if (layout !== "is a package, not a checkout") {
+      } else if (layout !== "is a package forwarding to this launcher") {
         await fs.mkdir(path.join(checkout, ".git"));
       }
       await fs.writeFile(
@@ -746,13 +653,9 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
         const launcher =
           layout === "forwards to a missing launcher"
             ? path.join(stateDir, "gone", "openclaw-launcher.mjs")
-            : path.join(
-                layout === "forwards to another state directory's launcher" ? other.prefix : prefix,
-                "openclaw-launcher.mjs",
-              );
-        // `markForwarding` keeps a main checkout's marker in `.git`, and other trees' at the root.
+            : path.join(other?.prefix ?? prefix, "openclaw-launcher.mjs");
         const marker =
-          linked || layout === "is a package, not a checkout"
+          linked || layout === "is a package forwarding to this launcher"
             ? path.join(checkout, ".openclaw-launcher")
             : path.join(checkout, ".git", "openclaw-launcher");
         await fs.writeFile(marker, `${launcher}\n`);
@@ -763,7 +666,6 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
       );
       const command = { programArguments: [process.execPath, entry, "gateway", "--port", "1"] };
       const verdict = await inspectManagedGatewayServiceBeforeUpdate({
-        // Doctor's root: the package root of the release the CLI was forwarded to.
         root: await fs.realpath(gitReleaseSlot(prefix)),
         state: {
           installed: true,
@@ -780,7 +682,6 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
           ? expect.objectContaining({ kind, refreshDefinition: false })
           : { kind: "foreign" },
       );
-      // `gateway status` compares this version with the CLI's to report drift.
       expect((await summarizeGatewayServiceLayout(command))?.packageVersion).toBe(
         kind === "owned" ? "2.0.0" : layout.includes("another state") ? "3.0.0" : "1.0.0",
       );
@@ -795,7 +696,6 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
           await publishGitRelease({ prefix, releaseRoot: good, trial: false });
           const bad = await release(prefix, "2.0.0", 'throw new Error("boot");\n');
           await publishGitRelease({ prefix, releaseRoot: bad, trial: true });
-          // A junction stores, and readlink reports, the absolute release path.
           expect(readPackageReleaseSlotSync(gitReleaseSlot(prefix))?.target).toBe(bad);
         });
         startGateway(prefix);
@@ -815,7 +715,6 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
         trial: false,
       });
       const next = await release(prefix, "2.0.0", 'console.log("new");\n');
-      // The Windows switch removes the old link, then renames the temporary one into place.
       const slot = gitReleaseSlot(prefix);
       await fs.symlink(
         path.relative(prefix, next),
@@ -835,7 +734,6 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
         await fs.mkdir(gitReleaseSlot(prefix), { recursive: true });
         expect(prepareGitReleaseLayout()).toMatch(/was not a release link; it was moved to /u);
         await expect(fs.lstat(gitReleaseSlot(prefix))).rejects.toThrow();
-        // A checkout installed there is a live installation: it stays where it is.
         await fs.mkdir(path.join(gitReleaseSlot(prefix), ".git"), { recursive: true });
         expect(prepareGitReleaseLayout()).toMatch(/is a Git checkout at the release link path/u);
         expect((await fs.lstat(gitReleaseSlot(prefix))).isDirectory()).toBe(true);

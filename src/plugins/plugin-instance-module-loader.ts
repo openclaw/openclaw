@@ -102,11 +102,9 @@ type RetainedNativeEsmTarget = Pick<
 > & { registry: PluginRegistry | undefined };
 
 function retainedNativeEsmLocation(target: RetainedNativeEsmTarget) {
-  // Bundled modules use the shared host loader; embedded entries may have no disk file.
   if (target.origin === "bundled") {
     return undefined;
   }
-  // Explicit recovery keeps its own source custody and must not join an installed entry.
   if (target.nativeRecovery || target.recoverySourceMap) {
     return undefined;
   }
@@ -129,8 +127,6 @@ function retainedNativeEsmLocation(target: RetainedNativeEsmTarget) {
   if (!retention) {
     return { entries: retainedNativeEsmModules, key: `${source}\0${workspace ?? ""}` };
   }
-  // Only the inventory's admitted entry/workspace pairs can grow this map. A replacement
-  // inventory owns new code; old borrowers keep their capture until admission retires.
   if (
     target.origin !== "global" ||
     target.inspectionSourceIdentity === undefined ||
@@ -147,7 +143,6 @@ function retainedNativeEsmLocation(target: RetainedNativeEsmTarget) {
   };
 }
 
-/** Whether a load would reuse an already captured and retained native ESM artifact. */
 export function hasRetainedNativeEsmArtifact(target: RetainedNativeEsmTarget): boolean {
   const location = retainedNativeEsmLocation(target);
   return location !== undefined && location.entries.get(location.key)?.artifact !== undefined;
@@ -232,12 +227,10 @@ function ownsNativeEsmResolution(
   return requested === instance;
 }
 
-// These callbacks retain code custody, never the generation that first captured it.
 function retainedNativeEsmExecution(retained: RetainedNativeEsm) {
   return <T>(run: () => T): T => retainedNativeEsmOwner(retained).run(run);
 }
 
-/** Runtime and setup share code identity policy while keeping separate instance authority. */
 export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoaderParams): void {
   const params = withBundledPluginReloadSource(input);
   const cache = getPluginCache();
@@ -245,7 +238,6 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
     if (params.expectedSourceDigest !== undefined) {
       throw new Error("Source digest validation is not applicable to core-bundled runtime modules");
     }
-    // Recaptured bundled code leaves native ESM jobs alive after its inventory retires.
     let loader: PluginModuleLoader;
     if (params.createHostModuleLoader) {
       loader = params.createHostModuleLoader();
@@ -266,6 +258,8 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
     bindSharedPluginModuleLoader({
       instance: params.instance,
       rootDir: params.rootDir,
+      sourcePath: params.source,
+      preparedIdentity: params.preparedBundledIdentity,
       cache,
       loader,
       source:
@@ -276,13 +270,11 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
               source: params.source,
               devSourceRoot: params.devSourceRoot,
               pluginSdkResolution: params.pluginSdkResolution,
-              preparedArtifact: params.preparedArtifact?.artifact,
+              preparedArtifact: params.preparedArtifact,
             }),
     });
     return;
   }
-  // Native ESM jobs cannot be unloaded. Reuse code within its worker or inspection
-  // inventory, while each registration owns its authority and resolver hooks.
   const retained = retainedNativeEsmFor(params);
   const sourceBuilds: SourceBuilds = retained?.builds ?? new Map();
   const { sourceForOutput, moduleSource } = createSourceOutputLookup(sourceBuilds);
@@ -296,6 +288,13 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
     metrics.captureReuse++;
   }
   let artifact: PluginGenerationArtifact;
+  const aliases = preparePluginLoaderAliases({
+    modulePath: params.source,
+    argv1: process.argv[1],
+    moduleUrl: import.meta.url,
+    pluginSdkResolution: params.pluginSdkResolution,
+    devSourceRoot: params.devSourceRoot,
+  });
   try {
     params.preparedArtifact?.attachModuleSource(moduleSource);
     artifact =
@@ -308,6 +307,7 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
         params.nativeRecovery,
         undefined,
         params.bundledReloadSource,
+        aliases.packageRoot ? { root: aliases.packageRoot } : undefined,
       );
     if (
       params.expectedSourceDigest !== undefined &&
@@ -361,15 +361,14 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
           }
         : load,
       hasSource,
+      (source) => (artifact.hasSource(source) ? artifact.resolve(source) : undefined),
     );
-  const aliases = preparePluginLoaderAliases({
-    modulePath: params.source,
-    argv1: process.argv[1],
-    moduleUrl: import.meta.url,
-    pluginSdkResolution: params.pluginSdkResolution,
-    devSourceRoot: params.devSourceRoot,
-  });
-  if (aliases.packageRoot && !reusedArtifact) {
+  if (
+    !reusedArtifact &&
+    params.preparedArtifact &&
+    !params.preparedArtifact.hostRoot &&
+    aliases.packageRoot
+  ) {
     artifact.linkHost(aliases.packageRoot);
   }
   bindPluginStateOperationModuleSource({ ...params, artifact });
@@ -447,7 +446,6 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
     }),
     targets: new Map<string, string | undefined>(),
   });
-  // Match startup's config selection once; unused parents must not validate their configs eagerly.
   const entryPaths = createPaths(params.source);
   const pathResolvers = new Map([[artifact.resolve(params.source), entryPaths]]);
   const tsconfigPaths = entryPaths.resolver.options.tsconfigPaths;
@@ -471,7 +469,6 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
       return build.resolve(filename, mode, nativeFormat);
     });
   };
-  // Captured sources and compiled outputs share this instance's private namespace.
   const boundaryUrl = pathToFileURL(artifact.boundaryRoot + path.sep).href;
   const unregister = registerPluginInstanceModuleResolver(boundaryUrl, {
     instance: params.instance,
@@ -479,8 +476,6 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
       if (retained && !ownsNativeEsmResolution(retained, params.instance)) {
         return nextResolve(specifier, context);
       }
-      // Lazy native imports outlive the binding call. Only this graph's importers
-      // borrow its SDK alias cache; callbacks may otherwise use a newer registry.
       const parent = context.parentURL;
       const parentEntry = parent?.startsWith(boundaryUrl)
         ? sourceForOutput(fileURLToPath(parent))
@@ -489,8 +484,6 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
       const parentRoot = parentSource && artifact.moduleRoot(parentSource);
       const resolverSource =
         parentEntry?.generated && parentSource && artifact.sourceForCaptured(parentSource);
-      // Generated helpers forward Jiti-only resolver options through this instance's owner.
-      // Resolve-only replies carry no module execution or new global callback lifetime.
       if (
         resolverSource &&
         parentSource &&
@@ -523,10 +516,8 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
           };
         });
       }
-      // Generated files resolve imports from their captured source's package and directory.
       const sharedModule = parentSource && artifact.sharedModule?.(parentSource, specifier);
       if (sharedModule) {
-        // CommonJS default resolution rejects file URL specifiers; answer with the URL directly.
         return { shortCircuit: true, url: pathToFileURL(sharedModule).href };
       }
       const nativeContext =
@@ -564,7 +555,6 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
                   }
                   const key = JSON.stringify([specifier, context.conditions]);
                   if (!paths.targets.has(key)) {
-                    // Jiti's resolution-only native fallback can reenter these same Node hooks.
                     resolvingPaths = true;
                     try {
                       paths.targets.set(
@@ -598,7 +588,6 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
                   }
                   return { shortCircuit: true, url: demanded.url };
                 }
-                // A captured ancestor can contain another version; prepare this importer's lookup first.
                 artifact.prepareDependency(parentSource, specifier);
                 let resolutionFailure: unknown;
                 try {
@@ -607,7 +596,6 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
                     !(specifier.startsWith("file:") || path.isAbsolute(specifier)) ||
                     !native.url.startsWith("file:") ||
                     artifact.moduleRoot(sourceForOutput(fileURLToPath(native.url)).source) ||
-                    // Resolved SDK URLs keep host identity just like their public specifiers.
                     aliases.sdkRoots.some((root) => isPathInside(root, fileURLToPath(native.url)))
                   ) {
                     return native;
@@ -721,7 +709,6 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
           } catch (error) {
             result = { error };
           }
-          // Evaluation may have effects before failing. Never retry this entry through another loader.
           results.set(captured, result);
         }
         if ("error" in result) {

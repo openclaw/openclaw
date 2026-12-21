@@ -6,10 +6,6 @@ import {
 } from "./pw-role-snapshot.js";
 import type { BrowserRouteContext, BrowserServerState } from "./server-context.types.js";
 
-/**
- * Process-local snapshot delta state owned by one browser control runtime.
- * Each tab/options family keeps one previous-key slot; restart or tab close drops it.
- */
 const SNAPSHOT_DELTA_CACHE_MAX_ENTRIES = 32;
 
 export type SnapshotDeltaFamily = {
@@ -58,8 +54,6 @@ export function getPreviousSnapshotKeys(
   if (!entry) {
     return undefined;
   }
-  // Delta markers are same-document only. Navigation resets the baseline so a
-  // replacement document is not reported as a tree full of newly appeared elements.
   const sameDocument = entry.documentIdentity === params.documentIdentity;
   cache.delete(key);
   if (!sameDocument) {

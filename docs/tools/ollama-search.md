@@ -112,9 +112,8 @@ Or reuse the host already configured for the Ollama model provider:
 }
 ```
 
-`models.providers.ollama.baseUrl` is the current key; the web-search
-provider also accepts `baseURL` there for compatibility with OpenAI SDK-style
-config examples. If nothing is set, OpenClaw defaults to
+In `openclaw.json`, use `models.providers.ollama.baseUrl`. The `baseURL` spelling
+is rejected by config validation. If nothing is set, OpenClaw defaults to
 `http://127.0.0.1:11434`.
 
 Direct hosted Ollama Web Search (no local Ollama):
@@ -149,7 +148,7 @@ itself, not read from the environment.
   `models.providers.ollama.apiKey` (or the matching env-backed provider auth)
   when the configured host is auth-protected.
 - Host resolution order: `plugins.entries.ollama.config.webSearch.baseUrl` →
-  `models.providers.ollama.baseUrl` (or `baseURL`) → `http://127.0.0.1:11434`.
+  `models.providers.ollama.baseUrl` → `http://127.0.0.1:11434`.
 - If the resolved host is `https://ollama.com`, OpenClaw calls
   `https://ollama.com/api/web_search` directly with the API key as bearer
   auth.

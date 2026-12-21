@@ -23,6 +23,7 @@ export function card(overrides: Partial<ModelProviderCard> = {}): ModelProviderC
     configApiKeys: [],
     modelCount: 1,
     availableModelCount: 1,
+    unknownModelCount: 0,
     apiKey: { source: "env", envVar: "OPENAI_API_KEY" },
     ...overrides,
   };
@@ -36,7 +37,6 @@ export function props(overrides: Partial<ModelProvidersViewProps> = {}): ModelPr
     error: null,
     providerUsageFailed: false,
     updatedAt: 1,
-    onOpenUsage: () => undefined,
     onOpenAgent: () => undefined,
     basePath: "",
     credentialAgentLabel: "Writer",
@@ -79,6 +79,8 @@ export function props(overrides: Partial<ModelProvidersViewProps> = {}): ModelPr
     onProbe: () => undefined,
     onRequestLogout: () => undefined,
     onProfileOrderChange: () => undefined,
+    onClearConfigOrder: () => undefined,
+    onRenameProfile: async () => true,
     onAddProviderToggle: () => undefined,
     onAddProviderKeyChange: () => undefined,
     onAddProvider: () => undefined,
@@ -87,6 +89,7 @@ export function props(overrides: Partial<ModelProvidersViewProps> = {}): ModelPr
     onUtilityChange: () => undefined,
     onUtilityFallbackChange: () => undefined,
     onDecisionChange: () => undefined,
+    onSubagentChange: () => undefined,
     onThinkingChange: () => undefined,
     onThinkingReset: () => undefined,
     onFastModeChange: () => undefined,
@@ -123,7 +126,6 @@ export function text(element: Element | null): string {
   return element?.textContent?.replace(/\s+/gu, " ").trim() ?? "";
 }
 
-/** Opens the folded defaults (fallback, utility and decision models). */
 export function openMoreSettings(container: Element): void {
   container
     .querySelector<HTMLButtonElement>('[data-models-more-settings][aria-expanded="false"]')

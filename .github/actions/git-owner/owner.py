@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import nullcontext
 from types import TracebackType
 
 linux = os.environ.get("RUNNER_OS", sys.platform) in ("Linux", "linux")
@@ -405,21 +406,43 @@ def backoff(seconds):
 
 
 def fetch(directory, *refs, prune=False, max_attempts=3, depth=1,
-          blobless=False, retry_failures=False, retry_codes=()):
+          blobless=False, retry_failures=False, retry_codes=(), retry_receive_error=False):
     for attempt in range(1, max_attempts + 1):
-        try:
-            run_git(directory, "-c", "protocol.version=2", "fetch", "--no-tags",
-                    *(["--prune"] if prune else []), "--no-recurse-submodules", f"--depth={depth}",
-                    *(["--filter=blob:none"] if blobless else []), "origin", *refs,
-                    timeout=fetch_timeout_seconds, reclaim_locks=True)
-            return
-        except (FetchTimeout, GitFailure) as error:
-            check_cancelled()
-            retryable = isinstance(error, FetchTimeout) or retry_failures or error.code in retry_codes
-            if not retryable or attempt == max_attempts:
-                raise
-            print(f"::warning::checkout fetch failed on attempt {attempt}; retrying", flush=True)
-            backoff(5)
+        # A regular file cannot fill a pipe while run_git waits for its child.
+        with tempfile.TemporaryFile() if retry_receive_error else nullcontext() as stderr:
+            try:
+                run_git(directory, "-c", "protocol.version=2", "fetch", "--no-tags",
+                        *(["--prune"] if prune else []), "--no-recurse-submodules", f"--depth={depth}",
+                        *(["--filter=blob:none"] if blobless else []), "origin", *refs,
+                        timeout=fetch_timeout_seconds, reclaim_locks=True, stderr=stderr,
+                        env={"LC_ALL": "C"} if stderr is not None else None)
+                return
+            except (FetchTimeout, GitFailure) as error:
+                check_cancelled()
+                if attempt == max_attempts:
+                    raise
+                retryable = isinstance(error, FetchTimeout) or retry_failures or error.code in retry_codes
+                if not retryable and stderr is not None and isinstance(error, GitFailure) and error.code == 128:
+                    # Status 128 alone also covers permanent errors like missing refs or locks.
+                    start = max(0, stderr.seek(0, os.SEEK_END) - 16384)
+                    stderr.seek(start)
+                    tail = stderr.read(16384)
+                    tail = tail if start else b"\n" + tail
+                    # Exclude a potentially clipped first line from the paired diagnostic.
+                    lines = tail.splitlines()[1:]
+                    retryable = b"\nerror: RPC failed; curl 56 " in tail or (
+                        b"fatal: early EOF" in lines
+                        and b"fatal: fetch-pack: invalid index-pack output" in lines
+                    )
+                if not retryable:
+                    raise
+            finally:
+                if stderr is not None and not closed:
+                    stderr.seek(0)
+                    shutil.copyfileobj(stderr, sys.stderr.buffer)
+                    sys.stderr.flush()
+        print(f"::warning::checkout fetch failed on attempt {attempt}; retrying", flush=True)
+        backoff(5)
 
 
 def git_output(directory, *arguments, timeout=None, env=None):
@@ -490,6 +513,7 @@ def checkout_harness(sha):
         "scripts/lib/actions-artifact-archive.mjs",
         "scripts/lib/plain-gh.mjs",
         "scripts/lib/changed-path-facts.mjs",
+        "scripts/lib/ci-test-observation-paths.mts",
         "scripts/lib/ci-test-observations.mjs",
         "scripts/lib/ci-ios-smoke-plan.mjs",
         "scripts/lib/ci-node-test-capacity.mts",
@@ -510,7 +534,8 @@ def checkout_harness(sha):
         "scripts/lib/record-shared.d.mts",
     )
     linux_node_scripts = (
-        *upgrade_scripts, *npm_lock_scripts, "scripts/ci-additional-checks.sh",
+        *upgrade_scripts, *npm_lock_scripts, "scripts/ci-additional-checks.sh", "scripts/ci-check-shard.sh",
+        "scripts/ci-install-ui-media.sh",
         "scripts/stage-openclaw-bun.sh", "scripts/lib/openclaw-bun.json",
     )
     if kind == "linux-node" and not os.path.isfile(os.path.join(workspace, action)):
@@ -598,7 +623,7 @@ def checkout():
     # credential scope ends and test workers create historical worktrees.
     refs.extend(prerequisites)
     fetch(workspace, *refs, prune=True, max_attempts=1 if reset else 3,
-          retry_codes=(124, 137) if kind == "skills" else ())
+          retry_codes=(124, 137) if kind == "skills" else (), retry_receive_error=kind == "platform")
     run_git(workspace, "checkout", *(["--force"] if reset else []), "--detach",
             sha if kind in ("linux-node", "android") else target)
     if kind == "android":

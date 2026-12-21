@@ -4,7 +4,6 @@ import type { VoiceCallProvider } from "../providers/base.js";
 import { isProviderStatusTerminal } from "../providers/shared/call-status.js";
 import type { NormalizedEvent, WebhookContext } from "../types.js";
 
-// Only initial TwiML fetches without gathered input enter realtime handling.
 export function getRealtimeTwimlParams(ctx: WebhookContext): URLSearchParams | null {
   const form = new URLSearchParams(ctx.rawBody);
   const direction = form.get("Direction");

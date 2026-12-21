@@ -4,7 +4,6 @@ import type { DatabaseSync } from "node:sqlite";
 export type MemoryShadowConnection = {
   fileIdentity: { device: string; inode: string };
   extensionPath?: string;
-  // Schema admission temporarily disables foreign keys and restores the opener's policy.
   pragmas: {
     foreign_keys: number;
   };

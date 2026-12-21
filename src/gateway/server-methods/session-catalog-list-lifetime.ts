@@ -23,7 +23,7 @@ type CatalogSubscriber = {
   current?: {
     publish: CatalogListProgressSubscriber;
     isCurrent: () => boolean;
-    prepare?: () => Promise<void> | undefined;
+    prepare?: (catalog: SessionCatalog) => Promise<void> | undefined;
     signal?: AbortSignal;
     trackWork: ReturnType<typeof captureAsyncWorkTracker>;
   };
@@ -32,7 +32,6 @@ type CatalogSubscriber = {
   remove: () => void;
 };
 
-// Native work still owns its admitted resources after delivery expires.
 class CatalogListWork {
   private pending = 0;
   private nativePending = 0;
@@ -68,8 +67,6 @@ class CatalogListWork {
   }
 }
 
-// Keep raw completion reactions outside the provider frame so a hung promise
-// cannot retain its request captures after the delivery callback is detached.
 function trackCatalogCompletion(
   completion: Promise<void>,
   work: CatalogListWork,
@@ -81,7 +78,6 @@ function trackCatalogCompletion(
   let delivery: { signal: AbortSignal; settled: () => void } | undefined = { signal, settled };
   const close = () => {
     const current = delivery;
-    // Abort reasons can retain request frames through Error stacks.
     delivery = undefined;
     current?.signal.removeEventListener("abort", close);
     current?.settled();
@@ -120,7 +116,6 @@ function createProviderCallbacks(
   };
 }
 
-/** The aggregate response can finish before the native host publications it owns. */
 export class SessionCatalogListLifetime {
   private readonly controller = new AbortController();
   private readonly subscribers = new Map<string, CatalogSubscriber>();
@@ -133,7 +128,6 @@ export class SessionCatalogListLifetime {
   private readonly sourceSignal: AbortSignal;
 
   constructor(signals: readonly AbortSignal[]) {
-    // This bounds delivery captures, not custody of native work that ignores abort.
     this.deadline = setTimeout(
       () => this.retire(new Error("Session catalog list expired")),
       SESSION_CATALOG_LIST_LIFETIME_MS,
@@ -166,7 +160,7 @@ export class SessionCatalogListLifetime {
     publish: CatalogListProgressSubscriber,
     isCurrent: () => boolean,
     signal?: AbortSignal,
-    prepare?: () => Promise<void> | undefined,
+    prepare?: (catalog: SessionCatalog) => Promise<void> | undefined,
   ): void {
     this.subscribers.get(key)?.remove();
     if (!this.active() || signal?.aborted || !isCurrent()) {
@@ -197,7 +191,6 @@ export class SessionCatalogListLifetime {
         subscriber.remove();
         continue;
       }
-      // Retain one frame per selected catalog/observed host, independent of update churn.
       for (const host of catalog.hosts) {
         subscriber.queued.set(JSON.stringify([catalog.id, host.hostId]), {
           catalog: { ...catalog, hosts: [host] },
@@ -220,7 +213,12 @@ export class SessionCatalogListLifetime {
       if (!current) {
         return;
       }
-      const preparation = current.prepare?.();
+      const next = subscriber.queued.entries().next().value;
+      if (!next) {
+        return;
+      }
+      const [key, publication] = next;
+      const preparation = current.prepare?.(publication.catalog);
       if (preparation) {
         subscriber.preparing = true;
         this.pending++;
@@ -228,21 +226,9 @@ export class SessionCatalogListLifetime {
         void current.trackWork(() => this.deliverPreparedSubscriber(subscriber, preparation));
         return;
       }
-      const publication = this.takeQueuedPublication(subscriber);
-      if (!publication) {
-        return;
-      }
+      subscriber.queued.delete(key);
       current.publish(publication.catalog, publication.instances);
     }
-  }
-
-  private takeQueuedPublication(subscriber: CatalogSubscriber): CatalogPublication | undefined {
-    const next = subscriber.queued.entries().next().value;
-    if (next) {
-      subscriber.queued.delete(next[0]);
-      return next[1];
-    }
-    return undefined;
   }
 
   private async deliverPreparedSubscriber(
@@ -251,21 +237,15 @@ export class SessionCatalogListLifetime {
   ): Promise<void> {
     try {
       await preparation;
-      while (this.currentSubscriber(subscriber)) {
-        const publication = this.takeQueuedPublication(subscriber);
-        if (!publication) {
-          return;
-        }
-        subscriber.current?.publish(publication.catalog, publication.instances);
-      }
+      subscriber.preparing = false;
+      this.deliverSubscriber(subscriber);
     } catch {
-      // Retirement intentionally ends delivery; an active subscriber needs a visible failure.
+      subscriber.queued.clear();
+      subscriber.preparing = false;
       if (this.currentSubscriber(subscriber)) {
         catalogLog.warn("Session catalog progress update failed; refresh the catalog to retry.");
       }
     } finally {
-      subscriber.queued.clear();
-      subscriber.preparing = false;
       this.pending--;
       this.work.end();
       this.finish();
@@ -333,8 +313,6 @@ export class SessionCatalogListLifetime {
 
   finishListing(): void {
     this.listing = false;
-    // Node retains composites with listeners. Native producers receive the
-    // source signal directly so response cleanup does not cancel their work.
     this.removeAbortListener?.();
     this.removeAbortListener = undefined;
     this.releaseUnusedPublishers();
@@ -342,7 +320,6 @@ export class SessionCatalogListLifetime {
   }
 
   private releaseUnusedPublishers(): void {
-    // Active lists can gain followers; settled lists cannot. Retirement clears every capture.
     if (!this.controller.signal.aborted && (this.listing || this.subscribers.size > 0)) {
       return;
     }
@@ -360,7 +337,6 @@ export class SessionCatalogListLifetime {
 
   retire(reason?: unknown): void {
     clearTimeout(this.deadline);
-    // Clear captured clients and snapshots immediately, even when a producer ignores abort.
     this.controller.abort(reason);
     for (const subscriber of this.subscribers.values()) {
       subscriber.remove();

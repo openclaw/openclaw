@@ -4,6 +4,7 @@ import {
   pluginRuntimeProcessManifest,
   runtimeProcessScriptEntrypoints,
 } from "../../src/infra/runtime-process-manifest.ts";
+import { groupBy } from "./group-by.mts";
 import { managedMemoryEntrypoint } from "./managed-memory-entrypoint.mts";
 import { managedWindowsJobEntrypoint } from "./managed-windows-job-entrypoint.mts";
 
@@ -29,7 +30,6 @@ export function createRuntimeProcessBuildEntries(
 }
 
 export const runtimeProcessCoreEntrypoints = [
-  // Recovery artifacts are built by the sealed handoff owner, never the shared graph.
   ...Object.values(runtimeProcessEntrypoints).filter((entry) =>
     entry.distWorkerPath.endsWith(".js"),
   ),
@@ -37,28 +37,39 @@ export const runtimeProcessCoreEntrypoints = [
   managedMemoryEntrypoint,
 ];
 
-const privateChunkRuntimeProcessEntrypoints = [
-  runtimeProcessEntrypoints.cronReadOnly,
-  runtimeProcessEntrypoints.stateLeaseHeartbeat,
-  runtimeProcessEntrypoints.sessionDiskBudget,
-  runtimeProcessEntrypoints.pluginModelCatalogRead,
+const taskWorkerBuildEntries = createRuntimeProcessBuildEntries([
   runtimeProcessEntrypoints.attachmentProcessor,
   runtimeProcessEntrypoints.widgetScriptSyntax,
   runtimeProcessEntrypoints.codeModeNode,
   runtimeProcessEntrypoints.imageProcessor,
   runtimeProcessEntrypoints.identityFile,
   runtimeProcessEntrypoints.localAgentAvatar,
-  runtimeProcessEntrypoints.fsSafeCopy,
   runtimeProcessEntrypoints.execRealpath,
   runtimeProcessEntrypoints.secretFileRead,
   runtimeProcessEntrypoints.fileLog,
-  runtimeProcessEntrypoints.serviceChildGroupAnchor,
   runtimeProcessEntrypoints.controlUiFile,
   runtimeProcessEntrypoints.publicSessionCard,
-  runtimeProcessEntrypoints.sessionTranscriptReconcile,
-  runtimeProcessEntrypoints.gitOperations,
   runtimeProcessEntrypoints.cronStreamMatcher,
   runtimeProcessEntrypoints.fileToolPlanning,
+]);
+
+const storageWorkerBuildEntries = createRuntimeProcessBuildEntries([
+  runtimeProcessEntrypoints.cronReadOnly,
+  runtimeProcessEntrypoints.sessionTranscriptReconcile,
+]);
+
+// One group for all of these would save more but make most of them load extra code at startup.
+const bundledFileWorkerBuildEntries = createRuntimeProcessBuildEntries([
+  runtimeProcessEntrypoints.sessionDiskBudget,
+  runtimeProcessEntrypoints.fsSafeCopy,
+  runtimeProcessEntrypoints.serviceChildGroupAnchor,
+]);
+
+const privateChunkRuntimeProcessEntrypoints = [
+  runtimeProcessEntrypoints.stateLeaseHeartbeat,
+  runtimeProcessEntrypoints.pluginModelCatalogRead,
+  runtimeProcessEntrypoints.gitOperations,
+  runtimeProcessEntrypoints.spawnBroker,
   {
     ...pluginRuntimeProcessManifest.codexCatalogPage,
     currentModuleUrl: new URL(
@@ -68,25 +79,104 @@ const privateChunkRuntimeProcessEntrypoints = [
   },
 ];
 
-// Keep small helper processes out of the shared runtime bundle.
-export const standaloneRuntimeProcessBuildEntries = createRuntimeProcessBuildEntries([
+const individualRuntimeProcessBuildEntries = createRuntimeProcessBuildEntries([
   managedMemoryEntrypoint,
   ...Object.values(runtimeProcessScriptEntrypoints).flatMap((entry) =>
     "runtimeEntrypoint" in entry ? [runtimeProcessEntrypoints[entry.runtimeEntrypoint]] : [],
   ),
   runtimeProcessEntrypoints.pluginGenerationPreparation,
-  runtimeProcessEntrypoints.sqliteReadOnly,
   runtimeProcessEntrypoints.sqliteSourceRevision,
-  runtimeProcessEntrypoints.stateRead,
-  runtimeProcessEntrypoints.sessionTranscript,
-  runtimeProcessEntrypoints.sharedWorkerHost,
   ...privateChunkRuntimeProcessEntrypoints,
   runtimeProcessEntrypoints.shellSnapshotEnvironment,
   runtimeProcessEntrypoints.nativeHookRelayClient,
-  runtimeProcessEntrypoints.spawnBroker,
   runtimeProcessEntrypoints.gatewayStateOwnerHeartbeat,
   runtimeProcessEntrypoints.serviceChildRelay,
 ]);
+
+const sharedWorkerHostBuildEntries = createRuntimeProcessBuildEntries([
+  runtimeProcessEntrypoints.sharedWorkerHost,
+  runtimeProcessEntrypoints.stateRead,
+  runtimeProcessEntrypoints.sessionTranscript,
+  runtimeProcessEntrypoints.sqliteReadOnly,
+]);
+
+const brokerNativeResourceBuildEntries = createRuntimeProcessBuildEntries([
+  runtimeProcessEntrypoints.containerEnvFileResource,
+  runtimeProcessEntrypoints.pluginCaptureNativeResource,
+  runtimeProcessEntrypoints.sqliteReadOnlyNativeResource,
+]);
+
+export const standaloneRuntimeProcessBuildEntries = {
+  ...individualRuntimeProcessBuildEntries,
+  ...taskWorkerBuildEntries,
+  ...storageWorkerBuildEntries,
+  ...bundledFileWorkerBuildEntries,
+  ...sharedWorkerHostBuildEntries,
+  ...brokerNativeResourceBuildEntries,
+};
+
+const sharedBuildGroups = [
+  {
+    entries: taskWorkerBuildEntries,
+    chunkFileNames: "standalone-workers/[name]-[hash].mjs",
+  },
+  {
+    entries: storageWorkerBuildEntries,
+    chunkFileNames: "standalone-storage/[name]-[hash].mjs",
+  },
+  {
+    entries: bundledFileWorkerBuildEntries,
+    chunkFileNames: "standalone-files/[name]-[hash].mjs",
+  },
+  {
+    entries: sharedWorkerHostBuildEntries,
+    chunkFileNames: "infra/shared-worker-host-[name]-[hash].mjs",
+  },
+  {
+    entries: brokerNativeResourceBuildEntries,
+    chunkFileNames: "native-resource-private/[name]-[hash].mjs",
+  },
+];
+
+export function getStandaloneRuntimeProcessBundledDependencies(names: readonly string[]) {
+  const bundleWorkerHelpers = names.some((name) =>
+    [
+      "config/sessions/disk-budget.worker",
+      "infra/fs-safe-copy.worker",
+      "infra/sqlite-readonly-location.worker",
+      "plugins/plugin-generation-preparation.worker",
+      "process/supervisor/service-child-group-anchor",
+      "state/openclaw-state-read.worker",
+      "infra/shared-worker-host.worker",
+    ].includes(name),
+  );
+  const bundleFsSafe =
+    bundleWorkerHelpers ||
+    names.some(
+      (name) =>
+        Object.hasOwn(brokerNativeResourceBuildEntries, name) ||
+        name === "state/openclaw-state-lease-heartbeat.worker",
+    );
+  return [
+    ...(names.includes("gateway/control-ui-file.worker") ? ["libdeflate"] : []),
+    ...(bundleFsSafe ? ["@openclaw/fs-safe"] : []),
+    ...(bundleWorkerHelpers ? ["semver", "tslog"] : []),
+  ];
+}
+
+export function getSharedRuntimeProcessMinify() {
+  return { codegen: true, compress: false, mangle: { toplevel: false, keepNames: true } };
+}
+
+export function getStandaloneRuntimeProcessMinify(name: string) {
+  return Object.hasOwn(brokerNativeResourceBuildEntries, name)
+    ? undefined
+    : { codegen: true, compress: true, mangle: { keepNames: true } };
+}
+
+function sharedBuildGroup(name: string) {
+  return sharedBuildGroups.find(({ entries }) => Object.hasOwn(entries, name));
+}
 
 export function getStandaloneRuntimeProcessOutputOptions(name: string) {
   if (
@@ -94,58 +184,35 @@ export function getStandaloneRuntimeProcessOutputOptions(name: string) {
       (entry) => entry.distWorkerPath.replace(/\.js$/u, "") === name,
     )
   ) {
-    // Small workers must not evaluate shared Gateway chunks; keep optional paths lazy.
     return { codeSplitting: true, chunkFileNames: `${name}-[name]-[hash].mjs` };
   }
   const pluginPreparationEntry =
     runtimeProcessEntrypoints.pluginGenerationPreparation.distWorkerPath.replace(/\.js$/u, "");
-  // Keep optional read handlers lazy without sharing the main runtime graph.
-  const sqliteReadEntry = runtimeProcessEntrypoints.sqliteReadOnly.distWorkerPath.replace(
-    /\.js$/u,
-    "",
-  );
   if (name === pluginPreparationEntry) {
-    // Each retained plugin has its own worker. Shared gateway chunks multiply
-    // their resident cost; keep diagnostics lazy inside this private graph.
     return { codeSplitting: true, chunkFileNames: "plugins/plugin-preparation-[name]-[hash].mjs" };
   }
-  if (name === sqliteReadEntry) {
-    return { codeSplitting: true, chunkFileNames: "infra/sqlite-readonly-[name]-[hash].mjs" };
-  }
-  if (sharedWorkerHostGraph.has(name)) {
-    // Lean hosts these core modules in one isolate; they must load one shared graph.
-    return { codeSplitting: true, chunkFileNames: "infra/shared-worker-host-[name]-[hash].mjs" };
+  const shared = sharedBuildGroup(name);
+  if (shared) {
+    return { codeSplitting: true, chunkFileNames: shared.chunkFileNames };
   }
   return { codeSplitting: false };
 }
 
-// The shared host imports the state reader and transcript worker. One build emits their
-// common modules once instead of a private copy per worker (#202495 added ~540 files).
-const sharedWorkerHostGraph = new Set(
-  [
-    runtimeProcessEntrypoints.sharedWorkerHost,
-    runtimeProcessEntrypoints.stateRead,
-    runtimeProcessEntrypoints.sessionTranscript,
-  ].map((entry) => entry.distWorkerPath.replace(/\.js$/u, "")),
-);
-
-/** Standalone entries, one record per build; the shared host graph builds together. */
 export function standaloneRuntimeProcessBuildGroups(entries: Record<string, string>) {
   const standalone = Object.entries(entries).filter(([name]) =>
     Object.hasOwn(standaloneRuntimeProcessBuildEntries, name),
   );
-  const hosted = standalone.filter(([name]) => sharedWorkerHostGraph.has(name));
-  return [
-    ...(hosted.length ? [Object.fromEntries(hosted)] : []),
-    ...standalone
-      .filter(([name]) => !sharedWorkerHostGraph.has(name))
-      .map((entry) => Object.fromEntries([entry])),
-  ];
+  return Array.from(
+    groupBy(standalone, ([name]) => sharedBuildGroup(name) ?? name).values(),
+    (group) => Object.fromEntries(group),
+  );
 }
 
 export function shouldBundleRuntimeSqliteDependency(id: string): boolean {
   return id === "kysely" || id.startsWith("kysely/");
 }
+
+export const sharedRuntimeChunkFileNames = "[name]-[hash].mjs";
 
 export function sharedRuntimeProcessBuildEntries(entries: Record<string, string>) {
   return Object.fromEntries(

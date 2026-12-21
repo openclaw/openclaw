@@ -27,8 +27,7 @@ export type CreationComposerContext = {
   readonly theme?: { readonly settings: Pick<UiPreferences, "chatSendShortcut"> };
 };
 
-/** Before sessions.create accepts a destination these are inputs, not send attempts. */
-export type CreationComposerInput = {
+type CreationComposerInput = {
   id: string;
   text: string;
   mentions?: readonly HumanMention[];
@@ -52,7 +51,6 @@ export type CreationComposerTransfer = {
   onInvalidate: (listener: () => void) => () => void;
 };
 
-/** The retained New Session draft owns this buffer through rejection and reconnect. */
 export class CreationComposer {
   readonly id = generateUUID();
   readonly attachmentDraft: NewSessionAttachmentDraft;
@@ -63,16 +61,14 @@ export class CreationComposer {
       attachments: this.attachmentDraft.attachments,
       pendingAttachmentReads: this.attachmentDraft.reads.pendingReads,
     }),
-    // The shared composer projection consumes this synchronous draft-owner contract.
     subscribe: (listener) => this.subscribe(listener),
   };
   message = "";
-  /** Who this input is addressed to, known before the agent's roster row exists. */
   assistantName = "";
   mentions: readonly HumanMention[] = [];
   inputs: CreationComposerInput[] = [];
   error: string | null = null;
-  /** Setup recovery survives edits that clear transient composition errors. */
+  setupStatus?: { message: string; check?: { label: string; read: () => void } };
   recovery: { error: string; label: string; pending: boolean; retry: () => void } | undefined;
   flushInput: (() => void) | undefined;
   releasePresentation: (() => void) | undefined;
@@ -152,8 +148,6 @@ export class CreationComposer {
   }
 
   canAdopt(): boolean {
-    // This is local custody, not send admission. The destination must keep its
-    // draft even if connection recovery has not yet authorized outbox writes.
     return this.canDisplay() && this.accepted !== undefined && !this.initializationPending;
   }
 
@@ -277,7 +271,6 @@ export class CreationComposer {
     return transfer;
   }
 
-  /** Accepted custody stays app-scoped until the outbox admits or discards every input. */
   releaseDraft(): void {
     if (!this.accepted) {
       this.dispose();
@@ -290,6 +283,7 @@ export class CreationComposer {
     }
     this.disposed = true;
     this.retireCreation?.();
+    this.setupStatus = undefined;
     this.recovery = undefined;
     for (const listener of this.invalidations) {
       listener();

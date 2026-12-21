@@ -28,6 +28,14 @@ and shows an inline **Grant** card in the Control UI conversation. Computer Cont
 reports its missing Accessibility, Event Posting, Screen Recording, and OpenClaw
 capability grants together. The agent waits for your confirmation before retrying.
 
+The iOS app can't grant access on a Mac. Its conversation shows a notice that
+names the missing permissions and the Mac, and says what clears the refusal in the
+OpenClaw Mac app: **Settings → This Mac → Permissions** to request or grant access,
+**Settings → This Mac → Capabilities** for a capability that is off in OpenClaw, or
+quitting and reopening OpenClaw when macOS needs a relaunch. If the action itself
+finished, its result stays visible above the notice. Fix it on the Mac, then ask the
+agent to try again.
+
 In the Mac app, the card's primary action follows the current permission state:
 **Grant _permission_** requests access, **Open System Settings** handles denied or
 stale grants, **Relaunch OpenClaw** handles a required restart, and
@@ -120,6 +128,29 @@ If Quick Chat still shows **Needs additional permissions: Screen Recording**:
 After an explicit **Grant** request, OpenClaw checks ScreenCaptureKit as well as the macOS permission preflight. This lets it recognize access when the preflight still reports an old denial. Passive status checks do not initiate this check before you request access.
 
 If access still appears missing, quit and reopen OpenClaw from the same app path. Some macOS permission changes require an app restart before capture works. If both release and development builds are installed, grant access to the build you are actually running: approving `/Applications/OpenClaw.app` does not grant access to a development build with a different bundle identifier.
+
+## Apple Events Automation
+
+If an agent cannot control Mail, check which app macOS names in the permission
+prompt. If no prompt appears, open **System Settings → Privacy & Security → Automation**
+and expand the requesting app. Enabling **Mail** under **OpenClaw** covers requests
+from OpenClaw. A separate node service may appear under a different name.
+
+A [headless node](/nodes/node-host#headless-node-host-cross-platform) runs
+commands itself by default. If macOS names a shared `node` executable, granting
+it access can also let other scripts using that executable control Mail. Prefer
+[execution through the signed app](/platforms/mac/xpc).
+
+Ask the agent to run this command on the same Mac node that had the problem.
+It requests Mail's version without reading messages.
+
+```sh
+/usr/bin/osascript -e 'tell application id "com.apple.mail" to get version'
+```
+
+A version number confirms that Mail answered that request. Running the command
+in Terminal tests a different requester. This check needs no Full Disk Access.
+Reading the Mail folder directly is a separate operation.
 
 ## Accessibility grants for Node and CLI runtimes
 

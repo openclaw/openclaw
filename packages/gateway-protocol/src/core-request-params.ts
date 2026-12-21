@@ -19,8 +19,13 @@ import type { LogsTailParams } from "./schema/logs-chat.js";
 import type * as PortalSchema from "./schema/portals.js";
 import type { PresenceActivityParams, PresenceQueryParams } from "./schema/presence.js";
 import type * as GitHubSchema from "./schema/session-github-publication.js";
+import type {
+  SessionMemberSetAccessParams,
+  SessionMemberToolGrantRevokeParams,
+} from "./schema/sessions-sharing.js";
 import type { StorageLocationsListParams, StorageLocationsProbeParams } from "./schema/storage.js";
 import type * as TemplateDraftSchema from "./schema/template-drafts.js";
+import type { TemplatesAddStatusParams } from "./schema/templates.js";
 import type {
   ThemesListParams,
   ThemesGetParams,
@@ -32,12 +37,12 @@ import type { UiCommandParams, UiCommandReportParams } from "./schema/ui-command
 import type { UpdateRunsGetParams, UpdateRunsListParams } from "./schema/update-runs.js";
 import type * as UsersSchema from "./schema/users.js";
 
-/** Schema-derived payload ownership for statically validated core Gateway methods. */
 export type GatewayCoreRequestParams = {
   "toolUsage.status": ToolUsageSchema.ToolUsageStatusParams;
   "toolUsage.import": ToolUsageSchema.ToolUsageImportParams;
   "toolUsage.reset": ToolUsageSchema.ToolUsageResetParams;
   "agents.avatar.generate": AgentsAvatarGenerateParams;
+  "templates.add.status": TemplatesAddStatusParams;
   "templates.drafts.create": TemplateDraftSchema.TemplatesDraftsCreateParams;
   "templates.drafts.read": TemplateDraftSchema.TemplatesDraftsReadParams;
   "templates.drafts.save": TemplateDraftSchema.TemplatesDraftsSaveParams;
@@ -85,6 +90,8 @@ export type GatewayCoreRequestParams = {
   "portal.session.close": Static<typeof PortalSchema.SessionPortalCloseParamsSchema>;
   "portal.session.list": Static<typeof PortalSchema.SessionPortalListParamsSchema>;
   "portal.session.open": Static<typeof PortalSchema.SessionPortalOpenParamsSchema>;
+  "session.members.setAccess": SessionMemberSetAccessParams;
+  "session.members.revokeToolGrant": SessionMemberToolGrantRevokeParams;
   "sessions.github.publish": GitHubSchema.SessionGitHubPublishParams;
   "sessions.github.action": GitHubSchema.SessionGitHubActionParams;
   "sessions.github.readiness": Static<typeof GitHubSchema.SessionGitHubReadinessParamsSchema>;
@@ -103,6 +110,7 @@ export type GatewayCoreRequestParams = {
   "users.selectModelAccount": UsersSchema.UsersSelectModelAccountParams;
   "users.linkAuthProfile": UsersSchema.UsersLinkAuthProfileParams;
   "users.linkChannelIdentity": UsersSchema.UsersLinkChannelIdentityParams;
+  "users.create": UsersSchema.UsersCreateParams;
   "users.merge": UsersSchema.UsersMergeParams;
   "users.unlinkChannelIdentity": UsersSchema.UsersUnlinkChannelIdentityParams;
   "users.listChannelIdentities": UsersSchema.UsersListChannelIdentitiesParams;

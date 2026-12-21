@@ -89,7 +89,7 @@ Mapping updates read the existing account data before writing. If that read fail
 
 - When OpenClaw promotes a single-account config to multi-account during repair or setup, it preserves the existing named account if one exists or `defaultAccount` already points at one. Only Matrix auth/bootstrap keys move into the promoted account; shared delivery-policy keys stay at the top level.
 
-See [Configuration reference](/gateway/config-channels#multi-account-all-channels) for the shared multi-account pattern.
+See the [shared account schema](/gateway/config-channels/shared-policies#multi-account-all-channels) for the keys and inheritance rules every channel shares.
 
 ## Private/LAN homeservers
 

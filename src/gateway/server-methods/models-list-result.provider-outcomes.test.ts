@@ -1,9 +1,16 @@
-import { expect, it, vi } from "vitest";
+import path from "node:path";
+import { assert, expect, it, vi } from "vitest";
 import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
 import { createModelCatalogDecisions } from "../../agents/model-catalog-decisions.js";
+import { buildPreparedModelCatalogSnapshot } from "../../agents/model-catalog.js";
+import { PLUGIN_MODEL_CATALOG_GENERATED_BY } from "../../agents/plugin-model-catalog.js";
 import { markPreparedModelCatalogFull } from "../../agents/prepared-model-runtime.full-catalog.js";
 import { createCatalogAttemptReporter } from "../../agents/prepared-model-runtime.publication-events.js";
+import { AuthStorage } from "../../agents/sessions/auth-storage.js";
+import { ModelRegistry } from "../../agents/sessions/model-registry.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { withPluginMetadataSnapshotScope } from "../../plugins/current-plugin-metadata-snapshot.js";
+import { loadPluginManifest } from "../../plugins/manifest.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { buildModelsListResult, prepareModelsListResult } from "./models-list-result.js";
 import {
@@ -89,7 +96,6 @@ it("discloses failed acquisition scopes on retained configured models", async ()
     {},
     { key: "synthetic", pluginFingerprint: "synthetic", credentials: {} },
     () => true,
-    () => {},
   );
   const snapshot = reporter.withRefreshStatus({
     entries: [openaiModel],
@@ -100,7 +106,6 @@ it("discloses failed acquisition scopes on retained configured models", async ()
   const prepared = await prepareModelsListResult(preloaded(modelConfig, snapshot, projector));
   const models = prepared.read().models;
   expect(models.length).toBeGreaterThan(0);
-  // Neither a retained ready outcome nor an unknown native scope explains this failure.
   reporter.failed(new Error("private endpoint and credential must not escape"), [
     "openai",
     "private-provider",
@@ -152,7 +157,6 @@ it("omits endpoint-shaped acquisition identifiers even from the all view", async
     {},
     { key: "synthetic", pluginFingerprint: "synthetic", credentials: {} },
     () => true,
-    () => {},
   );
   reporter.failed(new Error("private error"), ["https://private.invalid/account"], "native");
   const context = createModelsListTestContext({
@@ -177,7 +181,6 @@ it.each([false, true])("preserves rejection on refresh failure=%s", async (unava
     {},
     { key: "synthetic", pluginFingerprint: "synthetic", credentials: {} },
     () => true,
-    () => {},
   );
   const providerOutcomes = [
     rejected("openai:chatgpt"),
@@ -282,23 +285,35 @@ it("does not apply one profile rejection to a different selected profile", () =>
   });
 });
 
-it("keeps a routed model's reset time off sibling ClawRouter models", async () => {
+it.each([false, true])("isolates ClawRouter cooldowns (managed=%s)", async (managed) => {
+  const bundled = loadPluginManifest(path.resolve("extensions", "clawrouter"), false);
+  assert(bundled.ok);
+  expect(bundled.manifest.managesOwnAvailability).toBe(true);
+  const scopedMetadataSnapshot = createPluginMetadataSnapshotFixture({
+    plugins: [{ ...bundled.manifest, managesOwnAvailability: managed }],
+  });
   const limited = "anthropic/limited";
   const sibling = "openai/healthy";
   const catalog = [limited, sibling].map((id) => ({ id, name: id, provider: "clawrouter" }));
   const now = Date.now();
   const until = now + 15 * 60 * 60_000;
   const keyUntil = now + 60_000;
-  for (const disabledUntil of [keyUntil, now - 1]) {
+  for (const [cooldownReason, disabledUntil] of [
+    ["rate_limit", keyUntil],
+    ["rate_limit", now - 1],
+    ["timeout", keyUntil],
+    ["timeout", now - 1],
+  ] as const) {
+    const localCooldown = !managed || cooldownReason === "timeout";
     const context = createModelsListTestContext({
       catalog,
-      metadataSnapshot,
+      metadataSnapshot: scopedMetadataSnapshot,
       preparedAuthStore: {
         version: 1,
         profiles: { shared: { provider: "clawrouter", type: "api_key", key: "fixture" } },
         usageStats: {
           shared: {
-            cooldownReason: "rate_limit",
+            cooldownReason,
             cooldownModel: limited,
             cooldownUntil: until,
             disabledReason: "billing",
@@ -307,16 +322,24 @@ it("keeps a routed model's reset time off sibling ClawRouter models", async () =
         },
       },
     });
-    const respond = await requestModelsList(context, { view: "all" });
+    const respond = await withPluginMetadataSnapshotScope(
+      scopedMetadataSnapshot,
+      () => requestModelsList(context, { view: "all" }),
+      { trustConfigIdentity: true },
+    );
     expect(respond).toHaveBeenCalledWith(
       true,
       expect.objectContaining({
         models: expect.arrayContaining([
           expect.objectContaining({
             id: limited,
-            available: false,
-            unavailableReason: "cooldown",
-            unavailableUntil: until,
+            ...(!localCooldown && disabledUntil !== keyUntil
+              ? { available: true }
+              : {
+                  available: false,
+                  unavailableReason: "cooldown",
+                  unavailableUntil: localCooldown ? until : keyUntil,
+                }),
           }),
           expect.objectContaining({
             id: sibling,
@@ -328,6 +351,11 @@ it("keeps a routed model's reset time off sibling ClawRouter models", async () =
       }),
       undefined,
     );
+    if (!localCooldown && disabledUntil !== keyUntil) {
+      const serialized = JSON.stringify(respond.mock.calls[0]?.[1]);
+      expect(serialized).not.toContain('"unavailableUntil"');
+      expect(serialized).not.toContain('"unavailableReason"');
+    }
   }
 });
 
@@ -364,4 +392,69 @@ it.each([false, true])("projects cooldown only when unavailable (%s)", async (av
     { ...model, agentRuntime, tags: ["configured"], available: false },
   ]);
   expect(evaluateEntry).toHaveBeenCalledTimes(hostEvaluations);
+});
+
+it("publishes discovered audio inputs in models.list without widening runtime inputs", async () => {
+  const provider = "clawrouter";
+  const id = "openai/fixture";
+  const metadata = createPluginMetadataSnapshotFixture({
+    plugins: [
+      {
+        id: provider,
+        providers: [provider],
+        modelCatalog: { discovery: { clawrouter: "runtime" } },
+      },
+    ],
+  });
+  const registry = ModelRegistry.fromCapturedSources(
+    AuthStorage.inMemory(),
+    "/unused/models.json",
+    {
+      modelsJsonContents: null,
+      pluginMetadataSnapshot: metadata,
+      pluginCatalogs: [
+        {
+          pluginId: provider,
+          contents: JSON.stringify({
+            generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
+            providers: {
+              clawrouter: {
+                api: "openai-responses",
+                baseUrl: "https://router.example/v1",
+                models: [{ id, input: ["text", "image", "audio"] }],
+              },
+            },
+          }),
+        },
+      ],
+    },
+  );
+  expect(registry.find(provider, id)?.input).toEqual(["text", "image"]);
+  const snapshot = await buildPreparedModelCatalogSnapshot({
+    config: {},
+    agentDir: "/unused",
+    authCredentials: {},
+    models: registry.getAll(),
+    metadataSnapshot: metadata,
+    includeProviderPluginAugmentation: false,
+    providerOutcomes: [{ provider, status: "ready" }],
+  });
+  const context = createModelsListTestContext({
+    metadataSnapshot: metadata,
+    catalog: snapshot.entries,
+    catalogComplete: true,
+    preparedAuthStore: modelAuthStore({
+      "clawrouter:default": { type: "api_key", provider, key: "fixture" },
+    }),
+    catalogDiagnostics: { providerOutcomes: [{ provider, status: "ready" }] },
+  });
+  const respond = await requestModelsList(context, {
+    agentId: "main",
+    provider,
+    includeDetails: true,
+    refresh: true,
+  });
+  expect(respond.mock.calls[0]?.[1]).toMatchObject({
+    models: [{ provider, id, input: ["text", "image", "audio"] }],
+  });
 });

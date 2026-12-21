@@ -1,4 +1,3 @@
-// Control UI tests cover guided model setup against a mocked Gateway.
 import { expect, it } from "vitest";
 import { sourceConfigSnapshot } from "../lib/config/config-snapshot.test-support.ts";
 import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
@@ -78,7 +77,7 @@ suite.define(() => {
         } else {
           const alert = page.getByRole("alert");
           const reload = alert.getByRole("button", { name: "Reload", exact: true });
-          await expectText(alert, "Couldn’t load this step. Reload the page to start over.");
+          await expectText(alert, "Couldn’t load this step. Select Reload.");
           await Promise.all([page.waitForEvent("load"), reload.click()]);
           await openModelSetup(page);
           await button(
@@ -374,7 +373,7 @@ suite.define(() => {
         featureMethods: [rpc.detect],
         methodResponses: {
           [rpc.detect]: {
-            candidates: Array.from({ length: 8 }, (_, index) =>
+            candidates: Array.from({ length: 12 }, (_, index) =>
               candidate("saved-auth:fixture", "Saved provider " + index, "fixture/model-" + index, {
                 detail: "An existing connection available for this agent",
               }),

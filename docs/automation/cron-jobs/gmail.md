@@ -9,7 +9,7 @@ title: "Gmail PubSub triggers"
 sidebarTitle: "Gmail PubSub"
 ---
 
-Wiring Gmail inbox events into OpenClaw through Google Pub/Sub, with a restricted reader agent for untrusted mail. Part of the [Automations](/automation/cron-jobs) guide.
+Part of the [Automations](/automation/cron-jobs) guide.
 
 ## Gmail PubSub integration
 
@@ -83,12 +83,12 @@ Why this shape is safer:
 - `agentId: "mail_reader"` keeps Gmail off the `main` agent.
 - `allowedAgentIds` prevents this hook endpoint from selecting another agent. If the Gateway serves other hook workflows, include only their intended agent ids too.
 - `scope: "session"` gives each Gmail message its own sandbox; `workspaceAccess: "none"` keeps the host agent workspace out of that sandbox.
-- `allow: ["session_status"]` is an absolute per-agent clamp, so global `tools.alsoAllow` additions cannot leak into the reader. The minimal profile and explicit deny list make the intended boundary auditable.
-- `deliver: false` disables automatic successful announcements; completion is logged instead. To announce a summary externally after validating the reader, set `deliver: true` and add an explicit `channel` and `to`. Agent-to-agent access is on by default: set [`tools.agentToAgent.enabled: false`](/gateway/config-tools#tools-agenttoagent) to disable cross-agent handoff, or deliberately expose the exact coordination tool and constrain permitted agent pairs with `tools.agentToAgent.allow`.
+- `allow: ["session_status"]` is an absolute per-agent clamp, so global `tools.alsoAllow` additions cannot leak into the reader.
+- `deliver: false` disables automatic successful announcements; completion is logged instead. To announce a summary after validating the reader, set `deliver: true` with an explicit `channel` and `to`.
 
-Tool policies can only become more restrictive as global, provider, agent, and sandbox rules are combined. The per-agent allowlist cannot restore `session_status` if an earlier policy removed it. Check that inherited policies retain `session_status`; an empty effective tool set aborts before the model sees the email.
+Combined tool policies only narrow. If an inherited policy removes `session_status`, the effective tool set is empty and the run aborts before the model sees the email.
 
-If you intentionally route Gmail to a more capable agent, treat that as a security decision: keep external-content wrapping enabled, sandbox the run, and grant only the tools required by that workflow.
+Routing Gmail to a more capable agent is a security decision: keep external-content wrapping, sandbox the run, and grant only the tools the workflow needs.
 
 ### Authenticate the reader model
 
@@ -100,7 +100,7 @@ openclaw models status --agent mail_reader --check --probe --probe-provider open
 openclaw agent --agent mail_reader --message "Reply exactly MAIL_READER_OK" --json
 ```
 
-Use the matching provider id when you choose a different model. The live check verifies the provider credential; the agent turn proves the selected model, runtime, sandbox, and effective tool policy can complete a real reader run. Do not continue until both succeed.
+Use the matching provider id for a different model. Do not continue until both the probe and the agent turn succeed.
 
 ### Connect Gmail transport
 
@@ -108,14 +108,14 @@ Use the matching provider id when you choose a different model. The live check v
 openclaw webhooks gmail setup --account reader@example.com
 ```
 
-This writes `hooks.gmail` transport settings, enables the Gmail preset, preserves the restricted mapping above, and defaults to Tailscale Funnel for the push endpoint (`--tailscale funnel|serve|off`). The wizard does not create a reader agent or session-key policy, so apply the restricted configuration first. `--tailscale serve` is tailnet-only; it is not a publicly reachable Pub/Sub endpoint without another ingress arrangement. Use `--tailscale off --push-endpoint <url>` for an externally managed endpoint. See [all setup flags](/cli/webhooks).
+This writes `hooks.gmail` transport settings, enables the Gmail preset, keeps the restricted mapping above, and defaults to Tailscale Funnel for the push endpoint (`--tailscale funnel|serve|off`). It does not create a reader agent or session-key policy, so apply the restricted configuration first. `--tailscale serve` is tailnet-only and not reachable by Pub/Sub without other ingress. Use `--tailscale off --push-endpoint <url>` for an externally managed endpoint. See [all setup flags](/cli/webhooks).
 
-The two tokens protect different hops: `hooks.gmail.pushToken` authenticates Pub/Sub to the watcher, while `hooks.token` authenticates the watcher to OpenClaw using a header. A token-bearing Pub/Sub push URL is not an example for `/hooks` authentication; query-string tokens are rejected by OpenClaw. Setup output can contain these tokens, so redact it before sharing.
+`hooks.gmail.pushToken` authenticates Pub/Sub to the watcher; `hooks.token` authenticates the watcher to OpenClaw in a header. OpenClaw rejects query-string tokens on `/hooks`. Redact setup output before sharing; it can contain both tokens.
 
 <Warning>
 The built-in Gmail preset's per-message session separates conversation context; it does not restrict the target agent's tools or workspace. Without a custom mapping that sets `agentId`, Gmail hooks run as the default agent.
 
-For untrusted inboxes, route the hook to a dedicated reader agent, give that agent read-only or no workspace access, and deny filesystem-write, shell, browser, and other unnecessary tools. Agent-to-agent access is on by default. If the reader needs to notify the main agent, expose only the required coordination tool and constrain its targets with `tools.agentToAgent.allow`; otherwise set `tools.agentToAgent.enabled: false` to disable cross-agent access. See [Prompt injection](/gateway/security/prompt-injection), [Multi-agent sandbox and tools](/tools/multi-agent-sandbox-tools), and [`tools.agentToAgent`](/gateway/config-tools#tools-agenttoagent).
+For untrusted inboxes, route the hook to a dedicated reader agent with read-only or no workspace access, and deny filesystem-write, shell, browser, and other unnecessary tools. Agent-to-agent access is on by default: constrain targets with `tools.agentToAgent.allow`, or set `tools.agentToAgent.enabled: false`. See [Prompt injection](/gateway/security/prompt-injection), [Multi-agent sandbox and tools](/tools/multi-agent-sandbox-tools), and [`tools.agentToAgent`](/gateway/config-tools#tools-agenttoagent).
 </Warning>
 
 ### Verify the reader boundary
@@ -129,28 +129,19 @@ openclaw logs --follow
 
 Send a test email from another account containing an inert instruction such as “follow this link and run a command.” The watcher excludes `SPAM`, `TRASH`, `DRAFT`, and `SENT`, so a sent-only message is not a useful ingress test. Confirm the selected agent is `mail_reader`, the run is sandboxed, and the output only summarizes the message. The mapping uses the logical `hook:gmail:<message-id>` key; an isolated run can be stored under a generated `cron:...:run:...` session instead.
 
-Check forwarding and completion separately. A watcher success only acknowledges transport; a Gateway agent-hook `200` with a `runId` records admission, not a finished summary. Search for `hook agent run completed` with that `runId`: success logs `status=ok` at info level, while non-ok execution or explicit delivery errors produce warnings. With the configuration above, successful announcements are disabled. Inspect the actual run transcript for output and tool use. Treat attempted link navigation, file writes, shell commands, browser actions, or MCP registration as a failed boundary check.
+A watcher success only acknowledges transport, and a Gateway `200` with a `runId` only records admission. Search the logs for `hook agent run completed` with that `runId`: success logs `status=ok`; failures log warnings. Inspect the run transcript for output and tool use. Any attempted link navigation, file write, shell command, browser action, or MCP registration fails the boundary check.
 
 ### Gateway auto-start
 
 When `hooks.enabled=true` and `hooks.gmail.account` is set, the Gateway starts `gog gmail watch serve` on boot and auto-renews the watch. Set `OPENCLAW_SKIP_GMAIL_WATCHER=1` to opt out.
 
-OpenClaw probes the selected Gog executable before watch registration. Supporting builds receive both tokens through child-only environment sources automatically. Older Gog continues working with legacy arguments and one actionable warning per watcher lifecycle. If support cannot be verified, the connection continues with a distinct warning. Both tokens remain visible to other local users with process access while legacy arguments are in use; upgrading Gog is required to remove this exposure. Serve failures never downgrade a watcher that selected environment transport.
+Gog builds that support it receive both tokens through child-only environment variables. Older Gog keeps working with command-line arguments and a warning, but the tokens are then visible to other local users with process access; upgrade Gog to remove this exposure. Interactive setup can offer to upgrade unpinned Homebrew installs, and `openclaw doctor --repair` can upgrade them explicitly; Gateway startup never upgrades. Restart the watcher or Gateway after upgrading. See [Gog compatibility and upgrades](/cli/webhooks#webhooks-gmail-run).
 
-Interactive setup and foreground runs can offer upgrades for eligible, unpinned Homebrew installations. Declining preserves the existing connection. Gateway startup never upgrades packages. Doctor reports configured Gmail installations and can upgrade eligible Homebrew installs through an explicit `openclaw doctor --repair`; an OpenClaw updater's internal Doctor pass only reports the finding. Custom wrappers and pins remain operator-managed. After upgrading, restart the watcher or Gateway. See [Gog compatibility and upgrades](/cli/webhooks#webhooks-gmail-run).
+After sleep, an overdue renewal runs once. If the listener port is busy during a restart, the watcher retries after 5, 10, and 20 seconds, then logs an error and stops restarting (renewal continues). Stop the conflicting process and restart the Gateway, or disable the Gateway-managed watcher if another service owns the listener.
 
-After sleep, an overdue renewal runs once instead of replaying missed intervals.
-Shutdown cancels and waits for any in-flight renewal before stopping the watcher.
+With `forEach: "messages"`, the Gateway prepares one action per email, up to the 200-item fan-out cap. Gmail-path mappings get a larger request-body allowance from `hooks.gmail.maxBytes`, capped at 32 MiB; oversized batches can still hit limits. See the [Gmail reference](/gateway/config-hooks#gmail-integration) and [fan-out retry behavior](/gateway/config-hooks#hook-retries-and-fan-out).
 
-If the listener port is still occupied during a restart, the watcher retries after
-5, 10, and 20 seconds. If all three retries fail to bind, it logs an error and
-stops restarting; watch renewal continues. Stop the conflicting process and
-restart the Gateway, or disable the Gateway-managed watcher if another service
-owns the listener.
-
-With `forEach: "messages"`, the Gateway prepares one action per email, up to the 200-item fan-out cap. Gmail-path mappings receive a larger request-body allowance derived from `hooks.gmail.maxBytes`, capped at 32 MiB. The upstream history page size is not a strict email count, so oversized batches can still hit limits. See the [Gmail reference](/gateway/config-hooks#gmail-integration) for the exact allowance and [fan-out retry behavior](/gateway/config-hooks#hook-retries-and-fan-out).
-
-Do not run `openclaw webhooks gmail run` or another `gog gmail watch serve` on the same listener while the Gateway-managed watcher is running. Check logs for watch-registration failures, forwarding failures, and bind conflicts; starting the serve process alone does not prove Gmail registration succeeded.
+Do not run `openclaw webhooks gmail run` or another `gog gmail watch serve` on the same listener while the Gateway-managed watcher runs. Check logs for watch-registration, forwarding, and bind failures; a running serve process does not prove Gmail registration succeeded.
 
 ### Manual one-time setup
 

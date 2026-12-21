@@ -2,7 +2,6 @@ import type { SessionTranscriptReadScope } from "./session-accessor.sqlite-contr
 import { captureSessionActorTranscriptRead } from "./session-actor-transcript-read.js";
 import { withSessionTranscriptReadSource } from "./session-transcript-read-source.js";
 
-/** Read statistics through the selected actor or durable history owner. */
 export function readTranscriptStatsAsync(scope: SessionTranscriptReadScope) {
   const memory = captureSessionActorTranscriptRead(scope);
   if (memory) {

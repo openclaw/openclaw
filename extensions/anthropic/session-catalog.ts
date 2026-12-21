@@ -84,14 +84,11 @@ function toGenericClaudeItems(item: ClaudeTranscriptItem): SessionCatalogTranscr
       {
         ...common,
         ...(item.uuid ? { id: item.uuid } : {}),
-        // Oversized rows lose their native blocks; their flattened text can contain
-        // reasoning or tools, so consumers must not treat it as ordinary prose.
         type: item.truncated ? "other" : (CLAUDE_TRANSCRIPT_TYPES.get(item.type) ?? "other"),
         ...(item.text ? { text: item.text } : {}),
       },
     ];
   }
-  // Mixed tools/reasoning must not inherit the row's user or assistant label.
   return item.content
     .flatMap((block, index): SessionCatalogTranscriptItem[] => {
       if (!isRecord(block)) {
@@ -138,10 +135,6 @@ function toGenericClaudeHost(
     ...(host.nodeId ? { nodeId: host.nodeId } : {}),
     sessions: host.sessions.flatMap((session) => {
       const boundSession = bound.get(adoptedSourceKey(host.hostId, session.threadId));
-      // An OpenClaw session that merely routes its turns through the Claude CLI
-      // writes a thread here, but it is not a Claude Code conversation: it owns a
-      // sidebar row of its own. Listing it would hide that row inside this catalog
-      // and pull the session out of the group the operator filed it under.
       if (boundSession && !boundSession.adopted) {
         return [];
       }
@@ -149,9 +142,6 @@ function toGenericClaudeHost(
       const nodeCli =
         host.kind === "node" && host.canContinueClaude === true && session.source === "claude-cli";
       const existingSessionKey = boundSession?.sessionKey;
-      // Already-adopted rows stay continuable even if node policy later denies
-      // the run command: continue only returns the existing session key, and
-      // the turn itself still fails closed at invoke time.
       const continuable = terminal.localResumable || nodeCli || Boolean(existingSessionKey);
       const { name, recencyAt, ...metadata } = session;
       return [
@@ -201,6 +191,7 @@ export function createClaudeSessionCatalogRuntime(
         allowPartialResults: _allowPartialResults,
         agentId: _agentId,
         listNodes,
+        exportSource,
         onHost,
         waitUntil,
         signal,
@@ -212,6 +203,7 @@ export function createClaudeSessionCatalogRuntime(
       const result = await listClaudeSessionCatalog({
         runtime: api.runtime,
         query: gatewayQuery,
+        exportSource,
         allowProcessHomeFallback,
         listNodes,
         waitUntil,
@@ -265,8 +257,6 @@ export function createClaudeSessionCatalogRuntime(
       if (resume && !isExactClaudeSessionCursor(resume.row.resumeCursor)) {
         throw new Error("Update the Claude session node to page mixed chat history blocks");
       }
-      // Native byte-end anchors use base64url (no colon), so the block prefix is
-      // distinct. Anchors survive appends, changed page sizes, and byte-budget cuts.
       const nextCursor = resume
         ? `block:${resume.skip}:${resume.row.resumeCursor}`
         : page.nextCursor;
@@ -347,8 +337,6 @@ export function createClaudeSessionCatalogRuntime(
                 "paired node does not permit Claude CLI session continuation",
               );
             }
-            // Node rows stay CLI-only: desktop transcripts on nodes have no
-            // node-side run command and remain view-only.
             const nodeRecord = await resolveNodeClaudeRecord({
               runtime: api.runtime,
               nodeId,
@@ -361,8 +349,6 @@ export function createClaudeSessionCatalogRuntime(
           } else {
             throw new ClaudeCatalogParamsError("hostId is invalid");
           }
-          // Narrowed local: afterCreate below needs a definite array, while the outer
-          // `history` stays optional so complete() can link without a reread on races.
           const loadedHistory = await readBoundedClaudeHistory({
             runtime: api.runtime,
             hostId,
@@ -371,8 +357,6 @@ export function createClaudeSessionCatalogRuntime(
           });
           history = loadedHistory;
           const config = currentClaudeSessionCatalogConfig(api);
-          // Adopt onto the model this agent actually routes to the CLI backend; the
-          // packaged default may not be routed or allowed in an existing config.
           const model =
             resolveClaudeCliRoutedModelId(config, agentId) ??
             CLAUDE_CLI_DEFAULT_MODEL_REF.slice(`${CLAUDE_CLI_BACKEND_ID}/`.length);
@@ -419,8 +403,6 @@ export function createClaudeSessionCatalogRuntime(
       });
     },
     startTerminalSession: async (request) => {
-      // Node launches run in the paired node's environment, not gateway HOME;
-      // only local starts fall under the process-HOME isolation guard.
       if (!request.nodeId) {
         if (request.hostId && request.hostId !== CLAUDE_LOCAL_SESSION_HOST_ID) {
           throw new ClaudeCatalogParamsError(

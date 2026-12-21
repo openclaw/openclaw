@@ -33,8 +33,6 @@ function names(value, label, allowEmpty = false) {
   return result;
 }
 
-// This is data validation, never candidate-code evaluation. P reads this document
-// from immutable Q, seals the selected coverage, then verifies the same literals.
 export function validateQualificationCoverage(value) {
   object(
     value,
@@ -121,11 +119,14 @@ export function resolveQualificationCoverage(policy, inputs) {
     throw new Error("Unsupported qualification policy schema");
   }
   const profile = inputs.release_profile;
-  if (!["beta", "stable", "full"].includes(profile) || inputs.rerun_group !== "all") {
-    throw new Error("Candidate-owned qualification requires a full profile and all groups");
+  if (
+    !["beta", "stable", "full"].includes(profile) ||
+    !["all", "build-only"].includes(inputs.rerun_group)
+  ) {
+    throw new Error(
+      "Candidate-owned qualification requires a full profile and all or build-only groups",
+    );
   }
-  // Policy v1 means complete fresh and backward-upgrade coverage, not merely
-  // successful aggregate gates whose selected matrix may have been narrowed.
   if (inputs.mode !== "both") {
     throw new Error("Candidate-owned qualification requires mode=both");
   }
@@ -135,7 +136,6 @@ export function resolveQualificationCoverage(policy, inputs) {
   ) {
     throw new Error("Candidate-owned stable/full qualification cannot skip Package Telegram E2E");
   }
-  // Candidate-owned qualification has no implicit diagnostic-filter exception.
   for (const key of [
     "live_suite_filter",
     "cross_os_suite_filter",

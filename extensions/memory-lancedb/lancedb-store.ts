@@ -3,7 +3,6 @@ import { createRequire } from "node:module";
 import type * as LanceDB from "@lancedb/lancedb";
 import type * as Arrow from "apache-arrow";
 import type { FileLockHandle } from "openclaw/plugin-sdk/file-lock";
-import type { MemoryCategory } from "./config.js";
 import { acquireMemoryTableUsage, withExclusiveMemoryTable } from "./lancedb-custody.js";
 import { loadLanceDbModule } from "./lancedb-runtime.js";
 import {
@@ -16,8 +15,8 @@ import {
   type MemoryQueryColumn,
   type MemoryQueryFilter,
 } from "./lancedb-schema.js";
+import type { MemoryCategory } from "./memory-policy-data.js";
 
-// LanceDB's CJS serializer needs Arrow datatypes from the same module instance.
 const { Field, FixedSizeList, Float32, Float64, Schema, Utf8, makeBuilder, Table }: typeof Arrow =
   createRequire(import.meta.url)("apache-arrow");
 
@@ -44,10 +43,6 @@ export type MemorySearchResult = {
 };
 
 type MemoryReadGuard = {
-  /**
-   * Runs once the table is prepared, synchronously before the read is dispatched. A caller
-   * whose authority can lapse during that preparation throws here to stop the read.
-   */
   beforeRead?: () => void;
 };
 
@@ -128,7 +123,6 @@ export class MemoryDB {
 
   private async ensureInitialized(): Promise<void> {
     if (this.table) {
-      // Retained handles need an explicit refresh to observe external commits.
       await this.table.checkoutLatest();
       return;
     }
@@ -151,7 +145,6 @@ export class MemoryDB {
       const lancedb = await loadLanceDbModule();
       db = await lancedb.connect(this.dbPath, { storageOptions: this.storageOptions });
       const tables = await db.tableNames();
-      // A competing initializer may need to retry startup before its first version is readable.
       table = tables.includes(MEMORY_TABLE_NAME)
         ? await db.openTable(MEMORY_TABLE_NAME)
         : await db.createEmptyTable(MEMORY_TABLE_NAME, createMemoryTableSchema(this.vectorDim), {
@@ -180,8 +173,6 @@ export class MemoryDB {
         createdAt: Date.now(),
       };
       const storedEntry: StoredMemoryRow = { ...fullEntry, agentId };
-      // The write shape is already known; avoid LanceDB's row inference and Arrow's
-      // generated null-sentinel predicates. Keep the existing nullable table schema.
       const schema = createMemoryTableSchema(this.vectorDim);
       const columns: Record<string, Arrow.Data> = {};
       for (const field of schema.fields) {
@@ -193,7 +184,6 @@ export class MemoryDB {
         } else {
           builder.append(value);
           if (field.name === "vector") {
-            // Native float builders would otherwise coerce null elements to zero.
             for (let index = 0; index < Math.min(entry.vector.length, this.vectorDim); index++) {
               if (entry.vector[index] === null) {
                 builder.children[0]!.setValid(index, false);
@@ -215,15 +205,22 @@ export class MemoryDB {
     minScore = 0.5,
     options?: Pick<LanceDB.QueryExecutionOptions, "timeoutMs"> & MemoryReadGuard,
   ): Promise<MemorySearchResult[]> {
-    // LanceDB applies metadata predicates before vector ranking. Foreign rows
-    // must never enter this agent's candidate set or top-K.
+    const deadlineAtMs =
+      options?.timeoutMs === undefined ? undefined : performance.now() + options.timeoutMs;
     const results = await this.useTable((table) => {
       options?.beforeRead?.();
+      const timeoutMs =
+        deadlineAtMs === undefined
+          ? undefined
+          : Math.max(0, Math.floor(deadlineAtMs - performance.now()));
+      if (timeoutMs === 0) {
+        throw new Error("Query timeout");
+      }
       return table
         .vectorSearch(vector)
         .where(memoryAgentPredicate(agentId))
         .limit(limit)
-        .toArray(options?.timeoutMs === undefined ? undefined : { timeoutMs: options.timeoutMs });
+        .toArray(timeoutMs === undefined ? undefined : { timeoutMs });
     });
 
     const mapped = results.map((row) => {
@@ -273,8 +270,6 @@ export class MemoryDB {
       options.beforeRead?.();
       let query = table
         .query()
-        // LanceDB 0.30 replaces rather than combines repeated where() calls.
-        // Scope and operator filter stay one predicate so scope cannot be lost.
         .where(scopedPredicate(agentId, options.filter))
         .select(options.columns);
       if (options.limit !== undefined) {
@@ -312,7 +307,6 @@ export class MemoryDB {
           table = await connection.openTable(MEMORY_TABLE_NAME);
           const before = await table.stats();
           assertCurrent();
-          // The default prunes seven-day-old versions. Preserve all version history.
           await table.optimize({ cleanupOlderThan: new Date(0), deleteUnverified: false });
           const after = await table.stats();
           if (after.numRows !== before.numRows) {
@@ -335,7 +329,6 @@ export class MemoryDB {
   close(): Promise<void> {
     this.closed = true;
     this.closing ??= (async () => {
-      // Native calls are not cancellable; retain custody until accepted work settles.
       await Promise.allSettled(this.pending);
       this.table?.close();
       this.db?.close();

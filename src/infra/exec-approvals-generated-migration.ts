@@ -1,12 +1,16 @@
+import { existsSync } from "node:fs";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import type { ExecApprovalsFile } from "./exec-approvals-core.js";
-import { updateExecApprovalsForMaintenance } from "./exec-approvals-store.js";
+import { ExecApprovalsMigrationRequiredError } from "./exec-approvals-migration-gate.js";
+import {
+  readExecApprovalsForMaintenance,
+  updateExecApprovalsForMaintenance,
+} from "./exec-approvals-store.js";
 import type { ExecAllowlistEntry } from "./exec-approvals.types.js";
-// Detects and removes generated exec grants that predate cwd-bound authorization.
 import { classifyExecAllowlistScope } from "./exec-command-resolution.js";
+import { readOnlyOpenWouldCreateSqliteSidecars } from "./sqlite-files.js";
 
 function isObsoleteGeneratedEntry(entry: ExecAllowlistEntry): boolean {
-  // Doctor owns only the grants allow-always wrote. A manual entry that is
-  // inactive (a hand-written legacy hash) stays for the operator to delete.
   return entry.source === "allow-always" && classifyExecAllowlistScope(entry) === "inactive";
 }
 
@@ -43,7 +47,25 @@ function removeObsoleteGeneratedExecApprovals(file: ExecApprovalsFile): {
   return removed === 0 ? { file, removed } : { file: { ...file, agents }, removed };
 }
 
+export function countStoredObsoleteGeneratedExecApprovals(): number {
+  const file = readExecApprovalsForMaintenance();
+  return file ? countObsoleteGeneratedExecApprovals(file) : 0;
+}
+
 export function repairObsoleteGeneratedExecApprovals(): number {
+  const statePath = resolveOpenClawStateSqlitePath();
+  try {
+    if (
+      !(existsSync(statePath) && readOnlyOpenWouldCreateSqliteSidecars(statePath)) &&
+      countStoredObsoleteGeneratedExecApprovals() === 0
+    ) {
+      return 0;
+    }
+  } catch (error) {
+    if (error instanceof ExecApprovalsMigrationRequiredError) {
+      throw error;
+    }
+  }
   let removed = 0;
   updateExecApprovalsForMaintenance((file) => {
     const result = removeObsoleteGeneratedExecApprovals(file);

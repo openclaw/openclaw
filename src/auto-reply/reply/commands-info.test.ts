@@ -1,7 +1,7 @@
-// Tests info-style command responses, including effective tool inventory.
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EffectiveToolInventoryResult } from "../../agents/tools-effective-inventory.types.js";
 import type { OpenClawConfig } from "../../config/config.js";
+import { decideTurnGrant } from "../../gateway/operator-admission.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
@@ -20,8 +20,6 @@ import { buildStatusPluginsReply, buildStatusReply } from "./commands-status.js"
 import type { HandleCommandsParams } from "./commands-types.js";
 import { handleWhoamiCommand } from "./commands-whoami.js";
 import { buildCommandTestParams } from "./commands.test-harness.js";
-
-// Tests info-style commands that report context, status, skills, and session exports.
 
 const buildExportTrajectoryCommandReplyMock = vi.hoisted(() =>
   vi.fn(async () => ({ text: "exported" })),
@@ -357,8 +355,6 @@ describe("info command handlers", () => {
   });
 });
 
-// Tests tool listing in info command responses.
-
 function makeInventoryEntry(params: {
   id: string;
   label: string;
@@ -576,7 +572,6 @@ describe("handleToolsCommand", () => {
       params.model = "gpt-4.1";
       params.sessionEntry = { sessionId: "tools-session", updatedAt: 1 };
       if (scenario.requiredTarget) {
-        // Command ownership cannot relax the canonical target's sandbox requirement.
         params.command.senderIsOwner = true;
         params.sessionEntry = { sessionId: "wrapper-session", updatedAt: 1, sandboxMode: "off" };
         params.sessionStore = {
@@ -600,7 +595,6 @@ describe("handleToolsCommand", () => {
             }
           : undefined,
       );
-      // Only the host's runtime identity is relevant; no Gateway method executes.
       const gateway = { localEmbedded: scenario.localEmbedded } as GatewayRequestContext;
       const result = await withPluginRuntimeGatewayContextResolver(
         scenario.unbound ? undefined : () => gateway,
@@ -832,6 +826,7 @@ describe("denied /status", () => {
     Provider: "webchat",
     Surface: "webchat",
     GatewayClientScopes: ["operator.admin"],
+    TurnGrant: decideTurnGrant(["operator.admin"]),
   };
 
   it.each<{
@@ -841,8 +836,18 @@ describe("denied /status", () => {
     reply: unknown;
   }>([
     {
-      name: "names the policy for a Control UI owner outside commands.allowFrom",
+      name: "runs for an admitted operator.admin Control UI turn outside commands.allowFrom",
       ctx: controlUiOwner,
+      allowFrom: { "*": ["someone-else"] },
+      reply: { text: "status reply" },
+    },
+    {
+      name: "names the policy for a non-admin Control UI turn outside commands.allowFrom",
+      ctx: {
+        ...controlUiOwner,
+        GatewayClientScopes: ["operator.write"],
+        TurnGrant: decideTurnGrant(["operator.write"]),
+      },
       allowFrom: { "*": ["someone-else"] },
       reply: {
         text: expect.stringContaining("`commands.allowFrom` does not include this Gateway client"),
