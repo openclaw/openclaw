@@ -1,9 +1,9 @@
-// Shared CLI catalog contracts are independent of catalog entries and policy values.
 type CliConfigGuardMode = "run" | "skip" | "validate" | "defer";
 export type CliPluginRegistryScope =
   | "all"
   | "channels"
   | "configured-channels"
+  | "local-agent"
   | "memory"
   | "sandbox-backends"
   | "sandbox-management";

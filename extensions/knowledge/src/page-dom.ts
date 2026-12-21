@@ -1,6 +1,6 @@
-/** DOM builders and display formatters shared by the Knowledge page views. */
 import type { FeatureOutput } from "openclaw/plugin-sdk/feature-contract";
 import type { FullOutputContract } from "./contract.js";
+import { t } from "./i18n/index.js";
 import { formatSourceDate } from "./temporal.js";
 import { icon, type IconName } from "./ui-icons.js";
 
@@ -79,17 +79,16 @@ export const time = (text: string) =>
   });
 export const clock = (text: string) =>
   new Date(text).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
-/** Local day label for grouped rows: Today, Yesterday, or a short date (with year outside the current one). */
 export const dayHeading = (text: string) => {
   const day = new Date(text),
     today = new Date(),
     yesterday = new Date(today);
   yesterday.setDate(today.getDate() - 1);
   if (day.toDateString() === today.toDateString()) {
-    return "Today";
+    return t("knowledge.dom.today");
   }
   if (day.toDateString() === yesterday.toDateString()) {
-    return "Yesterday";
+    return t("knowledge.dom.yesterday");
   }
   return day.toLocaleDateString(undefined, {
     weekday: "short",
@@ -99,7 +98,6 @@ export const dayHeading = (text: string) => {
   });
 };
 
-/** Collapsed ingestion reasoning: how an identity was resolved and how speech was attributed. */
 export const identificationDetails = (
   context?: string,
   confidence?: { level: string; basis: string },
@@ -108,7 +106,7 @@ export const identificationDetails = (
     return undefined;
   }
   const details = el("details", undefined, "knowledge-identification"),
-    summary = el("summary", "How this was identified");
+    summary = el("summary", t("knowledge.dom.howIdentified"));
   summary.append(icon("chevronDown", 12));
   details.append(summary);
   if (context) {
@@ -116,13 +114,18 @@ export const identificationDetails = (
   }
   if (confidence) {
     details.append(
-      el("p", `Speaker attribution confidence: ${confidence.level}. ${confidence.basis}`),
+      el(
+        "p",
+        t("knowledge.dom.speakerConfidence", {
+          level: confidence.level,
+          basis: confidence.basis,
+        }),
+      ),
     );
   }
   return details;
 };
 
-/** Summary label whose text swaps with its details element's open state. */
 export const disclosureLabel = (closed: string, opened: string) => {
   const control = el("span", undefined, "knowledge-disclosure-label");
   control.append(
@@ -132,17 +135,13 @@ export const disclosureLabel = (closed: string, opened: string) => {
   );
   return control;
 };
-/** Drop a leading `# Title` heading that repeats the page title shown in the entity header. */
 export const withoutTitleHeading = (body: string, title: string) => {
   const match = /^\s*#[ \t]+(.+?)[ \t#]*(?:\r?\n|$)/.exec(body);
   return match && match[1]!.trim() === title.trim()
     ? body.slice(match[0].length).replace(/^\s*\n/, "")
     : body;
 };
-/** Page bodies longer than this preview behind "Show full notes". */
 export const longBodyChars = 3000;
-/** Claim text for compact rows: wikilinks read as their labels, since a row is one button. */
-/** Plain claim text: wiki links become their labels and internal comments, even ones cut off by a preview, are dropped. */
 export const plainLinks = (text: string) =>
   text
     .replace(/<!--[\s\S]*?(?:-->|$)/g, "")
@@ -150,10 +149,9 @@ export const plainLinks = (text: string) =>
       (shown ?? target).trim(),
     )
     .trim();
-/** Short file kind for a retained original, from its recorded media type or extension. */
 export const fileKind = (e: { mediaType?: string; filename?: string; path: string }) => {
   const kinds: Record<string, string> = {
-    "text/plain": "Text",
+    "text/plain": t("knowledge.dom.fileKindText"),
     "text/markdown": "Markdown",
     "application/json": "JSON",
     "application/pdf": "PDF",
@@ -162,10 +160,11 @@ export const fileKind = (e: { mediaType?: string; filename?: string; path: strin
   };
   const media = e.mediaType?.split(";")[0]!.trim().toLowerCase();
   return (
-    (media && kinds[media]) ?? (e.filename ?? e.path).split(".").at(-1)?.toUpperCase() ?? "File"
+    (media && kinds[media]) ??
+    (e.filename ?? e.path).split(".").at(-1)?.toUpperCase() ??
+    t("knowledge.dom.fileKindOther")
   );
 };
-/** Human-scale byte count, e.g. "49 KB". */
 export const fileSize = (bytes: number) =>
   bytes < 1024
     ? `${bytes} B`
@@ -173,7 +172,6 @@ export const fileSize = (bytes: number) =>
       ? `${Math.round(bytes / 1024)} KB`
       : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 
-/** Labelled checkbox or radio row in a dialog's fieldset (knowledge-choice). */
 export function choice(
   type: "checkbox" | "radio",
   id: string,

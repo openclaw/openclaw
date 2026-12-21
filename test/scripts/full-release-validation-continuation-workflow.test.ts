@@ -15,6 +15,8 @@ const workflow = parse(source) as {
     string,
     {
       if?: string;
+      uses?: string;
+      secrets?: Record<string, string>;
       env?: Record<string, string>;
       with?: Record<string, unknown>;
       needs?: string[];
@@ -43,20 +45,54 @@ function step(job: string, name: string) {
   return match;
 }
 
-it("pins both hosted callers to the Q-ledger-aware watcher definition", () => {
-  const revision = "b720fcdb58b62c90eaae10c2d1ba99ba813adb36";
+it("binds both release callers to the admitted managed Boat watcher", () => {
+  const revision = "ec3f0296a7df35dd69c5dd544dcf1ef93a16fe0b";
+  expect(workflow.jobs).not.toHaveProperty("boat_release_runners");
+  expect(workflow.jobs).not.toHaveProperty("cleanup_boat_release_runners");
   for (const name of ["release_decision", "diagnostic_drain"]) {
-    expect((workflowJob(name) as { uses?: string }).uses).toBe(
+    const caller = workflowJob(name);
+    expect(caller.needs).toEqual([
+      "resolve_target",
+      "prepare_npm_package",
+      "npm_preflight_first",
+      "qualify_npm_package",
+      "prepare_plugin_npm",
+      "prepare_docker_release",
+      "release_execution_plan",
+    ]);
+    expect(caller.if).toBe("always()");
+    expect(caller.with?.runner_label).toBe("boat");
+    expect(caller.secrets).toEqual({
+      BOAT_API_KEY: "${{ secrets.BOAT_API_KEY }}",
+      BOAT_RUNNER_APP_PRIVATE_KEY: "${{ secrets.BOAT_RUNNER_APP_PRIVATE_KEY }}",
+    });
+    const admission = caller.with?.source_admitted;
+    assert(typeof admission === "string");
+    for (const result of ["success", "failure", "cancelled", "skipped"]) {
+      expect(
+        runInNewContext(admission.replace(/^\$\{\{|\}\}$/gu, ""), {
+          needs: { resolve_target: { result } },
+        }),
+      ).toBe(result === "success");
+    }
+    expect(caller.uses).toBe(
       "openclaw/openclaw/.github/workflows/full-release-state-watcher.yml@" + revision,
     );
   }
-  // Independently verified against the immutable selected revision; no Git-history
-  // dependency in shallow CI checkouts. A changed watcher needs a new verified pin.
-  const selectedSource = readFileSync(".github/workflows/full-release-state-watcher.yml", "utf8");
+  const selectedSource = readFileSync(
+    "test/scripts/fixtures/full-release-state-watcher-ec3f029.yml",
+    "utf8",
+  );
   expect(createHash("sha256").update(selectedSource).digest("hex")).toBe(
-    "4ee76e74a50fa5d0939b67010e0b334bf0a7bda604c0e81de079f05291ce561f",
+    "e426959d9b6958f066acbe05c7cd76d6689dfbc3d052d9252caceb481f83cb24",
   );
   const selected = parse(selectedSource);
+  expect(Object.keys(selected.jobs)).toEqual(["provision", "watch", "startup", "cleanup"]);
+  expect(selected.jobs.watch["runs-on"]).toContain("vars.BOAT_RELEASE_RUNNER_GROUP");
+  expect(selected.jobs.watch["runs-on"]).toContain("needs.provision.outputs.label");
+  expect(selected.jobs.watch.needs).toEqual(["provision"]);
+  expect(selected.jobs.cleanup.needs).toEqual(["provision", "watch"]);
+  expect(selected.jobs.watch["timeout-minutes"]).toBe(720);
   expect(selected.jobs.watch.env.OPENCLAW_RELEASE_WAIVERS_PATH).toBe(
     "${{ github.workspace }}/scripts/lib/release-validation-waivers.json",
   );
@@ -74,7 +110,6 @@ it("runs release tooling only from the trusted revision without persisted creden
   expect(tooling.length).toBeGreaterThan(0);
   for (const entry of tooling) {
     const checkout = entry.with as Record<string, unknown>;
-    // The publisher tooling scan runs the admitted publisher P, FRV's other trusted revision.
     const ref =
       entry.name === "Checkout publisher tooling"
         ? "${{ env.PUBLISHER_SHA }}"
@@ -101,6 +136,17 @@ it("runs release tooling only from the trusted revision without persisted creden
   }
 });
 
+it("checks out both trusted reuse helpers before dispatching plugin npm preflight", () => {
+  const job = workflowJob("prepare_plugin_npm");
+  const dispatch = step("prepare_plugin_npm", "Dispatch exact plugin npm artifact preflight");
+  expect(job.steps.slice(0, job.steps.indexOf(dispatch)).map((entry) => entry.name)).toEqual([
+    "Retain original plugin npm artifact descriptor",
+    "Checkout child waiver and reuse tooling",
+    "Checkout admitted qualification verifier",
+    "Setup child waiver and reuse runtime",
+  ]);
+});
+
 it("scans with publisher tooling while the plugin npm preflight child runs", () => {
   const job = workflow.jobs.prepare_plugin_npm;
   const names = job?.steps.map((entry) => entry.name) ?? [];
@@ -119,6 +165,53 @@ it("scans with publisher tooling while the plugin npm preflight child runs", () 
     /tsx \.release-tooling\/scripts\/plugin-npm-release-plan\.ts[\s\S]*tsx \.release-tooling\/scripts\/check-plugin-npm-security-scan\.mts \\\n\s+--tooling-root \.release-tooling/u,
   );
 });
+
+it.each(["beta", "stable", "full"])(
+  "dispatches the release QA performance contract for %s",
+  (profile) => {
+    const dispatch = allSteps.find((entry) =>
+      String(entry.run).includes("dispatch_child openclaw-performance.yml"),
+    );
+    assert(typeof dispatch?.run === "string");
+    const block = dispatch.run.match(/^ {2}performance\)\n([\s\S]*?)^ {4};;$/mu)?.[1];
+    assert(block, "missing performance dispatch branch");
+    const root = tempDirs.make("release-qa-performance-");
+    const output = execFileSync(
+      "bash",
+      ["-euc", 'dispatch_child() { printf "%s\\n" "$@"; };\n' + block],
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          TARGET_SHA: "b".repeat(40),
+          RELEASE_PROFILE: profile,
+          GITHUB_RUN_ID: "77",
+          GITHUB_RUN_ATTEMPT: "1",
+          GITHUB_STEP_SUMMARY: join(root, "summary"),
+        },
+      },
+    );
+    const [workflowName, title, ...args] = output.trim().split("\n");
+    expect(workflowName).toBe("openclaw-performance.yml");
+    expect(title).toBe("OpenClaw Performance full-release-validation-77-1");
+    expect(args).toContain("mode=qa-lab");
+    expect(
+      releaseChildDispatchInputs(
+        readFileSync(".github/workflows/openclaw-performance.yml", "utf8"),
+        args,
+      ),
+    ).toMatchObject({
+      target_ref: "b".repeat(40),
+      mode: "qa-lab",
+      profile: "release",
+      repeat: "3",
+      deep_profile: "false",
+      live_openai_candidate: "false",
+      fail_on_regression: String(profile !== "beta"),
+      publish_reports: "false",
+    });
+  },
+);
 
 describe("full release same-parent recovery workflow", () => {
   it("normalizes scalar dispatch defaults and rejects unfamiliar declarations", () => {
@@ -203,7 +296,9 @@ describe("full release same-parent recovery workflow", () => {
     let workloadDispatches = 0;
     let artifactDispatches = 0;
     for (const job of Object.values(workflow.jobs)) {
-      const artifact = job.env?.CHILD_WORKFLOW_KIND?.startsWith("artifact-");
+      const artifact = (
+        job.env?.CHILD_WORKFLOW_KIND ?? job.env?.PREFLIGHT_FIRST_CHILD_WORKFLOW_KIND
+      )?.startsWith("artifact-");
       const dispatches = (job.steps ?? []).filter((entry) =>
         String(entry.name).startsWith("Dispatch"),
       );
@@ -238,29 +333,24 @@ describe("full release same-parent recovery workflow", () => {
         }
       }
     }
+    const original = step("npm_preflight_first", "Verify initial npm preflight on retry");
+    expect(original.if).toBe("github.run_attempt != 1 && github.job == 'npm_preflight_first'");
+    expect(original.run).toBe("node scripts/full-release-artifacts.mjs verify-initial-npm");
     expect(workloadDispatches).toBeGreaterThan(0);
     expect(artifactDispatches).toBeGreaterThan(0);
     expect(String(workflow.jobs.qualify_npm_package?.if)).not.toContain("github.run_attempt");
     expect(workflow.jobs.release_execution_plan?.needs).toEqual(
       expect.arrayContaining([
         "prepare_npm_package",
+        "npm_preflight_first",
         "qualify_npm_package",
         "prepare_plugin_npm",
         "prepare_docker_release",
       ]),
     );
-    for (const jobName of ["release_decision", "diagnostic_drain"]) {
-      expect(workflow.jobs[jobName]?.needs).toEqual(
-        expect.arrayContaining([
-          "prepare_npm_package",
-          "qualify_npm_package",
-          "prepare_plugin_npm",
-          "prepare_docker_release",
-        ]),
-      );
-    }
     expect(workflow.jobs.summary?.env).toMatchObject({
-      NPM_PREPARATION_RESULT: "${{ needs.prepare_npm_package.result }}",
+      NPM_PREPARATION_RESULT:
+        "${{ needs.resolve_target.outputs.preflight_first == 'true' && needs.npm_preflight_first.result || needs.prepare_npm_package.result }}",
       NPM_QUALIFICATION_RESULT: "${{ needs.qualify_npm_package.result }}",
       PLUGIN_NPM_PREPARATION_RESULT: "${{ needs.prepare_plugin_npm.result }}",
       DOCKER_PREPARATION_RESULT: "${{ needs.prepare_docker_release.result }}",
@@ -270,93 +360,137 @@ describe("full release same-parent recovery workflow", () => {
   });
 
   it.each([
-    ["failure", false, "/workspace"],
-    ["success", true, "/workspace/qualification-verifier"],
-  ] as const)(
-    "uses materialized verifier paths after %s target resolution",
-    (result, verifierCheckedOut, verifierRoot) => {
-      const verifierSha = "a".repeat(40);
-      const targetSha = "b".repeat(40);
-      const evaluate = (expression: unknown): unknown => {
-        assert(typeof expression === "string");
-        return runInNewContext(expression.replace(/^\$\{\{|\}\}$/gu, ""), {
-          needs: {
-            resolve_target: {
-              result,
-              outputs: {
-                source_admission_json: JSON.stringify({
-                  qualificationAdmission: { workflowSha: verifierSha },
-                }),
-                sha: targetSha,
-              },
+    ["unresolved", "failure", true, false],
+    ["missing admission", "success", false, false],
+    ["distinct SHA", "success", true, false],
+    ["same SHA", "success", true, true],
+  ] as const)("uses materialized verifier paths with %s", (_label, result, admitted, sameSha) => {
+    const verifierSha = "a".repeat(40);
+    const targetSha = "b".repeat(40);
+    const workflowSha = sameSha ? verifierSha : "c".repeat(40);
+    const verifierCheckedOut = result === "success" && admitted;
+    const expressionEnv: Record<string, unknown> = {};
+    const evaluate = (expression: unknown): unknown => {
+      assert(typeof expression === "string");
+      return runInNewContext(expression.replace(/^\$\{\{|\}\}$/gu, ""), {
+        needs: {
+          resolve_target: {
+            result,
+            outputs: {
+              source_admission_json: JSON.stringify({
+                qualificationAdmission: admitted ? { workflowSha: verifierSha } : null,
+              }),
+              sha: targetSha,
             },
           },
-          github: { workspace: "/workspace" },
-          inputs: { qualification_workflow_sha: verifierCheckedOut ? verifierSha : "" },
-          fromJSON: JSON.parse,
-          format: (pattern: string, value: string) => pattern.replace("{0}", value),
-        });
-      };
-      for (const caller of ["release_decision", "diagnostic_drain"]) {
-        expect(evaluate(workflowJob(caller).with?.qualification_workflow_sha)).toBe(
-          verifierCheckedOut ? verifierSha : "",
-        );
-      }
-      expect(evaluate(step("watch", "Checkout release state tooling").if ?? "true")).toBe(true);
-      expect(workflowJob("watch").env?.OPENCLAW_RELEASE_WAIVERS_PATH).toBe(
-        "${{ github.workspace }}/scripts/lib/release-validation-waivers.json",
+        },
+        env: expressionEnv,
+        github: { workspace: "/workspace", sha: workflowSha },
+        inputs: { qualification_workflow_sha: verifierCheckedOut ? verifierSha : "" },
+        fromJSON: JSON.parse,
+        format: (pattern: string, ...values: string[]) =>
+          pattern.replace(/\{(\d+)\}/gu, (_, index: string) => {
+            const value = values[Number(index)];
+            assert(value !== undefined);
+            return value;
+          }),
+      });
+    };
+    for (const caller of ["release_decision", "diagnostic_drain"]) {
+      expect(evaluate(workflowJob(caller).with?.qualification_workflow_sha)).toBe(
+        verifierCheckedOut ? verifierSha : "",
       );
-      for (const jobName of ["watch", "summary", "release_execution_plan", "evidence_reuse"]) {
-        const job = jobName === "watch" ? watcher.jobs.watch : workflow.jobs[jobName];
-        assert(job);
-        const checkout = step(jobName, "Checkout admitted qualification verifier");
-        expect(evaluate(checkout.if), jobName).toBe(verifierCheckedOut);
-        expect(evaluate((checkout.with as Record<string, unknown>).ref), jobName).toBe(
-          jobName === "watch" && !verifierCheckedOut ? "" : verifierSha,
+    }
+    expect(evaluate(step("watch", "Checkout release state tooling").if ?? "true")).toBe(true);
+    expect(workflowJob("watch").env?.OPENCLAW_RELEASE_WAIVERS_PATH).toBe(
+      "${{ github.workspace }}/scripts/lib/release-validation-waivers.json",
+    );
+    for (const jobName of ["watch", "summary", "release_execution_plan", "evidence_reuse"]) {
+      const job = jobName === "watch" ? watcher.jobs.watch : workflow.jobs[jobName];
+      assert(job);
+      const summary = jobName === "summary";
+      const expectedCheckout = verifierCheckedOut && !(summary && sameSha);
+      const verifierRoot = expectedCheckout ? "/workspace/qualification-verifier" : "/workspace";
+      const checkout = step(jobName, "Checkout admitted qualification verifier");
+      if (summary && job.env?.QUALIFICATION_VERIFIER_SUBDIR) {
+        expressionEnv.QUALIFICATION_VERIFIER_SUBDIR = evaluate(
+          job.env.QUALIFICATION_VERIFIER_SUBDIR,
         );
-        if (job.env?.RELEASE_STATE_SCRIPT) {
-          expect(evaluate(job.env.RELEASE_STATE_SCRIPT), jobName).toBe(
-            `${verifierRoot}/scripts/full-release-validation-state.mjs`,
-          );
-        }
-        if (jobName === "release_execution_plan") {
-          const seal = step(jobName, "Seal immutable release execution plan");
-          const env = seal.env as Record<string, unknown>;
-          expect(evaluate(env.RELEASE_STATE_SCRIPT)).toBe(
-            `${verifierRoot}/scripts/full-release-validation-state.mjs`,
-          );
-          expect(seal.run).toContain('node "$RELEASE_STATE_SCRIPT" plan');
-        }
-        for (const entry of job.steps) {
-          const env = entry.env as Record<string, unknown> | undefined;
-          if (env?.OPENCLAW_RELEASE_CI_SUMMARY_VALIDATOR) {
-            expect(
-              env.OPENCLAW_RELEASE_WAIVERS_PATH ?? job.env?.OPENCLAW_RELEASE_WAIVERS_PATH,
-              jobName,
-            ).toBe(
-              jobName === "evidence_reuse"
-                ? "${{ github.workspace }}/workflow/scripts/lib/release-validation-waivers.json"
-                : "${{ github.workspace }}/scripts/lib/release-validation-waivers.json",
-            );
-            const root =
-              jobName === "evidence_reuse" && !verifierCheckedOut
-                ? "/workspace/workflow"
-                : verifierRoot;
-            expect(evaluate(env.OPENCLAW_RELEASE_CI_SUMMARY_VALIDATOR), jobName).toBe(
-              `${root}/scripts/release-ci-summary.mjs`,
-            );
-          }
+      }
+      expect(evaluate(checkout.if), jobName).toBe(expectedCheckout);
+      if (expectedCheckout || jobName === "watch") {
+        expect(evaluate((checkout.with as Record<string, unknown>).ref), jobName).toBe(
+          expectedCheckout ? verifierSha : "",
+        );
+      }
+      if (summary) {
+        const subdir = expectedCheckout ? "qualification-verifier" : ".";
+        expect(
+          evaluate(
+            (step(jobName, "Checkout release state verifier").with as Record<string, unknown>).ref,
+          ),
+        ).toBe(workflowSha);
+        const setup = step(jobName, "Setup qualification verifier dependencies").with as Record<
+          string,
+          unknown
+        >;
+        expect(
+          evaluate(
+            step(jobName, "Install qualification verifier dependencies")["working-directory"],
+          ),
+        ).toBe(subdir);
+        for (const [input, file] of [
+          ["package-manager-file", "package.json"],
+          ["lockfile-path", "pnpm-lock.yaml"],
+        ] as const) {
+          const [expression, suffix] = String(setup[input]).split("}}/");
+          expect(evaluate(`${expression}}}`)).toBe(subdir);
+          expect(suffix).toBe(file);
         }
       }
-      for (const [jobName, stepName] of [
-        ["evidence_reuse", "Find reusable validation evidence"],
-        ["summary", "Write release validation manifest"],
-      ] as const) {
-        const env = step(jobName, stepName).env as Record<string, unknown>;
-        expect(evaluate(env.TARGET_SHA)).toBe(targetSha);
+      if (job.env?.RELEASE_STATE_SCRIPT) {
+        expect(evaluate(job.env.RELEASE_STATE_SCRIPT), jobName).toBe(
+          `${verifierRoot}/scripts/full-release-validation-state.mjs`,
+        );
       }
-    },
-  );
+      if (jobName === "release_execution_plan") {
+        const seal = step(jobName, "Seal immutable release execution plan");
+        const env = seal.env as Record<string, unknown>;
+        expect(evaluate(env.RELEASE_STATE_SCRIPT)).toBe(
+          `${verifierRoot}/scripts/full-release-validation-state.mjs`,
+        );
+        expect(seal.run).toContain('node "$RELEASE_STATE_SCRIPT" plan');
+      }
+      for (const entry of job.steps) {
+        const env = entry.env as Record<string, unknown> | undefined;
+        if (env?.OPENCLAW_RELEASE_CI_SUMMARY_VALIDATOR) {
+          expect(
+            env.OPENCLAW_RELEASE_WAIVERS_PATH ?? job.env?.OPENCLAW_RELEASE_WAIVERS_PATH,
+            jobName,
+          ).toBe(
+            jobName === "evidence_reuse"
+              ? "${{ github.workspace }}/workflow/scripts/lib/release-validation-waivers.json"
+              : "${{ github.workspace }}/scripts/lib/release-validation-waivers.json",
+          );
+          const root =
+            jobName === "evidence_reuse" && !verifierCheckedOut
+              ? "/workspace/workflow"
+              : verifierRoot;
+          expect(
+            String(evaluate(env.OPENCLAW_RELEASE_CI_SUMMARY_VALIDATOR)).replace("/./", "/"),
+            jobName,
+          ).toBe(`${root}/scripts/release-ci-summary.mjs`);
+        }
+      }
+    }
+    for (const [jobName, stepName] of [
+      ["evidence_reuse", "Find reusable validation evidence"],
+      ["summary", "Write release validation manifest"],
+    ] as const) {
+      const env = step(jobName, stepName).env as Record<string, unknown>;
+      expect(evaluate(env.TARGET_SHA)).toBe(targetSha);
+    }
+  });
 
   it("restores the immutable attempt-one plan instead of rebuilding child identity", () => {
     const cache = step("release_execution_plan", "Cache immutable release execution plan");

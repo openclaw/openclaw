@@ -1,10 +1,3 @@
-/* The schema-driven form itself renders through the settings design
-   language (settings-section/settings-group/settings-row; see
-   ui/src/styles/settings.css). This file keeps only the config page
-   chrome (tabs, actions, diff, raw editor). Shared form details load
-   with the settings workspace in settings.css on every form route. */
-
-/* Mirrors the .settings-page column so config chrome lines up with it. */
 .config-lead,
 .config-content-callout {
   width: 100%;
@@ -55,11 +48,9 @@
   flex-wrap: wrap;
   gap: var(--space-2) var(--space-3);
 
-  /* In this row, scroll the tabs rather than pushing the settings page sideways. */
   > .config-sections-hub-tabs {
     flex-shrink: 1;
 
-    /* The strip clips outer shadows. Keep focus inside the tab and selection below it. */
     .hub-tab:focus-visible {
       box-shadow: inset 0 0 0 2px var(--ring);
 
@@ -163,7 +154,6 @@
   color: var(--ok);
 }
 
-/* The settings page inside owns the column and its inset, as on every other page. */
 .config-content {
   flex: 1;
   overflow-y: auto;
@@ -172,16 +162,10 @@
   scroll-behavior: smooth;
 }
 
-/* The schema form nests a full settings-page inside this scroller; both carry
-   top padding, which stacks into a dead band between the accordion nav and
-   the first section. Keep one spacing owner. */
 .config-lead + .config-content {
   padding-top: 0;
 }
 
-/* Tabs sit between the route introduction and the active section. Remove the
-   generic lead inset; the workspace gap plus 4px content inset then matches
-   the 24px introduction-to-tabs rhythm. */
 .config-lead:has(.config-sections-hub-tabs) {
   padding-top: 0;
 }
@@ -194,7 +178,6 @@
   padding-top: 0;
 }
 
-/* Keep Setup from painting above its final position while form sections append. */
 .config-content > .settings-page[aria-busy="true"] + .settings-page {
   visibility: hidden;
 }
@@ -221,9 +204,6 @@
   width: 100%;
 }
 
-/* A theme is picked by its look, so the swatch is the control and the label sits
-   under it. Selection is the same in every theme: a ring and check in the theme's
-   strongest text color, never its accent, which can match the surface. */
 .settings-theme-card {
   /* stylelint-disable-next-line color-no-hex */
   --theme-chip-ink: #fff;
@@ -258,7 +238,6 @@
   transition: box-shadow var(--duration-fast) ease;
 }
 
-/* The import slot has no palette until an imported theme is active. */
 .settings-theme-card:has(.settings-theme-card__icon) .settings-theme-card__swatch {
   place-items: center;
   background: var(--bg-hover);
@@ -334,10 +313,6 @@
   color: var(--text-strong);
 }
 
-/* Real-palette previews. Colors mirror the :root[data-theme] blocks in base.css
-   (claw = the default :root palette); keep both in sync when retuning a theme.
-   Catalog cards supply their own mode-aware variables. The browser import card
-   reads the live palette only while that imported theme is active. */
 .settings-theme-card__palette {
   display: grid;
   align-content: space-between;
@@ -381,7 +356,6 @@
   background: var(--theme-chip-accent-2);
 }
 
-/* Preview swatches are theme-invariant and must not inherit the active theme. */
 /* stylelint-disable color-no-hex */
 .settings-theme-card--claw,
 .settings-accent-theme--claw {
@@ -582,7 +556,6 @@
   color: var(--settings-accent-swatch-ink, var(--accent-foreground));
 }
 
-/* Six across, five under: two even rows instead of one orphan on a phone. */
 @media (max-width: 768px) {
   .settings-accent-swatches {
     --settings-accent-swatch-size: 36px;
@@ -758,14 +731,6 @@
   border-color: var(--danger);
 }
 
-/* A saved provider absent from the catalog is still a selectable ID, not a short label. */
-.talk-provider-options > .settings-segmented__btn {
-  max-width: 100%;
-  overflow-wrap: anywhere;
-  white-space: normal;
-}
-
-/* The curated rows and the schema editor read as one column of sections. */
 .security-page > .settings-page {
   padding-bottom: 0;
 }
@@ -781,7 +746,8 @@
   }
 }
 
-.memory-page__panel {
+.memory-page > .memory-page__panel {
+  margin-block-start: 0;
   display: grid;
   gap: 14px;
 }
@@ -797,30 +763,31 @@
   gap: 0;
 }
 
-/* Memory subviews vary substantially in height. Keep the shared hero anchored
-   when switching between a view that needs the content scrollbar and one that
-   does not. */
 .shell--settings .content.content--memory-page {
   scrollbar-gutter: stable;
+}
+
+.memory-page__overview > .settings-page {
+  padding-bottom: 0;
+}
+
+.memory-upgrade .settings-row__text {
+  gap: var(--space-1);
+}
+
+.memory-upgrade .settings-row__desc {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.memory-upgrade .settings-row__desc a {
+  display: inline-block;
 }
 
 .memory-page__nav-row {
   text-decoration: none;
 }
 
-.curated-settings__disclosure svg {
-  transition: transform 140ms ease;
-}
-
-.curated-settings__disclosure[aria-expanded="true"] svg {
-  transform: rotate(90deg);
-}
-
-.curated-settings__details {
-  padding-inline-start: var(--space-4);
-}
-
-/* One server: the line says what it is and whether it works; the panel holds the rest. */
 .mcp-server-row__head {
   display: flex;
   align-items: center;
@@ -903,7 +870,6 @@
   transform: rotate(180deg);
 }
 
-/* Inset like an open tool in the Agents catalog, so it's clear where a server ends. */
 .mcp-server-row__detail {
   display: grid;
   gap: var(--space-3);
@@ -955,7 +921,6 @@
   overflow-wrap: anywhere;
 }
 
-/* The panel is already a surface; its fields sit on it without a second card. */
 .mcp-server-editor .settings-group {
   border: 0;
   border-radius: 0;
@@ -980,7 +945,6 @@
   gap: var(--space-2) var(--space-3);
 }
 
-/* A ghost button's label lines up with the text above it. */
 .mcp-server-row__footer > .btn--ghost {
   margin-inline-start: calc(var(--space-3) * -1);
 }
@@ -989,7 +953,6 @@
   padding-block: 0;
 }
 
-/* No description sits under the heading here, so its actions share its line at every width. */
 .mcp-page .mcp-server-list .settings-section__header {
   flex-direction: row;
   align-items: center;
@@ -999,12 +962,10 @@
   align-self: center;
 }
 
-/* The "?" sits at the page edge here, so its touch area stops at the page's padding. */
 .mcp-page .settings-section__help-button::after {
   inset-inline-end: calc(var(--space-3) * -1);
 }
 
-/* Disclosures closing a page read as one list, not separate sections. */
 .mcp-page .mcp-page__commands {
   margin-top: calc(var(--space-3) - var(--space-8));
 }
@@ -1013,7 +974,6 @@
   padding-block: 0;
 }
 
-/* The shared summary stacks at phone width, which orphans its chevron on a line of its own. */
 .mcp-page .cfg-object__summary.settings-row {
   flex-wrap: nowrap;
 }
@@ -1038,8 +998,6 @@
   padding-block-end: var(--space-2);
 }
 
-/* Sections are children of their category: inset under its title, with the
-   sidebar's rounded row and selected fill so square themes stay square. */
 .config-accordion-nav .config-accordion-group__item {
   width: calc(100% - 2 * var(--space-4));
   min-height: 36px;

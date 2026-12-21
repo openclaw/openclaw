@@ -4,7 +4,6 @@ type TextConsumer = "narration" | "display";
 type StrippedText = { source: string; result: string };
 const strippedText = new WeakMap<object, Partial<Record<TextConsumer, StrippedText>>>();
 
-/** Share exact inputs without conflating raw narration with runtime-stripped display text. */
 export function stripAssistantMessageText(
   message: unknown,
   source: string,

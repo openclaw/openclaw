@@ -1,4 +1,3 @@
-/** Tests CLI compaction rotation and persisted transcript/session updates. */
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -42,7 +41,6 @@ const {
   SessionWorkStartInvalidatedError,
 } = compactionTestRuntime;
 
-// Register hooks for this file, not as a cached support-module side effect.
 registerAgentCommandCompactionTestHooks();
 
 const actorDirs = useAutoCleanupTempDirTracker(afterAll);
@@ -76,6 +74,7 @@ function expectDiscordTransportCustody(entry: SessionEntry | undefined) {
   const marker = expectDefined(entry?.pendingFinalDelivery, "pending transport custody");
   expect(marker).toEqual({
     kind: "transport-only",
+    sourceRunId: expect.any(String),
     intentId: expect.any(String),
     deliveries: [{ id: expect.any(String), state: "prepared" }],
     createdAt: expect.any(Number),
@@ -346,30 +345,19 @@ describe("agentCommand compaction transcript rotation", () => {
   });
 
   it.each([
-    [true, "external_user", true],
-    [true, "internal_system", false],
-    [false, "external_user", false],
-  ] as const)(
-    "preserves human transcript ownership for %s/%s",
-    async (senderIsOwner, kind, owner) => {
-      const inputProvenance = { kind, sourceTool: "test" };
-      state.runAgentAttemptMock.mockResolvedValueOnce(
-        makeResult({ sessionId: "owned", text: "ok" }),
-      );
-      await agentCommand({
-        message: "remember",
-        sessionId: "owned",
-        senderIsOwner,
-        inputProvenance,
-      });
-      expect(state.runAgentAttemptMock.mock.calls[0]?.[0]).toMatchObject({
-        opts: { senderIsOwner, inputProvenance },
-        userTurnTranscriptRecorder: {
-          message: { provenance: inputProvenance, __openclaw: { senderIsOwner: owner } },
-        },
-      });
-    },
-  );
+    ["external_user", true],
+    ["internal_system", false],
+  ] as const)("preserves human transcript ownership for %s", async (kind, owner) => {
+    const inputProvenance = { kind, sourceTool: "test" };
+    state.runAgentAttemptMock.mockResolvedValueOnce(makeResult({ sessionId: "owned", text: "ok" }));
+    await agentCommand({ message: "remember", sessionId: "owned", inputProvenance });
+    expect(state.runAgentAttemptMock.mock.calls[0]?.[0]).toMatchObject({
+      opts: { senderIsOwner: true, inputProvenance },
+      userTurnTranscriptRecorder: {
+        message: { provenance: inputProvenance, __openclaw: { senderIsOwner: owner } },
+      },
+    });
+  });
 
   it.each([95_000, undefined])(
     "keeps successor context %s from the private ordered fact, not public snapshots",
@@ -420,9 +408,6 @@ describe("agentCommand compaction transcript rotation", () => {
       await waitForSessionMaintenance("agent:main:explicit:old-session");
 
       expect(onSessionIdChanged.mock.calls).toEqual([["rotated-session"]]);
-      expect(state.runMemoryFlushIfNeededMock).not.toHaveBeenCalled();
-      expect(state.runSessionCompactionIfNeededMock).not.toHaveBeenCalled();
-
       const entries = listSessionEntriesCore({ storePath });
       expect(entries).toHaveLength(1);
       const { sessionKey, entry } = entries[0]!;

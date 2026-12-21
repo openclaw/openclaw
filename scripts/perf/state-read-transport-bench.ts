@@ -1,26 +1,7 @@
-/**
- * State-read setup/empty-close owner microbenchmark. Run the same script on each
- * revision, alternating base/candidate order, with an untraced CPU pass and a
- * separate allocation pass (never compare allocation-pass timings):
- *
- * node --expose-gc --import ./scripts/tsx.mjs \
- *   scripts/perf/state-read-transport-bench.ts --iterations 10000
- * Add --allocations for sampled allocation, including objects collected by GC.
- * --owner <absolute source module path> selects another prepared revision.
- * --command descendants --topology-size 2000 models cron cleanup's live identity
- * topology. Add --immutable-command to include the producer's freeze admission.
- *
- * This measures the per-read machinery only, using the real source capture,
- * transport creation and cleanup. The backup command has no variable payload;
- * database size cannot affect this setup. No tasks, workers, SQL, model turns or
- * Gateway requests run. Lifecycle tests must separately prove read semantics.
- * Function-identity counts run outside measurement and expose repeated closure
- * construction without retaining benchmark objects during allocation sampling.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { availableParallelism, hostname, loadavg } from "node:os";
 import { resolve } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
@@ -30,6 +11,7 @@ import { getHeapStatistics } from "node:v8";
 import { freezeTrustedJsonSnapshot } from "../../src/shared/immutable-data.js";
 import type { captureOpenClawStateReadSource } from "../../src/state/openclaw-state-read-worker.js";
 import type { OpenClawStateReadCommand } from "../../src/state/openclaw-state-read.types.js";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -75,8 +57,6 @@ const liveTopology = freezeTrustedJsonSnapshot(
     requesterSessionKey: `agent:synthetic:cron:00000000-0000-4000-8000-${String(Math.floor(index / 8)).padStart(12, "0")}:run:synthetic`,
   })),
 );
-// Prepared selector payloads are read-only within their producer's operation.
-// Reuse them to isolate transport cost from projection/filesystem preparation.
 const entries = Array.from({ length: 5000 }, (_, index) => ({
   acp: {
     keys: [`agent:synthetic:session-${index}`],
@@ -168,10 +148,6 @@ async function countFunctions(count: number) {
   };
 }
 
-function allocated(node: HeapProfiler.SamplingHeapProfileNode): number {
-  return node.selfSize + node.children.reduce((total, child) => total + allocated(child), 0);
-}
-
 const functionIdentities = await countFunctions(Math.min(100, iterations));
 await setup(warmup);
 global.gc();
@@ -181,12 +157,7 @@ const memoryBefore = process.memoryUsage();
 const inspector = new Session();
 try {
   if (values.allocations) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   }
   const cpuBefore = process.threadCpuUsage();
   const allocatedBefore: unknown = Reflect.get(getHeapStatistics(), "total_allocated_bytes");
@@ -200,7 +171,7 @@ try {
     ? (await inspector.post("HeapProfiler.stopSampling")).profile
     : undefined;
   const allocatedBytes = profile
-    ? allocated(profile.head)
+    ? sumSampledHeapBytes(profile.head)
     : typeof allocatedBefore === "number" && typeof allocatedAfter === "number"
       ? allocatedAfter - allocatedBefore
       : undefined;

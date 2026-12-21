@@ -1,7 +1,3 @@
-// Process-default registry/runtime retained for the OpenClaw compatibility
-// facade (src/llm). Deliberately not part of the public package API: external
-// consumers create isolated runtimes via createLlmRuntime(); exporting these
-// from the root barrel would reintroduce the mutable process-global registry.
 import { createApiRegistry, type ApiRegistry } from "../api-registry.js";
 import { createLlmRuntime, type LlmRuntime } from "../stream.js";
 

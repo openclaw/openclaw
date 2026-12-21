@@ -10,8 +10,6 @@ const mocks = vi.hoisted(() => ({
   providers: [] as MigrationProviderPlugin[],
   runMigrationApply: vi.fn(),
 }));
-// Offer shaping is under test; owner selection, plugin loading and the apply writer
-// are covered by the wizard owner test and the migrate apply tests.
 vi.mock("../../plugins/migration-provider-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../plugins/migration-provider-runtime.js")>()),
   withPluginMigrationProviders: async (
@@ -39,8 +37,6 @@ afterEach(async () => {
 async function memoryPlan(sourceDir: string, ids: string[]): Promise<MigrationPlan> {
   const items = await Promise.all(
     ids.map(async (id, index) => {
-      // Duplicate ids still resolve to distinct real files so the dedupe check,
-      // not a missing-file error, is what rejects them.
       const source = path.join(sourceDir, `${id}-${index}.md`);
       await fs.writeFile(source, `# ${id}\n`);
       return {

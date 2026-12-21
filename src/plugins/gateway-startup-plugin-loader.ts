@@ -1,6 +1,8 @@
-// Loads metadata snapshots and exposes Gateway startup planning entrypoints.
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { AmbientEnvTriggerPolicy } from "../channels/config-presence.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { collectCandidateAgentDirs, mergeSecretsRuntimeEnv } from "../secrets/runtime-fast-path.js";
+import { getActiveSecretsRuntimeSnapshotState } from "../secrets/runtime-state.js";
 import type { GatewayStartupPluginPlan } from "./gateway-startup-plugin-contracts.js";
 import { createGatewayStartupMetadataPluginIdScope } from "./gateway-startup-plugin-metadata.js";
 import { resolveGatewayStartupPluginPlanFromRegistry } from "./gateway-startup-plugin-plan.js";
@@ -26,9 +28,46 @@ type GatewayStartupPluginPlanParams = {
   index?: PluginRegistrySnapshot;
   metadataSnapshot?: PluginMetadataSnapshot;
   workerProviderIds?: readonly string[];
+  preparedAuthProviderIds?: ReadonlySet<string>;
   platform?: NodeJS.Platform;
   ambientEnvTriggers?: AmbientEnvTriggerPolicy;
 };
+
+function resolvePreparedAuthProviderIds(params: {
+  explicit?: ReadonlySet<string>;
+  config: OpenClawConfig;
+  env: NodeJS.ProcessEnv;
+}): ReadonlySet<string> | undefined {
+  if (params.explicit !== undefined) {
+    return params.explicit;
+  }
+  const snapshot = getActiveSecretsRuntimeSnapshotState();
+  if (
+    !snapshot ||
+    snapshot.authStores.length === 0 ||
+    snapshot.degradedOwners?.some((owner) => owner.ownerKind === "route")
+  ) {
+    return undefined;
+  }
+  const candidateDirs = collectCandidateAgentDirs(
+    params.config,
+    mergeSecretsRuntimeEnv(params.env),
+  );
+  const loadedAgentDirs = new Set(snapshot.authStores.map((entry) => entry.agentDir));
+  if (candidateDirs.some((agentDir) => !loadedAgentDirs.has(agentDir))) {
+    return undefined;
+  }
+  const providerIds = new Set<string>();
+  for (const entry of snapshot.authStores) {
+    for (const profile of Object.values(entry.store.profiles)) {
+      const normalized = normalizeProviderId(profile.provider);
+      if (normalized) {
+        providerIds.add(normalized);
+      }
+    }
+  }
+  return providerIds;
+}
 
 export function loadGatewayStartupPluginPlanWithMetadata(params: GatewayStartupPluginPlanParams): {
   plan: GatewayStartupPluginPlan;
@@ -36,7 +75,6 @@ export function loadGatewayStartupPluginPlanWithMetadata(params: GatewayStartupP
   startupPlanMs: number;
 } {
   const snapshotConfig = params.activationSourceConfig ?? params.config;
-  // Activation may change, but a supplied inventory still belongs to its boot.
   const metadataSnapshot =
     params.metadataSnapshot ??
     resolvePluginMetadataSnapshot({
@@ -64,6 +102,11 @@ export function loadGatewayStartupPluginPlanWithMetadata(params: GatewayStartupP
     discovery: metadataSnapshot.discovery,
     normalizePluginId: metadataSnapshot.normalizePluginId,
     workerProviderIds: params.workerProviderIds ?? [],
+    preparedAuthProviderIds: resolvePreparedAuthProviderIds({
+      explicit: params.preparedAuthProviderIds,
+      config: snapshotConfig,
+      env: params.env,
+    }),
     platform: params.platform,
     ambientEnvTriggers: params.ambientEnvTriggers,
   });

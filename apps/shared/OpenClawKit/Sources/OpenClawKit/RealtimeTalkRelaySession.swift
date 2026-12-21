@@ -20,7 +20,6 @@ public enum RealtimeTalkRecovery {
 
 public struct RealtimeTalkAudioFrame: Sendable {
     public let data: Data
-    /// Monotonic system uptime at the end of this PCM16 buffer, in milliseconds.
     public let timestampMs: Double
     public let rms: Float
 
@@ -80,20 +79,21 @@ public struct RealtimeTalkRelayTransport: Sendable {
     public let subscribeServerEvents: @Sendable (Int) async -> AsyncStream<EventFrame>
     public let request: @Sendable (String, [String: AnyCodable]?, Double) async throws -> Data
     public let isCurrent: @Sendable () async -> Bool
-    /// Whether the socket that owns the relay advertises `talk-session-close-disposition`.
-    /// Older Gateways reject unknown close fields, so they keep the legacy aborting close.
     public let supportsCloseDisposition: @Sendable () async -> Bool
+    let makeConsultCompletionSubscription: (@Sendable () async -> GatewayServerEventSubscription)?
 
     public init(
         subscribeServerEvents: @escaping @Sendable (Int) async -> AsyncStream<EventFrame>,
         request: @escaping @Sendable (String, [String: AnyCodable]?, Double) async throws -> Data,
         isCurrent: @escaping @Sendable () async -> Bool = { true },
-        supportsCloseDisposition: @escaping @Sendable () async -> Bool = { false })
+        supportsCloseDisposition: @escaping @Sendable () async -> Bool = { false },
+        makeConsultCompletionSubscription: (@Sendable () async -> GatewayServerEventSubscription)? = nil)
     {
         self.subscribeServerEvents = subscribeServerEvents
         self.request = request
         self.isCurrent = isCurrent
         self.supportsCloseDisposition = supportsCloseDisposition
+        self.makeConsultCompletionSubscription = makeConsultCompletionSubscription
     }
 }
 
@@ -165,9 +165,6 @@ private actor RealtimeAudioSender {
 
     func send(_ data: Data, timestampMs: Double) async -> RealtimeAudioSendOutcome {
         guard !Task.isCancelled, let relaySessionId else { return .inactive }
-        // The Gateway carries this straight into the provider's media timeline, and OpenAI rejects
-        // a `conversation.item.truncate` whose `audio_end_ms` is not an integer -- a fractional
-        // timestamp here kills the session on the first barge-in.
         let payload: [String: AnyCodable] = [
             "sessionId": AnyCodable(relaySessionId),
             "audioBase64": AnyCodable(data.base64EncodedString()),
@@ -228,7 +225,6 @@ public final class RealtimeTalkRelaySession {
     }
 
     private struct RelayChatEvent: Decodable {
-        let runId: String?
         let state: String?
         let message: AnyCodable?
     }
@@ -239,9 +235,6 @@ public final class RealtimeTalkRelaySession {
         case cancelled
     }
 
-    /// Startup abandons for two very different reasons and callers must not treat them alike.
-    /// Local cancellation is caller-initiated and stays silent; a lost Gateway route is an
-    /// external failure the runtime has to see, or Talk reports listening with no relay behind it.
     private enum LifecycleStatus {
         case current
         case cancelledLocally
@@ -255,15 +248,8 @@ public final class RealtimeTalkRelaySession {
     private nonisolated static let bargeInCooldownMs: Double = 900
     private nonisolated static let minOutputBeforeBargeInMs: Double = 250
     private nonisolated static let startupReadyTimeoutSeconds = 12
-    /// Microphone audio in flight to the Gateway, measured in audio time like browser Talk. A slow
-    /// relay costs the frames past this budget and a repeat-the-last-part notice, not the call.
     nonisolated static let maxPendingInputAudioMs: Double = 3000
-    /// An append unanswered this long means the relay stopped making progress. The Gateway answers
-    /// appends in order, so a per-request deadline acts as browser Talk's renewable liveness window.
     nonisolated static let audioAppendLivenessTimeoutMs: Double = 30000
-    /// Providers may deliver a whole reply faster than realtime (xAI sends it in one burst), so the
-    /// bound must hold a full reply: 60 s of 20 ms frames (~2.9 MB at 24 kHz). Overflow still
-    /// terminates the session so recovery replaces a stalled playback path.
     nonisolated static let maxBufferedOutputChunks = 3000
 
     private let transport: RealtimeTalkRelayTransport
@@ -299,6 +285,7 @@ public final class RealtimeTalkRelaySession {
     private var isInputAudioBehind = false
     private var isInputPaused = false
     private var isMicrophoneMuted = false
+    private var isChimeInputGated = false
     private var microphoneChangedAtMs: Double?
     private var audioCaptureGeneration: UInt64 = 0
     private var isClosed = false
@@ -410,7 +397,6 @@ public final class RealtimeTalkRelaySession {
                 ])
             }
             self.relaySessionId = relaySessionId
-            // Acknowledgments need identity during startup; routing stays gated until replay finishes.
             self.output.withLock { $0.relaySessionId = relaySessionId }
             let supportsBargeIn = await resolveSupportsBargeIn(result, lifecycleGeneration: lifecycleGeneration)
             switch await lifecycleStatus(lifecycleGeneration) {
@@ -449,8 +435,6 @@ public final class RealtimeTalkRelaySession {
                 throw Self.startupFailureError(issue)
             }
         } catch {
-            // A lost route must still surface: swallowing here would discard both the original
-            // failure and the route loss, leaving the runtime with nothing to fall back from.
             let cancelledLocally = await lifecycleStatus(lifecycleGeneration) == .cancelledLocally
             try? await self.stopAndWait()
             if !cancelledLocally { throw error }
@@ -461,22 +445,19 @@ public final class RealtimeTalkRelaySession {
         self.close(sendClose: true)
     }
 
-    /// The close event precedes transcript persistence; replacements must wait for the RPC response.
     public func stopAndWait() async throws {
         self.stop()
         try await self.serverClose?.task.value
     }
 
-    /// Failure teardown keeps accepted agent work when the owning Gateway supports detach.
-    public func stopAfterFailure() {
-        self.close(sendClose: true, detachAcceptedWork: true)
-    }
-
-    private func close(sendClose: Bool, detachAcceptedWork: Bool = false) {
+    private func close(sendClose: Bool) {
         guard !self.isClosed else { return }
         self.isClosed = true
         self.outputCancellationGeneration &+= 1
-        self.outputCancellationTask?.cancel()
+        let pendingOutputCancellation = sendClose ? self.outputCancellationTask : nil
+        if !sendClose {
+            self.outputCancellationTask?.cancel()
+        }
         self.outputCancellationTask = nil
         self.output.withLock { output in
             let wasClosed = output.isClosed
@@ -503,13 +484,13 @@ public final class RealtimeTalkRelaySession {
         Task { await audioSender?.close() }
         self.drainOutputEffects()
         if sendClose, let relaySessionId {
-            self.beginServerClose(relaySessionId: relaySessionId, detachAcceptedWork: detachAcceptedWork)
+            self.beginServerClose(
+                relaySessionId: relaySessionId,
+                pendingOutputCancellation: pendingOutputCancellation)
         }
         relaySessionId = nil
     }
 
-    /// Deliberately not a `CancellationError`: the runtime treats those as caller-initiated and
-    /// returns silently, while any other error routes Talk to its native fallback.
     private nonisolated static func gatewayRouteLostError() -> NSError {
         NSError(domain: "RealtimeTalkRelay", code: 7, userInfo: [
             NSLocalizedDescriptionKey: String(
@@ -526,14 +507,17 @@ public final class RealtimeTalkRelaySession {
     @discardableResult
     private func beginServerClose(
         relaySessionId: String,
-        detachAcceptedWork: Bool = false) -> Task<Void, Error>
+        pendingOutputCancellation: Task<Void, Never>? = nil) -> Task<Void, Error>
     {
         if let serverClose, serverClose.sessionId == relaySessionId {
             return serverClose.task
         }
-        let task = Task { [transport] in
+        let task = Task { [transport, pendingOutputCancellation] in
+            if let pendingOutputCancellation {
+                await pendingOutputCancellation.value
+            }
             var payload = ["sessionId": AnyCodable(relaySessionId)]
-            if detachAcceptedWork, await transport.supportsCloseDisposition() {
+            if await transport.supportsCloseDisposition() {
                 payload["disposition"] = AnyCodable("detach")
             }
             let response = try await transport.request("talk.session.close", payload, 8000)
@@ -544,12 +528,20 @@ public final class RealtimeTalkRelaySession {
         return task
     }
 
-    /// Input-only mute keeps the capture engine running: it may also render reply audio.
     public func setMicrophoneMuted(_ muted: Bool) {
         guard self.isMicrophoneMuted != muted else { return }
         self.isMicrophoneMuted = muted
+        self.invalidateBufferedMicrophoneAudio()
+    }
+
+    public func setChimeInputGated(_ gated: Bool) {
+        guard self.isChimeInputGated != gated else { return }
+        self.isChimeInputGated = gated
+        self.invalidateBufferedMicrophoneAudio()
+    }
+
+    private func invalidateBufferedMicrophoneAudio() {
         self.microphoneChangedAtMs = ProcessInfo.processInfo.systemUptime * 1000
-        // Cancel appends still queued for the sender/socket; already-sent audio belongs to the call.
         for task in self.audioSendTasks.values {
             task.cancel()
         }
@@ -635,8 +627,6 @@ public final class RealtimeTalkRelaySession {
         if let model = (session.model ?? self.options.model)?.trimmedNonEmpty {
             payload["model"] = AnyCodable(model)
         }
-        // A talk-only client may create sessions without permission to read the catalog.
-        // Unknown capability leaves interruption ownership with the provider.
         guard let response = try? await self.requestTalkCatalog(payload, lifecycleGeneration: lifecycleGeneration),
               let catalog = try? JSONDecoder().decode(TalkCatalogResult.self, from: response)
         else { return nil }
@@ -936,7 +926,13 @@ extension RealtimeTalkRelaySession {
                     args: payload["args"],
                     lifecycleGeneration: lifecycleGeneration)
             } else {
-                let completionStream = await self.transport.subscribeServerEvents(200)
+                let completionSubscription = await self.transport.makeConsultCompletionSubscription?()
+                defer { completionSubscription?.cancel() }
+                let completionStream = if let completionSubscription {
+                    completionSubscription.events
+                } else {
+                    await self.transport.subscribeServerEvents(200)
+                }
                 try await self.ensureCurrentLifecycle(lifecycleGeneration)
                 let startPayload: [String: AnyCodable] = [
                     "sessionKey": AnyCodable(self.options.sessionKey),
@@ -1046,10 +1042,10 @@ extension RealtimeTalkRelaySession {
                     if Task.isCancelled {
                         return ChatCompletionResult(text: nil, failed: true)
                     }
-                    guard event.event == "chat",
+                    guard GatewayPush.event(event).isTerminalChatEvent,
                           let payload = event.payload,
-                          let chatEvent = try? GatewayPayloadDecoding.decode(payload, as: RelayChatEvent.self),
-                          chatEvent.runId == runId
+                          payload.dictionaryValue?["runId"]?.stringValue == runId,
+                          let chatEvent = try? GatewayPayloadDecoding.decode(payload, as: RelayChatEvent.self)
                     else { continue }
                     if chatEvent.state == "final" {
                         return ChatCompletionResult(
@@ -1202,9 +1198,8 @@ extension RealtimeTalkRelaySession {
                     phase: "output-cancel")
                 self.onIssue(issue)
                 self.onStatus(issue.message)
-                // A failed current cancellation leaves remote output ownership unknown.
-                // Keep the fence until terminal teardown makes late audio impossible.
-                self.stopAfterFailure()
+                self.outputCancellationTask = nil
+                self.stop()
                 self.onTermination(.outputCancellationFailed)
             }
         }
@@ -1222,7 +1217,7 @@ extension RealtimeTalkRelaySession {
             phase: "output-playback")
         self.onIssue(issue)
         self.onStatus(message)
-        self.stopAfterFailure()
+        self.stop()
         self.onTermination(.outputPlaybackOverflow)
     }
 
@@ -1278,7 +1273,7 @@ extension RealtimeTalkRelaySession {
         self.logger.error("talk realtime microphone failed: \(Self.safeLogMessage(message), privacy: .public)")
         self.onIssue(issue)
         self.onStatus(message)
-        self.stopAfterFailure()
+        self.stop()
         self.onTermination(.audioInputFailed(message: message))
     }
 
@@ -1295,16 +1290,12 @@ extension RealtimeTalkRelaySession {
               !self.isInputPaused, self.output.withLock({ $0.suppressedOutputIdentity }) == nil,
               let audioSender
         else { return nil }
-        // Capture callbacks can wait for MainActor across both toggles. Also silence the buffer
-        // spanning a toggle, so unmute never replays samples recorded while muted. Capture stamps
-        // the end of each PCM16 buffer with monotonic system uptime on iOS and macOS.
         let frameStartMs = timestampMs - Double(data.count) / (self.inputSampleRateHz * 2) * 1000
-        let silence = self.isMicrophoneMuted ||
+        let silence = self.isMicrophoneMuted || self.isChimeInputGated ||
             self.microphoneChangedAtMs.map { frameStartMs <= $0 } == true
         let encoded = silence ? Data(count: data.count) : data
         let inputRms: Float = silence ? 0 : rms
         self.onInputLevel(TalkAudioLevel.normalized(rms: Double(inputRms)))
-        // Silence lets provider VAD finish pre-mute words, without triggering local barge-in.
         if !silence, self.output.withLock({ $0.isOutputPlaying }), self.supportsBargeIn == true {
             if self.audioCapture.suppressesInputDuringOutput {
                 return nil
@@ -1312,8 +1303,6 @@ extension RealtimeTalkRelaySession {
             self.handleInputLevelDuringOutput(inputRms, timestampMs: timestampMs)
         }
 
-        // Drop frames past the budget without ending the call, but tell the user once to repeat
-        // them. Only an explicit append failure or an unanswered append ends a slow relay.
         let maxPendingBytes = Int(self.inputSampleRateHz * 2 * Self.maxPendingInputAudioMs / 1000)
         guard self.pendingInputAudioBytes + encoded.count <= maxPendingBytes else {
             if !self.isInputAudioBehind {
@@ -1329,7 +1318,6 @@ extension RealtimeTalkRelaySession {
             guard let self else { return }
             defer {
                 self.audioSendTasks.removeValue(forKey: taskID)
-                // A stopped pump already reset the budget for its replacement.
                 if self.audioCaptureGeneration == audioCaptureGeneration {
                     self.pendingInputAudioBytes -= encoded.count
                 }

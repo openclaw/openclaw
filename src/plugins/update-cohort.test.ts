@@ -11,7 +11,7 @@ import { recordInstalledPluginIndexInstallOwner } from "./installed-plugin-index
 import type { InstalledPluginIndex, InstalledPluginIndexRecord } from "./installed-plugin-index.js";
 import { createPluginCache, withPluginCache } from "./plugin-cache.js";
 import { createPluginManifestRecordFixture } from "./plugin-metadata.test-support.js";
-import { cleanupTrackedTempDirs, makeTrackedTempDir } from "./test-helpers/fs-fixtures.js";
+import { usePluginTempDir } from "./test-helpers/fs-fixtures.js";
 import * as cohort from "./update-cohort.test-support.js";
 
 const { sync, update, loadIndex, missingPayloads } = vi.hoisted(() => ({
@@ -91,8 +91,8 @@ const updateResult = (config: OpenClawConfig, changed = true) => ({
 });
 
 describe("plugin release cohort package reconciliation", () => {
-  const tempDirs: string[] = [];
-  afterEach(() => cleanupTrackedTempDirs(tempDirs));
+  const makePluginDir = usePluginTempDir(afterEach, "openclaw-cohort");
+
   afterEach(() => vi.restoreAllMocks());
   beforeEach(() => {
     vi.resetAllMocks();
@@ -114,7 +114,6 @@ describe("plugin release cohort package reconciliation", () => {
     const remaining = [
       { pluginId: "introduced", installPath: "/plugins/introduced", reason: "missing-package-dir" },
     ];
-    // A valid empty index makes the old path fail on unwanted discovery, not a mock error.
     loadIndex.mockReturnValue(installedIndex({}));
     update.mockResolvedValue(updateResult(updatedConfig));
     missingPayloads.mockResolvedValueOnce([]).mockResolvedValueOnce(remaining);
@@ -178,7 +177,7 @@ describe("plugin release cohort package reconciliation", () => {
         typeof import("./installed-plugin-index.js")
       >("./installed-plugin-index.js");
       loadIndex.mockImplementation(loadInstalledPluginIndex);
-      const root = fs.realpathSync(makeTrackedTempDir("openclaw-cohort", tempDirs));
+      const root = fs.realpathSync(makePluginDir());
       const installPath = path.join(root, "package");
       const env = { ...process.env, ...cohort.createCohortEnv(root) };
       const writePayload = (id: string) =>
@@ -304,7 +303,6 @@ describe("plugin release cohort package reconciliation", () => {
       { pluginId: "legacy", installPath: "/plugins/legacy", reason: "missing-package-json" },
     ]);
     update.mockResolvedValue(repair).mockImplementationOnce(async () => {
-      // Revoke after repair returns but before the awaiting cohort continues.
       queueMicrotask(() => {
         current = false;
       });

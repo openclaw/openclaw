@@ -3,7 +3,7 @@ import { deserialize, serialize } from "node:v8";
 import { parentPort } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { scheduleOpenClawCompileCacheFlush } from "../../node-compile-cache.mjs";
-import { routeLogsToStderr } from "../logging/console.js";
+import { routeLogsToStderr, setConsoleTimestampPrefix } from "../logging/console.js";
 import { flushLogger } from "../logging/logger.js";
 import { drainProcessOutput } from "../process/output-drain.js";
 import {
@@ -27,13 +27,18 @@ import {
 import { currentSqliteOperationTiming, withSqliteReaderOwner } from "./sqlite-reader-lifecycle.js";
 import { SQLITE_WORKER_SOURCE_FENCE } from "./sqlite-source-fence-contract.js";
 import { runSqliteSourceFence } from "./sqlite-source-fence.js";
-import { loadSqliteWorkerBackendModule as loadBackendModule } from "./sqlite-worker-backend-loader.js";
+import { sqliteWalCheckpointOverlapMs } from "./sqlite-wal-checkpoint.js";
+import {
+  assertSqliteWorkerBackend,
+  loadSqliteWorkerBackendModule as loadBackendModule,
+} from "./sqlite-worker-backend-loader.js";
 import {
   SQLITE_WORKER_MAX_RESULT_BYTES,
   SQLITE_WORKER_PREPARE_COMMAND,
   SQLITE_WORKER_PREPARE_ADMITTED,
   SQLITE_WORKER_OPERATION_CLEANUP,
   SQLITE_WORKER_CLOSE_RECEIPT,
+  SQLITE_WORKER_WAL_CHECKPOINT,
   SqliteWorkerError,
   SqliteWorkerOpenRefusedError,
   type SqliteWorkerCloseReceipt,
@@ -42,6 +47,7 @@ import {
   type SqliteWorkerOperations,
   type SqliteWorkerReply,
   type SqliteWorkerRequest,
+  type SqliteWorkerWalCheckpoint,
 } from "./sqlite-worker-contract.js";
 import { exchangeSqliteDatabaseAdmissions } from "./sqlite-worker-database-admission-relay.js";
 import { assertExistingDatabaseIdentity } from "./sqlite-worker-identity.js";
@@ -68,7 +74,6 @@ import { cancelWorkerIdleGc, scheduleWorkerIdleGc } from "./worker-idle-gc.js";
 import { serveWorkerMemorySamples } from "./worker-memory.js";
 import { ownedWorkerBytes } from "./worker-transfer-bytes.js";
 
-/** One broker carrier; the shared worker host starts one per hosted endpoint. */
 export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
   const hostPort = endpoint?.port ?? parentPort;
   if (!hostPort) {
@@ -76,13 +81,12 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
   }
   const port = hostPort;
   if (endpoint) {
-    // The broker stops a hosted carrier only after every actor's native close is proven.
     endpoint.close = () => port.close();
   } else {
     serveWorkerMemorySamples(port);
   }
-  // Results use the host port; diagnostics must preserve the caller's structured stdout.
   routeLogsToStderr();
+  setConsoleTimestampPrefix(true);
   type PreparedPostgresBridge = ReturnType<
     typeof import("./database-engine/bridge-prestart.js").prepareAdmittedPostgresBridge
   >;
@@ -171,7 +175,6 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
     if (isPromise(value) || (isRecord(value) && typeof value.then === "function")) {
       beforeReject?.();
       if (isPromise(value)) {
-        // Retirement owns the failure; consume rejection while native exit is joined.
         void value.catch(() => {});
       }
       throw new Error(`SQLite worker ${phase} must remain synchronous`);
@@ -179,8 +182,6 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
   }
 
   async function receive(request: SqliteWorkerRequest): Promise<void> {
-    // Continuations belong to one request; retain its first receipt and execution
-    // stamps until the final frame so transfer time cannot replace backend time.
     const continuation =
       request.type === "execute-frame"
         ? pendingInput
@@ -192,12 +193,19 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
       (continuation?.requestId === request.id && continuation.actor === request.actor
         ? continuation.timing
         : undefined);
-    if (timing) {
-      timing.received ??= performance.now();
+    if (timing && timing.received === undefined) {
+      timing.received = performance.now();
+      if (timing.posted !== undefined) {
+        const overlap = sqliteWalCheckpointOverlapMs(timing.posted, timing.received);
+        if (overlap !== undefined) {
+          timing.walCheckpointOverlapMs = overlap;
+        }
+      }
     }
     const transactions = currentSqliteOperationTiming()?.transactions;
     let loadedModules = false;
     let reply: SqliteWorkerReply;
+    let walCheckpoint: SqliteWorkerWalCheckpoint | undefined;
     let executed = pendingResult !== undefined;
     let retire = false;
     let completeResult = false;
@@ -209,7 +217,7 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
         bindPostgresPool(request.postgresPool);
       }
       if (request.databaseAdmissions) {
-        installSqliteDatabaseAdmissions(request.databaseAdmissions);
+        installSqliteDatabaseAdmissions(request.databaseAdmissions, "parent");
       }
       let value: unknown;
       let closeReceipt: SqliteWorkerCloseReceipt | undefined;
@@ -285,7 +293,6 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
                 if (operationAdmission) {
                   settleSqliteWorkerOperationContext(operationAdmission.context, "unknown");
                 }
-                // The broker joins native exit before settling this operation's admission.
                 retire = true;
                 if (failure && failure.error !== error) {
                   throw new AggregateError(
@@ -304,6 +311,11 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
                   assertSynchronousResult(cleanup, "operation cleanup");
                   assertSettled();
                 }
+                if (verified) {
+                  walCheckpoint = runInActorContext(request.actor, () =>
+                    backend[SQLITE_WORKER_WAL_CHECKPOINT]?.(typedCommand),
+                  );
+                }
               } catch (error) {
                 const cleanupError = error instanceof Error ? error : new Error(String(error));
                 nativeCleanupFailure =
@@ -315,7 +327,6 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
                     },
                   );
               } finally {
-                // Cleanup can still request live source authority; preserve the prior native outcome.
                 if (operationAdmission) {
                   settleSqliteWorkerOperationContext(
                     operationAdmission.context,
@@ -324,13 +335,15 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
                 }
               }
             };
-            const loading = backend[SQLITE_WORKER_PREPARE_COMMAND]?.(typedCommand.type);
+            const loading = backend[SQLITE_WORKER_PREPARE_COMMAND]?.(
+              typedCommand.type,
+              typedCommand,
+            );
             if (loading) {
               await loading;
               loadedModules = true;
             }
             try {
-              // Preparation carries captured facts without retaining synchronous admission authority.
               const preparation = runWithActorFacts(request.actor, () =>
                 backend.prepare?.(typedCommand),
               );
@@ -341,7 +354,6 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
                 if (operationAdmission) {
                   assertSqliteWorkerDatabaseIdentity(operationAdmission.context);
                 }
-                // Only the synchronous prefix inherits authority; deferred preparation does not.
                 const admitted = runInActorContext(request.actor, () => ({
                   preparation: backend[SQLITE_WORKER_PREPARE_ADMITTED]?.(typedCommand),
                 })).preparation;
@@ -350,7 +362,6 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
                 }
               }
               const execute = () => {
-                // Fence preparation may yield; no-grant cleanup still checks its original database.
                 if (operationAdmission) {
                   assertSqliteWorkerDatabaseIdentity(operationAdmission.context);
                 }
@@ -377,7 +388,6 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
                   )
                 : execute();
             } catch (error) {
-              // Cleanup can replace the refusal; only settled command failures retain its provenance.
               const admissionRefused =
                 operationAdmission?.actor === request.actor &&
                 operationAdmission.context.refusal !== undefined &&
@@ -492,7 +502,6 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
             throw new Error(`SQLite worker module must export ${factoryName}`);
           }
           const factory = module[factoryName];
-          // Module loading can yield before the factory opens native state.
           if (request.existingIdentity) {
             assertExistingDatabaseIdentity(request.databasePath, request.existingIdentity);
           }
@@ -533,36 +542,9 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
           if (timing) {
             timing.factoryFinished = performance.now();
           }
-          if (
-            !isRecord(backend) ||
-            typeof backend.execute !== "function" ||
-            typeof backend.close !== "function" ||
-            (SQLITE_WORKER_PREPARE_COMMAND in backend &&
-              backend[SQLITE_WORKER_PREPARE_COMMAND] !== undefined &&
-              typeof backend[SQLITE_WORKER_PREPARE_COMMAND] !== "function") ||
-            (SQLITE_WORKER_PREPARE_ADMITTED in backend &&
-              backend[SQLITE_WORKER_PREPARE_ADMITTED] !== undefined &&
-              (typeof backend[SQLITE_WORKER_PREPARE_ADMITTED] !== "function" ||
-                typeof backend.assertSettled !== "function")) ||
-            (SQLITE_WORKER_OPERATION_CLEANUP in backend &&
-              backend[SQLITE_WORKER_OPERATION_CLEANUP] !== undefined &&
-              (typeof backend[SQLITE_WORKER_OPERATION_CLEANUP] !== "function" ||
-                typeof backend.assertSettled !== "function")) ||
-            (SQLITE_WORKER_SOURCE_FENCE in backend &&
-              backend[SQLITE_WORKER_SOURCE_FENCE] !== undefined &&
-              (typeof backend[SQLITE_WORKER_SOURCE_FENCE] !== "function" ||
-                typeof backend.assertSettled !== "function")) ||
-            (SQLITE_WORKER_CLOSE_RECEIPT in backend &&
-              backend[SQLITE_WORKER_CLOSE_RECEIPT] !== undefined &&
-              typeof backend[SQLITE_WORKER_CLOSE_RECEIPT] !== "function") ||
-            (backend.assertSettled !== undefined && typeof backend.assertSettled !== "function") ||
-            (backend.prepare !== undefined && typeof backend.prepare !== "function")
-          ) {
-            throw new Error("SQLite worker module returned an invalid backend");
-          }
+          assertSqliteWorkerBackend(backend);
           actors.set(request.actor, {
-            // SAFETY: The validated backend and its typed client own the private command contract.
-            backend: backend as SqliteWorkerPreparedBackend<SqliteWorkerOperations>,
+            backend,
             bridge,
           });
           retained = true;
@@ -578,7 +560,6 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
         }
         const { backend, bridge } = actor;
         try {
-          // Cleanup owns its bounded fact exchange, without borrowing an expired operation grant.
           await closeInActorContext(request.actor, () => backend.close());
           closeReceipt = runInActorContext(request.actor, () =>
             backend[SQLITE_WORKER_CLOSE_RECEIPT]?.(),
@@ -665,12 +646,14 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
         },
       };
     }
+    if (walCheckpoint) {
+      reply.walCheckpoint = walCheckpoint;
+    }
     if (!reply.ok || (!pendingInput && !pendingResult)) {
       operationAdmission?.context.port.close();
       operationAdmission = undefined;
     }
     if (request.type === "close" && reply.ok && actors.size === 0) {
-      // The broker can terminate this worker as soon as the final close is acknowledged.
       await flushLogger();
       await new Promise<void>((resolve) => {
         drainProcessOutput(resolve);
@@ -683,6 +666,22 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
     }
     if (timing) {
       timing.replied = performance.now();
+      if (transactions?.count) {
+        timing.admissionWaitMs = transactions.admissionWaitMs;
+        timing.lockWaitMs = transactions.lockWaitMs;
+        timing.commitMs = transactions.commitMs;
+        timing.nativeCommitMs = transactions.nativeCommitMs;
+        if (transactions.lockHolderOperation) {
+          reply.lockHolderOperation = transactions.lockHolderOperation;
+        }
+      }
+      const walCheckpointMs =
+        timing.received === undefined
+          ? undefined
+          : sqliteWalCheckpointOverlapMs(timing.received, timing.replied);
+      if (walCheckpointMs !== undefined) {
+        timing.walCheckpointMs = walCheckpointMs;
+      }
       reply.timing = timing;
     }
     reply.transactionCount = transactions?.count ?? 0;
@@ -707,13 +706,14 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
     }
   }
 
-  // The broker sends one request at a time, including module initialization.
   port.on("message", (request: SqliteWorkerRequest) => {
     cancelWorkerIdleGc();
-    void withSqliteReaderOwner(
-      { operation: request.type, ownerKind: "worker", actorId: request.actor },
-      () => receive(request),
-    );
+    const run = () =>
+      withSqliteReaderOwner(
+        { operation: request.type, ownerKind: "worker", actorId: request.actor },
+        () => receive(request),
+      );
+    void (endpoint?.trackActiveWork ? endpoint.trackActiveWork(run) : run());
   });
 }
 

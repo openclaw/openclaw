@@ -19,7 +19,6 @@ it("does not render the accepted suffix after dispose", async () => {
     expect(projection.isCurrent(suffix)).toBe(false);
     expect(projection.snapshot(query).row?.label ?? null).toBe(null);
   });
-  // Restoring spies does not clear their recorded fixture arguments or results.
   vi.clearAllMocks();
   await expectCollected(...refs);
 });

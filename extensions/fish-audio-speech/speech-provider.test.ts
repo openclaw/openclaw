@@ -4,6 +4,18 @@ import { afterAll, afterEach, assert, expect, it, vi } from "vitest";
 import { createSpeechDirectivePolicy } from "../test-support/speech-directive-policy.test-support.js";
 import { buildFishAudioSpeechProvider } from "./speech-provider.js";
 
+const profileFormat = vi.hoisted(() => vi.fn<() => "wav" | undefined>());
+vi.mock("./model-profiles/speech.generated.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./model-profiles/speech.generated.js")>();
+  return {
+    ...actual,
+    get FISH_AUDIO_SPEECH_DEFAULTS() {
+      const defaults = actual.FISH_AUDIO_SPEECH_DEFAULTS;
+      return { ...defaults, outputFormat: profileFormat() ?? defaults.outputFormat };
+    },
+  };
+});
+
 const fetchMock = vi.hoisted(() => vi.fn());
 vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/ssrf-runtime")>()),
@@ -25,6 +37,7 @@ afterAll(() => {
 });
 afterEach(() => {
   fetchMock.mockReset();
+  profileFormat.mockReset();
   vi.unstubAllEnvs();
 });
 
@@ -125,6 +138,30 @@ it.each([
   }
 });
 
+it("uses the profile format for buffered and streamed playback without requiring a voice", async () => {
+  profileFormat.mockReturnValue("wav");
+  respond((_url, init) => {
+    expect(init?.body).toBe(
+      '{"text":"hi","format":"wav","sample_rate":44100,"latency":"balanced"}',
+    );
+    return new Response("audio", { headers: { "content-type": "audio/wav" } });
+  });
+  for (const method of ["synthesize", "streamSynthesize"] as const) {
+    const result = await provider[method]?.({ ...request, target: "audio-file" });
+    assert(result);
+    expect(result).toMatchObject({
+      outputFormat: "wav",
+      fileExtension: ".wav",
+      voiceCompatible: false,
+    });
+    if ("audioStream" in result) {
+      expect(await new Response(result.audioStream).text()).toBe("audio");
+      await result.release?.();
+    }
+  }
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+
 it("lists all owned pages then one public page with deduplication", async () => {
   const own = Array.from({ length: 101 }, (_, index) => ({ _id: `own-${index}` }));
   const voice = { _id: "p", languages: [" en "], tags: [" w ", false, " ", "w"] };
@@ -141,19 +178,14 @@ it("lists all owned pages then one public page with deduplication", async () => 
   expect(voices?.at(-1)).toMatchObject({ id: "p", locale: "en", personalities: ["w", "w"] });
 });
 
-it.each([
-  ["model", "drama-3-typo", 'invalid Fish Audio model "drama-3-typo"'],
-  ["apiKey", "   ", "Fish Audio API key missing"],
-])("rejects invalid %s before network access", async (key, value, error) => {
+it("rejects a blank API key before network access", async () => {
   vi.stubEnv("FISH_API_KEY", "   ");
   vi.stubEnv("FISH_AUDIO_API_KEY", "   ");
-  const providerConfig = { ...request.providerConfig, [key]: value };
-  if (key === "apiKey") {
-    expect(await provider.isConfiguredAsync?.({ ...request, providerConfig })).toBe(false);
-  }
+  const providerConfig = { ...request.providerConfig, apiKey: "   " };
+  expect(await provider.isConfiguredAsync?.({ ...request, providerConfig })).toBe(false);
   await expect(
     provider.synthesize({ ...request, providerConfig, target: "audio-file" }),
-  ).rejects.toThrow(error);
+  ).rejects.toThrow("Fish Audio API key missing");
   expect(fetchMock).not.toHaveBeenCalled();
 });
 

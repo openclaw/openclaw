@@ -1,8 +1,3 @@
-/**
- * Resident completion-admission owner on a generated team-shape fixture.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/subagent-completion-admission.ts <fixture-dir> <arm> <profile-prefix>
- * Run unchanged on the base and candidate, serially, with A/A controls and interleaved arms.
- */
 import assert from "node:assert/strict";
 import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
@@ -11,6 +6,7 @@ import path from "node:path";
 import { safeParseJsonRecord } from "@openclaw/normalization-core";
 import { buildSubagentRunReadIndexFromRuns } from "../../src/agents/subagents/registry/subagent-registry-queries.js";
 import type { SubagentRunRecord } from "../../src/agents/subagents/registry/subagent-registry.types.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const [fixture, arm, profilePrefix] = process.argv.slice(2);
 assert(fixture && arm && profilePrefix, "Expected fixture directory, arm and profile prefix");
@@ -21,8 +17,6 @@ assert(summary?.format === "openclaw-team-shape-v1");
 const now = Date.now();
 const root = "agent:main:subagent:requester";
 const runs = new Map<string, SubagentRunRecord>();
-// A requester with 336 historical children whose delivery settled before cleanup.
-// This owner consumes resident facts; it does not read transcripts or workspace files.
 for (let i = 0; i < 336; i++) {
   const run: SubagentRunRecord = {
     runId: `completed-${i}`,
@@ -44,7 +38,6 @@ for (let i = 0; i < 336; i++) {
   runs.set(run.runId, run);
 }
 const index = buildSubagentRunReadIndexFromRuns({ runs, now });
-// The benchmark spans the internal option rename; each owner reads its own spelling.
 const options = { excludeSuspendedDelivery: true, excludeSettledDelivery: true };
 let tick = now;
 const classify = () => index.atTime(++tick).countPendingDescendantRuns(root, options);
@@ -65,12 +58,7 @@ for (let batch = 0; batch < 50; batch++) {
 }
 const used = process.cpuUsage(cpu);
 const inspector = new Session();
-inspector.connect();
-await inspector.post("HeapProfiler.startSampling", {
-  samplingInterval: 4096,
-  includeObjectsCollectedByMajorGC: true,
-  includeObjectsCollectedByMinorGC: true,
-});
+await startCollectedHeapSampling(inspector, 4096);
 for (let i = 0; i < 10_000; i++) {
   classify();
 }

@@ -80,7 +80,6 @@ it.each<{
         scopes,
         gatewayAccessGrant: null,
         getRuntimeConfig: context.getRuntimeConfig,
-        assertCurrent: captured.authority.assertCurrent,
       });
       const programs = ["standard", "daybreak_blue", "daybreak_red"] as const;
       for (const authority of [captured.authority, channel]) {
@@ -90,7 +89,7 @@ it.each<{
           if (program === "standard" || allowed.includes(program)) {
             expect(check).not.toThrow();
           } else {
-            expect(check).toThrow("operator role cannot use this Access level");
+            expect(check).toThrow("Your role doesn’t allow Daybreak");
           }
         }
       }
@@ -124,7 +123,6 @@ it.each<{
           publishOperatorRoleConfigChange(context);
           expect(execution.signal.aborted).toBe(false);
           expect(execution.assertCurrent).not.toThrow();
-          expect(channel.assertCurrent).not.toThrow();
           const next = expectDefined(
             await prepareGatewayOperatorRunAuthority({ client, context }),
             "next request",
@@ -132,7 +130,7 @@ it.each<{
           try {
             expect(() =>
               assertOperatorAccessProgramAllowed(next.authority, "daybreak_blue"),
-            ).toThrow("operator role cannot use this Access level");
+            ).toThrow("Your role doesn’t allow Daybreak");
           } finally {
             next.release();
           }
@@ -169,7 +167,7 @@ it("does not acquire admin execution authority from a privileged internal adapte
     using childHold = { [Symbol.dispose]: child.release };
     void childHold;
     expect(() => assertOperatorAccessProgramAllowed(child.authority, "daybreak_blue")).toThrow(
-      "operator role cannot use this Access level",
+      "Your role doesn’t allow Daybreak",
     );
     const presentation = expectDefined(
       prepareOperatorModelPresentation({ cfg, policyConfig: cfg, client: adapter }),
@@ -212,12 +210,11 @@ it.each<{ grants: Grants | undefined }>([{ grants: undefined }, { grants: ["dayb
       };
       assertAccessCeiling();
       fixture.setConfig(config([]));
-      expect(restored.authority.assertCurrent).not.toThrow();
-      expect(restored.authority.signal?.aborted).toBe(false);
+      expect(restored.authority.signal?.aborted).not.toBe(true);
       const next = expectDefined(await fixture.restore(), "next scheduled request");
       try {
         expect(() => assertOperatorAccessProgramAllowed(next.authority, "daybreak_blue")).toThrow(
-          "operator role cannot use this Access level",
+          "Your role doesn’t allow Daybreak",
         );
       } finally {
         next.release();

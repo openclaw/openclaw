@@ -36,7 +36,7 @@ type ToolStreamMessage = {
   role: string;
   content: Array<{ type: string; text?: string; name?: string }>;
 };
-function fakeBaseStream(resultMessage: unknown, events: unknown[] = []) {
+function fakeBaseStream(resultMessage: unknown, events: unknown[]) {
   return vi.fn(() => createFakeStream({ events, resultMessage }));
 }
 
@@ -106,7 +106,7 @@ describe("mergeOrphanedTrailingUserPrompt", () => {
     content,
     provenance: { kind: "inter_session", sourceTool },
   });
-  function promptResult(prompt: string, merged = false, removeLeaf = false) {
+  function promptResult(prompt: string, merged: boolean, removeLeaf = false) {
     return { prompt, merged, removeLeaf };
   }
   const forwarded = promptResult(
@@ -287,8 +287,8 @@ describe("wrapStreamFnTrimToolCallNames", () => {
   };
   it.each`
     name                                  | tools       | frames                              | drain                   | text     | expected
-    ${"counts final after partial delta"} | ${["read"]} | ${retryFrames("partial", " exec ")} | ${[false, true]}        | ${true}  | ${'"exec"'}
-    ${"counts final after blank delta"}   | ${["read"]} | ${retryFrames("message", "")}       | ${[false, true]}        | ${true}  | ${'"exec"'}
+    ${"counts final after partial delta"} | ${["read"]} | ${retryFrames("partial", " exec ")} | ${[false, true]}        | ${true}  | ${"“exec”"}
+    ${"counts final after blank delta"}   | ${["read"]} | ${retryFrames("message", "")}       | ${[false, true]}        | ${true}  | ${"“exec”"}
     ${"continues after allowed message"}  | ${["read"]} | ${allowedAfterUnknown}              | ${[true, false]}        | ${false} | ${"re"}
     ${"resets on mixed allowed message"}  | ${["exec"]} | ${mixedAfterUnknown}                | ${[false, true, false]} | ${false} | ${"ex"}
   `("$name", async ({ tools, frames, drain, text, expected }: RetryCase) => {
@@ -320,7 +320,9 @@ describe("wrapStreamFnTrimToolCallNames", () => {
     const { result } = await runCall(finalToolCall, undefined, [
       toolDelta("partial", [partialToolCall]),
     ]);
-    expectSingleTextContent(result.content, '"blank tool name"');
+    expect(result.content).toEqual([
+      { type: "text", text: "The model didn’t name a tool, so the tool call couldn’t run." },
+    ]);
     expect([partialToolCall.name, finalToolCall.name]).toEqual(["   ", "\t  "]);
   });
 
@@ -344,7 +346,6 @@ describe("wrapStreamFnTrimToolCallNames", () => {
       return {
         async *[Symbol.asyncIterator]() {
           yield { type: "toolcall_delta", partial };
-          // Later transport deltas can restore the provider id on the same block.
           partialCall.id = "exec_0";
           yield { type: "toolcall_delta", partial };
           yield { type: "done", message };

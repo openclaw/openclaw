@@ -7,9 +7,12 @@ import * as nodeRuntime from "../../gateway/node-agent-cli-runtime.js";
 import { createProcessAdapterEvents } from "../../process/supervisor/adapters/process-events.js";
 import * as processSupervisor from "../../process/supervisor/index.js";
 import { createProcessSupervisor } from "../../process/supervisor/supervisor.js";
+import { restoreTimersAndMocks } from "../../test-utils/mock-cleanup.js";
 import * as execApprovalRequests from "../bash-tools.exec-approval-request.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import * as failoverErrors from "../failover-error.js";
 import { CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE } from "../failover/error.js";
+import { createAgentRunDirectAbortError } from "../run-termination.js";
 import { buildContext } from "./execute-events.tool-result-args.test-support.js";
 import { executePreparedCliRun as executePreparedCliRunImpl } from "./execute.js";
 import { wrapPreparedCliRunWithTestAdmission } from "./execute.test-support.js";
@@ -173,19 +176,16 @@ describe("CLI execution cancellation", () => {
     context.params.abortSignal = controller.signal;
   });
 
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-  });
+  afterEach(restoreTimersAndMocks);
 
   it.each([true, false])(
     "marks only rejected protocol on interruption (protocol=%s)",
     async (protocol) => {
-      // Reach the fixture's explicit abort even when policy workers start cold.
       vi.useFakeTimers({ toFake: ["Date"] });
+      const stop = createAgentRunDirectAbortError("user-stop");
       context.backendResolved.parseJsonlEvent = (line) => {
         if (JSON.parse(line).type === "parser-failure") {
-          controller.abort();
+          controller.abort(stop);
           throw new Error("Unrelated parser failure");
         }
         return null;
@@ -197,7 +197,7 @@ describe("CLI execution cancellation", () => {
           if (!protocol) {
             yield { type: "parser-failure" };
           }
-          controller.abort();
+          controller.abort(stop);
           throw new Error("Interrupted fixture");
         },
         process.execPath,
@@ -206,16 +206,17 @@ describe("CLI execution cancellation", () => {
       await expect(executePreparedCliRun(context)).rejects.toMatchObject(
         protocol
           ? { code: CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE }
-          : { name: "AbortError", message: "CLI run aborted" },
+          : { name: "AbortError", message: "CLI run aborted", cause: stop },
       );
     },
   );
 
   it("does not start approval after a node response races with cancellation", async () => {
+    const stop = createAgentRunDirectAbortError("user-stop");
     const invokeNode = vi
       .spyOn(nodeRuntime, "invokeNodeClaudeCliRun")
       .mockImplementation(async () => {
-        controller.abort();
+        controller.abort(stop);
         return {
           ok: true,
           payloadJSON: JSON.stringify({
@@ -240,6 +241,7 @@ describe("CLI execution cancellation", () => {
     await expect(executePreparedCliRun(context)).rejects.toMatchObject({
       name: "AbortError",
       message: "CLI run aborted",
+      cause: stop,
     });
     expect(invokeNode).toHaveBeenCalledOnce();
     expect(registerApproval).not.toHaveBeenCalled();
@@ -249,12 +251,8 @@ describe("CLI execution cancellation", () => {
   it.each([false, true])(
     "finishes started execution unless cancelled (cancelled=%s)",
     async (cancelled) => {
-      const entered = createDeferred();
-      const prepared = createDeferred();
-      context.preparedBackend.beforeExecution = async () => {
-        entered.resolve();
-        await prepared.promise;
-      };
+      const enteredGate = createEnteredGate();
+      context.preparedBackend.beforeExecution = enteredGate.wait;
       const revoke = cancelled ? () => controller.abort() : expiringAuthority(context);
       const pluginExecute = vi.fn(async function* () {
         yield { type: "result", result: "completed" };
@@ -267,9 +265,9 @@ describe("CLI execution cancellation", () => {
       const outcome = cancelled
         ? expect(run).rejects.toMatchObject({ name: "AbortError" })
         : expect(run).resolves.toMatchObject({ text: "completed" });
-      await entered.promise;
+      await enteredGate.entered;
       revoke();
-      prepared.resolve();
+      enteredGate.release();
 
       await outcome;
       expect(spawn).not.toHaveBeenCalled();
@@ -286,12 +284,17 @@ describe("CLI execution cancellation", () => {
     const run = executePreparedCliRun(context);
     await vi.waitFor(() => expect(createChildAdapterMock).toHaveBeenCalledOnce());
 
-    controller.abort();
+    const stop = createAgentRunDirectAbortError("user-stop");
+    controller.abort(stop);
     expect(cancel).toHaveBeenCalledWith("cli-run", "manual-cancel");
     expect(adapter.kill).not.toHaveBeenCalled();
 
     startup.resolve(adapter);
-    await expect(run).rejects.toMatchObject({ name: "AbortError" });
+    await expect(run).rejects.toMatchObject({
+      name: "AbortError",
+      message: "CLI run aborted",
+      cause: stop,
+    });
     expect(adapter.kill).toHaveBeenCalledWith("SIGKILL");
     const managed = await spawn.mock.results[0]!.value;
     await expect(managed.wait()).resolves.toMatchObject({ reason: "manual-cancel" });
@@ -325,7 +328,7 @@ describe("CLI execution cancellation", () => {
     }
   });
 
-  it("leaves no system prompt workspace when structured image preparation fails", async () => {
+  it("leaves no system prompt workspace when prompt image preparation fails", async () => {
     const rootDir = tempDirs.make("openclaw-cli-prompt-lifetime-");
     const createWorkspace = privateTempWorkspace.tempWorkspace;
     let workspace: Awaited<ReturnType<typeof createWorkspace>> | undefined;
@@ -335,17 +338,11 @@ describe("CLI execution cancellation", () => {
     });
     context.workspaceDir = rootDir;
     context.preparedBackend.backend.systemPromptFileArg = "--system-prompt-file";
-    Object.assign(context.params, {
-      media: [{ kind: "image" }],
-      mediaImageLayout: {
-        slots: [{ kind: "inline", factIndex: 0 }],
-        suppressedFactIndexes: [],
-      },
-    });
+    vi.spyOn(cliHelpers, "prepareCliPromptImagePayload").mockRejectedValue(
+      new Error("image preparation failed"),
+    );
     try {
-      await expect(executePreparedCliRun(context)).rejects.toThrow(
-        "failed to hydrate 1 structured image attachment(s) for CLI input",
-      );
+      await expect(executePreparedCliRun(context)).rejects.toThrow("image preparation failed");
       expect(createChildAdapterMock).not.toHaveBeenCalled();
       expect(await fs.readdir(rootDir)).toEqual([]);
     } finally {

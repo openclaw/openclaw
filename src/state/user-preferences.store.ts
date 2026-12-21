@@ -88,7 +88,7 @@ export function deleteUserPreference(
       .where("profile_id", "=", profileId)
       .where("pref_key", "=", key),
   );
-  publishUserPreferencesChange(database);
+  publishUserPreferencesChange(database, { profileId, keys: [key] });
 }
 
 export function selectUserPreferenceValues(
@@ -112,7 +112,6 @@ export function selectUserPreferenceValues(
   );
 }
 
-/** Worker-side union keeps another profile's reference protective when one person unpins. */
 export function selectPersonalPinnedSessionKeys(database: EngineConnection): string[] {
   if (!tableExists(database, "user_preferences")) {
     return [];
@@ -135,7 +134,6 @@ export function selectPersonalPinnedSessionKeys(database: EngineConnection): str
         if (!isRecord(group) || !Array.isArray(group.sessionKeys)) {
           continue;
         }
-        // Group membership stores raw session keys, unlike sidebar shortcut references.
         for (const value of group.sessionKeys) {
           const key = normalizeOptionalString(value);
           if (key) {
@@ -166,7 +164,6 @@ function readPreferenceKeys(database: EngineConnection, profileId: string): Set<
 }
 
 function userPreferenceKeyCount(keys: ReadonlySet<string>): number {
-  // Gateway-owned profile records do not consume the generic preference allowance.
   return (
     keys.size -
     Number(keys.has(GIT_COAUTHOR_ORGANIZATION_PREFERENCE_KEY)) -
@@ -174,7 +171,6 @@ function userPreferenceKeyCount(keys: ReadonlySet<string>): number {
   );
 }
 
-/** Moves one retired profile's preferences without overwriting the merge target's choices. */
 export function mergeUserPreferences(
   database: EngineConnection,
   sourceProfileId: string,
@@ -212,7 +208,6 @@ export function mergeUserPreferences(
     ) {
       continue;
     }
-    // A discarded source upload must not leave its custom selection dangling on the target.
     const background =
       row.pref_key === USER_BACKGROUND_PREFERENCE_KEY
         ? normalizeBackgroundPreference(JSON.parse(row.value_json))
@@ -305,10 +300,9 @@ function saveProfileCronFailureDismissals(
       valueJson: JSON.stringify(Object.fromEntries(receipts)),
     },
   ]);
-  publishUserPreferencesChange(db);
+  publishUserPreferencesChange(db, { profileId, keys: [CRON_FAILURE_DISMISSALS_KEY] });
 }
 
-/** Called inside the profile worker transaction. A late browser import never replaces a reviewed run. */
 export function acknowledgeProfileCronFailure(
   db: EngineConnection,
   profileId: string,
@@ -357,7 +351,6 @@ export function writeUserPreferences(
         current[GIT_COAUTHOR_ORGANIZATION_PREFERENCE_KEY],
       );
       if (!organization || organization.policy !== update.organizationPolicy) {
-        // Match the policy-filtered read. Enabling GitHub fallback must not revive dormant credit.
         delete current[GIT_COAUTHOR_ORGANIZATION_PREFERENCE_KEY];
         if (
           serialized.some(
@@ -397,7 +390,6 @@ export function writeUserPreferences(
         ?.policy !==
         normalizeGitCoauthorOrganizationIdentity(JSON.parse(suppliedCredit.valueJson))?.policy
     ) {
-      // An old or absent proxy mapping cannot authorize disclosure under a replacement policy.
       serialized = [...serialized, { prefKey: GIT_COAUTHOR_PREFERENCE_KEY, valueJson: "false" }];
     }
   }
@@ -430,6 +422,9 @@ export function writeUserPreferences(
   if (updatesGitCoauthorPreference(update)) {
     publishUserProfileAuthorityChange(sqlite, profileId);
   }
-  publishUserPreferencesChange(sqlite);
+  publishUserPreferencesChange(sqlite, {
+    profileId,
+    keys: [...deletionKeys, ...serialized.map((row) => row.prefKey)],
+  });
   return ok(undefined);
 }

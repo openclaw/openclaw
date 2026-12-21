@@ -1,6 +1,3 @@
-// Test-project planning helpers used by scripts/run-vitest.mts,
-// scripts/test-projects.mts, and focused tests. Exports are intentionally
-// granular so project selection stays testable without spawning Vitest.
 import { spawnSync, type SpawnSyncOptionsWithStringEncoding } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -65,7 +62,7 @@ import {
 } from "../test/vitest/vitest.tooling-isolated-paths.mjs";
 import {
   isUiIsolatedTestFile,
-  uiIsolatedTestFiles,
+  getUiIsolatedTestFiles,
 } from "../test/vitest/vitest.ui-isolated-paths.mjs";
 import {
   getRepositoryFileInventory,
@@ -73,13 +70,15 @@ import {
   isPluginControlUiPath,
   isUiBrowserTestFile,
   isUiTestTarget,
-  uiE2eRealGatewayTestFiles,
-  uiTimingTestFiles,
+  isUiE2eRealGatewayTestFile,
+  getUiTimingTestFiles,
+  isUiTimingTestFile,
 } from "../test/vitest/vitest.ui-paths.mjs";
 import {
   getUnitFastIsolatedTestFiles,
   getUnitFastTestFiles,
   getUnitFastTimerTestFiles,
+  prepareUnitFastTestFileInventory,
   resolveUnitFastIsolatedTestIncludePattern,
   resolveUnitFastTestIncludePattern,
   resolveUnitFastTimerTestIncludePattern,
@@ -97,6 +96,11 @@ import {
 } from "./changed-lanes.mts";
 import { isGitWorktreeRoot } from "./check-file-utils.ts";
 import { parsePermissiveBooleanToken } from "./lib/arg-utils.mts";
+import {
+  AUTO_REPLY_REPLY_VITEST_CONFIG,
+  AUTO_REPLY_VITEST_CONFIG,
+  createAutoReplyTestTargetChunks,
+} from "./lib/auto-reply-test-plan.mts";
 import {
   getChangedPathFacts,
   isTestFileTarget,
@@ -122,14 +126,22 @@ import {
   runtimeWorkerSpecifier,
 } from "./lib/test-selector-source-facts.mts";
 import { splitTestTargetChunks as splitTargetChunks } from "./lib/test-target-chunks.mts";
-// CI imports planning before dependency installation; execution owners stay outside this closure.
+import {
+  EXACT_TOOLING_TARGETS,
+  SEMANTIC_TOOLING_TARGET_PATTERNS,
+  TOOLING_VITEST_CONFIG,
+  workflowGuards,
+} from "./lib/tooling-test-inventory.mts";
 import { resolveVitestCliEntry } from "./lib/vitest-build-prerequisites.mts";
 import { resolveVitestCacheRoot, resolveVitestCacheSlotPath } from "./lib/vitest-cache-slots.mts";
 import {
+  appendVitestFileFilters,
   collectVitestFileFilters,
   replaceVitestFileFilters,
   resolveBooleanModeFlag,
+  resolveTestProjectsCliBoundary,
   vitestOptionConsumesNextArg,
+  withoutVitestRunSubcommand,
 } from "./lib/vitest-cli-mode.mts";
 import {
   isCiLikeEnv,
@@ -180,7 +192,12 @@ type ChangedTestTargetOptions = {
   broad?: boolean;
   combineSiblingWithImportGraph?: boolean;
   boundedOwners?: boolean;
-  aggressive?: { maxDirectImporters: number; maxDirectoryTests: number };
+  aggressive?: {
+    maxDirectImporters: number;
+    maxDirectoryTests: number;
+    preferNamedTestFamilies?: boolean;
+    transitiveOwners?: RegExp;
+  };
   adaptiveMarkdown?: { isIndependentCompanion: (file: string) => boolean };
   onSelection?: (selection: { rule: string; input: string; targets: string[] }) => void;
   forceFullImportGraph?: boolean;
@@ -229,6 +246,7 @@ type ImportGraphEdges = {
   workerExports: [string, string][];
   mocks: string[];
   typeOnlySpecifiers: Set<string>;
+  pendingTypeOnlySpecifiers: string[];
   imports: Set<string>;
   references: Set<string>;
 };
@@ -255,8 +273,6 @@ const AGENTS_TOOLS_VITEST_CONFIG = agentVitestProjectOwners.tools.config;
 const AGENTS_VITEST_CONFIG = agentVitestProjectOwners.all.config;
 const ACP_VITEST_CONFIG = "test/vitest/vitest.acp.config.ts";
 const AUTO_REPLY_CORE_VITEST_CONFIG = "test/vitest/vitest.auto-reply-core.config.ts";
-const AUTO_REPLY_VITEST_CONFIG = "test/vitest/vitest.auto-reply.config.ts";
-const AUTO_REPLY_REPLY_VITEST_CONFIG = "test/vitest/vitest.auto-reply-reply.config.ts";
 const AUTO_REPLY_TOP_LEVEL_VITEST_CONFIG = "test/vitest/vitest.auto-reply-top-level.config.ts";
 const BOUNDARY_VITEST_CONFIG = "test/vitest/vitest.boundary.config.ts";
 const BUNDLED_VITEST_CONFIG = "test/vitest/vitest.bundled.config.ts";
@@ -438,8 +454,6 @@ function resolveSpecSortWeight(
   if (observed !== undefined) {
     return observed;
   }
-  // Exact selections use their file costs; a whole-config sample would price a
-  // single worker proof like all tooling. Globs keep the whole-config fallback.
   const includes = spec.timingTargets ?? spec.includePatterns;
   const estimateFileSeconds =
     spec.config === TOOLING_VITEST_CONFIG
@@ -481,9 +495,6 @@ function isPathAtOrUnder(relative: string, root: string) {
   return relative === root || relative.startsWith(`${root}/`);
 }
 
-/**
- * Orders full-suite specs so expensive shards start first in parallel runs.
- */
 export function orderFullSuiteSpecsForParallelRun<T extends VitestShardTimingSpec>(
   specs: T[],
   shardTimings = new Map<string, number>(),
@@ -505,7 +516,6 @@ const SHARED_CORE_VITEST_CONFIG = "test/vitest/vitest.shared-core.config.ts";
 const PACKAGE_CONTRACT_VITEST_CONFIG = "test/vitest/vitest.package-contract.config.ts";
 const TOOLING_DOCKER_VITEST_CONFIG = "test/vitest/vitest.tooling-docker.config.ts";
 const TOOLING_ISOLATED_VITEST_CONFIG = "test/vitest/vitest.tooling-isolated.config.ts";
-const TOOLING_VITEST_CONFIG = "test/vitest/vitest.tooling.config.ts";
 const TOOLING_DOCKER_TEST_TARGET = "test/scripts/docker-build-helper.test.ts";
 const BROAD_TOOLING_SCRIPT_TEST_PATTERNS = new Set([
   "test/scripts/**/*.test.ts",
@@ -676,6 +686,10 @@ const PRECISE_SOURCE_TEST_TARGETS = new Map<string, string[]>([
     ],
   ],
   [
+    "extensions/line/src/gateway.ts",
+    ["extensions/line/src/gateway.test.ts", "test/line-question-gateway.test.ts"],
+  ],
+  [
     "extensions/slack/src/monitor/enterprise-install.ts",
     [
       "extensions/slack/src/monitor/enterprise-install.test.ts",
@@ -767,13 +781,10 @@ const TEST_HELPER_NORMALIZE_TEXT_TARGETS = [
 const HAPPY_PATH_PROMPT_SNAPSHOT_HELPER_TEST_TARGETS = ["test/scripts/prompt-snapshots.test.ts"];
 const APPCAST_TEST_TARGETS = ["test/appcast.test.ts", "test/scripts/make-appcast.test.ts"];
 const CODEX_VERSION_CONTRACT_TEST_TARGETS = ["extensions/codex/src/manifest.test.ts"];
-// The iframe script and native document load as assets outside the import graph.
 const MERMAID_RENDERER_TEST_TARGETS = [
   "ui/src/components/markdown-mermaid.runtime.browser.test.ts",
   "ui/src/components/markdown-mermaid-native.browser.test.ts",
 ];
-// Channels reach the render-aware chunker through the Plugin SDK text-chunking
-// facade, deeper than bounded import walks follow; these suites pin chunk output.
 const MARKDOWN_RENDER_CHUNKING_TEST_TARGETS = [
   "packages/markdown-core/src/ir.test.ts",
   "packages/markdown-core/src/render-aware-chunking.test.ts",
@@ -865,7 +876,6 @@ const SOURCE_TEST_TARGETS = new Map([
     "src/channels/plugins/contracts/test-helpers/manifest.ts",
     [
       ...CHANNEL_CONTRACT_REGISTRY_BACKED_TARGETS,
-      "src/channels/plugins/contracts/registry.contract.test.ts",
       "src/channels/plugins/contracts/session-binding.registry-backed.contract.test.ts",
     ],
   ],
@@ -892,10 +902,10 @@ const SOURCE_TEST_TARGETS = new Map([
   ],
   ["src/plugins/runtime-sidecar-paths-baseline.ts", RUNTIME_SIDECAR_BASELINE_OWNER_TEST_TARGETS],
   ["src/plugins/runtime-sidecar-paths.ts", RUNTIME_SIDECAR_PATH_CONSUMER_TEST_TARGETS],
-  ["ui/config/control-ui-chunking.ts", ["ui/src/app/control-ui-chunking.test.ts"]],
+  ["ui/config/control-ui-chunking.ts", ["ui/src/app/vite-build.node.test.ts"]],
   [
     "ui/config/control-ui-boot-modules.json",
-    ["ui/src/app/control-ui-chunking.test.ts", "ui/src/app/vite-config.node.test.ts"],
+    ["ui/src/app/vite-build.node.test.ts", "ui/src/app/vite-config.node.test.ts"],
   ],
   ["ui/config/control-ui-locales.ts", ["ui/src/app/vite-config.node.test.ts"]],
   [
@@ -1029,9 +1039,7 @@ const TOOLING_IMPORT_GRAPH_GREP_PATHS = importGraphPathspecs(
 const BROAD_CHANGED_ENV_KEY = "OPENCLAW_TEST_CHANGED_BROAD";
 const VITEST_NO_OUTPUT_TIMEOUT_ENV_KEY = "OPENCLAW_VITEST_NO_OUTPUT_TIMEOUT_MS";
 const VITEST_NO_OUTPUT_HEARTBEAT_ENV_KEY = "OPENCLAW_VITEST_NO_OUTPUT_HEARTBEAT_MS";
-/** Default no-output timeout applied to test-projects Vitest children. */
 const DEFAULT_TEST_PROJECTS_VITEST_NO_OUTPUT_TIMEOUT_MS = String(900_000);
-/** Default heartbeat interval applied to test-projects Vitest children. */
 const DEFAULT_TEST_PROJECTS_VITEST_NO_OUTPUT_HEARTBEAT_MS = String(
   DEFAULT_VITEST_NO_OUTPUT_HEARTBEAT_MS,
 );
@@ -1099,8 +1107,6 @@ let cachedBroadScriptTestTargetsCwd: string | null = null;
 function listBroadScriptTestTargets(pattern: string, cwd: string) {
   const root = path.join(cwd, "test/scripts");
   if (cachedBroadScriptTestTargetsCwd !== cwd) {
-    // Broad-target expansion can ask for the same process-stable checkout twice.
-    // Keep one inventory so planning does not repeat the directory walk.
     cachedBroadScriptTestTargets = fs.existsSync(root)
       ? listRepoFilesRecursive(root, cwd)
           .filter((file) => file.endsWith(".test.ts"))
@@ -1112,9 +1118,9 @@ function listBroadScriptTestTargets(pattern: string, cwd: string) {
 }
 
 function listBroadToolingScriptTestTargets(pattern: string, cwd: string) {
-  return listBroadScriptTestTargets(pattern, cwd).filter(
-    (file) => classifyTarget(file, cwd) === "tooling",
-  );
+  const targets = listBroadScriptTestTargets(pattern, cwd);
+  prepareUnitFastTestFileInventory(targets);
+  return targets.filter((file) => classifyTarget(file, cwd) === "tooling");
 }
 
 let cachedToolingFullSuiteTestTargets: string[] | null = null;
@@ -1124,14 +1130,13 @@ function listToolingFullSuiteTestTargets(cwd: string) {
   if (cachedToolingFullSuiteTestTargets && cachedToolingFullSuiteTestTargetsCwd === cwd) {
     return cachedToolingFullSuiteTestTargets;
   }
-  // The CLI plans against one process-stable checkout. Reuse its inventory when
-  // callers compare full-suite modes instead of walking the tree for every mode.
-  cachedToolingFullSuiteTestTargets = uniqueOrdered(
+  const targets = uniqueOrdered(
     [path.join(cwd, "test"), path.join(cwd, "src", "scripts")].flatMap((root) =>
       fs.existsSync(root) ? listRepoFilesRecursive(root, cwd) : [],
     ),
-  )
-    // Match Vitest's fixture/live exclusions before forming explicit leaf chunks.
+  );
+  prepareUnitFastTestFileInventory(targets);
+  cachedToolingFullSuiteTestTargets = targets
     .filter(
       (file) =>
         file.endsWith(".test.ts") &&
@@ -1188,9 +1193,9 @@ function listUiFullSuiteTestTargets(cwd: string) {
       (file) =>
         isUiTestTarget(file) &&
         !isSharedVitestExcludedPath(file) &&
-        !isUiIsolatedTestFile(file) &&
+        !isUiIsolatedTestFile(file, cwd) &&
         !isUiBrowserTestFile(file) &&
-        !uiTimingTestFiles.includes(file),
+        !isUiTimingTestFile(file, cwd),
     )
     .toSorted((left, right) => left.localeCompare(right));
 }
@@ -1215,10 +1220,12 @@ function listAgentsCoreFullSuiteTestTargets(cwd: string) {
 
 function listInfraFullSuiteTestTargets(cwd: string) {
   const infraDir = path.join(cwd, "src/infra");
-  return uniqueOrdered([
+  const targets = uniqueOrdered([
     ...(fs.existsSync(infraDir) ? listRepoFilesRecursive(infraDir, cwd) : []),
     ...databaseWorkerCoreTestFiles.filter((file) => fs.existsSync(path.join(cwd, file))),
-  ])
+  ]);
+  prepareUnitFastTestFileInventory(targets);
+  return targets
     .filter(
       (file) =>
         file.endsWith(".test.ts") &&
@@ -1271,6 +1278,7 @@ function ownsIncludeSelection(
 function resolveInheritedIncludeScope(
   includePatterns: string[],
   inheritedPatterns: string[],
+  cwd: string,
   ownedTargets?: ReadonlySet<string>,
 ) {
   const owned = includePatterns.filter((pattern) => ownedTargets?.has(pattern));
@@ -1282,6 +1290,7 @@ function resolveInheritedIncludeScope(
       uniqueOrdered([...inheritedPatterns, ...owned]),
       includePatterns,
       path.matchesGlob,
+      cwd,
     ) ?? includePatterns
   );
 }
@@ -1291,14 +1300,13 @@ function createBoundedExtensionPlans(
   cwd: string,
   env?: NodeJS.ProcessEnv,
   ownedTargets?: ReadonlySet<string>,
+  nativeCommand?: string,
 ) {
   const { config, forwardedArgs, watchMode } = plan;
   const roots = EXTENSION_TEST_PROCESS_ROOTS.get(config);
-  if (watchMode || !roots) {
+  if (watchMode || nativeCommand === "list" || !roots) {
     return [plan];
   }
-  // Broad CI selections keep their inherited scope and process limits.
-  // Explicit owned selections do not depend on borrowed include metadata.
   const includeFilePath = ownsIncludeSelection(plan.includePatterns, ownedTargets)
     ? undefined
     : env?.[INCLUDE_FILE_ENV_KEY]?.trim();
@@ -1308,7 +1316,7 @@ function createBoundedExtensionPlans(
     }
     const inheritedTargets = loadIncludePatternsForSpecFilter(env ?? {}) ?? [];
     const scopedTargets = plan.includePatterns
-      ? resolveInheritedIncludeScope(plan.includePatterns, inheritedTargets, ownedTargets)
+      ? resolveInheritedIncludeScope(plan.includePatterns, inheritedTargets, cwd, ownedTargets)
       : inheritedTargets;
     if (scopedTargets.length === 0) {
       return [];
@@ -1342,11 +1350,10 @@ function createBoundedExtensionPlans(
     config === EXTENSION_DATABASE_WORKERS_VITEST_CONFIG && plan.includePatterns
       ? expandVitestIncludePatterns(plan.includePatterns, cwd)
       : roots,
-    forwardedArgs,
+    withoutVitestRunSubcommand(forwardedArgs, nativeCommand),
     cwd,
   );
   if (chunks.length === 0) {
-    // Preserve exact requests for Vitest's existing empty-test diagnostic, never a broad fallback.
     return ownsIncludeSelection(plan.includePatterns, ownedTargets) ? [plan] : [];
   }
   if (chunks.length <= 1) {
@@ -1502,7 +1509,6 @@ function resolveExplicitTestPrefixTargets(targetArg: string, cwd: string) {
   }
   const directory = path.posix.dirname(relative);
   const prefix = `${relative}.`;
-  // Bound filesystem probes to matching tests, even with a cached repo-wide inventory.
   const targets = listExplicitTestTargetFilesForCwd(cwd).filter(
     (file) =>
       path.posix.dirname(file) === directory &&
@@ -1522,7 +1528,6 @@ function includePatternMatchesAnyFile(pattern: string, files: string[]) {
   return files.some(
     (file) =>
       file === pattern ||
-      // Keep Node's separator, dot-segment, and platform handling for other paths.
       ((!literalPattern || !isNormalizedLiteralPath(file)) && path.matchesGlob(file, pattern)),
   );
 }
@@ -1541,7 +1546,6 @@ function createIncludePatternMatcher(patterns: string[]) {
     if (literals.has(file)) {
       return true;
     }
-    // Noncanonical paths retain Node's separator and dot-segment semantics.
     const candidates = isNormalizedLiteralPath(file) ? globs : patterns;
     return candidates.some((pattern) => file === pattern || path.matchesGlob(file, pattern));
   };
@@ -1568,7 +1572,6 @@ function resolveExplicitSourceTestTargets(
       cwd,
       forceFullImportGraph: options.forceFullImportGraph === true,
     }) ?? []),
-    ...(options.watchMode ? [] : resolveKovaSchemaTestTargets(relative)),
   ];
   if (preciseTargets.length > 0) {
     return [...new Set(preciseTargets)].toSorted((left, right) => left.localeCompare(right));
@@ -1609,6 +1612,7 @@ function isOrdinaryAgentGlobTarget(relative: string): boolean {
 }
 
 function expandExplicitSourceTestTargets(targetArgs: string[], cwd: string, watchMode: boolean) {
+  prepareUnitFastTestFileInventory(targetArgs.map((target) => toRepoRelativeTarget(target, cwd)));
   const sourceTargetCount = targetArgs.filter((targetArg) => {
     const relative = toRepoRelativeTarget(targetArg, cwd);
     return isExistingFileTarget(targetArg, cwd) && !isTestFileTarget(relative);
@@ -1617,7 +1621,6 @@ function expandExplicitSourceTestTargets(targetArgs: string[], cwd: string, watc
   return targetArgs.flatMap((targetArg) => {
     const relative = toRepoRelativeTarget(targetArg, cwd);
     if (classifyTarget(targetArg, cwd) === "extensionFull") {
-      // The full aggregate already includes the dedicated database-worker project.
       return [targetArg];
     }
     const glob = isGlobTarget(relative);
@@ -1635,8 +1638,6 @@ function expandExplicitSourceTestTargets(targetArgs: string[], cwd: string, watc
       return targets.length > 0 ? targets : [targetArg];
     }
     if (!watchMode && isOrdinaryAgentGlobTarget(relative)) {
-      // Assign every leaf before choosing configs: agent shards exclude light,
-      // isolated, and database-worker tests owned by other projects.
       const targets = expandVitestIncludePatterns([relative], cwd).filter(
         (file) =>
           file.endsWith(".test.ts") &&
@@ -1645,7 +1646,6 @@ function expandExplicitSourceTestTargets(targetArgs: string[], cwd: string, watc
       );
       return targets.length > 0 ? targets : [targetArg];
     }
-    // Target shape is invariant across the worker inventory; literal files need no expansion.
     const databaseWorkerTargets =
       glob || directory
         ? databaseWorkerExtensionTestFiles.filter((file) =>
@@ -1656,7 +1656,6 @@ function expandExplicitSourceTestTargets(targetArgs: string[], cwd: string, watc
       return [...databaseWorkerTargets, targetArg];
     }
     if ((isPathAtOrUnder(relative, "ui") || isPluginControlUiPath(relative)) && glob) {
-      // Expand mixed browser globs before assigning files to their disjoint runners.
       const targets = listExplicitTestTargetFilesForCwd(cwd).filter(
         (file) => isTestFileTarget(file) && path.matchesGlob(file, relative),
       );
@@ -1669,9 +1668,6 @@ function expandExplicitSourceTestTargets(targetArgs: string[], cwd: string, watc
     if (relative === "src/commands" && directory) {
       return [COMMANDS_LIGHT_VITEST_CONFIG, COMMANDS_VITEST_CONFIG];
     }
-    // Contract directory targets must fan out to the owning contract lanes; the
-    // generic channels/plugins projects exclude contracts/**, so routing a
-    // contracts directory there silently runs zero tests (passWithNoTests).
     if (directory) {
       if (isPathAtOrUnder(relative, "src/channels/plugins/contracts")) {
         return [
@@ -1736,7 +1732,10 @@ function resolveExactSourceDirectoryTestTargets(targetArg: string, cwd: string) 
   if (!isExactSourceDirectoryTarget(relative)) {
     return null;
   }
-  if (isCanonicalAgentOwnerDirectoryTarget(targetArg, cwd)) {
+  if (
+    isCanonicalAgentOwnerDirectoryTarget(targetArg, cwd) ||
+    isPathAtOrUnder(relative, "src/gateway")
+  ) {
     return [targetArg];
   }
   const prefix = `${relative}/`;
@@ -1762,9 +1761,6 @@ function isCanonicalAgentOwnerDirectoryTarget(targetArg: string, cwd: string) {
   );
 }
 
-/**
- * Finds explicit test path targets that do not match any known project plan.
- */
 export function findUnmatchedExplicitTestTargets(args: string[], cwd = process.cwd()) {
   const { targetArgs, watchMode } = parseTestProjectsArgs(args, cwd);
   if (targetArgs.length === 0) {
@@ -1780,7 +1776,6 @@ export function findUnmatchedExplicitTestTargets(args: string[], cwd = process.c
   for (const targetArg of targetArgs) {
     const relative = toRepoRelativeTarget(targetArg, cwd);
     const absolute = path.resolve(cwd, targetArg);
-    // Existing exact tests need no inventory scan; lane assignment belongs to the run planner.
     if (!isGlobTarget(relative) && isTestFileTarget(relative) && fs.existsSync(absolute)) {
       continue;
     }
@@ -1935,15 +1930,13 @@ export function resolveImportSpecifiers(
     );
   }
 
-  // A .js runtime sibling must not hide the TypeScript source selected by
-  // extension substitution. Combined graphs retain both kinds of consumers.
-  const resolved = [...new Set(candidates.filter((candidate) => fileSet.has(candidate)))];
-  return runtimeOnly || ![".js", ".jsx", ".mjs", ".cjs"].includes(ext)
-    ? resolved.slice(0, 1)
-    : resolved;
+  if (runtimeOnly || ![".js", ".jsx", ".mjs", ".cjs"].includes(ext)) {
+    const first = candidates.find((candidate) => fileSet.has(candidate));
+    return first === undefined ? [] : [first];
+  }
+  return [...new Set(candidates.filter((candidate) => fileSet.has(candidate)))];
 }
 
-// Full-inventory facts reached 16 MiB on main in October 2026; this is not a Git inventory.
 const SOURCE_FACTS_MAX_BUFFER_BYTES = 64 * 1024 * 1024;
 const cachedImportGraphs = new Map<string, { graph: ImportGraph; additionalPaths: string }>();
 const cachedImportGraphFiles = new Map<string, string[]>();
@@ -1968,7 +1961,6 @@ function readImportGraphManifest(
   return Object.fromEntries(Object.entries(value));
 }
 
-/** Read the maintained source mappings without loading a Vitest config or installed package. */
 export function getImportGraphAliases(
   cwd: string,
   sources?: ReadonlyMap<string, string>,
@@ -2042,7 +2034,6 @@ export function getImportGraphAliases(
       }
     }
   }
-  // Keep deterministic source mappings; conditional source exports retain every branch.
   aliases.sort((left, right) => {
     const leftStar = left.pattern.indexOf("*");
     const rightStar = right.pattern.indexOf("*");
@@ -2074,7 +2065,6 @@ function listImportGraphFilesForCwd(cwd: string, options: ImportGraphOptions = {
     tooling ? TOOLING_IMPORT_GRAPH_GREP_PATHS : IMPORT_GRAPH_GREP_PATHS,
   ) ?? [
     ...roots.flatMap((root) => listImportGraphFiles(cwd, root, [], extensions)),
-    // Root configs are inputs; UI caches and generated sibling trees are not.
     ...listImportGraphFiles(cwd, "ui", [], extensions, false),
   ];
   cachedImportGraphFiles.set(cacheKey, files);
@@ -2170,9 +2160,11 @@ function readImportGraphEdges(
   cwd: string,
   files: string[],
   fileSet: ReadonlySet<string>,
-  tooling = false,
+  options: Pick<ImportGraphOptions, "tooling" | "runtimeOnly"> = {},
   terms: string[] = [],
 ) {
+  const tooling = options.tooling === true;
+  const classifyTypes = options.runtimeOnly === true;
   const cacheKey = (file: string) => `${cwd}\0${tooling}\0${file}`;
   const extensions = tooling ? TOOLING_IMPORTABLE_FILE_EXTENSIONS : IMPORTABLE_FILE_EXTENSIONS;
   const resolve = (file: string, specifiers: string[]) =>
@@ -2181,7 +2173,6 @@ function readImportGraphEdges(
         resolveImportSpecifiers(file, specifier, fileSet, extensions),
       ),
     );
-  // Source facts survive a scope change; relative edges still use this inventory.
   for (const file of files) {
     if (cachedImportGraphEdges.has(cacheKey(file))) {
       continue;
@@ -2195,27 +2186,54 @@ function readImportGraphEdges(
       });
     }
   }
-  const requests = files
-    .map((file) => ({ file, parseImports: !cachedImportGraphEdges.has(cacheKey(file)) }))
-    .filter(({ parseImports }) => parseImports || terms.length > 0);
+  const requests: Parameters<typeof readTestSelectorSourceFacts>[1] = [];
+  for (const file of files) {
+    const edges = cachedImportGraphEdges.get(cacheKey(file));
+    if (!edges) {
+      requests.push({ file, parseImports: true });
+    } else if (classifyTypes && edges.pendingTypeOnlySpecifiers.length > 0) {
+      requests.push({ file, classifyKnownImports: [...edges.pendingTypeOnlySpecifiers] });
+    } else if (terms.length > 0) {
+      requests.push({ file, parseImports: false });
+    }
+  }
   return readTestSelectorSourceFacts(cwd, requests, terms, SOURCE_FACTS_MAX_BUFFER_BYTES, {
     matchingOnly: terms.length > 0,
-  }).map(({ file, imports, typeOnlyImports, mocks, matches, references, workerExports }) => {
-    const edges = cachedImportGraphEdges.get(cacheKey(file)) ?? {
+    classifyTypes,
+  }).map(
+    ({
       file,
-      specifiers: imports,
-      workerExports,
+      imports,
+      typeOnlyImports,
+      pendingTypeOnlyImports,
       mocks,
-      typeOnlySpecifiers: new Set(typeOnlyImports),
-      imports: resolve(file, imports),
-      references: new Set<string>(),
-    };
-    for (const reference of references) {
-      edges.references.add(reference);
-    }
-    cachedImportGraphEdges.set(cacheKey(file), edges);
-    return { edges, matches };
-  });
+      matches,
+      references,
+      workerExports,
+    }) => {
+      const edges = cachedImportGraphEdges.get(cacheKey(file)) ?? {
+        file,
+        specifiers: imports,
+        workerExports,
+        mocks,
+        typeOnlySpecifiers: new Set(typeOnlyImports),
+        pendingTypeOnlySpecifiers: pendingTypeOnlyImports ?? [],
+        imports: resolve(file, imports),
+        references: new Set<string>(),
+      };
+      if (classifyTypes && edges.pendingTypeOnlySpecifiers.length > 0) {
+        for (const specifier of typeOnlyImports) {
+          edges.typeOnlySpecifiers.add(specifier);
+        }
+        edges.pendingTypeOnlySpecifiers.length = 0;
+      }
+      for (const reference of references) {
+        edges.references.add(reference);
+      }
+      cachedImportGraphEdges.set(cacheKey(file), edges);
+      return { edges, matches };
+    },
+  );
 }
 
 function listImportGraphGrepMatches(
@@ -2225,7 +2243,6 @@ function listImportGraphGrepMatches(
 ) {
   const tooling = options.tooling === true;
   const testFilesOnly = options.testFilesOnly === true;
-  // Narrow reference matches must not satisfy a later full import-frontier query.
   const cacheKey = (term: string) => `${cwd}\0${tooling}\0${testFilesOnly}\0${term}`;
   const matches = new Map(
     terms.map((term) => [term, cachedImportGraphGrepMatches.get(cacheKey(term)) ?? null]),
@@ -2233,12 +2250,29 @@ function listImportGraphGrepMatches(
   const missing = [...new Set(terms)].filter(
     (term) => !cachedImportGraphGrepMatches.has(cacheKey(term)),
   );
+  if (options.runtimeOnly) {
+    const pendingFiles = new Set<string>();
+    for (const rows of matches.values()) {
+      for (const edges of rows ?? []) {
+        if (edges.pendingTypeOnlySpecifiers.length > 0) {
+          pendingFiles.add(edges.file);
+        }
+      }
+    }
+    if (pendingFiles.size > 0) {
+      readImportGraphEdges(
+        cwd,
+        [...pendingFiles],
+        new Set(listImportGraphFilesForCwd(cwd, { tooling })),
+        options,
+      );
+    }
+  }
   if (missing.length === 0) {
     return matches;
   }
   const roots = tooling ? TOOLING_IMPORT_GRAPH_ROOTS : SOURCE_ROOTS_FOR_IMPORT_GRAPH;
   const extensions = tooling ? TOOLING_IMPORTABLE_FILE_EXTENSIONS : IMPORTABLE_FILE_EXTENSIONS;
-  // Literal-reference routing only consumes tests; keep import frontiers on the full scope.
   const suffixes = testFilesOnly
     ? extensions.flatMap((ext) => [`.test${ext}`, `.spec${ext}`])
     : extensions;
@@ -2246,13 +2280,10 @@ function listImportGraphGrepMatches(
   const spawnOptions: SpawnSyncOptionsWithStringEncoding = {
     cwd,
     encoding: "utf8",
-    // A frontier can exceed the platform argv limit; Git accepts stdin patterns.
     input: missing.join("\n"),
     maxBuffer: GIT_LS_FILES_MAX_BUFFER_BYTES,
     stdio: ["pipe", "pipe", "pipe"],
   };
-  // Git's fixed-string prefilter rescans for each term. Large frontiers use the
-  // source reader's single-pass multi-term matcher over the same inventory.
   const result =
     missing.length <= 64 && isGitWorktreeRoot(cwd)
       ? spawnSync(
@@ -2266,20 +2297,16 @@ function listImportGraphGrepMatches(
   }
   if (result?.status !== 1) {
     const trackedFiles = new Set(listImportGraphFilesForCwd(cwd, { tooling }));
-    // Source archives use the same filesystem inventory and native reader as the full graph.
     const candidates = (
       result?.status === 0
         ? result.stdout.split("\0").filter((file) => trackedFiles.has(file))
         : [...trackedFiles].filter((file) => !testFilesOnly || isTestFileTarget(file))
     ).toSorted((left, right) => left.localeCompare(right));
-    // Per-term membership preserves the helper first-success rule. One native pass
-    // matches every candidate, parses only uncached matches, and leaves nonmatches
-    // uncached so later full-graph queries still read them.
     for (const { edges, matches: fileTerms } of readImportGraphEdges(
       cwd,
       candidates,
       trackedFiles,
-      tooling,
+      options,
       missing,
     )) {
       for (const term of fileTerms) {
@@ -2305,7 +2332,6 @@ function resolveRuntimeWorkerFixtures(
   aliasResolutions: Map<string, string[]>,
   runtimeOnly = false,
 ) {
-  // Build manifests compile fixtures but do not execute them.
   if (dependency.workerExports.length === 0 || !isTestOnlyPath(consumer)) {
     return [];
   }
@@ -2399,7 +2425,6 @@ function findDirectImporters(
           ).includes(importedFile),
         )
       ) {
-        // Consumers name the descriptor, not its fixture; grep cannot close this frontier.
         return null;
       }
       const importsChanged = resolution
@@ -2428,9 +2453,8 @@ function findDirectImporters(
   return importers;
 }
 
-/** Prove an entry is unshared using the canonical targeted reverse-import scan. */
 export function hasImportGraphConsumers(
-  changedPaths: string[],
+  changedPaths: readonly string[],
   cwd = process.cwd(),
   options: ImportGraphOptions = {},
 ) {
@@ -2438,7 +2462,6 @@ export function hasImportGraphConsumers(
     cwd,
     options.tooling ? TOOLING_IMPORT_GRAPH_GREP_PATHS : IMPORT_GRAPH_GREP_PATHS,
   );
-  // An incomplete archive/filesystem inventory cannot prove that an entry is unshared.
   if (tracked === null) {
     return true;
   }
@@ -2467,6 +2490,9 @@ export function hasImportGraphConsumers(
     return changedPaths.some((file) =>
       cached.graph.reverseImports.get(file)?.some((importer) => importer !== file),
     );
+  }
+  if (changedPaths.some((file) => file.startsWith("test/helpers/"))) {
+    return true;
   }
   const terms = [...termsByFile.values()].flat();
   const matches = listImportGraphGrepMatches(cwd, terms, options);
@@ -2542,7 +2568,11 @@ function getImportGraph(
   const missingKey = missingPaths.toSorted().join("\0");
   const cacheKey = importGraphCacheKey(cwd, options);
   const cached = cachedImportGraphs.get(cacheKey);
-  if (cached?.additionalPaths === missingKey) {
+  if (
+    cached?.additionalPaths === missingKey &&
+    cached.graph.files.length === files.length &&
+    cached.graph.files.every((file, index) => file === files[index])
+  ) {
     return cached.graph;
   }
   for (const file of missingPaths) {
@@ -2554,7 +2584,7 @@ function getImportGraph(
     files.filter((file) => isTestFileTarget(file) && !file.endsWith(".live.test.ts")),
   );
 
-  readImportGraphEdges(cwd, files, fileSet, options.tooling);
+  readImportGraphEdges(cwd, files, fileSet, options);
   const aliases = options.resolveAliases ? getImportGraphAliases(cwd) : [];
   const aliasResolutions = new Map<string, string[]>();
   const extensions = options.tooling
@@ -2587,7 +2617,6 @@ function getImportGraph(
         reverseMocks.set(mocked, consumers);
       }
     }
-    // Re-resolve cached source facts against deleted paths and this query's alias policy.
     const fixtures = new Set<string>();
     for (const specifier of edges.specifiers) {
       if (options.runtimeOnly && edges.typeOnlySpecifiers.has(specifier)) {
@@ -2634,7 +2663,6 @@ function getImportGraph(
   return graph;
 }
 
-/** Query imports/re-exports from targets without scanning unrelated source bodies. */
 export function hasImportGraphImpactOnTargets(
   changedPaths: string[],
   targetPaths: string[] | ((file: string) => boolean),
@@ -2650,7 +2678,23 @@ export function hasImportGraphImpactOnTargets(
   if (targets.some((file) => changed.has(file))) {
     return true;
   }
-  // Staged deletions have left the index, but surviving importers still own their edges.
+  const cached = options.direct
+    ? cachedImportGraphs.get(importGraphCacheKey(cwd, options))
+    : undefined;
+  if (
+    cached?.graph.files === files &&
+    targets.every((file) => files.includes(file)) &&
+    cached.additionalPaths ===
+      changedPaths
+        .filter((file) => !files.includes(file))
+        .toSorted()
+        .join("\0")
+  ) {
+    const targetSet = new Set(targets);
+    return changedPaths.some((file) =>
+      cached.graph.reverseImports.get(file)?.some((importer) => targetSet.has(importer)),
+    );
+  }
   const fileSet = new Set([...files, ...changed]);
   const extensions = options.tooling
     ? TOOLING_IMPORTABLE_FILE_EXTENSIONS
@@ -2660,7 +2704,7 @@ export function hasImportGraphImpactOnTargets(
   const aliasResolutions = new Map<string, string[]>();
   let frontier = targets;
   while (frontier.length > 0) {
-    readImportGraphEdges(cwd, frontier, fileSet, options.tooling);
+    readImportGraphEdges(cwd, frontier, fileSet, options);
     const dependencies = new Map<string, Set<string>>();
     for (const file of frontier) {
       const edges = cachedImportGraphEdges.get(`${cwd}\0${options.tooling === true}\0${file}`);
@@ -2683,14 +2727,13 @@ export function hasImportGraphImpactOnTargets(
       }
       dependencies.set(file, resolved);
     }
-    // Read the entire dependency frontier before attributing any consumer's fixtures.
     const dependencyFiles = new Set<string>();
     for (const resolved of dependencies.values()) {
       for (const dependency of resolved) {
         dependencyFiles.add(dependency);
       }
     }
-    readImportGraphEdges(cwd, [...dependencyFiles], fileSet, options.tooling);
+    readImportGraphEdges(cwd, [...dependencyFiles], fileSet, options);
     const next: string[] = [];
     for (const [file, resolved] of dependencies) {
       const fixtures = new Set<string>();
@@ -2802,7 +2845,6 @@ export function resolveAffectedTestsFromImportGraph(
   ]).toSorted((left, right) => left.localeCompare(right));
 }
 
-/** Complete transitive consumers, including erased type imports unless runtimeOnly is requested. */
 export function resolveImportGraphDependents(
   changedPaths: readonly string[],
   cwd = process.cwd(),
@@ -2811,7 +2853,6 @@ export function resolveImportGraphDependents(
   const roots = new Set(changedPaths);
   const { reverseImports } = getImportGraph(cwd, options, [...roots]);
   const seen = new Set(roots);
-  // Set iteration visits newly admitted consumers once, including across cycles.
   for (const current of seen) {
     for (const importer of reverseImports.get(current) ?? []) {
       seen.add(importer);
@@ -2822,7 +2863,6 @@ export function resolveImportGraphDependents(
     .toSorted((left, right) => left.localeCompare(right));
 }
 
-/** Fingerprint current workspace inputs from the same graph that selects their consumers. */
 export function createTestInputFingerprint(cwd = process.cwd(), additionalPaths: string[] = []) {
   let dependencies: Map<string, string[]> | undefined;
   const hashes = new Map<string, string | null>();
@@ -2872,7 +2912,6 @@ export function createTestInputFingerprint(cwd = process.cwd(), additionalPaths:
   };
 }
 
-/** Changed resolved dependencies enter the same graph at their literal import consumers. */
 export function resolveDependencyTestConsumers(
   importers: Array<{ root: string; dependencies: string[] }>,
   cwd = process.cwd(),
@@ -2905,8 +2944,6 @@ export function resolveDependencyTestConsumers(
     }
   }
   const dependencyRoots = new Map<string, string[]>();
-  // Changed roots retain removed bindings; the lock owner supplies unchanged
-  // workspace bindings so a root update cannot claim their dependency consumers.
   for (const { root, dependencies } of [...(importerBindings ?? []), ...importers]) {
     for (const dependency of dependencies) {
       const roots = dependencyRoots.get(dependency) ?? [];
@@ -2940,8 +2977,6 @@ export function resolveDependencyTestConsumers(
           (specifier) => specifier === dependency || specifier.startsWith(`${dependency}/`),
         );
         if (specifiers.length > 0) {
-          // Erased imports prove type ownership; absent usage may be a CLI or
-          // generated child script and must remain unresolved for the planner.
           unresolved.delete(`${root}\0${dependency}`);
           runtimeConsumer ||= specifiers.some((specifier) => {
             if (runtimeOnly && edges.typeOnlySpecifiers.has(specifier)) {
@@ -2959,8 +2994,6 @@ export function resolveDependencyTestConsumers(
               aliasResolutions,
               runtimeOnly,
             );
-            // Unknown package bindings retain coverage; resolved subpaths only
-            // retain consumers of the changed source, including barrel exports.
             return modules.length === 0 || modules.some((module) => affected.has(module));
           });
         }
@@ -2978,7 +3011,6 @@ export function resolveDependencyTestConsumers(
   };
 }
 
-/** Whole-area UI fallback also owns host tests importing UI and changed-source readers. */
 export function resolveControlUiTestConsumers(changedPaths: string[], cwd = process.cwd()) {
   const uiFiles = listImportGraphFilesForCwd(cwd, { tooling: true }).filter(isControlUiSourcePath);
   return uniqueOrdered([
@@ -3001,7 +3033,6 @@ function isVitestConfigFileTarget(relative: string) {
   return RUNNABLE_VITEST_CONFIG_TARGETS.has(relative);
 }
 
-/** Config identities do not require test discovery or CI shard construction. */
 export function listRunnableVitestConfigTargets(): string[] {
   return [...RUNNABLE_VITEST_CONFIG_TARGETS];
 }
@@ -3010,9 +3041,9 @@ function isVitestConfigTargetForKind(kind: string, targetArg: string, cwd: strin
   return resolveVitestConfigTargetKind(toRepoRelativeTarget(targetArg, cwd)) === kind;
 }
 
-function isControlUiE2eTarget(relative: string) {
+function isControlUiE2eTarget(relative: string, cwd: string) {
   return (
-    uiE2eRealGatewayTestFiles.includes(relative) ||
+    isUiE2eRealGatewayTestFile(relative, cwd) ||
     relative === "ui/src/test-helpers/control-ui-e2e.ts" ||
     relative === "ui/src/e2e" ||
     relative.startsWith("ui/src/e2e/") ||
@@ -3037,8 +3068,12 @@ function listChangedPathsFromGit(baseRef: string, cwd: string) {
 }
 
 function extractChangedBaseRef(args: string[]) {
-  for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index];
+  const { forwardedArgs } = parseTestProjectsArgs(args);
+  for (let index = 0; index < forwardedArgs.length; index += 1) {
+    const arg = forwardedArgs[index];
+    if (arg === "--") {
+      break;
+    }
     if (arg === undefined) {
       continue;
     }
@@ -3049,7 +3084,7 @@ function extractChangedBaseRef(args: string[]) {
     if (match[1]) {
       return match[1];
     }
-    const nextArg = args[index + 1];
+    const nextArg = forwardedArgs[index + 1];
     return nextArg && nextArg !== "--" && !nextArg.startsWith("-") ? nextArg : "HEAD";
   }
   return null;
@@ -3059,6 +3094,10 @@ function stripChangedArgs(args: string[]) {
   const strippedArgs = [];
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
+    if (arg === "--") {
+      strippedArgs.push(...args.slice(index));
+      break;
+    }
     if (arg === undefined) {
       continue;
     }
@@ -3170,7 +3209,7 @@ function resolveDocsI18nGoTargets(changedPath: string) {
   }
   const targets = ["test/scripts/docs-i18n.test.ts"];
   if (changedPath === "scripts/docs-i18n/go.mod") {
-    targets.push("test/scripts/ci-workflow-planning.test.ts");
+    targets.push("test/scripts/ci-workflow-planning.platforms.test.ts");
   }
   return targets;
 }
@@ -3210,1032 +3249,6 @@ function resolveToolingTestOwnerTargets(...owners: string[]) {
   return owners.map((owner) => (owner.includes("/") ? owner : `test/scripts/${owner}.test.ts`));
 }
 
-const packageAcceptance = "package-acceptance-workflow";
-const dockerBuild = "docker-build-helper";
-const dockerE2e = "docker-e2e-plan";
-const workflowGuards = "ci-workflow-guards";
-const workflowPlanning = "ci-workflow-planning";
-const workflowEvidence = "ci-workflow-evidence";
-const pluginPrerelease = "plugin-prerelease-test-plan";
-const releaseCheck = "test/release-check.test.ts";
-const installDocker = "test-install-sh-docker";
-const changedScope = "src/scripts/ci-changed-scope.test.ts";
-const changedScopeTests = [
-  "src/scripts/ci-changed-scope.contract-fixtures.test.ts",
-  "src/scripts/ci-changed-scope.control-ui.test.ts",
-  "src/scripts/ci-changed-scope.git-owner.test.ts",
-  "src/scripts/ci-changed-scope.native-i18n.test.ts",
-  changedScope,
-  "src/scripts/ci-changed-scope.windows.test.ts",
-];
-const dockerCache = "src/docker-build-cache.test.ts";
-const dockerDigests = "src/docker-image-digests.test.ts";
-const openaiChatToolsE2e = "test/e2e/qa-lab/runtime/openai-compatible-chat-tools.e2e.test.ts";
-const npmPostpublish = "test/openclaw-npm-postpublish-verify.test.ts";
-const crossOsReleaseChecks = "openclaw-cross-os-release-checks";
-const runNode = "src/infra/run-node.test.ts";
-const pluginSdkEntryOwners = [
-  "src/plugins/contracts/plugin-sdk-index.bundle.test.ts",
-  "src/plugins/contracts/plugin-sdk-package-contract-guardrails.test.ts",
-  "src/plugins/contracts/plugin-sdk-subpaths.test.ts",
-  "src/plugins/contracts/extension-package-project-boundaries.test.ts",
-  "plugin-sdk-surface-report",
-  "build-all",
-  releaseCheck,
-  "prepare-extension-package-boundary-artifacts",
-  "ts-topology",
-  "test/vitest/vitest.tooling.config.ts",
-];
-
-// Keep only genuinely ambiguous paths explicit; conventional discovery owns
-// unambiguous scripts and direct imports without a second inventory.
-const EXACT_TOOLING_TARGETS = new Map<string, string[]>([
-  // The native gate/check handoff crosses processes outside the import graph.
-  ["scripts/check.mts", ["check", "pr-gate-base"]],
-  [
-    "scripts/pr-lib/gates.sh",
-    [
-      "pr-correction-preparation",
-      "pr-crabbox-gate-plan",
-      "pr-main-refresh",
-      "pr-merge-hosted",
-      "pr-metadata",
-      "pr-prepare-gates",
-      "pr-prepare-preflight",
-      "pr-prepare-testbox",
-      "pr-wrappers",
-      "pr-gate-base",
-    ],
-  ],
-  [".github/workflows/ci.yml", ["ci-platform-checkout", "ci-linux-git", "ci-git-owner"]],
-  [".github/actions/setup-android-toolchain/action.yml", [workflowPlanning]],
-  [".github/workflows/docs-sync-publish.yml", ["docs-sync-publish"]],
-  [".github/workflows/docs-agent.yml", ["docs-agent-workflow"]],
-  ["scripts/generate-ci-git-owner.mts", ["ci-git-owner"]],
-  [
-    ".github/workflows/openclaw-live-and-e2e-checks-reusable.yml",
-    [packageAcceptance, workflowGuards, "release-workflow-matrix-plan", installDocker],
-  ],
-  [
-    ".github/workflows/plugin-clawhub-release.yml",
-    [packageAcceptance, "plugin-release-git-lifecycle", workflowGuards],
-  ],
-  [
-    ".github/workflows/plugin-npm-release.yml",
-    [
-      packageAcceptance,
-      "plugin-npm-extended-stable-workflow",
-      "plugin-release-git-lifecycle",
-      workflowGuards,
-    ],
-  ],
-  [".github/workflows/qa-live-transports-convex.yml", [packageAcceptance, workflowGuards]],
-  [".github/workflows/update-migration.yml", [packageAcceptance, workflowGuards]],
-  [
-    ".github/actions/setup-node-env/action.yml",
-    ["setup-node-env-bun", "setup-node-env-semantic-memory", packageAcceptance, workflowGuards],
-  ],
-  [
-    ".github/actions/setup-node-env/dependency-fingerprint.mjs",
-    [workflowGuards, "setup-node-env-dependency-fingerprint"],
-  ],
-  [".github/actions/setup-node-env/seed-bun-from-image.mjs", ["setup-node-env-bun"]],
-  [".github/actions/setup-pnpm-store-cache/action.yml", [packageAcceptance, workflowGuards]],
-  [".github/actions/setup-pnpm-store-cache/ensure-node.sh", ["setup-pnpm-store-cache-ensure-node"]],
-  ["test/e2e/qa-lab/runtime/mcp-channels-docker-client.ts", [dockerE2e, pluginPrerelease]],
-  ["scripts/e2e/lib/mcp-code-mode-probe-server.ts", ["mcp-code-mode-gateway-client"]],
-  ["scripts/e2e/cron-cli-docker.sh", [dockerBuild, "docker-e2e-observability"]],
-  ["scripts/ios-release-upload.sh", ["ios-release-wrapper-args", "ios-release-fastlane-gates"]],
-  ["scripts/release-verify-beta.ts", ["release-wrapper-scripts"]],
-  ["scripts/container-registry-readback.mjs", ["container-registry-readback"]],
-  ["scripts/lib/bundled-plugin-build-entries.mjs", ["bundled-plugin-build-entries", releaseCheck]],
-  ["scripts/lib/docker-e2e-package.sh", [dockerBuild]],
-  ["scripts/relay-build-limit-warnings.mts", [dockerBuild]],
-  [
-    "scripts/lib/release-version.mjs",
-    [
-      "test/npm-publish-plan.test.ts",
-      "test/openclaw-npm-release-check.test.ts",
-      npmPostpublish,
-      "test/plugin-npm-release.test.ts",
-      "test/plugin-clawhub-release.test.ts",
-      "android-version",
-      "docker-release-policy",
-      "docker-release-artifacts",
-      "full-release-validation-at-sha",
-      "ios-version",
-      "openclaw-npm-extended-stable-release",
-      "openclaw-npm-publish",
-      "npm-prepared-bundle",
-      "release-preflight",
-      "release-prepare",
-      "release-upgrade-baseline",
-      "release-version",
-      "upgrade-survivor-baselines",
-      "upgrade-survivor-config-recipe",
-    ],
-  ],
-  [
-    "scripts/lib/release-context.mjs",
-    ["full-release-validation-at-sha", "release-candidate-checklist", packageAcceptance],
-  ],
-  [
-    "scripts/lib/release-candidate-changelog.mts",
-    ["full-release-validation-at-sha", "release-candidate-checklist"],
-  ],
-  [
-    "scripts/lib/clawhub-bootstrap-artifact.mjs",
-    ["clawhub-bootstrap-artifact", "verify-clawhub-published-artifact"],
-  ],
-  [
-    "scripts/lib/plugin-npm-release.ts",
-    ["test/plugin-npm-release.test.ts", "test/plugin-clawhub-release.test.ts"],
-  ],
-  [
-    "scripts/lib/extension-source-classifier.mts",
-    [
-      "extension-source-classifier",
-      "src/channels/plugins/contracts/channel-import-guardrails.test.ts",
-    ],
-  ],
-  ["scripts/build-stamp.mts", ["src/infra/build-stamp.test.ts"]],
-  ["scripts/run-vitest.mjs", ["run-vitest", "test-projects", "vitest-local-scheduling"]],
-  ["scripts/run-vitest.mts", ["run-vitest", "test-projects", "vitest-local-scheduling"]],
-  ["scripts/run-oxlint-shards.mts", ["run-oxlint", "lint-status"]],
-  ["scripts/run-oxlint.mts", ["run-oxlint", "lint-status"]],
-  ["scripts/run-oxlint.mjs", ["run-oxlint", "lint-status"]],
-  ["scripts/run-lint.mts", ["run-oxlint", "lint-status"]],
-  ["scripts/run-stylelint.mts", ["changed-lanes", "lint-status"]],
-  [
-    "scripts/lib/failed-trailer.mts",
-    ["run-oxlint", "run-tsgo", "run-vitest", "changed-lanes", "lint-status"],
-  ],
-  ["scripts/lib/managed-child-process.mts", ["managed-child-process", "lint-status"]],
-  ["scripts/lib/dist-artifact-ownership.mts", ["dist-artifact-ownership", "lint-status"]],
-  ["scripts/lib/dist-artifact-lock.mts", ["dist-artifact-ownership", "lint-status"]],
-  ["scripts/docker-e2e-rerun.mts", ["docker-e2e-helper-cli"]],
-  ["scripts/openclaw-postpack.mjs", [TOOLING_VITEST_CONFIG]],
-  ["scripts/package-manifest.mjs", ["test/openclaw-prepack.test.ts"]],
-  ["scripts/openclaw-npm-prepublish-verify.ts", ["test/openclaw-npm-prepublish-verify.test.ts"]],
-  ["scripts/lib/docker-e2e-scenarios.mts", [dockerE2e, pluginPrerelease]],
-  ["scripts/lib/upgrade-survivor-policy.mjs", [dockerE2e]],
-  ["scripts/lib/upgrade-survivor-scenarios.json", [dockerE2e]],
-  ["scripts/e2e/kitchen-sink-rpc-walk.mts", ["kitchen-sink-rpc-walk", pluginPrerelease]],
-  [
-    "scripts/e2e/agents-delete-shared-workspace-docker.sh",
-    [dockerE2e, changedScope, "src/commands/agents.delete.test.ts"],
-  ],
-  [
-    "scripts/e2e/browser-cdp-snapshot-docker.sh",
-    [dockerBuild, "browser-cdp-snapshot", "e2e-helper-env-limits"],
-  ],
-  [
-    "scripts/e2e/config-reload-source-docker.sh",
-    [
-      dockerE2e,
-      packageAcceptance,
-      "fixture-config",
-      "e2e-mock-config-limits",
-      "src/gateway/config-reload.test.ts",
-    ],
-  ],
-  [
-    "scripts/e2e/gateway-network-docker.sh",
-    [dockerBuild, dockerE2e, packageAcceptance, "gateway-network-client", changedScope],
-  ],
-  ["scripts/e2e/npm-telegram-live-runner.ts", ["npm-telegram-live"]],
-  [
-    "scripts/e2e/upgrade-survivor-docker.sh",
-    [
-      dockerBuild,
-      dockerE2e,
-      packageAcceptance,
-      "upgrade-survivor-probe-gateway",
-      "upgrade-survivor-assertions",
-      "upgrade-survivor-mobile-pairing",
-      "upgrade-survivor-recovery-cleanup",
-      "openclaw-test-state",
-    ],
-  ],
-  [
-    "scripts/e2e/lib/upgrade-survivor/run.sh",
-    [
-      packageAcceptance,
-      "upgrade-survivor-missing-load-path",
-      "upgrade-survivor-assertions",
-      "upgrade-survivor-mobile-pairing",
-      "upgrade-survivor-recovery-cleanup",
-      "upgrade-survivor-watchos-direct-node",
-    ],
-  ],
-  [
-    "scripts/e2e/lib/upgrade-survivor/watchos-direct-node.mjs",
-    ["upgrade-survivor-watchos-direct-node"],
-  ],
-  [
-    "scripts/e2e/lib/upgrade-survivor/mobile-pairing-client.mts",
-    ["upgrade-survivor-mobile-pairing"],
-  ],
-  [
-    "scripts/e2e/lib/upgrade-survivor/recovery-cleanup-fixture.mjs",
-    ["upgrade-survivor-recovery-cleanup"],
-  ],
-  [
-    "scripts/e2e/bundled-plugin-install-uninstall-docker.sh",
-    [dockerBuild, dockerE2e, pluginPrerelease],
-  ],
-  ["scripts/e2e/lib/plugin-update/corrupt-update-scenario.sh", ["plugin-update-unchanged-docker"]],
-  ["scripts/e2e/lib/plugin-update/probe.mjs", ["plugin-update-unchanged-docker"]],
-  ["scripts/e2e/lib/plugin-update/unchanged-scenario.sh", ["plugin-update-unchanged-docker"]],
-  [
-    "scripts/e2e/update-corrupt-plugin-docker.sh",
-    [dockerBuild, dockerE2e, packageAcceptance, "plugin-update-unchanged-docker"],
-  ],
-  ["scripts/e2e/plugins-docker.sh", [dockerBuild, dockerE2e, "plugins-assertions"]],
-  [
-    "scripts/e2e/release-user-journey-docker.sh",
-    [dockerBuild, dockerE2e, packageAcceptance, "release-user-journey-assertions"],
-  ],
-  [
-    "scripts/e2e/openai-image-auth-docker.sh",
-    [
-      dockerBuild,
-      dockerE2e,
-      "openai-image-auth-docker-client",
-      "extensions/openai/image-generation-provider.test.ts",
-    ],
-  ],
-  ["scripts/e2e/lib/openai-chat-tools/client.mjs", [openaiChatToolsE2e]],
-  [
-    "scripts/e2e/lib/openai-web-search-minimal/client.mjs",
-    ["test/e2e/qa-lab/runtime/openai-web-search-minimal.e2e.test.ts"],
-  ],
-  ["scripts/e2e/qr-import-docker.sh", [dockerBuild]],
-]);
-
-const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
-  [
-    /^test\/tsconfig\/tsconfig\.test\.root(?:\.(?:tooling|scripts|e2e|other))?\.json$/u,
-    ["tsgo-core-test-shards", "changed-lanes"],
-  ],
-  [
-    /^(?:git-hooks\/pre-commit|scripts\/pre-commit\/(?:guard-staged-content\.mjs|filter-staged-files\.mjs|format-staged\.sh|run-node-tool\.sh)|test\/git-hooks-pre-commit\.test-support\.ts)$/u,
-    ["test/git-hooks-pre-commit.test.ts", "test/git-hooks-pre-commit-boundaries.test.ts"],
-  ],
-  [
-    /^scripts\/pr$/u,
-    [
-      "pr-merge",
-      "pr-merge-outcome",
-      "pr-merge-qualified-refusal",
-      "pr-operation-lock",
-      "pr-wrappers",
-    ],
-  ],
-  [
-    /^scripts\/pr-lib\/crabbox-gate-contract\.mjs$/u,
-    ["pr-crabbox-gate-publisher", "pr-crabbox-merge-bypass"],
-  ],
-  [
-    /^scripts\/pr-lib\/crabbox-gate-plan\.mts$/u,
-    ["pr-crabbox-gate-plan", "pr-crabbox-gate-publisher", "pr-prepare-gates"],
-  ],
-  [
-    /^scripts\/pr-lib\/crabbox-merge-bypass\.sh$/u,
-    ["pr-crabbox-merge-bypass", "pr-merge", "pr-merge-outcome"],
-  ],
-  [/^scripts\/lib\/windows-taskkill\.mjs$/u, ["managed-child-process", "run-with-env"]],
-  [
-    /^scripts\/lib\/config-boundary-guard\.mts$/u,
-    [
-      "src/plugins/contracts/config-boundary-guard.test.ts",
-      "src/plugins/contracts/deprecated-internal-config-api.test.ts",
-    ],
-  ],
-  [/^scripts\/ci-check-plan\.mts$/u, ["ci-check-plan", workflowPlanning]],
-  [
-    /^\.github\/workflows\/ci\.yml$/u,
-    [
-      workflowGuards,
-      workflowPlanning,
-      workflowEvidence,
-      "changed-lanes",
-      "check-workflows",
-      "plugin-contract-test-plan",
-      pluginPrerelease,
-      "verify-pr-hosted-gates",
-    ],
-  ],
-  [
-    /^\.github\/workflows\/ci-check-testbox\.yml$/u,
-    [workflowGuards, packageAcceptance, "changed-lanes"],
-  ],
-  [/^\.github\/workflows\/ci-check-arm-testbox\.yml$/u, [workflowGuards, packageAcceptance]],
-  [/^\.github\/workflows\/crabbox-hydrate\.yml$/u, [workflowGuards, packageAcceptance]],
-  [
-    /^\.github\/workflows\/ci-build-artifacts-testbox\.yml$/u,
-    [packageAcceptance, workflowGuards, workflowPlanning],
-  ],
-  [
-    /^\.github\/workflows\/full-release-validation\.yml$/u,
-    [
-      "src/dockerfile.test.ts",
-      "full-release-validation-state",
-      "full-release-validation-at-sha",
-      "full-release-candidate-reuse",
-      "find-reusable-release-validation",
-      "openclaw-npm-extended-stable-full-validation-workflow",
-      "release-no-push-workflow",
-      "release-ci-summary",
-      packageAcceptance,
-      pluginPrerelease,
-      "check-workflows",
-    ],
-  ],
-  [
-    /^\.github\/workflows\/full-release-candidate\.yml$/u,
-    ["full-release-candidate-reuse", packageAcceptance, "check-workflows", workflowGuards],
-  ],
-  [
-    /^\.github\/workflows\/openclaw-release-checks\.yml$/u,
-    [packageAcceptance, crossOsReleaseChecks, pluginPrerelease, installDocker, workflowEvidence],
-  ],
-  [
-    /^\.github\/workflows\/docker-release(?:-prepare)?\.yml$/u,
-    [
-      "src/dockerfile.test.ts",
-      "docker-channel-promote",
-      "docker-release-artifacts",
-      "vercel-container-registry-publish",
-    ],
-  ],
-  [/^\.github\/workflows\/install-smoke\.yml$/u, ["install-smoke-no-push-workflow", installDocker]],
-  [
-    /^\.github\/workflows\/openclaw-performance\.yml$/u,
-    ["openclaw-performance-workflow", "openclaw-performance-git-lifecycle"],
-  ],
-  [/^\.github\/workflows\/linux-app-release\.yml$/u, ["release-workflow-git-lifecycle"]],
-  [
-    /^\.github\/workflows\/macos-release\.yml$/u,
-    ["release-workflow-git-lifecycle", packageAcceptance],
-  ],
-  [
-    /^\.github\/workflows\/npm-placeholder-bootstrap\.yml$/u,
-    ["release-workflow-git-lifecycle", "npm-placeholder-publication"],
-  ],
-  [/^\.github\/workflows\/plugin-prerelease\.yml$/u, [pluginPrerelease]],
-  [/^\.github\/workflows\/tui-pty\.yml$/u, [packageAcceptance]],
-  [
-    /^\.github\/workflows\/openclaw-cross-os-release-checks-reusable\.yml$/u,
-    [crossOsReleaseChecks, "openclaw-cross-os-release-workflow", packageAcceptance],
-  ],
-  [
-    /^\.github\/workflows\/openclaw-release-publish\.yml$/u,
-    [packageAcceptance, "docker-release-artifacts", "vercel-container-registry-publish"],
-  ],
-  [/^\.github\/workflows\/package-acceptance\.yml$/u, [packageAcceptance]],
-  [
-    /^\.github\/workflows\/vercel-container-registry-publish\.yml$/u,
-    [
-      "container-registry-readback",
-      "docker-channel-promote",
-      "release-plan-producer",
-      "vercel-container-registry-publish",
-    ],
-  ],
-  [
-    /^\.github\/workflows\/plugin-clawhub-new\.yml$/u,
-    [packageAcceptance, "plugin-clawhub-new-workflow"],
-  ],
-  [
-    /^\.github\/workflows\/openclaw-npm-release\.yml$/u,
-    [npmPostpublish, "openclaw-npm-extended-stable-workflow", packageAcceptance],
-  ],
-  [
-    new RegExp(
-      [
-        "^\\.github\\/workflows\\/(?:auto-response|clawsweeper-dispatch|labeler|",
-        "real-behavior-proof|stale)\\.yml$",
-      ].join(""),
-      "u",
-    ),
-    [workflowGuards],
-  ],
-  [
-    new RegExp(
-      [
-        "^\\.github\\/workflows\\/mantis-(?:discord-(?:smoke|status-reactions|",
-        "thread-attachment)|slack-desktop-smoke)\\.yml$",
-      ].join(""),
-      "u",
-    ),
-    [packageAcceptance, workflowGuards],
-  ],
-  [
-    /^\.github\/(?:workflows\/mantis-web-ui-chat-proof\.yml|actions\/mantis-validate-trusted-ref\/action\.yml)$/u,
-    ["mantis-web-ui-chat-proof-workflow", packageAcceptance, workflowGuards],
-  ],
-  [/^\.github\/workflows\/android-release\.yml$/u, [packageAcceptance, workflowGuards]],
-  [
-    /^\.github\/workflows\/(?:qa-profile-evidence|maturity-scorecard|mantis-discord-(?:status-reactions|thread-attachment))\.yml$/u,
-    [workflowEvidence],
-  ],
-  [
-    /^\.github\/(?:actions\/(?:ensure-base-commit|git-owner|publish-generated-pr|mantis-validate-trusted-ref)\/|workflows\/(?:workflow-sanity|qa-profile-evidence|maturity-scorecard|docs-agent|docs-sync-publish|openclaw-performance|linux-app-release|macos-release|npm-placeholder-bootstrap|plugin-clawhub-release|plugin-npm-release|mantis-(?:discord-(?:smoke|status-reactions|thread-attachment)|slack-desktop-smoke|web-ui-chat-proof))\.yml$)/u,
-    [
-      "ci-git-owner",
-      "ci-linux-git",
-      "ci-platform-checkout",
-      "src/scripts/ci-changed-scope.git-owner.test.ts",
-    ],
-  ],
-  [/^\.github\/actions\/publish-generated-pr\//u, [workflowGuards]],
-  [/^tsconfig\.scripts\.json$/u, ["changed-lanes", "test-projects"]],
-  [/^scripts\/test-projects\.test-support\.mts$/u, ["test-projects"]],
-  [/^scripts\/ci-changed-scope\.mjs$/u, [...changedScopeTests, "control-ui-i18n"]],
-  [/^scripts\/check-changed\.(?:mjs|mts)$/u, ["changed-lanes"]],
-  [/^scripts\/changed-lanes\.(?:mjs|mts)$/u, ["changed-lanes"]],
-  [
-    /^scripts\/(?:lib\/tsx-cli-shim|tsx)\.mjs$/u,
-    ["direct-run-entrypoints", "lint-status", "local-check-runtime"],
-  ],
-  [/^scripts\/(?:generate-prompt-snapshots|prompt-snapshot-files)\.ts$/u, ["prompt-snapshots"]],
-  [/^scripts\/e2e\/npm-telegram-live-docker\.sh$/u, ["npm-telegram-live"]],
-  [
-    /^scripts\/package-openclaw-for-docker\.m[jt]s$/u,
-    ["test/e2e/qa-lab/runtime/package-openclaw-for-docker.e2e.test.ts"],
-  ],
-  [/^scripts\/run-node\.(?:mjs|mts)$/u, [runNode]],
-  [/^scripts\/ios-write-swift-filelist\.m[jt]s$/u, ["ios-run"]],
-  [
-    /^scripts\/pr-lib\/(?:merge(?:-outcome)?\.sh|merge-(?:legacy|pre-dispatch)-refusal\.mjs)$/u,
-    ["pr-merge", "pr-merge-outcome", "pr-merge-pre-dispatch-refusal", "pr-merge-qualified-refusal"],
-  ],
-  [/^scripts\/plugin-clawhub-publish\.sh$/u, ["test/plugin-clawhub-release.test.ts"]],
-  [/^scripts\/openclaw-npm-postpublish-verify\.ts$/u, [npmPostpublish]],
-  [
-    /^scripts\/install\.ps1$/u,
-    ["install-ps1", "website-installer-sync-workflow", crossOsReleaseChecks, changedScope],
-  ],
-  [
-    /^scripts\/(?:crabbox-wrapper(?:-providers)?|crabbox-routing-policy|testbox-lease-freshness)\.mts$/u,
-    ["crabbox-wrapper"],
-  ],
-  [/^scripts\/crabbox-wrapper\.mjs$/u, ["crabbox-wrapper"]],
-  [
-    /^scripts\/copy-bundled-plugin-metadata\.(?:mjs|mts)$/u,
-    ["src/plugins/copy-bundled-plugin-metadata.test.ts", runNode],
-  ],
-  [
-    /^scripts\/github\/run-openclaw-cross-os-release-checks\.sh$/u,
-    ["openclaw-cross-os-release-workflow"],
-  ],
-  [
-    /^scripts\/(?:write-plugin-sdk-entry-dts\.ts|lib\/local-check-runtime\.mts)$/u,
-    [
-      "test/scripts/write-plugin-sdk-entry-dts.test.ts",
-      "build-all",
-      "declaration-stage",
-      "tsdown-build",
-      "prepare-extension-package-boundary-artifacts",
-    ],
-  ],
-  [/^scripts\/pr-lib\/worktree\.sh$/u, ["test/vitest/vitest.tooling.config.ts"]],
-  [/^scripts\/dev\/gateway-smoke\.ts$/u, ["test/e2e/qa-lab/runtime/gateway-smoke.e2e.test.ts"]],
-  [/^scripts\/e2e\/mock-openai-server\.mjs$/u, ["e2e-mock-config-limits"]],
-  [/^apps\/android\/scripts\/build-release-artifacts\.ts$/u, ["android-release-artifacts"]],
-  [
-    new RegExp(
-      [
-        "^scripts\\/(?:auth-monitor|mobile-reauth|setup-auth-system|",
-        "termux-(?:auth-widget|quick-auth|sync-widget))\\.sh$|",
-        "^scripts\\/systemd\\/openclaw-auth-monitor\\.(?:service|timer)$",
-      ].join(""),
-      "u",
-    ),
-    ["auth-monitor"],
-  ],
-  [/^scripts\/native-(?:app-i18n|i18n-inventory)\.ts$/u, ["native-app-i18n", workflowGuards]],
-  [
-    /^scripts\/github\/(?:dependency-guard|guard-shared)\.mjs$/u,
-    ["dependency-guard-script", "security-review-workflow"],
-  ],
-  [
-    /^scripts\/github\/(?:security-sensitive-guard|guard-shared)\.mjs$/u,
-    ["security-sensitive-guard-script", "security-review-workflow"],
-  ],
-  [
-    /^\.github\/workflows\/security-review\.yml$/u,
-    ["security-review-workflow", "security-review-event", "security-review-script", workflowGuards],
-  ],
-  [
-    /^scripts\/github\/(?:security-review|security-review-rollout)\.mjs$/u,
-    ["security-review-script", "security-review-rollout"],
-  ],
-  [
-    /^scripts\/(?:github\/(?:dependency-manifests|guard-review|security-review-policy)|lib\/release-version)\.mjs$/u,
-    [
-      "dependency-guard-script",
-      "security-sensitive-guard-script",
-      "security-review-script",
-      "security-review-rollout",
-      "security-review-admission",
-      "security-review-workflow",
-      "pr-merge-prior-ci",
-    ],
-  ],
-  [/^scripts\/github\/guard-shared\.mjs$/u, ["security-review-script", "security-review-event"]],
-  [/^scripts\/plugin-clawhub-release-check\.ts$/u, ["release-wrapper-scripts"]],
-  [
-    /^scripts\/generate-runtime-sidecar-paths-baseline\.ts$/u,
-    ["src/plugins/bundled-plugin-metadata.test.ts"],
-  ],
-  [
-    /^scripts\/lib\/guard-inventory-utils\.mjs$/u,
-    [
-      "test/plugin-extension-import-boundary.test.ts",
-      "test/architecture-smells.test.ts",
-      "test/test-helper-extension-import-boundary.test.ts",
-      "extension-import-boundary-checker",
-      "web-fetch-provider-boundary",
-      "src/plugins/contracts/plugin-sdk-subpaths.test.ts",
-    ],
-  ],
-  [
-    /^scripts\/check-workflows\.mts$/u,
-    ["check-composite-action-input-interpolation", "check-no-conflict-markers", workflowGuards],
-  ],
-  [/^apps\/android\/fastlane\/Fastfile$/u, ["android-release-fastlane-gates"]],
-  [
-    /^apps\/ios\/fastlane\/Fastfile$/u,
-    ["ios-release-fastlane-gates", "ios-release-screenshot-upload"],
-  ],
-  [/^scripts\/ios-release-cut\.(?:sh|ts)$/u, ["ios-release-plan"]],
-  [/^scripts\/ios-release-prepare\.sh$/u, ["ios-release-prepare", "ios-release-wrapper-args"]],
-  [
-    /^scripts\/lib\/bundled-runtime-sidecar-paths\.json$/u,
-    [
-      "src/plugins/bundled-plugin-metadata.test.ts",
-      "src/infra/update-global.test.ts",
-      "src/infra/update-runner.test.ts",
-      npmPostpublish,
-    ],
-  ],
-  [/^scripts\/lib\/android-version\.ts$/u, ["android-version"]],
-  [
-    /^scripts\/lib\/docker-e2e-plan\.(?:mjs|mts)$/u,
-    [dockerE2e, "docker-all-scheduler", pluginPrerelease],
-  ],
-  [
-    new RegExp(
-      [
-        "^scripts\\/lib\\/plugin-sdk-(?:deprecated-barrel-subpaths|entrypoints|",
-        "private-local-only-subpaths)\\.json$",
-      ].join(""),
-      "u",
-    ),
-    pluginSdkEntryOwners,
-  ],
-  [
-    /^scripts\/lib\/plugin-sdk-deprecated-public-subpaths\.json$/u,
-    [
-      "check-deprecated-api-usage",
-      "src/plugins/contracts/plugin-sdk-package-contract-guardrails.test.ts",
-      "plugin-sdk-surface-report",
-      "build-all",
-    ],
-  ],
-  [/^scripts\/lib\/plugin-sdk-entries\.(?:mjs|mts)$/u, pluginSdkEntryOwners],
-  [
-    /^scripts\/lib\/official-external-channel-(?:catalog|seed)\.json$/u,
-    [
-      "src/plugins/official-external-plugin-catalog.test.ts",
-      releaseCheck,
-      "test/official-channel-catalog.test.ts",
-    ],
-  ],
-  [
-    /^scripts\/lib\/official-external-provider-catalog\.json$/u,
-    ["src/plugins/official-external-plugin-catalog.test.ts", releaseCheck],
-  ],
-  [
-    /^scripts\/lib\/official-external-plugin-catalog\.json$/u,
-    ["src/plugins/official-external-plugin-catalog.test.ts", releaseCheck],
-  ],
-  [
-    /^scripts\/lib\/workspace-bootstrap-smoke\.mts$/u,
-    [releaseCheck, "test/openclaw-npm-release-check.test.ts"],
-  ],
-  [/^scripts\/lib\/extension-test-plan\.(?:mjs|mts)$/u, ["test-extension"]],
-  [
-    /^scripts\/lib\/recommended-tool-installs\.json$/u,
-    ["src/plugins/recommended-tool-installs.test.ts", releaseCheck],
-  ],
-  [/^scripts\/docker\/install-sh-common\/version-parse\.sh$/u, [installDocker]],
-  [
-    /^scripts\/lib\/local-build-metadata(?:-paths)?\.(?:mjs|mts)$/u,
-    [
-      "src/infra/build-stamp.test.ts",
-      "runtime-postbuild-stamp",
-      runNode,
-      "src/infra/package-dist-inventory.test.ts",
-      releaseCheck,
-      "test/openclaw-npm-release-check.test.ts",
-      "check-gateway-watch-regression",
-      "check-openclaw-package-tarball",
-      crossOsReleaseChecks,
-    ],
-  ],
-  [
-    /^scripts\/lib\/package-dist-imports\.mjs$/u,
-    [
-      "check-package-dist-imports",
-      "check-openclaw-package-tarball",
-      "postinstall-bundled-plugins",
-      releaseCheck,
-    ],
-  ],
-  [
-    /^scripts\/lib\/build-metadata\.sh$/u,
-    [
-      "test/scripts/docker-setup.test.ts",
-      "apple-release-source-check",
-      "ios-version",
-      "package-mac-app",
-      installDocker,
-    ],
-  ],
-  [/^scripts\/lib\/plistbuddy\.sh$/u, ["create-dmg", "package-mac-app", "package-mac-dist"]],
-  [
-    /^scripts\/lib\/swift-toolchain\.sh$/u,
-    ["package-mac-app", "package-mac-dist", "xcode-test-logs"],
-  ],
-  [/^scripts\/stage-cua-driver-macos\.sh$/u, ["package-mac-app"]],
-  [
-    /^scripts\/(stage-cloudflared-macos\.sh|lib\/cloudflared-macos\.json)$/u,
-    ["stage-cloudflared-macos", "package-mac-app"],
-  ],
-  [
-    /^scripts\/lib\/npm-publish-plan\.mjs$/u,
-    [
-      "test/npm-publish-plan.test.ts",
-      "test/openclaw-npm-release-check.test.ts",
-      npmPostpublish,
-      "test/plugin-npm-release.test.ts",
-      "test/plugin-clawhub-release.test.ts",
-      "release-upgrade-baseline",
-      "android-version",
-      "ios-version",
-      "upgrade-survivor-baselines",
-      "upgrade-survivor-config-recipe",
-    ],
-  ],
-  [/^scripts\/lib\/npm-pack-budget\.mts$/u, [releaseCheck, installDocker]],
-  [
-    /^scripts\/lib\/actions-artifact-archive\.mjs$/u,
-    ["full-release-candidate-reuse", "plugin-publication-artifact"],
-  ],
-  [
-    /^scripts\/(?:lib\/)?full-release-candidate-reuse\.(?:mjs|d\.mts)$/u,
-    ["full-release-candidate-reuse"],
-  ],
-  [
-    /^scripts\/lib\/static-extension-assets\.(?:mjs|mts)$/u,
-    ["bundled-plugin-assets", "runtime-postbuild", runNode, "plugin-npm-runtime-build-args"],
-  ],
-  [
-    /^scripts\/lib\/plugin-npm-runtime-build\.(?:mjs|mts)$/u,
-    ["plugin-npm-runtime-build-args", "test/plugin-npm-runtime-build.test.ts"],
-  ],
-  [/^scripts\/lib\/run-node\.(?:mjs|mts)$/u, [runNode]],
-  [
-    /^\.agents\/skills\/openclaw-changelog-update\/scripts\/verify-release-notes\.mjs$/u,
-    ["release-notes-ledger", "verify-release-notes"],
-  ],
-  [
-    /^scripts\/e2e\/lib\/docker-stats\/assert-resource-ceiling\.mjs$/u,
-    ["docker-stats-resource-ceiling"],
-  ],
-  [
-    /^scripts\/e2e\/mcp-channels-docker\.sh$/u,
-    [dockerBuild, "docker-e2e-observability", dockerE2e, pluginPrerelease],
-  ],
-  [
-    /^scripts\/e2e\/cron-mcp-cleanup-docker\.sh$/u,
-    [dockerBuild, "docker-e2e-observability", dockerE2e, pluginPrerelease],
-  ],
-  [
-    /^scripts\/e2e\/(?:mcp-code-mode-gateway-(?:live-)?docker|lib\/mcp-code-mode\/scenario)\.sh$/u,
-    [dockerBuild, dockerE2e, pluginPrerelease, "mcp-code-mode-gateway-client"],
-  ],
-  [
-    /^scripts\/e2e\/agent-bundle-mcp-tools-docker\.sh$/u,
-    [
-      dockerBuild,
-      dockerE2e,
-      pluginPrerelease,
-      "src/agents/agent-bundle-mcp-runtime.test.ts",
-      "src/agents/agent-bundle-mcp-tools.materialize.test.ts",
-    ],
-  ],
-  [/^scripts\/lib\/tsgo-sparse-guard\.(?:mjs|mts)$/u, ["run-tsgo", "changed-lanes"]],
-  [
-    new RegExp(
-      [
-        "^(?:scripts\\/materialize-clawhub-cli\\.sh|",
-        "\\.github\\/release\\/clawhub-cli\\/package(?:-lock)?\\.json)$",
-      ].join(""),
-      "u",
-    ),
-    [packageAcceptance, "plugin-clawhub-new-workflow"],
-  ],
-  [
-    new RegExp(
-      [
-        "^(?:scripts\\/materialize-vercel-cli\\.sh|",
-        "\\.github\\/release\\/vercel-cli\\/package(?:-lock)?\\.json)$",
-      ].join(""),
-      "u",
-    ),
-    ["test/scripts/vercel-container-registry-publish.test.ts"],
-  ],
-  [
-    /^scripts\/lib\/generated-text-asset\.mts$/u,
-    ["build-diffs-viewer-runtime", "bundled-plugin-assets"],
-  ],
-  [/^scripts\/check-plugin-npm-runtime-builds\.mts$/u, ["plugin-npm-runtime-build-args"]],
-  [
-    /^scripts\/install\.sh$/u,
-    [
-      "install-sh",
-      installDocker,
-      "website-installer-sync-workflow",
-      crossOsReleaseChecks,
-      changedScope,
-    ],
-  ],
-  [
-    /^scripts\/sparkle-build\.ts$/u,
-    ["test/appcast.test.ts", releaseCheck, "package-mac-app", "package-mac-dist"],
-  ],
-  [
-    /^test\/vitest\/vitest\.contracts-paths\.mjs$/u,
-    [
-      "test-projects",
-      "test/vitest-projects-config.test.ts",
-      "test/vitest/vitest.contracts-channel-surface.config.ts",
-      "test/vitest/vitest.contracts-channel-config.config.ts",
-      "test/vitest/vitest.contracts-channel-registry.config.ts",
-      "test/vitest/vitest.contracts-channel-session.config.ts",
-    ],
-  ],
-  [/^scripts\/e2e\/openai-chat-tools-docker\.sh$/u, [openaiChatToolsE2e, dockerE2e]],
-  [
-    /^scripts\/e2e\/session-runtime-context-docker\.sh$/u,
-    [
-      dockerE2e,
-      "src/agents/embedded-agent-runner/run/runtime-context-prompt.test.ts",
-      "src/agents/embedded-agent-runner/transcript-rewrite.test.ts",
-    ],
-  ],
-  [
-    new RegExp(
-      [
-        "^scripts\\/e2e\\/(?!(?:config-reload-source|",
-        "kitchen-sink-(?:plugin|rpc)|npm-telegram-live|onboard|openai-chat-tools|",
-        "plugin-lifecycle-matrix|release-media-memory|session-runtime-context|",
-        "update-corrupt-plugin)-docker\\.sh$).+-docker\\.sh$",
-      ].join(""),
-      "u",
-    ),
-    [dockerBuild, dockerE2e],
-  ],
-  [/^scripts\/e2e\/kitchen-sink-rpc-docker\.sh$/u, [dockerBuild, pluginPrerelease]],
-  [/^scripts\/e2e\/kitchen-sink-plugin-docker\.sh$/u, [dockerBuild, pluginPrerelease]],
-  [/^scripts\/e2e\/plugin-lifecycle-matrix-docker\.sh$/u, [dockerBuild]],
-  [
-    /^scripts\/e2e\/release-media-memory-docker\.sh$/u,
-    [dockerE2e, "release-media-memory-scenario"],
-  ],
-  [/^scripts\/e2e\/codex-media-path-docker\.sh$/u, ["codex-media-path-client"]],
-  [/^scripts\/e2e\/live-plugin-tool-docker\.sh$/u, ["live-plugin-tool-assertions"]],
-  [/^scripts\/e2e\/onboard-docker\.sh$/u, [dockerBuild, "openclaw-test-state"]],
-  [
-    new RegExp(
-      [
-        "^scripts\\/e2e\\/(?:codex-npm-plugin-live|config-reload-source|",
-        "gateway-network|npm-onboard-channel-agent|doctor-install-switch|",
-        "update-channel-switch|skill-install|upgrade-survivor|",
-        "update-corrupt-plugin|release-(?:plugin-marketplace|typed-onboarding|",
-        "upgrade-user-journey|user-journey)|plugin-binding-command-escape)-docker",
-        "\\.sh$",
-      ].join(""),
-      "u",
-    ),
-    [packageAcceptance],
-  ],
-  [
-    /^scripts\/e2e\/npm-onboard-channel-agent-docker\.sh$/u,
-    ["npm-onboard-channel-agent-assertions"],
-  ],
-  [/^scripts\/docker\/cleanup-smoke\/Dockerfile$/u, [dockerCache, dockerDigests, dockerBuild]],
-  [
-    /^scripts\/docker\/install-sh-(?:e2e|nonroot|smoke)\/Dockerfile$/u,
-    [dockerCache, dockerDigests, installDocker],
-  ],
-  [
-    /^scripts\/docker\/sandbox\/Dockerfile$/u,
-    [dockerCache, dockerDigests, "src/dockerfile.test.ts"],
-  ],
-  [
-    /^scripts\/docker\/sandbox\/Dockerfile\.browser$/u,
-    [dockerCache, dockerDigests, "src/agents/sandbox/browser.create.test.ts"],
-  ],
-  [/^scripts\/docker\/sandbox\/Dockerfile\.common$/u, [dockerCache]],
-  [/^scripts\/e2e\/Dockerfile$/u, [dockerCache, dockerDigests, dockerBuild, dockerE2e]],
-  [/^scripts\/e2e\/Dockerfile\.qr-import$/u, [dockerCache, dockerDigests, dockerBuild]],
-  [
-    /^scripts\/e2e\/plugin-binding-command-escape\.Dockerfile$/u,
-    [dockerDigests, dockerBuild, dockerE2e],
-  ],
-  [
-    new RegExp(
-      [
-        "^(?:scripts\\/e2e|test\\/e2e\\/qa-lab\\/runtime)\\/agent-bundle-mcp-tools-doc",
-        "ker(?:-client)?\\.(?:sh|ts)$",
-      ].join(""),
-      "u",
-    ),
-    [
-      "src/agents/agent-bundle-mcp-runtime.test.ts",
-      "src/agents/agent-bundle-mcp-tools.materialize.test.ts",
-    ],
-  ],
-  [
-    /^test\/e2e\/qa-lab\/runtime\/system-agent-first-run-docker-client\.ts$/u,
-    [
-      "src/cli/program/register.onboard.test.ts",
-      "src/cli/run-main.test.ts",
-      "src/cli/run-main.exit.test.ts",
-      "src/commands/system-agent-with-inference.test.ts",
-      "src/system-agent/assistant.configured.test.ts",
-      "src/system-agent/assistant.test.ts",
-      "src/system-agent/system-agent.test.ts",
-      "src/system-agent/operations.test.ts",
-      "src/system-agent/overview.test.ts",
-      "src/system-agent/audit.test.ts",
-    ],
-  ],
-  [
-    /^scripts\/e2e\/system-agent-first-run-spec\.json$/u,
-    ["src/system-agent/operations.test.ts", "src/system-agent/audit.test.ts"],
-  ],
-  [
-    /^scripts\/e2e\/system-agent-rescue-docker-client\.ts$/u,
-    [
-      "src/system-agent/rescue-policy.test.ts",
-      "src/system-agent/rescue-message.test.ts",
-      "src/system-agent/operations.test.ts",
-      "src/system-agent/audit.test.ts",
-    ],
-  ],
-  [
-    /^scripts\/e2e\/session-runtime-context-docker(?:-client)?\.(?:sh|ts)$/u,
-    [
-      "src/agents/embedded-agent-runner/run/runtime-context-prompt.test.ts",
-      "src/agents/embedded-agent-runner/transcript-rewrite.test.ts",
-    ],
-  ],
-  [
-    new RegExp(
-      [
-        "^(?:scripts\\/e2e\\/(?!(?:cron-mcp-cleanup-docker-client\\.ts)$)(?:agent-bu",
-        "ndle-mcp-tools|mcp-[^/]+-docker|cron-mcp-cleanup-docker|",
-        "bundled-plugin-install-uninstall|plugin-update-unchanged).+|",
-        "test\\/e2e\\/qa-lab\\/runtime\\/mcp-channels-docker-client\\.ts)$",
-      ].join(""),
-      "u",
-    ),
-    [pluginPrerelease, dockerE2e],
-  ],
-  [
-    new RegExp(
-      [
-        "^(?:scripts\\/e2e\\/mcp-code-mode-gateway-(?:docker|live-docker|",
-        "docker-client).+|scripts\\/mcp-code-mode-gateway-e2e\\.ts)$",
-      ].join(""),
-      "u",
-    ),
-    ["mcp-code-mode-gateway-client"],
-  ],
-  [
-    /^scripts\/e2e\/(?:mcp-channels|cron-cli|cron-mcp-cleanup)-docker\.sh$/u,
-    ["docker-e2e-observability"],
-  ],
-  [
-    /^scripts\/e2e\/cron-mcp-cleanup-docker-client\.ts$/u,
-    [
-      "cron-mcp-cleanup-docker-client",
-      "src/gateway/server.cron.test.ts",
-      "src/gateway/server-methods/agent.test.ts",
-      "src/cron/isolated-agent/run.fast-mode.test.ts",
-      "src/cron/active-jobs-manual-run.test.ts",
-    ],
-  ],
-  [/^scripts\/e2e\/cron-mcp-cleanup-docker\.sh$/u, ["cron-mcp-cleanup-docker-client"]],
-  [
-    /^test\/e2e\/qa-lab\/runtime\/mcp-channels\.fixture\.ts$/u,
-    ["test/e2e/qa-lab/runtime/mcp-gateway-transport.e2e.test.ts", "cron-mcp-cleanup-docker-client"],
-  ],
-  [
-    /^scripts\/e2e\/lib\/auth-profile-store-assertions\.mjs$/u,
-    ["release-scenarios-assertions", "npm-onboard-channel-agent-assertions"],
-  ],
-  [
-    /^scripts\/lib\/plugin-npm-package-manifest\.(?:mjs|mts)$/u,
-    ["plugin-npm-package-manifest-args", "test/plugin-npm-package-manifest.test.ts"],
-  ],
-  [
-    /^scripts\/e2e\/lib\/release-assertion-files\.mjs$/u,
-    ["release-scenarios-assertions", "release-user-journey-assertions"],
-  ],
-  [/^scripts\/e2e\/lib\/fixtures\/config\.mjs$/u, ["fixture-config"]],
-  [/^scripts\/e2e\/lib\/fixtures\/plugins\.mjs$/u, ["fixture-plugin-commands"]],
-  [
-    /^scripts\/e2e\/lib\/codex-app-server-fixture\.mjs$/u,
-    ["codex-media-path-client", "test/e2e/qa-lab/runtime/codex-auth-product-proof.e2e.test.ts"],
-  ],
-  [
-    /^scripts\/e2e\/lib\/incremental-line-reader\.mjs$/u,
-    [
-      "incremental-line-reader",
-      "config-reload-log-scanner",
-      "codex-media-path-client",
-      "test/e2e/qa-lab/runtime/codex-auth-product-proof.e2e.test.ts",
-    ],
-  ],
-  [
-    /^scripts\/e2e\/lib\/fixture\.mjs$/u,
-    ["fixture-config", "fixtures-workspace", "fixture-plugin-commands"],
-  ],
-  [
-    /^test\/e2e\/qa-lab\/runtime\/openai-image-auth-docker-client\.ts$/u,
-    [
-      "openai-image-auth-docker-client",
-      "extensions/openai/image-generation-provider.test.ts",
-      "src/image-generation/openai-compatible-image-provider.test.ts",
-    ],
-  ],
-  [
-    /^test\/e2e\/qa-lab\/runtime\/codex-auth-app-server\.fixture\.mjs$/u,
-    ["test/e2e/qa-lab/runtime/codex-auth-product-proof.e2e.test.ts"],
-  ],
-  [
-    /^scripts\/e2e\/lib\/openai-web-search-minimal\/(?:mock-server\.mjs|scenario\.sh)$/u,
-    [
-      "test/e2e/qa-lab/runtime/openai-web-search-minimal.e2e.test.ts",
-      "test/e2e/qa-lab/runtime/openai-web-search-minimal-assertions.e2e.test.ts",
-    ],
-  ],
-  [
-    /^scripts\/e2e\/lib\/openwebui\/http-probe\.mjs$/u,
-    ["test/e2e/qa-lab/runtime/openwebui-probe.e2e.test.ts"],
-  ],
-  [
-    /^scripts\/e2e\/(?:browser-cdp-snapshot-docker\.sh|lib\/env-limits\.mjs)$/u,
-    ["e2e-helper-env-limits"],
-  ],
-  [/^scripts\/e2e\/skill-install-docker\.sh$/u, ["e2e-shell-tempfiles"]],
-  [/^scripts\/e2e\/npm-onboard-channel-agent-docker\.sh$/u, [pluginPrerelease]],
-  [
-    /^scripts\/e2e\/lib\/clawhub-fixture-server\.cjs$/u,
-    ["clawhub-fixture-server", pluginPrerelease],
-  ],
-  [
-    /^scripts\/e2e\/lib\/codex-media-path\/jsonl-request-tail\.mts$/u,
-    ["codex-media-path-client", "test/e2e/qa-lab/runtime/codex-auth-product-proof.e2e.test.ts"],
-  ],
-  [
-    /^scripts\/e2e\/lib\/codex-npm-plugin-live\/assertions\.mjs$/u,
-    ["codex-install-assertions", dockerBuild],
-  ],
-  [
-    /^scripts\/e2e\/(?:lib\/openai-chat-tools\/scenario\.sh|openai-chat-tools-docker\.sh)$/u,
-    [openaiChatToolsE2e],
-  ],
-  [/^scripts\/e2e\/lib\/openai-chat-tools\/write-config\.mjs$/u, [openaiChatToolsE2e]],
-  [
-    /^scripts\/e2e\/openai-web-search-minimal-docker\.sh$/u,
-    [
-      "test/e2e/qa-lab/runtime/openai-web-search-minimal.e2e.test.ts",
-      "test/e2e/qa-lab/runtime/openai-web-search-minimal-assertions.e2e.test.ts",
-    ],
-  ],
-  [
-    /^scripts\/e2e\/openwebui-docker\.sh$/u,
-    ["test/e2e/qa-lab/runtime/openwebui-probe.e2e.test.ts", "fixture-config"],
-  ],
-];
 function resolveSemanticToolingTargets(changedPath: string) {
   return SEMANTIC_TOOLING_TARGET_PATTERNS.flatMap(([pattern, owners]) =>
     pattern.test(changedPath) ? resolveToolingTestOwnerTargets(...owners) : [],
@@ -4293,7 +3306,6 @@ function hasToolingSourceOwner(changedPath: string, implementationPath: string):
   );
 }
 
-/** Inputs that retain the full maintainer-tooling family in automatic CI. */
 export function isToolingTestOwnerPath(changedPath: string): boolean {
   const implementationPath = changedPath.endsWith(".d.mts")
     ? changedPath.replace(/\.d\.mts$/u, ".mjs")
@@ -4347,8 +3359,6 @@ function resolveToolingTestTargets(
   ) {
     return null;
   }
-  // Test-runner declarations still share their implementation owner. Script
-  // declaration sidecars are gone, so this no longer aliases scripts/*.d.mts.
   const implementationPath =
     !changedPath.startsWith("scripts/") && changedPath.endsWith(".d.mts")
       ? changedPath.replace(/\.d\.mts$/u, ".mjs")
@@ -4408,7 +3418,6 @@ function resolveToolingTestTargets(
     semanticTargets.length ||
     conventionalTargets?.length,
   );
-  // A conventional filename is an owner hint, not an exhaustive consumer list.
   const importGraphResult =
     !options.boundedOwners &&
     (!hasDirectOwner || conventionalTargets?.length) &&
@@ -4427,7 +3436,6 @@ function resolveToolingTestTargets(
           })
       : [];
   if (toolingTestSource && importGraphResult === null) {
-    // Keep caller fallbacks; a partial literal reference cannot prove an opaque frontier.
     return null;
   }
   const importGraphTargets = importGraphResult ?? [];
@@ -4446,7 +3454,6 @@ function resolveToolingTestTargets(
     ...importGraphTargets,
     ...referenceTargets,
     ...(githubYamlGuardTargets ?? []),
-    // Root aliases also control native bundling; keep the existing tooling owners.
     ...(changedPath === "tsconfig.json" ? MERMAID_RENDERER_TEST_TARGETS : []),
   ];
   if (targets.length > 0 || isWorkflowLintConfigPath(implementationPath)) {
@@ -4523,14 +3530,6 @@ function resolveAppcastTargets(changedPath: string) {
   return /^appcast(?:-(?:arm64|x86_64))?\.xml$/u.test(changedPath) ? APPCAST_TEST_TARGETS : null;
 }
 
-function resolveKovaSchemaTestTargets(changedPath: string) {
-  // The workflow fixture reads schema bytes, so imports cannot express this dependency.
-  return changedPath === "src/config/zod-schema.agent-defaults.ts" ||
-    changedPath === "src/config/zod-schema.agent-defaults-base.ts"
-    ? ["test/scripts/openclaw-performance-workflow.test.ts"]
-    : [];
-}
-
 function resolvePreciseChangedTestTargets(
   changedPath: string,
   options: ChangedTestTargetOptions & { skipImportGraph?: boolean },
@@ -4597,14 +3596,15 @@ function isDeletedChangedTestTarget(changedPath: string, cwd: string) {
 function resolveConventionalChangedOwnerTargets(
   changedPath: string,
   cwd: string,
-  maxDirectoryTests?: number,
+  aggressive?: ChangedTestTargetOptions["aggressive"],
 ) {
   if (!isRoutableChangedTarget(changedPath) || changedPath.endsWith(".live.test.ts")) {
     return [];
   }
   const stem = changedPath.replace(/\.[cm]?[jt]sx?$/u, "");
   const files = listImportGraphFilesForCwd(cwd, { tooling: true });
-  if (maxDirectoryTests !== undefined) {
+  if (aggressive) {
+    const { maxDirectoryTests, preferNamedTestFamilies } = aggressive;
     const directory = path.posix.dirname(changedPath);
     const adjacent = files.filter(
       (file) =>
@@ -4612,9 +3612,22 @@ function resolveConventionalChangedOwnerTargets(
         isTestFileTarget(file) &&
         !file.endsWith(".live.test.ts"),
     );
-    return adjacent.length <= maxDirectoryTests
-      ? adjacent
-      : adjacent.filter((file) => file.startsWith(stem));
+    if (adjacent.length > maxDirectoryTests) {
+      return adjacent.filter((file) => file.startsWith(stem));
+    }
+    if (
+      preferNamedTestFamilies &&
+      TOOLING_IMPORTABLE_FILE_EXTENSIONS.some((ext) => changedPath.endsWith(ext)) &&
+      !isTestOnlyPath(changedPath)
+    ) {
+      const family = adjacent.filter(
+        (file) => file.startsWith(`${stem}.`) || file.startsWith(`${stem}-`),
+      );
+      if (family.length > 0) {
+        return family;
+      }
+    }
+    return adjacent;
   }
   const siblings = files.filter(
     (file) =>
@@ -4627,8 +3640,6 @@ function resolveConventionalChangedOwnerTargets(
     return [];
   }
   const directory = path.posix.dirname(changedPath);
-  // Root leaves have no narrower conventional owner; their importers and smoke
-  // coverage must not turn into a whole-repository directory selection.
   return [".", "src", "test", "extensions", "packages", "ui"].includes(directory)
     ? []
     : [directory];
@@ -4669,8 +3680,6 @@ function resolveChangedTestOwnerAreas(targets: string[], cwd: string): string[] 
 }
 
 function changedModuleExports(changedPath: string, cwd: string, baseRef: string | undefined) {
-  // Preflight already fetched and selected this base. Do not rediscover a merge
-  // base: a depth-one PR merge still has the exact comparison tree available.
   if (!baseRef || /\.c[jt]s$/u.test(changedPath) || !fs.existsSync(path.join(cwd, changedPath))) {
     return true;
   }
@@ -4706,6 +3715,7 @@ function newlyConsumedMockModules(
   const current = readTestSelectorImportNames(fs.readFileSync(path.join(cwd, changedPath), "utf8"));
   const files = new Set(graph.files);
   const aliases = getImportGraphAliases(cwd);
+  readImportGraphEdges(cwd, [changedPath], files, { tooling: true, runtimeOnly: true });
   const typeOnly = cachedImportGraphEdges.get(`${cwd}\0true\0${changedPath}`)?.typeOnlySpecifiers;
   const candidates = [...current].flatMap(([specifier, names]) => {
     if (typeOnly?.has(specifier)) {
@@ -4803,23 +3813,19 @@ function resolveBoundedChangedTestTargetPlan(
       !RUNNABLE_VITEST_CONFIG_TARGETS.has(target) &&
       !isExistingDirectoryTarget(target, cwd) &&
       isLikelyFileTarget(target)
-        ? resolveConventionalChangedOwnerTargets(target, cwd, options.aggressive?.maxDirectoryTests)
+        ? resolveConventionalChangedOwnerTargets(target, cwd, options.aggressive)
         : [target],
     );
     const pluginPackageOwner =
       getChangedPathFacts(changedPath).surface === "extension" &&
       path.posix.basename(changedPath) === "package.json"
-        ? resolveConventionalChangedOwnerTargets(
-            changedPath,
-            cwd,
-            options.aggressive?.maxDirectoryTests,
-          )
+        ? resolveConventionalChangedOwnerTargets(changedPath, cwd, options.aggressive)
         : [];
     const explicitOwners = uniqueOrdered([...(mappedOwners ?? []), ...pluginPackageOwner]);
     const conventionalCandidates = resolveConventionalChangedOwnerTargets(
       changedPath,
       cwd,
-      options.aggressive?.maxDirectoryTests,
+      options.aggressive,
     );
     const conventionalOwners = adaptiveMarkdown(conventionalCandidates);
     const retainedConventional = new Set(conventionalOwners);
@@ -4854,16 +3860,27 @@ function resolveBoundedChangedTestTargetPlan(
     let directImporters = new Set<string>();
     let affectedTests: string[] = [];
     if (!onlyTestPaths || testsHaveConsumers) {
-      // Deleted and non-source inputs share one resolution universe for the whole plan.
       graph ??= getImportGraph(cwd, graphOptions, changedPaths);
       directImporters = new Set(walkAffectedTestsFromImportGraph([changedPath], graph, 1));
       const directCount = new Set(graph.reverseImports.get(changedPath)).size;
-      const depth = options.aggressive
-        ? directCount < options.aggressive.maxDirectImporters
+      const depth = !options.aggressive
+        ? undefined
+        : directCount < options.aggressive.maxDirectImporters
           ? 2
-          : 1
-        : undefined;
+          : 1;
       affectedTests = walkAffectedTestsFromImportGraph([changedPath], graph, depth);
+      if (options.aggressive?.transitiveOwners?.test(changedPath)) {
+        const directory = path.posix.dirname(changedPath);
+        const packageRoot = /^(?:src|packages|extensions)\/[^/]+(?:\/src)?$/u.test(directory);
+        if (!packageRoot) {
+          affectedTests = uniqueOrdered([
+            ...affectedTests,
+            ...walkAffectedTestsFromImportGraph([changedPath], graph).filter((file) =>
+              file.startsWith(`${directory}/`),
+            ),
+          ]);
+        }
+      }
     }
     if (graph) {
       const changedExports =
@@ -4873,8 +3890,6 @@ function resolveBoundedChangedTestTargetPlan(
         ...(changedExports ? [changedPath] : []),
         ...newlyConsumedMockModules(changedPath, cwd, options.baseRef, graph),
       ]);
-      // Newly using an existing export only affects fixtures that also execute
-      // this caller. Export-set changes retain every mock owner independently.
       const callerTests = new Set(
         mockedModules.some((mocked) => !changedExports || mocked !== changedPath)
           ? walkAffectedTestsFromImportGraph([changedPath], graph)
@@ -4882,8 +3897,6 @@ function resolveBoundedChangedTestTargetPlan(
       );
       for (const mocked of mockedModules) {
         const mockConsumers = graph.reverseMocks.get(mocked) ?? [];
-        // Shared installers can sit arbitrarily far from tests. Ordinary
-        // importer hub/depth caps must not hide an incomplete module mock.
         const mockTests = uniqueOrdered([
           ...mockConsumers.filter(isTestFileTarget),
           ...walkAffectedTestsFromImportGraph(mockConsumers, graph),
@@ -4892,7 +3905,6 @@ function resolveBoundedChangedTestTargetPlan(
         options.onSelection?.({ rule: "mock-export-consumer", input: mocked, targets: mockTests });
       }
     }
-    // Direct readers keep their coverage without broadening the owner's transitive area.
     const importers = affectedTests.filter(
       (file) =>
         options.aggressive ||
@@ -4942,8 +3954,6 @@ function resolveBoundedChangedTestTargetPlan(
       const windowsTargets =
         manifest === "package.json" ? changedWindowsTestInventory(cwd, options.baseRef) : null;
       if (windowsTargets !== null) {
-        // Windows inventory edits do not change the package's runtime API.
-        // Keep manifest readers above and admit new Windows targets explicitly.
         targets.push(...windowsTargets);
         options.onSelection?.({
           rule: "windows-test-inventory",
@@ -4975,8 +3985,6 @@ function resolveBoundedChangedTestTargetPlan(
           )
             ? packagePaths
             : undefined,
-        // Resolved aliases share the module graph's hub cutoff. Traversing again
-        // from package readers would bypass it for mixed import styles.
         direct: true,
       }).tests;
       targets.push(...consumers);
@@ -4987,16 +3995,10 @@ function resolveBoundedChangedTestTargetPlan(
     mode: "targets",
     ownerTargets: uniqueOrdered(ownerTargets),
     ownerAreas: uniqueOrdered(ownerAreas),
-    targets: uniqueOrdered([
-      ...targets,
-      ...(options.watchMode ? [] : changedPaths.flatMap(resolveKovaSchemaTestTargets)),
-    ]),
+    targets: uniqueOrdered(targets),
   };
 }
 
-/**
- * Maps changed repo paths to the smallest useful Vitest target plan.
- */
 export function resolveChangedTestTargetPlan(
   changedPaths: string[],
   options: ChangedTestTargetOptions = {},
@@ -5058,10 +4060,7 @@ export function resolveChangedTestTargetPlan(
   }
   const plan: ChangedTestTargetPlan = {
     mode: "targets",
-    targets: uniqueOrdered([
-      ...targets,
-      ...(options.watchMode ? [] : executableChangedPaths.flatMap(resolveKovaSchemaTestTargets)),
-    ]),
+    targets: uniqueOrdered(targets),
   };
   if (skippedBroadFallbackPaths.length > 0) {
     plan.skippedBroadFallbackPaths = [...new Set(skippedBroadFallbackPaths)];
@@ -5142,16 +4141,16 @@ function classifyTarget(arg: string, cwd: string, beforeDatabaseWorkerOwnership 
   if (isAgentsSpawnProductionBoundaryTestFile(relative)) {
     return agentVitestProjectOwners.spawnProductionBoundary.kind;
   }
-  if (isControlUiE2eTarget(relative)) {
+  if (isControlUiE2eTarget(relative, cwd)) {
     return "uiE2e";
   }
   if (packageContractTestFiles.includes(relative)) {
     return "packageContract";
   }
-  if (isUiIsolatedTestFile(relative)) {
+  if (isUiIsolatedTestFile(relative, cwd)) {
     return "uiIsolated";
   }
-  if (uiTimingTestFiles.includes(relative)) {
+  if (isUiTimingTestFile(relative, cwd)) {
     return "uiTiming";
   }
   if (isUiBrowserTestFile(relative)) {
@@ -5176,13 +4175,9 @@ function classifyTarget(arg: string, cwd: string, beforeDatabaseWorkerOwnership 
   if (relative.startsWith("src/plugins/contracts/")) {
     return "contractsPlugin";
   }
-  // These tests share stateful runner mocks and must keep the dedicated serial
-  // owner even when their contents also qualify for a unit-fast lane.
   if (agentVitestProjectOwners.embeddedIncompleteTurn.include.includes(relative)) {
     return agentVitestProjectOwners.embeddedIncompleteTurn.kind;
   }
-  // Explicit isolation ownership wins over inferred unit-fast eligibility.
-  // Otherwise a thin wrapper can move a stateful tooling test into a shared worker.
   if (isToolingIsolatedTestFile(relative)) {
     return "toolingIsolated";
   }
@@ -5301,7 +4296,6 @@ function classifyTarget(arg: string, cwd: string, beforeDatabaseWorkerOwnership 
     return "autoReply";
   }
   if (isPathAtOrUnder(relative, agentVitestProjectOwners.all.root)) {
-    // Focused runs must preserve the full suite's isolated harness and hook-timeout contracts.
     if (
       relative === agentVitestProjectOwners.all.root ||
       relative === AGENTS_EMBEDDED_AGENT_TEST_ROOT
@@ -5389,7 +4383,6 @@ function shouldUseWholeConfigTarget(kind: string, targetArg: string, cwd: string
     return false;
   }
   const relative = toRepoRelativeTarget(targetArg, cwd);
-  // Source files need whole-project coverage; existing directories already define a test scope.
   if (isTestFileTarget(relative) || isExistingDirectoryTarget(targetArg, cwd)) {
     return false;
   }
@@ -5402,6 +4395,7 @@ function shouldUseWholeConfigTarget(kind: string, targetArg: string, cwd: string
 export function createVitestArgs(
   params: Pick<VitestRunPlan, "config" | "forwardedArgs" | "watchMode"> & {
     env?: NodeJS.ProcessEnv;
+    nativeCommand?: string;
   },
 ) {
   return [
@@ -5409,7 +4403,7 @@ export function createVitestArgs(
     "node",
     ...resolveVitestNodeArgs(params.env),
     resolveVitestCliEntry(),
-    ...(params.watchMode ? [] : ["run"]),
+    ...(params.nativeCommand === "run" || params.nativeCommand === "list" ? [] : ["run"]),
     "--config",
     params.config,
     ...(params.config === UI_E2E_VITEST_CONFIG ? ["--configLoader", "runner"] : []),
@@ -5424,43 +4418,87 @@ export function createVitestPreflightPnpmArgs(config: string) {
   return ["exec", "node", "--import", "tsx", "scripts/ensure-playwright-chromium.mts"];
 }
 
-export function parseTestProjectsArgs(args: string[], cwd = process.cwd()) {
+export function parseTestProjectsArgs(argv: string[], cwd = process.cwd()) {
+  const { args, nativeSeparator, commandIndex } = resolveTestProjectsCliBoundary(argv);
   const forwardedArgs: string[] = [];
   const nonTargetArgs: string[] = [];
   const targetArgs: string[] = [];
+  const listGroups: { args: string[]; operand: boolean; target: boolean }[] = [];
+  let nativeTail: string[] = [];
   let watchMode = false;
   let passthrough = false;
+  const nativeCommand = commandIndex < 0 ? undefined : args[commandIndex];
 
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]!;
+    if (index === commandIndex) {
+      if (nativeCommand === "list") {
+        continue;
+      }
+      if (nativeCommand === "run") {
+        forwardedArgs.push(arg);
+        nonTargetArgs.push(arg);
+        continue;
+      }
+    }
     if (arg === "--") {
-      // The project wrapper consumes separators; direct native and batch calls retain theirs.
-      passthrough = targetArgs.length > 0;
+      if (index === nativeSeparator) {
+        nativeTail = args.slice(index);
+        forwardedArgs.push(...nativeTail);
+        nonTargetArgs.push(...nativeTail);
+        break;
+      }
+      passthrough = targetArgs.length > 0 || nativeCommand === "list";
       continue;
     }
     const watch = resolveBooleanModeFlag(args, index, "watch", "-w");
     if (watch) {
       watchMode = watch.value;
     }
-    // Preserve bare wrapper --watch's existing omission of the named run command.
     const next = args[index + 1];
-    if (!passthrough && arg === "--watch" && next !== "true" && next !== "false") {
+    if (arg === "--changed" && !passthrough && next === "--" && index + 1 !== nativeSeparator) {
+      forwardedArgs.push("--changed=HEAD");
+      nonTargetArgs.push("--changed=HEAD");
+      listGroups.push({ args: ["--changed=HEAD"], operand: false, target: false });
       continue;
     }
     forwardedArgs.push(arg);
     if (vitestOptionConsumesNextArg(arg, next)) {
       forwardedArgs.push(next!);
-      // Preserve operand occurrences even when their value also names a target.
       nonTargetArgs.push(arg, next!);
+      listGroups.push({ args: [arg, next!], operand: false, target: false });
       index++;
-    } else if (!passthrough && isPathLikeTargetArg(arg, cwd)) {
-      targetArgs.push(arg);
     } else {
-      nonTargetArgs.push(arg);
+      const target = !passthrough && isPathLikeTargetArg(arg, cwd);
+      if (target) {
+        targetArgs.push(arg);
+      } else {
+        nonTargetArgs.push(arg);
+      }
+      listGroups.push({ args: [arg], operand: !arg.startsWith("-"), target });
     }
   }
 
-  return { forwardedArgs, nonTargetArgs, targetArgs, watchMode };
+  const listOperands = listGroups.filter((group) => group.operand);
+  const listOptions = listGroups.filter((group) => !group.operand).flatMap((group) => group.args);
+  return {
+    forwardedArgs:
+      nativeCommand === "list"
+        ? ["list", ...listOperands.flatMap((group) => group.args), ...listOptions, ...nativeTail]
+        : forwardedArgs,
+    nonTargetArgs:
+      nativeCommand === "list"
+        ? [
+            "list",
+            ...listOperands.filter((group) => !group.target).flatMap((group) => group.args),
+            ...listOptions,
+            ...nativeTail,
+          ]
+        : nonTargetArgs,
+    targetArgs,
+    watchMode: nativeCommand !== "list" && watchMode,
+    ...(nativeCommand ? { nativeCommand } : {}),
+  };
 }
 
 export function buildVitestRunPlans(
@@ -5474,6 +4512,7 @@ export function buildVitestRunPlans(
     nonTargetArgs: remainingArgs,
     targetArgs,
     watchMode,
+    nativeCommand,
   } = parseTestProjectsArgs(args, cwd);
   const changedTargetArgs =
     targetArgs.length === 0
@@ -5519,6 +4558,9 @@ export function buildVitestRunPlans(
   }
 
   const nonTargetArgs = changedTargetArgs !== null ? activeForwardedArgs : remainingArgs;
+  prepareUnitFastTestFileInventory(
+    activeTargetArgs.map((target) => toRepoRelativeTarget(target, cwd)),
+  );
   const classifiedTargets = activeTargetArgs.map((targetArg) => ({
     targetArg,
     relative: toRepoRelativeTarget(targetArg, cwd),
@@ -5546,7 +4588,6 @@ export function buildVitestRunPlans(
           (isPathAtOrUnder(relative, "packages") ||
             isPathAtOrUnder(relative, agentVitestProjectOwners.all.root))))
     ) {
-      // Expanded selections already contribute their existing leaves through activeTargetArgs.
       return [];
     }
     return isTestFileTarget(relative) ||
@@ -5562,13 +4603,14 @@ export function buildVitestRunPlans(
     ({ kind, relative }) =>
       kind === "packageContract" && relative !== PACKAGE_CONTRACT_VITEST_CONFIG,
   );
-  // The wrapper removes its separator; remaining positional filters can widen
-  // a package file run beyond the package inventory. Option operands cannot.
   const hasE2eTarget =
-    classifiedTargets.some(({ kind }) => kind === "e2e") ||
-    (!explicitConfigTargets.includes(PACKAGE_CONTRACT_VITEST_CONFIG) &&
-      hasPackageFileTarget &&
-      collectVitestFileFilters(["run", ...nonTargetArgs]).length > 0);
+    nativeCommand !== "list" &&
+    (classifiedTargets.some(({ kind }) => kind === "e2e") ||
+      (!explicitConfigTargets.includes(PACKAGE_CONTRACT_VITEST_CONFIG) &&
+        hasPackageFileTarget &&
+        collectVitestFileFilters(
+          nativeCommand === "run" ? nonTargetArgs : ["run", ...nonTargetArgs],
+        ).length > 0));
   if (
     explicitConfigTargets.every(isVitestConfigFileTarget) &&
     impliedDatabaseWorkerTargets.length === 0
@@ -5593,6 +4635,8 @@ export function buildVitestRunPlans(
           },
           cwd,
           options.env,
+          undefined,
+          nativeCommand,
         ),
       );
   }
@@ -5600,7 +4644,6 @@ export function buildVitestRunPlans(
   const groupedTargets = new Map<string, string[]>();
   for (const { targetArg, relative, kind: targetKind } of classifiedTargets) {
     if (!watchMode && relative === AGENTS_EMBEDDED_AGENT_TEST_ROOT) {
-      // The recursive parent spans four harness owners; keep every isolated project intact.
       for (const { kind, include: targets } of embeddedAgentVitestProjectOwners) {
         const current = groupedTargets.get(kind) ?? [];
         for (const target of targets) {
@@ -5613,10 +4656,9 @@ export function buildVitestRunPlans(
       continue;
     }
 
-    // A requested Gateway aggregate already owns its child tests. Watch also
-    // keeps that aggregate; mixed E2E selections retain their serial build owner.
     const kind =
-      (targetKind === "gatewayDatabaseWorkers" ||
+      ((targetKind === "unitFastIsolated" && isPathAtOrUnder(relative, "src/gateway")) ||
+        targetKind === "gatewayDatabaseWorkers" ||
         (targetKind === "gatewayServer" && !isVitestConfigFileTarget(relative))) &&
       (watchMode || hasGatewayAggregateTarget)
         ? "gateway"
@@ -5676,7 +4718,9 @@ export function buildVitestRunPlans(
   const uiTargets = groupedTargets.get("ui") ?? [];
   const uiIncludePatterns = uiTargets.map((target) => toScopedIncludePattern(target, cwd));
   const matchesUiIncludePattern = createIncludePatternMatcher(uiIncludePatterns);
-  const impliedUiTimingTargets = uiTimingTestFiles.filter(matchesUiIncludePattern);
+  const impliedUiTimingTargets = uiIncludePatterns.length
+    ? getUiTimingTestFiles(cwd).filter(matchesUiIncludePattern)
+    : [];
   if (impliedUiTimingTargets.length > 0) {
     groupedTargets.set("uiTiming", [
       ...new Set([...(groupedTargets.get("uiTiming") ?? []), ...impliedUiTimingTargets]),
@@ -5701,7 +4745,9 @@ export function buildVitestRunPlans(
       ]);
     }
   }
-  const impliedUiIsolatedTargets = uiIsolatedTestFiles.filter(matchesUiIncludePattern);
+  const impliedUiIsolatedTargets = uiIncludePatterns.length
+    ? getUiIsolatedTestFiles(cwd).filter(matchesUiIncludePattern)
+    : [];
   if (impliedUiIsolatedTargets.length > 0) {
     const current = groupedTargets.get("uiIsolated") ?? [];
     for (const target of impliedUiIsolatedTargets) {
@@ -5711,8 +4757,6 @@ export function buildVitestRunPlans(
     }
     groupedTargets.set("uiIsolated", current);
   }
-  // Source-child ownership can cross shared suites (for example state tests).
-  // Match every active target so broad selections cannot silently omit excluded children.
   const impliedCliProcessTargets = cliProcessTestFiles.filter(matchesActiveIncludePattern);
   if (impliedCliProcessTargets.length > 0) {
     const current = groupedTargets.get("cliProcess") ?? [];
@@ -5732,7 +4776,14 @@ export function buildVitestRunPlans(
     ...impliedExtensionWorkerTargets,
   ];
   const previousWatchKinds = watchMode
-    ? new Set(classifiedTargets.map(({ targetArg }) => classifyTarget(targetArg, cwd, true)))
+    ? new Set(
+        classifiedTargets.map(({ targetArg, relative }) => {
+          const kind = classifyTarget(targetArg, cwd, true);
+          return kind === "unitFastIsolated" && isPathAtOrUnder(relative, "src/gateway")
+            ? "gateway"
+            : kind;
+        }),
+      )
     : new Set<string>();
   if (watchMode && (groupedTargets.size > 1 || previousWatchKinds.size > 1)) {
     if (impliedWatchWorkerTargets.length > 0 && previousWatchKinds.size === 1) {
@@ -5740,14 +4791,16 @@ export function buildVitestRunPlans(
       const wholeOwner = classifiedTargets.some(({ targetArg }) =>
         shouldUseWholeConfigTarget(previousKind, targetArg, cwd),
       );
+      const workerTests = [...databaseWorkerCoreTestFiles, ...databaseWorkerExtensionTestFiles];
+      if (wholeOwner) {
+        prepareUnitFastTestFileInventory(workerTests);
+      }
       return [
         {
           config: "test/vitest/vitest.database-worker-watch.config.ts",
           databaseWorkerWatchOwner: VITEST_CONFIG_BY_KIND[previousKind] ?? DEFAULT_VITEST_CONFIG,
           databaseWorkerWatchTests: wholeOwner
-            ? [...databaseWorkerCoreTestFiles, ...databaseWorkerExtensionTestFiles].filter(
-                (file) => classifyTarget(file, cwd, true) === previousKind,
-              )
+            ? workerTests.filter((file) => classifyTarget(file, cwd, true) === previousKind)
             : impliedWatchWorkerTargets,
           forwardedArgs: nonTargetArgs,
           includePatterns: wholeOwner
@@ -5781,23 +4834,26 @@ export function buildVitestRunPlans(
           includePatterns: null,
           watchMode,
         };
-        plans.push(...createBoundedExtensionPlans(plan, cwd, options.env));
+        plans.push(
+          ...createBoundedExtensionPlans(plan, cwd, options.env, undefined, nativeCommand),
+        );
       }
       continue;
     }
     const config = VITEST_CONFIG_BY_KIND[kind] ?? DEFAULT_VITEST_CONFIG;
     const useCliTargetArgs =
-      kind === "e2e" ||
-      kind === "packageContract" ||
-      grouped.every((targetArg) => isCanonicalAgentOwnerDirectoryTarget(targetArg, cwd)) ||
-      (kind === "default" &&
-        grouped.every((targetArg) => isTestFileTarget(toRepoRelativeTarget(targetArg, cwd))));
+      nativeCommand !== "list" &&
+      (kind === "e2e" ||
+        kind === "packageContract" ||
+        grouped.every((targetArg) => isCanonicalAgentOwnerDirectoryTarget(targetArg, cwd)) ||
+        (kind === "default" &&
+          grouped.every((targetArg) => isTestFileTarget(toRepoRelativeTarget(targetArg, cwd)))));
     const useWholeConfigTarget = grouped.some((targetArg) =>
       shouldUseWholeConfigTarget(kind, targetArg, cwd),
     );
     const scopedTargetArgs =
       useCliTargetArgs && !useWholeConfigTarget ? uniqueOrdered(grouped) : [];
-    const forwardedPlanArgs = [...nonTargetArgs, ...scopedTargetArgs];
+    const forwardedPlanArgs = appendVitestFileFilters(nonTargetArgs, scopedTargetArgs);
     const unitCliIncludes =
       kind === "default" &&
       useCliTargetArgs &&
@@ -5806,8 +4862,6 @@ export function buildVitestRunPlans(
       grouped.every((targetArg) => !path.isAbsolute(targetArg))
         ? uniqueOrdered(grouped.map((targetArg) => toRepoRelativeTarget(targetArg, cwd)))
         : null;
-    // CI needs explicit selection metadata. Keep the CLI filters too: the unit
-    // config and runner use them for exclude and empty-selection policy.
     const scopedUnitIncludes =
       unitCliIncludes?.length &&
       unitCliIncludes.every(
@@ -5826,13 +4880,16 @@ export function buildVitestRunPlans(
               return lightLanePatterns ?? [toScopedIncludePattern(targetArg, cwd)];
             }),
           );
-    const broadToolingScriptPlans = createBroadToolingScriptPlans({
-      config,
-      cwd,
-      forwardedArgs: forwardedPlanArgs,
-      includePatterns,
-      watchMode,
-    });
+    const broadToolingScriptPlans =
+      nativeCommand === "list"
+        ? null
+        : createBroadToolingScriptPlans({
+            config,
+            cwd,
+            forwardedArgs: forwardedPlanArgs,
+            includePatterns,
+            watchMode,
+          });
     if (broadToolingScriptPlans) {
       plans.push(...broadToolingScriptPlans);
       continue;
@@ -5863,6 +4920,7 @@ export function buildVitestRunPlans(
             cwd,
             options.env,
             ownedTargets,
+            nativeCommand,
           )
         : null;
     if (boundedExtensionPlans) {
@@ -5880,7 +4938,7 @@ export function buildVitestRunPlans(
 }
 
 export function buildFullSuiteVitestRunPlans(args: string[], cwd = process.cwd()): VitestRunPlan[] {
-  const { forwardedArgs, targetArgs, watchMode } = parseTestProjectsArgs(args, cwd);
+  const { forwardedArgs, targetArgs, watchMode, nativeCommand } = parseTestProjectsArgs(args, cwd);
   if (watchMode) {
     return [
       {
@@ -5906,8 +4964,6 @@ export function buildFullSuiteVitestRunPlans(args: string[], cwd = process.cwd()
     ) {
       return [];
     }
-    // The remote Testbox full gate runs every agentic and extension project in one process tree.
-    // Bound project and worker lifetimes before either aggregate reaches V8's heap limit.
     const expandShard =
       expandToProjectConfigs ||
       (process.env.OPENCLAW_TESTBOX_REMOTE_RUN === "1" &&
@@ -5915,11 +4971,9 @@ export function buildFullSuiteVitestRunPlans(args: string[], cwd = process.cwd()
           shard.config === FULL_EXTENSIONS_VITEST_CONFIG));
     const configs = expandShard ? shard.projects : [shard.config];
     return configs.flatMap((config) => {
-      if (expandShard && targetArgs.length === 0) {
+      if (expandShard && targetArgs.length === 0 && nativeCommand !== "list") {
         let chunks: string[][] | null = null;
         if (config === AGENTS_CORE_VITEST_CONFIG) {
-          // A single non-isolated agents-core process grows until its worker can
-          // exit under the full-suite memory load. Bound each process lifetime.
           chunks = splitTargetChunks(
             listAgentsCoreFullSuiteTestTargets(cwd),
             FULL_SUITE_AGENTS_CORE_TEST_TARGET_CHUNK_COUNT,
@@ -5931,37 +4985,26 @@ export function buildFullSuiteVitestRunPlans(args: string[], cwd = process.cwd()
           );
           chunks = splitTargetChunks(targets, chunkCount);
         } else if (config === UNIT_SRC_VITEST_CONFIG) {
-          // The 600+ file process can run for 20 minutes and has produced late,
-          // non-reproducible mock-transform failures under Bun. Bound the worker
-          // lifetime while preserving the complete file inventory.
           const targets = listUnitSrcFullSuiteTestTargets(cwd);
           const chunkCount = Math.ceil(targets.length / FULL_SUITE_UNIT_SRC_TEST_TARGET_CHUNK_SIZE);
           chunks = splitTargetChunks(targets, chunkCount);
         } else if (config === INFRA_VITEST_CONFIG) {
-          // Isolated infra files can share the scheduler without sharing fork state.
           const targets = listInfraFullSuiteTestTargets(cwd);
           chunks = splitTargetChunks(
             targets,
             Math.ceil(targets.length / FULL_SUITE_INFRA_TEST_TARGET_CHUNK_SIZE),
           );
         } else if (config === TOOLING_VITEST_CONFIG) {
-          // Bound package-manager/native-helper lifetimes without paying for a new
-          // Vitest config and worker startup after every two ordinary tooling files.
           const targets = listToolingFullSuiteTestTargets(cwd);
           const chunkCount = Math.ceil(targets.length / FULL_SUITE_TOOLING_TEST_TARGET_CHUNK_SIZE);
           chunks = splitTargetChunks(targets, chunkCount);
         } else if (config === UI_VITEST_CONFIG) {
-          // A retained jsdom worker made a 16-case file grow from 8.56s alone
-          // to 542s of case time in the full run. Keep its existing harness,
-          // but retire the shared document/module generation between small batches.
           const targets = listUiFullSuiteTestTargets(cwd);
           chunks = splitTargetChunks(
             targets,
             Math.ceil(targets.length / FULL_SUITE_UI_TEST_TARGET_CHUNK_SIZE),
           );
         } else if (config === GATEWAY_DATABASE_WORKERS_VITEST_CONFIG) {
-          // The 485-file shared fork exhausted its 4 GiB V8 heap in a full run.
-          // Keep native worker custody and exclusive scheduling; bound its graph lifetime.
           chunks = splitTargetChunks(
             gatewayDatabaseWorkerTestFiles,
             Math.ceil(
@@ -5969,26 +5012,36 @@ export function buildFullSuiteVitestRunPlans(args: string[], cwd = process.cwd()
                 FULL_SUITE_GATEWAY_DATABASE_TEST_TARGET_CHUNK_SIZE,
             ),
           );
+        } else if (config === AUTO_REPLY_REPLY_VITEST_CONFIG) {
+          const batches = createAutoReplyTestTargetChunks(config, cwd, forwardedArgs, process.env);
+          chunks = batches.length > 1 ? batches : null;
         } else if (config === GATEWAY_SERVER_VITEST_CONFIG) {
           chunks = createGatewayServerTestTargetChunks(cwd);
         } else {
           const roots = EXTENSION_TEST_PROCESS_ROOTS.get(config);
           if (roots) {
-            chunks = createExtensionTestProcessTargetChunks(config, roots, forwardedArgs, cwd);
+            chunks = createExtensionTestProcessTargetChunks(
+              config,
+              roots,
+              withoutVitestRunSubcommand(forwardedArgs, nativeCommand),
+              cwd,
+            );
           }
         }
         if (chunks !== null) {
           if (
             config === EXTENSION_DATABASE_WORKERS_VITEST_CONFIG &&
             !isCiLikeEnv(process.env) &&
-            shouldSplitExtensionTestProcesses(config, forwardedArgs)
+            shouldSplitExtensionTestProcesses(
+              config,
+              withoutVitestRunSubcommand(forwardedArgs, nativeCommand),
+            )
           ) {
-            // Bound the large native-worker cohorts without merging singleton process owners.
             chunks = chunks.flatMap((targets) => splitExtensionTestJobTargets(config, targets));
           }
           return chunks.map((targets) => ({
             config,
-            forwardedArgs: [...forwardedArgs, ...targets],
+            forwardedArgs: appendVitestFileFilters(forwardedArgs, targets),
             timingTargets: targets,
             includePatterns: null,
             watchMode: false,
@@ -6090,8 +5143,6 @@ export function applyParallelVitestCachePaths<T extends VitestSpecShape>(
   const baseEnv = params.env ?? process.env;
   const cwd = params.cwd ?? process.cwd();
   const sharedRoot = baseEnv.OPENCLAW_VITEST_FS_MODULE_CACHE_ROOT?.trim();
-  // Project callers historically supplied a root through PATH. ROOT makes CI's
-  // ownership explicit while a simultaneous PATH remains a caller-owned leaf.
   const legacyRoot = sharedRoot ? undefined : baseEnv[FS_MODULE_CACHE_PATH_ENV_KEY]?.trim();
   const cacheRoot = legacyRoot || resolveVitestCacheRoot(baseEnv, cwd);
   const configSlots = new Map<string, number>();
@@ -6131,7 +5182,6 @@ export function applyDefaultVitestCachePaths<T extends WatchableVitestSpecShape>
   }
   const baseEnv = params.env ?? process.env;
   const oneConfig = specs.length <= 1 || specs.every((spec) => spec.config === specs[0]?.config);
-  // Before ROOT existed these serial callers owned PATH as an exact leaf.
   if (
     !baseEnv.OPENCLAW_VITEST_FS_MODULE_CACHE_ROOT?.trim() &&
     baseEnv[FS_MODULE_CACHE_PATH_ENV_KEY]?.trim() &&
@@ -6190,7 +5240,8 @@ export function createVitestRunSpecs(
 ) {
   const cwd = params.cwd ?? process.cwd();
   const baseEnv = params.baseEnv ?? process.env;
-  const ownedTargets = explicitIncludeTargets(parseTestProjectsArgs(args, cwd).targetArgs, cwd);
+  const { targetArgs, nativeCommand } = parseTestProjectsArgs(args, cwd);
+  const ownedTargets = explicitIncludeTargets(targetArgs, cwd);
   const plans = filterPlansForContractIncludeFile(
     buildVitestRunPlans(args, cwd, listChangedPathsFromGit, {
       env: baseEnv,
@@ -6213,6 +5264,7 @@ export function createVitestRunSpecs(
             includePatterns: resolveInheritedIncludeScope(
               originalPlan.includePatterns,
               inheritedIncludes,
+              cwd,
               ownedTargets,
             ),
           }
@@ -6220,19 +5272,25 @@ export function createVitestRunSpecs(
     return inheritedIncludes && plan.includePatterns?.length === 0 ? [] : [plan];
   });
   const boundedPlans = scopedPlans.flatMap((plan) => {
-    if (plan.watchMode || plan.config !== GATEWAY_SERVER_VITEST_CONFIG) {
+    if (plan.watchMode || nativeCommand === "list") {
       return [plan];
     }
-    const chunks = createGatewayServerTestTargetChunks(
-      cwd,
-      plan.forwardedArgs,
-      baseEnv,
-      plan.includePatterns ?? undefined,
-    );
+    const isGateway = plan.config === GATEWAY_SERVER_VITEST_CONFIG;
+    const chunks = isGateway
+      ? createGatewayServerTestTargetChunks(cwd, plan.forwardedArgs, baseEnv, plan.includePatterns)
+      : createAutoReplyTestTargetChunks(
+          plan.config,
+          cwd,
+          plan.forwardedArgs,
+          baseEnv,
+          plan.includePatterns,
+        );
     return chunks.length > 1
       ? chunks.map((targets) =>
           Object.assign({}, plan, {
             forwardedArgs: replaceVitestFileFilters(plan.forwardedArgs, targets),
+            includePatterns:
+              isGateway || plan.includePatterns === null ? plan.includePatterns : targets,
             timingTargets: targets,
           }),
         )
@@ -6262,7 +5320,11 @@ export function createVitestRunSpecs(
           : baseEnv,
       includeFilePath,
       includePatterns: plan.includePatterns,
-      pnpmArgs: createVitestArgs({ ...plan, env: baseEnv }),
+      pnpmArgs: createVitestArgs({
+        ...plan,
+        env: baseEnv,
+        nativeCommand,
+      }),
       preflightPnpmArgs: createVitestPreflightPnpmArgs(plan.config),
       watchMode: plan.watchMode,
     };
@@ -6338,8 +5400,6 @@ export function writeVitestIncludeFile(
   includePatterns: string[],
   options: { cwd?: string; expandGlobs?: boolean } = {},
 ) {
-  // Shared Vitest projects intersect this file with their ownership globs.
-  // One-shot runs emit concrete paths; watch runs retain globs for new files.
   const expandedPatterns =
     options.expandGlobs === false
       ? includePatterns

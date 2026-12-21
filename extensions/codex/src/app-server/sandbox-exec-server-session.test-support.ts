@@ -12,6 +12,7 @@ export function createSessionExecServer(sandbox: SandboxContext): OpenClawExecSe
     closed: false,
     url: "ws://localhost/session-test",
     server: { clients: [], close: (callback) => callback() },
+    clients: new Map(),
     networkIsolated: true,
     sandbox,
     backend: sandbox.backend,

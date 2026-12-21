@@ -44,10 +44,9 @@ For the full key index and the other top-level config domains, see [Configuratio
       },
       definitions: {
         maintainer: {
-          sessions: { others: "write" }, // none | view | suggest | write
+          sessions: { others: "write" }, // none | invited | view | suggest | write
           agents: ["roboclaw"],
           scopes: ["operator.read", "operator.write", "operator.approvals"],
-          workerProfiles: ["development"], // optional: explicit dispatch of own sessions only
         },
         guest: {
           sessions: { others: "view" },
@@ -63,9 +62,7 @@ For the full key index and the other top-level config domains, see [Configuratio
     controlUi: {
       enabled: true,
       basePath: "/openclaw",
-      // experimental: { customPlugins: false }, // Advanced opt-out: native UI from user-installed plugins
       // environment: { label: "edge", color: "amber" },
-      // communityInvite: true, // show the dismissible sidebar Community card
       // root: "dist/control-ui",
       // github: { token: { source: "store", provider: "default", id: "CONTROL_UI_GITHUB" } },
       // embedSandbox: "scripts", // strict | scripts | trusted
@@ -95,16 +92,8 @@ For the full key index and the other top-level config domains, see [Configuratio
     allowRealIpFallback: false,
     nodes: {
       pairing: {
-        // Silent same-host pairing and access upgrades. Default: enabled.
-        // Set false to require explicit approval for every device.
         autoApproveLocal: true,
-        // Optional. Default unset/disabled.
         autoApproveCidrs: ["192.168.1.0/24", "fd00:1234:5678::/64"],
-        // SSH-verified auto-approval. Default: enabled (true).
-        // Set false to disable SSH verification only; this does not affect
-        // autoApproveCidrs above. For manual-only node pairing, set false AND
-        // unset autoApproveCidrs. Pass an object to tune: { user, identity,
-        // timeoutMs, cidrs }.
         sshVerify: true,
       },
       commands: {
@@ -130,128 +119,176 @@ For the full key index and the other top-level config domains, see [Configuratio
 }
 ```
 
-<Accordion title="Gateway field details">
+<a id="gateway-field-details" />
 
-- `mode`: `local` (run gateway) or `remote` (connect to remote gateway). Gateway refuses to start unless `local`.
-- `port`: local Gateway bind port, multiplexing WS + HTTP. It does not select the macOS SSH tunnel port. Precedence: `--port` > `OPENCLAW_GATEWAY_PORT` > `gateway.port` > named-profile default (`19001` for `dev`, otherwise derived from the profile name) > `18789`. When `--profile dev` selects the profile and `OPENCLAW_GATEWAY_PORT` is unset, the CLI sets `OPENCLAW_GATEWAY_PORT=19001`, so `19001` takes precedence over `gateway.port`.
-- `publicOrigin`: optional externally reachable HTTPS origin of the Gateway,
-  without a path, query, or credentials. HTTP is accepted only for literal
-  loopback hosts (`localhost`, `127.0.0.1`, or `[::1]`) during local development.
-  Per-requester MCP OAuth requires this value and uses
-  `<publicOrigin>/oauth/mcp/callback` as its callback URL.
-  Slack session-card actions, plugin-generated viewer links, and chat deep links
-  into the Control UI also use this origin. It supplies the browser-origin
-  allowlist when `gateway.controlUi.allowedOrigins` is omitted. Set `gateway.controlUi.basePath`
-  separately when the Control UI is served below a reverse-proxy path prefix.
-- `bind`: `auto`, `loopback` (default on regular hosts), `lan` (`0.0.0.0`), `tailnet` (Tailscale IPv4 when available, otherwise loopback), or `custom` (one IPv4 address). With `gateway.bind` unset, a detected container defaults to `auto`, which resolves to `0.0.0.0`; Tailscale Serve/Funnel still forces loopback. A resolved `tailnet` address and any `custom` address other than `127.0.0.1` or `0.0.0.0` require `127.0.0.1` on the same port for same-host clients; startup fails if either listener cannot bind. Non-loopback exposure remains limited to the selected interface.
-- **Legacy bind aliases**: use bind mode values in `gateway.bind` (`auto`, `loopback`, `lan`, `tailnet`, `custom`), not host aliases (`0.0.0.0`, `127.0.0.1`, `localhost`, `::`, `::1`).
-- **Docker note**: with Tailscale off, the standalone image leaves `gateway.bind` unset, so detected-container startup uses `auto` and listens on `0.0.0.0`; Tailscale Serve/Funnel instead forces loopback. Non-loopback startup still requires configured auth. The image defines no host port publication; actual reachability depends on the runtime and network topology. Peers on the same container network and hosts with a route to the container address can reach the wildcard listener. Set `bind: "loopback"` explicitly for a loopback-only listener; host networking changes what that interface represents.
-- **Auth**: required by default. Non-loopback binds require gateway auth. In practice that means a shared token/password or an identity-aware reverse proxy with `gateway.auth.mode: "trusted-proxy"`. Onboarding wizard generates a token by default.
-- If both `gateway.auth.token` and `gateway.auth.password` are configured (including SecretRefs), set `gateway.auth.mode` explicitly to `token` or `password`. Startup and service install/repair flows fail when both are configured and mode is unset.
-- `gateway.auth.mode: "none"`: explicit no-auth mode. Use only for trusted local loopback setups; this is intentionally not offered by onboarding prompts.
-- `gateway.auth.mode: "trusted-proxy"`: delegate browser/user auth to an identity-aware reverse proxy and trust identity headers from `gateway.trustedProxies` (see [Trusted Proxy Auth](/gateway/trusted-proxy-auth)). This mode expects a **non-loopback** proxy source by default; same-host loopback reverse proxies require explicit `gateway.auth.trustedProxy.allowLoopback = true`. Internal same-host callers can use `gateway.auth.password` as a local direct fallback; `gateway.auth.token` remains mutually exclusive with trusted-proxy mode.
-- `gateway.auth.allowTailscale`: when `true`, Tailscale Serve identity headers can satisfy Control UI/WebSocket auth (verified via `tailscale whois`). HTTP API endpoints do **not** use that Tailscale header auth; they follow the gateway's normal HTTP auth mode instead. This tokenless flow assumes the gateway host is trusted. Defaults to `true` when `tailscale.mode = "serve"`.
-- `gateway.auth.identityScopes`: maps a verified trusted-proxy user or Tailscale WhoIs login to connection-only operator scopes. Email keys match case-insensitively; other identities match exactly. For trusted-proxy Control UI connections, `x-openclaw-scopes` caps device enrollment or upgrade requests and the final device-plus-identity session scopes. Grants do not create or modify pairing records. Token, password, and no-auth connections have no verified identity and receive no grant.
-- `gateway.roles`: a catalog of named operator roles. Setting `default` enables named-role enforcement for authenticated user profiles on team Gateways. Every definition specifies `sessions.others` (`none`, `view`, `suggest`, or `write`), allowed session-creation and agent-run `agents` (`"*"` or an array of agent IDs), and a closed `scopes` ceiling that also applies to identity-authenticated HTTP requests and signed Control UI plugin grants. Optional `sandbox` is `"inherit"` by default or `"required"` to sandbox the exec and file tools of sessions created under that role even when the agent's sandbox mode is `"off"`. This requirement is recorded once from the authenticated creator, cannot be changed through role updates or session mutation, and does not affect existing sessions. A sandbox-required person cannot start a host-execution session, including through an invitation; unavailable sandbox backends block session execution, and elevated or host-target exec overrides cannot escape that tool policy. This is not whole-host isolation; review the [sandbox exclusions](/gateway/operator-scopes#sandbox-exclusions). The administrator-scoped `users.setRole` Gateway method assigns or clears a profile's role and immediately disconnects its active clients so they reconnect with current authority. Identity-authenticated operator sessions do not receive reusable, person-unbound device/bootstrap tokens when their profile is role-enforced, and setting `gateway.roles.default` rejects identity-less device-token or bootstrap-token operator authentication; reconnect through trusted-proxy or other supported verified identity instead. `assignments.byGithubLogin` maps case-insensitive GitHub logins to defined roles before a person first signs in; a valid explicit profile assignment wins, then a matching cached GitHub identity, then `default`. Invalid or duplicate normalized logins and unknown role names are rejected; profiles without a cached GitHub identity do not match. `default` is optional and must name a configured definition when set. `assignments.byGithubLogin` requires a default, even for an empty mapping. Without a default, definitions enforce roles only for current OpenClaw ID members through their canonical linked profile, including ordinary trusted-proxy, HTTP, channel, and background access by that same person. A stored identity link without current membership is insufficient. Nonmembers retain device-token and setup-code sign-in, browser-code pairing, owner ingress, identity scopes, profile requirements, and session access as if `gateway.roles` were absent. In that state `users.setRole` accepts named member assignments but rejects named nonmember assignments; clearing with `role: null` remains allowed. Nonmembers have no effective role. `users.list` preserves the explicit `role` and adds `effectiveRole` and `roleSource` (`assigned`, `githubLogin`, or `default`). `sessions.others: "none"` also denies Gateway-wide `usage.cost`; audit diagnostics and other `operator.write` control-plane capabilities remain shared-domain surfaces, not hostile-tenant isolation. Omitting `roles` leaves existing solo and shared-secret deployments unchanged. See [Operator scopes](/gateway/operator-scopes#named-operator-roles).
-- OpenClaw ID members use their canonical linked profile's effective role from `gateway.roles.definitions` with or without `default`, independently of sign-in transport. Invite approval assigns that profile role; the membership role is a display label, not a separate grant. Enabling OpenClaw ID installs missing `operator`, `viewer`, and sandbox-required `guest` presets without changing existing definitions, `default`, or `assignments`. Manage membership roles on **Access**; definitions are config-only. Missing definitions block member connections. See [Member roles](/gateway/operator-scopes#openclaw-id-member-roles) for preset scopes and Doctor checks.
-- `gateway.roles.definitions.<role>.accessPolicyPlugin`: optional exact plugin ID whose registered Gateway access policy must authorize people governed by this role. For example, a default visitor role can require `"visitor-access"`, while an independently assigned staff role omits the field. The Gateway denies this role's access when the plugin is missing or disabled, its manifest is missing or malformed, loading fails, or the policy supplies no current authority. The reference remains valid configuration while the plugin is unavailable, so independent staff and the Gateway owner can repair it. Omitting the field adds no plugin dependency.
+Keys in the tables below are relative to `gateway.` unless a section says otherwise.
 
-Access denials include a bounded `accessCause` in handshake error details and an
-`[access-cause=...]` marker in post-connect WebSocket 4001 reasons and logs.
-The Control UI displays the denial and pauses automatic reconnect for inactive
-records, revoked grants, invalidated profiles, and unclassified check failures.
-Use **Connect** after an administrator restores access. Known policy transitions
-(`policy-unavailable`, `policy-set-changed`, and `plugin-lifetime-retired`)
-allow fresh admission retries after at least 30 seconds, with backoff and jitter.
-No retry preserves a revoked run's authority or bypasses admission.
-Ingress and unknown-owner failures remain fail closed; the non-Gateway owner
-isolation rules in [Secrets runtime model](/gateway/secrets/runtime-model) do
-not grant access during a policy failure.
+### Listener and origin
 
-- `gateway.roles.definitions.<name>.modelPolicy`: optional model ceiling for a role's requests, queued work, and children. With `{}`, permitted models follow the designated source agent's primary and fallbacks. `sourceAgent` chooses that agent; `allow` replaces membership and `deny` excludes resolved model references, aliases, or trailing family patterns such as `provider/restricted-*`. An empty `allow` denies all models. With config reload enabled, edits confined to existing roles' model policies apply when committed without restarting the Gateway: requests using removed models are canceled while permitted models and unrelated work continue. Other role changes hot-apply and reconnect clients with current authority, including when combined with a model-policy edit. Existing manual model rules still apply; omitted role model policy and System access are unchanged. See [Named operator roles](/gateway/operator-scopes#named-operator-roles).
-- `gateway.roles.definitions.<name>.accessPrograms.cyber`: optional Access ceiling: `"daybreak_blue"`, `"daybreak_red"`, both, or `[]` for Standard only. An explicit list binds every operator, including administrators. When omitted, admitted `operator.admin` authority includes all eligible programs; restricted operators receive Standard only. Model wildcards and retired model aliases do not grant programs. The selected model must independently be permitted, and the account/runtime must advertise the program. Changes retire current source authority and require fresh admission, including queued work and restart recovery. System/shared-secret use and Gateways without named-role enforcement keep their existing behavior. See [Access program grants](/gateway/operator-scopes#access-program-grants).
-- Role definitions, proxy trust, identity scopes, Tailscale authentication, and trusted-proxy policy hot-apply. Changes beyond model policy reconnect existing clients with current authority, except that verified WebSocket logins retain their connections and accepted runs when only another login’s identity grants change or their own scope set is merely reordered. Changes to their own resolved grants revoke retained and delegated work; restoring a grant does not revive that authority. Pending handshakes and writes cannot keep revoked access. Auth mode changes still require a Gateway restart.
-- `gateway.auth.rateLimit`: optional failed-auth limiter. Applies per client IP and per auth scope (shared-secret and device-token are tracked independently). Blocked attempts return `429` + `Retry-After`. Changes hot-apply to the existing limiters: recorded failures, earned lockout deadlines, and pending loopback delays survive. New limits and exemptions apply to subsequent attempts; deleting the section restores defaults.
-  - On the async Tailscale Serve Control UI path, failed attempts for the same `{scope, clientIp}` are serialized before the failure write. Concurrent bad attempts from the same client can therefore trip the limiter on the second request instead of both racing through as plain mismatches.
-  - `gateway.auth.rateLimit.exemptLoopback` defaults to `true`; set `false` when you intentionally want localhost traffic rate-limited too (for test setups or strict proxy deployments).
-- Browser-origin WS auth attempts are always throttled with loopback exemption disabled (defense-in-depth against browser-based localhost brute force).
-- On loopback, those browser-origin lockouts are isolated per normalized `Origin`
-  value, so repeated failures from one localhost origin do not automatically
-  lock out a different origin.
-- `tailscale.mode`: `serve` (tailnet only, loopback bind) or `funnel` (public, requires auth).
-  OpenClaw holds the route as a foreground claim, so startup fails unless the
-  route is active and the route is released when the Gateway stops. Named
-  Tailscale Services are unsupported because the Tailscale CLI permits them
-  only as persistent background routes.
-- `tailscale.preserveFunnel`: deprecated migration guard. When `true` and
-  `tailscale.mode = "serve"`, OpenClaw checks `tailscale funnel status` before
-  re-applying Serve at startup. If that status cannot be inspected, startup
-  fails before the ordinary Gateway listener opens. An external Funnel that
-  still targets the ordinary Gateway port does not receive managed-ingress
-  provenance. OpenClaw leaves the external route unchanged and warns. The
-  route can use generic proxy attribution only through an explicitly configured
-  `gateway.trustedProxies` source with a valid forwarded client address;
-  Gateway-protected routes then require configured auth, while aggregate checks
-  and plugin-authenticated webhooks retain their own response and authentication
-  policies. First configure `gateway.auth.password` (prefer a SecretRef) or
-  `OPENCLAW_GATEWAY_PASSWORD`, and set `gateway.auth.mode` to `password`. Then
-  run `openclaw config set gateway.tailscale.mode funnel`, followed by
-  `openclaw config unset gateway.tailscale.preserveFunnel`. Default `false`.
-- `controlUi.experimental.customPlugins`: allow native browser UI from enabled user-installed plugins, including local development plugins. Default: `true`, with no Labs switch. This existing key remains an advanced opt-out: explicit `false` values stay off on upgrade; omission and `true` allow native UI. Native UI runs with each signed-in viewer’s Gateway authority, so install only trusted plugins. Enabled bundled views, backend operations, sandboxed dashboard widgets, and MCP Apps are unaffected by the opt-out. Changes hot-apply and refresh connected browser tabs. After disabling, reload tabs to clear JavaScript that already ran. See [Feature plugins](/plugins/feature-plugins#enable-custom-plugin-ui).
-- `controlUi.experimental.templates`: enable official ClawHub starter discovery and Add in Templates, Gateway catalog/Add methods, and local CLI Add. Default: `true`, with no Labs or replacement settings switch. This historical key remains an advanced opt-out: explicit `false` stays off on upgrade, and unset or `true` permits discovery and Add. Add creates an ordinary agent and installs its requirements; repeating Add creates another agent. Setting it to `false` blocks new Add operations, while existing agents keep running. An Add already admitted before the switch changes can finish safely. See [Templates](/cli/templates).
-- `controlUi.allowedOrigins`: explicit browser-origin allowlist for Gateway browser connections. When omitted, defaults to `gateway.publicOrigin` if configured. An explicit list, including `[]`, replaces this default. Private same-origin LAN/Tailnet UI loads from loopback, RFC1918/link-local, `.local`, `.ts.net`, or Tailscale CGNAT hosts are accepted without enabling Host-header fallback.
-- `controlUi.environment`: optional visual identity for distinguishing Gateway environments. Set `{ label: "edge", color: "amber" }` to show a matching top stripe, agent-avatar ring, environment pills, browser-title suffix, and tinted favicon. `label` is trimmed and must contain 1–24 characters. `color` must be `teal`, `amber`, `purple`, `coral`, `pink`, `blue`, `green`, `red`, or `gray`. The label and color are visible before sign-in; omit the setting to keep the default appearance unchanged.
-- `controlUi.newSessionModelDefaults`: `"last-used"` (default) restores remembered new-session model, runtime, and reasoning choices. Set `"configured"` to start fresh drafts with the selected agent’s configured defaults instead. Applies to `/new` and the command palette in the UI served by this Gateway, after browser refresh or reconnect. Explicit choices remain editable and survive reload with the current unsent draft; submitting that draft retires its choices so the next fresh draft uses configured defaults. Existing conversations are untouched. Workspace, placement, and Fast Mode preferences are preserved; stored preferences are not deleted. Configure the desired model and `thinkingDefault` on the agent (or `agents.defaults`); this setting does not force a particular model or reasoning level.
-- `controlUi.communityInvite`: show a dismissible **Community** card at the bottom of the expanded sidebar, with links to Discord, Reddit, and X. On phones, the card uses a compact layout in the navigation drawer. Default: `true`. Set `false` on the Gateway serving the UI to hide the card for every browser using that deployment, including browsers connected to a different remote Gateway. The setting hot-reloads; existing pages pick it up after browser refresh or reconnect. Browser-local dismissals remain honored when this setting is re-enabled.
-- `controlUi.github.token`: optional SecretRef-backed service credential for GitHub-backed profile verification, Control UI project discovery, and GitHub hover previews without a managed agent identity. Set `controlUi.github.host` to the selected `gateway.github.host` for Enterprise repository service access. An omitted credential host means `github.com`; a mismatched host is rejected before a request. Public profile metadata verification stays on the public issuer and uses only an eligible public credential; the sign-in provider owns the person's identity. Metadata caching and quota cooldowns are automatic; see [Gateway profile and GitHub credit](/concepts/user-model#gateway-profile-and-github-credit). Hover previews prefer the selected agent's effective `tools.github` identity, including an inherited system identity, and remain restricted to public repositories. Prefer this explicit setting when the Gateway should own service access independently of its shared process environment. When omitted, the shared `GH_TOKEN` then `GITHUB_TOKEN` fallback applies only to `github.com`, so Enterprise service access needs an explicit host-bound credential. An explicitly configured but unavailable credential blocks the request instead of allowing an unrelated credential. Its exact environment or store name is excluded from agent execution; a custom name does not clear unrelated native `GH_TOKEN` or `GITHUB_TOKEN` values. This credential is separate from `tools.github` agent identities and does not create an OS-user security boundary.
-  Session PR summaries and CI details use the host recorded by the repository or checkout. Public GitHub sessions stay on the public API and use anonymous access while an Enterprise host is selected; Enterprise credentials and cached private results never cross into those sessions.
+| Key                                    | Default    | Description                                                                                                                                                                                                                                          |
+| -------------------------------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `mode`                                 | unset      | `local` runs the Gateway; `remote` connects to one. The Gateway refuses to start unless `local`.                                                                                                                                                     |
+| `port`                                 | `18789`    | WebSocket and HTTP port. Precedence: `--port` > `OPENCLAW_GATEWAY_PORT` > `gateway.port` > named-profile default (`19001` for `dev`) > `18789`. `--profile dev` sets `OPENCLAW_GATEWAY_PORT=19001` when it is unset, which overrides `gateway.port`. |
+| `bind`                                 | `loopback` | `auto`, `loopback`, `lan` (`0.0.0.0`), `tailnet` (Tailscale IPv4, otherwise loopback), or `custom` (one IPv4 address). Host aliases such as `0.0.0.0` or `localhost` are not accepted values.                                                        |
+| `publicOrigin`                         | unset      | Externally reachable HTTPS origin, without a path, query, or credentials. HTTP is accepted only for `localhost`, `127.0.0.1`, or `[::1]`.                                                                                                            |
+| `trustedProxies`                       | unset      | IPs of reverse proxies that terminate TLS or inject forwarded-client headers. List only proxies you control.                                                                                                                                         |
+| `allowRealIpFallback`                  | `false`    | Accept `X-Real-IP` when `X-Forwarded-For` is missing.                                                                                                                                                                                                |
+| `portals.ingress`, `portals.permanent` | unset      | Private wildcard HTTPS ingress for portals, and apps kept open as portals across restarts (`port`, optional `title`, `description`, `path`). Both restart the Gateway when changed. See [Portals](/gateway/portals#permanent-portals).               |
 
-- Tool activity descriptions appear automatically when supplied by the acting agent; viewing tool calls does not request utility-model completions. The former `controlUi.toolTitles` setting is retired. Run `openclaw doctor --fix` to remove it from existing configs.
-- `controlUi.automaticallyFetchFavicons`: link favicons and external-link page previews in Control UI chat. Default: `true`. The authenticated browser asks its same-origin Gateway for each hostname. For inline link favicons, the Gateway requests `https://<hostname>/favicon.ico`, rejects IP literals and private/internal destinations, pins public DNS results, revalidates every redirect under the same strict SSRF policy, limits redirects/time/bytes/concurrency, validates the image, and returns a private-cacheable image blob. OpenClaw does not use Google or another favicon service for this flow. This discloses linked hostnames and the Gateway's network address to those destination sites. External-link page previews additionally request the public page title, declared favicon, and Open Graph or Twitter image through the Gateway, with the same public-network restrictions and bounded HTML/image processing. No browser cookies or site credentials are forwarded. These previews disclose the page URL and the Gateway’s network address to the destination and its declared image hosts. Set `false` to disable both automatic favicon and page-preview fetches; existing live browser screenshot previews are unaffected.
-- `controlUi.dangerouslyAllowHostHeaderOriginFallback`: dangerous mode that enables Host-header origin fallback for deployments that intentionally rely on Host-header origin policy.
-- `cliAgents.enabled`: show the **CLI agents** group in the Control UI new-session model picker. Default: `true`; set `false` to disable CLI agents and native CLI session creation. The group appears only when the Gateway advertises `sessions.catalog.list`, and it includes only catalog providers that support creating sessions. Selecting one opens the same catalog-target new-session flow used by the sidebar catalog action.
+`publicOrigin` is required for per-requester MCP OAuth, which uses the callback `<publicOrigin>/oauth/mcp/callback`. It also supplies Slack session-card actions, plugin viewer links, Control UI deep links, and the default browser-origin allowlist. Set `gateway.controlUi.basePath` separately when the UI is served below a path prefix.
 
-  Configure CLI agents in **Settings → Infrastructure → Gateway**.
+A resolved `tailnet` address, or a `custom` address other than `127.0.0.1` or `0.0.0.0`, also needs `127.0.0.1` free on the same port. Startup fails if either listener cannot bind.
 
-  Catalog providers can also advertise terminal-based session creation. The method is available only when `cliAgents.enabled` is on, the Gateway terminal is available, and the selected provider exposes the capability. Callers supply `cwd`; create a fresh worktree first with `worktrees.create` when needed, because terminal start does not provision one.
+<Warning>
+In a detected container, an unset `bind` defaults to `auto` and listens on `0.0.0.0`. Peers on the same container network can reach it. Set `bind: "loopback"` for a loopback-only listener. Tailscale Serve and Funnel always force loopback. Non-loopback startup still requires auth.
+</Warning>
 
-- `terminal.enabled`: the admin-scoped operator terminal. Default: `true`; set `false` to opt out. The terminal starts a host PTY in the selected agent workspace, inherits the Gateway process environment, and is refused for agents with `sandbox.mode: "all"`. Changes hot-apply: disabling closes attached, detached, and conversation-owned sessions and cancels pending opens; re-enabling allows fresh sessions. Reload open Control UI pages to pick up the updated content security policy.
-- `terminal.shell`: optional shell executable. When unset, OpenClaw uses `$SHELL` on Unix and `%ComSpec%` on Windows. Changes hot-apply to newly opened terminals; existing terminals keep running their original shell.
-- `terminal.detachedSessionTimeoutSeconds`: how long a terminal session survives after its connection drops (page reload, laptop sleep), staying reattachable via `terminal.attach` with its recent output replayed. Default: `300`. Set `0` to kill sessions the moment their connection drops. Changes hot-apply to existing detached sessions using their original disconnect time; expired sessions close immediately, while attached terminals keep running. Detached sessions keep running their commands, so shorten this on shared or exposed hosts.
-- `openclawId`: experimental [OpenClaw ID remote access](/concepts/experimental-features#openclaw-id-remote-access). `enabled` is the Labs switch (default `false`); `relayUrl` is the only iroh relay the tunnel uses; `issuerUrl`, `discoveryUrl` and `loaderDomain` are needed to turn on remote access for a claw; `clientId` (a public PKCE client) enables Sign in with OpenClaw ID in the Control UI account menu; `ownerDeviceInactivityDays` (default 90) and `memberDeviceInactivityDays` (default 30) set how long an owner device or a member's browser may go unused before the claw removes it. Off means inert: no tunnel child, no tunnel sockets and no calls to OpenClaw ID, Discovery or relays. Changes hot-apply.
-- `remote.transport`: `ssh` (default) or `direct` (ws/wss). For `direct`, `remote.url` must be `wss://` for public hosts; plaintext `ws://` is accepted only for loopback, LAN, link-local, `.local`, `.ts.net`, and Tailscale CGNAT hosts.
-- `remote.url`: remote client endpoint. In macOS SSH mode, its loopback port selects the local tunnel port independently of `gateway.port`.
-- `remote.remotePort`: Gateway port on the remote SSH host. The macOS tunnel falls back to the port in `remote.url`, then `18789`; set this explicitly when the tunnel and destination ports differ.
-- `remote.tlsFingerprint`: expected SHA-256 certificate fingerprint for a remote `wss://` Gateway. The macOS app applies it to both operator/control and companion-node connections. Without an explicit value, macOS records a first-use pin only after normal system trust succeeds.
-- `remote.sshHostKeyPolicy`: macOS SSH tunnel host-key policy. `strict` is the default and requires an already trusted key. `openssh` is an explicit opt-in to the effective OpenSSH configuration for managed aliases; review matching user and system SSH settings before using it. The macOS app and `configure-remote` reset this policy to `strict` when changing targets unless explicitly opted in again.
-- `gateway.remote.token` / `.password` are remote-client credential fields. They do not configure gateway auth by themselves.
-- `gateway.push.apns.relay.baseUrl`: base HTTPS URL for the external APNs relay used after relay-backed iOS builds publish registrations to the gateway. Public App Store builds use the hosted OpenClaw relay. Custom relay URLs must match a deliberately separate iOS build/deployment path whose relay URL points at that relay.
-- `gateway.push.apns.relay.timeoutMs`: gateway-to-relay send timeout in milliseconds. Defaults to `10000`.
-- Relay-backed registrations are delegated to a specific gateway identity. The paired iOS app fetches `gateway.identity.get`, includes that identity in the relay registration, and forwards a registration-scoped send grant to the gateway. Another gateway cannot reuse that stored registration.
-- `OPENCLAW_APNS_RELAY_BASE_URL` / `OPENCLAW_APNS_RELAY_TIMEOUT_MS`: temporary env overrides for the relay config above.
-- `OPENCLAW_APNS_RELAY_ALLOW_HTTP=true`: development-only escape hatch for loopback HTTP relay URLs. Production relay URLs should stay on HTTPS.
-- `OPENCLAW_HANDSHAKE_TIMEOUT_MS`: optional environment override for the built-in pre-auth Gateway WebSocket handshake timeout.
-- `channels.<provider>.healthMonitor.enabled`: per-channel opt-out for health-monitor restarts while keeping the global monitor enabled.
-- `channels.<provider>.accounts.<accountId>.healthMonitor.enabled`: per-account override for multi-account channels. When set, it takes precedence over the channel-level override.
-- Local gateway call paths can use `gateway.remote.*` as fallback only when `gateway.auth.*` is unset.
-- If `gateway.auth.token` / `gateway.auth.password` is explicitly configured via SecretRef and unresolved, resolution stops with an error instead of falling back to remote credentials.
-- `trustedProxies`: reverse proxy IPs that terminate TLS or inject forwarded-client headers. Only list proxies you control. Loopback entries are still valid for same-host proxy/local-detection setups (for example Tailscale Serve or a local reverse proxy), but they do **not** make loopback requests eligible for `gateway.auth.mode: "trusted-proxy"`.
-- `allowRealIpFallback`: when `true`, the gateway accepts `X-Real-IP` if `X-Forwarded-For` is missing. Default `false`: ignore `X-Real-IP`.
-- `gateway.nodes.pairing.autoApproveLocal`: silently approves pairing, role upgrades, and scope upgrades from trusted local connections (default: `true`). Scope upgrades additionally require the connection itself to prove local-grade credentials (auth mode `none`, or the shared token/password); Tailscale, trusted-proxy, and device-token connects keep their paired scopes as a durable cap. Set `false` to require explicit approval for every device; metadata-only reconnect refreshes remain automatic.
-- `gateway.nodes.pairing.autoApproveCidrs`: optional CIDR/IP allowlist for auto-approving first-time node device pairing with no requested scopes. It is disabled when unset. This does not auto-approve operator/browser/Control UI/WebChat pairing, and it does not auto-approve role, scope, metadata, or public-key upgrades.
-- `gateway.nodes.pairing.sshVerify`: SSH-verified auto-approval for first-time node device pairing (default: enabled). The gateway SSHes back to the pairing host (BatchMode, strict host keys) and approves only on an exact `openclaw node identity` device-key match. Same eligibility floor as `autoApproveCidrs`; checks are limited to private/CGNAT source addresses unless `cidrs` overrides them. Set `false` to disable, or `{ user, identity, timeoutMs, cidrs }` to tune. See [Node pairing](/gateway/pairing#ssh-verified-device-auto-approval-default).
-- `gateway.nodes.commands.allow` / `gateway.nodes.commands.deny`: global allow/deny shaping for declared node commands after pairing and platform allowlist evaluation. `commands.allow` is the persistent enable for classified commands such as `camera.snap`, `camera.clip`, `codex.exec-server.stdio.v1`, `screen.record`, `health.summary`, `sms.search`, and `sms.send`; `commands.deny` removes a command even if a platform default or explicit allow would otherwise include it. Codex remote execution on a paired device or enrolled cloud node additionally requires a separate critical allow-once approval for every exec-server attempt; persistent allowlisting never grants that approval. Desktop sharing (`desktop.stream`), Computer Control, and mobile UI control instead rely on node-local enablement plus pairing. Desktop sharing starts enabled on desktop nodes and remains subject to explicit deny entries. iOS Health permission, Android SMS permission, and Gateway command authorization are independent. Gateway command-policy changes hot-apply to connected nodes under the default reload mode, without granting additional pairing approval. When a node changes its declared command list, reconnect it and approve the new command request so the Gateway stores the widened surface.
-- `gateway.tools.deny`: extra tool names blocked for HTTP `POST /tools/invoke` (extends default deny list).
-- `gateway.tools.allow`: remove tool names from the default HTTP deny list for
-  owner/admin callers. This does not upgrade identity-bearing `operator.write`
-  callers into owner/admin access; `cron`, `gateway`, and `nodes` remain
-  unavailable to non-owner callers even when allowlisted.
+### Authentication
 
-</Accordion>
+Auth is required by default, and non-loopback binds always need it: a shared token or password, or an identity-aware proxy. Onboarding generates a token.
+
+| Key                           | Default                               | Description                                                                                                                                                                               |
+| ----------------------------- | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `auth.mode`                   | inferred                              | `token`, `password`, `trusted-proxy`, or `none`. Set it explicitly when both `auth.token` and `auth.password` are configured; otherwise startup and service install fail.                 |
+| `auth.token`, `auth.password` | unset                                 | Shared secret, or a SecretRef. Env: `OPENCLAW_GATEWAY_PASSWORD` for the password.                                                                                                         |
+| `auth.allowTailscale`         | `true` with `tailscale.mode: "serve"` | Tailscale Serve identity headers can satisfy Control UI and WebSocket auth. HTTP API endpoints don't use them. This assumes a trusted Gateway host.                                       |
+| `auth.identityScopes`         | unset                                 | Maps a verified trusted-proxy user or Tailscale login to operator scopes for that connection. Email keys match case-insensitively; others match exactly. Does not change pairing records. |
+| `auth.rateLimit`              | on                                    | Failed-auth limiter per client IP and auth scope: `maxAttempts`, `windowMs`, `lockoutMs`, `exemptLoopback` (default `true`). Blocked attempts return `429` with `Retry-After`.            |
+
+- `mode: "none"` is only for trusted local loopback setups.
+- `mode: "trusted-proxy"` trusts identity headers from `gateway.trustedProxies` and expects a non-loopback proxy. Same-host proxies need `gateway.auth.trustedProxy.allowLoopback = true`. `auth.password` remains available as a local direct fallback; `auth.token` cannot be combined with this mode. See [Trusted Proxy Auth](/gateway/trusted-proxy-auth).
+- For trusted-proxy Control UI connections, `x-openclaw-scopes` caps the session's scopes.
+- Browser-origin WebSocket attempts are always rate-limited, without the loopback exemption. On loopback, lockouts are separate per `Origin`.
+- `OPENCLAW_HANDSHAKE_TIMEOUT_MS` overrides the pre-auth WebSocket handshake timeout.
+
+Access denials include an `accessCause` in handshake error details and an `[access-cause=...]` marker in WebSocket 4001 reasons and logs. The Control UI stops reconnecting for inactive records, revoked grants, and invalidated profiles; choose **Connect** after an administrator restores access. It retries `policy-unavailable`, `policy-set-changed`, and `plugin-lifetime-retired` after at least 30 seconds.
+
+Auth mode changes need a Gateway restart. See [Config hot reload](/gateway/configuration/hot-reload#gateway-access-and-credentials) for what applies live.
+
+### Roles
+
+`gateway.roles` defines [named operator roles](/gateway/operator-scopes#named-operator-roles) for team Gateways. Omitting it leaves solo and shared-secret deployments unchanged. Setting `default` turns on enforcement for authenticated user profiles and rejects device-token or bootstrap-token operator sign-in that has no verified identity.
+
+| Key                                                                   | Details                                                                                                                                                                                          |
+| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `roles.default`, `roles.assignments.byGithubLogin`                    | [Role assignment](/gateway/operator-scopes#role-assignment)                                                                                                                                      |
+| `definitions.<role>` `scopes`, `agents`, `sessions`, `workerProfiles` | [Role configuration](/gateway/operator-scopes#role-configuration)                                                                                                                                |
+| `definitions.<role>.sandbox`                                          | `"inherit"` (default) or `"required"`. It sandboxes exec and file tools in new sessions, and is not whole-host isolation; see [sandbox exclusions](/gateway/operator-scopes#sandbox-exclusions). |
+| `definitions.<role>.projects`                                         | [Project grants](/gateway/operator-scopes#project-grants)                                                                                                                                        |
+| `definitions.<role>.modelPolicy`                                      | `sourceAgent`, `allow`, and `deny`. `{}` follows the source agent's primary and fallbacks; an empty `allow` denies all models. See [Model policy](/gateway/operator-scopes#model-policy).        |
+| `definitions.<role>.accessPrograms.cyber`                             | `"daybreak_blue"`, `"daybreak_red"`, both, or `[]` for Standard only. See [Access program grants](/gateway/operator-scopes#access-program-grants).                                               |
+| `definitions.<role>.accessPolicyPlugin`                               | Plugin ID that must authorize the role. Access is denied while that plugin is missing, disabled, or failing.                                                                                     |
+
+`users.setRole` assigns or clears a profile's role and disconnects its clients. OpenClaw ID members use the role on their linked profile, with or without `default`; missing definitions block their connections. See [Member roles](/gateway/operator-scopes#openclaw-id-member-roles).
+
+### Tailscale
+
+| Key                        | Default | Description                                                                                                                                                                                                              |
+| -------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `tailscale.mode`           | `off`   | `serve` (tailnet only) or `funnel` (public, requires auth). Both bind to loopback. Startup fails unless the route is active, and the route is released when the Gateway stops. Named Tailscale Services are unsupported. |
+| `tailscale.preserveFunnel` | `false` | Deprecated. With `mode: "serve"`, checks `tailscale funnel status` at startup, leaves an existing external Funnel unchanged, and warns. Startup fails if the status cannot be read.                                      |
+
+To replace `preserveFunnel`, set `gateway.auth.password` (prefer a SecretRef) or `OPENCLAW_GATEWAY_PASSWORD`, set `gateway.auth.mode` to `password`, then run:
+
+```bash
+openclaw config set gateway.tailscale.mode funnel
+openclaw config unset gateway.tailscale.preserveFunnel
+```
+
+### Control UI
+
+Keys are under `gateway.controlUi`. Reload open pages after changing display settings.
+
+| Key                                        | Default                | Description                                                                                                                                                                                                                                |
+| ------------------------------------------ | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `enabled`, `basePath`, `root`              | enabled                | Serve the Control UI, its URL path prefix, and its asset directory.                                                                                                                                                                        |
+| `allowedOrigins`                           | `gateway.publicOrigin` | Browser-origin allowlist. An explicit list, including `[]`, replaces the default. Private same-origin loopback, LAN, `.local`, `.ts.net`, and Tailscale loads are accepted.                                                                |
+| `dangerouslyAllowHostHeaderOriginFallback` | `false`                | Dangerous: accept origins that match the Host header.                                                                                                                                                                                      |
+| `environment`                              | unset                  | `{ label, color }` marks the UI with a stripe, pill, title suffix, and tinted favicon, visible before sign-in. `label` is 1–24 characters; `color` is `teal`, `amber`, `purple`, `coral`, `pink`, `blue`, `green`, `red`, or `gray`.       |
+| `newSessionModelDefaults`                  | `"last-used"`          | `"configured"` starts new sessions with the agent's configured model defaults instead of remembered choices.                                                                                                                               |
+| `communityInvite`                          | `true`                 | Show the dismissible **Community** card in the sidebar.                                                                                                                                                                                    |
+| `embedSandbox`, `allowExternalEmbedUrls`   | `scripts`, `false`     | Embed sandbox: `strict`, `scripts`, or `trusted`. Allowing absolute external embed URLs is dangerous.                                                                                                                                      |
+| `automaticallyFetchFavicons`               | `true`                 | Fetch link favicons and external-link previews through the Gateway.                                                                                                                                                                        |
+| `experimental.customPlugins`               | `true`                 | Allow native UI from user-installed plugins. It runs with each viewer's Gateway authority, so install only trusted plugins. After disabling, reload browser tabs. See [Feature plugins](/plugins/feature-plugins#enable-custom-plugin-ui). |
+| `experimental.templates`                   | `true`                 | Allow template discovery and Add from ClawHub, in the UI, Gateway, and CLI. `false` blocks new Adds only. See [Templates](/cli/templates).                                                                                                 |
+| `github.token`, `github.host`              | unset, `github.com`    | SecretRef service credential for GitHub profile verification, project discovery, and hover previews.                                                                                                                                       |
+
+- **Favicon and preview privacy:** fetches reveal linked hostnames, previewed page URLs, and the Gateway's network address to those sites. Private and internal destinations are blocked, and no browser cookies are sent.
+- **GitHub credential:** without `github.token`, `GH_TOKEN` then `GITHUB_TOKEN` is used, for `github.com` only. Enterprise access needs `github.host` to match `gateway.github.host`. If a configured credential is unavailable, the request is blocked. It is separate from `tools.github` agent identities. See [Gateway profile and GitHub credit](/concepts/user-model#gateway-profile-and-github-credit).
+- The retired `controlUi.toolTitles` key is removed by `openclaw doctor --fix`.
+
+### Terminal and CLI agents
+
+| Key                                      | Default                             | Description                                                                                                                                                                                  |
+| ---------------------------------------- | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `terminal.enabled`                       | `true`                              | Admin-scoped operator terminal. It starts a host shell in the agent workspace with the Gateway's environment. Refused for agents with `sandbox.mode: "all"`. Disabling closes open sessions. |
+| `terminal.shell`                         | `$SHELL`, or `%ComSpec%` on Windows | Shell executable for new terminals.                                                                                                                                                          |
+| `terminal.detachedSessionTimeoutSeconds` | `300`                               | How long a disconnected terminal keeps running and stays reattachable through `terminal.attach`. `0` ends it immediately. Shorten this on shared or exposed hosts.                           |
+| `cliAgents.enabled`                      | `true`                              | Show **CLI agents** in the new-session model picker and allow native CLI session creation. Also in **Settings → Infrastructure → Gateway**.                                                  |
+
+Terminal-based session creation takes a `cwd` and does not create a worktree; call `worktrees.create` first if you need one. It requires `cliAgents.enabled`, an available terminal, and a provider that supports it.
+
+### Remote client
+
+These keys configure a client that connects to a remote Gateway. They do not configure Gateway auth.
+
+| Key                               | Default                            | Description                                                                                                                                                                      |
+| --------------------------------- | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `remote.url`                      | unset                              | Remote endpoint. In macOS SSH mode, its loopback port selects the local tunnel port.                                                                                             |
+| `remote.transport`                | `ssh`                              | `ssh` or `direct`. Direct connections to public hosts need `wss://`; plaintext `ws://` works only for loopback, LAN, link-local, `.local`, `.ts.net`, and Tailscale CGNAT hosts. |
+| `remote.remotePort`               | port in `remote.url`, then `18789` | Gateway port on the remote SSH host.                                                                                                                                             |
+| `remote.token`, `remote.password` | unset                              | Client credentials. Local calls fall back to them only when `gateway.auth.*` is unset. An unresolved `gateway.auth` SecretRef stops with an error instead.                       |
+| `remote.tlsFingerprint`           | unset                              | Expected SHA-256 certificate fingerprint for `wss://`. Without it, macOS pins the first certificate that passes system trust.                                                    |
+| `remote.sshHostKeyPolicy`         | `strict`                           | macOS tunnel policy. `strict` requires an already trusted key. `openssh` uses your effective OpenSSH configuration; review it first. Changing targets resets this to `strict`.   |
+
+### Nodes and tools
+
+| Key                                           | Default | Description                                                                                                                                                                                                                                   |
+| --------------------------------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `nodes.pairing.autoApproveLocal`              | `true`  | Silently approve pairing, role, and scope upgrades from trusted local connections. Scope upgrades also need auth mode `none` or the shared secret.                                                                                            |
+| `nodes.pairing.autoApproveCidrs`              | unset   | CIDRs that auto-approve first-time node pairing with no requested scopes. Never approves operator or browser pairing, or upgrades.                                                                                                            |
+| `nodes.pairing.sshVerify`                     | `true`  | Auto-approve first-time node pairing after an SSH check of the device key, for private and CGNAT addresses. Tune with `{ user, identity, timeoutMs, cidrs }`. See [Node pairing](/gateway/pairing#ssh-verified-device-auto-approval-default). |
+| `nodes.commands.allow`, `nodes.commands.deny` | unset   | Adjust declared node commands. `deny` always wins.                                                                                                                                                                                            |
+| `tools.deny`                                  | unset   | Extra tools blocked for HTTP `POST /tools/invoke`.                                                                                                                                                                                            |
+| `tools.allow`                                 | unset   | Remove tools from the default HTTP deny list for owner and admin callers. `cron`, `gateway`, and `nodes` stay unavailable to non-owners.                                                                                                      |
+
+For manual-only node pairing, set `sshVerify: false` and leave `autoApproveCidrs` unset.
+
+Classified commands need an explicit `commands.allow` entry: `camera.snap`, `camera.clip`, `codex.exec-server.stdio.v1`, `screen.record`, `health.summary`, `sms.search`, and `sms.send`. Codex remote execution also needs an allow-once approval for every attempt. Desktop sharing (`desktop.stream`), Computer Control, and mobile UI control use node-local enablement plus pairing. When a node changes its declared commands, reconnect it and approve the new request.
+
+### Push relay
+
+| Key                         | Env override                     | Default                           | Description                                                                                                |
+| --------------------------- | -------------------------------- | --------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `push.apns.relay.baseUrl`   | `OPENCLAW_APNS_RELAY_BASE_URL`   | hosted relay for App Store builds | HTTPS URL of the external APNs relay. A custom URL must match the relay URL in a separately built iOS app. |
+| `push.apns.relay.timeoutMs` | `OPENCLAW_APNS_RELAY_TIMEOUT_MS` | `10000`                           | Gateway-to-relay send timeout.                                                                             |
+
+Each registration is bound to one Gateway identity, which the iOS app reads from `gateway.identity.get`; another Gateway cannot reuse it. `OPENCLAW_APNS_RELAY_ALLOW_HTTP=true` permits loopback HTTP relays for development only.
+
+### Channel health monitor
+
+Set `channels.<provider>.healthMonitor.enabled` to `false` to opt a channel out of health-monitor restarts. `channels.<provider>.accounts.<accountId>.healthMonitor.enabled` overrides it per account.
+
+### HTTP authentication behind a proxy
+
+An HTTPS reverse proxy can require HTTP Basic login while the Gateway separately requires its own credential. Send the proxy credential in `Authorization: Basic …` and the Gateway credential in `X-OpenClaw-Gateway-Authorization: Bearer …`. Ordinary `Authorization: Bearer …` remains supported. Two different Gateway Bearer credentials are rejected.
+
+Configure the proxy as follows:
+
+- Forward `X-OpenClaw-Gateway-Authorization` unchanged on every Gateway route and method, including uploads and APIs outside the Control UI path. Caddy and nginx normally do. Add it to any request-header allowlist before updating the Gateway or clients.
+- Preserve the response headers `X-OpenClaw-Gateway-Authorization-Accepted` and `X-OpenClaw-Gateway-Authorization-Rejected`, both with value `v1`. The Control UI uses them to decide whether a retry is safe.
+- Use the final Gateway route. Requests that carry the dedicated credential do not follow redirects.
+- During a rolling deployment, keep backend versions, auth configuration, and forwarding rules consistent.
+
+The Control UI retries a write with another saved credential only when the response confirms rejection before execution. Otherwise it reports the failure, and the write's outcome is uncertain. These headers do not guarantee exactly-once execution if a browser or proxy retries a request; operations that need that must use their own idempotency contract.
+
+Proxy login alone does not establish a Gateway user identity, and it does not change auth mode, scopes, origin checks, rate limits, or [trusted-proxy rules](/gateway/trusted-proxy-auth). Uploads that require a ticket still need it.
+
+Older Gateways keep ordinary Bearer authentication. Behind independent Basic and Gateway authentication, chat may connect while HTTP images or previews fail; update the Gateway to fix this. No re-pairing is required.
 
 ### Disable file and image uploads
 
-Set `gateway.uploads.enabled` to `false` to disable client file and image uploads:
+Set `gateway.uploads.enabled` to `false` (default `true`) to reject client file and image uploads:
 
 ```json5
 {
@@ -261,51 +298,30 @@ Set `gateway.uploads.enabled` to `false` to disable client file and image upload
 }
 ```
 
-The default is `true`. Changes hot-apply without restarting the Gateway. The
-Gateway rejects uploads even from a stale browser or a direct API client; hiding
-the Control UI controls is not the enforcement boundary. Rejections return
-`FORBIDDEN` with detail code `UPLOADS_DISABLED` (OpenAI-compatible HTTP APIs return
-status `403` and error code `UPLOADS_DISABLED`). Tool-invocation endpoints retain
-their existing blocked-tool envelope with the same disabled-upload message.
+The change applies without a restart and is enforced by the Gateway, not only the UI. Rejections return `FORBIDDEN` with detail code `UPLOADS_DISABLED`. OpenAI-compatible HTTP APIs return status `403` and error code `UPLOADS_DISABLED`. The whole request is rejected; attachments are not silently removed.
 
-The switch covers chat and new-session attachments, companion attachments,
-terminal uploads, inline user/agent avatars, skill archive and folder uploads,
-and Workboard attachments. Direct node and tool invocations
-that carry new upload bytes are also rejected; existing-media transfers remain
-available. OpenAI-compatible requests containing image or file
-content parts are rejected, including URL-backed parts, before fetching or
-decoding them. Text-only requests still work. A disabled upload is rejected as
-a whole; its attachments are not silently removed. Already accepted writes finish
-settling: for example, an avatar persisted before the switch changes still gets
-its matching agent configuration update. Disabling uploads does not undo existing
-bytes or turn that completed upload into a denial. Authorized retries of accepted
-chat, session-creation, and outbound-message requests replay their existing receipts
-without uploading again; a fresh idempotency key still requires uploads to be enabled.
+| Blocked                                                             | Still available                                                    |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| Chat, new-session, and companion attachments                        | Downloads and existing media                                       |
+| Terminal uploads and inline avatars                                 | Agent-generated images and files                                   |
+| Skill archive and folder uploads                                    | Text editing and text-only requests                                |
+| Workboard attachments                                               | Channel-inbound media                                              |
+| Node and tool invocations with new upload bytes                     | Server-local memory migration and worker file transfers            |
+| OpenAI-compatible requests with image or file parts, including URLs | Retries of requests already accepted with the same idempotency key |
 
-Downloads, existing media, agent-generated images/files, ordinary text editing,
-server-local memory migration, channel-inbound media, and internal worker file
-transfers remain available. This switch is not a sandbox or data-loss-prevention
-policy: it does not remove authorized shell access, agent filesystem tools,
-configuration administration, or arbitrary third-party plugin capabilities.
-Use the corresponding tool, terminal, channel, and plugin policies for those.
+This switch is not a sandbox or data-loss-prevention policy. Shell access, agent file tools, configuration administration, and third-party plugins keep their own policies.
 
 ### OpenAI-compatible endpoints
 
 - Admin HTTP RPC: off by default as the `admin-http-rpc` plugin. Enable the plugin to register `POST /api/v1/admin/rpc`. See [Admin HTTP RPC](/plugins/admin-http-rpc).
 - Chat Completions: disabled by default. Enable with `gateway.http.endpoints.chatCompletions.enabled: true`.
 - Responses API: `gateway.http.endpoints.responses.enabled`.
-- Responses URL-input hardening:
-  - `gateway.http.endpoints.responses.maxUrlParts`
-  - `gateway.http.endpoints.responses.files.urlAllowlist`
-  - `gateway.http.endpoints.responses.images.urlAllowlist`
-    Empty allowlists are treated as unset; use `gateway.http.endpoints.responses.files.allowUrl=false`
-    and/or `gateway.http.endpoints.responses.images.allowUrl=false` to disable URL fetching.
-- Optional response hardening header:
-  - `gateway.http.securityHeaders.strictTransportSecurity` hot-applies to subsequent responses, including health checks. Set only for HTTPS origins you control; use `false` or remove the value to stop sending the header. See [Trusted Proxy Auth](/gateway/trusted-proxy-auth#tls-termination-and-hsts).
+- Responses URL inputs: limit them with `gateway.http.endpoints.responses.maxUrlParts`, `gateway.http.endpoints.responses.files.urlAllowlist`, and `gateway.http.endpoints.responses.images.urlAllowlist`. An empty allowlist counts as unset; to disable URL fetching, set `gateway.http.endpoints.responses.files.allowUrl=false` and `gateway.http.endpoints.responses.images.allowUrl=false`.
+- HSTS: `gateway.http.securityHeaders.strictTransportSecurity` sets the header on all responses. Set it only for HTTPS origins you control; use `false` to stop sending it. See [Trusted Proxy Auth](/gateway/trusted-proxy-auth#tls-termination-and-hsts).
 
 ### Multi-instance isolation
 
-Run multiple gateways on one host with unique ports and state dirs. Keep base ports at least 120 apart for the normal derived-port ranges. Explicit sandbox/browser/CDP port overrides and high-base-port fallbacks can still overlap, so check those ports separately:
+Run multiple gateways on one host with unique ports and state dirs. Keep base ports at least 120 apart, and check explicit sandbox, browser, and CDP ports separately:
 
 ```bash
 OPENCLAW_CONFIG_PATH=~/.openclaw/a.json \
@@ -333,33 +349,17 @@ See [Multiple Gateways](/gateway/multiple-gateways).
 }
 ```
 
-- `enabled`: enables TLS termination at the gateway listener (HTTPS/WSS) (default: `false`).
-- `autoGenerate`: defaults to `true`. Gateway startup generates a local self-signed cert/key pair only when both files are missing, including at configured paths; for local/dev use only. An existing partial pair is left untouched and startup fails. Generated files are published without overwriting existing paths and their parent directories are synchronized when the filesystem supports it; unsupported directory flushing emits a structured degraded-durability warning.
-- `certPath`: filesystem path to the TLS certificate file.
-- `keyPath`: filesystem path to the TLS private key file; keep permission-restricted.
-- `caPath`: optional CA bundle path for client verification or custom trust chains.
+| Key            | Default                                               | Description                                                                                                                                                            |
+| -------------- | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`      | `false`                                               | Terminate TLS at the Gateway listener (HTTPS/WSS).                                                                                                                     |
+| `autoGenerate` | `true`                                                | Generate a self-signed RSA-3072 pair when both files are missing, for local and development use. With only one file present, startup fails and nothing is overwritten. |
+| `certPath`     | `gateway/tls/gateway-cert.pem` in the state directory | Server certificate. Put it first in the file, followed by each issuing intermediate. The root is not needed.                                                           |
+| `keyPath`      | generated path                                        | TLS private key. Keep it permission-restricted.                                                                                                                        |
+| `caPath`       | unset                                                 | CA bundle for client verification or custom trust chains.                                                                                                              |
 
-With automatic reload enabled, the Gateway watches the certificate, key, and CA
-files at their accepted paths. Replacing their contents renews all Gateway HTTPS
-listeners without disconnecting existing connections. The complete material is
-validated first; a missing, unreadable, or mismatched pair keeps the previous
-certificate serving and logs the failure. Renewal never generates missing files.
-Background observation follows atomic symlink and projected-directory replacements too.
-Changing TLS configuration or file paths still requires a Gateway restart.
+**Renewal.** With automatic reload enabled, replacing the certificate, key, or CA files renews all HTTPS listeners without disconnecting clients. A missing, unreadable, or mismatched pair keeps the previous certificate and logs the failure. If the new chain is not yet valid, the Gateway switches when it becomes valid; `openclaw doctor` and `openclaw health` show that time. `gateway.reload.mode: "off"` pauses renewal. Changing TLS settings or paths needs a restart.
 
-`gateway.reload.mode: "off"` pauses certificate renewal too. Re-enabling reload
-checks the current files, including renewals made while paused. Discovery and new
-pairing payloads use the served fingerprint. Saved remote certificate pins remain
-operator-controlled: update them before reconnecting with a renewed certificate.
-
-Client commands such as `triage`, `gateway status`, and `gateway probe` only read the public certificate to determine a local TLS pin. They never generate or repair TLS files and do not need the server private key or CA bundle. Without `certPath`, they inspect `gateway/tls/gateway-cert.pem` under the state directory. A missing or unreadable certificate supplies no implicit pin; normal connection trust checks still apply. Start the Gateway to generate a missing pair, or provide the configured certificate files before connecting.
-
-Long-lived local health checks remember the last verified certificate for their
-endpoint, preserving health checks while replacement files are incomplete or
-reload is paused. They adopt a replacement only after verifying a connection.
-A new check, or one that missed an intermediate renewal, cannot trust a serving
-certificate that is no longer in the configured file and was never verified.
-Complete or re-enable renewal so the listener and configured certificate agree.
+**Pins.** Update saved remote certificate pins yourself before reconnecting to a renewed certificate. `triage`, `gateway status`, and `gateway probe` read the public certificate for a local pin, and never create or repair TLS files.
 
 ### `gateway.reload`
 
@@ -373,15 +373,48 @@ Complete or re-enable renewal so the listener and configured certificate agree.
 }
 ```
 
-- `mode`: controls how config edits are applied at runtime.
-  - `"off"`: ignore live edits; changes require an explicit restart.
-  - `"hybrid"` (default): apply hot-safe changes in-process, then restart when a change requires it.
+- `"hybrid"` (default): apply hot-safe changes in-process, then restart when a change requires it.
+- `"off"`: ignore live edits; changes require an explicit restart.
 
-The earlier `"restart"` and `"hot"` values are retired; [`openclaw doctor --fix`](/cli/doctor) maps both to `"hybrid"`.
-
-Reload debounce and in-flight operation deferral are no longer configurable and run behind built-in defaults. [`openclaw doctor --fix`](/cli/doctor) removes the retired `debounceMs` and `deferralTimeoutMs` keys from older config files.
+[`openclaw doctor --fix`](/cli/doctor) maps the retired `"restart"` and `"hot"` values to `"hybrid"` and removes the retired `debounceMs` and `deferralTimeoutMs` keys. See [Config hot reload](/gateway/configuration/hot-reload).
 
 ---
+
+## OpenClaw ID protocol
+
+`gateway.openclawId` configures the experimental [OpenClaw ID remote access](/concepts/experimental-features#openclaw-id-remote-access). While it is off, nothing connects to OpenClaw ID, Discovery, or relays.
+
+| Key                                         | Default | Description                                                                 |
+| ------------------------------------------- | ------- | --------------------------------------------------------------------------- |
+| `enabled`                                   | `false` | Labs switch for remote access.                                              |
+| `protocol`                                  | `"v1"`  | Offers `"v1"` or `"v2"` for new setups and upgrades.                        |
+| `issuerUrl`, `discoveryUrl`, `loaderDomain` | unset   | Services required for remote access.                                        |
+| `relayUrl`, `relayUrls`                     | unset   | One iroh relay, or a nonempty list that overrides it.                       |
+| `clientId`                                  | unset   | Public PKCE client that enables Sign in with OpenClaw ID in the Control UI. |
+| `ownerDeviceInactivityDays`                 | `90`    | Days before an unused owner device is removed.                              |
+| `memberDeviceInactivityDays`                | `30`    | Days before a member's unused browser is removed.                           |
+
+Turning OpenClaw ID on or off applies without a restart. Restart the Gateway when changing protocols or editing other OpenClaw ID settings while it is enabled. To offer v2:
+
+```json5 validate=false
+{
+  gateway: {
+    openclawId: { enabled: true, protocol: "v2" },
+  },
+}
+```
+
+A linked v1 claw keeps serving v1 until you [upgrade remote access](/cli/id#upgrade-remote-access). Once v2 is active, changing the setting cannot restore v1.
+
+Back up Gateway state and the `openclaw-id/` keys together. Store the recovery kit separately. Missing or mismatched keys block remote access. Restore the originals.
+
+Configure `issuerUrl`, `discoveryUrl`, `loaderDomain` and `relayUrl` or `relayUrls`. Local sign-in also needs `clientId`. Discovery must support v2 ceremonies and use the origin of `discoveryUrl` as its audience. Upgrades require HTTPS even on localhost. The loader serves the bound claw hostname under `loaderDomain`.
+
+For first setup, sign in locally, save the kit and confirm the binding. Run `openclawId.authority` actions `setup_key`, `setup_prepare` and `setup_commit` on one local admin connection.
+
+Until Discovery accepts setup, `openclawId.status` reports `protocol.active: "v2"` but `link.linked: false`. Only local owner admins see `pendingSetup: {hostname, bindingDigest}`. Resume with `setup_resume`, that digest, fresh sign-in and a new code. Otherwise `pendingSetup` is null. Upgrades use `upgrade.state`.
+
+Only one Gateway can hold the registration. Discovery grants five minutes and the Gateway renews after about 100 seconds. A clean shutdown releases the registration. After a crash, another copy may need to wait up to five minutes.
 
 ## `gateway.resources.profile`
 
@@ -389,50 +422,27 @@ Reload debounce and in-flight operation deferral are no longer configurable and 
 { gateway: { resources: { profile: "auto" } } }
 ```
 
-- `auto` (default): choose `lean` when effective memory is **below 8 GiB**;
-  exactly 8 GiB or more selects `standard`. Automatic selection is enabled by default
-  and depends only on memory, not CPU count.
-- `standard` or `lean`: explicitly override automatic selection.
-- Memory is the smallest visible cgroup v2 `memory.max` across the process's cgroup
-  and ancestors, bounded by total host RAM. Without a finite readable limit,
-  total host RAM is used. Cgroup v1 limits are not detected and fall back to host RAM.
-  `memory.high`, swap and current free memory do not select
-  the profile. CPU affinity, not a CPU quota conversion, supplies the CPU count.
-- Changing the setting requires a Gateway restart.
+- `auto` (default): use `lean` when effective memory is **below 8 GiB**, otherwise `standard`.
+- `standard` or `lean`: override automatic selection.
 
-`standard` keeps the existing worker layout. `lean` runs the first worker of each core
-kind (SQLite store per carrier class, session transcript, state reader and plugin model
-catalog reader) as a logical endpoint inside one shared host worker. The endpoints load
-their common code once but keep their own ports, queues and task state; extra workers of
-the same kind, CPU-heavy kinds, external databases, Postgres-engine installs and plugins
-such as Knowledge keep their own workers. Runtimes where closing a SQLite database is not
-qualified to release its native resources (such as Bun on Windows) also keep dedicated
-workers, because their cleanup relies on worker exit. A failed, cancelled or timed-out hosted task
-replaces the whole shared host: every hosted endpoint's in-flight work fails with an
-explicit error, and the next request starts a new host. Neither profile is a memory cap or
-OOM guarantee.
+Effective memory is the smallest cgroup v2 `memory.max` that applies to the process, capped by host RAM. Cgroup v1 limits are not detected. Changing the profile requires a Gateway restart.
+
+`lean` uses less memory and trades some latency for it. Core database, session transcript, state, and model catalog workers share one thread, so a long transcript read delays other work. If that worker stops, its in-flight requests fail with an error and the next request starts a new one. Neither profile is a memory cap or an out-of-memory guarantee.
 
 ### Lean startup
 
-Lean also lowers memory use while the Gateway starts:
+- **Model inventory loads on demand.** Opening a model picker fills in discovered models, so the first use can be slower.
+- **Maintenance waits for a quiet Gateway.** Session, disk, archive, and worktree maintenance, the skills refresh, and cron start 500 ms after startup settles in `standard`. Lean checks after 2 seconds, then every second until requests finish, and starts anyway after 60 seconds.
+- **Optional services start on first use:** chat and session handlers, session history, memory search, plugin management, and context-window metadata.
+- **Commands start directly**, without the Linux spawn broker.
 
-- **Post-ready work waits for a quiet Gateway.** Standard starts post-ready maintenance
-  500 ms after startup settles. That covers session reconcile, disk-budget and archive
-  sweeps, worktree maintenance, the skills refresh, cron start, prewarming and the
-  restart-sentinel wake. Lean first checks 2 seconds after startup settles. If requests
-  are still running, such as a first agent turn, it checks again every second until
-  they finish. After 60 seconds it starts the work anyway, so a busy Gateway can't
-  postpone maintenance indefinitely. Requests never wait for this work.
-- **Command children spawn directly.** Lean doesn't start the Linux spawn broker, the
-  same as hosts with 1 GiB or less. Commands and SQLite readers spawn from the
-  Gateway, trading some fork latency for the broker's memory. The plugin
-  native-resource broker still starts when plugins first need it.
+### Lean worker heap
+
+Lean gives worker threads 4 MiB V8 semi-spaces, so they collect short-lived objects more often and hold less memory. Your own `--max-semi-space-size`, on the command line or in `NODE_OPTIONS`, takes precedence. The setting has no effect on Bun or when V8 flags are frozen (`--freeze-flags-after-init`).
 
 ### Lean worker memory admission
 
-In `lean`, the Gateway admits extra workers only while they fit a memory budget.
-Lean trades latency for staying inside it; work waits rather than starting a worker
-that would exceed the budget.
+In `lean`, extra workers start only while they fit a memory budget. Otherwise the work waits in its queue; it is never dropped, and existing deadlines and cancellation still apply.
 
 ```json5
 { gateway: { resources: { profile: "lean", memoryBudgetMiB: 1024 } } }
@@ -444,55 +454,10 @@ that would exceed the budget.
 | Host RAM (no container limit) | 40% of host RAM  | The Gateway process RSS, not its child processes |
 | `memoryBudgetMiB` set         | That many MiB    | As above, by limit source                        |
 
-A container limit is usually sized for OpenClaw alone, so the budget keeps a 15%
-margin. Without one, the Gateway shares the machine with everything else and keeps
-to 40%. `memoryBudgetMiB` (positive integer, lean only, ignored by `standard`)
-overrides both. The shares are provisional. Changing the budget requires a Gateway
-restart.
+`memoryBudgetMiB` is a positive integer, ignored by `standard`. Changing it requires a Gateway restart.
 
-- **Floors always run.** Each worker pool has a floor of one worker (two for
-  shared-state reads, so a held settlement read cannot block a fresh one), plus a
-  point-read lane once a pool uses point reads. Fixed direct workers (native lifecycle
-  supervisor, state heartbeats, SQLite broker carriers, Knowledge registry and
-  storage, PostgreSQL bridges, the shared core host) keep their normal counts. Floors
-  are reserved and never refused, so admission cannot deadlock.
-- **Growth waits.** A pool worker beyond its floor starts only if current memory use,
-  plus reservations not yet running, plus that worker's estimated cost stays under the
-  budget. Otherwise the task waits in the same pool queue for an existing worker. It
-  is never dropped; existing deadlines and cancellation still apply.
-- **Nested pools** created inside worker threads stay at their floor in lean.
-- **Measurement.** Inside a cgroup v2 limit, memory use is the limiting cgroup's
-  `memory.current` minus `inactive_file`. Active file cache still counts, so this can
-  overstate process memory. Without a cgroup limit, it is the Gateway process RSS,
-  which includes its worker threads but not subprocesses. Either is read at each
-  admission decision, not continuously.
-- **Estimates** are per worker kind heap measurements, not marginal RSS.
-- **Not covered:** memory already admitted (including floors, the main thread and
-  growth inside running workers), subprocesses, and plugin workers created directly
-  rather than through a worker pool. These are measured once running but not refused.
+- Every worker pool keeps at least one worker (two for shared-state reads), even over budget.
+- The budget does not cover subprocesses, memory growth inside running workers, or workers that plugins create directly.
+- The Gateway warns once if the minimum workers are estimated to exceed the budget, and once if they measurably do.
 
-The floor estimate is the memory measured when the lean budget starts (the main
-thread and any workers already running) plus every floor's estimate. The Gateway logs
-a warning once if that estimate exceeds the budget, and once if measured memory
-exceeds the budget while only floor workers run. In either case, mandatory workers
-still run and no growth is admitted.
-
-`openclaw status` (also `--json` and `--all`) and the `diagnostics.lanes` Gateway RPC
-report the active profile, selection reason, effective memory limit/source and CPU
-count. Their live census reports direct worker kind, count, retained idle floor,
-normal cap, point-read cap, idle policy and sampled heap usage. Floors are retained
-after first use, not eager startup counts. A zero idle timeout means until-close;
-warm-worker grace can extend configured timeouts. Workers remain counted until
-native exit, including pending retirement.
-
-Heap samples reuse the existing diagnostic sampler; unavailable or partial samples
-are labeled rather than reported as zero. Workers outside task pools have unknown
-policy fields. The census covers directly registered workers, not subprocesses or
-nested workers; it is not a process RSS breakdown. In lean, the shared host is one
-worker whose row also reports its live hosted endpoints. Offline status does not substitute
-the CLI's own resource profile for the Gateway's.
-
-In `lean`, status and `diagnostics.lanes` also report `memoryBudget`: the budget, its
-basis (`cgroup-85`, `host-40` or `configured`), the limit and its source, last measured use, the startup baseline and estimated floor bytes, reservations not yet running, growth
-admissions and refusals, and waits (count, currently waiting, total and longest
-wait), in total and per worker kind.
+`openclaw status` (also `--json` and `--all`) and the `diagnostics.lanes` Gateway RPC report the active profile, why it was selected, the memory limit and its source, CPU count, and live workers with sampled heap use. Unavailable samples are labeled rather than shown as zero. In `lean` they also report `memoryBudget`: the budget, its basis (`cgroup-85`, `host-40`, or `configured`), last measured use, admissions, refusals, and waits.

@@ -55,7 +55,8 @@ struct ClientCredentialStartupCompositionTests {
             timeout: 15)
         try #require(!result.timedOut, "Credential failure must exit without forced termination")
         try #require(result.success, Comment(rawValue: result.stderr))
-        #expect(result.stderr.contains("OpenClaw client credentials need recovery."))
+        #expect(result.stderr.contains("OpenClaw configuration could not be read. "))
+        #expect(result.stderr.contains(configURL.path))
 
         try Data("{}".utf8).write(to: configURL)
         try await Self.assertAppCredentials(

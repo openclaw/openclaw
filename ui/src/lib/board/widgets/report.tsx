@@ -185,7 +185,6 @@ function ReportWidgetContent(props: ReportWidgetProps) {
       }
     },
     {
-      // Keep parsed content and focus when only the widget metadata changes.
       equals: (previous, next) =>
         previous.report !== undefined &&
         next.report !== undefined &&

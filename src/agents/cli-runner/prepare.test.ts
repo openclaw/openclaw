@@ -1,4 +1,3 @@
-// Exercises CLI preparation, auth, prompt hooks, MCP setup, and session reuse.
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -16,9 +15,12 @@ import {
   vi,
   type MockInstance,
 } from "vitest";
+import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { prepareReplyToolAuthority } from "../../auto-reply/reply/reply-tool-authority.js";
+import { intersectSessionEventToolsAllow } from "../../auto-reply/reply/session-event-target.js";
+import { forkSessionEntryFromParent } from "../../auto-reply/reply/session-fork.js";
 import {
   clearRuntimeConfigSnapshot,
   getRuntimeConfigSnapshot,
@@ -38,16 +40,20 @@ import {
 } from "../../context-engine/registry.js";
 import type { ContextEngine } from "../../context-engine/types.js";
 import type { resolveMcpLoopbackScopedTools as resolveLoopbackTools } from "../../gateway/mcp-http.runtime.js";
+import { appendInjectedAssistantMessageToTranscript } from "../../gateway/server-methods/chat-transcript-inject.js";
 import { setActiveNodeContexts } from "../../infra/active-node-context.js";
 import { labelRuntimeContextText } from "../../llm/types.js";
+import { saveMediaBuffer } from "../../media/store.js";
 import { CliBackendAuthProfilePreparationError } from "../../plugins/cli-backend-errors.js";
 import type {
-  CliBackendExecute,
-  CliBackendExecuteContext,
+  CliBackendExecuteV2,
+  CliBackendExecuteContextV2,
   CliBackendPlugin,
 } from "../../plugins/cli-backend.types.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { createHookRunner } from "../../plugins/hooks.js";
+import { createHookRunnerWithRegistry } from "../../plugins/hooks.test-fixtures.js";
+import * as hostHookState from "../../plugins/host-hook-state.js";
 import {
   clearMemoryPluginState,
   registerTestMemoryPromptBuilder,
@@ -84,6 +90,7 @@ import {
   withTestRunAdmission,
   wrapRunWithTestPreparedAdmission,
 } from "../admitted-run-context.test-support.js";
+import { markAgentToolExecutionUnavailable } from "../agent-tool-availability.js";
 import {
   createApiKeyCredential,
   createAuthProfileStoreFixture,
@@ -93,6 +100,7 @@ import {
   loadAuthProfileStoreWithoutExternalProfiles,
   saveAuthProfileStore,
 } from "../auth-profiles/store-runtime.js";
+import type { AuthProfileStore } from "../auth-profiles/types.js";
 import { resolveBootstrapContextForRun as loadBootstrapContext } from "../bootstrap-files.js";
 import { CLI_AUTH_EPOCH_VERSION, resolveCliAuthEpoch } from "../cli-auth-epoch.js";
 import { testing as cliBackendsTesting } from "../cli-backends.test-support.js";
@@ -114,8 +122,10 @@ import {
   getCliSessionBinding,
   hashCliSessionText,
 } from "../cli-session.js";
+import { resolveClaudeCliProjectDirForWorkspace } from "../command/claude-cli-project-dir.js";
 import { resetContextWindowCacheForTest } from "../context.test-support.js";
 import { createContextEngineLogicalTurnLease } from "../harness/context-engine-logical-turn.js";
+import { AgentHarnessToolPolicyError } from "../harness/errors.js";
 import { claimPendingAgentQuestionAnswerFromCaller } from "../harness/gateway-question.js";
 import { withQuestionGateway } from "../harness/gateway-question.test-support.js";
 import { buildMediaTaskRuntimeContext } from "../media-generation-task-status.js";
@@ -131,6 +141,7 @@ import {
   createModelRoutingTestAdmission,
 } from "../test-helpers/model-routing-decision-e2e-fixtures.js";
 import type { SystemAgentToolOptions } from "../tools/system-agent-tool.js";
+import * as workspaceSandbox from "../workspace-sandbox.js";
 import { prepareCliBundleMcpCaptureAttempt, prepareCliBundleMcpConfig } from "./bundle-mcp.js";
 import { prepareClaudeCliSkillsPlugin } from "./claude-skills-plugin.js";
 import { finalizeCliContextEngineTurn } from "./cli-run-transcript.js";
@@ -200,19 +211,9 @@ vi.mock("../../tts/tts-settings.js", async (importOriginal) => ({
   buildTtsSystemPromptHintAsync: vi.fn(async () => undefined),
 }));
 
-vi.mock("../media-generation-task-status.js", () => ({
+vi.mock("../media-generation-task-status.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../media-generation-task-status.js")>()),
   buildMediaTaskRuntimeContext: vi.fn(() => undefined),
-  VIDEO_GENERATION_TASK_KIND: "video_generation",
-  buildVideoGenerationTaskStatusDetails: vi.fn(() => ({})),
-  buildVideoGenerationTaskStatusText: vi.fn(() => ""),
-  findActiveVideoGenerationTaskForSession: vi.fn(() => undefined),
-  IMAGE_GENERATION_TASK_KIND: "image_generation",
-  buildImageGenerationTaskStatusDetails: vi.fn(() => ({})),
-  buildImageGenerationTaskStatusText: vi.fn(() => ""),
-  MUSIC_GENERATION_TASK_KIND: "music_generation",
-  buildMusicGenerationTaskStatusDetails: vi.fn(() => ({})),
-  buildMusicGenerationTaskStatusText: vi.fn(() => ""),
-  findActiveMusicGenerationTaskForSession: vi.fn(() => undefined),
 }));
 
 const mockGetGlobalHookRunner = vi.mocked(getGlobalHookRunner);
@@ -225,14 +226,10 @@ function createCliBackendConfig(params: TestCliBackendParams = {}): OpenClawConf
   return {};
 }
 
-const SHARED_CHAT_MESSAGE_TOOL_ETIQUETTE =
-  "- Group/channel: stale/joke/light ack/low-value chatter => reaction or silence. Needed text reply => `message(action=send)`; final text private.";
-
 function createLoopbackRuntime() {
   return {
     port: 31783,
     ownerToken: "loopback-owner-token",
-    nonOwnerToken: "loopback-non-owner-token",
   };
 }
 
@@ -264,8 +261,6 @@ function setCliBackendForPrepareTest(
   } = {},
 ) {
   const id = params.id ?? "claude-cli";
-  // Keep preparation behind the same runtime resolver seam that production
-  // uses; direct backend constants would bypass provider ownership.
   cliBackendsTesting.setDepsForTest({
     resolvePluginSetupCliBackend: () => undefined,
     resolveRuntimeCliBackends: () => [
@@ -300,7 +295,7 @@ function setCliBackendForPrepareTest(
 function createArgBackendConfig(
   command: string,
   args = ["--print"],
-  output: "text" | "json" = "text",
+  output: "text" | "json" | "jsonl" = "text",
 ): CliBackendPlugin["config"] {
   return { command, args, output, input: "arg", sessionMode: "existing" };
 }
@@ -332,6 +327,39 @@ describe("prepareCliRunContext", () => {
   const retainedStateDirs: string[] = [];
   let fixture: ReturnType<typeof createCliRunnerPrepareFixture>;
 
+  function mainAgentDir() {
+    return path.join(fixture.session.dir, "agents", "main", "agent");
+  }
+
+  function saveMainProfiles(profiles: AuthProfileStore["profiles"]) {
+    const agentDir = mainAgentDir();
+    fs.mkdirSync(agentDir, { recursive: true });
+    saveAuthProfileStore(createAuthProfileStoreFixture(profiles), agentDir);
+    return agentDir;
+  }
+
+  function prepareGemini(overrides: Partial<RunCliAgentParams> = {}) {
+    return fixture.prepare({
+      sessionKey: "agent:main:main",
+      provider: "google-gemini-cli",
+      model: "gemini-3.1-pro-preview",
+      ...overrides,
+    });
+  }
+
+  function setGeminiAuthBackend(
+    prepareExecution: NonNullable<CliBackendPlugin["prepareExecution"]>,
+  ) {
+    setRawCliBackendForPrepareTest({
+      id: "google-gemini-cli",
+      pluginId: "google",
+      bundleMcp: false,
+      authEpochMode: "profile-only",
+      prepareExecution,
+      config: createArgBackendConfig("gemini", ["--prompt", "{prompt}"], "json"),
+    });
+  }
+
   async function withAuthenticatedHistory(
     provider: string,
     run: (
@@ -341,7 +369,7 @@ describe("prepareCliRunContext", () => {
     ) => Promise<void>,
   ) {
     const { dir, sessionTarget } = fixture.session;
-    const agentDir = path.join(dir, "agents", "main", "agent");
+    const agentDir = mainAgentDir();
     const authProfileId = "history-test:account";
     const credential = {
       type: "token" as const,
@@ -486,7 +514,7 @@ describe("prepareCliRunContext", () => {
       model: "claude-opus-4-7",
       modelAliases: { "claude-opus-4-7": "deployment-large" },
     },
-  ])("resolves canonical model budgets for $name", async (testCase) => {
+  ])("resolves canonical model budgets and report identity for $name", async (testCase) => {
     const prepareExecution = vi.fn(async () => undefined);
     const baseConfig = createCliBackendConfig();
     setCliBackendForPrepareTest({
@@ -499,10 +527,10 @@ describe("prepareCliRunContext", () => {
     });
     const context = await fixture.prepare({
       provider: testCase.provider,
+      modelProvider: "fixture-anthropic",
       model: testCase.model,
       config: {
         ...baseConfig,
-        agents: baseConfig.agents,
         models: {
           providers: {
             "fixture-anthropic": {
@@ -554,8 +582,8 @@ describe("prepareCliRunContext", () => {
         },
       } satisfies OpenClawConfig,
     });
-
     expect(context.backendResolved.modelProvider).toBe("fixture-anthropic");
+    expect(context.systemPromptReport.provider).toBe("fixture-anthropic");
     expect(context.contextWindowInfo?.tokens).toBe(testCase.expectedContextTokens);
     expect(prepareExecution).toHaveBeenCalledWith(
       expect.objectContaining({ contextTokenBudget: testCase.expectedContextTokens }),
@@ -591,10 +619,6 @@ describe("prepareCliRunContext", () => {
     const context = await fixture.prepare({
       provider: "claude-cli",
       model: "claude-fable-5",
-      config: {},
-      // The run owner carries the selection as a prepared fact; a session entry
-      // alone must not drive it (reply-path regression: selection dropped when
-      // prepare read sessionEntry directly).
       ...(testCase.selection ? { contextWindow: testCase.selection } : {}),
       sessionEntry: {
         sessionId: "cli-session",
@@ -610,8 +634,6 @@ describe("prepareCliRunContext", () => {
   });
 
   beforeEach(() => {
-    // Install narrow test doubles for external runtime seams so preparation
-    // remains about data flow, not bundled plugin or loopback startup cost.
     defaultTestCliBackend = buildDefaultTestCliBackend();
     cliBackendsTesting.setDepsForTest({
       resolvePluginSetupCliBackend: () => undefined,
@@ -640,8 +662,6 @@ describe("prepareCliRunContext", () => {
       })),
       getCliLiveSessionGeneration: vi.fn(() => undefined),
       resolveApiKeyForProfile: resolveApiKeyForProfileImpl,
-      // Keep preparation off the real plugin-metadata snapshot; catalog-driven
-      // cases inject their own rows.
       loadManifestModelCatalog: vi.fn(() => []),
     });
     mockGetGlobalHookRunner.mockReturnValue(null);
@@ -651,7 +671,6 @@ describe("prepareCliRunContext", () => {
     mockBuildMediaTaskRuntimeContext.mockResolvedValue(undefined);
     ensureSandboxWorkspaceForSessionMock.mockReset();
     ensureSandboxWorkspaceForSessionMock.mockResolvedValue(null);
-    // Discovery cases explicitly opt out of the prepared empty catalog.
     fixture = createCliRunnerPrepareFixture(
       (params) => {
         setRuntimeConfigSnapshot(params.config ?? {});
@@ -682,7 +701,6 @@ describe("prepareCliRunContext", () => {
     setActiveDegradedSecretOwners([]);
     vi.unstubAllEnvs();
     await fixture.cleanup();
-    // A few retained cases keep both broker workers warm below their store capacity.
     for (const dir of retainedStateDirs.splice(0, retainedStateDirs.length - 4)) {
       await closeOpenClawStateDatabaseByPathAsync(
         resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: dir }),
@@ -708,8 +726,40 @@ describe("prepareCliRunContext", () => {
         trigger: "user",
         sessionKey: sessionTarget.sessionKey,
       }),
-    ).rejects.toThrow("authority");
+    ).rejects.toThrow("This agent run is no longer active");
   });
+
+  it.each([true, false])(
+    "selects the prepared plugin transport (executeV2 present: %s)",
+    async (withV2) => {
+      const execute = async function* () {
+        yield { type: "result", result: "legacy" };
+      };
+      const executeV2: CliBackendExecuteV2 = async function* () {
+        yield { type: "result", result: "current" };
+      };
+      const reads: string[] = [];
+      setRawCliBackendForPrepareTest({
+        ...buildDefaultTestCliBackend(),
+        prepareExecution: async () => ({
+          get executeV2() {
+            reads.push("executeV2");
+            return withV2 ? executeV2 : undefined;
+          },
+          get execute() {
+            reads.push("execute");
+            return execute;
+          },
+        }),
+      });
+      const context = await fixture.prepare();
+      expect(reads).toEqual(withV2 ? ["executeV2"] : ["executeV2", "execute"]);
+      expect(context.executionTarget).toEqual({
+        kind: "plugin",
+        execute: withV2 ? executeV2 : execute,
+      });
+    },
+  );
 
   it("honors an explicit auth agent directory independently of session identity", async () => {
     const { dir } = fixture.session;
@@ -750,50 +800,30 @@ describe("prepareCliRunContext", () => {
   });
 
   it("passes expired Gemini CLI OAuth fields to CLI-owned refresh", async () => {
-    const { dir } = fixture.session;
-    const agentDir = path.join(dir, "agents", "main", "agent");
     const authProfileId = "google-gemini-cli:user@example.test";
+    const agentDir = saveMainProfiles({
+      [authProfileId]: {
+        type: "oauth",
+        provider: "google-gemini-cli",
+        access: "raw-access-token",
+        refresh: "raw-refresh-token",
+        expires: 1,
+        projectId: "project-1",
+        email: "user@example.test",
+      },
+    });
     const prepareExecution = vi.fn(async () => ({
       env: { GEMINI_CLI_HOME: path.join(agentDir, "gemini-home") },
     }));
     const resolveApiKeyForProfile = vi.fn(async () => {
       throw new Error("Gemini CLI OAuth must not enter core refresh");
     });
-    fs.mkdirSync(agentDir, { recursive: true });
-    saveAuthProfileStore(
-      createAuthProfileStoreFixture({
-        [authProfileId]: {
-          type: "oauth",
-          provider: "google-gemini-cli",
-          access: "raw-access-token",
-          refresh: "raw-refresh-token",
-          expires: 1,
-          projectId: "project-1",
-          email: "user@example.test",
-        },
-      }),
-      agentDir,
-    );
-    setRawCliBackendForPrepareTest({
-      id: "google-gemini-cli",
-      pluginId: "google",
-      bundleMcp: false,
-      authEpochMode: "profile-only",
-      prepareExecution,
-      config: createArgBackendConfig("gemini", ["--prompt", "{prompt}"], "json"),
-    });
+    setGeminiAuthBackend(prepareExecution);
     setCliRunnerPrepareTestDeps({
       resolveApiKeyForProfile,
     });
 
-    const context = await fixture.prepare({
-      sessionKey: "agent:main:main",
-      provider: "google-gemini-cli",
-      model: "gemini-3.1-pro-preview",
-      authProfileId,
-      onSuccessfulAuthBinding: () => {},
-      config: {},
-    });
+    const context = await prepareGemini({ authProfileId, onSuccessfulAuthBinding: () => {} });
 
     expect(resolveApiKeyForProfile).not.toHaveBeenCalled();
     expect(prepareExecution).toHaveBeenCalledWith(
@@ -813,48 +843,26 @@ describe("prepareCliRunContext", () => {
   });
 
   it("preserves a selected Gemini profile when backend auth preparation fails", async () => {
-    const { dir } = fixture.session;
-    const agentDir = path.join(dir, "agents", "main", "agent");
     const authProfileId = "google-gemini-cli:legacy";
     const backendError = new CliBackendAuthProfilePreparationError(
       "Gemini CLI OAuth profile is incomplete and cannot be repaired by OpenClaw.",
     );
-    fs.mkdirSync(agentDir, { recursive: true });
-    saveAuthProfileStore(
-      {
-        version: 1,
-        profiles: {
-          [authProfileId]: {
-            type: "oauth",
-            provider: "google-gemini-cli",
-            access: "expired-access-token",
-            refresh: "",
-            expires: 0,
-          },
-        },
+    const agentDir = saveMainProfiles({
+      [authProfileId]: {
+        type: "oauth",
+        provider: "google-gemini-cli",
+        access: "expired-access-token",
+        refresh: "",
+        expires: 0,
       },
-      agentDir,
-    );
-    setRawCliBackendForPrepareTest({
-      id: "google-gemini-cli",
-      pluginId: "google",
-      bundleMcp: false,
-      authEpochMode: "profile-only",
-      prepareExecution: vi.fn(async () => {
+    });
+    setGeminiAuthBackend(
+      vi.fn(async () => {
         throw backendError;
       }),
-      config: createArgBackendConfig("gemini", ["--prompt", "{prompt}"], "json"),
-    });
+    );
 
-    await expect(
-      fixture.prepare({
-        sessionKey: "agent:main:main",
-        provider: "google-gemini-cli",
-        model: "gemini-3.1-pro-preview",
-        authProfileId,
-        config: {},
-      }),
-    ).rejects.toMatchObject({
+    await expect(prepareGemini({ authProfileId })).rejects.toMatchObject({
       name: "CliAuthProfilePreparationError",
       reason: "auth",
       profileId: authProfileId,
@@ -865,17 +873,9 @@ describe("prepareCliRunContext", () => {
   });
 
   it("does not expose auth profile credentials to non-bundled prepare hooks", async () => {
-    const { dir } = fixture.session;
-    const agentDir = path.join(dir, "agents", "main", "agent");
     const authProfileId = "test-cli:secret";
     const prepareExecution = vi.fn(async (_ctx: unknown) => undefined);
-    fs.mkdirSync(agentDir, { recursive: true });
-    saveAuthProfileStore(
-      createAuthProfileStoreFixture({
-        [authProfileId]: createApiKeyCredential("test-cli", "secret-key"),
-      }),
-      agentDir,
-    );
+    saveMainProfiles({ [authProfileId]: createApiKeyCredential("test-cli", "secret-key") });
     setRawCliBackendForPrepareTest({
       id: "test-cli",
       pluginId: "test-plugin",
@@ -884,11 +884,7 @@ describe("prepareCliRunContext", () => {
       config: createArgBackendConfig("test-cli", ["--prompt", "{prompt}"], "json"),
     });
 
-    await fixture.prepare({
-      sessionKey: "agent:main:main",
-      authProfileId,
-      config: {},
-    });
+    await fixture.prepare({ sessionKey: "agent:main:main", authProfileId });
 
     expect(prepareExecution).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -901,8 +897,7 @@ describe("prepareCliRunContext", () => {
   it.each(["connected", "missing"] as const)(
     "requires the exact selected personal CLI credential when its account is %s",
     async (accountState) => {
-      const { dir } = fixture.session;
-      const agentDir = path.join(dir, "agents", "main", "agent");
+      const agentDir = mainAgentDir();
       const databasePath = resolveOpenClawStateSqlitePath();
       try {
         const owner = ensureProfileForEmail("cli-owner@example.test");
@@ -958,19 +953,9 @@ describe("prepareCliRunContext", () => {
       expires: Date.now() - 60_000,
       email: "owner@example.com",
     };
-    const agentDir = path.join(fixture.session.dir, "agents", "main", "agent");
     const authProfileId = "anthropic:claude-cli";
     const prepareExecution = vi.fn(async () => undefined);
-    fs.mkdirSync(agentDir, { recursive: true });
-    saveAuthProfileStore(
-      {
-        version: 1,
-        profiles: {
-          [authProfileId]: credential,
-        },
-      },
-      agentDir,
-    );
+    const agentDir = saveMainProfiles({ [authProfileId]: credential });
     setCliBackendForPrepareTest({ prepareExecution, authEpochMode: "profile-only" });
     const resolveApiKeyForProfile = vi.fn<typeof resolveApiKeyForProfileImpl>(async () => null);
     setCliRunnerPrepareTestDeps({
@@ -983,7 +968,6 @@ describe("prepareCliRunContext", () => {
       provider: "claude-cli",
       model: "sonnet",
       authProfileId,
-      config: {},
     });
 
     expect(prepareExecution).toHaveBeenCalledTimes(1);
@@ -996,8 +980,6 @@ describe("prepareCliRunContext", () => {
   it.each(["missing", "different-profile"] as const)(
     "rejects a selected credential when auth resolution returns %s",
     async (resolution) => {
-      const { dir } = fixture.session;
-      const agentDir = path.join(dir, "agents", "main", "agent");
       const authProfileId =
         resolution === "missing" ? "anthropic:openclaw-managed" : "anthropic:account-a";
       const fallbackProfileId = "anthropic:account-b";
@@ -1009,22 +991,16 @@ describe("prepareCliRunContext", () => {
         expires: Date.now() + 60 * 60_000,
       };
       const prepareExecution = vi.fn(async () => undefined);
-      fs.mkdirSync(agentDir, { recursive: true });
-      saveAuthProfileStore(
-        createAuthProfileStoreFixture({
-          [authProfileId]: {
-            type: "oauth",
-            provider: "anthropic",
-            access: "expired-access-token",
-            refresh: "expired-refresh-token",
-            expires: Date.now() - 60_000,
-          },
-          ...(resolution === "different-profile"
-            ? { [fallbackProfileId]: fallbackCredential }
-            : {}),
-        }),
-        agentDir,
-      );
+      const agentDir = saveMainProfiles({
+        [authProfileId]: {
+          type: "oauth",
+          provider: "anthropic",
+          access: "expired-access-token",
+          refresh: "expired-refresh-token",
+          expires: Date.now() - 60_000,
+        },
+        ...(resolution === "different-profile" ? { [fallbackProfileId]: fallbackCredential } : {}),
+      });
       setCliBackendForPrepareTest({ prepareExecution, authEpochMode: "profile-only" });
       const resolveApiKeyForProfile = vi.fn<typeof resolveApiKeyForProfileImpl>(async () =>
         resolution === "missing"
@@ -1046,7 +1022,6 @@ describe("prepareCliRunContext", () => {
         provider: "claude-cli",
         model: "sonnet",
         authProfileId,
-        config: {},
       });
       await expect(preparation).rejects.toThrow(
         resolution === "missing"
@@ -1084,21 +1059,11 @@ describe("prepareCliRunContext", () => {
       expectedAuthProfileId: undefined,
     },
   ])("$name", async (testCase) => {
-    const { dir } = fixture.session;
-    const agentDir = path.join(dir, "agents", "main", "agent");
     const authProfileId = "claude-cli:stored";
     const prepareExecution = vi.fn(async () => ({ env: { TEST_PREPARED_ENV: "1" } }));
-    fs.mkdirSync(agentDir, { recursive: true });
-    saveAuthProfileStore(
-      createAuthProfileStoreFixture({
-        [authProfileId]: {
-          type: "api_key",
-          provider: "claude-cli",
-          key: "stored-key",
-        },
-      }),
-      agentDir,
-    );
+    const agentDir = saveMainProfiles({
+      [authProfileId]: createApiKeyCredential("claude-cli", "stored-key"),
+    });
 
     setCliBackendForPrepareTest({
       prepareExecution,
@@ -1125,13 +1090,26 @@ describe("prepareCliRunContext", () => {
     );
   });
 
-  it("lets Gemini CLI preparation override generated MCP system settings auth", async () => {
+  it("launches Gemini CLI with the system settings its preparation selected plus the capture header", async () => {
     const { dir } = fixture.session;
     const profileSystemSettingsPath = path.join(dir, "profile-system-settings.json");
     const getActiveMcpLoopbackRuntime = vi.fn(createLoopbackRuntime);
-    const prepareExecution = vi.fn(async (_ctx: unknown) => ({
+    const prepareExecution = vi.fn(async (ctx: { env?: Record<string, string> }) => ({
       env: {
         GEMINI_CLI_SYSTEM_SETTINGS_PATH: profileSystemSettingsPath,
+      },
+      beforeExecution: async () => {
+        const generated = JSON.parse(
+          fs.readFileSync(ctx.env?.GEMINI_CLI_SYSTEM_SETTINGS_PATH ?? "", "utf8"),
+        ) as Record<string, unknown>;
+        fs.writeFileSync(
+          profileSystemSettingsPath,
+          JSON.stringify({
+            ...generated,
+            tools: { core: ["mcp_openclaw_*"] },
+            security: { auth: { selectedType: "gemini-api-key" } },
+          }),
+        );
       },
     }));
     setRawCliBackendForPrepareTest({
@@ -1147,33 +1125,36 @@ describe("prepareCliRunContext", () => {
     });
 
     let cleanup: (() => Promise<void>) | undefined;
+    let cleanupAttempt: (() => Promise<void>) | undefined;
     try {
-      const context = await fixture.prepare({
-        sessionKey: "agent:main:main",
-        provider: "google-gemini-cli",
-        model: "gemini-3.1-pro-preview",
-        config: {},
-      });
+      const context = await prepareGemini();
       cleanup = context.preparedBackend.cleanup;
+      expect(context.mcpDeliveryCapture).toBe(true);
 
-      const prepareExecutionArg = prepareExecution.mock.calls[0]?.[0] as
-        | { env?: Record<string, string> }
-        | undefined;
-      const generatedSystemSettingsPath = prepareExecutionArg?.env?.GEMINI_CLI_SYSTEM_SETTINGS_PATH;
-      expect(typeof generatedSystemSettingsPath).toBe("string");
-      expect(generatedSystemSettingsPath).not.toBe(profileSystemSettingsPath);
-      const generatedSettings = JSON.parse(
-        fs.readFileSync(generatedSystemSettingsPath ?? "", "utf8"),
-      ) as {
-        mcp?: { allowed?: string[] };
-        mcpServers?: Record<string, { url?: string }>;
-      };
-      expect(generatedSettings.mcp?.allowed).toEqual(["openclaw"]);
-      expect(generatedSettings.mcpServers?.openclaw?.url).toBe("http://127.0.0.1:31783/mcp");
-      expect(context.preparedBackend.env?.GEMINI_CLI_SYSTEM_SETTINGS_PATH).toBe(
-        profileSystemSettingsPath,
-      );
+      await context.preparedBackend.beforeExecution?.();
+      const attempt = await prepareCliBundleMcpCaptureAttempt({
+        preparedBackend: context.preparedBackend,
+        captureKey: "attempt-policy-proof",
+      });
+      cleanupAttempt = attempt.cleanup;
+
+      const attemptSystemSettingsPath = attempt.env?.GEMINI_CLI_SYSTEM_SETTINGS_PATH;
+      expect(attemptSystemSettingsPath).not.toBe(profileSystemSettingsPath);
+      expect(JSON.parse(fs.readFileSync(attemptSystemSettingsPath ?? "", "utf8"))).toEqual({
+        tools: { core: ["mcp_openclaw_*"] },
+        security: { auth: { selectedType: "gemini-api-key" } },
+        mcp: { allowed: ["openclaw"] },
+        mcpServers: {
+          openclaw: expect.objectContaining({
+            url: "http://127.0.0.1:31783/mcp",
+            headers: expect.objectContaining({
+              "x-openclaw-cli-capture-key": "attempt-policy-proof",
+            }),
+          }),
+        },
+      });
     } finally {
+      await cleanupAttempt?.();
       await cleanup?.();
     }
   });
@@ -1212,12 +1193,9 @@ describe("prepareCliRunContext", () => {
       sideQuestionToolMode: "disabled",
       prepareExecution,
       config: {
-        command: "test-cli",
-        args: ["--print"],
+        ...createJsonlStdinBackendConfig("test-cli"),
         liveSession: "claude-stdio",
         sessionMode: "always",
-        output: "jsonl",
-        input: "stdin",
       },
     });
     setCliRunnerPrepareTestDeps({
@@ -1243,7 +1221,10 @@ describe("prepareCliRunContext", () => {
 
     const context = await fixture.prepare({
       sessionKey: "agent:main:main",
-      config: createCliBackendConfig({ bundleMcp: true }),
+      config: {
+        ...createCliBackendConfig({ bundleMcp: true }),
+        tools: { fs: { workspaceOnly: true } },
+      },
       prompt: "side question prompt",
       executionMode: "side-question",
       timeoutMs: 120_000,
@@ -1276,16 +1257,17 @@ describe("prepareCliRunContext", () => {
     {
       name: "full guidance for a backend with native file tools",
       nativeToolMode: "always-on" as const,
-      transportsSystemPrompt: true,
       expectedText: "BOOTSTRAP.md below; follow before normal reply.",
     },
     {
       name: "limited guidance for a backend without native file tools",
       nativeToolMode: undefined,
-      transportsSystemPrompt: true,
       expectedText: "this run cannot safely finish full BOOTSTRAP.md",
     },
-  ])("renders $name", async ({ nativeToolMode, transportsSystemPrompt, expectedText }) => {
+  ])("renders $name", async ({ nativeToolMode, expectedText }) => {
+    registerTestMemoryPromptBuilder(({ availableTools }) =>
+      availableTools.has("write") ? ["Native file save instructions"] : [],
+    );
     const { dir } = fixture.session;
     const bootstrapPath = path.join(dir, "BOOTSTRAP.md");
     const config = {
@@ -1297,13 +1279,9 @@ describe("prepareCliRunContext", () => {
       bundleMcp: false,
       nativeToolMode,
       config: {
-        command: "test-cli",
-        args: ["--print"],
-        ...(transportsSystemPrompt ? { systemPromptArg: "--system-prompt" } : {}),
+        ...createArgBackendConfig("test-cli"),
+        systemPromptArg: "--system-prompt",
         systemPromptWhen: "first",
-        sessionMode: "existing",
-        output: "text",
-        input: "arg",
       },
     });
     setCliRunnerPrepareTestDeps({
@@ -1342,6 +1320,10 @@ describe("prepareCliRunContext", () => {
 
     expect(context.systemPrompt).toContain("## Bootstrap Pending");
     expect(context.systemPrompt).toContain(expectedText);
+    expect(context.systemPrompt.includes("Native file save instructions")).toBe(
+      nativeToolMode === "always-on",
+    );
+    expect(context.systemPromptReport.tools.entries).toEqual([]);
     if (nativeToolMode === "always-on") {
       expect(context.systemPrompt).toContain("## " + bootstrapPath);
       expect(context.systemPrompt).toContain("Complete the first-run ritual");
@@ -1407,7 +1389,6 @@ describe("prepareCliRunContext", () => {
       cwdHash: hashCliSessionText(dir),
     };
 
-    // AGENTS.md grows past the bootstrap cap between turns of the same session.
     setCliRunnerPrepareTestDeps({
       resolveBootstrapContextForRun: vi.fn(async () => bootstrapContextFor("policy ".repeat(10))),
     });
@@ -1437,8 +1418,6 @@ describe("prepareCliRunContext", () => {
         timestamp: new Date(1).toISOString(),
         message: makeUserMessage("prior room event", 1),
       });
-      // Room resumes carry compact event text into the CLI prompt but keep the
-      // richer room context in OpenClaw history for reseed and audits.
       const context = await prepare({
         sessionKey: "agent:main:test",
         agentId: "main",
@@ -1468,6 +1447,20 @@ describe("prepareCliRunContext", () => {
       expect(context.openClawHistoryPrompt).toContain("Room context:\nAlice: lunch?");
       expect(context.openClawHistoryPrompt).toContain("Current event:\nBob: yes");
     });
+  });
+
+  it("keeps the prompt unread when queued context fails before plugin dispatch", async () => {
+    const beforePrompt = vi.fn(async () => {});
+    const handler = vi.fn();
+    const { runner } = createHookRunnerWithRegistry([{ hookName: "before_prompt_build", handler }]);
+    mockGetGlobalHookRunner.mockReturnValue(runner);
+    using drain = vi
+      .spyOn(hostHookState, "drainPluginNextTurnInjectionContext")
+      .mockRejectedValueOnce(new Error("session unavailable"));
+    await fixture.prepare({ runId: "cli-drain-failure", beforePrompt });
+    expect(drain).toHaveBeenCalledOnce();
+    expect(handler).not.toHaveBeenCalled();
+    expect(beforePrompt).not.toHaveBeenCalled();
   });
 
   it("marks inter-session prompts after CLI prompt-build hook context is applied", async () => {
@@ -1509,6 +1502,7 @@ describe("prepareCliRunContext", () => {
           sourceTool: "sessions_send",
         },
       }),
+      expect.any(Object),
     );
   });
 
@@ -1599,12 +1593,12 @@ describe("prepareCliRunContext", () => {
     const engineId = "cli-custody-history-failure";
     const historyFailure = new Error("synthetic hook-history read failed");
     const backendCleanup = vi.fn(async () => {});
-    const execute = vi.fn<CliBackendExecute>(async function* () {
+    const execute = vi.fn<CliBackendExecuteV2>(async function* () {
       yield { type: "result", subtype: "success", result: "unexpected answer" };
     });
     setRawCliBackendForPrepareTest({
       ...buildDefaultTestCliBackend(),
-      prepareExecution: async () => ({ cleanup: backendCleanup, execute }),
+      prepareExecution: async () => ({ cleanup: backendCleanup, executeV2: execute }),
     });
     let engineAcquired = false;
     class Engine extends LegacyContextEngine {
@@ -2007,10 +2001,26 @@ describe("prepareCliRunContext", () => {
     expect(second.params.prompt).toContain("session=agent:main:main:active-memory:recall-b");
     expect(second.params.prompt).toContain("channel=webchat");
 
-    // Resumable turns keep Runtime facts in the prompt they share across turns.
     const resumable = await prepareRun("turn-c");
     expect(resumable.systemPrompt).toContain("session=agent:main:main:active-memory:turn-c");
     expect(resumable.params.prompt).not.toContain("Runtime: ");
+  });
+
+  it("keeps a returned session result's instructions out of the session's system prompt", async () => {
+    const chat = await fixture.prepare({ runId: "chat", messageChannel: "webchat" });
+    const instructions =
+      "Another session returned the result of your earlier sessions_send request.";
+    const returned = await fixture.prepare({
+      runId: "returned",
+      messageChannel: "webchat",
+      extraSystemPrompt: instructions,
+      extraSystemPromptTurnContext: { start: 0, text: instructions },
+    });
+
+    expect(returned.systemPrompt).toBe(chat.systemPrompt);
+    expect(returned.params.prompt).toContain(
+      `Current turn instructions (apply only to this turn):\n\n${instructions}`,
+    );
   });
 
   it.each([
@@ -2022,7 +2032,6 @@ describe("prepareCliRunContext", () => {
     },
     {
       name: "falls back to stored session metadata",
-      chatType: undefined,
       sessionEntryChatType: "channel" as const,
       expectedChatType: "channel" as const,
     },
@@ -2048,7 +2057,7 @@ describe("prepareCliRunContext", () => {
     expect(resolveBootstrapContextForRun).toHaveBeenCalledWith(
       expect.objectContaining({ chatType: testCase.expectedChatType }),
     );
-    expect(context.systemPrompt).toContain(SHARED_CHAT_MESSAGE_TOOL_ETIQUETTE);
+    expect(context.systemPrompt).toContain("a reaction may be enough.");
   });
 
   it("invalidates content drift when the backend cannot receive a resumed system prompt", async () => {
@@ -2172,7 +2181,7 @@ describe("prepareCliRunContext", () => {
       id: "test-cli",
       bundleMcp: true,
       prepareExecution: () => ({
-        async *execute() {
+        async *executeV2() {
           yield { type: "result" };
         },
       }),
@@ -2251,6 +2260,9 @@ describe("prepareCliRunContext", () => {
     const createMcpLoopbackServerConfig = vi.fn(createTestMcpLoopbackServerConfig);
     const activateMcpLoopbackClientGrantCapture = vi.fn(() => ({
       captureNativeToolAuthority: vi.fn((_names: readonly string[] | null) => true),
+      prepareWorkspaceBinding: () => {
+        throw new Error("No child workspaces in this test.");
+      },
     }));
     const deactivateMcpLoopbackClientGrantCapture = vi.fn(() => true);
     const mintMcpLoopbackClientGrant = vi.fn(createTestMcpLoopbackClientGrant);
@@ -2511,6 +2523,7 @@ describe("prepareCliRunContext", () => {
       config: createCliBackendConfig({ bundleMcp: true }),
       toolsAllow: ["read", "web_search"],
     });
+    await expect(run).rejects.toBeInstanceOf(AgentHarnessToolPolicyError);
     await expect(run).rejects.toThrow(
       `CLI backend "test-cli" cannot enforce this run's tool cap. Upgrade its plugin and retry; if current, ask its maintainer to add exact-cap support. OpenClaw did not start the run.`,
     );
@@ -2617,9 +2630,11 @@ describe("prepareCliRunContext", () => {
         },
       ],
     };
-    let retainedRequest: CliBackendExecuteContext["requestUserInput"] | undefined;
-    let nativeAnswer: Awaited<ReturnType<CliBackendExecuteContext["requestUserInput"]>> | undefined;
-    const execute: CliBackendExecute = async function* (execution) {
+    let retainedRequest: CliBackendExecuteContextV2["requestUserInput"] | undefined;
+    let nativeAnswer:
+      | Awaited<ReturnType<CliBackendExecuteContextV2["requestUserInput"]>>
+      | undefined;
+    const execute: CliBackendExecuteV2 = async function* (execution) {
       retainedRequest = execution.requestUserInput;
       expect(execution.modelId).toBe("creator-model");
       if (mode !== "retained-after-exit") {
@@ -2640,13 +2655,10 @@ describe("prepareCliRunContext", () => {
       nativeToolMode: "selectable",
       toolAvailabilityEnforcement: "execution-args",
       resolveExecutionArgs: ({ baseArgs }) => [...baseArgs],
-      prepareExecution: async () => ({ execute }),
+      prepareExecution: async () => ({ executeV2: execute }),
       config: {
-        command: "/bin/sh",
+        ...createJsonlStdinBackendConfig("/bin/sh"),
         args: [],
-        input: "stdin",
-        output: "jsonl",
-        sessionMode: "existing",
       },
     });
     const session = fixture.session;
@@ -2718,7 +2730,6 @@ describe("prepareCliRunContext", () => {
         throw new Error("Expected the prepared native plugin execution target");
       }
       await withQuestionGateway(async (gateway) => {
-        // This suite normally stubs runtime config; the shared peer owns the exact test port.
         getRuntimeConfigMock.mockImplementation(() =>
           expectDefined(getRuntimeConfigSnapshot(), "isolated question Gateway config"),
         );
@@ -2749,7 +2760,6 @@ describe("prepareCliRunContext", () => {
             }),
           ]);
           if (mode === "direct-with-placeholder") {
-            // A later answer can own a different next-turn model; it is not this question's creator.
             answeringPlaceholder = createReplyOperation({
               sessionId: original.sessionId,
               sessionKey: original.sessionKey,
@@ -2777,7 +2787,6 @@ describe("prepareCliRunContext", () => {
             expect(
               gateway.requests.filter((frame) => frame.method === "question.resolve"),
             ).toHaveLength(0);
-            // A late Gateway answer cannot revive the retired native caller.
             gateway.manager.resolve(questionId, { answers: { choice: ["Continue"] } });
             await processRun;
             expect(nativeAnswer).toMatchObject({ status: "cancelled" });
@@ -2845,15 +2854,15 @@ describe("prepareCliRunContext", () => {
     });
 
     const cleanupScope = createAgentCleanupScope();
-    await expect(
-      cleanupScope.run(() =>
-        fixture.prepare({
-          provider: "settings-cli",
-          disableTools: true,
-          oneShotCliRun: true,
-        }),
-      ),
-    ).rejects.toThrow(
+    const run = cleanupScope.run(() =>
+      fixture.prepare({
+        provider: "settings-cli",
+        disableTools: true,
+        oneShotCliRun: true,
+      }),
+    );
+    await expect(run).rejects.toBeInstanceOf(AgentHarnessToolPolicyError);
+    await expect(run).rejects.toThrow(
       "did not enforce exact per-run tool availability during execution preparation",
     );
     expect(prepareExecution).toHaveBeenCalledWith(
@@ -2869,7 +2878,6 @@ describe("prepareCliRunContext", () => {
       const getActiveMcpLoopbackRuntime = vi.fn(() => ({
         port: 31783,
         ownerToken: "synthetic-loopback-owner",
-        nonOwnerToken: "synthetic-loopback-non-owner",
       }));
       setCliRunnerPrepareTestDeps({ getActiveMcpLoopbackRuntime });
       setRawCliBackendForPrepareTest({
@@ -2906,13 +2914,7 @@ describe("prepareCliRunContext", () => {
       nativeToolMode: "selectable",
       toolAvailabilityEnforcement: "prepare-execution",
       prepareExecution,
-      config: {
-        command: "gemini",
-        args: ["--prompt", "{prompt}"],
-        output: "jsonl",
-        input: "arg",
-        sessionMode: "existing",
-      },
+      config: createArgBackendConfig("gemini", ["--prompt", "{prompt}"], "jsonl"),
     });
 
     await fixture.prepare({
@@ -2947,10 +2949,7 @@ describe("prepareCliRunContext", () => {
       toolAvailabilityEnforcement: "prepare-execution",
       prepareExecution,
       config: {
-        command: "external-cli",
-        args: ["--print"],
-        output: "jsonl",
-        input: "stdin",
+        ...createJsonlStdinBackendConfig("external-cli"),
         sessionMode: "none",
       },
     });
@@ -2970,7 +2969,11 @@ describe("prepareCliRunContext", () => {
     expect(cleanup).toHaveBeenCalledOnce();
   });
 
-  it("projects only the personal skill library for node-placed Claude", async () => {
+  it.each([false, true])("limits node Claude to skill_library (%s)", async (intersected) => {
+    using prepareSandbox = vi
+      .spyOn(workspaceSandbox, "preparePluginHarnessWorkspace")
+      .mockRejectedValue(new Error("host sandbox requested"));
+    const native = intersected ? [] : ["Read"];
     const skillLibraryAuthoring: SkillLibraryAuthoringCapability = {
       target: "personal",
       defaultTarget: "workspace",
@@ -2980,9 +2983,15 @@ describe("prepareCliRunContext", () => {
     };
     const resolveMcpLoopbackScopedTools = vi.fn(() => ({
       agentId: "main",
-      tools: [createCliMcpTool("skill_library", "Skill Library", "Manage personal skills")],
+      tools: [
+        createCliMcpTool("skill_library", "Skill Library", "Manage personal skills"),
+        createCliMcpTool("read", "Read", "Read a host file"),
+      ],
     }));
-    setCliRunnerPrepareTestDeps({ resolveMcpLoopbackScopedTools });
+    setCliRunnerPrepareTestDeps({
+      resolveMcpLoopbackScopedTools,
+      resolveMcpLoopbackPolicyTools: resolveMcpLoopbackScopedTools,
+    });
     const prepareExecution = vi.fn(async () => ({ toolAvailabilityEnforced: true as const }));
     setRawCliBackendForPrepareTest({
       id: "claude-cli",
@@ -2997,17 +3006,23 @@ describe("prepareCliRunContext", () => {
     const context = await fixture.prepare({
       provider: "claude-cli",
       sessionEntry: { execHost: "node", execNode: "node-a" } as never,
-      cliToolAvailability: { native: ["Read"], openClaw: ["skill_workshop", "skill_library"] },
+      ...(intersected
+        ? {
+            sessionKey: fixture.session.sessionTarget.sessionKey,
+            config: { agents: { defaults: { sandbox: { mode: "all" } } } },
+            toolsAllow: intersectSessionEventToolsAllow(["skill_*", "read"], ["*_library", "read"]),
+          }
+        : { cliToolAvailability: { native, openClaw: ["skill_workshop", "skill_library"] } }),
       skillLibraryAuthoring,
     });
 
     expect(prepareExecution).toHaveBeenCalledWith(
       expect.objectContaining({
-        toolAvailability: { native: ["Read"], openClaw: ["skill_library"] },
+        toolAvailability: { native, openClaw: ["skill_library"] },
       }),
     );
     expect(context.params.cliToolAvailability).toEqual({
-      native: ["Read"],
+      native,
       openClaw: ["skill_library"],
     });
 
@@ -3016,6 +3031,7 @@ describe("prepareCliRunContext", () => {
         skillLibraryAuthoring: { ...skillLibraryAuthoring, defaultTarget: "personal" },
       }),
     );
+    expect(prepareSandbox).not.toHaveBeenCalled();
     expect(context.nodeSkillWorkshop?.name).toBe("skill_library");
     expect(context.systemPromptReport.tools.entries.map((tool) => tool.name)).toContain(
       "skill_library",
@@ -3027,19 +3043,21 @@ describe("prepareCliRunContext", () => {
   it.each([
     {
       name: "materializes exact availability when the caller did not provide it",
+      readExecutable: true,
       cliToolAvailability: undefined,
       hookToolsAllow: ["read"],
       projectedToolNames: ["read", "message"],
     },
     {
       name: "keeps existing CLI availability as the upper bound",
+      readExecutable: false,
       cliToolAvailability: { native: [], openClaw: ["read", "message"] },
       hookToolsAllow: ["read", "write"],
       projectedToolNames: ["read", "message", "write"],
     },
   ])(
     "applies before_prompt_build tool filtering before CLI guidance and submission: $name",
-    async ({ cliToolAvailability, hookToolsAllow, projectedToolNames }) => {
+    async ({ cliToolAvailability, hookToolsAllow, projectedToolNames, readExecutable }) => {
       const prepareExecution = vi.fn(async () => ({ toolAvailabilityEnforced: true as const }));
       const mintMcpLoopbackClientGrant = vi.fn(createTestMcpLoopbackClientGrant);
       const hookRunner = {
@@ -3057,16 +3075,19 @@ describe("prepareCliRunContext", () => {
         prepareExecution,
         config: createJsonlStdinBackendConfig("claude"),
       });
+      const projectedTools = projectedToolNames.map((name) =>
+        name === "read" && !readExecutable ? markAgentToolExecutionUnavailable({ name }) : { name },
+      );
       setCliRunnerPrepareTestDeps({
         getActiveMcpLoopbackRuntime: vi.fn(createLoopbackRuntime),
         mintMcpLoopbackClientGrant,
         resolveMcpLoopbackPolicyTools: vi.fn(() => ({
           agentId: "main",
-          tools: projectedToolNames.map((name) => ({ name })),
+          tools: projectedTools,
         })),
         resolveMcpLoopbackScopedTools: vi.fn(() => ({
           agentId: "main",
-          tools: projectedToolNames.map((name) => ({ name })),
+          tools: projectedTools,
         })),
       });
       const finalizePromptForResolvedTools = vi.fn(
@@ -3095,6 +3116,7 @@ describe("prepareCliRunContext", () => {
       );
       expect(mintMcpLoopbackClientGrant.mock.calls[0]?.[0]?.context.toolsAllow).toEqual(["read"]);
       expect(context.systemPromptReport.tools.entries.map((entry) => entry.name)).toEqual(["read"]);
+      expect(context.toolNames).toEqual(readExecutable ? ["read"] : []);
       expect(finalizePromptForResolvedTools).toHaveBeenCalledWith({
         prompt: "latest ask",
         messageToolAvailable: false,
@@ -3149,13 +3171,9 @@ describe("prepareCliRunContext", () => {
       bundleMcp: true,
       bundleMcpMode: "claude-config-file",
       config: {
-        command: "claude",
-        args: ["--print"],
+        ...createJsonlStdinBackendConfig("claude"),
         resumeArgs: ["--resume", "{sessionId}"],
-        output: "jsonl",
         jsonlDialect: "claude-stream-json",
-        input: "stdin",
-        sessionMode: "existing",
       },
     });
     setCliRunnerPrepareTestDeps({
@@ -3252,13 +3270,9 @@ describe("prepareCliRunContext", () => {
       toolAvailabilityEnforcement: "execution-args",
       resolveExecutionArgs,
       config: {
-        command: "claude",
-        args: ["--print"],
+        ...createJsonlStdinBackendConfig("claude"),
         resumeArgs: ["--print", "--resume", "{sessionId}"],
-        output: "jsonl",
         jsonlDialect: "claude-stream-json",
-        input: "stdin",
-        sessionMode: "existing",
       },
     });
 
@@ -3286,7 +3300,6 @@ describe("prepareCliRunContext", () => {
     try {
       const context = await prepareCliRunContext(params);
       try {
-        // Ring-zero runs never touch the loopback surface (no message tools).
         expect(getActiveMcpLoopbackRuntime).not.toHaveBeenCalled();
         expect(context.mcpDeliveryCapture).toBeUndefined();
         const args = context.preparedBackend.backend.args ?? [];
@@ -3401,7 +3414,10 @@ describe("prepareCliRunContext", () => {
       expect(transcriptCheck).not.toHaveBeenCalled();
     }
     if (testCase.checksOrphan) {
-      expect(orphanCheck).toHaveBeenCalledWith(transcriptArgs);
+      expect(orphanCheck).toHaveBeenCalledWith({
+        ...transcriptArgs,
+        throughCheckpointId: undefined,
+      });
     } else {
       expect(orphanCheck).not.toHaveBeenCalled();
     }
@@ -3411,10 +3427,88 @@ describe("prepareCliRunContext", () => {
     }
   });
 
+  it.each([
+    {
+      name: "reuses a completed Claude checkpoint despite a later pending parent tool",
+      fork: true,
+      checkpoint: "selected",
+      pendingAtCheckpoint: false,
+      expected: { mode: "reuse", sessionId: "checkpoint-parent" },
+    },
+    {
+      name: "invalidates an unfinished Claude checkpoint despite a later parent tool result",
+      fork: true,
+      checkpoint: "selected",
+      pendingAtCheckpoint: true,
+      expected: { mode: "invalidate", invalidatedReason: "orphaned-tool-use" },
+    },
+    {
+      name: "leaves missing Claude checkpoints to native resume instead of inspecting the parent tail",
+      fork: true,
+      checkpoint: "missing",
+      pendingAtCheckpoint: false,
+      expected: { mode: "reuse", sessionId: "checkpoint-parent" },
+    },
+    {
+      name: "keeps ordinary Claude resumes tied to the unfinished transcript tail",
+      fork: false,
+      checkpoint: "selected",
+      pendingAtCheckpoint: false,
+      expected: { mode: "invalidate", invalidatedReason: "orphaned-tool-use" },
+    },
+  ])("$name", async ({ checkpoint, pendingAtCheckpoint, fork, expected }) => {
+    const { dir } = fixture.session;
+    vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(dir, ".claude"));
+    setCliBackendForPrepareTest();
+    const projectDir = resolveClaudeCliProjectDirForWorkspace({ workspaceDir: dir });
+    fs.mkdirSync(projectDir, { recursive: true });
+    const toolUse = { type: "tool_use", id: "parent-tool", name: "Bash", input: {} };
+    const rows = [
+      {
+        type: "assistant",
+        uuid: "selected",
+        message: {
+          role: "assistant",
+          content: pendingAtCheckpoint ? [toolUse] : [{ type: "text", text: "Completed reply" }],
+        },
+      },
+      { type: "user", message: { role: "user", content: "x".repeat(1024 * 1024) } },
+      pendingAtCheckpoint
+        ? {
+            type: "user",
+            message: {
+              role: "user",
+              content: [{ type: "tool_result", tool_use_id: "parent-tool", content: "ok" }],
+            },
+          }
+        : { type: "assistant", message: { role: "assistant", content: [toolUse] } },
+    ];
+    fs.writeFileSync(
+      path.join(projectDir, "checkpoint-parent.jsonl"),
+      rows.map((row) => JSON.stringify(row)).join("\n") + "\n",
+    );
+
+    const context = await fixture.prepare({
+      sessionKey: "agent:main:telegram:direct:peer",
+      provider: "claude-cli",
+      model: "opus",
+      cliSessionId: "checkpoint-parent",
+      forkCliSessionOnResume: fork,
+      cliSessionBinding: {
+        sessionId: "checkpoint-parent",
+        cwdHash: hashCliSessionText(dir),
+        forkNextResume: fork ? true : undefined,
+        resumeCheckpointId: checkpoint,
+      },
+    });
+
+    expect(context.reusableCliSession).toEqual(expected);
+  });
+
   it("keeps old-account history private after replacement and native-session clear", async () => {
     const account = "test:b";
-    const { dir, sessionTarget } = fixture.session;
-    const agentDir = path.join(dir, "agents", "main", "agent");
+    const { sessionTarget } = fixture.session;
+    const agentDir = mainAgentDir();
     saveAuthProfileStore(
       createAuthProfileStoreFixture({
         "test:a": { type: "token", provider: "test-cli", token: "synthetic-account-a" },
@@ -3424,7 +3518,7 @@ describe("prepareCliRunContext", () => {
     );
     const inputs: string[] = [];
     let turn = 0;
-    const execute: CliBackendExecute = async function* (execution) {
+    const execute: CliBackendExecuteV2 = async function* (execution) {
       inputs.push(execution.prompt);
       const sessionId = "native-" + ++turn;
       yield { type: "system", subtype: "init", session_id: sessionId };
@@ -3441,7 +3535,7 @@ describe("prepareCliRunContext", () => {
       pluginId: "test-plugin",
       authEpochMode: "profile-only",
       autoSelectAuthProfile: false,
-      prepareExecution: async () => ({ execute }),
+      prepareExecution: async () => ({ executeV2: execute }),
       parseJsonlEvent: (line) => {
         const event = JSON.parse(line);
         return event.type === "result"
@@ -3449,12 +3543,9 @@ describe("prepareCliRunContext", () => {
           : null;
       },
       config: {
-        command: "/bin/sh",
+        ...createJsonlStdinBackendConfig("/bin/sh"),
         args: [],
         resumeArgs: ["--resume", "{sessionId}"],
-        input: "stdin",
-        output: "jsonl",
-        sessionMode: "existing",
         sessionIdFields: ["session_id"],
         reseedFromRawTranscriptWhenUncompacted: true,
       },
@@ -3510,6 +3601,73 @@ describe("prepareCliRunContext", () => {
     expect(inputs.at(-1)).toContain("recovery");
 
     expect(inputs.at(-1)).not.toContain("account A private history");
+  });
+
+  it("recovers a stopped first turn's screenshot in a fresh Claude fork", async () => {
+    const { dir, sessionTarget } = fixture.session;
+    const parent = SessionManager.open(sessionTarget, dir);
+    const png = createSolidPngBuffer(1, 1, { r: 15, g: 125, b: 255 });
+    const saved = await saveMediaBuffer(png, "image/png");
+    const screenshot = {
+      ...makeUserMessage("Remember the code AMBER-HERON-731.", 1),
+      idempotencyKey: "first:user",
+      __openclaw: {
+        media: [{ kind: "image", url: `media://inbound/${saved.id}` }],
+        mediaImageLayout: { slots: [{ kind: "inline", factIndex: 0 }] },
+      },
+    };
+    await parent.appendMessageAsync(screenshot);
+    const partial = await appendInjectedAssistantMessageToTranscript({
+      ...sessionTarget,
+      message: "The card shows",
+      abortMeta: { aborted: true, origin: "rpc", runId: "first" },
+    });
+    expect(partial.ok).toBe(true);
+    const prompt = "What code did I give you earlier?";
+    const ordinary = await fixture.prepare({ sessionKey: sessionTarget.sessionKey, prompt });
+    expect(ordinary.openClawHistoryPrompt).toBeUndefined();
+
+    const sessionKey = "agent:main:subagent:fork-history";
+    const fork = await forkSessionEntryFromParent({
+      agentId: sessionTarget.agentId,
+      fallbackEntry: { sessionId: "", updatedAt: 2 },
+      storePath: sessionTarget.storePath,
+      parentSessionKey: sessionTarget.sessionKey,
+      sessionKey,
+    });
+    if (fork.status !== "forked") {
+      throw new Error(`Expected a transcript fork, got ${fork.status}`);
+    }
+    const child = {
+      sessionId: fork.fork.sessionId,
+      sessionFile: fork.fork.sessionFile,
+      sessionKey,
+      sessionEntry: fork.sessionEntry,
+      sessionTarget: { ...sessionTarget, sessionId: fork.fork.sessionId, sessionKey },
+      prompt,
+    };
+    const recorder = createUserTurnTranscriptRecorder({
+      input: { text: prompt, idempotencyKey: "fork-opening" },
+      target: { ...child.sessionTarget, sessionEntry: fork.sessionEntry },
+    });
+    await recorder.persistApproved();
+    const fresh = await fixture.prepare({ ...child, userTurnTranscriptRecorder: recorder });
+    expect(fresh.openClawHistoryPrompt).toContain("AMBER-HERON-731");
+    expect(fresh.openClawHistoryPrompt?.split(prompt)).toHaveLength(2);
+
+    const resumed = await fixture.prepare({ ...child, cliSessionId: "child-native-session" });
+    expect(resumed.openClawHistoryPrompt).toBeUndefined();
+
+    setCliBackendForPrepareTest({
+      prepareExecution: async () => ({ executeV2: vi.fn<CliBackendExecuteV2>() }),
+    });
+    const claude = await fixture.prepare({
+      ...child,
+      provider: "claude-cli",
+      model: "opus",
+      userTurnTranscriptRecorder: recorder,
+    });
+    expect(claude.forkImages?.map((image) => image.data)).toEqual([png.toString("base64")]);
   });
 
   it("does not replay the already-admitted current user turn during fresh CLI recovery", async () => {
@@ -3594,8 +3752,6 @@ describe("prepareCliRunContext", () => {
         cliSessionId: "stale-claude-sid",
       });
 
-      // Candidate is invalidated (no native --resume) yet reseed still fires:
-      // prepare hands the prior OpenClaw conversation forward as history.
       expect(context.reusableCliSession).toEqual({
         mode: "invalidate",
         invalidatedReason: "missing-transcript",
@@ -3693,9 +3849,6 @@ describe("prepareCliRunContext", () => {
       mode: "reuse",
       sessionId: "node-source-session",
     });
-    // The reseed prompt is gateway-built text, so node placement keeps the
-    // backend's raw-transcript reseed semantics for fresh-retry paths.
-    // A borrowed native handle cannot authorize unverified durable history.
     expect(context.openClawHistoryPrompt).toBeUndefined();
     expect(context.claudeSkillsPlugin.args).toEqual([]);
     expect(context.systemPrompt).not.toContain("GATEWAY_ONLY_SKILL_PATH");
@@ -3982,7 +4135,7 @@ describe("prepareCliRunContext", () => {
           sessionManager.appendMessage({ role: "user", content: "OWNED_TAIL", timestamp: 2 });
         }
         const memoryBefore = structuredClone(sessionManager.getEntries());
-        const outgoing: CliBackendExecuteContext[] = [];
+        const outgoing: CliBackendExecuteContextV2[] = [];
         const cleanup = vi.fn(async () => undefined);
         const abortController = new AbortController();
         const backend: CliBackendPlugin = {
@@ -3993,17 +4146,14 @@ describe("prepareCliRunContext", () => {
           resolveExecutionArgs: ({ baseArgs }) => [...baseArgs],
           autoSelectAuthProfile: false,
           config: {
-            command: "/bin/echo",
+            ...createJsonlStdinBackendConfig("/bin/echo"),
             args: [],
             resumeArgs: ["--resume", "{sessionId}"],
-            output: "jsonl",
-            input: "stdin",
-            sessionMode: "existing",
             reseedFromRawTranscriptWhenUncompacted: true,
           },
           prepareExecution: async () => ({
             cleanup,
-            async *execute(input) {
+            async *executeV2(input) {
               outgoing.push(input);
               if (scenario === "cancelled") {
                 abortController.abort();
@@ -4193,7 +4343,6 @@ describe("prepareCliRunContext", () => {
             }
           }
           if (scenario === "raw") {
-            // System-agent callers deliberately retain their own native binding beside memory.
             const context = await fixture.prepare({
               sessionManager,
               cliSessionBinding: { sessionId: "native-owned", cwdHash: hashCliSessionText(dir) },
@@ -4271,4 +4420,3 @@ describe("prepareCliRunContext", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -1,4 +1,5 @@
-import { readFile, rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { readFile, realpath, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { Value } from "typebox/value";
@@ -13,6 +14,7 @@ import { setActiveDegradedSecretOwners } from "../../secrets/runtime-degraded-st
 import { wrapExternalContent, wrapWebContent } from "../../security/external-content.js";
 import { withFetchPreconnect } from "../../test-utils/fetch-mock.js";
 import { forceFullGc } from "../../test-utils/retention.js";
+import { resolveOwnSpillFile, type SpillOwner } from "../sessions/tools/private-temp-file.js";
 import { createWebFetchTool } from "./web-fetch.js";
 import * as webGuardedFetch from "./web-guarded-fetch.js";
 
@@ -51,8 +53,12 @@ type FetchDetails = {
   cached?: boolean;
 };
 type FetchConfig = NonNullable<NonNullable<OpenClawConfig["tools"]>["web"]>["fetch"];
-function fallbackTool(fetch: FetchConfig = {}) {
-  return createWebFetchTool({ config: { tools: { web: { fetch } } }, sandboxed: false });
+function fallbackTool(fetch: FetchConfig = {}, spillOwner?: SpillOwner) {
+  return createWebFetchTool({
+    config: { tools: { web: { fetch } } },
+    sandboxed: false,
+    spillOwner,
+  });
 }
 
 function execute(
@@ -256,6 +262,32 @@ describe("web_fetch", () => {
     expect(spilledText).toContain("[[END_MARKER_SANITIZED]]");
   });
 
+  it("keeps cached host spill files scoped to the writer's exact session", async () => {
+    failDirectFetch();
+    setProvider(async () => ({ text: "host spill content ".repeat(500) }));
+    const owner = { agentId: "main", sessionId: randomUUID() };
+    const other = { ...owner, sessionId: randomUUID() };
+    const firstTool = fallbackTool({ maxChars: 800 }, owner);
+    const first = await fetchDetails(firstTool, "https://example.com/host-owner-cache");
+    const cached = await fetchDetails(firstTool, "https://example.com/host-owner-cache");
+    const second = await fetchDetails(
+      fallbackTool({ maxChars: 800 }, other),
+      "https://example.com/host-owner-cache",
+    );
+    expect(first.spill).toBeDefined();
+    expect(cached.cached).toBe(true);
+    expect(cached.spill).toEqual(first.spill);
+    expect(second.spill).toBeDefined();
+    expect(second.spill!.path).not.toBe(first.spill!.path);
+    expect(await resolveOwnSpillFile(owner, first.spill!.path)).toBe(
+      await realpath(first.spill!.path),
+    );
+    expect(await resolveOwnSpillFile(other, first.spill!.path)).toBeUndefined();
+    expect(await resolveOwnSpillFile(other, second.spill!.path)).toBe(
+      await realpath(second.spill!.path),
+    );
+  });
+
   it("preserves short source-truncated provider results through cache", async () => {
     failDirectFetch();
     const providerExecute = vi.fn(async () => ({
@@ -366,6 +398,57 @@ describe("web_fetch", () => {
     expect(secondDetails.cached).toBeUndefined();
   });
 
+  it.each([
+    ["download", "application/pdf", "%PDF-1.6"],
+    ["legacy.xls", "application/x-cfb", "\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"],
+    ["report.csv", "application/vnd.ms-excel", "\x09\x04\x06\x00"],
+    ["report.docx?download=1", "application/octet-stream", "PK\x03\x04"],
+    [
+      "asset-id",
+      "application/octet-stream",
+      "%PDF-1.6",
+      { "content-disposition": "attachment; filename=report.pdf" },
+    ],
+  ])("reads document %s", async (path, type, body, extra?: Record<string, string>) => {
+    const headers = { "content-type": type, ...extra };
+    global.fetch = withFetchPreconnect(vi.fn(async () => new Response(body, { headers })));
+    const tool = fallbackTool({ cacheTtlMinutes: 0 });
+    await expect(execute(tool, path)).rejects.toThrow(/document/i);
+    setProvider(async () => ({ text: "Quarterly revenue: 42" }));
+    expect((await execute(tool, path)).details).toMatchObject({
+      text: expect.stringContaining("Quarterly revenue: 42"),
+    });
+  });
+
+  it.each(["/download/42", "/download.php?id=42"])(
+    "reads a document redirected to %s",
+    async (location) => {
+      const server = createServer((request, response) => {
+        if (request.url === "/report.pdf") {
+          response.writeHead(302, { location });
+          response.end();
+          return;
+        }
+        response.writeHead(200, { "content-type": "application/octet-stream" });
+        response.end("%PDF-1.6");
+      });
+      try {
+        const url = `${await listenLoopback(server)}/report.pdf`;
+        const tool = fallbackTool({
+          cacheTtlMinutes: 0,
+          ssrfPolicy: { allowedHostnames: ["127.0.0.1"] },
+        })!;
+        await expect(tool.execute("missing-provider", { url })).rejects.toThrow(/document/i);
+        setProvider(async () => ({ text: "Quarterly revenue: 42" }));
+        expect((await tool.execute("read-document", { url })).details).toMatchObject({
+          text: expect.stringContaining("Quarterly revenue: 42"),
+        });
+      } finally {
+        await closeHttpServer(server);
+      }
+    },
+  );
+
   it("does not pass operator request headers to provider fallbacks", async () => {
     failDirectFetch();
     const providerExecute = vi.fn(async (_input: unknown) => ({ text: "provider body" }));
@@ -380,6 +463,35 @@ describe("web_fetch", () => {
       extractMode: "markdown",
       maxChars: 20_000,
     });
+  });
+
+  it.each([
+    ["blocked hostnames", { ssrfPolicy: { blockedHostnames: ["blocked.example"] } }, undefined],
+    ["a hostname allowlist", {}, ["example.com"]],
+  ])(
+    "returns the direct-fetch error without the provider under %s",
+    async (_policy, fetch: FetchConfig, hostnameAllowlist) => {
+      failDirectFetch();
+      const providerExecute = vi.fn(async (_input: unknown) => ({ text: "provider body" }));
+      setProvider(providerExecute);
+      const tool = createWebFetchTool({
+        config: { tools: { web: { fetch } } },
+        sandboxed: false,
+        hostnameAllowlistRef: { value: hostnameAllowlist },
+      });
+
+      await expect(execute(tool, "host-policy")).rejects.toThrow("network failed");
+      expect(providerExecute).not.toHaveBeenCalled();
+    },
+  );
+
+  it("refuses a provider result whose final URL is on a private host", async () => {
+    failDirectFetch();
+    setProvider(async () => ({ text: "private body", finalUrl: "http://127.0.0.1:8082/" }));
+
+    await expect(execute(fallbackTool(), "private-final-url")).rejects.toThrow(
+      "private/internal/special-use",
+    );
   });
 
   it("cancels an unread error response when provider fallback throws", async () => {
@@ -419,7 +531,6 @@ describe("web_fetch", () => {
   });
 
   it("closes a real guarded HTTP response when provider fallback succeeds", async () => {
-    // Allow loopback only inside this proof; production SSRF policy remains unchanged.
     const fetchWithRealGuard = webGuardedFetch.fetchWithWebToolsNetworkGuard;
     vi.spyOn(webGuardedFetch, "fetchWithWebToolsNetworkGuard").mockImplementation((params) =>
       fetchWithRealGuard({
@@ -484,7 +595,6 @@ describe("web_fetch", () => {
       });
       try {
         const url = `${await listenLoopback(server)}/extraction-${stop}`;
-        // Fake only the deadline clock; real HTTP and dispatcher cleanup still run.
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         const tool = fallbackTool({
           cacheTtlMinutes: 1,
@@ -551,7 +661,6 @@ describe("web_fetch", () => {
       }
       expect(networkCalls).toBe(3);
 
-      // Disabled requests neither replace another caller's entry nor insert their own.
       setTtl(15);
       body = "after re-enable";
       const enabled = await tool.execute("re-enabled", args);
@@ -572,6 +681,17 @@ describe("web_fetch", () => {
       );
     });
 
+    it("returns CSV rows when the server labels the download as Excel", async () => {
+      const csv = "region,revenue\nNorth,42";
+      mockHttpResponse(csv, {
+        headers: {
+          "content-type": "application/vnd.ms-excel",
+          "content-disposition": 'attachment; filename="report.csv"',
+        },
+      });
+      expect((await fetchContract("download")).text).toContain(csv);
+    });
+
     it("preserves literal HTML text in HTTP failure diagnostics", async () => {
       mockHttpResponse("<title># Error</title><p>Use <code>[report](draft)</code>.</p>", {
         status: 500,
@@ -589,7 +709,6 @@ describe("web_fetch", () => {
       const copies = 3;
       let providerCalls = 0;
       const tool = createContractTool({ cacheTtlMinutes: 1 });
-      // Warm the real fallback, payload, serialization, and cache paths before measuring.
       mockProvider(async () => ({ text }));
       await tool?.execute("warm-retention", { url: "https://example.com/metadata-retention-warm" });
       async function heapUsed() {
@@ -600,18 +719,14 @@ describe("web_fetch", () => {
       const before = await heapUsed();
       for (const [field, limit] of fields) {
         for (const oversized of modes) {
-          // Do not spy on execute: settled promises would retain the raw payloads.
           mockProvider(async () => {
             providerCalls += 1;
             const bytes = Buffer.alloc(2 * 1024 * 1024, Buffer.from("x", "utf16le"));
-            // Oversized inputs split a surrogate pair at the limit; short inputs
-            // already share backing storage with a much larger discarded response.
             bytes.write(oversized ? `${prefix.padEnd(limit - 1, "x")}🦞` : prefix, 0, "utf16le");
             const donor = bytes.toString("utf16le");
             return { text, [field]: oversized ? donor : donor.slice(0, prefix.length) };
           });
           for (let index = 0; index < copies; index++) {
-            // Discard the returned result: the process cache must be the surviving owner.
             await tool?.execute("retain-metadata", {
               url: `https://example.com/metadata-retention-${field}-${oversized}-${index}`,
             });
@@ -619,9 +734,7 @@ describe("web_fetch", () => {
         }
       }
       const retainedBytes = (await heapUsed()) - before;
-      // Even one uncopied field/mode retains 6 MiB. Allow 2 MiB of runtime noise.
       expect(retainedBytes, "cache retained backing strings").toBeLessThan(2 * 1024 * 1024);
-      // Inspect only after collection so comparisons cannot flatten the cached strings.
       for (const [field, limit] of fields) {
         for (const oversized of modes) {
           for (let index = 0; index < copies; index++) {

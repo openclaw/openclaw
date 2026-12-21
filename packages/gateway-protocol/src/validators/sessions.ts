@@ -3,9 +3,12 @@ import * as Checks from "../compiled/protocol.generated/validators-sessions.js";
 import { createProtocolValidator } from "../protocol-validator.js";
 import * as S from "../schema-modules.js";
 
-// Runs before the schema: compare only numeric boundaries and leave type errors to the schema.
-function checkPulseBoundaries(data: unknown) {
-  const boundaries = asNullableRecord(data)?.activityPulseBoundaries;
+function checkSessionListOptions(data: unknown) {
+  const params = asNullableRecord(data);
+  if (params?.subagentView !== undefined && params.spawnedBy === undefined) {
+    return { keyword: "required", instancePath: "/subagentView", message: "requires spawnedBy" };
+  }
+  const boundaries = params?.activityPulseBoundaries;
   return Array.isArray(boundaries) &&
     boundaries.every((boundary): boundary is number => typeof boundary === "number") &&
     boundaries.some((boundary, index) => boundary <= (boundaries[index - 1] ?? -Infinity))
@@ -32,12 +35,12 @@ export const validateSessionPortalCloseParams = createProtocolValidator(
 export const validateSessionsListParams = createProtocolValidator(
   S.SessionsListParamsSchema,
   Checks.isSessionsListParams,
-  checkPulseBoundaries,
+  checkSessionListOptions,
 );
 export const validateSessionsSubscribeParams = createProtocolValidator(
   S.SessionsSubscribeParamsSchema,
   Checks.isSessionsSubscribeParams,
-  checkPulseBoundaries,
+  checkSessionListOptions,
 );
 export const validateSessionCatalogShareRoute = createProtocolValidator(
   S.SessionCatalogShareRouteSchema,
@@ -46,6 +49,10 @@ export const validateSessionCatalogShareRoute = createProtocolValidator(
 export const validateSessionsCatalogListParams = createProtocolValidator(
   S.SessionsCatalogListParamsSchema,
   Checks.isSessionsCatalogListParams,
+);
+export const validateSessionsCatalogRouteParams = createProtocolValidator(
+  S.SessionsCatalogRouteParamsSchema,
+  Checks.isSessionsCatalogRouteParams,
 );
 export const validateSessionsCatalogReadParams = createProtocolValidator(
   S.SessionsCatalogReadParamsSchema,
@@ -154,6 +161,14 @@ export const validateSessionMembersListParams = createProtocolValidator(
 export const validateSessionMemberAddParams = createProtocolValidator(
   S.SessionMemberAddParamsSchema,
   Checks.isSessionMemberAddParams,
+);
+export const validateSessionMemberSetAccessParams = createProtocolValidator(
+  S.SessionMemberSetAccessParamsSchema,
+  Checks.isSessionMemberSetAccessParams,
+);
+export const validateSessionMemberToolGrantRevokeParams = createProtocolValidator(
+  S.SessionMemberToolGrantRevokeParamsSchema,
+  Checks.isSessionMemberToolGrantRevokeParams,
 );
 export const validateSessionMemberRemoveParams = createProtocolValidator(
   S.SessionMemberRemoveParamsSchema,

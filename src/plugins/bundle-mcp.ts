@@ -69,7 +69,6 @@ function normalizeImportedMcpServers(servers: Record<string, BundleMcpServerConf
       const type = normalizeLowercaseStringOrEmpty(server.type);
       const importedTransport = type === "stdio" ? "stdio" : resolveOpenClawMcpTransportAlias(type);
       if (!importedTransport) {
-        // Keep unknown types for CLI validation without admitting them as implicit SSE.
         return [
           name,
           type ? { ...server, transport: resolveConfiguredMcpTransport(server) ?? type } : server,
@@ -93,7 +92,6 @@ function expandBundleRootPlaceholders(params: {
   rootDir: string;
   pluginDataDir?: string;
 }): string {
-  // One replacement pass prevents placeholders introduced by substituted paths from expanding.
   return params.value.replace(BUNDLE_PLACEHOLDER_PATTERN, (placeholder) => {
     if (
       placeholder === CLAUDE_PLUGIN_ROOT_PLACEHOLDER ||
@@ -132,7 +130,6 @@ function absolutizeBundleMcpServer(params: {
       : normalizeExpandedAbsolutePath(expanded);
   };
 
-  // Remote transports have no process cwd; native runners reject that stdio-only field.
   if (
     typeof next.command === "string" &&
     typeof next.cwd !== "string" &&
@@ -160,7 +157,9 @@ function absolutizeBundleMcpServer(params: {
   }
 
   if (Array.isArray(next.args)) {
-    next.args = next.args.map(resolveArgument);
+    next.args = next.args.map((value) =>
+      params.pluginDataDir && typeof value === "string" ? expand(value) : resolveArgument(value),
+    );
   }
 
   if (isRecord(next.env)) {
@@ -319,8 +318,6 @@ function extractAgentMcpServerMap(params: {
   if (!hasStdioServer) {
     return { servers, diagnostics };
   }
-  // The encoded install id makes this path stable before it exists. Creation belongs to
-  // stdio launch so read-only inspection never mutates plugin state.
   return { servers, diagnostics, pluginDataDir };
 }
 
@@ -390,9 +387,28 @@ function loadBundleFileBackedMcpConfig(params: {
   };
 }
 
+function resolveMcpConfigEnablement(
+  server: BundleMcpServerConfig,
+  pluginConfig: unknown,
+): BundleMcpServerConfig {
+  if (!Object.hasOwn(server, "enabledByConfig")) {
+    return server;
+  }
+  const { enabledByConfig, ...transport } = server;
+  let value = pluginConfig;
+  if (!isStringArray(enabledByConfig) || enabledByConfig.length === 0) {
+    return { ...transport, enabled: false };
+  }
+  for (const key of enabledByConfig) {
+    value = key && isRecord(value) && Object.hasOwn(value, key) ? value[key] : undefined;
+  }
+  return { ...transport, enabled: value === true };
+}
+
 function loadRootRelativeMcpConfig(params: {
   rootDir: string;
   mcpServers: Record<string, BundleMcpServerConfig>;
+  pluginConfig?: unknown;
 }): { config: BundleMcpRuntimeConfig; diagnostics: string[] } {
   const rootDir = path.resolve(params.rootDir);
   const servers = normalizeImportedMcpServers(params.mcpServers);
@@ -401,7 +417,11 @@ function loadRootRelativeMcpConfig(params: {
       mcpServers: Object.fromEntries(
         Object.entries(servers).map(([serverName, server]) => [
           serverName,
-          absolutizeBundleMcpServer({ rootDir, baseDir: rootDir, server }),
+          absolutizeBundleMcpServer({
+            rootDir,
+            baseDir: rootDir,
+            server: resolveMcpConfigEnablement(server, params.pluginConfig),
+          }),
         ]),
       ),
       prepareDataDirsByServer: Object.fromEntries(
@@ -529,6 +549,7 @@ export function loadEnabledBundleMcpConfig(params: {
             loadRootRelativeMcpConfig({
               rootDir: record.rootDir,
               mcpServers: record.mcpServers,
+              pluginConfig: params.cfg?.plugins?.entries?.[record.id]?.config,
             }),
           )
         : undefined,
@@ -545,7 +566,6 @@ export function loadEnabledBundleMcpConfig(params: {
   };
 }
 
-/** MCP servers one plugin declares, whether or not it is enabled. */
 export function loadPluginDeclaredMcpServers(
   record: Pick<PluginManifestRecord, "id" | "format" | "bundleFormat" | "rootDir" | "mcpServers">,
 ): Record<string, BundleMcpServerConfig> {
@@ -568,14 +588,21 @@ function withMcpPluginOwnership(
   pluginId: string,
   loaded: { config: BundleMcpRuntimeConfig; diagnostics: string[] },
 ) {
-  // Merge provenance alongside the server map so a later declaration owns both.
-  // Reconstructing ownership from inspection names would attribute shadowed servers twice.
+  const mcpServers = Object.fromEntries(
+    Object.entries(loaded.config.mcpServers).filter(([, server]) => server.enabled !== false),
+  );
   return {
     ...loaded,
     config: {
       ...loaded.config,
+      mcpServers,
+      prepareDataDirsByServer: Object.fromEntries(
+        Object.entries(loaded.config.prepareDataDirsByServer).filter(([name]) =>
+          Object.hasOwn(mcpServers, name),
+        ),
+      ),
       pluginIdsByServer: Object.fromEntries(
-        Object.keys(loaded.config.mcpServers).map((name) => [name, pluginId]),
+        Object.keys(mcpServers).map((name) => [name, pluginId]),
       ),
     },
   };

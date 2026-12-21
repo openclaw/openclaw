@@ -1,12 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { restoreMocksAndTimers } from "../test-utils/mock-cleanup.js";
 import { withUpdateCandidateIoBudget } from "./update-candidate-io.js";
 import { captureUpdateCandidateDeadline } from "./update-candidate-state.test-support.js";
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.useRealTimers();
-});
+afterEach(restoreMocksAndTimers);
 
 function pendingIo(options: Partial<Parameters<typeof withUpdateCandidateIoBudget>[0]> = {}) {
   const exit = createDeferred();

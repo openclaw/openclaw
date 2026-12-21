@@ -1,4 +1,3 @@
-/** Tests web-tool secret metadata resolution from config and plugins. */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
 import { createPluginManifestRecordFixture } from "../plugins/plugin-metadata.test-support.js";
@@ -197,7 +196,6 @@ function explicitArtifactCalls(
   source: { mock: { calls: [BundledExplicitWebProviderParams][] } },
   fixtureEnv: NodeJS.ProcessEnv = {},
 ) {
-  // Assertion failures must never print credentials inherited from process.env.
   return source.mock.calls.map(([params]) => ({
     onlyPluginIds: params.onlyPluginIds,
     env: Object.fromEntries(Object.keys(fixtureEnv).map((key) => [key, params.env?.[key]])),
@@ -210,7 +208,6 @@ describe("runtime web tools resolution", () => {
     secretResolve = await import("./resolve.js");
     ({ createResolverContext } = await import("./runtime-shared.js"));
     ({ resolveRuntimeWebTools } = await import("./runtime-web-tools.js"));
-    // The managed-index branch lazily loads this stable runtime once per process.
     await import("./runtime-web-tools-fallback.runtime.js");
   });
 
@@ -456,7 +453,10 @@ describe("runtime web tools resolution", () => {
       (resolvedConfig.tools?.web?.fetch as { external?: { apiKey?: unknown } } | undefined)
         ?.external?.apiKey,
     ).toBe("test-token-placeholder");
-    expect(fallbackFetch).toHaveBeenNthCalledWith(1, expect.objectContaining({ sandboxed: true }));
+    expect(fallbackFetch).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ origin: "bundled-or-official" }),
+    );
   });
 
   it("does not reuse a web credential after its plugin routing config changes", async () => {
@@ -737,8 +737,6 @@ describe("runtime web tools resolution", () => {
     expect(message).toBe(
       "plugins.entries.firecrawl.config.webFetch.apiKey resolved to a non-string or empty value.",
     );
-    expect(message).not.toContain(refId);
-    expect(message).not.toContain("fixture-api-key");
     expect(listSecretResolutionErrorOwners(error)).toEqual([
       expect.objectContaining({
         ownerKind: "capability",

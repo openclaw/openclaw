@@ -40,6 +40,31 @@ with bounded recent conversation. The selected Decision provider receives that
 secondary evidence; see the [privacy and fallback contract](/concepts/experimental-features#conversational-tool-filtering).
 Explicit `decision_evaluate` remains independent of Labs.
 
+## Group participation
+
+With Decision assistance enabled and a configured `decisionModel`, unmentioned
+messages in always-on groups and channels are assessed before reply
+generation. The Decision Model uses the existing group etiquette and bounded
+recent conversation to decide whether any participation is invited or adds clear
+value, including an emoji reaction alone.
+
+A rejected message is recorded without a primary-model run or interaction.
+After approval, the primary model chooses the response form, content and emoji
+in its usual voice; a reaction alone can suffice. Its turn context omits the
+participation and silence instructions already handled by the Decision Model.
+Existing permissions, delivery and completion rules still apply.
+
+Mentions, commands, media turns, and generic CLI backends keep ordinary behavior.
+Embedded harnesses, including Codex, support participation assessment. With
+Decision assistance off or the Decision Model unavailable, the primary model
+keeps deciding whether to reply. Existing opt-ins also enable this feature after
+upgrade; no additional setting is needed.
+
+Hosted Decision providers receive the current message, reply reference, bounded
+workspace identity and recent model history, including tool calls and results,
+and charge under their normal usage terms. Each evaluation has a maximum 30-second timeout, bounded further by the turn timeout. Cancellation
+ends the turn; changing the opt-in applies to subsequent turns.
+
 ## Choose a provider and model
 
 Configure the provider plugin before selecting its model:
@@ -50,10 +75,9 @@ Configure the provider plugin before selecting its model:
   Decisions endpoint. Configure a Celeris key; the model is not a chat model.
 - [Fastino](/providers/fastino) connects to hosted GLiDE. Its current hosted
   selector is unversioned; selecting it does not pin an evaluation checkpoint.
-- [Google](/providers/google#decision-models) uses the bundled `google` plugin
-  and the Gemini Decisions API. Configure a Gemini API key. Text/JSON and inline
-  image evidence use the native endpoint; evaluations send the supplied evidence
-  to Google and incur Gemini API usage charges.
+- [Google](/providers/google#decision-models) sends text, JSON, or an inline
+  image to the Gemini Decisions API. Decision 2 also accepts audio, video and PDFs.
+  Both models require a Gemini API key and incur usage charges.
 - [Liquid AI](/providers/liquid-ai) connects directly to hosted d1 and d1 Ultra.
   Install the plugin candidate from a compatible development checkout and
   configure a Liquid AI API key. Text/JSON and inline image evidence use the
@@ -101,6 +125,7 @@ The current plugins declare these model references:
 | `celeris/celeris-1.1-decision`                       | Celeris-1.1 Decision   | Celeris credential                                     |
 | `fastino/fastino/GLiDE`                              | GLiDE (hosted)         | Fastino credential; unversioned hosted selector        |
 | `google/gemini-decision-1`                           | Gemini Decision 1      | Gemini API key                                         |
+| `google/gemini-decision-2`                           | Gemini Decision 2      | Gemini API key                                         |
 | `nace/drex-max-v1.1`                                 | Drex Max v1.1          | Nace credential and model access                       |
 | `onnx/deberta-v3-base-zeroshot-v2.0`                 | DeBERTa Zero-shot v2   | Download pinned ONNX artifacts                         |
 | `onnx/gliclass-base-v3.0`                            | GLiClass Base v3       | Download pinned ONNX artifacts                         |
@@ -149,6 +174,13 @@ An unset agent override inherits the global default. An empty agent override
 disables decisions for that agent. An unset or empty global default leaves the
 role off. There is no automatic fallback to a conversational model.
 
+If the agent uses both chat and decisions, leave `modelProfile` on `"auto"` so
+each task can select its own defaults. A named profile must apply to the
+selected task and route. A chat-only profile stops decision preparation before
+the provider receives the evidence. Decision requests omit chat prompts and
+tools. An explicit `reasoning` option, including `"auto"`, takes precedence over
+the profile. If both omit it, the provider keeps its own behavior.
+
 For local setup verification, `openclaw onnx models` lists the presets and
 `openclaw onnx probe gliclass-edge-v3.0` runs a Choice, Score, and Boolean smoke
 evaluation after the model has been downloaded.
@@ -179,6 +211,9 @@ per-agent override does not receive the tool. The tool remains eligible whether
 or not other experimental consumers use Decision models. Provider plugins still
 need their own normal setup.
 
+Prefer `decision_evaluate` for classification, routing, condition checks, or rubric
+scoring against explicit criteria, particularly repeated judgments. Gather the
+relevant evidence first; the tool does not receive ambient conversation or files.
 Call it with explicit shared `state` and a `questions` map:
 
 ```json
@@ -213,7 +248,7 @@ binding selects the provider and model; input cannot override that identity or
 selection.
 
 The tool preserves this input format and also accepts `contractVersion: 2` with
-tagged state: `text`, `json`, `image`, or `list`. This explicit discriminator keeps
+tagged state: `text`, `json`, `image`, `audio`, `video`, `document`, or `list`. This explicit discriminator keeps
 existing JSON state from being mistaken for image or list instructions. For example:
 
 ```json
@@ -228,8 +263,9 @@ existing JSON state from being mistaken for image or list instructions. For exam
 ```
 
 The selected provider must declare support for the input and question types.
-Images use inline PNG, JPEG, or WebP data, up to 4 MiB decoded; provider limits can
-be stricter. Box questions require image state and return normalized edges, not
+Media state takes one inline base64 `dataUri` and optional `text`, up to 4 MiB of
+decoded media. Use PNG, JPEG or WebP for images and `application/pdf` for documents.
+Providers can set stricter limits. Box questions require image state and return normalized edges, not
 proof that the target exists. V2 also supports `sort` over list item IDs and
 `tags` over named criteria when the provider declares those operations.
 
@@ -250,8 +286,9 @@ Do not substitute shell or HTTP calls when a configured provider is unavailable,
 request credentials in chat, or treat a failure as a negative answer.
 
 Missing credentials, rate limits, overload, and temporary provider errors leave
-the configured tool available and return an unavailable result. Configuration
-changes follow the existing tool/context refresh lifecycle; execution rechecks
+the configured tool available and return an unavailable result. If Google reports
+`API_KEY_INVALID`, the reason is `authentication`, not `unsupported-input`.
+Configuration changes follow the existing tool/context refresh lifecycle; execution rechecks
 the effective selection and authority. Cancellation propagates to the shared
 Decision runtime and must not start fallback work.
 
@@ -308,8 +345,9 @@ const outcome = await api.runtime.decisions.evaluate(
 The host selects the provider and model from the owning agent's configuration.
 `purpose` identifies the consumer operation; `rubricVersion` identifies its rubric
 in result provenance. They do not replace question instructions. Change the
-rubric version when its meaning changes. Omit `agentId` only when intentionally
-using global-default selection. Optional `assertCurrent` is the caller's own
+rubric version when its meaning changes. Pass the owning `agentId` even if you have
+only one agent. Omitting it selects the global decision model and profile defaults,
+which can send evidence to a different provider. Optional `assertCurrent` is the caller's own
 authority check (for example a revocable data grant); the host re-runs it at every
 provider dispatch and retry, and a throw rejects the evaluation before more data
 leaves.
@@ -397,7 +435,12 @@ tighter. Unsupported input is rejected instead of silently truncated.
 An `unavailable` outcome includes a reason such as `disabled`, `not-configured`,
 `unsupported-input`, `overloaded`, or `deadline`. The consumer decides whether to
 skip, defer, or use its existing fallback. Caller cancellation, closed consumer
-authority, and contract errors reject; do not turn cancellation into fallback work.
+authority and contract errors reject the SDK call. Input and route checks can
+return `unavailable` before profile evaluation. A failed profile check rejects
+the SDK call.
+Never turn cancellation into fallback work. If the profile is incompatible, built-in
+group participation and tool filtering skip their optional assessment. The primary
+model keeps its ordinary reply instructions and tool access.
 See the [SDK contract](/plugins/sdk-overview/capabilities#decision-models-contract-version-1)
 for the complete lifecycle and error behavior.
 

@@ -24,11 +24,6 @@ vi.mock("../../config/config.js", async () => ({
   getRuntimeConfig,
 }));
 
-// These fixtures have no inference account or live delivery metadata.
-vi.mock("../../cron/inference-binding.runtime.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../cron/inference-binding.runtime.js")>()),
-  captureCronInferenceBinding: async () => undefined,
-}));
 vi.mock("../../cron/delivery-preview.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../cron/delivery-preview.js")>()),
   resolveCronDeliveryFailurePreview: async () => undefined,
@@ -52,7 +47,6 @@ const uiClient: GatewayClient = {
     operatorRunAuthority: createTestOperatorAuthority({
       profileId: "synthetic-operator",
       scopes: ["operator.cron"],
-      assertCurrent() {},
     }),
   },
 };
@@ -120,7 +114,6 @@ describe("cron.add naming", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const started = createDeferred<AbortSignal | undefined>();
     const late = createDeferred<string>();
-    // A provider that ignores the abort must not hold the create open.
     generateAutomationName.mockImplementation(({ abortSignal }) => {
       started.resolve(abortSignal);
       return late.promise;

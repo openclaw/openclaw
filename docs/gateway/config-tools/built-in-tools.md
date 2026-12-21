@@ -44,7 +44,7 @@ repair changes delegated through the `openclaw` tool.
 | Value   | Effect                                                                                                          |
 | ------- | --------------------------------------------------------------------------------------------------------------- |
 | Omitted | Use effective Full Access or another independently valid authority; restricted defaults require human approval. |
-| `false` | Require human approval, including in Full Access.                                                               |
+| `false` | Require human approval unless the operator selects Full access for this session.                                |
 | `true`  | Grant standing authorization for permitted delegated administration.                                            |
 
 The per-agent setting is
@@ -200,7 +200,7 @@ Kill switch for `progress_card`, the durable plan and status note used for non-t
 ```
 
 - Default: `true` for every provider and model. Set `false` to keep the tool off; there is no model-specific auto-enable rule.
-- The tool description tells the model to keep the plan current, use at most one `in_progress` step, and add Markdown only when it contributes information beyond the steps.
+- The tool description tells the model to keep the plan current, mark every running step `in_progress`, and add Markdown only when it contributes information beyond the steps.
 - Use `progress_card` in new `tools.allow` and `tools.deny` policies. Existing policies that name `update_plan` map to `progress_card`, so shipped allowlists and denylists keep their meaning.
 
 Older configs used `tools.experimental.planTool`. Run `openclaw doctor --fix` to move the value to `tools.updatePlan`.

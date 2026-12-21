@@ -149,7 +149,6 @@ describe.skipIf(!connection)("Team Reports PostgreSQL worker recovery", () => {
         "SELECT pg_backend_pid() AS pid",
       );
       const lockerPid = lockers[0]!.pid;
-      // Target the fixture's actual blocked write, and join early failures as well.
       pending = store
         .startRun({ id: "interrupted", kind: "manual", startedAtMs: 2, periods: [] })
         .then(
@@ -188,7 +187,6 @@ describe.skipIf(!connection)("Team Reports PostgreSQL worker recovery", () => {
       }
     }
 
-    // The same public object must recover on its next request, with no manual reopen or retry.
     expect((await store.listRuns()).map((run) => run.id)).toEqual(["retained"]);
     expect((await store.aggregateActivity(aggregation)).totals.github.total).toBe(0);
     await store.startRun({ id: "after", kind: "manual", startedAtMs: 3, periods: [] });
@@ -235,7 +233,6 @@ describe.skipIf(!connection)("Team Reports PostgreSQL worker recovery", () => {
       held = true;
       args[2]?.signal?.addEventListener("abort", () => cancelled.resolve(), { once: true });
       const result = await execute(...args);
-      // The real PostgreSQL append committed; cancellation still owes this host result delivery.
       entered.resolve();
       await released.promise;
       return result;

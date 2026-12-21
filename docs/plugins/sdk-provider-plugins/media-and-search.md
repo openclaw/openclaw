@@ -65,6 +65,14 @@ merging a nested value such as voice settings.
     memory search. The retired memory-specific registrar and manifest
     contract are no longer accepted.
 
+    If a model embeds images or audio into the same space as text, return them
+    from `mediaModalities({ model })` (for example `["image", "audio"]`), and
+    send `inline-data` parts of `EmbeddingInput` in the request. Omitting media
+    capability means text only. Memory rejects unsupported configured modalities
+    unless the user sets `memory.search.multimodal.allowPartial`. The older
+    `supportsMultimodalEmbeddings({ model })` boolean is deprecated; `true` still
+    counts as image and audio.
+
     OpenAI-compatible endpoints can use `createRemoteEmbeddingProvider`
     from `openclaw/plugin-sdk/memory-core-host-engine-embeddings`. Its optional
     `buildRequestFields(kind)` callback returns extra JSON fields for
@@ -136,12 +144,32 @@ merging a nested value such as voice settings.
     reuse it in `create`, which may receive an already-normalized model or be
     called outside memory. Return an empty string only when the
     model remains unknown until discovery; do not turn an invalid explicit
-    model into an omitted selection. For an exact pre-initialization identity,
-    `resolveIndexIdentity(options)` additionally supplies the required
+    model into an omitted selection.
+
+    Use `resolveIndexModel(model, provider)` when the wire ID needs a one-time
+    transformation, such as stripping the first `box/` from `box/box/embed`.
+    Memory calls it synchronously for a cold index check only. Reuse the same
+    transformation in `create`. Keep network access and authentication in
+    `create`. If you can compute the complete identity from configuration,
+    `resolveIndexIdentity(options)` takes precedence and supplies the model,
     `cacheKeyData` and any equivalent persisted aliases.
 
   </Tab>
   <Tab title="Image and video generation">
+    Image providers serving distinct native protocols can declare
+    `capabilitiesByModel` on the existing provider contract. The host uses an
+    exact model entry for mode, geometry and output normalization; models without
+    an entry retain the provider-wide `capabilities`. These static format facts
+    never replace live catalog eligibility or credential checks.
+
+    Direct and catalog-scoped GenerateContent image consumers can share
+    `buildGoogleImageGenerationBody` and `parseGoogleImageGenerationResponse`
+    from `openclaw/plugin-sdk/image-generation`. The body helper preserves the
+    native inline-image and geometry mapping. The parser accepts an optional
+    Base64 normalization callback so the direct Google plugin retains its
+    ProtoJSON alphabet policy. Callers own credentials, model/route eligibility,
+    complete HTTP delivery, cancellation and qualified output bounds.
+
     OpenAI-compatible image adapters can use `createOpenAiCompatibleImageGenerationProvider`
     from `openclaw/plugin-sdk/image-generation`. Adapters with custom request handling can
     use `inlineOpenAiCompatibleImageUrls` before `parseOpenAiCompatibleImageResponse`.
@@ -170,6 +198,11 @@ merging a nested value such as voice settings.
     the rounded duration without selecting an allowed value. `selectSupportedVideoDuration`
     provides selection alone for an already-normalized duration and a nonempty list.
     Keep provider-specific bounds in the provider.
+
+    Set a video mode's `supportsDuration: false` when it cannot honor a duration
+    override. The shared runtime omits `durationSeconds` from the provider request
+    and reports it in `ignoredOverrides`. Leaving the capability unset preserves
+    duration forwarding for existing providers.
 
     ```typescript
     api.registerImageGenerationProvider({
@@ -201,6 +234,7 @@ merging a nested value such as voice settings.
           enabled: true,
           maxVideos: 1,
           maxInputImages: 1,
+          supportedImageRoles: ["first_frame"],
           maxInputImagesByModel: { "acme/reference-to-video": 9 },
           maxDurationSeconds: 5,
         },
@@ -208,12 +242,14 @@ merging a nested value such as voice settings.
       },
       catalogByModel: {
         "acme-image-video": {
+          label: "Acme Image-to-Video",
           modes: ["imageToVideo"],
           capabilities: {
             imageToVideo: {
               enabled: true,
               maxVideos: 1,
               maxInputImages: 1,
+              supportedImageRoles: ["first_frame"],
               resolutions: ["480P", "720P", "1080P"],
               supportsResolution: true,
             },
@@ -231,6 +267,13 @@ merging a nested value such as voice settings.
       }),
     });
     ```
+
+    Video modes should declare `supportedImageRoles` so the shared runtime can
+    skip unsupported roles before calling the provider. Declare only roles the
+    request serializer preserves, and use `resolveModelCapabilities` when support
+    varies by model. An empty list removes inherited support; a missing declaration
+    preserves legacy role pass-through for third-party providers. Providers still
+    validate role combinations and implicit frame assignments.
 
     The illustrative helpers stand in for provider calls: the image helper
     returns non-empty encoded bytes, while the video helper returns a hosted
@@ -250,14 +293,23 @@ merging a nested value such as voice settings.
     still belong in `resolveModelCapabilities` and `generateVideo`; reuse
     the same capability constant for both paths when possible.
 
+    Set `catalogByModel[model].label` to a readable model name for catalog rows
+    and reference-input errors. When rejecting unsupported visual references in
+    direct provider calls, reuse `formatUnsupportedVideoReferenceInputError`
+    from `openclaw/plugin-sdk/video-generation` for the same user-facing wording
+    as the runtime.
+
     The following [private-local helpers](/plugins/sdk-subpaths#compatibility-and-private-local-helpers)
     are supported only for bundled and separately published official plugins.
 
     For asynchronous provider jobs, `pollProviderOperation` from
     `openclaw/plugin-sdk/provider-http` shares the bounded polling loop while
     the plugin supplies its request, completion/failure checks, and wait function.
-    `pollProviderOperationJson` adds the standard HTTP JSON transport.
-    Keep vendor authentication and deadline scope in the provider adapter.
+    Pass the operation `deadline` to keep polling until it expires; `maxAttempts`
+    is the fallback when there is no finite deadline.
+    `pollProviderOperationJson` adds the standard HTTP JSON transport and forwards
+    its deadline automatically. Keep vendor authentication and deadline scope
+    in the provider adapter.
 
     Reuse `createProviderOperationTimeoutError(deadline)` when a custom body
     reader exhausts that same deadline. It preserves the operation label and
@@ -320,6 +372,12 @@ merging a nested value such as voice settings.
     `hint`, `envVars`, `placeholder`, `signupUrl`, `credentialPath`,
     `getCredentialValue`, `setCredentialValue`, and `createTool` are all
     required.
+
+    During automatic web fetch fallback, `context.sourceMaxChars` is the maximum
+    extracted text the host needs for inline and saved output. A provider can return it unwrapped
+    in `text` and set `truncated` if the body is incomplete. The host wraps it,
+    enforces the inline `maxChars`, and writes any saved output. When called
+    directly, the provider still owns its output budget and wrapping.
 
     Provider-native OpenAI Responses search uses the model provider
     `resolveNativeWebSearch` policy hook instead of registering a managed search

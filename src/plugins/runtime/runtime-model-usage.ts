@@ -34,7 +34,6 @@ type PluginModelUsageParams = {
   hostPluginId?: string;
   suppressUsage?: boolean;
   rawUsage: unknown;
-  /** Prepared route facts, never an ID-only lookup after request normalization. */
   preparedBilling?: PreparedDecisionBillingFacts;
   target: { provider: string; model: string; agentId?: string; sessionKey?: string };
   onUsage?: (usage: LlmCompleteUsage) => void;
@@ -44,7 +43,6 @@ type EstimatedPluginModelUsageParams = PluginModelUsageParams & {
   assertCurrent: () => void;
 };
 
-/** One usage/cost owner; typed result domains need not impersonate a chat completion. */
 export function finalizePluginModelUsage(
   params: PluginModelUsageParams & { estimate: "none" },
 ): LlmCompleteUsage;
@@ -79,8 +77,6 @@ export function finalizePluginModelUsage(
     const hasPositiveUsage = [input, output, cacheRead, cacheWrite, total, usage.costUsd].some(
       (value) => typeof value === "number" && Number.isFinite(value) && value > 0,
     );
-    // Explicit billed zero and sparse native counters are observations, unlike empty
-    // chat adapter snapshots. Keep the ordinary no-evidence suppression for those.
     const hasObservedUsage =
       hasPositiveUsage ||
       explicitCostUsd !== undefined ||
@@ -136,7 +132,6 @@ export function finalizePluginModelUsage(
         model: params.target.model,
         config: params.cfg,
       });
-    // Whole-run totals cannot reconstruct request tiers; recorded billing needs no lookup.
     const costUsd =
       explicitCostUsd ??
       (params.estimate === "aggregate"

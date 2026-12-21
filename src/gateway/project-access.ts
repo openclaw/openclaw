@@ -5,56 +5,35 @@ import {
 } from "../agents/github-host.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseProjectGitUrl } from "../projects/project-git-url.js";
-import { resolveProjectRegistry } from "../projects/project-registry.js";
+import {
+  findProjectsByCanonicalGitUrl,
+  resolveProjectRegistry,
+} from "../projects/project-registry.js";
 import type {
   ProjectRegistryIdentity,
   ProjectRegistryRecord,
 } from "../projects/project-registry.types.js";
 import { gitHubPublicApi, githubApiToken } from "./github-public-api.js";
 import { WRITE_SCOPE, authorizeOperatorScopesForRequiredScope } from "./method-scopes.js";
-import { resolveOperatorRolePolicyForProfile } from "./operator-role-policy.js";
+import type { OpenClawIdTunnelPrincipal } from "./openclaw-id/tunnel-principal.js";
+import {
+  resolveCurrentProjectGrant,
+  resolveOperatorRolePolicyForProfile,
+  type CurrentProjectGrant,
+} from "./operator-role-policy.js";
+import type { GatewayClient } from "./server-methods/shared-types.js";
 
-/**
- * Who asks for a registry project's source. Gateway-internal callers (owner runs,
- * cron, migrations, maintenance) keep full access; identified operators are bound
- * by their connection or role scopes.
- */
 export type ProjectRequester =
   | { readonly kind: "internal" }
-  | { readonly kind: "operator"; readonly scopes: readonly string[] };
+  | {
+      readonly kind: "operator";
+      readonly scopes: readonly string[];
+      readonly projects?: CurrentProjectGrant["projects"];
+      readonly githubAccountIds?: readonly number[];
+    };
 
 const INTERNAL_PROJECT_REQUESTER: ProjectRequester = Object.freeze({ kind: "internal" });
 
-function operatorProjectRequester(scopes: readonly string[] | undefined): ProjectRequester {
-  return { kind: "operator", scopes: scopes ?? [] };
-}
-
-/** Client-less dispatch is Gateway-internal; connected operators are bound by their scopes. */
-export function projectRequesterForClient(
-  client: { connect?: { scopes?: readonly string[] } } | null | undefined,
-): ProjectRequester {
-  return client ? operatorProjectRequester(client.connect?.scopes) : INTERNAL_PROJECT_REQUESTER;
-}
-
-/**
- * Background runs act for the operator that drove them (effective scopes, including
- * membership caps). Without one they fall back to the creator's live role; runs with
- * neither (owner, cron, unlinked channels) stay internal.
- */
-export function resolveRunProjectRequester(
-  cfg: OpenClawConfig,
-  spawnedBy: { profileId?: string; operatorScopes?: readonly string[] },
-): ProjectRequester {
-  if (spawnedBy.operatorScopes) {
-    return operatorProjectRequester(spawnedBy.operatorScopes);
-  }
-  const policy = spawnedBy.profileId
-    ? resolveOperatorRolePolicyForProfile(spawnedBy.profileId, cfg)
-    : undefined;
-  return policy ? operatorProjectRequester(policy.scopes) : INTERNAL_PROJECT_REQUESTER;
-}
-
-/** operator.write callers may use every registry project; restricted roles see a subset. */
 export function hasFullProjectAccess(requester: ProjectRequester): boolean {
   return (
     requester.kind === "internal" ||
@@ -62,14 +41,78 @@ export function hasFullProjectAccess(requester: ProjectRequester): boolean {
   );
 }
 
-// Visibility changes are rare; the picker may lag by this TTL while every source
-// handoff (session creation, spawns, inherited children) asks GitHub again.
+function operatorProjectRequester(
+  scopes: readonly string[] | undefined,
+  resolveGrant: () => CurrentProjectGrant | undefined,
+): ProjectRequester {
+  const requester = { kind: "operator" as const, scopes: scopes ?? [] };
+  if (hasFullProjectAccess(requester)) {
+    return requester;
+  }
+  const grant = resolveGrant();
+  return grant ? { ...requester, ...grant } : requester;
+}
+
+export function projectRequesterForClient(
+  client: GatewayClient | null | undefined,
+  cfg: OpenClawConfig,
+): ProjectRequester {
+  return client
+    ? operatorProjectRequester(client.connect?.scopes, () =>
+        resolveCurrentProjectGrant(cfg, { client }),
+      )
+    : INTERNAL_PROJECT_REQUESTER;
+}
+
+export function projectRequesterForProfile(
+  cfg: OpenClawConfig,
+  scopes: readonly string[],
+  profileId: string | undefined,
+  openclawIdPrincipal?: OpenClawIdTunnelPrincipal,
+): ProjectRequester {
+  return operatorProjectRequester(scopes, () =>
+    profileId ? resolveCurrentProjectGrant(cfg, { profileId, openclawIdPrincipal }) : undefined,
+  );
+}
+
+export function resolveRunProjectRequester(
+  cfg: OpenClawConfig,
+  spawnedBy: {
+    profileId?: string;
+    operatorAuthority?: {
+      readonly profileId: string;
+      readonly scopes: readonly string[];
+      readonly openclawIdPrincipal?: OpenClawIdTunnelPrincipal;
+    };
+  },
+): ProjectRequester {
+  const authority = spawnedBy.operatorAuthority;
+  if (authority) {
+    return projectRequesterForProfile(
+      cfg,
+      authority.scopes,
+      authority.profileId,
+      authority.openclawIdPrincipal,
+    );
+  }
+  const policy = spawnedBy.profileId
+    ? resolveOperatorRolePolicyForProfile(spawnedBy.profileId, cfg)
+    : undefined;
+  return policy
+    ? projectRequesterForProfile(cfg, policy.scopes, spawnedBy.profileId)
+    : INTERNAL_PROJECT_REQUESTER;
+}
+
+function isProjectGranted(requester: ProjectRequester, projectId: string): boolean {
+  const grant = requester.kind === "operator" ? requester.projects : undefined;
+  return grant === "*" || grant?.includes(projectId) === true;
+}
+
 const VISIBILITY_TTL_MS = 10 * 60_000;
 const VISIBILITY_CACHE_LIMIT = 1_000;
 const visibilityCache = new Map<string, { isPublic: boolean; expiresAt: number }>();
 
 export type ProjectAccessOptions = {
-  /** Skip the cached answer; use where source is handed out. */
   fresh?: boolean;
 };
 
@@ -91,7 +134,6 @@ async function loadRepositoryIsPublic(params: {
   try {
     token = githubApiToken(process.env, params.cfg);
   } catch {
-    // An unavailable service credential falls back to anonymous public reads.
     token = undefined;
   }
   try {
@@ -102,7 +144,6 @@ async function loadRepositoryIsPublic(params: {
       undefined,
       params.apiBaseUrl,
     );
-    // GitHub Enterprise "internal" and "private" both stay hidden.
     const isPublic = isRecord(value) && value.visibility === "public";
     cacheVisibility(params.key, isPublic);
     return isPublic;
@@ -110,32 +151,37 @@ async function loadRepositoryIsPublic(params: {
     if (isRecord(error) && error.statusCode === 404) {
       cacheVisibility(params.key, false);
     }
-    // Rate limits, outages and other unknown answers deny without caching.
     return false;
   }
 }
 
-/** Public-only GitHub visibility for an origin on the configured host; unknown denies. */
-async function isPublicGitHubOrigin(
-  cfg: OpenClawConfig,
-  originUrl: string | undefined,
-  options: ProjectAccessOptions,
-): Promise<boolean> {
-  // The canonical clone parser drops HTTPS ports; a different endpoint cannot
-  // borrow the configured service's visibility answer. Default :443 normalizes away.
+function resolveGitHubRepository(cfg: OpenClawConfig, originUrl: string | undefined) {
   const origin = originUrl ? URL.parse(originUrl) : null;
   if (origin?.protocol === "https:" && origin.port) {
-    return false;
+    return undefined;
   }
   const repository = originUrl
     ? parseProjectGitUrl(originUrl, resolveConfiguredGitHubHost(cfg))
     : null;
   if (!repository) {
+    return undefined;
+  }
+  return {
+    apiBaseUrl: resolveConfiguredGitHubApiBaseUrl(cfg),
+    fullName: new URL(repository.url).pathname.slice(1, -4),
+  };
+}
+
+async function isPublicGitHubOrigin(
+  cfg: OpenClawConfig,
+  originUrl: string | undefined,
+  options: ProjectAccessOptions,
+): Promise<boolean> {
+  const repository = resolveGitHubRepository(cfg, originUrl);
+  if (!repository) {
     return false;
   }
-  const fullName = new URL(repository.url).pathname.slice(1, -4);
-  const apiBaseUrl = resolveConfiguredGitHubApiBaseUrl(cfg);
-  // A rename or transfer changes the key, so it is always a fresh lookup.
+  const { apiBaseUrl, fullName } = repository;
   const key = `${apiBaseUrl}\0${fullName.toLowerCase()}`;
   const cached = visibilityCache.get(key);
   if (!options.fresh && cached && cached.expiresAt > Date.now()) {
@@ -144,23 +190,152 @@ async function isPublicGitHubOrigin(
   return await loadRepositoryIsPublic({ cfg, apiBaseUrl, fullName, key });
 }
 
-/**
- * Restricted requesters may use agent-workspace pseudo-projects (governed by
- * roles.agents) and public GitHub repositories on the configured host.
- */
+const collaboratorCache = new Map<string, { canRead: boolean; expiresAt: number }>();
+
+function cacheCollaborator(key: string, canRead: boolean): void {
+  collaboratorCache.delete(key);
+  if (collaboratorCache.size >= VISIBILITY_CACHE_LIMIT) {
+    collaboratorCache.delete(collaboratorCache.keys().next().value!);
+  }
+  collaboratorCache.set(key, { canRead, expiresAt: Date.now() + VISIBILITY_TTL_MS });
+}
+
+async function canGitHubAccountReadRepository(
+  repository: { apiBaseUrl: string; fullName: string },
+  accountId: number,
+  token: string,
+  options: ProjectAccessOptions,
+): Promise<boolean> {
+  const { apiBaseUrl, fullName } = repository;
+  const key = `${apiBaseUrl}\0${fullName.toLowerCase()}\0${accountId}`;
+  const cached = collaboratorCache.get(key);
+  if (!options.fresh && cached && cached.expiresAt > Date.now()) {
+    return cached.canRead;
+  }
+  const read = (path: string) =>
+    gitHubPublicApi.fetchGitHubJson(
+      new URL(path, `${apiBaseUrl}/`).href,
+      fetch,
+      token,
+      undefined,
+      apiBaseUrl,
+    );
+  try {
+    const user = await read(`user/${accountId}`);
+    const login = isRecord(user) && user.id === accountId ? user.login : undefined;
+    if (typeof login !== "string" || !login) {
+      return false;
+    }
+    const permission = await read(
+      `repos/${fullName}/collaborators/${encodeURIComponent(login)}/permission`,
+    );
+    const canRead =
+      isRecord(permission) &&
+      isRecord(permission.user) &&
+      permission.user.id === accountId &&
+      ["read", "triage", "write", "maintain", "admin"].includes(String(permission.permission));
+    cacheCollaborator(key, canRead);
+    return canRead;
+  } catch (error) {
+    if (isRecord(error) && error.statusCode === 404) {
+      cacheCollaborator(key, false);
+    }
+    return false;
+  }
+}
+
+async function canGitHubAccountsReadOrigin(
+  cfg: OpenClawConfig,
+  originUrl: string | undefined,
+  accountIds: readonly number[] | undefined,
+  options: ProjectAccessOptions,
+): Promise<boolean> {
+  const repository =
+    accountIds?.length && resolveConfiguredGitHubHost(cfg) === "github.com"
+      ? resolveGitHubRepository(cfg, originUrl)
+      : undefined;
+  if (!accountIds || !repository) {
+    return false;
+  }
+  let token: string | undefined;
+  try {
+    token = githubApiToken(process.env, cfg);
+  } catch {
+    return false;
+  }
+  if (!token) {
+    return false;
+  }
+  for (const accountId of accountIds) {
+    if (await canGitHubAccountReadRepository(repository, accountId, token, options)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function originHost(originUrl: string): string | undefined {
+  const trimmed = originUrl.trim();
+  const scp = /^(?:[^@/\s]+@)?([^:/\s]+):(?!\/\/)/u.exec(trimmed);
+  const host = (scp?.[1] ?? URL.parse(trimmed)?.hostname)?.toLowerCase();
+  const name = host?.replace(/\.$/u, "");
+  return name === "www.github.com" ? "github.com" : name || undefined;
+}
+
+function isGitHubOrigin(cfg: OpenClawConfig, originUrl: string | undefined): boolean {
+  const host = originUrl ? originHost(originUrl) : undefined;
+  return host === "github.com" || host === resolveConfiguredGitHubHost(cfg);
+}
+
+async function isGrantedWithGitHubAccess(
+  cfg: OpenClawConfig,
+  project: ProjectAccessTarget,
+  requester: ProjectRequester,
+  options: ProjectAccessOptions,
+): Promise<boolean> {
+  if (requester.kind !== "operator" || !isProjectGranted(requester, project.id)) {
+    return false;
+  }
+  return (
+    !isGitHubOrigin(cfg, project.originUrl) ||
+    (await canGitHubAccountsReadOrigin(cfg, project.originUrl, requester.githubAccountIds, options))
+  );
+}
+
+type ProjectAccessTarget = Pick<ProjectRegistryIdentity, "id" | "source" | "originUrl">;
+
 export async function canRequesterUseProject(
   cfg: OpenClawConfig,
-  project: Pick<ProjectRegistryIdentity, "source" | "originUrl">,
+  project: ProjectAccessTarget,
   requester: ProjectRequester,
   options: ProjectAccessOptions = {},
 ): Promise<boolean> {
   if (hasFullProjectAccess(requester) || project.source === "workspace") {
     return true;
   }
-  return await isPublicGitHubOrigin(cfg, project.originUrl, options);
+  return (
+    (await isPublicGitHubOrigin(cfg, project.originUrl, options)) ||
+    (await isGrantedWithGitHubAccess(cfg, project, requester, options))
+  );
 }
 
-/** Repository URLs follow the same public-only rule as registered projects. */
+export async function resolveProjectAccess(
+  cfg: OpenClawConfig,
+  project: ProjectAccessTarget,
+  requester: ProjectRequester,
+  options: ProjectAccessOptions = {},
+): Promise<"full" | "public" | "granted" | undefined> {
+  if (hasFullProjectAccess(requester) || project.source === "workspace") {
+    return "full";
+  }
+  if (await isPublicGitHubOrigin(cfg, project.originUrl, options)) {
+    return "public";
+  }
+  return (await isGrantedWithGitHubAccess(cfg, project, requester, options))
+    ? "granted"
+    : undefined;
+}
+
 export async function canRequesterUseRepositoryUrl(
   cfg: OpenClawConfig,
   url: string,
@@ -170,7 +345,6 @@ export async function canRequesterUseRepositoryUrl(
   return hasFullProjectAccess(requester) || (await isPublicGitHubOrigin(cfg, url, options));
 }
 
-/** Hidden projects are indistinguishable from unknown ids. */
 export async function resolveRequesterProject(
   cfg: OpenClawConfig,
   projectId: string,
@@ -183,9 +357,21 @@ export async function resolveRequesterProject(
     : undefined;
 }
 
-export async function filterProjectsForRequester<
-  T extends Pick<ProjectRegistryIdentity, "source" | "originUrl">,
->(
+export async function resolveRequesterProjectByGitUrl(
+  cfg: OpenClawConfig,
+  gitUrl: string,
+  requester: ProjectRequester,
+): Promise<ProjectRegistryRecord | undefined> {
+  const url = URL.parse(gitUrl.trim());
+  if (url?.protocol === "https:" && url.port) {
+    return undefined;
+  }
+  const parsed = parseProjectGitUrl(gitUrl, resolveConfiguredGitHubHost(cfg));
+  const projects = parsed ? await findProjectsByCanonicalGitUrl(cfg, parsed.url) : [];
+  return (await filterProjectsForRequester(cfg, projects, requester, { fresh: true }))[0];
+}
+
+export async function filterProjectsForRequester<T extends ProjectAccessTarget>(
   cfg: OpenClawConfig,
   projects: readonly T[],
   requester: ProjectRequester,

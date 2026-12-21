@@ -29,7 +29,6 @@ let replace: ReturnType<typeof vi.fn<(url: string) => void>>;
 let fetchMock: ReturnType<typeof vi.fn<typeof fetch>>;
 
 beforeEach(() => {
-  // Keep automatic retry probes inside this fixture's lifetime.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   vi.spyOn(Math, "random").mockReturnValue(0);
   stubGatewayStoreTestGlobals();

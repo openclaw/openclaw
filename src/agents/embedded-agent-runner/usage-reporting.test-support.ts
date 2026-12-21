@@ -60,7 +60,6 @@ describe("runEmbeddedAgent usage reporting", () => {
           totalTokens: 88_876,
         } as unknown as AssistantMessage["usage"],
       }),
-      // Three model calls in one tool loop; this remains cumulative billing data.
       attemptUsage: { input: 110_337, output: 4_000, cacheRead: 40_000, total: 154_337 },
     });
     expect(result.meta.agentMeta).toMatchObject({

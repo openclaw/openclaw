@@ -1,4 +1,3 @@
-// Discord tests cover error body summary behavior.
 import { describe, expect, it } from "vitest";
 import { summarizeDiscordResponseBody } from "./error-body.js";
 

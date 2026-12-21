@@ -35,7 +35,6 @@ describe("imessage streaming compatibility", () => {
       accounts: { personal: { blockStreamingCoalesce: { idleMs: 250 } } },
     });
 
-    // Account streaming stays local; runtime owns the root/account merge.
     expect(result.config.channels?.imessage).toEqual({
       streaming: { chunkMode: "newline", block: { enabled: true } },
       accounts: { personal: { streaming: { block: { coalesce: { idleMs: 250 } } } } },

@@ -56,6 +56,7 @@ function normalizeSignalUuidEntry(entry: string): string | null {
 
 const signalIngressIdentity = defineStableChannelIngressIdentity({
   key: "stable",
+  authentication: "verified",
   normalizeEntry: () => null,
   aliases: [
     {
@@ -86,8 +87,6 @@ const signalIngressIdentity = defineStableChannelIngressIdentity({
 });
 
 function signalSubjectInput(params: { sender: SignalSender; groupId?: string }) {
-  // signal-cli may learn a phone/UUID mapping after pairing. Keep both
-  // identifiers on the shared ingress subject or the existing entry stops matching.
   return {
     stableId: formatSignalSenderId(params.sender),
     aliases: {

@@ -69,7 +69,7 @@ it("refuses an unavailable API ancestor without publishing a fallback", () => {
   expect(fs.existsSync(output)).toBe(false);
 });
 
-it.skipIf(process.platform !== "linux").each([false, true])(
+it.skipIf(process.platform === "win32").each([false, true])(
   "admits an ordinary depth-one merge with its target parser (historical=%s)",
   (historical) => {
     const source = tempDirs.make("openclaw-ci-ratchet-history-");
@@ -91,13 +91,17 @@ it.skipIf(process.platform !== "linux").each([false, true])(
     git(root, "clone", "--depth=1", pathToFileURL(source).href, ".");
     git(root, "fetch", "--depth=1", "origin", `${base}:refs/remotes/origin/ci-ratchet-base`);
     expect(spawnSync("git", ["merge-base", "HEAD", base], { cwd: root }).status).not.toBe(0);
-    fs.mkdirSync(path.join(root, "scripts/lib"), { recursive: true });
-    fs.writeFileSync(
-      path.join(root, "scripts/lib/shrink-ratchet.mts"),
-      historical
-        ? 'export function parseRatchetArgs(args) { if (args.includes("--no-merge-base")) throw new Error("Unknown argument"); return { base: args[1] }; }\n'
-        : fs.readFileSync("scripts/lib/shrink-ratchet.mts", "utf8"),
-    );
+    const lib = path.join(root, "scripts/lib");
+    fs.mkdirSync(path.dirname(lib), { recursive: true });
+    if (historical) {
+      fs.mkdirSync(lib);
+      fs.writeFileSync(
+        path.join(lib, "shrink-ratchet.mts"),
+        'export function parseRatchetArgs(args) { if (args.includes("--no-merge-base")) throw new Error("Unknown argument"); return { base: args[1] }; }\n',
+      );
+    } else {
+      fs.symlinkSync(path.resolve("scripts/lib"), lib, "dir");
+    }
     const result = runWorkflowShellScript(
       `set -euo pipefail
 source '${path.resolve("scripts/ci-collect-checks.sh")}'

@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { inspectServiceRuntimeIntent } from "../cli/daemon-cli/status.runtime-intent.js";
+import { formatCliFailureLines } from "../cli/failure-output.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withDaemonRuntimePinStore } from "../daemon/runtime-pin-store.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
@@ -37,6 +38,7 @@ import { readStartupMigrationWarning } from "../infra/state-migrations.messages.
 import { DoctorMaintenanceRefusalError } from "../infra/update-doctor-result.js";
 import { CommandProcessCleanupError } from "../process/exec-result.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
+import { stateV24Schema } from "../state/openclaw-historical-imports.test-support.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -46,7 +48,10 @@ import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-s
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import * as doctorMaintenance from "./doctor-maintenance.js";
-import { prepareStartupClientCredentials } from "./startup-client-credentials.js";
+import {
+  prepareLegacyMacIdentityCredentials,
+  prepareStartupClientCredentials,
+} from "./startup-client-credentials.js";
 
 describe("automatic client credential preparation", () => {
   const dirs = useStateDatabaseTempDirs();
@@ -80,6 +85,71 @@ describe("automatic client credential preparation", () => {
       ) => prepareStartupClientCredentials({ env, runtime, ...options }),
     };
   }
+  it("preserves released macOS shared credentials without using the selected Gateway", async () => {
+    const { env, root } = target();
+    const shared = path.join(root, "state", "openclaw.sqlite");
+    fs.mkdirSync(path.dirname(shared));
+    fs.copyFileSync(
+      new URL(
+        "../../test/fixtures/state-corpus-populated/2026.8.35/state/state/openclaw.sqlite",
+        import.meta.url,
+      ),
+      shared,
+    );
+    let expected;
+    {
+      using db = new DatabaseSync(shared);
+      expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(15);
+      expect(db.prepare("PRAGMA journal_mode").get()?.journal_mode).toBe("wal");
+      db.exec(
+        "UPDATE device_identities SET private_key_pem = replace(private_key_pem, ' PRIVATE_KEY-----', ' PRIVATE KEY-----')",
+      );
+      expected = db.prepare("SELECT * FROM device_identities WHERE identity_key='primary'").get();
+      db.exec(
+        "INSERT INTO device_auth_tokens SELECT device_id, 'node', 'synthetic-retained', '[]', 123 FROM device_identities WHERE identity_key='primary'",
+      );
+    }
+    fs.writeFileSync(
+      env.OPENCLAW_CONFIG_PATH,
+      JSON.stringify({
+        database: { engine: "postgres", postgres: { connection: "postgresql://localhost/test" } },
+      }),
+    );
+    await expect(prepareLegacyMacIdentityCredentials(env, runtime)).rejects.toThrow(/non-SQLite/);
+    expect(fs.existsSync(resolveClientCredentialStorePath(env))).toBe(false);
+    fs.writeFileSync(env.OPENCLAW_CONFIG_PATH, "{}");
+    await prepareLegacyMacIdentityCredentials(env, runtime);
+    using owner = openClientCredentialCustody(env, { inspect: true })!;
+    expect(readClientCredentialReceipt(owner.database)).toMatchObject({
+      phase: "complete",
+      receipt: { source: { kind: "canonical", engine: "sqlite" } },
+    });
+    expect(
+      owner.database.prepare("SELECT * FROM device_identities WHERE identity_key='primary'").get(),
+    ).toEqual(expected);
+    expect(
+      owner.database.prepare("SELECT token FROM device_auth_tokens WHERE role='node'").get()?.token,
+    ).toBe("synthetic-retained");
+  });
+
+  it("does not migrate a foreign versioned database as a macOS identity root", async () => {
+    const { root, env } = target();
+    const shared = path.join(root, "state", "openclaw.sqlite");
+    fs.mkdirSync(path.dirname(shared));
+    {
+      using db = new DatabaseSync(shared);
+      db.exec(
+        "PRAGMA journal_mode=WAL; CREATE TABLE unrelated(value TEXT); PRAGMA user_version=15",
+      );
+    }
+    const before = fs.readFileSync(shared);
+    await expect(prepareLegacyMacIdentityCredentials(env, runtime)).rejects.toThrow(
+      /expected global/,
+    );
+    expect(fs.readFileSync(shared).equals(before)).toBe(true);
+    expect(fs.existsSync(resolveClientCredentialStorePath(env))).toBe(false);
+  });
+
   async function bootstrap(postgresConnection?: string) {
     const fixture = target();
     const identity = loadOrCreateDeviceIdentity({ env: fixture.env });
@@ -290,12 +360,7 @@ describe("automatic client credential preparation", () => {
       fs.mkdirSync(path.dirname(shared), { recursive: true });
       {
         using database = new DatabaseSync(shared);
-        database.exec(
-          fs.readFileSync(
-            new URL("../../test/fixtures/sqlite/openclaw-state-schema-v24.sql", import.meta.url),
-            "utf8",
-          ),
-        );
+        database.exec(stateV24Schema());
         database.exec(
           "PRAGMA user_version = 24; INSERT INTO schema_meta (meta_key, role, schema_version, created_at, updated_at) VALUES ('primary', 'global', 24, 1, 1)",
         );
@@ -351,11 +416,36 @@ describe("automatic client credential preparation", () => {
           db.prepare("SELECT * FROM daemon_runtime_pins").all(),
         ),
       ).toEqual(pinned ? [pin] : []);
-      // A second native launch must not re-import or replace explicit runtime intent.
       await fixture.prepare({ config: {}, prepareRuntimePins: true });
       expect((await status()).runtimeIntent.status).toBe("known");
     },
   );
+
+  it("admits a released prompt permission for native startup and leaves its migration to Doctor", async () => {
+    const fixture = await bootstrap();
+    const config = JSON.stringify({
+      plugins: { entries: { "memory-core": { hooks: { allowPromptInjection: false } } } },
+    });
+    fs.writeFileSync(fixture.env.OPENCLAW_CONFIG_PATH, config);
+    await fixture.prepare({ prepareRuntimePins: true });
+    expect(fs.readFileSync(fixture.env.OPENCLAW_CONFIG_PATH, "utf8")).toBe(config);
+  });
+
+  it("refuses native startup when the retired permission conflicts with the current grant", async () => {
+    const fixture = target();
+    const config = JSON.stringify({
+      plugins: {
+        entries: {
+          "memory-core": { hooks: { allowPromptInjection: false, allowPromptModification: true } },
+        },
+      },
+    });
+    fs.writeFileSync(fixture.env.OPENCLAW_CONFIG_PATH, config);
+    await expect(fixture.prepare({ prepareRuntimePins: true })).rejects.toThrow(
+      /allowPromptInjection must be a boolean and must agree/,
+    );
+    expect(fs.readFileSync(fixture.env.OPENCLAW_CONFIG_PATH, "utf8")).toBe(config);
+  });
 
   it("refuses conflicting runtime intent even when credential preparation already completed", async () => {
     const fixture = await bootstrap();
@@ -385,6 +475,32 @@ describe("automatic client credential preparation", () => {
       ).toEqual({ value_json: "source" });
     }
     await expectCredentials(fixture);
+  });
+
+  it("names the invalid config fields without echoing their values", async () => {
+    const fixture = target();
+    fs.writeFileSync(
+      fixture.env.OPENCLAW_CONFIG_PATH,
+      JSON.stringify({ meta: { migrations: { unsupportedMarker: "synthetic-config-value" } } }),
+    );
+
+    const error = await fixture
+      .prepare({ prepareRuntimePins: true })
+      .catch((cause: unknown) => cause);
+    // The native app only receives what the CLI prints without debug output.
+    const failure = formatCliFailureLines({
+      title: "The CLI command failed.",
+      error,
+      argv: ["node", "openclaw", "doctor"],
+      env: fixture.env,
+    }).join("\n");
+
+    expect(failure).toContain(
+      `Cannot prepare client credentials with invalid config at ${fixture.env.OPENCLAW_CONFIG_PATH}`,
+    );
+    expect(failure).toContain("meta.migrations");
+    expect(failure).toContain("unsupportedMarker");
+    expect(failure).not.toContain("synthetic-config-value");
   });
 
   it("leaves a fresh profile empty", async () => {
@@ -502,7 +618,6 @@ describe("automatic client credential preparation", () => {
             ? JSON.parse(fs.readFileSync(fixture.env.OPENCLAW_CONFIG_PATH, "utf8"))
             : undefined;
           if (recoveryPreview) {
-            // The Gateway's recovery owner has selected this backup but has not applied it.
             fs.writeFileSync(fixture.env.OPENCLAW_CONFIG_PATH, '{"update":{"channel":"stable"}}');
           }
           const originalConfig = fs.readFileSync(fixture.env.OPENCLAW_CONFIG_PATH);
@@ -551,7 +666,6 @@ describe("automatic client credential preparation", () => {
       };
       const failure = failures[failureKind];
       vi.spyOn(doctorMaintenance, "beginDoctorMaintenance").mockImplementationOnce(async () => {
-        // The peer performs real recovery; only the losing owner's failure is injected.
         await fixture.prepare();
         if (failureKind === "cancellation") {
           controller.abort(failure);

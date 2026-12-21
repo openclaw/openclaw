@@ -122,7 +122,7 @@ record. Original actor fields and database schema versions are unchanged. A
 compatible older runtime ignores the additional attribution and uses its original
 creator rules; it retains the record when writing sessions, so returning to this
 runtime restores the attributed creator without changing sandbox identity.
-Retain the ordinary [rollback safeguards](/install/updating/rollback-and-recovery):
+Retain the ordinary [rollback safeguards](/cli/update/repair-and-recovery):
 this feature does not make unrelated database-format changes readable by older
 binaries. An incompatible binary remains blocked rather than silently restoring
 an old backup and losing later writes.
@@ -167,7 +167,7 @@ visible to Bob.
 Slack Agent View and Assistant View DMs are the exception: each visible root gets
 its own `:thread:<rootTs>` session on top of the base that `dmScope` selects, so
 those conversations stay isolated even under `main`. See
-[Agent View DMs](/channels/slack/threads-and-sessions#agent-view-dms).
+[Agent View DMs](/channels/slack/messaging#agent-view-dms).
 
 <Tip>
 If the same person contacts you from multiple channels, use
@@ -279,7 +279,7 @@ Sessions are reused until you reset them manually or opt into an automatic reset
   interaction, including browser Talk consults. Heartbeat, cron, and exec system
   events do not keep the session alive.
 - **Manual reset** - type `/new` or `/reset` in chat. `/new <model>` also
-  switches the model.
+  switches the model, and `/new default` clears a pinned model.
 
 When both daily and idle resets are configured, whichever expires first wins.
 The message that triggers an automatic reset continues in the new conversation.
@@ -323,9 +323,10 @@ This includes channel threads and non-default agents; replies retain the session
 recorded channel and thread. Marker persistence uses the process shutdown deadline.
 Shutdown and startup log per-agent marked/resumed counts and skip reasons.
 
-Running children stop quietly and do not resume independently. Their root requester
-receives the single resume input and can inspect results, send new instructions,
-or spawn replacements. Cron occurrence sessions and ACP/external-harness sessions
+A running child resumes on its own after a graceful restart; its parent is woken once
+with the resumed run's result. After a crash, or when the resume is refused, the child
+stops and its parent is woken once with an interrupted outcome. Cron occurrence
+sessions and ACP/external-harness sessions
 keep their own lifecycle owners.
 
 The input uses the recorded human owner's current authority, or the human creator
@@ -419,6 +420,13 @@ high-water buffer and clean back down to the configured cap in batches.
 Session store reads do not prune or cap entries during Gateway startup, so
 startup and isolated cron sessions do not pay for a full store cleanup.
 `openclaw sessions cleanup --enforce` applies the cap immediately.
+
+The ACPX plugin is the exception. In `enforce` mode, when its runtime starts
+after a Gateway start (on the first ACP use), it deletes in the background the
+record files of closed ACPX sessions that were closed or last used before
+`pruneAfter`, and logs how many it removed. Open sessions
+and ACPX event-stream files stay. `warn` mode skips this cleanup. See
+[ACP agents setup](/tools/acp-agents-setup#closed-session-records).
 
 Ordinary entry writes and reply initialization arm background maintenance at the next age boundary,
 with a periodic recheck every 30 minutes while the store remains open. This lets
@@ -532,8 +540,10 @@ Concurrent shrinkage can prune one additional oldest derived archive before the
 next measurement ends the sweep; canonical retention and deletion eligibility
 checks are unchanged.
 
-An incomplete SQLite WAL checkpoint is a separate deferral. Cleanup preserves
-archives and history instead of deleting more data behind the blocked checkpoint.
+If a reader blocks a SQLite WAL checkpoint, cleanup pauses before deleting more
+archives or history. It retries after 5, 10, 20 and 40 milliseconds, with one
+second of retry delays shared across the sweep. If the checkpoint stays blocked
+or the sweep cannot afford the next delay, cleanup defers.
 The result records `deferredReason: "checkpoint-incomplete"`, WAL bytes before and
 after, and the checkpoint outcome. Manual cleanup and subsequent throttled
 automatic checks retry the checkpoint: an earlier blocked observation cannot
@@ -559,7 +569,8 @@ If you previously used DM isolation and later returned `session.dmScope` to
 `main`, preview stale peer-keyed DM rows with
 `openclaw sessions cleanup --dry-run --fix-dm-scope`. Applying the same flag
 retires those old direct-DM rows and keeps their transcripts as deleted
-archives.
+archives. DM rows still produced by a route binding's `session.dmScope` override
+are kept, even when the global scope is `main`.
 
 Preview any maintenance run with `openclaw sessions cleanup --dry-run`.
 
