@@ -432,6 +432,17 @@ const reviewed = new Map([
 
 const reviewedOperations = new Map([
   [
+    "extensions/knowledge/src/storage-conversations.ts",
+    [
+      {
+        tier: "W",
+        operations: ["historyProgress"],
+        evidence:
+          "Called only by historyImportProgress and source-window finishConversation through StorageClient messages. storage-worker.ts invokes storage-host.ts, whose sole production KnowledgeStorage instance executes queued operations. Cold and prepared clients use native workers and reject failures without local execution fallback.",
+      },
+    ],
+  ],
+  [
     "src/cron/store/save.kernel.ts",
     [
       {
