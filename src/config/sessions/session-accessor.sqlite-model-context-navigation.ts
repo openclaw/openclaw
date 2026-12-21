@@ -10,6 +10,7 @@ import {
   createSqliteQueryCache,
   executeSqliteQueryTakeFirstSync,
   iterateSqliteQuerySync,
+  sqliteNumberSet,
 } from "../../infra/kysely-sync.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import {
@@ -25,7 +26,10 @@ import {
   selectActiveTranscriptIdentityRows,
 } from "./session-accessor.sqlite-projection-read.js";
 import type { resolveSqliteTranscriptReadScope } from "./session-accessor.sqlite-read-scope.js";
-import { readLatestActiveBoundaryMetadata } from "./session-accessor.sqlite-reset-window.js";
+import {
+  readLatestActiveBoundaryMetadata,
+  resolveTranscriptBoundaryWindow,
+} from "./session-accessor.sqlite-reset-window.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope-helpers.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import {
@@ -134,16 +138,39 @@ export function readCompactedModelContextNavigation(
         return undefined;
       }
       const boundary = readLatestActiveBoundaryMetadata(projection, "context", fence?.beforeRawSeq);
-      if (boundary?.event_type !== "compaction") {
+      if (boundary?.event_type !== "compaction" && boundary?.event_type !== "reset") {
         return undefined;
       }
       const { active_position: pivot, seq } = boundary;
       const [boundaryRow] = readRows(seq - 1, seq);
-      if (boundaryRow?.entry.type !== "compaction") {
+      if (boundaryRow?.entry.type !== "compaction" && boundaryRow?.entry.type !== "reset") {
         return undefined;
       }
       const sessionId = resolved.sessionId;
       const keepId = boundaryRow.entry.firstKeptEntryId;
+      // A reset retains a tool-pairing-filtered subset (unpaired tool results drop), so its kept
+      // prefix is NON-contiguous. For a reset with a kept prefix, read the explicit retained message
+      // positions from the boundary window plus the verbatim tail from the reset node; the contiguous
+      // build below still serves compaction and a reset that kept nothing (keepId undefined, start =
+      // pivot). The boundary window is bounded and cached, so this stays a bounded read.
+      const resetWindow =
+        boundaryRow.entry.type === "reset" && keepId !== undefined
+          ? resolveTranscriptBoundaryWindow(projection, "context", fence?.beforeRawSeq)
+          : undefined;
+      if (
+        boundaryRow.entry.type === "reset" &&
+        keepId !== undefined &&
+        resetWindow?.boundarySeq !== seq
+      ) {
+        return undefined;
+      }
+      const retainedPositions = resetWindow ? new Set(resetWindow.keptMessagePositions) : undefined;
+      // The first retained entry's active position: the retained reset interval is
+      // [firstKeptActivePosition, start). Only context-eligible messages in that interval reach the
+      // window (keptMessagePositions); any non-message or ineligible bookkeeping there — a thinking
+      // change, a background-result placement, a branch summary — is reconstructed by the full reader
+      // but not by this sparse window, so the prefix scan falls back when it sees one (see below).
+      const firstKeptActivePosition = resetWindow?.firstKeptActivePosition;
       const positionOf = (id: string, rawSeq?: number) =>
         executeSqliteQueryTakeFirstSync(
           database.db,
@@ -153,7 +180,10 @@ export function readCompactedModelContextNavigation(
             .where("identity.event_id", "=", id)
             .$if(rawSeq !== undefined, (q) => q.where("active.event_seq", "=", rawSeq!)),
         )?.active_position;
-      const start = keepId === undefined ? pivot : positionOf(keepId);
+      // For a reset with a kept prefix the contiguous part is the tail from the reset node (pivot);
+      // the retained prefix is added through retainedPositions in the window query below.
+      const start =
+        retainedPositions !== undefined ? pivot : keepId === undefined ? pivot : positionOf(keepId);
       const { activeEventCount, indexedSeq } = projection.state;
       const end = through ? positionOf(through.entryId, through.rawSeq) : activeEventCount - 1;
       if (start === undefined || end === undefined || start > pivot || end < pivot) {
@@ -200,6 +230,7 @@ export function readCompactedModelContextNavigation(
         .select([
           "active.event_seq",
           "active.active_position",
+          "active.message_position",
           "identity.event_id",
           "identity.event_type",
         ])
@@ -209,22 +240,72 @@ export function readCompactedModelContextNavigation(
         iterateSqliteQuerySync(
           database.db,
           activeRows
-            .where("active.active_position", ">=", start)
-            .where("active.active_position", "<=", end)
+            .where((eb) => {
+              const tail = eb.and([
+                eb("active.active_position", ">=", start),
+                eb("active.active_position", "<=", end),
+              ]);
+              return retainedPositions && retainedPositions.size > 0
+                ? // A retained reset interval can hold tens of thousands of message positions; pass them
+                  // as a json_each set (one bind) so preparing the statement never trips SQLite's
+                  // variable limit (an imported reset could otherwise throw past it, uncaught).
+                  eb.or([
+                    tail,
+                    eb("active.message_position", "in", sqliteNumberSet([...retainedPositions])),
+                  ])
+                : tail;
+            })
             .where("active.event_seq", "<=", fence?.beforeRawSeq ?? lastSeq),
         ),
       );
-      if (!fence && window.length !== end - start + 1) {
+      // A reset's retained prefix is non-contiguous, so the window is the retained positions plus the
+      // contiguous tail; otherwise it is the contiguous range [start, end].
+      const expectedLength =
+        retainedPositions !== undefined
+          ? retainedPositions.size + (end - start + 1)
+          : end - start + 1;
+      if (!fence && window.length !== expectedLength) {
+        return undefined;
+      }
+      // A side branch can be stored before its parent, so the reset with the greatest stored sequence
+      // need not be the last boundary in conversation order. The full reader starts at the later
+      // boundary; fall back rather than drop what it keeps. The fenced path checks the same below.
+      if (
+        !fence &&
+        boundaryRow.entry.type === "reset" &&
+        window.some(
+          (row) =>
+            row.active_position > pivot &&
+            (row.event_type === "compaction" || row.event_type === "reset"),
+        )
+      ) {
         return undefined;
       }
       if (fence) {
+        // The fence drops events written after the admitted turn, so the window is NOT the full
+        // conversation length (imposing that regressed #224449's compaction path whenever a turn had
+        // later tool steps). Validate shape instead: the contiguous tail from `start` must be gap-free
+        // up to the fence, and for a reset the non-contiguous retained prefix (active_position < start,
+        // ordered before the tail by the asc sort) must be exactly the retained positions. The
+        // admitted/parent and ancestry checks below pin the window's end and chain.
+        const prefixCount =
+          retainedPositions !== undefined
+            ? window.filter((row) => row.active_position < start).length
+            : 0;
         if (
-          window.some(
-            (row, index) =>
-              row.active_position !== start + index ||
-              (row.active_position > boundary.active_position &&
-                (row.event_type === "compaction" || row.event_type === "reset")),
-          )
+          (retainedPositions !== undefined && prefixCount !== retainedPositions.size) ||
+          window.some((row, index) => {
+            if (
+              row.active_position > boundary.active_position &&
+              (row.event_type === "compaction" || row.event_type === "reset")
+            ) {
+              return true;
+            }
+            return retainedPositions === undefined
+              ? row.active_position !== start + index
+              : row.active_position >= start &&
+                  row.active_position !== start + (index - prefixCount);
+          })
         ) {
           return undefined;
         }
@@ -366,6 +447,18 @@ export function readCompactedModelContextNavigation(
         ) {
           return undefined;
         }
+        // A prefix-scan row inside the retained reset interval is non-message or ineligible
+        // bookkeeping (a thinking change, a placement marker, a branch summary) that the sparse window
+        // drops but the full reader keeps in active-path order. Reconstructing it bounded is the
+        // redesign this path defers, so fall back whenever the retained interval carries one. Rows
+        // before the interval (inherited thinking, already-settled placements) stay handled below.
+        if (
+          retainedPositions !== undefined &&
+          firstKeptActivePosition !== undefined &&
+          row.active_position >= firstKeptActivePosition
+        ) {
+          return undefined;
+        }
         if (row.event_type === "reset" || row.event_type === "branch_summary") {
           pending.clear();
           continue;
@@ -445,9 +538,24 @@ export function readCompactedModelContextNavigation(
         if (placement?.resultEntryIds.some((id) => !ids.has(id))) {
           return undefined;
         }
+        // A pending background result's placement marker is a non-message entry that the retained
+        // prefix (selected by message_position) drops; serving the pending message without it loses
+        // the result. Fall back to the full read when a retained-PREFIX entry (active_position < start)
+        // carries a placement. A tail placement (>= start) is read in full and needs no fallback.
+        if (placement && identity.active_position < start) {
+          return undefined;
+        }
         hasModel ||= identity.active_position >= start && isModelContextSource(entry);
         entry.parentId = entries.at(-1)?.id ?? null;
         entries.push(entry);
+      }
+      // A reset's sparse retained prefix is built from keptMessagePositions, which holds only
+      // message-type entries that survive tool-result pairing (session-accessor.sqlite-reset-window).
+      // So firstKeptEntryId can be a non-message or an unpaired entry that the window drops, while the
+      // full reader reparents it through normalizeSessionContextEntryBoundaries. When the kept anchor is
+      // absent from the retained set we cannot guarantee byte-equality, so fall back to the full read.
+      if (retainedPositions !== undefined && keepId !== undefined && !ids.has(keepId)) {
+        return undefined;
       }
       if (!hasModel) {
         return undefined;

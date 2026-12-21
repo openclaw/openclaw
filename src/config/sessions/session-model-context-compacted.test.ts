@@ -88,6 +88,9 @@ async function readWorker(
   );
   trackSqliteDatabaseAdmissionWorker(worker);
   const exited = once(worker, "exit");
+  // A read that throws in the worker rejects the pending message wait first; keep the exit wait from
+  // surfacing the same error as an unhandled rejection.
+  exited.catch(() => {});
   try {
     const results: CompactedContextWorkerResult = [];
     for (let index = 0; index < input.requests.length; index++) {
@@ -121,12 +124,22 @@ const importedCases = [
 ] as const;
 const cases = [
   "compaction",
+  "compaction-early",
   "prefix-rewrite",
   "unscoped-write",
   "snapshot-rewrite",
   "sibling-rewrite",
   "prior-reset",
   "reset",
+  "reset-in-place",
+  "reset-kept",
+  "reset-malformed-prefix",
+  "reset-malformed-window",
+  "reset-retired",
+  "reset-order",
+  "reset-identity-gap",
+  "reset-side-thinking",
+  "reset-placed",
   "branch",
   "pending",
   "placed",
@@ -142,6 +155,18 @@ const cases = [
   "fence-leaf",
   "fence-order",
   "fence-cycle",
+  "fence-reset",
+  "fence-reset-steps",
+  "fence-reset-mc",
+  "fence-reset-reply",
+  "fence-reset-reply-steps",
+  "fence-reset-anchor",
+  "fence-reset-placement",
+  "fence-reset-think",
+  "fence-reset-malformed-prefix",
+  "fence-reset-malformed-window",
+  "fence-reset-malformed-nodata",
+  "fence-reset-retired",
   "anchor",
   "no-boundary",
   "forward-thinking-warm",
@@ -159,6 +184,9 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
     const rewriteTarget = kind === "sibling-rewrite" ? scopeFor("sibling") : scope;
     let rewritePrefix = false;
     const forward = kind.startsWith("forward-thinking");
+    // Background-result marker cases, each run fenced (fence-reset-*) and unfenced (reset-*).
+    const malformed = kind.includes("reset-malformed");
+    const retired = kind.endsWith("reset-retired");
     const imported = importedCases.some((scenario) => scenario === kind);
     const seed = (target = scope) =>
       importSqliteSessionRowsBatch([
@@ -281,7 +309,13 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                   timestamp: turn,
                 });
               }
-              if (turn === 1 && (kind === "pending" || kind === "placed" || rewritePrefix)) {
+              if (
+                turn === 1 &&
+                (kind === "pending" ||
+                  kind === "placed" ||
+                  kind === "reset-placed" ||
+                  rewritePrefix)
+              ) {
                 message("pending-result", {
                   role: "assistant",
                   provider: "openclaw",
@@ -299,7 +333,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                   data: { restart: true },
                 });
               }
-              if (turn === 2 && kind === "excluded-prefix") {
+              if (turn === 2 && (kind === "excluded-prefix" || retired)) {
                 message("settled", {
                   role: "assistant",
                   provider: "openclaw",
@@ -325,6 +359,44 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                   message: { role: "user", content: "Abandoned branch", timestamp: 1 },
                 });
               }
+              // Bookkeeping inside the retained reset interval (>= firstKeptEntryId user-78): a thinking
+              // change or a background-result placement the sparse window drops. The bounded read must
+              // fall back here; the full reader keeps it in active-path order.
+              // A corrupt background-result marker (an empty result list, or no data at all), retired
+              // before the kept window (turn 40) or inside it (turn 78). The full reader rejects it at
+              // either position; so must the bounded read.
+              if (malformed && turn === (kind.endsWith("-window") ? 78 : 40)) {
+                add("malformed", {
+                  type: "custom",
+                  customType: BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
+                  ...(kind.endsWith("-nodata")
+                    ? {}
+                    : { data: { afterEntryId: null, resultEntryIds: [] } }),
+                });
+              }
+              // The reset's kept anchor is a non-message entry, which the sparse window never holds.
+              if (turn === 77 && kind === "fence-reset-anchor") {
+                add("anchor-label", { type: "label", targetId: "user-0", label: "anchor" });
+              }
+              if (turn === 78 && kind === "fence-reset-think") {
+                add("mid-think", { type: "thinking_level_change", thinkingLevel: "low" });
+              }
+              if (turn === 78 && kind === "fence-reset-placement") {
+                message("mid-pending", {
+                  role: "assistant",
+                  provider: "openclaw",
+                  model: "automation-result",
+                  excludeFromContext: true,
+                  openclawModelPlacement: "pending",
+                  content: [{ type: "text", text: "Pending background result" }],
+                  timestamp: 78,
+                });
+                add("mid-placement", {
+                  type: "custom",
+                  customType: BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
+                  data: { afterEntryId: parentId, resultEntryIds: ["mid-pending"] },
+                });
+              }
               if (turn === 77 && (kind === "fence-forward" || kind === "fence-leaf" || forward)) {
                 append({
                   type: "message",
@@ -340,7 +412,26 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
               if (turn === 20 && kind === "prior-reset") {
                 add("old-reset", { type: "reset", reason: "new", firstKeptEntryId: "old-reset" });
               }
-              if (turn === 40 && (kind === "prefix-rewrite" || kind === "unscoped-write")) {
+              // A side thinking change stored before its parent: the inherited level is the last one
+              // in conversation order (side-thinking), not the one with the greater stored sequence.
+              if (turn === 30 && kind === "reset-side-thinking") {
+                append({
+                  type: "thinking_level_change",
+                  id: "side-thinking",
+                  parentId: "later-thinking",
+                  appendMode: "side",
+                  timestamp,
+                  thinkingLevel: "low",
+                });
+                add("later-thinking", { type: "thinking_level_change", thinkingLevel: "medium" });
+                parentId = "side-thinking";
+              }
+              if (
+                turn === 40 &&
+                (kind === "prefix-rewrite" ||
+                  kind === "unscoped-write" ||
+                  kind === "compaction-early")
+              ) {
                 for (let marker = 0; marker < MODEL_CONTEXT_PAGE_SIZE; marker++) {
                   add(`marker-${marker}`, { type: "label", targetId: "user-0", label: "history" });
                 }
@@ -353,6 +444,12 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                   tokensBefore: 1000,
                 });
               }
+            }
+            if (kind === "fence-reset-mc") {
+              // A model_change after the last retained assistant: the effective model must be this B,
+              // not the assistant's. It is a non-message entry the sparse message_position selection
+              // drops (the model-fidelity finding) — kept in the reset's retained range (>= user-78).
+              add("mc-b", { type: "model_change", provider: "openai", modelId: "synthetic-b" });
             }
             if (kind === "fence-order") {
               append({
@@ -379,16 +476,94 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                 content: "After summary",
                 timestamp: 99,
               });
+            } else if (kind === "reset-order") {
+              // Stored order differs from conversation order: user U, a side compaction C whose parent
+              // is the reset R stored later, an abandoned message, assistant A on C, then side reset R
+              // on U. The active path is U -> R -> C -> A, so C (keeping U) is the effective boundary
+              // although R has the greater stored sequence.
+              message("order-u", {
+                role: "user",
+                content: "Kept by the later compaction",
+                timestamp: 98,
+              });
+              const boundary = { timestamp, summary: "Earlier conversation", tokensBefore: 10000 };
+              append({
+                ...boundary,
+                type: "compaction",
+                id: "order-c",
+                parentId: "order-r",
+                appendMode: "side",
+                firstKeptEntryId: "order-u",
+              });
+              append({
+                type: "message",
+                id: "order-m",
+                parentId: "order-u",
+                timestamp,
+                message: { role: "user", content: "Abandoned", timestamp: 98 },
+              });
+              parentId = "order-c";
+              message("order-a", {
+                role: "assistant",
+                provider: "openai",
+                model: "synthetic",
+                content: "After summary",
+                timestamp: 99,
+              });
+              append({
+                ...boundary,
+                type: "reset",
+                reason: "new",
+                id: "order-r",
+                parentId: "order-u",
+                appendMode: "side",
+              });
             } else if (kind !== "no-boundary") {
               add("boundary", {
-                type: kind === "reset" || forward ? "reset" : "compaction",
-                firstKeptEntryId: kind === "prefix-model" ? "boundary" : "user-78",
+                type:
+                  kind.startsWith("reset") || kind.startsWith("fence-reset") || forward
+                    ? "reset"
+                    : "compaction",
+                firstKeptEntryId:
+                  kind === "reset-in-place"
+                    ? undefined
+                    : kind === "prefix-model"
+                      ? "boundary"
+                      : kind === "fence-reset-anchor"
+                        ? "anchor-label"
+                        : kind === "compaction-early"
+                          ? "user-0"
+                          : "user-78",
                 summary: "Earlier conversation",
                 reason: "new",
                 tokensBefore: 10000,
               });
             }
-            if (kind === "placed") {
+            if (
+              kind === "reset-in-place" ||
+              kind === "reset-kept" ||
+              kind === "reset-identity-gap" ||
+              kind === "reset-side-thinking" ||
+              kind === "reset-placed" ||
+              kind.startsWith("fence-reset-reply") ||
+              kind === "fence-reset-anchor" ||
+              kind === "fence-reset-placement" ||
+              kind === "fence-reset-think" ||
+              malformed ||
+              retired
+            ) {
+              // A daily reset-in-place keeps no prefix; the bounded read must start at the reset and
+              // carry the post-reset turns. A model source after the reset makes the window eligible.
+              message("post-reset-user", { role: "user", content: "After reset", timestamp: 99 });
+              message("post-reset-reply", {
+                role: "assistant",
+                provider: "openai",
+                model: "synthetic",
+                content: "Reply after reset",
+                timestamp: 99,
+              });
+            }
+            if (kind === "placed" || kind === "reset-placed") {
               add("placement", {
                 type: "custom",
                 customType: BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
@@ -443,6 +618,17 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
     await seed();
     if (kind === "sibling-rewrite") {
       await seed(rewriteTarget);
+    }
+    if (kind === "reset-identity-gap") {
+      // An identity row missing in the discarded history: the bounded read cannot vouch for the prefix.
+      runOpenClawAgentWriteTransaction(
+        ({ db }) => {
+          db.prepare(
+            "DELETE FROM transcript_event_identities WHERE session_id=? AND event_id='assistant-10'",
+          ).run(kind);
+        },
+        toDatabaseOptions(resolveSqliteTranscriptScope(scope)),
+      );
     }
     if (kind === "missing-facts" || kind === "excluded-prefix" || kind === "stale") {
       runOpenClawAgentWriteTransaction(
@@ -512,7 +698,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
           timestamp: 102,
         },
       });
-    if (kind === "fence") {
+    if (kind === "fence" || kind === "fence-reset-steps" || kind === "fence-reset-reply-steps") {
       await appendStep("First tool step");
     }
     const fresh = (extra: number) => {
@@ -524,6 +710,18 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       expect(reference.events.length).toBeLessThan(limits.maxEvents);
       return reference;
     };
+    if (malformed) {
+      // Both readers reach the same stored history, so both must raise the canonical validation
+      // error for a corrupt marker, whether it sits before the reset's kept window or inside it.
+      // A marker stored without data reads back from SQLite with an empty data record, so the
+      // validator reports its first missing field.
+      const invalid = kind.endsWith("-nodata")
+        ? /marker: afterEntryId is missing, not a string or null \(entry malformed\)/
+        : /marker: resultEntryIds is not a non-empty list of ids \(entry malformed\)/;
+      expect(() => read(requests[0]!)).toThrow(invalid);
+      await expect(readWorker({ scope, requests: [requests[0]!] })).rejects.toThrow(invalid);
+      return;
+    }
     const cold = forward ? fresh(0) : undefined;
     const expected = cold ? [cold, cold] : requests.map(read);
     if (kind === "anchor") {
@@ -612,6 +810,10 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
         ? rewritePinnedTranscript
         : undefined,
     );
+    if (kind === "reset-order") {
+      // The later compaction keeps U; a read that starts at the reset would silently drop it.
+      expect(actual[0]!.json).toContain("Kept by the later compaction");
+    }
     expect(actual.map((result) => result.json)).toEqual(
       expected.map((context) => JSON.stringify(context)),
     );
@@ -697,6 +899,50 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       expect(actual[0]!.navigationRows).toBeLessThan(20);
       expect(actual[0]!.rows).toBeLessThan(60);
       expect(actual[1]!.navigationRows).toBe(0);
+    }
+    if (kind === "reset-identity-gap") {
+      expect(actual[0]!.navigationRows).toBeGreaterThan(200);
+    }
+    if (
+      kind === "reset-in-place" ||
+      kind === "reset-kept" ||
+      kind === "reset-side-thinking" ||
+      kind === "reset-placed"
+    ) {
+      expect(actual[0]!.navigationRows).toBeLessThan(20);
+      expect(actual[0]!.rows).toBeLessThan(60);
+    }
+    if (kind === "reset-order") {
+      // The chosen reset is not the last boundary in conversation order: the full reader must run.
+      expect(actual[0]!.navigationRows).toBeGreaterThan(200);
+    }
+    if (kind.startsWith("fence-reset-reply") || retired) {
+      // Common daily-reset case: the kept tail carries a post-reset assistant, so the fenced
+      // current-turn read bounds to the kept window instead of scanning the whole transcript.
+      // The retired cases are the control for the malformed ones: a valid, already-settled
+      // background-result marker before the kept window stays bounded and byte-equal, fenced or not.
+      // fence-reset-reply-steps: a tool step written after the admitted turn does not unbound it.
+      expect(actual[0]!.navigationRows).toBeLessThan(20);
+      expect(actual[0]!.rows).toBeLessThan(60);
+    }
+    if (kind === "fence-reset" || kind === "fence-reset-steps" || kind === "fence-reset-mc") {
+      // Edge: a user-only tail at the fence (no post-reset model source), or a model source only in
+      // the retained prefix. The bounded read cannot cheaply establish the effective model, so it
+      // FALLS BACK to the full read — byte-equal (the default assertion above), unbounded. This is the
+      // first turn right after a daily reset; subsequent replies (fence-reset-reply) bound.
+      expect(actual[0]!.navigationRows).toBeGreaterThan(200);
+    }
+    if (kind === "fence-reset-anchor") {
+      // The kept anchor is absent from the retained message set, so the bounded read falls back.
+      expect(actual[0]!.navigationRows).toBeGreaterThan(200);
+    }
+    if (kind === "fence-reset-placement" || kind === "fence-reset-think") {
+      // Edge: the retained reset interval carries non-message bookkeeping — a background-result
+      // placement (fence-reset-placement) or a thinking-level change between retained messages
+      // (fence-reset-think). The sparse window drops it while the full reader keeps it in active-path
+      // order, so the bounded read FALLS BACK rather than serve a context the full reader would not.
+      // Byte-equal (the default assertion above), unbounded — even though a post-reset reply is present.
+      expect(actual[0]!.navigationRows).toBeGreaterThan(200);
     }
     if (kind === "anchor") {
       const appended = expect.objectContaining({ id: "after-anchor" });
@@ -1016,6 +1262,68 @@ it("keeps discarded-prefix projected costs when there is no semantic boundary", 
       outputs.push(events.map((event) => event.id).join(","));
     }
     expect(outputs).toEqual(["same-header,e58,e59,e60", "same-header,e55,e56,e57,e58,e59,e60"]);
+  }));
+
+it("reads a reset whose retained interval exceeds SQLite's variable limit without throwing", () =>
+  withOpenClawTestState({ label: "compacted-reset-huge-window" }, async (state) => {
+    const scope = {
+      agentId: "main",
+      sessionId: "reset-huge",
+      sessionKey: "agent:main:reset-huge",
+      storePath: state.statePath("huge.sqlite"),
+    };
+    // A reset keeping more messages than SQLite's 32,766-variable limit. Spreading every retained
+    // position into the IN expression throws at statement preparation (uncaught: the catch only
+    // handles SessionTranscriptColdError); the json_each set (sqliteNumberSet) must bind them as one
+    // value so the bounded read returns the same bytes as the full model reader instead of crashing.
+    const kept = 32_770;
+    await importSqliteSessionRowsBatch([
+      {
+        ...scope,
+        entry: { sessionId: scope.sessionId, updatedAt: 1 },
+        transcriptMtimeMs: 1,
+        readTranscriptEvents(append) {
+          append({ ...header, id: scope.sessionId });
+          let parentId: string | null = null;
+          const add = (id: string, event: Record<string, unknown>) => {
+            append({ id, parentId, timestamp, ...event });
+            parentId = id;
+          };
+          for (let index = 0; index < kept; index++) {
+            add(`user-${index}`, {
+              type: "message",
+              message: { role: "user", content: `q${index}`, timestamp: 1 },
+            });
+          }
+          add("boundary", {
+            type: "reset",
+            reason: "new",
+            firstKeptEntryId: "user-0",
+            summary: "Earlier conversation",
+            tokensBefore: 10000,
+          });
+          add("post-reset-reply", {
+            type: "message",
+            message: {
+              role: "assistant",
+              provider: "openai",
+              model: "synthetic",
+              content: "Reply after reset",
+              timestamp: 2,
+            },
+          });
+          add("latest", {
+            type: "message",
+            message: { role: "user", content: "Continue", timestamp: 3 },
+          });
+        },
+      },
+    ]);
+    const request = { limits: { maxBytes: 100_000, maxEvents: 100 } };
+    const [actual] = await readWorker({ scope, requests: [request] });
+    expect(actual!.json).toBe(
+      JSON.stringify(readSessionTranscriptModelContext(scope, undefined, request.limits)),
+    );
   }));
 
 it("skips compacted history for messages and admitted-key seed reads while preserving unbounded model context", () =>
