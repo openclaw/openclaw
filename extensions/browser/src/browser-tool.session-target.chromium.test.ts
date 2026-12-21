@@ -1,7 +1,11 @@
+import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -78,6 +82,40 @@ async function listPageTargets(cdpPort: number): Promise<Array<{ id: string; url
   return targets.filter((target) => target.type === "page");
 }
 
+async function launchStandaloneChromium(executablePath: string, cdpPort: number) {
+  const userDataDir = await mkdtemp(path.join(tmpdir(), "openclaw-bridge-chromium-"));
+  const child = spawn(
+    executablePath,
+    [
+      "--headless=new",
+      "--no-sandbox",
+      "--disable-gpu",
+      `--remote-debugging-port=${cdpPort}`,
+      `--user-data-dir=${userDataDir}`,
+      "about:blank",
+    ],
+    { stdio: "ignore" },
+  );
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const up = await fetch(`http://127.0.0.1:${cdpPort}/json/version`).then(
+      () => true,
+      () => false,
+    );
+    if (up) {
+      break;
+    }
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 100);
+    });
+  }
+  return {
+    stop: async () => {
+      child.kill("SIGKILL");
+      await rm(userDataDir, { recursive: true, force: true });
+    },
+  };
+}
+
 async function startFixtureServer() {
   const server = createServer((_req, res) => {
     res.writeHead(200, { "Content-Type": "text/html" }).end("<title>fixture</title>");
@@ -91,12 +129,17 @@ function redactTrace(value: unknown): string {
   return JSON.stringify(value).replace(/127\.0\.0\.1:\d+/g, "127.0.0.1:<port>");
 }
 
-function createTracedTool(session: string, cdpPort: number) {
+function createTracedTool(
+  session: string,
+  cdpPort: number,
+  toolOptions: Partial<Parameters<typeof createBrowserTool>[0]> = {},
+) {
   const tool = createBrowserTool({
     agentSessionKey: `agent:main:${session}`,
     allowLocalLoopback: true,
     assertInvocationCurrent: () => {},
     assertLocalLoopbackCurrent: () => {},
+    ...toolOptions,
   });
   return {
     execute: async (callId: string, params: Record<string, unknown>) => {
@@ -640,22 +683,21 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SESSION_TARGET_E2E === "1")(
         process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ??
         getPlaywrightCore().chromium.executablePath();
       setRuntimeConfigSnapshot({});
+      const sandboxChromium = await launchStandaloneChromium(executablePath, cdpPort);
       const bridge = await startBrowserBridgeServer({
         resolved: resolveBrowserConfig({
           enabled: true,
           defaultProfile: PROFILE,
-          headless: true,
-          noSandbox: true,
-          executablePath,
           ssrfPolicy: { dangerouslyAllowPrivateNetwork: true },
-          profiles: { [PROFILE]: { cdpPort, color: "#FF4500" } },
+          profiles: {
+            [PROFILE]: { cdpUrl: `http://127.0.0.1:${cdpPort}`, attachOnly: true },
+          },
         }),
         port: 0,
         authToken: randomBytes(32).toString("hex"),
       });
       const bridgeTool = (session: string) =>
-        createBrowserTool({
-          agentSessionKey: `agent:main:${session}`,
+        createTracedTool(session, cdpPort, {
           sandboxBridgeUrl: bridge.baseUrl,
           allowHostControl: false,
         });
@@ -692,6 +734,9 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SESSION_TARGET_E2E === "1")(
         expect(replacement).toBeTypeOf("string");
 
         setFixtureProfiles({ [PROFILE]: hostPort }, PROFILE);
+        const hostSession = createTracedTool("host-session", hostPort);
+        await hostSession.execute("start-host", { action: "start", profile: PROFILE });
+        expect(await listPageTargetIds(hostPort)).toBeInstanceOf(Array);
         const afterHostProfile = await sessionA.execute("nav-a-replaced", {
           action: "navigate",
           url: `${origin}/a-replaced`,
@@ -707,6 +752,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SESSION_TARGET_E2E === "1")(
         expect(live).toContain(tabB);
       } finally {
         await stopBrowserBridgeServer(bridge.server);
+        await sandboxChromium.stop();
         server.close();
       }
     }, 120_000);
