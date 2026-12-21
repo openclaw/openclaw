@@ -80,6 +80,19 @@ describe("native extension bootstrap", () => {
       accessMode: "selected",
       groupColor: "blue",
     });
+    const storedConfig = structuredClone(h.storageValues);
+    await cleanupBackgroundHarnesses();
+    vi.resetModules();
+    const restarted = await loadBackground({ storedConfig });
+    const socket = restarted.relaySockets[0]!;
+    expect(socket.protocols).toEqual(["openclaw-extension-relay.v3"]);
+    await restarted.authenticate(socket);
+    expect(await runtime(restarted, "getStatus")).toMatchObject({
+      paired: true,
+      state: "on",
+      relayUrl,
+      accessMode: "selected",
+    });
   });
 
   it("reconnects to the confirmed named Gateway profile after native migration", async () => {

@@ -299,7 +299,7 @@ function failRelayAuthentication(ws, error) {
     return;
   }
   relayStatusHint =
-    "The extension couldn’t verify this connection. Open Settings and select Learn more to pair again.";
+    "The extension couldn’t verify the relay. Update and restart OpenClaw. If you paired manually, paste a new pairing string below and select Pair manually.";
   try {
     closeRelaySocket(
       4001,
