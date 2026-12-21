@@ -129,8 +129,6 @@ function reportClaimError(claim: SessionControllerMailboxClaim, error: unknown):
     fail();
     return;
   }
-  // Release can wait on adoption. It clears the claim only for inputs it returns to the queue.
-  // The next drain may already have claimed them by the time this continuation runs.
   void claim.settlement.promise.then(() => {
     if (claim.inputs.every((input) => input.claim !== claim)) {
       diagnosticLogger.warn("mailbox turn admission deferred after a session change", {
