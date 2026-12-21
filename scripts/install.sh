@@ -565,9 +565,27 @@ show_install_plan() {
     fi
     if [[ "$DRY_RUN" == "1" ]]; then
         ui_kv "Dry run" "yes"
+        if command -v node >/dev/null 2>&1; then
+            ui_kv "Node.js" "on PATH; check compatibility ($NODE_SUPPORTED_VERSION_LABEL) and install if needed"
+        else
+            ui_kv "Node.js" "not on PATH; look for a compatible runtime or install one"
+        fi
+        if ! command -v git >/dev/null 2>&1; then
+            ui_kv "Git" "not on PATH; install Git"
+        fi
+        if [[ "$OS" == macos ]] && ! command -v brew >/dev/null 2>&1; then
+            ui_kv "Homebrew" "install if needed for Node.js or Git"
+        fi
+        if [[ "$INSTALL_METHOD" == git ]]; then
+            ui_kv "OpenClaw" "build from the Git checkout and install the CLI wrapper"
+        else
+            ui_kv "OpenClaw" "install globally with npm"
+        fi
     fi
     if [[ "$NO_ONBOARD" == "1" ]]; then
         ui_kv "Onboarding" "skipped"
+    elif [[ "$DRY_RUN" == "1" ]]; then
+        ui_kv "Onboarding" "start only if unconfigured and interactive"
     fi
 }
 
