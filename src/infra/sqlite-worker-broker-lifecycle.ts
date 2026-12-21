@@ -209,9 +209,9 @@ export function createSqliteWorkerLifecycle({
   ): Slot {
     options.signal?.throwIfAborted();
     ensureSqliteLibrarySelected();
-    ensureSqliteWalCheckpointer();
     options.assertCurrent?.();
     options.signal?.throwIfAborted();
+    ensureSqliteWalCheckpointer();
     const { carrierUrl } = options;
     const databaseAdmissionCursor = createSqliteDatabaseAdmissionCursor();
     const hostedKey =

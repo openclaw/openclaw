@@ -34,12 +34,17 @@ import {
 } from "./worker-cpu.js";
 
 const createCpuTrackedWorker = vi.hoisted(() => vi.fn());
+const launchedWorkerUrls = vi.hoisted(() => [] as string[]);
+const sqliteCapabilities = vi.hoisted(() => ({
+  explicitSqliteCloseReleasesNativeResources: false,
+}));
 // mock-isolation: Substitute SQLite carriers while preserving retirement counters and the file log worker.
 vi.mock("./worker-cpu.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./worker-cpu.js")>();
   return {
     ...actual,
     createCpuTrackedWorker: (...args: Parameters<typeof actual.createCpuTrackedWorker>) => {
+      launchedWorkerUrls.push(String(args[0]));
       return String(args[0]).includes("sqlite-store.worker.")
         ? createCpuTrackedWorker(...args)
         : actual.createCpuTrackedWorker(...args);
@@ -59,7 +64,11 @@ vi.mock("./shared-worker-host.js", async (importOriginal) => ({
   isHostedWorkerEndpoint: (worker: object) => sharedHost.endpoints.has(worker),
 }));
 // mock-isolation: Use synthetic workers without selecting a native SQLite library.
-vi.mock("./bun-sqlite-library.js", () => ({ ensureSqliteLibrarySelected() {} }));
+vi.mock("./bun-sqlite-library.js", () => ({
+  ensureSqliteLibrarySelected() {},
+  // Off by default so no process-wide checkpointer worker joins the carrier launches counted here.
+  getSqliteRuntimeCapabilities: () => sqliteCapabilities,
+}));
 
 function makeWorker() {
   return Object.assign(new EventEmitter(), {
@@ -414,8 +423,15 @@ it.each([
     owner.current = !revoked;
     const dispatch = () => createSlot(opening);
     if (revoked) {
+      // A refused opener must not start the process-wide checkpointer either.
+      sqliteCapabilities.explicitSqliteCloseReleasesNativeResources = true;
+      onTestFinished(() => {
+        sqliteCapabilities.explicitSqliteCloseReleasesNativeResources = false;
+      });
+      launchedWorkerUrls.length = 0;
       expect(dispatch).toThrow(refusal);
       expect(createCpuTrackedWorker).not.toHaveBeenCalled();
+      expect(launchedWorkerUrls).toEqual([]);
     } else {
       expect(dispatch).not.toThrow();
     }

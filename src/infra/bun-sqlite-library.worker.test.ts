@@ -432,6 +432,8 @@ describe("Bun SQLite process selection and worker inheritance", () => {
         true,
       );
       const open = (pathname: string) => openStore(pathname, broker);
+      // The first writer also starts the one process-wide WAL checkpointer worker.
+      const checkpointer = 1;
       const directory = tempDirs.make("bun-sqlite-worker-selection-");
       const paths = Array.from({ length: 5 }, (_, index) =>
         path.join(directory, `${index}.sqlite`),
@@ -442,7 +444,7 @@ describe("Bun SQLite process selection and worker inheritance", () => {
         active.push(store);
         await append(store, `database ${index}`);
       }
-      expect(runtime.launches).toBe(capable ? 2 : 5);
+      expect(runtime.launches).toBe((capable ? 2 : 5) + checkpointer);
       for (const [index, store] of active.entries()) {
         expect(await readStore(store)).toEqual([`database ${index}`]);
       }
@@ -450,7 +452,7 @@ describe("Bun SQLite process selection and worker inheritance", () => {
       await fs.link(paths[0]!, aliasPath);
       const alias = await open(aliasPath);
       await append(alias, "shared alias");
-      expect(runtime.launches).toBe(capable ? 2 : 5);
+      expect(runtime.launches).toBe((capable ? 2 : 5) + checkpointer);
       await active[0]!.close();
       const sharedRows = ["database 0", "shared alias"];
       expect(await readStore(alias)).toEqual(sharedRows);
@@ -459,7 +461,7 @@ describe("Bun SQLite process selection and worker inheritance", () => {
         await alias.close();
         const reopened = await open(paths[0]!);
         expect(await readStore(reopened)).toEqual(sharedRows);
-        expect(runtime.launches).toBe(2);
+        expect(runtime.launches).toBe(2 + checkpointer);
         expect(await append(active[4]!, "sibling still open")).toMatchObject({ writes: 2 });
         return;
       }
@@ -496,14 +498,14 @@ describe("Bun SQLite process selection and worker inheritance", () => {
         void reopening.then(markSettled, markSettled);
         await inspected.promise;
         await Promise.resolve();
-        expect(runtime.launches).toBe(5);
+        expect(runtime.launches).toBe(5 + checkpointer);
         expect(reopenSettled).toBe(false);
         vi.mocked(fs.stat).mockImplementation(actualFs.stat);
         release.resolve();
         await closing;
         const reopened = await reopening;
         expect(await readStore(reopened)).toEqual(sharedRows);
-        expect(runtime.launches).toBe(6);
+        expect(runtime.launches).toBe(6 + checkpointer);
         expect(await readStore(active[1]!)).toEqual(["database 1"]);
         expect(await readStore(active[4]!)).toEqual(["database 4"]);
       } finally {
