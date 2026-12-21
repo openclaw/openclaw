@@ -13,6 +13,8 @@ if (!textSender) {
 }
 const targets = [
   { name: "DM", to: "~nec", threadId: undefined },
+  { name: "legacy DM quote", to: "~nec", threadId: undefined },
+  { name: "legacy club quote", to: "club:0v1.abcde", threadId: undefined },
   { name: "DM reply", to: "~nec", threadId: "~nec/1.234" },
   { name: "club reply", to: "club:0v1.abcde", threadId: "~zod/1.234" },
   { name: "group", to: "chat/~nec/general", threadId: undefined },
@@ -202,6 +204,11 @@ describe("tlon outbound loopback", () => {
         cfg,
         to,
         ...(name === "queued reply" ? { threadId: "1234", replyToId: threadId } : address),
+        ...(name === "legacy DM quote"
+          ? { replyToId: "1234" }
+          : name === "legacy club quote"
+            ? { replyToId: "1.234", replyToIdSource: "implicit" as const }
+            : {}),
         text: "accepted message",
         assertDirectAdapterHandoff: () => controller.signal.throwIfAborted(),
         onPlatformSendDispatch,
@@ -233,26 +240,35 @@ describe("tlon outbound loopback", () => {
                 mark: "chat-club-action-2",
                 json: { id: "0v1.abcde", diff: { uid: "0v4", delta: { writ } } },
               }
-            : name === "DM"
+            : name === "legacy club quote"
               ? {
                   app: "chat",
-                  mark: "chat-dm-action",
-                  json: { ship: "~nec", diff: { delta: { add: { memo } } } },
-                }
-              : {
-                  app: "channels",
-                  mark: "channel-action-1",
+                  mark: "chat-club-action",
                   json: {
-                    channel: {
-                      nest: "chat/~nec/general",
-                      action: {
-                        post: threadId
-                          ? { reply: { id: "1.700.000.000.000", action: { add: memo } } }
-                          : { add: memo },
+                    id: "0v1.abcde",
+                    diff: { uid: "0v0", delta: { writ: { delta: { add: { memo } } } } },
+                  },
+                }
+              : name === "DM" || name === "legacy DM quote"
+                ? {
+                    app: "chat",
+                    mark: "chat-dm-action",
+                    json: { ship: "~nec", diff: { delta: { add: { memo } } } },
+                  }
+                : {
+                    app: "channels",
+                    mark: "channel-action-1",
+                    json: {
+                      channel: {
+                        nest: "chat/~nec/general",
+                        action: {
+                          post: threadId
+                            ? { reply: { id: "1.700.000.000.000", action: { add: memo } } }
+                            : { add: memo },
+                        },
                       },
                     },
                   },
-                },
       ]);
       controller.abort(new Error("authority closed after poke acceptance"));
       response.writeHead(204);
@@ -270,6 +286,8 @@ describe("tlon outbound loopback", () => {
   it.each([
     { to: "chat/~nec/general", threadId: "1.700.000", replyToId: "1.23" },
     { to: "chat/~nec/general", threadId: "bad" },
+    { to: "~nec", replyToId: "1234", replyToIdSource: "explicit" as const },
+    { to: "club:0v1.abcde", replyToId: "1234", replyToIdSource: "explicit" as const },
     { to: "~nec", threadId: "1700000" },
     { to: "~nec", threadId: "~bus/1.234" },
     { to: "~nec", threadId: "~zod/1.234", replyToId: "~nec/1.234" },

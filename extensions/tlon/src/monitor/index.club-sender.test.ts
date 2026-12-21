@@ -165,6 +165,8 @@ describe("monitorTlonProvider club (group DM) sender identity", () => {
       if (whom === "~bus") {
         await sendReply("~nec/1.234");
         expect(inboundRuntimeMock.dispatch).not.toHaveBeenCalled();
+        // Exercise the direct handler for both events. The default mock queue never drains.
+        ingressMock.receive.mockResolvedValueOnce({ kind: "ignored" });
       }
       await sendReply("~zod/1.234");
       const to = whom === CLUB_ID ? `club:${CLUB_ID}` : whom;

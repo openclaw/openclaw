@@ -59,7 +59,7 @@ async function sendTlonOutbound(params: ChannelOutboundContext, kind: "text" | "
   }
   const account = resolvedAccount as ConfiguredTlonAccount;
   const fromShip = normalizeShip(account.ship);
-  const root = resolveTlonThreadRoot(parsed, threadId, replyToId, fromShip);
+  const root = resolveTlonThreadRoot(parsed, threadId, replyToId, fromShip, params.replyToIdSource);
 
   let uploadedUrl: string | undefined;
   if (kind === "media") {

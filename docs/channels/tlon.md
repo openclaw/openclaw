@@ -180,26 +180,24 @@ owner's 1:1 DMs keep the exemption above.
 }
 ```
 
-After the monitor sends a reply or summary notice, the same channel and root
-can accept follow-ups without a new mention. It remembers up to 2,000 threads
-until restart. CLI sends and other clients don't count as participation.
+## Thread replies
 
-Group replies stay at channel level or on the existing root. Explicit replies
-and DMs keep their own targets.
+After the monitor replies or posts a summary, follow-ups in that channel and
+thread can omit the mention. It remembers 2,000 threads until restart.
+CLI sends and other clients don't count.
 
-To reply to a group post, address its channel and pass the numeric root post ID.
-Tlon accepts plain digits or the dotted Urbit `@ud` form. A channel name,
-child reply ID or local send timestamp cannot stand in for the root post.
-If you pass both `--thread-id` and `--reply-to` to `message thread reply`, they
-must identify the same post. For an ordinary `message send`, an explicit
-`--reply-to` selects the post even when the send carries a different thread.
+Group replies stay in the channel or existing thread. For `message thread reply`,
+use the channel and numeric root post ID (plain or dotted Urbit `@ud`).
+A channel name, child reply ID or local timestamp cannot identify the root.
+If you also pass `--reply-to`, both IDs must name the same post.
+For `message send`, an explicit `--reply-to` takes precedence.
 
 ```bash
 openclaw message thread reply --channel tlon --target chat/~nec/general \
   --thread-id 1.700.000.000.000 --message "ready to review"
 ```
 
-For DMs and clubs, prefix the post ID with the root author’s ship. DMs accept either participant. Club access is required.
+In DMs and clubs, include the root author’s ship. DMs accept either participant. Clubs require access.
 
 ```bash
 openclaw message thread reply --channel tlon --target "~nec" \
@@ -207,10 +205,9 @@ openclaw message thread reply --channel tlon --target "~nec" \
 ```
 
 Incoming replies keep their root. Other messages stay in the chat.
-
-Set `channels.tlon.implicitMentions.threadParticipation: false` to require a new explicit mention
-for those follow-ups. Account overrides use `channels.tlon.accounts.<id>.implicitMentions`. Tlon
-does not currently produce `replyToBot` or `quotedBot` facts, so those flags have no effect here.
+Set `channels.tlon.implicitMentions.threadParticipation: false`
+to require mentions on follow-ups. Override it under `channels.tlon.accounts.<id>.implicitMentions`.
+Tlon supplies neither `replyToBot` nor `quotedBot`, so those flags have no effect.
 
 Set `channels.tlon.requireMentionInBotThreads: false` to accept unmentioned replies whenever
 this account's ship authored the thread root, including the first reply. Setting it to `true`

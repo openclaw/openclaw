@@ -164,10 +164,21 @@ export function resolveTlonThreadRoot(
   threadId?: unknown,
   replyTo?: unknown,
   ownShip?: string,
+  replyToIdSource?: "explicit" | "implicit",
 ) {
   // Ordinary group sends can carry a different inherited thread alongside the explicit quote.
   const input = target.kind === "group" ? (replyTo ?? threadId) : (threadId ?? replyTo);
   if (input == null) {
+    return undefined;
+  }
+  // Older DM and club sends carried numeric quote metadata without a
+  // thread. Only an explicit selection may turn that into a routing error.
+  if (
+    target.kind !== "group" &&
+    threadId == null &&
+    replyToIdSource !== "explicit" &&
+    normalizeTlonPostId(replyTo)
+  ) {
     return undefined;
   }
   if (target.kind !== "group") {

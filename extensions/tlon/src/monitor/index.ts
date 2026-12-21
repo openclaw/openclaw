@@ -516,11 +516,12 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
     const humanDelay = resolveHumanDelayConfig(cfg, route.agentId);
 
     const prepareReplyPayload = (input: ReplyPayload): ReplyPayload => {
+      const replyToIsExplicit = hasExplicitReplyTarget(input);
       const transport = resolveTlonReplyTransport({
         threadId: parentId,
         currentMessageId: messageId,
         replyToId: input.replyToId,
-        replyToIsExplicit: hasExplicitReplyTarget(input),
+        replyToIsExplicit,
         replyToCurrent: input.replyToCurrent,
       });
       const selected = transport?.replyToId ?? input.replyToId;
@@ -531,9 +532,10 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
             ? selected
             : resolveTlonThreadRoot(
                 clubId !== undefined ? { kind: "club", clubId } : { kind: "dm", ship: senderShip },
+                transport?.threadId,
                 selected,
-                undefined,
                 botShipName,
+                replyToIsExplicit ? "explicit" : "implicit",
               );
       const payload = replyToId === input.replyToId ? input : { ...input, replyToId };
       const replyText = payload.text;
@@ -598,7 +600,7 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
             return { visibleReplySent: true, replyToId: sent.receipt.threadId };
           }
 
-          const message = {
+          const outgoing = {
             api,
             fromShip: botShipName,
             text: replyText,
@@ -606,8 +608,8 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
           };
           const sent =
             clubId !== undefined
-              ? await sendClubMessage({ ...message, clubId })
-              : await sendDm({ ...message, toShip: senderShip });
+              ? await sendClubMessage({ ...outgoing, clubId })
+              : await sendDm({ ...outgoing, toShip: senderShip });
           return { visibleReplySent: true, replyToId: sent.receipt.threadId };
         },
         onDelivered: (payload, _info, result) => {

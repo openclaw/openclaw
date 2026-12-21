@@ -134,6 +134,15 @@ it.each([
     ...root,
   });
   expect(route?.threadId).toBe("~nec/1.234");
+  const legacy = await tlonPlugin.messaging?.resolveOutboundSessionRoute?.({
+    cfg,
+    agentId: "main",
+    target,
+    replyToId: "1234",
+  });
+  expect(legacy?.to).toBe("tlon:" + target);
+  expect(legacy?.threadId).toBeUndefined();
+  expect(() => operation.resolveTarget({ target, replyTo: "1234" })).toThrow(/Tlon/);
   expect(() => operation.resolveTarget({ target, threadId: "1234" })).toThrow(/author/);
   expect(() =>
     operation.resolveTarget({ target, threadId: "~nec/1.234", replyTo: "~bus/1234" }),
