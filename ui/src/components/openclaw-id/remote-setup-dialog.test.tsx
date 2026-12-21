@@ -270,15 +270,15 @@ it("checks the name and cancels the prepared attempt", async () => {
   expect(await result).toBe(false);
   expect(request).toHaveBeenCalledWith("openclawId.authority", { action: "setup_cancel" });
 });
-it("requires an explicit role before inviting an unassigned former member", async () => {
+it.each([null, "archived"])("reviews a replacement for former role %s", async (role) => {
   const { request } = open(active, active, {
     ownerDevices: [],
-    members: [{ accountId: "sam", label: "Sam", role: null, state: "not_invited" }],
+    members: [{ accountId: "sam", label: "Sam", role, state: "not_invited" }],
     nodes: [],
     pendingInvites: 0,
   });
-  await shows("Unassigned");
-  await click("Choose role");
+  await shows(role ?? "Unassigned");
+  await click(role ? "Invite again" : "Choose role");
   const picker = () =>
     document.querySelector<HTMLSelectElement>('select[aria-label="Role for Sam"]');
   await waitForSolid(() => expect(picker()?.value).toBe(""));

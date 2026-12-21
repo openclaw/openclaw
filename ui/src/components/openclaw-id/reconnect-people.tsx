@@ -47,15 +47,15 @@ export function ReconnectPeople(props: {
       let value: string;
       if ("accountId" in person) {
         const roles = grantableRoles(inventory.roles ?? []);
-        if (person.role === null && !selected && roles.length) {
+        const role = roles.find((row) => row.name === (selected ?? person.role));
+        if (!role && roles.length) {
           setPicker({
             accountId: person.accountId,
-            roles: roles.map((role) => role.name),
+            roles: roles.map((row) => row.name),
             selected: "",
           });
           return;
         }
-        const role = roles.find((row) => row.name === (person.role ?? selected));
         if (!role) {
           setPicker(undefined);
           setError(t("openclawId.remoteRole"));
@@ -166,7 +166,9 @@ export function ReconnectPeople(props: {
             const actionable = () => person.state === "not_invited" || person.state === "waiting";
             const unassigned = "accountId" in person && person.role === null;
             const choice = () =>
-              unassigned && picker()?.accountId === person.accountId ? picker() : undefined;
+              "accountId" in person && picker()?.accountId === person.accountId
+                ? picker()
+                : undefined;
             return (
               <div class="remote-setup__row">
                 <div>
