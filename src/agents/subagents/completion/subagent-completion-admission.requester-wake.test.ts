@@ -3,6 +3,10 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { observeHostDataSql } from "../../../../test/helpers/sqlite-statement-execution-counter.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../../config/runtime-snapshot.js";
 import * as sessionAccessor from "../../../config/sessions/session-accessor.js";
 import {
   loadTranscriptEvents,
@@ -16,6 +20,7 @@ import { restoreSubagentRunsFromDisk } from "../registry/subagent-registry-persi
 import { subscribeSubagentRunChanges } from "../registry/subagent-registry-publication.js";
 import { loadSubagentRegistryFromSqlite as loadRegistry } from "../registry/subagent-registry-state.fixture.test-support.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
+import { getSubagentRunRuntimeKey } from "../registry/subagent-run-generation.js";
 import { useCompletionDatabase } from "./completion-database.test-support.js";
 import { registerRequesterWakeOwnershipTests } from "./subagent-completion-admission.requester-wake-ownership.test-support.js";
 import {
@@ -78,6 +83,38 @@ describe("persisted subagent requester wakes", () => {
   }
 
   registerRequesterWakeOwnershipTests({ database: () => db.value, persistOwner });
+
+  it("releases a child source receipt captured only by archive cleanup", async () => {
+    setRuntimeConfigSnapshot({});
+    onTestFinished(clearRuntimeConfigSnapshot);
+    const input = records();
+    input.subagent.cleanup = "delete";
+    input.subagent.cleanupCompletedAt = Date.now() - 1_000;
+    input.subagent.archiveAtMs = Date.now() - 1;
+    input.subagent.expectsCompletionMessage = false;
+    input.subagent.completion = { required: false };
+    input.subagent.delivery = { status: "delivered", deliveredAt: Date.now() - 1_000 };
+    await replaceSessionEntry(
+      { agentId: "main", sessionKey: input.subagent.childSessionKey },
+      { ...input.subagent.childSessionIdentity!, updatedAt: Date.now() },
+    );
+    persistOwner(input);
+    using driver = requesterWakeDriver([input]);
+    const key = getSubagentRunRuntimeKey(subagentRuns.get(input.subagent.runId)!);
+    const capture = driver.controller.captureChildCleanupSource;
+    using captured = vi
+      .spyOn(driver.controller, "captureChildCleanupSource")
+      .mockImplementation((...args) => {
+        const selected = capture(...args);
+        expect(driver.controller.childSessionCleanupSources.has(key)).toBe(true);
+        return selected;
+      });
+    await driver.sweep();
+    expect(captured).toHaveBeenCalledOnce();
+    expect(subagentRuns.has(input.subagent.runId)).toBe(false);
+    expect(driver.controller.childSessionCleanupSources.has(key)).toBe(false);
+  });
+
   it("keeps delete-cleanup results until the requester history entry commits", async () => {
     const batch = wakeBatch("optional", "delivered", "required");
     const optional = expectDefined(batch[0], "optional child");
@@ -182,7 +219,6 @@ describe("persisted subagent requester wakes", () => {
           const selectedPreparations = sql.calls[0]!.mock.calls.filter(
             ([query]) => typeof query === "string" && isSelectedRead(query),
           ).length;
-          // Count actual executions beyond prepares of these same SELECTs, including cached reads.
           expect(sql.queries.filter(isSelectedRead).length).toBeGreaterThan(selectedPreparations);
           expect(
             sql.queries.filter((query) => /^\s*(?:insert|update|delete)\b/i.test(query)),

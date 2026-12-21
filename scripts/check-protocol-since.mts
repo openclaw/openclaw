@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-// Enforces release-train metadata on core gateway methods.
 import fs from "node:fs";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -11,7 +10,6 @@ import { getPropertyNameText } from "./lib/ts-guard-utils.mts";
 
 const repoRoot = resolveRepoRoot(import.meta.url);
 const descriptorPath = "src/gateway/methods/core-descriptors.ts";
-// The main table spreads this sibling's rows at its end.
 const appendedDescriptorPath = "src/gateway/methods/core-descriptors.appended.ts";
 const SPEC_TABLE_PREFIX = "CORE_GATEWAY_METHOD_SPECS";
 
@@ -54,8 +52,6 @@ function resolveBaseCommit(): string {
   if (mainMergeBase) {
     return mainMergeBase;
   }
-  // Pull-request CI checks out a synthetic merge commit without creating origin/main.
-  // Its first parent is the exact base used to build the merge result.
   const parents = (tryRunGit(["show", "-s", "--format=%P", "HEAD"]) ?? "").split(/\s+/u);
   if (parents.length === 2 && parents[0]) {
     return parents[0];
@@ -111,7 +107,6 @@ function collectMethodSpec(
     ts.isIdentifier(element.expression) &&
     element.expression.text.startsWith(SPEC_TABLE_PREFIX)
   ) {
-    // Spread tables are collected from their own file.
     return undefined;
   }
   if (ts.isObjectLiteralExpression(element)) {
@@ -206,7 +201,6 @@ try {
   using parser = createNativeTypeScriptParser({ cwd: repoRoot });
   const train = currentTrain();
   const mergeBase = resolveBaseCommit();
-  // The appended table is optional so older bases and fixtures still compare.
   const readSpecs = (file: string, source: string | undefined, label: string) =>
     source === undefined ? [] : collectMethodSpecs(parser.parseSourceFile(file, source), label);
   const currentSpecs = [descriptorPath, appendedDescriptorPath].flatMap((file) =>
@@ -234,8 +228,6 @@ try {
   const added = currentSpecs.filter((spec) => !baseNames.has(spec.name));
   const restored = added.filter((spec) => spec.compatibilityRestored);
   const newMethods = added.filter((spec) => !spec.compatibilityRestored);
-  // Restored shipped methods retain their historical vintage so discovery and
-  // generated clients see the original availability contract, not a new API.
   const violations = added.filter((spec) =>
     spec.compatibilityRestored ? !spec.since?.startsWith("<=") : spec.since !== train,
   );

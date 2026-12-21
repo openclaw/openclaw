@@ -29,8 +29,6 @@ import { renderChatComposerView } from "./chat-composer-view.tsx";
 export { resetChatComposerState } from "./chat-composer-state.ts";
 
 export function ChatComposer(props: ChatComposerProps & { questions: ComposerQuestions }) {
-  // Native pane inputs can acquire their final presentation identity after mount.
-  // A new identity needs its own retained state and native textarea binding.
   return (
     <Show when={props.paneId} keyed>
       {(paneId) => <PaneComposer {...props} paneId={paneId} />}
@@ -39,10 +37,8 @@ export function ChatComposer(props: ChatComposerProps & { questions: ComposerQue
 }
 
 function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions }) {
-  // A pane owns this component's lifetime; a different pane mounts a different composer.
   const initialPaneId = untrack(() => props.paneId);
   const state = getChatComposerState(initialPaneId);
-  // Unrelated prop updates must preserve the native input's uncommitted IME preview.
   const compositionDraftKey = createMemo(() => composerDraftKey(props));
   const [composition, setComposition] = createSignal<{ key: string; value: string } | null>(() => {
     compositionDraftKey();
@@ -63,7 +59,6 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
     return source ? projectOwner(source, (owner) => owner.read()) : undefined;
   });
   const draftState = createMemo(() => draft()?.read());
-  // Draft edits must not recreate unrelated footer and notice content.
   const currentProps = merge(
     props,
     createProjection(() => draftState() ?? {}, {}, { shallow: true }),
@@ -71,7 +66,6 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
   const goalComposer = createGoalComposer(() => currentProps, state);
   const microphonePicker = (state.microphonePicker ??= new ComposerMicrophoneOwner());
   if (!state.dictation) {
-    // Seed this retained owner once; later configuration is admitted by update(), not recreation.
     const initialDictationOptions = untrack(() =>
       createComposerDictationOptions(currentProps, state, microphonePicker, interaction.setError),
     );
@@ -95,7 +89,6 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
         }
       : undefined,
   };
-  // Dictation admission invalidates edits and dismisses errors before the next input event.
   onSettled(() =>
     voice.dictation.subscribe(() => {
       if (voice.dictation.locksComposer) {
@@ -106,7 +99,6 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
   );
   const dictation = projectOwner(voice.dictation, (owner) => owner);
   const microphone = projectOwner(voice.picker, (owner) => owner);
-  // Draft edits do not change queue membership or the run it describes.
   const progress = createMemo(() => readComposerRunProgress(props));
   const readPredictionSource = () => {
     const options = currentProps.composerPredictions;
@@ -168,7 +160,6 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
     }),
     ({ context: current, predictions, commands }, previous) => {
       state.mentionMenu.syncDirectory(current.mentionDirectory);
-      // An open menu follows its pane's republished catalog without another keystroke.
       const before = previous?.commands;
       if (
         previous &&
@@ -192,7 +183,6 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
       if (!current.emojiEnabled || current.draftKey !== previous?.context.draftKey) {
         state.emojiMenu.close();
       }
-      // A proposal belongs to the draft it was offered for; another chat never shows it.
       if (previous && current.draftKey !== previous.context.draftKey) {
         state.tasks()?.dismiss();
       }
@@ -202,7 +192,6 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
       voice.dictation.update(options);
       prediction.sync(predictions);
       if (current.queuedSubmitDue) {
-        // Submission reads live composer state; run it after this commit.
         queueMicrotask(current.flushQueuedSubmit);
       }
     },
@@ -253,7 +242,6 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
     };
   });
 
-  // Owners and handlers retain live reads; only scalar presentation values filter updates.
   const scalarContext = createProjection(() => {
     const current = context();
     return {

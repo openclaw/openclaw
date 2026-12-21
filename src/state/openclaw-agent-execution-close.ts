@@ -30,7 +30,6 @@ type AgentDatabaseExecutionCloseState = {
   releaseBorrow: (() => void) | undefined;
 };
 
-/** Keep the native receipt and both cleanup modes with the same retirement owner. */
 export function createAgentDatabaseExecutionCloser(
   capture: () => AgentDatabaseExecutionCloseState & {
     sharedBorrow: { release(): void; releaseAsync(): Promise<void> } | undefined;
@@ -127,7 +126,6 @@ function closeAgentDatabaseExecution({
   return undefined;
 }
 
-/** Creation owns failed-open cleanup until the prepared native backend is handed off. */
 export function prepareCreatedAgentDatabaseBackend(
   backend: SqliteWorkerPreparedBackend<AgentDatabaseOperations> & { closeAfterFailedOpen(): void },
 ): SqliteWorkerPreparedBackend<AgentDatabaseOperations> {

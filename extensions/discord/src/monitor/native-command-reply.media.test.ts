@@ -11,7 +11,6 @@ import {
   resolveDiscordInteractionReplyOptions,
 } from "./native-command-reply.js";
 
-// Two actual GIF frames, enlarged with valid GIF comment blocks rather than trailing junk.
 function gif(bytes: number) {
   const image = Buffer.from(
     "47494638396101000100800000000000ffffff" +

@@ -1,6 +1,7 @@
 import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { resolveAgentConfig } from "./agent-scope-config.js";
+import { isExecExitWakeQueueFull } from "./bash-process-control.js";
 import { listActiveProcessSessionReferences } from "./bash-process-references.js";
 import {
   buildBackgroundExecFollowUp,
@@ -26,19 +27,22 @@ export function attachExecApprovalReview(
   return result;
 }
 
-/** Report process ownership only when the foreground wait actually yielded. */
 export function buildExecRunningResult(
   run: Pick<ExecProcessHandle, "session" | "startedAt">,
   yieldMs: number | undefined,
   warnings: readonly string[],
 ): AgentToolResult<ExecToolDetails> {
   const { session, startedAt } = run;
-  // A waiter started during this turn is absent from the turn-start snapshot.
   const otherRunning = listActiveProcessSessionReferences({
     scopeKey: session.scopeKey,
     exclude: session,
   }).map((other) => `${other.sessionId} (${other.name})`);
-  const followUp = buildBackgroundExecFollowUp(session, yieldMs, otherRunning);
+  const followUp = buildBackgroundExecFollowUp(
+    session,
+    yieldMs,
+    otherRunning,
+    isExecExitWakeQueueFull(session),
+  );
   const deadlineAtMs = session.processActivity?.deadlineAtMs;
   const deadline =
     deadlineAtMs === undefined
@@ -59,6 +63,16 @@ export function buildExecRunningResult(
       followUp,
     },
   );
+}
+
+const EXEC_DURATION_NOTE_MS = 10_000;
+
+function renderExecDurationNote(outcome: ExecProcessOutcome): string {
+  return outcome.durationMs >= EXEC_DURATION_NOTE_MS &&
+    !outcome.timedOut &&
+    !outcome.noOutputTimedOut
+    ? `\n\n(took ${formatDurationCompact(outcome.durationMs)})`
+    : "";
 }
 
 export function buildExecForegroundResult(params: {
@@ -87,8 +101,6 @@ export function buildExecForegroundResult(params: {
     noOutputTimedOut: outcome.noOutputTimedOut,
     cwd: params.cwd,
     ...(warning ? { warningText: warning } : {}),
-    // Record-time truncation keeps this path visible when it cuts the result; a file cut at
-    // its limit stays marked partial through history elision.
     ...(file
       ? { spill: { path: file.path, ...(file.limitReached ? { truncated: true } : {}) } }
       : {}),
@@ -103,11 +115,11 @@ export function buildExecForegroundResult(params: {
           "SIGKILL alone does not identify whether the Linux OOM killer, an operator, or another process sent it. " +
           "Check cgroup memory events or kernel logs. If they show memory pressure, narrow the command or adjust memory, concurrency, or resource limits."
         : "";
-    const outputText = `${retentionCapNote}${warningText}${params.outcome.reason}${linuxOomGuidance}`;
+    const outputText = `${retentionCapNote}${warningText}${params.outcome.reason}${linuxOomGuidance}${renderExecDurationNote(outcome)}`;
     const message = `${retentionCapNote}${warningText}${params.outcome.message}${linuxOomGuidance}`;
     return textResult(outputText, { ...details, status: "failed", message });
   }
-  const outputText = `${retentionCapNote}${warningText}${renderExecOutputText(params.outcome.aggregated)}`;
+  const outputText = `${retentionCapNote}${warningText}${renderExecOutputText(params.outcome.aggregated)}${renderExecDurationNote(outcome)}`;
   return textResult(outputText, details);
 }
 

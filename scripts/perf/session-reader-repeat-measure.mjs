@@ -1,6 +1,3 @@
-// Public-reader scenarios for session-reader-volume-measure.mjs; synthetic fixtures only.
-// Serial calls own exact counter deltas. Concurrent callers share one wave delta;
-// assigning overlapping deltas to individuals would count the same read repeatedly.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
@@ -183,8 +180,6 @@ export async function measureRepeatedSessionReaders({
     );
   };
   try {
-    // Initialize public dispatch on a small unrelated session, leaving the measured
-    // large sessions cold. This also starts counter registration before snapshotting.
     const warmups = Array.from({ length: fixture.sessions }, (_, index) => index)
       .filter((index) => index !== selected && index !== other)
       .slice(-concurrency);
@@ -236,8 +231,6 @@ export async function measureRepeatedSessionReaders({
       for (const caller of callers) {
         checkResult(await readCaller(caller, 0));
       }
-      // Actor-scoped concurrent dispatch can grow a different worker lane than
-      // unrelated-session warmup. Exercise the exact measured waves before timing.
       for (const wave of [
         Array.from({ length: concurrency }, () => callers[0]),
         Array.from({ length: concurrency }, (_, index) => callers[index % callers.length]),
@@ -276,7 +269,6 @@ export async function measureRepeatedSessionReaders({
         true,
       );
     }
-    // Optional existing all-worker heap preload needs one final collection interval.
     if (values.allocation) {
       await delay(1200);
     }

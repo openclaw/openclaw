@@ -42,7 +42,6 @@ describe("canOfferGatewayServiceForOnboarding", () => {
   });
 
   it("offers the service when running from npx", async () => {
-    // Accepting installs a durable copy first, so the npx, dlx, or temp copy can be evicted.
     process.argv = ["node", path.join(path.sep, "home", "test", ".npm", "_npx", "abc", "openclaw")];
     await expect(canOfferGatewayServiceForOnboarding()).resolves.toBe(true);
   });

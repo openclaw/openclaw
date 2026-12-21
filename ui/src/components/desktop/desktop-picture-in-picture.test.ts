@@ -123,7 +123,6 @@ it("mirrors dock without reconnecting or changing control; browser close preserv
   const f = await setup("mirror", true);
   const source = f.panel.querySelector("canvas")!;
   f.button().click();
-  // The native request must retain the click's user activation.
   expect(f.requestWindow).toHaveBeenCalledOnce();
   await waitForSolid(() => expect(f.state()).toMatchObject({ pressed: "true" }));
   f.tick(0);
@@ -169,7 +168,6 @@ it("mirrors the published opener palette only while PiP is open", async () => {
     await f.open();
     check(dark);
     await change(light);
-    // Same mode and theme ID, different custom palette.
     await change(custom);
     f.popup.dispatchEvent(new Event("pagehide"));
     await change(dark, custom);

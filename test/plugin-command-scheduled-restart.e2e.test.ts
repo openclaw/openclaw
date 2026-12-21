@@ -1,5 +1,3 @@
-// Real Gateway processes on one isolated state directory prove restart continuity for
-// requester-admitted scheduled command turns, without double-firing or reviving ended schedules.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -14,8 +12,6 @@ import { createScheduledRestartConnector } from "./plugin-command-scheduled-rest
 const PLUGIN_ID = "scheduled-restart-proof";
 const MODEL = "scheduled-restart-model";
 const SESSION_KEY = "agent:main:scheduled-restart";
-// Long enough that a restart between occurrences usually finishes before the next slot, so no
-// startup deferral applies; short enough to keep the run well under CI no-output limits.
 const EVERY_MS = 20_000;
 const MAX_RUNS = 2;
 
@@ -81,14 +77,11 @@ it.skipIf(process.platform === "win32")(
       modelId: MODEL,
       bindError: "scheduled restart model fixture did not bind",
       onRequest: async (request, response) => {
-        // Scheduled command occurrences must never prompt the model.
         modelRequests.push(request.url);
         response.writeHead(500).end();
       },
     });
     onTestFinished(() => server.close());
-    // A configured plugin path loads captured source, whose digest is the code identity a
-    // restarted Gateway must match before it re-arms a schedule.
     const pluginDir = path.join(root, "plugins", PLUGIN_ID);
     await fs.mkdir(pluginDir, { recursive: true });
     await fs.writeFile(
@@ -150,7 +143,6 @@ it.skipIf(process.platform === "win32")(
     try {
       await instance.startGateway();
       let gateway = await connect();
-      // The requester's parent conversation; every scheduled occurrence is recorded there.
       await gateway.client.request("sessions.create", { key: SESSION_KEY, agentId: "main" });
       const resumed = await gateway.schedule("resumed");
       const cancelled = await gateway.schedule("cancelled");
@@ -160,7 +152,6 @@ it.skipIf(process.platform === "win32")(
         interval: 100,
       });
       const firstPid = (await ticksFor("resumed"))[0]!.pid;
-      // Crash between occurrences, with the first attempt settled.
       await vi.waitFor(
         async () => {
           const job = (await gateway.jobs()).find((entry) => entry.id === resumed);
@@ -173,8 +164,6 @@ it.skipIf(process.platform === "win32")(
       await instance.startGateway();
       gateway = await connect();
 
-      // The remaining budget runs in the new process: never more than maxRuns in total. A slow
-      // restart that misses the slot defers it by the scheduler's startup delay instead.
       await vi.waitFor(
         async () => {
           const job = (await gateway.jobs()).find((entry) => entry.id === resumed);
@@ -192,12 +181,9 @@ it.skipIf(process.platform === "win32")(
         { timeout: 30_000, interval: 200 },
       );
 
-      // A schedule whose plugin is disabled while the Gateway is down never fires again.
       const disabledPlugin = await gateway.schedule("plugin-disabled");
       await gateway.client.stopAndWait();
       await instance.stopGateway();
-      // While the Gateway is down, the operator disables the plugin.
-      // Edit the instance's written config, which also carries its Gateway auth.
       const written = JSON.parse(await fs.readFile(instance.configPath, "utf8")) as typeof config;
       await instance.state.writeConfig({
         ...written,
@@ -205,8 +191,6 @@ it.skipIf(process.platform === "win32")(
       });
       await instance.startGateway();
       gateway = await connect();
-      // Claim an occurrence now rather than waiting for its slot: the claim finds no matching
-      // loaded plugin and retires the schedule without running plugin code.
       await gateway.client.request("cron.run", { id: disabledPlugin, mode: "force" });
       await vi.waitFor(
         async () =>

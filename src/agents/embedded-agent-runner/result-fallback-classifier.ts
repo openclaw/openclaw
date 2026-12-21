@@ -4,7 +4,10 @@ import { readAgentTerminalPayloadSnapshot } from "../agent-terminal-snapshot.js"
 import { classifyFailoverReason, isProviderRequestSizeCeilingError } from "../failover/classify.js";
 import type { FailoverReason } from "../failover/signal.js";
 import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../failover/user-copy.js";
-import type { ModelFallbackResultClassification } from "../model-fallback.types.js";
+import {
+  PROVIDER_REFUSAL_FAILOVER_CODE,
+  type ModelFallbackResultClassification,
+} from "../model-fallback.types.js";
 import { resolveReplyExpectation } from "../reply-completion.js";
 import {
   hasCommittedOutboundDeliveryEvidence,
@@ -13,6 +16,7 @@ import {
 import {
   EMBEDDED_CYBER_FAILOVER_TRIGGER_CODE,
   isReplaySafeEmbeddedOpenAiCyberRefusal,
+  isReplaySafeEmbeddedProviderRefusal,
 } from "./embedded-cyber-failover.js";
 import type { EmbeddedAgentRunResult } from "./types.js";
 
@@ -20,7 +24,6 @@ function isEmbeddedAgentRunResult(value: unknown): value is EmbeddedAgentRunResu
   return asOptionalObjectRecord(asOptionalObjectRecord(value)?.meta) !== undefined;
 }
 
-/** Keeps final-candidate bookkeeping while surfacing the best trusted terminal payload. */
 export function mergeEmbeddedAgentRunResultForModelFallbackExhaustion(params: {
   latestResult: EmbeddedAgentRunResult;
   preferredResult: EmbeddedAgentRunResult;
@@ -122,14 +125,31 @@ function providerErrorPayloadReason(failoverReason: FailoverReason | null) {
   }
 }
 
-/** Delivered output, deliberate silence, hook blocks, and aborts must not trigger another model. */
-export function classifyEmbeddedAgentRunResultForModelFallback(params: {
+type ModelFallbackResultParams = {
   provider: string;
   model: string;
   result: unknown;
   hasDirectlySentBlockReply?: boolean;
   hasBlockReplyPipelineOutput?: boolean;
-}): ModelFallbackResultClassification {
+};
+
+export function classifyEmbeddedAgentRunResultForModelFallback(
+  params: ModelFallbackResultParams,
+): ModelFallbackResultClassification {
+  return classifyResultUnderPolicy(params, false);
+}
+
+/** The embedded runner's policy: any replay-safe safety refusal also goes to the configured fallback. */
+export function classifyEmbeddedRunnerResultForModelFallback(
+  params: ModelFallbackResultParams,
+): ModelFallbackResultClassification {
+  return classifyResultUnderPolicy(params, true);
+}
+
+function classifyResultUnderPolicy(
+  params: ModelFallbackResultParams,
+  providerRefusals: boolean,
+): ModelFallbackResultClassification {
   if (!isEmbeddedAgentRunResult(params.result)) {
     return null;
   }
@@ -137,7 +157,6 @@ export function classifyEmbeddedAgentRunResultForModelFallback(params: {
     return null;
   }
   if (
-    // A deliberate handoff continues this turn; an empty final is not a failed model.
     params.result.meta.yielded === true ||
     params.result.meta.intentionalTerminalCompletion === "tool-batch" ||
     params.result.meta.aborted ||
@@ -156,8 +175,6 @@ export function classifyEmbeddedAgentRunResultForModelFallback(params: {
     return null;
   }
   if (params.result.meta.error?.kind === "hook_block") {
-    // Hook blocks intentionally suppress normal agent output. Retrying on another model would
-    // bypass a policy decision rather than recover a malformed model result.
     return null;
   }
   const terminalError = params.result.meta.error;
@@ -165,7 +182,6 @@ export function classifyEmbeddedAgentRunResultForModelFallback(params: {
     if (isProviderRequestSizeCeilingError(terminalError.message)) {
       return null;
     }
-    // The embedded recovery owner has already compacted/truncated, or found input it cannot shrink.
     return {
       message: terminalError.message,
       reason: "context_overflow",
@@ -183,6 +199,16 @@ export function classifyEmbeddedAgentRunResultForModelFallback(params: {
       message: `${params.provider}/${params.model} was refused by OpenAI cyber policy`,
       reason: "unknown",
       code: EMBEDDED_CYBER_FAILOVER_TRIGGER_CODE,
+      preserveResultOnExhaustion: true,
+      preserveResultPriority: 100,
+    };
+  }
+  if (providerRefusals && isReplaySafeEmbeddedProviderRefusal(params.result)) {
+    const category = params.result.meta.agentMeta?.providerRefusal?.category;
+    return {
+      message: `${params.provider}/${params.model} was refused by the provider safety filter${category ? ` (category: ${category})` : ""}`,
+      reason: "unknown",
+      code: PROVIDER_REFUSAL_FAILOVER_CODE,
       preserveResultOnExhaustion: true,
       preserveResultPriority: 100,
     };
@@ -208,7 +234,6 @@ export function classifyEmbeddedAgentRunResultForModelFallback(params: {
       rawError: singlePayloadText,
     };
   }
-  // A fallback-safe failure's partial text is not an answer.
   if (!fallbackSafeIncompleteTurn && hasDeliverableAssistantPayload(params.result)) {
     return null;
   }
@@ -219,14 +244,10 @@ export function classifyEmbeddedAgentRunResultForModelFallback(params: {
   const providerFailure = errorPayloads
     .map((payload) => getReplyPayloadMetadata(payload)?.providerFailure)
     .find((failure) => failure && providerErrorPayloadReason(failure.reason));
-  // External and serialized payloads may carry only the original error text.
-  // A classified native payload (including a null reason) must not be reinterpreted as copy changes.
   const unclassifiedErrorText = errorPayloads
     .filter((payload) => !getReplyPayloadMetadata(payload)?.providerFailure)
     .map((payload) => (typeof payload.text === "string" ? payload.text : ""))
     .join("\n");
-  // Provider error payloads are auth/profile health signals even when they arrive as an
-  // embedded result rather than a transport exception.
   const failoverReason = providerErrorPayloadReason(
     providerFailure?.reason ??
       (unclassifiedErrorText.trim()
@@ -271,7 +292,6 @@ export function classifyEmbeddedAgentRunResultForModelFallback(params: {
     };
   }
 
-  // Only an explicitly optional turn may complete with an empty result.
   if (
     params.result.meta.terminalReply?.disposition === "silent" ||
     (params.result.meta.terminalReply?.disposition === "empty" &&

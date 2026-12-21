@@ -2,11 +2,9 @@ import { escapeMarkdownText } from "../../../../src/shared/text/escape-markdown.
 import type { ChatSelectionAnnotation } from "./chat-types.ts";
 
 export function escapeChatSelectionText(text: string): string {
-  // Backslash-escaped opening brackets and parentheses start math in the transcript.
   return escapeMarkdownText(text).replaceAll("\\[", "&#91;").replaceAll("\\(", "&#40;");
 }
 
-/** Quotes a transcript selection, followed by its comment, as message text. */
 export function formatChatSelectionQuote(annotation: ChatSelectionAnnotation): string {
   let paragraph = false;
   let literal = false;

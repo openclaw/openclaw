@@ -1,24 +1,11 @@
-/**
- * Isolated plugin iterator owner benchmark; no Gateway, network, or model calls.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/plugin-iterator-membrane-measure.ts timing 20000
- * Repeat with allocation and promises; alternate base/candidate for five samples.
- * The verify mode asserts one membrane continuation Promise per event per layer.
- * Promise instrumentation also counts reaction jobs; it is separate from timing/allocation.
- * Optional final argument: path to a frozen PluginInstance source module.
- * Acceptance: identical events and source call counts, lower allocation or CPU,
- * with no reproducible adverse CPU change. Promise counts are a separate pass.
- * Measures zero, one, and three independently revocable membrane layers.
- */
 import assert from "node:assert/strict";
 import { createHook } from "node:async_hooks";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
-// An optional source module permits alternating frozen base/candidate owners.
 const { PluginInstance } = (await import(
   process.argv[4]
     ? pathToFileURL(resolve(process.argv[4])).href
@@ -92,16 +79,13 @@ for (const layers of [0, 1, 3]) {
   const cpu = process.threadCpuUsage(start);
   hook.disable();
   if (mode === "verify") {
-    // The async run() call and its consumer contribute two Promises and one reaction.
     assert.equal(promises, iterations * (layers + 2) + 2);
     assert.equal(reactions, iterations * (layers + 1) + 1);
   }
   let allocatedBytes: number | undefined;
   if (mode === "allocation") {
     const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-      node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-    allocatedBytes = sum(profile.head);
+    allocatedBytes = sumSampledHeapBytes(profile.head);
     inspector.disconnect();
   }
   await iterator.return();

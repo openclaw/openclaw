@@ -9,6 +9,7 @@ import { runWithAgentWorkspaceReadiness } from "../../agents/workspace-readiness
 import { normalizeChatType } from "../../channels/chat-type.js";
 import type { ProgressContinuationCapability } from "../../channels/progress-continuation.js";
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
+import { captureSessionGoalBudget } from "../../config/sessions/goals-transitions.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { withoutSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
@@ -21,6 +22,10 @@ import {
   formatErrorMessage,
   readErrorCauses,
 } from "../../infra/errors.js";
+import {
+  setExecRequestOwnersUnansweredUserReply,
+  type ExecRequestOwner,
+} from "../../infra/exec-request-context.js";
 import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayContextResolver,
@@ -114,7 +119,6 @@ function resolveFollowupCompletion(
   return { kind: "completed", ...stopReason };
 }
 
-/** The dispatch that queued an input sealed its typing on return; the input owns fresh typing. */
 export function createFollowupTyping(
   opts: FollowupRunnerParams["opts"],
   queued: FollowupRun,
@@ -150,7 +154,6 @@ export function createFollowupRunner(
     ? initialDefaults.resolveGatewayContext
     : getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext;
   const runnerDefaults = { ...initialDefaults, resolveGatewayContext };
-  // Follow-ups retain the host owner, never the invoking turn's transcript or request scope.
   const runFollowup = (queued: FollowupRun): Promise<void> =>
     withoutRequiredSessionPlacement(() =>
       withoutSessionTranscriptReadFence(() =>
@@ -181,10 +184,8 @@ export function createFollowupRunner(
     let progressContinuation: ProgressContinuationCapability | undefined;
     let completion: FollowupCompletion = { kind: "completed" };
     let executionEntered = false;
-    // A revoked input settles visibly through its source, also before turn admission.
     let withheld = false;
     let withheldError: unknown;
-    // An admission refusal before the turn starts carries the person's sentence from the cause table.
     let refusal: OperatorRefusalError | undefined;
     const hasSurvivingSources = () => {
       const claim = queued.controllerClaim ?? queued.controllerInput?.claim;
@@ -200,8 +201,23 @@ export function createFollowupRunner(
     let terminalReplySent = false;
     let deliveryPending = false;
     let sourceRetryPending = false;
+    const followupExecRequestOwners = new Set<ExecRequestOwner>(
+      queued.run.internalEventExecution?.execRequestOwners ?? [],
+    );
+    const onExecRequestOwnersCaptured = (owners: readonly ExecRequestOwner[]) => {
+      for (const owner of owners) {
+        if (terminalReplySent) {
+          owner.unansweredUserReply = false;
+        } else {
+          followupExecRequestOwners.add(owner);
+        }
+      }
+    };
     const onObservedReplyDelivery = async (terminal = true) => {
       terminalReplySent ||= terminal;
+      if (terminal) {
+        setExecRequestOwnersUnansweredUserReply([...followupExecRequestOwners], false);
+      }
       if (visibleReplySent) {
         return;
       }
@@ -269,6 +285,7 @@ export function createFollowupRunner(
             turn.session.current(),
           );
       }
+      const admittedGoalBudget = captureSessionGoalBudget(turn.session.current()?.goal);
       executionEntered = true;
       const execution = await runWithReplyOperationLifecycleAdmission(turn.operation, () =>
         executeFollowupTurn({
@@ -276,17 +293,14 @@ export function createFollowupRunner(
           defaults,
           onToolResult: (payload) => deliverProgress(turn, [payload], "tool"),
           onCompactionNoticePayload: (payload) => deliverProgress(turn, [payload], "block"),
+          onExecRequestOwnersCaptured,
         }),
       );
-      // A closed execution result is terminal queue work. Commit consumption
-      // before accounting/delivery so their failures cannot replay model or tool effects.
       disposition = { kind: "consumed" };
       completion =
         turn.queued.stalledTurnRecovery === true &&
         isReplyOperationStalledBeforeOutput(turn.operation)
-          ? // A watchdog stall is a failure, not a user cancel: source owners
-            // surface its last-resort notice through their terminal error.
-            { kind: "failed", error: resolveStalledTurnNoticeText(turn.operation) }
+          ? { kind: "failed", error: resolveStalledTurnNoticeText(turn.operation) }
           : resolveFollowupCompletion(execution.execution.outcome);
       try {
         await execution.progress.drain();
@@ -294,7 +308,6 @@ export function createFollowupRunner(
         if (completion.kind === "completed") {
           completion = { kind: "failed", error: formatErrorMessage(error) };
         }
-        // Execution already settled; replaying the queued prompt could duplicate side effects.
         defaultRuntime.error?.(
           `followup queue: progress presentation failed after execution: ${formatErrorMessage(error)}`,
         );
@@ -330,6 +343,7 @@ export function createFollowupRunner(
             turn,
             defaults,
             execution,
+            admittedGoalBudget,
             completion: turnCompletion,
           });
           const resolved = await resolveFollowupDeliveryDecision({
@@ -365,12 +379,9 @@ export function createFollowupRunner(
         runFollowup,
         onObservedReplyDelivery,
       });
-      // Source recovery has its own queued callback; this execution still closes once.
       terminalPayloads = delivery.kind === "source-retry" ? [] : delivery.payloads;
       deliveryPending ||= delivery.kind === "pending";
       sourceRetryPending = delivery.kind === "source-retry";
-      // Gateway final batches are returned above, not delivered: their one-shot
-      // source owner settles in finally. Allocate its successor before that boundary.
       if (
         completion.kind === "completed" &&
         completedAccounting &&
@@ -380,6 +391,7 @@ export function createFollowupRunner(
         const { key: sessionKey, storePath } = turn.session;
         await withSessionControllerOwner(turn.operation, () =>
           enqueueTurnSuccessor({
+            admittedGoalId: admittedGoalBudget?.id,
             goalActive: completedAccounting.activeSessionEntry?.goal?.status === "active",
             base: turn.queued,
             result: completedAccounting.runResult,
@@ -400,8 +412,6 @@ export function createFollowupRunner(
         );
       }
     } catch (error) {
-      // A retired cron delivery is terminal like Stop: withhold, record, never replay. So is an
-      // admission refusal before the turn starts; the person sees its sentence, not a log line.
       const causes = collectErrorGraphCandidates(error, readErrorCauses);
       refusal = admittedTurn
         ? undefined
@@ -427,7 +437,6 @@ export function createFollowupRunner(
           ? { kind: "failed", error: formatErrorMessage(error) }
           : resolveFollowupCompletion({ kind: "aborted", reason: "user" });
       } else if (authorityLost || disposition.kind === "consumed") {
-        // Revoked input is terminal and visible; retrying it would hold the queue indefinitely.
         disposition = { kind: "consumed" };
         withheld = authorityLost;
         withheldError = error;
@@ -558,8 +567,6 @@ export function createFollowupRunner(
             queued.originatingTo &&
             queued.currentInboundEventKind !== "room_event"
           ) {
-            // A channel input refused before its turn hears why where it was sent, like a reply,
-            // under the send policy current now (admission read the same live config).
             const cfg =
               queued.readAdmissionConfig?.() ?? selectLiveRuntimeConfig(queued.run.config);
             const sessionKey = queued.run.sessionKey;
@@ -619,7 +626,6 @@ export function createFollowupRunner(
       for (const end of endDeliveryCorrelations.toReversed()) {
         try {
           end(
-            // Source-owned batches settle through their own owner, whose void callback is not a receipt.
             disposition.kind === "consumed" &&
               (!sourceRetryPending || visibleReplySent || completion.kind === "failed") &&
               sourceDisposition?.kind !== "deliver"

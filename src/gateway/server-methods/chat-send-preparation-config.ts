@@ -1,24 +1,20 @@
 import { resolveAgentEntry } from "../../agents/agent-scope-config.js";
 import {
   modelFallbackOverrideFromAvailability,
-  resolveModelFallbackAvailability,
+  resolveDefaultModelForAgent,
+  resolveSessionModelFallbackAvailability,
 } from "../../agents/model-selection-config.js";
+import { findNormalizedProviderValue } from "../../agents/model-selection-normalize.js";
 import {
-  findNormalizedProviderValue,
-  parseModelRef,
-} from "../../agents/model-selection-normalize.js";
-import { resolveConfiguredModelPolicyAllow } from "../../agents/model-selection-shared.js";
+  resolveConfiguredModelPolicyAllow,
+  resolveModelRefWithConfiguredAliases,
+} from "../../agents/model-selection-shared.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import { resolveSessionModelRef } from "../session-utils.js";
 import type { NormalizedChatSendRequest } from "./chat-send-request.js";
 
-// These inputs prepare model/runtime selection, native restrictions, command/retry
-// semantics, and creator defaults. Sharing authorization rechecks live policy;
-// unrelated logging and UI publications do not invalidate a prepared send.
-// Plugin-owned settings belong to the admitted runtime generation; core plugin
-// admission policy still affects preparation and must remain current.
 export function chatSendPreparationConfig(
   cfg: OpenClawConfig,
   agentId: string,
@@ -30,41 +26,50 @@ export function chatSendPreparationConfig(
   const agent = resolveAgentEntry(cfg, agentId);
   const selected = resolveSessionModelRef(cfg, entry, agentId);
   const { refs, repairConfigPath } = resolveConfiguredModelPolicyAllow({ cfg, agentId });
-  const fallbacks =
-    modelFallbackOverrideFromAvailability(
-      resolveModelFallbackAvailability({
+  const availability = resolveSessionModelFallbackAvailability(
+    cfg,
+    agentId,
+    sessionKey,
+    entry,
+    selected,
+    "chat",
+  );
+  const fallbacks = modelFallbackOverrideFromAvailability(availability);
+  const modelRefs = selected ? [selected] : [];
+  if (selected && cfg.models?.providers && availability.kind === "active") {
+    const defaultProvider = entry?.modelOverride
+      ? (resolveDefaultModelForAgent({ cfg, agentId, allowPluginNormalization: false })?.provider ??
+        selected.provider)
+      : selected.provider;
+    for (const raw of availability.models) {
+      const resolved = resolveModelRefWithConfiguredAliases({
         cfg,
         agentId,
-        sessionKey,
-        selectedModel: selected,
-        hasSessionModelOverride: Boolean(entry?.modelOverride),
-        modelOverrideSource:
-          entry?.modelOverrideSource === "default" ? undefined : entry?.modelOverrideSource,
-        modelSelectionLocked: entry?.modelSelectionLocked,
-      }),
-    ) ?? [];
-  const modelRefs = [
-    ...(selected ? [selected] : []),
-    ...fallbacks.flatMap((model) => {
-      // Without a primary no turn runs, so its fallbacks need no provider config.
-      const parsed = selected && parseModelRef(model, selected.provider);
-      return parsed ? [parsed] : [];
-    }),
-  ];
+        defaultProvider,
+        raw,
+        allowPluginNormalization: false,
+      });
+      if (resolved) {
+        modelRefs.push(resolved.ref);
+      }
+    }
+  }
   const providers = Object.fromEntries(
-    [...new Set(modelRefs.map(({ provider }) => provider))].map((id) => {
+    [...new Set(modelRefs.map(({ provider }) => provider))].flatMap((id) => {
       const provider = findNormalizedProviderValue(cfg.models?.providers, id);
-      return [
-        id,
-        provider
-          ? {
-              ...provider,
-              models: provider.models?.filter(({ id: model }) =>
-                modelRefs.some((ref) => ref.provider === id && ref.model === model),
-              ),
-            }
-          : undefined,
-      ];
+      return provider
+        ? [
+            [
+              id,
+              {
+                ...provider,
+                models: provider.models?.filter(({ id: model }) =>
+                  modelRefs.some((ref) => ref.provider === id && ref.model === model),
+                ),
+              },
+            ] as const,
+          ]
+        : [];
     }),
   );
   const channels = [
@@ -79,9 +84,9 @@ export function chatSendPreparationConfig(
   return {
     defaultModel: defaults?.model,
     agentModel: agent?.model,
+    fallbacks,
     defaultModels: defaults?.models,
     agentModels: agent?.models,
-    // Canonical alias owner survives migration; empty allowlists remain unrestricted.
     modelPolicy: { refs, owner: refs.length > 0 ? repairConfigPath : null },
     runtime: agent?.runtime,
     models: { mode: cfg.models?.mode, providers },

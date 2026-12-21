@@ -389,7 +389,6 @@ describe("renderUsage", () => {
     expect(chartModeButton("Tokens")?.getAttribute("aria-pressed")).toBe("false");
     expect(chartModeButton("Cost")?.getAttribute("aria-pressed")).toBe("true");
     expect(values()).toEqual(["second", "first"]);
-    // The replacement report is already scoped by the Gateway.
     setData({
       ...data(),
       ...projectUsageData(data().sessions.filter((session) => session.agentId === "main")),

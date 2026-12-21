@@ -1,7 +1,3 @@
-// Dynamic OpenRouter models use a process cache backed by shared SQLite.
-// Rows have no TTL: await first-use or missing-model refresh; synchronous
-// lookups consume cached capabilities while a missing-model refresh runs.
-
 import { normalizeOpenRouterModelReasoning } from "@openclaw/model-catalog-core/model-catalog-normalize";
 import { normalizeOpenRouterModelPricing } from "@openclaw/model-catalog-core/model-catalog-pricing";
 import type { ModelCatalogModel } from "@openclaw/model-catalog-core/model-catalog-types";
@@ -25,7 +21,6 @@ const log = createSubsystemLogger("openrouter-model-capabilities");
 const OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models";
 const FETCH_TIMEOUT_MS = 10_000;
 const SQLITE_CACHE_OWNER_ID = "core:openrouter-model-capabilities";
-// v3 did not retain effort-selection or mandatory-reasoning capabilities.
 const SQLITE_CACHE_NAMESPACE = "models.v4";
 const SQLITE_CACHE_MAX_ENTRIES = 10_000;
 const SQLITE_CACHE_OPTIONS = {
@@ -128,8 +123,6 @@ function parseSqliteCache(entries: PluginStateEntry<OpenRouterModelCapabilities>
 }
 
 function trackCatalogWork<T>(run: () => Promise<T>): Promise<T> {
-  // Model runtime close joins accepted catalog persistence before database retirement.
-  // Scheduler cancellation must not abort that persistence while it is being joined.
   const unregister = registerPreparedModelRuntimeClose(async () => {
     await work;
   });
@@ -303,8 +296,6 @@ export function getOpenRouterModelCapabilities(
     compatibility:
       "The synchronous cache lookup retains its current return value and cold-load behavior.",
   });
-  // A failed awaited load, such as an oversized catalog body, already attempted
-  // a refresh. Do not let the follow-up sync lookup immediately retry it.
   const skipMissRefresh = skipNextMissRefresh.delete(modelId);
   if (!skipMissRefresh) {
     ensureOpenRouterModelCache();
@@ -318,12 +309,6 @@ export function getOpenRouterModelCapabilities(
   return result;
 }
 
-/**
- * Read capabilities already loaded in process memory.
- *
- * Synchronous policy reads follow catalog refreshes without reading SQLite or
- * starting a fetch; runtime model resolution loads the catalog first.
- */
 export function getLoadedOpenRouterModelCapabilities(
   modelId: string,
 ): OpenRouterModelCapabilities | undefined {

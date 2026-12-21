@@ -16,7 +16,6 @@ describe.runIf(process.platform === "win32")("Windows browser version probe", ()
 
   beforeAll(() => {
     fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-browser-probe-"));
-    // Pay PowerShell's cold start outside the probe's production timeout.
     execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "exit 0"], {
       timeout: 60_000,
     });
@@ -31,7 +30,6 @@ describe.runIf(process.platform === "win32")("Windows browser version probe", ()
   });
 
   it("reads PE metadata from an install path with spaces without writing to stderr", () => {
-    // The current runtime carries real PE version metadata, like an installed browser.
     const executablePath = path.join(makeInstallDir("Google Chrome"), "chrome.exe");
     fs.copyFileSync(process.execPath, executablePath);
     const stderrWrite = vi.spyOn(process.stderr, "write");
@@ -43,7 +41,6 @@ describe.runIf(process.platform === "win32")("Windows browser version probe", ()
   });
 
   it("keeps a failed metadata probe quiet before the version directory fallback", () => {
-    // GetVersionInfo throws for a missing file, so PowerShell exits with an error record.
     const installDir = makeInstallDir("Missing Browser");
     fs.mkdirSync(path.join(installDir, "148.0.7778.179"));
     const stderrWrite = vi.spyOn(process.stderr, "write");

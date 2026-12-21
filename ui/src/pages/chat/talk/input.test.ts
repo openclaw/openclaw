@@ -216,42 +216,23 @@ describe("realtime Talk microphone inputs", () => {
     expect(enumerateDevices).toHaveBeenCalledTimes(2);
   });
 
+  const hiddenInputs = [mediaDevice("audioinput", "", "")];
   it.each([
-    ["NotAllowedError", "permission-blocked"],
-    ["UnknownError", "failed"],
-    ["constructor", "failed"],
-    ["toString", "failed"],
-  ])("reports microphone error %s as %s", async (errorName, expectedIssue) => {
-    vi.stubGlobal("navigator", {
-      mediaDevices: {
-        enumerateDevices: vi.fn(async () => [mediaDevice("audioinput", "", "")]),
-        getUserMedia: vi.fn(async () => {
-          throw new DOMException("media request failed", errorName);
-        }),
-      },
-    });
-
-    const result = await discoverRealtimeTalkInputs(() => true);
-
-    expect(result.devices).toEqual([]);
-    expect(result.permissionRequired).toBe(true);
-    expect(result.issue).toBe(expectedIssue);
-  });
-
-  it("separates an empty machine from a blocked browser", async () => {
-    vi.stubGlobal("navigator", {
-      mediaDevices: {
-        enumerateDevices: vi.fn(async () => []),
-        getUserMedia: vi.fn(async () => {
-          throw new DOMException("none", "NotFoundError");
-        }),
-      },
+    ["NotAllowedError", "permission-blocked", hiddenInputs],
+    ["NotFoundError", "none-found", []],
+    ["UnknownError", "failed", hiddenInputs],
+    ["constructor", "failed", hiddenInputs],
+    ["toString", "failed", hiddenInputs],
+  ])("reports microphone error %s as %s", async (errorName, issue, devices) => {
+    stubMediaDevices({
+      enumerateDevices: async () => devices,
+      getUserMedia: vi.fn().mockRejectedValue(new DOMException("media request failed", errorName)),
     });
 
     await expect(discoverRealtimeTalkInputs(() => true)).resolves.toEqual({
       devices: [],
       permissionRequired: true,
-      issue: "none-found",
+      issue,
     });
   });
 
@@ -311,25 +292,18 @@ describe("realtime Talk microphone inputs", () => {
     expect(formatUiError(error)).toBe(message);
   });
 
-  it("rejects a legacy WebKit overconstraint without opening a different microphone", async () => {
-    const fallback = microphoneFixture();
-    const getUserMedia = vi
-      .fn()
-      .mockRejectedValueOnce(
-        Object.assign(new Error("Invalid constraint"), {
-          name: "OverconstrainedError",
-          constraint: "",
-        }),
-      )
-      .mockResolvedValueOnce(fallback.stream);
+  it.each([
+    ["legacy WebKit", legacyWebKitOverconstrainedError()],
+    ["standard", new DOMException("missing", "OverconstrainedError")],
+  ])("does not fall back after a %s microphone overconstraint", async (_, cause) => {
+    const getUserMedia = vi.fn().mockRejectedValue(cause);
     stubMediaDevices({ getUserMedia });
     vi.stubGlobal("location", { host: "localhost", pathname: "/", protocol: "http:" });
 
     await expect(openMicrophone("selected-mic")).rejects.toThrow(
       "The selected microphone is unavailable",
     );
-    expect(getUserMedia).toHaveBeenCalledOnce();
-    expect(getUserMedia).toHaveBeenNthCalledWith(1, {
+    expect(getUserMedia).toHaveBeenCalledExactlyOnceWith({
       audio: {
         autoGainControl: true,
         echoCancellation: true,
@@ -337,19 +311,6 @@ describe("realtime Talk microphone inputs", () => {
         deviceId: { exact: "selected-mic" },
       },
     });
-    expect(fallback.track.stop).not.toHaveBeenCalled();
-  });
-
-  it("does not fall back when a standard overconstraint reports a missing microphone", async () => {
-    const getUserMedia = vi
-      .fn()
-      .mockRejectedValue(new DOMException("missing", "OverconstrainedError"));
-    vi.stubGlobal("navigator", { mediaDevices: { getUserMedia } });
-
-    await expect(openMicrophone("missing-mic")).rejects.toThrow(
-      "The selected microphone is unavailable",
-    );
-    expect(getUserMedia).toHaveBeenCalledOnce();
   });
 
   it("enables voice processing with exact device selection", async () => {
@@ -406,21 +367,8 @@ describe("realtime Talk microphone inputs", () => {
     await expect(opening).rejects.toBe(reason);
   });
 
-  it("reports camera permission denial with actionable guidance", async () => {
-    const cause = new DOMException("denied", "NotAllowedError");
-    const getUserMedia = vi.fn().mockRejectedValue(cause);
-    stubMediaDevices({ getUserMedia });
-
-    const opening = openRealtimeTalkCamera(undefined);
-    await expect(opening).rejects.toThrow("Camera access is blocked");
-    const error: unknown = await opening.catch((reason: unknown) => reason);
-    expect(error).toHaveProperty("cause", cause);
-    expect(formatUiError(error)).toBe(
-      "Camera access is blocked. Allow camera access in browser site settings.",
-    );
-  });
-
   it.each([
+    ["NotAllowedError", "Camera access is blocked. Allow camera access in browser site settings."],
     [
       "NotReadableError",
       "This browser can’t use the camera right now. If another app is using it, close that app and try again.",
@@ -431,9 +379,9 @@ describe("realtime Talk microphone inputs", () => {
     const getUserMedia = vi.fn().mockRejectedValue(cause);
     stubMediaDevices({ getUserMedia });
 
-    const error: unknown = await openRealtimeTalkCamera(undefined).catch(
-      (reason: unknown) => reason,
-    );
+    const opening = openRealtimeTalkCamera(undefined);
+    await expect(opening).rejects.toThrow(message);
+    const error: unknown = await opening.catch((reason: unknown) => reason);
     expect(error).toHaveProperty("cause", cause);
     expect(formatUiError(error)).toBe(message);
     expect(getUserMedia).toHaveBeenCalledExactlyOnceWith({ video: true });

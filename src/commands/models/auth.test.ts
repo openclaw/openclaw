@@ -788,7 +788,6 @@ it("keeps workspace plugins untrusted while applying the selected login model", 
     expect(ctx.prompter.select).toBe(select);
     expect(ctx.runtime).toBe(runtime);
     expect(ctx.env).toBe(process.env);
-    // Offline CLI login runs outside the Gateway, so it has no node runtime.
     expect(ctx.nodes).toBeUndefined();
     await ctx.openUrl("https://example.com/auth");
     expect(mocks.openUrl).toHaveBeenCalledWith("https://example.com/auth");
@@ -1063,10 +1062,21 @@ it.each([
     command: modelsAuthPasteApiKeyCommand,
     error: "Piped auth input exceeds 1048576 bytes.",
   },
+  {
+    name: "provider picker without a TTY",
+    input: "",
+    command: modelsAuthAddCommand,
+    error: "models auth add requires an interactive TTY",
+  },
 ])("rejects piped $name before prompting or writing", async ({ input, command, error }) => {
   pipeInput(input);
   await expect(command({ provider: "openai" }, runtime)).rejects.toThrow(error);
-  expectNoCalls(mocks.clackPassword, mocks.upsertAuthProfileWithLock, mocks.updateConfig);
+  expectNoCalls(
+    mocks.clackSelect,
+    mocks.clackPassword,
+    mocks.upsertAuthProfileWithLock,
+    mocks.updateConfig,
+  );
 });
 
 it("writes pasted API keys to the requested agent store", async () => {

@@ -53,7 +53,6 @@ import type {
 
 type TurnResult = SqliteExpectedSessionTranscriptTurnResult | { kind: "restore-cold-transcript" };
 
-// The shared fulfillment handler cannot retain a completed turn's lexical environment.
 function sessionTurnSucceeded(value: SqliteExpectedSessionTranscriptTurnResult) {
   return { ok: true as const, value };
 }
@@ -153,7 +152,6 @@ export async function appendSessionTurnInWorker(
         !message.predicate,
     );
   const fixedVoiceTranscript = fixedMessages && Boolean(options.voiceTranscript);
-  // Observable append predicates and fixed voice commits retain eager restoration.
   const prepareColdTranscript =
     !memory &&
     !fixedVoiceTranscript &&
@@ -169,8 +167,6 @@ export async function appendSessionTurnInWorker(
   if (prepareColdTranscript) {
     plan.prepareColdTranscript = true;
   }
-  // Ordinary messages have no observable preparation. Let the locked append reject
-  // a cold transcript, then restore it through the existing owner and retry.
   const restoreOnCold =
     fixedMessages && !options.voiceTranscript && !prepareColdTranscript && messages.length > 0;
   let outcome = await (async () => {
@@ -243,7 +239,6 @@ export async function appendSessionTurnInWorker(
         return true;
       },
       assertCandidate(candidate: Pick<SessionTurnCommitted, "authority">) {
-        // The transaction has supplied source facts; admit the real write once here.
         assertOwnerCurrent();
         if (custodyRequired) {
           custody?.assertCurrent(candidate.authority, assertCurrent);
@@ -252,7 +247,6 @@ export async function appendSessionTurnInWorker(
       async run(prepareTurn, commit) {
         using phase = observeDiagnosticsTimelinePhases("persist.turn.prepare");
         if (fixedVoiceTranscript) {
-          // Fixed voice events keep transaction-local validation without a planning read.
           plan.options.messages = messages.map(({ config: _messageConfig, ...message }) => ({
             ...message,
             message:
@@ -278,7 +272,6 @@ export async function appendSessionTurnInWorker(
           }
           return prepared;
         };
-        // Selection must precede observable callbacks; ordinary turns validate in COMMIT.
         if (messages.some((append) => append.shouldAppend)) {
           const selected = await prepareOwnedTurn();
           assertCurrent();
@@ -308,7 +301,6 @@ export async function appendSessionTurnInWorker(
             ...append
           }) => append,
         );
-        // Keyed user messages may already own accepted bytes and skip host preparation.
         const needsPreparation =
           actor ||
           accepted.some(
@@ -326,7 +318,6 @@ export async function appendSessionTurnInWorker(
         if (preparation?.coldArchive) {
           return { kind: "restore-cold-transcript" };
         }
-        // Select one adapter for the whole turn before any message preparer can have effects.
         phase.mark("persist.turn.authority");
         for (const [index, append] of accepted.entries()) {
           const hooks = append.workerPreparation;
@@ -360,7 +351,6 @@ export async function appendSessionTurnInWorker(
                   }
                 },
               };
-              // The foreign owner stays live; only local predicates enter this actor's writer.
               source.assertCurrent();
               sources[index] = source;
             }
@@ -589,7 +579,6 @@ export async function appendSessionTurnInWorker(
       if (restorations === 2) {
         throw new SessionTranscriptColdError(scope.sessionId);
       }
-      // The refusal released FIFO; restoration uses its existing guarded writer.
       const rebound = await restore();
       if (rebound) {
         return rebound;

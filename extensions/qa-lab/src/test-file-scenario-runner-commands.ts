@@ -14,7 +14,7 @@ export type QaScenarioCommandStep = {
 
 export function buildQaScenarioCommandSteps(
   scenario: QaTestFileScenario,
-  context: { outputDir: string; repoRoot: string },
+  context: { outputDir: string; repoRoot: string; providerMode?: string; primaryModel?: string },
 ): QaScenarioCommandStep[] {
   const execution = scenario.execution;
   if (execution.kind === "script") {
@@ -23,7 +23,9 @@ export function buildQaScenarioCommandSteps(
       arg
         .replaceAll("${repoRoot}", path.resolve(context.repoRoot))
         .replaceAll("${outputDir}", scenarioOutputDir)
-        .replaceAll("${scenarioId}", scenario.id),
+        .replaceAll("${scenarioId}", scenario.id)
+        .replaceAll("${providerMode}", () => context.providerMode ?? "")
+        .replaceAll("${primaryModel}", () => context.primaryModel ?? ""),
     );
     return [
       {
@@ -62,8 +64,6 @@ export function buildQaScenarioCommandSteps(
 }
 
 export function resolveQaScriptRuntimeExecutable(): string {
-  // Removal: run source QA producers directly on Bun after oven-sh/bun#35690 lets
-  // tsx's module hooks resolve OpenClaw's private local plugin-SDK aliases.
   return process.versions.bun ? "node" : process.execPath;
 }
 

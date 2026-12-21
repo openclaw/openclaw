@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { channel } from "node:diagnostics_channel";
 import { listAgentIds } from "../agents/agent-scope-config.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -8,6 +9,7 @@ import type { createSubsystemLogger } from "../logging/subsystem.js";
 import { bindLegacyPluginSdkResourceHost } from "../plugins/legacy-sdk-resource-host.js";
 import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
+import { getAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
 import { closeGatewayDeviceRevocation } from "./device-revocation.js";
 import { shouldUseGatewayOwnerProfile } from "./gateway-owner-profile.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "./operator-role-enforcement.js";
@@ -19,10 +21,11 @@ import { readPreparedServerMethodModelCatalogs } from "./server-methods/optional
 import type { GatewayHostLifecycle } from "./server-public.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 
+const projectionWork = channel("openclaw.session.projection");
+
 type GatewayCoreRuntime = Awaited<ReturnType<typeof startGatewayCoreRuntime>>;
 type GatewayLogger = ReturnType<typeof createSubsystemLogger>;
 
-/** Prepares request bindings and the one-shot initializer shared by startup and transports. */
 export async function prepareGatewayKernelRequestRuntime(params: {
   coreRuntime: GatewayCoreRuntime;
   log: GatewayLogger;
@@ -68,6 +71,27 @@ export async function prepareGatewayKernelRequestRuntime(params: {
     });
   });
   gatewayRequestContext.restartResumeWindows = runtime.opts.restartResumeWindows;
+  const orchestrator = runtime.opts.dangerouslyAllowWorkerMessagesAsUser;
+  if (orchestrator !== undefined) {
+    const { bindAgentLifecycleMatcher, captureAgentLifecycleBinding } =
+      await import("../agents/agent-lifecycle-binding.js");
+    const binding = await captureAgentLifecycleBinding(getRuntimeConfig, orchestrator);
+    if (
+      !binding ||
+      binding.agentId !== orchestrator ||
+      (binding.provenance && binding.provenance.createdVia !== "operator")
+    ) {
+      throw new Error(
+        "Choose an existing agent for --dangerously-allow-worker-messages-as-user. Agents recorded as created by another agent or a template are ineligible.",
+      );
+    }
+    log.warn(
+      `Dangerous permission enabled: ${orchestrator} can send messages as you to its independent workers.`,
+    );
+    const matches = bindAgentLifecycleMatcher(binding);
+    gatewayRequestContext.isSessionOrchestrator = (agentId) =>
+      agentId === orchestrator && matches(getRuntimeConfig());
+  }
   gatewayRequestContext.restartLoopBreakerTripped =
     runtime.opts.channelAutostartSuppression?.reason === "crash-loop-breaker";
   let projectionReady: Promise<SessionRowProjection> | undefined;
@@ -77,8 +101,6 @@ export async function prepareGatewayKernelRequestRuntime(params: {
     name: "request-runtime",
     stop: async () => {
       projectionLifetime.closing = true;
-      // Received mutations and their finalizers join before lifetime sidecars stop.
-      // Retire this exact context too when no request ever bound its coordinator.
       retireQuestionChannelGateway(runtime.connectionWork.signal);
       closeGatewayDeviceRevocation(gatewayRequestContext);
       await gatewayRequestContext.scopeUpgradeCoordinator?.close();
@@ -91,9 +113,9 @@ export async function prepareGatewayKernelRequestRuntime(params: {
       projection?.dispose();
     },
   });
-  // Start after a listener binds, retaining startup ownership if its first request gets here first.
   const initializeRequestRuntime = AsyncLocalStorage.bind(async () => {
     runtime.connectionWork.signal.throwIfAborted();
+    let projectionStart: number | undefined;
     projectionReady = runtime.opts.updateCanary
       ? undefined
       : startupTrace.measure("sessions.projection", async () => {
@@ -101,6 +123,9 @@ export async function prepareGatewayKernelRequestRuntime(params: {
             "sessions.projection-import",
             () => import("./session-row-projection.js"),
           );
+          if (projectionWork.hasSubscribers) {
+            projectionStart = performance.now();
+          }
           return createSessionRowProjection({
             cfg: getRuntimeConfig(),
             getConfig: getRuntimeConfig,
@@ -134,25 +159,27 @@ export async function prepareGatewayKernelRequestRuntime(params: {
                 import("../state/user-profile-writes.js"),
                 import("../infra/host-account-name.js"),
               ]);
-            // Projection owns the admitted catalog; first connect consumes its committed owner.
             await ensureCanonicalGatewayOwnerProfile(resolveHostAccountName);
           });
         } catch (error) {
           log.warn(`Gateway owner profile preparation failed: ${formatErrorMessage(error)}`);
         }
       }
-      // The initial roster must be usable before reconnecting clients can issue lists.
-      // Load-bearing: exact preparations outrank the bulk drain, so an un-awaited drain can
-      // stay incomplete under traffic and every read re-prepares rows.
+      const waitStart = projectionStart === undefined ? undefined : performance.now();
       await startupTrace.measure("sessions.materialize", () => projection.ensureMaterialized());
+      if (projectionStart !== undefined && waitStart !== undefined) {
+        const end = performance.now();
+        projectionWork.publish({
+          projectionWallMs: end - projectionStart,
+          materializeBarrierMs: end - waitStart,
+        });
+      }
       if (projectionLifetime.closing) {
         throw new Error("Gateway closed during session projection startup");
       }
       const controlUiEnabled =
         runtime.opts.controlUiEnabled ?? getRuntimeConfig().gateway?.controlUi?.enabled ?? true;
       if (controlUiEnabled) {
-        // Facts are required; display rows are advisory. Lean warmup waits outside root
-        // admission so it cannot keep the post-ready idle gate busy itself.
         void runtime.connectionWork
           .track(async () => {
             if (getResourceProfile() === "lean" && params.waitForPostReadyWork) {
@@ -185,6 +212,8 @@ export async function prepareGatewayKernelRequestRuntime(params: {
       }
     }
     if (!runtime.opts.updateCanary) {
+      const admissions = getAgentDatabaseStartupAdmission()?.pendingAdmissions;
+      const lean = getResourceProfile() === "lean" ? params.waitForPostReadyWork?.() : undefined;
       await startupTrace.measure("gateway.lifetime-sidecars", () =>
         attachInitialGatewayLifetimeSidecars({
           scheduler: runtime.scheduler,
@@ -193,8 +222,8 @@ export async function prepareGatewayKernelRequestRuntime(params: {
           flushPendingSessionsChangedEvents: shutdownRuntime.flushPendingSessionsChangedEvents,
           minimalTestGateway,
           canStartUsageBackfill:
-            getResourceProfile() === "lean"
-              ? params.waitForPostReadyWork?.().then(() => !runtime.lifecycle.closePreludeStarted)
+            admissions || lean
+              ? Promise.all([admissions, lean]).then(() => !runtime.lifecycle.closePreludeStarted)
               : undefined,
           logWarning: (message) => log.warn(message),
           ...(!workerPlacementRuntime && githubPublicationRuntime
@@ -223,13 +252,9 @@ export async function prepareGatewayKernelRequestRuntime(params: {
   const instanceRuntime = createGatewayInstanceRuntime({
     getContext: () => gatewayRequestContext,
     getMethodRegistry: () => getAttachedGatewayMethodRegistry(),
-    // Request entry fences new calls during the prelude. Retained principals
-    // stay current until run shutdown records recovery and cancels execution.
     isDispatchAvailable: () => startupState.dispatchReady,
     logError: (message) => log.error(message),
   });
-  // The listening Gateway is the process-global lifecycle owner; embedded hosts build the
-  // same runtime for their own context without claiming it.
   const releaseLifecycleRuntime = registerGatewayLifecycleRuntime(instanceRuntime.lifecycle);
   const gatewayInstanceRuntime = {
     ...instanceRuntime,
@@ -245,8 +270,6 @@ export async function prepareGatewayKernelRequestRuntime(params: {
     gatewayRequestContext.resolveGatewayContext,
     runtime.sdkResourceHost,
   );
-  // Detached RPC replies retain this availability fence after the request ends.
-  // Shutdown must still recognize them as work owned by this exact Gateway.
   bindGatewayContextResolver(
     gatewayRequestContext.resolveGatewayContext,
     runtime.resolvePluginGatewayContext,
@@ -258,8 +281,6 @@ export async function prepareGatewayKernelRequestRuntime(params: {
       getShutdownBudget: () => hostLifecycle.getShutdownBudget?.(),
       request: (action, assertCaller) =>
         hostLifecycle.request(action, () => {
-          // Host control creates new effects; retained reply principals can remain
-          // current during recovery marking without admitting host start/stop.
           if (
             runtime.requestEntryLifetime.signal.aborted ||
             !gatewayInstanceRuntime.isAvailable()

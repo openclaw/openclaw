@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { SelectQueryBuilder } from "kysely";
-import {
-  SKILL_LIBRARY_MAX_SELECTIONS,
-  type SkillLibraryEntry,
-  type SkillsLibraryListParams,
-  type SkillsLibraryListResult,
+import type {
+  SkillLibraryEntry,
+  SkillsLibraryListParams,
+  SkillsLibraryListResult,
 } from "../../../packages/gateway-protocol/src/schema/skill-library.js";
+import { SKILL_LIBRARY_MAX_SELECTIONS } from "../../../packages/gateway-protocol/src/skill-library-limits.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { authorizeOperatorScopesForRequiredScope } from "../../gateway/method-scopes.js";
 import {
@@ -44,23 +44,14 @@ import { SkillLibraryError } from "../skill-library-error.js";
 import { managedSkillCommandName } from "./command-name.js";
 
 export type SkillLibraryAuthority = {
-  /** Host-prepared current member subject, fenced again at worker admission. */
   roleSubject?: OperatorRoleSubject;
-  /** Host-authenticated profile only. Neither session attribution nor model arguments qualify. */
   profileId?: string;
   namespace?: "personal";
   scopes: readonly string[];
-  /**
-   * The host verified a current OpenClaw ID owner device whose account is linked to
-   * `profileId`: that profile's named role does not cap the owner's scopes.
-   */
   ownerDevice?: boolean;
   getConfig: () => OpenClawConfig;
-  /** Must revalidate the admitted run/placement and request owner, synchronously at commit. */
   assertCurrent: () => void;
-  /** Additional pure, synchronous admission for client bytes; must not perform database reads. */
   assertFileMutationAllowed?: () => void;
-  /** Worker-local profile dependencies bound to the host identity owner before disclosure. */
   profileDependencies?: Set<string>;
 };
 export type SkillLibraryRevisionRow = StateDatabase["skill_library_revisions"];
@@ -167,7 +158,6 @@ export function resolveSkillLibraryActor(db: EngineConnection, authority: SkillL
   );
 }
 
-/** Apply the same role ceiling to current worker rows or the Gateway's committed profile facts. */
 export function resolveSkillLibraryActorFromProfile(
   authority: Pick<SkillLibraryAuthority, "scopes" | "profileId" | "ownerDevice" | "roleSubject">,
   config: OpenClawConfig,
@@ -295,7 +285,6 @@ export function selectSkillLibraryRevisionMetadata(
 }
 
 export function selectSkillLibraryOwner(db: EngineConnection, profileId: string) {
-  // Actor resolution stays separate because existing profile tables may omit its optional role.
   return selectResolvedUserProfile(
     db,
     profileId,
@@ -342,7 +331,6 @@ export function projectSkillLibraryList(
   };
 }
 
-/** Prepared facts live only for this synchronous read in the caller's snapshot. */
 export function selectSkillLibraryEntries(
   db: EngineConnection,
   authority: SkillLibraryAuthority,
@@ -390,7 +378,6 @@ export function selectSkillLibraryEntries(
     return owners;
   }
   const owners = readOwners(ownerIds);
-  // Canonical identity and display each retain their existing one-hop, missing-target fallback.
   const labels = readOwners([
     ...new Set([...owners.values()].flatMap((owner) => (owner?.merged_into ? [owner.id] : []))),
   ]);

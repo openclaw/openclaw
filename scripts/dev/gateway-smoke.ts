@@ -82,8 +82,8 @@ function hasHealthSummaryPayload(response: unknown): boolean {
     payload.ok === true &&
     typeof payload.ts === "number" &&
     typeof payload.durationMs === "number" &&
-    typeof payload.defaultAgentId === "string" &&
-    payload.defaultAgentId.trim() !== "" &&
+    (payload.defaultAgentId === undefined ||
+      (typeof payload.defaultAgentId === "string" && payload.defaultAgentId.trim() !== "")) &&
     Array.isArray(payload.agents) &&
     isRecord(payload.channels) &&
     Array.isArray(payload.channelOrder) &&
@@ -129,7 +129,6 @@ export async function runGatewaySmoke(
   try {
     await waitOpen();
 
-    // Match iOS "operator" session defaults: token auth, no device identity.
     const connectRes = await request("connect", {
       minProtocol: MIN_CLIENT_PROTOCOL_VERSION,
       maxProtocol: PROTOCOL_VERSION,

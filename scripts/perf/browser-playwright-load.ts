@@ -1,12 +1,3 @@
-/**
- * Probe a freshly built Gateway without starting or attaching a real browser:
- * node --import ./scripts/tsx.mjs scripts/perf/browser-playwright-load.ts \
- *   --entry ./dist/entry.js --output .local/browser-load-base --port 43721
- * Repeat on the candidate with --expect-unloaded. Output includes post-GC main
- * memory, CPU, GC and the CommonJS module-load census before/after status probes.
- * The mock CDP server answers only read-only discovery and health commands;
- * a Playwright session would send unsupported commands and fail the run.
- */
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";

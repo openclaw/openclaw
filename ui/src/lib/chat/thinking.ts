@@ -2,8 +2,11 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { normalizeThinkLevel } from "../../../../src/auto-reply/thinking.shared.js";
 import type { GatewaySessionRow, ModelCatalogEntry, SessionsListResult } from "../../api/types.ts";
 import { t } from "../../i18n/index.ts";
+import { registerModelControlsEnglish } from "../../i18n/locales/en-model-controls.ts";
 import { resolveModelRuntimeEntry } from "../model-runtime-choice.ts";
 import { areUiSessionKeysEquivalent } from "../sessions/session-key.ts";
+
+registerModelControlsEnglish();
 
 type ThinkingSessionDefaults = SessionsListResult["defaults"] | undefined;
 
@@ -24,8 +27,10 @@ export type ChatThinkingSelectState = {
     value: string;
     displayLabel: string;
   } & ({ kind: "anchored"; index: number } | { kind: "unanchored" });
-  inherited: { value: string; displayLabel: string };
+  inherited: { value: string; displayLabel: string; named: boolean };
   options: Array<{ value: string; label: string }>;
+  modes: Array<{ value: string; label: string }>;
+  defaultOnly: boolean;
 };
 
 export function resolveThinkingProfileForSession(
@@ -37,14 +42,12 @@ export function resolveThinkingProfileForSession(
       reasoning?: boolean;
     })
   | undefined {
-  // A partial session identity cannot borrow its missing half from defaults.
   const target = session?.model || session?.modelProvider ? session : defaults;
   const provider = target?.modelProvider ?? null;
   const model = target?.model ?? null;
   const runtime = session?.agentRuntime?.id?.trim();
   const entry = catalog.find((candidate) => {
     const entryRuntime = candidate.agentRuntime?.id?.trim();
-    // Agent-scoped catalogs must not supply another runtime's session thinking profile.
     return (
       candidate.provider === provider &&
       candidate.id === model &&
@@ -84,11 +87,15 @@ export function resolveThinkingProfileForSession(
   if (!profile) {
     return undefined;
   }
+  const choices = candidates.find(
+    (candidate) =>
+      candidate?.thinkingLevels !== undefined || candidate?.thinkingOptions !== undefined,
+  );
   return {
     agentRuntime: profile.agentRuntime,
     thinkingLevels:
-      profile.thinkingLevels ??
-      profile.thinkingOptions?.map((label) => ({
+      choices?.thinkingLevels ??
+      choices?.thinkingOptions?.map((label) => ({
         id: normalizeThinkingOptionValue(label),
         label,
       })),
@@ -194,30 +201,40 @@ export function resolveChatThinkingSelectState(params: {
       : "";
   const defaults = params.defaults ?? params.sessionsResult?.defaults;
   const profile = resolveThinkingProfileForSession(session, defaults, params.catalog);
-  const supportedLevels = profile?.thinkingLevels ?? [];
-  const nonReasoningOffOnly =
-    profile?.reasoning === false &&
-    supportedLevels.length > 0 &&
-    supportedLevels.every(
-      (level) => normalizeThinkingOptionValue(level.id || level.label) === "off",
-    );
-  const levels = nonReasoningOffOnly ? [] : supportedLevels;
-  const defaultLevel = profile?.thinkingDefault ?? "";
-  const effectiveOverride = nonReasoningOffOnly && currentOverride === "off" ? "" : currentOverride;
   const seen = new Set<string>();
-  const options: Array<{ value: string; label: string }> = [];
-  for (const level of levels) {
+  const levels: Array<{ value: string; label: string; fallback?: boolean }> = [];
+  for (const level of profile?.thinkingLevels ?? []) {
     const value = normalizeThinkingOptionValue(level.id);
     if (!value || seen.has(value)) {
       continue;
     }
     seen.add(value);
-    options.push({ value, label: formatThinkingOverrideLabel(value, level.label) });
+    levels.push({
+      value,
+      label: formatThinkingOverrideLabel(value, level.label),
+      ...(level.fallback ? { fallback: true } : {}),
+    });
   }
+  const effortLevels = levels.filter((level) => level.value !== "ultra");
+  const nonReasoningOffOnly =
+    profile?.reasoning === false &&
+    levels.length > 0 &&
+    levels.every((level) => level.value === "off");
+  const options = nonReasoningOffOnly
+    ? []
+    : effortLevels.flatMap(({ value, label, fallback }) => (fallback ? [] : [{ value, label }]));
+  const modes = levels.flatMap(({ value, label }) => (value === "ultra" ? [{ value, label }] : []));
+  const defaultOnly = options.length === 0 && effortLevels.some((level) => level.fallback);
+  const defaultLevel = profile?.thinkingDefault ?? "";
+  const effectiveOverride = nonReasoningOffOnly && currentOverride === "off" ? "" : currentOverride;
   const defaultValue = normalizeThinkingOptionValue(defaultLevel);
+  const named = !defaultOnly || modes.some((mode) => mode.value === defaultValue);
   const inherited = {
     value: defaultValue,
-    displayLabel: formatInheritedThinkingLabel(defaultLevel),
+    displayLabel: named
+      ? formatInheritedThinkingLabel(defaultLevel)
+      : t("chat.modelControls.default"),
+    named,
   };
   const selectionValue = effectiveOverride || defaultValue;
   const selectionIndex = options.findIndex((option) => option.value === selectionValue);
@@ -232,6 +249,8 @@ export function resolveChatThinkingSelectState(params: {
         : { kind: "unanchored", source, value: selectionValue, displayLabel },
     inherited,
     options,
+    modes,
+    defaultOnly,
   };
 }
 

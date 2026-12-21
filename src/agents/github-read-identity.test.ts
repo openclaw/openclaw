@@ -18,6 +18,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import {
   createGitHubReadIdentity,
   clearNativeGitHubTokenCache,
@@ -50,27 +51,23 @@ afterEach(() => {
 });
 
 function pausedAuthority() {
-  const entered = createDeferredCore();
-  const release = createDeferredCore();
+  const enteredGate = createEnteredGate();
   return {
-    wait: async () => {
-      entered.resolve();
-      await release.promise;
-    },
+    wait: enteredGate.wait,
     async reject(pending: Promise<unknown>, reason: string, revoke: () => void) {
       const outcome = pending.then(
         () => "delivered",
         () => "refused",
       );
       try {
-        expect(await Promise.race([entered.promise.then(() => "checking"), outcome])).toBe(
+        expect(await Promise.race([enteredGate.entered.then(() => "checking"), outcome])).toBe(
           "checking",
         );
         revoke();
-        release.resolve();
+        enteredGate.release();
         await expect(pending).rejects.toThrow(reason);
       } finally {
-        release.resolve();
+        enteredGate.release();
         await outcome;
       }
     },
@@ -436,7 +433,6 @@ describe("prepared GitHub read authority", () => {
     const options = readOptions();
     const readers = Array.from({ length: 15 }, () => prepareRead(options));
     await entered.promise;
-    // Let all admitted callers reach the shared pending native read.
     await Promise.resolve();
     expect(run).toHaveBeenCalledOnce();
     clearGitHubCredentialVerificationCache();
@@ -656,7 +652,6 @@ describe("prepared GitHub read authority", () => {
       if (argv[2] !== "status") {
         return commandResult("", 1);
       }
-      // gh reports GH_HOST as an errored account even without stored credentials.
       const hosts = env.GH_HOST ? { [env.GH_HOST]: [{ state: "error" }] } : {};
       return commandResult(JSON.stringify({ hosts }));
     });

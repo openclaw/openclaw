@@ -1,5 +1,3 @@
-// Real webhook, reply dispatcher, OAuth, and Google HTTP transport.
-// Authorization/admission and model execution are simulated to keep the fixture isolated.
 import { generateKeyPairSync } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { ChannelInboundTurnPlan } from "openclaw/plugin-sdk/channel-inbound";
@@ -99,7 +97,6 @@ function googleStub(invalidPatchResponse: boolean) {
         messageText = undefined;
         response.writeHead(204).end();
       } else if (request.method === "PATCH") {
-        // The mutation succeeds but the caller cannot decode its response.
         messageText = payload.text;
         if (invalidPatchResponse) {
           response.setHeader("Content-Type", "application/json");
@@ -188,7 +185,6 @@ async function runWebhookTurn(
       };
       return;
     }
-    // The agent lifecycle settles before dispatch finalizes its buffered reply.
     await turnAdoptionLifecycle?.onSettled?.();
     await dispatch();
   };
@@ -233,7 +229,6 @@ async function runWebhookTurn(
           if (!mocks.processEvent) {
             throw new Error("Expected registered event processor");
           }
-          // Admission storage is outside this proof; dispatch the authenticated event immediately.
           await mocks.processEvent(
             raw as GoogleChatEvent,
             target,

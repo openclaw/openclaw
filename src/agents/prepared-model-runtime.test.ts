@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -16,6 +15,7 @@ import {
   loadPreparedGatewayModelCatalogSnapshot,
   readPreparedGatewayModelCatalogOwnerSnapshot,
 } from "../gateway/server-model-catalog.js";
+import * as gatewayResourceProfile from "../infra/gateway-resource-profile.js";
 import * as pricing from "../model-catalog/pricing.js";
 import {
   captureRemoteModelCatalogSnapshot,
@@ -121,7 +121,6 @@ describe("prepared model runtime snapshots", () => {
       entries: [row],
       routeVariants: [row],
     });
-    // A sparse user override must not become an explicit reasoning opt-out.
     const config = {
       ...configFor(`anthropic/${modelId}`, {
         models: {
@@ -152,7 +151,6 @@ describe("prepared model runtime snapshots", () => {
     mocks.configuredAgentIds = ["default"];
     const stagedConfig = configFor("openai/gpt-5.6");
     mocks.loadAgentRuntimePluginRegistryHandle.mockImplementation((params) => {
-      // Fresh acquisitions cannot reuse the registry retired by an earlier generation.
       const registry = createEmptyPluginRegistry();
       if ((params as { selections?: unknown }).selections) {
         registry.agentHarnesses.push({
@@ -466,16 +464,17 @@ describe("remote catalog publication boundaries", () => {
     refreshFullCatalog: boolean,
     afterRead?: () => Promise<void>,
     success = true,
+    runtimeConfig = config,
   ) {
     const respond = vi.fn();
     const loader = (params: Parameters<typeof loadPreparedGatewayModelCatalogSnapshot>[0]) =>
-      loadPreparedGatewayModelCatalogSnapshot({ ...params, getConfig: () => config });
+      loadPreparedGatewayModelCatalogSnapshot({ ...params, getConfig: () => runtimeConfig });
     registerGatewayModelCatalogPrivateAccess(loader, {
       loadDeferred: loader,
       readPrepared: async (params) => {
         const snapshot = await readPreparedGatewayModelCatalogOwnerSnapshot({
           ...params,
-          getConfig: () => config,
+          getConfig: () => runtimeConfig,
         });
         await afterRead?.();
         return snapshot;
@@ -488,7 +487,7 @@ describe("remote catalog publication boundaries", () => {
       client: null,
       isWebchatConnect: () => false,
       context: {
-        getRuntimeConfig: () => config,
+        getRuntimeConfig: () => runtimeConfig,
         loadGatewayModelCatalogSnapshot: loader,
         logGateway: { debug: vi.fn(), warn: vi.fn() },
       } as never,
@@ -497,6 +496,27 @@ describe("remote catalog publication boundaries", () => {
     return respond.mock.calls[0]?.[success ? 1 : 2];
   }
   afterEach(() => setRemoteModelCatalogOverlaySourcesForTest());
+
+  it("rebuilds read-only inventory when the accepted catalog changes during preparation", async () => {
+    await setup();
+    const gate = createEnteredGate();
+    mocks.prepareStaticCatalog.mockImplementationOnce(async () => {
+      await gate.wait();
+      return { entries: [] };
+    });
+    const admission = acquireReadOnly(inputFor("inventory", config, { loadRuntimePlugins: true }), {
+      catalogMode: "static",
+    });
+    try {
+      await gate.entered;
+      expect(await applyRemoteModelCatalogUpdate(() => config)).toBe("published");
+    } finally {
+      gate.release();
+    }
+    await using lease = await admission;
+    expect(lease.pluginGeneration.remoteCatalog?.generatedAt).toBe(300);
+    expect(lease.snapshot.isCurrent()).toBe(true);
+  });
 
   function holdPricing() {
     const preparing = createDeferred();
@@ -511,6 +531,46 @@ describe("remote catalog publication boundaries", () => {
       });
     return { preparing, commit, pricingSpy };
   }
+
+  it("defers cold lean hosted inventory until models.list and refreshes warm inventory", async () => {
+    vi.spyOn(gatewayResourceProfile, "getResourceProfile").mockReturnValue("lean");
+    const discovery = createDeferred();
+    mocks.runPreparedModelCatalogWorker.mockImplementation(async () => {
+      const id = `discovered-${captureRemoteModelCatalogSnapshot()?.generatedAt}`;
+      await discovery.promise;
+      const row = { id, provider: "custom", name: id };
+      return { entries: [row], routeVariants: [row] };
+    });
+    const leanConfig = { ...config, gateway: { controlUi: { enabled: true } } };
+    try {
+      await setup({}, leanConfig);
+      expect(mocks.runPreparedModelCatalogWorker).not.toHaveBeenCalled();
+
+      expect(await applyRemoteModelCatalogUpdate(() => leanConfig)).toBe("published");
+      expect(captureRemoteModelCatalogStartupSnapshot()?.generatedAt).toBe(300);
+      expect(mocks.runPreparedModelCatalogWorker).not.toHaveBeenCalled();
+
+      const demand = { getConfig: () => leanConfig, agentId: "default" };
+      const first = await listModels(false, undefined, true, leanConfig);
+      expect(first.models.map((row: { id: string }) => row.id)).toContain("remote-200");
+      expect(first.models.map((row: { id: string }) => row.id)).not.toContain("discovered-300");
+      await vi.waitFor(() => expect(mocks.runPreparedModelCatalogWorker).toHaveBeenCalledTimes(1));
+      discovery.resolve();
+      await vi.waitFor(async () =>
+        expect(
+          (await loadPreparedGatewayModelCatalogSnapshot(demand)).entries.map((row) => row.id),
+        ).toContain("discovered-300"),
+      );
+
+      stored.mockReturnValue(bundle(400));
+      expect(await applyRemoteModelCatalogUpdate(() => leanConfig)).toBe("published");
+      expect(mocks.runPreparedModelCatalogWorker).toHaveBeenCalledTimes(2);
+      const updated = await loadPreparedGatewayModelCatalogSnapshot(demand);
+      expect(updated.entries.map((row) => row.id)).toContain("discovered-400");
+    } finally {
+      discovery.resolve();
+    }
+  });
 
   it("keeps staged registration current but recovers retirement only after commit", async () => {
     await setup({ allowGatewaySubagentBinding: true });
@@ -671,7 +731,6 @@ describe("remote catalog publication boundaries", () => {
     const adoption = applyRemoteModelCatalogUpdate(() => config);
     try {
       await pricingGate.entered;
-      // Pricing stays held until `finally`; shutdown that joined it never settles.
       await withinTest(closePreparedModelRuntimeSnapshots(), signal);
       expect(await adoption).toBe("superseded");
       expect(captureRemoteModelCatalogStartupSnapshot()?.generatedAt).toBe(200);
@@ -709,6 +768,45 @@ it("reprepares run admission when config publication supersedes its unfinished b
     expect(
       (await loadPublishedGatewayReplyDispatchRuntime({ agentId: "default" }))?.config,
     ).toEqual(current);
+  } finally {
+    gate.release();
+    await Promise.allSettled([
+      publication,
+      admission.then((lease) => lease[Symbol.asyncDispose]()),
+    ]);
+  }
+});
+
+it("keeps the fresh admission retry after discarding a superseded selection", async () => {
+  mocks.configuredAgentIds = ["default"];
+  const selectedConfig = { messages: { responsePrefix: "selected" } };
+  const current = { messages: { responsePrefix: "current" } };
+  await refresh(selectedConfig, { gatewayLifecycle: true, catalogMode: "static" });
+  const selected = (await loadPublishedGatewayReplyDispatchRuntime({ agentId: "default" }))!
+    .pluginGeneration;
+  await refresh(
+    { messages: { responsePrefix: "replaced" } },
+    { gatewayLifecycle: true, catalogMode: "static" },
+  );
+  const gate = createEnteredGate();
+  mocks.prepareStaticCatalog.mockImplementationOnce(async () => {
+    await gate.wait();
+    return { entries: [] };
+  });
+  const admission = acquireRun(
+    { ...fixture.agentInput("default", selectedConfig), loadRuntimePlugins: true },
+    { catalogMode: "static", selectedPluginGeneration: selected },
+  );
+  void admission.catch(() => {});
+  let publication: Promise<void> | undefined;
+  try {
+    await gate.entered;
+    publication = refresh(current, { gatewayLifecycle: true, catalogMode: "static" });
+    gate.release();
+    await publication;
+    await using lease = await admission;
+    expect(lease.snapshot.config).toEqual(current);
+    expect(lease.snapshot.isCurrent()).toBe(true);
   } finally {
     gate.release();
     await Promise.allSettled([
@@ -768,7 +866,6 @@ describe("prepared runtime generation admission", () => {
     const previousSnapshot = readSnapshot(previousInput);
 
     await using outerLease = scopePreparedModelRuntimeLease(await acquirePrevious());
-    // Run projections retain inventory ownership while carrying their own admitted policy.
     expect(outerLease.snapshot.catalogOwner).toBe(previousSnapshot?.catalogOwner);
     expect(getPreparedModelRuntimePolicyConfigReader(outerLease.snapshot)?.()).toBe(previousConfig);
 

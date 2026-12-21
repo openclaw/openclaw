@@ -1,7 +1,3 @@
-/* Settings → Updates: a timeline beside a facts column. Shared classes carry the rest:
-   settings-group and settings-row, btn, muted, InlineAlert. */
-
-/* The facts wrap under the timeline once both no longer fit side by side. */
 .updates-layout {
   display: flex;
   flex-wrap: wrap;
@@ -9,7 +5,6 @@
   align-items: start;
 }
 
-/* One column that never grows past its container, whatever an error line holds. */
 .updates-layout > *,
 .updates-timeline,
 .updates-event__main,
@@ -85,7 +80,6 @@
   padding-bottom: var(--space-6);
 }
 
-/* The rail joins each mark to the next event. */
 .updates-event::before {
   content: "";
   position: absolute;
@@ -116,7 +110,6 @@
   }
 }
 
-/* Each tone sets --tone on its mark. */
 .updates-event__mark[style] {
   background: color-mix(in srgb, var(--tone) 10%, transparent);
   color: var(--tone);
@@ -149,7 +142,6 @@
 .updates-event__when,
 .updates-event__meta,
 .updates-card__note,
-.updates-failure-facts,
 .updates-facts__links,
 .updates-back,
 .updates-disclosure > summary,
@@ -205,7 +197,6 @@
   }
 }
 
-/* Prepare, Check, Restart, Verify. Restart is the step that takes the Gateway offline. */
 .updates-steps {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -260,17 +251,11 @@
   padding-top: var(--space-3);
 }
 
-.updates-failure-facts {
-  margin: 0;
-  padding-inline-start: var(--space-4);
-}
-
 .updates-month,
 .updates-more {
   padding: var(--space-2) 0 var(--space-3) 40px;
 }
 
-/* Phones: the strip keeps only the step that matters now. */
 @media (max-width: 560px) {
   .updates-steps {
     grid-template-columns: minmax(0, 1fr);

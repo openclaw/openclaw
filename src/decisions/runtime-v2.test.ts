@@ -170,7 +170,6 @@ it.each([1, 2] as const)(
       const index = calls++;
       if (index < release.length) {
         started[index]!.resolve();
-        // Both native and bridged calls keep their slots through abort-ignoring cleanup.
         await release[index]!.promise;
       }
       return answer;
@@ -203,7 +202,6 @@ it.each([1, 2] as const)(
       await expectOverloaded("optional");
       expect(await prefilter()).toMatchObject({ status: "unavailable", shouldPruneTools: false });
       expect(calls).toBe(3);
-      // Purpose text must not turn requested work into optional admission.
       const fourth = evaluate(providerVersion, {
         ...options(),
         purpose: "tool-prefilter.semantic-gate",
@@ -278,7 +276,6 @@ it.each([
     }
     await expect(pending).resolves.toMatchObject({ status: "ok" });
     expect(evaluate).toHaveBeenCalledOnce();
-    // Capture the handoff before credential preparation splits any profile suffix.
     expect(evaluate.mock.calls[0]?.[1]).toMatchObject({
       agentId: "specialist",
       model: { id: selectedModel },
@@ -316,9 +313,7 @@ it("keeps V1 admission errors terminal through a V2 call after adapter cleanup",
     admitted = false;
     try {
       context.isAdmissible?.();
-    } catch {
-      /* adapter sanitizes while joining cleanup */
-    }
+    } catch {}
     await Promise.resolve();
     return unavailable("transport");
   });
@@ -387,3 +382,82 @@ it.each(["on", "off"] as const)(
     expect(callback).not.toHaveBeenCalled();
   },
 );
+
+it.each([
+  { timeoutMs: 1000, expectedBudgetMs: 1000 },
+  { timeoutMs: 60_000, expectedBudgetMs: 30_000 },
+])(
+  "bounds native V2 admission to $expectedBudgetMs ms for a $timeoutMs ms caller",
+  async ({ timeoutMs, expectedBudgetMs }) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const started = createDeferredCore();
+    const release = createDeferredCore();
+    let context: DecisionProviderContextV2 | undefined;
+    const host = native(async (_batch, current) => {
+      context = current;
+      started.resolve();
+      await release.promise;
+      return answer;
+    });
+    const admittedAt = performance.now();
+    const pending = host.run({ ...options(), timeoutMs });
+    try {
+      await Promise.race([started.promise, pending]);
+      expect(context).toBeDefined();
+      expect(context?.deadlineMonotonicMs).toBe(admittedAt + expectedBudgetMs);
+      await vi.advanceTimersByTimeAsync(expectedBudgetMs - 1);
+      expect(context?.signal.aborted).toBe(false);
+      expect(context?.isAdmissible()).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(context?.signal.aborted).toBe(true);
+      expect(context?.signal.reason).toBe("decision-deadline");
+      expect(context?.isAdmissible()).toBe(false);
+      expect(host.registry.decisionProviders[0]!.host.inspect(config).activeRequests).toBe(1);
+      release.resolve();
+      await expect(pending).resolves.toEqual(unavailable("deadline"));
+      expect(host.registry.decisionProviders[0]!.host.inspect(config).activeRequests).toBe(0);
+    } finally {
+      release.resolve();
+      await Promise.allSettled([pending]);
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("rejects overload and pre-aborted V2 bridge calls before real profile selection", async () => {
+  const profileSelection = await import("../agents/model-profile-selection.js");
+  const selectProfile = vi.spyOn(profileSelection, "resolveModelProfileSelection");
+  const started = Array.from({ length: 4 }, () => createDeferredCore());
+  const release = createDeferredCore();
+  let calls = 0;
+  const host = legacy(async () => {
+    started[calls++]?.resolve();
+    await release.promise;
+    return answer;
+  });
+  setRuntimeConfigSnapshot(config);
+  const pending: ReturnType<typeof host.runV2>[] = [];
+  try {
+    for (const gate of started) {
+      const request = host.runV2({ ...options(), timeoutMs: 60_000 });
+      pending.push(request);
+      await Promise.race([gate.promise, request]);
+    }
+    expect(calls).toBe(4);
+    expect(selectProfile).toHaveBeenCalledTimes(4);
+    expect(host.registry.decisionProviders[0]!.host.inspect(config).activeRequests).toBe(4);
+
+    await expect(host.runV2(options())).resolves.toEqual(unavailable("overloaded"));
+    const cancelled = new AbortController();
+    const reason = new Error("Cancelled before V2 admission");
+    cancelled.abort(reason);
+    await expect(host.runV2({ ...options(), signal: cancelled.signal })).rejects.toBe(reason);
+    expect(selectProfile).toHaveBeenCalledTimes(4);
+    expect(calls).toBe(4);
+  } finally {
+    release.resolve();
+    await Promise.allSettled(pending);
+    selectProfile.mockRestore();
+  }
+  expect(host.registry.decisionProviders[0]!.host.inspect(config).activeRequests).toBe(0);
+});

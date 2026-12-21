@@ -170,7 +170,6 @@ describe("worker placement session evidence", () => {
         await writeSession(identity);
       }
       const database = openOpenClawAgentDatabase({ agentId: "main" });
-      // Retain an admitted reader so an uncertified row does not block unrelated evidence.
       expect(readEvidence(database, identities.slice(0, 2)).map((row) => row.status)).toEqual([
         "current",
         "current",
@@ -341,7 +340,6 @@ describe("worker placement session evidence", () => {
           for (const placement of placements) {
             await writeSession(placement);
           }
-          // Drain fixture maintenance before independently admitting warm readers.
           await closeOpenClawAgentDatabasesAsync();
           if (mode === "warm") {
             const databases = new Map(

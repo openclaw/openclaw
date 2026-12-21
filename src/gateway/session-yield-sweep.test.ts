@@ -12,10 +12,16 @@ import * as sessionEventBatch from "../auto-reply/reply/session-event-batch.js";
 import type { SessionEventOutcome } from "../auto-reply/reply/session-event-contract.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
-import { loadExactSessionEntry, replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import {
+  loadExactSessionEntry,
+  patchSessionEntryCore,
+  replaceSessionEntry,
+} from "../config/sessions/session-accessor.js";
+import { SessionTranscriptWriterClaimReboundError } from "../config/sessions/session-transcript-writer-claim-error.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { shouldWake } from "../sessions/owed.js";
+import { sessionChanges } from "../sessions/session-row-changes.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   createGatewaySchedulerClock,
@@ -133,7 +139,6 @@ it.for([
       shape === "exec-completion" ? createDeferredCore<SessionEventOutcome>() : undefined;
     const execAccepted = createDeferredCore<{ ok: true }>();
     if (execCompletion) {
-      // Hold completion before admission, when no session-controller work exists yet.
       vi.spyOn(sessionEventBatch, "enqueueBatchedSessionEventForHost").mockReturnValue({
         id: "synthetic-exec-completion",
         cancel: () => true,
@@ -218,7 +223,6 @@ it.for([
             delivered: false,
           });
           await execCompletion.promise;
-          // A cancelled wake withholds its owed row asynchronously; the sweep reads stored rows.
           await vi.waitFor(async () => expect(await shouldWake(chatRef(target))).toBe(false));
           await clock.advanceBy(60_000);
           expect(loadExactSessionEntry(target)!.entry.status).toBe("failed");
@@ -242,17 +246,69 @@ it.for([
   }),
 );
 
-it("revisits parked rows and discovers a wait after final delivery clears", () =>
+it("settles other parked sessions when a writer changes before a failure receipt", () =>
+  withSessionRowProjectionState(async (create) => {
+    const cfg = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    const waiters = ["first", "second"].map((name) =>
+      seedProjectionRow(name, {
+        lifecycleRunId: name,
+        activeWriterRunId: name,
+        lifecycleRevision: name,
+        endedAt: 100,
+      }),
+    );
+    const projection = await create({ cfg, modelCatalog: [] });
+    const context = createContext([], () => cfg);
+    const resolveGatewayContext = () => context;
+    context.resolveGatewayContext = resolveGatewayContext;
+    bindSessionRowProjection(context, () => projection);
+
+    let replacement: Promise<unknown> | undefined;
+    let claimedKey: string | undefined;
+    const unsubscribe = sessionChanges.subscribe((change) => {
+      if (!("sessionKey" in change)) {
+        return;
+      }
+      const row = waiters.find(({ scope }) => scope.sessionKey === change.sessionKey);
+      if (!row) {
+        return;
+      }
+      unsubscribe();
+      claimedKey = row.scope.sessionKey;
+      replacement = patchSessionEntryCore(row.target, () => ({ activeWriterRunId: "successor" }));
+    });
+    try {
+      await expect(
+        sweepUnreachableSessionYields(resolveGatewayContext, new AbortController().signal),
+      ).rejects.toThrow(SessionTranscriptWriterClaimReboundError);
+    } finally {
+      unsubscribe();
+      await replacement;
+    }
+    expect(claimedKey).toBeDefined();
+    for (const { target } of waiters) {
+      const entry = loadExactSessionEntry(target)?.entry;
+      if (target.sessionKey === claimedKey) {
+        expect(entry?.activeWriterRunId).toBe("successor");
+      } else {
+        expect(entry?.lastRunError).toContain("no registered continuation");
+      }
+    }
+  }));
+
+it.each(["final delivery", "a newer writer"])("revisits parked rows after %s clears", (blocker) =>
   withSessionRowProjectionState(async (create) => {
     const cfg = { agents: { entries: { main: {} } } };
     setRuntimeConfigSnapshot(cfg);
     const ordinary = seedProjectionRow("ordinary");
     const waiter = seedProjectionRow("waiter", {
       lifecycleRunId: "parked-run",
-      activeWriterRunId: "parked-run",
+      activeWriterRunId: blocker === "a newer writer" ? "successor" : "parked-run",
       lifecycleRevision: "parked-revision",
       endedAt: 100,
-      pendingFinalDelivery: { kind: "transport-only", createdAt: 100 },
+      pendingFinalDelivery:
+        blocker === "final delivery" ? { kind: "transport-only", createdAt: 100 } : undefined,
     });
     const projection = await create({ cfg, modelCatalog: [] });
     const context = createContext([], () => cfg);
@@ -284,6 +340,7 @@ it("revisits parked rows and discovers a wait after final delivery clears", () =
     try {
       await replaceSessionEntry(waiter.target, {
         ...waiter.entry,
+        activeWriterRunId: blocker === "a newer writer" ? undefined : "parked-run",
         pendingFinalDelivery: undefined,
       });
       expect(await sweep()).toContain(waiter.scope.sessionKey);
@@ -297,4 +354,5 @@ it("revisits parked rows and discovers a wait after final delivery clears", () =
     expect(loadExactSessionEntry(waiter.target)?.entry.lastRunError).toContain(
       "no registered continuation",
     );
-  }));
+  }),
+);

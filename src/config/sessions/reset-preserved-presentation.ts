@@ -1,6 +1,5 @@
 import type { SessionEntry } from "./types.js";
 
-/** A logical conversation keeps its organization and display choices across reset. */
 export function preserveResetSessionPresentation(entry: SessionEntry | undefined) {
   return {
     label: entry?.label,
@@ -15,5 +14,6 @@ export function preserveResetSessionPresentation(entry: SessionEntry | undefined
     topicName: entry?.topicName,
     pinnedAt: entry?.pinnedAt,
     sidebarRoot: entry?.sidebarRoot,
+    $sidebarParentKey: entry?.$sidebarParentKey,
   };
 }

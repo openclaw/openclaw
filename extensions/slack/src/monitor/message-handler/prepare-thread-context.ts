@@ -33,6 +33,11 @@ function formatSlackThreadLabelSnippet(text: string): string {
   return truncateUtf16Safe(text.replace(/\s+/g, " "), 80);
 }
 
+export function formatSlackThreadLabel(roomLabel: string, body: string) {
+  const snippet = formatSlackThreadLabelSnippet(body);
+  return `Slack thread ${roomLabel}${snippet ? `: ${snippet}` : ""}`;
+}
+
 type SlackSessionResetFreshness =
   | {
       state: "missing";
@@ -114,8 +119,6 @@ export async function resolveSlackThreadContextData(params: {
   const threadHistoryMedia: SlackMediaResult[] = [];
   let threadLabel: string | undefined;
   let threadStarterMedia: SlackMediaResult[] | null = null;
-  // Gateway startup supplies the full channel runtime, but the public surface
-  // intentionally keeps non-context helpers untyped for external plugins.
   const threadSessionFreshness =
     params.isThreadReply && params.threadTs
       ? await (
@@ -143,8 +146,6 @@ export async function resolveSlackThreadContextData(params: {
   const isMissingThreadSession = threadSessionFreshness
     ? threadSessionFreshness.state === "missing"
     : threadSessionPreviousTimestamp === undefined;
-  // A zero updatedAt is an explicit reset tombstone, not an outbound-created row.
-  // Rehydrating it would resurrect history that the reset intentionally discarded.
   const isOutboundOnlyThreadSession =
     threadSessionFreshness !== undefined &&
     threadSessionFreshness.state !== "missing" &&
@@ -202,10 +203,7 @@ export async function resolveSlackThreadContextData(params: {
 
   if (starter?.text && includeStarterContext) {
     threadStarterBody = starter.text;
-    const snippet = formatSlackThreadLabelSnippet(starter.text);
-    threadLabel = `Slack thread ${params.roomLabel}${snippet ? `: ${snippet}` : ""}`;
-    // Root media seeds a new thread session once. Rehydrating it later makes
-    // old files look like current-turn uploads and repeats media processing.
+    threadLabel = formatSlackThreadLabel(params.roomLabel, starter.text);
     if (
       shouldSeedInitialThreadContext &&
       !params.effectiveDirectMedia &&
@@ -230,7 +228,6 @@ export async function resolveSlackThreadContextData(params: {
           body: threadStarterBody,
           files: attachmentContent.files,
           unavailableMediaCount: attachmentContent.unavailableMediaCount,
-          // Prompt serialization truncates long starter bodies from the tail.
           prependUnavailable: true,
         });
       }
@@ -259,7 +256,6 @@ export async function resolveSlackThreadContextData(params: {
     params.historyLimit ?? Number.POSITIVE_INFINITY,
   );
 
-  // A room reply keeps its bot-authored root even when either limit disables history reads.
   const includeRoomBotRoot = params.historyLimit !== undefined && includeBotStarterAsRootContext;
   if (shouldLoadInitialThreadHistory && (threadInitialHistoryLimit > 0 || includeRoomBotRoot)) {
     const currentBotRootTs = starter?.ts ?? params.threadTs;
@@ -291,14 +287,13 @@ export async function resolveSlackThreadContextData(params: {
     }
 
     const enrichedStarter = threadStarterBody && threadStarterBody !== starter?.text;
-    const includeChannelStarter =
+    const includeRoomStarter =
       params.historyLimit !== undefined &&
-      !params.isGroupDm &&
       threadStarterBody &&
       threadHistory.length > 0 &&
       !params.excludedMessageIds?.has(currentBotRootTs);
     const rootContext =
-      starter && (includeBotStarterAsRootContext || enrichedStarter || includeChannelStarter)
+      starter && (includeBotStarterAsRootContext || enrichedStarter || includeRoomStarter)
         ? { ...starter, ts: currentBotRootTs }
         : null;
     const threadHistoryWithRoot =
@@ -312,8 +307,6 @@ export async function resolveSlackThreadContextData(params: {
         : threadHistory;
 
     if (threadHistoryWithRoot.length > 0) {
-      // MPIM roots stay on the flat group session. Outbound delivery may create
-      // the reply-thread session before its first inbound turn, so recover its replies.
       const retainCurrentBotHistory =
         params.isGroupDm && (isMissingThreadSession || isOutboundOnlyThreadSession);
       const threadHistoryWithoutCurrentBot = threadHistoryWithRoot.filter(

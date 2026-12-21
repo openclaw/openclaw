@@ -12,11 +12,6 @@ import type { CodexConfigReadResponse } from "./protocol-control-plane.js";
 import type { StartedCodexAttemptResources } from "./run-attempt-start.js";
 import { hasAuthoredCodexBaseInstructions } from "./thread-prompt.js";
 
-/**
- * Codex records its base instructions and AGENTS.md injection only in its own rollout;
- * app-server responses expose neither. Undefined means no readable local record (or an
- * abandoned read), which leaves AGENTS.md unverified; it never fails the turn.
- */
 export async function readCodexNativeModelContext(
   resources: StartedCodexAttemptResources,
   signal: AbortSignal,
@@ -44,17 +39,10 @@ export async function readCodexNativeModelContext(
       ),
     );
     const config = thread.preparedEffectiveConfig;
-    // Without an authored base, OpenClaw sends its own base as `baseInstructions` on
-    // thread/start and thread/resume, and the report already counts it with OpenClaw's
-    // instructions; session_meta holds a copy of that same text.
     if (!hasAuthoredCodexBaseInstructions({ nativeConfig: config })) {
       const { baseInstructions: _sentByOpenClaw, ...native } = recorded;
       return native;
     }
-    // With an authored base OpenClaw sends none. session_meta keeps the creation-time text,
-    // while a thread Codex loads runs with its config override (codex-rs/core/src/session/
-    // mod.rs: config base_instructions before session_meta). A thread started or forked
-    // this attempt recorded its live text, so only resumes can differ.
     return thread.lifecycle.action === "resumed" && config
       ? await withConfiguredBaseInstructions(recorded, config, thread.threadId, signal)
       : recorded;
@@ -69,19 +57,12 @@ export async function readCodexNativeModelContext(
   }
 }
 
-/**
- * Codex's base-instruction override: the trimmed `model_instructions_file`, else
- * `instructions` (codex-rs/core/src/config/mod.rs). A resumed thread may be a warm thread
- * Codex loaded before the file changed, and thread/resume reuses a loaded thread without
- * reloading config, so the result is an estimate. A failed read keeps the rollout result.
- */
 async function withConfiguredBaseInstructions(
   recorded: CodexNativeModelContext,
   config: CodexConfigReadResponse,
   threadId: string,
   signal: AbortSignal,
 ): Promise<CodexNativeModelContext> {
-  // Codex resolves the path against its config layer before config/read reports it.
   const file = readCodexAuthoredConfigValue(config, "model_instructions_file");
   const instructions = config.config.instructions;
   if (typeof file !== "string") {

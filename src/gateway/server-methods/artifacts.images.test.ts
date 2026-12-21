@@ -641,7 +641,6 @@ describe("persisted chat image artifact recovery", () => {
           "artifact_not_found",
         );
       }
-      // An uncommitted tool event has no transcript identity to authorize a later fetch.
       expect(projectChatDisplayMessage(message)).not.toHaveProperty("content.2.artifactId");
     });
   });

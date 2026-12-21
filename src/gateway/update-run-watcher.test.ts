@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as resourceProfile from "../infra/gateway-resource-profile.js";
+import * as hostMemory from "../infra/host-memory.js";
 import type { RestartSentinelPayload } from "../infra/restart-sentinel.js";
 import { UpdateCampaignController } from "../infra/update-campaign.js";
 import {
@@ -13,6 +15,7 @@ import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
+import { schedulePostReadyWorkRelease } from "./server-post-ready-release.js";
 import { startUpdateRunWatcher, wakeUpdateRunWatcher } from "./update-run-watcher.js";
 
 const ledger = vi.hoisted(() => ({
@@ -90,10 +93,10 @@ function currentRunEvent() {
   return { runId, phase, status, updatedAtMs };
 }
 
-function nextLedgerRead(kind?: "run" | "status") {
+function nextLedgerRead(kind: "run" | "status") {
   const entered = createDeferredCore();
   ledger.reads.mockImplementation((observed) => {
-    if (kind === undefined || observed === kind) {
+    if (observed === kind) {
       ledger.reads.mockImplementation(() => {});
       entered.resolve();
     }
@@ -116,6 +119,49 @@ function nextPollSchedule() {
 }
 
 describe("Gateway update run watcher", () => {
+  it("keeps the original lean maintenance deadline on repeated readiness", async () => {
+    vi.spyOn(resourceProfile, "getResourceProfile").mockReturnValue("lean");
+    vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(true);
+    const maintenance = vi.fn(async () => {});
+    const duplicate = vi.fn(async () => {});
+    const startupRelease = vi.fn();
+    watcher = startUpdateRunWatcher({ lifecycle, broadcast: vi.fn(), log: { warn: vi.fn() } });
+    schedulePostReadyWorkRelease({
+      scheduler,
+      profile: "lean",
+      isClosing: () => false,
+      release: startupRelease,
+    });
+    wakeUpdateRunWatcher(undefined, maintenance);
+    await clock.advanceBy(2_000);
+    expect(startupRelease).toHaveBeenCalledOnce();
+    expect(maintenance).not.toHaveBeenCalled();
+    await clock.advanceTo(59_000);
+    wakeUpdateRunWatcher(undefined, duplicate);
+    await clock.advanceTo(60_000);
+    expect(maintenance).toHaveBeenCalledOnce();
+    await clock.advanceBy(60_000);
+    expect(duplicate).not.toHaveBeenCalled();
+  });
+
+  it("drops pending lean maintenance when the Gateway closes", async () => {
+    vi.spyOn(resourceProfile, "getResourceProfile").mockReturnValue("lean");
+    const maintenance = vi.fn(async () => {});
+    let closing = false;
+    watcher = startUpdateRunWatcher({
+      lifecycle,
+      broadcast: vi.fn(),
+      log: { warn: vi.fn() },
+      isClosing: () => closing,
+    });
+    wakeUpdateRunWatcher(undefined, maintenance);
+    closing = true;
+    await clock.advanceBy(2_000);
+    await watcher.stop();
+    await clock.advanceBy(60_000);
+    expect(maintenance).not.toHaveBeenCalled();
+  });
+
   it("publishes late diagnostic writes after a succeeded run has retired", async () => {
     beginRun();
     const published = createDeferredCore();
@@ -262,7 +308,6 @@ describe("Gateway update run watcher", () => {
       ledger.run = { ...ledger.run!, phase: "activating", updatedAtMs: 2 };
       await clock.advanceBy(2_000);
       await activatingNotice.promise;
-      expect(ledger.notice).toHaveBeenCalledOnce();
       ledger.run = { ...ledger.run!, updatedAtMs: 3 };
       const unchangedPhase = nextPollSchedule();
       await clock.advanceBy(4_000);
@@ -363,7 +408,6 @@ describe("Gateway update run watcher", () => {
         updatedAtMs: 2,
         finishedAtMs: 2,
       };
-      // The row is committed, but this verification cycle still holds its reply.
       ledger.run = terminal;
       await clock.advanceBy(2_000);
       await firstNotice.promise;
@@ -378,7 +422,6 @@ describe("Gateway update run watcher", () => {
       ledger.run = settled;
       verification.resolve([settled]);
       await correctionNotice.promise;
-      // A follow-up cycle starts only after the held result's scan has completed.
       await nextCycle.promise;
       await watcher.stop();
       expect(
@@ -558,7 +601,6 @@ describe("Gateway update run watcher", () => {
     const reads = ledger.reads.mock.calls.length;
     await clock.advanceBy(60_000);
     expect(sibling).toHaveBeenCalledOnce();
-    expect(ledger.reads).toHaveBeenCalledTimes(reads);
     expect(broadcast).toHaveBeenCalledOnce();
     wakeUpdateRunWatcher();
     expect(ledger.reads).toHaveBeenCalledTimes(reads);

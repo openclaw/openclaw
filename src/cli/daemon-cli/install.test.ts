@@ -276,7 +276,6 @@ describe("runDaemonInstall", () => {
   ])(
     "checks caller custody before config preparation when change is $change",
     async ({ change, revision, definition }) => {
-      // The operator's change completed before this install subprocess captured its own snapshot.
       const current = {
         revision: "current-pin",
         definition: change === "none-absent" ? undefined : "current-service",
@@ -455,7 +454,6 @@ describe("runDaemonInstall", () => {
   });
 
   it("rejects an unsupported --runtime bun before replacing the durable copy a service runs", async () => {
-    // A service already runs the durable 1.0.0 copy; this CLI is npx openclaw@1.2.3.
     const root = tempDirs.make("openclaw-npx-bun-");
     const npxPackage = path.join(root, ".npm", "_npx", "abc", "node_modules", "openclaw");
     fs.mkdirSync(npxPackage, { recursive: true });
@@ -474,7 +472,6 @@ describe("runDaemonInstall", () => {
     const durableManifest = path.join(durablePackage, "package.json");
     fs.writeFileSync(durableManifest, '{"name":"openclaw","version":"1.0.0"}');
     fs.writeFileSync(path.join(durablePackage, "openclaw.mjs"), "");
-    // The install guard requires the account's canonical state dir.
     process.env.HOME = root;
     delete process.env.OPENCLAW_STATE_DIR;
     process.env.PATH = path.join(root, "no-bun");
@@ -484,7 +481,6 @@ describe("runDaemonInstall", () => {
       "gateway",
       "install",
     ]);
-    // The real planner selects the runtime; any Bun it probes (even a Bun test host) is 1.3.0.
     const probe = JSON.parse(nodeProbeOutput("26.12.1").stdout);
     runExecMock.mockResolvedValue({ stdout: JSON.stringify({ ...probe, bunVersion: "1.3.0" }) });
     const { buildGatewayInstallPlan } = await vi.importActual<
@@ -554,6 +550,47 @@ describe("runDaemonInstall", () => {
     expect(actionState.warnings).toContain(
       "Gateway service OPENCLAW_WRAPPER differs from the current wrapper install plan; refreshing the install.",
     );
+  });
+
+  it.each([false, "prepared-release"] as const)(
+    "prepares the installed package before activating the service (%s)",
+    async (prepared) => {
+      const adoption = vi
+        .spyOn(await import("./lifecycle.js"), "tryAdoptManagedGatewayPackage")
+        .mockResolvedValue(prepared);
+
+      await runDaemonInstall({ json: true, force: true });
+
+      if (prepared === false) {
+        expect(installDaemonServiceAndEmitMock).not.toHaveBeenCalled();
+      } else {
+        expect(installDaemonServiceAndEmitMock).toHaveBeenCalledOnce();
+        expect(adoption).toHaveBeenCalledBefore(installDaemonServiceAndEmitMock);
+      }
+    },
+  );
+
+  it("keeps environment wrapper staging out of resident release adoption", async () => {
+    const adoption = vi
+      .spyOn(await import("./lifecycle.js"), "tryAdoptManagedGatewayPackage")
+      .mockResolvedValue(undefined);
+    const { resolvePrefix } = await import("../../update/store.js");
+    const wrapper = "/usr/local/bin/openclaw-doppler";
+    process.env.OPENCLAW_WRAPPER = wrapper;
+    loadedService({
+      programArguments: [
+        resolveTestNodeExecPath(),
+        path.join(resolvePrefix(), "openclaw-launcher.mjs"),
+        "gateway",
+      ],
+    });
+
+    await runDaemonInstall({ json: true, force: true, stageOnly: true });
+
+    expect(actionState.failed).toEqual([]);
+    expect(readFirstInstallPlanArg().wrapperPath).toBe(wrapper);
+    expect(installDaemonServiceAndEmitMock).toHaveBeenCalledOnce();
+    expect(adoption).not.toHaveBeenCalled();
   });
 
   it("reinstalls when the installed service still runs from nvm even if the installer runtime does not", async () => {

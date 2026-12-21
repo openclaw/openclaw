@@ -41,7 +41,6 @@ export async function runEmbeddedAttemptExecutionPhase(
     agentSession: { activeSession, replaySafeTools },
     settleTracker: { abortActiveSession, trackPromptSettlePromise },
   } = sessionRuntime;
-  // Preparation can retire admission; never install an unfenced memory compactor.
   const assertActive = resolveAdmittedRunActiveAssertion(
     attempt.admittedRunContext,
     input.runAbortController.signal,
@@ -67,10 +66,12 @@ export async function runEmbeddedAttemptExecutionPhase(
   };
 
   const idleTimeoutTriggerRef: { current?: (error: Error) => void } = {};
-  // The stream subscription records tool lifecycle; it is created after the stream guards.
   const toolBoundaryRef: { current?: () => boolean } = {};
+  const streamGuardStartedAt = Date.now();
   const {
     normalizeToolCallIds,
+    measureRequestBoundaryCompaction,
+    startProviderRequestPreparation,
     onModelRequest,
     onModelUsage,
     getPromptCacheObservation,
@@ -81,14 +82,13 @@ export async function runEmbeddedAttemptExecutionPhase(
       repairedRejectedProviderReplay = true;
     },
     onIdleTimeout: (error) => {
-      // Compaction owns request failures and fallback; the stream watchdog
-      // already aborted that request. Keep its enclosing turn live.
       if (!activeSession.isCompacting) {
         idleTimeoutTriggerRef.current?.(error);
       }
     },
     diagnosticOwner,
   });
+  input.setup.recordPrepWait?.("stream-setup.stream-guard-install", streamGuardStartedAt);
   input.setup.prepStages.mark("stream-setup");
   input.setup.emitPrepStageSummary("stream-ready");
 
@@ -136,8 +136,6 @@ export async function runEmbeddedAttemptExecutionPhase(
     options?: Parameters<typeof activeSession.prompt>[1],
   ): Promise<void> =>
     withOwnedSessionTranscriptWrites(input.sessionLock.ownedTranscriptWriteContext, async () => {
-      // Prompting starts its own agent loop; reject before creating a loop that
-      // an already-aborted attempt can no longer cancel.
       if (input.runAbortController.signal.aborted) {
         return abortable(Promise.resolve());
       }
@@ -161,6 +159,7 @@ export async function runEmbeddedAttemptExecutionPhase(
   const preparedStream = prepareEmbeddedAttemptStream({
     attempt,
     agentSession: sessionRuntime.agentSession,
+    supportsNativeAudio: sessionRuntime.transport.supportsNativeAudio,
     toolSearchCatalogRef: toolBase.toolSearchCatalogRef,
     getUserTranscriptContexts: sessionRuntime.boundary.getUserTranscriptContexts,
     onModelUsage,
@@ -231,6 +230,8 @@ export async function runEmbeddedAttemptExecutionPhase(
   const preparedStreamRuntime = {
     abortable,
     normalizeToolCallIds,
+    measureRequestBoundaryCompaction,
+    startProviderRequestPreparation,
     cache: {
       onModelRequest,
       getObservation: getPromptCacheObservation,

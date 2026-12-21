@@ -58,7 +58,6 @@ export class TemplatePackageInstallError extends Error {
   }
 }
 
-// A stateless Add keeps this receipt only until it succeeds or its rollback finishes.
 const statelessPluginInstallStamps = new WeakMap<
   TemplatePackageReceipt,
   { pluginId: string; installedAt: string }
@@ -102,7 +101,6 @@ export async function installTemplatePackages(
   );
 }
 
-/** Undo only plugin installs made by this in-flight Add, before its agent is published. */
 export async function rollbackStatelessTemplatePackages(
   packages: TemplatePackageReceipt[],
   options: Pick<
@@ -154,7 +152,6 @@ export async function rollbackStatelessTemplatePackages(
         continue;
       }
       const activeLease = lease;
-      // The Add batch may be closed; CLI uninstall schedules its own runtime restart.
       const params: Parameters<typeof uninstallPluginWithPolicy>[0] = {
         pluginId: installed.pluginId,
         caller: "cli",
@@ -588,23 +585,17 @@ async function installTemplatePackagesUnlocked(
             status: "failed",
             updatedAtMs: options.nowMs ?? Date.now(),
           };
-        } catch {
-          // Preserve the installer error and its pending in-memory receipt.
-        }
+        } catch {}
       }
       try {
         await packageLease?.release();
         packageLease = null;
-      } catch {
-        // The rollback path will report a busy lease instead of mutating without ownership.
-      }
+      } catch {}
       if (pluginNotice && !pluginCompleted) {
         try {
           options.assertCurrent?.();
           await options.onSetupOutcome?.({ kind: "plugin-install", plugin: pluginNotice });
-        } catch {
-          // Preserve the install failure and retained receipts if notice delivery also fails.
-        }
+        } catch {}
       }
       const message = coerceErrorMessage(error);
       throw new TemplatePackageInstallError(
@@ -619,9 +610,7 @@ async function installTemplatePackagesUnlocked(
     } finally {
       try {
         await packageLease?.release();
-      } catch {
-        // Lease expiry recovers cleanup when the shared state database is unavailable.
-      }
+      } catch {}
     }
   }
 

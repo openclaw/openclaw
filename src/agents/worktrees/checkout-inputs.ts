@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import os from "node:os";
 import path from "node:path";
 import type { GitCommandOptions } from "../../infra/git-exec.js";
 import type { WorktreeGitPolicy } from "./checkout-git-config.js";
@@ -19,6 +21,7 @@ async function promptPaths(options: CheckoutSource): Promise<string[] | undefine
     options.destination,
     [
       "ls-files",
+      `--with-tree=${options.commit}`,
       "-z",
       "--format=%(objectmode) blob %(objectname)%x09%(path)",
       "--",
@@ -32,6 +35,7 @@ async function promptPaths(options: CheckoutSource): Promise<string[] | undefine
     ],
     {
       ...options.gitOptions,
+      env: { GIT_INDEX_FILE: path.join(os.tmpdir(), randomUUID()), GIT_NO_LAZY_FETCH: "1" },
       maxOutputBytes: 16 * 1024 ** 2,
     },
   );
@@ -89,7 +93,6 @@ async function promptPaths(options: CheckoutSource): Promise<string[] | undefine
   return selected.map((entry) => entry.path);
 }
 
-/** Materialize immutable prompt inputs; registration and rollback remain with the checkout owner. */
 export async function prepareWorktreePromptFiles(
   options: CheckoutSource & {
     destination: string;
@@ -100,21 +103,13 @@ export async function prepareWorktreePromptFiles(
   if (!(await resolveWorktreeCheckoutKey(options, "prompt"))) {
     return false;
   }
-  // The complete index already serves final checkout. Let Git select only
-  // prompt inputs instead of transferring and parsing every repository path.
-  options.onMaterializationStart();
-  await options.git.require(
-    options.destination,
-    ["read-tree", "--no-recurse-submodules", options.commit],
-    options.checkoutOptions,
-  );
   const paths = await promptPaths(options);
   if (!paths) {
     return false;
   }
   const attributes = await options.git.worker.buffered(
     options.destination,
-    ["check-attr", "--cached", "--all", "-z", "--stdin"],
+    ["check-attr", `--source=${options.commit}`, "--all", "-z", "--stdin"],
     { ...options.gitOptions, input: `${paths.join("\0")}\0`, maxOutputBytes: 1024 ** 2 },
   );
   const fields = splitNullBuffer(attributes.stdout);
@@ -130,11 +125,16 @@ export async function prepareWorktreePromptFiles(
   if (!safeAttributes) {
     return false;
   }
+  options.onMaterializationStart();
+  await options.git.require(
+    options.destination,
+    ["read-tree", "--no-recurse-submodules", options.commit],
+    options.checkoutOptions,
+  );
   const attributeFiles = paths
     .filter((name) => path.posix.basename(name) === ".gitattributes")
     .toSorted((a, b) => a.split("/").length - b.split("/").length);
   const files = paths.filter((name) => path.posix.basename(name) !== ".gitattributes");
-  // Seed attributes first, then cache file stats so full checkout preserves prompt files.
   for (const batch of [attributeFiles, files]) {
     if (batch.length) {
       await options.git.require(

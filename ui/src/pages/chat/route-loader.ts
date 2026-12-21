@@ -174,9 +174,6 @@ function resolvedSessionRouteData(params: {
   shortId?: string;
   mainTarget?: Extract<SessionPathTarget, { kind: "main" }>;
 }): Extract<ChatRouteData, { kind: "session" }> | null {
-  // The loader owns face resolution: a preference-derived open adopts the row's stored
-  // face, so the page renders that board directly and replaces the URL with the matching
-  // namespace instead of re-deriving a face from the path it was handed.
   const face = params.preferenceDerived ? resolveSessionPreferredFace(params.row) : params.face;
   const mainTarget = isUiGlobalSessionKey(params.row.key) ? params.mainTarget : undefined;
   const canonicalLocation = canonicalSessionLocation({
@@ -195,7 +192,6 @@ function resolvedSessionRouteData(params: {
     canonicalLocation &&
     params.isResolutionSourceCurrent()
   ) {
-    // A delayed response cannot transfer its key into a replacement connection.
     prepareSessionNavigationHandoff(
       params.context.gateway,
       canonicalLocation.pathname,
@@ -252,7 +248,6 @@ export async function loadChatRoute(
     target.slugCandidate &&
     context.sessions.cachedRoutingDefaults.scope === "per-sender"
   ) {
-    // Literal keys and display-name links share the scoped roster used by short links.
     await context.sessions.whenCachedRosterSettled();
     signal.throwIfAborted();
   }
@@ -278,7 +273,6 @@ export async function loadChatRoute(
       ? await resolveReference(revalidation.sessionKey)
       : undefined;
   if (revalidatedResolution === null) {
-    // A retired connection is retryable discovery, not authoritative absence.
     throw new Error("The Gateway connection changed while resolving the session.");
   }
   const defaultsUsable =
@@ -361,7 +355,6 @@ export async function loadChatRoute(
       }
     }
     if (needsGatewayResolution) {
-      // Exact keys win over names; warm names use the same scoped lookup as short links.
       const cachedRow =
         defaultsKnown && !revalidation
           ? (findUiSessionRow(context, target.sessionKey, target.agentId) ??
@@ -437,7 +430,6 @@ export async function loadChatRoute(
     return {
       kind: "session",
       sessionKey: cached.sessionKey,
-      // The connection-bound handoff has already validated this agent scope.
       agentId: target.agentId,
       ...sessionRouteHints(routeLocation),
       face,
@@ -451,9 +443,6 @@ export async function loadChatRoute(
   if (!cached && !preferenceDerived && !revalidation) {
     await context.sessions.whenCachedRosterSettled();
     signal.throwIfAborted();
-    // Only the pre-hello cached roster resolves a short id locally; a connected
-    // load keeps the Gateway's authoritative sessions.resolve answer. Routing
-    // hints belong to the same cache lifecycle, independently of agent discovery.
     if (
       context.gateway.snapshot.phase !== "connected" &&
       (defaultsUsable || context.sessions.cachedRoutingDefaults?.scope === "per-sender") &&
@@ -470,7 +459,6 @@ export async function loadChatRoute(
     const snapshot = await findSnapshotSessionReference(context, target);
     signal.throwIfAborted();
     if (snapshot) {
-      // Only authority canonicalizes; shortening a dashed UUID here can restart discovery.
       return {
         kind: "session",
         sessionKey: snapshot.key,
@@ -516,7 +504,6 @@ export async function loadChatRoute(
         });
         const confirmedLocation = canonical ? (canonical.canonicalLocation ?? routeLocation) : null;
         if (confirmedLocation) {
-          // The shell observes completion when the page republishes this route.
           data.canonicalLocation = confirmedLocation;
           delete data.canonicalLocationReady;
         }
@@ -529,8 +516,6 @@ export async function loadChatRoute(
     if (revalidatedResolution) {
       return missingSessionRouteData(context, face, target.agentId);
     }
-    // A mechanically composed literal, notably a full UUID, can match the short grammar.
-    // Only after the authoritative short lookup misses may its exact decoded key win.
     const literalResolution = await resolveReference(target.literalSessionKey);
     if (literalResolution?.kind === "unique") {
       const literal = resolvedSessionRouteData({
@@ -557,7 +542,6 @@ export async function loadChatRoute(
   }
   const resolved = resolvedSessionRouteData({
     ...presentation,
-    // RPC resolution owns the connection acquired after a cold route waited for hello.
     isResolutionSourceCurrent: resolution.isCurrent,
     row: resolution.session,
     cachedRoster: Boolean(
@@ -573,7 +557,6 @@ export async function loadChatRoute(
     : notFound({ routeId: face });
 }
 
-/** Page-level revalidation and preview preparation stay with the lazy loader. */
 export async function loadSessionPage(
   context: FullApplicationContext,
   face: BoardFace,
@@ -587,7 +570,6 @@ export async function loadSessionPage(
       : undefined;
   // SAFETY: Matching this face selects only this page's loadChatRoute result.
   const data = current?.data as ChatRouteData | undefined;
-  // Revalidating an established link must not adopt another session with the same prefix.
   const result = await loadChatRoute(
     context,
     location,
@@ -608,7 +590,6 @@ export async function loadSessionPage(
   return result;
 }
 
-/** The loader owns authoritative replacement of cached or reconnected routes. */
 export async function verifyChatSessionRoute(
   context: ApplicationContext,
   target: Pick<RouteMatch, "data" | "location" | "abortController">,
@@ -618,16 +599,21 @@ export async function verifyChatSessionRoute(
 ): Promise<void> {
   // SAFETY: Only chat/dashboard matches loaded here reach this owner.
   const data = target.data as ChatRouteData | undefined;
-  if (!current() || data?.kind !== "session") {
+  if (!current()) {
+    return;
+  }
+  if (verifySession && data?.kind === "unavailable-home") {
+    await revalidate();
+    return;
+  }
+  if (data?.kind !== "session") {
     return;
   }
   const reference = sessionRouteTargetFromLocation(context, target.location)?.target;
-  // Warm Home can render before hello reveals that its access needs confirmation.
   if (reference?.kind === "main" && homeSessionRequiresConfirmation(context.gateway.snapshot)) {
     await revalidate();
     return;
   }
-  // Other Home and explicit literal creation routes need not exist in storage.
   if (
     (!verifySession && !data.sessionResolutionFromCache) ||
     !reference ||

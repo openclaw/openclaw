@@ -1,3 +1,4 @@
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -395,6 +396,10 @@ describe("tools.effective handler", () => {
     expect(runtimeMocks.resolveEffectiveToolInventory).toHaveBeenCalledTimes(2);
     const inventoryField = field === "sessionId" ? "sessionId" : "workspaceDir";
     expect(resolveEffectiveToolInventoryArg(1)?.[inventoryField]).toBe(value);
+    const root = path.resolve(field === "spawnedWorkspaceDir" ? value : "/tmp/workspace-main");
+    expect(resolveEffectiveToolInventoryArg(1)).toMatchObject({
+      conversationCapabilityProfile: { workspace: { workspaceRoot: root, runtimeRoot: root } },
+    });
   });
 
   it("updates returned web_search availability when only the saved override changes", async () => {
@@ -402,7 +407,6 @@ describe("tools.effective handler", () => {
     const cfg: OpenClawConfig = {
       tools: { web: { search: { enabled: true, provider: "brave" } } },
     };
-    // Keep all other cache inputs and time fixed across both override transitions.
     for (const webSearch of [undefined, false, true, undefined]) {
       const { tools } = await previewInventory(cfg, { toolOverrides: { webSearch } });
       expect(tools.some((tool) => tool.id === "web_search")).toBe(webSearch !== false);
@@ -410,7 +414,6 @@ describe("tools.effective handler", () => {
   });
 
   it("previews managed GitHub tools through the real inventory without credential discovery", async () => {
-    // Keep the session and cache clock fixed while its selected runtime changes.
     freezeInventoryClock();
     for (const scenario of [
       { runtime: "openclaw", historical: "external", expected: true },
@@ -702,14 +705,14 @@ describe("tools.effective handler", () => {
     expect(runtimeMocks.resolveEffectiveToolInventory).toHaveBeenCalledTimes(2);
   });
 
-  it.each(["matched", "wrong agent", "wrong key", "worker turn", "inactive"])(
-    "projects remote-exec sandbox policy with local mode off (%s)",
+  it.each(["matched", "matched codex", "wrong agent", "wrong key", "inactive"])(
+    "projects the runner's placement tool policy with local mode off (%s)",
     async (scenario) => {
       const placement =
         scenario === "inactive"
           ? localPlacement()
           : activePlacement("session-1", {
-              executionMode: scenario === "worker turn" ? "worker-turn" : "remote-exec",
+              executionMode: "remote-exec",
               agentId: scenario === "wrong agent" ? "other" : "main",
               sessionKey: scenario === "wrong key" ? "agent:main:other" : "main:abc",
             });
@@ -717,7 +720,10 @@ describe("tools.effective handler", () => {
       const getMany = vi.fn(() => new Map());
       const prepareRuntimeRefresh = vi.fn();
       mockSession(
-        { sandboxMode: "off" },
+        {
+          sandboxMode: "off",
+          ...(scenario === "matched codex" ? { agentRuntimeOverride: "codex" } : {}),
+        },
         { cfg: { agents: { defaults: { sandbox: { mode: "off" } } } } },
       );
       mockMcpTools([makeMcpTool()]);
@@ -730,8 +736,10 @@ describe("tools.effective handler", () => {
         },
       );
       expectResponsesOk(respond);
+      // A native OpenClaw placement offers the Gateway-local surface, as the
+      // runner does; other harnesses keep the agent's sandbox tool policy.
       expect(payloadOf(respond).groups.some((group) => group.source === "mcp")).toBe(
-        scenario !== "matched",
+        scenario !== "matched codex",
       );
       expect(getManyAsync).toHaveBeenCalledWith(["session-1"]);
       expect(getMany).not.toHaveBeenCalled();
@@ -930,6 +938,28 @@ describe("tools.effective handler", () => {
         deniedBySession: true,
       },
     ]);
+  });
+
+  it("excludes both core and warm MCP tools for a model without tools", async () => {
+    runtimeMocks.acquireEffectiveToolInventoryRuntimeModelContext.mockImplementation(async () => ({
+      run: (project) =>
+        project({
+          modelApi: "openai-responses",
+          runtimeModel: makeProviderModelFixture({
+            id: "model",
+            provider: "fixture",
+            api: "openai-responses",
+            baseUrl: "https://catalog.example/v1",
+            compat: { supportsTools: false },
+          }),
+        }),
+      [Symbol.asyncDispose]: vi.fn(async () => {}),
+    }));
+    mockMcpTools([makeMcpTool()]);
+    const result = await readInventory({});
+    expect(runtimeMocks.buildBundleMcpToolsFromCatalog).toHaveBeenCalledOnce();
+    expect(result.tools).toEqual([]);
+    expect(result.notices?.filter((n) => n.id === "model-tools-unavailable")).toHaveLength(1);
   });
 
   it("quarantines warm MCP tools with schemas the runtime cannot project", async () => {

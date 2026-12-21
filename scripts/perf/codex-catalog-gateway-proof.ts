@@ -1,12 +1,3 @@
-/**
- * Real isolated Gateway WS sessions.catalog.list -> bundled Codex -> pinned native
- * app-server. A separate client proves health RPCs complete during a 350ms hold
- * inside actual native spawn. No credentials, inference, Team state, or btrfs claim.
- * node --import ./scripts/tsx.mjs scripts/perf/codex-catalog-gateway-proof.ts
- *   --state-dir <NEW task-owned directory>
- * Run the identical script on a baseline checkout for the red comparison; never
- * replace live candidate source while another test or reviewer uses it.
- */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -131,7 +122,6 @@ async function prove() {
         NODE_OPTIONS: `--import=${preload}`,
         OPENCLAW_CODEX_GATEWAY_PROOF_COMMAND: fixture.command,
         OPENCLAW_CODEX_GATEWAY_PROOF_EVENTS: eventPath,
-        // Hosted children stay in this isolated Gateway's group for bounded teardown.
         OPENCLAW_GATEWAY_HOST_LIFELINE: "stdin",
       },
       detached: process.platform !== "win32",

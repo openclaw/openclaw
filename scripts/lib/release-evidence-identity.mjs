@@ -1,4 +1,3 @@
-// Producer and verifier identities are independent of release result projection.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -90,14 +89,10 @@ export function normalizeWorkflowPathRef(ref) {
   return `refs/heads/${ref}`;
 }
 
-// Projection only: the strict verifier authenticates recovery producer authority
-// and the unchanged original plan before any publication decision.
 export function releaseEvidenceProducerTuple(manifest) {
   return manifest.recovery?.producer ?? manifest;
 }
 
-// This projects an eligible retained producer context. Only the strict FRV
-// verifier authenticates both admissions and the unchanged artifact descriptors.
 export function retainedPublicationArtifactSource(manifest) {
   const selected = manifest?.publicationArtifactSource;
   if (selected !== undefined) {
@@ -131,8 +126,6 @@ export function retainedPublicationArtifactSource(manifest) {
       runId: recovery.originalParent.runId,
       candidateSha: manifest.targetSha,
       workflow: {
-        // A reused normal-CI child can retain a different transport. The npm
-        // artifact owner records the original qualification transport itself.
         ref: manifest.publicationArtifacts?.npmPreflight?.producer?.workflowRef?.split("@")[1],
         sha: recovery.candidateBinding.request.toolingSha,
       },
@@ -193,9 +186,6 @@ export function resolveVerifierIdentity(
         "git",
         ["-C", repositoryRoot, "show", `${normalizedSourceSha}:${RELEASE_EVIDENCE_SCRIPT}`],
         {
-          // Evidence verification must stay local-deterministic: in a partial
-          // clone a missing blob would otherwise trigger a promisor network
-          // fetch (hang/minutes) inside this security check.
           env: { ...process.env, GIT_NO_LAZY_FETCH: "1" },
           maxBuffer: 16 * 1024 * 1024,
           stdio: ["ignore", "pipe", "pipe"],

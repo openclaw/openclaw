@@ -33,9 +33,7 @@ export type ClientVoiceSessionRecord = SchemaContract<
   closedAt?: number;
   effects: ClientVoiceToolEffect[];
   digestDeliveredAt?: number;
-  /** Declared at create when the client speaks the transcript protocol (sent sessionKey). */
   transcriptCapable?: boolean;
-  /** Set once a finalized user utterance persisted; records observed transcript capability. */
   hasUserTranscript?: boolean;
 };
 
@@ -87,7 +85,6 @@ const clientVoiceSessionRecordSchema = z.looseObject({
           })
         : [],
     ),
-  /** Bounded hashes of transcript entries that must succeed before close can commit. */
   transcriptFailureKeys: z
     .unknown()
     .optional()

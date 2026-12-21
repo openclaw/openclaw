@@ -8,6 +8,8 @@ import { readSessionForkSource } from "../sessions/input-provenance.js";
 import { normalizeDeliveryContext } from "../utils/delivery-context.shared.js";
 import { readWebchatMcpRequester } from "./agent-bundle-mcp-webchat-requester.js";
 import { resolveAgentWorkspaceDir, resolveSessionAgentIds } from "./agent-scope.js";
+import { hasLanceDbImportSource } from "./knowledge-memory-scribe.js";
+import { isMemoryScribeSelection } from "./knowledge-scribe-scope.js";
 import { modelKey } from "./model-ref-shared.js";
 import type { OpenClawToolsOptions, OpenClawToolsWithListing } from "./openclaw-tools.types.js";
 import { captureUserMessageExcerptResolver } from "./tools/user-message-excerpt.js";
@@ -58,6 +60,7 @@ export type OpenClawPluginToolOptions = Pick<
   | "sandbox"
   | "abortSignal"
   | "pluginExecutionSkillsSnapshot"
+  | "resolveSessionExec"
   | "pluginExecutionAuthority"
 > & {
   pluginToolSandbox?: {
@@ -65,18 +68,14 @@ export type OpenClawPluginToolOptions = Pick<
     pluginId: string;
     toolName: string;
   };
-  /** Factory metadata only: do not change tool policy for a directly admitted turn. */
   recordedInputProvenance?: OpenClawToolsOptions["inputProvenance"];
   activeProjectKeys?: readonly string[];
   approvalReviewerDeviceId?: string;
-  /** Plugin whose runtime tool grant this run carries (a plugin-started fork). */
   runtimePluginToolOwnerId?: string;
 };
 
-/** Construction can carry plugin-only facts without lending them to core tool policy. */
 export type ToolFactoryOptions = OpenClawToolsOptions &
   Pick<OpenClawPluginToolOptions, "recordedInputProvenance" | "pluginToolSandbox"> & {
-    /** Names owned by tools assembled before this factory. */
     existingToolNames?: ReadonlySet<string>;
   };
 
@@ -93,6 +92,31 @@ export function resolveOpenClawPluginToolInputs(params: {
   if (options?.memoryAudience) {
     assertMemoryAudienceSession(options.memoryAudience, sessionKey);
   }
+  const scribe = options?.toolBindings?.knowledge_scribe;
+  const audience = options?.memoryAudience;
+  const config = resolvedConfig ?? options?.config ?? {};
+  const selected = isMemoryScribeSelection(scribe) && scribe.sources.includes("lancedb");
+  const canRead =
+    audience?.kind === "owner-private" &&
+    !options?.sandboxed &&
+    !options?.sandbox?.enabled &&
+    !options?.pluginToolSandbox;
+  const toolBindings = selected
+    ? {
+        ...options?.toolBindings,
+        knowledge_memory_import_expects_lancedb: hasLanceDbImportSource(config),
+        ...(canRead
+          ? {
+              knowledge_memory_import_lancedb: {
+                read: async (cursor?: string, signal?: AbortSignal) => {
+                  const { readLanceDbImportPage } = await import("./knowledge-memory-import.js");
+                  return readLanceDbImportPage(config, audience.agentId, cursor, signal);
+                },
+              },
+            }
+          : {}),
+      }
+    : options?.toolBindings;
   const { sessionAgentId } = resolveSessionAgentIds({
     sessionKey,
     config: resolvedConfig,
@@ -113,8 +137,6 @@ export function resolveOpenClawPluginToolInputs(params: {
           ...(modelProvider && modelId ? { modelRef: modelKey(modelProvider, modelId) } : {}),
         }
       : undefined;
-  // Delivery context is normalized once here so plugin tools receive the same
-  // channel/account/thread shape as gateway-delivered agent tools.
   const deliveryContext = normalizeDeliveryContext({
     channel: options?.agentChannel,
     to: options?.agentTo ?? options?.currentMessagingTarget ?? options?.currentChannelId,
@@ -142,7 +164,6 @@ export function resolveOpenClawPluginToolInputs(params: {
         ? {
             backgroundRun: {
               sourceSessionKey: forkSource,
-              // Only a plugin's own fork carries its tool grant; core forks have no plugin owner.
               ...(options?.runtimePluginToolOwnerId
                 ? { ownerPluginId: options.runtimePluginToolOwnerId }
                 : {}),
@@ -154,7 +175,7 @@ export function resolveOpenClawPluginToolInputs(params: {
         : options?.approvalReviewerDeviceId
           ? [options.approvalReviewerDeviceId]
           : undefined,
-      toolBindings: options?.toolBindings,
+      toolBindings,
       activeProjectKeys: options?.activeProjectKeys,
       conversationRecall: options?.conversationRecall,
       activeModel,
