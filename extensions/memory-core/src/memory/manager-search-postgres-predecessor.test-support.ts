@@ -1,6 +1,3 @@
-// Frozen keyword-search owner from 59baf4a051665750eb7055d0cec991d9876526df (agent schema v35).
-// Independent pre-index oracle for rows, order, scores, and source work; preserve its SQL.
-// Vector-only code is omitted. There is no dependency on the new exact-path expressions.
 import { sql, type RawBuilder } from "kysely";
 import {
   admitStoreSearch,
@@ -103,8 +100,6 @@ function bodyStatement(
   if (query.sourceFilter.excludedSessionPaths?.length) {
     selected = selected.where(sessionExclusion(query.sourceFilter.excludedSessionPaths));
   }
-  // Rank each match once; fetch payloads and calibrate scores only after LIMIT.
-  // Calibration is monotone, so native rank retains the same ordering and ties.
   return k
     .with(
       (cte) => cte("ranked").materialized(),
@@ -131,7 +126,6 @@ function projectBodyRows(
   rows: KeywordRow[],
   query: MemoryKeywordWorkerQuery["body"],
 ): BodyResult[] {
-  // Native ranking stays engine-local; the manager keeps its shared hybrid weights.
   return rows.map((row) =>
     Object.assign(projectMemorySearchRow(row, query.snippetMaxChars, row.rank), {
       textScore: row.rank,
@@ -157,7 +151,6 @@ function textMatch(
   index: TextIndex,
   query: TextQuery,
 ): RawBuilder<boolean> {
-  // Compose contains predicates here; the engine's compound tsquery accepts lexical terms only.
   if (query.kind === "all" || query.kind === "any") {
     const clauses = query.clauses.map((clause) => textMatch(fullText, index, clause));
     return query.kind === "all"
@@ -179,7 +172,6 @@ function textRank(
   if (query.kind !== "all" && query.kind !== "any") {
     return fullText.rank(index, query).value;
   }
-  // Give each query term equal weight while keeping substring relevance inside PostgreSQL.
   const ranks = query.clauses.map((clause) => textRank(fullText, index, clause, tokenizer));
   return sql<number>`(${sql.join(ranks, sql` + `)}) / ${ranks.length}`;
 }
@@ -188,8 +180,6 @@ function calibrateTextRank(
   rank: RawBuilder<number>,
   tokenizer?: "unicode61" | "trigram",
 ): RawBuilder<number> {
-  // Fixed median/p90 least-squares fit to the old cover-density scale using
-  // 28,100 PGSEARCHPATH body scores, rounded to two significant digits.
   return tokenizer === "trigram" ? rank : sql<number>`${rank} / (${rank} + 0.0027)`;
 }
 
@@ -332,14 +322,11 @@ function searchIndependentBranches(database: EngineConnection, query: MemoryKeyw
     bodyStatement(database, query.body),
     ...pathStatements(database, query.path),
   ].filter((statement) => statement !== undefined);
-  // Each branch retains its own ORDER BY/LIMIT; UNION ALL must not deduplicate
-  // a chunk that independently matches both its body and path.
   const union = sql<KeywordBranchRow>`(${sql.join(
     statements.map((statement) => sql`(${statement})`),
     sql` UNION ALL `,
   )})`;
   const fallback = bodyStatement(database, query.body, true);
-  // Relax the body query only if every primary branch is empty in this snapshot.
   const matches = fallback
     ? sql<KeywordBranchRow>`(WITH primary_matches AS MATERIALIZED ${union}
         SELECT * FROM primary_matches
@@ -391,7 +378,6 @@ export async function searchPredecessorPostgresMemoryKeyword(
   try {
     return searchIndependentBranches(database, query);
   } catch {
-    // Recover independent results and errors if only one branch is unavailable.
     result = {
       body: run(() => searchBody(database, query.body)),
       path: run(() => searchPaths(database, query.path)),

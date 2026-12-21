@@ -1,9 +1,8 @@
-/** Selection, preparation and dispatch share one mailbox-owned lifecycle. */
 import {
   prepareNextDeliveryGroup,
   resolveFollowupDeliveryStorageKey,
 } from "../auto-reply/reply/queue/delivery-context.js";
-import { runOutsideAdmittedGenerationScopes } from "../auto-reply/reply/queue/drain-admission-scope.js";
+import { runOutsideAdmittedTurnScopes } from "../auto-reply/reply/queue/drain-admission-scope.js";
 import { requiresIndividualCollectDrain } from "../auto-reply/reply/queue/envelope.js";
 import { updateFollowupRetryHeartbeatsWithCustody } from "../auto-reply/reply/queue/pre-adoption-heartbeat.js";
 import {
@@ -28,10 +27,11 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { AgentDatabaseExecutionAdmissionClosedError } from "../state/agent-database-admission-error.js";
 import { evaluateTurnAdmission, isMutationOwnedTurn } from "./session-controller.admission-rule.js";
-import type {
-  SessionControllerInput,
-  SessionControllerMailboxClaim,
-  SessionControllerMailbox,
+import {
+  holdsSessionControllerTurnOrder,
+  type SessionControllerInput,
+  type SessionControllerMailboxClaim,
+  type SessionControllerMailbox,
 } from "./session-controller.contracts.js";
 import { logSessionControllerSourceClaim } from "./session-controller.diagnostics.js";
 import { captureSessionControllerMailboxSummarySources as summaryCandidates } from "./session-controller.mailbox-cleanup.js";
@@ -49,54 +49,95 @@ type MailboxSelection = {
   prepareDelivery: boolean;
 };
 
+function readSelectionRefusal(
+  mailbox: SessionControllerMailbox,
+  first: SessionControllerInput,
+  eligible: readonly SessionControllerInput[],
+  admission: ReturnType<typeof evaluateTurnAdmission>,
+): string | undefined {
+  if (!admission.admitted) {
+    return admission.reason;
+  }
+  if (first.retirementRequested) {
+    return "retirement-requested";
+  }
+  if (first.phase !== "waiting") {
+    return `input-${first.phase}`;
+  }
+  if (first.injection) {
+    return "injection-pending";
+  }
+  if (first.withdrawalHolds > 0) {
+    return "withdrawal-hold";
+  }
+  // Settled predecessors yield to the next steer before fallback dispatch;
+  // an unresolved raw reservation still needs its earlier turn selected.
+  if (eligible.find((input) => !input.claim && !input.injectionOrder.resolved)?.injection) {
+    return "earlier-injection-pending";
+  }
+  if (
+    eligible.some(
+      (input) =>
+        input.injection?.admitted || (input.policy.mode === "interrupt" && input.injection),
+    )
+  ) {
+    return "injection-admitted";
+  }
+  if (first.ready || first.task) {
+    return undefined;
+  }
+  if (first.payload === "unbound") {
+    return "unbound-payload";
+  }
+  if (!mailbox.dispatchEnabled) {
+    return "dispatch-disabled";
+  }
+  if (!mailbox.dispatch) {
+    return "no-dispatch";
+  }
+  return first.source ? undefined : "no-source";
+}
+
 function selectSessionControllerMailbox(
   mailbox: SessionControllerMailbox,
 ): MailboxSelection | undefined {
-  const { owner, priority } = mailbox;
+  const { owner } = mailbox;
   const summaries = summaryCandidates(mailbox);
   const eligible = mailbox.entries.filter(
-    (input) => input.phase !== "consumed" && !input.claim?.operation?.admissionRetired,
+    (input) => input.phase !== "consumed" && holdsSessionControllerTurnOrder(input),
   );
-  // A mutation awaits its own turn, so that turn precedes inputs its fence keeps waiting.
+  let priority = mailbox.priority;
+  if (!priority) {
+    for (const input of eligible) {
+      const order = input.steer?.requestedAtSequence;
+      if (order !== undefined && order < (priority?.steer?.requestedAtSequence ?? Infinity)) {
+        priority = input;
+      }
+      if (!input.claim && !input.injectionOrder.resolved) {
+        break;
+      }
+    }
+  }
   const first =
     eligible.find((input) => isMutationOwnedTurn(owner, input)) ?? priority ?? eligible[0];
+  mailbox.selectionRefusal = undefined;
   if (!first) {
     return undefined;
   }
   if (!first.ready && !first.task && isGatewayRestartDraining()) {
-    // Do not start queued policy preparation that would resume on rollback alone.
     mailbox.dispatchEnabled = false;
+    mailbox.selectionRefusal = { reason: "gateway-draining", input: first };
     return undefined;
   }
-  // Settled predecessors yield to the next steer before fallback dispatch;
-  // an unresolved raw reservation still needs its earlier turn selected.
-  const pendingInjection = eligible.find(
-    (input) => !input.claim && !input.injectionOrder.resolved,
-  )?.injection;
   const admission = evaluateTurnAdmission(owner, {
     kind: first.taskTurnKind ?? (first.custody.enqueued ? "queued_followup" : "visible"),
     sessionKey: owner.key,
     registeredEntry: sessionControllers.get(owner.id),
     selectedInput: first,
   });
-  if (
-    !admission.admitted ||
-    first.retirementRequested ||
-    first.phase !== "waiting" ||
-    first.injection ||
-    first.withdrawalHolds > 0 ||
-    pendingInjection ||
-    eligible.some(
-      (input) =>
-        input.injection?.admitted || (input.policy.mode === "interrupt" && input.injection),
-    ) ||
-    (!first.ready &&
-      !first.task &&
-      (first.payload === "unbound" ||
-        !mailbox.dispatchEnabled ||
-        !mailbox.dispatch ||
-        !first.source))
-  ) {
+  const refusal = readSelectionRefusal(mailbox, first, eligible, admission);
+  if (refusal) {
+    mailbox.selectionRefusal = { reason: refusal, input: first };
     return undefined;
   }
   let sources = first.source ? [first.source] : [];
@@ -114,12 +155,12 @@ function selectSessionControllerMailbox(
     const matchesGateway = captureGatewayScopeMatcher(getGatewayContextResolver(first));
     const candidates = isSummary ? summaries : mailbox.items;
     const start = candidates.indexOf(first.source);
-    let previousInput = first;
+    const firstIndex = eligible.indexOf(first);
     for (const candidate of candidates.slice(start + 1)) {
       const input = candidate.controllerInput;
       if (
         !input ||
-        mailbox.entries.indexOf(input) !== mailbox.entries.indexOf(previousInput) + 1 ||
+        eligible[firstIndex + sources.length] !== input ||
         input.retirementRequested ||
         input.phase !== "waiting" ||
         input.injection ||
@@ -134,14 +175,12 @@ function selectSessionControllerMailbox(
         break;
       }
       sources.push(candidate);
-      previousInput = input;
     }
   }
   sources = sources.filter((source) => !isFollowupRunAborted(source));
   return { first, priority, sources, isSummary, prepareDelivery };
 }
 
-/** The only successor selector; capability preparation finishes before it creates a claim. */
 export function pumpSessionControllerMailbox(mailbox: SessionControllerMailbox): void {
   if (mailbox.preparing) {
     return;
@@ -162,7 +201,6 @@ export function pumpSessionControllerMailbox(mailbox: SessionControllerMailbox):
       mailbox.timer = undefined;
       mailbox.wake();
     }, delay);
-    mailbox.timer.unref?.();
     return;
   }
   if (first.source && sources.length === 0) {
@@ -203,7 +241,7 @@ async function prepareSessionControllerMailboxSelection(
     }
     for (const source of selection.sources) {
       source.controllerInput?.abortSignal.throwIfAborted();
-      source.controllerInput?.sourceAdapter?.authority?.assertCurrent();
+      source.controllerInput?.sourceAdapter?.authority?.assertCurrent?.();
     }
     currentSelection = current;
   };
@@ -215,7 +253,7 @@ async function prepareSessionControllerMailboxSelection(
       () =>
         runWithGatewayDetachedWorkContinuation(
           () =>
-            runOutsideAdmittedGenerationScopes(() =>
+            runOutsideAdmittedTurnScopes(() =>
               prepareNextDeliveryGroup(() => selection.sources, assertCurrent),
             ),
           "session:mailbox-preparation",
@@ -275,8 +313,6 @@ function claimSessionControllerMailboxSelection(
     settlement: createDeferredCore(),
     abortController: new AbortController(),
   };
-  // Selection can be woken by another Gateway's retiring stack. Attribution
-  // follows the captured source, never that incidental async context.
   bindGatewayContextResolver(claim, getGatewayContextResolver(first));
   mailbox.claim = claim;
   if (mailbox.priority === first) {
@@ -288,7 +324,7 @@ function claimSessionControllerMailboxSelection(
     input.claim = claim;
     logSessionControllerSourceClaim(input, "selected");
   }
-  notifyGatewayWorkMetricsChanged();
+  notifyGatewayWorkMetricsChanged(first.mailbox.owner.aliases);
   if (first.ready) {
     first.ready(claim);
   } else if (first.task) {
@@ -314,7 +350,6 @@ function disposeSessionControllerMailbox(mailbox: SessionControllerMailbox): voi
   clearTimeout(mailbox.timer);
   if (mailbox.recentSources.size) {
     const expires = Math.min(...[...mailbox.recentSources.values()].map((value) => value.expires));
-    // Receipt maintenance outlives the completed turn and must not retain its async context.
     mailbox.timer = runInDetachedAsyncContext(() =>
       setTimeout(
         () => {

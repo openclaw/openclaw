@@ -35,7 +35,6 @@ const FORWARDED_KEYS = new Set([
   "PageDown",
 ]);
 
-/** One rendered page snapshot plus the geometry needed to map pointer coords. */
 export type BrowserPanelView = {
   kind?: "native" | "remote";
   targetId: string;
@@ -67,7 +66,6 @@ export function browserPanelShouldForwardKey(key: string): boolean {
   return FORWARDED_KEYS.has(key) || key.length === 1;
 }
 
-/** Normalized [0..1] stage coordinates for a pointer event. */
 export function browserPanelNormalizedPoint(
   stage: HTMLElement | null,
   event: MouseEvent,
@@ -85,7 +83,6 @@ export function browserPanelNormalizedPoint(
   };
 }
 
-/** Remote CSS-pixel coordinates for a pointer event. */
 export function browserPanelRemotePoint(
   stage: HTMLElement | null,
   event: MouseEvent,

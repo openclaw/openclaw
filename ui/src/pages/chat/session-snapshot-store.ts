@@ -17,14 +17,14 @@ import {
 import {
   getSessionCacheValue,
   MAX_CACHED_CHAT_SESSIONS,
-  setSessionCacheValue,
-} from "./session-cache.ts";
-import {
   MAX_CACHED_CHAT_SNAPSHOT_WEIGHT,
   MAX_CACHED_CHAT_WEIGHT,
-  type ChatCacheObserver,
-  type ChatMessageCache,
-  type ChatSessionSnapshot,
+  setSessionCacheValue,
+} from "./session-cache.ts";
+import type {
+  ChatCacheObserver,
+  ChatMessageCache,
+  ChatSessionSnapshot,
 } from "./session-message-cache.ts";
 import {
   accessSidebarSnapshot,
@@ -91,19 +91,15 @@ export function waitForPrewarmedChatSnapshot(cacheKey: string): Promise<void> | 
   if (entry.prepared?.snapshot !== undefined) {
     return entry.prepared.snapshot ? entry.detailsReady : undefined;
   }
-  // Only this pane waits: an unavailable cache must never hold first mount indefinitely.
   let timeout: ReturnType<typeof setTimeout> | undefined;
-  return (
-    Promise.race([
-      entry.ready,
-      new Promise<void>((resolve) => {
-        timeout = setTimeout(resolve, 100);
-      }),
-    ])
-      .finally(() => clearTimeout(timeout))
-      // Cached wide Details must join the first pane frame, even after the data read has settled.
-      .then(() => (entry.prepared?.snapshot ? entry.detailsReady : undefined))
-  );
+  return Promise.race([
+    entry.ready,
+    new Promise<void>((resolve) => {
+      timeout = setTimeout(resolve, 100);
+    }),
+  ])
+    .finally(() => clearTimeout(timeout))
+    .then(() => (entry.prepared?.snapshot ? entry.detailsReady : undefined));
 }
 
 async function readSnapshotRecord(
@@ -115,7 +111,6 @@ async function readSnapshotRecord(
     return null;
   }
   if (asOptionalRecord(value)?.projectionVersion !== CHAT_SNAPSHOT_PROJECTION_VERSION) {
-    // Retiring a cache must not abort the live history request replacing it.
     await deleteStoredChatSnapshot(sessionKey, "cache-eviction");
     return null;
   }
@@ -262,13 +257,16 @@ async function writeSnapshotRecords(
 export class SessionSnapshotStore implements ChatCacheObserver {
   private connected = false;
   private pending = new Map<string, PendingSessionState>();
-  // Hydration identity suppresses unchanged writes; the bounded message cache
-  // owns transcript retention, so eviction must leave no second strong owner.
   private readonly hydratedSnapshots = new Map<string, WeakRef<ChatSessionSnapshot>>();
-  // Reads and queued writes retain invalidation identity only until they settle.
+  // One stored snapshot read ahead of an open, so the opening pane can paint it in its mount frame.
+  private warmed:
+    | {
+        sessionKey: string;
+        promise: Promise<ChatSessionSnapshot | null>;
+        snapshot?: ChatSessionSnapshot | null;
+      }
+    | undefined;
   private readonly readScopes = new Map<string, { readers: number }>();
-  // Cross-tab writes may leave this index stale until reload; the 30s prefetch
-  // cooldown bounds the resulting redundant fetches without per-row IDB reads.
   private readonly savedAtBySession = new Map<string, number>();
   private savedAtSeed: Promise<void> | null = null;
   private cancelScheduledWrite: (() => void) | null = null;
@@ -292,7 +290,6 @@ export class SessionSnapshotStore implements ChatCacheObserver {
     });
   }
 
-  /** Dispose after the final read or publication so idle keys have no retained metadata. */
   captureReadScope(sessionKey: string): SnapshotReadScope {
     const generation = snapshotStoreGeneration;
     const entry = this.readScopes.get(sessionKey) ?? { readers: 0 };
@@ -384,7 +381,35 @@ export class SessionSnapshotStore implements ChatCacheObserver {
     }
   }
 
+  // Shared by the hover warm, the intent prefetch and pane hydration, so one open costs one
+  // stored read. Reads the record itself: another tab's writes never reach this tab's saved-at index.
+  warm(sessionKey: string): Promise<ChatSessionSnapshot | null> {
+    if (this.warmed?.sessionKey !== sessionKey) {
+      const warmed: NonNullable<SessionSnapshotStore["warmed"]> = {
+        sessionKey,
+        promise: this.read(sessionKey)
+          .then((snapshot) => {
+            if (this.warmed === warmed) {
+              warmed.snapshot = snapshot;
+            }
+            return snapshot;
+          })
+          .catch(() => null),
+      };
+      this.warmed = warmed;
+    }
+    return this.warmed.promise;
+  }
+
   readReady(sessionKey: string): ChatSessionSnapshot | undefined {
+    const warmed = this.warmed;
+    // A read still in flight stays for the pane's asynchronous hydration to adopt.
+    if (warmed?.sessionKey === sessionKey && warmed.snapshot !== undefined) {
+      this.warmed = undefined;
+      if (warmed.snapshot) {
+        return warmed.snapshot;
+      }
+    }
     const entry = peekPrewarmedChatSnapshot();
     const snapshot = entry?.prepared?.snapshot;
     if (entry?.cacheKey !== sessionKey || entry.cancelled || !snapshot) {
@@ -396,6 +421,11 @@ export class SessionSnapshotStore implements ChatCacheObserver {
   }
 
   async read(sessionKey: string): Promise<ChatSessionSnapshot | null> {
+    const warmed = this.warmed;
+    if (warmed?.sessionKey === sessionKey) {
+      this.warmed = undefined;
+      return warmed.promise;
+    }
     const scope = this.captureReadScope(sessionKey);
     try {
       const prewarm = consumePrewarmedChatSnapshot(sessionKey);
@@ -424,18 +454,18 @@ export class SessionSnapshotStore implements ChatCacheObserver {
   }
 
   write(sessionKey: string, snapshot: ChatSessionSnapshot, weight: number): void {
-    // The message cache remains the live UI owner; only durable admission is denied.
     if (!isPersistableChatSnapshotKey(sessionKey) || weight > MAX_CACHED_CHAT_SNAPSHOT_WEIGHT) {
       return;
     }
     discardPrewarmedChatSnapshot(sessionKey);
     this.readScopes.delete(sessionKey);
+    if (this.warmed?.sessionKey === sessionKey) {
+      this.warmed = undefined;
+    }
     if (getSessionCacheValue(this.hydratedSnapshots, sessionKey)?.deref() === snapshot) {
       return;
     }
     this.hydratedSnapshots.delete(sessionKey);
-    // Cache reconciliation replaces snapshots immutably, so retaining this raw
-    // reference until the bounded flush cannot observe in-place mutation.
     this.schedule(sessionKey, snapshot, weight);
   }
 
@@ -449,6 +479,9 @@ export class SessionSnapshotStore implements ChatCacheObserver {
     this.readScopes.delete(sessionKey);
     this.pending.delete(sessionKey);
     this.hydratedSnapshots.delete(sessionKey);
+    if (this.warmed?.sessionKey === sessionKey) {
+      this.warmed = undefined;
+    }
     this.savedAtBySession.delete(sessionKey);
     this.memoryCache?.delete(sessionKey);
   }
@@ -472,8 +505,6 @@ export class SessionSnapshotStore implements ChatCacheObserver {
   }
 
   private async drainPending(): Promise<void> {
-    // One drain owns projection and I/O; concurrent flushes retain only bounded
-    // latest replacements, never another prepared batch behind a slow write.
     while (this.pending.size > 0) {
       const pending = this.pending;
       this.pending = new Map();
@@ -487,8 +518,6 @@ export class SessionSnapshotStore implements ChatCacheObserver {
           pending.delete(sessionKey);
           const record = await createSnapshotRecord(sessionKey, state);
           if (!record) {
-            // Rejection publishes invalidation, which awaits accepted DB writes.
-            // Keep it outside writeChain so a connected store cannot await itself.
             await this.delete(sessionKey, "cache-eviction");
             continue;
           }
@@ -545,6 +574,7 @@ export class SessionSnapshotStore implements ChatCacheObserver {
     this.cancelScheduledWrite = null;
     this.pending.clear();
     this.hydratedSnapshots.clear();
+    this.warmed = undefined;
     this.readScopes.clear();
     this.savedAtBySession.clear();
     this.memoryCache?.clear();
@@ -555,7 +585,6 @@ export class SessionSnapshotStore implements ChatCacheObserver {
     await this.whenWritesIdle();
   }
 
-  // Invalidation can run during preparation, so it waits only for admitted writes.
   async whenWritesIdle(): Promise<void> {
     let accepted: Promise<void>;
     do {
@@ -578,15 +607,12 @@ export class SessionSnapshotStore implements ChatCacheObserver {
       totalWeight -= this.pending.get(oldestKey)!.weight;
       this.pending.delete(oldestKey);
     }
-    // The first pending write owns the deadline, including its idle timeout;
-    // foreground traffic must not keep postponed snapshots alive indefinitely.
     if (this.cancelScheduledWrite) {
       return;
     }
     const timer = globalThis.setTimeout(() => {
       this.cancelScheduledWrite = null;
       if (typeof globalThis.requestIdleCallback === "function") {
-        // Idle work stays cancellable so hide/disconnect flushes start immediately.
         const idle = globalThis.requestIdleCallback(() => void this.flush(), {
           timeout: CHAT_SNAPSHOT_IDLE_TIMEOUT_MS,
         });
@@ -604,7 +630,6 @@ export class SessionSnapshotStore implements ChatCacheObserver {
       this.savedAtBySession.clear();
       return;
     }
-    // This index only avoids redundant prefetches; concurrent eviction may leave it stale.
     for (const record of records) {
       const current = this.savedAtBySession.get(record.sessionKey) ?? 0;
       this.savedAtBySession.set(record.sessionKey, Math.max(current, record.savedAt));
@@ -633,7 +658,6 @@ function flushActiveStores(): void {
   }
 }
 
-// Module-lifetime browser events flush every active store, including during page teardown.
 if (typeof window !== "undefined") {
   listen(window, "pagehide", flushActiveStores);
   listen(document, "visibilitychange", () => {

@@ -1,4 +1,3 @@
-// Register process and coordinator mocks before the boundary imports their owners.
 // oxfmt-ignore
 import {
   createSpawnMock,
@@ -82,8 +81,6 @@ async function startHandoff(options: Partial<ManagedServiceUpdateHandoffParams>)
   });
 }
 
-// Gateway startup admits its engine before update requests. Cold discovery is
-// covered separately by update-managed-service-handoff-engine.test.ts.
 beforeAll(() => {
   installDatabaseEngineSelection({ effectiveEngines: resolveDatabaseFamilyEngines({}) });
 });
@@ -137,7 +134,6 @@ describe("managed service update handoff", () => {
       spawnMock.mockImplementationOnce((command, args, options) => {
         const artifacts = readManagedHandoffArtifacts(args);
         const params = JSON.parse(readFileSync(artifacts.paramsPath, "utf8"));
-        // Startup rejection removes staged artifacts; retain the private log for inspection.
         logPath = path.join(root, "handoff.log");
         writeFileSync(artifacts.paramsPath, JSON.stringify({ ...params, logPath }));
         const child = spawn(command, args, options);
@@ -214,7 +210,6 @@ describe("managed service update handoff", () => {
       expect(closed).toBe(true);
     } finally {
       observer.mockRestore();
-      // The regression must reap its real parent even on the broken fixture.
       await boundaryProcesses.createManagedServiceBoundaryCleanup(() => [parent])();
     }
   });
@@ -302,7 +297,9 @@ describe("managed service update handoff", () => {
         }
       }
       if (outcome === "data-at-risk") {
-        expect(result.log).toContain("keep the gateway stopped: data at risk (unreadable-state)");
+        expect(result.log).toContain(
+          "gateway left stopped: data at risk (unreadable-state) recorded and not yet verified; run openclaw update repair to verify the state and restart the gateway",
+        );
       }
       if (outcome === "unsafe") {
         expect(result.log).toContain("runtime-verification-failed");
@@ -652,7 +649,6 @@ describe("managed service update handoff", () => {
     }
     const child = createSpawnMock();
     spawnMock.mockImplementationOnce(() => {
-      // Readiness listeners and the deadline are installed after spawn returns.
       process.nextTick(() => {
         if (failure === "spawn error") {
           child.emit("error", Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" }));
@@ -783,7 +779,6 @@ describe("managed service update handoff", () => {
   });
 
   it("refuses a Windows Scheduled Task handoff before spawning the updater", async () => {
-    // Stopping the task would end the Job that also holds the helper (#169844).
     await expect(
       startHandoff({
         supervisor: "schtasks",

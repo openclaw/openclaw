@@ -123,13 +123,18 @@ async function mount(
       selfUser: { id: "profile-1", name: "Ada" },
     }),
   );
+  let reconnect: string | undefined;
+  const replace = vi.fn(() => {
+    reconnect = undefined;
+  });
   const provider = createSolidApplicationContextProvider({
     gateway,
+    replace,
   } as unknown as ApplicationContext);
   let profileId = "profile-1";
   let pageRefresh = () => {};
   const target: ModelAccountsTargetSource = {
-    read: () => ({ gateway: gateway.snapshot, identityId: "profile-1", profileId }),
+    read: () => ({ gateway: gateway.snapshot, identityId: "profile-1", profileId, reconnect }),
     subscribe: (listener) => gateway.subscribe(listener),
     subscribeRefresh: (listener) => {
       pageRefresh = listener;
@@ -154,6 +159,11 @@ async function mount(
     queryAll: (selector: string) => accounts.querySelectorAll(selector),
     button,
     refresh: () => pageRefresh(),
+    reconnect(providerId: string) {
+      reconnect = providerId;
+      publish(gateway.snapshot);
+    },
+    replace,
     accountPicker,
     accountTrigger,
     current: () => accountTrigger().textContent,
@@ -233,6 +243,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it("shows Address unavailable for a connected relative Gateway URL", async () => {
+  const h = await mount(undefined, { gatewayUrl: "/?probe=fictional-address" });
+  await h.openSignIn();
+  expect(h.query(".settings-row__value--mono")?.textContent).toBe("Address unavailable");
+});
+
 it.each(["identity", "write", "profile", "disconnected"] as const)(
   "explains the %s restriction without changing saved accounts",
   async (reason) => {
@@ -252,7 +268,13 @@ it.each(["identity", "write", "profile", "disconnected"] as const)(
     } else {
       h.emit({ phase: "reconnecting" });
     }
-    await waitForSolid(() => expect(h.text()).toContain(copy(`unavailable.${reason}`)));
+    const expected =
+      reason === "identity"
+        ? "The Gateway hasn’t identified you for personal sign-in. Ask your admin which Gateway address to use."
+        : reason === "write"
+          ? "Adding or changing accounts requires write access. Ask your admin for access, then reconnect to the Gateway."
+          : copy(`unavailable.${reason}`);
+    await waitForSolid(() => expect(h.text()).toContain(expected));
     for (const other of ["identity", "write", "profile", "disconnected"]) {
       if (other !== reason) {
         expect(h.text()).not.toContain(copy(`unavailable.${other}`));
@@ -265,6 +287,7 @@ it.each(["identity", "write", "profile", "disconnected"] as const)(
       expect(h.current()).toContain(personal.label);
     } else {
       expect(h.query(auth("add-account"))).toBeNull();
+      expect(h.query(auth("account-picker"))).toBeNull();
     }
   },
 );
@@ -277,6 +300,33 @@ it("offers personal sign-in with write access, without requiring admin access", 
   expect(h.query(auth("link-input"))).toBeNull();
   expect(h.button(auth("provider .picker-select__trigger")).disabled).toBe(false);
 });
+
+it.each([false, true])(
+  "preselects the sole provider but waits for Sign in (method choice: %s)",
+  async (multipleMethods) => {
+    const h = await mount();
+    const methods = [{ id: "browser", label: "Browser sign-in" }];
+    if (multipleMethods) {
+      methods.push({ id: "device", label: "Device code" });
+    }
+    h.request.mockResolvedValueOnce({ providers: [{ id: "cedar", label: "Cedar", methods }] });
+    await h.openSignIn();
+    expect(h.button(auth("provider .picker-select__trigger")).textContent).toContain("Cedar");
+    const start = h.button(auth("connect-start"));
+    if (multipleMethods) {
+      expect(start.disabled).toBe(true);
+      await choosePickerValue(h.query<HTMLElement>(auth("method"))!, "device");
+      flush();
+    }
+    expect(start.disabled).toBe(false);
+    expect(h.calls("users.authConnect.start")).toHaveLength(0);
+    start.click();
+    h.expectCall("users.authConnect.start", {
+      provider: "cedar",
+      method: multipleMethods ? "device" : "browser",
+    });
+  },
+);
 
 it.each([12, 100])("does not rescan %s unchanged accounts on status publications", async (size) => {
   const accounts = Array.from({ length: size }, (_, index) => ({
@@ -303,6 +353,19 @@ it.each([12, 100])("does not rescan %s unchanged accounts on status publications
   await waitForSolid(() => expect(h.current()).toContain("Renamed"));
 });
 
+it("keeps the shared-default explanation while refreshing an empty inventory", async () => {
+  const h = await mount();
+  const pending = createDeferred<UsersListModelAccountsResult>();
+  h.request.mockReturnValueOnce(pending.promise);
+  h.refresh();
+  await waitForSolid(() => expect(h.button(auth("add-account")).disabled).toBe(true));
+  expect(h.text()).toContain(copy("empty"));
+  expect(h.query(".settings-loading-skeleton")).toBeNull();
+  pending.resolve(inventory());
+  await waitForSolid(() => expect(h.button(auth("add-account")).disabled).toBe(false));
+  expect(h.text()).toContain(copy("empty"));
+});
+
 it("refreshes account defaults and appends later pages without losing earlier choices", async () => {
   const updated = { ...work, selected: true };
   const first = { ...personal, selected: false };
@@ -320,7 +383,6 @@ it("refreshes account defaults and appends later pages without losing earlier ch
   await waitForSolid(() => expect(h.query(auth("accounts-more"))).toBeNull());
   const choices = await h.accountChoices();
   expect(choices).toHaveLength(4);
-  // Identical labels are told apart by their stored profile ids.
   expect(choices[0]).toContain(first.authProfileId);
   expect(choices[2]).toContain(later.authProfileId);
   expect(choices[1]).not.toContain(updated.authProfileId);
@@ -479,7 +541,7 @@ it("retains the account draft through a failed inventory refresh and recovers on
   expect(draft.value).toBe("openai:work");
 });
 
-it.each(["failure", "connection replacement"])("retires a held catalog on %s", async (outcome) => {
+it.each(["failure", "reconnect", "profile change"])("retires catalog on %s", async (outcome) => {
   const held = createDeferred<UsersAuthConnectCatalogResult>();
   const h = await mount();
   h.request.mockImplementationOnce(async () => held.promise);
@@ -488,12 +550,17 @@ it.each(["failure", "connection replacement"])("retires a held catalog on %s", a
     expect(h.button(auth("provider .picker-select__trigger")).disabled).toBe(true),
   );
   expect(h.text()).not.toContain(copy("noMethods"));
-  if (outcome === "connection replacement") {
-    h.emit({ phase: "connected" }, true);
+  if (outcome !== "failure") {
+    if (outcome === "profile change") {
+      h.setProfileId("profile-2");
+    } else {
+      h.emit({ phase: "connected" }, true);
+    }
     await waitForSolid(() => expect(h.button(auth("add-account")).disabled).toBe(false));
-    held.resolve(catalog);
+    held.resolve({ providers: [catalog.providers[0]!] });
     await advance(0);
     expect(h.query(".model-accounts-choice")).toBeNull();
+    expect(h.calls("users.authConnect.start")).toHaveLength(0);
     return;
   }
   held.reject(new Error("Catalog unavailable"));
@@ -535,21 +602,69 @@ it("polls one authorization at a time and uses its recorded outcome", async () =
   expect(polls).toBe(2);
 });
 
-it.each(["failed", "deadline"] as const)(
-  "stops polling on %s without inventing expiry",
+it.each([
+  {
+    outcome: "exchange",
+    alert: "OpenClaw couldn’t finish the provider sign-in. Use Add account to start a new attempt.",
+  },
+  {
+    outcome: "identity",
+    alert:
+      "OpenClaw couldn’t verify the account for this provider. Use Add account to start a new sign-in.",
+  },
+  { outcome: "deadline", alert: null },
+] as const)("stops polling on $outcome without inventing expiry", async ({ outcome, alert }) => {
+  const deadline = outcome === "deadline";
+  const h = await mount(
+    async () =>
+      outcome === "deadline" ? { status: "pending" } : { status: "failed", reason: outcome },
+    { expiresInMs: deadline ? 2_500 : 60_000 },
+  );
+  await h.start();
+  await advance(deadline ? 5_000 : 2_000);
+  expect(h.query(ui.alert)?.textContent).toBe(alert ?? copy("statusTimedOut"));
+  expect(h.query(ui.notice)).toBeNull();
+  expect(h.query(ui.flow) === null).toBe(!deadline);
+  expect(h.button(deadline ? auth("connect-cancel") : auth("add-account")).disabled).toBe(false);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(h.calls("users.authConnect.status")).toHaveLength(deadline ? 3 : 2);
+});
+
+it("offers a new account chooser when the Gateway reports the attempt unavailable", async () => {
+  const h = await mount(async () => ({ status: "expired" }));
+  await h.start();
+  await advance(2_000);
+  expect(h.query(ui.notice)?.textContent).toBe(
+    "This sign-in attempt is no longer available. Use Add account to start a new one.",
+  );
+  expect(h.query(ui.flow)).toBeNull();
+  expect(h.button(auth("add-account")).disabled).toBe(false);
+  await h.openSignIn();
+  expect(h.query(ui.notice)).toBeNull();
+  expect(h.calls("users.authConnect.catalog")).toHaveLength(2);
+  expect(h.calls("users.authConnect.start")).toHaveLength(1);
+});
+
+it.each(["cancel", "expire"])(
+  "opens the requested provider after the active sign-in ends by %s",
   async (outcome) => {
-    const deadline = outcome === "deadline";
-    const h = await mount(
-      async () => (deadline ? { status: "pending" } : { status: "failed", reason: "identity" }),
-      { expiresInMs: deadline ? 2_500 : 60_000 },
+    const h = await mount(async () =>
+      outcome === "cancel" ? { status: "cancelled" } : { status: "expired" },
     );
     await h.start();
-    await advance(deadline ? 5_000 : 2_000);
-    expect(h.text()).toContain(copy(deadline ? "statusTimedOut" : "connectErrors.identity"));
-    expect(h.query(ui.flow) === null).toBe(!deadline);
-    expect(h.button(deadline ? auth("connect-cancel") : auth("add-account")).disabled).toBe(false);
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(h.calls("users.authConnect.status")).toHaveLength(deadline ? 3 : 2);
+    h.reconnect("xai");
+    expect(h.query(ui.flow)).not.toBeNull();
+    expect(h.replace).not.toHaveBeenCalled();
+    if (outcome === "cancel") {
+      h.button(auth("connect-cancel")).click();
+    } else {
+      await advance(2_000);
+    }
+    await waitForSolid(() =>
+      expect(h.query(auth("provider .picker-select__trigger"))?.textContent).toContain("Grok"),
+    );
+    expect(h.replace).toHaveBeenCalledOnce();
+    expect(h.calls("users.authConnect.start")).toHaveLength(1);
   },
 );
 
@@ -631,15 +746,17 @@ it("keeps repeated failed status checks retryable and retains the answer while c
   });
   await h.start();
   await advance(2_000);
-  expect(h.error()).toContain(copy("statusFailed"));
-  expect(h.error()).toContain("Gateway disconnected");
+  expect(h.error()).toBe(
+    "Couldn’t check sign-in status. Select Check status or Cancel. Gateway disconnected",
+  );
+  expect(h.button(auth("connect-check")).disabled).toBe(false);
+  expect(h.button(auth("connect-cancel")).disabled).toBe(false);
   await vi.advanceTimersByTimeAsync(10_000);
   expect(polls).toBe(1);
   const answer = await h.input(ui.answer, "https://example.test/callback");
   h.button(auth("connect-check")).click();
   await waitForSolid(() => {
-    expect(h.error()).toContain(copy("actionFailed"));
-    expect(h.error()).toContain("Gateway disconnected");
+    expect(h.error()).toBe("Couldn’t update saved accounts. Try again. Gateway disconnected");
     expect(h.button(auth("connect-check")).disabled).toBe(false);
   });
   expect(answer.value).toBe("https://example.test/callback");
@@ -650,6 +767,26 @@ it("keeps repeated failed status checks retryable and retains the answer while c
   completion.resolve(connected);
   await waitForSolid(() => expect(h.text()).toContain(personal.label));
   expect(h.query(ui.alert)).toBeNull();
+});
+
+it("reports that sign-in is still pending when there is no current step", async () => {
+  const detail = "This step has changed.";
+  const h = await mount(
+    async (method) => {
+      if (method === "users.authConnect.status") {
+        return { status: "pending" };
+      }
+      expect(method).toBe("users.authConnect.answer");
+      return { status: "pending", error: detail };
+    },
+    { step: { id: "note", type: "note", message: "Fixture checkpoint" } },
+  );
+  await h.start();
+  h.button(".wizard-step__actions button.primary").click();
+  await waitForSolid(() => expect(h.error()).toBe(`Sign-in is still in progress. ${detail}`));
+  h.expectCall("users.authConnect.answer", { connectId: "connect-1", stepId: "note" });
+  expect(h.query(ui.flow)?.textContent).toContain(t("common.loading"));
+  expect(h.query(ui.answer)).toBeNull();
 });
 
 it("adds a catalog-provided account through its masked auth step without provider-specific controls", async () => {

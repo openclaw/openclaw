@@ -113,7 +113,6 @@ it.each(["EAGAIN", "EIO"])("preserves read-time %s handling for workspace memory
       throw failure;
     }
   };
-  // POSIX traversal is asynchronous; Windows retains synchronous metadata reads.
   if (process.platform === "win32") {
     const lstat = fsSync.lstatSync;
     vi.spyOn(fsSync, "lstatSync").mockImplementation((...args) => {
@@ -227,14 +226,19 @@ it.each(["EACCES", "EPERM", "EIO"])(
     const healthyDir = path.join(directory, "healthy");
     const blockedTarget = path.join(healthyDir, "blocked.md");
     const scanError = Object.assign(new Error(`${code}: extra path unreadable`), { code });
+    let failedDirectoryScan = false;
     const lstat = fs.lstat;
     vi.spyOn(fs, "lstat").mockImplementation(async (...args) => {
-      if ([extraDir, blockedTarget].includes(path.resolve(String(args[0])))) {
+      const targetPath = path.resolve(String(args[0]));
+      if (targetPath === extraDir && !failedDirectoryScan) {
+        failedDirectoryScan = true;
+        throw scanError;
+      }
+      if (targetPath === blockedTarget) {
         throw scanError;
       }
       return await lstat(...args);
     });
-    // fs-safe checks children synchronously; configured-root admission remains async.
     const lstatSync = fsSync.lstatSync;
     vi.spyOn(fsSync, "lstatSync").mockImplementation((...args) => {
       if (path.resolve(String(args[0])) === blockedTarget) {
@@ -245,7 +249,10 @@ it.each(["EACCES", "EPERM", "EIO"])(
     const read = (
       relPath: string,
       extraPaths: Parameters<typeof readMemoryFile>[0]["extraPaths"] = [extraDir, healthyDir],
-    ) => readMemoryFile({ workspaceDir, extraPaths, relPath });
+    ) => {
+      failedDirectoryScan = false;
+      return readMemoryFile({ workspaceDir, extraPaths, relPath });
+    };
     for (const relPath of [target, blockedTarget]) {
       const result = read(relPath);
       await expect(result).rejects.toMatchObject({

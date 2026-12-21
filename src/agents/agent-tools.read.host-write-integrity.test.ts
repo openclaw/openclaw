@@ -35,6 +35,69 @@ describe("unrestricted host tool writes", () => {
       : tools.edit(filePath, "original", "replacement");
   }
 
+  it.each([false, true])(
+    "refuses creation and removal after database retirement (workspace-only: %s)",
+    async (workspaceOnly) => {
+      const filePath = await createFile("original content\n");
+      const newPath = path.join(tempDir, "new.txt");
+      const prepareHostFileMutation = async () => {
+        throw new Error("Database retired");
+      };
+      await expect(
+        hostFileTools(tempDir, {
+          workspaceOnly,
+          prepareHostFileMutation,
+        }).write(newPath, "new content"),
+      ).rejects.toThrow("Database retired");
+      await expect(fs.access(newPath)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(
+        createApplyPatchTool({
+          cwd: tempDir,
+          workspaceOnly,
+          prepareHostFileMutation,
+        }).execute("retired-database", {
+          input: `*** Begin Patch\n*** Delete File: ${filePath}\n*** End Patch`,
+        }),
+      ).rejects.toThrow("Database retired");
+      expect(await fs.readFile(filePath, "utf8")).toBe("original content\n");
+    },
+  );
+
+  it.each(["write", "edit", "apply_patch"] as const)(
+    "preserves the original when %s loses database custody during rollback preparation",
+    async (kind) => {
+      const filePath = await createFile("original content\n");
+      let current = true;
+      interceptOpen(filePath, (handle) => {
+        const read = handle.read.bind(handle);
+        handle.read = (async (...args: Parameters<typeof read>) => {
+          const result = await read(...args);
+          current = false;
+          return result;
+        }) as typeof handle.read;
+      });
+      const prepareHostFileMutation = async () => ({
+        assertCurrent: () => {
+          if (!current) {
+            throw new Error("Database custody changed");
+          }
+        },
+      });
+      const pending =
+        kind === "apply_patch"
+          ? createApplyPatchTool({
+              cwd: tempDir,
+              workspaceOnly: false,
+              prepareHostFileMutation,
+            }).execute("replaced-database", {
+              input: `*** Begin Patch\n*** Update File: ${filePath}\n@@\n-original content\n+replacement content\n*** End Patch`,
+            })
+          : mutate(kind, filePath, "replacement content\n", { prepareHostFileMutation });
+      await expect(pending).rejects.toThrow("Database custody changed");
+      expect(await fs.readFile(filePath, "utf8")).toBe("original content\n");
+    },
+  );
+
   it.each(["write", "apply_patch"] as const)(
     "preserves the original when %s is cancelled during rollback preparation",
     async (kind) => {
@@ -135,6 +198,62 @@ describe("unrestricted host tool writes", () => {
       expect(fallback).not.toHaveBeenCalled();
       await expect(fs.readFile(filePath, "utf8")).resolves.toBe(original);
       await expect(fs.readdir(tempDir)).resolves.toEqual(["important.txt"]);
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
+    "leaves failed first saves absent and retryable",
+    async () => {
+      tempDir = tempDirs.make("openclaw-host-first-save-");
+      const script = `
+      import assert from "node:assert/strict";
+      import { createHostWorkspaceWriteTool } from "./src/agents/agent-tools.read.ts";
+      import { createApplyPatchTool } from "./src/agents/apply-patch.ts";
+      const cwd = process.argv[1];
+      const line = "x".repeat(65536);
+      const write = createHostWorkspaceWriteTool(cwd, { workspaceOnly: false });
+      const patch = createApplyPatchTool({ cwd, workspaceOnly: false });
+      await assert.rejects(write.execute("write", { path: "written.txt", content: line }), { code: "EFBIG" });
+      await assert.rejects(patch.execute("add", { input: "*** Begin Patch\\n*** Add File: added.txt\\n+" + line + "\\n*** End Patch" }), { code: "EFBIG" });
+    `;
+      execFileSync(
+        "bash",
+        [
+          "-ec",
+          'trap "" XFSZ; ulimit -f 16; exec "$@"',
+          "bash",
+          process.execPath,
+          "--import",
+          "tsx",
+          "--input-type=module",
+          "-e",
+          script,
+          tempDir,
+        ],
+        {
+          env: { ...process.env, TSX_DISABLE_CACHE: "1" },
+          timeout: 15000,
+        },
+      );
+      expect(await fs.readdir(tempDir)).toEqual([]);
+      const line = "x".repeat(65536);
+      await write(path.join(tempDir, "written.txt"), line);
+      await createApplyPatchTool({ cwd: tempDir, workspaceOnly: false }).execute("add", {
+        input: "*** Begin Patch\n*** Add File: added.txt\n+" + line + "\n*** End Patch",
+      });
+      expect(await fs.readFile(path.join(tempDir, "written.txt"), "utf8")).toBe(line);
+      expect(await fs.readFile(path.join(tempDir, "added.txt"), "utf8")).toBe(line + "\n");
+    },
+    20000,
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "preserves a literal POSIX filename on first save",
+    async () => {
+      tempDir = tempDirs.make("openclaw-host-literal-");
+      const filePath = path.join(tempDir, "a:notes.txt");
+      await write(filePath, "notes");
+      expect(await fs.readFile(filePath, "utf8")).toBe("notes");
     },
   );
 

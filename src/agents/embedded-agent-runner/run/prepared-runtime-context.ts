@@ -2,12 +2,14 @@ import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import { isCurrentPluginMetadataSnapshotRuntimeGeneration } from "../../../plugins/current-plugin-metadata-snapshot.js";
 import { loadPluginMetadataSnapshot } from "../../../plugins/plugin-metadata-snapshot.js";
 import type { PluginMetadataSnapshot } from "../../../plugins/plugin-metadata-snapshot.types.js";
+import { copyPreparedModelRuntimeAuthBindings } from "../../prepared-model-runtime-auth.js";
 import { getPreparedModelRuntimeBorrowedSnapshot } from "../../prepared-model-runtime-generation-scope.js";
 import { capturePreparedModelRuntimeCatalog } from "../../prepared-model-runtime.capture.js";
 import {
   preparedModelRuntimeConfigsMatch,
   type PreparedModelRuntimeSnapshot,
 } from "../../prepared-model-runtime.js";
+import { prepareAgentPromptProjects } from "../../prompt-projects.js";
 import {
   resolveCanonicalRunRuntimeWorkspace,
   resolveRootedRunRuntimeWorkspace,
@@ -20,12 +22,6 @@ type PreparedRuntimeWorkspaceParams = Parameters<typeof resolveRootedRunRuntimeW
   isCanonicalWorkspace: boolean;
 };
 
-/**
- * Selects the plugin-generation workspace for a run that executes outside it. Rooted runs borrow
- * their canonical bootstrap workspace. A Gateway projects one immutable boot inventory for every
- * run workspace, so its configured agent generation already owns the same plugins; building a
- * replacement would only cold-load that inventory again on the main thread.
- */
 export function resolveSharedPluginRuntimeWorkspace(
   params: PreparedRuntimeWorkspaceParams,
   pluginMetadataSnapshot: () => PluginMetadataSnapshot,
@@ -39,7 +35,6 @@ export function resolveSharedPluginRuntimeWorkspace(
     : undefined;
 }
 
-/** Selects plugin-generation facts independently from a run's execution boundary. */
 export function resolvePreparedRuntimeWorkspaces(params: RunEmbeddedAgentParamsWithSessionFile) {
   const requestedWorkspaceResolution = resolveRunWorkspaceDir(params);
   const workspaceParams = {
@@ -50,11 +45,9 @@ export function resolvePreparedRuntimeWorkspaces(params: RunEmbeddedAgentParamsW
   const borrowed = params.pluginGeneration
     ? getPreparedModelRuntimeBorrowedSnapshot(params.pluginGeneration)
     : undefined;
-  // The live parent owns inventory placement, including launch workspace overrides.
   const borrowedWorkspace =
     params.preparedModelRuntimeMode !== "isolated-read-only" &&
     borrowed?.workspaceDir &&
-    // Runs carry config projections; match by model-runtime fingerprint like lease borrowing.
     params.config !== undefined &&
     preparedModelRuntimeConfigsMatch(borrowed.config, params.config) &&
     borrowed.agentId === requestedWorkspaceResolution.agentId &&
@@ -79,7 +72,6 @@ export function resolvePreparedRuntimeWorkspaces(params: RunEmbeddedAgentParamsW
   };
 }
 
-/** Setup initializes missing account rows before the probe captures its immutable turn facts. */
 export async function initializeReadOnlyRunModelCatalog(
   run: RunEmbeddedAgentParamsWithSessionFile,
   snapshot: PreparedModelRuntimeSnapshot,
@@ -94,8 +86,6 @@ export async function initializeReadOnlyRunModelCatalog(
   ) {
     return snapshot;
   }
-  // This is explicit setup demand; passive turns must never wait for provider discovery.
-  // The lease remains read-only and owns cancellation and worker cleanup.
   await racePromiseWithAbortSignal(
     snapshot.loadFullModelCatalog({ providerIds: [model.provider], refresh: true, wait: true }),
     signal,
@@ -104,7 +94,16 @@ export async function initializeReadOnlyRunModelCatalog(
   return capturePreparedModelRuntimeCatalog(snapshot, snapshot);
 }
 
-/** Rebinds every config-derived run projection to one committed prepared generation. */
+export async function prepareRunModelRuntimeProjects(
+  run: RunEmbeddedAgentParamsWithSessionFile,
+  snapshot: PreparedModelRuntimeSnapshot,
+) {
+  const projects = await prepareAgentPromptProjects(run);
+  const prepared = Object.freeze({ ...snapshot, ...projects });
+  copyPreparedModelRuntimeAuthBindings(snapshot, prepared);
+  return prepared;
+}
+
 export function bindRunToPreparedModelRuntime(params: {
   runParams: RunEmbeddedAgentParamsWithSessionFile;
   requestedWorkspaceResolution: ResolveRunWorkspaceResult;

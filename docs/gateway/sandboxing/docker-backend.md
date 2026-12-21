@@ -12,6 +12,20 @@ The Docker backend runs tools locally through the `docker` CLI. Its selection an
 
 Defaults: `network: "none"` (no egress), `readOnlyRoot: true`, `capDrop: ["ALL"]`, image `openclaw-sandbox:trixie-slim`.
 
+The agent Git wrapper records a stable absolute native Git path when prepared.
+It reads the target's executable header without running it and skips script
+shims and their symlink aliases. Calls use that stored path without searching PATH. Replacing Git behind
+a stable package-manager symlink keeps working; if the recorded path disappears,
+the wrapper repeats the same validation once to find an available native Git.
+Docker/Podman prepare their own script in writable temporary storage, including
+private persistent-execution containers. An executable launcher on the read-only
+resource mount sources that script, preserving the default `noexec` protection
+on `/tmp` even with read-only workspaces. Host launchers are prepared at Gateway
+startup with file APIs and run no system utilities, so hosts without `/usr/bin`
+tools, such as NixOS, prepare them too. Git credentials, egress, identity, and maintenance settings are unchanged.
+If no native Git is available, Git calls report an error; other sandbox tools
+remain available.
+
 Tmpfs mounts without an explicit `size=` option are capped at 1 GiB for `/tmp`,
 4 GiB for the managed dependency store at `/tmp/openclaw-deps`, and 256 MiB for
 other paths. Existing explicit sizes are preserved. These are capacity limits,
@@ -70,7 +84,11 @@ options immediately.
 
 After a Gateway restart, Docker and Podman tool containers can be replaced on
 their first use when an upgrade adds Gateway-managed read-only skill or resource
-mounts. Every existing mount must still match; replaced sources do not qualify. The
+mounts. Adding only offline documentation does not trigger this replacement or
+block ordinary turns: a recently used container keeps its existing mounts until
+safe or explicit recreation. New docs are not advertised before they are mounted.
+Restricted dispatch still requires the current configuration.
+Every existing mount must still match; replaced sources do not qualify. The
 old container must have a read-only root, no image volumes, and no retained
 persistent-exec custody; its last successful use must predate this Gateway
 process. Workspace and user bind sources and access modes must still match.
@@ -111,16 +129,24 @@ Docker and Podman tool containers stop after 15 minutes without a new sandbox
 admission, on the Gateway's five-minute housekeeping sweep. Active turns, retained
 background commands, and persistent executions prevent idle stopping. Each pass
 attempts at most 32 idle stops, sequentially; failed attempts count toward the
-limit. Each sweep resumes after the last attempted container, so repeated failures
-cannot starve later containers. Backlogs drain over multiple sweeps. Dependency-builder cleanup can request
-earlier sweeps. Existing age-based removal is separate from this idle-stop limit.
+limit. The Gateway requests cancellation if inspection takes 30 seconds. Unpausing
+and stopping share a separate 30 seconds. After a timeout, the Gateway logs which
+command timed out and rechecks the container on a later sweep.
+Each sweep resumes after the last attempted container, so repeated failures
+cannot starve later containers. Backlogs drain over multiple sweeps.
+Dependency-builder cleanup can request earlier sweeps. Existing age-based removal
+is separate from this idle-stop limit.
 A long turn becomes eligible for stopping as soon as it finishes.
 Stopping frees tmpfs contents and ends
 untracked background processes; workspace bind mounts and the container's
 writable layer persist. The next turn starts the same container without rerunning
 one-time setup. Prepared dependency templates remain available for warm reuse.
 The existing `sandbox.prune` policy separately removes old containers; disabling
-removal does not disable idle stopping.
+removal does not disable idle stopping. If the Gateway cannot find `docker` in
+its PATH, housekeeping still marks expired Docker tool containers for removal,
+so new work cannot reuse them. It reports the missing CLI once instead of on
+every sweep. Restore the Docker CLI on the Gateway host; the next housekeeping
+sweep resumes removal. Turning sandbox mode off does not discard cleanup records.
 
 Container creation-policy changes are checked on the next use of each sandbox,
 not by recreating the inventory at startup. A cold container may be replaced on
@@ -171,6 +197,15 @@ use this exclusion policy. Files elsewhere in `.npm`, `.cache`, `.cargo`, and
 Caches already on disk are not deleted. Large user files still hit the result
 size guard; a recognized cache in a nested project names its cache class and the
 environment setting for moving it outside the workspace before recovery.
+
+Android Gradle Plugin output under `build/intermediates`, `build/outputs/apk`,
+and `build/outputs/bundle` is also omitted at any module depth. Other `build/`
+paths, including source files and reports, remain workspace data.
+
+.NET output under `bin/Debug`, `bin/Release`, `obj/Debug`, and `obj/Release` is
+also omitted at any project depth. Other `bin/` and `obj/` paths remain workspace
+data, including authored scripts, custom configurations such as `bin/Staging`,
+and platform layouts such as `bin/x64/Debug`.
 
 ### Docker daemon
 

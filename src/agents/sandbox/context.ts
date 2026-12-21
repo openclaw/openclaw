@@ -16,13 +16,8 @@ import {
 } from "../../plugin-sdk/browser-profiles.js";
 import { defaultRuntime } from "../../runtime.js";
 import { captureChannelReadAuthority } from "../../shared/channel-read-authority.js";
-import { createLazyRuntimeNamedExport } from "../../shared/lazy-runtime.js";
-import {
-  prepareSandboxFsContext,
-  prepareSandboxMountSources,
-} from "../../skills/runtime/refresh.js";
-import { prepareRemoteSkillConnections } from "../../skills/runtime/remote-skills.js";
-import type { SkillEligibilityContext, SkillSnapshot, SkillUsagePath } from "../../skills/types.js";
+import { prepareSandboxFsContext } from "../../skills/runtime/refresh.js";
+import type { SkillSnapshot } from "../../skills/types.js";
 import {
   readAdmittedRunOperatorAuthority,
   type AdmittedRunContext,
@@ -34,23 +29,26 @@ import {
   resolveSubagentSessionAttachmentRootDir,
   SANDBOX_SUBAGENT_ATTACHMENTS_MOUNT,
 } from "../subagents/subagent-attachment-paths.js";
-import { runWorkspaceFilesystemOperation } from "../workspace-filesystem.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
-import { ensureSandboxWorkspace } from "../workspace.js";
 import {
   timeWorktreePreparationPhase,
   withWorktreePreparationTiming,
 } from "../worktrees/preparation-timing.js";
-import { createSandboxBackend, getSandboxBackendWorkdirResolver } from "./backend.js";
+import {
+  createSandboxBackend,
+  getSandboxBackendFactory,
+  getSandboxBackendWorkdirResolver,
+} from "./backend.js";
 import { ensureSandboxBrowser } from "./browser.js";
 import { resolveSandboxDependencyStore } from "./config-contract.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
 import { SANDBOX_GITHUB_CONFIG_DIR } from "./constants.js";
 import { retainSandboxContainerUsage } from "./container-usage.js";
+import { createDockerSandboxBackend, createPodmanSandboxBackend } from "./docker-backend.js";
 import { resolveSandboxDockerUser } from "./docker-user.js";
+import { declareSandboxDocumentation } from "./documentation.js";
 import { createSandboxFsBridge } from "./fs-bridge.js";
 import { toSandboxProvisioningError } from "./provisioning-error.js";
-import { acquireSandboxRuntimeUse } from "./registry-lifecycle.js";
 import {
   resolveSandboxRuntimeStatus,
   resolveSandboxRuntimeStatusAsync,
@@ -58,161 +56,14 @@ import {
 } from "./runtime-status.js";
 import { assertSshSandboxSecretOwnerAvailable } from "./secret-owner.js";
 import { resolveSandboxSession } from "./session-selection.js";
-import { resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
 import { captureSandboxStateOwner } from "./state-owner.js";
 import { bindStreamSandboxContext } from "./stream-context.js";
 import type { SandboxContext, SandboxWorkspaceInfo } from "./types.js";
+import { ensureSandboxWorkspaceLayout } from "./workspace-layout.js";
 
 const sandboxLog = createSubsystemLogger("agent/sandbox");
 
-const loadSyncWorkspaceSkills = createLazyRuntimeNamedExport(
-  () => import("../../skills/loading/workspace-skill-sync.runtime.js"),
-  "syncWorkspaceSkills",
-);
-
-async function ensureSandboxWorkspaceLayout(
-  params: ResolveSandboxContextParams,
-  selected: Awaited<ReturnType<typeof prepareSandboxWorkspaceSelection>>,
-  guard?: WorkspaceStateGuard,
-  lifetime?: DisposableStack,
-): Promise<{
-  agentWorkspaceDir: string;
-  scopeKey: string;
-  skillsWorkspaceDir: string;
-  skillsEligibility?: SkillEligibilityContext;
-  skillUsagePaths?: SkillUsagePath[];
-  workspaceDir: string;
-}> {
-  using phases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.layout.workspace");
-  const { rawSessionKey, runtime, localWorkspace } = selected;
-  const assertCurrent = localWorkspace?.assertCurrent ?? params.assertCurrent;
-  const cfg = localWorkspace ? { ...selected.cfg, workspaceAccess: "rw" as const } : selected.cfg;
-  const { agentWorkspaceDir, sandboxWorkspaceDir, scopeKey, skillsWorkspaceDir, workspaceDir } =
-    resolveSandboxWorkspaceLayoutPaths({
-      cfg,
-      rawSessionKey,
-      agentId: runtime.agentId,
-      isolationSubject:
-        localWorkspace && runtime.isolationSubject?.kind !== "session"
-          ? { kind: "session", sessionKey: rawSessionKey }
-          : runtime.isolationSubject,
-      workspaceDir: localWorkspace?.workspaceDir ?? params.workspaceDir,
-    });
-
-  assertCurrent?.();
-  if (lifetime) {
-    if (localWorkspace) {
-      await localWorkspace.protectRuntimeScope(scopeKey);
-    } else {
-      lifetime.use(await acquireSandboxRuntimeUse({ scopeKey }));
-    }
-    assertCurrent?.();
-  }
-  if (cfg.workspaceAccess !== "rw") {
-    await ensureSandboxWorkspace(
-      sandboxWorkspaceDir,
-      agentWorkspaceDir,
-      params.config?.agents?.defaults?.skipBootstrap,
-      params.config?.agents?.defaults?.skipOptionalBootstrapFiles,
-      guard,
-    );
-  } else {
-    await runWorkspaceFilesystemOperation({ kind: "mkdir", dir: workspaceDir }, guard);
-  }
-  assertCurrent?.();
-  const targetWorkspaceDir =
-    cfg.workspaceAccess === "rw" ? skillsWorkspaceDir : sandboxWorkspaceDir;
-  const { config, execOverrides, skillsSnapshot } = params;
-  const agentId = runtime.agentId;
-  async function syncSandboxSkillsToWorkspace(): Promise<{
-    eligibility?: SkillEligibilityContext;
-    skillUsagePaths?: SkillUsagePath[];
-  }> {
-    try {
-      phases.mark("attempt.setup.sandbox.layout.skills_import");
-      const [
-        syncWorkspaceSkills,
-        { getRemoteSkillEligibility },
-        { resolveNodeExecEligibilityAsync },
-      ] = await Promise.all([
-        loadSyncWorkspaceSkills(),
-        import("../../skills/runtime/remote.js"),
-        import("../exec-defaults.js"),
-      ]);
-      assertCurrent?.();
-      phases.mark("attempt.setup.sandbox.layout.remote_skills");
-      await prepareRemoteSkillConnections();
-      assertCurrent?.();
-      phases.mark("attempt.setup.sandbox.layout.skill_eligibility");
-      const nodeSkills = await resolveNodeExecEligibilityAsync({
-        cfg: config,
-        sessionKey: rawSessionKey,
-        agentId,
-        execOverrides,
-      });
-      const eligibility: SkillEligibilityContext = {
-        nodeSkills,
-        remote: getRemoteSkillEligibility({
-          advertiseExecNode: nodeSkills.canExec,
-        }),
-      };
-      phases.mark("attempt.setup.sandbox.layout.skills_sync");
-      const skillUsagePaths = await syncWorkspaceSkills({
-        sourceWorkspaceDir: agentWorkspaceDir,
-        targetWorkspaceDir,
-        readOnlyTarget: cfg.backend === "docker" || cfg.backend === "podman",
-        config,
-        agentId,
-        eligibility,
-        skillsSnapshot,
-        assertCurrent,
-        stateOwnerPath: guard?.stateOwnerPath,
-      });
-      assertCurrent?.();
-      return { eligibility, skillUsagePaths };
-    } catch (error) {
-      assertCurrent?.();
-      if (hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED")) {
-        throw error;
-      }
-      const message = error instanceof Error ? error.message : JSON.stringify(error);
-      defaultRuntime.error?.(`Sandbox skill sync failed: ${message}`);
-      if (skillsSnapshot?.librarySelections?.length) {
-        throw error;
-      }
-      return {};
-    }
-  }
-  const syncedSkills = await syncSandboxSkillsToWorkspace();
-  const createdSkillMountSources = await prepareSandboxMountSources(
-    {
-      workspaceDir,
-      agentWorkspaceDir,
-      skillsWorkspaceDir,
-      workdir: cfg.docker.workdir,
-      workspaceAccess: cfg.workspaceAccess,
-    },
-    assertCurrent,
-    guard?.stateOwnerPath,
-  );
-  if (createdSkillMountSources && localWorkspace) {
-    // Finish producer-created layout before first use, so source admission does
-    // not mistake protected mount directories for unsaved guest work.
-    await localWorkspace.checkpoint({ knownMutation: true });
-    assertCurrent?.();
-  }
-
-  return {
-    agentWorkspaceDir,
-    scopeKey,
-    skillsWorkspaceDir,
-    ...(syncedSkills.eligibility ? { skillsEligibility: syncedSkills.eligibility } : {}),
-    ...(syncedSkills.skillUsagePaths ? { skillUsagePaths: syncedSkills.skillUsagePaths } : {}),
-    workspaceDir,
-  };
-}
-
-type ResolveSandboxContextParams = {
+export type ResolveSandboxContextParams = {
   config?: OpenClawConfig;
   agentId?: string;
   execOverrides?: ExecPolicyOverrides;
@@ -223,7 +74,6 @@ type ResolveSandboxContextParams = {
   sessionKey?: string;
   skillsSnapshot?: SkillSnapshot;
   workspaceDir?: string;
-  /** Classification already prepared for this session's workspace setup. */
   preparedRuntimeStatus?: ReturnType<typeof resolveSandboxRuntimeStatus>;
 };
 
@@ -236,8 +86,6 @@ function assertSandboxSessionSecretOwnerAvailable(
   if (resolved.cfg.backend !== "ssh") {
     return;
   }
-  // Never let an unresolved inline SSH credential silently fall through to
-  // ambient host SSH identities for this agent.
   assertSshSandboxSecretOwnerAvailable({
     config,
     scope: resolved.cfg.scope,
@@ -267,16 +115,10 @@ async function prepareSandboxWorkspaceSelection(
           params.abortSignal && operatorAuthority?.signal
             ? AbortSignal.any([params.abortSignal, operatorAuthority.signal])
             : (params.abortSignal ?? operatorAuthority?.signal),
-        // Cleanup retains the workspace owner after execution authorization closes.
         assertCurrent: persistentExecution ? undefined : params.assertCurrent,
         stateOwnerPath: guard?.stateOwnerPath,
         assertHost: () => {
-          if (persistentExecution) {
-            guard?.assertHost?.();
-            return;
-          }
-          if (params.admittedRunContext) {
-            operatorAuthority?.assertCurrent();
+          if (persistentExecution || params.admittedRunContext) {
             guard?.assertHost?.();
           } else {
             params.assertCurrent?.();
@@ -323,7 +165,6 @@ export async function resolveSandboxContext(
   );
 }
 
-/** Restart retains the original authority without fabricating a new turn. */
 export async function resolveSandboxContextForPersistentExecution(
   params: ResolveSandboxContextParams,
   operatorAuthority: AdmittedRunOperatorAuthority | undefined,
@@ -354,13 +195,9 @@ async function resolveSandboxContextWithAuthority(
   const assertCallerCurrent = params.assertCurrent;
   const assertCurrent = () => {
     assertCallerCurrent?.();
-    operatorAuthority?.assertCurrent();
     assertStateOwner();
   };
   const ownedParams = { ...params, assertCurrent };
-  // Once a sandbox session is selected, every remaining step is local
-  // provisioning. Preserve that owner boundary across backend, browser,
-  // registry, and filesystem-bridge setup so model fallback never retries it.
   try {
     assertSandboxSessionSecretOwnerAvailable(params.config, resolved);
     const context = await withWorktreePreparationTiming(
@@ -478,6 +315,11 @@ async function resolveSandboxContextWithAuthority(
           if (githubMount) {
             (readOnlyResourceMounts ??= []).push(githubMount);
           }
+          const assertRuntimeCurrent = () => {
+            ownedParams.assertCurrent?.();
+            localWorkspace?.assertCurrent();
+          };
+          const backendFactory = getSandboxBackendFactory(cfg.backend);
           const gitBinDir = getGatewayAgentGitBinDir();
           if (gitBinDir && (cfg.backend === "docker" || cfg.backend === "podman")) {
             (readOnlyResourceMounts ??= []).push({
@@ -486,8 +328,28 @@ async function resolveSandboxContextWithAuthority(
             });
           }
 
-          const provisionBackend = () => {
+          const initialReadOnlyResourceMounts = readOnlyResourceMounts;
+          const provisionBackend = async () => {
             ownedParams.assertCurrent?.();
+            const documentation =
+              backendFactory === createDockerSandboxBackend ||
+              backendFactory === createPodmanSandboxBackend
+                ? await declareSandboxDocumentation({
+                    workspaceDir,
+                    workspaceAccess: cfg.workspaceAccess,
+                    skillsWorkspaceDir,
+                    workdir: cfg.docker.workdir,
+                    assertCurrent: assertRuntimeCurrent,
+                  })
+                : undefined;
+            readOnlyResourceMounts = documentation
+              ? [...(initialReadOnlyResourceMounts ?? []), documentation.mount]
+              : initialReadOnlyResourceMounts;
+            if (documentation && getSandboxBackendFactory(cfg.backend) !== backendFactory) {
+              throw new Error(
+                "Sandbox backend changed during documentation preparation; retry setup.",
+              );
+            }
             return createSandboxBackend(
               {
                 sessionKey: rawSessionKey,
@@ -498,13 +360,11 @@ async function resolveSandboxContextWithAuthority(
                       workspaceSource: "managed-worktree" as const,
                     }
                   : {}),
-                assertRuntimeCurrent: () => {
-                  ownedParams.assertCurrent?.();
-                  localWorkspace?.assertCurrent();
-                },
+                assertRuntimeCurrent,
                 agentWorkspaceDir,
                 skillsWorkspaceDir,
                 readOnlyResourceMounts,
+                ...(documentation ? { beforeCreate: documentation.beforeCreate } : {}),
                 cfg: executionCfg,
                 ...(ownedParams.requireCurrentConfig !== undefined
                   ? { requireCurrentConfig: ownedParams.requireCurrentConfig }
@@ -531,8 +391,6 @@ async function resolveSandboxContextWithAuthority(
 
           const bridgeAuth = cfg.browser.enabled
             ? await (async () => {
-                // Sandbox browser bridge server runs on a loopback TCP port; always wire up
-                // the same auth that loopback browser clients will send (token/password).
                 const cfgForAuth =
                   ownedParams.config ?? (await import("../../config/config.js")).getRuntimeConfig();
                 let browserAuth = resolveBrowserControlAuth(cfgForAuth);
@@ -653,7 +511,6 @@ async function resolveSandboxContextWithAuthority(
   }
 }
 
-/** Information-only callers release preparation ownership before returning. */
 export async function ensureSandboxWorkspaceForSession(
   params: Parameters<typeof prepareSandboxWorkspaceForSession>[0],
   readSource?: CapturedSessionEntryReadSource,
@@ -662,7 +519,6 @@ export async function ensureSandboxWorkspaceForSession(
   return prepared?.workspace ?? null;
 }
 
-/** A writer owns this preparation until its final effect settles. */
 export async function prepareSandboxWorkspaceForSession(
   params: {
     skillsSnapshot?: SkillSnapshot;

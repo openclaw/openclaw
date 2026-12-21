@@ -1,4 +1,3 @@
-/** Typed CLI transport shared by command inspection and native-off inventory. */
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import {
   getServiceInspectionClock,
@@ -87,7 +86,6 @@ export function createSystemdBusctlQuery(options: {
       result.stdout === "" &&
       result.stderr.trim() === "busctl: unrecognized option '--json=short'"
     ) {
-      // Option parsing failed before a manager call. Keep the original deadline.
       const remaining = Math.floor(callDeadline - now());
       if (remaining <= 0) {
         throw new SystemdInspectionTimeout(
@@ -121,7 +119,6 @@ export function createSystemdBusctlQuery(options: {
     }
     if (result.code !== 0) {
       const unitName = options.unitName ?? args[6];
-      // systemd 245 busctl colors this line even when stderr is not a terminal.
       const detail = stripAnsi(result.stderr).trim();
       if (
         result.termination === "exit" &&

@@ -439,7 +439,7 @@ Closing paragraph with unicode — dashes, émojis 🦀🚀, and a trailing line
 /// Deterministic streaming replay scenarios for the shared iOS/macOS chat pipeline.
 /// Covers streaming accumulation, provisional-final reconciliation against durable
 /// `session.message` rows, duplicate delivery, out-of-order arrival, and reconnect
-/// convergence. Tracking: #100196.
+/// convergence.
 struct ChatStreamReplayTests {
     #if os(macOS)
     @Test @MainActor func `hosted stream updates appended replaced and reasoning content`() async throws {
@@ -854,7 +854,7 @@ struct ChatStreamReplayTests {
             vm.pendingRunCount == 0 && vm.messages.contains { $0.transcriptMessageID == "saved-final" }
         }
         let settled = ChatTranscriptRow.collapseCompletedWork(
-            ChatTranscriptRow.build(from: harness.vm.transcriptMessages),
+            ChatTranscriptRow.build(from: harness.vm.transcriptMessages.answeredByOpenAI()),
             runWorking: harness.vm.hasBlockingRunActivity)
         guard settled.count == 3, case let .completedWork(work) = settled[1] else {
             Issue.record("Expected narration and tool work in one disclosure above one final answer")

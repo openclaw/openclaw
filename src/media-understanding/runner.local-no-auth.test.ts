@@ -47,7 +47,6 @@ vi.mock("../plugins/providers.js", async (importOriginal) => ({
 
 vi.mock("../plugins/provider-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../plugins/provider-runtime.js")>()),
-  // This plugin-free suite must not load bundled plugins to find retired profiles.
   resolveProviderDeprecatedAuthProfileIds: () => [],
 }));
 
@@ -63,7 +62,7 @@ const remoteProvider: ModelProviderConfig = {
 };
 
 type AudioCase = {
-  remote?: boolean;
+  remote?: ModelProviderConfig;
   profile?: string;
   resolveAuth?: MediaUnderstandingProvider["resolveAuth"];
   missing?: boolean;
@@ -79,7 +78,7 @@ async function checkAudioCase(params: AudioCase, expected: Expected) {
   const model = params.remote ? "remote-whisper" : "whisper-local";
   const requests: AudioTranscriptionRequest[] = [];
   const cfg: OpenClawConfig = {
-    ...(params.remote ? { models: { providers: { [provider]: remoteProvider } } } : {}),
+    ...(params.remote ? { models: { providers: { [provider]: params.remote } } } : {}),
     tools: {
       media: {
         models: [{ provider, model, capabilities: ["audio"], profile: params.profile }],
@@ -117,16 +116,77 @@ async function checkAudioCase(params: AudioCase, expected: Expected) {
 }
 
 const hookAuth = { kind: "api-key", apiKey: "hook-key", source: "media auth hook" } as const;
-// #74644: plugin no-auth remains available after generic auth misses.
 it.each<[AudioCase, Expected]>([
   [{ resolveAuth: noAuth }, { apiKey: CUSTOM_LOCAL_AUTH_MARKER, auth: noAuth() }],
   [{ resolveAuth: () => hookAuth }, { apiKey: "hook-key", auth: hookAuth }],
   [
-    { remote: true, resolveAuth: () => null },
+    { remote: remoteProvider, resolveAuth: () => null },
     { reason: 'No API key found for provider "remote-audio"' },
   ],
   [
     { missing: false, profile: "missing-profile", resolveAuth: noAuth },
     { reason: 'No credentials found for profile "missing-profile"' },
   ],
+  [
+    {
+      remote: { ...remoteProvider, apiKey: "provider-key" },
+      missing: false,
+      profile: "missing-profile",
+    },
+    { reason: 'No credentials found for profile "missing-profile"' },
+  ],
 ])("runCapability media auth case %# (%j): %j", checkAudioCase);
+
+it.each([
+  { capability: "video", model: undefined, pin: "gemini-3-flash-preview" },
+  { capability: "video", model: undefined, pin: "gemini-3-flash" },
+  { capability: "audio", model: "gemini-3-flash-preview", pin: "gemini-3-flash" },
+] as const)(
+  "keeps the profile and request settings for $capability pin $pin",
+  async ({ capability, model, pin }) => {
+    authControl.forceMissingProvider = false;
+    authControl.store = {
+      version: 1,
+      profiles: { "google:work": { type: "api_key", provider: "google", key: "profile-key" } },
+    };
+    const requests: Array<Pick<AudioTranscriptionRequest, "apiKey" | "headers">> = [];
+    const describe = async ({
+      apiKey,
+      headers,
+    }: Pick<AudioTranscriptionRequest, "apiKey" | "headers">) => {
+      requests.push({ apiKey, headers });
+      return { text: "Media description." };
+    };
+    await withTestDir({ prefix: "openclaw-media-profile-" }, async (agentDir) => {
+      const result = await runMediaFixture(capability, "openclaw-media-profile", {
+        agentDir,
+        cfg: {
+          models: { providers: { google: { ...remoteProvider, apiKey: "provider-key" } } },
+          tools: {
+            media: {
+              models: [
+                {
+                  provider: "google",
+                  model,
+                  profile: "google:work",
+                  headers: { "x-media-route": "work" },
+                },
+              ],
+            },
+          },
+        },
+        request: { modelOverride: { provider: "google", model: pin } },
+        providerRegistry: buildProviderRegistry({
+          google: {
+            id: "google",
+            capabilities: [capability],
+            transcribeAudio: describe,
+            describeVideo: describe,
+          },
+        }),
+      });
+      expect(result.decision.outcome).toBe("success");
+      expect(requests).toEqual([{ apiKey: "profile-key", headers: { "x-media-route": "work" } }]);
+    });
+  },
+);

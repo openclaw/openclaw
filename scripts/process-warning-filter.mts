@@ -1,5 +1,3 @@
-// Installs a process-wide warning filter for dependency warnings that are known
-// noise in current toolchains.
 const warningFilterKey = Symbol.for("openclaw.warning-filter");
 type EmitWarningArgs =
   | [warning: string | Error, ctor?: Function]
@@ -7,9 +5,6 @@ type EmitWarningArgs =
   | [warning: string | Error, options?: NodeJS.EmitWarningOptions]
   | [warning: string | Error, type?: string, code?: string, ctor?: Function];
 
-/**
- * Suppresses punycode deprecation warnings while preserving all other warnings.
- */
 export function installProcessWarningFilter(): void {
   const state: unknown = Reflect.get(globalThis, warningFilterKey);
   if (state && typeof state === "object" && "installed" in state && state.installed === true) {

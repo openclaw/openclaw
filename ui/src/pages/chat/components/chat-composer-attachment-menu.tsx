@@ -5,21 +5,22 @@ import { uploadsEnabled } from "../../../lib/uploads.ts";
 import { useNativeAttachmentSourceMenu } from "./chat-attachment-picker-policy.ts";
 import type { ChatComposerPlusMenuContentProps } from "./chat-composer-plus-menu.types.ts";
 
-export function composerAttachmentMenuItems(menu: ChatComposerPlusMenuContentProps): MenuEntry[] {
-  if (!uploadsEnabled(menu.attachments.uploadConfig)) {
+export function composerAttachmentMenuItems(mode: "off" | "images" | "all"): MenuEntry[] {
+  if (mode === "off") {
     return [];
   }
   const sources: MenuEntry[] = [];
-  const mediaOption = menu.attachments.imagesOnly
-    ? (["photo", "image", t("chat.composer.attachPhoto")] as const)
-    : (["media", "image", t("chat.composer.attachMedia")] as const);
+  const mediaOption =
+    mode === "images"
+      ? (["photo", "image", t("chat.composer.attachPhoto")] as const)
+      : (["media", "image", t("chat.composer.attachMedia")] as const);
   const nativeSourceMenu = useNativeAttachmentSourceMenu();
   for (const [id, icon, label] of nativeSourceMenu
     ? ([["file", "paperclip", t("chat.composer.attach")]] as const)
     : ([
         ["camera", "camera", t("chat.composer.cameraInput")],
         mediaOption,
-        ...(menu.attachments.imagesOnly
+        ...(mode === "images"
           ? []
           : ([["file", "paperclip", t("chat.composer.attachFileOption")]] as const)),
       ] as const)) {
@@ -58,20 +59,20 @@ export function handleComposerAttachmentSelection(
   const { overlay } = menu;
   const { surface } = overlay;
   props.inputHandle.open(value, () => {
-    const durations = ["--oc-overlay-show-duration", "--oc-overlay-hide-duration"].map((name) => ({
+    const presentation = ["animation-name", "transition-property"].map((name) => ({
       name,
       value: surface.style.getPropertyValue(name),
       priority: surface.style.getPropertyPriority(name),
     }));
-    for (const { name } of durations) {
-      surface.style.setProperty(name, "0s");
+    for (const { name } of presentation) {
+      surface.style.setProperty(name, "none");
     }
     try {
       return overlay.request(false, "none") && !surface.matches(":popover-open");
     } finally {
-      for (const { name, value: duration, priority } of durations) {
-        if (duration) {
-          surface.style.setProperty(name, duration, priority);
+      for (const { name, value: previousValue, priority } of presentation) {
+        if (previousValue) {
+          surface.style.setProperty(name, previousValue, priority);
         } else {
           surface.style.removeProperty(name);
         }

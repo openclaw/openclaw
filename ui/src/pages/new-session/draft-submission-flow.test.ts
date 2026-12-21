@@ -227,8 +227,8 @@ describe("DraftSubmissionFlow", () => {
         expect(flow).toMatchObject({
           error:
             storage === "unavailable before create"
-              ? "Couldn’t prepare session recovery. Your draft has been kept."
-              : "Couldn’t start this session. Retry setup. placement recovery storage is unavailable",
+              ? "OpenClaw couldn’t prepare to start this session on a device. Your draft is still available."
+              : "Check session setup. placement recovery storage is unavailable",
           message: "Keep my model and runtime",
         });
       }
@@ -278,7 +278,8 @@ describe("DraftSubmissionFlow", () => {
       if (oversized) {
         expect(showToast).toHaveBeenCalledExactlyOnceWith({
           severity: "error",
-          message: "Too large to send: second.txt",
+          message:
+            "The attachments exceed the size limit (second.txt). Use smaller files or send fewer at once if each fits on its own.",
         });
       } else {
         expect(flow.error).toContain("uploads are disabled");
@@ -339,7 +340,7 @@ describe("DraftSubmissionFlow", () => {
           });
         });
       flow.setMessage("  @Alex keep the accepted prompt  ", [
-        { profileId: "profile-alex", start: 2, end: 7 },
+        { profileId: "profile-alex", start: 2, end: 7, access: "suggest" },
       ]);
       stubObjectUrls("blob:accepted-note");
       const attachment = registerTextPayload("accepted-note");
@@ -377,7 +378,7 @@ describe("DraftSubmissionFlow", () => {
         },
       });
       expect(retained?.message?.["__openclaw"]).toMatchObject({
-        humanMentions: [{ profileId: "profile-alex", start: 0, end: 5 }],
+        humanMentions: [{ profileId: "profile-alex", start: 0, end: 5, access: "suggest" }],
       });
       expect(getChatAttachmentDataUrl(attachment)).toBeNull();
       if (next === "reconnect") {

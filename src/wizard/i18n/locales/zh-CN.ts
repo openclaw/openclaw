@@ -1,4 +1,3 @@
-// Simplified Chinese wizard translations provide localized onboarding copy.
 import type { WizardTranslationMap } from "../types.js";
 
 export const zh_CN = {
@@ -303,7 +302,7 @@ export const zh_CN = {
       localGateway: "Gateway：在本地运行，仅供这台机器使用（token 认证）。",
       applyPrompt: "回复 **yes**，我就会为你完成这些设置。",
       security:
-        "请注意：你的智能体将获得这台机器的实际访问权限 — https://docs.openclaw.ai/security",
+        "请注意：你的智能体将获得这台机器的实际访问权限 — https://docs.openclaw.ai/gateway/security",
       afterSetup:
         "完成后：输入 `talk to agent`，就在这里认识你的智能体。频道是可选的：如果想从其他服务聊天，可以使用 `connect discord`、`connect slack`、`connect telegram`、`connect whatsapp`（或用 `channels` 查看完整列表）。",
       setupModelNext:
@@ -333,10 +332,11 @@ export const zh_CN = {
       quickstartDashboard: "仪表板：{url}",
       quickstartForeground: "网关正在前台运行。按 Ctrl+C 停止。",
       quickstartBackground: "如需以后让网关在后台持续运行，请运行：{command}",
-      quickstartReopen: "运行 openclaw 打开 TUI，或运行 openclaw dashboard 重新打开网页仪表板。",
+      quickstartReopen:
+        "运行 {tuiCommand} 打开 TUI，或运行 {dashboardCommand} 重新打开网页仪表板。",
       quickstartBrowserUnavailable: "浏览器交接未完成。网关仍在运行；准备好后请打开仪表板。",
       quickstartGatewayPending:
-        "网关尚不可达。请保持此终端打开，并运行 openclaw gateway status 检查启动状态。",
+        "网关尚不可达。请保持此终端打开，并运行 {statusCommand} 检查启动状态。",
       accessFullHint: "我会查找这台机器上的 AI 应用和密钥；由你选择要测试的连接。",
       accessFullLabel: "完全访问 — 自动发现一切",
       accessGuardedHint: "查找前我会先征求你的同意，你也可以手动配置。",
@@ -384,6 +384,8 @@ export const zh_CN = {
       failureTimeout: "Completion 超时。",
       failureUnavailable: "此 AI 路由目前不可用。",
       failureUnknown: "Completion 因未知原因失败。",
+      savedSignInModel: "使用已保存的 {provider} 登录验证的模型 ID（不含提供商前缀）",
+      savedSignInModelNoProfile: "只输入模型 ID。已保存的登录信息保持不变。",
       foundNothing: "未在此机器上检测到现有 AI 访问方式。",
       recommendedInstall: "{label} — {hint}\n  {website}",
       recommendedInstallsTitle: "推荐安装",
@@ -396,7 +398,7 @@ export const zh_CN = {
       nextSteps:
         "工作区：{workspace}\n添加频道：`openclaw channels add`\n更喜欢聊天？运行 `openclaw setup`，然后说 `connect telegram`（或 `connect slack`）。\n打开 dashboard：`openclaw dashboard`\n稍后聊天：`openclaw`",
       nextStepsWithoutAi:
-        "工作区：{workspace}\n稍后添加 AI：重新运行 `openclaw onboard`\n连接 AI 后添加频道：`openclaw channels add`\n打开 dashboard：`openclaw dashboard`",
+        "工作区：{workspace}\n稍后添加 AI：重新运行 `{onboardCommand}`\n连接 AI 后添加频道：`{channelsCommand}`\n打开 dashboard：`{dashboardCommand}`",
       nextStepsTitle: "下一步",
       noInferenceOptions:
         "尚无可用的推理选项。请先登录 Claude Code 或 Codex，或配置 API 密钥提供商，然后重新运行引导。",
@@ -432,6 +434,8 @@ export const zh_CN = {
       flowQuickstart: "QuickStart（推荐）",
       flowQuickstartHint: "推荐的本地设置。之后可用 {command} 修改细节。",
       intro: "OpenClaw 设置",
+      databaseUpgradeRequired:
+        "代理数据需要更新。请停止网关和所有正在运行的代理，运行 {command}，然后重新启动设置。",
       invalidConfigTitle: "配置无效",
       keepCurrent: "保留当前值",
       localGateway: "本机 Gateway",
@@ -528,7 +532,7 @@ export const zh_CN = {
         "在 Linux 容器中会隐藏仅支持 brew 的技能安装项，因为官方镜像不包含 Homebrew。",
       containerBrewManual: "请使用预装 Homebrew 的自定义镜像，或手动安装这些依赖。",
       containerInstallsTitle: "容器技能安装",
-      docsLine: "文档：https://docs.openclaw.ai/skills",
+      docsLine: "文档：https://docs.openclaw.ai/tools/skills",
       enterEnv: "输入 {env}",
       homebrewCommand: "显示 Homebrew 安装命令？",
       homebrewInstallTitle: "Homebrew 安装",
@@ -558,6 +562,8 @@ export const zh_CN = {
       commandOwnerUserId: "你的个人 {label} 用户 ID（不是机器人、服务器或频道 ID）",
       commandOwnerInvalidId: "请输入一个不含空格或通配符的用户 ID。",
       commandOwnerConfirm: "这是我的账号：允许 {owner} 管理此安装？",
+      commandOwnerLinkProfile:
+        "同时将 {owner} 关联到你的个人资料（{profile}），让 OpenClaw 知道这个聊天账号是你？",
       account: "{label} 账号",
       configuredAction: "{label} 已配置。你想怎么处理？",
       configuredDeleteUnsupported: "{label} 不支持删除配置项。",
@@ -875,6 +881,11 @@ export const zh_CN = {
       keepCurrentAllowFrom: "保留当前 allowFrom",
       linkLater: "稍后运行 `{command}` 连接 WhatsApp。",
       linkNowPrompt: "现在连接 WhatsApp（QR）？",
+      linkedPhonePersonal: "我自己的号码",
+      linkedPhonePersonalHint: "在“给自己发消息”中与 agent 聊天。只有你能联系到它。",
+      linkedPhonePrompt: "你要连接哪个 WhatsApp 号码？",
+      linkedPhoneSeparate: "agent 专用的独立号码",
+      linkedPhoneSeparateHint: "用你的手机给它发消息。每个新联系人都需要你在 OpenClaw 中批准。",
       linkingTitle: "WhatsApp 连接",
       numberTitle: "WhatsApp 号码",
       ownerNumberNote: "需要发送者/所有者号码，以便 OpenClaw 将你加入允许列表。",
@@ -1220,7 +1231,7 @@ export const zh_CN = {
       containerSystemdUnavailable:
         "此容器内没有 systemd 用户服务。OpenClaw 只会跳过后台服务安装；请以前台方式运行 Gateway，或使用你的容器 supervisor。",
       securityReminder:
-        "在你的电脑上运行 agent 存在风险，请加固设置：https://docs.openclaw.ai/security",
+        "在你的电脑上运行 agent 存在风险，请加固设置：https://docs.openclaw.ai/gateway/security",
       secretRefAuthFailed: "无法解析用于设置认证的 {field} SecretRef。",
       skipHealthNextTime: "下次也可跳过此探测：{command}",
       skipControlUi: "跳过 Control UI/TUI 提示。",

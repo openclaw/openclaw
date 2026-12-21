@@ -37,6 +37,7 @@ import {
   resolveDiscordAccountAllowFrom,
   type ResolvedDiscordAccount,
 } from "./accounts.js";
+import { resolveDiscordAdoptedReplyThread } from "./active-turn-thread-route.js";
 import { getDiscordApprovalCapability } from "./approval-native.js";
 import { resolveRequiredDiscordChannelPermissions } from "./audit-core.js";
 import { discordMessageActions } from "./channel-actions.js";
@@ -59,7 +60,6 @@ import {
 } from "./channel.loaders.js";
 import { openDiscordCommandDeployHashStore } from "./command-deploy-store.js";
 import { prepareDiscordConversationRouteOwnersAsync } from "./conversation-route-owner.js";
-import { normalizeDiscordSnowflake } from "./directory-cache.js";
 import { shouldSuppressLocalDiscordExecApprovalPrompt } from "./exec-approvals.js";
 import {
   resolveDiscordGroupRequireMention,
@@ -81,7 +81,12 @@ import { normalizeExplicitDiscordSessionKey } from "./session-key-normalization.
 import { discordSetupContract } from "./setup-adapter.js";
 import { createDiscordPluginBase, discordConfigAdapter } from "./shared.js";
 import { collectDiscordStatusIssues } from "./status-issues.js";
-import { parseDiscordTarget } from "./target-parsing.js";
+import {
+  describeDiscordDirectSendFailure,
+  normalizeDiscordSnowflake,
+  parseDiscordTarget,
+  resolveDiscordDirectTarget,
+} from "./target-parsing.js";
 import { discordConversationBindings } from "./thread-bindings-channel.js";
 
 const DISCORD_ACCOUNT_STARTUP_STAGGER_MS = 10_000;
@@ -112,24 +117,24 @@ async function sendDiscordHeartbeatTyping(params: {
   signal?: AbortSignal;
   assertPlatformSendAuthorized?: () => void;
 }) {
-  const resolvedTo = resolveDiscordAttachedOutboundTarget(params);
-  const target = parseDiscordTarget(resolvedTo, { defaultKind: "channel" });
-  if (!target || target.kind !== "channel") {
-    return;
-  }
-  const { sendTypingDiscord } = await loadDiscordSendModule();
+  const { resolveDiscordTargetChannelId, sendTypingDiscord } = await loadDiscordSendModule();
   const assertCurrent = () => {
     params.signal?.throwIfAborted();
     params.assertPlatformSendAuthorized?.();
   };
+  const opts = {
+    cfg: params.cfg,
+    accountId: params.accountId ?? undefined,
+    signal: params.signal,
+  };
   assertCurrent();
-  await withDiscordRequestAuthority(assertCurrent, () =>
-    sendTypingDiscord(target.id, {
-      cfg: params.cfg,
-      accountId: params.accountId ?? undefined,
-      signal: params.signal,
-    }),
-  );
+  await withDiscordRequestAuthority(assertCurrent, async () => {
+    const { channelId } = await resolveDiscordTargetChannelId(
+      resolveDiscordAttachedOutboundTarget(params),
+      opts,
+    );
+    await sendTypingDiscord(channelId, opts);
+  });
 }
 
 const resolveDiscordAllowlistGroupOverrides = createNestedAllowlistOverrideResolver({
@@ -193,6 +198,8 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
         targetPrefixes: ["discord"],
         targetIdComparison: "lowercase",
         normalizeTarget: normalizeDiscordMessagingTarget,
+        resolveDirectTarget: resolveDiscordDirectTarget,
+        describeDirectSendFailure: describeDiscordDirectSendFailure,
         resolveInboundConversation: resolveDiscordInboundConversation,
         normalizeExplicitSessionKey: ({ sessionKey, ctx }) =>
           normalizeExplicitDiscordSessionKey(sessionKey, ctx),
@@ -228,8 +235,6 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
             const resolved = await (
               await loadDiscordTargetResolverModule()
             ).resolveDiscordTarget(input, { cfg, accountId }, defaultKind ? { defaultKind } : {});
-            // Shared directory lookup owns mutable names. Fallback may only return
-            // a canonical Discord snowflake, never an unresolved channel/user name.
             if (!resolved || !looksLikeDiscordTargetId(resolved.normalized)) {
               return null;
             }
@@ -367,7 +372,7 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
           }
           return lines;
         },
-        buildCapabilitiesDiagnostics: async ({ account, target, timeoutMs }) => {
+        buildCapabilitiesDiagnostics: async ({ account, cfg, target, timeoutMs }) => {
           if (!target?.trim()) {
             return undefined;
           }
@@ -413,6 +418,7 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
                 new Error(`Capabilities diagnostic timed out after ${timeoutMs}ms`),
               run: async (signal) =>
                 await sendModule.fetchChannelPermissionsDiscord(parsedTarget.id, {
+                  includeMessagePolicyContext: true,
                   cfg: statusCfg,
                   token,
                   accountId: account.accountId ?? undefined,
@@ -433,6 +439,16 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
               missingRequired,
               raw: perms.raw,
             };
+            const messagePolicy = perms.guildId
+              ? (await import("./capabilities-policy.js")).buildDiscordMessagePolicyDiagnostics({
+                  account,
+                  cfg,
+                  target: perms,
+                })
+              : undefined;
+            if (messagePolicy) {
+              details.messagePolicy = messagePolicy.details;
+            }
             return {
               details,
               lines: [
@@ -442,6 +458,7 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
                 missingRequired.length > 0
                   ? { text: `Missing required: ${missingRequired.join(", ")}`, tone: "warn" }
                   : { text: "Missing required: none", tone: "success" },
+                ...(messagePolicy?.lines ?? []),
               ],
             };
           } catch (err) {
@@ -630,12 +647,10 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
     security: discordSecurityAdapter,
     threading: {
       matchesToolContextTarget: matchesDiscordToolContextTarget,
+      resolveCurrentChannelId: resolveDiscordAttachedOutboundTarget,
       isThreadAddressedByTarget: ({ to, threadId }) =>
         /^\d+$/.test(String(threadId)) &&
         to === resolveDiscordAttachedOutboundTarget({ to, threadId }),
-      // A Discord thread is addressed by its own channel id, so only a send to
-      // that thread's channel carries the current thread. Parent and sibling
-      // channels stay unthreaded; this never redirects a send into the thread.
       resolveAutoThreadId: ({ to, toolContext }) => {
         const threadId = normalizeOptionalString(toolContext?.currentThreadTs);
         if (!threadId) {
@@ -667,10 +682,36 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
           hasRepliedRef,
         };
       },
-      // Session-event turns carry internal UUIDs as message ids; Discord rejects a
-      // reply reference that is not a message snowflake, so drop such anchors.
-      resolveReplyTransport: ({ replyToId }) =>
-        replyToId && !normalizeDiscordSnowflake(replyToId) ? { replyToId: null } : null,
+      resolveReplyTransport: ({
+        accountId,
+        currentMessageId,
+        replyToId,
+        replyToIsExplicit,
+        sessionKey,
+        threadId,
+        to,
+      }) => {
+        if (
+          replyToIsExplicit &&
+          replyToId &&
+          replyToId !== currentMessageId &&
+          normalizeDiscordSnowflake(replyToId)
+        ) {
+          return null;
+        }
+        if (threadId == null && currentMessageId && sessionKey && to?.startsWith("channel:")) {
+          const adopted = resolveDiscordAdoptedReplyThread({
+            accountId: accountId ?? DEFAULT_ACCOUNT_ID,
+            sessionKey,
+            sourceChannelId: to.slice("channel:".length),
+            sourceMessageId: currentMessageId,
+          });
+          if (adopted) {
+            return { threadId: adopted, replyToId: null };
+          }
+        }
+        return replyToId && !normalizeDiscordSnowflake(replyToId) ? { replyToId: null } : null;
+      },
     },
     outbound: {
       ...discordOutbound,

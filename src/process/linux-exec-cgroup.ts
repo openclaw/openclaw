@@ -4,9 +4,25 @@ import path from "node:path";
 import { hasErrnoCode } from "../infra/errno.js";
 import { sleep } from "../utils/sleep.js";
 import { getHostExecMemoryBudget } from "./child-memory.js";
+import { EXEC_CGROUP_CONTROLLERS } from "./linux-exec-cgroup-controllers.js";
+import { readSmallKernelFile } from "./small-kernel-file.js";
+
+declare const WORKER_DEPLOY_BUILD: boolean;
 
 const cgroupMount = "/sys/fs/cgroup";
-const controllers = ["cpu", "io", "memory"];
+
+type ExecCgroupPolicy = { directory: string; sessions: boolean };
+let service: {
+  resolved?: boolean;
+  root?: string;
+  relative?: string;
+  policy?: ExecCgroupPolicy | null;
+  budget?: { bytes: number; applied: Promise<void> };
+} = {};
+
+export function reloadGatewayExecCgroup(): void {
+  service = {};
+}
 
 export type ProcessExecutionIntent = "agent-tool" | "gateway-internal";
 
@@ -17,7 +33,23 @@ function sessionExecCgroup(directory: string, scopeKey: string): string {
   );
 }
 
-/** Startup prepares the shared fallback before publishing an active aggregate policy. */
+export function usesAgentExecHostMemoryBudget(input: {
+  executionIntent?: ProcessExecutionIntent;
+  cleanupOwnership?: "external";
+  workerMemoryBoundary?: "sandbox";
+}): boolean {
+  return (
+    process.platform === "linux" &&
+    input.executionIntent === "agent-tool" &&
+    input.cleanupOwnership !== "external" &&
+    !(
+      typeof WORKER_DEPLOY_BUILD === "boolean" &&
+      WORKER_DEPLOY_BUILD &&
+      input.workerMemoryBoundary === "sandbox"
+    )
+  );
+}
+
 export function prepareAgentExecCgroupScope(directory: string, scopeKey?: string): string {
   const scope = scopeKey?.trim();
   return prepareAgentExecCgroupDirectory(
@@ -27,8 +59,6 @@ export function prepareAgentExecCgroupScope(directory: string, scopeKey?: string
 
 function prepareAgentExecCgroupDirectory(leaf: string): string {
   fs.mkdirSync(leaf, { recursive: true });
-  // All commands in one session share this ceiling; command cancellation still
-  // belongs to its existing process-tree owner. The parent keeps the total budget.
   const aggregateLimits = fs.readFileSync(path.join(path.dirname(leaf), "io.max"), "utf8").trim();
   for (const line of aggregateLimits.split("\n")) {
     const [device, ...fields] = line.split(/\s+/u);
@@ -52,7 +82,6 @@ function joinAgentExecCgroup(directory: string): void {
     if (!hasErrnoCode(error, "ENOENT") || !path.basename(directory).startsWith("session-")) {
       throw error;
     }
-    // Teardown can remove an empty leaf after preparation but before this join.
     prepareAgentExecCgroupDirectory(directory);
     fs.writeFileSync(path.join(directory, "cgroup.procs"), "0");
   }
@@ -61,7 +90,7 @@ function joinAgentExecCgroup(directory: string): void {
 let execCgroupCleanup = Promise.resolve();
 const sessionLeaf = /^session-[a-f0-9]{32}$/u;
 const sessionWatchers = new Map<string, fs.FSWatcher>();
-const watcherEvents = new Set<string>();
+let watcherEvents = new Map<string, fs.FSWatcher>();
 let watcherBatch: NodeJS.Immediate | undefined;
 let sweepAfter = "";
 let cleanupLifetime:
@@ -71,7 +100,6 @@ let cleanupLifetime:
     }
   | undefined;
 
-/** The Gateway owns notifications; housekeeping never holds up process extinction. */
 export function startAgentExecCgroupCleanup(
   signal: AbortSignal,
   log: { info: (message: string) => void },
@@ -104,35 +132,59 @@ function watchSessionCgroup(directory: string): void {
     return;
   }
   const watcher = fs.watch(path.join(directory, "cgroup.events"), { persistent: false }, () => {
-    watcherEvents.add(directory);
+    if (sessionWatchers.get(directory) !== watcher) {
+      return;
+    }
+    watcherEvents.set(directory, watcher);
     watcherBatch ??= setImmediate(() => {
       watcherBatch = undefined;
-      const directories = [...watcherEvents];
-      watcherEvents.clear();
-      void enqueueCgroupCleanup(directories, "watcher");
+      const batch = watcherEvents;
+      watcherEvents = new Map();
+      if (batch.size > 0) {
+        void enqueueCgroupCleanup({ source: "watcher", watchers: batch });
+      }
     });
   });
   sessionWatchers.set(directory, watcher);
   watcher.on("error", (error) => {
-    unwatchSessionCgroup(directory);
+    if (sessionWatchers.get(directory) === watcher) {
+      unwatchSessionCgroup(directory);
+    }
     if (!hasErrnoCode(error, "ENOENT")) {
       process.emitWarning(`Agent exec cgroup watcher failed: ${String(error)}`);
     }
   });
 }
 
-function enqueueCgroupCleanup(
-  directories: string[],
-  source: "completion" | "watcher" | "sweep",
-): Promise<void> {
+type CgroupCleanupBatch =
+  | { source: "completion" | "sweep"; directories: string[] }
+  | { source: "watcher"; watchers: ReadonlyMap<string, fs.FSWatcher> };
+
+function enqueueCgroupCleanup(batch: CgroupCleanupBatch): Promise<void> {
   execCgroupCleanup = execCgroupCleanup.then(async () => {
+    const { source } = batch;
+    const directories = source === "watcher" ? batch.watchers.keys() : batch.directories;
+    const isCurrent = (directory: string) =>
+      source !== "watcher" || batch.watchers.get(directory) === sessionWatchers.get(directory);
+    let attempted = false;
     const counts = { reclaimed: 0, removed: 0, skippedPopulated: 0, errors: 0 };
+    const buffer = Buffer.allocUnsafe(4096);
+    const read = async (directory: string, file: string) =>
+      (await readSmallKernelFile(path.join(directory, file), buffer)).toString("utf8");
+    const isIdle = async (directory: string) =>
+      /^populated 0$/mu.test(await read(directory, "cgroup.events")) &&
+      !(await read(directory, "cgroup.procs")).trim();
     for (const directory of directories) {
       if (cleanupLifetime?.signal.aborted) {
         break;
       }
+      // An earlier cleanup can retire the watcher while this event waits. A new
+      // command may already be preparing a different leaf at the same path.
+      if (!isCurrent(directory)) {
+        continue;
+      }
+      attempted = true;
       try {
-        // Subscribe before reading: an exit between the read and watch must not be lost.
         try {
           watchSessionCgroup(directory);
         } catch (error) {
@@ -141,22 +193,26 @@ function enqueueCgroupCleanup(
             process.emitWarning(`Agent exec cgroup watcher unavailable: ${String(error)}`);
           }
         }
-        const events = await fs.promises.readFile(path.join(directory, "cgroup.events"), "utf8");
-        if (
-          !/^populated 0$/mu.test(events) ||
-          (await fs.promises.readFile(path.join(directory, "cgroup.procs"), "utf8")).trim()
-        ) {
-          counts.skippedPopulated++;
-          continue;
-        }
-        // The budget bounds retries, not one uninterruptible kernel reclaim write.
+        let idle = false;
         const deadline = performance.now() + 250;
         let reclaimed = false;
-        do {
-          const current = (
-            await fs.promises.readFile(path.join(directory, "memory.current"), "utf8")
-          ).trim();
-          if (Number(current) <= 1024 ** 2) {
+        while (!cleanupLifetime?.signal.aborted) {
+          const current =
+            performance.now() < deadline
+              ? (await read(directory, "memory.current")).trim()
+              : undefined;
+          if (cleanupLifetime?.signal.aborted) {
+            break;
+          }
+          idle = await isIdle(directory);
+          if (
+            !idle ||
+            current === undefined ||
+            Number(current) <= 1024 ** 2 ||
+            !isCurrent(directory) ||
+            cleanupLifetime?.signal.aborted ||
+            performance.now() >= deadline
+          ) {
             break;
           }
           try {
@@ -176,14 +232,20 @@ function enqueueCgroupCleanup(
             }
           }
           await sleep(50);
-        } while (!cleanupLifetime?.signal.aborted && performance.now() < deadline);
+        }
         if (reclaimed) {
           counts.reclaimed++;
         }
         if (cleanupLifetime?.signal.aborted) {
           break;
         }
-        // A new arrival leaves the watch armed; its later exit retries cleanup.
+        if (!isCurrent(directory)) {
+          continue;
+        }
+        if (!idle) {
+          counts.skippedPopulated++;
+          continue;
+        }
         await fs.promises.rmdir(directory);
         counts.removed++;
         unwatchSessionCgroup(directory);
@@ -199,6 +261,9 @@ function enqueueCgroupCleanup(
         }
       }
     }
+    if (source === "watcher" && !attempted) {
+      return;
+    }
     cleanupLifetime?.log.info(
       `agent exec cgroup cleanup: source=${source} reclaimed=${counts.reclaimed} removed=${counts.removed} skippedPopulated=${counts.skippedPopulated} errors=${counts.errors} watching=${sessionWatchers.size}`,
     );
@@ -206,25 +271,22 @@ function enqueueCgroupCleanup(
   return execCgroupCleanup;
 }
 
-/** Reclaim before rmdir: removal alone leaves the cache charged to the parent. */
 export function reclaimAgentExecCgroup(directory: string | undefined): Promise<void> {
   if (process.platform !== "linux" || !directory || !sessionLeaf.test(path.basename(directory))) {
     return Promise.resolve();
   }
-  return enqueueCgroupCleanup([directory], "completion");
+  return enqueueCgroupCleanup({ source: "completion", directories: [directory] });
 }
 
-/** One shallow read, at most 256 leaves; rotate so live leaves cannot starve leftovers. */
 export async function sweepAgentExecCgroups(): Promise<void> {
   if (process.platform !== "linux" || cleanupLifetime?.signal.aborted) {
     return;
   }
   try {
-    // A Gateway started inside an exec leaf does not own its parent service.
-    if (!/^0::.*\.service\/gateway$/mu.test(fs.readFileSync("/proc/self/cgroup", "utf8"))) {
+    const root = resolveGatewayServiceCgroupDirectory();
+    if (!service.relative?.endsWith(".service/gateway")) {
       return;
     }
-    const root = resolveGatewayServiceCgroupDirectory();
     if (!root) {
       return;
     }
@@ -238,10 +300,10 @@ export async function sweepAgentExecCgroups(): Promise<void> {
     );
     const selected = names.slice(start, start + 256);
     sweepAfter = start + selected.length < names.length ? selected.at(-1)! : "";
-    await enqueueCgroupCleanup(
-      selected.map((name) => path.join(aggregate, name)),
-      "sweep",
-    );
+    await enqueueCgroupCleanup({
+      source: "sweep",
+      directories: selected.map((name) => path.join(aggregate, name)),
+    });
   } catch (error) {
     if (!hasErrnoCode(error, "ENOENT")) {
       process.emitWarning(`Agent exec cgroup sweep failed: ${String(error)}`);
@@ -252,7 +314,6 @@ export async function sweepAgentExecCgroups(): Promise<void> {
   }
 }
 
-/** Helpers enter in their own process; their outside owner retires the session leaf. */
 export async function releaseAgentExecCgroupScope(scopeKey?: string): Promise<void> {
   const scope = scopeKey?.trim();
   if (process.platform !== "linux" || !scope) {
@@ -270,25 +331,30 @@ export async function releaseAgentExecCgroupScope(scopeKey?: string): Promise<vo
   }
 }
 
-/** Delegation is a kernel capability, resolved from this process's own service leaf. */
 export function resolveGatewayServiceCgroupDirectory(): string | undefined {
-  const relative = /^0::(.+)$/mu.exec(fs.readFileSync("/proc/self/cgroup", "utf8"))?.[1];
-  const service =
+  if (service.resolved) {
+    return service.root;
+  }
+  service.resolved = true;
+  const relative = (service.relative = /^0::(.+)$/mu.exec(
+    fs.readFileSync("/proc/self/cgroup", "utf8"),
+  )?.[1]);
+  const match =
     relative &&
     /^(\/(?:[^/]+\/)*[^/]+\.service)\/(?:gateway|agent-exec(?:\/(?:session-[a-f0-9]{32}|unscoped))?)$/u.exec(
       relative,
     );
-  if (!service) {
+  if (!match) {
     return undefined;
   }
-  const root = path.join(cgroupMount, service[1]!);
+  const root = path.join(cgroupMount, match[1]!);
   fs.accessSync(root, fs.constants.W_OK | fs.constants.X_OK);
   fs.accessSync(path.join(root, "cgroup.subtree_control"), fs.constants.W_OK);
   fs.accessSync(path.join(root, "gateway", "cgroup.procs"), fs.constants.W_OK);
   const available = new Set(
     fs.readFileSync(path.join(root, "cgroup.controllers"), "utf8").trim().split(/\s+/u),
   );
-  if (!controllers.every((controller) => available.has(controller))) {
+  if (!EXEC_CGROUP_CONTROLLERS.every((controller) => available.has(controller))) {
     throw new Error("the service has not delegated cpu, io, and memory controllers");
   }
   if (fs.readFileSync(path.join(root, "cgroup.procs"), "utf8").trim()) {
@@ -296,38 +362,39 @@ export function resolveGatewayServiceCgroupDirectory(): string | undefined {
       "the service root still contains processes; move its launcher into the gateway leaf",
     );
   }
-  return root;
+  return (service.root = root);
 }
 
-/** Bound ordinary file cache without adding another command-cancellation owner. */
 export async function applyAgentExecMemoryBudget(): Promise<void> {
   if (process.platform !== "linux") {
     return;
   }
   try {
     const root = resolveGatewayServiceCgroupDirectory();
-    const relative = /^0::(.+)$/mu.exec(fs.readFileSync("/proc/self/cgroup", "utf8"))?.[1];
-    // A nested Gateway or helper in agent-exec must not resize its parent's budget.
-    if (!root || path.join(cgroupMount, relative ?? "") !== path.join(root, "gateway")) {
+    if (!root || service.relative !== `${root.slice(cgroupMount.length)}/gateway`) {
       return;
     }
-    const directory = path.join(root, "agent-exec");
-    if (fs.readFileSync(path.join(directory, "cpu.weight"), "utf8").trim() !== "10") {
+    const policy = resolveAgentExecCgroupPolicy();
+    if (!policy) {
       return;
     }
     const budget = getHostExecMemoryBudget();
     if (!budget) {
       return;
     }
-    const { memoryBytes } = budget;
-    const file = path.join(directory, "memory.high");
-    if (fs.readFileSync(file, "utf8").trim() !== String(memoryBytes)) {
-      // Recent kernels skip writer-side reclaim with O_NONBLOCK. On older ones,
-      // asynchronous I/O still keeps reclaim off the Gateway event loop.
-      await fs.promises.writeFile(file, String(memoryBytes), {
-        flag: fs.constants.O_WRONLY | fs.constants.O_NONBLOCK,
-      });
+    const state = service;
+    if (state.budget?.bytes !== budget.memoryBytes) {
+      const applied = fs.promises
+        .writeFile(path.join(policy.directory, "memory.high"), String(budget.memoryBytes), {
+          flag: fs.constants.O_WRONLY | fs.constants.O_NONBLOCK,
+        })
+        .catch((error: unknown) => {
+          state.budget = undefined;
+          throw error;
+        });
+      state.budget = { bytes: budget.memoryBytes, applied };
     }
+    await state.budget.applied;
   } catch (error) {
     process.emitWarning(
       `Agent exec cache protection unavailable; continuing with shared sampled memory protection: ${String(error)}`,
@@ -335,15 +402,15 @@ export async function applyAgentExecMemoryBudget(): Promise<void> {
   }
 }
 
-/** Helpers discover the same delegated subtree even with an exact application environment. */
-export function getAgentExecCgroup(scopeKey?: string): string | undefined {
-  if (process.platform !== "linux") {
-    return undefined;
+function resolveAgentExecCgroupPolicy(): ExecCgroupPolicy | null {
+  if (service.policy !== undefined) {
+    return service.policy;
   }
+  service.policy = null;
   try {
     const root = resolveGatewayServiceCgroupDirectory();
     if (!root) {
-      return undefined;
+      return null;
     }
     const enabled = new Set(
       fs.readFileSync(path.join(root, "cgroup.subtree_control"), "utf8").trim().split(/\s+/u),
@@ -351,12 +418,10 @@ export function getAgentExecCgroup(scopeKey?: string): string | undefined {
     const directory = path.join(root, "agent-exec");
     fs.accessSync(directory, fs.constants.W_OK | fs.constants.X_OK);
     fs.accessSync(path.join(directory, "cgroup.procs"), fs.constants.W_OK);
-    // Delegation retains IO policy; the shared sampler owns command cancellation.
-    const ioPolicy = fs.readFileSync(path.join(directory, "io.max"), "utf8").trim();
+    // Startup publishes cpu.weight=10 last; io.max stays empty without a state block device.
     const cpuWeight = fs.readFileSync(path.join(directory, "cpu.weight"), "utf8").trim();
     if (
-      controllers.every((controller) => enabled.has(controller)) &&
-      ioPolicy &&
+      EXEC_CGROUP_CONTROLLERS.every((controller) => enabled.has(controller)) &&
       cpuWeight === "10"
     ) {
       const delegated = new Set(
@@ -365,26 +430,37 @@ export function getAgentExecCgroup(scopeKey?: string): string | undefined {
           .trim()
           .split(/\s+/u),
       );
-      if (!controllers.every((controller) => delegated.has(controller))) {
-        // A retained flat policy still caps old helpers until their owner drains them.
-        return directory;
-      }
-      try {
-        return prepareAgentExecCgroupScope(directory, scopeKey);
-      } catch (error) {
-        process.emitWarning(
-          `Session exec IO policy unavailable; using the shared exec budget: ${String(error)}`,
-        );
-        return path.join(directory, "unscoped");
-      }
+      service.policy = {
+        directory,
+        sessions: EXEC_CGROUP_CONTROLLERS.every((controller) => delegated.has(controller)),
+      };
     }
-  } catch {
-    // Startup diagnostics own unavailable delegation; optional isolation never blocks exec.
-  }
-  return undefined;
+  } catch {}
+  return service.policy;
 }
 
-/** Dedicated anchors/PTY helpers enter before launching their first application child. */
+export function getAgentExecCgroup(scopeKey?: string): string | undefined {
+  if (process.platform !== "linux") {
+    return undefined;
+  }
+  const policy = resolveAgentExecCgroupPolicy();
+  if (!policy) {
+    return undefined;
+  }
+  const { directory, sessions } = policy;
+  if (!sessions) {
+    return directory;
+  }
+  try {
+    return prepareAgentExecCgroupScope(directory, scopeKey);
+  } catch (error) {
+    process.emitWarning(
+      `Session exec IO policy unavailable; using the shared exec budget: ${String(error)}`,
+    );
+    return path.join(directory, "unscoped");
+  }
+}
+
 export function enterAgentExecCgroup(scopeKey?: string): void {
   const directory = getAgentExecCgroup(scopeKey);
   if (directory) {
@@ -396,7 +472,6 @@ export function enterAgentExecCgroup(scopeKey?: string): void {
   }
 }
 
-/** Only the small broker may move across a synchronous native fork, never the Gateway. */
 export function spawnInAgentExecCgroup<T>(directory: string | undefined, spawn: () => T): T {
   if (!directory || process.platform !== "linux") {
     return spawn();
@@ -419,7 +494,6 @@ export function spawnInAgentExecCgroup<T>(directory: string | undefined, spawn: 
             : directory;
         fs.writeFileSync(path.join(path.dirname(aggregate), "gateway", "cgroup.procs"), "0");
       } catch (error) {
-        // Never lose an already-spawned child handle or its cleanup custody.
         process.emitWarning(
           `Spawn broker could not return to the Gateway cgroup: ${String(error)}`,
         );

@@ -140,10 +140,10 @@ async function recoverConfigJsonRootSuffixUnderLock(
     );
     return false;
   }
-  // Recovery must publish by rename; a copy fallback can truncate the live config.
   await replaceFileAtomic({
     filePath: publicationPath,
     content: suffixRecovery.raw,
+    allowDrvfsRenameRecovery: true,
     dirMode:
       stateRootDirectoryMode(
         path.dirname(publicationPath),

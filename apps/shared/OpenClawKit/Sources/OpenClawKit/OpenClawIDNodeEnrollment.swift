@@ -1,7 +1,6 @@
 import CryptoKit
 import Foundation
 
-/// Bounded Discovery response, injectable without granting test transports trust authority.
 public struct OpenClawIDNodeEnrollmentHTTPResponse: Sendable {
     public let status: Int
     public let body: Data
@@ -11,16 +10,13 @@ public struct OpenClawIDNodeEnrollmentHTTPResponse: Sendable {
     }
 }
 
-/// Implementations must honor cancellation/deadline, refuse redirects and cap response bytes.
 public protocol OpenClawIDNodeEnrollmentHTTP: Sendable {
     func send(_ request: URLRequest) async throws -> OpenClawIDNodeEnrollmentHTTPResponse
 }
 
-/// Ephemeral, redirect-free URLSession transport with a one-MiB streaming response limit.
 public struct OpenClawIDNodeEnrollmentURLSession: OpenClawIDNodeEnrollmentHTTP {
     public init() {}
 
-    /// Does not use cookies, URL credentials, cache or platform credential storage.
     public func send(_ request: URLRequest) async throws -> OpenClawIDNodeEnrollmentHTTPResponse {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpCookieStorage = nil
@@ -57,14 +53,12 @@ public struct OpenClawIDNodeEnrollmentURLSession: OpenClawIDNodeEnrollmentHTTP {
     }
 }
 
-/// Accountless enrollment only: mail W's manifest and wait for verified explicit owner admission.
 public struct OpenClawIDNodeEnrollmentClient: Sendable {
     private let http: any OpenClawIDNodeEnrollmentHTTP
     private let trustStore: any OpenClawIDNodeTrustStore
     private let now: @Sendable () -> Int64
     private let sleep: @Sendable (UInt64) async throws -> Void
 
-    /// Production uses the system clock; tests may supply a deterministic clock and cancellable sleeper.
     public init(
         http: any OpenClawIDNodeEnrollmentHTTP = OpenClawIDNodeEnrollmentURLSession(),
         trustStore: any OpenClawIDNodeTrustStore,
@@ -77,8 +71,6 @@ public struct OpenClawIDNodeEnrollmentClient: Sendable {
         self.sleep = sleep
     }
 
-    /// Validates inputs, retries one immutable redemption, and persists verified public trust before returning.
-    /// 403 remains pending (not a claim of denial). Cancellation never installs a route.
     public func enroll(
         joinLink: String,
         discoveryOrigin: String,
@@ -87,8 +79,6 @@ public struct OpenClawIDNodeEnrollmentClient: Sendable {
         onVerificationCode: @escaping @Sendable (String) async -> Void) async throws
     -> OpenClawIDNodeTrustTarget {
         let origin = try OpenClawIDNodeEnrollmentLink.discoveryOrigin(discoveryOrigin)
-        // Parse inside the attempt so no outer task retains decoded invite bytes during polling.
-        // A hard monotonic deadline bounds stalled I/O as well as polling, independent of clock changes.
         return try await withThrowingTaskGroup(of: OpenClawIDNodeTrustTarget.self) { group in
             group.addTask {
                 try await self.run(
@@ -108,8 +98,6 @@ public struct OpenClawIDNodeEnrollmentClient: Sendable {
         }
     }
 
-    /// Reconnect after restart without a new invite or redemption. The caller restores W from the
-    /// saved enrollment's dedicated Keychain item; neither the stored route nor evidence grants a dial.
     public func refresh(
         hostname: String,
         enrollment: OpenClawIDNodeSavedEnrollment,
@@ -141,7 +129,6 @@ public struct OpenClawIDNodeEnrollmentClient: Sendable {
     private func persist(_ assessment: OpenClawIDNodeTrustAssessment, hostname: String) async throws
     -> OpenClawIDNodeTrustTarget {
         try Task.checkCancellation()
-        // Refusal is not permission to forget verified revocation/rotation evidence.
         if let observation = assessment.observation {
             try await self.trustStore.observe(hostname: hostname, state: observation)
             try Task.checkCancellation()
@@ -161,11 +148,6 @@ public struct OpenClawIDNodeEnrollmentClient: Sendable {
     {
         var link = try OpenClawIDNodeEnrollmentLink(joinLink)
         try Task.checkCancellation()
-        let previous = try await trustStore.load(hostname: link.hostname)
-        try Task.checkCancellation()
-        if let previous, previous.clawID != link.clawID || previous.rootFingerprint != link.rootFingerprint {
-            throw OpenClawIDNodeEnrollmentError.rootMismatch
-        }
         let redemption = try Self.redemption(link: &link, identity: identity, description: description, now: self.now())
         await onVerificationCode(Self.verificationCode(link: link, peerKey: identity.peerKey, description: description))
         let body = OpenClawIDCanonicalJSON.object([
@@ -173,7 +155,6 @@ public struct OpenClawIDNodeEnrollmentClient: Sendable {
             "payload": .object(["kind": .string("node_redemption"), "redemption": redemption]),
         ]).encoded
         try await self.deliverRedemption(body, origin: origin, clawID: link.clawID, identity: identity)
-        // Pending responses back off to 15 seconds after mail delivery succeeds.
         var delay: UInt64 = 1
         let started = self.now()
         while true {
@@ -181,6 +162,14 @@ public struct OpenClawIDNodeEnrollmentClient: Sendable {
             guard self.now() - started < 3600 else { throw OpenClawIDNodeEnrollmentError.timeout }
             let response = try await call(origin: origin, clawID: link.clawID, identity: identity, mail: nil)
             if (200...299).contains(response.status) {
+                try await self.trustStore.prepareEnrollment(.init(
+                    hostname: link.hostname,
+                    clawID: link.clawID,
+                    rootFingerprint: link.rootFingerprint,
+                    discoveryOrigin: origin,
+                    response: response.body,
+                    now: self.now()))
+                let previous = try await self.trustStore.load(hostname: link.hostname)
                 let assessment = try OpenClawIDNodeTrust.assess(
                     response: response.body,
                     link: link,
@@ -209,9 +198,6 @@ public struct OpenClawIDNodeEnrollmentClient: Sendable {
         clawID: String,
         identity: OpenClawIDNodeIdentity) async throws
     {
-        // Discovery deduplicates the signed redemption, not just W. Preserve the exact
-        // bytes (including requested_at and signature) if a successful POST response is lost.
-        // Only the outer request authentication is refreshed on each attempt.
         var delay: UInt64 = 1
         for attempt in 0..<5 {
             var retry: UInt64 = 0
@@ -336,8 +322,6 @@ public struct OpenClawIDNodeEnrollmentClient: Sendable {
     }
 
     private static func retryAfter(_ data: Data) -> UInt64 {
-        // Error hints are not signed protocol bodies; permit fractional seconds but round up.
-        // Decode only the numeric hint and never surface the remote message.
         struct Failure: Decodable {
             struct Details: Decodable { let retry_after: Double? }
             let error: Details

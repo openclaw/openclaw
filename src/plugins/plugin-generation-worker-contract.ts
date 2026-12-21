@@ -24,11 +24,13 @@ export type GenerationWorkerInput = (
       captureId: number;
       rootDir: string;
       entryFile?: string | readonly string[];
+      hostRoot?: string;
       bundledReloadSource?: BundledPluginReloadSource;
       storage: PluginSourceCaptureStorage;
       installRoots: PluginInstallRoots;
       readOnly: boolean;
       retainSourceCustody?: boolean;
+      independentOperationSource?: true;
       sourceCustodyId?: number;
       sourceCustodyDigest?: string;
       inspection?: PluginGenerationInspection;

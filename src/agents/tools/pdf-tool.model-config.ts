@@ -86,7 +86,6 @@ function resolveConfiguredTextModelFromConfig(params: {
 export function resolvePdfModelConfigForTool(
   params: PdfModelConfigContext & { activeModel?: PdfToolActiveModel },
 ): ImageModelConfig | null {
-  // PDF-specific config wins over generic image model config.
   for (const coerce of [coercePdfModelConfig, coerceImageModelConfig]) {
     const explicit = coerce(params.cfg);
     if (explicit.primary?.trim() || (explicit.fallbacks?.length ?? 0) > 0) {
@@ -111,24 +110,28 @@ export function resolvePdfModelConfigForTool(
     hasProviderAuthForTool({ ...params, provider: activeProvider })
       ? formatProviderModelRef(activeProvider, activeModel)
       : null;
-  const providerOk = hasProviderAuthForTool({ ...params, provider: primary.provider });
-  const providerVision = resolveProviderVisionModelFromConfig({
-    cfg: params.cfg,
-    provider: primary.provider,
-  });
-  const providerDefault = providerVision
-    ? localModelIdForProvider(primary.provider, providerVision)
-    : resolveDefaultMediaModel({
-        cfg: params.cfg,
-        workspaceDir: params.workspaceDir,
-        providerId: primary.provider,
-        capability: "image",
-      });
-  const primarySupportsNativePdf = providerSupportsNativePdfDocument({
-    cfg: params.cfg,
-    workspaceDir: params.workspaceDir,
-    providerId: primary.provider,
-  });
+  const providerOk =
+    primary !== undefined && hasProviderAuthForTool({ ...params, provider: primary.provider });
+  const providerVision =
+    primary &&
+    resolveProviderVisionModelFromConfig({ cfg: params.cfg, provider: primary.provider });
+  const providerDefault = !primary
+    ? undefined
+    : providerVision
+      ? localModelIdForProvider(primary.provider, providerVision)
+      : resolveDefaultMediaModel({
+          cfg: params.cfg,
+          workspaceDir: params.workspaceDir,
+          providerId: primary.provider,
+          capability: "image",
+        });
+  const primarySupportsNativePdf =
+    primary !== undefined &&
+    providerSupportsNativePdfDocument({
+      cfg: params.cfg,
+      workspaceDir: params.workspaceDir,
+      providerId: primary.provider,
+    });
   const autoImageProviders = resolveAutoMediaKeyProviders({
     capability: "image",
     cfg: params.cfg,
@@ -136,7 +139,6 @@ export function resolvePdfModelConfigForTool(
   });
   const nativePdfCandidates: string[] = [];
   const genericImageCandidates: string[] = [];
-  // Resolve each authenticated image candidate once, retaining native PDF priority.
   for (const providerId of autoImageProviders) {
     if (!hasProviderAuthForTool({ ...params, provider: providerId })) {
       continue;
@@ -175,7 +177,7 @@ export function resolvePdfModelConfigForTool(
     }
   }
   const textExtractionCandidates: string[] = [];
-  const providerIds = [primary.provider, ...autoImageProviders];
+  const providerIds = [...(primary ? [primary.provider] : []), ...autoImageProviders];
   for (const providerId of providerIds) {
     if (!providerId || !hasProviderAuthForTool({ ...params, provider: providerId })) {
       continue;
@@ -196,7 +198,7 @@ export function resolvePdfModelConfigForTool(
       mode: "image",
     });
     const preferredTextModel =
-      providerId === primary.provider
+      providerId === primary?.provider
         ? primary.model
         : resolveConfiguredTextModelFromConfig({ cfg: params.cfg, providerId });
     const providerDefaultImageModel = resolveDefaultMediaModel({
@@ -227,10 +229,11 @@ export function resolvePdfModelConfigForTool(
     }
   }
   const preferPrimaryTextExtraction =
-    providerOk && textExtractionCandidates.some((ref) => ref.startsWith(`${primary.provider}/`));
+    primary !== undefined &&
+    providerOk &&
+    textExtractionCandidates.some((ref) => ref.startsWith(`${primary.provider}/`));
 
   if (params.cfg?.models?.providers) {
-    // Configured provider vision models are added even when not present in static media defaults.
     for (const [providerKey, providerCfg] of Object.entries(params.cfg.models.providers)) {
       const providerId = providerKey.trim();
       const documentImageModel = providerId
@@ -267,12 +270,10 @@ export function resolvePdfModelConfigForTool(
     : [...nativePdfCandidates, ...genericImageCandidates, ...textExtractionCandidates];
 
   let preferred =
-    providerOk && primarySupportsNativePdf && (providerVision || providerDefault)
+    primary && providerOk && primarySupportsNativePdf && (providerVision || providerDefault)
       ? (providerVision ?? `${primary.provider}/${providerDefault}`)
       : (fallbackCandidates[0] ?? null);
 
-  // Preserve every existing native/auto candidate decision. The admitted session model
-  // only fills the previous no-model gap when it can inspect images and has usable auth.
   preferred ??= activeFallback;
 
   if (preferred?.trim()) {

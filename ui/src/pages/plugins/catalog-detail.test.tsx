@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { captureI18nStateForTesting } from "../../i18n/lib/translate.test-support.ts";
 import { i18n } from "../../i18n/lib/translate.ts";
@@ -22,13 +22,13 @@ afterEach(cleanupSolid);
 const detailProps = (result = createDiscoveryDetail(), overrides: Partial<Props> = {}): Props => ({
   connected: true,
   result,
-  read: { receipt: () => null, value: () => null },
   backHref: "/plugins",
   onBack: vi.fn(),
   onRetry: vi.fn(),
   canInstall: true,
   installBlockedReason: null,
   onInstall: vi.fn(),
+  onOpenMcpServer: vi.fn(),
   iconUrls: {},
   ...overrides,
 });
@@ -62,6 +62,8 @@ it("renders complete catalog content in capability order", () => {
   const result = createDiscoveryDetail(createPlugin({ origin: "official" }));
   const imageUrl = "https://example.com/icon.png";
   result.plugin.catalog.imageUrl = imageUrl;
+  result.plugin.catalog.name = "Media Studio";
+  result.plugin.catalog.summary = "Create videos.";
   result.detail.contracts = {
     videoGenerationProviders: ["heygen", "heygen-alias"],
     gatewayMethodDispatch: ["internal-dispatch"],
@@ -70,39 +72,83 @@ it("renders complete catalog content in capability order", () => {
   result.detail.uiCapabilities = ["link-reader", "widget"];
   result.detail.skills = [{ name: "video-guide" }];
   result.detail.mcpServers = ["media-server"];
+  result.detail.mcpServerDetails = [
+    { name: "media-server", url: "https://mcp.example.com/media", auth: "oauth" },
+  ];
+  const onOpenMcpServer = vi.fn();
   const { query, all, container } = mount(result, {
     iconUrls: { [imageUrl]: "blob:package-icon" },
+    onOpenMcpServer,
   });
   expect(query(".plugin-catalog-detail__icon .plugins-tile--white")).not.toBeNull();
-  expect(query(".plugin-capabilities button, .plugin-capabilities h2 svg")).toBeNull();
+  expect(query(".plugin-capabilities h2 svg, .plugin-capabilities details")).toBeNull();
+  const buttons = [...all<HTMLButtonElement>(".plugin-capabilities button")];
+  expect(buttons).toHaveLength(1);
+  expect(buttons[0]!.textContent).toContain("Media Studio");
+  expect(buttons[0]!.textContent).toContain("Create videos.");
+  expect(buttons[0]!.querySelector("img")?.src).toBe("blob:package-icon");
+  expect(container.textContent).not.toContain("https://mcp.example.com/media");
+  buttons[0]!.click();
+  expect(onOpenMcpServer).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ name: "media-server", url: "https://mcp.example.com/media" }),
+  );
   expect([...all(".plugin-capabilities h2")].map((heading) => heading.textContent)).toEqual([
     "Capabilities",
     "Extensions",
     "Skills",
     "Tools",
-    "MCP server",
+    "Apps",
   ]);
   expect(container.textContent).not.toMatch(/internal-dispatch|heygen-alias/);
 });
 
-it("retains catalog controls while refreshing the same accepted plugin", async () => {
-  const pending = Promise.withResolvers<void>();
-  onTestFinished(() => pending.resolve());
+it("falls back to the server icon rather than publisher artwork if the package icon fails", () => {
+  const result = createDiscoveryDetail();
+  const imageUrl = "https://example.com/icon.png";
+  const authorUrl = "https://example.com/author.png";
+  result.plugin.catalog.imageUrl = imageUrl;
+  result.detail.author = { handle: "acme", official: true, imageUrl: authorUrl };
+  result.detail.mcpServers = ["media-server"];
+  const { query } = mount(result, {
+    iconUrls: { [imageUrl]: "blob:package", [authorUrl]: "blob:author" },
+  });
+  const icon = query(".plugin-capabilities button .plugin-capability__icon")!;
+  icon.querySelector("img")!.dispatchEvent(new Event("error"));
+  flush();
+  expect(icon.querySelector("img")).toBeNull();
+  expect(icon.querySelector("svg")).not.toBeNull();
+});
+
+it("keeps catalog app IDs separate from publisher artwork and same-named skills", () => {
+  const result = createDiscoveryDetail();
+  result.plugin.catalog.name = "Example.com";
+  result.detail.packageName = "@acme/example";
+  const imageUrl = "https://example.com/publisher.png";
+  result.detail.author = { handle: "acme", official: true, imageUrl };
+  result.detail.skills = [{ name: "example-finance", description: "Look up market prices." }];
+  result.detail.mcpServers = ["example", "example-finance", "exampleother-search"];
+  const onOpenMcpServer = vi.fn();
+  const { all } = mount(result, { iconUrls: { [imageUrl]: "blob:publisher" }, onOpenMcpServer });
+  const rows = [...all<HTMLButtonElement>(".plugin-capabilities button")];
+  expect(rows.map((row) => row.textContent)).toEqual(result.detail.mcpServers);
+  expect(rows[1]!.querySelector("img")).toBeNull();
+  rows[1]!.click();
+  expect(onOpenMcpServer).toHaveBeenCalledExactlyOnceWith({ name: "example-finance" });
+});
+
+it("retains catalog controls when the same accepted plugin is enriched", async () => {
   let refresh = () => {};
   const initialResult = createDiscoveryDetail(createPlugin({ installed: false }));
   const onInstall = vi.fn();
   const view = mountSolid(() => {
     const [result, setResult] = createSignal(initialResult);
-    const [receipt, setReceipt] = createSignal({ result: Promise.resolve() });
-    const value = createMemo(async () => {
-      await receipt().result;
-      return null;
-    });
     refresh = () => {
-      setResult({ ...initialResult });
-      setReceipt({ result: pending.promise });
+      setResult({
+        ...initialResult,
+        detail: { ...initialResult.detail, readme: "Updated content" },
+      });
     };
-    return <Detail {...detailProps(result(), { read: { receipt, value }, onInstall })} />;
+    return <Detail {...detailProps(result(), { onInstall })} />;
   });
   await waitForSolid(() => expect(view.container.querySelector("button.primary")).not.toBeNull());
   const button = view.container.querySelector<HTMLButtonElement>("button.primary")!;
@@ -124,8 +170,7 @@ function render(content: () => JSX.Element, container = document.createElement("
 const notice = {
   code: "deprecated-sdk-api" as const,
   severity: "info" as const,
-  message:
-    "Uses OpenClaw APIs that retire on Dec 31, 2026. It keeps working until then; check for a plugin update.",
+  message: "Uses older OpenClaw APIs. Migration date: Dec 31, 2026. Check for a plugin update.",
   removalDate: "2026-12-31",
   migrationGuideUrl: "https://docs.openclaw.ai/plugins/sdk-migration",
   apis: [],
@@ -140,7 +185,7 @@ it("localizes a mounted compatibility notice from its structured removal date", 
   const translation = vi.spyOn(i18n, "t").mockImplementation((key, params) => {
     if (i18n.getLocale() === "de") {
       if (key === "pluginsPage.compatibilityDeprecatedDated") {
-        return `Verwendet OpenClaw-APIs bis ${params?.date}.`;
+        return `Verwendet ältere OpenClaw-APIs. Migrationsdatum: ${params?.date}.`;
       }
       if (key === "pluginsPage.compatibilityDetails") {
         return "Mehr erfahren";
@@ -152,11 +197,13 @@ it("localizes a mounted compatibility notice from its structured removal date", 
   await i18n.setLocale("en");
   const { container } = renderNotice({ message: "Server-only English fallback" });
   expect(container.textContent).toBe(
-    "Uses OpenClaw APIs that retire on Dec 31, 2026. It keeps working until then; check for a plugin update. Details",
+    "Uses older OpenClaw APIs. Migration date: Dec 31, 2026. Check for a plugin update. Details",
   );
   await i18n.setLocale("de");
   flush();
-  expect(container.textContent).toBe("Verwendet OpenClaw-APIs bis 31. Dez. 2026. Mehr erfahren");
+  expect(container.textContent).toBe(
+    "Verwendet ältere OpenClaw-APIs. Migrationsdatum: 31. Dez. 2026. Mehr erfahren",
+  );
 });
 
 it("uses catalog copy when a compatibility notice has no removal date", () => {
@@ -165,7 +212,7 @@ it("uses catalog copy when a compatibility notice has no removal date", () => {
     removalDate: undefined,
   });
   expect(container.textContent).toBe(
-    "Uses older OpenClaw APIs. It keeps working for now; check for a plugin update. Details",
+    "Uses older OpenClaw APIs. Check for a plugin update. Details",
   );
 });
 

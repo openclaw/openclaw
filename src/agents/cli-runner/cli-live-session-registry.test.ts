@@ -9,13 +9,13 @@ import { materializeSkill } from "../../skills/loading/skill-materializer.js";
 import type { SkillSnapshot } from "../../skills/types.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { hasModelFallbackStop } from "../failover-error.js";
 import { createAgentCleanupScope } from "../run-cleanup-timeout.js";
 import {
   acceptsCliLiveSession,
   closeCliLiveSession,
   createCliLiveSessionCapability,
-  getCliLiveSessionApprovalGrants,
   getCliLiveSessionGeneration,
   hasCliLiveSession,
   restartCliLiveSession,
@@ -43,6 +43,7 @@ async function createOwner(
     env?: Record<string, string>;
     nativeLogin?: string;
     mcpConfigHash?: string;
+    onProcessReused?: () => void;
   } = {},
 ) {
   const index = ++nextOwnerId;
@@ -99,6 +100,7 @@ async function createOwner(
     ...(options.cleanup ? { claimResources: () => options.cleanup } : {}),
     ...(options.capture ? { captureKey: options.capture.key } : {}),
     ...(options.requiredGeneration ? { requiredGeneration: options.requiredGeneration } : {}),
+    ...(options.onProcessReused ? { onProcessReused: options.onProcessReused } : {}),
   });
   const exited = createDeferred();
   const close = vi.fn(() => {
@@ -158,33 +160,26 @@ describe("generic plugin-owned live session registry", () => {
   it.each([{ agentAccountId: "telegram-account" }, { authProfileId: "different-profile" }])(
     "retires one conversation's conflicting process before replacement: %j",
     async (scope) => {
-      const entered = createDeferred();
-      const held = createDeferred();
+      const enteredGate = createEnteredGate();
       const original = await registeredOwner({
         ...scope,
-        cleanup: async () => {
-          entered.resolve();
-          await held.promise;
-        },
+        cleanup: enteredGate.wait,
       });
-      getCliLiveSessionApprovalGrants(original.context)?.add("Read");
       const next = await createOwner({ sessionId: original.sessionId });
 
       let restarting: Promise<void> | undefined;
       try {
         expect(next.capability.current()).toBe(original.session);
         expect(next.capability.fingerprint).not.toBe(original.session.fingerprint);
-        expect(getCliLiveSessionApprovalGrants(next.context)).toBeUndefined();
         expect(() => next.capability.activate(original.session)).toThrow("admitted run");
         restarting = next.capability.restart();
-        await entered.promise;
+        await enteredGate.entered;
         expect(() => next.register()).toThrow("cleanup has not settled");
       } finally {
-        held.resolve();
+        enteredGate.release();
         await restarting;
       }
       next.register();
-      expect(getCliLiveSessionApprovalGrants(next.context)?.size).toBe(0);
       expect(original.capability.current()).toBe(next.session);
       expect(original.close).toHaveBeenCalledOnce();
     },
@@ -242,6 +237,19 @@ describe("generic plugin-owned live session registry", () => {
     expect(hasCliLiveSession(identity)).toBe(false);
   });
 
+  it("reports only a process an earlier turn started as reused", async () => {
+    const startedReused = vi.fn();
+    const original = await createOwner({ onProcessReused: startedReused });
+    original.register();
+    original.capability.activate(original.session);
+    expect(startedReused).not.toHaveBeenCalled();
+
+    const nextReused = vi.fn();
+    const next = await createOwner({ sessionId: original.sessionId, onProcessReused: nextReused });
+    next.capability.activate(original.session);
+    expect(nextReused).toHaveBeenCalledOnce();
+  });
+
   it("rejects registration after cancellation", async () => {
     const owner = await createOwner();
     owner.controller.abort();
@@ -259,14 +267,10 @@ describe("generic plugin-owned live session registry", () => {
   it.each(["current", "signal"] as const)(
     "honors cancellation after cross-route process cleanup (%s)",
     async (revoked) => {
-      const entered = createDeferred();
-      const held = createDeferred();
+      const enteredGate = createEnteredGate();
       const owner = await registeredOwner({
         agentAccountId: "telegram-account",
-        cleanup: async () => {
-          entered.resolve();
-          await held.promise;
-        },
+        cleanup: enteredGate.wait,
       });
       const restarting = await createOwner({ sessionId: owner.sessionId });
       const run = restarting.capability.restart();
@@ -275,13 +279,13 @@ describe("generic plugin-owned live session registry", () => {
         (error: unknown) => error,
       );
       try {
-        await entered.promise;
+        await enteredGate.entered;
         expect(() => restarting.register()).toThrow("cleanup has not settled");
         if (revoked === "signal") {
           restarting.controller.abort();
         }
       } finally {
-        held.resolve();
+        enteredGate.release();
       }
       expect(await observed).toEqual(
         revoked === "signal" ? expect.objectContaining({ name: "AbortError" }) : "restarted",
@@ -547,7 +551,6 @@ describe("generic plugin-owned live session registry", () => {
       expect(fails ? rejected : completed).toHaveBeenCalledOnce();
       if (fails) {
         expect(rejected).toHaveBeenCalledWith(failure);
-        // The joined turn saw the failure; a later turn can start a replacement.
         await restartCliLiveSession(successor.context);
         successor.register();
         expect(successor.capability.current()).toBe(successor.session);

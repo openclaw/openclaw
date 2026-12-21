@@ -10,6 +10,7 @@ import { drainAgentDatabaseResources } from "../state/openclaw-agent-db-resource
 import { prepareOpenClawStateDatabaseRemoval } from "../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { resolvePathViaExistingAncestorSync } from "./boundary-path.js";
+import { resolveClientCredentialStorePath } from "./client-credential-paths.js";
 import {
   getPublishFileExclusiveFailureDetails,
   publishFileExclusive,
@@ -17,7 +18,9 @@ import {
 } from "./directory-durability.js";
 import { formatDiskSpaceBytes, tryReadDiskSpace } from "./disk-space.js";
 import { ignoreMissingPath } from "./errno.js";
+import { formatErrorMessage } from "./errors.js";
 import { acquireGatewayLock } from "./gateway-lock.js";
+import { openNodeSqliteDatabase } from "./node-sqlite.js";
 import { createSqliteLifecycleAggregateError } from "./sqlite-lifecycle-errors.js";
 import {
   adoptPreparedLocation,
@@ -25,6 +28,8 @@ import {
 } from "./sqlite-readonly-location-cleanup.js";
 import { createSqliteSnapshotStagingDirectory } from "./sqlite-snapshot-staging.js";
 import { prepareVerifiedSqliteFile } from "./sqlite-snapshot.js";
+import { resolvePathJournalPolicy } from "./sqlite-wal-filesystem.js";
+import { enableSqliteWalJournalMode } from "./sqlite-wal.js";
 import {
   parseUpdateStateInspectionWorker,
   runUpdateStateInspectionWorker,
@@ -73,8 +78,6 @@ async function withDatabaseExclusion<T>(
       exclusion.assertCurrent();
     }
   };
-  // Process custody survives replacement; native exclusions and local seals
-  // remain held until the complete database family, including the ledger, is restored.
   const drain = async (index: number): Promise<T> => {
     const pathname = sourcePaths[index];
     if (pathname === undefined) {
@@ -84,7 +87,6 @@ async function withDatabaseExclusion<T>(
       }
       return operation(assertOwned);
     }
-    // Local handles retain lexical ownership even when discovery canonicalizes a directory link.
     return drainAgentDatabaseResources({ path: pathname }, async () => {
       await closeOpenClawAgentDatabaseByPathAsync(pathname);
       assertOwned();
@@ -97,7 +99,6 @@ async function withDatabaseExclusion<T>(
   } catch (error) {
     outcome = { error };
   }
-  // Unconfirmed child settlement retains native and local custody for recovery.
   if ("error" in outcome && hasCommandProcessCleanupError(outcome.error)) {
     throw outcome.error;
   }
@@ -122,7 +123,18 @@ async function withDatabaseExclusion<T>(
   return outcome.value;
 }
 
-/** The caller owns a settled failed candidate that has never admitted user work. */
+async function reestablishRestoredDatabaseJournalMode(databasePath: string): Promise<void> {
+  if (resolvePathJournalPolicy(databasePath) !== "wal") {
+    return;
+  }
+  const database = openNodeSqliteDatabase(databasePath);
+  try {
+    enableSqliteWalJournalMode(database, 0, { databasePath });
+  } finally {
+    database.close();
+  }
+}
+
 export async function restoreUpdateDatabaseBackup(params: {
   backup: UpdateDatabaseBackup;
   runId: string;
@@ -130,8 +142,8 @@ export async function restoreUpdateDatabaseBackup(params: {
   assertCurrent: () => void;
   expectedGenerations?: UpdateDatabaseGenerations;
   pluginCohortRecovery?: PluginCohortRecoveryBinding;
-  /** Fires before the first live database changes; a failure before it left them untouched. */
   onLiveMutation?: () => void;
+  onJournalReconciliationFailures?: (failures: readonly string[]) => void;
 }): Promise<string[] | null> {
   if (!/^[a-zA-Z0-9_-]{1,128}$/u.test(params.runId)) {
     throw new Error("Database rollback requires its original update run identity.");
@@ -168,8 +180,6 @@ export async function restoreUpdateDatabaseBackup(params: {
           }
         }
         assertOwned();
-        // Verify the entire backup before moving any live file. Publication verifies
-        // these exact digests again, so a changed backup never authorizes replacement.
         for (const entry of backup.databases) {
           const source = await fs.open(entry.snapshotPath, "r");
           try {
@@ -210,7 +220,6 @@ export async function restoreUpdateDatabaseBackup(params: {
           }).readConfigFileSnapshot();
           params.onLiveMutation?.();
           const { preparePostgresRestore } = await import("../snapshot/database-backup.js");
-          // Keep prior recovery preparations intact without occupying a retry's fresh target.
           const snapshotPath = `${entry.snapshotPath}.restored-${params.runId}-${randomUUID()}`;
           const prepared = await preparePostgresRestore({
             directory: entry.exportDirectory,
@@ -286,8 +295,6 @@ export async function restoreUpdateDatabaseBackup(params: {
             }
           }
         }
-        // Allocate every final writable image before moving any current family.
-        // The shared source contains the actual current history, not its baseline size.
         for (const entry of sources) {
           assertOwned();
           const sourceIdentity = await fs.lstat(entry.snapshotPath, { bigint: true });
@@ -316,8 +323,6 @@ export async function restoreUpdateDatabaseBackup(params: {
           );
           assertOwned();
         }
-        // Cleanup may remove these files only after a later verified update, by this receipt.
-        // Bookkeeping never blocks a rollback: without a receipt the files stay protected.
         await writeDisplacedDatabaseReceipts(params.runId, moves).catch(() => undefined);
         assertOwned();
         params.onLiveMutation?.();
@@ -331,7 +336,6 @@ export async function restoreUpdateDatabaseBackup(params: {
               strategy: "rename-noreplace",
             });
           } catch (error) {
-            // The publisher marks every failure after rename; an unmarked refusal leaves the source in place.
             retainPreparedCopy ||=
               getPublishFileExclusiveFailureDetails(error)?.targetCreated === true;
             throw error;
@@ -346,7 +350,26 @@ export async function restoreUpdateDatabaseBackup(params: {
           await output.publish();
           assertOwned();
         }
+        const credentialStorePath = resolvePathViaExistingAncestorSync(
+          resolveClientCredentialStorePath(params.env),
+        );
+        const journalModeFailures: string[] = [];
+        for (const entry of sources) {
+          assertOwned();
+          if (entry.path === credentialStorePath) {
+            continue;
+          }
+          try {
+            await reestablishRestoredDatabaseJournalMode(entry.path);
+          } catch (error) {
+            journalModeFailures.push(`${entry.path}: ${formatErrorMessage(error)}`);
+          }
+        }
         restoreClientCredentials?.();
+        assertOwned();
+        if (journalModeFailures.length > 0) {
+          params.onJournalReconciliationFailures?.(journalModeFailures);
+        }
         assertOwned();
         return displaced;
       },
@@ -359,11 +382,9 @@ export async function restoreUpdateDatabaseBackup(params: {
   }
   if (retainPreparedCopy) {
     if (preparedCopy) {
-      // Unfinished publication or child settlement retains its prepared bytes for recovery.
       releaseSnapshotTempDirectory(path.dirname(preparedCopy.location));
     }
   } else {
-    // Join all cleanup even if one output cannot be retired.
     const cleanup = await Promise.allSettled([
       ...outputs.map((output) => output.cleanup()),
       ...(preparedCopy ? [preparedCopy.cleanupAsync()] : []),

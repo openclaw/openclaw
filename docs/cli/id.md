@@ -1,8 +1,9 @@
 ---
-summary: "CLI reference for `openclaw id` (OpenClaw ID remote access status, moving a claw to new keys, publishing)"
+summary: "CLI reference for `openclaw id` (OpenClaw ID remote access status, moving a claw to new keys, unlinking, publishing)"
 read_when:
   - OpenClaw ID remote access is off because a key file is missing or replaced
   - You want to move a claw to new connection keys with its recovery kit
+  - You want to take a claw off OpenClaw ID for good
 title: "OpenClaw ID"
 ---
 
@@ -10,8 +11,8 @@ title: "OpenClaw ID"
 
 OpenClaw ID remote access of the Gateway on this machine (an experimental Lab, see
 [Remote access with OpenClaw ID](/concepts/experimental-features#make-a-claw-reachable)).
-Run these commands on the computer that runs the claw: the Gateway accepts `rebind` only
-from a direct-loopback client, never over the tunnel or another network.
+Run these commands on the computer that runs the claw: the Gateway accepts `rebind`, `reset` and
+`unlink` only from a direct-loopback client, never over the tunnel or another network.
 
 ## Common options
 
@@ -30,6 +31,10 @@ Shows whether remote access is on, the claw's hostname, its binding number with 
 Discovery has, the connection keys (endpoint key and Gateway key) as short fingerprints,
 and the last publication.
 
+If another copy of this claw is serving remote access, stop the Gateway on the old
+computer. This copy takes over automatically. If the old Gateway stopped without
+releasing its registration, the wait can be up to 5 minutes.
+
 When a key file is missing or holds a different key, status says so:
 
 - `keys_missing`: "Remote access is off: this claw's connection keys are missing from this
@@ -40,6 +45,80 @@ When a key file is missing or holds a different key, status says so:
 The Gateway keeps running for everything on this computer. Only remote access is off, and
 no new key is created on its own: restore the original files under
 `<state dir>/openclaw-id/`, or move the claw to new keys.
+
+## Upgrade remote access
+
+`openclaw id status` shows the active protocol, the protocol the Gateway offers and
+any upgrade in progress. On the Gateway computer, open the Control UI in Chrome 160
+or later and allow the sign-in popup. When v2 is available, choose **Upgrade remote
+access** in the sidebar or account menu. **Do not unlink**: unlinking a v1 claw
+retires its name permanently.
+
+For a new claw, choose **Set up remote access** and check the address you want.
+If setup stops after you confirm, reopen the local Control UI and sign in again
+when prompted. Keep the kit you already saved.
+
+Choose which members to invite back with the roles shown. All eligible members are
+selected by default. For unassigned members, choose a role in **Reconnect people**
+after the switch. If a selected role changes, review the list again before proceeding.
+Sign in with the owner account and save the new recovery kit. Then compare
+the address and kit ID with the downloaded file name. If either differs, cancel.
+The confirmation is valid for two minutes after you save the kit. If it expires,
+choose **Sign in again** with the same account and confirm again. Keep the kit you
+saved; nothing changes until you confirm.
+Until you switch, v1 keeps working. If you reopen an interrupted upgrade and see
+**Sign in to cancel**, sign in with the owner account to discard the attempt.
+If another tab is still running setup, cancel there first. Canceling or restarting
+the Gateway before the switch discards the attempt and the new kit never becomes active.
+
+Local access still works during the switch. If the local Control UI reports
+unconfirmed background work, the switch hasn't started. Reconnect the listed
+workers and stop running processes, or move or retire the affected placements.
+Then start the upgrade again. If the Gateway loses contact with Discovery during
+the switch, remote access pauses until it can verify the outcome. Check
+`openclaw id status` again. If the upgrade is available again, start over in the
+local Control UI. Once v2 is active, you cannot switch back to v1.
+
+The address stays the same, but old sessions and approvals do not carry over.
+Selected members get fresh access grants with their former roles. Open the address
+on each remote device and sign in. Compare the codes before approving each browser,
+including those of returning members. Pair nodes again and review paused automations
+before restoring them. Choose **Finish later** to keep the list. Reopen it from
+the account menu under **Reconnect people**.
+
+## Reset all remote access
+
+On a v2 claw, use **Reset remote access** in the local Control UI account menu or run:
+
+```bash
+openclaw id reset
+openclaw id reset --status
+openclaw id reset --cancel
+```
+
+Review the impact and type the hostname. `--yes` skips typing the hostname, not owner
+approval. On another device, open the displayed URL, sign in with the owner's OpenClaw ID,
+enter the code and compare the counts with the local preview before you save the new
+recovery kit and approve the reset. The approval page estimates how many active jobs
+will pause or continue. **Unknown** means the Gateway couldn't count them. The reset
+signature doesn't cover these estimates.
+
+All OpenClaw ID devices lose access, including yours. Memberships, old kits, invites,
+pending approvals, nodes and ID sessions become invalid. Scheduled work that relies on
+those permissions stops. The address, data and local access stay in place.
+
+`--status` checks once. Running `reset` again follows an active request. You can cancel
+only before the Gateway starts applying the reset. While publication is pending, remote
+access stays closed. After publication, set up a device again with the new kit.
+
+In the local Control UI or on your new device, open **Automations** and review the list
+of automations the reset paused. Choose **Turn all back on** and confirm. Automations
+that were off stay off. The result lists any automations OpenClaw skipped, including
+ones that changed while you reviewed them. Each member must rejoin and review their own
+automations.
+
+The command exits with `0` on completion, `1` on failure or `2` on expiration or
+cancellation. With `--json`, starting requires `--yes` and each update is one JSON line.
 
 ## Move to new keys
 
@@ -113,6 +192,68 @@ the move was stored but before it switched keys, it finishes the switch at its n
 
 A move does not review who has access. If you think a key leaked, also check **Your
 devices** and **People**.
+
+## Unlink
+
+On v2, choose **Unlink** in your OpenClaw ID account. Sign in again and confirm the
+claw's address. This works even if the computer is offline or you lost both the computer
+and kit. The local **Unlink from OpenClaw ID** menu item opens the same account page.
+`openclaw id unlink` prints the link. `--yes` cannot bypass account confirmation.
+
+The old claw ID is retired. When the Gateway next checks its registration, it stops the
+tunnel and forgets remote access. Local data, settings and automations stay on the
+computer. Work that needed remote access loses that access. The same account can use
+normal setup to reuse the address with a new claw ID. Old devices and invitations no
+longer work. Invite people and pair nodes again.
+
+### Unlink a v1 claw
+
+```bash
+openclaw id unlink
+openclaw id unlink --yes
+```
+
+Ends this claw's link to OpenClaw ID for good. Before anything changes, the command shows
+what you lose and asks you to confirm (`--yes` skips the question):
+
+- how many people and devices lose access now (owner devices, member devices and nodes).
+  Every member is removed; linking again later starts with no one;
+- that the claw's address stops working at once;
+- that the claw's name can never be used again, by any account, including yours;
+- that conversations and everything else on this computer stay.
+
+The Gateway signs the unlink with this computer's Gateway key, removes every owner device,
+member, member device, node and invite, closes every remote session, revokes the device
+tokens issued over the tunnel, stops the tunnel and clears the link. Local access keeps
+working. Then it sends the unlink to Discovery, which retires the address and the name,
+drops the claw from everyone's claw list and stops relaying to it. A browser that opens the
+claw's address afterwards shows "This claw was unlinked by its owner."
+
+If Discovery can't be reached, the claw is still unlinked on this computer. The Gateway keeps
+the signed unlink and sends it as soon as Discovery answers, also after a restart;
+`openclaw id status` shows `Unlink pending` until then, also after you link this computer
+again. Until Discovery has it, the address may still be listed, but this computer no longer
+accepts anyone through it. If Discovery refuses the unlink for good, status shows
+`Unlink refused` with Discovery's reason and the Gateway does not send it again.
+
+A claw that never sent its registration to Discovery (for example because Discovery couldn't be
+reached when it was linked) has no address to retire. Its unlink is complete on this computer:
+nothing stays pending, the command exits 0 and reports `discovery: "local_only"`. Once a
+registration has been sent, Discovery may hold the claw even if this computer never got its
+answer, so the unlink is sent and waits for Discovery as above.
+
+In the Control UI on this computer the same action is **Unlink from OpenClaw ID** in the
+account menu, with the same warning. It needs no OpenClaw ID sign-in, so it stays available
+when the account session has expired. Neither is offered over the tunnel, and the Gateway
+refuses an unlink that arrives over it (`not_local_operator`). An unlink is refused with
+`binding_unpublished` while a move to new keys is not yet published: publish it first
+(`openclaw id publish --code <link-code>`). With `--json` the command needs `--yes`, and
+reports `discovery: "confirmed"`, `"local_only"`, `"pending"`, `"refused"` or `"unconfigured"` with the counts it
+removed. If another unlink or link changes the claw while the warning is open, the unlink is
+refused with `claw_changed`; run it again to see the new warning.
+
+To link this computer again, use **Turn on remote access** with a new name: it becomes a new
+claw.
 
 ## Publish
 

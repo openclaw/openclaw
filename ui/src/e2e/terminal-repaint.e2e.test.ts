@@ -25,7 +25,6 @@ suite.define(() => {
     await suite.withPage(
       {
         serviceWorkers: "block",
-        // Preserve the original terminal content width alongside the new 52px navigation rail.
         viewport: { width: 1232, height: 520 },
       },
       async ({ page }) => {

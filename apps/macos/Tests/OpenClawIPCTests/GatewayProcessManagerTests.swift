@@ -26,7 +26,14 @@ struct GatewayProcessManagerTests {
         #expect(!GatewayProcessManager.profileAllowsExistingGatewayAttachment(
             profile: second,
             listenerPID: 1402,
-            managedServicePID: 2380))
+            managedServicePID: 2380,
+            parentPID: { _ in 1 }))
+        // The release launcher is the service process; its Gateway child listens.
+        #expect(GatewayProcessManager.profileAllowsExistingGatewayAttachment(
+            profile: second,
+            listenerPID: 2381,
+            managedServicePID: 2380,
+            parentPID: { $0 == 2381 ? 2380 : nil }))
         #expect(!GatewayProcessManager.profileAllowsExistingGatewayAttachment(
             profile: second,
             listenerPID: 1402,
@@ -35,6 +42,9 @@ struct GatewayProcessManagerTests {
             profile: AppProfile(environment: [:]),
             listenerPID: 1402,
             managedServicePID: nil))
+        #expect(!GatewayProcessManager.serviceOwnsListener(listenerPID: 1402, managedServicePID: nil))
+        #expect(!GatewayProcessManager.serviceOwnsListener(
+            listenerPID: 1402, managedServicePID: 2380, parentPID: { _ in 1 }))
     }
 
     @Test(arguments: [(false, false), (false, true), (true, true)])
@@ -130,7 +140,7 @@ struct GatewayProcessManagerTests {
         }
     }
 
-    @Test(arguments: ["ready", "paused", "quit", "generation"])
+    @Test(arguments: ["ready", "paused", "resumed", "quit", "generation"])
     func `joined runtime preparation never publishes readiness from a retired lifecycle`(
         scenario: String) async throws
     {
@@ -141,19 +151,23 @@ struct GatewayProcessManagerTests {
             let manager = GatewayProcessManager()
             let appState = AppStateStore.shared
             let priorPause = appState.isPaused
-            appState.isPaused = false
+            appState.isPaused = scenario == "resumed"
             defer { appState.isPaused = priorPause }
             manager.desiredActive = true
             let generation = manager.gatewayStartGeneration
             manager.bundledUpdateTask = Task {
                 entered.open()
                 await finish.wait()
-                return .init(activation: .ready, generation: generation, source: .request)
+                return .init(
+                    activation: scenario == "resumed" ? .deferred : .ready, generation: generation, source: .request)
             }
             let request = Task { try await manager.prepareBundledRuntimeAfterUpdate() }
             await entered.wait()
             switch scenario {
             case "paused": appState.isPaused = true
+            case "resumed":
+                appState.isPaused = false
+                manager.gatewayStartGeneration &+= 1
             case "quit": manager.isTerminating = true
             case "generation":
                 manager.stop()
@@ -165,7 +179,7 @@ struct GatewayProcessManagerTests {
                 await #expect(throws: CancellationError.self) { try await request.value }
             } else {
                 let activation = try await request.value
-                #expect(activation == (scenario == "paused" ? .deferred : .ready))
+                #expect(activation == (["paused", "resumed"].contains(scenario) ? .deferred : .ready))
             }
             manager.bundledUpdateTask = nil
             #expect(!GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot().contains { $0.first == "install" })
@@ -810,6 +824,9 @@ struct GatewayProcessManagerTests {
                 if arguments.first == "uninstall" { try? FileManager.default.removeItem(at: plist) }
             })
 
+            if definition == "outside-entrypoint" {
+                #expect(manager.installation == .external)
+            }
             manager.stop()
             await manager.waitForStartupAttempt()
 
@@ -823,6 +840,10 @@ struct GatewayProcessManagerTests {
             #expect((try? Data(contentsOf: plist)) == original)
             #expect(!GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot().contains { $0.first == "uninstall" })
             #expect(AppDefaults.standard.object(forKey: GatewayLaunchAgentManager.resumeCommandKey) == nil)
+            if definition == "outside-entrypoint" {
+                #expect(manager.status == .stopped)
+                return
+            }
             guard case .failed = manager.status else { Issue.record("Pause must explain why the service was preserved")
                 return
             }
@@ -831,7 +852,10 @@ struct GatewayProcessManagerTests {
 
     @Test(
         arguments: [false, true],
-        ["managed-node", "pinned-managed-node", "operator-node", "operator-bun", "seeded-bun", "pending-bun"])
+        [
+            "managed-node", "pinned-managed-node", "operator-node", "launcher-node", "operator-bun", "seeded-bun",
+            "pending-bun",
+        ])
     func `pausing an app managed service preserves its runtime through resume and relaunch`(
         relaunch: Bool,
         runtimeLocation: String) async throws
@@ -844,14 +868,31 @@ struct GatewayProcessManagerTests {
             setenv("OPENCLAW_STATE_DIR", state.path, 1)
             let executable = switch runtimeLocation {
             case "managed-node", "pinned-managed-node": state.appendingPathComponent("tools/node/bin/node").path
-            case "operator-node": "/operator/node"
+            case "operator-node", "launcher-node": "/operator/node"
             case "operator-bun": "/operator/bun"
             default: state.appendingPathComponent("runtime/build-one/bin/bun").path
             }
             let package = runtimeLocation.hasSuffix("bun")
                 ? "runtime/build-one/lib/node_modules/openclaw/openclaw.mjs"
                 : "lib/node_modules/openclaw/openclaw.mjs"
-            let prefix = [executable, state.appendingPathComponent(package).path]
+            let launcher = runtimeLocation == "launcher-node"
+            let gitInstall = state.appendingPathComponent("git-install")
+            let slot = gitInstall.appendingPathComponent("openclaw")
+            let script = launcher ? "git-install/openclaw-launcher.mjs" : package
+            let prefix = [executable, state.appendingPathComponent(script).path]
+            func selectRelease(_ name: String) throws -> String {
+                let release = gitInstall.appendingPathComponent("releases/\(name)/openclaw")
+                try FileManager.default.createDirectory(at: release, withIntermediateDirectories: true)
+                let entry = release.appendingPathComponent("openclaw.mjs")
+                try Data().write(to: entry)
+                try FileManager.default.createSymbolicLink(at: slot, withDestinationURL: release)
+                return entry.resolvingSymlinksInPath().path
+            }
+            if launcher {
+                try #require(!FileManager.default.fileExists(atPath: gitInstall.path))
+                _ = try selectRelease("before")
+            }
+            defer { if launcher { try? FileManager.default.removeItem(at: gitInstall) } }
             let pending = runtimeLocation == "pending-bun"
             let hadRuntimePin = runtimeLocation == "pinned-managed-node"
             if pending {
@@ -877,6 +918,7 @@ struct GatewayProcessManagerTests {
                 at: plist.deletingLastPathComponent(),
                 withIntermediateDirectories: true)
             try PropertyListSerialization.data(fromPropertyList: [
+                "EnvironmentVariables": ["INLINE_FIXTURE": "synthetic"],
                 "ProgramArguments": ["/bin/sh", artifacts.wrapper.path, artifacts.environment.path] + prefix + [
                     "gateway",
                     "--port",
@@ -906,15 +948,25 @@ struct GatewayProcessManagerTests {
             #expect(try await !GatewayLaunchAgentManager.hasRuntimePin(stateDirectory: state, profile: .current))
             let receipt = try #require(AppDefaults.standard.data(forKey: GatewayLaunchAgentManager.resumeCommandKey))
             #expect(!String(decoding: receipt, as: UTF8.self).contains("synthetic"))
+            var expected = prefix
+            if launcher {
+                try FileManager.default.removeItem(at: artifacts.wrapper)
+                try FileManager.default.removeItem(at: artifacts.environment)
+                if !relaunch { try manager.loadRetainedServiceForResume() }
+                try FileManager.default.removeItem(at: slot)
+                expected[1] = try selectRelease("after")
+            }
             let resumed = relaunch ? GatewayProcessManager() : manager
             #expect(await resumed.enableLaunchAgentIfNeeded(port: 29871).installed)
             #expect(resumed.gatewayHosting == .service)
-            #expect(resumed.retainedServiceCLI?.environment["CHANNEL_FIXTURE"] == "synthetic")
+            let environment = resumed.retainedServiceCLI?.environment
+            #expect(environment?["CHANNEL_FIXTURE"] == (launcher && relaunch ? nil : "synthetic"))
+            #expect(environment?["INLINE_FIXTURE"] == (relaunch ? nil : "synthetic"))
             #expect(resumed.retainedServiceCLI?.sqliteLibrary == sqlite)
             #expect(resumed.retainedServiceCLI?.hadRuntimePin == hadRuntimePin)
             let calls = GatewayLaunchAgentManager.testingResolvedDaemonCommandsSnapshot()
             let install = try #require(calls.first { $0.contains("install") })
-            #expect(Array(install.prefix(2)) == prefix)
+            #expect(Array(install.prefix(2)) == expected)
             let runtime = try #require(install.firstIndex(of: "--runtime"))
             #expect(install[runtime + 1] == URL(fileURLWithPath: executable).lastPathComponent)
             if runtimeLocation == "managed-node" {
@@ -1373,33 +1425,35 @@ struct GatewayProcessManagerTests {
             let serviceDirectoryContents = try FileManager.default.contentsOfDirectory(
                 atPath: runtime.serviceBun.deletingLastPathComponent().path)
             #expect(serviceDirectoryContents == ["bun"])
-            #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot().map { $0.first } ==
+            #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot().map(\.first) ==
                 ["status", "install"])
         }
     }
 
-    @Test(arguments: [false, true])
-    func `stale service replacement keeps the custody captured at detection`(operatorReplaced: Bool) async throws {
+    @Test func `stale service replacement keeps the custody captured at detection`() async throws {
         try await self.withLaunchAgentEnvironment {
             try self.writeManagedLaunchAgent()
             let previous = try #require(GatewayLaunchAgentManager.installedServiceCLI())
             let runtime = BundledRuntime(root: URL(fileURLWithPath: "/fixture/runtime/current-build"))
-            let replacement = try #require(StaleGatewayServiceReplacement.replacing(
-                previous, with: runtime, allowUnconfigured: false))
-            if operatorReplaced {
-                // The operator reassigns the service while this build seeds its runtime.
-                let plist = try #require(previous.serviceAuthority?.plist)
-                try Data("operator-owned replacement".utf8).write(to: plist)
+            let replacement = try #require(StaleGatewayServiceReplacement.replacing(previous, with: runtime))
+            // The operator reassigns the service while this build seeds its runtime.
+            let plist = try #require(previous.serviceAuthority?.plist)
+            try Data("operator-owned replacement".utf8).write(to: plist)
+            let error = await #expect(throws: StaleGatewayServiceReplacement.Failure.self) {
+                try await replacement.run()
             }
-            let error = await replacement.stop()
-            if operatorReplaced {
-                #expect(error == "The Gateway service changed before dispatch; retry.")
-                #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot().isEmpty)
-            } else {
-                #expect(error == nil)
-                #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot() == [["stop", "--force"]])
-            }
+            #expect(error?.message == "The Gateway service changed before dispatch; retry.")
+            #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot().isEmpty)
         }
+    }
+
+    @Test func `a launcher service names its selected release through the slot`() {
+        let state = AppProfile.current.stateDirectoryURL()
+        let launcher = state.appendingPathComponent("git-install/openclaw-launcher.mjs").path
+        #expect(GatewayLaunchAgentManager.launcherSelectedPrefix(["/fixture/bun", "--no-install", launcher]) ==
+            ["/fixture/bun", "--no-install", state.appendingPathComponent("git-install/openclaw/openclaw.mjs").path])
+        let direct = ["/fixture/bun", "/fixture/runtime/build/lib/node_modules/openclaw/dist/index.js"]
+        #expect(GatewayLaunchAgentManager.launcherSelectedPrefix(direct) == direct)
     }
 
     @Test(arguments: ["healthy", "operator-replacement", "install-failure"])

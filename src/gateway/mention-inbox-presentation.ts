@@ -29,7 +29,7 @@ export function publishMentionDeliveryFailure(
   cause: unknown,
 ): Error {
   const failure = new Error(
-    "Your message was posted, but mention notifications could not be delivered. Reload the Inbox before retrying.",
+    "Your message was posted, but the people you mentioned may not get an Inbox notification. You don’t need to post it again.",
     { cause },
   );
   if (connections.size) {

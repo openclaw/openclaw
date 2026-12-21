@@ -17,7 +17,7 @@ import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.opencla
 import { formatErrorMessage } from "../infra/errors.js";
 import { formatExternalSupervisorActionRequired } from "../infra/gateway-supervision.js";
 import { normalizeAgentId } from "../routing/session-key.js";
-import type { RuntimeEnv } from "../runtime.js";
+import { writeRuntimeStdout, type RuntimeEnv } from "../runtime.js";
 import { shortenHomePath } from "../utils.js";
 import type { WizardPrompter } from "../wizard/prompts.js";
 import type { GatewayServiceSetupOutcome } from "../wizard/setup.finalize.js";
@@ -30,30 +30,15 @@ import {
 import { requireValidSystemAgentSetupSnapshot } from "./setup-config-snapshot.js";
 import { matchesLocalSetupWorkspace } from "./setup-recovery.js";
 
-/**
- * The whole first-run setup as one approved operation: the user says "yes" in
- * the conversation and this applies workspace + quickstart gateway
- * defaults, seeds workspace bootstrap files, and (on the CLI surface) optionally installs
- * and starts the gateway service. No interactive prompts may occur here —
- * everything uses quickstart defaults, so the conversation stays the only UI.
- */
 export type SystemAgentSetupApplyParams = {
   workspace: string;
-  /** Selected first agent when setup starts without a persisted roster. */
   firstAgent?: FirstOnboardingAgent;
-  /** Coordinator recorded by the owning team setup receipt. */
   teamCoordinatorId?: string;
-  /** Explicit interactive approval to replace an existing fleet workspace root. */
   allowWorkspaceChange?: boolean;
-  /** Exact default-agent route whose inference passed the setup gate. */
   expectedInferenceRoute?: DefaultInferenceRouteProjection;
-  /** Full config revision used by the live probe; null means the file was absent. */
   expectedConfigHash?: string | null;
-  /** Success-gated final normalization against the config held by the write lock. */
   finalizeConfig?: (config: OpenClawConfig, sourceConfig: OpenClawConfig) => OpenClawConfig;
-  /** Synchronous cross-store guard receives authored config under the final write lock. */
   assertCommitPreconditions?: (sourceConfig: OpenClawConfig) => void;
-  /** Resume an interrupted local installation without restarting a running Gateway. */
   resume?: boolean;
   installDaemon?: boolean;
   surface: "cli" | "gateway";
@@ -69,11 +54,9 @@ export type SystemAgentSetupApplyResult = {
 };
 
 type SystemAgentSetupApplyHooks = {
-  /** Revalidate the original host authority at each owner's persistent boundary. */
   beforePersistentApply?: () => void;
 };
 
-/** Prompter for quickstart-only flows: notes go to the log, prompts fail loud. */
 export function createQuickstartNotePrompter(runtime: RuntimeEnv): WizardPrompter {
   const unexpected = (kind: string) => {
     throw new Error(`openclaw setup hit an interactive ${kind} prompt; quickstart must not ask`);
@@ -82,11 +65,9 @@ export function createQuickstartNotePrompter(runtime: RuntimeEnv): WizardPrompte
     intro: async () => {},
     outro: async () => {},
     note: async (message, title) => {
-      runtime.log(title ? `${title}: ${message}` : message);
+      writeRuntimeStdout(runtime, title ? `${title}: ${message}` : message);
     },
     select: async (params) => {
-      // Quickstart paths never select interactively; honor defaults if a
-      // pre-answered prompt sneaks through, otherwise fail loud.
       if (params.initialValue !== undefined) {
         return params.initialValue;
       }
@@ -214,9 +195,6 @@ export async function applySystemAgentSetup(
     if (!expectedRoute) {
       return undefined;
     }
-    // Setup reads with plugin validation skipped so it can repair broken plugin
-    // config. Bind that view to the fully validated path, root hash, includes,
-    // resolved env, and exact route that produced the inference proof.
     const verifiedSnapshot = await readConfigFileSnapshot();
     const setupSource = setupSnapshot.exists
       ? (setupSnapshot.sourceConfig ?? setupSnapshot.config)
@@ -257,7 +235,7 @@ export async function applySystemAgentSetup(
       config: onboardingSourceConfig,
       workspace: setupWorkspace,
       baseConfig: onboardingSourceConfig,
-      firstAgent: params.firstAgent ?? { name: "main" },
+      firstAgent: params.firstAgent,
       expectedConfigHash: configHashBefore ?? null,
       beforePersistentApply,
     });
@@ -328,7 +306,6 @@ export async function applySystemAgentSetup(
       allowWorkspaceChange: allowWorkspaceWrite,
       preserveWorkspace,
     });
-    // The onboarding welcome shows the security note; approving the plan acknowledges it.
     candidate = applySecurityAcknowledgement(candidate);
     const gateway = await configureGatewayForSetup({
       flow: "quickstart",
@@ -366,9 +343,6 @@ export async function applySystemAgentSetup(
       await assertVerifiedRoute(context.snapshot);
       assertExpectedTarget(currentSnapshot.runtimeConfig);
 
-      // Rebuild config and Gateway settings from the same locked snapshot.
-      // A retry can preserve unrelated concurrent edits without carrying
-      // stale settings from the losing attempt into service setup or probes.
       const setupCandidate = await buildSetupCandidate(
         currentConfig,
         startedWithoutAuthoredRoster ? false : hasResolvedRosterBeforeMigrations(context.snapshot),
@@ -389,8 +363,6 @@ export async function applySystemAgentSetup(
           "The setup candidate no longer preserves the exact verified inference route, so it was not saved. Retry setup from the current OpenClaw session.",
         );
       }
-      // This is the auth/config operation's linearization point. Never hold
-      // the synchronous cross-store guard across async config I/O.
       if (assertCommitPreconditions) {
         const matchesWorkspace = await matchesLocalSetupWorkspace(
           finalizedConfig,
@@ -440,8 +412,6 @@ export async function applySystemAgentSetup(
       coordinatorId,
     );
     await assertVerifiedRoute(afterSnapshot, expectedPersistedRoute, "after");
-    // Plugin defaults are part of the access-tested runtime route. Reject a
-    // metadata change that would make the committed config run differently.
     if (!sameSetupConfiguredRoute(expectedPersistedRoute.route, verifiedRoute.route, false)) {
       throw new Error(
         "The materialized inference route no longer matches the exact verified route, so no further setup effects were applied. Retry setup from the current OpenClaw session.",
@@ -464,8 +434,6 @@ export async function applySystemAgentSetup(
     try {
       return await effect();
     } catch (error) {
-      // Owners can reject after async preparation. Never turn lost authority
-      // into a recoverable post-config warning or continue subsequent effects.
       beforePersistentApply?.();
       onFailure(error);
       return undefined;
@@ -484,8 +452,6 @@ export async function applySystemAgentSetup(
     (error) => lines.push(`Workspace files: ${formatErrorMessage(error)}`),
   );
 
-  // Setup approval includes consent for OpenClaw's local model harnesses.
-  // Keep the grant agent-scoped; regular agents retain interactive approvals.
   await runCommittedFollowUp(
     async () => {
       const { updateExecApprovals } = await import("../infra/exec-approvals.js");
@@ -507,8 +473,6 @@ export async function applySystemAgentSetup(
 
   let gateway: GatewayServiceSetupOutcome = { status: "ready", action: "reused" };
   if (surface === "cli") {
-    // CLI setup owns service installation unless its caller will host the
-    // foreground Gateway. App chat leaves the lifecycle with its host.
     await runCommittedFollowUp(
       async () => {
         const { ensureGatewayServiceForOnboarding } = await import("../wizard/setup.finalize.js");
@@ -558,8 +522,9 @@ export async function applySystemAgentSetup(
         } else if (gateway.reason === "external") {
           lines.push(`Gateway: ${formatExternalSupervisorActionRequired("start the gateway")}`);
         } else if (params.installDaemon === false) {
+          const { formatUserCliCommand } = await import("../daemon/durable-service-entrypoint.js");
           lines.push(
-            "Gateway: service installation skipped. Run `openclaw gateway run` to start it in the foreground.",
+            `Gateway: service installation skipped. Run \`${await formatUserCliCommand("gateway run")}\` to start it in the foreground.`,
           );
         } else {
           lines.push(

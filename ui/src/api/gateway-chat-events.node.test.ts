@@ -1,6 +1,10 @@
 /** @vitest-environment node */
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { useHandshakeHarness } from "./gateway-handshake.test-support.ts";
+import {
+  gatewayEventFrame,
+  gatewaySuccessFrame,
+} from "../test-helpers/gateway-frames.test-support.ts";
+import { challengeConnect, useHandshakeHarness } from "./gateway-handshake.test-support.ts";
 import { getLatestWebSocket } from "./gateway-socket.test-support.ts";
 import { GatewayBrowserClient } from "./gateway.ts";
 
@@ -31,11 +35,7 @@ describe("GatewayBrowserClient chat delivery", () => {
       ws.emitMessage({ type: "event", event: "chat", payload: { ...payload, message: snapshot } });
       const firstEvent = firstPane.mock.calls[0]?.[0];
       client.addEventListener(secondPane);
-      ws.emitMessage({
-        type: "event",
-        event: "chat",
-        payload: { ...payload, deltaText: " world\n " },
-      });
+      ws.emitMessage(gatewayEventFrame("chat", { ...payload, deltaText: " world\n " }));
 
       const complete = {
         ...payload,
@@ -51,20 +51,12 @@ describe("GatewayBrowserClient chat delivery", () => {
       expect(onEvent.mock.lastCall?.[0]).toBe(secondPane.mock.lastCall?.[0]);
       expect(firstEvent.payload.message).toEqual(snapshot);
 
-      ws.emitMessage({
-        type: "event",
-        event: "chat",
-        payload: { ...payload, deltaText: "", replace: true },
-      });
+      ws.emitMessage(gatewayEventFrame("chat", { ...payload, deltaText: "", replace: true }));
       expect(secondPane.mock.lastCall?.[0].payload.message).toEqual({
         ...snapshot,
         content: [{ type: "text", text: "" }, canvas],
       });
-      ws.emitMessage({
-        type: "event",
-        event: "chat",
-        payload: { ...payload, deltaText: "New answer" },
-      });
+      ws.emitMessage(gatewayEventFrame("chat", { ...payload, deltaText: "New answer" }));
       expect(secondPane.mock.lastCall?.[0].payload.message).toEqual({
         ...snapshot,
         content: [{ type: "text", text: "New answer" }, canvas],
@@ -161,25 +153,20 @@ describe("GatewayBrowserClient chat delivery", () => {
         client.addEventListener(listener);
         client.start();
         let ws = getLatestWebSocket();
-        ws.emitOpen();
         if (boundary === "unsubscribe") {
-          ws.emitConnectChallenge({ nonce: "chat-events-challenge", ts: 1_800_000_000_000 });
-          await vi.advanceTimersByTimeAsync(0);
-          const connect = JSON.parse(ws.sent.at(-1) ?? "{}");
+          const { connectFrame: connect } = await challengeConnect(client, "chat-events-challenge");
           expect(connect.method).toBe("connect");
-          ws.emitMessage({
-            type: "res",
-            id: connect.id,
-            ok: true,
-            payload: { type: "hello-ok", protocol: 4 },
-          });
+          ws.emitMessage(gatewaySuccessFrame(connect.id, { type: "hello-ok", protocol: 4 }));
           await vi.advanceTimersByTimeAsync(0);
+        } else {
+          ws.emitOpen();
         }
-        ws.emitMessage({
-          type: "event",
-          event: "chat",
-          payload: { ...payload, message: { role: "assistant", content: "Before" } },
-        });
+        ws.emitMessage(
+          gatewayEventFrame("chat", {
+            ...payload,
+            message: { role: "assistant", content: "Before" },
+          }),
+        );
         if (boundary === "disconnect") {
           ws.emitClose(1006, "socket lost");
           await vi.advanceTimersByTimeAsync(800);
@@ -190,28 +177,17 @@ describe("GatewayBrowserClient chat delivery", () => {
             ...(unsubscribeAgentId ? { agentId: unsubscribeAgentId } : {}),
           });
           const request = JSON.parse(ws.sent.at(-1) ?? "{}");
-          ws.emitMessage({
-            type: "res",
-            id: request.id,
-            ok: true,
-            payload: { subscribed: false, key: payload.sessionKey },
-          });
+          ws.emitMessage(
+            gatewaySuccessFrame(request.id, { subscribed: false, key: payload.sessionKey }),
+          );
           await unsubscribe;
         } else {
-          ws.emitMessage({
-            type: "event",
-            event: "chat",
-            payload: { ...payload, state: boundary },
-          });
+          ws.emitMessage(gatewayEventFrame("chat", { ...payload, state: boundary }));
           expect(onEvent.mock.lastCall?.[0].payload.state).toBe(boundary);
         }
         onEvent.mockClear();
         listener.mockClear();
-        ws.emitMessage({
-          type: "event",
-          event: "chat",
-          payload: { ...payload, deltaText: "suffix" },
-        });
+        ws.emitMessage(gatewayEventFrame("chat", { ...payload, deltaText: "suffix" }));
         if (retained) {
           expect(onEvent.mock.lastCall?.[0].payload.message).toEqual({
             role: "assistant",

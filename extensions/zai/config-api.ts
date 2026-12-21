@@ -1,6 +1,3 @@
-// Narrow config barrel for core/test consumers.
-// Keep this separate from provider registration/runtime imports.
-
 export { applyZaiConfig, applyZaiProviderConfig, ZAI_DEFAULT_MODEL_REF } from "./onboard.js";
 export {
   ZAI_CN_BASE_URL,

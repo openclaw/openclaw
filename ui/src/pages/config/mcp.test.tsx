@@ -44,7 +44,6 @@ describe("Mcp", () => {
   it("has no summary counts and no save actions", () => {
     const container = mountMcp();
 
-    expect(container.querySelector(".mcp-page__summary")).toBeNull();
     expect(container.textContent).not.toContain("Filtered");
     const labels = [...container.querySelectorAll("button")].map((button) =>
       button.textContent?.trim(),

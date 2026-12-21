@@ -1,7 +1,10 @@
 import fs from "node:fs/promises";
 import { expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
-import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
+import {
+  persistSessionTranscriptTurn,
+  replaceSessionEntrySync,
+} from "../../config/sessions/session-accessor.js";
 import {
   loadCostUsageSummary,
   loadCostUsageSummaryFromCache,
@@ -11,7 +14,7 @@ import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { coreGatewayHandlers } from "./core-handlers.js";
-import { invokeUsage, writeUsage } from "./usage.test-support.js";
+import { invokeUsage, usageMessage, writeUsage } from "./usage.test-support.js";
 
 type DecodeObservation = {
   operation: string;
@@ -99,7 +102,6 @@ it("refreshes registered usage.cost without decoding unchanged date partitions",
       } finally {
         await work.drain();
       }
-      // The report refreshes the appended session before it answers.
       expect(respond.mock.calls).toMatchObject([
         [true, { totals: { totalTokens: 50 } }, undefined],
       ]);
@@ -113,15 +115,71 @@ it("refreshes registered usage.cost without decoding unchanged date partitions",
       expect(refreshes).toHaveLength(2);
       expect(refreshes[1]).toMatchObject({
         threadId: refreshes[0]!.threadId,
-        parsedCheckpoints: 1,
-        parsedBucketBodies: 1,
+        parsedCheckpoints: 0,
+        parsedBucketBodies: 0,
       });
       expect(records).toContainEqual(
         expect.objectContaining({
           operation: "summary",
-          parsedCheckpoints: 4,
+          parsedCheckpoints: 0,
           parsedBucketBodies: 0,
         }),
       );
     });
   }));
+
+it.each([
+  {
+    timeZone: "America/St_Johns",
+    prior: "2007-11-03",
+    repeated: "2007-11-04",
+    instants: ["2007-11-04T02:30:30Z", "2007-11-04T02:31:30Z", "2007-11-04T03:30:30Z"],
+  },
+  {
+    timeZone: "Antarctica/Casey",
+    prior: "2010-03-04",
+    repeated: "2010-03-05",
+    instants: ["2010-03-04T14:30:00Z", "2010-03-04T15:30:00Z", "2010-03-04T16:30:00Z"],
+  },
+])(
+  "counts each event on its civil date across repeated midnight in $timeZone",
+  ({ timeZone, prior, repeated, instants }) =>
+    withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const config = {};
+      setRuntimeConfigSnapshot(config);
+      const session = { agentId: "main", sessionKey: "agent:main:midnight", sessionId: "midnight" };
+      const timestamps = instants.map((time) => Date.parse(time));
+      replaceSessionEntrySync(session, { sessionId: session.sessionId, updatedAt: timestamps[2]! });
+      await persistSessionTranscriptTurn(session, {
+        cwd: state.workspaceDir,
+        updateMode: "none",
+        messages: timestamps.map((now, index) => ({
+          message: usageMessage(2 ** index, now),
+          now,
+        })),
+      });
+      await loadCostUsageSummary({
+        config,
+        agentId: session.agentId,
+        startMs: timestamps[0]!,
+        endMs: timestamps[2]!,
+      });
+      const before = { date: prior, totalTokens: 2 };
+      const after = { date: repeated, totalTokens: 5 };
+      for (const [startDate, endDate, totalTokens, daily] of [
+        [repeated, repeated, 5, [after]],
+        [prior, prior, 2, [before]],
+        [prior, repeated, 7, [before, after]],
+      ] as const) {
+        const respond = await invokeUsage(
+          "usage.cost",
+          { startDate, endDate, agentId: session.agentId, mode: "specific", timeZone },
+          config,
+          { handlers: coreGatewayHandlers, context: { getRuntimeConfig: () => config } },
+        );
+        expect(respond.mock.calls).toMatchObject([
+          [true, { totals: { totalTokens }, daily, cacheStatus: { status: "fresh" } }, undefined],
+        ]);
+      }
+    }),
+);

@@ -20,10 +20,7 @@ describe("retained page render ownership", () => {
       const page = document.createElement("div");
       page.textContent = "private incognito draft";
       let consumed: NewSessionRouteData | undefined;
-      let releaseRoute!: () => void;
-      const routeReady = new Promise<void>((resolve) => {
-        releaseRoute = resolve;
-      });
+      const routeReady = Promise.withResolvers<void>();
       const navigate: ApplicationContext["router"]["navigate"] = (
         routeId,
         _context,
@@ -33,7 +30,7 @@ describe("retained page render ownership", () => {
         if (routeId === "new-session") {
           consumed = takeInstantThreadRestore(context, location?.search ?? "");
         }
-        return routeId === "new-session" ? routeReady : Promise.resolve();
+        return routeId === "new-session" ? routeReady.promise : Promise.resolve();
       };
       Object.defineProperties(context, {
         basePath: { value: "" },
@@ -41,7 +38,6 @@ describe("retained page render ownership", () => {
           value: { getState: () => ({ location: undefined }), subscribe: () => () => {}, navigate },
         },
       });
-      Object.defineProperty(context.gateway, "subscribe", { value: () => () => {} });
       const release = vi.fn();
       const handoff = new InstantThreadHandoff(
         context,
@@ -61,7 +57,7 @@ describe("retained page render ownership", () => {
         expect(context.agentSelection.state.selectedId).toBe(previousAgentId);
         expect(restoredInstantThreadPage(consumed)).toBe(page);
         if (phase === "restored") {
-          releaseRoute();
+          routeReady.resolve();
           await rollback;
           Object.assign(context.gateway.snapshot, { phase: "reconnecting" });
           expect(restoredInstantThreadPage(consumed)).toBe(page);
@@ -75,7 +71,7 @@ describe("retained page render ownership", () => {
         auth.recoveryScope = "replacement-principal";
         expect(restoredInstantThreadPage(consumed)).toBeUndefined();
       } finally {
-        releaseRoute();
+        routeReady.resolve();
         await rollback;
       }
       expect(release).toHaveBeenCalledOnce();

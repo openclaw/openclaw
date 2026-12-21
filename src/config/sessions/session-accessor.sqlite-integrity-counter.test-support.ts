@@ -17,9 +17,12 @@ const integrityCounterPreload = `
     const targetPath = pathControl
       ? Buffer.from(pathControl).toString("utf8", 4, 4 + Atomics.load(new Int32Array(pathControl, 0, 1), 0))
       : databasePath;
-    if (this.location() === targetPath &&
-        (/^PRAGMA integrity_check;?$/i.test(sql.trim()) ||
-         sql.trim() === "PRAGMA integrity_check('sqlite_schema');")) {
+    const statementText = sql.trim();
+    const observed = workerData.schemaBirthGate
+      ? statementText === "PRAGMA page_count"
+      : /^PRAGMA integrity_check;?$/i.test(statementText) ||
+        statementText === "PRAGMA integrity_check('sqlite_schema');";
+    if (this.location() === targetPath && observed) {
       for (const method of ["all", "get", "iterate", "run"]) {
         const execute = statement[method].bind(statement);
         statement[method] = (...args) => {
@@ -50,7 +53,6 @@ const integrityCounterPreload = `
 `;
 const integrityCounterImport = `data:text/javascript,${encodeURIComponent(integrityCounterPreload)}`;
 
-/** Count native admission gates once, through the full check or the schema table. */
 export function withWorkerSqliteIntegrityCounter(
   options: WorkerOptions | undefined,
   counts: SharedArrayBuffer | undefined,
@@ -58,6 +60,7 @@ export function withWorkerSqliteIntegrityCounter(
   databasePath?: string,
   firstCheck?: SharedArrayBuffer,
   pathControl?: SharedArrayBuffer,
+  schemaBirthGate?: true,
 ): WorkerOptions | undefined {
   return counts
     ? {
@@ -70,17 +73,16 @@ export function withWorkerSqliteIntegrityCounter(
           ...(release ? { integrityRelease: release } : {}),
           ...(firstCheck ? { integrityFirstCheck: firstCheck } : {}),
           ...(pathControl ? { integrityPathControl: pathControl } : {}),
+          ...(schemaBirthGate ? { schemaBirthGate } : {}),
         },
       }
     : options;
 }
 
-/** Arm after fixture preparation, including when the executor is already retained. */
-export function createWorkerSqliteIntegrityGate(databasePath = "") {
+export function createWorkerSqliteSchemaBirthGate(databasePath = "") {
   const counts = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT);
   const release = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT);
   const firstCheck = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT);
-  // Retained workers must see the next case's target without another constructor/preload.
   const pathControl = new SharedArrayBuffer(4 + 4096);
   Atomics.store(new Int32Array(firstCheck), 0, 1);
   let entered = createDeferred();
@@ -88,7 +90,7 @@ export function createWorkerSqliteIntegrityGate(databasePath = "") {
   const setTargetPath = (targetPath: string) => {
     const encoded = Buffer.from(targetPath);
     if (encoded.length > pathControl.byteLength - 4) {
-      throw new Error("Integrity gate path exceeds the fixture buffer");
+      throw new Error("Schema birth gate path exceeds the fixture buffer");
     }
     new Uint8Array(pathControl, 4).set(encoded);
     Atomics.store(new Int32Array(pathControl, 0, 1), 0, encoded.length);
@@ -119,6 +121,7 @@ export function createWorkerSqliteIntegrityGate(databasePath = "") {
         databasePath,
         firstCheck,
         pathControl,
+        true,
       ),
     message(worker: Worker, message: unknown) {
       if (!isRecord(message) || message.type !== "test-integrity-check") {
@@ -133,21 +136,21 @@ export function createWorkerSqliteIntegrityGate(databasePath = "") {
   };
 }
 
-export function observeWorkerSqliteIntegrity(
+export function observeWorkerSqliteSchemaBirth(
   WorkerConstructor: typeof Worker,
-  currentGate: () => ReturnType<typeof createWorkerSqliteIntegrityGate> | undefined,
+  currentGate: () => ReturnType<typeof createWorkerSqliteSchemaBirthGate> | undefined,
 ): typeof Worker {
   return class extends WorkerConstructor {
-    private readonly integrityGate: ReturnType<typeof currentGate>;
+    private readonly schemaBirthGate: ReturnType<typeof currentGate>;
 
     constructor(filename: string | URL, options?: WorkerOptions) {
       const gate = currentGate();
       super(filename, gate?.options(options) ?? options);
-      this.integrityGate = gate;
+      this.schemaBirthGate = gate;
     }
 
     override emit(event: string | symbol, ...args: unknown[]): boolean {
-      if (event === "message" && this.integrityGate?.message(this, args[0])) {
+      if (event === "message" && this.schemaBirthGate?.message(this, args[0])) {
         return true;
       }
       return super.emit(event, ...args);

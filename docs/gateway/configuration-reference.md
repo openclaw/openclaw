@@ -25,7 +25,7 @@ ancestor declaration. A path with no declared ancestor is advanced by default.
 
 Dedicated deep references:
 
-- [Memory configuration reference](/reference/memory-config) for `memory.search.*`, `memory.citations`, and the Gateway-selected memory-slot owner's dreaming config (with `plugins.entries.memory-core.config.dreaming` retained for Memory CLI).
+- [Memory configuration reference](/reference/memory-config) for `memory.search.*` and `memory.citations`.
 - [Slash commands](/tools/slash-commands) for the current built-in + bundled command catalog.
 - Owning channel/plugin pages for channel-specific command surfaces.
 
@@ -39,7 +39,7 @@ Dedicated deep references:
 - [Configuration — gateway](/gateway/config-gateway) — gateway config: bind, auth, roles, Control UI, terminal, remote, nodes, TLS, and reload.
 - [Configuration — cloud worker environments](/gateway/config-cloud-workers) — cloud worker profiles under `cloudWorkers`, including Crabbox and static SSH development.
 - [Storage locations](/concepts/storage-locations) — named storage destinations under `storage.locations`, initialization, and encryption.
-- [Database engines](/reference/database-engines) — SQLite defaults and PostgreSQL selection under `database`, connection SecretRefs, and store support.
+- [PostgreSQL operator guide](/gateway/postgresql) — SQLite defaults and PostgreSQL selection under `database`, connection SecretRefs, and store support.
 - [Configuration — hooks](/gateway/config-hooks) — hook config: HTTP contract, agent payload, session policy, mapping, retries, and Gmail.
 - [Configuration — environment, secrets, and includes](/gateway/config-secrets-env) — environment variables, secret providers, auth storage, and `$include` config splitting.
 - [Configuration — audit, logging, diagnostics, and telemetry](/gateway/config-observability) — observability config: audit, logging, diagnostics, and telemetry keys.
@@ -122,7 +122,7 @@ Moved to [Configuration — browser, UI, and desktop](/gateway/config-browser-ui
 
 ## Gateway
 
-Moved to [Configuration — gateway](/gateway/config-gateway). Sections: OpenAI-compatible endpoints, Multi-instance isolation, `gateway.tls`, `gateway.reload`.
+Moved to [Configuration — gateway](/gateway/config-gateway). Sections: [OpenClaw ID protocol](/gateway/config-gateway#openclaw-id-protocol), OpenAI-compatible endpoints, Multi-instance isolation, `gateway.tls`, `gateway.reload`, [`gateway.resources.profile`](/gateway/config-gateway#gateway.resources.profile) (`auto` | `standard` | `lean`).
 
 <a id="gateway-field-details"></a>
 <a id="openai-compatible-endpoints"></a>
@@ -243,9 +243,9 @@ Moved to [Configuration — environment, secrets, and includes](/gateway/config-
 
 `gateway.sessionControl.publicationReadEnabled` permits restricted publication-reader
 connections only when set to `true`. It defaults to off and does not supply device
-or source-publication permissions. Disabling it retires existing reader admissions
-and pending disclosures, even across a subsequent re-enable. Reconnect after
-re-enabling. See [Session Share](/plugins/session-share#outbound-gateway-pull).
+or source-publication permissions. Each connection and read request checks the
+opt-in when it starts. Disabling denies new reads but does not revoke an admitted
+request; it may finish. Existing connections can read again after re-enabling. See [Session Share](/plugins/session-share#outbound-gateway-pull).
 
 ### Active steering opt-in
 
@@ -256,3 +256,11 @@ Disabling it denies new requests without revoking one already admitted, includin
 across an off/on transition. Retries still require admission and must keep the
 original message ID; disabling the feature never makes uncertain delivery safe
 to repeat. It does not start idle sessions.
+
+### Publication writer opt-in
+
+`gateway.sessionControl.publicationWriteEnabled` permits restricted writer
+requests only when set to `true`. It defaults to off independently of
+publication reads and host steering. The switch is checked at each request's
+admission; disabling denies new requests but does not revoke admitted work.
+A source plugin must also enable its writer capability and admit the device.

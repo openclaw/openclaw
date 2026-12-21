@@ -23,7 +23,7 @@ scenario:
     - The delegate result contains the system-agent marker and no generation-guard failure.
     - The parent turn records a successful tool result and emits one visible channel reply.
   docsRefs:
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
   codeRefs:
     - src/agents/tools/openclaw-delegate-tool.ts
     - src/gateway/server-methods/system-agent.ts

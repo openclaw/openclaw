@@ -4,6 +4,7 @@ import path from "node:path";
 import { z } from "zod";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { root as fsRoot } from "../../infra/fs-safe.js";
+import { nativeWorktreeFilesystem } from "./filesystem-native.js";
 import { rawPathStat } from "./git-path-inventory.js";
 import { commandError, listGitWorktrees, requireGit, requireGitBuffer, runGit } from "./git.js";
 import { restoreProvisionedFiles } from "./provisioned-files.js";
@@ -49,7 +50,6 @@ const binding = (record: ManagedWorktreeRecord) =>
     )
     .digest("hex");
 
-/** A native Git receipt pins the immutable snapshot and the newly allocated inode before checkout. */
 export async function readExactRestoreReceipt(
   record: ManagedWorktreeRecord,
   options: GitOptions,
@@ -94,7 +94,6 @@ async function clearExactRestoreReceipt(
   );
 }
 
-/** A live exact restore may have lost acknowledgement before deleting its receipt. */
 export async function clearCompletedExactRestoreReceipt(
   live: ManagedWorktreeRecord,
   options: GitOptions,
@@ -124,8 +123,6 @@ async function createReceipt(
 ): Promise<Receipt> {
   options?.beforeRun?.();
   await fs.mkdir(path.dirname(record.path), { recursive: true });
-  // Native Git permits an empty pre-existing destination. This also recovers a
-  // crash between directory allocation and receipt publication without adopting data.
   await fs.mkdir(record.path).catch((error: unknown) => {
     if (!hasErrnoCode(error, "EEXIST")) {
       throw error;
@@ -245,7 +242,6 @@ async function restoreProvisionedAtomically(params: {
   }
 }
 
-/** Resume only the receipt-owned incarnation; keep it and the snapshot on any interrupted attempt. */
 export async function restoreExactSnapshotFallback<T>(params: {
   record: ManagedWorktreeRecord;
   snapshot: string;
@@ -294,7 +290,7 @@ export async function restoreExactSnapshotFallback<T>(params: {
     await params.admitCapacity([record.repoRoot, record.path]);
     if (!(await hasExactWorktreeIndex(record.path, metadata, options))) {
       assertCurrent();
-      await fs.rm(temporaryRoot, { recursive: true, force: true });
+      await nativeWorktreeFilesystem.remove(temporaryRoot, { commitGuard: assertCurrent });
       await restoreProvisionedAtomically({
         env: params.env,
         record,
@@ -312,7 +308,7 @@ export async function restoreExactSnapshotFallback<T>(params: {
       });
     }
     assertCurrent();
-    await fs.rm(temporaryRoot, { recursive: true, force: true });
+    await nativeWorktreeFilesystem.remove(temporaryRoot, { commitGuard: assertCurrent });
     assertCurrent();
     const result = await params.finalize(identity);
     await clearExactRestoreReceipt(record, receipt, options);

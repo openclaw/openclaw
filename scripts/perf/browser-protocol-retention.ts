@@ -1,28 +1,3 @@
-/**
- * Synthetic managed-browser route workload; never attaches to a user profile.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/browser-protocol-retention.ts \
- *   --output .local/browser-retention/base --executable /path/to/chromium --mode mixed
- * Modes console/wait/requests isolate producers; mixed also navigates/snapshots.
- * attached keeps one page polling with 16 KiB POSTs every 500ms, console/DOM
- * updates, and snapshots/screenshots every 30 steps, without navigation. Example:
- * --mode attached --measure timing --steps 120 --rounds 10 (20 minutes).
- * Acceptance after warmup: retained ArrayBuffers and heap grow <1 MiB/min;
- * require unchanged A/A controls and unchanged request/console outputs.
- * Default: 3 x 200 steps, 20 console arguments and 20 fetches/step. Snapshots
- * measure the browser owner's Node isolate, not Chromium or a full Gateway.
- * Use --measure timing or allocation for separate untraced/sampled owner costs;
- * run five counterbalanced baseline/candidate pairs plus unchanged A/A controls.
- * Acceptance: handles plateau after warmup, request dispatchers plateau at the
- * dependency bound, close releases page-owned protocol objects; preserve outputs.
- * Owner baselines can replace modules via --state-owner and --wait-owner.
- * --gateway-entry /checkout/src/entry.ts instead boots a real isolated Gateway,
- * drives browser.request over WebSocket, and captures its main isolate via IPC.
- * Timing/allocation modes measure the Gateway main thread through IPC, excluding GC.
- * The comparison runner uses --controlled for interleaved batches, fixed navigation
- * cadence, and warm/measured/closed heaps; --warmup separates startup from samples.
- * Gateway baselines require a checkout at the baseline revision, since plugins
- * evaluate generation captures. The preload records both loaded owner hashes.
- */
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";

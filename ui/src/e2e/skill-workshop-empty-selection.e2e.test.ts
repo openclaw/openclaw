@@ -82,6 +82,7 @@ suite.define(() => {
             () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
           );
           expect(overflow).toBeLessThanOrEqual(0);
+          await page.getByRole("button", { name: /^Learned skills/ }).click();
           await page.getByRole("button", { name: "Active 1", exact: true }).click();
           await page.locator(".sw-row__main").filter({ hasText: "deploy-staging" }).click();
           await page.locator(".sw-detail").getByText("Run make deploy.", { exact: true }).waitFor();

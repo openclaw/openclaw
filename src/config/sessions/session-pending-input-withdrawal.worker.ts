@@ -17,6 +17,10 @@ import {
 } from "../../state/openclaw-agent-pending-inputs-schema.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 import { assertCapturedSessionEntryReadSource } from "./session-entry-read-source.js";
+import {
+  pendingInputAudienceEligibility,
+  type PendingInputAudience,
+} from "./session-pending-input-audience.js";
 import type { SessionPendingInputEndCause } from "./session-pending-input-end-cause.types.js";
 import type {
   PendingInputOrphansWorkerInput,
@@ -24,7 +28,6 @@ import type {
 } from "./session-pending-input-history.types.js";
 import { parseSessionPendingInputMessage } from "./session-pending-input-value.js";
 
-/** Read the pending-input index once per store, never once per session. */
 export function readOrphanedSessionPendingInputTargetsInWorker(
   request: PendingInputOrphansWorkerInput,
 ): PendingInputOrphanTarget[] {
@@ -59,6 +62,7 @@ export type SessionPendingInputWithdrawal = {
   sessionKey: string;
   sessionId: string;
   endCause: SessionPendingInputEndCause;
+  audience?: PendingInputAudience;
 } & ({ runId: string } | { inputIds: readonly string[] });
 
 export type RetiredPendingInputDismissalOutcome =
@@ -68,7 +72,6 @@ export type RetiredPendingInputDismissalOutcome =
 
 export type SessionPendingInputWithdrawalResult = boolean | RetiredPendingInputDismissalOutcome;
 
-/** Retain accepted receipts while hiding only inputs the agent has not consumed. */
 export function discardSessionPendingInputInWorker(
   database: OpenClawAgentDatabase,
   options: OpenClawAgentDatabaseOptions,
@@ -122,7 +125,10 @@ export function discardSessionPendingInputInWorker(
         .select(["input_id", "run_id", "state", "message_json", "end_cause"])
         .where("session_key", "=", input.sessionKey)
         .where("session_id", "=", input.sessionId)
-        .where("consumed_event_id", "is", null);
+        .where("consumed_event_id", "is", null)
+        .$if(Boolean(input.audience), (selection) =>
+          selection.where(pendingInputAudienceEligibility(current, input.audience!)),
+        );
       const found = executeSqliteQuerySync(
         current.db,
         "runId" in input
@@ -146,7 +152,6 @@ export function discardSessionPendingInputInWorker(
         admit("transaction");
         return commitResult({ kind: "active", inputIds: active.map((row) => row.input_id) });
       }
-      // The host owns run liveness; authorize these exact rows before changing them.
       admit("transaction", {
         kind: "pending-input-withdrawal-candidates",
         inputIds: rows.map((row) => row.input_id),

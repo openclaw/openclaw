@@ -1,11 +1,21 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultRuntime } from "../runtime.js";
 import { captureEnv } from "../test-utils/env.js";
+import {
+  applyCliExecutionStartupPresentation,
+  ensureCliExecutionBootstrap,
+} from "./command-execution-startup.js";
+
+vi.mock("./command-execution-startup.js", { spy: true });
 
 const emitCliBannerMock = vi.hoisted(() => vi.fn());
 const ensureConfigReadyMock = vi.hoisted(() => vi.fn(async () => {}));
 const ensurePluginRegistryLoadedMock = vi.hoisted(() => vi.fn());
 const runRouteMock = vi.hoisted(() => vi.fn(async () => true));
+const statusJsonMock = vi.hoisted(() => vi.fn(runRouteMock.bind(null)));
+const modelsStatusMock = vi.hoisted(() => vi.fn(runRouteMock.bind(null)));
+const daemonStatusMock = vi.hoisted(() => vi.fn(runRouteMock.bind(null)));
+const runTuiCliCommandMock = vi.hoisted(() => vi.fn(async () => {}));
 const statusDefaults = { json: false, deep: false, all: false, usage: false, verbose: false };
 const healthDefaults = {
   url: undefined,
@@ -34,17 +44,22 @@ vi.mock("../plugins/runtime/runtime-registry-loader.js", async (importOriginal) 
   ensurePluginRegistryLoaded: ensurePluginRegistryLoadedMock,
 }));
 
-// Keep route selection and argument parsing real; replace only command side effects.
 vi.mock("../commands/status.js", () => ({ statusCommand: runRouteMock }));
-vi.mock("../commands/status-json.js", () => ({ statusJsonCommand: runRouteMock }));
+// mock-isolation: Verify lean JSON dispatch without collecting live status.
+vi.mock("../commands/status-json.js", () => ({ statusJsonCommand: statusJsonMock }));
 vi.mock("../commands/health.js", () => ({ healthCommand: runRouteMock }));
 vi.mock("../commands/agents.commands.list.js", () => ({ agentsListCommand: runRouteMock }));
 vi.mock("../commands/sessions.js", () => ({ sessionsCommand: runRouteMock }));
 vi.mock("../commands/channels/list.js", () => ({ channelsListCommand: runRouteMock }));
-vi.mock("./daemon-cli/status.js", () => ({ runDaemonStatus: runRouteMock }));
+// mock-isolation: Route dispatch stops before opening daemon service state.
+vi.mock("./daemon-cli/status.js", () => ({ runDaemonStatus: daemonStatusMock }));
 vi.mock("./gateway-cli/health-route.js", () => ({ runGatewayHealthJsonRoute: runRouteMock }));
 vi.mock("./config-cli.js", () => ({ runConfigGet: runRouteMock, runConfigUnset: runRouteMock }));
-vi.mock("../commands/models/list.status-command.js", () => ({ modelsStatusCommand: runRouteMock }));
+vi.mock("./tui-cli.js", () => ({ runTuiCliCommand: runTuiCliCommandMock }));
+// mock-isolation: Parse probe flags without contacting model providers.
+vi.mock("../commands/models/list.status-command.js", () => ({
+  modelsStatusCommand: modelsStatusMock,
+}));
 vi.mock("../commands/models/list.list-command.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../commands/models/list.list-command.js")>()),
   modelsListCommand: runRouteMock,
@@ -59,7 +74,6 @@ vi.mock("../runtime.js", async (importOriginal) => ({
 
 describe("tryRouteCli", () => {
   let tryRouteCli: typeof import("./route.js").tryRouteCli;
-  // Capture the same loggingState reference that route.js uses.
   let loggingState: typeof import("../logging/state.js").loggingState;
   let originalEnv: ReturnType<typeof captureEnv>;
   let originalForceStderr: boolean;
@@ -95,17 +109,37 @@ describe("tryRouteCli", () => {
     expect(ensurePluginRegistryLoadedMock).not.toHaveBeenCalled();
   }
 
-  it.each<[string, object, boolean?]>([
+  it.each<[string, object, boolean?, typeof runRouteMock?]>([
     ["health --json --timeout 5000", { json: true, verbose: false, timeoutMs: 5000 }],
+    [
+      "status --json --deep --usage --agent beta --timeout 5000",
+      { deep: true, all: false, usage: true, agent: "beta", timeoutMs: 5000 },
+      false,
+      statusJsonMock,
+    ],
     [
       "status --json --deep --all --usage --agent beta --timeout 5000",
       { deep: true, all: true, usage: true, agent: "beta", timeoutMs: 5000 },
+      false,
+      statusJsonMock,
     ],
     ["health --timeout nope --timeout 5000", { json: false, verbose: false, timeoutMs: 5000 }],
     ["status", { ...statusDefaults, timeoutMs: undefined }],
     [
       "--profile work status --json",
       { deep: false, all: false, usage: false, timeoutMs: undefined },
+    ],
+    [
+      "sessions --all-agents --json --status-only --limit=all",
+      {
+        json: true,
+        statusOnly: true,
+        allAgents: true,
+        agent: undefined,
+        store: undefined,
+        active: undefined,
+        limit: "all",
+      },
     ],
     [
       "sessions --agent=default --limit=25",
@@ -165,6 +199,12 @@ describe("tryRouteCli", () => {
       { provider: "openai", all: true, local: true, json: true, plain: true },
     ],
     [
+      "models status --probe-profile -1",
+      expect.objectContaining({ probeProfile: "-1" }),
+      false,
+      modelsStatusMock,
+    ],
+    [
       "models status --probe-provider openai --probe-timeout 5000 --probe-concurrency 2 --probe-max-tokens 64 --probe-profile fast --probe-profile safe --agent default --json --plain --check --probe",
       {
         probeProvider: "openai",
@@ -179,17 +219,37 @@ describe("tryRouteCli", () => {
         probe: true,
       },
     ],
-  ])("forwards parsed arguments for %s", async (command, expected, singleArgument) => {
-    await expect(tryRouteCli(["node", "openclaw", ...command.split(" ")])).resolves.toBe(true);
+  ])(
+    "forwards parsed arguments for %s",
+    async (command, expected, singleArgument, handler = runRouteMock) => {
+      await expect(tryRouteCli(["node", "openclaw", ...command.split(" ")])).resolves.toBe(true);
 
-    expect(runRouteMock).toHaveBeenCalledExactlyOnceWith(
-      ...(singleArgument ? [expected] : [expected, defaultRuntime]),
+      expect(handler).toHaveBeenCalledExactlyOnceWith(
+        ...(singleArgument ? [expected] : [expected, defaultRuntime]),
+      );
+      expectNoBootstrap();
+    },
+  );
+
+  it("routes local runtime intent without config or plugin startup", async () => {
+    await expect(
+      tryRouteCli(["node", "openclaw", "gateway", "status", "--runtime-intent-only", "--json"]),
+    ).resolves.toBe(true);
+    expect(daemonStatusMock).toHaveBeenCalledWith(
+      expect.objectContaining({ runtimeIntentOnly: true, json: true }),
+    );
+    expect(ensureCliExecutionBootstrap).toHaveBeenCalledWith(
+      expect.objectContaining({
+        startupPolicy: expect.objectContaining({ skipConfigGuard: true, loadPlugins: false }),
+      }),
     );
     expectNoBootstrap();
   });
 
   it.each([
     "sessions --json --unknown",
+    "status --log-level",
+    "--log-level debug status --log-level verbose",
     "status --timeout",
     "status --agent",
     "status --timeout 0",
@@ -205,17 +265,21 @@ describe("tryRouteCli", () => {
     "config unset gateway.port  --dry-run",
     "gateway status --ssh host",
     "gateway status --ssh-auto",
+    "gateway status --ssh-identity key",
     "gateway health",
     "gateway health --url ws://127.0.0.1:18789 --port 19083 --json",
     "gateway health --timeout 5s --json",
     "config get --json",
     "models status --probe-profile",
-    ...["gateway status", "models list", "channels list", "channels status"].map(
+    ...["gateway status", "models list", "channels list", "channels status", "plugins list"].map(
       (command) => `${command} --wat`,
     ),
   ])("defers malformed routed argv %s without observing startup", async (command) => {
     await expect(tryRouteCli(["node", "openclaw", ...command.split(" ")])).resolves.toBe(false);
     expectNoBootstrap();
+    expect(ensureCliExecutionBootstrap).not.toHaveBeenCalled();
+    expect(applyCliExecutionStartupPresentation).not.toHaveBeenCalled();
+    expect(process.env.OPENCLAW_LOG_LEVEL).toBeUndefined();
     expect(emitCliBannerMock).not.toHaveBeenCalled();
     expect(runRouteMock).not.toHaveBeenCalled();
     expect(loggingState.forceConsoleToStderr).toBe(false);
@@ -256,13 +320,57 @@ describe("tryRouteCli", () => {
     expect(process.env.OPENCLAW_LOG_LEVEL).toBe("trace");
   });
 
-  it.each(["status --log-level", "--log-level debug status --log-level verbose"])(
-    "falls back for invalid routed log level options: %s",
-    async (command) => {
-      await expect(tryRouteCli(["node", "openclaw", ...command.split(" ")])).resolves.toBe(false);
-      expectNoBootstrap();
-      expect(runRouteMock).not.toHaveBeenCalled();
-      expect(process.env.OPENCLAW_LOG_LEVEL).toBeUndefined();
-    },
-  );
+  it("routes tui, chat, and terminal directly without banner or full config preflight", async () => {
+    await expect(
+      tryRouteCli([
+        "node",
+        "openclaw",
+        "tui",
+        "--url",
+        "ws://127.0.0.1:18789",
+        "--session",
+        "agent:main:work",
+        "--thinking",
+        "high",
+        "--deliver",
+        "--timeout-ms",
+        "45000",
+        "--history-limit",
+        "100",
+      ]),
+    ).resolves.toBe(true);
+
+    expect(emitCliBannerMock).not.toHaveBeenCalled();
+    expect(ensureConfigReadyMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        commandPath: expect.arrayContaining(["tui"]),
+        validateConfigOnly: true,
+      }),
+    );
+    expect(runTuiCliCommandMock).toHaveBeenCalledWith(
+      undefined,
+      expect.objectContaining({
+        local: false,
+        url: "ws://127.0.0.1:18789",
+        session: "agent:main:work",
+        thinking: "high",
+        deliver: true,
+        timeoutMs: "45000",
+        historyLimit: "100",
+      }),
+      "tui",
+    );
+
+    vi.clearAllMocks();
+    await expect(tryRouteCli(["node", "openclaw", "chat"])).resolves.toBe(true);
+    expect(runTuiCliCommandMock).toHaveBeenCalledWith(
+      undefined,
+      expect.objectContaining({ local: false }),
+      "chat",
+    );
+
+    vi.clearAllMocks();
+    await expect(tryRouteCli(["node", "openclaw", "tui", "--unknown-flag"])).resolves.toBe(false);
+    expect(runTuiCliCommandMock).not.toHaveBeenCalled();
+  });
 });

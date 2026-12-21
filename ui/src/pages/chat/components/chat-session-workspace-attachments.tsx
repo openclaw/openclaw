@@ -2,13 +2,13 @@ import type { JSX } from "@solidjs/web";
 import { createMemo, For, onSettled, refresh, Show, useContext } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { createTextOverflow } from "../../../components/solid/text-overflow.ts";
+import "../../../components/tooltip.ts";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { ContentPresentation } from "../../../lib/solid/presentation.ts";
-import { imageHasTitle } from "./chat-image-presentation.ts";
 import { MessageAttachmentAction } from "./chat-message-attachments-solid.tsx";
-import { MessageImageAction } from "./chat-message-images-solid.tsx";
+import { MessageImageAction } from "./chat-message-image-action.tsx";
 import type { MessageMediaAction } from "./chat-message-media-actions.ts";
 import {
   observeChatMediaResourceSubscriber,
@@ -21,7 +21,7 @@ import type {
   TranscriptAttachmentEntry,
   TranscriptAttachments,
 } from "./chat-sidebar-content-types.ts";
-import { transcriptAttachmentMatches } from "./chat-transcript-attachments.ts";
+import { transcriptAttachmentMatches, transcriptImageName } from "./chat-transcript-attachments.ts";
 
 registerEnglishCatalog(registerChatComposerEnglish);
 
@@ -34,17 +34,12 @@ type WorkspaceTranscriptAttachmentsProps = {
   renderName?: (name: string) => JSX.Element;
 };
 
-/**
- * Filtered transcript attachments plus the pairing-QR expiry lifetime and coverage
- * notice they share, for any catalog that lists them.
- */
 export function createTranscriptAttachmentsView(
   source: () => TranscriptAttachments | undefined,
   query: () => string,
 ) {
   const current = createMemo(() => {
     const value = source();
-    // A hidden catalog may remount after expiry without a new transcript publication.
     return value?.pairingQrExpirations.some(
       ({ nextPairingQrExpiresAt }) => nextPairingQrExpiresAt <= Date.now(),
     )
@@ -62,7 +57,6 @@ export function createTranscriptAttachmentsView(
       for (const { messageKey, nextPairingQrExpiresAt } of value.pairingQrExpirations) {
         schedulePairingQrExpiryRefresh(messageKey, nextPairingQrExpiresAt, refreshMedia);
       }
-      // Retire only this catalog subscriber, never the pane or an independent reader.
       return () => releaseChatMediaResourceOwner(refreshMedia);
     });
     return null;
@@ -157,10 +151,11 @@ function TranscriptAttachmentsContent(props: WorkspaceTranscriptAttachmentsProps
   );
 }
 
+const GLYPH_BUTTON = "oc-icon-button oc-icon-button--36 oc-icon-button--row-glyph";
+
 export function TranscriptAttachmentRow(props: {
   entry: TranscriptAttachmentEntry;
   presentation: "desktop" | "mobile";
-  /** Desktop catalogs can show a tile instead of a row. */
   view?: "list" | "grid";
   renderName?: (name: string) => JSX.Element;
 }) {
@@ -169,12 +164,35 @@ export function TranscriptAttachmentRow(props: {
     const mobile = () => props.presentation === "mobile";
     const grid = () => !mobile() && props.view === "grid";
     const parts = createMemo(() => splitWorkspaceFilename(props.entry.label));
-    // Untitled transcript images carry only the generic fallback title; the tile speaks for itself.
-    const captioned = () => props.entry.kind !== "image" || imageHasTitle(props.entry.image);
+    const compact = mobile;
+    const captioned = () =>
+      props.entry.kind !== "image" || transcriptImageName(props.entry.image) !== undefined;
+    const position = () => {
+      const occurrence = props.entry.occurrence;
+      return occurrence
+        ? t("chat.workspaceFiles.occurrence", {
+            index: String(occurrence.index),
+            count: String(occurrence.count),
+          })
+        : undefined;
+    };
+    const name = () => {
+      const label = position();
+      return label
+        ? t("chat.workspaceFiles.occurrenceName", { name: props.entry.label, position: label })
+        : props.entry.label;
+    };
     return (
       <div
         role="listitem"
-        class={mobile() ? "chat-workspace-mobile__item" : "workspace-desktop__item"}
+        class={[
+          mobile() ? "chat-workspace-mobile__item" : "workspace-desktop__item",
+          {
+            "workspace-desktop__item--actions": !mobile() && Boolean(props.entry.onShowMessage),
+            "chat-image-frame": grid() && Boolean(props.entry.onShowMessage),
+            row: mobile(),
+          },
+        ]}
       >
         <button
           type="button"
@@ -188,8 +206,8 @@ export function TranscriptAttachmentRow(props: {
           ref={(element) => childProps.action().observeElement?.(element)}
           onFocus={() => childProps.action().onFocus?.()}
           onClick={() => (childProps.action().onOpen ?? childProps.action().onFocus)?.()}
-          title={props.entry.label}
-          aria-label={props.entry.label}
+          title={name()}
+          aria-label={name()}
           aria-busy={childProps.action().pending ? "true" : "false"}
           aria-disabled={
             !childProps.action().onOpen && !childProps.action().onFocus ? "true" : undefined
@@ -244,7 +262,21 @@ export function TranscriptAttachmentRow(props: {
                   >
                     {(renderName) => renderName()(props.entry.label)}
                   </Show>
+                  <Show when={!mobile() && position()}>
+                    {(label) => (
+                      <span class="workspace-desktop__location" aria-hidden="true">
+                        {label()}
+                      </span>
+                    )}
+                  </Show>
                 </span>
+                <Show when={mobile() && position()}>
+                  {(label) => (
+                    <span class="chat-workspace-mobile__meta" aria-hidden="true">
+                      {label()}
+                    </span>
+                  )}
+                </Show>
                 <Show when={mobile()}>
                   <Icon name="chevronRight" class="chat-workspace-mobile__chevron" />
                 </Show>
@@ -262,13 +294,39 @@ export function TranscriptAttachmentRow(props: {
             />
           </Show>
         </button>
+        <Show when={props.entry.onShowMessage}>
+          <button
+            type="button"
+            class={[
+              mobile()
+                ? "oc-icon-button oc-icon-button--36 oc-icon-button--row-glyph"
+                : "workspace-desktop__actions workspace-desktop__action",
+              { "chat-image-actions": grid() },
+            ]}
+            title={t("chat.attachments.showInChatFor", { name: name() })}
+            aria-label={t("chat.attachments.showInChatFor", { name: name() })}
+            onClick={() => props.entry.onShowMessage?.()}
+          >
+            <Icon name="messageSquare" />
+          </button>
+        </Show>
         <Show when={childProps.action().reason}>
-          {(reason) => <span role="status">{reason()}</span>}
+          {(reason) => (
+            <span role="status">
+              <Show when={compact()} fallback={reason()}>
+                <openclaw-tooltip prop:content={reason()} prop:openOnClick>
+                  <button type="button" class={GLYPH_BUTTON} aria-label={reason()}>
+                    <Icon name="circleAlert" />
+                  </button>
+                </openclaw-tooltip>
+              </Show>
+            </span>
+          )}
         </Show>
         <Show when={childProps.action().onFindWorkspaceFile}>
           <button
             type="button"
-            aria-label={t("chat.attachments.findInFilesFor", { name: props.entry.label })}
+            aria-label={t("chat.attachments.findInFilesFor", { name: name() })}
             onClick={() => childProps.action().onFindWorkspaceFile?.()}
           >
             {t("chat.attachments.findInFiles")}
@@ -280,8 +338,15 @@ export function TranscriptAttachmentRow(props: {
           </button>
         </Show>
         <Show when={childProps.action().onRetry}>
-          <button type="button" onClick={() => childProps.action().onRetry?.()}>
-            {t("common.retry")}
+          <button
+            type="button"
+            class={compact() ? GLYPH_BUTTON : undefined}
+            aria-label={t("chat.attachments.retryFor", { action: t("common.retry"), name: name() })}
+            onClick={() => childProps.action().onRetry?.()}
+          >
+            <Show when={compact()} fallback={t("common.retry")}>
+              <Icon name="refresh" />
+            </Show>
           </button>
         </Show>
       </div>
