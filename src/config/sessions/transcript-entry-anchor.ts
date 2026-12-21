@@ -106,3 +106,33 @@ export type TranscriptTurnBoundary = Readonly<{
   admission: TranscriptTurnAdmission;
   terminal: TranscriptEntryAnchor;
 }>;
+
+export function storedTranscriptEntryAnchor<T extends TranscriptEntryAnchor>(
+  anchor: T,
+): Omit<T, "recordTimestampMs" | "activityAfterRawSeq" | "displaySeq"> {
+  const {
+    recordTimestampMs: _recordTimestampMs,
+    activityAfterRawSeq: _activityAfterRawSeq,
+    displaySeq: _displaySeq,
+    ...stored
+  } = anchor;
+  return stored;
+}
+
+export function storedTranscriptTurnAnchors<
+  T extends
+    | Readonly<{ admission: TranscriptTurnAdmission }>
+    | Readonly<{ boundary: TranscriptTurnBoundary }>,
+>(payload: T): T {
+  if ("boundary" in payload) {
+    return {
+      ...payload,
+      boundary: {
+        ...payload.boundary,
+        admission: storedTranscriptEntryAnchor(payload.boundary.admission),
+        terminal: storedTranscriptEntryAnchor(payload.boundary.terminal),
+      },
+    };
+  }
+  return { ...payload, admission: storedTranscriptEntryAnchor(payload.admission) };
+}

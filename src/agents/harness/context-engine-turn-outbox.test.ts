@@ -574,6 +574,40 @@ describe("context-engine turn outbox", () => {
     );
   });
 
+  it("stores turn anchors without display stamps, so a retry with unstamped anchors is not a collision", () => {
+    const database = createDatabase();
+    const boundary = createTurnBoundary(database.path, "stamped-retry");
+    const stamped = {
+      admission: { ...boundary.admission, displaySeq: 1, recordTimestampMs: 1_000 },
+      terminal: {
+        ...boundary.terminal,
+        displaySeq: 2,
+        recordTimestampMs: 2_000,
+        activityAfterRawSeq: null,
+      },
+    };
+    enqueueContextEngineTurnCommit({
+      database,
+      engineId: "test",
+      payload: { boundary: stamped, messages: [] },
+    });
+    expect(() =>
+      enqueueContextEngineTurnCommit({
+        database,
+        engineId: "test",
+        payload: { boundary, messages: [] },
+      }),
+    ).not.toThrow();
+    const row = database.db
+      .prepare("SELECT payload_json FROM context_engine_turn_outbox WHERE advancement_key = ?")
+      .get("stamped-retry");
+    expect(JSON.parse(String(row?.payload_json))).toEqual({
+      boundary,
+      messages: [],
+      state: "ready",
+    });
+  });
+
   it("preserves an unbound incognito namespace under a symlinked state directory", () => {
     const stateDir = tempDirs.make();
     const alias = path.join(tempDirs.make(), "state");
