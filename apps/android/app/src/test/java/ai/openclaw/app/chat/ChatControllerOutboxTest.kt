@@ -246,7 +246,9 @@ class ChatControllerOutboxTest {
     private val deliveredSends = mutableListOf<DeliveredSend>()
     val sessionSettings = mutableMapOf<Pair<String?, String?>, JsonObject>()
     var historyMessagesJson = "[]"
-    var pendingInputsJson = "[]"
+    var pendingInputsJson: String? = "[]"
+    var inFlightRunId: String? = null
+    var deltaCursor: String? = null
     val historyMessagesByAgent = mutableMapOf<String, String>()
     var metadataModelsJson = "[]"
 
@@ -330,7 +332,11 @@ class ChatControllerOutboxTest {
               put("sessionId", JsonPrimitive("session-1"))
               sessionSettings[requestedAgentId to requestedKey]?.forEach { (key, value) -> put(key, value) }
             }
-          """{"sessionId":"session-1","sessionInfo":$sessionInfo,"messages":[${(explicit + echoed).joinToString(",")}],"pendingInputs":{"items":$pendingInputsJson}}"""
+          val inFlightField = inFlightRunId?.let { ""","inFlightRun":{"runId":"$it","text":""}""" }.orEmpty()
+          val pendingInputsField = pendingInputsJson?.let { ""","pendingInputs":{"items":$it}""" }.orEmpty()
+          val deltaCursorField = deltaCursor?.let { ""","deltaCursor":"$it"""" }.orEmpty()
+          val kindField = if (params?.get("cursor") != null && deltaCursor != null) ""","kind":"delta"""" else ""
+          """{"sessionId":"session-1","sessionInfo":$sessionInfo,"messages":[${(explicit + echoed).joinToString(",")}]$pendingInputsField$inFlightField$deltaCursorField$kindField}"""
         }
 
         "models.list" -> {
@@ -3339,5 +3345,131 @@ class ChatControllerOutboxTest {
 
       assertEquals(listOf("ambiguous head", "younger successor"), gateway.sentMessages)
       assertTrue(outbox.rows().isEmpty())
+    }
+
+  @Test
+  fun steeredMidTurnSendSurvivesLongEarlierTurnWhileQueuedAndSettlesOnReceipt() =
+    outboxTest {
+      val chat = controller()
+      gateway.online = true
+      gateway.inFlightRunId = "earlier-run"
+      chat.load("main")
+      runCurrent()
+
+      gateway.echoDeliveredSendsInHistory = false
+      assertTrue(chat.sendMessageAwaitAcceptance("Rename thread", "off", emptyList()))
+      runCurrent()
+      val steeredId = gateway.sentIdempotencyKeys.single()
+
+      // Gateway holds the pending steer in pendingInputs while earlier-run runs past 2m.
+      gateway.pendingInputsJson = """[{"runId":"$steeredId","state":"queued"}]"""
+      advanceTimeBy(240_000)
+      runCurrent()
+      assertNull(chat.errorText.value)
+      assertEquals(ChatOutboxStatus.Accepted, outbox.singleStatus())
+
+      // Gateway consumes the steer into earlier-run, persists the user turn, and emits final for steeredId.
+      gateway.pendingInputsJson = "[]"
+      gateway.historyMessagesJson =
+        """[{"role":"user","content":"Rename thread","timestamp":100,"idempotencyKey":"$steeredId:user"}]"""
+      chat.handleGatewayEvent("chat", """{"sessionKey":"main","runId":"$steeredId","seq":2,"state":"final"}""")
+      runCurrent()
+
+      assertNull(chat.errorText.value)
+      assertEquals(1, chat.pendingRunCount.value)
+      assertTrue(outbox.rows().isEmpty())
+
+      // Earlier turn finishes cleanly afterward.
+      gateway.inFlightRunId = null
+      gateway.historyMessagesJson =
+        """[{"role":"user","content":"Rename thread","timestamp":100,"idempotencyKey":"$steeredId:user"},{"role":"assistant","content":"Renamed.","timestamp":101}]"""
+      chat.handleGatewayEvent("chat", """{"sessionKey":"main","runId":"earlier-run","seq":3,"state":"final"}""")
+      advanceUntilIdle()
+
+      assertNull(chat.errorText.value)
+      assertEquals(0, chat.pendingRunCount.value)
+    }
+
+  @Test
+  fun queuedMidTurnFollowUpSurvivesLongEarlierTurnAndIdleGapThenExpiresOnceDropped() =
+    outboxTest {
+      val chat = controller()
+      gateway.online = true
+      gateway.inFlightRunId = "earlier-run"
+      chat.load("main")
+      runCurrent()
+
+      gateway.echoDeliveredSendsInHistory = false
+      assertTrue(chat.sendMessageAwaitAcceptance("follow-up image", "off", emptyList()))
+      runCurrent()
+      val queuedId = gateway.sentIdempotencyKeys.single()
+
+      gateway.deltaCursor = "cursor-1"
+      gateway.pendingInputsJson = """[{"runId":"$queuedId","state":"queued"}]"""
+      advanceTimeBy(120_000)
+      runCurrent()
+      assertNull(chat.errorText.value)
+      assertEquals(ChatOutboxStatus.Accepted, outbox.singleStatus())
+
+      // Unchanged delta history omits pendingInputs; previous queued state must carry forward.
+      gateway.pendingInputsJson = null
+      advanceTimeBy(120_000)
+      runCurrent()
+      assertNull(chat.errorText.value)
+      assertEquals(ChatOutboxStatus.Accepted, outbox.singleStatus())
+
+      // Survives an idle gap after earlier-run ends while still queued on the gateway.
+      gateway.inFlightRunId = null
+      chat.refresh()
+      advanceTimeBy(2_000)
+      runCurrent()
+      assertNull(chat.errorText.value)
+      assertEquals(ChatOutboxStatus.Accepted, outbox.singleStatus())
+
+      // Neighbor case: once the gateway drops it without starting, watchdog expires it cleanly.
+      gateway.pendingInputsJson = "[]"
+      advanceTimeBy(120_000)
+      runCurrent()
+
+      assertEquals(ChatOutboxStatus.Failed, outbox.singleStatus())
+      assertEquals(
+        OUTBOX_DELIVERY_UNCONFIRMED_ERROR,
+        outbox
+          .rows()
+          .values
+          .single()
+          .lastError,
+      )
+      assertEquals("Timed out waiting for a reply; try again or refresh.", chat.errorText.value)
+    }
+
+  @Test
+  fun coldStartOutboxReconciliationKeepsQueuedPendingInputAcceptedAcrossRefreshes() =
+    outboxTest {
+      val queuedId = "queued-after-cold-start"
+      seed(
+        id = queuedId,
+        text = "queued follow-up",
+        createdAtMs = System.currentTimeMillis(),
+        status = ChatOutboxStatus.Accepted,
+      )
+      val chat = controller()
+      gateway.online = true
+      gateway.inFlightRunId = "earlier-run"
+      gateway.pendingInputsJson = """[{"runId":"$queuedId","state":"queued"}]"""
+
+      chat.load("main")
+      runCurrent()
+      chat.refresh()
+      runCurrent()
+      chat.refresh()
+      runCurrent()
+
+      assertEquals(ChatOutboxStatus.Accepted, outbox.singleStatus())
+
+      // Clean up adopted inFlightRun before test scope exits.
+      gateway.inFlightRunId = null
+      chat.handleGatewayEvent("chat", """{"sessionKey":"main","runId":"earlier-run","seq":1,"state":"final"}""")
+      advanceUntilIdle()
     }
 }

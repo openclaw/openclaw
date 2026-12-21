@@ -540,6 +540,7 @@ class ChatController internal constructor(
   private data class HistoryRunSnapshot(
     val requestSequence: Long,
     val runId: String?,
+    val pendingInputIds: Set<String> = emptySet(),
   )
 
   private sealed interface HistoryRefreshResult {
@@ -5042,7 +5043,8 @@ class ChatController internal constructor(
                         requestSettingsGeneration != settingsPublicationGeneration.get() ||
                           pendingSettingsMutations.containsKey(sessionSettingsKey(sessionKey)),
                     )
-                  latestAppliedRunSnapshot = HistoryRunSnapshot(requestSequence, snapshotRunId)
+                  latestAppliedRunSnapshot =
+                    HistoryRunSnapshot(requestSequence, snapshotRunId, history.pendingInputIds)
                 }
                 resolvePersistedReplies(history.messages)
                 prunePersistedOptimisticMessages(history.messages)
@@ -5053,6 +5055,7 @@ class ChatController internal constructor(
                   reconciliationRunIds
                     .filterTo(mutableSetOf()) {
                       it != snapshotRunId &&
+                        it !in history.pendingInputIds &&
                         !optimisticMessagesByRunId.containsKey(it) &&
                         !unresolvedRepliesByRunId.containsKey(it)
                     }.forEach { clearPendingRun(it, publishRunState = false) }
@@ -5095,10 +5098,11 @@ class ChatController internal constructor(
                 }
                 if (reconcileRunState && reportedRun == null) {
                   // Only raw absence settles other acknowledged runs; rejecting an ended run does not.
-                  // Unknown-outcome sends stay owned until reply proof, a terminal, or expiry.
+                  // Queued pending inputs and unknown-outcome sends stay owned until started, settled, or expired.
                   reconciliationRunIds
                     .filterNot { runId ->
-                      unknownOutcomeRunIds.contains(runId) && unresolvedRepliesByRunId.containsKey(runId)
+                      runId in history.pendingInputIds ||
+                        (unknownOutcomeRunIds.contains(runId) && unresolvedRepliesByRunId.containsKey(runId))
                     }.forEach { clearPendingRun(it, publishRunState = false) }
                 }
                 if (reconcileRunState) {
@@ -6463,8 +6467,9 @@ class ChatController internal constructor(
       // inFlightRunId must be non-null before the map compare: a missing in-flight run would
       // otherwise match rows with no acknowledged id (null == null) and block parking forever.
       val rowInFlight =
-        inFlightRunId != null &&
-          (row.id == inFlightRunId || acknowledgedRunIdByRowId[row.id] == inFlightRunId)
+        (inFlightRunId != null && (row.id == inFlightRunId || acknowledgedRunIdByRowId[row.id] == inFlightRunId)) ||
+          row.id in history.pendingInputIds ||
+          acknowledgedRunIdByRowId[row.id]?.let { it in history.pendingInputIds } == true
       if (rowInFlight) {
         // The run is still alive on the gateway; its user turn persists with the run.
         unconfirmedSightings.remove(row.id)
@@ -7978,7 +7983,9 @@ class ChatController internal constructor(
             val currentSession = watchdogSessionKey == _sessionKey.value
             val freshSnapshotApplied =
               (latestAppliedRunSnapshot?.requestSequence ?: 0L) > latestAppliedBeforeRefresh
-            Triple(currentSession, freshSnapshotApplied, latestAppliedRunSnapshot?.runId == runId)
+            val runStillAlive =
+              latestAppliedRunSnapshot?.let { it.runId == runId || runId in it.pendingInputIds } == true
+            Triple(currentSession, freshSnapshotApplied, runStillAlive)
           }
         val (currentSession, freshSnapshotApplied, latestRunMatches) = refreshState
         if (currentSession && freshSnapshotApplied && latestRunMatches) {
@@ -8242,7 +8249,11 @@ class ChatController internal constructor(
         // A persisted user row is not terminal proof: the assistant row can lag
         // behind it even after the run disappears from the history snapshot.
         if (!refreshAfter(pendingRunTimeoutMs - recoveryHistoryRetryDelayMs)) return@launch
-        val unresolvedRunIds = reconciliationRunIds.filter(unresolvedRepliesByRunId::containsKey)
+        val unresolvedRunIds =
+          reconciliationRunIds.filter { runId ->
+            unresolvedRepliesByRunId.containsKey(runId) &&
+              latestAppliedRunSnapshot?.pendingInputIds?.contains(runId) != true
+          }
         if (unresolvedRunIds.isEmpty()) return@launch
         unresolvedRunIds.forEach(::removeOptimisticMessage)
         unresolvedRunIds.forEach(unresolvedRepliesByRunId::remove)
@@ -8499,6 +8510,13 @@ class ChatController internal constructor(
         if (activity?.containsKey(message.entryId) == true) message.copy(activity = activity[message.entryId]) else message
       }
     val defaults = root["defaults"].asObjectOrNull()
+    val pendingInputsObject = root["pendingInputs"].asObjectOrNull()
+    val pendingInputItems =
+      pendingInputsObject
+        ?.get("items")
+        .asArrayOrNull()
+        .orEmpty()
+        .mapNotNull { it.asObjectOrNull() }
     return ChatHistory(
       sessionKey = sessionKey,
       sessionId = sid,
@@ -8507,8 +8525,7 @@ class ChatController internal constructor(
       messages = reconcileMessageIds(previousMessages, messages).distinctBy { it.id },
       sessionInfo = sessionInfo,
       stoppedInputIds =
-        root["pendingInputs"].asObjectOrNull()?.get("items").asArrayOrNull().orEmpty().mapNotNullTo(mutableSetOf()) { input ->
-          val item = input.asObjectOrNull() ?: return@mapNotNullTo null
+        pendingInputItems.mapNotNullTo(mutableSetOf()) { item ->
           if (item["state"].asJsonStringOrNull() == "cancelled" && item["endCause"].asJsonStringOrNull() == "user-stop") item["runId"].asJsonStringOrNull() else null
         },
       inFlightRun = parseInFlightRun(root),
@@ -8520,6 +8537,14 @@ class ChatController internal constructor(
       hasActiveLeafEntryId = infoObject?.containsKey("activeLeafEntryId") == true,
       isDelta = delta,
       loadedOlder = delta && previousHistory?.loadedOlder == true,
+      pendingInputIds =
+        if (delta && pendingInputsObject == null) {
+          previousHistory?.pendingInputIds.orEmpty()
+        } else {
+          pendingInputItems.mapNotNullTo(mutableSetOf()) { item ->
+            if (item["state"].asJsonStringOrNull() == "queued") item["runId"].asJsonStringOrNull() else null
+          }
+        },
       olderComplete =
         if (delta) {
           previousHistory?.olderComplete == true
