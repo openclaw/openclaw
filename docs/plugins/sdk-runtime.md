@@ -360,8 +360,11 @@ if (result.status === "refused") {
   trust; any other override uses the subagent override policy above.
 - Lane, admission and diagnostics belong to the plugin (`plugin:<id>`); callers
   do not choose an owner label. Forks of the same plugin run one at a time.
-- `onSettled` receives `{ runId, source?, ok: true, text? }` or
-  `{ runId, source?, ok: false, error, cancelled }`. `cancelled` marks an
+- When the chat's model runs only in a plugin agent runtime (for example an ACP agent's own models) and no `provider`/`model` was passed, `runForkedTurn` runs on the agent's default model instead. If there is no default model, or it also runs only in a plugin agent runtime, the call rejects before any model call with an error naming both models.
+- Model selection and authorization failures (an unusable model, or a model the caller may not use) make the call reject before any model call; `onSettled` does not run. Failures during the run, including provider errors, reach `onSettled`.
+- `model` reports the provider and model used. `fallback` is `"runtime-only-chat-model"` when the agent default replaces a runtime-only model.
+- `onSettled` receives `{ runId, source?, model, fallback?, ok: true, text? }` or
+  `{ runId, source?, model, fallback?, ok: false, error, cancelled }`. `cancelled` marks an
   expected stop: the caller's signal, a Gateway restart drain, or the source
   session changing during the fork. Its return value is the call's `value` in
   `{ status: "settled", runId, value }`.
