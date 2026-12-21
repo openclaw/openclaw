@@ -97,9 +97,10 @@ it.each(["entry-limit", "metadata-byte-limit", "time-limit"] as const)(
     await withOpenClawTestState({ label: "recovery-usage-bounded" }, async (state) => {
       fs.mkdirSync(state.statePath("state"), { recursive: true });
       if (reason === "metadata-byte-limit") {
+        fs.mkdirSync(state.statePath("git-install", "releases"), { recursive: true });
         fs.writeFileSync(
-          state.statePath("state", "openclaw.sqlite"),
-          Buffer.alloc(3 * 1024 * 1024),
+          state.statePath("git-install", "releases", ".trial"),
+          `{"padding":"${"x".repeat(3 * 1024 * 1024)}"}`,
         );
       }
       const original = state.statePath("state", "openclaw.sqlite.pre-startup-migration-old.bak");
@@ -129,6 +130,23 @@ it.each(["entry-limit", "metadata-byte-limit", "time-limit"] as const)(
     });
   },
 );
+
+it("does not charge the live state database to the status metadata budget", async () => {
+  await withOpenClawTestState({ label: "recovery-usage-db-budget" }, async (state) => {
+    fs.mkdirSync(state.statePath("state"), { recursive: true });
+    fs.writeFileSync(state.statePath("state", "openclaw.sqlite"), Buffer.alloc(3 * 1024 * 1024));
+    const original = state.statePath("state", "openclaw.sqlite.pre-startup-migration-old.bak");
+    fs.writeFileSync(original, "keep me");
+    const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+    try {
+      const usage = await collectRecoveryDiskUsage({ cfg: {}, env: state.env });
+      expect(usage.incomplete, usage.incompleteReasons.join(", ")).toBe(false);
+      expect(usage.total).toMatchObject({ count: 1, logicalBytes: 7 });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+});
 
 it("charges rollback receipts to the status metadata budget", async () => {
   await withOpenClawTestState({ label: "recovery-usage-receipts" }, async (state) => {

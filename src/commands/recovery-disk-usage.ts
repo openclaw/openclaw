@@ -36,7 +36,11 @@ export async function collectRecoveryDiskUsage(params: {
     const readHistory =
       !isStatePostgres() &&
       !hasSymbolicLinkInDirectoryPath(database) &&
-      [database, `${database}-wal`, `${database}-shm`].every((file) => scan.metadata(file));
+      [database, `${database}-wal`, `${database}-shm`].every((file) =>
+        // The database is the thing being measured, not manifest metadata; charging
+        // its size makes every install with a >2 MiB state DB report "incomplete".
+        scan.metadata(file, { chargeBytes: false }),
+      );
     if (!readHistory) {
       scan.reasons.add("eligibility-not-verified");
     }
