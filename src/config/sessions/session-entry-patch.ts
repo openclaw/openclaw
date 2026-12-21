@@ -289,6 +289,7 @@ export async function patchSessionEntryInWorker(params: {
           writeBase: retainedEntry,
         });
         if (
+          writeIntent.threadOwnerId === undefined &&
           !writeIntent.invalidateArchiveUndo &&
           !writeIntent.shellCallMutation &&
           (!next || sqliteSessionEntriesEqual(next, retainedEntry))

@@ -6,6 +6,7 @@ describe("createParticipatedThreadTracker", () => {
   it("keeps matching root IDs in separate channels independent", () => {
     const tracker = createParticipatedThreadTracker();
     tracker.add(nest, "1234");
+    expect(tracker.has(nest, "1235")).toBe(false);
     expect(tracker.has("chat/~bus/general", "1234")).toBe(false);
     expect(tracker.has(nest, "1234")).toBe(true);
   });

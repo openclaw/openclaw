@@ -37,6 +37,7 @@ import { TELEGRAM_TEXT_CHUNK_LIMIT } from "./outbound-adapter.js";
 import { TELEGRAM_RICH_TEXT_LIMIT } from "./rich-message.js";
 import { resolveTelegramRichMessages } from "./rich-messages-config.js";
 import { resolveSpooledUpdatePersistenceRetryDelayMs } from "./telegram-ingress-spool.js";
+import { resolveTelegramBotUserIdFromToken } from "./token-fingerprint.js";
 
 function abortedProcessingResult(
   signal: AbortSignal,
@@ -51,6 +52,7 @@ type TelegramMessageProcessorDeps = Omit<
   BuildTelegramMessageContextParams,
   | "sessionRuntime"
   | "primaryCtx"
+  | "botUserId"
   | "allMedia"
   | "storeAllowFrom"
   | "options"
@@ -123,6 +125,7 @@ export const createTelegramMessageProcessor = (
 ): RegisterTelegramHandlerParams["processMessage"] => {
   const { runtime, buildContext, opts, ...contextOptions } = deps;
   const { bot, account } = contextOptions;
+  const botUserId = resolveTelegramBotUserIdFromToken(opts.token);
   const sessionRuntime = { ...sessionStore, buildChannelInboundEventContext: buildContext };
   const resolveDirectAvatar = createTelegramDirectAvatarResolver({
     api: bot.api,
@@ -159,6 +162,7 @@ export const createTelegramMessageProcessor = (
       resolveDirectAvatar,
       nativeCommandNames: deps.nativeCommandNames,
       primaryCtx,
+      botUserId: primaryCtx.me?.id ?? botUserId,
       allMedia,
       replyMedia,
       replyChain,

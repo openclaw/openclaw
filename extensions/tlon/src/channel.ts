@@ -26,8 +26,10 @@ import { createTlonSetupWizardBase, tlonSetupContract } from "./setup-core.js";
 import {
   formatTargetHint,
   normalizeShip,
+  normalizeTlonPostId,
   parseTlonTarget,
   resolveTlonOutboundTarget,
+  resolveTlonReplyTransport,
   resolveTlonThreadRoot,
   tlonTargetId,
 } from "./targets.js";
@@ -150,12 +152,29 @@ export const tlonPlugin = createChatChannelPlugin<
     doctor: tlonDoctor,
     threading: {
       threadAddressing: "message",
+      deliveryThreadIds: {
+        send: ({ to, target, threadId, replyTo }) => {
+          if (threadId == null && replyTo == null) {
+            return undefined;
+          }
+          const raw = to ?? target;
+          const peer = typeof raw === "string" && parseTlonTarget(raw);
+          if (!peer) {
+            throw new Error(`Invalid Tlon target. Use ${formatTargetHint()}`);
+          }
+          return resolveTlonThreadRoot(peer, threadId, replyTo);
+        },
+      },
       operations: {
         reply: {
           action: "send",
           resolveTarget: ({ target, threadId, replyTo }) => {
             const peer = parseTlonTarget(target);
             const root = peer && resolveTlonThreadRoot(peer, threadId, replyTo);
+            // The thread command takes two explicit spellings of one root.
+            if (peer?.kind === "group" && threadId != null && replyTo != null && root !== normalizeTlonPostId(threadId)) {
+              throw new Error("Use one numeric Tlon root post ID for --thread-id and --reply-to.");
+            }
             if (!peer || !root) {
               throw new Error(
                 "Use --target with a Tlon channel, DM or club and --thread-id with the root post ID.",
@@ -165,8 +184,7 @@ export const tlonPlugin = createChatChannelPlugin<
           },
         },
       },
-      resolveReplyTransport: ({ threadId, replyToIsExplicit }) =>
-        threadId && !replyToIsExplicit ? { threadId, replyToId: String(threadId) } : null,
+      resolveReplyTransport: resolveTlonReplyTransport,
     },
     messaging: {
       targetPrefixes: ["tlon"],

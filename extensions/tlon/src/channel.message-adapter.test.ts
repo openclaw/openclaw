@@ -12,6 +12,59 @@ import { tlonPlugin } from "./channel.js";
 
 const cfg = {};
 
+it("routes explicit Tlon replies independently of the inherited post", () => {
+  const route = expectDefined(tlonPlugin.threading?.resolveReplyTransport, "Tlon reply transport");
+  const context = { cfg, to: "chat/~nec/general", threadId: "1.234", currentMessageId: "5678" };
+  const active = { threadId: "1234", replyToId: "1234" };
+  const explicit = { ...context, replyToIsExplicit: true };
+  expect(route({ ...explicit, replyToId: "2.345" })).toEqual({
+    threadId: "2345",
+    replyToId: "2345",
+  });
+  expect(route({ ...explicit, replyToId: "5.678" })).toEqual(active);
+  expect(route({ ...explicit, replyToCurrent: true })).toEqual(active);
+  expect(route({ ...context, replyToId: "5678" })).toEqual(active);
+  expect(route({ ...explicit, threadId: null, replyToId: "2345" })).toBeNull();
+  expect(route({ cfg, to: "~nec", replyToId: "2345", replyToIsExplicit: true })).toBeNull();
+});
+
+it("preserves decimal Tlon reply IDs with leading zeros", () => {
+  const select = expectDefined(tlonPlugin.threading?.deliveryThreadIds?.send, "Tlon send root");
+  const to = "chat/~nec/general";
+  expect(select({ to, replyTo: "001234" })).toBe("1234");
+  expect(select({ to, threadId: "1.234", replyTo: "001234" })).toBe("1234");
+  for (const replyTo of ["000", "01.234", "001.23", "0".repeat(3) + "1".repeat(40)]) {
+    expect(() => select({ to, replyTo })).toThrow(/numeric/);
+  }
+  expect(select({ to, threadId: "1.234", replyTo: "001235" })).toBe("1235");
+});
+
+it("selects a canonical Tlon parent before binding ordinary sends", () => {
+  const select = expectDefined(tlonPlugin.threading?.deliveryThreadIds?.send, "Tlon send root");
+  const to = "chat/~nec/general";
+  expect(select({ to, threadId: "1.234", replyTo: "1234" })).toBe("1234");
+  expect(select({ target: "group:~nec/general", replyTo: "1.234" })).toBe("1234");
+  expect(select({ to, threadId: 1234 })).toBe("1234");
+  expect(select({ to, threadId: null })).toBeUndefined();
+  expect(select({ to: "~nec" })).toBeUndefined();
+  expect(select({ to, threadId: "1234", replyTo: "2.345" })).toBe("2345");
+  expect(() => select({ to, threadId: "1234", replyTo: "1.23" })).toThrow(/numeric/);
+  for (const threadId of [
+    "",
+    " ",
+    "1.23",
+    0,
+    -1,
+    1.5,
+    Number.MAX_SAFE_INTEGER + 1,
+    false,
+    [1234],
+    {},
+  ]) {
+    expect(() => select({ to, threadId })).toThrow(/numeric/);
+  }
+});
+
 it("uses the same numeric group post in the command and session route", async () => {
   const operation = expectDefined(tlonPlugin.threading?.operations?.reply, "Tlon thread reply");
   const target = "chat/~nec/general";
@@ -29,6 +82,14 @@ it("uses the same numeric group post in the command and session route", async ()
   expect(route?.threadId).toBe("1700000000000");
   expect(route?.sessionKey).toBe(route?.baseSessionKey);
   expect(() => operation.resolveTarget({ target })).toThrow(/--thread-id/);
+  const quoted = await tlonPlugin.messaging?.resolveOutboundSessionRoute?.({
+    cfg,
+    agentId: "main",
+    target,
+    threadId: "1234",
+    replyToId: "2.345",
+  });
+  expect(quoted?.threadId).toBe("2345");
   expect(() => operation.resolveTarget({ target, threadId: "12", replyTo: "13" })).toThrow(
     /one numeric/,
   );

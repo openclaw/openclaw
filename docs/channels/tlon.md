@@ -180,16 +180,19 @@ owner's 1:1 DMs keep the exemption above.
 }
 ```
 
-Once the bot has replied inside a thread, it keeps responding to later messages in that thread
-without requiring another mention.
+After the monitor sends a reply or summary notice, the same channel and root
+can accept follow-ups without a new mention. It remembers up to 2,000 threads
+until restart. CLI sends and other clients don't count as participation.
 
-Automatic group responses stay at the channel top level for a top-level message,
-or reply to the existing root for a thread message. They do not nest a reply under
-another reply. Explicit reply directives and direct messages keep their own targets.
+Group replies stay at channel level or on the existing root. Explicit replies
+and DMs keep their own targets.
 
 To reply to a group post, address its channel and pass the numeric root post ID.
 Tlon accepts plain digits or the dotted Urbit `@ud` form. A channel name,
 child reply ID or local send timestamp cannot stand in for the root post.
+If you pass both `--thread-id` and `--reply-to` to `message thread reply`, they
+must identify the same post. For an ordinary `message send`, an explicit
+`--reply-to` selects the post even when the send carries a different thread.
 
 ```bash
 openclaw message thread reply --channel tlon --target chat/~nec/general \
@@ -213,7 +216,9 @@ Set `channels.tlon.requireMentionInBotThreads: false` to accept unmentioned repl
 this account's ship authored the thread root, including the first reply. Setting it to `true`
 requires a fresh mention in those threads even after the bot has participated. Omit it to keep
 the existing participation policy. The root author is read from the authenticated ship API;
-an unavailable or foreign root leaves the normal mention policy in place.
+an unavailable or foreign root leaves the normal mention policy in place. If the response
+names the bot but lacks a matching post ID, it cannot waive a mention. With
+the strict setting, earlier participation cannot waive it either.
 
 Named accounts can override it with `accounts.<id>.requireMentionInBotThreads`. A per-channel
 `authorization.channelRules.<nest>.requireMentionInBotThreads` overrides the account default,

@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { normalizeDeliveryContext } from "../../utils/delivery-context.shared.js";
+import { findPendingFinalDelivery } from "./pending-final-delivery.js";
 import type { SessionActorDeliveryEvidence } from "./session-actor-delivery-evidence.types.js";
 import { projectSessionEntryPatch } from "./session-entry-patch-operation.js";
 import type { InternalSessionEntry } from "./types.js";
@@ -53,17 +54,11 @@ function projectPendingFinalDeliveryState(
   input: PendingFinalDeliverySettlementInput,
   evidence: Parameters<typeof projectPendingFinalDeliverySettlement>[2],
 ): ReturnType<typeof projectPendingFinalDeliverySettlement> {
-  const pending = entry.pendingFinalDelivery;
-  const deliveries = pending?.deliveries;
-  const index = deliveries?.findIndex(({ id }) => id === input.deliveryId) ?? -1;
-  if (
-    entry.sessionId !== input.sessionId ||
-    pending?.intentId !== input.intentId ||
-    !deliveries ||
-    index < 0
-  ) {
+  const match = findPendingFinalDelivery(entry, input);
+  if (!match) {
     return { patch: null, state: "stale" };
   }
+  const { pending, deliveries, index } = match;
   const current = deliveries[index]!.state;
   if (input.expectedStates && !input.expectedStates.some((expected) => expected === current)) {
     return { patch: null, state: "stale" };
