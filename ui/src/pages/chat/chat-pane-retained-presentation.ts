@@ -563,7 +563,7 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
         row?.hasActiveRun ||
         (row?.lastRunId && row.lastRunId !== getAcceptedChatHistorySession(state)?.lastRunId))
     ) {
-      void loadChatHistory(state, { deferBranches: true });
+      void loadChatHistory(state, { deferBranches: true, reconcileBeforeSend: true });
     }
   }
 
