@@ -81,11 +81,13 @@ export async function agentsSetIdentityCommand(opts: {
   let workspaceDir: string | undefined;
   let workspaceLocatorDir: string | undefined;
 
+  if (workspaceRaw) {
+    workspaceLocatorDir = normalizeWorkspacePath(workspaceRaw);
+  }
   if (identityFileRaw) {
     identityFilePath = normalizeWorkspacePath(identityFileRaw);
     workspaceDir = path.dirname(identityFilePath);
-  } else if (workspaceRaw) {
-    workspaceLocatorDir = normalizeWorkspacePath(workspaceRaw);
+  } else if (workspaceLocatorDir) {
     workspaceDir = workspaceLocatorDir;
   } else if (agentId && wantsIdentityFile) {
     workspaceDir = resolveAgentWorkspaceDir(cfg, agentId);
@@ -94,7 +96,9 @@ export async function agentsSetIdentityCommand(opts: {
   }
 
   if (!agentId) {
-    const resolvedWorkspace = expectDefined(workspaceDir, "agent workspace");
+    // --workspace selects the target agent when supplied; the identity file's
+    // parent only locates the source data, never the roster match.
+    const resolvedWorkspace = expectDefined(workspaceLocatorDir ?? workspaceDir, "agent workspace");
     const list = listAgentEntries(cfg);
     const ids =
       list.length > 0
