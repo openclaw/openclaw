@@ -206,11 +206,20 @@ describe("one-shot CLI engine selection", () => {
     },
   );
 
-  it.each([false, true])("explains how to restore a backup in Doctor (fix=%s)", async (fix) => {
+  it.each([
+    { source: "root", fix: false },
+    { source: "root", fix: true },
+    { source: "include", fix: false },
+  ])("guides Doctor recovery for a broken $source (fix=$fix)", async ({ source, fix }) => {
     await withState(async (state) => {
       const args = fix ? ["--fix", "--non-interactive"] : ["--non-interactive"];
-      const raw = '{"gateway":{"mode":"local" "port":18789}}';
-      await fs.writeFile(`${state.configPath}.bak`, '{"gateway":{"mode":"local","port":18789}}');
+      const broken = '{"gateway":{"mode":"local" "port":18789}}';
+      const raw = source === "include" ? '// settings\n{"$include":"broken.json"}' : broken;
+      if (source === "include") {
+        await fs.writeFile(state.statePath("broken.json"), broken);
+      } else {
+        await fs.writeFile(`${state.configPath}.bak`, '{"gateway":{"mode":"local","port":18789}}');
+      }
       await fs.writeFile(state.configPath, raw);
       const writes: string[] = [];
       vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
@@ -231,7 +240,7 @@ describe("one-shot CLI engine selection", () => {
         .replaceAll(/[│◇├└┌╮╯─]/gu, " ")
         .replaceAll(/\s+/gu, " ");
       expect(output).not.toContain("doctor --fix");
-      expect(output).toContain(".bak");
+      expect(output).toContain(source === "include" ? "broken.json" : ".bak");
       if (fix) {
         expect(output).toContain("Doctor cannot repair this file automatically");
         expect(output).toContain("openclaw onboard");

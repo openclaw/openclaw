@@ -341,7 +341,7 @@ it("keeps `config schema` stdout parseable at debug log level", async () => {
   });
 });
 
-it("gives a manual recovery path for malformed config", async () => {
+it("distinguishes a removable prefix from a syntax error in config validation", async () => {
   await withCliHome(async (home) => {
     const configPath = path.join(home, "openclaw.json");
     const validate = () =>
@@ -353,7 +353,8 @@ it("gives a manual recovery path for malformed config", async () => {
           inheritEnvironment: false,
         },
       );
-    await fs.writeFile(`${configPath}.last-good`, '{gateway: {mode: "local", port: 19783}}');
+    const valid = '{gateway: {mode: "local", port: 19783}}';
+    await fs.writeFile(`${configPath}.last-good`, valid);
     await fs.writeFile(configPath, '{gateway: {mode: "local" port: 19783}}');
     const failed = validate();
     expect(failed.status, failed.stderr).toBe(1);
@@ -369,6 +370,9 @@ it("gives a manual recovery path for malformed config", async () => {
     const corrected = validate();
     expect(corrected.status, corrected.stderr).toBe(0);
     expect(JSON.parse(corrected.stdout)).toMatchObject({ valid: true });
+
+    await fs.writeFile(configPath, `stray text\n${valid}`);
+    expect(JSON.parse(validate().stdout).repairHint).toContain("doctor --fix");
   });
 });
 
