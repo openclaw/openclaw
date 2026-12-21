@@ -222,7 +222,7 @@ function automationGateway(
   request: ReturnType<typeof createGatewayRequestMock>,
   scopes = ["operator.read"],
 ) {
-  const { gateway, publish } = createApplicationGateway();
+  const { gateway, publish, publishEvent } = createApplicationGateway();
   publish({
     ...gateway.snapshot,
     client: createTestGatewayClient(request),
@@ -231,7 +231,7 @@ function automationGateway(
     assistantAgentId: "main",
     sessionKey: "agent:main:arrival",
   });
-  return { gateway, publish };
+  return { gateway, publish, publishEvent };
 }
 
 it("retains cached and known native Subagents through hydration and failed refreshes", async () => {
@@ -523,13 +523,16 @@ it("pauses enabled session automations beyond the preview without opening them o
   expect(group.textContent).toContain("Paused");
 });
 
-it.each([false, true])(
-  "pauses only manageable jobs and reports interrupted writes: access lost=%s",
-  async (loseAccess) => {
+it.each(["inventory refresh", "access loss", "reconnect"])(
+  "pauses only manageable jobs and reports interrupted writes on %s",
+  async (change) => {
     const schedule = { kind: "every", everyMs: 600_000 } as const;
     const jobs = [
       createCronJob("mine", "My watch", { schedule, canManage: true }),
-      createCronJob("other", "Other watch", { schedule, canManage: loseAccess }),
+      createCronJob("other", "Other watch", {
+        schedule,
+        canManage: change !== "inventory refresh",
+      }),
     ];
     const pending = createDeferred<void>();
     const request = createGatewayRequestMock(async (method, params) => {
@@ -543,12 +546,18 @@ it.each([false, true])(
       jobs[0].enabled = false;
       return jobs[0];
     });
-    const { gateway, publish } = automationGateway(request, ["operator.read", "operator.write"]);
+    const { gateway, publish, publishEvent } = automationGateway(request, [
+      "operator.read",
+      "operator.write",
+    ]);
     const view = mountDetails({ pullRequestsGateway: gateway });
     await advance();
     view.getByRole("button", { name: /Pause all/ }).click();
     await advance();
-    if (loseAccess) {
+    const connected = gateway.snapshot;
+    if (change === "reconnect") {
+      publish({ ...connected, phase: "reconnecting", hello: null });
+    } else if (change === "access loss") {
       publish({
         ...gateway.snapshot,
         hello: {
@@ -560,12 +569,18 @@ it.each([false, true])(
     }
     pending.resolve();
     await advance();
+    if (change === "reconnect") {
+      publish(connected);
+    } else if (change === "inventory refresh") {
+      publishEvent({ type: "event", event: "cron.inventory.changed" });
+    }
+    await advance();
     expect(
       request.mock.calls.filter(([method]) => method === "cron.update").map(([, params]) => params),
     ).toEqual([expect.objectContaining({ id: "mine", patch: { enabled: false } })]);
     expect(view.getByRole("link", { name: /Other watch/ })).toBeDefined();
-    expect(view.queryByRole("alert") !== null).toBe(loseAccess);
-    expect(view.queryByRole("button", { name: /Pause all/ })).toBeNull();
+    expect(view.queryByRole("alert") !== null).toBe(change !== "inventory refresh");
+    expect(view.queryByRole("button", { name: /Pause all/ }) !== null).toBe(change === "reconnect");
   },
 );
 

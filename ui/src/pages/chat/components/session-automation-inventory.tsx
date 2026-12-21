@@ -49,7 +49,7 @@ export function createSessionAutomationInventory(
     result: Promise<void>;
   }>();
   let readAccess = false;
-  const readOnlyJobs = new Set<string>();
+  const readOnlyJobs = new Map<string, number>();
   let pauseState: "idle" | "pending" | "failed" = "idle";
   let dirty = true;
   let retryPending = false;
@@ -87,10 +87,9 @@ export function createSessionAutomationInventory(
     return readAccess;
   };
 
-  function reset(source: ApplicationGateway | undefined, key: string, retain = false) {
+  function reset(source: ApplicationGateway | undefined, key: string, sameSession = false) {
     loadedBinding = binding();
     readOnlyJobs.clear();
-    pauseState = "idle";
     retry.reset();
     retryPending = false;
     retireCronJobsRequest(cron);
@@ -115,12 +114,10 @@ export function createSessionAutomationInventory(
         requireAdvertisement: false,
       });
     const nextPresentationScope = source ? gatewayPresentationScope(source).key : 0;
-    if (
-      retain &&
-      readAccess &&
-      nextPresentationScope !== 0 &&
-      nextPresentationScope === presentationScope
-    ) {
+    const retain =
+      sameSession && nextPresentationScope !== 0 && nextPresentationScope === presentationScope;
+    pauseState = retain && pauseState !== "idle" ? "failed" : "idle";
+    if (retain && readAccess) {
       next.cronJobs = cron.cronJobs;
       next.cronJobsSnapshotRevision = cron.cronJobsSnapshotRevision;
       next.cronJobsTotal = cron.cronJobsTotal;
@@ -170,6 +167,9 @@ export function createSessionAutomationInventory(
     }
     const failed = current.cronJobsError !== null;
     dirty ||= !visible() || failed;
+    if (!failed && pauseState === "failed" && !hasPauseTargets()) {
+      pauseState = "idle";
+    }
     if (failed && visible() && !current.cronJobsReadDenied) {
       retryPending = true;
       retry.schedule(() => {
@@ -197,7 +197,9 @@ export function createSessionAutomationInventory(
       ? cachedSessionAutomations(cron.client, cron.cronSessionFilter)
       : cron.cronJobs;
     return (
-      jobs?.some((job) => job.enabled && !job.autoDisabled && !readOnlyJobs.has(job.id)) ?? true
+      jobs?.some(
+        (job) => job.enabled && !job.autoDisabled && readOnlyJobs.get(job.id) !== job.updatedAtMs,
+      ) ?? true
     );
   };
   const canPause = () => hasPauseTargets() && canWrite();
@@ -226,6 +228,7 @@ export function createSessionAutomationInventory(
       source.snapshot.client === client &&
       source.snapshot.hello === hello &&
       canWrite();
+    readOnlyJobs.clear();
     pauseState = "pending";
     publish();
     let failed = false;
@@ -244,7 +247,7 @@ export function createSessionAutomationInventory(
           continue;
         }
         if (!canManageCronJob(source, job)) {
-          readOnlyJobs.add(job.id);
+          readOnlyJobs.set(job.id, job.updatedAtMs);
           continue;
         }
         try {
@@ -294,7 +297,7 @@ export function createSessionAutomationInventory(
               requireAdvertisement: false,
             });
             if (changed || identity !== nextIdentity || readAccess !== nextReadAccess) {
-              reset(source, key, identity === nextIdentity && readAccess === nextReadAccess);
+              reset(source, key, identity === nextIdentity);
               identity = nextIdentity;
             }
             if (dirty && !retryPending && !cron.cronJobsReadDenied) {
@@ -303,7 +306,7 @@ export function createSessionAutomationInventory(
           });
           const unsubscribeEvents = source.subscribeEvents((event) => {
             if (current() && (event.event === "cron" || isCronInventoryInvalidation(event))) {
-              if (event.event !== "cron") {
+              if (event.event === "config.changed" || event.event === "sessions.changed") {
                 readOnlyJobs.clear();
               }
               dirty = true;
