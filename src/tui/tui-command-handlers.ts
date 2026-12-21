@@ -152,7 +152,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
 
   const autoMessage = opts.message?.trim();
   let launchAfterTransition: (() => Promise<void>) | undefined;
-  const sendInitialMessage = (options?: {
+  const sendInitialMessage = async (options?: {
     history?: Promise<TuiHistoryLoadResult>;
     missingAfterRetry?: boolean;
   }) => {
@@ -179,9 +179,9 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     };
     if (target) {
       launchAfterTransition = send;
-      return;
+    } else {
+      await send();
     }
-    return send();
   };
 
   const setAgent = async (id: string) => {
