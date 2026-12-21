@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import { crc32 } from "node:zlib";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import type { NoVncFirstImageHost } from "../../ui/src/components/desktop/novnc-first-image.ts";
 import type { ComputerDesktopSession } from "../plugins/computer-desktop.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { createDesktopComputerRfbStream } from "./desktop-computer-rfb.js";
@@ -54,7 +55,8 @@ async function viewer(stream: Duplex, platform = "Linux x86_64") {
       stream.write(message);
     },
   };
-  const clients: ViewerRfb[] = [];
+  const clients: ViewerRfbAdapter[] = [];
+  /* eslint-disable no-underscore-dangle -- This external fixture implements the pinned noVNC 1.7.0 display contract observed by first-image readiness. */
   class ViewerRfbAdapter extends EventTarget {
     background = "";
     scaleViewport = false;
@@ -65,6 +67,34 @@ async function viewer(stream: Duplex, platform = "Linux x86_64") {
     _clipboardServerCapabilitiesFormats = {};
     _clipboardServerCapabilitiesActions = {};
     _sock = socket;
+    _display: NoVncFirstImageHost["_display"] = {
+      width: 2,
+      height: 2,
+      _viewportLoc: { x: 0, y: 0, w: 2, h: 2 },
+      _damageBounds: { left: 65535, top: 65535, right: 0, bottom: 0 },
+      _damage(x, y, width, height) {
+        this._damageBounds = { left: x, top: y, right: x + width, bottom: y + height };
+      },
+      _scanRenderQ() {},
+      pending: () => false,
+      resize(width, height) {
+        this.width = this._viewportLoc.w = width;
+        this.height = this._viewportLoc.h = height;
+        this._damage(0, 0, width, height);
+        this.flip();
+      },
+      flip() {
+        this._damageBounds = { left: 65535, top: 65535, right: 0, bottom: 0 };
+      },
+    };
+    _handleDataRect() {
+      this._display._damage(0, 0, 2, 2);
+      return true;
+    }
+    paint() {
+      this._handleDataRect();
+      this._display.flip();
+    }
     private readonly keyboard: InstanceType<typeof Keyboard>;
 
     constructor(target: HTMLElement) {
@@ -88,6 +118,7 @@ async function viewer(stream: Duplex, platform = "Linux x86_64") {
       this.keyboard.ungrab();
     }
   }
+  /* eslint-enable no-underscore-dangle */
   vi.doMock(source, () => ({ default: ViewerRfbAdapter }));
   onTestFinished(() => {
     vi.doUnmock(source);
@@ -113,6 +144,10 @@ async function viewer(stream: Duplex, platform = "Linux x86_64") {
   if (!client) {
     throw new Error("expected viewer RFB client");
   }
+  client.dispatchEvent(new Event("connect"));
+  handle.sendText("not-ready");
+  expect(wire).toEqual([]);
+  client.paint();
   const event = (type: string, keyValue: string, code: string, modifiers: KeyboardEventInit = {}) =>
     handle.sendKeyboardEvent(
       new KeyboardEvent(type, {
