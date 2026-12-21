@@ -12,8 +12,8 @@ import {
 import type { AnyAgentTool } from "./common.js";
 import { wrapGatewayPersonalToolExecution } from "./gateway-caller-context.js";
 import {
+  describePlacedSessionsSendTool,
   PlacedSessionsSendSchema,
-  PLACED_SESSIONS_SEND_DESCRIPTION,
 } from "./sessions-placement-tool-contract.js";
 import { executeSessionsSend } from "./sessions-send-executor.js";
 import { sendFailure } from "./sessions-send-helpers.js";
@@ -30,6 +30,9 @@ import type { SessionsSendToolOptions } from "./sessions-send-tool.types.js";
 const SESSIONS_SEND_ADMISSION_TIMEOUT_MS = 30_000;
 
 export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgentTool {
+  const config = opts?.config ?? getRuntimeConfig();
+  const preferActivePeer = config.messages?.agentCoordination === "steer-first";
+  const agentCoordinationSteer = config.messages?.agentCoordination === "steer" || preferActivePeer;
   const retain = createSelfHeldSendRetainer(opts, (options, args) =>
     executeSessionsSendWithDeadline(options, "retained", args),
   );
@@ -38,10 +41,11 @@ export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgent
     name: "sessions_send",
     displaySummary: SESSIONS_SEND_TOOL_DISPLAY_SUMMARY,
     description: opts?.workerPlacement
-      ? PLACED_SESSIONS_SEND_DESCRIPTION
+      ? describePlacedSessionsSendTool(agentCoordinationSteer)
       : describeSessionsSendTool({
-          allowThreadTargets:
-            (opts?.config ?? getRuntimeConfig()).tools?.sessions?.allowThreadTargets === true,
+          allowThreadTargets: config.tools?.sessions?.allowThreadTargets === true,
+          agentCoordinationSteer,
+          preferActivePeer,
         }),
     parameters: opts?.workerPlacement ? PlacedSessionsSendSchema : SessionsSendToolSchema,
     outputSchema: SessionsSendOutputSchema,

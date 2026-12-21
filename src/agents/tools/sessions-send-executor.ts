@@ -148,22 +148,21 @@ export async function executeSessionsSend(
     sessionKey = agentMainKey;
   }
   if (!sessionKey && labelParam) {
-    const requestedAgentId = explicitTargetAgentId;
-    if (restrictToSpawned && requestedAgentId && requestedAgentId !== requesterAgentId) {
+    if (restrictToSpawned && explicitTargetAgentId && explicitTargetAgentId !== requesterAgentId) {
       return sendFailure(
         "forbidden",
         "Sandboxed sessions_send label lookup is limited to this agent",
       );
     }
 
-    if (requesterAgentId && requestedAgentId && requestedAgentId !== requesterAgentId) {
+    if (requesterAgentId && explicitTargetAgentId && explicitTargetAgentId !== requesterAgentId) {
       if (!a2aPolicy.enabled) {
         return sendFailure(
           "forbidden",
           "Agent-to-agent messaging is disabled. Set tools.agentToAgent.enabled=true to allow cross-agent sends.",
         );
       }
-      if (!a2aPolicy.isAllowed(requesterAgentId, requestedAgentId)) {
+      if (!a2aPolicy.isAllowed(requesterAgentId, explicitTargetAgentId)) {
         return sendFailure(
           "forbidden",
           "Agent-to-agent messaging denied by tools.agentToAgent.allow.",
@@ -622,7 +621,9 @@ export async function executeSessionsSend(
           sourceOrigin: sameSession ? requesterOrigin : undefined,
           sessionKey: resolvedKey,
           sessionStoreTarget: targetSession,
-          allowAgentCoordinationSteer: !sameSession && !targetAcpMeta,
+          allowAgentCoordinationSteer:
+            !sameSession && !targetAcpMeta && params.revisionOf === undefined,
+          peerPermissionModes: [source.entry?.permissionMode, targetSessionEntry?.permissionMode],
           // Preserve existing implicit steering for owned children and zero-wait run targets.
           allowActiveRunQueueDelivery: !sameSession && (timeoutSeconds === 0 || ownChild),
           expectedSessionId,

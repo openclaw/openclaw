@@ -13,6 +13,8 @@ export const SESSIONS_SEARCH_TOOL_DISPLAY_SUMMARY = "Search past chats.";
 export const SESSIONS_SEND_TOOL_DISPLAY_SUMMARY = "Run same-Gateway session/agent.";
 export const SESSIONS_SEND_RESULT_GUIDANCE =
   'Accepted results report target admission as `targetDisposition: "queued"` or `"steered"`; `delivery.status` is only later reply delivery state, and neither proves target completion.';
+export const SESSIONS_SEND_STEER_FIRST_GUIDANCE =
+  "For a compatible busy session, target its active turn by default, even with timeoutSeconds above 0. The active turn reads the message at its next step under its own permissions. A steered send returns admission without waiting for a reply. A definite steering refusal can fall back to a new turn.";
 export const SESSIONS_SPAWN_TOOL_DISPLAY_SUMMARY =
   "Spawn hidden subagent (ephemeral) or visible work session (durable).";
 export const SESSIONS_SPAWN_SUBAGENT_TOOL_DISPLAY_SUMMARY = "Spawn subagent session.";
@@ -103,12 +105,20 @@ export function describeSessionsSearchTool(options?: SessionLinkDescriptionOptio
 }
 
 /** Describes the sessions_send tool for model-facing instructions. */
-export function describeSessionsSendTool(options?: { allowThreadTargets?: boolean }): string {
+export function describeSessionsSendTool(options?: {
+  allowThreadTargets?: boolean;
+  agentCoordinationSteer?: boolean;
+  preferActivePeer?: boolean;
+}): string {
   return [
     "Send a message to a permitted session on this Gateway by sessionKey/label, or a configured local agent by agentId; sessionKey wins redundant label. Explicit per-agent send destinations can permit messaging without transcript access.",
     "A session identifies model context, not an external address. When a new turn starts, its reply reaches you once: inline when available, otherwise as a later inter-session input. Continue with another sessions_send; post to channels with message.",
     SESSIONS_SEND_RESULT_GUIDANCE,
-    "Omit mode to automatically continue your paused native child task; returns runId/taskRunId with task-owned completion instead of an inline wait or watch. Ordinary peer sends start a separate turn. As a supervised child, a send to the parent that receives your final result starts no parent turn and gets no reply: it joins the parent's active run or is recorded in its history for the parent's next turn. A send to your own busy child steers its active run instead of queueing a turn for after it ends; a zero-wait send to an eligible run-scoped target may use its active input queue. An idle recipient or a default self-send starts a new turn; timeoutSeconds bounds waiting for the separately admitted turn’s reply. mode:notify queues ephemeral context for the next turn without waking or starting work (bounded process memory, not a durable inbox). mode:steer injects guidance into an active supported run and never starts idle work. mode:followup always starts a separate turn and preserves its independent reply; it does not resume a paused task. mode:resume requires a paused native child task and rejects watch:true and positive timeoutSeconds.",
+    "Omit mode to automatically continue your paused native child task; returns runId/taskRunId with task-owned completion instead of an inline wait or watch.",
+    options?.agentCoordinationSteer
+      ? `Omit mode for routine coordination. ${SESSIONS_SEND_STEER_FIRST_GUIDANCE}${options.preferActivePeer ? "" : " Use mode:followup only when the request specifically requires an independent turn."}`
+      : "Ordinary peer sends start a separate turn.",
+    `As a supervised child, a send to the parent that receives your final result starts no parent turn and gets no reply: it joins the parent's active run or is recorded in its history for the parent's next turn. A send to your own busy child steers its active run instead of queueing a turn for after it ends; a zero-wait send to an eligible run-scoped target may use its active input queue. An idle recipient or a default self-send starts a new turn; timeoutSeconds bounds waiting for the separately admitted turn’s reply. mode:notify queues ephemeral context for the next turn without waking or starting work (bounded process memory, not a durable inbox). mode:steer injects guidance into an active supported run and never starts idle work. ${options?.preferActivePeer ? "Even mode:followup may join a compatible peer turn without a separate reply. Read targetDisposition before waiting." : "mode:followup always starts a separate turn and preserves its independent reply; it does not resume a paused task."} mode:resume requires a paused native child task and rejects watch:true and positive timeoutSeconds.`,
     `${options?.allowThreadTargets ? "" : "Thread chats rejected: target parent channel. "}Missing configured-agent main created. status "no_reply" is terminal, so do not wait for another reply.`,
     "A timeoutSeconds:0 send that starts a new turn for your existing native child gives this turn a completion to await with sessions_yield, even while queued. watch:true requires status visibility and additionally reports later target-session changes; on a steer it can claim the child's existing pending completion.",
   ].join(" ");

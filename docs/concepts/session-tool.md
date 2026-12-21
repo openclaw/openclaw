@@ -366,7 +366,7 @@ only the exact unconsumed pending input can be re-admitted.
 
 - **Fire-and-forget:** set `timeoutSeconds: 0` to return after input admission without waiting for a reply.
 - **Wait for reply:** set a timeout and get the response inline.
-- **Message a busy session:** ordinary peer sends and `mode: "followup"` start separately admitted turns with their existing correlated completion by default. With [agent coordination steering](/gateway/config-agents/messages-and-talk#agent-coordination-delivery) enabled, an implicit peer send first tries to join a compatible active turn. A default send to the caller's own busy child (a subagent or a session it created) already steers the child's active run, whatever `timeoutSeconds` is. A steered send reports `targetDisposition: "steered"` without an inline reply, even with a positive timeout; use `mode: "followup"` for a separate reply. A zero-wait send to an eligible run-scoped target retains the existing active-delivery exception; explicit `mode: "steer"` still requests active input under its existing access checks. An idle recipient starts a new turn. An uncertain acceptance never replays the input. Default self-sends start a new turn; explicit `mode: "steer"` can steer the active self-session.
+- **Message a busy session:** ordinary peer sends and `mode: "followup"` start separately admitted turns with their existing correlated completion by default. With [agent coordination steering](/gateway/config-agents/messages-and-talk#agent-coordination-delivery) enabled, an implicit peer send first tries to join a compatible active turn. The `steer-first` setting also tries this for eligible explicit followups. A default send to the caller's own busy child (a subagent or a session it created) already steers the child's active run, whatever `timeoutSeconds` is. A steered send reports `targetDisposition: "steered"` without an inline reply, even with a positive timeout. With `queue` or `steer`, use `mode: "followup"` for a separate reply. A zero-wait send to an eligible run-scoped target retains the existing active-delivery exception; explicit `mode: "steer"` still requests active input under its existing access checks. An idle recipient starts a new turn. An uncertain acceptance never replays the input. Default self-sends start a new turn; explicit `mode: "steer"` can steer the active self-session.
 - **Continue a paused child task:** send the continuation without `mode`. When the caller controls a native child paused by `sessions_yield` with task-owned completion, the runtime resumes that task automatically, preserving its identity and original completion recipient. Use `mode: "resume"` to require this behavior explicitly. An explicit `mode: "followup"` starts a separate turn and leaves the paused task intact.
 
 A new turn for your native child starts only after Gateway admission
@@ -436,8 +436,9 @@ A send accepted by an active turn returns `targetDisposition: "steered"` as soon
 that run accepts it. From then on the receiving run owns the message: it commits it at
 its next steering boundary, or withdraws it if the run is cancelled, fails, or the
 Gateway restarts before that boundary. Acknowledgment does not mean the model has
-processed the message. Successful steering produces no separate completion turn. `mode: "followup"` always starts a separately admitted turn with its own reply;
-it waits behind active work instead of joining that execution.
+processed the message. Successful steering produces no separate completion turn. By default, `mode: "followup"` starts a separately
+admitted turn with its own reply and waits behind active work. With `steer-first`, it first tries to join
+a compatible active peer turn. Read `targetDisposition` before waiting for a separate reply.
 
 If a retry with the same request ID finds that the original admission is still pending, the
 tool returns an error with `sentBeforeError: true` and the existing run ID, without

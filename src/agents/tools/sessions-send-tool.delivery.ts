@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import type { SessionPermissionMode } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import { appendSessionTranscriptReport } from "../../config/sessions/session-accessor.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -36,6 +37,7 @@ import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import { listAgentIds } from "../agent-scope.js";
 import { resolveNestedAgentLaneForSession } from "../lanes.js";
+import { intersectSessionPermissionModes } from "../session-permission-exec-mode.js";
 import { resolveSenderRestrictedSpawnError } from "../spawn-requester-policy.js";
 import { jsonResult } from "./common.js";
 import {
@@ -160,6 +162,10 @@ type SessionsSendDeliveryParams = {
   sessionKey: string;
   sessionStoreTarget: Pick<GatewaySessionStoreTarget, "agentId" | "canonicalKey" | "storePath">;
   allowAgentCoordinationSteer?: boolean;
+  peerPermissionModes?: readonly [
+    senderMode: SessionPermissionMode | undefined,
+    targetMode: SessionPermissionMode | undefined,
+  ];
   allowActiveRunQueueDelivery?: boolean;
   expectedSessionId?: string;
   /** Communication binds an incarnation without claiming result ownership or forbidding Cron fallback. */
@@ -202,6 +208,20 @@ const FALLBACK_STEER_REJECTIONS = new Set<
   Extract<SessionControllerSteerResult, { status: "rejected" }>["reason"]
 >(["no_active_run", "not_running", "stale_run", "injection_unavailable"]);
 
+function canSteerExplicitPeerFollowup(modes: SessionsSendDeliveryParams["peerPermissionModes"]) {
+  if (!modes) {
+    return false;
+  }
+  const [senderMode, targetMode] = modes;
+  return (
+    senderMode === "full" ||
+    senderMode === targetMode ||
+    (senderMode !== undefined &&
+      targetMode !== undefined &&
+      intersectSessionPermissionModes(senderMode, targetMode) === targetMode)
+  );
+}
+
 /** Decide steering before preparing custody for a new turn. */
 export async function trySessionsSendActiveRunDelivery(
   params: SessionsSendDeliveryParams,
@@ -212,11 +232,15 @@ export async function trySessionsSendActiveRunDelivery(
     const selection = resolveGatewayToolOperatorSelection({ requireRequesterOrigin: true });
     selection.assertCurrent();
     let fallbackSessionKey: string | undefined;
+    const coordinationMode = params.cfg.messages?.agentCoordination;
     const steerFirst =
-      params.mode === undefined &&
       params.allowAgentCoordinationSteer &&
-      params.cfg.messages?.agentCoordination === "steer" &&
-      !isCronRunSessionKey(params.sessionKey);
+      !isCronRunSessionKey(params.sessionKey) &&
+      ((params.mode === undefined &&
+        (coordinationMode === "steer" || coordinationMode === "steer-first")) ||
+        (params.mode === "followup" &&
+          coordinationMode === "steer-first" &&
+          canSteerExplicitPeerFollowup(params.peerPermissionModes)));
     const activeOperation =
       params.mode === "steer" ||
       steerFirst ||
