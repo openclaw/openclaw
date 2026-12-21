@@ -108,9 +108,11 @@ extension OpenClawSnapshotUITests {
         try XCTSkipUnless(
             environment["OPENCLAW_IOS_LIVE_CAMERA_LAYOUT"] == "1",
             "Requires an isolated TLS Gateway and an explicit real-app call-layout run")
+        #if !targetEnvironment(simulator)
         try XCTSkipUnless(
-            environment["SIMULATOR_UDID"] != nil || environment["OPENCLAW_IOS_LIVE_CAMERA"] == "1",
+            environment["OPENCLAW_IOS_LIVE_CAMERA"] == "1",
             "Physical layout tests require the explicit live-camera capture opt-in")
+        #endif
         try XCTSkipUnless(
             environment["OPENCLAW_IOS_LIVE_SETUP_CODE"]?.isEmpty == false,
             "Provide a fresh isolated-Gateway setup code through the test runner environment")
