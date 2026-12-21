@@ -699,13 +699,57 @@ describe("redactSecrets", () => {
     expect(output.permissions).toEqual(input.permissions);
   });
 
-  it("preserves known transport codes only in object cause chains", () => {
+  it("preserves known transport and policy codes only in object cause chains", () => {
     const cases: { input: unknown; expected: unknown }[] = [
       {
         input: { cause: { code: "EAI_AGAIN", cause: { code: "EAI_AGAIN" } } },
         expected: { cause: { code: "EAI_AGAIN", cause: { code: "EAI_AGAIN" } } },
       },
       { input: { Cause: { CODE: "EAI_AGAIN" } }, expected: { Cause: { CODE: "EAI_AGAIN" } } },
+      {
+        input: {
+          cause: {
+            code: "model_request_policy_denied",
+            cause: { code: "model_request_policy_denied" },
+            token: "opaque-neighbor-secret",
+          },
+        },
+        expected: {
+          cause: {
+            code: "model_request_policy_denied",
+            cause: { code: "model_request_policy_denied" },
+            token: "opaque…cret",
+          },
+        },
+      },
+      {
+        input: { Cause: { CODE: "model_request_policy_denied" } },
+        expected: { Cause: { CODE: "model_request_policy_denied" } },
+      },
+      {
+        input: { cause: { code: "MODEL_REQUEST_POLICY_DENIED" } },
+        expected: { cause: { code: "MODEL_…NIED" } },
+      },
+      {
+        input: { cause: { code: "model_request_policy_denied-secret" } },
+        expected: { cause: { code: "model_…cret" } },
+      },
+      {
+        input: { oauth: { cause: { code: "model_request_policy_denied" } } },
+        expected: { oauth: { cause: { code: "model_…nied" } } },
+      },
+      {
+        input: { cause: [{ code: "model_request_policy_denied" }] },
+        expected: { cause: [{ code: "model_…nied" }] },
+      },
+      {
+        input: { cause: { code: ["model_request_policy_denied"] } },
+        expected: { cause: { code: ["model_…nied"] } },
+      },
+      {
+        input: [{ cause: { code: "model_request_policy_denied" } }],
+        expected: [{ cause: { code: "model_…nied" } }],
+      },
       {
         input: { cause: { code: "UND_ERR_BODY_TIMEOUT" } },
         expected: { cause: { code: "UND_ERR_BODY_TIMEOUT" } },
@@ -736,12 +780,15 @@ describe("redactSecrets", () => {
     }
   });
 
-  it("keeps secret masking ahead of known transport code preservation", () => {
-    registerSecretValueForRedaction("EAI_AGAIN");
-    const output = redactSecrets({ cause: { code: "EAI_AGAIN", token: "opaque-neighbor-secret" } });
-    expect(output.cause.code).not.toBe("EAI_AGAIN");
-    expect(output.cause.token).not.toBe("opaque-neighbor-secret");
-  });
+  it.each(["EAI_AGAIN", "model_request_policy_denied"])(
+    "keeps secret masking ahead of diagnostic code preservation (%s)",
+    (code) => {
+      registerSecretValueForRedaction(code);
+      const output = redactSecrets({ cause: { code, token: "opaque-neighbor-secret" } });
+      expect(output.cause.code).not.toBe(code);
+      expect(output.cause.token).not.toBe("opaque-neighbor-secret");
+    },
+  );
 
   it("preserves diagnostic codes and source paths while masking authorization fields", () => {
     const output = redactSecrets({

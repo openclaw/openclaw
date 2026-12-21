@@ -26,6 +26,7 @@ export function shouldRedactStructuredAuthorizationCode(
     normalizedPath.length > 1 &&
     normalizedPath.slice(0, -1).every((part) => part === "cause") &&
     (isKnownTransportErrorCode(transportCode) ||
-      transportCode === "OPENAI_ACCESS_PROGRAM_UNAVAILABLE")
+      transportCode === "OPENAI_ACCESS_PROGRAM_UNAVAILABLE" ||
+      transportCode === "model_request_policy_denied")
   );
 }
