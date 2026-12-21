@@ -197,3 +197,26 @@ export function resolvePromptCacheLifetimeMs(params: {
     resolveDeclaredPromptCacheLifetimeMs(params.model, params.retention)
   );
 }
+
+export function usesAnthropicOneHourCacheWriteSurcharge(params: {
+  provider: string;
+  modelId: string;
+  modelApi?: string;
+  retention?: "none" | "short" | "long";
+  cacheControlFormat?: string;
+  supportsLongCacheRetention?: boolean;
+}): boolean {
+  if (params.retention !== "long") {
+    return false;
+  }
+  if (
+    isAnthropicFamilyCacheTtlEligible({
+      provider: params.provider,
+      modelId: params.modelId,
+      modelApi: params.modelApi,
+    })
+  ) {
+    return params.supportsLongCacheRetention !== false;
+  }
+  return params.cacheControlFormat === "anthropic" && params.supportsLongCacheRetention === true;
+}

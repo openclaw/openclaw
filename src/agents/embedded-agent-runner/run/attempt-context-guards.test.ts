@@ -49,6 +49,7 @@ vi.mock("../cache-ttl.js", () => ({
   readCacheTtlEntries: () => [],
   isCacheTtlEligibleProvider: hoisted.isCacheTtlEligibleProvider,
   readLastCacheTtlTimestamp: hoisted.readLastCacheTtlTimestamp,
+  usesAnthropicOneHourCacheWriteSurcharge: () => false,
 }));
 
 import { installEmbeddedAttemptContextGuards } from "./attempt-setup.js";
@@ -533,7 +534,7 @@ describe("installEmbeddedAttemptContextGuards", () => {
         config: {
           agents: { defaults: { contextPruning: { mode: "cache-ttl", ttl: "30m" } } },
         } as never,
-        model: pricedOpenAiModel,
+        model: pricedOpenAiModel as never,
         modelId: pricedOpenAiModel.id,
         provider: pricedOpenAiModel.provider,
       };
