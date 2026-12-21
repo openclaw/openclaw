@@ -3,6 +3,7 @@ import { GatewayClientRequestError } from "../../../../packages/gateway-client/s
 import type { SessionsDeleteParams } from "../../../../packages/gateway-protocol/src/index.js";
 import { runOutsideAdmittedTurnScopes } from "../../../auto-reply/reply/queue/drain-admission-scope.js";
 import { isSessionLifecycleChangedGatewayError } from "../../../config/sessions/lifecycle.js";
+import { isSameSessionOccurrence } from "../../../config/sessions/session-archive-undo.js";
 import { assertCapturedSessionEntryReadSource } from "../../../config/sessions/session-entry-read-source.js";
 import type { CapturedSessionEntryReadSource } from "../../../config/sessions/session-entry-read-source.types.js";
 import { prepareGatewayLifecycleDispatch } from "../../../gateway/server-lifecycle-runtime-context.js";
@@ -85,8 +86,8 @@ export function captureSubagentChildCleanupSource(
     if (
       captured.deleted === true &&
       !currentSession.entry &&
-      captured.sessionIdentity.sessionId === entry.childSessionIdentity?.sessionId &&
-      captured.sessionIdentity.lifecycleRevision === entry.childSessionIdentity?.lifecycleRevision
+      entry.childSessionIdentity &&
+      isSameSessionOccurrence(captured.sessionIdentity, entry.childSessionIdentity)
     ) {
       // Absence only settles a retry after this process deleted the same child incarnation.
       if (captured.source) {
@@ -99,11 +100,7 @@ export function captureSubagentChildCleanupSource(
   if (authority.status !== "verified") {
     return { status: "changed" };
   }
-  if (
-    captured &&
-    (captured.sessionIdentity.sessionId !== authority.sessionIdentity.sessionId ||
-      captured.sessionIdentity.lifecycleRevision !== authority.sessionIdentity.lifecycleRevision)
-  ) {
+  if (captured && !isSameSessionOccurrence(captured.sessionIdentity, authority.sessionIdentity)) {
     return { status: "changed" };
   }
   if (!captured) {

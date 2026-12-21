@@ -22,6 +22,7 @@ import {
   BROWSER_TELEMETRY_OFF_REASON,
 } from "./browser-telemetry.ts";
 import type { ApplicationGateway } from "./gateway.ts";
+import { CONTROL_UI_INTERACTIONS_METHOD } from "./interaction-timing.ts";
 
 type Tracer = ReturnType<OTELApi["trace"]["getTracer"]>;
 type Span = ReturnType<Tracer["startSpan"]>;
@@ -407,7 +408,12 @@ export function startBrowserTelemetry(params: {
   setGatewayRequestTracer({
     request: (method) => {
       const activeTracer = tracer();
-      if (!interactions || !activeTracer || method === BROWSER_TELEMETRY_EXPORT_METHOD) {
+      if (
+        !interactions ||
+        !activeTracer ||
+        method === BROWSER_TELEMETRY_EXPORT_METHOD ||
+        method === CONTROL_UI_INTERACTIONS_METHOD
+      ) {
         return undefined;
       }
       const interaction = interactions.claim();
