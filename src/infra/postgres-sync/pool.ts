@@ -19,6 +19,7 @@ import { withWorkerRoleName, workerScriptName } from "../worker-diagnostic-scrip
 import {
   closePostgresPool,
   postgresPoolState as state,
+  recordPostgresPoolFailure,
   type PostgresPoolEndpoint,
   type PostgresPoolEndpoints,
 } from "./pool-state.js";
@@ -191,10 +192,25 @@ export function postgresPoolTransferList(pool?: PostgresPoolEndpoints): MessageP
   return pool?.services.map(({ port }) => port) ?? [];
 }
 
+export function createPostgresPoolUnavailableError(nextStep?: string): Error {
+  const error = new Error(
+    `PostgreSQL I/O service is unavailable.${nextStep ? ` Run ${nextStep}.` : ""}`,
+  );
+  recordPostgresPoolFailure(error);
+  return error;
+}
+
 export function selectPostgresPoolService(): PostgresPoolEndpoint & { nextStep?: string } {
-  const pool = getPostgresPool();
-  const index = (Atomics.add(new Uint32Array(pool.allocation), 0, 1) >>> 0) % 4;
-  return { ...pool.services[index]!, nextStep: pool.nextStep };
+  const { allocation, services, nextStep } = getPostgresPool();
+  const start = Atomics.add(new Uint32Array(allocation), 0, 1) >>> 0;
+  // Use one cursor advance so concurrent callers cannot skip entries in this scan.
+  for (let offset = 0; offset < services.length; offset++) {
+    const endpoint = services[(start + offset) % services.length]!;
+    if (!Atomics.load(new Int32Array(endpoint.signal), 1)) {
+      return { ...endpoint, nextStep };
+    }
+  }
+  throw createPostgresPoolUnavailableError(nextStep);
 }
 
 export async function preparePostgresPoolForUpdate(nextStep: string): Promise<void> {
