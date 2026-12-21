@@ -81,4 +81,6 @@ export const CORE_GATEWAY_METHOD_SPECS_APPENDED = [
     "2026.12",
     { ...CONTROL_PLANE_WRITE, ...PROFILE_DEPENDENT },
   ],
+  ["sessions.newChat.shown", "sessions-subscriptions", "operator.read", "2026.12"],
+  ["sessions.viewers.focused", "sessions-subscriptions", "operator.read", "2026.12"],
 ] as const satisfies readonly CoreGatewayMethodSpecRow[];

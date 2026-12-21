@@ -13,9 +13,18 @@ export type ProviderLocalServiceTarget = {
   service?: ModelProviderLocalServiceConfig & { providerName?: string };
   reconcile?: ProviderLocalServiceReconciler | undefined;
   onReadinessWait?: (waiting: boolean) => void;
+  /**
+   * A chat-open preload: its health checks follow no redirect and leave the health URL's origin
+   * for nothing. It takes no server that fails its own check and restarts no running one. A
+   * request that joins its start makes the start's remaining checks the request's.
+   */
+  forChatPreload?: boolean;
 };
 
-export type ConfiguredProviderLocalServiceTarget = Omit<ProviderLocalServiceTarget, "service">;
+export type ConfiguredProviderLocalServiceTarget = Omit<
+  ProviderLocalServiceTarget,
+  "service" | "forChatPreload"
+>;
 
 export type ProviderLocalServiceLease = { release: () => void };
 
@@ -34,6 +43,7 @@ export type AcquireConfiguredProviderLocalService = (
 export function resolveConfiguredProviderLocalServiceTarget(
   config: OpenClawConfig,
   target: ConfiguredProviderLocalServiceTarget,
+  forChatPreload?: boolean,
 ): ProviderLocalServiceTarget | undefined {
   const provider = config.models?.providers?.[target.providerId];
   if (!provider?.localService) {
@@ -42,7 +52,8 @@ export function resolveConfiguredProviderLocalServiceTarget(
   if (!isConfiguredProviderBaseUrl(target.baseUrl, readConfiguredProviderBaseUrl(provider))) {
     throw new Error(`Local endpoint must match models.providers.${target.providerId}.baseUrl`);
   }
-  return { ...target, service: configuredLocalService(provider) };
+  // Only the host sets forChatPreload; a plugin's target never carries it.
+  return { ...target, service: configuredLocalService(provider), forChatPreload };
 }
 
 function readConfiguredProviderBaseUrl(

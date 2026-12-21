@@ -31,5 +31,7 @@ export const MODELS_SETTINGS = defineSettingsPage({
     "modelProviders.profileOrder.*": { label: "Account priority" },
     "providers.*": { label: "Provider" },
     "modelProviders.installedAgents.*": { label: "Installed agent" },
+    "models.localModels.preloadOnChatOpen": { label: "Preload when a chat opens" },
+    "models.localModels.unloadAfterMs": { label: "Unload after" },
   },
 });

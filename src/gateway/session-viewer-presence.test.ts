@@ -70,6 +70,20 @@ describe("session viewer presence declarations", () => {
     expect(publishPresence).toHaveBeenCalledTimes(calls);
   });
 
+  it("reports only the sessions a changed declaration adds", () => {
+    const { declarations, client } = createDeclarations();
+    const shown = vi.fn();
+
+    declarations.replace("conn-a", ["alpha"], shown);
+    declarations.replace("conn-a", ["alpha", "beta"], shown);
+    declarations.replace("conn-a", ["beta", "alpha"], shown);
+    declarations.replace("conn-a", [], shown);
+    client.invalidated = true;
+    declarations.replace("conn-a", ["gamma"], shown);
+
+    expect(shown.mock.calls).toEqual([[["alpha"]], [["beta"]], [[]]]);
+  });
+
   it("publishes an empty declaration and forgets state on disconnect", () => {
     const { declarations, client, publishPresence, row } = createDeclarations();
     client.connect.device = {
@@ -116,6 +130,34 @@ describe("session viewer presence declarations", () => {
     expect(declarations.isViewedByProfile("alice", "beta")).toBe(false);
     client.invalidated = true;
     expect(declarations.isViewedByProfile("alice", "alpha")).toBe(false);
+  });
+
+  it.each<[string, (client: GatewayWsClient) => void]>([
+    ["invalidated", (client) => void (client.invalidated = true)],
+    ["aborted", (client) => void (client.connectionSignal = AbortSignal.abort())],
+    ["closed", (client) => void (client.socket = { readyState: 3 } as GatewayWsClient["socket"])],
+  ])("reports a shown session until its connection is %s", (_name, end) => {
+    const { declarations, client } = createDeclarations();
+    declarations.replace("conn-a", ["alpha"]);
+    expect([declarations.isViewed("alpha"), declarations.isViewed("beta")]).toEqual([true, false]);
+    expect(declarations.isViewedBy("conn-a", "alpha")).toBe(true);
+    end(client);
+    expect(declarations.isViewed("alpha")).toBe(false);
+    expect(declarations.isViewedBy("conn-a", "alpha")).toBe(false);
+  });
+
+  it("reports a session one connection shows, only for that connection", () => {
+    const { declarations, client } = createDeclarations();
+    declarations.replace("conn-a", ["alpha"]);
+    expect([
+      declarations.isViewedBy(" conn-a ", "alpha"),
+      declarations.isViewedBy("conn-b", "alpha"),
+      declarations.isViewedBy("conn-a", "beta"),
+    ]).toEqual([true, false, false]);
+
+    declarations.stop();
+    client.watchedSessions = ["alpha"];
+    expect(declarations.isViewedBy("conn-a", "alpha")).toBe(false);
   });
 
   it("rejects declarations from inactive connections and after stop", () => {

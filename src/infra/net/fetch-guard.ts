@@ -117,11 +117,13 @@ export class GuardedFetchRedirectError extends Error {
 
 type GuardedFetchInternalOptions = GuardedFetchOptions & {
   managedProxyBypass?: ConfiguredLocalOriginManagedProxyBypass;
+  requireDirectLoopback?: boolean;
   useEnvProxyForEligibleUrls?: boolean;
 };
 
 type GuardedFetchConfiguredLocalOriginOptions = GuardedFetchOptions & {
   configuredLocalOriginBaseUrl: string;
+  requireDirectLoopback?: boolean;
   allowPodmanHostGatewayLinkLocal?: boolean;
 };
 
@@ -440,6 +442,7 @@ async function fetchWithSsrFGuardInternal(
     }
 
     let dispatcher: Dispatcher | null = null;
+    let assertDirectLoopback: (() => void) | undefined;
     let dispatcherLease: PinnedDispatcherLease | undefined;
     let response: Response | undefined;
     const requestController = new AbortController();
@@ -502,7 +505,28 @@ async function fetchWithSsrFGuardInternal(
         assertHostnameAllowedWithPolicy(parsedUrl.hostname, policyForUrl);
       }
 
-      if (canUseTrustedEnvProxy) {
+      if (params.requireDirectLoopback) {
+        const pinned = await resolvePinnedHostname();
+        assertDirectLoopback = () => {
+          if (
+            !shouldUseConfiguredLocalOriginManagedProxyBypass({
+              url: parsedUrl,
+              managedProxyBypass: params.managedProxyBypass,
+              resolvedAddresses: pinned.addresses,
+            })
+          ) {
+            throw new SsrFBlockedError("A direct loopback connection is required");
+          }
+        };
+        assertDirectLoopback();
+        dispatcher = createPinnedDispatcher(
+          pinned,
+          undefined,
+          policyForUrl,
+          timeoutMs,
+          streamTimeoutMs,
+        );
+      } else if (canUseTrustedEnvProxy) {
         dispatcher = createHttp1EnvHttpProxyAgent(
           { ...streamTimeouts, ...envProxyOptions },
           timeoutMs,
@@ -654,6 +678,7 @@ async function fetchWithSsrFGuardInternal(
             throw new TypeError("beforeRequest must be synchronous.");
           }
           assertCurrent?.();
+          assertDirectLoopback?.();
           initiated = true;
           return withOutboundHttpFamily(params.outboundHttpFamily, () =>
             shouldUseRuntimeFetch
