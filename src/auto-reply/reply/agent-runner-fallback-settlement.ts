@@ -10,6 +10,7 @@ import {
   isHostMissingReplyNoticeText,
   resolveReplyExpectation,
 } from "../../agents/reply-completion.js";
+import { hasPendingAutomationContinuation } from "../../cron/automation-result.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import { defaultRuntime } from "../../runtime.js";
 import { resolveDeferredLifecycleTerminal } from "./agent-lifecycle-terminal.js";
@@ -157,12 +158,8 @@ export async function settleAgentFallbackCycle(params: {
       })
     : undefined;
   const successfulSourceReplyDelivery = hasCompletedSourceReplyDeliveryEvidence(runResult);
-  const hasPendingContinuation =
-    runResult.meta?.yielded === true ||
-    runResult.meta?.continuationPending === true ||
-    (runResult.meta?.pendingToolCalls?.length ?? 0) > 0;
   const privateFinalTerminalReply =
-    !hasPendingContinuation &&
+    !hasPendingAutomationContinuation(runResult.meta) &&
     isStrandedPrivateMessageToolFinal({
       replyExpectation: resolveReplyExpectation({
         ...turn.followupRun.run,
