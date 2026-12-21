@@ -33,7 +33,6 @@ import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authori
 import {
   consumeSelectedSystemEventEntries,
   enqueueRequiredSystemEventEntry,
-  hasSystemEventWakeCapacity,
   peekSystemEventEntries,
   resetSystemEventsForTest,
   type SystemEvent,
@@ -41,6 +40,7 @@ import {
 import { createTestPluginApi } from "../plugin-sdk/plugin-test-api.js";
 import type { OpenClawPluginDefinition } from "../plugins/plugin-definition.types.js";
 import type { OpenClawPluginToolFactory } from "../plugins/tool-types.js";
+import { chatRef } from "../sessions/chat-ref.js";
 import * as owedResults from "../sessions/owed.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
@@ -749,6 +749,53 @@ test("tells a woken conversation to end its wait and names its other running com
   }
 });
 
+function fillWakeQueue(sessionKey: string) {
+  return Array.from({ length: 20 }, (_, i) =>
+    expectDefined(enqueueRequiredSystemEventEntry(`other ${i}`, { sessionKey }), "queue slot"),
+  );
+}
+
+test("keeps a stored exit result through a full wake queue and delivers it once there is room", async ({
+  signal,
+}) => {
+  const sessionKey = "agent:main:dashboard:full-queue-exit";
+  await seedOrigin(sessionKey);
+  const chat = chatRef({
+    agentId: "main",
+    sessionKey,
+    storePath: resolveSessionStorePathCore(config.session?.store, { agentId: "main" }),
+  });
+  const stored = vi.spyOn(owedResults, "owe");
+  const withheld = vi.spyOn(owedResults, "withhold");
+  // Exits from earlier tests can settle late; only this conversation's row matters.
+  const ownCall = ([owed]: [owedResults.Owed, ...unknown[]]) => owed.to.sessionKey === sessionKey;
+  const release = path.join(state.workspaceDir, "release-full-queue-exit");
+  const others = fillWakeQueue(sessionKey);
+  try {
+    const exec = backgroundExec(sessionKey, { agentId: "main" });
+    runningSession((await exec("full-queue-exit", waitForRelease(release))).details);
+    await fs.writeFile(release, "release");
+    await vi.waitFor(() => expect(stored.mock.calls.some(ownCall)).toBe(true), WAKE_WAIT);
+    const ownWrite = stored.mock.results[stored.mock.calls.findIndex(ownCall)];
+    await withinTest(expectDefined(ownWrite, "owed write").value, signal);
+    // The refused admission settles within a few reads of the stored row.
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 1_500);
+    });
+    expect(withheld.mock.calls.filter(ownCall)).toEqual([]);
+    expect(await owedResults.shouldWake(chat)).toBe(true);
+  } finally {
+    consumeSelectedSystemEventEntries(sessionKey, others);
+  }
+  await completion(signal);
+  expect(vi.mocked(sessionEvents.enqueueSessionEventForHost).mock.calls.at(-1)?.[0]).toMatch(
+    /^Exec completed .*code 0, [^\n]+\nWAITER_DONE$/,
+  );
+  await vi.waitFor(async () => expect(await owedResults.shouldWake(chat)).toBe(false), WAKE_WAIT);
+  expect(withheld.mock.calls.filter(ownCall)).toEqual([]);
+  await withinTest(waitForExecScope(sessionKey), signal);
+});
+
 test("wakes a dashboard conversation on silent success, with exit, duration, a bounded tail and the output file", async ({
   signal,
 }) => {
@@ -940,7 +987,7 @@ test("a command exit reclaims its queued stall alert and preserves a quiet sibli
             ),
           );
         }
-        expect(hasSystemEventWakeCapacity(sessionKey)).toBe(false);
+        expect(peekSystemEventEntries(sessionKey)).toHaveLength(20);
         await fs.writeFile(release, "release");
         await vi.waitFor(() => {
           expect(pending()).toEqual([

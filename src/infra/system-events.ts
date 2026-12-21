@@ -9,7 +9,6 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { channelRouteDedupeKey } from "../plugin-sdk/channel-route.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import { resolveGlobalMap, resolveGlobalSingleton } from "../shared/global-singleton.js";
 import {
   mergeDeliveryContext,
@@ -61,7 +60,7 @@ export class SystemEventQueueFullError extends Error {
 type SessionQueue = {
   queue: SystemEvent[];
   lastContextKey: string | null;
-  wakeRetry?: { waiters: Map<() => void, number>; flush: (slots?: number) => void };
+  capacityWaiters?: Array<(slots: number) => void>;
 };
 
 const SYSTEM_EVENT_QUEUES_KEY = Symbol.for("openclaw.systemEvents.queues");
@@ -138,8 +137,9 @@ function retireSystemEvents(events: readonly SystemEvent[]): void {
 
 function clearSystemEventQueues(value: Map<string, SessionQueue>) {
   const removed = [...value.values()].flatMap((entry) => {
-    entry.wakeRetry?.flush();
-    return entry.queue.splice(0);
+    const events = entry.queue.splice(0);
+    resumeCapacityWaiters(entry);
+    return events;
   });
   value.clear();
   retireSystemEvents(removed);
@@ -254,64 +254,26 @@ function wakeSlots(entry: SessionQueue) {
   return MAX_EVENTS - entry.queue.filter((event) => wakeEvents.has(event)).length;
 }
 
-export function hasSystemEventWakeCapacity(sessionKey: string) {
-  const entry = getSessionQueue(sessionKey);
-  return !entry || wakeSlots(entry) > 0;
+function resumeCapacityWaiters(entry: SessionQueue) {
+  const waiters = entry.capacityWaiters;
+  const slots = wakeSlots(entry);
+  if (waiters && slots > 0) {
+    delete entry.capacityWaiters;
+    for (const resume of waiters) {
+      resume(slots);
+    }
+  }
 }
 
-export function waitForSystemEventWakeCapacity(sessionKey: string, timeoutMs: number) {
+// Resolves with the free wake slots once the session's queue has room. Undefined means it has room now.
+export function waitForSystemEventWakeCapacity(sessionKey: string): Promise<number> | undefined {
   const entry = getSessionQueue(sessionKey);
   if (!entry || wakeSlots(entry) > 0) {
     return undefined;
   }
-  if (!entry.wakeRetry) {
-    const waiters = new Map<() => void, number>();
-    const flush = (capacity = MAX_EVENTS) => {
-      let slots = capacity;
-      for (const resume of waiters.keys()) {
-        if (slots <= 0) {
-          return;
-        }
-        slots--;
-        resume();
-      }
-      clearTimeout(timer);
-      delete entry.wakeRetry;
-      waiters.clear();
-    };
-    const expire = () => {
-      const now = performance.now();
-      for (const [resume, deadline] of waiters) {
-        if (deadline > now) {
-          timer = setTimeout(expire, Math.ceil(deadline - now));
-          timer.unref?.();
-          return;
-        }
-        waiters.delete(resume);
-        resume();
-      }
-      delete entry.wakeRetry;
-    };
-    let timer = setTimeout(expire, timeoutMs);
-    timer.unref?.();
-    entry.wakeRetry = { waiters, flush };
-  }
-  const retry = entry.wakeRetry;
-  if (retry.waiters.size >= MAX_EVENTS) {
-    return undefined;
-  }
-  const ready = createDeferredCore();
-  const resume = () => ready.resolve();
-  retry.waiters.set(resume, performance.now() + timeoutMs);
-  return {
-    promise: ready.promise,
-    release() {
-      if (retry.waiters.delete(resume)) {
-        resume();
-        retry.flush(wakeSlots(entry));
-      }
-    },
-  };
+  return new Promise((resolve) => {
+    (entry.capacityWaiters ??= []).push(resolve);
+  });
 }
 
 export function enqueueRequiredSystemEventEntry(
@@ -441,6 +403,10 @@ function enqueueOwnedSystemEventEntry(
   }
   entry.queue.push(event);
   retireSystemEvents(replaced);
+  if (replaced.length > 0) {
+    // A passive replacement can free a wake slot.
+    resumeCapacityWaiters(entry);
+  }
   return event;
 }
 
@@ -828,7 +794,7 @@ function drainSystemEventsWith<T>(sessionKey: string, project: (event: SystemEve
     return [];
   }
   const removed = entry.queue.splice(0);
-  entry.wakeRetry?.flush();
+  resumeCapacityWaiters(entry);
   entry.lastContextKey = null;
   queues.delete(key);
   retireSystemEvents(removed);
@@ -858,7 +824,7 @@ function matchesConsumedSystemEvent(queued: SystemEvent, consumed: SystemEvent):
 }
 
 function resetQueueState(key: string, entry: SessionQueue) {
-  entry.wakeRetry?.flush(wakeSlots(entry));
+  resumeCapacityWaiters(entry);
   if (entry.queue.length === 0) {
     entry.lastContextKey = null;
     queues.delete(key);
