@@ -667,19 +667,20 @@ export function createGoogleInteractionsTransportStreamFn(): StreamFn {
             ? parseGeminiAuth(requestApiKey).headers.Authorization
             : undefined;
           const perUserQuota = model.provider === "google" && bearer !== undefined;
+          const streamFunctionCallArguments = perUserQuota
+            ? GOOGLE_PLAN_STREAMED_TOOL_ARGUMENT_MODEL_IDS.has(model.id)
+            : model.provider === "google" &&
+              model.id === "gemini-4-neon" &&
+              isOfficialGoogleAiStudioBaseUrl(model.baseUrl);
           const source = provider.streamSimple(model, context, {
             ...options,
             apiKey:
               model.provider === "google" && bearer
                 ? bearer.slice("Bearer ".length)
                 : requestApiKey,
+            ...(streamFunctionCallArguments ? { streamFunctionCallArguments } : {}),
             ...(perUserQuota
-              ? {
-                  perUserQuota,
-                  streamFunctionCallArguments: GOOGLE_PLAN_STREAMED_TOOL_ARGUMENT_MODEL_IDS.has(
-                    model.id,
-                  ),
-                }
+              ? { perUserQuota }
               : bearer
                 ? {
                     headers: { Authorization: bearer, "x-goog-api-key": null, ...options?.headers },
