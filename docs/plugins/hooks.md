@@ -221,8 +221,8 @@ omitted `event` keeps the preceding value. Higher-priority handlers run first,
 and each handler receives an isolated copy of the latest replacement. Do not
 mutate retained values after returning them.
 
-Discord emits this hook inside ordered admission before serializing or writing
-its durable queue. Other channel plugins can opt in through the
+Discord and Telegram emit this hook inside ordered admission before serializing
+or writing their durable queue. Other channel plugins can opt in through the
 [ingress monitor preparation contract](/plugins/sdk-channel-outbound#durable-ingress-monitors).
 The channel revalidates provider identity and lane after transformation. Errors,
 timeouts (15 seconds by default), cancellation, and retired plugin authority
