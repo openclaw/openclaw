@@ -4,6 +4,29 @@ import UIKit
 @testable import OpenClawWatchApp
 
 struct WatchTypographyTests {
+    @MainActor
+    @Test(arguments: [DynamicTypeSize.large, .xxLarge])
+    func `40 mm chat composer keeps the Write title visible beside the voice button`(_ size: DynamicTypeSize) throws {
+        var titleIsTruncated: Bool?
+        let composer = WatchChatComposer(
+            onComposeMessage: {},
+            onStartVoiceTurn: {},
+            isAwaitingVoiceReply: false,
+            onCancelVoiceTurn: {},
+            isSpeaking: false,
+            onStopSpeaking: {})
+            .overlayPreferenceValue(Text.LayoutKey.self) { labels in
+                titleIsTruncated = labels.first?.layout.isTruncated
+                return Color.clear
+            }
+            .environment(\.locale, Locale(identifier: "en"))
+            .dynamicTypeSize(size)
+            .frame(width: 136)
+
+        _ = try #require(ImageRenderer(content: composer).cgImage)
+        #expect(titleIsTruncated == false)
+    }
+
     @Test func `chat headers identify new replies and keep system messages distinct`() {
         let user = WatchChatItem(id: "1", role: "user", text: "Hello")
         let reply = WatchChatItem(id: "2", role: "assistant", text: "Hello!")

@@ -1325,7 +1325,7 @@ private struct WatchChatEmptyState: View {
     }
 }
 
-private struct WatchChatComposer: View {
+struct WatchChatComposer: View {
     let onComposeMessage: () -> Void
     let onStartVoiceTurn: () -> Void
     let isAwaitingVoiceReply: Bool
@@ -1355,7 +1355,7 @@ private struct WatchChatComposer: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Message OpenClaw")
+            .accessibilityLabel("Write a message")
             .disabled(self.isAwaitingVoiceReply)
 
             Button {
