@@ -86,6 +86,32 @@ it.each([390, 1100])("plays unflagged incoming audio inline at %s px", async (wi
   }
 });
 
+it("keeps file controls on an upload sent as native audio after history reload", async () => {
+  const url = URL.createObjectURL(audioFixture());
+  try {
+    const file = {
+      url,
+      fileName: "Chimes.wav",
+      contentType: "audio/wav",
+      nativeAudio: true,
+      audioUpload: true,
+      origin: "file",
+    };
+    const message = { role: "user", content: "", __openclaw: { media: [file] } };
+    const { attachments } = projectMessageMedia(message, []);
+    const view = mountSolid(() => (
+      <AssistantAttachments attachments={attachments} options={{}} inlinePlayback={false} />
+    ));
+    await expect.element(page.getByText(file.fileName)).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Mute", exact: true }));
+    expect(view.container.querySelector("audio")?.muted).toBe(true);
+    await userEvent.click(page.getByRole("button", { name: "Unmute", exact: true }));
+  } finally {
+    cleanupSolid();
+    URL.revokeObjectURL(url);
+  }
+});
+
 it.each([390, 1100])(
   "keeps the user clip playable beside its plain-text transcript at %s px",
   async (width) => {

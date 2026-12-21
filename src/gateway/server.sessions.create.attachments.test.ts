@@ -110,7 +110,7 @@ test.each(["initial", "follow-up"] as const)(
   },
 );
 
-test.each(["invalid", "over budget"])(
+test.each(["invalid", "over budget", "recording plus upload", "two uploads"])(
   "sessions.create rejects %s recording bytes before saving a mixed turn",
   async (kind) => {
     const { storePath } = await createSessionStoreDir();
@@ -133,10 +133,18 @@ test.each(["invalid", "over budget"])(
         content: bytes.toString("base64"),
       };
     };
+    const upload = (mib: number) => ({
+      ...recording(mib * 1024 * 1024),
+      type: "file",
+      origin: "file",
+    });
     const clips =
       kind === "invalid"
         ? [recording(1)]
-        : [recording(9 * 1024 * 1024), recording(8 * 1024 * 1024)];
+        : [
+            kind === "two uploads" ? upload(9) : recording(9 * 1024 * 1024),
+            kind === "over budget" ? recording(8 * 1024 * 1024) : upload(8),
+          ];
     const result = await directSessionReq(
       "sessions.create",
       {
@@ -167,7 +175,11 @@ test.each(["invalid", "over budget"])(
       error: {
         code: "INVALID_REQUEST",
         message: expect.stringMatching(
-          kind === "invalid" ? /WAV or MP3/ : /exceeds.*limit.*shorter clip or fewer recordings/i,
+          kind === "invalid"
+            ? /WAV or MP3/
+            : kind === "over budget"
+              ? /exceeds.*limit.*shorter clip or fewer recordings/i
+              : /audio exceeds the size limit/i,
         ),
       },
     });

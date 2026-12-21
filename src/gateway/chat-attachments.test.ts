@@ -60,7 +60,10 @@ import {
   stripImageMediaMarkers,
 } from "./chat-attachments.js";
 import { sanitizeChatHistoryMessages } from "./chat-display-projection.sanitize.js";
-import { normalizeRpcAttachmentsToChatAttachments } from "./server-methods/attachment-normalize.js";
+import {
+  initialAudioInspection,
+  normalizeRpcAttachmentsToChatAttachments,
+} from "./server-methods/attachment-normalize.js";
 
 const PNG_1x1 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/woAAn8B9FD5fHAAAAAASUVORK5CYII=";
@@ -714,6 +717,19 @@ it("counts dropped and pasted WAVs together even on text-only routes", async () 
       },
     ),
   ).rejects.toThrow(/audio exceeds the size limit/i);
+  expect(saveMediaBufferMock).not.toHaveBeenCalled();
+});
+
+it("accepts the audio limit with a non-audio sibling before session creation", async () => {
+  const half = wavOfSize(MAX_AUDIO_BYTES / 2).toString("base64");
+  const upload: ChatAttachment = { origin: "paste", content: half };
+  expect(initialAudioInspection([upload, upload])).toEqual([]);
+  const batch = initialAudioInspection([
+    upload,
+    { type: "native-audio", content: half },
+    { origin: "file", fileName: "misleading.wav", mimeType: "audio/wav", content: "aGk=" },
+  ]);
+  await expect(initialRecordingError(batch, MAX_AUDIO_BYTES)).resolves.toBeUndefined();
   expect(saveMediaBufferMock).not.toHaveBeenCalled();
 });
 

@@ -22,6 +22,7 @@ import { AttachmentTooLargeError, prepareMediaAttachment } from "../media/attach
 import {
   ATTACHMENT_OFFLOAD_THRESHOLD_BYTES,
   isGenericContainerMime,
+  type AttachmentInput,
 } from "../media/attachment-processor.runtime.js";
 import type { MediaFact } from "../media/media-facts.js";
 import { probeMediaFilesWithinBudget } from "../media/media-probe.js";
@@ -31,6 +32,7 @@ import { DEFAULT_CHAT_ATTACHMENT_MAX_BYTES } from "./chat-attachment-policy.js";
 import { registerMediaCleanupDrain } from "./server-media-cleanup-lifecycle.js";
 import {
   type ChatAttachment,
+  isAudioInputCandidate,
   normalizeAttachmentBase64,
 } from "./server-methods/attachment-normalize.js";
 import { SessionMutationAuthorizationChangedError } from "./session-mutation-authorization-error.js";
@@ -311,22 +313,31 @@ function normalizeAttachment(att: ChatAttachment, idx: number): NormalizedAttach
 
 class RecordingInputError extends Error {}
 
-function createRecordingPreparer(maxBytes: number, signal?: AbortSignal) {
-  let remaining = MAX_AUDIO_BYTES;
-  return async (input: NormalizedAttachment, inspectOnly = false) => {
+function createAttachmentPreparer(maxBytes: number, signal?: AbortSignal) {
+  let remainingAudio = MAX_AUDIO_BYTES;
+  return async (attachment: ChatAttachment, input: AttachmentInput) => {
+    const recording = attachment.type === "native-audio";
     try {
       const prepared = await prepareMediaAttachment(
-        { ...input, inspectOnly },
-        Math.min(maxBytes, remaining),
+        input,
+        recording ? Math.min(maxBytes, remainingAudio) : maxBytes,
         signal,
       );
-      if (!isNativeAudioMime(prepared.byteMime)) {
+      const audioInput = isAudioInputCandidate(attachment) && isNativeAudioMime(prepared.byteMime);
+      if (recording && !audioInput) {
         throw new RecordingInputError("Recordings must be WAV or MP3 audio.");
       }
-      remaining -= prepared.sizeBytes;
-      return prepared;
+      if (audioInput) {
+        remainingAudio -= prepared.sizeBytes;
+        if (remainingAudio < 0) {
+          throw new RecordingInputError(
+            "The audio exceeds the size limit. Send shorter clips or fewer files together.",
+          );
+        }
+      }
+      return { prepared, recording, audioInput };
     } catch (error) {
-      if (error instanceof AttachmentTooLargeError) {
+      if (recording && error instanceof AttachmentTooLargeError) {
         throw new RecordingInputError(
           "The recording exceeds the size limit. Send a shorter clip or fewer recordings together.",
           { cause: error },
@@ -342,15 +353,13 @@ export async function initialRecordingError(
   maxBytes: number,
   signal?: AbortSignal,
 ): Promise<string | undefined> {
-  const prepareRecording = createRecordingPreparer(maxBytes, signal);
+  const prepare = createAttachmentPreparer(maxBytes, signal);
   try {
     for (const [index, attachment] of attachments.entries()) {
-      if (attachment.type === "native-audio") {
-        await prepareRecording(normalizeAttachment(attachment, index), true);
-      }
+      await prepare(attachment, { ...normalizeAttachment(attachment, index), inspectOnly: true });
     }
   } catch (error) {
-    if (error instanceof RecordingInputError) {
+    if (error instanceof RecordingInputError || error instanceof AttachmentTooLargeError) {
       return error.message;
     }
     throw error;
@@ -412,8 +421,7 @@ export async function parseMessageWithAttachments(
   const offloadedRefs: OffloadedRef[] = [];
   let updatedMessage = message;
   let textOnlyImageOffloadCount = 0;
-  const prepareRecording = createRecordingPreparer(maxBytes, opts?.signal);
-  let audioBytes = 0;
+  const prepare = createAttachmentPreparer(maxBytes, opts?.signal);
   const savedMediaIds: string[] = [];
   const commits: (() => Promise<void>)[] = [];
 
@@ -456,32 +464,16 @@ export async function parseMessageWithAttachments(
       if (b64.length === 0) {
         throw new UnsupportedAttachmentError("empty-payload", `attachment ${label}: empty payload`);
       }
-      const prepared =
-        att.type === "native-audio"
-          ? await prepareRecording(input)
-          : await prepareMediaAttachment(
-              { ...input, imageStorage: opts?.imageStorage },
-              maxBytes,
-              opts?.signal,
-            );
+      const { prepared, recording, audioInput } = await prepare(att, {
+        ...input,
+        imageStorage: opts?.imageStorage,
+      });
       const { sizeBytes, mime: finalMime } = prepared;
       if (
         opts?.imagesForModelOnly &&
         (!prepared.byteMime?.startsWith("image/") || !(await resolveSupportsImages()))
       ) {
         throw new Error(opts.imagesForModelOnly.refusal);
-      }
-      const recording = att.type === "native-audio";
-      const audioInput =
-        isNativeAudioMime(prepared.byteMime) &&
-        (recording || att.origin === "file" || att.origin === "paste");
-      if (audioInput) {
-        audioBytes += sizeBytes;
-        if (audioBytes > MAX_AUDIO_BYTES) {
-          throw new RecordingInputError(
-            "The audio exceeds the size limit. Send shorter clips or fewer files together.",
-          );
-        }
       }
       const nativeAudio = audioInput && (await opts?.supportsAudio?.());
       const providedMime = normalizeMimeType(mime);

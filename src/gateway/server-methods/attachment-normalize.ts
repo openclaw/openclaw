@@ -1,3 +1,5 @@
+import { estimateBase64DecodedBytes } from "@openclaw/media-core/base64";
+import { MAX_AUDIO_BYTES } from "@openclaw/media-core/constants";
 import { asNonNegativeFiniteNumber as normalizeAttachmentNumber } from "@openclaw/normalization-core/number-coercion";
 import type { Static } from "typebox";
 import type { SchemaContract } from "../../../packages/gateway-protocol/src/schema-contract.js";
@@ -27,6 +29,25 @@ export function normalizeAttachmentBase64(content: string): string {
   const base64 = content.trim();
   const header = /^data:[^;,]*(?:;[^,]*)?;base64,/i.exec(base64);
   return header ? base64.slice(header[0].length) : base64;
+}
+
+export function isAudioInputCandidate(attachment: ChatAttachment): boolean {
+  return (
+    attachment.type === "native-audio" ||
+    (attachment.origin !== undefined && attachment.videoUploadId === undefined)
+  );
+}
+
+export function initialAudioInspection(attachments: readonly ChatAttachment[]) {
+  const candidates = attachments.filter(isAudioInputCandidate);
+  const upperBound = candidates.reduce(
+    (bytes, { content }) =>
+      bytes + (typeof content === "string" ? estimateBase64DecodedBytes(content) : 0),
+    0,
+  );
+  return upperBound > MAX_AUDIO_BYTES
+    ? candidates
+    : candidates.filter((item) => item.type === "native-audio");
 }
 
 export function hasIncompleteRecording(normalizedAttachments: readonly ChatAttachment[]): boolean {
