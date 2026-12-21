@@ -514,6 +514,183 @@ it("keeps a distinct preamble with identical text and ignores unprojected or for
   expect(h.updates()).toEqual(["Answer.", "Answer."]);
 });
 
+async function checkLateCommentary(calls: readonly [string] | readonly [string, string]) {
+  const { GATEWAY_CLIENT_CAPS: caps } =
+    await import("../../packages/gateway-protocol/src/client-info.js");
+  const { createAgentEventTestHarness } =
+    await import("../gateway/server-chat.agent-events.test-harness.js");
+  const { subscribeAgentEvents } =
+    await import("../gateway/server-chat.agent-events.test-helpers.js");
+  const { createBroadcastPeer, broadcastFor } =
+    await import("../gateway/server-broadcast.test-support.js");
+  const { withTestTimeout } = await import("../../test/helpers/promise.js");
+  const { withTestDir } = await import("../test-helpers/temp-dir.js");
+  const { loadBundledPluginFacade } =
+    await import("../test-utils/bundled-plugin-public-surface.js");
+  const codex = await loadBundledPluginFacade<{
+    playLateCodexCommentaryForTest(
+      folder: string,
+      run: string,
+      key: string,
+      calls: readonly [string] | readonly [string, string],
+      flush: () => Promise<void>,
+      beforePreview: (round: number) => () => void,
+    ): Promise<string[]>;
+  }>({ pluginId: "codex", artifactBasename: "test-api.js" });
+
+  const { sessionKey, runId } = h;
+  const conn = "editor";
+  const previews = ["PLUM.", "LARK."];
+  const frameCountAfterPreview: number[] = [];
+  const results = ["MINT.", "JADE."];
+  const gw = createAgentEventTestHarness();
+  const peer = createBroadcastPeer<Record<string, unknown>>(conn, false, {
+    client: { id: "cli", mode: "cli", version: "acp", platform: "test" },
+    caps: [
+      caps.CHAT_ONLY_ASSISTANT_TEXT,
+      caps.EXEC_APPROVALS,
+      caps.TOOL_EVENTS,
+      caps.NO_QUESTION_INPUT,
+      caps.SESSION_SCOPED_EVENTS,
+    ],
+    scopes: ["operator.sessions.read", "operator.sessions.write"],
+  });
+  const wire = broadcastFor([peer], {
+    sessionMessageSubscribers: gw.sessionMessageSubscribers,
+    canReceiveSessionEvent: (client, keys) => client === peer.client && keys.includes(sessionKey),
+  });
+  gw.broadcast.mockImplementation(wire.broadcast);
+  gw.broadcastToConnIds.mockImplementation(wire.broadcastToConnIds);
+  gw.register(runId, sessionKey, runId);
+  gw.toolEventRecipients.add(runId, conn);
+  gw.sessionMessageSubscribers.subscribe(conn, sessionKey);
+  const off = subscribeAgentEvents((event) =>
+    event.runId === runId ? gw.handler(event) : undefined,
+  );
+  const work: Promise<void>[] = [];
+  const send = peer.socket.send.getMockImplementation()!;
+  peer.socket.send.mockImplementation((...args) => {
+    send(...args);
+    try {
+      const frame = peer.frames.at(-1)!;
+      if (frame.event === "chat" || frame.event === "agent") {
+        work.push(h.agent.handleGatewayEvent(frame));
+      }
+    } finally {
+      peer.complete();
+    }
+  });
+  const flush = async () => {
+    await off.drain();
+    gw.chatRunState.flushPendingText(runId);
+    await Promise.all(work);
+  };
+  const settled = h.prompt.then((result) => ({
+    result,
+    updates: h.updates(),
+    frames: [...peer.frames],
+  }));
+  try {
+    const source = await withTestDir({ prefix: "acp-commentary-" }, (dir) =>
+      codex.playLateCodexCommentaryForTest(dir, runId, sessionKey, calls, flush, (round) => {
+        const before = h.updates();
+        if (round === 0) {
+          expect(before, "setup: fresh prompt").toEqual([]);
+        } else {
+          expect(before.at(-1), "setup: preceding tool not complete").toBe(
+            calls[round - 1] + ":completed",
+          );
+        }
+        return () => {
+          expect(
+            h.updates().slice(before.length).join(""),
+            "setup: current preview not observed",
+          ).toBe(previews[round]);
+          frameCountAfterPreview.push(peer.frames.length);
+        };
+      }),
+    );
+    expect(source).toEqual(["WREN: GOLD."]);
+    emitAgentEvent({ runId, sessionKey, stream: "lifecycle", data: { phase: "end" } });
+    await flush();
+    const { result, updates, frames } = await withTestTimeout(
+      settled,
+      3000,
+      "ACP prompt did not settle",
+    );
+    const scoped = frames.filter(
+      (f) => f.payload.runId === runId && f.payload.sessionKey === sessionKey,
+    );
+    expect(
+      scoped
+        .filter((f) => f.event === "chat" && f.payload.state === "final")
+        .map((f) => f.payload.message),
+    ).toMatchObject([{ role: "assistant", content: [{ type: "text", text: "WREN: GOLD." }] }]);
+    expect(
+      scoped
+        .filter((f) => f.event === "agent" && f.payload.stream === "tool")
+        .map((f) => f.payload.data),
+    ).toMatchObject(
+      calls.flatMap((toolCallId, i) => [
+        { phase: "start", name: "notes.read", toolCallId },
+        {
+          phase: "result",
+          name: "notes.read",
+          toolCallId,
+          isError: false,
+          result: { result: { content: [{ type: "text", text: results[i] }] } },
+        },
+      ]),
+    );
+    expect(result.stopReason).toBe("end_turn");
+    expect(frameCountAfterPreview).toHaveLength(calls.length);
+    let from = 0;
+    for (const [i, callId] of calls.entries()) {
+      const afterPreview = frames
+        .slice(frameCountAfterPreview[i])
+        .filter(
+          (f) =>
+            f.event === "agent" && f.payload.runId === runId && f.payload.sessionKey === sessionKey,
+        );
+      const tool = afterPreview.findIndex((f) => f.payload.stream === "tool");
+      expect(afterPreview[tool]?.payload.data).toMatchObject({
+        phase: "start",
+        toolCallId: callId,
+      });
+      const items = afterPreview.slice(0, tool).filter((f) => f.payload.stream === "item");
+      expect(items.map((f) => f.payload.data)).toContainEqual(
+        expect.objectContaining({
+          source: "codex-app-server",
+          kind: "preamble",
+          itemId: i === 0 ? "progress" : "next-progress",
+          progressText: previews[i],
+        }),
+      );
+      const start = updates.indexOf(callId + ":in_progress", from);
+      const end = updates.indexOf(callId + ":completed", start + 1);
+      expect(start).toBeGreaterThanOrEqual(from);
+      expect(end).toBe(start + 1);
+      expect(updates.slice(from, start).join("")).toBe(previews[i]);
+      from = end + 1;
+    }
+    expect(updates.slice(from).join("")).toBe("WREN: GOLD.");
+  } finally {
+    await off();
+    await gw.handler.dispose();
+    gw.chatRunState.clear();
+    gw.sessionMessageSubscribers.unsubscribeAll(conn);
+    wire.clients.delete(peer.client);
+    await h.agent.shutdown();
+    h.sessionStore.dispose();
+  }
+}
+
+it("delivers the answer once when a pre-tool preview is later identified as commentary", () =>
+  checkLateCommentary(["read-note"]));
+
+it("preserves both late previews and the answer across two native tools in one prompt", () =>
+  checkLateCommentary(["read-note", "read-other"]));
+
 it("delivers replaced ACPX post-tool answers through Gateway event projection and retires live text", async () => {
   const sessionKey = "agent:main:main";
   const scenario = createPromptScenario({ send: () => ({}) });
