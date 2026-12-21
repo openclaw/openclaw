@@ -1,8 +1,10 @@
 import fs from "node:fs";
 import { performance } from "node:perf_hooks";
 import { constants } from "node:sqlite";
+import { MessageChannel } from "node:worker_threads";
 import { describe, expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import { runInHostedWorkerEndpoint } from "./shared-worker-host-endpoint.js";
 import {
   revokeSqliteDatabaseAdmissions,
   withSqliteDatabaseAdmissionExchange,
@@ -29,6 +31,36 @@ function fixture(options: Parameters<typeof configureSqliteWalMaintenance>[1] = 
   const maintenance = maintain(writer, { databasePath, ...options });
   writer.exec("CREATE TABLE events(value TEXT)");
   return { databasePath, writer, maintenance, sibling: open(databasePath) };
+}
+
+function checkpointMicros() {
+  return BigInt(Math.trunc((performance.timeOrigin + performance.now()) * 1_000));
+}
+
+function workerFixture(
+  activity = new BigInt64Array(new SharedArrayBuffer(2 * BigInt64Array.BYTES_PER_ELEMENT)),
+  slot = 1,
+) {
+  const { port1, port2 } = new MessageChannel();
+  resources.retain(() => {
+    port1.close();
+    port2.close();
+  });
+  const connection = runInHostedWorkerEndpoint(
+    {
+      port: port1,
+      workerData: structuredClone({
+        sqliteWalCheckpointStart: activity,
+        sqliteWalCheckpointSlot: slot,
+      }),
+      ready: true,
+      fail(reason) {
+        throw new Error(reason);
+      },
+    },
+    () => fixture({ autoCheckpointPages: 0 }),
+  );
+  return { ...connection, activity };
 }
 
 function observeCheckpoints(db: ReturnType<typeof open>, advance?: () => void) {
@@ -274,6 +306,130 @@ describe("idle WAL checkpoint ticks", () => {
       );
     },
   );
+
+  it("yields one idle tick to a slow checkpoint on a different worker", async () => {
+    const clock = sqliteSchedulerClock();
+    const { writer, maintenance, activity } = workerFixture();
+    const { counts } = countCheckpoints(writer);
+    const started = checkpointMicros() - 1_000_000n;
+    Atomics.store(activity, 0, started);
+    await clock.advanceBy(10_000);
+    expect(counts.checkpoint).toBe(0);
+    expect(maintenance.health).toBeUndefined();
+    writer.exec("INSERT INTO events VALUES ('another write')");
+    await clock.advanceBy(10_000);
+    expect(counts.checkpoint).toBe(1);
+    expect(maintenance.health?.state).toBe("complete");
+    expect(Atomics.load(activity, 0)).toBe(started);
+    await clock.advanceBy(10_000);
+    expect(counts.checkpoint).toBe(1);
+  });
+
+  it("compares checkpoints across worker clock origins at the 250 ms threshold", () => {
+    const { writer, maintenance, activity } = workerFixture();
+    const { counts } = countCheckpoints(writer);
+    let now = 1_000;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      const peerOrigin = performance.timeOrigin - 30_000;
+      Atomics.store(activity, 0, BigInt(Math.trunc((peerOrigin + 30_751) * 1_000)));
+      maintenance.maintainPeriodic?.({ ...tick, scheduled: true });
+      expect(counts.checkpoint).toBe(1);
+      writer.exec("INSERT INTO events VALUES ('boundary')");
+      now += 1;
+      expect(maintenance.maintainPeriodic?.({ ...tick, scheduled: true })?.deferred).toBe(true);
+      expect(counts.checkpoint).toBe(1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("keeps a later checkpoint visible after the first worker finishes", () => {
+    const activity = new BigInt64Array(new SharedArrayBuffer(2 * BigInt64Array.BYTES_PER_ELEMENT));
+    const first = workerFixture(activity, 0);
+    const second = workerFixture(activity);
+    const { counts } = countCheckpoints(first.writer);
+    let now = 1_000;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      Atomics.store(activity, 0, checkpointMicros());
+      observeCheckpoints(second.writer, () => {
+        Atomics.store(activity, 0, 0n);
+        now += 250;
+        first.maintenance.maintainPeriodic?.({ ...tick, scheduled: true });
+      });
+      second.maintenance.maintainPeriodic?.(tick);
+      expect(counts.checkpoint).toBe(0);
+      expect(Array.from(activity)).toEqual([0n, 0n]);
+      first.maintenance.maintainPeriodic?.({ ...tick, scheduled: true });
+      expect(counts.checkpoint).toBe(1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("keeps explicit, emergency and page-reclamation work eligible during a peer stall", () => {
+    const { writer, maintenance, activity } = workerFixture();
+    const { counts } = countCheckpoints(writer);
+    const started = checkpointMicros() - 1_000_000n;
+    Atomics.store(activity, 0, started);
+    expect(maintenance.maintainPeriodic?.({ ...tick, scheduled: true })?.deferred).toBe(true);
+    maintenance.maintainPeriodic?.(tick);
+    expect(counts.checkpoint).toBe(1);
+    writer.exec("INSERT INTO events VALUES ('urgent')");
+    maintenance.maintainPeriodic?.({ ...tick, scheduled: true, emergency: true });
+    expect(counts.checkpoint).toBe(2);
+    writer.exec("INSERT INTO events VALUES ('periodic')");
+    maintenance.maintainPeriodic?.({ ...tick, maxPages: 1, scheduled: true });
+    expect(counts.checkpoint).toBe(3);
+    expect(Atomics.load(activity, 0)).toBe(started);
+  });
+
+  it("keeps yielding to a live peer past one minute without delaying the next tick", () => {
+    const { writer, maintenance, activity } = workerFixture();
+    const started = checkpointMicros() - 61_000_000n;
+    Atomics.store(activity, 0, started);
+    const { counts } = countCheckpoints(writer);
+    expect(maintenance.maintainPeriodic?.({ ...tick, scheduled: true })?.deferred).toBe(true);
+    expect(counts.checkpoint).toBe(0);
+    maintenance.maintainPeriodic?.({ ...tick, scheduled: true });
+    expect(counts.checkpoint).toBe(1);
+    expect(Atomics.load(activity, 0)).toBe(started);
+  });
+
+  it("yields just one tick while write tracking is suspended", async () => {
+    const clock = sqliteSchedulerClock();
+    const { writer, activity } = workerFixture();
+    const { counts } = countCheckpoints(writer);
+    writer.setAuthorizer(() => constants.SQLITE_OK);
+    Atomics.store(activity, 0, checkpointMicros() - 1_000_000n);
+    await clock.advanceBy(10_000);
+    expect(counts.checkpoint).toBe(0);
+    await clock.advanceBy(10_000);
+    expect(counts.checkpoint).toBe(1);
+  });
+
+  it("shows idle inspection to peers without publishing checkpoint health", () => {
+    const { writer, maintenance, activity } = workerFixture();
+    const before = checkpointMicros();
+    const samples: bigint[] = [];
+    observeCheckpoints(writer, () => {
+      samples.push(Atomics.load(activity, 1));
+    });
+    expect(maintenance.inspectIdle?.()).toBe("healthy");
+    expect(samples).toHaveLength(1);
+    expect(samples[0]).toBeGreaterThanOrEqual(before);
+    expect(samples[0]).toBeLessThanOrEqual(checkpointMicros());
+    expect(Atomics.load(activity, 1)).toBe(0n);
+    expect(maintenance.health).toBeUndefined();
+    writer.exec("INSERT INTO events VALUES ('second')");
+    maintenance.maintainPeriodic?.({ ...tick, scheduled: true });
+    expect(samples).toHaveLength(2);
+    expect(samples[1]).toBeGreaterThanOrEqual(before);
+    expect(samples[1]).toBeLessThanOrEqual(checkpointMicros());
+    expect(Atomics.load(activity, 1)).toBe(0n);
+    expect(maintenance.health?.state).toBe("complete");
+  });
 
   it("yields only one scheduled tick and still admits explicit checkpoints", async () => {
     const clock = sqliteSchedulerClock();
