@@ -25,11 +25,16 @@ import {
   type SessionActorStorageBinding,
 } from "./session-actor-storage-binding.js";
 import { readSessionActorStorageResult } from "./session-actor-storage-result.js";
+import type { ParentForkInheritedTranscript } from "./session-parent-fork-copy.types.js";
 import {
   forkMemorySessionEntryFromParent,
   readMemoryParentForkSource,
 } from "./session-parent-fork-memory.js";
-import { forkParentEntryInWorker, forkParentTranscriptInWorker } from "./session-parent-fork.js";
+import {
+  forkParentEntryInWorker,
+  forkParentTranscriptInWorker,
+  planParentForkCopyInWorker,
+} from "./session-parent-fork.js";
 import type { ParentForkEntryPatch, ParentForkEntryParams } from "./session-parent-fork.types.js";
 import { loadSessionTranscriptEvents } from "./session-transcript-events.js";
 import { withSessionTranscriptHydrationCaller } from "./session-transcript-hydration-caller.js";
@@ -47,6 +52,7 @@ export async function prepareSessionForkTranscript(
       status: "prepared";
       transcript: { sessionId: string; sessionFile: string };
       events: ReturnType<typeof buildForkedChildTranscriptEvents>;
+      inheritedTranscript?: ParentForkInheritedTranscript;
     }
 > {
   const memory = getSessionActorStorageBinding({ sessionActor: input.sessionActor });
@@ -88,6 +94,46 @@ export async function prepareSessionForkTranscript(
     sessionId: params.parentEntry.sessionId,
     storePath: resolved.path ?? params.storePath,
   };
+  const parentSessionFile = formatLegacySqliteSessionMarkerForScope({
+    ...resolved,
+    ...sourceScope,
+  });
+  if (
+    !memorySource &&
+    !captureSessionActorStorageOwner(
+      {
+        agentId: params.agentId,
+        sessionKey: params.sessionKey,
+        storePath: params.targetStorePath ?? params.storePath,
+      },
+      authority,
+    )
+  ) {
+    const sessionId = params.targetSessionId ?? randomUUID();
+    const plan = await planParentForkCopyInWorker(params, {
+      sessionId: params.parentEntry.sessionId,
+      parentSessionFile,
+      targetSessionId: sessionId,
+      limit: {
+        enforceTokenLimit: params.enforceTokenLimit,
+        forkFrom: params.forkFrom,
+        maxTokens: params.maxTokens,
+        parentEntry: params.parentEntry,
+      },
+    });
+    params.commitGuard?.();
+    if (plan.status === "prepared") {
+      return {
+        status: "prepared" as const,
+        transcript: { sessionId, sessionFile: params.sessionKey },
+        events: plan.events,
+        ...(plan.inheritedTranscript ? { inheritedTranscript: plan.inheritedTranscript } : {}),
+      };
+    }
+    if (plan.status !== "unsupported") {
+      return plan;
+    }
+  }
   let source: ParentForkSourceTranscript | null;
   if (memorySource) {
     source = memorySource.source;
@@ -127,7 +173,7 @@ export async function prepareSessionForkTranscript(
       sessionFile: params.sessionKey,
     },
     events: buildForkedChildTranscriptEvents({
-      parentSessionFile: formatLegacySqliteSessionMarkerForScope({ ...resolved, ...sourceScope }),
+      parentSessionFile,
       source,
       targetSessionId: sessionId,
     }),

@@ -107,6 +107,8 @@ export function appendTranscriptEventInTransaction(
         : "unknown";
   const persistedEvent =
     options.eventJson === undefined ? canonicalizeTranscriptEventMedia(event) : event;
+  const storedPayload =
+    persistedEvent === event && isRecord(event) ? options.storedPayloads?.get(event) : undefined;
   return withSqliteDatabaseWriteScope(
     database.db,
     [scope.sessionKey, sqliteSessionIdWriteScope(scope.sessionId)],
@@ -244,6 +246,7 @@ export function appendTranscriptEventInTransaction(
           ? insertEvent.withIdentity
           : undefined;
       const eventJson =
+        storedPayload?.eventJson ??
         options.eventJson ??
         withoutSqliteDatabaseWriteScope(database.db, () => JSON.stringify(persistedEvent));
       const serializedBytes = transcriptSerializedBytes(database.db, eventJson);
@@ -255,8 +258,9 @@ export function appendTranscriptEventInTransaction(
           seq,
           eventJson,
           createdAt,
-          parsedEvent: options.eventJson === undefined ? undefined : persistedEvent,
-          preparedPayload: options.preparedPayload,
+          parsedEvent:
+            options.eventJson === undefined && !storedPayload ? undefined : persistedEvent,
+          preparedPayload: storedPayload ?? options.preparedPayload,
         };
         row.preparedPayload = insertEvent.prepare(row);
         if (batch) {

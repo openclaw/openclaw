@@ -23,6 +23,7 @@ export type TranscriptInsertRow = {
 export type TranscriptAppendOptions = {
   eventJson?: string;
   preparedPayload?: PreparedTranscriptPayload;
+  storedPayloads?: WeakMap<object, PreparedTranscriptPayload>;
   allowStoredAlias?: boolean;
   onPlaceholderInserted?: (placeholder: { sessionKey: string; sessionId: string }) => void;
   idempotencyKeyMode?: "dedupe" | "preserve-owner" | "relocate-owner";

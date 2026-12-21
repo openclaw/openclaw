@@ -2,6 +2,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
+import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import {
   withSessionEntryCreationPublication,
   runWithSessionEntryCreationPublication,
@@ -34,6 +35,16 @@ import {
 import { prepareSessionMaintenancePreservation } from "./store-maintenance-preserve.js";
 import { resolveMaintenanceConfig } from "./store-maintenance-runtime.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
+
+function requireCompleteTranscriptEvents(created: {
+  transcriptEvents?: readonly TranscriptEvent[];
+  inheritedTranscript?: unknown;
+}) {
+  if (created.inheritedTranscript) {
+    throw new Error("Memory session creation cannot copy inherited SQLite transcript rows");
+  }
+  return created.transcriptEvents;
+}
 
 export function patchSessionActorEntryInScope(
   scope: SessionActorStorageScope,
@@ -299,7 +310,7 @@ async function createSessionActorEntryWithTranscript<TError>(
               expected: prepared.targetEntry,
               label: options.label,
               cwd: options.cwd,
-              transcriptEvents: created.transcriptEvents,
+              transcriptEvents: requireCompleteTranscriptEvents(created),
               owner: options.resolveOwnerAssignment?.(),
             },
           },

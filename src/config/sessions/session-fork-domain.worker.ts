@@ -1,4 +1,5 @@
 import type { SqliteWorkerBackend } from "../../infra/sqlite-worker-contract.js";
+import { planSqliteParentForkCopy } from "./session-accessor.sqlite-parent-plan.js";
 import {
   bindSessionWorkerBackend,
   type SessionWorkerDatabaseBinding,
@@ -25,6 +26,9 @@ export function bindSqliteWorkerBackend(
       }
       if (command.type === "session.parentFork.source") {
         return readParentForkSource(command.input, context);
+      }
+      if (command.type === "session.parentFork.copyPlan") {
+        return planSqliteParentForkCopy(context.open(), command.input);
       }
       if (command.type === "session.parentFork.commit") {
         return commitParentFork(command.input, context);

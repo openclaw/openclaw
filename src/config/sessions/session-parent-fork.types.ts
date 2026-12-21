@@ -1,6 +1,10 @@
 import type { SessionEntryReplacementPublication } from "./session-accessor.sqlite-entry-cache.types.js";
 import type { ParentForkSourceTranscript } from "./session-accessor.sqlite-parent-fork.js";
 import type {
+  SqliteParentForkCopyPlan,
+  SqliteParentForkCopyPlanInput,
+} from "./session-accessor.sqlite-parent-plan.js";
+import type {
   ForkSessionEntryFromParentTargetParams,
   ForkSessionEntryFromParentTargetResult,
   ForkSessionFromParentTranscriptParams,
@@ -56,6 +60,10 @@ export type SessionForkOperations = {
   "session.parentFork.source": {
     input: { sessionId: string; forkFrom?: "last-completed" };
     output: ParentForkSourceTranscript | null;
+  };
+  "session.parentFork.copyPlan": {
+    input: SqliteParentForkCopyPlanInput;
+    output: SqliteParentForkCopyPlan;
   };
   "session.parentFork.commit": { input: ParentForkCommit; output: SessionEntryPatchReceipt };
   "session.messageCut.fork": {

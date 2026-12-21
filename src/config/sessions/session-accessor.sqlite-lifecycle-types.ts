@@ -33,12 +33,12 @@ import type {
 import type {
   SessionEntryCommitContext,
   SessionEntryCreateWithTranscriptOptions,
-  TranscriptEvent,
 } from "./session-accessor.types.js";
 import type { CanonicalSessionReaderContinuation } from "./session-canonical-key.js";
 import type { SessionCreationOperation } from "./session-creation-operation.js";
 import type { SessionOwnerAssignment } from "./session-entry-provenance.js";
 import type { SessionMcpStoreSource } from "./session-mcp-store-admission.js";
+import type { PreparedCreationTranscript } from "./session-parent-fork-copy.types.js";
 import type { SessionMaintenancePreservationSnapshot } from "./store-maintenance-preserve-snapshot.types.js";
 import type { ResolvedSessionMaintenanceConfig } from "./store-maintenance.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
@@ -138,11 +138,7 @@ export type ProjectedLifecycleCommitInput = {
 
 type SessionLifecycleCreation = {
   receipt?: { operation: SessionCreationOperation; sessionKey: string; entry: SessionEntry };
-  preparedTranscript?: {
-    sessionKey: string;
-    sessionId: string;
-    events: readonly TranscriptEvent[];
-  };
+  preparedTranscript?: PreparedCreationTranscript;
   ownerAssignment?: { sessionKey: string; owner: SessionOwnerAssignment };
 };
 

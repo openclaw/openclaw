@@ -14,6 +14,7 @@ import type { SessionEntryCommitContext } from "./session-entry-commit-context.j
 import type { SessionOwnerAssignment } from "./session-entry-provenance.js";
 import type { CapturedSessionEntryReadSource } from "./session-entry-read-source.types.js";
 import type { SessionEntryProjection } from "./session-entry-snapshot-values.js";
+import type { ParentForkInheritedTranscript } from "./session-parent-fork-copy.types.js";
 import type {
   PreparedSessionMentionInvitation,
   SessionMentionInvitation,
@@ -633,7 +634,12 @@ export type SessionEntryCreateWithTranscriptResult<TError = string> =
   | { ok: false; error: string; phase: "transcript" };
 
 export type SessionEntryCreateWithTranscriptPrepareResult<TError = string> =
-  | { ok: true; entry: SessionEntry; transcriptEvents?: readonly TranscriptEvent[] }
+  | {
+      ok: true;
+      entry: SessionEntry;
+      transcriptEvents?: readonly TranscriptEvent[];
+      inheritedTranscript?: ParentForkInheritedTranscript;
+    }
   | { ok: false; error: TError };
 
 export type { SessionEntryCommitContext } from "./session-entry-commit-context.js";

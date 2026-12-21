@@ -17,12 +17,12 @@ import {
   emptySessionEntryMaintenancePlan,
 } from "./session-accessor.sqlite-maintenance-store.js";
 import { replaceSessionOwnerInTransaction } from "./session-accessor.sqlite-owner.js";
+import { appendPreparedTranscriptInTransaction } from "./session-accessor.sqlite-parent-fork-copy.js";
 import { readSessionEntryReplacementLabelOwnerKeys } from "./session-accessor.sqlite-replacement-read.js";
 import type {
   SessionEntryReplacementCommit,
   SessionEntryReplacementCommitted,
 } from "./session-accessor.sqlite-replacement-types.js";
-import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
 import { commitSessionCreationReceipt } from "./session-creation-receipts.js";
 import type { SessionEntryWindowRow } from "./session-entry-window.types.js";
 import type { SessionEntryWritePostimages } from "./session-entry-write-postimage.js";
@@ -94,11 +94,11 @@ export function commitSessionEntryReplacementsInDatabase(
   }
   beforeReplacements();
   if (input.preparedTranscript) {
-    const { sessionKey, sessionId, events } = input.preparedTranscript;
-    appendTranscriptEventsInTransaction(
+    const { sessionKey, sessionId } = input.preparedTranscript;
+    appendPreparedTranscriptInTransaction(
       database,
       { agentId: database.agentId, path: database.path, sessionKey, sessionId },
-      events,
+      input.preparedTranscript,
     );
   }
   const previous = new Map<string, SessionEntry>();
