@@ -1524,8 +1524,12 @@ parse_args() {
                 ;;
         esac
     done
+    local number='(0|[1-9][0-9]*)'
+    local prerelease="($number|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+    local build='[0-9A-Za-z-]+'
+    local version_pattern="^v?$number[.]$number[.]$number(-$prerelease([.]$prerelease)*)?([+]$build([.]$build)*)?$"
     if [[ "$USE_BETA" == 1 && -n "$VERSION_EXPLICIT" ]] &&
-        { [[ "$OPENCLAW_VERSION" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+ ]] || is_explicit_package_install_spec "$OPENCLAW_VERSION"; }; then
+        { [[ "$OPENCLAW_VERSION" =~ $version_pattern ]] || is_explicit_package_install_spec "$OPENCLAW_VERSION"; }; then
         ui_info "Explicit version ${OPENCLAW_VERSION} takes precedence over --beta"
         USE_BETA=0
     fi
@@ -3561,7 +3565,7 @@ if ! declare -F extract_openclaw_semver >/dev/null 2>&1; then
 extract_openclaw_semver() {
     local raw="${1:-}"
     raw="${raw//$'\r'/}"
-    if [[ "$raw" =~ v?([0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?(\+[0-9A-Za-z.-]+)?) ]]; then
+    if [[ "$raw" =~ v?([0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z.-]+)?) ]]; then
         printf '%s' "${BASH_REMATCH[1]}"
     fi
 }

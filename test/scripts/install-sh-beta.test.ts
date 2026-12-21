@@ -19,6 +19,14 @@ it.each([
   { cold: false, beta: true, strict: false, project: false, archive: false, pin: "env" },
   { cold: false, beta: true, strict: false, project: false, archive: false, pin: "tag-latest" },
   { cold: false, beta: true, strict: false, project: false, archive: false, pin: "tag-beta" },
+  ...["2026.12.17_preview", "2026.12.17-preview..1", "2026.12.17-rc.01"].map((tag) => ({
+    cold: false,
+    beta: true,
+    strict: false,
+    project: false,
+    archive: false,
+    pin: `tag-${tag}`,
+  })),
 ])(
   "admits the selected --beta target with $cold cold, $beta beta, $strict strict, $project project, $archive archive, pin $pin",
   async (testCase) => {
@@ -47,6 +55,9 @@ it.each([
           name: "openclaw",
           "dist-tags": {
             latest,
+            "2026.12.17_preview": latest,
+            "2026.12.17-preview..1": latest,
+            "2026.12.17-rc.01": latest,
             ...(testCase.beta ? { beta: testCase.archive ? archiveVersion : beta } : {}),
           },
           versions: {
