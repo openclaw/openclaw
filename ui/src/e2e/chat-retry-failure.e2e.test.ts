@@ -1289,7 +1289,7 @@ suite.define(() => {
     });
   });
 
-  it.each(["continue", "expire", "same provider", "no reset"] as const)(
+  it.each(["automatic", "return", "continue", "expire", "same provider", "no reset"] as const)(
     "offers immediate recovery only on a confirmed replacement route during a limit: %s",
     async (finish) => {
       await suite.withPage({ locale: "en-US" }, async ({ page }) => {
@@ -1301,10 +1301,17 @@ suite.define(() => {
         const sibling = { modelProvider: "fixture", model: "example-small" };
         const alternate = { modelProvider: "alternate", model: "replacement" };
         const row = { key: sessionKey, kind: "direct" as const, sessionId: "route-fixture" };
+        const other = {
+          key: "agent:main:other",
+          kind: "direct" as const,
+          sessionId: "other",
+          updatedAt: now,
+        };
+        const background = finish === "return" ? [other] : [];
         const gateway = await installMockGateway(page, {
           sessionKey,
           agentModel: "fixture/default",
-          sessions: [{ ...row, ...limited }],
+          sessions: [{ ...row, ...limited }, ...background],
           models: [
             { id: "default", name: "Default model", provider: "fixture", available: true },
             {
@@ -1336,7 +1343,19 @@ suite.define(() => {
           ...(knownReset ? { rateLimitResetAt: resetAt } : {}),
         };
         const failed = { ...row, updatedAt: now, status: "failed", lastRunId: runId };
-        await gateway.setSessionsListResponse({ sessions: [{ ...failed, ...limited }] });
+        if (finish === "return") {
+          await page
+            .locator(
+              `.sidebar-recent-session[data-session-key="${other.key}"] a.sidebar-recent-session__link`,
+            )
+            .click();
+          await page
+            .getByRole("button", { name: "Stop", exact: true })
+            .waitFor({ state: "hidden" });
+        }
+        await gateway.setSessionsListResponse({
+          sessions: [{ ...failed, ...limited }, ...background],
+        });
         const historyMessages = [
           message("user", prompt, now - 2, ["input", 1, runId]),
           message("assistant", partial, now - 1, ["partial", 2, runId]),
@@ -1391,13 +1410,33 @@ suite.define(() => {
             )
             .toBe(ref);
         };
-        await onLimitedProvider();
         const cancel = failure.getByRole("button", { name: "Cancel", exact: true });
+        if (finish === "return") {
+          await page.goBack();
+          await scheduled();
+          await page.clock.fastForward(31 * 60_000);
+          await failure.getByRole("button", { name: "Try again", exact: true }).waitFor();
+          expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+          return;
+        }
         if (knownReset) {
-          await offer.click();
           await cancel.waitFor();
-          await openChatModelPicker(page);
+          expect(await actions.allTextContents()).toEqual(["Choose another model", "Cancel"]);
+          if (finish === "automatic") {
+            await page.clock.fastForward(29 * 60_000);
+            expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+            await page.clock.fastForward(61_000);
+            expect(await gateway.waitForRequest("chat.send", { after: 1 })).toMatchObject({
+              params: { idempotencyKey: "retry:" + runId },
+            });
+            await failure.waitFor({ state: "detached" });
+            await page.clock.fastForward(30 * 60_000);
+            expect(await gateway.getRequests("chat.send")).toHaveLength(2);
+            return;
+          }
+          await picker.click();
         } else {
+          await onLimitedProvider();
           await picker.click();
           await select(sibling);
           await onLimitedProvider();
@@ -1546,8 +1585,17 @@ suite.define(() => {
         ]);
         expect(await offer.evaluate((button) => button.classList.contains("primary"))).toBe(true);
       };
-      await expectOffer();
-      await offer.click();
+      await description.waitFor();
+      await expect
+        .poll(() => card.locator(".chat-run-failure__action").allTextContents())
+        .toEqual(["Choose another model", "Cancel"]);
+      if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+        await page.setViewportSize({ width: 1280, height: 900 });
+        await card.screenshot({
+          path: path.join(suite.artifactDir, "reset.png"),
+          animations: "disabled",
+        });
+      }
       await card.getByText(/^Trying again at /).waitFor();
       await description.waitFor();
       await cancel.click();

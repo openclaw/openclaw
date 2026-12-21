@@ -78,6 +78,9 @@ const enOpenClawIdDialogs = {
     remoteRetry: "The upgrade didn't finish; your claw is still on the old protocol. Try again.",
     remoteAgain: "Start again",
     remoteError: "Setup couldn’t finish. Check your connection and sign in again.",
+    remoteDiscoveryUnsupported:
+      "Discovery doesn’t support OpenClaw ID v2 yet. Ask the Discovery operator to turn it on, then try again.",
+    remoteDiscoveryRefused: "Discovery didn’t accept this setup. Sign in again and retry.",
     remoteUnknown: "Couldn’t check progress. Refresh to check again.",
     remoteDeviceHelp:
       "Your address hasn’t changed. Open it on each remote device, sign in, then compare codes and approve the request here.",
@@ -113,6 +116,8 @@ const enOpenClawIdDialogs = {
     enrollmentConfirm: "Both devices show the same code.",
     enrollmentApprove: "Approve device",
     enrollmentDeny: "Deny device",
+    enrollmentWaitingForDevice:
+      "Approved here. Waiting for the new device to confirm the same code…",
     enrollmentDenied: "Device request denied.",
     enrollmentApproved: "Device approved. Continue on the new device.",
     enrollmentReadError: "Couldn’t check for a device. Refresh to try again.",
