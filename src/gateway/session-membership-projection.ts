@@ -6,6 +6,7 @@ import {
 import { prepareCanonicalSessionReaderContinuation } from "../config/sessions/session-canonical-key.js";
 import type {
   SessionMembershipFact,
+  SessionMembershipSeed,
   SessionParticipantProjection,
 } from "../config/sessions/session-membership-facts.types.js";
 import { withPreparedSessionParticipants } from "../config/sessions/session-participant-prepared-read.js";
@@ -32,6 +33,7 @@ type Store = {
   all: boolean;
   dirty: Set<string>;
   facts: Map<string, SessionMembershipFact>;
+  seed?: SessionMembershipSeed;
   publishedSource?: SessionEntryPublicationSource;
 };
 const noMembership: readonly string[] = Object.freeze([]);
@@ -88,7 +90,10 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
   };
   const storeNeedsPreparation = (store: Store) => store.all || store.dirty.size > 0;
   const needsPreparation = () => !disposed && [...stores.values()].some(storeNeedsPreparation);
-  function updateTargets(targets: readonly SessionMembershipProjectionTarget[]) {
+  function updateTargets(
+    targets: readonly SessionMembershipProjectionTarget[],
+    seeds?: ReadonlyMap<string, SessionMembershipSeed>,
+  ) {
     if (disposed) {
       return;
     }
@@ -121,6 +126,9 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
           discoveryAgentId: target.discoveryAgentId,
           discoveryOrder: target.discoveryOrder,
         };
+      }
+      if (store.initial) {
+        store.seed ??= seeds?.get(target.storePath);
       }
       nextAliases.set(target.storePath, store);
       if (target.filename) {
@@ -293,7 +301,9 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
       const requests = selected.map((store) => {
         const read: NonNullable<Store["read"]> = { changes: [], rerun: false };
         store.read = read;
-        return { store, read, keys: store.all ? undefined : [...store.dirty] };
+        const seed = store.seed;
+        store.seed = undefined;
+        return { store, read, keys: store.all ? undefined : [...store.dirty], seed };
       });
       const nativeReaders = retainOpenClawAgentDatabaseReadCandidates(
         selected.flatMap(({ target }) => [
@@ -320,7 +330,7 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
           })),
           async (owners) => {
             for (const [index, request] of requests.entries()) {
-              const { store, read, keys } = request;
+              const { store, read, keys, seed } = request;
               const continuation = continuations.find(
                 ({ receipt }) =>
                   receipt.identity === store.target.identity &&
@@ -331,6 +341,7 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
                 sessionKeys: keys,
                 env,
                 continuation: continuation?.receipt,
+                ...(seed ? { seed } : {}),
               });
               await continuation?.prepareCurrent();
               continuation?.assertCurrent();

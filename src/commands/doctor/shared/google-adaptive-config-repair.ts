@@ -771,6 +771,7 @@ function migrateGoogleAdaptiveConfig(params: {
         ...(entriesChanged && nextEntries ? { entries: nextEntries } : {}),
         ...(listChanged && nextList ? { list: nextList } : {}),
       },
+      // SAFETY: the repair retains the input config shape and only replaces migrated agent settings.
     } as OpenClawConfig,
     changes,
   };

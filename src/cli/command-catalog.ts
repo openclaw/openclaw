@@ -61,7 +61,7 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
     policy: {
       configGuard: ({ argv }) => (hasFlag(argv, "--local") ? "run" : "skip"),
       loadPlugins: ({ argv }) => hasFlag(argv, "--local"),
-      pluginRegistry: { scope: "all" },
+      pluginRegistry: { scope: "local-agent" },
       networkProxy: ({ argv }) => (hasFlag(argv, "--local") ? "default" : "bypass"),
     },
   },

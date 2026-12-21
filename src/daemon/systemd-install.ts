@@ -28,7 +28,7 @@ import {
   readManagedServiceEnvKeysFromEnvironment,
 } from "./service-managed-env.js";
 import { withGatewayServiceOperationLock } from "./service-operation-lock.js";
-import { publishServiceFile } from "./service-stage.js";
+import { publishServiceFile, removeReconcileBackups } from "./service-stage.js";
 import {
   hasGatewayServiceLauncherOverride,
   resolveManagedGatewayServiceCommand,
@@ -744,6 +744,7 @@ export async function uninstallSystemdService({
   } else {
     warn(`Systemd service not found at ${unitPath}. Other services were left unchanged.`);
   }
+  await removeReconcileBackups(unitPath);
   if (implicitGateway && defaultProfile) {
     for (const name of LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES) {
       const legacyName = `${name}.service`;

@@ -506,7 +506,7 @@ export const startHostedWorker = serveOwnedWorkerTasks(
         const result = withOpenClawAgentDatabaseReadOnly(
           (database) =>
             readWithCanonicalSessionReaderContinuation(database, request.continuation, () =>
-              readSessionMembershipFactsInDatabase(database, request.sessionKeys),
+              readSessionMembershipFactsInDatabase(database, request.sessionKeys, request.seed),
             ),
           { ...request.database, env: cloneEnvWithPlatformSemantics(request.env) },
         );
