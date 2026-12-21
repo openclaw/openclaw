@@ -933,7 +933,7 @@ async function withRawChatGptServer(
       response.end(`data: ${JSON.stringify(rawCompletion)}\n\n`);
     });
   });
-  const sockets = new WebSocketServer({ noServer: true });
+  const sockets = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
   sockets.on("connection", (socket) => {
     socket.on("message", (raw) => {
       const bytes = Buffer.isBuffer(raw)
