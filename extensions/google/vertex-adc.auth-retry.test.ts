@@ -107,6 +107,52 @@ describe("google vertex ADC google-auth-library failure recovery", () => {
     expect(googleAuthMock).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps retry attempts inside a single 30-second owner deadline after a slow failure", async () => {
+    getAccessTokenMock
+      .mockImplementationOnce(
+        () =>
+          new Promise<string>((_, reject) => {
+            setTimeout(() => reject(new Error("late metadata failure")), 29_000);
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<string>(() => {
+            // Intentionally never resolves to assert the shared 30s owner deadline.
+          }),
+      );
+
+    const pending = resolveGoogleVertexAuthorizedUserHeaders();
+    const expectation = expect(pending).rejects.toMatchObject({ name: "TimeoutError" });
+
+    await vi.advanceTimersByTimeAsync(29_250);
+    expect(googleAuthMock).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(750);
+    await expectation;
+  });
+
+  it("skips retrying when remaining deadline cannot cover backoff while still evicting the client", async () => {
+    getAccessTokenMock
+      .mockImplementationOnce(
+        () =>
+          new Promise<string>((_, reject) => {
+            setTimeout(() => reject(new Error("near-deadline failure")), 29_800);
+          }),
+      )
+      .mockResolvedValueOnce("ya29.next-call-token");
+
+    const failed = resolveGoogleVertexAuthorizedUserHeaders();
+    const failedExpectation = expect(failed).rejects.toThrow("near-deadline failure");
+    await vi.advanceTimersByTimeAsync(29_800);
+    await failedExpectation;
+    expect(googleAuthMock).toHaveBeenCalledTimes(1);
+
+    await expect(resolveGoogleVertexAuthorizedUserHeaders()).resolves.toEqual({
+      Authorization: "Bearer ya29.next-call-token",
+    });
+    expect(googleAuthMock).toHaveBeenCalledTimes(2);
+  });
+
   it("still caches a successful GoogleAuth client", async () => {
     getAccessTokenMock
       .mockResolvedValueOnce("ya29.cached-token")

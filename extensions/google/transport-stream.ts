@@ -41,6 +41,7 @@ import {
   prepareSystemPrompt,
   transformTransportMessages,
 } from "openclaw/plugin-sdk/provider-transport-runtime";
+import { parseRetryAfterHeaderSeconds, sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
 import {
   isRecord,
   normalizeLowercaseStringOrEmpty,
@@ -370,36 +371,24 @@ function resolveGoogleVertexStreamMaxRetryDelayMs(maxRetryDelayMs: number | unde
   return GOOGLE_VERTEX_STREAM_RETRY_MAX_DELAY_MS;
 }
 
-function parseGoogleVertexRetryAfterMs(value: string | null): number | undefined {
-  if (!value) {
-    return undefined;
-  }
-  const trimmed = value.trim();
-  if (!trimmed) {
-    return undefined;
-  }
-  if (/^\d+$/.test(trimmed)) {
-    return Number.parseInt(trimmed, 10) * 1_000;
-  }
-  const timestampMs = Date.parse(trimmed);
-  if (!Number.isFinite(timestampMs)) {
-    return undefined;
-  }
-  return Math.max(0, timestampMs - Date.now());
-}
-
 function resolveGoogleVertexStreamRetryDelayMs(params: {
   response: Response;
   retryIndex: number;
   baseDelayMs: number;
   maxDelayMs: number;
-}): number {
+}): number | undefined {
+  const retryAfterSeconds = parseRetryAfterHeaderSeconds(
+    params.response.headers.get("retry-after"),
+  );
+  if (retryAfterSeconds !== undefined) {
+    const retryAfterMs = Math.ceil(retryAfterSeconds * 1_000);
+    if (retryAfterMs > params.maxDelayMs) {
+      return undefined;
+    }
+    return retryAfterMs;
+  }
   if (params.maxDelayMs <= 0) {
     return 0;
-  }
-  const retryAfterMs = parseGoogleVertexRetryAfterMs(params.response.headers.get("retry-after"));
-  if (retryAfterMs !== undefined) {
-    return Math.min(retryAfterMs, params.maxDelayMs);
   }
   const exponentialDelayMs = params.baseDelayMs * 2 ** Math.max(params.retryIndex - 1, 0);
   const jitterMs = exponentialDelayMs * 0.25 * Math.random();
@@ -408,34 +397,6 @@ function resolveGoogleVertexStreamRetryDelayMs(params: {
 
 function isRetryableGoogleVertexPreStreamResponse(response: Response): boolean {
   return response.status === 429 || response.status === 503;
-}
-
-async function sleepGoogleVertexStreamRetry(ms: number, signal?: AbortSignal): Promise<void> {
-  if (ms <= 0) {
-    return;
-  }
-  await new Promise<void>((resolve, reject) => {
-    let timeout: ReturnType<typeof setTimeout> | undefined;
-    const abort = () => {
-      if (timeout) {
-        clearTimeout(timeout);
-        timeout = undefined;
-      }
-      signal?.removeEventListener("abort", abort);
-      reject(new Error("aborted", { cause: signal?.reason }));
-    };
-    if (signal?.aborted) {
-      abort();
-      return;
-    }
-    signal?.addEventListener("abort", abort, { once: true });
-    timeout = setTimeout(() => {
-      timeout = undefined;
-      signal?.removeEventListener("abort", abort);
-      resolve();
-    }, ms);
-    timeout.unref?.();
-  });
 }
 
 function hasAuthHeaderOverride(headers: ModelRequestHeaders | undefined): boolean {
@@ -504,7 +465,7 @@ async function fetchGooglePreStreamResponse(params: {
   guardedFetch: ReturnType<typeof buildGuardedModelFetch>;
   url: string;
   headers: Record<string, string>;
-  body: string | Uint8Array;
+  body: BodyInit;
   maxRetryDelayMs?: number;
   signal?: AbortSignal;
 }): Promise<Response> {
@@ -529,15 +490,18 @@ async function fetchGooglePreStreamResponse(params: {
       return response;
     }
 
-    retryIndex += 1;
     const delayMs = resolveGoogleVertexStreamRetryDelayMs({
       response,
-      retryIndex,
+      retryIndex: retryIndex + 1,
       baseDelayMs: GOOGLE_VERTEX_STREAM_RETRY_BASE_DELAY_MS,
       maxDelayMs,
     });
+    if (delayMs === undefined) {
+      return response;
+    }
+    retryIndex += 1;
     await response.body?.cancel().catch(() => undefined);
-    await sleepGoogleVertexStreamRetry(delayMs, params.signal);
+    await sleepWithAbort(delayMs, params.signal, { ref: false });
   }
 }
 

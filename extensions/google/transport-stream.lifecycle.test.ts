@@ -182,7 +182,7 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
     }
   });
 
-  it("retries pre-stream 503/429 and strictly clamps Retry-After to maxRetryDelayMs", async () => {
+  it("retries pre-stream 503/429 when Retry-After fits within the local delay allowance", async () => {
     vi.useFakeTimers();
     await makeAuthorizedUserAdcEnv();
     const tokenFetch = vi.fn(async () =>
@@ -192,7 +192,7 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
       .mockResolvedValueOnce(
         new Response(JSON.stringify({ error: { message: "temporarily unavailable" } }), {
           status: 503,
-          headers: { "content-type": "application/json", "retry-after": "3600" },
+          headers: { "content-type": "application/json", "retry-after": "1" },
         }),
       )
       .mockResolvedValueOnce(
@@ -209,17 +209,46 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
       { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
       {
         apiKey: "gcp-vertex-credentials",
-        // Even when the embedded runner passes a 60s outer cap, pre-stream retries stay bounded at 2000ms.
         maxRetryDelayMs: 60_000,
         fetch: tokenFetch,
       } as never,
     );
     const resultPromise = stream.result();
-    await vi.advanceTimersByTimeAsync(2_700);
+    await vi.advanceTimersByTimeAsync(2_200);
     const result = await resultPromise;
 
     expect(guardedFetch).toHaveBeenCalledTimes(3);
     expect(result).toMatchObject(completedResponse);
+  });
+
+  it("does not shorten server Retry-After minimums that exceed the local delay cap", async () => {
+    vi.useFakeTimers();
+    await makeAuthorizedUserAdcEnv();
+    const tokenFetch = vi.fn(async () =>
+      Response.json({ access_token: "ya29.retry-token", token_type: "Bearer", expires_in: 3600 }),
+    );
+    guardedFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: { message: "rate limited" } }), {
+        status: 429,
+        headers: { "content-type": "application/json", "retry-after": "3600" },
+      }),
+    );
+
+    const streamFn = createGoogleVertexTransportStreamFn();
+    const stream = await streamFn(
+      makeVertexModel(),
+      { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
+      {
+        apiKey: "gcp-vertex-credentials",
+        maxRetryDelayMs: 60_000,
+        fetch: tokenFetch,
+      } as never,
+    );
+    const result = await stream.result();
+
+    expect(guardedFetch).toHaveBeenCalledTimes(1);
+    expect(result.stopReason).toBe("error");
+    expect(result.errorMessage).toContain("429");
   });
 
   it("does not retry mid-stream SSE errors after the first chunk arrives", async () => {

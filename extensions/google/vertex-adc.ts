@@ -50,10 +50,6 @@ const GOOGLE_VERTEX_ADC_TOKEN_REFRESH_TIMEOUT_MS = 30_000;
 const GOOGLE_VERTEX_TOKEN_EXPIRY_BUFFER_MS = 60_000;
 const GOOGLE_VERTEX_DEFAULT_TOKEN_LIFETIME_SECONDS = 3600;
 const GOOGLE_OAUTH_TOKEN_RESPONSE_MAX_BYTES = 1024 * 1024;
-// google-auth-library memoizes its GCE/metadata detection on the GoogleAuth
-// instance, so one transient metadata-server failure poisons that instance for
-// good. After a non-timeout failure we drop the instance and retry once with a
-// fresh one.
 const GOOGLE_VERTEX_AUTHLIB_RETRY_BACKOFF_MS = 250;
 const VERTEX_ADC_TEST_API_KEY = Symbol.for("openclaw.google.vertexAdcTestApi");
 
@@ -325,7 +321,11 @@ function isGoogleAuthTimeoutError(error: unknown): boolean {
 async function requestGoogleAuthAccessToken(
   adcConfig: GoogleAdcConfig | undefined,
   identity: string,
+  timeoutMs: number,
 ): Promise<string | null | undefined> {
+  if (timeoutMs <= 0) {
+    throw new DOMException("request timed out", "TimeoutError");
+  }
   if (cachedGoogleAuthClient?.identity !== identity) {
     cachedGoogleAuthClient = {
       identity,
@@ -344,7 +344,7 @@ async function requestGoogleAuthAccessToken(
   const authClient = cachedGoogleAuthClient;
   try {
     const auth = await authClient.promise;
-    return await withTimeout(auth.getAccessToken(), GOOGLE_VERTEX_ADC_TOKEN_REFRESH_TIMEOUT_MS, {
+    return await withTimeout(auth.getAccessToken(), timeoutMs, {
       createError: () => new DOMException("request timed out", "TimeoutError"),
     });
   } catch (error) {
@@ -359,18 +359,31 @@ async function resolveGoogleVertexAccessTokenViaGoogleAuth(
   adcConfig: GoogleAdcConfig | undefined,
   identity: string,
 ): Promise<string> {
+  const deadlineAt = Date.now() + GOOGLE_VERTEX_ADC_TOKEN_REFRESH_TIMEOUT_MS;
   let token: string | null | undefined;
   try {
-    token = await requestGoogleAuthAccessToken(adcConfig, identity);
+    token = await requestGoogleAuthAccessToken(
+      adcConfig,
+      identity,
+      GOOGLE_VERTEX_ADC_TOKEN_REFRESH_TIMEOUT_MS,
+    );
   } catch (error) {
     if (isGoogleAuthTimeoutError(error)) {
+      throw error;
+    }
+    const remainingBeforeBackoffMs = deadlineAt - Date.now();
+    if (remainingBeforeBackoffMs <= GOOGLE_VERTEX_AUTHLIB_RETRY_BACKOFF_MS) {
       throw error;
     }
     await new Promise<void>((resolve) => {
       const timer = setTimeout(resolve, GOOGLE_VERTEX_AUTHLIB_RETRY_BACKOFF_MS);
       timer.unref?.();
     });
-    token = await requestGoogleAuthAccessToken(adcConfig, identity);
+    const remainingForRetryMs = deadlineAt - Date.now();
+    if (remainingForRetryMs <= 0) {
+      throw error;
+    }
+    token = await requestGoogleAuthAccessToken(adcConfig, identity, remainingForRetryMs);
   }
   const normalized = normalizeOptionalString(token);
   if (!normalized) {
