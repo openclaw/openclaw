@@ -4,7 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, test, vi } from "vitest";
 import { captureMethodCall } from "../../test/helpers/capture-method-call.js";
-import { withinTest } from "../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { createGitHubReadIdentity } from "../agents/github-read-identity.js";
@@ -532,7 +532,7 @@ test.for([false, true])(
           throw new Error("Setup did not receive the run's cancellation signal");
         }
         setupSignal = options.signal;
-        await withinTest(setup.hold(), setupSignal);
+        await withinTest(setup.wait(), setupSignal);
         return {
           code: 0,
           stdout: "",
@@ -568,11 +568,14 @@ test.for([false, true])(
       );
       expect(created?.runStarted).toBe(true);
       key = created.key;
-      await setup.waitForEntry(
-        Promise.resolve(
-          captureSessionControllerSettlement({ scope: storePath, identities: [key] }),
+      await withinTest(
+        awaitGateBeforeSettlement(
+          setup.entered,
+          Promise.resolve(
+            captureSessionControllerSettlement({ scope: storePath, identities: [key] }),
+          ),
+          "setup did not start",
         ),
-        "setup did not start",
         signal,
       );
       expect(setupSignal?.aborted).toBe(false);
