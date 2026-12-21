@@ -2634,11 +2634,19 @@ ensure_openclaw_bin_link() {
 }
 
 
+is_wsl() {
+    [[ -n "${WSL_DISTRO_NAME:-}" ]] && return 0
+    grep -qi microsoft /proc/version 2>/dev/null
+}
+
 check_existing_openclaw() {
-    if [[ -n "$(type -P openclaw 2>/dev/null || true)" ]]; then
+    local candidate
+    while IFS= read -r candidate; do
+        [[ -n "$candidate" ]] || continue
+        [[ -f "$candidate.cmd" ]] && is_wsl && continue
         ui_info "Existing OpenClaw installation detected, upgrading"
         return 0
-    fi
+    done < <(type -aP openclaw 2>/dev/null || true)
     return 1
 }
 
@@ -2932,6 +2940,11 @@ warn_shell_path_missing_dir() {
             printf "    Fish: set -gx PATH \"%s\" \$PATH\n" "$fish_dir"
             ;;
     esac
+    local shadowing_claw=""
+    shadowing_claw="$(PATH="$ORIGINAL_PATH" type -P openclaw 2>/dev/null || true)"
+    if [[ -n "$shadowing_claw" && -x "$dir/openclaw" && "$shadowing_claw" != "$dir/openclaw" ]]; then
+        echo "  Until then, openclaw in this shell runs a different install: ${shadowing_claw}"
+    fi
     echo "  For future shells, check your shell startup file."
 
     local zsh_rc_dir="${ZDOTDIR:-$HOME}"

@@ -498,6 +498,7 @@ targets:
         group: WatchApp/Sources
     dependencies:
       - target: OpenClaw
+      - package: WebRTC
       - package: ESPProvision
       - package: Swabble
         product: SwabbleKit
