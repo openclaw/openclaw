@@ -226,6 +226,38 @@ it("empties retained view roots and ignores detached controls and pending replie
   expect(request).toHaveBeenCalledTimes(2);
 });
 
+it.each([undefined, ownedGrants])(
+  "keeps Refresh available for keyboard retry without stealing focus (%#)",
+  async (snapshot) => {
+    const initial = Promise.withResolvers<unknown>();
+    const retry = Promise.withResolvers<unknown>();
+    const { request } = fixture([initial.promise, retry.promise, grants]);
+    if (snapshot) {
+      initial.resolve(snapshot);
+      await shows("Personal app");
+    } else {
+      initial.reject(new Error("Unavailable"));
+      await shows("Couldn’t load connected apps");
+    }
+    const refresh = button("Refresh")!;
+    refresh.focus();
+    refresh.click();
+    expect(document.activeElement).toBe(refresh);
+    expect(refresh.getAttribute("aria-disabled")).toBe("true");
+    refresh.click();
+    expect(request).toHaveBeenCalledTimes(2);
+    retry.reject(new Error("Unavailable"));
+    await shows("Couldn’t load connected apps");
+    expect(document.activeElement).toBe(button("Refresh"));
+    click("Refresh");
+    const outside = document.createElement("button");
+    document.body.append(outside);
+    outside.focus();
+    await shows("No connected apps yet");
+    expect(document.activeElement).toBe(outside);
+  },
+);
+
 it("retains rows while refreshing and renders the authoritative reply on settlement", async () => {
   const pending = Promise.withResolvers<unknown>();
   const { request } = fixture([ownedGrants, pending.promise, grants]);

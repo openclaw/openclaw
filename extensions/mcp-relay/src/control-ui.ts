@@ -10,6 +10,7 @@ import { loadMessages } from "./i18n/locales.ts";
 import type { RelayGrant } from "./state.js";
 import "./control-ui.css";
 
+type RetryTarget = { button: HTMLButtonElement; grantId?: string };
 type Grants = { grants: RelayGrant[]; caller: RelayCaller; relayUrl: string };
 type Consent = {
   kind: "oauth" | "link";
@@ -157,7 +158,7 @@ const mountConnectedApps: ControlUiView = (container, initialContext) => {
   async function run(
     failure: (cause: unknown) => Message,
     action: (id: number) => Promise<void>,
-    retry?: { button: HTMLButtonElement; grantId: string },
+    retry?: RetryTarget,
   ) {
     if (busy || !current(generation)) {
       return;
@@ -166,7 +167,7 @@ const mountConnectedApps: ControlUiView = (container, initialContext) => {
     busy = true;
     error = undefined;
     notice = undefined;
-    if (snapshot) {
+    if (snapshot || retry) {
       page.querySelector(".mcp-connected-apps__error")?.remove();
       page.querySelector(".mcp-connected-apps__feedback")!.textContent = t(
         "mcpRelay.connectedApps.loading",
@@ -192,14 +193,12 @@ const mountConnectedApps: ControlUiView = (container, initialContext) => {
     } finally {
       if (current(id)) {
         busy = false;
-        render(
-          retry && error && document.activeElement === retry.button ? retry.grantId : undefined,
-        );
+        render(retry && document.activeElement === retry.button ? retry : undefined);
       }
     }
   }
 
-  function refresh() {
+  function refresh(trigger?: HTMLButtonElement) {
     closeDialog();
     let loadingConsent = false;
     return run(
@@ -232,6 +231,7 @@ const mountConnectedApps: ControlUiView = (container, initialContext) => {
           }
         }
       },
+      trigger && document.activeElement === trigger ? { button: trigger } : undefined,
     );
   }
 
@@ -374,18 +374,19 @@ const mountConnectedApps: ControlUiView = (container, initialContext) => {
     );
   }
 
-  function render(focusGrantId?: string) {
+  function render(retry?: RetryTarget) {
     const header = element("header", undefined, "mcp-connected-apps__header");
     const heading = element("div");
     heading.append(
       element("h1", t("mcpRelay.connectedApps.title"), "plugin-page-title"),
       element("p", t("mcpRelay.connectedApps.subtitle")),
     );
-    header.append(
-      heading,
-      button(t("mcpRelay.connectedApps.refresh"), () => void refresh()),
-    );
+    const reload = button(t("mcpRelay.connectedApps.refresh"), () => void refresh(reload));
+    header.append(heading, reload);
     page.replaceChildren(header);
+    if (retry && retry.grantId === undefined) {
+      reload.focus({ preventScroll: true });
+    }
     if (!canUse()) {
       page.append(
         element(
@@ -556,7 +557,7 @@ const mountConnectedApps: ControlUiView = (container, initialContext) => {
           );
         });
         row.append(revoke);
-        if (grant.grantId === focusGrantId) {
+        if (error && grant.grantId === retry?.grantId) {
           revoke.focus({ preventScroll: true });
         }
       }
