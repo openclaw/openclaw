@@ -1,4 +1,8 @@
 import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
+import {
+  getHistoryLimitFromSessionKey,
+  limitHistoryTurns,
+} from "../../agents/embedded-agent-runner/history.js";
 import { resolveEmbeddedSessionContextLimits } from "../../agents/embedded-agent-runner/run/session-context-limits.js";
 import {
   escapeInternalRuntimeContextDelimiters,
@@ -10,11 +14,12 @@ import { normalizeInboundTextNewlines } from "../../auto-reply/reply/inbound-tex
 import type { FinalizedMsgContext } from "../../auto-reply/templating.js";
 import { isSessionTranscriptProjectionUnavailableError } from "../../config/sessions/session-accessor.js";
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
-import type { SessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
+import { captureSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import {
   readRecentUserAssistantTextForSession,
   readRecentUserAssistantTurnsForSession,
 } from "../../config/sessions/transcript.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
 import {
@@ -22,6 +27,7 @@ import {
   extractFirstTextBlock,
   prepareAssistantTranscriptText,
 } from "../../shared/chat-message-content.js";
+import { projectTranscriptForModel } from "../../shared/transcript-model-context.js";
 import { stripInlineDirectiveTagsForDelivery } from "../../utils/directive-tags.js";
 
 type PromptMessage = Record<string, unknown>;
@@ -74,6 +80,8 @@ export async function hasSessionModelContextText(params: {
   sessionKey: string;
   storePath: string;
   text: string;
+  cfg?: OpenClawConfig;
+  accountId?: string;
   signal?: AbortSignal;
 }): Promise<boolean> {
   const text = normalizeInboundTextNewlines(params.text).trim();
@@ -98,13 +106,13 @@ export async function hasSessionModelContextText(params: {
       const { SessionManager } = await import("../../agents/sessions/session-manager.js");
       let manager: Awaited<ReturnType<typeof SessionManager.openModelContextAsync>>;
       try {
-        const target: SessionTranscriptTargetBinding = {
+        const target = captureSessionTranscriptTargetBinding({
           agentId: params.agentId,
           sessionKey: params.sessionKey,
           sessionId: read.value.sessionId,
           storePath: owner.source?.path ?? owner.scope?.storePath ?? params.storePath,
           env: owner.scope?.env,
-        };
+        });
         manager = await SessionManager.openModelContextAsync(target, {
           limits: resolveEmbeddedSessionContextLimits({}),
           signal: params.signal,
@@ -116,7 +124,12 @@ export async function hasSessionModelContextText(params: {
         throw error;
       }
       owner.assertCurrent();
-      return manager.buildSessionContext().messages.some((stored) => {
+      const projected = projectTranscriptForModel(manager.buildSessionContext().messages);
+      const historyLimit = getHistoryLimitFromSessionKey(params.sessionKey, params.cfg, {
+        accountId: params.accountId,
+      });
+      const messages = historyLimit ? limitHistoryTurns([...projected], historyLimit) : projected;
+      return messages.some((stored) => {
         const message = projectRecordedModelPrompt(stored);
         const body =
           message.role === "assistant"

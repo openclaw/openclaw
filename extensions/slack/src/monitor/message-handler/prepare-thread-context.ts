@@ -382,6 +382,8 @@ export async function resolveSlackThreadContextData(params: {
               sessionKey: params.sessionKey,
               storePath: params.storePath,
               text: historyBody(botRoot),
+              cfg: params.ctx.cfg,
+              accountId: params.account.accountId,
               signal: params.abortSignal,
             })
           ) {
