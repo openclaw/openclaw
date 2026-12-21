@@ -583,6 +583,8 @@ export async function prepareEmbeddedAttemptSessionManager(
       !attempt.replayCurrentTranscript &&
       (prepareInitialUserTurnReplay !== undefined || attempt.suppressNextUserMessagePersistence),
     suppressTranscriptOnlyAssistantPersistence: attempt.suppressTranscriptOnlyAssistantPersistence,
+    suppressEchoedAssistantInstruction:
+      attempt.operation === "settled-tool-finalization" ? attempt.prompt : undefined,
     assistantErrorTranscript: attempt.assistantErrorTranscript,
     skipBeforeMessageWriteHooks: attempt.operation === "settled-tool-finalization",
     prepareAssistantTranscriptMessage: attempt.prepareAssistantTranscriptMessage,

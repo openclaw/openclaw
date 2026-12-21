@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { setReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
+import { withAnswerOnlyRecoveryContract } from "../../recovery-nudge-text.js";
 import {
   createMissingReplyNotice,
   MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT,
@@ -23,10 +24,12 @@ import {
 } from "./terminal-resolution.test-support.js";
 import { createTerminalToolPresentationTracker } from "./terminal-tool-presentation.js";
 
-const SETTLED_TOOL_TERMINAL_CONTINUATION_INSTRUCTION =
-  "Your turn ended without a final reply. Give results, not progress. Note unfinished work. If already answered, answer exactly NO_REPLY. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step.";
-const REQUIRED_RESULT_TOOL_TERMINAL_CONTINUATION_INSTRUCTION =
-  "Your turn ended without a final result. Continue from the current transcript and produce the required result now. NO_REPLY is not allowed. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step. Summarize the recorded results in plain text.";
+const SETTLED_TOOL_TERMINAL_CONTINUATION_INSTRUCTION = withAnswerOnlyRecoveryContract(
+  "Your turn ended without a final reply. Give results, not progress. Note unfinished work. If already answered, answer exactly NO_REPLY. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step.",
+);
+const REQUIRED_RESULT_TOOL_TERMINAL_CONTINUATION_INSTRUCTION = withAnswerOnlyRecoveryContract(
+  "Your turn ended without a final result. Continue from the current transcript and produce the required result now. NO_REPLY is not allowed. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step. Summarize the recorded results in plain text.",
+);
 
 describe("resolveSettledTurnFinalizationRequest", () => {
   it.each([true, false])(

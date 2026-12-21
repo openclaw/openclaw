@@ -268,6 +268,37 @@ describe("Copilot harness", () => {
     expect(mocks.attempt).not.toHaveBeenCalled();
   });
 
+  it("rejects echoed settled-turn finalization instructions through projectSettledTurnFinalizationAttemptResult", async () => {
+    const f = fixture();
+    const injectedInstruction =
+      "Your turn ended without a final reply. Give results, not progress. Note unfinished work. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step. Your reply goes directly to the user; output only the final answer with no plan, status narration, or reference to these instructions.";
+    const input = asAttemptParams(params({ prompt: injectedInstruction }));
+    const initialAssistant = {
+      role: "assistant" as const,
+      content: [{ type: "text" as const, text: "initial" }],
+      stopReason: "stop" as const,
+    };
+    const echoedAssistant = {
+      role: "assistant" as const,
+      content: [{ type: "text" as const, text: injectedInstruction }],
+      stopReason: "stop" as const,
+    };
+    nextSession("sdk");
+    mocks.attempt.mockResolvedValueOnce(
+      asCompleteAttemptResult({
+        assistantTexts: [injectedInstruction],
+        currentAttemptCompletedAssistant: echoedAssistant,
+      }),
+    );
+    await f.harness.runAttempt(input);
+    await expect(
+      f.harness.finalizeSettledTurn?.({
+        attempt: asFinalizationAttempt(input),
+        settledAttempt: asCompleteAttemptResult({ messagesSnapshot: [initialAssistant] }),
+      }),
+    ).rejects.toThrow("Settled-turn finalization completed without a visible answer");
+  });
+
   it.each(["standard", "high", "max"])(
     "uses the Fusion %s tier for isolated completions",
     async (fusionTier) => {

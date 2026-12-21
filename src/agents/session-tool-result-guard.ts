@@ -20,6 +20,7 @@ import {
 } from "../sessions/user-turn-transcript-runtime-context.js";
 import { isTranscriptOnlyOpenClawAssistantModel } from "../shared/transcript-only-openclaw-assistant.js";
 import type { AssistantErrorTranscript } from "./assistant-error-transcript.js";
+import { isEchoedAssistantMessage } from "./recovery-nudge-text.js";
 import type { AgentMessage } from "./runtime/index.js";
 import {
   getRawSessionAppendMessage,
@@ -74,6 +75,7 @@ type MessageWriteContext = {
   runId?: string;
   assistantErrorTranscript?: AssistantErrorTranscript;
   suppressTranscriptOnlyAssistantPersistence?: boolean;
+  suppressEchoedAssistantInstruction?: string;
   nextUserMessagePersistence: NextUserMessagePersistence;
   beforeMessageWriteHook?: (
     event: PluginHookBeforeMessageWriteEvent,
@@ -586,6 +588,14 @@ export function installSessionToolResultGuard(
       finalMessage.role === "assistant" &&
       toolCalls.length === 0 &&
       context.suppressTranscriptOnlyAssistantPersistence === true
+    ) {
+      return undefined;
+    }
+    if (
+      finalMessage.role === "assistant" &&
+      toolCalls.length === 0 &&
+      context.suppressEchoedAssistantInstruction &&
+      isEchoedAssistantMessage(finalMessage, context.suppressEchoedAssistantInstruction)
     ) {
       return undefined;
     }

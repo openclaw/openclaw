@@ -164,6 +164,7 @@ export async function runAgentHarnessSettledTurnFinalization(
   params: EmbeddedRunAttemptInternalParams<NativeAwareEmbeddedRunAttemptParams>,
   settledAttempt: EmbeddedRunAttemptResult,
   harness: AgentHarnessImplementation,
+  options?: { finalizationAttempt?: number },
 ) {
   const internalParams: typeof params & {
     systemAgentTool?: SystemAgentToolOptions;
@@ -189,11 +190,16 @@ export async function runAgentHarnessSettledTurnFinalization(
       );
   try {
     modelExecution?.assertCurrent();
+    const baseFinalizationPromptCacheKey = `finalization:${sha256HexPrefixCore(params.runId, 32)}`;
+    const finalizationPromptCacheKey =
+      options?.finalizationAttempt && options.finalizationAttempt > 1
+        ? `${baseFinalizationPromptCacheKey}:attempt-${options.finalizationAttempt}`
+        : baseFinalizationPromptCacheKey;
     const attemptParams = prepareHarnessFinalizationParams(
       {
         ...internalParams,
         operation: "settled-tool-finalization",
-        promptCacheKey: `finalization:${sha256HexPrefixCore(params.runId, 32)}`,
+        promptCacheKey: finalizationPromptCacheKey,
         abortSignal: modelExecution
           ? params.abortSignal
             ? AbortSignal.any([params.abortSignal, modelExecution.signal])
