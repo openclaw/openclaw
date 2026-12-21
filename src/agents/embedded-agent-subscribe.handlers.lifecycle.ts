@@ -4,7 +4,10 @@ import { emitAgentEvent } from "../infra/agent-events.js";
 import { DEGENERATE_OUTPUT_ERROR_CODE } from "../llm/types.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { recordSessionCompacted } from "../sessions/session-state-events.js";
-import { extractErrorHttpStatus } from "../shared/assistant-error-format.js";
+import {
+  extractErrorHttpStatus,
+  isPublicProviderFailureCode,
+} from "../shared/assistant-error-format.js";
 import {
   hasAcceptedSessionSpawn,
   hasCompletionMessageSessionSpawn,
@@ -386,10 +389,9 @@ export function handleAgentEnd(
       ...observedError,
       // Preserve existing policy and usage-limit presentations, not opaque upstream codes.
       providerErrorCode:
-        observedCode === "cyber_policy" ||
+        isPublicProviderFailureCode(observedCode) ||
         observedCode === "MCP_AUTHORIZATION_UNAVAILABLE" ||
         observedCode === DEGENERATE_OUTPUT_ERROR_CODE ||
-        observedCode === "item_conflict" ||
         observedCode === "subscription_sharing_workplace_individual_usage_limit_exceeded" ||
         observedCode === "subscription_sharing_usage_limit_exceeded"
           ? observedCode
