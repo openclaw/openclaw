@@ -22,6 +22,21 @@ export type FormerPeople = {
   nodes: { name: string; state: "waiting" | "paired" }[];
   pendingInvites: number;
 };
+export function distinguishMembers<T extends { accountId: string; label: string }>(members: T[]) {
+  const counts = new Map<string, number>();
+  for (const { label } of members) {
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
+  return members.map((member) => {
+    const duplicate = (counts.get(member.label) ?? 0) > 1;
+    return {
+      ...member,
+      duplicate,
+      label: duplicate ? `${member.label} (${member.accountId})` : member.label,
+    };
+  });
+}
+
 export function remoteSetupMode(status: OpenClawIdStatusResult) {
   if (status.channel !== "local_operator" || status.status.state === "off") {
     return null;

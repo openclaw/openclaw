@@ -16,6 +16,7 @@ import {
 } from "../../lib/openclaw-id/account.ts";
 import { openClawIdFeatureSignal } from "../../lib/openclaw-id/feature-lifetime.ts";
 import {
+  distinguishMembers,
   prepareRemoteSetup,
   supportsOwnerKit,
   type FormerPeople,
@@ -123,7 +124,7 @@ export function showRemoteSetupDialog(options: Options) {
       const [saved, setSaved] = createSignal(false);
       const [matched, setMatched] = createSignal(false);
       const upgrade = () => status().upgrade;
-      const members = () => upgrade()?.members ?? [];
+      const members = createMemo(() => distinguishMembers(upgrade()?.members ?? []));
       const eligible = createMemo(() =>
         members().flatMap(({ accountId, label, role }) =>
           role === null ? [] : [{ accountId, label, role }],

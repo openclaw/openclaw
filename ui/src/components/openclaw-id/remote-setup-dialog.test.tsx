@@ -312,6 +312,41 @@ it.each([null, "archived"])("reviews a replacement for former role %s", async (r
   );
 });
 
+it("distinguishes same-name accounts in reconnect actions and role selection", async () => {
+  const { request } = open(active, active, {
+    ownerDevices: [],
+    members: [
+      { accountId: "acct-1", label: "Alex", role: "operator", state: "not_invited" },
+      { accountId: "acct-2", label: "Alex", role: null, state: "not_invited" },
+    ],
+    nodes: [],
+    pendingInvites: 0,
+  });
+  await shows("Choose role");
+  expect(document.body.textContent).toContain("Alex (acct-1)");
+  expect(document.body.textContent).toContain("Alex (acct-2)");
+  const action = (label: string) =>
+    document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+  expect(action("Invite again · Alex (acct-1)")).toBeTruthy();
+  action("Choose role · Alex (acct-2)")!.click();
+  const picker = () =>
+    document.querySelector<HTMLSelectElement>('select[aria-label="Role for Alex (acct-2)"]');
+  await waitForSolid(() => expect(picker()).toBeTruthy());
+  picker()!.value = "operator";
+  picker()!.dispatchEvent(new Event("change", { bubbles: true }));
+  flush();
+  action("Invite again · Alex (acct-2)")!.click();
+  await shows("Send this private link");
+  expect(document.querySelector("textarea")?.getAttribute("aria-label")).toContain("Alex (acct-2)");
+  expect(request).toHaveBeenCalledWith(
+    "openclawId.membership",
+    expect.objectContaining({
+      action: "inviteMember",
+      audience: { kind: "account_id", value: "acct-2" },
+    }),
+  );
+});
+
 it("keeps the private link available when dismissed during invitation creation", async () => {
   const { request, result } = open(active, active, {
     ownerDevices: [],
@@ -585,6 +620,7 @@ it.each([
     ],
   ],
   ["some", [{ accountId: "morgan", role: "operator" }]],
+  ["duplicate labels", [{ accountId: "morgan", role: "operator" }]],
   ["none", []],
 ] as const)("commits only the reviewed member selection: %s", async (choice, members) => {
   vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
@@ -596,10 +632,20 @@ it.each([
     prove: async () => "proof",
   });
   const status = upgrade("available");
+  if (choice === "duplicate labels") {
+    status.upgrade!.members![1] = { accountId: "sam", label: "Morgan", role: "operator" };
+  }
   const { request } = open(status);
-  await shows("Sam · reader");
+  await shows(choice === "duplicate labels" ? "Select all" : "Sam · reader");
   const inputs = () => [...document.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
   expect(inputs().map((input) => input.checked)).toEqual([true, true, true]);
+  if (choice === "duplicate labels") {
+    expect(
+      inputs()
+        .slice(1)
+        .map((input) => input.labels?.[0]?.textContent),
+    ).toEqual(["Morgan (morgan) · operator", "Morgan (sam) · operator"]);
+  }
   if (choice !== "all") {
     inputs()[choice === "none" ? 0 : 2]!.click();
     flush();
@@ -612,7 +658,12 @@ it.each([
   flush();
   await click("Continue");
   await shows("Confirm and switch");
-  expect(document.body.textContent?.includes("Sam · reader")).toBe(choice === "all");
+  if (choice === "duplicate labels") {
+    expect(document.body.textContent).toContain("Morgan (morgan) · operator");
+    expect(document.body.textContent).not.toContain("Morgan (sam)");
+  } else {
+    expect(document.body.textContent?.includes("Sam · reader")).toBe(choice === "all");
+  }
   expect(document.body.textContent).toContain("can’t be undone");
   status.upgrade!.members![0]!.role = "reader";
   inputs()[0]!.click();

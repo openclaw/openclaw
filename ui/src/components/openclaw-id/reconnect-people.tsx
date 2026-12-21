@@ -7,7 +7,7 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationGateway } from "../../app/gateway.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import { changeMembership, readMembership } from "../../lib/openclaw-id/membership.ts";
-import type { FormerPeople } from "../../lib/openclaw-id/remote-setup.ts";
+import { distinguishMembers, type FormerPeople } from "../../lib/openclaw-id/remote-setup.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { createTimeout } from "../../lib/reactive/timers.ts";
 import { buildNodeJoinCommands } from "../../pages/access/node-commands.ts";
@@ -162,7 +162,7 @@ export function ReconnectPeople(props: {
       ),
     );
   };
-  const rows = () => [...props.people.members, ...props.people.nodes];
+  const rows = () => [...distinguishMembers(props.people.members), ...props.people.nodes];
   const labels = {
     waiting: "openclawId.remoteWaiting",
     paired: "openclawId.remotePaired",
@@ -216,6 +216,18 @@ export function ReconnectPeople(props: {
               "accountId" in person && picker()?.accountId === person.accountId
                 ? picker()
                 : undefined;
+            const action = () =>
+              t(
+                unassigned && !choice()
+                  ? "openclawId.remoteChooseRole"
+                  : "accountId" in person
+                    ? "openclawId.remoteInvite"
+                    : "openclawId.remotePair",
+              );
+            const share = () =>
+              t("accountId" in person ? "openclawId.remoteShare" : "openclawId.remoteRun");
+            const accessibleName = (text: string) =>
+              "accountId" in person && person.duplicate ? `${text} · ${person.label}` : undefined;
             const send = () => invite(person, key(), choice()?.selected);
             return (
               <div class="remote-setup__row">
@@ -262,26 +274,20 @@ export function ReconnectPeople(props: {
                         <button
                           type="button"
                           class="btn"
+                          aria-label={accessibleName(action())}
                           disabled={props.busy || choice()?.selected === ""}
                           onClick={() => void props.run(send)}
                         >
-                          {t(
-                            unassigned && !choice()
-                              ? "openclawId.remoteChooseRole"
-                              : "accountId" in person
-                                ? "openclawId.remoteInvite"
-                                : "openclawId.remotePair",
-                          )}
+                          {action()}
                         </button>
                       </>
                     }
                   >
                     {(invitation) => (
                       <label class="field">
-                        {t(
-                          "accountId" in person ? "openclawId.remoteShare" : "openclawId.remoteRun",
-                        )}
+                        {share()}
                         <textarea
+                          aria-label={accessibleName(share())}
                           readonly
                           value={invitation().value}
                           onFocus={(event) => event.currentTarget.select()}
