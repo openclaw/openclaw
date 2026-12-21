@@ -57,7 +57,6 @@ import {
   gatewayAuthUsesLocalPassword,
   resolveGatewayLocalPassword,
 } from "./setup.finalize-gateway-auth.js";
-import { planGatewayReadiness } from "./setup.finalize-gateway-readiness.js";
 import { resolveWebSearchCredentialSummary } from "./setup.finalize-search.js";
 import { getLocalizedGatewayDaemonRuntimeOptions } from "./setup.service-runtime.js";
 import type { GatewayWizardSettings, WizardFlow } from "./setup.types.js";
@@ -75,6 +74,7 @@ type FinalizeOnboardingOptions = {
 };
 
 const HATCH_TUI_TIMEOUT_MS = 5 * 60 * 1000;
+const SKIP_HEALTH_STARTUP_DEADLINE_MS = 45_000;
 
 async function startSessionGatewayForOnboarding(params: {
   port: number;
@@ -474,12 +474,17 @@ export async function finalizeSetupWizard(
   const probePassword = usesLocalPassword ? resolvedGatewayPassword : undefined;
 
   if (containerWithoutUserSystemd && !opts.skipUi) {
-    sessionGateway = await startSessionGatewayForOnboarding({ port: settings.port, prompter });
+    sessionGateway = await startSessionGatewayForOnboarding({
+      port: settings.port,
+      prompter,
+    });
   }
-  const readinessPlan = planGatewayReadiness(gateway, opts.skipHealth, Boolean(sessionGateway));
 
+  const startedService = gateway.status === "ready" && gateway.action !== "reused";
+  const skipHealth = opts.skipHealth && !sessionGateway;
+  const setupSignal = getAsyncWorkSignal();
   try {
-    if (readinessPlan.awaitReadiness) {
+    if (!skipHealth) {
       const showHealthCheckHelp = () =>
         prompter.note(
           [
@@ -497,7 +502,9 @@ export async function finalizeSetupWizard(
         tlsEnabled: nextConfig.gateway?.tls?.enabled === true,
       });
       const probeOptions = {
-        signal: readinessAbort.signal,
+        signal: setupSignal
+          ? AbortSignal.any([setupSignal, readinessAbort.signal])
+          : readinessAbort.signal,
         url: probeLinks.wsUrl,
         token: settings.authMode === "token" ? settings.gatewayToken : undefined,
         password: probePassword,
@@ -510,7 +517,7 @@ export async function finalizeSetupWizard(
           ? probeGatewayReachable(probeOptions)
           : waitForGatewayReachable({
               ...probeOptions,
-              ...(readinessPlan.startupBudget
+              ...(sessionGateway || startedService
                 ? resolveGatewayStartupTiming()
                 : { deadlineMs: 15_000 }),
             });
@@ -605,12 +612,20 @@ export async function finalizeSetupWizard(
     };
     const displayLinks = await resolveAdvertisedControlUiLinks(controlUiLinkOptions);
     const probeLinks = resolveLocalControlUiProbeLinks(controlUiLinkOptions);
-    if (readinessPlan.probeOnce || (!gatewayProbe.ok && gateway.status !== "failed")) {
-      gatewayProbe = await probeGatewayReachable({
+    if (skipHealth || (!gatewayProbe.ok && gateway.status !== "failed")) {
+      const probeOptions = {
         url: probeLinks.wsUrl,
         token: settings.authMode === "token" ? settings.gatewayToken : undefined,
         password: probePassword,
-      });
+        signal: setupSignal,
+      };
+      gatewayProbe =
+        skipHealth && startedService
+          ? await waitForGatewayReachable({
+              ...probeOptions,
+              deadlineMs: SKIP_HEALTH_STARTUP_DEADLINE_MS,
+            })
+          : await probeGatewayReachable(probeOptions);
     }
     const controlUiEnabled =
       nextConfig.gateway?.controlUi?.enabled ?? baseConfig.gateway?.controlUi?.enabled ?? true;
