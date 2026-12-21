@@ -5627,7 +5627,6 @@
 ["test/scripts/process-fixture-cleanup.test.ts","../../scripts/profile-extension-memory.mts","df3208e76fa47dd90936ee7a11c5e84502ecdfd8507d9200734d91909b867eec",1]
 ["test/scripts/qa-lab-up.test.ts","../../extensions/qa-lab/src/cli.runtime.ts","497239bf7b1f97026743900b4d591cddbac5957ef1c8e1b3d9434a7e5d4bf217",1]
 ["test/scripts/realtime-talk-live-smoke.test.ts","../../extensions/google/realtime-voice-provider.ts","1b0d99e100c6a198d8ab42985b8ad7424c7aded6864c08c29e5818df37ed1a9f",1]
-["test/scripts/realtime-talk-live-smoke.test.ts","../../extensions/openai/realtime-voice-provider.ts","56558f9d0216c069404ca8189f68e80857e5dba319125b220e5cc0978112f162",1]
 ["test/scripts/realtime-talk-live-smoke.test.ts","../../extensions/openai/speech-provider.ts","1b7309b3fec0fa9797fd2c7e92bfb8733b6bfd70dbe2d16f766ccfda656e8631",1]
 ["test/scripts/run-node-boundary.test-support.ts","../../scripts/lib/qa-codex-auth-env.mts","a0d7ac4754fe5e526e5f142bd0c9338ee61c641b77548f9bf77227164c3e04ac",1]
 ["test/scripts/run-node.test-support.ts","../../src/cli/update-cli/update-command-service-publication.js","c3670fd69a37a8f5847fa5a8a08f31327184a7e0389411a38b5cf2f6ae179dcf",1]
