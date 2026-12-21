@@ -153,17 +153,9 @@ async function loadRestartSentinelStartupTask(params: {
     recordLatestUpdateRestartSentinel(payload);
   }
   const sessionKey = updateRun?.origin.sessionKey ?? payload.sessionKey?.trim();
-  const noticePayload =
-    (payload.kind === "config-patch" || payload.kind === "config-apply") &&
-    payload.status === "ok" &&
-    payload.stats?.requiresRestart &&
-    params.startupStartedAt !== undefined &&
-    payload.ts < params.startupStartedAt
-      ? { ...payload, stats: { ...payload.stats, requiresRestart: false } }
-      : payload;
-  const message = formatRestartSentinelMessage(noticePayload);
+  const message = formatRestartSentinelMessage(payload);
   const updateRunId = updateRun?.runId;
-  const summary = summarizeRestartSentinel(noticePayload);
+  const summary = summarizeRestartSentinel(payload);
 
   const run = async () => {
     if (params.signal.aborted || params.shouldRun?.() === false) {
@@ -308,7 +300,17 @@ async function loadRestartSentinelStartupTask(params: {
     let noticeQueueId: string | undefined;
     let noticeQueueCreated = false;
 
-    if (!updateRun?.verification.noticeDelivered && target.kind === "internal") {
+    const completedConfigRestart =
+      (payload.kind === "config-patch" || payload.kind === "config-apply") &&
+      payload.status === "ok" &&
+      payload.stats?.requiresRestart === true &&
+      params.startupStartedAt !== undefined &&
+      payload.ts < params.startupStartedAt;
+    if (
+      target.kind === "internal" &&
+      !completedConfigRestart &&
+      !updateRun?.verification.noticeDelivered
+    ) {
       const { agentId, entry: internalEntry, storePath } = target.session;
       const append = updateRunId
         ? appendUpdateRunFinishedNotice

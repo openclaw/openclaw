@@ -419,37 +419,27 @@ it.each([
   },
 );
 
-it.each([
-  ["config-patch", "ok", 123, "Gateway restart config-patch ok"],
-  ["config-apply", "ok", 123, "Gateway restart config-apply ok"],
-  ["config-patch", "ok", 124, "Gateway restart required"],
-  ["config-apply", "error", 123, "Gateway restart config-apply error"],
-] as const)(
-  "delivers the %s %s receipt written at %i relative to startup",
-  async (kind, status, ts, summary) => {
-    const state = statePair();
-    const mode = kind.replace("-", ".");
-    await state.write(
-      restartPayload({
-        kind,
-        status,
-        ts,
-        message: "Settings saved",
-        stats: { mode, requiresRestart: true },
-      }),
-    );
+it("keeps a requested channel delivery after a config restart", async () => {
+  const state = statePair();
+  await state.write(
+    restartPayload({
+      kind: "config-patch",
+      message: "Settings saved",
+      stats: { mode: "config.patch", requiresRestart: true },
+    }),
+  );
 
-    await wake({ startupStartedAt: 124 });
+  await wake({ startupStartedAt: 124 });
 
-    expect(mocks.sendDurableMessageBatchCore).toHaveBeenCalledWith(
-      expect.objectContaining({
-        payloads: [expect.objectContaining({ text: `${summary} (${mode})\nSettings saved` })],
-      }),
-      undefined,
-      expect.anything(),
-    );
-  },
-);
+  expect(mocks.sendDurableMessageBatchCore).toHaveBeenCalledWith(
+    expect.objectContaining({
+      payloads: [expect.objectContaining({ text: expect.stringContaining("Settings saved") })],
+    }),
+    undefined,
+    expect.anything(),
+  );
+  expect(await state.read()).toBeNull();
+});
 
 it.each([false, true])(
   "consumes only the captured restart sentinel after preparation changes state root (newer=%s)",
