@@ -84,8 +84,24 @@ for (const key of [
   "CONTAINER_HOST",
   "CONTAINER_CONNECTION",
   "PODMAN_CONNECTIONS_CONF",
+  "CONTAINERS_CONF",
+  "CONTAINERS_CONF_OVERRIDE",
+  "CONTAINERS_CONF_MODULES",
+  "CONTAINERS_STORAGE_CONF",
+  "CONTAINERS_REGISTRIES_CONF",
+  "STORAGE_DRIVER",
+  "STORAGE_OPTS",
 ])
   delete env[key];
+const storageRoot = path.join(engineHome, "storage");
+const storageRunRoot = path.join(runtime, "storage");
+env.CONTAINERS_CONF = path.join(engineHome, "containers.conf");
+env.CONTAINERS_STORAGE_CONF = path.join(engineHome, "storage.conf");
+await fs.writeFile(env.CONTAINERS_CONF, "[engine]\nremote=false\n");
+await fs.writeFile(
+  env.CONTAINERS_STORAGE_CONF,
+  `[storage]\ndriver="overlay"\nrunroot=${JSON.stringify(storageRunRoot)}\ngraphroot=${JSON.stringify(storageRoot)}\nrootless_storage_path=${JSON.stringify(storageRoot)}\n`,
+);
 const run = (bin, args, options = {}) =>
   execFileSync(bin, args, {
     env,
@@ -141,7 +157,7 @@ for (const arm of ["before", "after"]) {
   };
 }
 assert.notEqual(packages.before.identity.commit, packages.after.identity.commit);
-const shim = `#!/usr/bin/env node\nconst fs=require('node:fs');const {spawnSync}=require('node:child_process');const a=process.argv.slice(2);const ops=new Set(['info','ps','inspect','create','start','stop','rename','update','rm','exec','export','cp','pause','unpause','image','container']);const operation=a.find(x=>ops.has(x))||'other';const start=Date.now();const r=spawnSync(${JSON.stringify(realPodman)},a,{stdio:'inherit'});if(fs.existsSync(${JSON.stringify(path.join(proof, "measure"))}))fs.appendFileSync(${JSON.stringify(path.join(proof, "commands.jsonl"))},JSON.stringify({operation,args:a,ms:Date.now()-start,code:r.status})+'\\n');if(r.error)process.stderr.write(String(r.error));process.exit(r.status??1);\n`;
+const shim = `#!/usr/bin/env node\nconst fs=require('node:fs');const {spawnSync}=require('node:child_process');const a=process.argv.slice(2);const ops=new Set(['info','ps','inspect','create','start','stop','rename','update','rm','exec','export','cp','pause','unpause','image','container']);const operation=a.find(x=>ops.has(x))||'other';const start=Date.now();const r=spawnSync(${JSON.stringify(realPodman)},["--remote=false",...a],{stdio:'inherit'});if(fs.existsSync(${JSON.stringify(path.join(proof, "measure"))}))fs.appendFileSync(${JSON.stringify(path.join(proof, "commands.jsonl"))},JSON.stringify({operation,args:a,trace:process.env.OPENCLAW_NATIVE_ADMISSION_TRACE,ms:Date.now()-start,code:r.status})+'\\n');if(r.error)process.stderr.write(String(r.error));process.exit(r.status??1);\n`;
 await fs.writeFile(path.join(proof, "bin/podman"), shim, { mode: 0o700 });
 const roots = {};
 const npmMajor = Number(run("npm", ["--version"]).split(".")[0]);
@@ -171,6 +187,8 @@ for (const arm of ["stable", "before", "after"]) {
 let gateway;
 let mock;
 let currentArm;
+let gatewayTrace;
+let storeVerified = false;
 const owned = new Set();
 const samples = [];
 const cli = (args) =>
@@ -210,6 +228,7 @@ const until = async (fn, label, timeout = 180_000) => {
 };
 async function start(arm, label) {
   currentArm = arm;
+  gatewayTrace = randomUUID();
   const began = performance.now();
   const log = createWriteStream(path.join(proof, `${label}.log`));
   gateway = spawn(
@@ -222,7 +241,12 @@ async function start(arm, label) {
       String(port),
       "--allow-unconfigured",
     ],
-    { cwd: roots[arm], env, stdio: ["ignore", "pipe", "pipe"], detached: true },
+    {
+      cwd: roots[arm],
+      env: { ...env, OPENCLAW_NATIVE_ADMISSION_TRACE: gatewayTrace },
+      stdio: ["ignore", "pipe", "pipe"],
+      detached: true,
+    },
   );
   gateway.stdout.pipe(log);
   gateway.stderr.pipe(log);
@@ -258,10 +282,16 @@ async function turn(sessionKey) {
   assert.equal(typeof started.runId, "string");
   const settled = await rpc("agent.wait", { runId: started.runId, timeoutMs: 300_000 });
   assert.equal(settled.status, "ok", JSON.stringify(settled));
-  assert(
-    JSON.stringify(await rpc("chat.history", { sessionKey, limit: 4 })).includes(marker),
-    "Missing final visible response",
-  );
+  const history = await rpc("chat.history", { sessionKey, limit: 4 });
+  const answer = history.messages?.findLast((message) => message.role === "assistant");
+  const answerText =
+    typeof answer?.content === "string"
+      ? answer.content
+      : (answer?.content ?? [])
+          .filter((part) => part.type === "text")
+          .map((part) => part.text)
+          .join("");
+  assert.equal(answerText.trim(), marker, "Missing final assistant response");
 }
 const commands = () =>
   existsSync(path.join(proof, "commands.jsonl"))
@@ -273,7 +303,7 @@ const commands = () =>
     : [];
 const counts = (rows) =>
   rows.reduce((r, x) => ((r[x.operation] = (r[x.operation] ?? 0) + 1), r), {});
-async function measured(name, fn) {
+async function measured(name, sessionKey, expected) {
   const offset = commands().length;
   const health = [];
   let sampling = true;
@@ -291,23 +321,58 @@ async function measured(name, fn) {
       await delay(100);
     }
   })();
+  const startedAtMs = Date.now();
   const began = performance.now();
+  let elapsedMs;
+  let rows;
   try {
-    await fn();
+    await turn(sessionKey);
+    elapsedMs = performance.now() - began;
+    rows = commands()
+      .slice(offset)
+      .filter((row) => row.trace === gatewayTrace);
   } finally {
     sampling = false;
     await sampler;
   }
-  const rows = commands().slice(offset);
+  assert(
+    health.length > 0 && health.every((probe) => probe.ok),
+    "Gateway health failed during admission",
+  );
+  const row = (await list()).find((entry) => entry.containerName === expected.name);
+  assert(
+    row && row.workspaceSource === "managed-worktree",
+    "Managed-worktree registration missing",
+  );
+  assert.equal(row.workspaceDir, expected.workspaceDir);
+  assert(
+    row.lastUsedAtMs >= startedAtMs,
+    "Turn did not admit the selected managed-worktree runtime",
+  );
+  assert.equal(inspect(expected.name).Id, expected.id);
+  assert(
+    commands().some((command) => command.trace === gatewayTrace),
+    "Gateway-side Podman trace missing",
+  );
   return {
     name,
-    ms: performance.now() - began,
+    sessionKey,
+    ms: elapsedMs,
     counts: counts(rows),
     engineMs: rows.reduce((n, x) => n + x.ms, 0),
     health,
   };
 }
+const runtimeIds = () =>
+  podman(["ps", "-aq", "--no-trunc"]).trim().split("\n").filter(Boolean).sort();
+const assertInventory = (saved) =>
+  assert.deepEqual(
+    runtimeIds(),
+    saved.map((row) => row.id).sort(),
+    "Run-owned Podman inventory changed",
+  );
 async function reset(saved) {
+  assertInventory(saved);
   for (const x of saved) {
     if (inspect(x.id).State.Running) podman(["stop", "--time", "2", x.id]);
   }
@@ -316,6 +381,7 @@ async function reset(saved) {
   for (const x of saved.filter((x) => x.running)) podman(["start", x.id]);
 }
 async function assertPreserved(saved) {
+  assertInventory(saved);
   const rows = await list();
   for (const old of saved) {
     assert.equal(inspect(old.name).Id, old.id, "Private runtime generation changed");
@@ -388,6 +454,11 @@ try {
     const r = await fetch(`http://127.0.0.1:${mockPort}/health`);
     return r.status < 500;
   }, "mock provider");
+  const engineInfo = JSON.parse(podman(["info", "--format", "json"]));
+  assert.equal(engineInfo.host.security.rootless, true);
+  assert.equal(await fs.realpath(engineInfo.store.graphRoot), await fs.realpath(storageRoot));
+  assert.equal(await fs.realpath(engineInfo.store.runRoot), await fs.realpath(storageRunRoot));
+  storeVerified = true;
   const imageExists = () => {
     try {
       podman(["image", "inspect", values["sandbox-image"]]);
@@ -416,7 +487,7 @@ try {
     managed,
     entries,
     repetitions,
-    engine: JSON.parse(podman(["info", "--format", "json"])).host,
+    engine: { host: engineInfo.host, store: engineInfo.store },
     cpus: os.availableParallelism(),
     memory: os.totalmem(),
     load: os.loadavg(),
@@ -451,10 +522,21 @@ try {
       name: row.containerName,
       workspaceDir: row.workspaceDir,
       workspaceSource: row.workspaceSource,
+      sessionKey: row.sessionKey,
       running: false,
     });
   }
   assert.equal(saved.filter((x) => x.workspaceSource === "managed-worktree").length, managed);
+  const runtimeFor = (sessionKey) => {
+    const hash = createHash("sha256").update(sessionKey).digest("hex").slice(0, 32);
+    const matches = saved.filter(
+      (row) =>
+        row.sessionKey.startsWith(`agent:main:required-session:${hash}:workspace:`) ||
+        row.sessionKey.startsWith(`${sessionKey}:workspace:`),
+    );
+    assert.equal(matches.length, 1, "Expected one runtime for the measured session");
+    return matches[0];
+  };
   for (let i = 0; i < entries; i++)
     await fs.mkdir(path.join(data, "sandboxes", `agent-fixture-${String(i).padStart(8, "0")}`), {
       recursive: true,
@@ -479,10 +561,10 @@ try {
       await fs.writeFile(path.join(proof, "commands.jsonl"), "");
       await fs.writeFile(path.join(proof, "measure"), "");
       const readyMs = await start(arm, `${arm}-${sample}`);
-      const first = await measured("first", () => turn(key(0)));
+      const first = await measured("first", key(0), runtimeFor(key(0)));
       const warm = [];
       for (let n = 0; n < repetitions; n++)
-        warm.push(await measured("warm", () => turn(key(n % managed))));
+        warm.push(await measured("warm", key(n % managed), runtimeFor(key(n % managed))));
       await assertPreserved(saved);
       const row = {
         type: "sample",
@@ -491,7 +573,7 @@ try {
         readyMs,
         first,
         warm,
-        allCounts: counts(commands()),
+        allCounts: counts(commands().filter((command) => command.trace === gatewayTrace)),
         load: os.loadavg(),
       };
       samples.push(row);
@@ -529,11 +611,7 @@ try {
   await stop();
   await stop(mock);
   try {
-    for (const id of podman(["ps", "-aq", "--filter", `name=^${prefix}`])
-      .trim()
-      .split("\n")
-      .filter(Boolean))
-      owned.add(id);
+    if (storeVerified) for (const id of runtimeIds()) owned.add(id);
   } catch {}
   for (const id of owned) {
     try {
